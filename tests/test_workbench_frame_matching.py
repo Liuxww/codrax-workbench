@@ -64,7 +64,8 @@ def test_published_matching_preserves_saved_process_and_thread_identity(service)
 
 
 @pytest.mark.parametrize('indexed',[False,True])
-def test_backend_submit_query_summary_integrity_and_auth(service,indexed):
+def test_backend_submit_query_summary_integrity_and_auth(service,indexed,monkeypatch):
+    from perfsage.workbench import frame_matching
     app,client,headers,project,_=service
     job,payload=submit(service)
     assert job['id'] in [row['id'] for row in client.get(API+'/jobs').json()['items']]
@@ -85,6 +86,9 @@ def test_backend_submit_query_summary_integrity_and_auth(service,indexed):
     second=client.get(job['result_url'],params={'limit':2,'cursor':2}).json()
     assert [row['target_observation_id'] for row in second['items']]==['frame-2','frame-3']
     assert second['next_cursor'] is None
+    def unexpected_read(*args):
+        pytest.fail('the HTML representation must reuse the matching projection')
+    monkeypatch.setattr(frame_matching, '_read_page', unexpected_read)
     report=client.get(job['report_url'],params={'format':'html','limit':2})
     assert report.status_code==200 and 'text/html' in report.headers['content-type']
     assert '<script>' not in report.text and '&lt;script&gt;' in report.text

@@ -6,13 +6,13 @@ from .result_store import ResultReader
 
 
 @contextmanager
-def project_report(path,*,frame_rows=None):
+def project_report(path,*,frame_rows=None,verified_source_sha256=None):
     from .legacy_report_adapter import adapt,_project_frames
     from .trace_display_names import resolve_frame_trace_names
     from ..analysis.model_candidates import separate_llm_candidates
     from .frame_explanation_assets import open_asset
     reader=ResultReader(path)
-    asset=open_asset(reader,require_display=True)
+    asset=open_asset(reader,require_display=True,verified_source_sha256=verified_source_sha256)
     if asset is None:raise ValueError('frame explanations must be prepared before report projection')
     asset_positions={row[0]:position for position,row in enumerate(asset._record_index()['findings'])}
     if reader.index_start is None or 'findings' not in reader._record_index():

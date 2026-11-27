@@ -10,17 +10,18 @@ from test_workbench_app import service
 
 
 def policy():
-    return json.loads(Path(tasks.__file__).with_name('resume_compatibility.json').read_text())['sources']
+    return json.loads(Path(tasks.__file__).with_name('resume_compatibility.json').read_text())
 
 
 def legacy_revision(lock_version):
     """The exact pre-policy revision algorithm, with reviewed historical bytes."""
     root=Path(tasks.__file__).resolve().parents[1]
-    reviewed=policy();versions=[]
+    manifest=policy();reviewed=manifest['sources'];versions=[]
     for path in sorted(root.rglob('*.py')):
         relative=path.relative_to(root)
         if relative.parts[0]=='workbench':continue
         value=tasks.digest(path)
+        value=manifest.get('canonical_sources',{}).get(relative.as_posix(),{}).get(value,value)
         if relative.as_posix() in reviewed:
             group=next(group for group in reviewed[relative.as_posix()] if value in group)
             value=group[lock_version if path.name=='task_publication.py' else 0]
@@ -35,8 +36,28 @@ def legacy_revision(lock_version):
 
 def test_policy_pins_current_reviewed_sources():
     root=Path(tasks.__file__).resolve().parents[1]
-    for relative,groups in policy().items():
-        assert any(tasks.digest(root/relative) in group for group in groups),relative
+    manifest=policy()
+    for relative,groups in manifest['sources'].items():
+        value=tasks.digest(root/relative)
+        value=manifest.get('canonical_sources',{}).get(relative,{}).get(value,value)
+        assert any(value in group for group in groups),relative
+
+
+def test_publication_only_aliases_use_prior_identity_without_expansion(monkeypatch):
+    root=Path(tasks.__file__).resolve().parents[1]
+    original=tasks.digest
+    reviewed={}
+    for relative,aliases in policy()['canonical_sources'].items():
+        path=root/relative
+        reviewed[path]=aliases[original(path)]
+    current=tasks._engine_revision()
+
+    monkeypatch.setattr(tasks,'digest',lambda path:reviewed[path] if path in reviewed else original(path))
+    assert tasks._engine_revision()==current
+
+    changed=root/'vnext/report.py'
+    monkeypatch.setattr(tasks,'digest',lambda path:'unknown-content' if path==changed else original(path))
+    assert tasks._engine_revision()!=current
 
 
 @pytest.mark.parametrize('lock_version',[0,1])

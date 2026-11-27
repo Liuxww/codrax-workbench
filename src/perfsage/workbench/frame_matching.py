@@ -3,11 +3,11 @@
 No Trace IO, frame selection, matching, root decisions or new counting rules.
 The backend entry point delegates execution to the existing analysis scheduler.
 """
-import hashlib
 import json
 from html import escape
 from urllib.parse import urlencode
 
+from .artifact_reads import verified_file
 from .contracts import API_PREFIX, WorkbenchError
 
 
@@ -40,46 +40,46 @@ def published_matching(store,job,*,limit=100,cursor=0):
     if not artifact:
         raise WorkbenchError('frame_matching_unavailable',409,
             '匹配结果需要已发布的本地分析结果；请等待任务完成，归档结果请先加载。')
-    from .artifacts import _controlled
     try:
-        path=_controlled(store,job['project_id'],artifact['path'])
-        with path.open('rb') as stream:
-            digest=hashlib.sha256()
-            for chunk in iter(lambda:stream.read(1024*1024),b''):digest.update(chunk)
-        if digest.hexdigest()!=artifact['sha256']:raise WorkbenchError('artifact_changed',409)
-        from ..vnext.result_store import ResultReader
-        reader=ResultReader(path)
-        metadata=reader.read(keys=('frame_card_schema','status','frame_page_overview','overview'))
-        from ..vnext.frame_card_records import SCHEMA
-        if metadata.get('frame_card_schema')!=SCHEMA or not isinstance(metadata.get('frame_page_overview'),dict):
-            raise WorkbenchError('frame_matching_schema_unsupported',409,
-                '该历史结果没有已保存的帧匹配投影，请使用当前版本重新分析。')
-        items=[];position=0;next_cursor=None
-        for finding in reader.iter_findings(result_fields=()):
-            card=finding.get('frame_card')
-            if finding.get('side')!='target' or not isinstance(card,dict):continue
-            if position<cursor:
-                position+=1;continue
-            if len(items)==limit:
-                next_cursor=position;break
-            items.append(dict(target_observation_id=finding['observation_id'],
-                source_id=finding.get('source_id'),thread_id=finding.get('thread_id'),
-                start_ns=finding.get('start_ns'),end_ns=finding.get('end_ns'),
-                scope=finding.get('scope') or {},target=_frame(card.get('target')),
-                baseline=_frame(card.get('baseline')),
-                match={key:value for key,value in (card.get('baseline_match') or {}).items()
-                       if key in ('matched','reference_only','not_applicable','reason','score',
-                                  'target_thread_identity','baseline_thread_identity')}))
-            position+=1
+        path, stamp = verified_file(store, artifact)
+        key = ('frame-matching', *stamp, limit, cursor)
+        result = store.artifact_reads.get(key, lambda: _read_page(path, limit, cursor))
     except FileNotFoundError as exc:
         raise WorkbenchError('frame_matching_unavailable',409,'本地结果文件不可用；归档结果请先加载。') from exc
     except WorkbenchError as exc:
         if exc.code=='input_unavailable' and isinstance(exc.__cause__,FileNotFoundError):
             raise WorkbenchError('frame_matching_unavailable',409,'本地结果文件不可用；归档结果请先加载。') from exc
         raise
+    return dict(result, job_id=job['id'], job_status=job['status'], result_sha256=artifact['sha256'])
+
+
+def _read_page(path, limit, cursor):
+    from ..vnext.result_store import ResultReader
+    reader=ResultReader(path)
+    metadata=reader.read(keys=('frame_card_schema','status','frame_page_overview','overview'))
+    from ..vnext.frame_card_records import SCHEMA
+    if metadata.get('frame_card_schema')!=SCHEMA or not isinstance(metadata.get('frame_page_overview'),dict):
+        raise WorkbenchError('frame_matching_schema_unsupported',409,
+            '该历史结果没有已保存的帧匹配投影，请使用当前版本重新分析。')
+    items=[];position=0;next_cursor=None
+    for finding in reader.iter_findings(result_fields=()):
+        card=finding.get('frame_card')
+        if finding.get('side')!='target' or not isinstance(card,dict):continue
+        if position<cursor:
+            position+=1;continue
+        if len(items)==limit:
+            next_cursor=position;break
+        items.append(dict(target_observation_id=finding['observation_id'],
+            source_id=finding.get('source_id'),thread_id=finding.get('thread_id'),
+            start_ns=finding.get('start_ns'),end_ns=finding.get('end_ns'),
+            scope=finding.get('scope') or {},target=_frame(card.get('target')),
+            baseline=_frame(card.get('baseline')),
+            match={key:value for key,value in (card.get('baseline_match') or {}).items()
+                   if key in ('matched','reference_only','not_applicable','reason','score',
+                              'target_thread_identity','baseline_thread_identity')}))
+        position+=1
     overview=metadata.get('overview') or {}
-    return dict(schema='codrax-frame-matching/1',job_id=job['id'],job_status=job['status'],
-        result_sha256=artifact['sha256'],
+    return dict(schema='codrax-frame-matching/1',
         result_status=metadata.get('status'),summary=metadata['frame_page_overview'],
         version_comparison=overview.get('version_comparison') or {},
         operation_comparison=overview.get('operation_comparison') or {},

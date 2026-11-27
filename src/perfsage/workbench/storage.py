@@ -142,6 +142,8 @@ class Store:
     def __init__(self,workspace):
         self.root=Path(workspace).resolve()
         self.path=self.root/'service.sqlite'
+        from .artifact_reads import ArtifactReadCache
+        self.artifact_reads=ArtifactReadCache()
 
     def runtime_storage(self):
         with self.db() as db:
@@ -213,6 +215,9 @@ class Store:
             initialize_upload_receipts(db)
             from .report_index import initialize as initialize_report_indexes
             initialize_report_indexes(db)
+            db.execute('CREATE TABLE IF NOT EXISTS artifact_file_stamps('
+                       'artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,'
+                       'path TEXT NOT NULL,sha256 TEXT NOT NULL,size INTEGER NOT NULL,mtime_ns INTEGER NOT NULL)')
             db.execute("""CREATE TABLE IF NOT EXISTS analysis_requests(
                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
                 creator TEXT NOT NULL REFERENCES users(id), creator_revision INTEGER NOT NULL,

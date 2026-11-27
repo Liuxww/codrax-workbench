@@ -209,8 +209,31 @@ def test_large_generated_html_download_keeps_exact_bytes(service,monkeypatch):
     assert int(response.headers['content-length'])==len(payload)
 
 
-def test_direct_online_sandbox_and_download_is_attachment(service):
-    store,result=registered(service);publish_job(store,'job',result,attempt=1)
+def test_direct_online_sandbox_and_download_is_attachment(service,monkeypatch):
+    from os import utime
+    from pathlib import Path
+
+    from perfsage.vnext import frame_explanation_assets
+    from perfsage.vnext.result_store import write_result
+
+    store,result=registered(service)
+    source=Path(result['artifacts']['analysis.json'])
+    write_result(source,json.loads(source.read_text(encoding='utf-8')))
+    frame_explanation_assets.prepare(source)
+    stamp=source.stat()
+    # A restored source has a different local identity but the same verified digest.
+    utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
+    publish_job(store,'job',result,attempt=1)
+
+    def unexpected_hash(path):
+        pytest.fail(f'published artifact was hashed on read: {path}')
+    monkeypatch.setattr('perfsage.workbench.artifacts._digest',unexpected_hash)
+
+    original_snapshot_hash=frame_explanation_assets._digest
+    def snapshot_hash(reader):
+        if reader.path==source:unexpected_hash(source)
+        return original_snapshot_hash(reader)
+    monkeypatch.setattr(frame_explanation_assets,'_digest',snapshot_hash)
     app,client,headers,project,_=service
     items=client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']
     artifact=next(row for row in items if row['name']=='codrax-report.html')
@@ -230,9 +253,9 @@ def test_direct_online_sandbox_and_download_is_attachment(service):
     assert 'codrax-report.html' in client.get(url+'/download').headers['content-disposition']
     assert client.get(url+'/../../service.sqlite').status_code==404
     assert client.get('/api/workbench/v1/jobs/job/evidence/unregistered').status_code==404
-    # Hash mutation never silently replaces a published revision.
-    from pathlib import Path
-    Path(result['artifacts']['report.html']).write_text('changed',encoding='utf-8')
+    path=Path(result['artifacts']['report.html'])
+    stamp=path.stat()
+    utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
     assert client.get(url+'/download').status_code==409
 
 

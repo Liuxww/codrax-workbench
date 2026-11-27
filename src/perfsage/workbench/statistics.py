@@ -1,11 +1,11 @@
 """Read-only statistics from registered results; never model-generated numbers."""
-import hashlib
 import json
 import math
 import re
 from collections import defaultdict
 from io import BytesIO
 
+from .artifact_reads import verified_file
 from .contracts import WorkbenchError
 
 GROUPS = {'application': '应用', 'case': '用例', 'operation': '操作', 'cause': '主要根因'}
@@ -154,29 +154,27 @@ def project_startup_statistics(value, *, group=STARTUP_GROUP, metric='count', si
 def published_statistics(store, job, **query):
     kind = json.loads(job['request']).get('kind', 'trace')
     if kind == 'startup':query.setdefault('group', STARTUP_GROUP)
-    validate_query(**query)
+    query = validate_query(**query)
     artifact_name = 'result.json' if kind == 'startup' else 'analysis.json'
     with store.db() as db:
         row = db.execute('SELECT * FROM artifacts WHERE job_id=? AND name=?', (job['id'], artifact_name)).fetchone()
     if not row or row['state'] != 'published':
         raise WorkbenchError('statistics_unavailable', 409, message='统计需要已发布的本地分析结果；归档结果请先加载。')
-    from .artifacts import _controlled
-    path = _controlled(store, job['project_id'], row['path'])
-    # Stream one observation at a time, not a second in-memory Trace/result tree.
-    with path.open('rb') as stream:
-        digest=hashlib.sha256()
-        for chunk in iter(lambda:stream.read(1024*1024),b''):digest.update(chunk)
-        if digest.hexdigest()!=row['sha256']:raise WorkbenchError('artifact_changed',409)
-    from ..vnext.result_store import ResultReader
-    reader=ResultReader(path)
-    if kind == 'startup':
-        result=project_startup_statistics(reader.read(keys=('native_startup_schema', 'applications')),**query)
-    else:
-        if not reader.has_field('findings'):
-            raise WorkbenchError('statistics_schema_unsupported', 400, message='当前结果缺少可用的丢帧／窗口统计记录。')
-        result=aggregate_result({'findings':reader.iter_findings()},**query)
-    result['job_id'] = job['id']
-    return result
+    path, stamp = verified_file(store, row)
+    key = ('statistics', *stamp, kind, *query.values())
+
+    def project():
+        from ..vnext.result_store import ResultReader
+        reader = ResultReader(path)
+        if kind == 'startup':
+            result = project_startup_statistics(reader.read(keys=('native_startup_schema', 'applications')), **query)
+        else:
+            if not reader.has_field('findings'):
+                raise WorkbenchError('statistics_schema_unsupported', 400, message='当前结果缺少可用的丢帧／窗口统计记录。')
+            result = aggregate_result({'findings': reader.iter_findings()}, **query)
+        return dict(result, job_id=job['id'])
+
+    return store.artifact_reads.get(key, project)
 
 
 def excel_bytes(result):

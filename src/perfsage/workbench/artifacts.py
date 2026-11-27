@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import urlsplit
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from .artifact_reads import file_stamp, record_stamp, verified_file
 from .contracts import WorkbenchError
 from .storage import identity, encode
 from .result_artifact_names import RESULT_NAMES,INTERNAL_NAMES,FRAME_EXPLANATIONS
@@ -136,6 +137,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             else:paths[name]=path
         engine_status=dict(engine_status,artifacts=paths)
     prepared=[]
+    stamps={}
     replacements={}
     def projection(value):return _project(link_projection(value))
     for name,path in engine_status.get('artifacts',{}).items():
@@ -157,7 +159,11 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                     for chunk in _report_chunks(store,job_id,request,candidate,source,projection):stream.write(chunk)
                     stream.flush();os.fsync(stream.fileno())
                 replacements[name]=(content,candidate)
-        prepared.append((name,str(candidate),'text/html' if name.endswith('.html') else 'application/json',_digest(content)))
+        stamp=file_stamp(content)
+        digest=_digest(content)
+        if file_stamp(content)!=stamp:raise WorkbenchError('artifact_changed',409)
+        stamps[name]=stamp
+        prepared.append((name,str(candidate),'text/html' if name.endswith('.html') else 'application/json',digest))
     if outcome_status is not None:
         names={row[0] for row in prepared}
         if 'report.html' not in names or not names.intersection(('analysis.json','result.json')):
@@ -234,6 +240,13 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             db.executemany('INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(job_id,name) DO UPDATE SET path=excluded.path,media_type=excluded.media_type,access=excluded.access,sha256=excluded.sha256,state=\'published\'',artifact_rows)
         else:
             db.executemany('INSERT OR IGNORE INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',artifact_rows)
+        for artifact_id,_,_,name,path,_,_,digest in artifact_rows:
+            if name not in stamps:continue
+            if progressive:
+                artifact_id=db.execute('SELECT id FROM artifacts WHERE job_id=? AND name=?',(job_id,name)).fetchone()['id']
+            elif not db.execute('SELECT 1 FROM artifacts WHERE id=?',(artifact_id,)).fetchone():
+                continue
+            record_stamp(db,artifact_id,path,digest,stamps[name])
         if index_identities is not None:
             index_row=db.execute('SELECT id,sha256 FROM artifacts WHERE job_id=? AND name=?',(job_id,INDEX_NAME)).fetchone()
             if index_row['sha256']!=index_digest:raise WorkbenchError('artifact_changed',409)
@@ -294,9 +307,7 @@ def artifact_response(store,row,operation,load_id=None):
     if row['state']!='published' or operation not in ('online','download'):raise WorkbenchError('not_found',404)
     with store.db() as db:job=db.execute('SELECT request FROM jobs WHERE id=?',(row['job_id'],)).fetchone()
     if not job or not public_artifact(job,row):raise WorkbenchError('not_found',404)
-    path=_controlled(store,row['project_id'],row['path'])
-    if not path.is_file() or _digest(path)!=row['sha256']:
-        raise WorkbenchError('artifact_changed',409)
+    path,_=verified_file(store,row)
     if operation=='download' and row['media_type']!='application/json':
         from ..output_branding import public_output_name
         return FileResponse(str(path),media_type=row['media_type'],filename=public_output_name(row['name']),content_disposition_type='attachment')
@@ -310,21 +321,22 @@ def artifact_response(store,row,operation,load_id=None):
     # Shared offline renderer remains the sole report projection. Online mode
     # removes local raw-file links while preserving supplied HTTP viewer URLs.
     with store.db() as db:
-        job=db.execute('SELECT request FROM jobs WHERE id=?',(row['job_id'],)).fetchone()
-        candidates=db.execute("SELECT * FROM artifacts WHERE job_id=? AND name IN ('analysis.json','result.json') ORDER BY name",(row['job_id'],)).fetchall()
-    if not candidates:raise WorkbenchError('report_projection_unavailable',409)
-    source=_controlled(store,row['project_id'],candidates[0]['path'])
-    html=''.join(_report_chunks(store,row['job_id'],json.loads(job['request']),path,source,projection))
+        source_row=db.execute("SELECT * FROM artifacts WHERE job_id=? AND state='published' "
+                              "AND name IN ('analysis.json','result.json') ORDER BY name LIMIT 1",(row['job_id'],)).fetchone()
+    if not source_row:raise WorkbenchError('report_projection_unavailable',409)
+    source,_=verified_file(store,source_row)
+    html=''.join(_report_chunks(store,row['job_id'],json.loads(job['request']),path,source,projection,
+                               verified_source_sha256=source_row['sha256']))
     return HTMLResponse(html,headers={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'})
 
 
-def _report_chunks(store,job_id,request,path,source,projection):
+def _report_chunks(store,job_id,request,path,source,projection,*,verified_source_sha256=None):
     """Shared publication/online projection; downloads only serve sealed files."""
     kind=request.get('kind','trace')
     if kind=='trace':
         from ..vnext.frame_explanation_assets import prepare
         from ..vnext.report import render_saved_chunks
-        prepare(source)
+        prepare(source,verified_source_sha256=verified_source_sha256)
         # Producer-sanitized collection state (owner: evolution_collection).
         # Workspace paths, bindings and evidence locations stay out of the page.
         from .evolution_collection import read_job_status
@@ -335,7 +347,7 @@ def _report_chunks(store,job_id,request,path,source,projection):
             gap_collection_status=dict(status='unavailable',coverage='unknown',
                 reason='gap_collection_status_unavailable',error=type(exc).__name__)
         yield from render_saved_chunks(source,projection=projection,
-            gap_collection_status=gap_collection_status)
+            gap_collection_status=gap_collection_status,verified_source_sha256=verified_source_sha256)
     else:
         from ..vnext.result_store import read_result
         saved=read_result(source)

@@ -344,7 +344,9 @@ async function request(path, options = {}) {
   if (body !== undefined && !(body instanceof Blob)) {headers['Content-Type'] = 'application/json'; body = JSON.stringify(body);}
   let response;
   const controller=(method==='GET' || options.timeout_ms) && typeof AbortController!=='undefined'?new AbortController():null;
-  const timeout=controller && options.timeout_ms!==null?setTimeout(()=>controller.abort(),options.timeout_ms || 15000):null;
+  const heavyResultRead=method==='GET' && /^\/jobs\/[^/?]+\/(statistics|frame-matching)(\?|$)/.test(path);
+  const defaultTimeout=heavyResultRead?120000:15000;
+  const timeout=controller && options.timeout_ms!==null?setTimeout(()=>controller.abort(),options.timeout_ms || defaultTimeout):null;
   const abort=()=>controller?.abort();
   if(options.signal?.aborted) abort();else options.signal?.addEventListener('abort',abort,{once:true});
   try {response = body instanceof Blob && options.onUploadProgress && typeof XMLHttpRequest!=='undefined'

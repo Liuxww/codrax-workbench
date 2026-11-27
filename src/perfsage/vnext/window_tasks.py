@@ -58,10 +58,12 @@ def _engine_revisions(*,canonical_only=False,expected=None):
         raise ValueError('unsupported task resume compatibility policy')
     root=Path(__file__).resolve().parents[1]
     versions=[]
+    canonical_sources=policy.get('canonical_sources',{})
     for path in sorted(root.rglob('*.py')):
         relative=path.relative_to(root)
         if relative.parts[0]=='workbench':continue
         value=digest(path)
+        value=canonical_sources.get(relative.as_posix(),{}).get(value,value)
         groups=policy['sources'].get(relative.as_posix(),[])
         equivalents=next((group for group in groups if value in group),[value])
         versions.append([(str(relative),candidate) for candidate in equivalents])

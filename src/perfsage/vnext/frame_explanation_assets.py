@@ -22,25 +22,27 @@ def _digest(reader):
     return digest.hexdigest()
 
 
-def open_asset(reader,*,require_display=False):
+def open_asset(reader,*,require_display=False,verified_source_sha256=None):
     """Quick local generation check; content check permits archive relocation."""
     path=asset_path(reader.path)
     if not path.is_file():return None
     asset=ResultReader(path);header=asset.read_metadata()
     if header.get('schema') not in (SCHEMA,'codrax-frame-explanations/1'):return None
     if require_display and header.get('schema')!=SCHEMA:return None
-    if header.get('source_identity')!=list(reader.identity) and header.get('source_sha256')!=_digest(reader):return None
+    if header.get('source_identity')!=list(reader.identity):
+        source_sha256=verified_source_sha256 or _digest(reader)
+        if header.get('source_sha256')!=source_sha256:return None
     return asset
 
 
-def prepare(path,*,frame_rows=None):
+def prepare(path,*,frame_rows=None,verified_source_sha256=None):
     """Snapshot saved conclusions and display facts without new investigation."""
     from ..analysis.model_candidates import separate_llm_candidates
     reader=ResultReader(path)
     from .frame_card_records import SCHEMA as FRAME_CARD_SCHEMA
     if reader.read_metadata().get('frame_card_schema')==FRAME_CARD_SCHEMA:
         return None # Final cards already own every saved explanation/display fact.
-    existing=open_asset(reader)
+    existing=open_asset(reader,verified_source_sha256=verified_source_sha256)
     if existing is not None and existing.read_metadata().get('schema')==SCHEMA:return asset_path(path)
     if reader.index_start is None:
         import tempfile
@@ -58,7 +60,7 @@ def prepare(path,*,frame_rows=None):
             header=generated.read_metadata()
             if existing is not None:header['supersedes_sha256']=_digest(existing)
             write_result(asset_path(path),dict(header,source_identity=list(reader.identity),
-                source_sha256=_digest(reader),findings=generated.iter_findings()))
+                source_sha256=verified_source_sha256 or _digest(reader),findings=generated.iter_findings()))
         return asset_path(path)
     metadata=reader.read_metadata(exclude=('receipt_index',));summaries=[];positions={};targets={}
     native_decisions=(metadata.get('analysis_execution_contract')=='native-complete-unit/1'
@@ -169,7 +171,8 @@ def prepare(path,*,frame_rows=None):
             for tid in sorted(tids)]] for source_path,tids in name_ids.items()]
         write_result(asset_path(path),dict(schema=SCHEMA,source_identity=list(reader.identity),
             supersedes_sha256=_digest(existing) if existing is not None else None,
-            source_sha256=_digest(reader),display_scopes=[row.get('scope') or {} for row in display_summaries],
+            source_sha256=verified_source_sha256 or _digest(reader),
+            display_scopes=[row.get('scope') or {} for row in display_summaries],
             thread_names=names,findings=decisions))
     if frame_rows is not None:frame_rows.bind(reader.identity)
     return asset_path(path)

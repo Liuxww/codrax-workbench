@@ -1,5 +1,23 @@
 {
   "schema": "task-resume-compatibility/1",
+  "canonical_sources": {
+    "vnext/frame_explanation_assets.py": {
+      "4f750441b5f6bb1b4729d0c0a408253b2900152c4fcd63bdebe3c3299570b9cf": "5afdbd0b721c5182f946462e4b0e419795a28104590d298944bfcffd44cf73cc",
+      "7df27e2c7d913bc22203e19d53a2c169fb6bf3269a7b30798e2f15939c0dd781": "80e3110bf27031a220336db858b2af6ef2bd6b938edf63766e60d289c21b77c0"
+    },
+    "vnext/external_report.py": {
+      "dc4b5fd7b9c4e577b524244c1467ede0864b34ec111b4bf9abc72129f9ae52ea": "dcc2669526cd47b02bc2d1c501c43118a4fed5ef29e09e60ef2c227a2e10fde8",
+      "78c3610e62bdc11592430c96e30b53584e6d1653b1feccc168c27d2c7cdacca6": "9add897e9c7ebaa18411d618b5b7672935c6c2c8503fed28e7e6be922d5e3e7b"
+    },
+    "vnext/report.py": {
+      "2c530018b8604282db05a43aea6123b76037f9c0d81269fabccc719cc63b107b": "da98c0bf7a5650d1bd52b554f4b000b61e2e38e087b2fa2f9e2006c5d7d957b8",
+      "bd8d02491c4a634be9fae6dd4fd18bbdbd3af7d2f45187d71ab657269d40bfe4": "93b878d3024a574f1c759cf42a18c91576136a3fd08058393ea4551889e95595"
+    },
+    "vnext/window_tasks.py": {
+      "44de59758f61d2f087a9833dade045098c1197b19b6d24bd5596bd85e54386e4": "e4126b77b957ffaac00d93854e592e8183730693f143aa88d6d1410e7bb0ca1c",
+      "594446b0d529ad5446e816e702975a32365ca220e664cc0fec0a8f4e5a362e05": "b0cfcf1215c3a4bf49cf0b297d12edbf5460993c39e24809fee12a36784cf23b"
+    }
+  },
   "sources": {
     "vnext/run_publication.py": [
       [

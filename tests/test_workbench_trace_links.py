@@ -177,7 +177,7 @@ def test_shared_link_uses_registered_input_for_a_reused_historical_report(servic
         assert project(payload)['trace_url']==viewer
 
     from perfsage.vnext import frame_explanation_assets,report
-    monkeypatch.setattr(frame_explanation_assets,'prepare',lambda *_:None)
+    monkeypatch.setattr(frame_explanation_assets,'prepare',lambda *args,**kwargs:None)
     def render(_source,*,projection,**kwargs):
         yield '<html>'+projection(payload)['trace_url']+'</html>'
     monkeypatch.setattr(report,'render_saved_chunks',render)
@@ -194,7 +194,7 @@ def test_shared_link_uses_registered_input_for_a_reused_historical_report(servic
 def test_online_and_download_html_share_the_link_projection(service,monkeypatch):
     store,result=registered(service)
     from perfsage.vnext import report,frame_explanation_assets
-    monkeypatch.setattr(frame_explanation_assets,'prepare',lambda source:None)
+    monkeypatch.setattr(frame_explanation_assets,'prepare',lambda source,**kwargs:None)
     observed=[]
     def render(source,*,projection,**kwargs):
         data=projection(dict(trace_url='https://files.example/excel.sys?a=1&b=2',local_trace='F:/private/file.sys'))

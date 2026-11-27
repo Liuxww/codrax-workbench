@@ -43,6 +43,14 @@ async function main() {
   assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
+  const requestTimers=[];
+  const idleTimer=context.setTimeout;
+  context.setTimeout=(_,milliseconds)=>{requestTimers.push(milliseconds);return 1;};
+  await run("request('/jobs/example/statistics?group=cause')");
+  await run("request('/jobs/example/frame-matching')");
+  await run("request('/jobs/example')");
+  assert.deepEqual(requestTimers,[120000,120000,15000]);
+  context.setTimeout=idleTimer;
   const summaryJob="({status:'running',report_artifact_id:'stable-report',progress:{execution_progress:{stage:'summarizing',finished:1,total:5}}})";
   assert.equal(run(`jobStatus(${summaryJob})`),'总结中');
   assert.match(text(run(`progressNode(${summaryJob})`)),/报告已可下载，结论持续更新/);

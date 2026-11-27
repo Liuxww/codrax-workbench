@@ -77,17 +77,76 @@ def test_statistics_http_permissions_integrity_and_builtin_plan(service,monkeypa
                    ('art-statistics',job['id'],project['id'],'analysis.json',str(path),'application/json','report',hashlib.sha256(path.read_bytes()).hexdigest()))
     monkeypatch.setattr(assistant,'plan',lambda *args,**kwargs:pytest.fail('statistics must not invoke a model'))
     endpoint='/api/workbench/v1/jobs/'+job['id']+'/statistics'
+    from perfsage.vnext.result_store import ResultReader
+    from perfsage.workbench import artifacts
+    original_iter = ResultReader.iter_findings
+    original_digest = artifacts._digest
+    walks = hashes = 0
+
+    def count_hashes(path):
+        nonlocal hashes
+        hashes += 1
+        return original_digest(path)
+
+    monkeypatch.setattr(artifacts, '_digest', count_hashes)
+
+    def count_walks(self, *args, **kwargs):
+        nonlocal walks
+        walks += 1
+        return original_iter(self, *args, **kwargs)
+
+    monkeypatch.setattr(ResultReader, 'iter_findings', count_walks)
     response=client.get(endpoint)
     assert response.status_code==200 and response.json()['rows'][0]['count']==1
     assert client.get(endpoint,params={'group':'invented'}).status_code==400
     assert client.get(endpoint,params={'format':'xlsx'}).content.startswith(b'PK')
+    assert walks == hashes == 1
+    assert client.get(endpoint, params={'chart':'bar'}).json() == response.json()
+    assert walks == hashes == 1
     result=client.post('/api/workbench/v1/assistant/plan',json=dict(message='按应用统计丢帧画柱状图',selected_job_id=job['id']),headers=headers)
     assert result.status_code==200 and result.json()['plan']['action']=='statistics'
     path.write_text('changed',encoding='utf-8')
     assert client.get(endpoint).status_code==409
+    assert walks == hashes == 1
     assert client.post('/api/workbench/v1/logout',json={},headers=headers).status_code==200
     assert client.get(endpoint).status_code==401
 
 
 # Reuse the established authorized service fixture, not a bypassing test server.
 from test_workbench_app import service
+
+
+def test_concurrent_projection_reuses_pending_result(monkeypatch):
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from threading import Event
+
+    from perfsage.workbench import artifact_reads
+    started, joined, release = Event(), Event(), Event()
+
+    class ObservedFuture(Future):
+        def result(self, *args, **kwargs):
+            joined.set()
+            return super().result(*args, **kwargs)
+
+    monkeypatch.setattr(artifact_reads, 'Future', ObservedFuture)
+    cache = artifact_reads.ArtifactReadCache()
+    key = ('statistics', 'artifact', 'sha256', 400, 123, 'application', 'count')
+
+    def compute():
+        started.set()
+        assert release.wait(10)
+        return {'observation_count': 1}
+
+    def unexpected_compute():
+        pytest.fail('the retry must join the pending projection')
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(cache.get, key, compute)
+        try:
+            assert started.wait(10)
+            retry = pool.submit(cache.get, key, unexpected_compute)
+            assert joined.wait(10)
+        finally:
+            release.set()
+        assert first.result(timeout=10) == retry.result(timeout=10)
+    assert cache.get(key, unexpected_compute) == {'observation_count': 1}

@@ -305,6 +305,8 @@ class ResultArchives:
         try:
             self._verify(archive_path,manifest,temporary,job['id'])
             for name,path in temporary.items():os.replace(str(path),str(targets[name]))
+            from .artifact_reads import file_stamp, record_stamp
+            stamps={name:file_stamp(target) for name,target in targets.items()}
             from .report_index import NAME as INDEX_NAME, seal
             # All extracted files just passed the archive's full hash checks.
             index_identities=seal({name:path for name,path in targets.items()
@@ -314,6 +316,7 @@ class ResultArchives:
                 for item in manifest['files']:
                     changed=db.execute("UPDATE artifacts SET path=?,state='published' WHERE id=? AND job_id=? AND sha256=?",(str(targets[item['name']]),item['id'],job['id'],item['sha256'])).rowcount
                     if changed!=1:raise WorkbenchError('artifact_changed',409)
+                    record_stamp(db,item['id'],targets[item['name']],item['sha256'],stamps[item['name']])
                     if item['name']==INDEX_NAME:
                         db.execute('INSERT OR REPLACE INTO report_indexes VALUES(?,?)',(item['id'],encode(index_identities)))
                 db.execute("UPDATE result_archives SET state='local',finished_bytes=?,total_bytes=?,error_code=NULL,updated=? WHERE job_id=?",(total,total,time.time(),job['id']))

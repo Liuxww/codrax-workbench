@@ -311,6 +311,9 @@ def restore(archive, destination):
                 if version>=9:save_manifest_summary(db,dataset['id'],manifest_summary(frozen))
         store.initialize(recover=False)
         with store.db(write=True) as db:
+            # Extracted copies have new timestamps. Verify against the original
+            # publication digest before registering their new file stamps.
+            db.execute('DELETE FROM artifact_file_stamps')
             from .input_capacity import initialize as rebuild_capacity,key
             rebuild_capacity(db,destination,rebuild=True,physical_root=staging)
             for promise in restored_promises:

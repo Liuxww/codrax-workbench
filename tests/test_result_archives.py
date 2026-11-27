@@ -27,15 +27,21 @@ def setup_archive(service,tmp_path,indexed=False):
     return store,result,remote,manager,job,actor
 
 
-def test_indexed_result_archive_restores_readable_standalone_file(service,tmp_path):
+def test_indexed_result_archive_restores_readable_standalone_file(service,tmp_path,monkeypatch):
     from perfsage.vnext.result_store import read_result
+    from perfsage.workbench.artifact_reads import verified_file
     store,result,remote,manager,job,actor=setup_archive(service,tmp_path,indexed=True)
     path=Path(result['artifacts']['analysis.json']);expected=read_result(path)
     try:
         manager.submit(job,'archive',actor);assert wait(manager,store)=='archived'
         manager.submit(job,'load-results',actor);assert wait(manager,store)=='local'
-        with store.db() as db:loaded=db.execute("SELECT path FROM artifacts WHERE name='analysis.json'").fetchone()[0]
-        assert read_result(loaded)==expected
+        with store.db() as db:
+            loaded=db.execute("SELECT * FROM artifacts WHERE name='analysis.json'").fetchone()
+        def unexpected_hash(path):
+            pytest.fail(f'restored artifact was hashed on read: {path}')
+        monkeypatch.setattr('perfsage.workbench.artifacts._digest',unexpected_hash)
+        restored_path,_=verified_file(store,loaded)
+        assert read_result(restored_path)==expected
     finally:manager.pool.shutdown(wait=True)
 
 

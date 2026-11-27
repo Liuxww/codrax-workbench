@@ -1,7 +1,8 @@
 """Render vnext analysis through the shared report projection."""
 
 
-def render_saved_chunks(path,transform=None,projection=None,*,frame_rows=None,gap_collection_status=None):
+def render_saved_chunks(path,transform=None,projection=None,*,frame_rows=None,gap_collection_status=None,
+                        verified_source_sha256=None):
     from pathlib import Path
     from .result_store import ResultReader
     from .frame_card_records import SCHEMA
@@ -10,7 +11,8 @@ def render_saved_chunks(path,transform=None,projection=None,*,frame_rows=None,ga
         yield from render_chunks(path,transform,projection,gap_collection_status=gap_collection_status)
         return
     from .external_report import project_report
-    with project_report(path,frame_rows=frame_rows) as (data,result):
+    with project_report(path,frame_rows=frame_rows,
+                        verified_source_sha256=verified_source_sha256) as (data,result):
         if projection is None:
             yield from _render_projected(data,result,transform,scratch_dir=Path(path).parent,gap_collection_status=gap_collection_status)
         else:
