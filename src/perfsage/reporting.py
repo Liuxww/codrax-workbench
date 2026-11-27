@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from html import escape
 import json
 import logging
+import re
 from pathlib import Path
 import sys
 from typing import Any, Dict, Optional
@@ -12,6 +14,53 @@ LOGGER = logging.getLogger("perfsage.pipeline")
 
 class ReportRenderError(RuntimeError):
     pass
+
+
+# Codrax agent's preview renderer emits a terminal, list-only reading appendix.
+# Older operation drawers hold the same document escaped inside iframe srcdoc.
+_CODRAX_APPENDIX_OPEN='<section class="aux">'
+_CODRAX_APPENDIX_TITLE='<h2>阅读参考</h2>'
+_CODRAX_APPENDIX_POINTER='<p class="aux">（树读法与各列口径见文末「阅读参考」）</p>'
+_CODRAX_APPENDICES=tuple(
+    (opening,re.compile(re.escape(opening)+r'\s*'+re.escape(title)+r'.*?'+re.escape(closing),re.S),pointer)
+    for opening,title,closing,pointer in (
+        (_CODRAX_APPENDIX_OPEN,_CODRAX_APPENDIX_TITLE,'</section>',_CODRAX_APPENDIX_POINTER),
+        tuple(escape(part,quote=True) for part in (
+            _CODRAX_APPENDIX_OPEN,_CODRAX_APPENDIX_TITLE,'</section>',_CODRAX_APPENDIX_POINTER)),
+    )
+)
+
+
+def _without_codrax_reading_appendix(document):
+    for opening,appendix,pointer in _CODRAX_APPENDICES:
+        if opening in document:
+            document=appendix.sub('',document)
+        document=document.replace(pointer,'')
+    return document
+
+
+def _project_codrax_reports(overview):
+    projected=dict(overview)
+    if (summary:=overview.get('agent_version_summary')) and summary.get('html'):
+        projected['agent_version_summary']=dict(summary,html=_without_codrax_reading_appendix(summary['html']))
+    for group,rows_key in (('operation_comparison','rows'),('trace_frame_analysis','groups')):
+        section=overview.get(group) or {}
+        if not section.get(rows_key):
+            continue
+        rows=[]
+        for row in section[rows_key]:
+            if analysis:=row.get('agent_analysis'):
+                analysis=dict(analysis)
+                if analysis.get('html'):
+                    analysis['html']=_without_codrax_reading_appendix(analysis['html'])
+                if analysis.get('frame_comparisons'):
+                    analysis['frame_comparisons']=[
+                        dict(frame,answer_html=_without_codrax_reading_appendix(frame['answer_html']))
+                        if frame.get('answer_html') else frame for frame in analysis['frame_comparisons']]
+                row=dict(row,agent_analysis=analysis)
+            rows.append(row)
+        projected[group]=dict(section,**{rows_key:rows})
+    return projected
 
 
 def _compact_trace_marks(evidence):
@@ -123,7 +172,8 @@ class ReportRenderer:
         LOGGER.info(json.dumps({'stage':'html_render','status':'started'},sort_keys=True))
         # Failure diagnostics stay in the saved result, never in public HTML
         # or its embedded REPORT_DATA payload.
-        overview=report_data.get('overview') or {}
+        overview=_project_codrax_reports(report_data['overview'])
+        report_data=dict(report_data,overview=overview)
         summary=overview.get('agent_version_summary')
         if isinstance(summary,dict) and summary.get('status')!='succeeded':
             report_data=dict(report_data,overview=dict(overview,

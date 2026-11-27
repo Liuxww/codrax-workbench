@@ -18,6 +18,39 @@ def test_streamed_report_is_byte_identical_to_original_jinja_render():
     assert ''.join(renderer.chunks(data))==expected
 
 
+def test_main_report_omits_only_codrax_reading_appendices_before_serializing():
+    from html import escape
+    import re
+    from perfsage.reporting import ReportRenderer
+
+    pointer='<p class="aux">（树读法与各列口径见文末「阅读参考」）</p>'
+    appendix='<section class="aux">\n<h2>阅读参考</h2><ul><li>APPENDIX_BYTES</li></ul></section>'
+    head='<html><head><style>body{color:#123}</style></head><body><h1>回答</h1>'
+    core='<section class="trace-projection-evidence"><h2>证据索引</h2><p>正文证据</p></section>'
+    unrelated='<section class="aux"><h2>其他正文</h2><p>保留本段</p></section>'
+    tail='<script>window.keep=true</script></body></html>'
+    original=head+pointer+core+appendix+unrelated+tail
+    expected=head+core+unrelated+tail
+    wrapper=lambda document: '<iframe sandbox="" srcdoc="'+escape(document,quote=True)+'"></iframe>'
+    analysis=dict(html=wrapper(original),frame_comparisons=[
+        dict(answer_html=original),dict(answer_html=head+pointer+core+unrelated+tail),dict(answer_markdown='# 回答\n\n原始文字')])
+    report=dict(overview=dict(
+        operation_comparison=dict(rows=[dict(agent_analysis=analysis)]),
+        trace_frame_analysis=dict(groups=[dict(agent_analysis=analysis)])),
+        frame=dict(items=[],overview=dict(target_frame_count=0)),
+        report_layout=dict(pages=['frame'],has_baseline=False))
+    saved=deepcopy(report)
+    html=ReportRenderer().render(report)
+    payload=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S).group(1))
+    for section,rows in (('operation_comparison','rows'),('trace_frame_analysis','groups')):
+        embedded=payload['overview'][section][rows][0]['agent_analysis']
+        assert embedded['html']==wrapper(expected)
+        assert embedded['frame_comparisons']==[
+            dict(answer_html=expected),dict(answer_html=expected),dict(answer_markdown='# 回答\n\n原始文字')]
+    assert 'APPENDIX_BYTES' not in html and '阅读参考' not in html
+    assert report==saved
+
+
 def test_large_offline_report_sidecars_materialize_identical_complete_evidence():
     from pathlib import Path
     import re
