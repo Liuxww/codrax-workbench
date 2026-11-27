@@ -357,7 +357,8 @@ if(process.argv.includes('--chrome')){
             '</tr></tbody></table></details>'+
             '<details><summary>操作时长核对</summary><p>时长</p></details>'+
             '<details><summary>应用与操作事件核对</summary><p>事件</p></details>'+
-            '<details><summary>查看对照明细</summary><p>旧逐帧明细</p></details>'}};
+            '<details><summary>查看对照明细</summary><p>旧逐帧明细</p></details>'+
+            '<details><summary>系统资源与运行背景</summary><p>旧资源结论</p></details>'}};
       await page.addScriptTag({content:`const REPORT_DATA={report_layout:{has_baseline:true},
         overview:{operation_comparison:{rows:[${JSON.stringify(reportRow)}]}}};
         const ov=REPORT_DATA.overview;let operationSummaryReturn=null;
@@ -410,6 +411,9 @@ if(process.argv.includes('--chrome')){
       assert(revised.titles.includes('执行对照明细'));
       assert(!revised.titles.includes('操作时长核对'));
       assert(!revised.titles.includes('应用与操作事件核对'));
+      assert(!revised.titles.includes('查看对照明细'));
+      assert(!revised.titles.includes('系统资源与运行背景'));
+      assert(!revised.text.includes('旧资源结论'));
       assert(!revised.text.includes('启动条件待确认'));
       const drawer=page.frameLocator('#operationAnalysisAnswer');
       assert.equal(await drawer.locator('iframe').count(),0);
