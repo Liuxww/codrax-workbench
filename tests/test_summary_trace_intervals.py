@@ -91,6 +91,7 @@ def test_behavior_gap_keeps_same_operation_search_without_confirming_frame(tmp_p
     from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow
 
     plan=owner(tmp_path,count=1)
+    plan.rows['f0']['comparison']['matched']=False
     plan.operation['baseline_count']=0
     bounds={'s':(SECOND,2*SECOND),'b':(3*SECOND,4*SECOND)}
     observed=bounds if baseline_available else {'s':bounds['s']}
@@ -110,6 +111,77 @@ def test_behavior_gap_keeps_same_operation_search_without_confirming_frame(tmp_p
         expected.append(('baseline',3*SECOND,3_320_000_000))
     assert [(w['side'],w['export_start_ns'],w['export_end_ns']) for w in group['windows']]==expected
     assert not scoped.candidates
+
+
+@pytest.mark.parametrize('scenario',[None,'catalogue_gap','missing_execution','foreign_execution',
+    'application_mismatch','missing_window','uncovered_baseline'])
+def test_focused_search_without_paired_sources_preserves_saved_frame_pair(tmp_path,monkeypatch,scenario):
+    from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow
+
+    plan=owner(tmp_path)
+    plan.rows['f1']['comparison'].update(matched=False,codrax_context=context(baseline=None))
+    plan.candidates.pop('f1')
+    observed={'s':(SECOND,2*SECOND),'b':(3*SECOND,4*SECOND)}
+    decision=dict(execution_id='execution-A',reason='aligned_stage_unavailable',
+        observed_windows=observed,frame_refs={'target':['f0','f1']})
+    if scenario=='catalogue_gap':
+        decision.update(reason='operation_window_unavailable',missing_side='baseline')
+    elif scenario=='missing_execution':
+        decision.update(reason='missing_execution',missing_side='baseline')
+    elif scenario=='foreign_execution':
+        plan.sources['b']['test_case_execution_id']='other-execution'
+    elif scenario=='application_mismatch':
+        decision.update(reason='application_mismatch',source_ids={'target':['s'],'baseline':['b']})
+    elif scenario=='missing_window':
+        plan.rows['f0']['comparison']['codrax_context']['baseline']=None
+    elif scenario=='uncovered_baseline':
+        observed['b']=(3_500_000_000,4*SECOND)
+
+    scoped=limit_to_comparable_flow(plan,dict(stages=[],windows={},executions=[decision]),allow_operation_search=True)
+    scoped.use_native_matching(persist=False)
+    _,calls,_=stub_codrax(monkeypatch)
+    results=scoped.run(None,lambda:False)
+    by_frame={packet['frame']:packet for packet in calls}
+    assert set(by_frame)=={'f0','f1'}
+    assert by_frame['f1']['analysis_task']=='single_trace_interval_analysis'
+    assert results[1]['baseline_frames']==[]
+    if scenario not in (None,'catalogue_gap'):
+        assert by_frame['f0']['analysis_task']=='single_trace_interval_analysis'
+        assert results[0]['matching_review']['decision']=='insufficient'
+    else:
+        assert by_frame['f0']['analysis_task']=='trace_difference_analysis'
+        assert {clip['source_id']:(clip['start_ns'],clip['end_ns']) for clip in by_frame['f0']['clips']}==observed
+        assert results[0]['context_basis']=='paired_frame'
+        assert results[0]['matching_review']['decision']=='retain'
+        assert results[0]['baseline_frames'][0]['observation_id']=='b0'
+        assert not scoped.admitted_stages and scoped.operation['baseline_count']==0
+        old=dict(results[0],windows=results[0]['windows'][:1])
+        scoped.directory=tmp_path/'resume'
+        scoped.directory.mkdir()
+        scoped.restore_frame_reports({'f0':old,'f1':results[1]},cancelled=lambda:False)
+        assert set(scoped.completed_frames)=={'f1'}
+        scoped.restore_frame_reports({'f0':results[0]},cancelled=lambda:False)
+        assert set(scoped.completed_frames)=={'f0','f1'}
+
+
+def test_focused_target_inside_stage_retains_its_baseline_outside_stage(tmp_path):
+    from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow
+
+    plan=owner(tmp_path,count=1)
+    stages={'s':(SECOND,2*SECOND),'b':(3_600_000_000,4*SECOND)}
+    flow=dict(windows={sid:[span] for sid,span in stages.items()},
+        stages=[dict(windows=stages,execution_id='execution-A',index=0)],
+        executions=[dict(execution_id='execution-A',observed_windows={'s':stages['s'],'b':(3*SECOND,4*SECOND)},
+            frame_refs={'target':['f0']})])
+    scoped=limit_to_comparable_flow(plan,flow,allow_operation_search=True)
+    scoped.use_native_matching(persist=False)
+    selected,errors=groups(scoped)
+    assert not errors
+    group,=selected
+    assert group['basis']=='paired_frame' and not group.get('comparable_stage')
+    assert group['frame_ids']==['f0','b0']
+    assert group['windows'][1]['start_ns']==3*SECOND
+    assert scoped.admitted_stages==flow['stages'] and scoped.operation['baseline_count']==0
 
 
 def test_different_source_pairs_split_calls_instead_of_attaching_multiple_traces(tmp_path):

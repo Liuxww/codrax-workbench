@@ -333,8 +333,9 @@ def test_single_version_caps_summaries_and_keeps_all_statistics(tmp_path,monkeyp
 
 
 @pytest.mark.parametrize('resume',[False,True])
-@pytest.mark.parametrize('aligned,reference',[(False,False),(True,False),(False,True)])
-def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,monkeypatch,resume,aligned,reference):
+@pytest.mark.parametrize('aligned,reference,native_pair',[(False,False,False),(True,False,False),
+    (False,True,False),(False,False,True)])
+def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,monkeypatch,resume,aligned,reference,native_pair):
     from perfsage.vnext import operation_execution_flow
 
     monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'codrax-capacity'))
@@ -354,6 +355,13 @@ def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,mo
             trace_start_ns=0,trace_end_ns=1_000_000_000))
     for row in result['findings'].rows[:2]:
         row.update(start_ns=300_000_000,end_ns=350_000_000)
+    if native_pair:
+        target,baseline=result['findings'].rows[:2]
+        target['frame_card']['baseline']=dict(baseline)
+        target['frame_card']['baseline_match']=dict(matched=True,codrax_context=dict(schema='aligned-trace-context/1',
+            basis='paired_key_events',execution_id='execution',operation_key='Op0',**{
+                row['side']:dict(source_id=row['source_id'],thread_id=1,start_ns=250_000_000,end_ns=400_000_000,
+                    trace_start_ns=0,trace_end_ns=1_000_000_000) for row in (target,baseline)}))
     events=[]
     publications=[]
 
@@ -372,9 +380,10 @@ def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,mo
         if spans:
             executions.append(dict(execution_id='execution', status='unverified', reason='aligned_stage_unavailable',
                 source_ids=dict(target=['source-target'],baseline=['source-baseline']),
-                paired_sources=dict(target='source-target',baseline='source-baseline'),
                 observed_windows=spans, operation_windows=spans, counts=dict(target=4,baseline=1),
                 frame_refs=dict(target=['target-0'],baseline=['baseline-0'])))
+            if not native_pair:
+                executions[-1]['paired_sources']=dict(target='source-target',baseline='source-baseline')
         return dict(windows={},stages=[],executions=executions)
 
     def execution_flow(plan, *args, **kwargs):
@@ -436,7 +445,10 @@ def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,mo
     [frame]=first['agent_analysis']['frame_comparisons']
     assert frame['answer_markdown'].splitlines()[-1]=='原始区间调查'
     assert frame['context_basis']==('comparable_stage' if aligned else
-        'operation_reference' if reference else 'same_execution_operation')
+        'operation_reference' if reference else 'paired_frame' if native_pair else 'same_execution_operation')
+    if native_pair:
+        assert frame['matching_review']['decision']=='retain'
+        assert frame['baseline_frames'][0]['observation_id']=='baseline-0'
     assert 'agent_analysis' not in second
     if aligned:
         assert '共同阶段内的 layout' in output['overview']['agent_version_summary']['html']

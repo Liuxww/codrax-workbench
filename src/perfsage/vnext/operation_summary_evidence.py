@@ -45,6 +45,8 @@ def investigation_scope(record):
         return 'reference'
     if basis in ('comparable_stage', 'paired_key_events'):
         return 'comparable_stage'
+    if basis == 'paired_frame':
+        return basis
     if basis == 'same_execution_operation':
         return basis
     if basis == 'frame' and (record.get('matching_review') or {}).get('decision') == 'retain':

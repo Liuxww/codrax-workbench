@@ -609,7 +609,8 @@ class FramewisePlan:
             admitted_ranges=getattr(self,'admitted_ranges',None),
             admitted_stages=getattr(self,'admitted_stages',None),
             operation_search=getattr(self,'operation_search',None),
-            operation_reference_search=getattr(self,'operation_reference_search',None))
+            operation_reference_search=getattr(self,'operation_reference_search',None),
+            focused_native_pairs=getattr(self,'focused_native_pairs',frozenset()))
 
     def investigate_frame(self,identity,deadline,cancelled):
         """Compatibility entry for a caller explicitly investigating one frame."""
@@ -922,6 +923,14 @@ class FramewisePlan:
         progress=self.directory/'frame-progress.json'
         checked={}
         targets=set(self.dispatch_targets)
+        focused_pairs=getattr(self,'focused_native_pairs',())
+        def matches_focused_pair(identity,result):
+            if identity not in focused_pairs:return True
+            review=result.get('matching_review')
+            if review and (review['decision']!='retain' or review.get('candidate_observation_id')!=self.candidates[identity]):
+                return False
+            windows={window['source_id']:(window['start_ns'],window['end_ns']) for window in result.get('windows',())}
+            return windows==self.operation_search[identity]
         def available(frame):
             saved=frame.get('report') or {};expected=saved.get('html_sha256')
             if saved.get('html_path') and expected:
@@ -939,14 +948,16 @@ class FramewisePlan:
         for frame in (frame for batch in candidates for frame in batch):
             check_cancelled(cancelled)
             identity=frame['target_observation_id']
-            if identity in targets and identity not in self.completed_frames and available(frame):
+            if (identity in targets and identity not in self.completed_frames
+                    and matches_focused_pair(identity,frame) and available(frame)):
                 self.completed_frames[identity]=frame
         # The interval receipt commits before the frame progress snapshot.
         for marker in (self.directory/'intervals').glob('*/completed.json'):
             if targets<=self.completed_frames.keys():break
             check_cancelled(cancelled)
             shared=json.loads(marker.read_text('utf8'))
-            missing=[i for i in shared.get('investigation_target_ids',()) if i in targets and i not in self.completed_frames]
+            missing=[i for i in shared.get('investigation_target_ids',()) if i in targets and i not in self.completed_frames
+                     and matches_focused_pair(i,shared)]
             if missing and available(shared):
                 for identity in missing:self.completed_frames[identity]=self._frame_interval_result(identity,shared)
 
@@ -1012,12 +1023,14 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
         reused=getattr(plan,'reuse_operation',None)
         if plan.resume_investigation or not plan.matching_review_enabled:
             plan.use_native_matching(persist=not plan.resume_investigation)
+            focused_pairs=getattr(plan,'focused_native_pairs',())
             receipt=dict(matching_review_status='skipped_native',model_calls=0)
             frozen=plan.deterministic_frame_review
             if frozen is not None:
                 control_rows=frozen['control_rows']
                 plan.rows.update(control_rows)
-                plan.reviews.update(frozen['reviews'])
+                plan.reviews.update((identity,review) for identity,review in frozen['reviews'].items()
+                                    if identity not in focused_pairs)
                 plan.candidate_review_rows=frozen['rows']
             elif plan.resume_investigation:
                 matching=directory/'frame-matching-review.json'
@@ -1025,7 +1038,8 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
                     saved=json.loads(matching.read_text('utf8'))
                     if saved['input_sha256']==plan.input_sha256:
                         plan.reviews.update((r['target_observation_id'],r) for r in saved['reviews']
-                                            if r['target_observation_id'] in plan.reviews)
+                                            if r['target_observation_id'] in plan.reviews
+                                            and r['target_observation_id'] not in focused_pairs)
             if (not plan.resume_investigation and plan.candidate_review_enabled and settings and frozen is None
                     and not getattr(plan,'focused_investigation',False)):
                 from .operation_frame_review import review_operation_frames

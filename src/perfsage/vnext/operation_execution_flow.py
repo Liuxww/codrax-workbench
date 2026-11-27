@@ -4,7 +4,7 @@ from copy import copy
 
 from .local_tools import _source_matches
 from .summary_sources import map_summary_queries
-from .summary_trace_intervals import PADDING_NS, _bounds, _operation_bounds, _source_bounds
+from .summary_trace_intervals import PADDING_NS, SCHEMA, _bounds, _operation_bounds, _source_bounds, _window
 
 
 _SIDES = ('target', 'baseline')
@@ -680,6 +680,51 @@ def operation_trace_comparable(execution):
                for side in _SIDES)
 
 
+def _focused_native_windows(plan, frame, baseline, execution):
+    """Admit only the saved windows of a native frame pair in this execution."""
+    if baseline is None or execution.get('reason') in (
+            'missing_execution', 'application_mismatch', 'identical_capture',
+            'operation_occurrence_unmatched', 'trace_loss_observed'):
+        return None
+    match = frame.get('comparison') or {}
+    if not isinstance(match, dict) or not match.get('matched') or match.get('reference_only'):
+        return None
+    context = match.get('codrax_context', frame.get('codrax_context'))
+    if (not isinstance(context, dict) or context.get('schema') != SCHEMA or context.get('basis') not in (
+            'paired_key_events', 'same_execution_operation') or not context.get('baseline')
+            or context.get('baseline_frame_confirmed') is False):
+        return None
+    target_source, baseline_source = (plan.sources[row['source_id']] for row in (frame, baseline))
+    identity = target_source.get('test_case_execution_id')
+    if (not identity or identity != baseline_source.get('test_case_execution_id')
+            or str(identity) != str(execution['execution_id'])
+            or context.get('execution_id') not in (None, '', identity)
+            or target_source.get('test_case_name') != baseline_source.get('test_case_name')):
+        return None
+    if (paired := execution.get('paired_sources')) and (
+            paired.get('target'), paired.get('baseline')) != (frame['source_id'], baseline['source_id']):
+        return None
+    observed = execution.get('observed_windows', {})
+    gaps = execution.get('coverage_gaps', {})
+    windows = {}
+    for side, row, source in zip(_SIDES, (frame, baseline), (target_source, baseline_source)):
+        if (source.get('error') or source.get('status') in ('failed', 'unavailable')
+                or (source.get('trace_integrity') or {}).get('status') == 'loss_observed'):
+            return None
+        try:
+            window = _window(plan, context.get(side), side, row)
+        except ValueError:
+            return None
+        sid, start, end = window['source_id'], window['start_ns'], window['end_ns']
+        span = observed.get(sid)
+        if (not window['interval_complete'] or not start <= row['start_ns'] < row['end_ns'] <= end
+                or (span and not span[0] <= start < end <= span[1])
+                or gaps.get(side, {}).get(sid) == 'trace_loss_observed'):
+            return None
+        windows[sid] = (start, end)
+    return windows
+
+
 def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_reference_work=False):
     """Project a report-only plan onto the confirmed Trace ranges."""
     scoped = copy(plan)
@@ -781,6 +826,7 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
         scoped.reference_scopes = dict(scopes)
     if allow_operation_search and modern:
         scoped.operation_search = {}
+        scoped.focused_native_pairs = set()
         scoped.operation_reference_search = {}
         scoped.admitted_ranges = {sid:list(spans) for sid,spans in scoped.admitted_ranges.items()}
         for execution in flow['executions']:
@@ -799,12 +845,22 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
                     for sid, bounds in (gap.get('application_mismatch') or {}).get('windows', {}).items():
                         mismatches[sid].append(bounds)
             for identity in (execution.get('frame_refs') or {}).get('target', ()):
-                if identity in scoped.rows or identity in scoped.operation_search or identity not in plan.rows:
+                if identity in scoped.candidates or identity in scoped.operation_search or identity not in plan.rows:
                     continue
                 frame = plan.rows[identity]
                 sid = frame['source_id']
                 span = observed.get(sid)
                 if not span or not span[0]<=frame['start_ns']<frame['end_ns']<=span[1]:
+                    continue
+                candidate = plan.candidates.get(identity)
+                native = _focused_native_windows(plan, frame, plan.rows.get(candidate), execution)
+                if native and not any(lo < end and start < hi for source, (lo, hi) in native.items()
+                                      for start, end in mismatches[source]):
+                    scoped.operation_search[identity] = native
+                    scoped.focused_native_pairs.add(identity)
+                    scoped.candidates[identity] = candidate
+                    continue
+                if identity in scoped.rows:
                     continue
                 lo = max(span[0],frame['start_ns']-PADDING_NS)
                 hi = min(span[1],frame['end_ns']+PADDING_NS)
@@ -832,7 +888,11 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
             if scope is not None:
                 scoped.operation_reference_search[identity] = scope['windows']
         for identity, windows in (scoped.operation_search | scoped.operation_reference_search).items():
-            scoped.rows[identity] = dict(plan.rows[identity],baseline=None,difference_results=[])
+            if identity in scoped.focused_native_pairs:
+                candidate = scoped.candidates[identity]
+                scoped.rows.update({identity:plan.rows[identity],candidate:plan.rows[candidate]})
+            else:
+                scoped.rows[identity] = dict(plan.rows[identity],baseline=None,difference_results=[])
             for source, bounds in windows.items():
                 scoped.sources[source] = plan.sources[source]
                 ranges = scoped.admitted_ranges.setdefault(source,[])

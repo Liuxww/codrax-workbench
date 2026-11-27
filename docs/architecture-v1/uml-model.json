@@ -2893,6 +2893,7 @@
       "implementation": "vnext/summary_trace_intervals.py",
       "members": [
         "plan_interval_groups(TraceIntervalInputs, targets): groups and isolated errors",
+        "focused search preserves same-execution native matched frame windows outside admitted stages; paired-frame reports and resume receipts remain separate from operation stage statistics",
         "single actual frame, paired native key events, admitted behavior stage, saved reference windows or same-execution operation windows fully covering a retained frame pair; one attachment per side; +/-200ms intersect original source bounds",
         "operation_reference context basis remains reference-grade for summary and presentation",
         "operation windows for native frame catalogue are independent of attachment windows and frame review",

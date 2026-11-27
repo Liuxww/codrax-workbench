@@ -1,5 +1,5 @@
 """Plan Codrax materials from saved native ranges, without reading Trace facts."""
-from collections.abc import Mapping,Sequence
+from collections.abc import Mapping,Sequence,Set
 from dataclasses import dataclass
 
 from .contracts import stable_id
@@ -21,6 +21,7 @@ class IntervalInputs:
     admitted_stages: Sequence | None = None
     operation_search: Mapping | None = None
     operation_reference_search: Mapping | None = None
+    focused_native_pairs: Set = frozenset()
 
 
 def _bounds(start,end,label):
@@ -170,7 +171,8 @@ def plan_interval_groups(plan:IntervalInputs,targets):
             context=comparison['codrax_context'] if 'codrax_context' in comparison else row.get('codrax_context')
             reference = (getattr(plan,'operation_reference_search',None) or {}).get(identity)
             search = reference or (getattr(plan,'operation_search',None) or {}).get(identity)
-            if admitted is not None:
+            focused_pair = identity in getattr(plan,'focused_native_pairs',())
+            if admitted is not None and not focused_pair:
                 sid=row['source_id']
                 execution=plan.sources[sid]['test_case_execution_id']
                 context=dict(schema=SCHEMA,basis='paired_key_events',execution_id=execution,
@@ -261,7 +263,7 @@ def plan_interval_groups(plan:IntervalInputs,targets):
                     basis='frame'
                 controls=[]
             elif stages is not None and basis=='paired_key_events':
-                basis='comparable_stage'
+                basis='paired_frame' if focused_pair else 'comparable_stage'
             material_windows=[{key:value for key,value in window.items() if key!='thread_id'} for window in windows]
             key=stable_id('trace-interval-materials',dict(schema=SCHEMA,basis=basis,operation=plan.operation['operation_id'],
                 execution=native_execution or a.get('test_case_execution_id'),native_operation_key=(context or {}).get('operation_key'),

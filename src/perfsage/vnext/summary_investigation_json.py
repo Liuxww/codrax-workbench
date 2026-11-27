@@ -167,7 +167,7 @@ def refresh_investigation_html(evidence, field, batches, settings, check, *, com
         if measured_pair:
             baseline, current = value['baseline'], value['current']
             scope = ('共同阶段' if row.get('context_basis') in ('comparable_stage', 'paired_key_events')
-                     else '双侧样本参考')
+                     else '已匹配帧调查区间' if row.get('context_basis') == 'paired_frame' else '双侧样本参考')
             text = (f"{scope}内的 {value['metric']}，目标 {current['value']/1e6:.3f} ms，基线 {baseline['value']/1e6:.3f} ms，"
                     f"代表差值 {value['delta']/1e6:+.3f} ms，{row['sample_count']} 组测量，口径 {current['caliber']}，丢帧因果待核实。")
         else:
