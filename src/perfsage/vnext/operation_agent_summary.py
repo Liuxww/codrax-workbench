@@ -683,6 +683,31 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                 scoped=limit_to_comparable_flow(plan,flow) if flow is not None else plan
                 return operation, scoped, flow, directory, plan
 
+            startup_frames={}
+            startup_evidence={}
+            for finding in evidence.get(identity,{}).get('startup_frame_evidence',()):
+                if finding['reason']!='startup_frame_scan_unavailable':
+                    startup_evidence.setdefault(finding['source_id'],[]).append(finding)
+            if sources is not None:
+                frame_ids={}
+                for frame_id in plan.targets:
+                    row=plan.rows[frame_id]
+                    if row.get('metric_kind')!='jank':
+                        continue
+                    frame_ids[frame_id]=None
+                    match=row.get('comparison') or {}
+                    if match.get('matched') and not match.get('reference_only') and frame_id in plan.candidates:
+                        frame_ids[plan.candidates[frame_id]]=None
+                for frame_id in frame_ids:
+                    row=plan.rows[frame_id]
+                    if not (row.get('thread_id') and row.get('start_ns')):
+                        continue
+                    platform=row.get('frame_platform') or row.get('platform') or (row.get('scope') or {}).get('platform')
+                    startup_frames.setdefault(row['source_id'],[]).append(dict(
+                        observation_id=frame_id,thread_id=row['thread_id'],start_ns=row['start_ns'],
+                        platform={1:'aosp',2:'harmony'}.get(platform,platform or '')))
+            startup=dict(startup_frames=startup_frames,startup_evidence=startup_evidence) if startup_frames else {}
+
             def align(target, baseline, bounds, *, operation_boundaries):
                 try:
                     key=(identity,target,baseline,tuple(sorted(bounds.items())))
@@ -690,7 +715,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                         return first_pass_alignments.pop(key)
                     result=align_operation_events(sources, target, baseline, bounds, operation['app_name'], check,
                                                   behavior=True, operation_boundaries=operation_boundaries,
-                                                  landmarks_without_store=lightweight)
+                                                  landmarks_without_store=lightweight, **startup)
                     if lightweight and result and result['schema']=='native-operation-behavior-comparison/1':
                         first_pass_alignments[key]=result
                     return result
@@ -702,14 +727,14 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                                   identity, target, baseline)
                     return None
 
-            def collect(bounds, *, operation_boundaries):
+            def collect(bounds, *, operation_boundaries=None):
                 observations=[]
                 for sid, span in bounds.items():
                     check()
                     try:
                         capture=collect_operation_captures(sources,{sid:span},operation['app_name'],
                             lambda:(check() or False),operation_boundaries=operation_boundaries,
-                            landmarks_without_store=lightweight)
+                            landmarks_without_store=lightweight, **startup)
                     except native_unit.NativeUnitCancelled:raise
                     except (OSError, RuntimeError, ValueError):
                         check()
@@ -750,6 +775,15 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                                         **({'review_applications':review_applications}
                                            if application_settings and identity in application_operations else {}))
                   if operation.get('has_baseline',True) else None)
+            for sid, frames in startup_frames.items():
+                if sid not in startup_evidence:
+                    stamps=[frame['start_ns'] for frame in frames]
+                    collect({sid:(min(stamps),max(stamps)+1)})
+            if startup_frames:
+                evidence.setdefault(identity,{})['startup_frame_evidence']=[
+                    frame for sid, frames in startup_frames.items() for frame in startup_evidence.get(sid, [
+                        dict(frame,source_id=sid,side=plan.sources[sid]['side'],state='unknown',
+                             reason='startup_frame_scan_unavailable') for frame in frames])]
             if flow is not None:
                 plan.case_operation_coverage=flow.get('case_operation_coverage')
             report=assemble_framewise(directory,dict(answer={},display_answer={}),{},[],plan,True,None,'','')
@@ -762,7 +796,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                         part.get('reason')=='operation_behavior_followup_pending'
                         for row in flow['executions'] for part in (row, *row.get('fragment_comparisons', ()))):
                     flow['behavior_followup_pending']=True
-                evidence[identity]=dict(execution_flow=flow)
+                evidence.setdefault(identity,{})['execution_flow']=flow
                 if behavior_only:
                     summary_facts[identity]=dict(operation=operation,coverage=report['comparison_coverage'],
                                                  execution_flow=flow)

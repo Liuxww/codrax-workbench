@@ -324,20 +324,24 @@ Value resolve(const Store& store,const Index& index,const Value& row,const Array
         {"duration_ns",end-start},{"causal_claim",false},{"changes_legacy_measurements",false}};
 }
 }
-Value harmony_operation_startup_state(const facts::Store& store,I tid,I start,I end,const ControlView& control) {
+Value harmony_operation_startup_state(const facts::Store& store,I tid,I start,I end,const ControlView& control,
+    bool frame_prefix) {
     using facts::Object;
     const facts::Function* launch=nullptr;
     const facts::Function* activation=nullptr;
     bool observed_on_start=false;
     const auto& rows=store.function_rows(tid);
-    auto cursor=std::lower_bound(rows.begin(),rows.end(),start,[](const auto& row,I point){return row.start<point;});
+    const auto frame_birth=frame_prefix?incarnation_birth(store,tid,end,end):std::optional<I>{};
+    const I lookup_start=frame_prefix?frame_birth.value_or(store.first):start;
+    auto cursor=std::lower_bound(rows.begin(),rows.end(),lookup_start,[](const auto& row,I point){return row.start<point;});
     for(;cursor!=rows.end()&&cursor->start<end;++cursor) {
         check(control);
         if(!cursor->closed||cursor->asynchronous||cursor->end>end)continue;
         const bool on_start=cursor->name.find("JsUIAbility::OnStart")!=std::string::npos;
         const bool foreground=cursor->name.find("JsUIAbility::OnForeground")!=std::string::npos;
         if(kind(cursor->name)==application&&!launch)launch=&*cursor;
-        if((on_start||foreground)&&!activation)activation=&*cursor;
+        if((on_start||foreground)&&(!frame_prefix||on_start||cursor->start>=start||launch)&&!activation)
+            activation=&*cursor;
         observed_on_start=observed_on_start||on_start;
     }
     Value result=Object{{"state","unknown"},{"reason","harmony_startup_lifecycle_unobserved"},
@@ -346,13 +350,14 @@ Value harmony_operation_startup_state(const facts::Store& store,I tid,I start,I 
     result["activation_marker"]=activation->name;
     result["activation_ns"]=activation->start;
     result["activation_source_line"]=activation->line;
-    const auto birth=incarnation_birth(store,tid,launch?launch->start:activation->start,activation->start);
+    const auto birth=frame_prefix?frame_birth:
+        incarnation_birth(store,tid,launch?launch->start:activation->start,activation->start);
     if(!birth) {
         result["reason"]="harmony_process_incarnation_unverified";
         return result;
     }
     result["process_start_ns"]=*birth;
-    if(launch&&launch->start<=activation->start&&*birth>=start) {
+    if(launch&&launch->start<=activation->start&&*birth>=lookup_start) {
         result["state"]="cold";result["reason"]="harmony_new_process_with_application_launch";
         result["application_launch_ns"]=launch->start;
         result["application_launch_source_line"]=launch->line;

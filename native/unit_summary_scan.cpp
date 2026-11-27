@@ -1,6 +1,7 @@
 #include "unit_summary_scan.h"
 #include "unit_frame_experience.h"
 #include "unit_frame_matching.h"
+#include "unit_harmony_startup_phases.h"
 #include "unit_content_paths.h"
 #include "unit_lifecycle_facts.h"
 #include "unit_operation_resources.h"
@@ -1276,6 +1277,55 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         if(platform.empty())platform=policy.at("frame_platform").text();
         auto result=behavior?operation_analysis::operation_behavior(store,platform,start,end,control):
             operation_analysis::operation_landmarks(store,application,start,end);
+        if(const auto* frames=std::get_if<Array>(&request.at("startup_frames").data)) {
+            Array evidence;
+            for(const auto& frame:*frames) {
+                check();
+                const auto stamp=frame.at("start_ns").integer(),thread=frame.at("thread_id").integer();
+                if(thread<=0||stamp<=0||frame.at("observation_id").text().empty())
+                    throw std::invalid_argument("startup frame requires observation_id, thread_id and start_ns");
+                const auto frame_platform=frame.at("platform").text();
+                bool harmony=frame_platform=="harmony"||frame_platform=="openharmony"||
+                    (frame_platform.empty()&&(platform=="harmony"||platform=="openharmony"));
+                Value finding=Object{{"state","unknown"},{"reason","startup_frame_outside_trace"}};
+                if(stamp>=store.first&&stamp<=store.last) {
+                    const auto& calls=store.function_rows(thread);
+                    auto at=std::lower_bound(calls.begin(),calls.end(),stamp,
+                        [](const auto& row,I time){return row.start<time;});
+                    if(frame_platform.empty())for(auto call=at;call!=calls.end()&&call->start==stamp;++call) {
+                        const std::string_view name=call->name;
+                        if(name.rfind("H:ReceiveVsync",0)==0||name.rfind("ReceiveVsync",0)==0||
+                           name.rfind("H:OnVsyncEvent",0)==0||name.rfind("OnVsyncEvent",0)==0) {
+                            harmony=true;break;
+                        }
+                        if(name.rfind("Choreographer#doFrame",0)==0||name.rfind("Choreographer::doFrame",0)==0) {
+                            harmony=false;break;
+                        }
+                    }
+                    if(harmony) {
+                        finding=harmony_operation_startup_state(store,thread,start,stamp,control,true);
+                    } else {
+                        finding=Object{{"state","unknown"},{"reason","bind_application_not_observed"},
+                            {"basis","trace_header_thread_bind_application"}};
+                        while(at!=calls.begin()) {
+                            check();
+                            const auto& call=*--at;
+                            if(call.name!="bindApplication"||call.asynchronous)continue;
+                            finding["state"]="cold_marker_observed";
+                            finding["marker_ns"]=call.start;
+                            finding["marker_source_line"]=call.line;
+                            finding["reason"]="bind_application_before_frame";
+                            break;
+                        }
+                    }
+                }
+                finding["observation_id"]=frame.at("observation_id");
+                finding["thread_id"]=thread;
+                finding["start_ns"]=stamp;
+                evidence.push_back(std::move(finding));
+            }
+            result["startup_frame_evidence"]=std::move(evidence);
+        }
         result["trace_integrity"]=store.metadata.at("trace_integrity");
         return result;
     }

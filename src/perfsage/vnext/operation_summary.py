@@ -15,7 +15,7 @@ from .operation_summary_evidence import EVIDENCE_GUIDE, EVIDENCE_SCHEMA, investi
 from .summary_llm import INPUT_BYTES, model_identity
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/10'
+POLICY = 'operation-summary-revisions/11'
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
 _FRAME_CONTEXT = re.compile(
     r'(?:^|[.#:])(?:doFrame|DrawFrames|ReceiveVsync|RecieveVsync|OnVsyncEvent)(?=$|[\s(:])', re.I)
@@ -58,6 +58,15 @@ frame_context 同样只作为背景。DrawFrames、doFrame、ReceiveVsync 等顶
 operation_reference 和 original_traces 只支持参考级观察。已有窗口或阶段的对照也不能自动升级为严格帧对。
 “操作级可比 N 次”统计的是双侧均有 Trace 覆盖的同次操作，和丢帧数量、已调查帧数、严格帧对数量分别陈述。
 有 startup_state 证据时，确认冷热不同才写启动条件差异，说明已确认的两侧状态，不能直接归为性能根因。
+startup_frame_evidence 是第二步按 Trace 记录头线程 ID 核查的帧前启动证据。总述分别说明已覆盖的目标和基线帧的发现。
+cold_marker_observed 表示安卓或卓易通客体的对应线程在帧前有 bindApplication，只能证明看到了冷启动点位。
+鸿蒙 cold 和 hot 分别表示同一进程实例内发现新进程启动或已有进程前台激活证据。unknown 表示未判定。
+两侧都有帧前点位时直接说两侧都观察到点位，不沿用操作窗口内未判定来否定这个发现，也不推定整段操作的启动状态。
+两侧观测到同种点位不表示启动条件一致，也不足以排除启动分叉。
+未检出启动点位不能推定热启动。总述只写两侧的帧前启动判断，无需逐侧重报核查帧数。
+把 startup_frame_evidence 放在 overview_refs。帧前启动点位及覆盖只用于交代背景，不单列为正文结论。
+每项正文的首条引用必须在 allowed_claims 中列出该项 claim。没有合适的首条引用就不写该条。
+带单位的数值保持证据中的精度和正负号，正文中的每个数值都要能从本条引用直接读到。
 无法判定时，按各侧 reason 说明缺少的证据，只作为结论的范围说明。两侧均未知不能写成一致或不同。
 执行对照和应用行为会限制解读时，在相关条目说明第一步确认了什么范围、第二步确认了什么行为或阶段。
 若第二步证实应用行为或启动条件有分叉，写明分叉点；只有覆盖或行为缺口时，简短说明边界。
@@ -68,13 +77,14 @@ preanalysis_root 是对已保存帧的原生根因统计。帧数是同类根因
 已经测到具体环节更慢时，直接指出慢在哪。双侧阶段差和有实测量级的单侧机制分别归纳。
 多条同类单侧观察写成一条，只选代表性数值，说明是否有基线同口径测量或因果证据。
 不写“帧级因果未证实”之类的固定标签。只有会影响本条解读时才用具体措辞说明缺少什么，并且只写一次。
-双侧测量必须直接写出 metric 对应的环节，包含该名称。caliber 只说明怎么量，
-不能用“完整同步区间”等口径描述替代具体指标。不要在正文显示内部 ID、字段名或布尔值。
+双侧测量必须直接写出 metric 对应的环节，包含该名称。如果 metric 是英文函数名，在中文说明后附上原文。
+caliber 只说明怎么量，不能用“完整同步区间”等口径描述替代具体指标。不要在正文显示内部 ID、字段名或布尔值。
 调查已结束时，以 first_summary 为首版结论，结合首版事实与可用的调查证据更新。
 保留首版仍被证据支持的独立发现，深查未覆盖的发现继续按原口径说明；合并同一问题的新增证据，
 只有新证据推翻或收窄原判断时才修正。不要用深查发现替换整份首版结论。
 失败、无结构化结果和省略的证据只说明调查覆盖。全部无结构化结果时，保留有依据的首版结论。
 只返回 JSON，例如 {"overview":"一句总述","overview_refs":["F1"],"items":[{"text":"一句结论","claim":"measurement","refs":["F2"]}]}。
+items 的每个元素只允许 text、claim、refs 三个字段。first_summary.items 是输入中的旧版文字，输出仍使用上述对象格式。
 总述和每条正文都必须引用实际用到的证据。证据 id 仅放在引用数组，正文不显示 id。"""
 
 _STYLE_EXAMPLES = """
@@ -203,8 +213,10 @@ def _validate(answer, facts, *, version=False):
                 len(set(refs)) != len(refs)):
             raise ValueError('invalid operation summary evidence reference')
         bound = [facts[ref] for ref in refs]
-        if not _quantities(text) <= _quantities(json.dumps(bound, ensure_ascii=False)):
-            raise ValueError('operation summary contains an unbound quantity')
+        if missing := _quantities(text) - _quantities(json.dumps(bound, ensure_ascii=False)):
+            quantities = ', '.join(f'{amount} {unit}' for amount,unit in sorted(missing))
+            raise ValueError(f'operation summary contains an unbound quantity ({quantities}) in refs {refs}. '
+                             'Use exact evidence values, add the reference containing the value, or omit it.')
         finding = dict(text=text.strip(), refs=refs)
         if any('frame_cause_confirmed' in fact for fact in bound):
             confirmed = all(fact.get('frame_cause_confirmed') for fact in bound)
@@ -217,6 +229,8 @@ def _validate(answer, facts, *, version=False):
     if ('execution_coverage' in kinds and kinds & {'application_behavior', 'startup_state'}
             and not ('execution_coverage' in overview_kinds and overview_kinds & {'application_behavior', 'startup_state'})):
         raise ValueError('overview must cite both execution and application behavior evidence')
+    if 'startup_frame_evidence' in kinds and 'startup_frame_evidence' not in overview_kinds:
+        raise ValueError('overview must cite frame-prefix startup evidence for both available sides')
     if version and len({fact['operation'] for fact in facts.values()}) > 1:
         if len({facts[ref]['operation'] for ref in overview['refs']}) < 2:
             raise ValueError('version overview must cite evidence from at least two operations')
@@ -225,7 +239,8 @@ def _validate(answer, facts, *, version=False):
     items, topics = [], set()
     for item in answer['items']:
         if not isinstance(item, dict) or set(item) != {'text', 'claim', 'refs'}:
-            raise ValueError('invalid operation summary item')
+            raise ValueError('invalid operation summary item. Each item must be an object with only text, claim, and refs; '
+                             'first_summary.items contains input prose, not the output format.')
         finding = entry(item['text'], item['refs'], 190)
         if len(finding['refs']) > 5:
             raise ValueError('keep each item focused: cite one primary evidence and at most four supporting facts')
@@ -233,9 +248,12 @@ def _validate(answer, facts, *, version=False):
         if primary.get('kind') == 'frame_context':
             raise ValueError('operation summary uses top-level frame timing as a finding')
         if not _claim_supported(item['claim'], primary):
-            raise ValueError('operation summary claim is not supported by its first evidence reference')
+            raise ValueError(f"claim {item['claim']!r} is not supported by its first ref of kind {primary.get('kind')!r}. "
+                             "Use measurement for a measurement, mechanism for root or preanalysis_root, "
+                             "frame_cause for a confirmed root, and behavior for a verified behavior difference.")
         if item['claim'] == 'measurement' and (metric := primary.get('metric')) and metric.casefold() not in finding['text'].casefold():
-            raise ValueError('a measurement finding must name its measured metric (metric), not its caliber')
+            raise ValueError(f'a measurement finding must name its measured metric (metric), not its caliber. '
+                             f'Include {metric!r} verbatim for {finding["refs"][0]}.')
         if topic := primary.get('topic'):
             if topic in topics:
                 raise ValueError('merge findings with the same primary topic into one focused item')
@@ -301,8 +319,10 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     from .operation_execution_flow import operation_trace_comparable
     from .operation_behavior_report import render_behavior, stage_interval_label
 
-    saved = [dict(kind='preanalysis', observation=text) for text in _saved_facts(evidence['summary_html'])]
+    roots = list(_preanalysis_roots(row))
     executions = (evidence.get('execution_flow') or {}).get('executions') or ()
+    saved = [] if roots and executions else [
+        dict(kind='preanalysis', observation=text) for text in _saved_facts(evidence['summary_html'])]
     if executions:
         durations, deltas = [], []
         for execution in executions:
@@ -330,7 +350,14 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         saved[:0] = [execution_fact, dict(kind='application_behavior', step=2, common_stages=list(stages),
             differences=_saved_facts(''.join(behavior)),
             complete_executions=sum(bool(execution.get('event_scope_complete')) for execution in executions))]
-    if startup := row.get('startup_state_comparison'):
+    if frame_startup := evidence.get('startup_frame_evidence'):
+        sides = ('target', 'baseline') if has_baseline else ('target',)
+        saved.insert(0, dict(kind='startup_frame_evidence', step=2,
+            sides={side:dict(states={state:f'{count} 帧' for state,count in
+                                      Counter(item['state'] for item in frame_startup if item['side']==side).items()},
+                            reasons=dict(Counter(item['reason'] for item in frame_startup if item['side']==side)))
+                   for side in sides}))
+    elif startup := row.get('startup_state_comparison'):
         saved.insert(0, dict(kind='startup_state', step=2, status=startup.get('status'), counts=startup.get('counts'),
             executions=[dict(side=item['side'], state=item['state'],
                              reason=_STARTUP_LIMITS.get(item.get('reason'), item.get('reason')))
@@ -340,13 +367,15 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         if type(row.get(key)) is int]
     if counts:
         saved.insert(0, dict(kind='preanalysis', observation='原始已保存丢帧计数：'+'，'.join(counts)))
-    saved.extend(_preanalysis_roots(row))
+    saved.extend(roots)
     deep, coverage = _investigation_facts(investigation, check) if investigation is not None else ([], {})
     saved_facts = _bounded_facts(saved, INPUT_BYTES//5)
     priority = {'measurement': 0, 'root': 1, 'frame_context': 3}
     deep.sort(key=lambda fact: (priority[fact['kind']], not fact['frame_cause_confirmed']))
     deep_facts = _bounded_facts(deep, INPUT_BYTES//2)
-    facts = {f'F{i}': fact for i, fact in enumerate(saved_facts + deep_facts, 1)}
+    facts = {f'F{i}': dict(fact, allowed_claims=[claim for claim in ('measurement','mechanism','frame_cause','behavior')
+                                              if _claim_supported(claim, fact)])
+             for i, fact in enumerate(saved_facts + deep_facts, 1)}
     payload = dict(schema=EVIDENCE_SCHEMA, scope='operation_comparison' if has_baseline else 'single_operation',
                    phase=phase, facts=facts, investigation=coverage,
                    omitted_facts=len(saved) + len(deep) - len(facts))

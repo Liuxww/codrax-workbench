@@ -196,7 +196,7 @@ def test_comparison_summary_passes_each_side_startup_evidence(monkeypatch):
         assert '双侧均有 Trace 覆盖的同次操作' in prompt
         assert evidence['facts']['F4'] == dict(kind='preanalysis_root', name='测量高负载',
             target=dict(affected='2 帧', recorded_impact='50.000 ms'),
-            baseline=dict(affected='1 帧', recorded_impact='10.000 ms'))
+            baseline=dict(affected='1 帧', recorded_impact='10.000 ms'), allowed_claims=['mechanism'])
         return validate(dict(overview='基线未取得操作起止点，尚不能确认两侧启动条件是否不同。',
                              overview_refs=['F2'], items=[]))
 

@@ -208,6 +208,13 @@ Python 运行编排统一复用 `codrax_runtime.invocation_timeout_seconds`，�
 点位在部分区间出现只证明部分可见。卓易通宿主和客体保留各自证据，未核实的宿客关联标为待核实。
 预分析、轻量统计和原有原生请求沿用原路径。
 
+第二步轻扫可在行为请求中附带 `startup_frames`，元素包含帧标识 `observation_id`、
+Trace 记录头 `thread_id`、`start_ns` 和应用帧平台 `platform`。同一份来源目录同时
+返回操作区间行为与 `startup_frame_evidence`，后者可以查到区间开始前的点位。
+安卓和卓易通客体用帧线程的 `bindApplication` 记录，命中只表示见到冷启动点位。
+鸿蒙使用同一帧线程进程实例的创建与应用生命周期。缺少点位时，按各侧保留原因；
+无启动点位不能直接判热。目标丢帧与严格匹配的基线帧分别计数，结果输入首版与修订版操作总结。
+
 `native-operation-evidence-comparison-request/1` 可接收两个 `operation_behavior` 回执。
 操作总结同时传入报告中的 `operation_application`。原生保留双侧全窗口观测用于核实实际应用及替换，
 在 `application_scope` 记录各侧被测应用的主线程归属和核实状态。按同层、已核实主线程及明确绑定的输入

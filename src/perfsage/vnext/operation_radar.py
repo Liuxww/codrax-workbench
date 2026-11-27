@@ -20,7 +20,8 @@ def _export_operation_window(inputs, source, output, start, end, *, bounded, can
 
 
 def collect_operation_captures(inputs, bounds, application, cancelled, *, operation_boundaries=None,
-                               landmarks_without_store=False, behavior=True):
+                               landmarks_without_store=False, behavior=True, startup_frames=None,
+                               startup_evidence=None):
     """Read one covered interval per source in its native Trace clock."""
     check = lambda: check_cancelled(cancelled)
     captures = []
@@ -30,11 +31,12 @@ def collect_operation_captures(inputs, bounds, application, cancelled, *, operat
         with inputs.borrow([identity], check) as sources, scratch_context as scratch:
             check()
             source = sources[identity]
+            scan_startup = startup_frames and identity in startup_frames and identity not in startup_evidence
             native_landmarks = source['format'] in ('text_ftrace', 'openharmony_sys')
             if landmarks_without_store and not native_landmarks:
                 return dict(schema='operation-event-alignment-gap/1', source_id=identity,
                             reason='operation_behavior_followup_pending')
-            if not shared and not landmarks_without_store and native_landmarks:
+            if not shared and not landmarks_without_store and native_landmarks and not scan_startup:
                 clip = Path(scratch) / (source['side'] + '.ftrace')
                 exported = _export_operation_window(inputs,source,clip,start,end,bounded=True,cancelled=cancelled)
                 if exported is None:
@@ -45,6 +47,8 @@ def collect_operation_captures(inputs, bounds, application, cancelled, *, operat
                 source = dict(source, path=str(clip), format='text_ftrace')
             request = dict(schema='native-summary-frame-scan-request/1', source=source,
                            configuration=inputs.configuration, start_ns=start, end_ns=end, thread_id=0)
+            if scan_startup:
+                request['startup_frames'] = startup_frames[identity]
             if behavior:
                 request['operation_behavior_only'] = True
             else:
@@ -60,6 +64,9 @@ def collect_operation_captures(inputs, bounds, application, cancelled, *, operat
             if result.get('schema') == 'native-operation-trace-gap/1':
                 return dict(schema='operation-event-alignment-gap/1',source_id=identity,reason=result['reason'])
             if behavior:
+                if 'startup_frame_evidence' in result:
+                    startup_evidence[identity] = [dict(frame, source_id=identity, side=source['side'])
+                                                  for frame in result.pop('startup_frame_evidence')]
                 captures.append(dict(result, source_id=identity, side=source['side']))
                 if operation_boundaries is not None:
                     captures[-1]['operation_boundaries'] = operation_boundaries[identity]
@@ -71,12 +78,14 @@ def collect_operation_captures(inputs, bounds, application, cancelled, *, operat
 
 
 def align_operation_events(inputs, target, baseline, bounds, application, check, *, behavior=False,
-                           operation_boundaries=None, landmarks_without_store=False):
+                           operation_boundaries=None, landmarks_without_store=False, startup_frames=None,
+                           startup_evidence=None):
     """Query only the operation's event landmarks on both sides."""
     cancelled = lambda: (check() or False)
     captures = collect_operation_captures(inputs, {sid:bounds[sid] for sid in (target,baseline)},
         application, cancelled, operation_boundaries=operation_boundaries,
-        landmarks_without_store=landmarks_without_store, behavior=behavior)
+        landmarks_without_store=landmarks_without_store, behavior=behavior,
+        **(dict(startup_frames=startup_frames,startup_evidence=startup_evidence) if startup_frames else {}))
     if not isinstance(captures,list):
         return captures
     if behavior:

@@ -14,6 +14,31 @@ from perfsage.vnext.summary_llm import render_saved_summary
 from test_native_parallel_1_sources_scopes import _config, _source
 
 
+@pytest.mark.parametrize('platform,bind,expected', [
+    ('aosp','main','cold_marker_observed'), ('guest','main','cold_marker_observed'),
+    ('guest','worker','unknown'), ('aosp','none','unknown'),
+    ('harmony','main','cold'), ('harmony','existing','hot'), ('harmony','none','unknown'),
+])
+@pytest.mark.parametrize('explicit_platform',[True,False])
+def test_operation_light_scan_frame_prefix(tmp_path, platform, bind, expected, explicit_platform):
+    _,manifest=run_startup(tmp_path, platform=platform, bind=bind)
+    source,=manifest['sources']
+    path=Path(source['path'])
+    # 卓易通的客体标记参数可以使用不同的 PID 命名空间。
+    if platform=='guest':
+        path.write_text(path.read_text().replace('B|100|bindApplication','B|7|bindApplication'))
+        source=dict(source,sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    result=native_unit.execute(dict(schema='native-summary-frame-scan-request/1',source=source,
+        configuration=manifest['config'],start_ns=250_000_000,end_ns=1_200_000_000,thread_id=0,
+        operation_behavior_only=True,operation_scoped_facts=True,
+        startup_frames=[dict(observation_id='frame',thread_id=100,start_ns=1_000_000_000,
+                             platform=platform if explicit_platform else '')]))
+    frame,=result['startup_frame_evidence']
+    assert frame['state']==expected
+    if expected=='cold_marker_observed':
+        assert frame['marker_ns']==100_000_000
+
+
 def run_startup(tmp_path, *, side='target', bind='main', windowed=True,
                 name='点击启动应用', normal=False, truncated=False, second=False, platform='aosp',final=False,
                 binary=False,bind_time=.1,duplicate_main=False,worker_frame=False):

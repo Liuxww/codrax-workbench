@@ -2689,6 +2689,7 @@
         "operation_landmarks_only: query ordered application lifecycle, navigation and input events inside a half-open operation window without building a frame directory",
         "operation landmark comparison returns observed event count differences and unambiguous shared anchors even without an admissible same-stage interval",
         "operation_behavior_only: extract actual application candidates, source-local lifecycle and high-level app events, observation phases, coverage and raw references without a catalogue application",
+        "startup_frames: same-pass frame-prefix startup evidence by Trace header thread ID, with separate target and strictly matched baseline findings",
         "operation_behavior: ordered event comparison yields divergent evidence, matched boundaries, measured durations and all confirmed half-open paired stages",
         "timing_segment?: summarize complete normal-frame count, median and P90 for aligned relative phase buckets without rescanning the clip",
         "operation_evidence?: exact-window scheduler totals and non-overlapping exclusive slice states from the same bounded clip",
