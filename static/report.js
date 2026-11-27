@@ -38,26 +38,88 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     .sort((a,b)=>String(a).localeCompare(String(b),"zh-CN"));
   const setOptions = (el, values, current, maxLabelLength=0, labelFor=null) => {
     if (!el) return;
-    el.innerHTML = '<option value="">全部</option>' + values.map(v => {
+    if (el.multiple && values.length === el.options.length &&
+        values.every((value,index)=>String(value)===el.options[index].value)) return;
+    el.innerHTML = (el.multiple?'':'<option value="">全部</option>') + values.map(v => {
       const text=labelFor?labelFor(v):v;
       const chars=Array.from(String(text));
       const label=maxLabelLength&&chars.length>maxLabelLength
         ? chars.slice(0,maxLabelLength-13).join('')+'…'+chars.slice(-12).join('') : text;
       return `<option value="${esc(v)}"${maxLabelLength?` title="${esc(text)}"`:''}>${esc(label)}</option>`;
     }).join("");
-    if (values.map(String).includes(String(current))) el.value = current;
-    if(maxLabelLength)el.title=el.value||'';
+    setFrameSelection(el,el.multiple?current:current.filter(value=>values.includes(value)));
+    if(maxLabelLength&&!el.multiple)el.title=el.value||'';
   };
+
+  function selectedFrameValues(select){
+    return select?.multiple ? Array.from(select.selectedOptions,option=>option.value)
+      : select?.value ? [select.value] : [];
+  }
+
+  function setFrameSelection(select,values){
+    if(!select.multiple){
+      select.value=values[0]||'';
+      return;
+    }
+    const selected=new Set(values);
+    for(const option of select.options)option.selected=selected.has(option.value);
+    syncFramePicker(select);
+  }
+
+  function renderFrameChoices(select){
+    const picker=select.closest('.frame-filter-picker');
+    const terms=picker.querySelector('input[type="search"]').value.toLowerCase().match(/\S+/g)||[];
+    const choices=Array.from(select.options,(option,index)=>{
+      const label=option.title||option.textContent;
+      const text=label.toLowerCase();
+      return terms.every(term=>text.includes(term))
+        ? `<label><input type="checkbox" data-option-index="${index}" ${option.selected?'checked':''}><span>${esc(label)}</span></label>`
+        : '';
+    }).join('');
+    picker.querySelector('.frame-filter-choices').innerHTML=choices||'<p role="status">没有匹配的选项</p>';
+  }
+
+  function syncFramePicker(select,redraw=true){
+    const picker=select.closest('.frame-filter-picker');
+    const summary=picker.querySelector('.frame-filter-selection');
+    const selected=select.selectedOptions;
+    const first=selected[0];
+    summary.textContent=selected.length>1?`已选 ${selected.length} 项`:first?(first.title||first.textContent):'全部';
+    picker.querySelector('[data-clear-filter]').disabled=!selected.length;
+    if(redraw&&picker.open)renderFrameChoices(select);
+  }
+
+  function bindFramePicker(select){
+    const picker=select.closest('.frame-filter-picker');
+    const search=picker.querySelector('input[type="search"]');
+    const notify=()=>select.dispatchEvent(new Event('change',{bubbles:true}));
+    search.addEventListener('input',()=>renderFrameChoices(select));
+    picker.addEventListener('toggle',()=>{if(picker.open)renderFrameChoices(select);});
+    picker.addEventListener('keydown',event=>{
+      if(event.key==='Escape'&&picker.open){
+        picker.open=false;
+        picker.querySelector('summary').focus();
+        event.preventDefault();
+      }
+    });
+    picker.querySelector('.frame-filter-choices').addEventListener('change',event=>{
+      select.options[event.target.dataset.optionIndex].selected=event.target.checked;
+      syncFramePicker(select,false);
+      notify();
+    });
+    picker.querySelector('[data-clear-filter]').addEventListener('click',()=>{
+      setFrameSelection(select,[]);
+      search.focus();
+      notify();
+    });
+  }
 
   function focusReportFrame(key,fromOperationSummary=false,card=null,side='target'){
     if(!key||!frs)return;
     switchFrameSide(side);
     // An evidence reference identifies one sample, independent of prior filters.
-    [fra,frc,fro,frr,frm,frb].filter(Boolean).forEach(input=>{input.value='';});
-    if(frr)delete frr.overviewFirstConclusionRoot;
     if(frEvidence)frEvidence.checked=false;
     if(frCodrax)frCodrax.checked=false;
-    cascadeFrame();
     focusedReportFrame=card;
     frs.value=key;
     showPage('frame',fromOperationSummary);
@@ -629,6 +691,12 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         frm=document.getElementById("frFilterMatchStatus"),frb=document.getElementById("frFilterBaselineStatus"),frs=document.getElementById("frSearch"),
         frsort=document.getElementById("frameSort"),frlist=document.getElementById("frameList"),
         frcount=document.getElementById("frameResultCount");
+  const frPickers=[fra,frc,fro,frr,frMechanism,frm,frb].filter(Boolean);
+  frPickers.filter(select=>select.multiple).forEach(bindFramePicker);
+  if(frPickers.some(select=>select.multiple))document.addEventListener('click',event=>{
+    const picker=document.querySelector('.frame-filter-picker[open]');
+    if(picker&&!picker.contains(event.target))picker.open=false;
+  });
   const frEvidence=document.getElementById('frTraceEvidenceOnly');
   const frCodrax=document.getElementById('frCodraxAnalysisOnly');
   const codraxCount=document.getElementById('frCodraxAnalysisCount');
@@ -647,7 +715,15 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const baseline=frameSide==='baseline';
     if(frSide)frSide.value=frameSide;
     items=baseline?(frame.baseline_items||[]):targetItems;
-    [fra,frc,fro,frr,frm,frb,frs,frMechanism].filter(Boolean).forEach(el=>{el.value='';});
+    for(const select of frPickers){
+      if(select.multiple){
+        const picker=select.closest('.frame-filter-picker');
+        picker.open=false;
+        picker.querySelector('input[type="search"]').value='';
+      }
+      setFrameSelection(select,[]);
+    }
+    if(frs)frs.value='';
     if(frr)delete frr.overviewFirstConclusionRoot;
     if(frsort)frsort.value=baseline?'target_duration_desc':(frame.overview?.comparison_enabled?'duration_diff_desc':'target_duration_desc');
     document.querySelectorAll('[data-target-frame-only]').forEach(el=>{el.hidden=baseline;el.disabled=baseline;});
@@ -669,14 +745,13 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
 
   function cascadeFrame(){
     if(!fra) return;
-    const a=fra.value,c=frc.value,o=fro.value,r=frr.value;
-    setOptions(fra,uniq(items.map(x=>x.app_name)),a);
-    let rows=items.filter(x=>!fra.value||x.app_name===fra.value);
-    setOptions(frc,uniq(rows.map(x=>x.test_scene_name)),c);
-    rows=rows.filter(x=>!frc.value||x.test_scene_name===frc.value);
-    setOptions(fro,uniq(rows.map(x=>x.atom_scene_operation)),o);
-    rows=rows.filter(x=>!fro.value||x.atom_scene_operation===fro.value);
-    setOptions(frr,uniq(rows.map(getFrameFirstConclusion)),r,40);
+    let rows=items;
+    for(const [select,key] of [[fra,'app_name'],[frc,'test_scene_name'],[fro,'atom_scene_operation']]){
+      setOptions(select,uniq(rows.map(row=>row[key])),selectedFrameValues(select));
+      const selected=new Set(selectedFrameValues(select));
+      if(selected.size)rows=rows.filter(row=>selected.has(row[key]));
+    }
+    setOptions(frr,uniq(rows.map(getFrameFirstConclusion)),selectedFrameValues(frr),40);
   }
   function durationDiff(i){
     if(!i.baseline_match?.matched||!i.baseline) return -Infinity;
@@ -1347,24 +1422,26 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     if(reset!==false){
       framePage=1;
       const q=(frs.value||"").trim().toLowerCase();
-      const mechanism=frMechanism?.value;
+      const [apps,cases,operations,mechanisms,matchStates,baselineStates]=[fra,frc,fro,frMechanism,frm,frb]
+        .map(select=>new Set(selectedFrameValues(select)));
+      const roots=new Set(selectedFrameValues(frr).map(causeClusterKey));
       const firstCauseOnly=document.getElementById('frFirstCauseOnly')?.checked;
       filteredFrames=items.filter(i=>{
         if(frEvidence?.checked&&!i.trace_evidence)return false;
         if(frCodrax?.checked&&!frameHasCodraxAnalysis(i))return false;
-        if(fra.value&&i.app_name!==fra.value)return false;
-        if(frc.value&&i.test_scene_name!==frc.value)return false;
-        if(fro.value&&i.atom_scene_operation!==fro.value)return false;
-        if(frr.value&&causeClusterKey(getFrameFirstConclusion(i))!==causeClusterKey(frr.value))return false;
-        if(mechanism&&![i.target,i.baseline].some(frame=>frame?.special_frame_tags?.some(tag=>tag.id===mechanism)))return false;
+        if(apps.size&&!apps.has(i.app_name))return false;
+        if(cases.size&&!cases.has(i.test_scene_name))return false;
+        if(operations.size&&!operations.has(i.atom_scene_operation))return false;
+        if(roots.size&&!roots.has(causeClusterKey(getFrameFirstConclusion(i))))return false;
+        if(mechanisms.size&&![i.target,i.baseline].some(frame=>frame?.special_frame_tags?.some(tag=>mechanisms.has(tag.id))))return false;
         const matched=i.baseline_match?.matched||i.baseline_match?.reference_only;
-        if(frm?.value==="matched"&&!matched)return false;
-        if(frm?.value==="unmatched"&&(matched||i.baseline_match?.not_applicable))return false;
-        if(frb?.value){
+        const matchState=matched?'matched':i.baseline_match?.not_applicable?null:'unmatched';
+        if(matchStates.size&&!matchStates.has(matchState))return false;
+        if(baselineStates.size){
           if(!matched)return false;
           const candidates=i.operation_frame_match?.candidates;
-          if(candidates?.length ? !candidates.every(candidate=>candidate.status===frb.value)
-            : i.baseline?.frame_status!==frb.value)return false;
+          if(candidates?.length ? !candidates.every(candidate=>baselineStates.has(candidate.status))
+            : !baselineStates.has(i.baseline?.frame_status))return false;
         }
         return focusedReportFrame ? i===focusedReportFrame : !q||getFrameSearchText(i,firstCauseOnly).includes(q);
       }).sort((a,b)=>compareReportFrames(a,b,frsort.value));
@@ -1396,7 +1473,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   if(frEvidence)frEvidence.addEventListener('change',renderFrames);
   if(frCodrax)frCodrax.addEventListener('change',renderFrames);
   if(frSide)frSide.addEventListener('change',()=>{switchFrameSide(frSide.value);renderFrames();});
-  setOptions(frMechanism,[...frameMechanismLabels.keys()],frMechanism?.value,0,frameMechanismLabel);
+  setOptions(frMechanism,[...frameMechanismLabels.keys()],selectedFrameValues(frMechanism),0,frameMechanismLabel);
+  if(frm?.multiple)setOptions(frm,['matched','unmatched'],[],0,state=>state==='matched'?'已匹配':'未匹配');
+  if(frb?.multiple)setOptions(frb,['jank','normal'],[],0,state=>state==='jank'?'基线丢帧':'基线未丢帧');
   cascadeFrame();frameUiReady=true;if(initial==='frame')renderFrames();
 
   function getIssueCopyText(i){
@@ -1648,11 +1727,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         switchFrameSide('target');
         // Overview issues describe the whole report, independent of the last
         // frame-page selection. Rebuild all cause choices before drilling down.
-        [fra,frc,fro,frr,frm,frb,frs].filter(Boolean).forEach(el=>{el.value="";});
-        if(frr)delete frr.overviewFirstConclusionRoot;
         if(frEvidence)frEvidence.checked=false;
         if(frCodrax)frCodrax.checked=false;
-        cascadeFrame();
         const frameTab=document.querySelector('[data-page-target="frame"]');
         if(frameTab)frameTab.click();
 
@@ -1660,7 +1736,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         if(rootSelect){
           const exists=[...rootSelect.options].some(o=>o.value===root);
           if(exists){
-            rootSelect.value=root;
+            setFrameSelection(rootSelect,[root]);
             rootSelect.dispatchEvent(new Event("change",{bubbles:true}));
           }else{
             const search=document.getElementById("frSearch");

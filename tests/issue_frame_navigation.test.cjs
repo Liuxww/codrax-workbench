@@ -5,7 +5,12 @@ const context={items:[
   {frame_key:key,app_name:'tieba',target:{function_name:'doFrame 42'}},
   {frame_key:'observation-other',app_name:'other',target:{function_name:'doFrame 42'}}
 ],framePage:9,FRAME_PAGE_SIZE:20,frameUiReady:true,operationSummaryReturn:null,
-switchFrameSide:side=>assert.equal(side,'target'),
+frMechanism:null,focusedReportFrame:null,
+switchFrameSide:side=>{
+  assert.equal(side,'target');
+  for(const field of ['fra','frc','fro','frr','frm','frb','frs'])context[field].value='';
+  delete context.frr.overviewFirstConclusionRoot;
+},
 frlist:{innerHTML:''},frcount:{textContent:''},frEvidence:{checked:true},frCodrax:{checked:true},
 frameCard:item=>item.frame_key,compareReportFrames:()=>0,bindTraceOpenButtons:()=>{},
 cascadeFrame:()=>{},getFrameRootCauses:()=>[],history:{replaceState:(_a,_b,hash)=>context.hash=hash},
@@ -15,7 +20,8 @@ context.frr.overviewFirstConclusionRoot='stale-filter';
 context.pages=[{id:'page-frame',classList:{toggle:(_name,active)=>context.frameActive=active}}];
 context.tabs=[{dataset:{pageTarget:'frame'},classList:{toggle:()=>{}}}];
 vm.createContext(context);
-for(const name of ['focusReportFrame','showPage','getFrameFirstConclusion','getFrameSearchText','renderFrames']){
+vm.runInContext(source.slice(source.indexOf('  const setOptions ='),source.indexOf('  // Page navigation')),context);
+for(const name of ['showPage','causeClusterKey','getFrameFirstConclusion','getFrameSearchText','renderFrames']){
   const fn=source.match(new RegExp('  function '+name+'\\([^]*?\\n  \\}'));
   assert(fn,name);vm.runInContext(fn[0],context);
 }

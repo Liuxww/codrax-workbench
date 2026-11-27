@@ -9,7 +9,12 @@ function select(){return {value:'',options:[],listeners:{},
 const context=Object.fromEntries(['fra','frc','fro','frr','frm','frb','frs','frsort'].map(name=>[name,select()]));
 let buttons=[];
 Object.assign(context,{items:report.frame.items,REPORT_DATA:report,framePage:1,FRAME_PAGE_SIZE:20,
-  switchFrameSide:side=>assert.equal(side,'target'),
+  frMechanism:null,frCodrax:null,focusedReportFrame:null,
+    switchFrameSide:side=>{
+      assert.equal(side,'target');
+      for(const field of ['fra','frc','fro','frr','frm','frb','frs'])context[field].value='';
+      context.cascadeFrame();
+    },
   frlist:{innerHTML:''},frcount:{textContent:''},frEvidence:{checked:false},esc:String,
   uniq:values=>[...new Set(values.filter(Boolean))],compareReportFrames:()=>0,
   frameCard:item=>item.frame_key,bindTraceOpenButtons:()=>{},Event:class{constructor(type){this.type=type;}},

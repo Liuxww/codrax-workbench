@@ -5,7 +5,7 @@ const long='VeryLongFunctionName'.repeat(30),other=long+'Other';
 const context={...Object.fromEntries(['fra','frc','fro','frr','frm','frb','frs','frsort'].map(key=>[key,select()])),
   items:[long,'IO wait',other].map((root,index)=>({frame_key:String(index),app_name:'app',
     target:{analysis_results:[{root_cause:root}]},baseline_match:{not_applicable:true}})),
-  REPORT_DATA:{},framePage:1,FRAME_PAGE_SIZE:20,frlist:{innerHTML:''},frcount:{},frEvidence:{checked:false},
+  frMechanism:null,frCodrax:null,focusedReportFrame:null,REPORT_DATA:{},framePage:1,FRAME_PAGE_SIZE:20,frlist:{innerHTML:''},frcount:{},frEvidence:{checked:false},
   document:{getElementById:()=>null},compareReportFrames:()=>0,frameCard:item=>item.frame_key,
   bindTraceOpenButtons:()=>{}};
 vm.createContext(context);

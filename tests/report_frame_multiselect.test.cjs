@@ -1,0 +1,130 @@
+// Exercise the shipped Jinja template and report script in Chromium.
+const assert=require('node:assert/strict');
+const {execFileSync}=require('node:child_process');
+const path=require('node:path');
+const {chromium}=require('playwright');
+
+const root=path.resolve(__dirname,'..');
+const longRoot='CPU '+'VeryLongFunctionName'.repeat(12)+' missed render deadline';
+const row=(name,app_name,test_scene_name,atom_scene_operation,cause,baseline_match,status,mechanism)=>({
+  frame_key:name,app_name,test_scene_name,atom_scene_operation,baseline_match,
+  target:{function_name:name,frame_duration_ms:40,analysis_results:[{root_cause:cause}],
+    special_frame_tags:mechanism?[{id:mechanism}]:[]},
+  baseline:status?{function_name:'baseline-'+name,frame_duration_ms:20,frame_status:status,analysis_results:[]}:null
+});
+const items=[
+  row('alpha-start','Alpha 客户端','首页','启动',longRoot,{matched:true},'normal','first_frame'),
+  row('beta-scroll','Beta 客户端','首页','滚动','IO wait',{reference_only:true},'jank','jit_compile'),
+  row('alpha-switch','Alpha 客户端','设置','切换','Scheduler wait',{matched:true},'normal'),
+  row('gamma-start','Gamma 客户端','设置','启动','CPU busy',{matched:false},null)
+];
+items[2].operation_frame_match={candidates:[{status:'normal'},{status:'jank'}]};
+const baseline=[row('baseline-saved','Baseline 客户端','回归','启动','Baseline CPU',{not_applicable:true})];
+
+function html(hasBaseline){
+  const payload={report_layout:{pages:['frame'],has_baseline:hasBaseline},overview:{},
+    frame:{items,baseline_items:baseline,baseline_items_available:true,
+      overview:{target_frame_count:4,matched_frame_count:2,reference_frame_count:1,comparison_enabled:hasBaseline}}};
+  return execFileSync(process.env.PERFSAGE_TEST_PYTHON||'python',['-B','-c',[
+    'import json,sys',
+    'from perfsage.reporting import ReportRenderer',
+    'sys.stdout.buffer.write(ReportRenderer().render(json.load(sys.stdin)).encode("utf-8"))'
+  ].join('\n')],{cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'src'),PYTHONUTF8:'1'},
+    input:JSON.stringify(payload),encoding:'utf8'});
+}
+
+async function main(){
+  const browser=await chromium.launch({headless:true,chromiumSandbox:true,
+    ...(process.env.PERFSAGE_TEST_CHROME?{executablePath:process.env.PERFSAGE_TEST_CHROME}:{channel:'chrome'})});
+  try{
+    const page=await browser.newPage({viewport:{width:1180,height:850}});
+    const count=async n=>assert.equal(await page.locator('#frameResultCount').textContent(),String(n));
+    const picker=id=>page.locator('.frame-filter-picker').filter({has:page.locator('#'+id)});
+    const selection=id=>page.locator('#'+id+'Selection').textContent();
+    const open=async id=>{
+      const control=picker(id);
+      await control.locator('summary').click();
+      return control;
+    };
+    const check=(control,name)=>control.getByRole('checkbox',{name,exact:true}).check();
+    const load=async comparison=>{
+      await page.goto('about:blank');
+      await page.setContent(html(comparison));
+      await page.locator('[data-page-target="frame"]').click();
+    };
+
+    await load(true);
+    await count(4);
+    const apps=await open('frFilterApplication');
+    const search=apps.getByRole('searchbox');
+    await search.fill('  aLP 客户  ');
+    await check(apps,'Alpha 客户端');
+    await count(2);
+    await search.fill('BET 客户');
+    assert.equal(await apps.getByRole('checkbox',{name:'Alpha 客户端'}).count(),0);
+    await count(2);
+    await check(apps,'Beta 客户端');
+    await count(3);
+    assert.equal(await selection('frFilterApplication'),'已选 2 项');
+    await search.fill('missing');
+    assert.match(await apps.getByRole('status').textContent(),/没有匹配的选项/);
+    await search.fill('');
+    for(const name of ['Alpha 客户端','Beta 客户端'])assert(await apps.getByRole('checkbox',{name}).isChecked());
+    await search.press('Escape');
+    assert.equal(await apps.evaluate(el=>el.open),false);
+    assert(await apps.locator('summary').evaluate(el=>document.activeElement===el));
+
+    const cases=await open('frFilterTestCase');
+    await check(cases,'首页');
+    await count(2);
+    const operations=await open('frFilterAtomicOperation');
+    assert.equal(await cases.evaluate(el=>el.open),false);
+    assert.equal(await operations.getByRole('checkbox',{name:'切换'}).count(),0);
+    await check(operations,'启动');
+    await count(1);
+
+    const roots=await open('frFilterRootCause');
+    await roots.getByRole('searchbox').fill('missed deadline CPU');
+    await check(roots,longRoot);
+    assert.equal(await selection('frFilterRootCause'),longRoot);
+    await roots.getByRole('button',{name:'清空根因筛选'}).click();
+    assert.equal(await selection('frFilterRootCause'),'全部');
+    await count(1);
+
+    await page.locator('#frViewSide').selectOption('baseline');
+    await count(1);
+    assert.equal(await selection('frFilterApplication'),'全部');
+    assert.equal(await apps.locator('input[type=search]').inputValue(),'');
+    assert.equal(await picker('frFilterMatchStatus').isVisible(),false);
+    await check(await open('frFilterApplication'),'Baseline 客户端');
+    await page.locator('#frViewSide').selectOption('target');
+    await count(4);
+
+    const matching=await open('frFilterMatchStatus');
+    await check(matching,'已匹配');
+    await count(3);
+    await check(matching,'未匹配');
+    await count(4);
+    const status=await open('frFilterBaselineStatus');
+    await check(status,'基线丢帧');
+    await count(1);
+    await check(status,'基线未丢帧');
+    await count(3);
+
+    await page.setViewportSize({width:390,height:844});
+    await load(false);
+    assert.equal(await picker('frFilterMatchStatus').count(),0);
+    const mechanisms=await open('frFilterMechanism');
+    await mechanisms.getByRole('searchbox').fill('首帧');
+    await check(mechanisms,'首帧');
+    await count(1);
+    assert(await mechanisms.locator('.frame-filter-menu').evaluate(el=>{
+      const rect=el.getBoundingClientRect();
+      return rect.left>=0&&rect.right<=innerWidth;
+    }));
+    console.log('Frame filters passed in Chromium: multi-select, fuzzy search, cascade, reset and narrow viewport');
+  }finally{
+    await browser.close();
+  }
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

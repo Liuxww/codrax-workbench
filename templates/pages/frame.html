@@ -1,3 +1,20 @@
+{% macro frame_filter(id, label, target_only=false) -%}
+<div class="frame-filter"{% if target_only %} data-target-frame-only{% endif %}>
+  <span class="frame-filter-label" id="{{ id }}Label">{{ label }}</span>
+  <details class="frame-filter-picker" name="frame-filters">
+    <summary aria-labelledby="{{ id }}Label {{ id }}Selection"><span id="{{ id }}Selection" class="frame-filter-selection">全部</span></summary>
+    <div class="frame-filter-menu">
+      <div class="frame-filter-tools">
+        <input type="search" aria-label="搜索{{ label }}选项" placeholder="搜索选项">
+        <button type="button" data-clear-filter aria-label="清空{{ label }}筛选" disabled>清空</button>
+      </div>
+      <div class="frame-filter-choices" role="group" aria-labelledby="{{ id }}Label"></div>
+    </div>
+    <select id="{{ id }}" multiple hidden></select>
+  </details>
+</div>
+{%- endmacro %}
+
 <section id="page-frame" class="report-page">
   <div class="page-heading">
     <div>
@@ -33,13 +50,15 @@
   <section class="panel filters-panel">
     <div class="filters frame-filters">
       {% if layout.has_baseline | default(true) %}<label><span>查看版本</span><select id="frViewSide"><option value="target">目标版本丢帧</option><option value="baseline">基线版本丢帧</option></select></label>{% endif %}
-      <label><span>应用</span><select id="frFilterApplication"></select></label>
-      <label><span>测试用例</span><select id="frFilterTestCase"></select></label>
-      <label><span>原子操作</span><select id="frFilterAtomicOperation"></select></label>
-      <label><span>根因</span><select id="frFilterRootCause"></select></label>
-      <label><span>特殊机制</span><select id="frFilterMechanism"></select></label>
-      {% if layout.has_baseline | default(true) %}<label data-target-frame-only><span>基线匹配状态</span><select id="frFilterMatchStatus"><option value="">全部</option><option value="matched">已匹配</option><option value="unmatched">未匹配</option></select></label>
-      <label data-target-frame-only><span>基线帧状态</span><select id="frFilterBaselineStatus"><option value="">全部</option><option value="jank">基线丢帧</option><option value="normal">基线未丢帧</option></select></label>{% endif %}
+      {{ frame_filter('frFilterApplication', '应用') }}
+      {{ frame_filter('frFilterTestCase', '测试用例') }}
+      {{ frame_filter('frFilterAtomicOperation', '原子操作') }}
+      {{ frame_filter('frFilterRootCause', '根因') }}
+      {{ frame_filter('frFilterMechanism', '特殊机制') }}
+      {% if layout.has_baseline | default(true) %}
+        {{ frame_filter('frFilterMatchStatus', '基线匹配状态', true) }}
+        {{ frame_filter('frFilterBaselineStatus', '基线帧状态', true) }}
+      {% endif %}
       <div class="frame-search-field">
         <label><span>搜索</span><input id="frSearch" type="search" placeholder="Frame ID / 应用 / 用例 / 原子操作 / 机制标签"></label>
         <label class="frame-first-cause-toggle" title="搜索仅匹配每帧第一套根因的名称和证据"><input id="frFirstCauseOnly" type="checkbox"> 只看首因</label>
