@@ -41,14 +41,33 @@ def test_frame_page_merges_operation_references(target,matched,reference,expecte
     if reference is not None:overview['reference_frame_count']=reference
     html=ReportRenderer().render(source)
     page=html.split('<section id="page-frame"',1)[1].split('id="frameList"',1)[0]
-    metric=page.split('成功匹配基线</div>',1)[1].split('</article>',1)[0]
+    metric=page.split('已匹配基线</div>',1)[1].split('</article>',1)[0]
     assert f'<div class="metric-value">{expected}</div>' in metric
     assert ratio in metric
-    assert '含同操作参考' in metric
+    assert '同操作参考' not in metric
     assert '<div class="metric-label">同操作参考</div>' not in page
     assert '<option value="reference">' not in page
     # Rendering combines display counts without changing saved matching facts.
     assert payload(html)['frame']['overview']==overview
+
+
+def test_frame_page_counts_reviewed_reference_as_matched(tmp_path):
+    source=data()
+    frame=source['frame']
+    frame['operation_matching_applied']=True
+    frame['items']=[
+        dict(card('matched'),baseline_match=dict(matched=True)),
+        dict(card('reference'),frame_count=2,baseline_match=dict(matched=False,reference_only=True)),
+        dict(card('unmatched'),baseline_match=dict(matched=False)),
+    ]
+    html=''.join(ReportRenderer().chunks(source,lazy_evidence=True,scratch_dir=tmp_path))
+    shown=payload(html)['frame']
+    assert shown['reviewed_match_counts']==dict(matched=3,unmatched=1)
+    assert shown['items'][1]['baseline_match']==dict(matched=False,reference_only=True)
+    page=html.split('<section id="page-frame"',1)[1].split('id="frameList"',1)[0]
+    matched=page.split('已匹配基线</div>',1)[1].split('</article>',1)[0]
+    assert '<div class="metric-value">3</div>' in matched
+    assert '75.0%' in matched
 
 
 @pytest.mark.parametrize('available',[False,True])

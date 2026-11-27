@@ -2,7 +2,7 @@
   <div class="page-heading">
     <div>
       <h1>帧分析</h1>
-      <p id="frameViewDescription">{% if layout.has_baseline | default(true) %}目标版本展示丢帧及匹配到的基线同义帧；可切换查看基线自身的丢帧根因。{% else %}展示当前数据中的丢帧及其 Trace 证据。{% endif %}</p>
+      <p id="frameViewDescription">{% if layout.has_baseline | default(true) %}目标版本展示丢帧及匹配到的基线帧；可切换查看基线自身的丢帧根因。{% else %}展示当前数据中的丢帧及其 Trace 证据。{% endif %}</p>
       <button id="frameReturnToOperationSummary" type="button" class="pager-btn" hidden>← 返回操作总结</button>
     </div>
   </div>
@@ -16,7 +16,7 @@
     {% if layout.has_baseline | default(true) %}<article class="metric-card" data-target-frame-only>
       <div class="metric-label">已匹配基线</div>
       {% set match_counts = report_data.frame.reviewed_match_counts | default({}) %}
-      {% set paired_count = match_counts.matched | default(report_data.frame.overview.matched_frame_count) %}
+      {% set paired_count = match_counts.matched | default(report_data.frame.overview.matched_frame_count + (report_data.frame.overview.reference_frame_count | default(0))) %}
       {% set unmatched_count = match_counts.unmatched | default(report_data.frame.overview.target_frame_count - paired_count) %}
       {% set target_count = paired_count + unmatched_count %}
       <div class="metric-value">{{ paired_count }}</div>

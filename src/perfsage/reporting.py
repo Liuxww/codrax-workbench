@@ -177,7 +177,7 @@ class ReportRenderer:
                 for position,item in enumerate(items):
                     if count_matching:
                         match = item.get('baseline_match') or {}
-                        if match.get('matched'):
+                        if match.get('matched') or match.get('reference_only'):
                             matched += item.get('frame_count',1)
                         elif not match.get('not_applicable'):
                             unmatched += item.get('frame_count',1)

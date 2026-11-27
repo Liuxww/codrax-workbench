@@ -661,7 +661,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const description=document.getElementById('frameViewDescription');
     if(description)description.textContent=baseline
       ?'展示已保存的基线丢帧自身根因及 Trace 证据，包含未与目标帧配对的记录。'
-      :'目标版本展示丢帧及匹配到的基线同义帧；未匹配时保留目标帧分析。';
+      :'目标版本展示丢帧及匹配到的基线帧；未匹配时保留目标帧分析。';
     if(evidenceCount)evidenceCount.textContent=items.filter(i=>i.trace_evidence).length;
     if(codraxCount)codraxCount.textContent=items.filter(frameHasCodraxAnalysis).length;
     cascadeFrame();
@@ -1176,9 +1176,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       groupPanel={...groupPanel,scheduler_threads:[{role:'main',available:true,thread_id:groupPanel.scheduler_range_thread_id,metrics}]};
     }
     const referenceOnly=i.baseline_match?.reference_only||i?.baseline?.correspondence_use==='reference_only';
-    const badge=singleDataset?"":referenceOnly
-      ? `<span class="status-badge status-matched">同操作参考</span>`
-      : matched
+    const badge=singleDataset?"":matched
       ? `<span class="status-badge status-matched">已匹配${candidates.length>1?' · 一对多':score!=null?` · ${(Number(score)*100).toFixed(1)}%`:""}</span>`
       : `<span class="status-badge status-unmatched">未匹配基线</span>`;
 
@@ -1223,10 +1221,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ? (i.conclusion_mode==='difference' && (i.difference_results||[]).length
             ? analysisResultList(i.difference_results,"差异分析",[],true)
               +(i.difference_investigation?.status==='partial'?`<p class="muted">已解释两帧差异中的 ${(i.difference_investigation.explained_ns/1e6).toFixed(2)} ms；剩余 ${(i.difference_investigation.unexplained_ns/1e6).toFixed(2)} ms 尚未解释。</p>`:'')
-            : (referenceOnly || i.difference_investigation?.status!=='baseline_jank_not_compared'
-              ? '<p class="muted">'+(referenceOnly
-                ? '仅提供同操作参考，未确认两帧对应关系；以下分别展示两帧自身的分析结论。'
-                : i.difference_investigation?.status==='no_regression'
+            : (!referenceOnly && i.difference_investigation?.status!=='baseline_jank_not_compared'
+              ? '<p class="muted">'+(i.difference_investigation?.status==='no_regression'
                 ? '目标帧时长不高于基线，未观察到帧时长劣化；以下分别展示两帧自身的分析结论。'
                 : i.difference_investigation?.status==='no_material_regression'
                   ? '两帧时长增量很小，以下分别展示两帧自身的分析结论。'
@@ -1361,10 +1357,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         if(fro.value&&i.atom_scene_operation!==fro.value)return false;
         if(frr.value&&causeClusterKey(getFrameFirstConclusion(i))!==causeClusterKey(frr.value))return false;
         if(mechanism&&![i.target,i.baseline].some(frame=>frame?.special_frame_tags?.some(tag=>tag.id===mechanism)))return false;
-        if(frm?.value==="matched"&&!i.baseline_match?.matched)return false;
-        if(frm?.value==="unmatched"&&(i.baseline_match?.matched||i.baseline_match?.not_applicable))return false;
+        const matched=i.baseline_match?.matched||i.baseline_match?.reference_only;
+        if(frm?.value==="matched"&&!matched)return false;
+        if(frm?.value==="unmatched"&&(matched||i.baseline_match?.not_applicable))return false;
         if(frb?.value){
-          if(!i.baseline_match?.matched)return false;
+          if(!matched)return false;
           const candidates=i.operation_frame_match?.candidates;
           if(candidates?.length ? !candidates.every(candidate=>candidate.status===frb.value)
             : i.baseline?.frame_status!==frb.value)return false;
