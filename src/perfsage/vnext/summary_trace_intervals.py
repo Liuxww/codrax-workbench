@@ -249,7 +249,12 @@ def plan_interval_groups(plan:IntervalInputs,targets):
                     raise ValueError('Trace comparison cannot cross test cases')
             anchors=[[window['start_ns'],window['end_ns']] for window in windows] if basis=='paired_key_events' else []
             operation_windows=_operation_catalogue_windows(plan,windows,(row,base),basis) if stages is None else None
-            if baseline is None or basis!='paired_key_events' and not (admitted is not None and search):
+            paired_operation=(basis=='same_execution_operation' and baseline is not None
+                and review['decision']=='retain' and len(controls)==1 and base is not None
+                and baseline['source_id']==base['source_id'] and all(w['interval_complete'] for w in windows)
+                and target['start_ns']<=row['start_ns']<row['end_ns']<=target['end_ns']
+                and baseline['start_ns']<=base['start_ns']<base['end_ns']<=baseline['end_ns'])
+            if baseline is None or not (basis=='paired_key_events' or paired_operation or admitted is not None and search):
                 windows=[_window(plan,dict(target,start_ns=row['start_ns'],end_ns=row['end_ns'],
                     thread_id=row['thread_id']),'target',row)]
                 if not reference:
@@ -270,7 +275,7 @@ def plan_interval_groups(plan:IntervalInputs,targets):
                 operation_id=stable_id('operation-observation',operation_windows)
                 group['operation_observation_id']=operation_id
                 if anchors:operation_segments.setdefault(operation_id,anchors)
-            if operation_windows and baseline is not None:
+            if operation_windows and baseline is not None and not paired_operation:
                 group['comparable_stage']=bool(native_identity or (
                     x and x==y and a.get('test_case_name') and a['test_case_name']==b.get('test_case_name')))
             if operation_windows and anchors:

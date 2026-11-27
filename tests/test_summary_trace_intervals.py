@@ -162,6 +162,7 @@ def test_single_trace_uses_actual_frames_without_aligned_or_operation_bounds(tmp
 
 def test_explicit_original_trace_pair_without_alignment_uses_target_frames(tmp_path):
     plan=owner(tmp_path)
+    plan.use_native_matching(persist=False)
     for source in plan.sources.values():source.pop('test_case_execution_id')
     for identity in plan.targets:
         value=plan.rows[identity]['comparison']['codrax_context'];value['basis']='original_traces'
@@ -169,6 +170,21 @@ def test_explicit_original_trace_pair_without_alignment_uses_target_frames(tmp_p
     selected,errors=groups(plan)
     assert not errors and len(selected)==2
     assert all(group['basis']=='frame' and len(group['windows'])==1 for group in selected)
+
+
+def test_same_operation_pair_requires_full_baseline_frame_in_saved_window(tmp_path):
+    plan=owner(tmp_path,count=1)
+    plan.use_native_matching(persist=False)
+    value=plan.rows['f0']['comparison']['codrax_context']
+    value['basis']='same_execution_operation'
+    value['baseline']['end_ns']=plan.rows['b0']['end_ns']-1
+
+    selected,errors=groups(plan)
+
+    group,=selected
+    assert not errors and group['basis']=='frame'
+    assert group['frame_ids']==['f0']
+    assert len(group['windows'])==1
 
 
 def test_original_trace_basis_cannot_claim_full_capture_for_partial_materials(tmp_path):
@@ -363,6 +379,55 @@ def test_shared_interval_calls_once_and_preserves_each_frame_mapping(tmp_path,mo
     assert not any('frame-comparison' in arg for arg in args)
     assert all(source['path'] not in args for source in plan.sources.values())
     assert {clip['source_id'] for clip in calls[0]['clips']}=={'s','b'}
+
+
+@pytest.mark.parametrize('platform',['harmony','guest','aosp'])
+@pytest.mark.parametrize('native_context',[True,False])
+def test_retained_frames_share_a_dual_operation_request_without_key_events(tmp_path,monkeypatch,platform,native_context):
+    from perfsage.native_trace_text import export_window
+
+    plan=owner(tmp_path)
+    bounds={'s':(500_000_000,5*SECOND),'b':(2_500_000_000,6*SECOND)}
+    for row in plan.rows.values():
+        row['frame_platform']=platform
+    for identity in plan.targets:
+        comparison=plan.rows[identity]['comparison']
+        if native_context:
+            value=comparison['codrax_context']
+            value.update(basis='same_execution_operation',execution_id='execution-A',operation_key='scroll')
+            for side in ('target','baseline'):
+                window=value[side]
+                window['start_ns'],window['end_ns']=bounds[window['source_id']]
+        else:
+            comparison.pop('codrax_context')
+    for sid,thread in [('s',10),('b',20)]:
+        events=[]
+        for index,row in enumerate(row for row in plan.rows.values() if row['source_id']==sid):
+            marker=(f'H:ReceiveVsync vsyncId:{41+index}' if platform=='harmony'
+                    else f'Choreographer#doFrame {41+index}')
+            events.extend(((row['start_ns'],f'B|{thread}|{marker}'),(row['end_ns'],'E')))
+        if platform=='harmony':
+            from test_sys_native_facts import capture
+            source=capture(tmp_path/f'{sid}.sys',[(stamp,'print',thread,dict(buf=text)) for stamp,text in events])
+            plan.sources[sid].update(path=str(source),format='openharmony_sys')
+        else:
+            Path(plan.sources[sid]['path']).write_text('# tracer: nop\n'+''.join(
+                f'app-{thread} [000] .... {stamp/SECOND:.9f}: tracing_mark_write: {text}\n'
+                for stamp,text in events),encoding='utf8')
+    plan.use_native_matching(persist=False)
+    _,calls,commands=stub_codrax(monkeypatch)
+    monkeypatch.setattr(module,'export_window',export_window)
+
+    frames=plan.run(None,lambda:False)
+
+    packet,=calls
+    assert packet['analysis_task']=='trace_difference_analysis' and packet['frames']==['f0','f1']
+    assert '--htrace' not in commands[0]
+    assert packet['question'].count('沿用已核验且完整覆盖的基线帧')==2
+    assert [(w['start_ns'],w['end_ns']) for w in packet['clips']]==list(bounds.values())
+    assert all(w['export_receipt']['complete'] and w['export_receipt']['event_count'] for w in packet['clips'])
+    assert all(frame['status']=='succeeded' and frame['context_basis']=='same_execution_operation' for frame in frames)
+    assert [frame['baseline_frames'][0]['observation_id'] for frame in frames]==['b0','b1']
 
 
 @pytest.mark.parametrize('paired',[False,True])
