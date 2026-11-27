@@ -29,6 +29,8 @@ SCHEMA = 'evidence-summary-agent/1'
 MODEL_CALLS = 10
 CORRECTION_ROUNDS = MODEL_RETRIES
 OUTPUT_TOKENS = 8000
+TRUNCATED_JSON_FEEDBACK = ('响应被截断，请重新输出精简、完整的 JSON，不续写残片。'
+                           '减少条目，保留必填字段和必要引用，缩短说明，不复制长证据。')
 TOOL_CALLS = 18
 TOOL_BYTES = 100000
 LOG = logging.getLogger(__name__)
@@ -387,12 +389,15 @@ async def request_operation_json(settings, prompt, evidence, check, *, max_token
     from perfsage.codrax_capacity import endpoint_slot
 
     messages = [SystemMessage(content=prompt), HumanMessage(content=_json(evidence))]
+    extra_body = {'max_tokens': max_tokens} if endpoint['model'].startswith('deepseek-') else {}
+    if endpoint.get('thinking'):
+        extra_body['thinking'] = {'type': endpoint['thinking']}
     with endpoint_slot(dict(capacity_key='llm:'+url+'|'+endpoint['model']), capacity, check):
         async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(request_seconds)) as client:
             model = ChatOpenAI(model=endpoint['model'], base_url=url[:-len('/chat/completions')],
                 api_key=key, timeout=request_seconds, max_retries=0, max_tokens=max_tokens, temperature=temperature,
                 http_async_client=client, model_kwargs={'response_format': {'type':'json_object'}},
-                **({'extra_body':{'thinking':{'type':endpoint['thinking']}}} if endpoint.get('thinking') else {}))
+                **({'extra_body':extra_body} if extra_body else {}))
             with tracing_context(enabled=False):
                 deadline = monotonic() + request_seconds
                 task = asyncio.create_task(model.ainvoke(messages))
@@ -423,12 +428,20 @@ async def request_operation_json(settings, prompt, evidence, check, *, max_token
 
 async def request_report_json(settings, prompt, evidence, check, *, max_tokens, capacity=5, temperature=None,
                               validate=None, repair_validation=False):
+    from openai import LengthFinishReasonError
+
     feedback = ''
 
     async def request():
         nonlocal feedback
-        response = await request_operation_json(settings, prompt + feedback, evidence, check, max_tokens=max_tokens,
-            capacity=capacity, temperature=temperature, request_seconds=MODEL_REQUEST_SECONDS)
+        try:
+            response = await request_operation_json(settings, prompt + feedback, evidence, check, max_tokens=max_tokens,
+                capacity=capacity, temperature=temperature, request_seconds=MODEL_REQUEST_SECONDS)
+        except LengthFinishReasonError as error:
+            if not repair_validation:
+                raise
+            feedback = '\n' + TRUNCATED_JSON_FEEDBACK + '只纠正最终 JSON。'
+            raise InvalidSummaryResponse(f'finish_reason=length, requested_max_output_tokens={max_tokens}') from error
         if response is None or validate is None:
             return response
         try:
@@ -445,11 +458,12 @@ async def request_report_json(settings, prompt, evidence, check, *, max_tokens, 
 async def run_agent(settings, evidence, packet, check, deadline, directory, investigations=None):
     import httpx
     from langchain.agents import create_agent
-    from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware, ToolCallLimitMiddleware, hook_config
+    from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware, ModelResponse, ToolCallLimitMiddleware, hook_config
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
     from langchain_core.tools import StructuredTool
     from langchain_openai import ChatOpenAI
     from langsmith import tracing_context
+    from openai import LengthFinishReasonError
 
     version = packet['analysis_task'] == 'version_investigation_summary'
     comparison_guide = ('\n\n' + OPERATION_COMPARISON_GUIDE.read_text('utf8')
@@ -744,6 +758,9 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
             finish_reason=message.response_metadata.get('finish_reason')
             candidate=None
             try:
+                if finish_reason in ('length','content_filter'):
+                    raise ValueError('summary model response incomplete: finish_reason='+finish_reason+
+                        '; requested_max_output_tokens='+str(OUTPUT_TOKENS))
                 if not message.tool_calls and _provider_control_text(message.text):
                     raise ValueError('provider_control_markup: received DSML text instead of structured tool_calls or final JSON; control text was not executed')
                 if cooperative and request_phase in ('screening','deep_selection'):
@@ -759,9 +776,6 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
                          '需深入调查，下一阶段选择保存帧和具体调查问题。' if screening and screening['needs_deep'] and not agent_attempted else
                          '现在基于已读事实与已回收调查输出最终总结JSON，保留未知，不再扩展事实读取。')+
                         _json(stage_result))])
-                if finish_reason in ('length','content_filter'):
-                    raise ValueError('summary model response incomplete: finish_reason='+finish_reason+
-                        '; requested_max_output_tokens='+str(OUTPUT_TOKENS))
                 if message.tool_calls:
                     return None
                 if cooperative and reviewing:
@@ -792,7 +806,7 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
                     synthesis_status='unavailable'
                     return None
             except (ValueError, TypeError, KeyError) as error:
-                validation_feedback=str(error)
+                validation_feedback=str(error)+('。'+TRUNCATED_JSON_FEEDBACK if finish_reason=='length' else '')
                 atomic_json(directory / 'rejected-answer.json', dict(error=str(error),
                     model_calls=state.get('run_model_call_count',0),finish_reason=finish_reason,
                     requested_max_output_tokens=OUTPUT_TOKENS,
@@ -806,9 +820,8 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
                 repair_reads=(finish_reason=='length' and not evidence.known) or any(
                     text in str(error) for text in ('fully read','must investigate','unavailable fact'))
                 return dict(jump_to='model', messages=[HumanMessage(content=
-                    '结构/引用校验失败：' + str(error) +
-                    ('。响应被截断，请重新输出精简、完整的JSON，不续写残片；减少issues和patterns数量，'
-                     '保留必填字段和必要引用，缩短说明，不复制长证据。若仍需补读，每轮只请求一个必要工具。' if finish_reason=='length' else '')+
+                    '结构/引用校验失败：' + validation_feedback +
+                    ('若仍需补读，每轮只请求一个必要工具。' if finish_reason=='length' and repair_reads else '')+
                     ('。可在原工具预算内定位并完整补读缺失证据，不重新轻查Trace。' if repair_reads else
                      '。只纠正最终JSON，不再调用工具。')+
                     '可引用完整已读事实：' + _json(list(evidence.known)))])
@@ -936,6 +949,12 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
                 response=await retry_model_call(lambda:handler(request),check,deadline,call)
                 call['status']='succeeded'
                 return response
+            except LengthFinishReasonError as error:
+                check()
+                call.update(status='truncated',error_type=type(error).__name__)
+                if error.completion.usage:
+                    call['completion_tokens']=error.completion.usage.completion_tokens
+                return ModelResponse(result=[AIMessage(content='',response_metadata={'finish_reason':'length'})])
             except BaseException as error:
                 call.update(status='cancelled' if isinstance(error,(asyncio.CancelledError,native_unit.NativeUnitCancelled)) else 'failed',
                     error_type=type(error).__name__)

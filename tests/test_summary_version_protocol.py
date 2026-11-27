@@ -63,10 +63,10 @@ def test_operation_comparison_skill_is_scoped_and_part_of_comparison_policy(tmp_
     assert agent.policy_identity(comparison=True) != comparison
 
 
-@pytest.mark.parametrize('control_text',[False,True])
+@pytest.mark.parametrize('incomplete',[None,'control_text','length'])
 @pytest.mark.parametrize('empty_synthesis',[False,True])
 @pytest.mark.parametrize('two_step',[False,True])
-def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_path,monkeypatch,control_text,empty_synthesis,two_step):
+def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_path,monkeypatch,incomplete,empty_synthesis,two_step):
     rows,packet=facts(tmp_path)
     selected=answer(rows)
     packet.update(analysis_task='version_investigation_summary',summary_from_operations_only=True,
@@ -86,7 +86,7 @@ def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_p
     pending=[(row['operation_id'],part) for row in packet['operation_summaries']
              for part in range(len(agent._operation_summary_pages(row,lambda:None)))]
     assert len(pending)<=5  # two complete operations under the unchanged ten-call budget
-    requests=[];sent_control=False
+    requests=[];sent_incomplete=False
     original=httpx.AsyncClient
     class Scan:
         def scan(self, frame, check, offset_ms, duration_ms):
@@ -94,7 +94,7 @@ def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_p
             return dict(frames=[],start_ns=frame['start_ns'],end_ns=frame['end_ns'],counts=dict(jank=1))
     evidence=SummaryEvidence(packet['evidence_path'],packet,lambda:None,scans=Scan() if two_step else None)
     def handler(request):
-        nonlocal sent_control
+        nonlocal sent_incomplete
         payload=json.loads(request.content);requests.append(payload)
         if pending:
             assert payload.get('tools'), 'material must finish before finalization'
@@ -112,10 +112,14 @@ def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_p
             message=dict(role='assistant',content=None,tool_calls=[dict(id='supplement',type='function',
                 function=dict(name='scan_operation_frames',arguments=json.dumps(dict(observation_id='f0'))))])
             finish='tool_calls'
-        elif control_text and not sent_control:
-            sent_control=True
-            message=dict(role='assistant',content='\n\n<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="read_operation_summary">DO NOT EXECUTE</｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls>')
-            finish='stop'
+        elif incomplete and not sent_incomplete and (incomplete!='length' or payload.get('response_format')):
+            sent_incomplete=True
+            if incomplete=='length':
+                message=dict(role='assistant',content='{"summary":"TRUNCATED_SENTINEL')
+                finish='length'
+            else:
+                message=dict(role='assistant',content='\n\n<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="read_operation_summary">DO NOT EXECUTE</｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls>')
+                finish='stop'
         else:
             assert set(evidence.known)==expected
             if empty_synthesis:
@@ -148,10 +152,17 @@ def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_p
         data=json.loads(payload['messages'][1]['content'])
         assert data['delivered_data'] and set(data['citable_evidence'])==expected
         if two_step:assert data['scan_observations'][0]['anchor']=='f0'
-    if control_text:
+    if incomplete:
         rejected=json.loads((tmp_path/'rejected-answer.json').read_text('utf8'))
-        assert 'provider_control_markup' in rejected['error']
         assert receipt['correction_rounds']==1
+        if incomplete=='length':
+            assert rejected['finish_reason']=='length'
+            assert any(agent.TRUNCATED_JSON_FEEDBACK in json.loads(payload['messages'][1]['content'])['validation_feedback']
+                       for payload in final if json.loads(payload['messages'][1]['content']).get('validation_feedback'))
+            assert all('TRUNCATED_SENTINEL' not in str(payload['messages']) for payload in final)
+            assert any(call['status']=='truncated' for call in receipt['model_timings'])
+        else:
+            assert 'provider_control_markup' in rejected['error']
 
 
 @pytest.mark.parametrize('field,value',[('side','baseline'),('source_id','wrong'),('thread_id',999),('start_ns',-1),

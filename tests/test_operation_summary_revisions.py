@@ -8,6 +8,47 @@ from perfsage.vnext.summary_investigation_json import root_proves_frame_cause
 SETTINGS = dict(endpoints=[dict(id='test', url='https://offline.invalid', model='fixture')])
 
 
+@pytest.mark.parametrize('always_truncated',[False,True])
+def test_operation_summary_repairs_truncated_sdk_json(tmp_path, monkeypatch, always_truncated):
+    import json
+    import httpx
+
+    calls = []
+    row = dict(target_count=4, operation_evidence=dict(summary_html='<p>预分析观察到布局负载。</p>'))
+    def reply(request):
+        payload=json.loads(request.content)
+        calls.append((payload['messages'][0]['content'], payload['max_tokens'], payload['messages'][1]['content']))
+        assert payload['max_completion_tokens']==payload['max_tokens']
+        if always_truncated or len(calls)==1:
+            finish,content='length','{"overview": "TRUNCATED_SENTINEL'
+        else:
+            finish='stop'
+            content=json.dumps(dict(overview='布局耗时待核对。', overview_refs=['F1'], items=[]))
+        return httpx.Response(200,json=dict(id='fixture', object='chat.completion', created=0,
+            model='deepseek-fixture', choices=[dict(index=0, finish_reason=finish,
+                message=dict(role='assistant', content=content))]))
+
+    class OfflineClient(httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            super().__init__(transport=httpx.MockTransport(reply), **kwargs)
+
+    monkeypatch.setattr(httpx,'AsyncClient',OfflineClient)
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'slots'))
+    settings=dict(endpoints=[dict(id='test',url='https://offline.invalid/chat/completions',model='deepseek-fixture',api_key='fixture')])
+    result = compose_operation_summary(row, settings, lambda: None, has_baseline=False)
+    summary = result['operation_evidence']['operation_summary']
+    assert len(calls)==(summary_agent.MODEL_RETRIES+1 if always_truncated else 2)
+    assert all(tokens==4096 and evidence==calls[0][2] for _,tokens,evidence in calls)
+    assert summary_agent.TRUNCATED_JSON_FEEDBACK not in calls[0][0]
+    assert all(summary_agent.TRUNCATED_JSON_FEEDBACK in prompt and 'TRUNCATED_SENTINEL' not in prompt
+               for prompt,_,_ in calls[1:])
+    if always_truncated:
+        assert 'phase' not in summary
+        assert 'finish_reason=length' in summary['last_attempt']['reason']
+    else:
+        assert summary['phase']=='first' and summary['last_attempt']['status']=='succeeded'
+
+
 def test_summary_rejects_repeating_a_measurement_from_the_overview():
     facts = dict(F1=dict(kind='measurement', target='293.217 ms', difference='+59.717 ms'))
     items = [dict(text='测量耗时 293.217 ms，差 +59.717 ms。', claim='measurement', refs=['F1'])]
@@ -73,7 +114,6 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
     async def request(settings, prompt, evidence, check, *, validate, **kwargs):
         calls.append(evidence['phase'])
         facts = evidence['facts']
-        assert 'Codrax 原文' not in str(evidence)
         refs = ['F1']
         items = []
         if evidence['phase'] == 'revised':
@@ -85,10 +125,16 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
             assert coverage['target_frames_with_structured_evidence'] == (2 if available else 0)
             roots = [ref for ref, fact in facts.items() if fact['kind'] == 'root']
             assert len(roots) == int(available)
+            excerpts = [ref for ref, fact in facts.items() if fact['kind'] == 'investigation_excerpt']
+            assert len(excerpts) == int(not available)
             if available:
                 refs = roots
                 assert len(facts[refs[0]]['frames']) == 2
                 items = [dict(text='已调查样本观察到布局耗时 2 ms。', claim='mechanism', refs=refs)]
+            else:
+                assert facts[excerpts[0]]['observation']=='布局线程出现就绪等待 12 ms。'
+                assert facts[excerpts[0]]['allowed_claims']==['investigation_observation']
+                items = [dict(text='布局线程出现就绪等待。', claim='investigation_observation', refs=excerpts)]
             if reject_revision:
                 items = [dict(text='耗时 999 ms。', claim='mechanism', refs=refs)]
         return validate(dict(overview='布局耗时待核对。', overview_refs=refs, items=items))
@@ -101,7 +147,8 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
 
     root = dict(side='target', mechanism='layout', summary='布局负载',
                 impact_ms=2.0, impact_caliber='window_projection', causal_qualifier='frame_unproven')
-    frames = [dict(investigation_id='shared', status='succeeded', answer_markdown='Codrax 原文',
+    frames = [dict(investigation_id='shared', status='succeeded',
+                   answer_markdown='# 问题\n\n输入指令\n\n# 回答\n\n布局线程出现就绪等待 12 ms。',
                    target_frame=dict(observation_id=f'f{i}', vsync_id=i),
                    investigation_json=dict(roots=[root] if available else [], comparisons=[]))
               for i in range(2)]
@@ -121,9 +168,27 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
         assert summary['last_attempt']['status'] == 'succeeded'
         if available:
             assert summary['items'][0]['causality'] == '帧级因果未证实'
+        else:
+            assert summary['items'][0]['text']=='Codrax 调查报告记录：布局线程出现就绪等待。'
         assert compose_operation_summary(revised, SETTINGS, lambda: None,
                                          has_baseline=False, investigation=analysis) is revised
         assert calls == ['first', 'revised']
+
+
+def test_html_investigation_excerpt_cannot_supply_quantities_or_confirm_roots():
+    frame = dict(comparison_id='one', status='partial', target_observation_id='f1',
+        answer_html='<body><h1>问题</h1><p>输入指令</p><h1>回答</h1><p>布局线程就绪等待 12 ms。</p></body>')
+    excerpts,coverage = _investigation_facts(dict(frame_comparisons=[frame]), lambda: None)
+    excerpt,=excerpts
+    assert excerpt['observation']=='布局线程就绪等待 12 ms。'
+    assert coverage['with_investigation_text']==coverage['without_structured_evidence']==1
+    facts={'F1':excerpt}
+    answer=dict(overview='调查报告记录了等待现象。', overview_refs=['F1'], items=[])
+    with pytest.raises(ValueError, match='unbound quantity'):
+        _validate(dict(answer, overview='调查报告记录等待 12 ms。'),facts)
+    for claim in ('mechanism','measurement','frame_cause','behavior'):
+        with pytest.raises(ValueError,match='not supported'):
+            _validate(dict(answer,items=[dict(text='布局线程出现就绪等待。',claim=claim,refs=['F1'])]),facts)
 
 
 @pytest.mark.parametrize('basis,expected', [('frame', True), ('operation_reference', False)])

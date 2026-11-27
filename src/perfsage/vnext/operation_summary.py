@@ -15,7 +15,8 @@ from .operation_summary_evidence import EVIDENCE_GUIDE, EVIDENCE_SCHEMA, investi
 from .summary_llm import INPUT_BYTES, model_identity
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/11'
+POLICY = 'operation-summary-revisions/12'
+OPERATION_OUTPUT_TOKENS = 4096
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
 _FRAME_CONTEXT = re.compile(
     r'(?:^|[.#:])(?:doFrame|DrawFrames|ReceiveVsync|RecieveVsync|OnVsyncEvent)(?=$|[\s(:])', re.I)
@@ -82,7 +83,8 @@ caliber 只说明怎么量，不能用“完整同步区间”等口径描述替
 调查已结束时，以 first_summary 为首版结论，结合首版事实与可用的调查证据更新。
 保留首版仍被证据支持的独立发现，深查未覆盖的发现继续按原口径说明；合并同一问题的新增证据，
 只有新证据推翻或收窄原判断时才修正。不要用深查发现替换整份首版结论。
-失败、无结构化结果和省略的证据只说明调查覆盖。全部无结构化结果时，保留有依据的首版结论。
+失败、无结构化结果和省略的证据说明调查覆盖。全部无结构化结果时，保留有依据的首版结论；
+有调查正文摘录时可补充正文记录的具体观测，并保留其原有不确定性。
 只返回 JSON，例如 {"overview":"一句总述","overview_refs":["F1"],"items":[{"text":"一句结论","claim":"measurement","refs":["F2"]}]}。
 items 的每个元素只允许 text、claim、refs 三个字段。first_summary.items 是输入中的旧版文字，输出仍使用上述对象格式。
 总述和每条正文都必须引用实际用到的证据。证据 id 仅放在引用数组，正文不显示 id。"""
@@ -106,6 +108,7 @@ def _saved_facts(html):
 
 
 def _investigation_facts(analysis, check):
+    from .summary_answer import answer_html, answer_markdown
     from .summary_investigation_json import root_proves_frame_cause
 
     intervals = {}
@@ -121,7 +124,7 @@ def _investigation_facts(analysis, check):
 
     coverage = Counter()
     coverage['target_frames'] = len({frame for interval in intervals.values() for frame in interval['frames']})
-    facts = []
+    facts, excerpts = [], []
     frames_with_evidence = set()
     delivery = Counter()
     for identity, interval in intervals.items():
@@ -142,6 +145,16 @@ def _investigation_facts(analysis, check):
         common = dict(investigation_id=identity, context_basis=record.get('context_basis'),
                       scope=investigation_scope(record), frames=interval['frames'],
                       linked_samples=f'{len(interval["frames"])} 帧')
+        if not roots and status in ('succeeded', 'partial'):
+            markdown = record.get('answer_markdown')
+            html = record.get('answer_html')
+            excerpt = answer_markdown(markdown).strip() if markdown else ''
+            if not excerpt and html:
+                excerpt = '\n'.join(_saved_facts(answer_html(html)))
+            if excerpt:
+                coverage['with_investigation_text'] += 1
+                excerpts.append(dict(common, kind='investigation_excerpt', observation=excerpt[:800],
+                                     excerpt_truncated=len(excerpt)>800))
         for root in roots:
             confirmed = root_proves_frame_cause(record, root)
             fact = dict(common, kind='root', side=root['side'], mechanism=root['mechanism'],
@@ -170,7 +183,7 @@ def _investigation_facts(analysis, check):
                 difference=f'{measurement["delta"]/1e6:+.3f} ms', caliber=current['caliber'],
                 target_coverage=current['coverage'], baseline_coverage=baseline['coverage'],
                 frame_cause_confirmed=False))
-    return facts, dict(coverage, reason_codes=dict(delivery), target_frames_with_structured_evidence=len(frames_with_evidence),
+    return facts + _bounded_facts(excerpts, INPUT_BYTES//20), dict(coverage, reason_codes=dict(delivery), target_frames_with_structured_evidence=len(frames_with_evidence),
                        operation_status=analysis.get('status'))
 
 
@@ -194,6 +207,7 @@ def _claim_supported(claim, fact):
     return (
         claim == 'measurement' and kind == 'measurement'
         or claim == 'mechanism' and kind in ('root', 'preanalysis_root')
+        or claim == 'investigation_observation' and kind == 'investigation_excerpt'
         or claim == 'frame_cause' and kind == 'root' and fact.get('frame_cause_confirmed')
         or claim == 'behavior' and (
             kind == 'application_behavior' and fact.get('differences')
@@ -213,7 +227,8 @@ def _validate(answer, facts, *, version=False):
                 len(set(refs)) != len(refs)):
             raise ValueError('invalid operation summary evidence reference')
         bound = [facts[ref] for ref in refs]
-        if missing := _quantities(text) - _quantities(json.dumps(bound, ensure_ascii=False)):
+        quantitative = [fact for fact in bound if fact.get('kind') != 'investigation_excerpt']
+        if missing := _quantities(text) - _quantities(json.dumps(quantitative, ensure_ascii=False)):
             quantities = ', '.join(f'{amount} {unit}' for amount,unit in sorted(missing))
             raise ValueError(f'operation summary contains an unbound quantity ({quantities}) in refs {refs}. '
                              'Use exact evidence values, add the reference containing the value, or omit it.')
@@ -250,7 +265,8 @@ def _validate(answer, facts, *, version=False):
         if not _claim_supported(item['claim'], primary):
             raise ValueError(f"claim {item['claim']!r} is not supported by its first ref of kind {primary.get('kind')!r}. "
                              "Use measurement for a measurement, mechanism for root or preanalysis_root, "
-                             "frame_cause for a confirmed root, and behavior for a verified behavior difference.")
+                             "frame_cause for a confirmed root, behavior for a verified behavior difference, "
+                             "or investigation_observation for a report excerpt.")
         if item['claim'] == 'measurement' and (metric := primary.get('metric')) and metric.casefold() not in finding['text'].casefold():
             raise ValueError(f'a measurement finding must name its measured metric (metric), not its caliber. '
                              f'Include {metric!r} verbatim for {finding["refs"][0]}.')
@@ -274,6 +290,9 @@ def _validate(answer, facts, *, version=False):
     overview_quantities = _quantities(overview['text'])
     if any(overview_quantities & _quantities(item['text']) for item in items):
         raise ValueError('operation summary repeats quantities from the overview in its findings')
+    for item in items:
+        if item['claim'] == 'investigation_observation':
+            item['text'] = 'Codrax 调查报告记录：' + item['text']
     return dict(overview=overview, items=items)
 
 
@@ -370,10 +389,10 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     saved.extend(roots)
     deep, coverage = _investigation_facts(investigation, check) if investigation is not None else ([], {})
     saved_facts = _bounded_facts(saved, INPUT_BYTES//5)
-    priority = {'measurement': 0, 'root': 1, 'frame_context': 3}
-    deep.sort(key=lambda fact: (priority[fact['kind']], not fact['frame_cause_confirmed']))
+    priority = {'measurement': 0, 'root': 1, 'frame_context': 3, 'investigation_excerpt': 4}
+    deep.sort(key=lambda fact: (priority[fact['kind']], not fact.get('frame_cause_confirmed')))
     deep_facts = _bounded_facts(deep, INPUT_BYTES//2)
-    facts = {f'F{i}': dict(fact, allowed_claims=[claim for claim in ('measurement','mechanism','frame_cause','behavior')
+    facts = {f'F{i}': dict(fact, allowed_claims=[claim for claim in ('measurement','mechanism','frame_cause','behavior','investigation_observation')
                                               if _claim_supported(claim, fact)])
              for i, fact in enumerate(saved_facts + deep_facts, 1)}
     payload = dict(schema=EVIDENCE_SCHEMA, scope='operation_comparison' if has_baseline else 'single_operation',
@@ -395,12 +414,13 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     if settings and facts:
         try:
             summary = asyncio.run(request_report_json(settings, _PROMPT+EVIDENCE_GUIDE+_STYLE_EXAMPLES,
-                                                      payload, check, max_tokens=1700, repair_validation=True,
+                                                      payload, check, max_tokens=OPERATION_OUTPUT_TOKENS, repair_validation=True,
                                                       temperature=0, validate=lambda answer: _validate(answer, facts)))
         except native_unit.NativeUnitCancelled:
             raise
         except InvalidSummaryResponse as error:
             check()
+            attempt['reason'] = str(error)
             LOG.warning('stage=operation_summary_composition phase=%s status=rejected reason=%s', phase, error)
         except Exception as error:
             check()
