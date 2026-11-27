@@ -201,6 +201,26 @@ def test_synthetic_operation_answer_survives_saved_statistics_projection(tmp_pat
         'query','read','answer','review','operation-read-0','query','read','answer','review']
 
 
+def test_synthetic_operation_revision_cites_required_saved_evidence():
+    from release_probe_service import synthetic_summary_message
+    from perfsage.vnext.operation_summary import _validate
+    from perfsage.vnext.operation_summary_evidence import EVIDENCE_SCHEMA
+
+    facts={ref:dict(kind=kind,allowed_claims=[]) for ref,kind in (
+        ('F1','preanalysis'),('F2','startup_frame_evidence'),
+        ('F3','execution_coverage'),('F4','application_behavior'))}
+    payload=dict(schema=EVIDENCE_SCHEMA,scope='operation_comparison',phase='revised',facts=facts,
+        investigation=dict(without_structured_evidence=1),omitted_facts=0,
+        first_summary=dict(overview='SYNTHETIC_OPERATION_SUMMARY_FIRST',items=[]))
+    message,phase=synthetic_summary_message(dict(
+        messages=[dict(role='system'),dict(role='user',content=json.dumps(payload))],
+        response_format={'type':'json_object'}))
+    assert phase=='operation-revised'
+    summary=_validate(json.loads(message['content']),facts)
+    assert summary['overview']['text']=='SYNTHETIC_OPERATION_SUMMARY_REVISED'
+    assert set(summary['overview']['refs'])=={'F2','F3','F4'}
+
+
 @pytest.mark.parametrize('stage',['final_summary','final_review'])
 def test_synthetic_summary_accepts_isolated_final_data_and_keeps_wire_guards(stage):
     from release_probe_service import synthetic_summary_message
@@ -324,7 +344,7 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     scenarios={row['name']:row for row in report['scenarios']}
     for name,modes in (('agent_low',[]),('agent_medium',[]),('agent_high',['frame_standard']),
                        ('startup_window',['startup']),('startup_discovery',['startup']),
-                       ('fence_window',[]),('version_target',[]),('version_comparison',[])):
+                       ('fence_window',[]),('version_target',['frame_standard']*2),('version_comparison',[])):
         assert scenarios[name]['evidence']['agent_modes']==modes
     assert scenarios['fence_window']['evidence']['summary_model_calls']>=1
     # Equal counts select no operation. Saved-only version rollup has no

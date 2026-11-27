@@ -43,7 +43,6 @@ if kind in ('frame_difference_analysis','single_frame_analysis','trace_differenc
  assert facts.name=='preanalysis.md' and '## 目标帧' in text
  assert ('## 基线帧' in text)==any(row.get('side')=='baseline' for row in selected)
  assert not any(path.endswith('.jsonl') for path in a.log)
- assert any(line.startswith('目标 Trace：') for line in a.request.splitlines())
  assert '匹配复核' not in a.request and 'reference_only' not in a.request
  if interval:
   assert a.root_causes_out and Path(a.root_causes_out)==Path(a.report_md).with_name('root-causes.json')
@@ -67,6 +66,7 @@ if kind in ('frame_difference_analysis','single_frame_analysis','trace_differenc
    assert clip['export_receipt']['event_count']>0
  else:
   assert not a.root_causes_out and str(facts) in a.log
+  assert any(line.startswith('目标 Trace：') for line in a.request.splitlines())
   assert '；线程 ID：' in a.request and '；帧 Vsync：' in a.request
 elif kind=='application_startup':
  mode='startup'
@@ -269,12 +269,24 @@ def synthetic_summary_message(message):
     messages=message['messages']
     initial=json.loads(next(row['content'] for row in messages if row['role']=='user'))
     if isinstance(initial,dict) and initial.get('phase') in ('first','revised'):
+        from perfsage.vnext.operation_summary_evidence import EVIDENCE_SCHEMA
+
         assert [row['role'] for row in messages]==['system','user']
         assert message['response_format']=={'type':'json_object'} and not message.get('tools')
-        assert set(initial)=={'phase','facts','investigation','omitted_facts'} and initial['facts']
         phase=initial['phase']
-        ref=next(iter(initial['facts']))
-        answer=dict(overview='SYNTHETIC_OPERATION_SUMMARY_'+phase.upper(),overview_refs=[ref],items=[])
+        fields={'schema','scope','phase','facts','investigation','omitted_facts'}
+        if phase=='revised' and 'first_summary' in initial:
+            fields.add('first_summary')
+            assert set(initial['first_summary'])=={'overview','items'}, 'invalid first_summary fields'
+        assert set(initial)==fields, f'{phase} operation summary fields: {sorted(initial)}'
+        assert initial['schema']==EVIDENCE_SCHEMA and initial['scope'] in ('single_operation','operation_comparison')
+        facts=initial['facts']
+        assert facts, f'{phase} operation summary has no facts'
+        by_kind={fact['kind']:ref for ref,fact in facts.items()}
+        refs=[by_kind[kind] for kind in ('startup_frame_evidence','execution_coverage','application_behavior','startup_state')
+              if kind in by_kind]
+        answer=dict(overview='SYNTHETIC_OPERATION_SUMMARY_'+phase.upper(),
+                    overview_refs=refs or [next(iter(facts))],items=[])
         return dict(role='assistant',content=json.dumps(answer)),'operation-'+phase
     if isinstance(initial,list) or (isinstance(initial,dict) and 'sections' in initial):
         assert [row['role'] for row in messages]==['system','user']
@@ -690,9 +702,9 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     assert len(operation_rows)==2,operation_rows
                     for row in operation_rows:
                         operation_summary=row['operation_evidence']['operation_summary']
-                        assert row['target_count']==1 and operation_summary['phase']=='revised',operation_summary
                         attempt=operation_summary['last_attempt']
                         assert attempt['status']=='succeeded' and attempt['phase']=='revised',attempt
+                        assert row['target_count']==1 and operation_summary['phase']=='revised',operation_summary
                         assert attempt['investigation']['without_structured_evidence']==1,attempt
                     assert evidence['summary_phases']==[
                         'followup','operation-first','operation-first','compose','operation-revised','operation-revised'],evidence
@@ -731,6 +743,9 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     assert evidence['summary_investigations']==0 and evidence['summary_operation_ids']==[],evidence
                     assert evidence['agent_modes']==[] and evidence['agent_request_kinds']==[],evidence
                     assert not frames and 'SYNTHETIC_' not in summary['html']
+                    for row in operation_rows:
+                        startup=row['operation_evidence']['startup_frame_evidence']
+                        assert sorted(item['side'] for item in startup)==['baseline','target'],startup
                 intervals={frame.get('investigation_id') or frame['comparison_id']:frame for frame in frames}
                 assert evidence['agent_modes']==['frame_standard']*len(intervals),evidence
                 assert evidence['agent_request_kinds']==['single_trace_interval_analysis']*len(intervals),evidence
@@ -738,10 +753,13 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 assert sum(str(phase).startswith('operation-read-') for phase in evidence['summary_phases'])>=len(operations)
                 targets=[row for row in analysis['findings'] if row['side']=='target']
                 assert {row['frame_card']['test_scene_name'] for row in targets}=={'music','scroll'}
-                # Native case leases have been released before summary. Each
-                # bounded exporter reacquires only its own target/baseline.
-                summary_downloads=sum(len(frame.get('clips') or []) for frame in intervals.values())
-                assert sum(row['action']=='download' for row in calls)-before==count+summary_downloads
+                # Case leases are released before the frame-prefix scans and interval exports.
+                startup_downloads=sum(len({item['source_id'] for item in row['operation_evidence'].get(
+                    'startup_frame_evidence',())}) for row in operation_rows)
+                summary_downloads=startup_downloads+sum(len(frame.get('clips') or []) for frame in intervals.values())
+                downloads=sum(row['action']=='download' for row in calls)-before
+                assert downloads==count+summary_downloads,dict(downloads=downloads,
+                    native_downloads=count,startup_downloads=startup_downloads,summary_downloads=summary_downloads)
                 return dict(evidence,analyzed=count,summary_source_downloads=summary_downloads,
                     cases=['music','scroll'],sides=sorted(set(roles.values())))
             run('version_target',lambda:version_case(False))
