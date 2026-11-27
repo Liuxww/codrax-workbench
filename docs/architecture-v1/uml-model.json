@@ -798,7 +798,6 @@
         "perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity",
         "candidate scope: application + case + execution + operation; source is provenance",
         "plan_frame_matches(compact frame directory, frozen marker counts/batches): References",
-        "Key event first frames use the current operation index and each source's half-open operation window. Overlapping candidates retain the current operation's provenance",
         "unified operation frame matching: ordered event alignment permits gaps; track repeat ambiguity until the next independent anchor; shared local-behavior ranking and exclusive ordered capacity; selected-pair evidence controls formal use; no extraction expansion",
         "operation frame matching: derive bounded preceding point groups from existing application-thread function facts; paired group similarity supplements ranking; selected pairs expose shared points and both group intervals",
         "operation frame matching: prefer a timed or progress-based reference among scene-compatible candidates with similar behavior and insufficient semantic calibration; preserve ordered capacity and expose position evidence",
