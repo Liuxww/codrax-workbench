@@ -34,6 +34,31 @@ const context=vm.createContext({console,Blob,URL,URLSearchParams,Date,Map,Set,JS
   fetch:async(url,options)=>{const path=url.replace('/api/workbench/v1','');calls.push({path,...options});const result=path==='/status'?healthResult:await route(path,options);let chunk=0;return {ok:(result.status||200)<400,status:result.status||200,headers:{get:key=>key==='ETag'?result.etag:serverRelease},...(result.stream?{body:{getReader:()=>({read:async()=>chunk<result.stream.length?{value:result.stream[chunk++],done:false}:{done:true},cancel:async()=>{}})}}:{}),json:async()=>{if(result.invalidJson)throw Error('invalid JSON');return result.body||{};}};}});
 const run=code=>vm.runInContext(code,context);
 const text=element=>[element.textContent||'',...element.children.map(text)].join(' ');
+async function checkJobSearchPolling() {
+  const originalRoute=route;
+  get('job-search').value='music';get('job-status-filter').value='running';
+  const runningJob={id:'running-search-job',kind:'analysis',created:4,status:'running'};
+  route=async()=>({body:{items:[runningJob],next_cursor:'older'}});
+  await run('loadJobs()');
+  route=async()=>({body:{items:[{...runningJob,elapsed_seconds:8}]}});
+  let before=calls.length;
+  await run('loadJobs(false,state.generation,true)');
+  assert.deepEqual(calls.slice(before).map(x=>x.path),['/jobs?limit=100&status=running&job_id=running-search-job']);
+  assert.equal(run('state.jobs[0].elapsed_seconds'),8);
+  assert.equal(run('state.jobCursor'),'older');
+  route=async()=>({body:{items:[]}});
+  await run('loadJobs(false,state.generation,true)');
+  assert.equal(run('state.jobs.length'),0);
+  before=calls.length;
+  await run('loadJobs(false,state.generation,true)');
+  assert.equal(calls.length,before);
+  run('state.jobSearch.refreshedAt=0');
+  await run('loadJobs(false,state.generation,true)');
+  assert.equal(calls.at(-1).path,'/jobs?limit=20&q=music&status=running');
+  get('job-search').value='';get('job-status-filter').value='';
+  run('state.jobHead=null;state.jobSearch=null;state.listPages=new Map()');
+  calls.length=0;route=originalRoute;
+}
 async function main() {
   const formHtml=fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'index.html'),'utf8');
   for(const mode of ['frame_duration','present_fence','jank_event_sync','frame_interval']) assert(formHtml.includes(`option value="${mode}"`));
@@ -43,6 +68,8 @@ async function main() {
   assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
+  await checkJobSearchPolling();
+  if(process.argv[3]==='--job-search') return;
   const requestTimers=[];
   const idleTimer=context.setTimeout;
   context.setTimeout=(_,milliseconds)=>{requestTimers.push(milliseconds);return 1;};

@@ -2,7 +2,7 @@ const API = '/api/workbench/v1';
 const DEFAULT_JANK_MODE = 'jank_event_sync';
 const pageRelease = document.querySelector?.('meta[name="workbench-release"]')?.content;
 let releaseChanged = false, bootstrapPending = true, disconnected = false;
-const foregroundPollMs=8000, backgroundPollMs=15000;
+const foregroundPollMs=8000, backgroundPollMs=15000, jobSearchRefreshMs=60000;
 let pollRelay=null;
 const $ = id => document.getElementById(id);
 function randomId() {
@@ -281,6 +281,7 @@ async function prepareAssistantSourceAnalysis(parameters,generation,initial,prep
   }
 }
 const labels = {accepted:'已接受',queued:'排队中',preparing:'准备中',ready:'已准备',running:'执行中',submitting:'交接中',stopping:'正在停止',cancel_requested:'正在停止',cancelled:'已取消',completed:'已完成',partial:'部分完成',failed:'失败',recovery_required:'待恢复',interrupted:'已中断',pending:'待准备'};
+const terminalJobStatuses = ['completed','partial','failed','cancelled','recovery_required'];
   Object.assign(labels,{cleaned:'原始数据已清理',cleanup_pending:'正在清理'});
   labels.registered='已登记，分析时下载';
 Object.assign(labels,{succeeded:'已完成',started:'已开始',loading:'加载中',loaded:'已加载',skipped:'已跳过',unsupported:'不支持',budget_exhausted:'预算已耗尽'});
@@ -492,7 +493,7 @@ async function selectProject(id) {
   if(state.project?.id !== id) {state.pending = null; state.reruns.clear();}
   state.project = state.projects.find(x => x.id === id); state.datasets = []; state.jobs = []; state.selectedJob = null;
   state.listPages=new Map();state.datasetCursor=null;state.jobCursor=null;
-  state.datasetHead=null;state.jobHead=null;
+  state.datasetHead=null;state.jobHead=null;state.jobSearch=null;
   state.datasetRoles={};state.datasetPage=0;
   renderDatasets();renderJobs();$('jobs-more').hidden=true;
   state.historySelected=new Map();state.historyChoices=[];state.historyCursor=null;state.historyRevision=(state.historyRevision || 0)+1;renderHistoryChoices();
@@ -798,13 +799,35 @@ function renderDatasetManager() {
 async function loadJobs(more = false, generation = state.generation, poll = false) {
   const suffix = more && state.jobCursor ? '&cursor=' + encodeURIComponent(state.jobCursor) : '';
   const queryRevision = state.jobQueryRevision || 0;
-  const filters = ($('job-search').value.trim() ? '&q='+encodeURIComponent($('job-search').value.trim()) : '') + ($('job-status-filter').value ? '&status='+encodeURIComponent($('job-status-filter').value) : '');
+  const query = $('job-search').value.trim();
+  const status = $('job-status-filter').value;
+  const statusFilter = status ? '&status='+encodeURIComponent(status) : '';
+  const filters = (query ? '&q='+encodeURIComponent(query) : '') + statusFilter;
   const scope = state.assistantJobScope || {};
   const scopedFilters = Object.entries(scope).map(([key,value]) => '&'+key+'='+encodeURIComponent(value)).join('');
   const path=`/jobs?limit=20${filters}${scopedFilters}${suffix}`;
+  const search=state.jobSearch;
+  if(poll && !more && query && search?.path===path && Date.now()-search.refreshedAt<jobSearchRefreshMs) {
+    const activeIds=state.jobs.filter(job=>!terminalJobStatuses.includes(job.status) ||
+      ['archiving','restoring'].includes(job.result_storage?.state)).map(job=>job.id);
+    if(!activeIds.length) return;
+    const refreshed=new Map();
+    for(let offset=0; offset<activeIds.length; offset+=100) {
+      const batch=activeIds.slice(offset,offset+100);
+      const ids=batch.map(id=>'&job_id='+encodeURIComponent(id)).join('');
+      const {body}=await pollRead(`/jobs?limit=100${statusFilter}${ids}`);
+      if(generation!==state.generation || queryRevision!==(state.jobQueryRevision || 0) || search!==state.jobSearch) return;
+      for(const id of batch) refreshed.set(id,null);
+      for(const job of rows(body,'jobs')) refreshed.set(job.id,job);
+    }
+    state.jobs=state.jobs.map(job=>refreshed.has(job.id)?refreshed.get(job.id):job).filter(Boolean);
+    renderJobs();updateAssistantJobs();
+    return;
+  }
   const result=more?await request(path):await listPage('/jobs',path,poll);
-  if(queryRevision !== (state.jobQueryRevision || 0)) return;
-  if (!result || generation !== state.generation) return;
+  if(queryRevision !== (state.jobQueryRevision || 0) || generation !== state.generation) return;
+  if(!more && (result || search?.path===path)) state.jobSearch=query?{path,refreshedAt:Date.now()}:null;
+  if(!result) return;
   const items=rows(result,'jobs');
   state.jobs=more?merge(items,state.jobs):poll?replaceListHead(state.jobs,items,state.jobHead,result.next_cursor):items;
   if(!more) state.jobHead=new Set(items.map(item=>item.id));
@@ -889,7 +912,7 @@ function progressNode(job) {
   // count is still all there is to show.
   const steps=Number.isInteger(execution.step_index) && Number.isInteger(execution.step_total) && execution.step_total>0 ? execution : null;
   const box=node('div',undefined,'task-progress');
-  const terminal=['completed','partial','failed','cancelled','recovery_required'].includes(job.status);
+  const terminal=terminalJobStatuses.includes(job.status);
   if(!terminal&&['summarizing','summary_finalization'].includes(stage)) {
     box.append(node('span',job.report_artifact_id?'报告已可下载，结论持续更新':'正在准备阶段报告，结论将持续更新','summary-report-notice'));
     if(execution.refresh_error)box.append(node('span','本次报告刷新暂未成功，分析继续；可下载上一份已发布报告。','muted'));

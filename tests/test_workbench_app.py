@@ -1157,3 +1157,34 @@ def test_run_table_metadata_and_server_side_filters(service):
     assert not client.get('/api/workbench/v1/jobs?q=%25').json()['items']
     assert client.get('/api/workbench/v1/jobs?status=unsupported').status_code==422
     assert not client.get('/api/workbench/v1/jobs?q=missing').json()['items']
+
+
+def test_job_search_paginates_literal_trace_names_and_refreshes_selected_ids(service):
+    app,client,headers,project,_=service
+    jobs='/api/workbench/v1/jobs'
+    base='/api/workbench/v1/projects/'+project['id']
+    uploads=[client.post(base+'/uploads',params={'name':name},content=name.encode(),headers=headers).json()
+             for name in ('节目%_回放.ftrace','节目AB回放.ftrace')]
+    profile=client.get(base+'/profiles').json()['items'][0]['id']
+    dataset_ids=[item['id'] for item in uploads]
+    submitted=client.post(base+'/jobs',json={'request_key':'search-datasets','dataset_ids':dataset_ids,
+        'dataset_roles':dict.fromkeys(dataset_ids,'target'),'profile_id':profile,'kind':'trace'},headers=headers)
+    assert submitted.status_code==202,submitted.text
+    analysis=submitted.json()['id']
+    prepare=uploads[0]['job']['id']
+    with app.state.store.db(write=True) as db:
+        db.execute("UPDATE jobs SET created=10,status='completed',projection='{}' WHERE id IN (?,?)",(prepare,analysis))
+
+    filters={'q':'节目%_','status':'completed','limit':1}
+    first=client.get(jobs,params=filters).json()
+    second=client.get(jobs,params={**filters,'cursor':first['next_cursor']}).json()
+    assert [row['id'] for row in first['items']+second['items']]==sorted([prepare,analysis],reverse=True)
+    assert second['next_cursor'] is None
+    assert len(client.get(jobs,params={'q':'节目'}).json()['items'])==3
+    assert [row['id'] for row in client.get(jobs,params={'q':'节目AB','status':'completed'}).json()['items']]==[analysis]
+
+    params=[('job_id',prepare),('job_id',analysis),('job_id','missing'),('status','completed')]
+    refresh=client.get(jobs,params=params)
+    assert [row['id'] for row in refresh.json()['items']]==sorted([prepare,analysis],reverse=True)
+    assert client.get(jobs,params=params,headers={'If-None-Match':refresh.headers['ETag']}).status_code==304
+    assert client.get(jobs,params=[('job_id',prepare)]*101).status_code==422

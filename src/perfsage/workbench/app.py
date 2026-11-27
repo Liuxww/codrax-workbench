@@ -993,14 +993,27 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         status=request.query_params.get('status','');query=request.query_params.get('q','').strip()
         if status and status not in ('accepted','queued','ready','preparing','running','stopping','completed','partial','failed','cancelled','recovery_required'):raise WorkbenchError('invalid_status_filter')
         if len(query)>128:raise WorkbenchError('invalid_search')
-        where='(j.created<? OR (j.created=? AND j.id<?))';args=[cursor[0],cursor[0],cursor[1]]
+        job_ids=request.query_params.getlist('job_id')
+        if len(job_ids)>100 or any(not value or len(value)>128 for value in job_ids):raise WorkbenchError('invalid_job_filter')
+        where='(j.created,j.id)<(?,?)';args=list(cursor)
+        if job_ids:
+            where+=' AND j.id IN ('+','.join('?' for _ in job_ids)+')';args.extend(job_ids)
         from .job_filters import query_filter
         extra, parameters=query_filter(request.query_params)
         where+=extra;args.extend(parameters)
         if status:where+=' AND j.status=?';args.append(status)
         if query:
             match='%'+query.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
-            where+=" AND (j.id LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM assets a WHERE a.project_id=j.project_id AND a.name LIKE ? ESCAPE '\\' AND (a.dataset_id=j.dataset_id OR a.dataset_id IN (SELECT value FROM json_each(CASE WHEN json_valid(j.request) THEN j.request ELSE '{}' END,'$.dataset_ids')))) OR json_extract(CASE WHEN json_valid(j.projection) THEN j.projection ELSE '{}' END,'$.display_name') LIKE ? ESCAPE '\\')"
+            # Keep the task's dataset IDs on the outer side of the asset lookup.
+            where+=r""" AND (j.id LIKE ? ESCAPE '\' OR u.username LIKE ? ESCAPE '\'
+                OR EXISTS (
+                    SELECT 1 FROM (
+                        SELECT j.dataset_id AS id
+                        UNION ALL
+                        SELECT value FROM json_each(CASE WHEN json_valid(j.request) THEN j.request ELSE '{}' END,'$.dataset_ids')
+                    ) AS related CROSS JOIN assets a
+                    WHERE a.dataset_id=related.id AND a.project_id=j.project_id AND a.name LIKE ? ESCAPE '\'
+                ) OR json_extract(CASE WHEN json_valid(j.projection) THEN j.projection ELSE '{}' END,'$.display_name') LIKE ? ESCAPE '\')"""
             args.extend([match]*4)
         with store.db() as db:
             rows=db.execute('SELECT j.*,u.username AS creator_name FROM jobs j LEFT JOIN users u ON u.id=j.creator WHERE '+where+' ORDER BY j.created DESC,j.id DESC LIMIT ?',args+[limit+1]).fetchall()

@@ -114,6 +114,7 @@ WRITE_INDEXES = (
     'CREATE INDEX IF NOT EXISTS evidence_job ON evidence(job_id)',
     'CREATE INDEX IF NOT EXISTS evidence_asset ON evidence(asset_id)',
     'CREATE INDEX IF NOT EXISTS assets_dataset ON assets(dataset_id)',
+    'CREATE INDEX IF NOT EXISTS assets_dataset_project_name ON assets(dataset_id,project_id,name)',
     'CREATE INDEX IF NOT EXISTS assets_storage_available ON assets(storage_path,available)',
     'CREATE INDEX IF NOT EXISTS assets_project_available_path ON assets(project_id,available,storage_path)',
     'CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)',

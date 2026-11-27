@@ -127,11 +127,12 @@ def test_javascript_parses_when_node_is_available():
     assert completed.returncode == 0, completed.stderr
 
 
-def test_real_ui_handlers_poll_and_retry_without_duplicate_jobs():
+@pytest.mark.parametrize('scope',[(),('--job-search',)],ids=['all','job-search'])
+def test_real_ui_handlers_poll_and_retry_without_duplicate_jobs(scope):
     node=shutil.which('node')
     if node is None:pytest.skip('Node optional UI behavior runner unavailable')
     script=Path(__file__).with_name('workbench_web_behavior.cjs')
-    completed=subprocess.run([node,str(script),str(ROOT/'app.js')],capture_output=True,text=True,encoding='utf-8',timeout=20)
+    completed=subprocess.run([node,str(script),str(ROOT/'app.js'),*scope],capture_output=True,text=True,encoding='utf-8',timeout=20)
     assert completed.returncode==0,completed.stdout+completed.stderr
 
 
