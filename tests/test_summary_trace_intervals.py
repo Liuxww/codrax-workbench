@@ -91,7 +91,7 @@ def test_behavior_gap_keeps_same_operation_search_without_confirming_frame(tmp_p
     from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow
 
     plan=owner(tmp_path,count=1)
-    plan.rows['f0']['comparison']['matched']=False
+    plan.rows['f0']['comparison'].update(matched=False,codrax_context=context(baseline=None))
     plan.operation['baseline_count']=0
     bounds={'s':(SECOND,2*SECOND),'b':(3*SECOND,4*SECOND)}
     observed=bounds if baseline_available else {'s':bounds['s']}
@@ -114,7 +114,7 @@ def test_behavior_gap_keeps_same_operation_search_without_confirming_frame(tmp_p
 
 
 @pytest.mark.parametrize('scenario',[None,'catalogue_gap','missing_execution','foreign_execution',
-    'application_mismatch','missing_window','uncovered_baseline'])
+    'application_mismatch','missing_window','uncovered_baseline','disjoint','reference','key_event_reference','no_frame','partial'])
 def test_focused_search_without_paired_sources_preserves_saved_frame_pair(tmp_path,monkeypatch,scenario):
     from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow
 
@@ -136,6 +136,19 @@ def test_focused_search_without_paired_sources_preserves_saved_frame_pair(tmp_pa
         plan.rows['f0']['comparison']['codrax_context']['baseline']=None
     elif scenario=='uncovered_baseline':
         observed['b']=(3_500_000_000,4*SECOND)
+    elif scenario=='disjoint':
+        plan.rows['b0'].update(start_ns=4*SECOND,end_ns=4*SECOND+1)
+    elif scenario in ('reference','key_event_reference','no_frame','partial'):
+        comparison=plan.rows['f0']['comparison']
+        if scenario!='key_event_reference':
+            comparison['codrax_context']['basis']='same_execution_operation'
+        if scenario!='partial':
+            comparison.update(matched=False,reference_only=True)
+            comparison['codrax_context']['baseline_frame_confirmed']=False
+        if scenario=='no_frame':
+            plan.candidates.pop('f0')
+        if scenario=='partial':
+            plan.rows['b0']['end_ns']=4*SECOND+1
 
     scoped=limit_to_comparable_flow(plan,dict(stages=[],windows={},executions=[decision]),allow_operation_search=True)
     scoped.use_native_matching(persist=False)
@@ -145,7 +158,12 @@ def test_focused_search_without_paired_sources_preserves_saved_frame_pair(tmp_pa
     assert set(by_frame)=={'f0','f1'}
     assert by_frame['f1']['analysis_task']=='single_trace_interval_analysis'
     assert results[1]['baseline_frames']==[]
-    if scenario not in (None,'catalogue_gap'):
+    if scenario in ('reference','key_event_reference','no_frame','partial'):
+        assert by_frame['f0']['analysis_task']=='trace_difference_analysis'
+        assert results[0]['context_basis']=='operation_reference'
+        assert '结论限于参考级观察' in by_frame['f0']['question']
+        assert '沿用已核验且完整覆盖的基线帧' not in by_frame['f0']['question']
+    elif scenario not in (None,'catalogue_gap'):
         assert by_frame['f0']['analysis_task']=='single_trace_interval_analysis'
         assert results[0]['matching_review']['decision']=='insufficient'
     else:
@@ -244,7 +262,7 @@ def test_explicit_original_trace_pair_without_alignment_uses_target_frames(tmp_p
     assert all(group['basis']=='frame' and len(group['windows'])==1 for group in selected)
 
 
-def test_same_operation_pair_requires_full_baseline_frame_in_saved_window(tmp_path):
+def test_same_operation_pair_with_partial_baseline_frame_uses_dual_reference(tmp_path):
     plan=owner(tmp_path,count=1)
     plan.use_native_matching(persist=False)
     value=plan.rows['f0']['comparison']['codrax_context']
@@ -254,9 +272,9 @@ def test_same_operation_pair_requires_full_baseline_frame_in_saved_window(tmp_pa
     selected,errors=groups(plan)
 
     group,=selected
-    assert not errors and group['basis']=='frame'
-    assert group['frame_ids']==['f0']
-    assert len(group['windows'])==1
+    assert not errors and group['basis']=='operation_reference'
+    assert group['frame_ids']==['f0','b0']
+    assert len(group['windows'])==2
 
 
 def test_original_trace_basis_cannot_claim_full_capture_for_partial_materials(tmp_path):
@@ -288,10 +306,9 @@ def test_native_verified_identity_is_usable_when_source_descriptors_lack_executi
             basis=basis,execution_id='native-verified-execution',operation_key='native-operation-key')
     selected,errors=groups(plan)
     assert not errors
-    if basis=='paired_key_events':
-        assert len(selected)==1 and selected[0]['basis']==basis
-    else:
-        assert len(selected)==2 and {group['basis'] for group in selected}=={'frame'}
+    group,=selected
+    assert group['basis']==('paired_key_events' if basis=='paired_key_events' else 'operation_reference')
+    assert [window['source_id'] for window in group['windows']]==['s','b']
 
 
 @pytest.mark.parametrize('side',['s','b'])

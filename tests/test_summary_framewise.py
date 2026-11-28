@@ -288,7 +288,7 @@ def test_paired_scope_excludes_unpaired_targets(tmp_path,monkeypatch):
     saved['baseline']=dict(saved['target'],source_id='bs')
     owner.investigation_scope='paired'
     calls=[]
-    def invoke(group,*args):
+    def invoke(group,*args,**kwargs):
         identity=group['target_ids'][0];calls.append(identity);return owner.record(identity,'failed',error='分析失败')
     monkeypatch.setattr(owner,'investigate_group',invoke)
     result=owner.run(monotonic()+10,lambda:False)

@@ -427,21 +427,24 @@ async def request_operation_json(settings, prompt, evidence, check, *, max_token
 
 
 async def request_report_json(settings, prompt, evidence, check, *, max_tokens, capacity=5, temperature=None,
-                              validate=None, repair_validation=False):
+                              validate=None, repair_validation=False, max_tokens_after_truncation=None):
     from openai import LengthFinishReasonError
 
     feedback = ''
+    output_tokens = max_tokens
 
     async def request():
-        nonlocal feedback
+        nonlocal feedback, output_tokens
         try:
-            response = await request_operation_json(settings, prompt + feedback, evidence, check, max_tokens=max_tokens,
+            response = await request_operation_json(settings, prompt + feedback, evidence, check, max_tokens=output_tokens,
                 capacity=capacity, temperature=temperature, request_seconds=MODEL_REQUEST_SECONDS)
         except LengthFinishReasonError as error:
             if not repair_validation:
                 raise
             feedback = '\n' + TRUNCATED_JSON_FEEDBACK + '只纠正最终 JSON。'
-            raise InvalidSummaryResponse(f'finish_reason=length, requested_max_output_tokens={max_tokens}') from error
+            attempted_tokens = output_tokens
+            output_tokens = max_tokens_after_truncation or output_tokens
+            raise InvalidSummaryResponse(f'finish_reason=length, requested_max_output_tokens={attempted_tokens}') from error
         if response is None or validate is None:
             return response
         try:

@@ -328,7 +328,8 @@ def _interval_question(plan,group,clips,prompt,rows,*,detail_path=None):
             references=[candidate] if candidate else []
         label=_agent_frame_label(row)
         lines.append(f'目标帧 {label} 的基线参考帧：'+('、'.join(_agent_frame_label(by_id[i]) for i in references) or '未建立逐帧对应')+'。')
-        trusted=(review['decision']=='retain' and len(references)==1 and covers(baseline,by_id[references[0]]))
+        trusted=(group.get('basis')!='operation_reference' and review['decision']=='retain'
+                 and len(references)==1 and covers(baseline,by_id[references[0]]))
         if trusted:
             lines.append('沿用已核验且完整覆盖的基线帧，按所列两侧帧边界和线程测量。')
         else:
@@ -927,7 +928,9 @@ class FramewisePlan:
         def matches_focused_pair(identity,result):
             if identity not in focused_pairs:return True
             review=result.get('matching_review')
-            if review and (review['decision']!='retain' or review.get('candidate_observation_id')!=self.candidates[identity]):
+            current=self.reviews[identity]
+            if review and (review['decision']!=current['decision']
+                           or (review.get('candidate_observation_id') or '')!=(current.get('candidate_observation_id') or '')):
                 return False
             windows={window['source_id']:(window['start_ns'],window['end_ns']) for window in result.get('windows',())}
             return windows==self.operation_search[identity]

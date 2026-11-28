@@ -251,17 +251,24 @@ def plan_interval_groups(plan:IntervalInputs,targets):
                     raise ValueError('Trace comparison cannot cross test cases')
             anchors=[[window['start_ns'],window['end_ns']] for window in windows] if basis=='paired_key_events' else []
             operation_windows=_operation_catalogue_windows(plan,windows,(row,base),basis) if stages is None else None
-            paired_operation=(basis=='same_execution_operation' and baseline is not None
-                and review['decision']=='retain' and len(controls)==1 and base is not None
-                and baseline['source_id']==base['source_id'] and all(w['interval_complete'] for w in windows)
+            baseline_overlap=(baseline is not None and base is not None and baseline['source_id']==base['source_id']
+                and baseline['start_ns']<base['end_ns'] and base['start_ns']<baseline['end_ns'])
+            confirmed_pair=(baseline_overlap and review.get('decision')=='retain' and len(controls)==1
+                and (context or {}).get('baseline_frame_confirmed') is not False
                 and target['start_ns']<=row['start_ns']<row['end_ns']<=target['end_ns']
                 and baseline['start_ns']<=base['start_ns']<base['end_ns']<=baseline['end_ns'])
+            paired_operation=(basis=='same_execution_operation' and baseline is not None
+                and all(w['interval_complete'] for w in windows)
+                and (baseline_overlap if base is not None else context is not None)
+                and (context is not None or review.get('decision')=='retain'))
             if baseline is None or not (basis=='paired_key_events' or paired_operation or admitted is not None and search):
                 windows=[_window(plan,dict(target,start_ns=row['start_ns'],end_ns=row['end_ns'],
                     thread_id=row['thread_id']),'target',row)]
                 if not reference:
                     basis='frame'
                 controls=[]
+            elif (focused_pair or admitted is None and paired_operation) and not confirmed_pair:
+                basis='operation_reference'
             elif stages is not None and basis=='paired_key_events':
                 basis='paired_frame' if focused_pair else 'comparable_stage'
             material_windows=[{key:value for key,value in window.items() if key!='thread_id'} for window in windows]

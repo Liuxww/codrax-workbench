@@ -38,13 +38,14 @@ def test_operation_summary_repairs_truncated_sdk_json(tmp_path, monkeypatch, alw
     result = compose_operation_summary(row, settings, lambda: None, has_baseline=False)
     summary = result['operation_evidence']['operation_summary']
     assert len(calls)==(summary_agent.MODEL_RETRIES+1 if always_truncated else 2)
-    assert all(tokens==4096 and evidence==calls[0][2] for _,tokens,evidence in calls)
+    assert [tokens for _,tokens,_ in calls]==[8192]+[16384]*(len(calls)-1)
+    assert all(evidence==calls[0][2] for _,_,evidence in calls)
     assert summary_agent.TRUNCATED_JSON_FEEDBACK not in calls[0][0]
     assert all(summary_agent.TRUNCATED_JSON_FEEDBACK in prompt and 'TRUNCATED_SENTINEL' not in prompt
                for prompt,_,_ in calls[1:])
     if always_truncated:
         assert 'phase' not in summary
-        assert 'finish_reason=length' in summary['last_attempt']['reason']
+        assert summary['last_attempt']['reason']=='finish_reason=length, requested_max_output_tokens=16384'
     else:
         assert summary['phase']=='first' and summary['last_attempt']['status']=='succeeded'
 

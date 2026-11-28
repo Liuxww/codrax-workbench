@@ -681,20 +681,22 @@ def operation_trace_comparable(execution):
 
 
 def _focused_native_windows(plan, frame, baseline, execution):
-    """Admit only the saved windows of a native frame pair in this execution."""
-    if baseline is None or execution.get('reason') in (
+    """Admit saved dual-source investigation windows in this execution."""
+    if execution.get('reason') in (
             'missing_execution', 'application_mismatch', 'identical_capture',
             'operation_occurrence_unmatched', 'trace_loss_observed'):
         return None
     match = frame.get('comparison') or {}
-    if not isinstance(match, dict) or not match.get('matched') or match.get('reference_only'):
+    if not isinstance(match, dict):
         return None
     context = match.get('codrax_context', frame.get('codrax_context'))
     if (not isinstance(context, dict) or context.get('schema') != SCHEMA or context.get('basis') not in (
-            'paired_key_events', 'same_execution_operation') or not context.get('baseline')
-            or context.get('baseline_frame_confirmed') is False):
+            'paired_key_events', 'same_execution_operation') or not isinstance(context.get('baseline'), dict)):
         return None
-    target_source, baseline_source = (plan.sources[row['source_id']] for row in (frame, baseline))
+    target_source = plan.sources[frame['source_id']]
+    baseline_source = plan.sources.get(context['baseline'].get('source_id'))
+    if baseline_source is None:
+        return None
     identity = target_source.get('test_case_execution_id')
     if (not identity or identity != baseline_source.get('test_case_execution_id')
             or str(identity) != str(execution['execution_id'])
@@ -702,7 +704,7 @@ def _focused_native_windows(plan, frame, baseline, execution):
             or target_source.get('test_case_name') != baseline_source.get('test_case_name')):
         return None
     if (paired := execution.get('paired_sources')) and (
-            paired.get('target'), paired.get('baseline')) != (frame['source_id'], baseline['source_id']):
+            paired.get('target'), paired.get('baseline')) != (frame['source_id'], baseline_source['source_id']):
         return None
     observed = execution.get('observed_windows', {})
     gaps = execution.get('coverage_gaps', {})
@@ -717,7 +719,7 @@ def _focused_native_windows(plan, frame, baseline, execution):
             return None
         sid, start, end = window['source_id'], window['start_ns'], window['end_ns']
         span = observed.get(sid)
-        if (not window['interval_complete'] or not start <= row['start_ns'] < row['end_ns'] <= end
+        if (not window['interval_complete'] or (side == 'target' and not start <= frame['start_ns'] < frame['end_ns'] <= end)
                 or (span and not span[0] <= start < end <= span[1])
                 or gaps.get(side, {}).get(sid) == 'trace_loss_observed'):
             return None
@@ -858,7 +860,8 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
                                       for start, end in mismatches[source]):
                     scoped.operation_search[identity] = native
                     scoped.focused_native_pairs.add(identity)
-                    scoped.candidates[identity] = candidate
+                    if candidate:
+                        scoped.candidates[identity] = candidate
                     continue
                 if identity in scoped.rows:
                     continue
@@ -889,8 +892,9 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
                 scoped.operation_reference_search[identity] = scope['windows']
         for identity, windows in (scoped.operation_search | scoped.operation_reference_search).items():
             if identity in scoped.focused_native_pairs:
-                candidate = scoped.candidates[identity]
-                scoped.rows.update({identity:plan.rows[identity],candidate:plan.rows[candidate]})
+                scoped.rows[identity] = plan.rows[identity]
+                if candidate := scoped.candidates.get(identity):
+                    scoped.rows[candidate] = plan.rows[candidate]
             else:
                 scoped.rows[identity] = dict(plan.rows[identity],baseline=None,difference_results=[])
             for source, bounds in windows.items():

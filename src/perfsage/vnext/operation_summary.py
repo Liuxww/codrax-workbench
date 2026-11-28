@@ -15,8 +15,9 @@ from .operation_summary_evidence import EVIDENCE_GUIDE, EVIDENCE_SCHEMA, investi
 from .summary_llm import INPUT_BYTES, model_identity
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/12'
-OPERATION_OUTPUT_TOKENS = 4096
+POLICY = 'operation-summary-revisions/13'
+OPERATION_OUTPUT_TOKENS = 8192
+OPERATION_REPAIR_OUTPUT_TOKENS = 16384
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
 _FRAME_CONTEXT = re.compile(
     r'(?:^|[.#:])(?:doFrame|DrawFrames|ReceiveVsync|RecieveVsync|OnVsyncEvent)(?=$|[\s(:])', re.I)
@@ -415,6 +416,7 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         try:
             summary = asyncio.run(request_report_json(settings, _PROMPT+EVIDENCE_GUIDE+_STYLE_EXAMPLES,
                                                       payload, check, max_tokens=OPERATION_OUTPUT_TOKENS, repair_validation=True,
+                                                      max_tokens_after_truncation=OPERATION_REPAIR_OUTPUT_TOKENS,
                                                       temperature=0, validate=lambda answer: _validate(answer, facts)))
         except native_unit.NativeUnitCancelled:
             raise
