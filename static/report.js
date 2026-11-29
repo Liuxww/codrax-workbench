@@ -283,13 +283,54 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         }
       }
       const title='<h2>辅助统计与快速分析</h2>';
-      const top=revision?renderOperationSummary(revision):'';
+      const lockItems=renderOperationLockItems(evidence.codrax_lock_groups||[]);
+      const top=revision||lockItems?renderOperationSummary(revision,lockItems):'';
       const content=stats=>top+'<section>'+title+stats.replace(title,'')+(single&&!revision?parts[0]:'')+'</section>'+deep;
       const body=/(<body\b[^>]*>)([\s\S]*?)(<\/body\s*>)/i;
       return body.test(html)?html.replace(body,(_,start,stats,end)=>start+content(stats)+end):content(html);
     }
-    function renderOperationSummary(revision){
-      const attempt=revision.last_attempt;
+    function renderOperationLockItems(groups){
+      if(!groups.length)return '';
+      const ms=ns=>(ns/1e6).toFixed(3)+' ms';
+      const increases=values=>values.every((value,index)=>index===0||value>values[index-1]);
+      const flat=values=>values.every(value=>value===values[0]);
+      const waitSentence=(delta,scope)=>delta===0?scope+'两侧的锁等待时长相同。'
+        :scope+(delta>0?'基线比目标少等 ':'目标比基线少等 ')+ms(Math.abs(delta))+'。';
+      const presentations=groups.map(group=>{
+        const representative=group.samples.find(sample=>sample.comparison_id===group.representative);
+        const trend=representative.work.find(entry=>{
+          const base=entry.baseline.map(item=>item.frequency_khz), target=entry.target.map(item=>item.frequency_khz);
+          return [...base,...target].every(value=>value!==null)&&increases(base)&&flat(target)
+            &&increases(entry.baseline.map(item=>-item.elapsed_ns))&&flat(entry.target.map(item=>item.elapsed_ns));
+        });
+        const workDifference=trend?'目标持锁线程执行 '+trend.name+' 时，运行频率和单次耗时均持平。'
+          +'基线持锁线程处理同类工作时逐次升频，单次耗时也逐次缩短。':'';
+        return {group,representative,workDifference};
+      });
+      // Combine waiting points that share a lock mechanism and holder site.
+      const issues=new Map();
+      for(const row of presentations){
+        const key=JSON.stringify([row.group.kind,row.group.holder_site]);
+        if(!issues.has(key))issues.set(key,[]);
+        issues.get(key).push(row);
+      }
+      return Array.from(issues.values(),rows=>{
+        const first=rows[0];
+        const allSamples=rows.flatMap(({group})=>group.samples);
+        const targetFrames=new Set(allSamples.map(({target})=>
+          JSON.stringify([target.source_id,target.thread_id,target.start_ns,target.end_ns])));
+        const sharedWork=rows.every(row=>row.workDifference===first.workDifference)?first.workDifference:'';
+        const sharedWait=rows.every(row=>row.representative.delta_ns===first.representative.delta_ns);
+        const kind=first.group.kind==='monitor_contention'?'Monitor 锁竞争':'锁竞争（'+first.group.kind+'）';
+        const waiting=sharedWait?waitSentence(first.representative.delta_ns,rows.length>1?'各等待点的代表帧中，':'代表帧中，'):'';
+        const conclusion=first.group.holder_site+' 处的'+kind+'影响 '+targetFrames.size+' 个目标帧。'
+          +sharedWork+waiting;
+        return '<li><p data-operation-lock-conclusion>'+esc(conclusion)+'</p></li>';
+      }).join('');
+    }
+
+    function renderOperationSummary(revision,lockItems){
+      const attempt=revision?.last_attempt;
       const coverage=attempt?.investigation;
       let note='';
       if(attempt?.phase==='revised'){
@@ -304,11 +345,12 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           note+='本轮有 '+coverage.target_frames_with_structured_evidence+' 个目标帧关联到可用的结构化调查结果。';
         }
       }
-      const overview=revision.overview?'<p data-operation-overview>'+esc(revision.overview.text)+'</p>':'<p>暂无 LangChain 总结。</p>';
-      const items=(revision.items||[]).map((item,index)=>
+      const overview=revision?.overview?'<p data-operation-overview>'+esc(revision.overview.text)+'</p>'
+        :lockItems?'':'<p>暂无 LangChain 总结。</p>';
+      const items=(revision?.items||[]).filter(item=>!item.paired_lock||!lockItems).map((item,index)=>
         '<li data-operation-priority="P'+(index+1)+'"><p><strong>P'+(index+1)+'</strong> <span data-operation-finding>'+esc(item.text)+'</span></p></li>');
       return '<section><h2>总结</h2>'+overview+
-        (items.length?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+
+        (lockItems||items.length?'<ol style="list-style:none;padding:0">'+lockItems+items.join('')+'</ol>':'')+
         (note?'<p><small>'+esc(note)+'</small></p>':'')+'</section>';
     }
     function withOperationEvidence(html,evidence,includeSummary=true){

@@ -13,9 +13,10 @@ from perfsage import native_unit
 from .contracts import stable_id
 from .operation_summary_evidence import EVIDENCE_GUIDE, EVIDENCE_SCHEMA, investigation_scope
 from .summary_llm import INPUT_BYTES, model_identity
+from .summary_lock_work import group_lock_work, lock_group_facts
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/13'
+POLICY = 'operation-summary-revisions/15'
 OPERATION_OUTPUT_TOKENS = 8192
 OPERATION_REPAIR_OUTPUT_TOKENS = 16384
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
@@ -55,6 +56,13 @@ frame_context 同样只作为背景。DrawFrames、doFrame、ReceiveVsync 等顶
 全文只写分析结果和证据局限。不要写排查任务、改进建议或下一步安排，也不要以“优先排查”、“其次核对”或“建议”开头。
 有多个已调查帧时，说明它们共同慢在哪、各自哪里更突出。需要区分样本时引用其 VSync。
 只使用给出的数值、单位、范围和引用，不累计重叠耗时或重复帧，不将样本外推到整个操作或版本。
+paired_lock 是宿主已绑定帧对并按锁机制、等待点、持有点归并的观测。linked_samples 是帧对数，
+两侧等待时长与差值只属于代表帧。可说明两侧同一争用机制及持锁线程工作差异，
+只有较低频率和较长耗时的共现时，保留观测口径，不推定频率导致了全部差值。
+不同 paired_lock topic 独立表述，不凭线程名或机制类别合并。
+paired_lock 正文写成自然语言结论。先说明两侧在什么位置遇到同一种锁竞争，再说明持锁线程的工作
+在目标和基线的趋势差异，最后只保留最能解释差异的代表帧等待增减。
+正文不要照抄时长与频率序列，也不要使用“代表帧对（共 N 个）”这类表格口吻。
 区分原始差值、同执行统计、共同阶段、严格帧对、参考窗口和单侧观测。
 同执行操作窗口（same_execution_operation）只确认操作级对照。comparable_stage 对应共同阶段，
 operation_reference 和 original_traces 只支持参考级观察。已有窗口或阶段的对照也不能自动升级为严格帧对。
@@ -108,12 +116,16 @@ def _saved_facts(html):
     ]
 
 
-def _investigation_facts(analysis, check):
+def _investigation_facts(analysis, check, *, lock_groups=None):
     from .summary_answer import answer_html, answer_markdown
     from .summary_investigation_json import root_proves_frame_cause
 
+    frames = analysis.get('frame_comparisons') or ()
+    lock_groups = group_lock_work(frames) if lock_groups is None else lock_groups
+    locked_intervals = {sample['investigation_id'] or sample['comparison_id']
+                        for group in lock_groups for sample in group['samples']}
     intervals = {}
-    for frame in analysis.get('frame_comparisons') or ():
+    for frame in frames:
         check()
         identity = frame.get('investigation_id') or frame.get('comparison_id') or frame['target_observation_id']
         interval = intervals.setdefault(identity, dict(record=frame, frames={}))
@@ -125,7 +137,7 @@ def _investigation_facts(analysis, check):
 
     coverage = Counter()
     coverage['target_frames'] = len({frame for interval in intervals.values() for frame in interval['frames']})
-    facts, excerpts = [], []
+    facts, excerpts = list(lock_group_facts(lock_groups)), []
     frames_with_evidence = set()
     delivery = Counter()
     for identity, interval in intervals.items():
@@ -138,15 +150,16 @@ def _investigation_facts(analysis, check):
         roots, comparisons = result.get('roots', ()), result.get('comparisons', ())
         if reason := result.get('reason_code'):
             delivery[reason] += 1
-        coverage['with_structured_evidence' if roots or comparisons else 'without_structured_evidence'] += 1
-        if roots or comparisons:
+        has_paired_lock = identity in locked_intervals
+        coverage['with_structured_evidence' if roots or comparisons or has_paired_lock else 'without_structured_evidence'] += 1
+        if roots or comparisons or has_paired_lock:
             frames_with_evidence.update(interval['frames'])
         if status != 'partial' and 'partial' in (result.get('status'), result.get('comparison_status')):
             coverage['partial'] += 1
         common = dict(investigation_id=identity, context_basis=record.get('context_basis'),
                       scope=investigation_scope(record), frames=interval['frames'],
                       linked_samples=f'{len(interval["frames"])} 帧')
-        if not roots and status in ('succeeded', 'partial'):
+        if not roots and not has_paired_lock and status in ('succeeded', 'partial'):
             markdown = record.get('answer_markdown')
             html = record.get('answer_html')
             excerpt = answer_markdown(markdown).strip() if markdown else ''
@@ -207,7 +220,7 @@ def _claim_supported(claim, fact):
     kind = fact.get('kind')
     return (
         claim == 'measurement' and kind == 'measurement'
-        or claim == 'mechanism' and kind in ('root', 'preanalysis_root')
+        or claim == 'mechanism' and kind in ('root', 'preanalysis_root', 'paired_lock')
         or claim == 'investigation_observation' and kind == 'investigation_excerpt'
         or claim == 'frame_cause' and kind == 'root' and fact.get('frame_cause_confirmed')
         or claim == 'behavior' and (
@@ -276,6 +289,11 @@ def _validate(answer, facts, *, version=False):
                 raise ValueError('merge findings with the same primary topic into one focused item')
             topics.add(topic)
         finding['claim'] = item['claim']
+        if primary.get('kind') == 'paired_lock':
+            if any(facts[ref].get('kind') == 'paired_lock' and facts[ref]['topic'] != primary['topic']
+                   for ref in finding['refs'][1:]):
+                raise ValueError('a paired lock finding must cite only one lock mechanism group')
+            finding['paired_lock'] = True
         affected = set()
         for ref in finding['refs']:
             fact = facts[ref]
@@ -388,9 +406,11 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     if counts:
         saved.insert(0, dict(kind='preanalysis', observation='原始已保存丢帧计数：'+'，'.join(counts)))
     saved.extend(roots)
-    deep, coverage = _investigation_facts(investigation, check) if investigation is not None else ([], {})
+    lock_groups = group_lock_work((investigation or {}).get('frame_comparisons') or ())
+    deep, coverage = (_investigation_facts(investigation, check, lock_groups=lock_groups)
+                      if investigation is not None else ([], {}))
     saved_facts = _bounded_facts(saved, INPUT_BYTES//5)
-    priority = {'measurement': 0, 'root': 1, 'frame_context': 3, 'investigation_excerpt': 4}
+    priority = {'paired_lock': 0, 'measurement': 1, 'root': 2, 'frame_context': 3, 'investigation_excerpt': 4}
     deep.sort(key=lambda fact: (priority[fact['kind']], not fact.get('frame_cause_confirmed')))
     deep_facts = _bounded_facts(deep, INPUT_BYTES//2)
     facts = {f'F{i}': dict(fact, allowed_claims=[claim for claim in ('measurement','mechanism','frame_cause','behavior','investigation_observation')
@@ -410,6 +430,8 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     if existing.get('input_id') == identity:
         return row
 
+    if investigation is not None:
+        evidence = dict(evidence, codrax_lock_groups=lock_groups)
     attempt = dict(phase=phase, status='unavailable', investigation=coverage)
     summary = None
     if settings and facts:

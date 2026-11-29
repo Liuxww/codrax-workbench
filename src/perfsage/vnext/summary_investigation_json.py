@@ -80,8 +80,12 @@ def read_investigation(path, clips):
                         or delta != current['value'] - baseline['value']):
                     continue
                 comparisons.append(dict(record, baseline=baseline, current=current))
-    return dict(status=root_status, reason_code=reason, roots=roots, comparisons=comparisons,
-                comparison_status=comparison.get('status') if isinstance(comparison, dict) else None)
+    result = dict(status=root_status, reason_code=reason, roots=roots, comparisons=comparisons,
+                  comparison_status=comparison.get('status') if isinstance(comparison, dict) else None)
+    if set(sides) == {'baseline', 'target'} and isinstance(comparison, dict) and comparison.get('schema_version') == 1:
+        from .summary_lock_work import read_lock_work
+        result['lock_work'] = read_lock_work(comparison, sides)
+    return result
 
 
 def root_proves_frame_cause(frame_record, root):

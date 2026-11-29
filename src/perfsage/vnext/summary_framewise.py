@@ -775,7 +775,7 @@ class FramewisePlan:
                 structured=output['investigation_json'] if output else {}
                 attempts.append(dict(attempt=number,elapsed_seconds=command_timing.get('elapsed_seconds',0.0),
                     output_available=bool(output and (output['answer_markdown'] or output['report'].get('html_path'))),
-                    structured_output_available=bool(structured.get('roots') or structured.get('comparisons')),failure=failure))
+                    structured_output_available=bool(structured.get('roots') or structured.get('comparisons') or structured.get('lock_work')),failure=failure))
                 atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
                 if output:
                     result=self._interval_record(group,'succeeded',attempts=attempts,clips=clips)
@@ -945,7 +945,7 @@ class FramewisePlan:
             for name in (frame.get('investigation_json_path'),saved.get('markdown_path')):
                 if name and Path(name).is_file() and Path(name).stat().st_size:return True
             receipt=frame.get('investigation_json') or {}
-            return bool(receipt.get('roots') or receipt.get('comparisons'))
+            return bool(receipt.get('roots') or receipt.get('comparisons') or receipt.get('lock_work'))
         candidates=[[published[i] for i in self.dispatch_targets if i in published]]
         if progress.is_file():candidates.append(json.loads(progress.read_text('utf8'))['frames'])
         for frame in (frame for batch in candidates for frame in batch):
