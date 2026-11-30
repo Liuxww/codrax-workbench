@@ -10,46 +10,21 @@ def test_pool_capacity_uses_admission_identities(tmp_path):
     from perfsage.codrax_capacity import endpoint_pool_capacity
     a=dict(path=str(tmp_path/'a'));b=dict(path=str(tmp_path/'b'))
     assert endpoint_pool_capacity([])==0
-    assert endpoint_pool_capacity([a,dict(a,id='alias'),b])==6
-    assert endpoint_pool_capacity([dict(a,capacity_key='shared'),dict(b,capacity_key='shared')])==3
+    assert endpoint_pool_capacity([a,dict(a,id='alias'),b])==4
+    assert endpoint_pool_capacity([dict(a,capacity_key='shared'),dict(b,capacity_key='shared')])==2
     with pytest.raises(ValueError,match='positive integer'):endpoint_pool_capacity([a],0)
 
 
-def test_summary_pool_uses_all_executables_three_each_beyond_five(tmp_path,monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier,Event,Lock
+def test_summary_pool_uses_all_executables_two_each_beyond_five(tmp_path,monkeypatch):
+    from contextlib import ExitStack
     from perfsage.codrax_capacity import endpoint_pool_slot
     monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path))
-    endpoints=[dict(id=str(i),path=str(tmp_path/('program-'+str(i)))) for i in range(3)]
-    gate=Barrier(10);release=Event();lock=Lock();active={};peak={}
-    def work():
-        with endpoint_pool_slot(endpoints) as endpoint:
-            with lock:
-                key=endpoint['id'];active[key]=active.get(key,0)+1
-                peak[key]=max(peak.get(key,0),active[key])
-            try:
-                gate.wait(timeout=10);release.wait(10)
-            finally:
-                with lock:active[key]-=1
-    attempted=Event()
-    def extra():
-        def check():attempted.set();return False
-        with endpoint_pool_slot(endpoints,cancel_check=check):return True
-    with ThreadPoolExecutor(max_workers=10) as pool:
-        tasks=[pool.submit(work) for _ in range(9)]
-        try:
-            gate.wait(timeout=10)
-            assert active=={'0':3,'1':3,'2':3}
-            pending=pool.submit(extra)
-            assert attempted.wait(2) and not pending.done()
-        except Exception:
-            gate.abort();release.set()
-            errors=[repr(task.exception(timeout=3)) for task in tasks]
-            raise AssertionError('endpoint pool workers: '+str(errors))
-        finally:release.set()
-        assert all(task.result() is None for task in tasks)
-        assert pending.result(timeout=5)
-    assert peak=={'0':3,'1':3,'2':3}
+    endpoints=[dict(path=str(tmp_path/('program-'+str(i)))) for i in range(3)]
+    with ExitStack() as leases:
+        selected=[leases.enter_context(endpoint_pool_slot(endpoints,blocking=False)) for _ in range(6)]
+        assert selected==endpoints*2
+        with endpoint_pool_slot(endpoints,blocking=False) as extra:assert extra is None
+    with endpoint_pool_slot(endpoints,blocking=False) as extra:assert extra==endpoints[0]
 
 
 def test_pool_capacity_wait_is_cancelled_without_new_slots(tmp_path,monkeypatch):
@@ -63,7 +38,7 @@ def test_pool_capacity_wait_is_cancelled_without_new_slots(tmp_path,monkeypatch)
                 raise AssertionError('cancelled task acquired a slot')
 
 
-def test_five_whole_operations_allow_six_internal_deep_calls(tmp_path,monkeypatch):
+def test_concurrent_operations_share_four_internal_deep_slots(tmp_path,monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier,Event,Lock
     from perfsage.codrax_capacity import endpoint_pool_slot
@@ -77,8 +52,8 @@ def test_five_whole_operations_allow_six_internal_deep_calls(tmp_path,monkeypatc
             with lock:
                 state['deep']+=1;state['peak_deep']=max(state['peak_deep'],state['deep'])
                 key=endpoint['id'];per_endpoint[key]=per_endpoint.get(key,0)+1
-                assert per_endpoint[key]<=3
-                if state['deep']==6:full.set()
+                assert per_endpoint[key]<=2
+                if state['deep']==4:full.set()
             try:assert release.wait(10)
             finally:
                 with lock:state['deep']-=1;per_endpoint[key]-=1
@@ -97,10 +72,10 @@ def test_five_whole_operations_allow_six_internal_deep_calls(tmp_path,monkeypatc
         try:
             operations.wait(timeout=10)
             assert full.wait(10)
-            assert state['operations']==5 and state['deep']==6
+            assert state['operations']==5 and state['deep']==4
         finally:release.set()
         for task in tasks:task.result()
-    assert state['peak_operations']==5 and state['peak_deep']==6
+    assert state['peak_operations']==5 and state['peak_deep']==4
 from perfsage.vnext.codrax_runner import CodraxCancelled
 
 

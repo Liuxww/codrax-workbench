@@ -5,13 +5,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
 from perfsage import native_unit
-from perfsage.codrax_capacity import SUMMARY_ENDPOINT_CONCURRENCY
 from perfsage.report_recovery import atomic_json
 from .contracts import stable_id
 from .summary_agent import OPERATION_COMPARISON_GUIDE, request_report_json
 from .summary_sources import map_summary_queries, uncached_summary_executor
 
 REVIEW_POLICY = 'native-verified-frame-proposals/10'
+FRAME_REVIEW_MODEL_CONCURRENCY = 3
 COUNTER_EVIDENCE_LABELS = {
     'outside_progress_window': '超出双向局部进度范围',
     'different_window_update': '两侧窗口参数更新不同',
@@ -154,7 +154,7 @@ ref 和 compared_to 从同一帧的 verified_group 中取。只有 verified_grou
     def request(batch):
         try:
             return asyncio.run(request_report_json(settings, prompt, batch, check, max_tokens=4096,
-                capacity=SUMMARY_ENDPOINT_CONCURRENCY, temperature=0, validate=validate)) or []
+                capacity=FRAME_REVIEW_MODEL_CONCURRENCY, temperature=0, validate=validate)) or []
         except native_unit.NativeUnitCancelled:
             raise
         except (ValueError, TypeError, RuntimeError, OSError) as error:
@@ -166,7 +166,7 @@ ref 和 compared_to 从同一帧的 verified_group 中取。只有 verified_grou
             check()
             return [dict(frame=row['frame'], model_error=type(error).__name__) for row in batch]
 
-    with ThreadPoolExecutor(max_workers=SUMMARY_ENDPOINT_CONCURRENCY) as pool:
+    with ThreadPoolExecutor(max_workers=FRAME_REVIEW_MODEL_CONCURRENCY) as pool:
         return [item for batch in pool.map(request, batches) for item in batch if isinstance(item, dict)]
 
 

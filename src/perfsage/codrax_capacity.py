@@ -8,7 +8,7 @@ import tempfile
 import time
 
 
-SUMMARY_ENDPOINT_CONCURRENCY=3
+SUMMARY_ENDPOINT_CONCURRENCY=2
 
 
 def endpoint_pool_capacity(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY):
@@ -55,8 +55,7 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                     _check_cancel(cancel_check)
                     try:
                         free=0;occupied=0
-                        # Foreground keeps its two-slot limit, but must also
-                        # observe the third slot used by frame investigations.
+                        # A caller with a lower limit still observes shared slots.
                         for index in range(max(capacity,SUMMARY_ENDPOINT_CONCURRENCY)):
                             probe=_open_slot(root,key,index)
                             if probe is not None:

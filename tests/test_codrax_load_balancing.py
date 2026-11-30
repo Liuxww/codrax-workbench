@@ -26,7 +26,7 @@ def test_pool_prefers_empty_then_lower_load(tmp_path,monkeypatch,loads,expected)
     endpoints=programs(tmp_path)
     with ExitStack() as leases:
         for endpoint,count in zip(endpoints,loads):
-            for _ in range(count):leases.enter_context(endpoint_slot(endpoint,3))
+            for _ in range(count):leases.enter_context(endpoint_slot(endpoint))
         with endpoint_pool_slot(endpoints) as chosen:
             assert chosen['id']==expected
 
@@ -49,7 +49,7 @@ def test_pool_observes_another_process_load(tmp_path,monkeypatch):
     monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'slots'))
     endpoints=programs(tmp_path)[:2]
     code=('from perfsage.codrax_capacity import endpoint_slot\n'
-          'with endpoint_slot('+repr(endpoints[0])+',3):\n'
+          'with endpoint_slot('+repr(endpoints[0])+'):\n'
           ' print("held",flush=True)\n input()\n')
     process=subprocess.Popen([sys.executable,'-c',code],stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
@@ -66,9 +66,9 @@ def test_out_of_order_release_does_not_make_busy_program_look_idle(tmp_path,monk
     monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'slots'))
     a,b=programs(tmp_path)[:2]
     with ExitStack() as early,ExitStack() as late:
-        early.enter_context(endpoint_slot(a,3));early.enter_context(endpoint_slot(a,3))
-        late.enter_context(endpoint_slot(a,3))
-        early.close()  # Slot 2 remains busy while slots 0 and 1 are free.
+        early.enter_context(endpoint_slot(a))
+        late.enter_context(endpoint_slot(a))
+        early.close()  # Slot 1 remains busy while slot 0 is free.
         with endpoint_pool_slot([a,b]) as chosen:assert chosen['id']=='b'
 
 
@@ -76,12 +76,12 @@ def test_nonblocking_pool_does_not_leak_probe_slots(tmp_path,monkeypatch):
     monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'slots'))
     a=programs(tmp_path)[0]
     with ExitStack() as leases:
-        for _ in range(3):leases.enter_context(endpoint_slot(a,3))
+        for _ in range(2):leases.enter_context(endpoint_slot(a))
         with endpoint_pool_slot([a],blocking=False) as chosen:assert chosen is None
     with endpoint_pool_slot([a]) as chosen,ExitStack() as leases:
         assert chosen==a
-        for _ in range(2):assert leases.enter_context(endpoint_slot(a,3,blocking=False))
-        with endpoint_slot(a,3,blocking=False) as acquired:assert acquired is False
+        assert leases.enter_context(endpoint_slot(a,blocking=False))
+        with endpoint_slot(a,blocking=False) as acquired:assert acquired is False
 
 
 def test_pool_balances_without_explicit_service_directory(tmp_path,monkeypatch):
@@ -117,12 +117,10 @@ def test_startup_capacity_wait_retains_timeout_and_releases_admission(tmp_path,m
     with endpoint_pool_slot([a],2,blocking=False) as chosen:assert chosen is a
 
 
-def test_two_slot_caller_observes_third_investigation_slot(tmp_path,monkeypatch):
+def test_summary_and_foreground_share_both_slots(tmp_path,monkeypatch):
     monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'slots'))
     a,b=programs(tmp_path)[:2]
-    with ExitStack() as early,ExitStack() as late:
-        for _ in range(2):early.enter_context(endpoint_slot(a,3))
-        late.enter_context(endpoint_slot(a,3));early.close()
-        with endpoint_pool_slot([a,b],2) as chosen:assert chosen is b
-        # The third slot counts as load without closing a legal two-slot slot.
-        with endpoint_pool_slot([a],2,blocking=False) as chosen:assert chosen is a
+    with endpoint_pool_slot([a]) as chosen,endpoint_pool_slot([a],2,blocking=False) as foreground:
+        assert chosen is foreground is a
+        with endpoint_pool_slot([a],blocking=False) as extra:assert extra is None
+        with endpoint_pool_slot([a,b],2,blocking=False) as extra:assert extra is b
