@@ -491,6 +491,12 @@ WorkingSetPrefetch按首次扫描file_identity.fingerprint[0]的设备号区分�
 total_s和thread_cpu_s；原有队列日志区分估算、准入等待、调度等待和写入。未扩大反压
 队列、writer数量或延长超时，不以累计并行阶段耗时推算任务墙钟时间。
 
+`completed_frames_io` 记录行处理与批次内取消检查的次数及耗时，`cancel_check_s` 是两段之和。
+批次内包含每行、批次前和提交前检查。`batch_insert_s` 是执行批量插入扣除其中逐行取消检查的
+耗时，`batch_commit_s` 记录 SQLite 批次提交。`batch_write_s` 仍涵盖整个批次写入，包含批次
+取消检查、插入和提交。初始化和最终 header 的检查独立于上述汇总，header 继续使用
+`completed_frames_commit` 日志。取消检查频率、租约读取和发布边界沿用原有行为。
+
 本轮源码等价别名加入既有resume_compatibility精确哈希组（含LF/CRLF），不更改分析
 缓存版本。执行恢复只查询历史身份是否命中，命中即停止枚举，避免为新增源码别名先
 构建完整笛卡尔积；未命中仍精确拒绝，旧完整枚举接口保持。相关契约与类图同步。

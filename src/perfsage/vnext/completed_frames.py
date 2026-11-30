@@ -21,23 +21,31 @@ _BATCH_BYTES=4*1024*1024
 
 def _commit_rows(db,rows,guard,cancelled):
     """Encode before this call; never wait for publication inside a transaction."""
-    started=perf_counter()
+    started=perf_counter();row_cancel_s=0.
     with guard():
         acquired=perf_counter()
         check_cancelled(cancelled)
+        before_s=perf_counter()-acquired
         def checked():
+            nonlocal row_cancel_s
             for row in rows:
+                checking=perf_counter()
                 check_cancelled(cancelled)
+                row_cancel_s+=perf_counter()-checking
                 yield row
         with db:
+            inserting=perf_counter()
             db.executemany('INSERT OR REPLACE INTO frame_result VALUES (?,?,?,?,?)',checked())
+            inserted=perf_counter()
             check_cancelled(cancelled)
+            committing=perf_counter()
+        commit_s=perf_counter()-committing
     held=perf_counter()-acquired
     waited=acquired-started
     if max(waited,held)>=1:
         LOG.warning('stage=completed_frames_batch rows=%d lock_wait_s=%.6f lock_hold_s=%.6f',
                     len(rows),waited,held)
-    return waited,held
+    return waited,held,before_s+row_cancel_s+(committing-inserted),inserted-inserting-row_cancel_s,commit_s
 
 
 def _encode(value):
@@ -134,7 +142,7 @@ def save(run,request,outcome,guard,cancelled):
 
 def _save_database(run,request,outcome,guard,publication_guard,cancelled):
     started=perf_counter();cpu_started=thread_time()
-    encode_s=sqlite_s=0.;encoded_bytes=0
+    encode_s=sqlite_s=row_cancel_s=batch_cancel_s=batch_insert_s=batch_commit_s=0.;encoded_bytes=0
     identity=_request_identity(request)
     path=database_path(run,request)
     analysis=outcome['analysis'];rows=analysis['findings'];order=[];seen=set()
@@ -157,15 +165,18 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
             db.commit()
         batch=[];batch_bytes=0;commits=0;max_wait=0.;max_hold=0.
         def flush():
-            nonlocal batch_bytes,commits,max_wait,max_hold,sqlite_s
+            nonlocal batch_bytes,commits,max_wait,max_hold,sqlite_s,batch_cancel_s,batch_insert_s,batch_commit_s
             if not batch:return
             writing=perf_counter()
-            waited,held=_commit_rows(db,batch,guard,cancelled)
+            waited,held,cancel_s,insert_s,commit_s=_commit_rows(db,batch,guard,cancelled)
             sqlite_s+=perf_counter()-writing
+            batch_cancel_s+=cancel_s;batch_insert_s+=insert_s;batch_commit_s+=commit_s
             commits+=1;max_wait=max(max_wait,waited);max_hold=max(max_hold,held)
             batch.clear();batch_bytes=0
         for ordinal,row in enumerate(rows):
+            checking=perf_counter()
             check_cancelled(cancelled)
+            row_cancel_s+=perf_counter()-checking
             observation=row.get('observation_id')
             if not isinstance(observation,str) or not observation:
                 raise NativeUnitRejected('native unit returned an invalid frame identity')
@@ -215,8 +226,12 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
                     committed-commit_started,publication_released-committed,thread_time()-publication_cpu)
         closing_started=perf_counter()
     LOG.warning('stage=completed_frames_io unit=%s rows=%d encoded_bytes=%d encode_s=%.6f '
+                'row_cancel_checks=%d row_cancel_check_s=%.6f batch_cancel_checks=%d batch_cancel_check_s=%.6f '
+                'cancel_check_s=%.6f batch_insert_s=%.6f batch_commit_s=%.6f '
                 'batch_write_s=%.6f close_checkpoint_s=%.6f total_s=%.6f thread_cpu_s=%.6f',
-                request['unit_identity'],len(order),encoded_bytes,encode_s,sqlite_s,
+                request['unit_identity'],len(order),encoded_bytes,encode_s,
+                len(order),row_cancel_s,len(order)+2*commits,batch_cancel_s,
+                row_cancel_s+batch_cancel_s,batch_insert_s,batch_commit_s,sqlite_s,
                 perf_counter()-closing_started,perf_counter()-started,thread_time()-cpu_started)
     return _reference(request,outcome,path,identity,digest)
 

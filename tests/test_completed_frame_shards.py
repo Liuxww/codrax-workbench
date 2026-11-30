@@ -64,6 +64,31 @@ def test_rejected_task_fence_never_commits_completion_header(tmp_path):
     assert frames.committed_reference(tmp_path,request) is None
 
 
+def test_completed_frames_io_attributes_row_and_batch_cancel_checks(tmp_path,monkeypatch,caplog):
+    request,outcome=case(0)
+    rows=len(outcome['analysis']['findings'])
+    elapsed=0.
+    checks=0
+
+    def cancelled():
+        nonlocal elapsed,checks
+        elapsed+=.25;checks+=1
+        return False
+
+    monkeypatch.setattr(frames,'perf_counter',lambda:elapsed)
+    monkeypatch.setattr(frames,'_BATCH_ROWS',1)
+    frames.save(tmp_path,request,outcome,nullcontext,cancelled)
+    message=next(r.getMessage() for r in caplog.records if r.getMessage().startswith('stage=completed_frames_io '))
+    fields=dict(part.split('=',1) for part in message.split())
+    assert int(fields['row_cancel_checks'])==rows
+    assert int(fields['batch_cancel_checks'])==rows*3
+    assert checks==rows*4+3  # Initial, schema and final-header checks are outside the row batches.
+    assert float(fields['row_cancel_check_s'])==rows*.25
+    assert float(fields['batch_cancel_check_s'])==float(fields['batch_write_s'])==rows*.75
+    assert float(fields['cancel_check_s'])==rows
+    assert float(fields['batch_insert_s'])==float(fields['batch_commit_s'])==0
+
+
 def test_only_header_is_fenced_and_database_close_is_outside_task_lock(tmp_path,monkeypatch):
     active=[False];closed=[];headers=[];connect=sqlite3.connect
     class Connection(sqlite3.Connection):
