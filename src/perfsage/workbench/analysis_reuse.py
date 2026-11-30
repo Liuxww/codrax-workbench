@@ -271,7 +271,8 @@ def retryable_version_summary(store,job,*,preview=False):
     if job['kind']!='analysis' or not job['engine_run_id']:return False
     try:
         from .worker import execution_run
-        from ..vnext.summary_publication import version_summary_retry_input
-        return version_summary_retry_input(execution_run(store,job),
-            availability_cache=store.job_action_reads if preview else None) is not None
+        from ..vnext.summary_publication import version_summary_retry_candidate,version_summary_retry_input
+        run=execution_run(store,job)
+        if preview:return version_summary_retry_candidate(run)
+        return version_summary_retry_input(run) is not None
     except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return False

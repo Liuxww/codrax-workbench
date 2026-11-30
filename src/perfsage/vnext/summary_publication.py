@@ -142,25 +142,53 @@ def _coverage_facts(value):
     return value
 
 
-def version_summary_retry_input(run,result=None,*,availability_cache=None):
-    """Verify a saved version packet and return its bounded facts receipt."""
+def _version_retry_manifest(run):
     from .run_store import read_json
+    from .version_summary import _version_scope
+
+    manifest=read_json(run/'import.json')
+    if (manifest.get('run_id')==run.name and _version_scope(manifest)
+            and manifest.get('config',{}).get('analysis_intensity')!='low'
+            and _summary_requested(manifest,False)):
+        return manifest
+    return None
+
+
+def _version_retry_reader(run):
+    from .frame_card_records import SCHEMA
+    from .result_store import ResultReader
+
+    reader=ResultReader(run/'analysis.json')
+    header=reader.read_scalar_header(FRAME_HEADER)
+    if header is not None and header.get('schema')=='perfsage-vnext-analysis/1':
+        if (header['run_id']!=run.name or header['status']!='succeeded'
+                or header['frame_card_schema']!=SCHEMA):return None
+    return reader
+
+
+def version_summary_retry_candidate(run):
+    """Offer an explicit retry check from the saved header and packet paths."""
+    run=Path(run)
+    try:
+        if _version_retry_manifest(run) is None or _version_retry_reader(run) is None:return False
+        # Legacy layouts that lack the ordered header also defer the proof.
+        root=run/'operation-summaries'
+        return any(request.with_name('input.jsonl').is_file()
+                   for pattern in ('version-investigation-*/request.json',
+                                   'version-retry-*/version-investigation-*/request.json')
+                   for request in root.glob(pattern) if request.is_file())
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):return False
+
+
+def version_summary_retry_input(run,result=None):
+    """Verify a saved version packet and return its bounded facts receipt."""
     from ijson.common import JSONError
     run=Path(run)
     try:
-        manifest_path=run/'import.json'
-        manifest_identity=_file_identity(manifest_path) if availability_cache is not None else None
-        manifest=read_json(manifest_path)
-        from .version_summary import _version_scope
-        if (manifest.get('run_id')!=run.name or not _version_scope(manifest)
-                or not _summary_requested(manifest,False)):return None
+        manifest=_version_retry_manifest(run)
+        if manifest is None:return None
         directories=sorted((run/'operation-summaries').rglob('version-investigation-*'),reverse=True)
         if not directories:return None
-        if availability_cache is not None and result is None:
-            receipts=tuple((directory,_file_identity(directory/'request.json'),_file_identity(directory/'input.jsonl'))
-                           for directory in directories)
-            key=('version-summary-retry',run,manifest_identity,_file_identity(run/'analysis.json'),receipts)
-            return availability_cache.get(key,lambda:_version_summary_retry_receipt(run,manifest,result,directories))
         return _version_summary_retry_receipt(run,manifest,result,directories)
     except (OSError,ValueError,TypeError,KeyError,AttributeError,JSONError):pass
     return None
@@ -168,10 +196,11 @@ def version_summary_retry_input(run,result=None,*,availability_cache=None):
 
 def _version_summary_retry_receipt(run,manifest,result,directories):
     from .run_store import read_json
-    from .result_store import ResultReader
     from .importer import digest
-    result=result if result is not None else ResultReader(run/'analysis.json').read(
-        ('kind','frame_card_schema','overview','run_id','status','analysis_fingerprint'))
+    if result is None:
+        reader=_version_retry_reader(run)
+        if reader is None:return None
+        result=reader.read(('kind','frame_card_schema','overview','run_id','status','analysis_fingerprint'))
     if result.get('run_id')!=run.name or not version_summary_retryable(manifest,result):return None
     from .contracts import stable_id
     from .summary_investigation_json import rank_investigations

@@ -954,6 +954,43 @@ def test_version_summary_regeneration_is_explicit_and_preserves_frozen_job(servi
     assert json.loads(after['projection'])['resume_stage']=='version_summary_only'
 
 
+@pytest.mark.parametrize('layout',['header','legacy','rejected-header'])
+def test_job_reads_defer_version_summary_overview_and_packet_proof(service,monkeypatch,layout):
+    from perfsage.vnext.frame_card_records import SCHEMA
+    from perfsage.vnext.result_store import ResultReader
+    _,client,headers,project,_=service
+    _,run,_=saved_completed_summary(service,marker='terminal')
+    (run/'import.json').write_text(json.dumps(dict(run_id=run.name,config=dict(
+        report_summary_scope='version',summary_architecture='langchain-framewise-codrax/1'))),'utf8')
+    data=dict(schema='perfsage-vnext-analysis/1',frame_card_schema=SCHEMA,
+              status='partial' if layout=='rejected-header' else 'succeeded',
+              run_id=run.name,analysis_fingerprint='frozen',overview=dict(payload='a'*262144))
+    if layout=='legacy':data=dict(kind='trace',**data)
+    (run/'analysis.json').write_text(json.dumps(data),'utf8')
+    packet=run/'operation-summaries'/'version-retry-last'/'version-investigation-saved'
+    packet.mkdir(parents=True)
+    (packet/'request.json').write_text('{}','utf8')
+    (packet/'input.jsonl').write_text('{}\n','utf8')
+    reads=[]
+    read=ResultReader.read
+    def capture(self,keys=None):
+        if self.path==run/'analysis.json' and (keys is None or 'overview' in keys):reads.append(keys)
+        return read(self,keys)
+    monkeypatch.setattr(ResultReader,'read',capture)
+    route='/api/workbench/v1/jobs'
+    action='regenerate-version-summary'
+    expected=layout!='rejected-header'
+    first=client.get(route)
+    assert (action in first.json()['items'][0]['allowed_actions']) is expected
+    assert client.get(route,headers={'If-None-Match':first.headers['ETag']}).status_code==304
+    project_jobs=client.get('/api/workbench/v1/projects/'+project['id']+'/jobs').json()['items']
+    assert (action in project_jobs[0]['allowed_actions']) is expected
+    assert (action in client.get(route+'/job').json()['allowed_actions']) is expected
+    assert reads==[]
+    assert client.post(route+'/job/'+action,headers=headers).status_code==409
+    assert len(reads)==int(expected)
+
+
 def test_version_summary_regeneration_revalidates_before_queue(service,monkeypatch):
     from perfsage.workbench import analysis_reuse
     _,client,headers,_,_=service

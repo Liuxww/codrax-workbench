@@ -1544,7 +1544,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         from ..vnext.summary_publication import PUBLISHED_FRAME_RESUME
         if action=='regenerate-version-summary':
             from .analysis_reuse import retryable_version_summary
-            if not retryable_version_summary(store,row):raise WorkbenchError('action_unavailable',409)
+            if not await run_in_threadpool(retryable_version_summary,store,row):
+                raise WorkbenchError('action_unavailable',409,'当前结果没有可重试的版本总结，或保存的证据已变化。')
             allow_incomplete_summary=True
             resume_stage='version_summary_only'
         if action=='resume':
