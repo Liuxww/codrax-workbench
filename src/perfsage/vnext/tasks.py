@@ -1,7 +1,7 @@
 """Public task operations; existing window API remains backwards compatible."""
 from .window_tasks import (submit_trace_task, submit_window_task, submit_startup_task,submit_source_plan,
     execute_window_task as execute_task, window_task_status as task_status,
-    cancel_window_task as cancel_task, lookup_window_task as lookup_task,task_execution_directory)
+    cancel_window_task as cancel_task, lookup_window_task as lookup_task,task_execution_directory,task_database_path)
 
 
 def task_progress(workspace,run_id):
@@ -9,7 +9,7 @@ def task_progress(workspace,run_id):
     import json
     from pathlib import Path
     root=Path(workspace).resolve()
-    primary=task_execution_directory(root,run_id) if (root/'catalog.sqlite').is_file() else root/'e'/run_id
+    primary=task_execution_directory(root,run_id) if task_database_path(root).is_file() else root/'e'/run_id
     for run in (primary,root/'e'/run_id,root/run_id):
         try:
             with (run/'summary-progress.json').open('rb') as stream:summary=json.loads(stream.read(16384))

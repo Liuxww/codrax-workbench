@@ -119,15 +119,18 @@ def test_published_files_do_not_override_unfinished_task_state(tmp_path,status):
     assert (cache/'data.psidx').exists()
 
 
-def test_trace_task_nested_catalog_and_completion_release(tmp_path):
+@pytest.mark.parametrize('legacy',[False,True])
+def test_trace_task_nested_catalog_and_completion_release(tmp_path,legacy):
     import sqlite3
+    from perfsage.vnext.window_tasks import _catalog
     parent=tmp_path/'e';parent.mkdir();run=parent/'run';published(run)
     cache=run/'compact-indices';cache.mkdir();(cache/'data.psidx').write_bytes(b'123')
-    with sqlite3.connect(str(tmp_path/'catalog.sqlite')) as db:
-        db.execute('CREATE TABLE window_task(run_id TEXT,status TEXT,cancel_requested INTEGER)')
-        db.execute("INSERT INTO window_task VALUES('run','running',0)")
+    database=tmp_path/'catalog.sqlite' if legacy else _catalog(tmp_path).path
+    with sqlite3.connect(str(database)) as db:
+        if legacy:db.execute('CREATE TABLE window_task(run_id TEXT,status TEXT,cancel_requested INTEGER)')
+        db.execute("INSERT INTO window_task(run_id,status,cancel_requested) VALUES('run','running',0)")
     assert clean_completed_run(run,'completed') is None
-    with sqlite3.connect(str(tmp_path/'catalog.sqlite')) as db:db.execute("UPDATE window_task SET status='completed'")
+    with sqlite3.connect(str(database)) as db:db.execute("UPDATE window_task SET status='completed'")
     assert clean_completed_run(run,'completed')['removed_bytes']==3
 
 

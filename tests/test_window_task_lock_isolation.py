@@ -18,7 +18,7 @@ def submitted(tmp_path):
     task=tasks.submit_window_task(workspace,'lock-isolation',[
         dict(trace=str(trace),application_name='controlled',start_ms=1,end_ms=2)],
         kind='fence-gap',configuration={'workers':1})
-    database=workspace/'catalog.sqlite'
+    database=workspace/'window-tasks.sqlite'
     with closing(sqlite3.connect(str(database))) as db:
         assert db.execute('PRAGMA journal_mode=WAL').fetchone()[0]=='wal'
     return workspace,task['run_id'],database
@@ -27,6 +27,61 @@ def submitted(tmp_path):
 def update(database,sql,args=()):
     with closing(sqlite3.connect(str(database))) as db:
         with db:db.execute(sql,args)
+
+
+@pytest.mark.parametrize('shared_database',[True,False])
+def test_catalog_writer_held_past_lease_only_stops_shared_database(tmp_path,capsys,shared_database):
+    from threading import Event,Thread
+    from perfsage.vnext.task_heartbeat import _renew
+    business=catalog_module.Catalog(tmp_path/'catalog.sqlite')
+    store=business if shared_database else tasks._catalog(tmp_path)
+    if shared_database:
+        business.initialize(tasks.SCHEMA)
+    until=time.time()+8
+    with store.db() as db:
+        db.execute('INSERT INTO window_task VALUES (?,?,?,?,?,?,?)',('request','run','{}','running',0,'owner',until))
+    done=Event()
+    def renew():
+        with closing(sqlite3.connect(str(store.path),isolation_level=None)) as db:
+            _renew(dict(run_id='run',owner='owner',until=until,lease_seconds=8,interval=.5,retry=.1,lock_wait=.1),done,db)
+    with closing(sqlite3.connect(str(business.path))) as writer:
+        writer.execute('BEGIN IMMEDIATE')
+        thread=Thread(target=renew)
+        thread.start()
+        try:
+            if shared_database:
+                thread.join(12)
+                assert not thread.is_alive()
+                events=[json.loads(line) for line in capsys.readouterr().out.splitlines()]
+                assert any(row.get('event')=='delayed' and row.get('type')=='OperationalError' for row in events)
+                assert events[-1]['context']['remaining_s']<=0
+            else:
+                time.sleep(max(0,until-time.time())+.25)
+                with store.db(write=False) as db:
+                    assert db.execute('SELECT lease_until FROM window_task').fetchone()[0]>time.time()
+        finally:
+            done.set()
+            thread.join(12)
+        assert not thread.is_alive()
+
+
+def test_migrate_legacy_tasks_once_and_refuse_live_owner(tmp_path):
+    legacy=catalog_module.Catalog(tmp_path/'catalog.sqlite')
+    legacy.initialize(tasks.SCHEMA)
+    row=('request','run','{"kind":"trace"}','running',0,'legacy-owner',time.time()+60)
+    with legacy.db() as db:db.execute('INSERT INTO window_task VALUES (?,?,?,?,?,?,?)',row)
+    assert tasks.lookup_window_task(tmp_path,'request')['lease_active']
+    with pytest.raises(RuntimeError,match='stop legacy window task workers'):
+        tasks._catalog(tmp_path)
+    assert not (tmp_path/tasks.TASK_DATABASE).exists()
+    with legacy.db() as db:db.execute("UPDATE window_task SET lease_until=0,status='cancelled',cancel_requested=1")
+    store=tasks._catalog(tmp_path)
+    with store.db(write=False) as db:
+        assert db.execute('SELECT * FROM window_task').fetchone()==(*row[:3],'cancelled',1,'legacy-owner',0)
+        assert db.execute("SELECT 1 FROM sqlite_master WHERE name='run'").fetchone() is None
+    with store.db() as db:db.execute("UPDATE window_task SET status='completed',cancel_requested=0")
+    assert tasks.lookup_window_task(tmp_path,'request')['status']=='completed'
+    with legacy.db(write=False) as db:assert db.execute('SELECT status FROM window_task').fetchone()==('cancelled',)
 
 
 def test_real_wal_writer_does_not_block_publication_or_checkpoint(tmp_path,monkeypatch):

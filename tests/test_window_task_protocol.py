@@ -43,7 +43,7 @@ def test_completed_trace_facade_resumes_only_unfinished_summary(tmp_path,monkeyp
     write_result(execution/'analysis.json',dict(run_id=task['run_id'],kind='trace',frame_card_schema=SCHEMA,
         overview=dict(operation_comparison=dict(status='available',rows=[])),findings=[]))
     if terminal:(execution/'summary-progress.json').write_text(json.dumps(dict(run_id=task['run_id'],terminal_published=True)),'utf8')
-    with Catalog(workspace/'catalog.sqlite').db() as db:
+    with Catalog(workspace/'window-tasks.sqlite').db() as db:
         db.execute("UPDATE window_task SET status='completed' WHERE run_id=?",(task['run_id'],))
     calls=[]
     def analyze(run,**kwargs):calls.append(kwargs);return dict(status='succeeded')
@@ -72,7 +72,7 @@ def test_published_frame_resume_accepts_a_replaced_kernel_and_keeps_run(tmp_path
     (run/'report.html').write_text('published report',encoding='utf8')
     write_result(run/'analysis.json',dict(run_id=run_id,kind='trace',status='succeeded',
         frame_card_schema=SCHEMA,analysis_fingerprint='frozen',findings=[]))
-    with Catalog(workspace/'catalog.sqlite').db() as db:
+    with Catalog(workspace/'window-tasks.sqlite').db() as db:
         db.execute("UPDATE window_task SET status='completed' WHERE run_id=?",(run_id,))
     monkeypatch.setattr(tasks,'_engine_revision',lambda:'window-engine-new')
     monkeypatch.setattr(tasks,'_engine_revisions',lambda **kwargs:())
@@ -105,7 +105,7 @@ def test_completed_trace_facade_version_retry_requires_explicit_proof_and_forwar
     from perfsage.runtime_storage import execution_directory
     execution=execution_directory(workspace,task['run_id'],'trace',None);execution.mkdir(parents=True,exist_ok=True)
     (execution/'import.json').write_text(json.dumps(dict(run_id=task['run_id'],config={})),encoding='utf8')
-    with Catalog(workspace/'catalog.sqlite').db() as db:
+    with Catalog(workspace/'window-tasks.sqlite').db() as db:
         db.execute("UPDATE window_task SET status='completed' WHERE run_id=?",(task['run_id'],))
     monkeypatch.setattr(summary_publication,'version_summary_retry_input',lambda *a:dict(path='saved') if proof else None)
     calls=[]

@@ -205,7 +205,7 @@ def analysis_failure_summary(workspace,result):
     name='result.json' if startup else 'analysis.json'
     path=result.get('artifacts',{}).get(name)
     root=Path(workspace).resolve()
-    expected=(tasks.task_execution_directory(root,result['run_id']) if (root/'catalog.sqlite').is_file()
+    expected=(tasks.task_execution_directory(root,result['run_id']) if tasks.task_database_path(root).is_file()
               else root/result['run_id'] if startup else root/'e'/result['run_id'])/name
     if not path or Path(path).resolve()!=expected:return summary
     from ..vnext.result_store import read_result

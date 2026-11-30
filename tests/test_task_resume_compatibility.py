@@ -88,7 +88,7 @@ def test_legacy_failed_task_reaches_engine_with_resume_enabled(tmp_path,monkeypa
     trace=tmp_path/'capture.ftrace';trace.write_text('synthetic capture')
     workspace=tmp_path/'tasks'
     task=tasks.submit_trace_task(workspace,'legacy',[str(trace)],configuration={})
-    with Catalog(workspace/'catalog.sqlite').db() as db:
+    with Catalog(workspace/'window-tasks.sqlite').db() as db:
         frozen=json.loads(db.execute('SELECT payload FROM window_task WHERE run_id=?',(task['run_id'],)).fetchone()[0])
         frozen['engine_revision']=legacy_revision(lock_version)
         db.execute("UPDATE window_task SET payload=?,status='failed' WHERE run_id=?",(json.dumps(frozen),task['run_id']))
@@ -121,7 +121,7 @@ def test_previously_engine_changed_job_requires_proven_frozen_run(service,compat
     workspace=execution_workspace(store,job)
     source=store.root/'input.ftrace';source.write_bytes(b'synthetic')
     task=tasks.submit_trace_task(workspace,'legacy',[str(source)],configuration={})
-    with Catalog(workspace/'catalog.sqlite').db() as db:
+    with Catalog(workspace/'window-tasks.sqlite').db() as db:
         frozen=json.loads(db.execute('SELECT payload FROM window_task WHERE run_id=?',(task['run_id'],)).fetchone()[0])
         frozen['engine_revision']=legacy_revision(1) if compatible else 'unreviewed-engine'
         db.execute('UPDATE window_task SET payload=? WHERE run_id=?',(json.dumps(frozen),task['run_id']))

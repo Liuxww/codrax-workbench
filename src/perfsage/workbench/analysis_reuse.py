@@ -30,11 +30,11 @@ def incomplete_summary(store,job):
 def compatible_resume_run(store,job):
     """Return a proven frozen run; missing/corrupt legacy metadata fails closed."""
     if not job['engine_run_id']:return None
+    from ..vnext.window_tasks import read_task_database,task_database_path
     from .worker import execution_workspace
-    catalog=execution_workspace(store,job)/'catalog.sqlite'
-    if not catalog.is_file():return None
     try:
-        with sqlite3.connect(catalog.resolve().as_uri()+'?mode=ro',uri=True) as engine:
+        with read_task_database(task_database_path(execution_workspace(store,job))) as engine:
+            if engine is None:return None
             row=engine.execute('SELECT payload FROM window_task WHERE run_id=?',(job['engine_run_id'],)).fetchone()
         if not row:return None
         frozen=json.loads(row[0])
@@ -139,11 +139,11 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
                         request.get('history_comparison_pairs')!=value.get('history_comparison_pairs')):
                     continue
                 # Backfill only when the engine's frozen metadata proves compatibility.
-                catalog = execution_workspace(store, dict(job)) / 'catalog.sqlite'
-                if not catalog.is_file():
-                    continue
+                from ..vnext.window_tasks import read_task_database,task_database_path
+                catalog = task_database_path(execution_workspace(store, dict(job)))
                 try:
-                    with sqlite3.connect(catalog.resolve().as_uri()+'?mode=ro', uri=True) as engine:
+                    with read_task_database(catalog) as engine:
+                        if engine is None:continue
                         record = engine.execute('SELECT payload FROM window_task WHERE run_id=?', (job['engine_run_id'],)).fetchone()
                     if not record or json.loads(record[0]).get('engine_revision') != engine_revision:
                         continue

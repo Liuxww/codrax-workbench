@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -350,8 +351,8 @@ def run_native_startup(case, work, identity):
 
 
 def _request_row(workspace, request_id):
-    path = Path(workspace).resolve() / "catalog.sqlite"
-    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+    path = Path(workspace).resolve() / "window-tasks.sqlite"
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         row = db.execute("SELECT run_id,payload FROM window_task WHERE request_id=?", (request_id,)).fetchone()
     if not row:
         raise AssertionError("submitted request not found")

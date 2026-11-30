@@ -110,7 +110,7 @@ def test_slow_header_keeps_real_heartbeat_and_cancel_available(tmp_path,monkeypa
     from perfsage.vnext.task_heartbeat import TaskHeartbeat
     from test_native_parallel_1_sources_scopes import _config,FACT_TRACE
     task=tasks.submit_trace_task(tmp_path/'tasks','slow-header',[str(FACT_TRACE)],configuration=_config())
-    workspace=tmp_path/'tasks';run_id=task['run_id'];catalog=workspace/'catalog.sqlite'
+    workspace=tmp_path/'tasks';run_id=task['run_id'];catalog=workspace/'window-tasks.sqlite'
     until=time.time()+10
     with closing(sqlite3.connect(catalog)) as db:
         with db:db.execute("UPDATE window_task SET status='running',owner='test',lease_until=? WHERE run_id=?",(until,run_id))

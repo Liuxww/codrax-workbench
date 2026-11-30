@@ -30,23 +30,24 @@ def is_database_contention(error):
             any(reason in str(error).lower() for reason in ('locked','busy')))
 
 
-def _acquire_transaction(connection):
-    """Retry acquisition only; never replay a yielded transaction body."""
+def _acquire_writer(connection,statement):
+    """Retry SQLite write-lock acquisition, never a transaction body."""
     deadline=monotonic()+LOCK_WAIT_SECONDS
-    for operation in (lambda:connection.execute('BEGIN IMMEDIATE'),):
-        while True:
-            remaining=max(0,deadline-monotonic())
-            # A short SQLite wait keeps the application deadline bounded even
-            # when the driver waits; immediate BUSY/LOCKED returns also retry.
-            connection.execute('PRAGMA busy_timeout='+str(int(min(.1,remaining)*1000)))
-            try:
-                operation()
-                break
-            except sqlite3.OperationalError as exc:
-                if not is_database_contention(exc) or monotonic()>=deadline:raise
-                connection.rollback()
-                sleep(min(.02,max(0,deadline-monotonic())))
+    while True:
+        remaining=max(0,deadline-monotonic())
+        connection.execute('PRAGMA busy_timeout='+str(int(min(.1,remaining)*1000)))
+        try:
+            connection.execute(statement)
+            break
+        except sqlite3.OperationalError as exc:
+            if not is_database_contention(exc) or monotonic()>=deadline:raise
+            connection.rollback()
+            sleep(min(.02,max(0,deadline-monotonic())))
     connection.execute('PRAGMA busy_timeout=30000')
+
+
+def _acquire_transaction(connection):
+    _acquire_writer(connection,'BEGIN IMMEDIATE')
 
 
 class Catalog:

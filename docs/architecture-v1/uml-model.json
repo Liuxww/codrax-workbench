@@ -56,7 +56,7 @@
         "resume(task, actor): TaskRef",
         "window_tasks publication_guard: task file gate + read-only current owner/cancel/status/live lease; no per-checkpoint lease write",
         "startup terminal status: completed when execution_status succeeds without input/window errors; explanation coverage remains separate native evidence quality",
-        "TaskHeartbeat: independent process owns WAL/NORMAL lease-only connection and short CAS renewals; synchronous check polls child exit before cancel/publication reads and after SQLite errors; claims/cancel/terminal retain durable writers; reject expired commits; EOF/close reaps child; expired owners cannot publish",
+        "TaskHeartbeat: independent process renews through WAL/NORMAL on workspace window-tasks.sqlite; claim/cancel/terminal and publication ownership checks use the same task DB; legacy catalog task rows are copied once after live leases expire; EOF/close reaps child; expired owners cannot publish",
         "run_store.append_event: best-effort telemetry bool; durable checkpoints and task state remain authoritative",
         "job_authority.record_engine_mapping: current attempt only; terminal/resume handoff reject; no stale engine cancel",
         "window_tasks resume compatibility: exact reviewed Python SHA256 alias groups preserve legacy revision family; unreviewed source, native implementation and capability changes invalidate checkpoints; prior analysis_engine_changed resumes require proof bound to the exact frozen engine_run_id",

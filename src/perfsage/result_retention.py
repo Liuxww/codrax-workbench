@@ -67,16 +67,19 @@ def _owned_files(root, target):
 
 def _confirmed_completed(root):
     """Do not reclaim a task's checkpoints before its final owner transition."""
+    from .vnext.window_tasks import read_task_database,task_database_path
     for parent in (root.parent,root.parent.parent):
         catalog=parent/'catalog.sqlite'
-        if not catalog.is_file():continue
         try:
-            if catalog.is_symlink() or catalog.resolve()!=catalog.absolute():return False
-            with closing(sqlite3.connect(catalog.as_uri()+'?mode=ro',uri=True)) as db:
-                if db.execute("SELECT 1 FROM sqlite_master WHERE name='run'").fetchone():
-                    state=db.execute('SELECT status FROM run WHERE run_id=?',(root.name,)).fetchone()
-                    if state and str(state[0]).lower() not in ('succeeded','completed','pass'):return False
-                if db.execute("SELECT 1 FROM sqlite_master WHERE name='window_task'").fetchone():
+            task_path=task_database_path(parent)
+            if any(path.is_symlink() or path.resolve()!=path.absolute() for path in (catalog,task_path)):return False
+            if catalog.is_file():
+                with closing(sqlite3.connect(catalog.as_uri()+'?mode=ro',uri=True)) as db:
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='run'").fetchone():
+                        state=db.execute('SELECT status FROM run WHERE run_id=?',(root.name,)).fetchone()
+                        if state and str(state[0]).lower() not in ('succeeded','completed','pass'):return False
+            with read_task_database(task_path) as db:
+                if db is not None:
                     task=db.execute('SELECT status,cancel_requested FROM window_task WHERE run_id=?',(root.name,)).fetchone()
                     if task and (task[0]!='completed' or task[1]):return False
         except (OSError,sqlite3.Error):return False

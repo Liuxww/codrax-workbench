@@ -186,12 +186,10 @@ def test_retry_plan_from_another_workspace_is_rejected(service,tmp_path):
 
 
 def test_live_engine_lease_prevents_deletion_even_if_service_status_is_terminal(service):
-    from perfsage.vnext.catalog import Catalog
-    from perfsage.vnext.window_tasks import SCHEMA
+    from perfsage.vnext.window_tasks import _catalog
     app,client,headers,_,_=service;job,_,asset,directory=task(service)
-    catalog=Catalog(execution_workspace(app.state.store,job)/'catalog.sqlite')
+    catalog=_catalog(execution_workspace(app.state.store,job))
     with catalog.db() as db:
-        db.execute(SCHEMA)
         db.execute('INSERT INTO window_task(request_id,run_id,owner,lease_until) VALUES(?,?,?,?)',
                    ('request-test',job['engine_run_id'],'active-worker',time.time()+60))
     response=client.delete(API+'/jobs/'+job['id'],headers=headers)

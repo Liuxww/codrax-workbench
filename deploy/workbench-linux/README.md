@@ -266,6 +266,12 @@ curl --noproxy '*' -H 'Host: 192.168.1.100' http://127.0.0.1:8765/health
 - runtime/venv：Python环境与第三方依赖。
 - runtime/tools：明确登记的外部工具；私人配置不擅自迁移。
 - runtime/logs：服务和代理日志；runtime/backups：更新的数据备份。
+
+窗口、Trace 和启动任务的任务库为各执行工作区的 `window-tasks.sqlite`。升级前暂停提交、
+等待活动 worker 退出并备份数据库。新版本首次执行任务写入时复制旧 `catalog.sqlite` 的
+`window_task` 表。仍有有效旧租约时，等待其到期后再尝试。升级窗口内须停用旧版 worker。
+回退前再次停服并备份两个数据库。若新版本已经写过任务状态，须在离线事务里将独立库的
+`window_task` 全量同步回旧 catalog（保留其他表），然后归档独立库及其 WAL/SHM，才可启动旧版。
 - runtime/build：更新记录、依赖缓存与临时目录。
 
 root只负责运维，分析/Codrax以perfsage账号运行，需要该账号可读的明确配置。不要使用root的私人HOME替代服务配置。

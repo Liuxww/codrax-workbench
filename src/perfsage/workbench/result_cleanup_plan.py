@@ -93,6 +93,7 @@ def completed_run_plans(store,job_id=None,*,protected_snapshot=None):
 
 def shared_cache_plan(store,plan):
     """Legacy shared bytes are eligible only after all consumers are complete."""
+    from ..vnext.window_tasks import read_task_database,task_database_path
     parent=plan['run'].parent
     if store.root not in parent.parents and parent!=store.root:return None
     targets=_shared_targets(parent,plan['protected'])
@@ -105,6 +106,9 @@ def shared_cache_plan(store,plan):
     if any(job['status']!='completed' or _live(job) for job in jobs):return None
     protected=protected_index(plan['protected']);additional=[];catalogued=set()
     for directory in (parent,parent.parent):
+        task_path=safe_target(task_database_path(directory),store.root)
+        with read_task_database(task_path) as db:
+            if db is not None and db.execute("SELECT 1 FROM window_task WHERE status!='completed' OR cancel_requested=1 OR lease_until>0 LIMIT 1").fetchone():return None
         path=directory/'catalog.sqlite'
         if not path.is_file():
             if directory==parent:return None
@@ -112,7 +116,6 @@ def shared_cache_plan(store,plan):
         safe_target(path,store.root)
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
             tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if 'window_task' in tables and db.execute("SELECT 1 FROM window_task WHERE status!='completed' OR cancel_requested=1 OR lease_until>0 LIMIT 1").fetchone():return None
             if 'run' in tables:
                 for run_id,status in db.execute('SELECT run_id,status FROM run'):
                     if directory==parent:catalogued.add(run_id)

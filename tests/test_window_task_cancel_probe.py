@@ -19,7 +19,7 @@ def submitted(tmp_path,kind='fence-gap'):
     workspace=tmp_path/'tasks'
     task=tasks.submit_window_task(workspace,'large-task',rows,kind=kind,
         configuration=dict(workers=2,fixture_padding='x'*(1024*1024+128)))
-    database=workspace/'catalog.sqlite'
+    database=workspace/'window-tasks.sqlite'
     with closing(sqlite3.connect(str(database))) as db:
         payload=db.execute('SELECT payload FROM window_task WHERE run_id=?',(task['run_id'],)).fetchone()[0]
     assert len(payload.encode('utf-8'))>1024*1024

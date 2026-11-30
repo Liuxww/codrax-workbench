@@ -5,13 +5,13 @@ Window and Trace tasks delegate to their existing execution engines.
 from pathlib import Path
 from functools import lru_cache
 from threading import Event
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, ExitStack
 from time import time
 from uuid import uuid4
 import json
 import logging
 import sqlite3
-from .catalog import Catalog
+from .catalog import Catalog, _acquire_transaction, _acquire_writer
 from .contracts import stable_id
 from .importer import digest, registered_input_path as _input_path
 from .window_inputs import validate_window_rows
@@ -22,6 +22,7 @@ from ..failure_diagnostics import preserve_failure
 SCHEMA='''CREATE TABLE IF NOT EXISTS window_task(
  request_id TEXT PRIMARY KEY,run_id TEXT UNIQUE,payload TEXT,status TEXT,
  cancel_requested INTEGER DEFAULT 0,owner TEXT,lease_until REAL DEFAULT 0);'''
+TASK_DATABASE='window-tasks.sqlite'
 VERSION='window-task/1'
 TASK_LEASE_SECONDS=120
 HEARTBEAT_INTERVAL_SECONDS=20
@@ -44,7 +45,56 @@ class EngineChangedError(ValueError):
     code='analysis_engine_changed'
 
 
-def _catalog(workspace):return Catalog(Path(workspace).resolve()/'catalog.sqlite')
+class _TaskStore(Catalog):
+    """Use the catalog transaction policy with a task-only schema."""
+
+    def initialize(self):
+        if self.path.is_file():
+            with self.db(write=False) as db:
+                if db.execute('PRAGMA user_version').fetchone()[0]==1:return
+        legacy=self.path.with_name('catalog.sqlite')
+        with ExitStack() as stack:
+            source=None
+            if legacy.is_file():
+                existing=stack.enter_context(read_task_database(legacy))
+                if existing is not None:
+                    source=stack.enter_context(closing(sqlite3.connect(str(legacy),timeout=30)))
+                    _acquire_transaction(source)
+                    if source.execute("SELECT 1 FROM window_task WHERE status='running' AND lease_until>? LIMIT 1",(time(),)).fetchone():
+                        raise RuntimeError('stop legacy window task workers and wait for their leases to expire before migration')
+            db=stack.enter_context(closing(sqlite3.connect(str(self.path),timeout=30)))
+            _acquire_writer(db,'PRAGMA journal_mode=WAL')
+            _acquire_transaction(db)
+            if db.execute('PRAGMA user_version').fetchone()[0]==1:return
+            with db:
+                db.execute(SCHEMA)
+                if source is not None:
+                    rows=source.execute('SELECT request_id,run_id,payload,status,cancel_requested,owner,lease_until FROM window_task')
+                    db.executemany('INSERT INTO window_task VALUES(?,?,?,?,?,?,?)',rows)
+                db.execute('PRAGMA user_version=1')
+
+
+def _catalog(workspace):return _TaskStore(Path(workspace).resolve()/TASK_DATABASE)
+
+
+def task_database_path(workspace):
+    """Select the task authority, including workspaces awaiting migration."""
+    workspace=Path(workspace).absolute()
+    path=workspace/TASK_DATABASE
+    return path if path.exists() or path.is_symlink() else workspace/'catalog.sqlite'
+
+
+@contextmanager
+def read_task_database(path):
+    """Read task rows without creating a database for an unknown workspace."""
+    if path.name==TASK_DATABASE:
+        with _TaskStore(path).db(write=False) as db:
+            yield db
+    elif path.is_file():
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+            yield db if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='window_task'").fetchone() else None
+    else:
+        yield None
 
 
 def _engine_revision():
@@ -301,7 +351,6 @@ def _submit(workspace,request_id,request,storage=None):
                  execution_policy=execution_policy(kind,level))
     encoded=json.dumps(request,sort_keys=True,ensure_ascii=False,allow_nan=False)
     catalog=_catalog(workspace)
-    catalog.initialize(SCHEMA)
     with catalog.db() as db:
         prior=db.execute('SELECT run_id,payload FROM window_task WHERE request_id=?',(request_id,)).fetchone()
         if prior:
@@ -316,8 +365,8 @@ def _submit(workspace,request_id,request,storage=None):
 
 
 def window_task_status(workspace,run_id,*,artifact_base_url=None):
-    catalog=_catalog(workspace)
-    with catalog.db(write=False) as db:
+    with read_task_database(task_database_path(workspace)) as db:
+        if db is None:raise ValueError('unknown window task')
         request,status,cancelled,_=_task(db,run_id)
         lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
     run=Path(workspace).resolve()/run_id
@@ -341,7 +390,9 @@ def window_task_status(workspace,run_id,*,artifact_base_url=None):
 
 def task_execution_directory(workspace,run_id):
     from ..runtime_storage import execution_directory
-    with _catalog(workspace).db(write=False) as db:request,_,__,___=_task(db,run_id)
+    with read_task_database(task_database_path(workspace)) as db:
+        if db is None:raise ValueError('unknown window task')
+        request,_,__,___=_task(db,run_id)
     return execution_directory(workspace,run_id,request['kind'],request.get('runtime_storage'))
 
 
@@ -351,12 +402,8 @@ def lookup_window_task(workspace,request_id):
     A missing workspace or task is a read-only miss; callers retry the same
     frozen request ID rather than inventing a new run.
     """
-    path=Path(workspace).resolve()/'catalog.sqlite'
-    if not path.is_file():return None
-    import sqlite3
-    with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True) as db:
-        exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='window_task'").fetchone()
-        if not exists:return None
+    with read_task_database(task_database_path(workspace)) as db:
+        if db is None:return None
         row=db.execute('SELECT run_id FROM window_task WHERE request_id=?',(request_id,)).fetchone()
     return window_task_status(workspace,row[0]) if row else None
 

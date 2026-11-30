@@ -18,7 +18,7 @@ def test_trace_native_checkpoint_observes_lost_authority_before_commit(tmp_path,
     trace.write_bytes(FACT_TRACE.read_bytes())
     workspace = tmp_path / 'tasks'
     task = tasks.submit_trace_task(workspace, 'trace-authority', [str(trace)], configuration=_config())
-    database = workspace / 'catalog.sqlite'
+    database = workspace / 'window-tasks.sqlite'
     children, observed = [], []
     prepare = TaskHeartbeat.prepare
     def track(self):
@@ -104,5 +104,5 @@ def test_healthy_heartbeat_does_not_hide_catalog_read_error(tmp_path, monkeypatc
     with pytest.raises(sqlite3.OperationalError) as caught:
         tasks.execute_window_task(workspace, task['run_id'], defer_retention=True)
     assert caught.value is primary
-    with closing(sqlite3.connect(str(workspace / 'catalog.sqlite'))) as db:
+    with closing(sqlite3.connect(str(workspace / 'window-tasks.sqlite'))) as db:
         assert db.execute('SELECT status FROM window_task WHERE run_id=?', (task['run_id'],)).fetchone()[0] == 'failed'

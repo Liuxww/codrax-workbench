@@ -112,7 +112,7 @@ def test_superseded_worker_cannot_publish_a_late_report(tmp_path,monkeypatch):
     def create(inputs,workspace,**options):
         (workspace/options['run_id']/'import.json').write_text('{}',encoding='utf-8')
     def analyze(run,**options):
-        with Catalog(workspace/'catalog.sqlite').db() as db:
+        with Catalog(workspace/'window-tasks.sqlite').db() as db:
             db.execute("UPDATE window_task SET owner='replacement',status='running' WHERE run_id=?",(task['run_id'],))
         with options['publication_guard']():
             (run/'report.html').write_text('stale report',encoding='utf-8')

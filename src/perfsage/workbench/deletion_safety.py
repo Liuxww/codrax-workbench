@@ -25,11 +25,10 @@ def safe_target(path,root):
 
 def require_engine_stopped(store,job):
     if not job['engine_run_id']:return
-    from ..vnext.catalog import Catalog
+    from ..vnext.window_tasks import read_task_database,task_database_path
     from .worker import execution_workspace
-    path=safe_target(execution_workspace(store,job)/'catalog.sqlite',store.root)
-    if not path.exists():return
-    with Catalog(path).db(write=False) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='window_task'").fetchone():return
+    path=safe_target(task_database_path(execution_workspace(store,job)),store.root)
+    with read_task_database(path) as db:
+        if db is None:return
         row=db.execute('SELECT owner,lease_until FROM window_task WHERE run_id=?',(job['engine_run_id'],)).fetchone()
     if row and row[0] and (row[1] or 0)>time.time():raise WorkbenchError('task_must_stop_before_delete',409)

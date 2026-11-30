@@ -187,7 +187,7 @@ def test_real_trace_task_uses_external_results_and_keeps_control_local(tmp_path)
     assert result['status']=='completed'
     run=execution_directory(workspace,task['run_id'],'trace',storage)
     assert Path(result['artifacts']['analysis.json'])==run/'analysis.json'
-    assert (workspace/'catalog.sqlite').is_file()
+    assert (workspace/'window-tasks.sqlite').is_file()
     assert not (workspace/'e'/task['run_id']).exists()
     assert list((run/'completed-frames').glob('*.sqlite'))
     assert not list(run.glob('.publication-*'))

@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from ..result_retention import clean_completed_run,_owned_files
 from ..vnext.task_publication import PublicationGate
+from ..vnext.window_tasks import task_database_path
 from .deletion_safety import safe_target
 from .result_cleanup_plan import completed_run_plans,shared_cache_plan,ProtectedPathSnapshot
 from .storage import audit
@@ -41,9 +42,10 @@ def _catalog_snapshot(db,project):
         ('SELECT id,path,state FROM artifacts ORDER BY id',())))
 
 
-def _engine_snapshot(db):
+def _engine_snapshot(db,include_tasks):
     tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    columns={'window_task':'run_id,status,cancel_requested,lease_until','run':'run_id,status'}
+    columns={'run':'run_id,status'}
+    if include_tasks:columns['window_task']='run_id,status,cancel_requested,lease_until'
     return tuple((name,tuple(tuple(row) for row in db.execute('SELECT '+fields+' FROM '+name+' ORDER BY run_id')))
                  for name,fields in columns.items() if name in tables)
 
@@ -53,11 +55,13 @@ def _detach_verified_shared(store,plan,protected_snapshot=None):
     if not candidate:return
     parent=candidate['parent']
     catalogs={}
-    for directory in (parent,parent.parent):
-        path=safe_target(directory/'catalog.sqlite',store.root)
-        if path.is_file():
-            with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
-                catalogs[path]=_engine_snapshot(db)
+    authorities={directory:task_database_path(directory) for directory in (parent,parent.parent)}
+    for directory,authority in authorities.items():
+        for path in dict.fromkeys((directory/'catalog.sqlite',authority)):
+            safe_target(path,store.root)
+            if path.is_file():
+                with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+                    catalogs[path]=(path==authority,_engine_snapshot(db,path==authority))
     with store.db() as db:snapshot=_catalog_snapshot(db,plan['project_id'])
     current=next((item for item in completed_run_plans(store,plan['job_id'],protected_snapshot=protected_snapshot) if item['run']==plan['run']),None)
     if not current:return
@@ -69,10 +73,11 @@ def _detach_verified_shared(store,plan,protected_snapshot=None):
     # Service submission/resume and both engine catalogs are fenced only for
     # final verification and atomic rename, never for the actual recursive delete.
     with ExitStack() as stack:
-        for path,expected in catalogs.items():
+        for path,(include_tasks,expected) in catalogs.items():
             catalog=stack.enter_context(closing(sqlite3.connect(str(path),timeout=.1)))
             catalog.execute('BEGIN IMMEDIATE')
-            if _engine_snapshot(catalog)!=expected:return
+            if _engine_snapshot(catalog,include_tasks)!=expected:return
+        if any(task_database_path(directory)!=path for directory,path in authorities.items()):return
         # Expensive ownership proof and catalog lock admission precede the
         # service writer. A SQL-only comparison rejects stale plans atomically.
         with store.db(write=True) as db:
