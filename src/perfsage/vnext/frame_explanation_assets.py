@@ -40,7 +40,7 @@ def prepare(path,*,frame_rows=None,verified_source_sha256=None):
     from ..analysis.model_candidates import separate_llm_candidates
     reader=ResultReader(path)
     from .frame_card_records import SCHEMA as FRAME_CARD_SCHEMA
-    if reader.read_metadata().get('frame_card_schema')==FRAME_CARD_SCHEMA:
+    if reader.read(('frame_card_schema',)).get('frame_card_schema')==FRAME_CARD_SCHEMA:
         return None # Final cards already own every saved explanation/display fact.
     existing=open_asset(reader,verified_source_sha256=verified_source_sha256)
     if existing is not None and existing.read_metadata().get('schema')==SCHEMA:return asset_path(path)

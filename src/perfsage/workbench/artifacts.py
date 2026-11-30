@@ -7,12 +7,40 @@ import os
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urlsplit
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from .artifact_reads import file_stamp, record_stamp, verified_file
-from .contracts import WorkbenchError
+from .contracts import WorkbenchError, request_digest
 from .storage import identity, encode
 from .result_artifact_names import RESULT_NAMES,INTERNAL_NAMES,FRAME_EXPLANATIONS
+
+ONLINE_REPORT_KEY='online-report-projection:'
+ONLINE_REPORT_HEADERS={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'}
+
+
+class OnlineReport:
+    """Keep a bounded cache of disk-backed HTML and share it across readers."""
+    def __init__(self, directory, chunks):
+        directory.mkdir(parents=True,exist_ok=True)
+        self.file=tempfile.TemporaryFile(dir=directory,prefix='online-report-')
+        self.lock=Lock()
+        try:
+            for chunk in chunks:self.file.write(chunk.encode('utf-8'))
+            self.size=self.file.tell()
+            self.file.flush()
+        except BaseException:
+            self.file.close()
+            raise
+
+    def chunks(self):
+        position=0
+        while position<self.size:
+            with self.lock:
+                self.file.seek(position)
+                chunk=self.file.read(256*1024)
+            position+=len(chunk)
+            yield chunk
 
 
 def _scopes(value,entry):
@@ -116,7 +144,8 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                 row=db.execute('SELECT manifest FROM datasets WHERE id=? AND project_id=?',(dataset,job['project_id'])).fetchone()
                 if row and row['manifest']:entries.extend(json.loads(row['manifest']).get('entries',[]))
     from .trace_links import report_projection
-    has_link_projection,link_projection=report_projection(store,job_id)
+    link_inputs=[]
+    has_link_projection,link_projection=report_projection(store,job_id,link_inputs)
     reused_report=has_link_projection and bool(json.loads(job['projection'] or '{}').get('reused_engine_request_id'))
     # File reads, hashing and result traversal must never hold the catalog writer.
     if progressive or reused_report:
@@ -139,6 +168,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
     prepared=[]
     stamps={}
     replacements={}
+    online_identity=None
     def projection(value):return _project(link_projection(value))
     for name,path in engine_status.get('artifacts',{}).items():
         if name not in RESULT_NAMES:continue
@@ -155,10 +185,13 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                 fd,temporary=tempfile.mkstemp(prefix='publication-html-',suffix='.tmp',dir=candidate.parent)
                 content=Path(temporary)
                 cleanup.callback(content.unlink,missing_ok=True)
+                kind=request.get('kind','trace')
+                gap_status=_online_gap_status(store,job_id) if kind=='trace' else None
                 with os.fdopen(fd,'w',encoding='utf-8',newline='') as stream:
-                    for chunk in _report_chunks(store,job_id,request,candidate,source,projection):stream.write(chunk)
+                    for chunk in _report_chunks(candidate,source,kind,projection,gap_status):stream.write(chunk)
                     stream.flush();os.fsync(stream.fileno())
                 replacements[name]=(content,candidate)
+                if name=='report.html':online_identity=_online_projection_identity(kind,link_inputs,gap_status)
         stamp=file_stamp(content)
         digest=_digest(content)
         if file_stamp(content)!=stamp:raise WorkbenchError('artifact_changed',409)
@@ -240,6 +273,11 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             db.executemany('INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(job_id,name) DO UPDATE SET path=excluded.path,media_type=excluded.media_type,access=excluded.access,sha256=excluded.sha256,state=\'published\'',artifact_rows)
         else:
             db.executemany('INSERT OR IGNORE INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',artifact_rows)
+        if online_identity is not None:
+            source=source_rows.get('analysis.json') or source_rows.get('result.json')
+            receipt=(online_identity,source_rows['report.html'][1],source[1])
+            db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',
+                       (ONLINE_REPORT_KEY+job_id,encode(receipt)))
         for artifact_id,_,_,name,path,_,_,digest in artifact_rows:
             if name not in stamps:continue
             if progressive:
@@ -307,45 +345,55 @@ def artifact_response(store,row,operation,load_id=None):
     if row['state']!='published' or operation not in ('online','download'):raise WorkbenchError('not_found',404)
     with store.db() as db:job=db.execute('SELECT request FROM jobs WHERE id=?',(row['job_id'],)).fetchone()
     if not job or not public_artifact(job,row):raise WorkbenchError('not_found',404)
-    path,_=verified_file(store,row)
+    path,report_stamp=verified_file(store,row)
     if operation=='download' and row['media_type']!='application/json':
         from ..output_branding import public_output_name
         return FileResponse(str(path),media_type=row['media_type'],filename=public_output_name(row['name']),content_disposition_type='attachment')
     from .trace_links import report_projection
-    _,link_projection=report_projection(store,row['job_id'])
+    link_inputs=[]
+    _,link_projection=report_projection(store,row['job_id'],link_inputs)
     def projection(value):return _project(link_projection(value))
     if operation=='download':
         from ..vnext.result_store import read_result
         return JSONResponse(projection(read_result(path)),headers={'Content-Disposition':'attachment; filename="'+row['name']+'"'})
     if row['media_type']!='text/html':raise WorkbenchError('online_report_required')
-    # Shared offline renderer remains the sole report projection. Online mode
-    # removes local raw-file links while preserving supplied HTTP viewer URLs.
     with store.db() as db:
         source_row=db.execute("SELECT * FROM artifacts WHERE job_id=? AND state='published' "
                               "AND name IN ('analysis.json','result.json') ORDER BY name LIMIT 1",(row['job_id'],)).fetchone()
+        receipt=db.execute('SELECT value FROM settings WHERE key=?',(ONLINE_REPORT_KEY+row['job_id'],)).fetchone()
     if not source_row:raise WorkbenchError('report_projection_unavailable',409)
-    source,_=verified_file(store,source_row)
-    html=''.join(_report_chunks(store,row['job_id'],json.loads(job['request']),path,source,projection,
-                               verified_source_sha256=source_row['sha256']))
-    return HTMLResponse(html,headers={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'})
+    source,source_stamp=verified_file(store,source_row)
+    kind=json.loads(job['request']).get('kind','trace')
+    gap_status=_online_gap_status(store,row['job_id']) if kind=='trace' else None
+    projection_id=_online_projection_identity(kind,link_inputs,gap_status)
+    if receipt is not None and json.loads(receipt[0])==[projection_id,row['sha256'],source_row['sha256']]:
+        return FileResponse(path,media_type='text/html',headers=ONLINE_REPORT_HEADERS)
+    report=store.online_report_reads.get((report_stamp,source_stamp,projection_id),lambda:OnlineReport(
+        store.root/'tmp',_report_chunks(path,source,kind,projection,gap_status,
+                                        verified_source_sha256=source_row['sha256'])))
+    return StreamingResponse(report.chunks(),media_type='text/html',
+                             headers=dict(ONLINE_REPORT_HEADERS,**{'Content-Length':str(report.size)}))
 
 
-def _report_chunks(store,job_id,request,path,source,projection,*,verified_source_sha256=None):
+def _online_projection_identity(kind,link_inputs,gap_status):
+    return request_digest(('workbench-online-report/1',kind,link_inputs,gap_status))
+
+
+def _online_gap_status(store,job_id):
+    from .evolution_collection import read_job_status
+    try:
+        with store.db() as db:return read_job_status(db,job_id)
+    except (sqlite3.Error,ValueError,TypeError,KeyError) as exc:
+        return dict(status='unavailable',coverage='unknown',
+                    reason='gap_collection_status_unavailable',error=type(exc).__name__)
+
+
+def _report_chunks(path,source,kind,projection,gap_collection_status,*,verified_source_sha256=None):
     """Shared publication/online projection; downloads only serve sealed files."""
-    kind=request.get('kind','trace')
     if kind=='trace':
         from ..vnext.frame_explanation_assets import prepare
         from ..vnext.report import render_saved_chunks
         prepare(source,verified_source_sha256=verified_source_sha256)
-        # Producer-sanitized collection state (owner: evolution_collection).
-        # Workspace paths, bindings and evidence locations stay out of the page.
-        from .evolution_collection import read_job_status
-        try:
-            with store.db() as db:
-                gap_collection_status=read_job_status(db,job_id)
-        except (sqlite3.Error,ValueError,TypeError,KeyError) as exc:
-            gap_collection_status=dict(status='unavailable',coverage='unknown',
-                reason='gap_collection_status_unavailable',error=type(exc).__name__)
         yield from render_saved_chunks(source,projection=projection,
             gap_collection_status=gap_collection_status,verified_source_sha256=verified_source_sha256)
     else:

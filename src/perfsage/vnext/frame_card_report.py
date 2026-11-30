@@ -356,7 +356,8 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
     from .result_store import ResultReader
     from .report import _render_projected
     reader=ResultReader(path)
-    meta=reader.read_metadata()
+    meta=reader.read(('report_layout','overview','frame_page_overview','baseline_frame_cards_available',
+                      'status','sources'))
     if frame_scan is None:
         frame_scan=FrameReportScan(meta)
         for index,row in enumerate(reader.iter_findings()):
@@ -383,7 +384,6 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
         data['frame']['candidate_details']=frame_scan.candidate_details(reader,meta.get('sources') or [])
     if projection:
         data=projection(data)
-        meta=projection(meta)
     data['frame']['items']=frames
     if data['report_layout'].get('has_baseline'):
         data['frame']['baseline_items_available']=meta.get('baseline_frame_cards_available',False)

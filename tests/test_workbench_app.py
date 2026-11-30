@@ -865,7 +865,7 @@ def saved_completed_summary(service,marker='missing'):
         row=db.execute("SELECT * FROM jobs WHERE id='job'").fetchone()
     run=execution_run(store,row);run.mkdir(parents=True,exist_ok=True)
     (run/'import.json').write_text(json.dumps(dict(run_id='run',config=dict(
-        summary_architecture='langchain-framewise-codrax/1',analysis_intensity='medium'))),'utf8')
+        summary_architecture='langchain-framewise-codrax/1',analysis_intensity='high'))),'utf8')
     write_result(run/'analysis.json',dict(run_id='run',kind='trace',frame_card_schema=SCHEMA,
         overview=dict(operation_comparison=dict(status='available',rows=[])),findings=[]))
     if marker!='missing':
@@ -915,11 +915,34 @@ def test_published_report_enables_agent_only_resume(service,status,error):
     assert json.loads(row['projection'])['resume_stage']==PUBLISHED_FRAME_RESUME
 
 
+def test_task_list_and_detail_read_only_header_of_saved_frame_result(service, monkeypatch):
+    from perfsage.vnext.frame_card_records import SCHEMA
+    from perfsage.vnext.result_store import ResultReader
+    from perfsage.workbench.artifacts import publish_job
+    _,client,_,_,_=service
+    store,run,result=saved_completed_summary(service,marker='terminal')
+    saved=dict(schema='perfsage-vnext-analysis/1',frame_card_schema=SCHEMA,status='succeeded',
+               run_id=run.name,analysis_fingerprint='frozen',findings=[])
+    (run/'analysis.json').write_text(json.dumps(saved),'utf8')
+    (run/'report.html').write_text('saved report','utf8')
+    with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id='job'")
+    publish_job(store,'job',result,attempt=1)
+    with store.db(write=True) as db:db.execute("UPDATE jobs SET status='completed' WHERE id='job'")
+    def forbidden(*args,**kwargs):
+        pytest.fail('task management scanned the complete saved result')
+    monkeypatch.setattr(ResultReader,'_skeleton',forbidden)
+    route='/api/workbench/v1/jobs'
+    listing=client.get(route)
+    assert 'resume' in listing.json()['items'][0]['allowed_actions']
+    assert client.get(route,headers={'If-None-Match':listing.headers['ETag']}).status_code==304
+    assert 'resume' in client.get(route+'/job').json()['allowed_actions']
+
+
 def test_version_summary_regeneration_is_explicit_and_preserves_frozen_job(service,monkeypatch):
     from perfsage.workbench import analysis_reuse
     _,client,headers,_,_=service
     store,_,_=saved_completed_summary(service,marker='terminal')
-    monkeypatch.setattr(analysis_reuse,'retryable_version_summary',lambda *a:True)
+    monkeypatch.setattr(analysis_reuse,'retryable_version_summary',lambda *a,**kw:True)
     route='/api/workbench/v1/jobs/job'
     assert 'regenerate-version-summary' in client.get(route).json()['allowed_actions']
     with store.db() as db:before=dict(db.execute("SELECT * FROM jobs WHERE id='job'").fetchone())
@@ -935,7 +958,7 @@ def test_version_summary_regeneration_revalidates_before_queue(service,monkeypat
     from perfsage.workbench import analysis_reuse
     _,client,headers,_,_=service
     store,_,_=saved_completed_summary(service,marker='terminal');calls=[]
-    def proof(*args):calls.append(1);return len(calls)==1
+    def proof(*args,**kwargs):calls.append(1);return len(calls)==1
     monkeypatch.setattr(analysis_reuse,'retryable_version_summary',proof)
     assert client.post('/api/workbench/v1/jobs/job/regenerate-version-summary',headers=headers).status_code==409
     with store.db() as db:assert db.execute("SELECT status FROM jobs WHERE id='job'").fetchone()[0]=='completed'
@@ -946,7 +969,7 @@ def test_version_summary_regeneration_proof_cannot_reopen_another_owner(service,
     from perfsage.workbench import analysis_reuse
     _,client,headers,_,_=service
     store,_,_=saved_completed_summary(service,marker='terminal');calls=[]
-    def proof(*args):
+    def proof(*args,**kwargs):
         calls.append(1)
         if len(calls)==2:
             with store.db(write=True) as db:
@@ -963,8 +986,8 @@ def test_completed_summary_resume_revalidates_terminal_receipt_after_action_offe
     _,client,headers,_,_=service
     store,run,_=saved_completed_summary(service)
     original=analysis_reuse.incomplete_summary;calls=[]
-    def became_terminal(store,job):
-        value=original(store,job);calls.append(value)
+    def became_terminal(store,job,**kwargs):
+        value=original(store,job,**kwargs);calls.append(value)
         if len(calls)==1:
             (run/'summary-progress.json').write_text(json.dumps(dict(run_id='run',terminal_published=True)),'utf8')
         return value
@@ -980,8 +1003,8 @@ def test_completed_summary_resume_cannot_target_a_changed_attempt_or_run(service
     _,client,headers,_,_=service
     store,_,_=saved_completed_summary(service)
     original=analysis_reuse.incomplete_summary;calls=[]
-    def changed_owner(store,job):
-        value=original(store,job);calls.append(value)
+    def changed_owner(store,job,**kwargs):
+        value=original(store,job,**kwargs);calls.append(value)
         if len(calls)==2:
             with store.db(write=True) as db:
                 if changed=='attempt':db.execute("UPDATE jobs SET attempt=2 WHERE id='job'")

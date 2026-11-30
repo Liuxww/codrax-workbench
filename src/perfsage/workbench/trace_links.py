@@ -91,7 +91,7 @@ def save_download_links(store,job,request,entries,planned_sources=None):
         db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',('trace-download-links:'+job['id'],encode(links)))
 
 
-def report_projection(store,job_id):
+def report_projection(store,job_id,cache_inputs=None):
     with store.db() as db:
         prefix=db.execute("SELECT value FROM settings WHERE key='trace-open-url-prefix'").fetchone()
         shared=db.execute("SELECT value FROM settings WHERE key='shared-trace-open-url-prefixes'").fetchone()
@@ -143,6 +143,8 @@ def report_projection(store,job_id):
                                    (dataset_id,job['project_id'])).fetchone()
                 if dataset:originals.update(_version_links(json.loads(dataset[0]),direct)[2])
     fence_windows=request.get('kind')=='fence-gap'
+    if cache_inputs is not None:
+        cache_inputs.extend((prefix,shared_prefixes,links,originals,fence_windows))
     def project(value):
         if isinstance(value,list):return [project(item) for item in value]
         if not isinstance(value,dict):return value

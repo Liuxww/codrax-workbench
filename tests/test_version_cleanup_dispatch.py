@@ -112,6 +112,35 @@ def test_failed_release_batch_does_not_starve_later_datasets(store,monkeypatch):
         assert request['version_cleanup']['error_message']=='synthetic busy file'
 
 
+def test_release_cleans_configured_trace_cache_and_legacy_cache(store, monkeypatch, tmp_path):
+    from perfsage.workbench.version_trace_files import cache_directories
+    path=released_input(store)
+    monkeypatch.setattr(store,'runtime_storage',lambda:{'traces':str(tmp_path/'trace-storage')})
+    caches=cache_directories(store,'p1','release')
+    for directory in caches:
+        directory.mkdir(parents=True)
+        (directory/'saved.ftrace').write_bytes(b'trace')
+    version_lifecycle.cleanup_finished(store)
+    assert not path.exists()
+    assert all(not directory.exists() for directory in caches)
+    with store.db() as db:
+        assert db.execute("SELECT status FROM datasets WHERE id='release'").fetchone()[0]=='cleaned'
+
+
+def test_unsafe_version_cache_stops_repeated_sweeps(store, monkeypatch):
+    from perfsage.workbench.contracts import WorkbenchError
+    path=released_input(store)
+    def blocked(*args):raise WorkbenchError('unsafe_deletion_path',409)
+    monkeypatch.setattr('perfsage.workbench.deletion_safety.safe_target',blocked)
+    version_lifecycle.cleanup_finished(store)
+    with store.db() as db:
+        first=db.execute("SELECT request FROM datasets WHERE id='release'").fetchone()[0]
+    version_lifecycle.cleanup_finished(store)
+    with store.db() as db:
+        assert db.execute("SELECT request FROM datasets WHERE id='release'").fetchone()[0]==first
+    assert path.exists() and json.loads(first)['version_cleanup']['blocked']
+
+
 def test_stop_between_files_keeps_recoverable_tombstone(store,monkeypatch):
     first=released_input(store)
     second=first.with_name('second.ftrace');second.write_bytes(b'trace')

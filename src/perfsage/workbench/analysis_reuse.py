@@ -17,13 +17,13 @@ def case_platform_policy(request):
     return None
 
 
-def incomplete_summary(store,job):
+def incomplete_summary(store,job,*,preview=False):
     """Only saved run metadata may reopen a completed summary publication."""
     if job['kind']!='analysis' or not job['engine_run_id']:return False
     try:
         from .worker import execution_run
         from ..vnext.summary_publication import summary_run_pending
-        return summary_run_pending(execution_run(store,job))
+        return summary_run_pending(execution_run(store,job),availability_cache=store.job_action_reads if preview else None)
     except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return False
 
 
@@ -47,7 +47,7 @@ def compatible_resume_run(store,job):
     return None
 
 
-def published_frame_resume_run(store,job):
+def published_frame_resume_run(store,job,*,preview=False):
     if job['kind']!='analysis' or not job['engine_run_id']:return None
     if json.loads(job['request']).get('kind','trace')!='trace':return None
     with store.db() as db:
@@ -56,7 +56,8 @@ def published_frame_resume_run(store,job):
     if not report or not Path(report['path']).is_file():return None
     from .worker import execution_run
     from ..vnext.summary_publication import published_frame_input
-    if published_frame_input(execution_run(store,job)):return job['engine_run_id']
+    if published_frame_input(execution_run(store,job),availability_cache=store.job_action_reads if preview else None):
+        return job['engine_run_id']
     return None
 
 
@@ -266,10 +267,11 @@ def remember_job(db, key, job):
         db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', (key, encode(job['id'])))
 
 
-def retryable_version_summary(store,job):
+def retryable_version_summary(store,job,*,preview=False):
     if job['kind']!='analysis' or not job['engine_run_id']:return False
     try:
         from .worker import execution_run
         from ..vnext.summary_publication import version_summary_retry_input
-        return version_summary_retry_input(execution_run(store,job)) is not None
+        return version_summary_retry_input(execution_run(store,job),
+            availability_cache=store.job_action_reads if preview else None) is not None
     except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return False

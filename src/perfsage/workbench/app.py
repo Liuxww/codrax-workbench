@@ -300,6 +300,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             for job in db.execute("SELECT * FROM jobs WHERE status NOT IN ('completed','partial','failed','cancelled')"):
                 if job['dataset_id']==dataset_id or dataset_id in json.loads(job['request']).get('dataset_ids',[]):
                     raise WorkbenchError('version_capacity_busy',409)
+            cleanup=frozen.get('version_cleanup',{})
+            if cleanup.pop('blocked',False):cleanup.pop('error_logged',None)
             frozen['version_abandoned']=True
             db.execute('UPDATE datasets SET status=?,request=? WHERE id=?',('cleanup_pending',encode(frozen),dataset_id))
             audit(db,actor['id'],'version.inputs_release_requested',dataset_id,data['project_id'])
@@ -1267,7 +1269,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if row['error_code'] in ('task_deletion_pending','task_deletion_failed'):return deletion
         archive_actions=result_archives.actions(row)
         from .analysis_reuse import published_frame_resume_run
-        published_run=(published_frame_resume_run(store,row) if row['status'] in ('completed','partial')
+        published_run=(published_frame_resume_run(store,row,preview=True) if row['status'] in ('completed','partial')
                        or row['error_code']=='analysis_engine_changed' else None)
         from .version_lifecycle import version_datasets
         try:
@@ -1277,7 +1279,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 version_datasets(db,row['kind'],json.loads(row['request']),row['dataset_id'])
         except WorkbenchError as error:
             if error.code=='input_missing' and (published_run or row['status'] in ('failed','cancelled','recovery_required')
-                                                and published_frame_resume_run(store,row)):
+                                                and published_frame_resume_run(store,row,preview=True)):
                 return ['resume']+archive_actions+deletion
             return archive_actions+deletion
         if row['status'] in ('accepted','queued','ready','preparing','running'):
@@ -1290,9 +1292,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if row['status'] in ('completed','partial'):
             from .analysis_reuse import incomplete_summary
             resume=['resume'] if (published_run or
-                                  row['status']=='completed' and incomplete_summary(store,row)) else []
+                                  row['status']=='completed' and incomplete_summary(store,row,preview=True)) else []
             from .analysis_reuse import retryable_version_summary
-            retry=['regenerate-version-summary'] if row['status']=='completed' and retryable_version_summary(store,row) else []
+            retry=['regenerate-version-summary'] if row['status']=='completed' and retryable_version_summary(store,row,preview=True) else []
             return resume+retry+['rerun']+archive_actions+deletion
         return []
 

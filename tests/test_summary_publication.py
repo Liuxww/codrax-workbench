@@ -461,8 +461,8 @@ def test_saved_summary_adapter_reads_metadata_and_bounds_terminal_marker(tmp_pat
     monkeypatch.setattr(ResultReader,'read',observed)
     monkeypatch.setattr(ResultReader,'iter_findings',forbidden)
     assert summary_run_pending(run) is pending
-    # The bounded metadata read includes dataset layout for single-version eligibility.
-    assert keys==[('kind','frame_card_schema','overview','run_id','report_layout')]
+    # A terminal receipt is sufficient. Otherwise read layout for single-version eligibility.
+    assert keys==([] if marker=='published' else [('kind','frame_card_schema','overview','run_id','report_layout')])
 
 
 @pytest.mark.parametrize('damage',['missing_manifest','broken_manifest','missing_analysis','broken_analysis','different_analysis_run','different_directory'])

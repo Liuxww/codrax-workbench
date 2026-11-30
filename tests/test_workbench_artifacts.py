@@ -135,6 +135,35 @@ def test_online_startup_agent_uses_published_report_without_local_report_files(s
     assert client.get('/api/workbench/v1/artifacts/'+artifact['id']+'/online').status_code==409
 
 
+def test_online_reuses_sealed_projection_and_caches_refresh_after_viewer_change(service,monkeypatch):
+    from perfsage.workbench import artifacts
+    store,result=registered(service)
+    _,client,_,_,_=service
+    calls=[]
+    def render(path,source,kind,projection,gap_status,**kwargs):
+        url=projection({'trace_url':'https://saved.example/trace'})['trace_url']
+        calls.append(url)
+        yield '<html><p>'+url
+        yield '</p></html>'
+    monkeypatch.setattr(artifacts,'_report_chunks',render)
+    with store.db(write=True) as db:
+        db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(encode('https://one/'),))
+    publish_job(store,'job',result,attempt=1)
+    with store.db() as db:
+        artifact=db.execute("SELECT id FROM artifacts WHERE job_id='job' AND name='report.html'").fetchone()[0]
+    route='/api/workbench/v1/artifacts/'+artifact+'/online'
+    first=client.get(route)
+    assert first.status_code==200 and 'https://one/https://saved.example/trace' in first.text
+    assert len(calls)==1
+    with store.db(write=True) as db:
+        db.execute("UPDATE settings SET value=? WHERE key='trace-open-url-prefix'",(encode('https://two/'),))
+    refreshed=client.get(route)
+    assert 'https://two/https://saved.example/trace' in refreshed.text
+    assert client.get(route).content==refreshed.content
+    assert int(refreshed.headers['content-length'])==len(refreshed.content)
+    assert len(calls)==2
+
+
 @pytest.mark.parametrize('failure',['render','index','cancel'])
 def test_projected_publication_failure_keeps_generated_html_and_cleans_scratch(service,monkeypatch,failure):
     from pathlib import Path

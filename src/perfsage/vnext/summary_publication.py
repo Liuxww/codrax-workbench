@@ -13,9 +13,16 @@ from .execution_control import check_cancelled
 LOG=logging.getLogger(__name__)
 NAME='summary-progress.json'
 PUBLISHED_FRAME_RESUME='published_frame_investigation'
+FRAME_HEADER=('schema','frame_card_schema','status','run_id','analysis_fingerprint')
 
 
-def published_frame_input(run):
+def _file_identity(path):
+    try:stamp=path.stat()
+    except FileNotFoundError:return None
+    return stamp.st_dev,stamp.st_ino,stamp.st_size,stamp.st_mtime_ns
+
+
+def published_frame_input(run, *, availability_cache=None):
     """Read the saved frame report input without consulting the current native kernel."""
     from perfsage.output_branding import report_path
     from .frame_card_records import SCHEMA
@@ -25,9 +32,16 @@ def published_frame_input(run):
     run=Path(run)
     try:
         if not report_path(run).is_file():return None
-        result=ResultReader(run/'analysis.json').read(
-            ('kind','run_id','status','frame_card_schema','analysis_fingerprint'))
-        if (result.get('run_id')==run.name and read_json(run/'import.json').get('run_id')==run.name
+        if read_json(run/'import.json').get('run_id')!=run.name:return None
+        reader=ResultReader(run/'analysis.json')
+        # The frame-card report producer writes these scalar fields before
+        # overview/findings and has no kind field. Submission still checks the full proof.
+        result=reader.read_scalar_header(FRAME_HEADER) if availability_cache is not None else None
+        if result is None or result.get('schema')!='perfsage-vnext-analysis/1':
+            def read():return reader.read(('kind','run_id','status','frame_card_schema','analysis_fingerprint'))
+            result=(read() if availability_cache is None else availability_cache.get(
+                ('published-frame',reader.path,reader.identity),read))
+        if (result.get('run_id')==run.name
                 and result.get('status') in ('succeeded','partial') and result.get('frame_card_schema')==SCHEMA
                 and result.get('kind') not in ('startup','fence-gap') and result.get('analysis_fingerprint')):
             return result
@@ -59,25 +73,38 @@ def summary_publication_pending(manifest,result,marker,*,capture_case_receipt=Fa
                 and marker.get('terminal_published') is True)
 
 
-def summary_run_pending(run,*,capture_case_receipt=False):
+def summary_run_pending(run,*,capture_case_receipt=False,availability_cache=None):
     """Read saved metadata only; absent analysis cannot prove resumability."""
     from .run_store import read_json
     from .result_store import ResultReader
     from ijson.common import JSONError
     run=Path(run)
     try:
-        manifest=read_json(run/'import.json')
+        manifest_path=run/'import.json'
+        manifest_identity=_file_identity(manifest_path) if availability_cache is not None else None
+        manifest=read_json(manifest_path)
         if (not isinstance(manifest,dict) or not isinstance(manifest.get('config'),dict)
+                or manifest.get('run_id')!=run.name
                 or not _summary_requested(manifest,capture_case_receipt)):return False
-        result=ResultReader(run/'analysis.json').read(('kind','frame_card_schema','overview','run_id','report_layout'))
-        if (not isinstance(result,dict) or not manifest.get('run_id')
-                or result.get('run_id')!=manifest['run_id'] or manifest['run_id']!=run.name):return False
         marker=None
         try:
             with (run/NAME).open('rb') as stream:payload=stream.read(16385)
             if len(payload)<=16384:marker=json.loads(payload)
         except (OSError,ValueError,TypeError):pass
-        return summary_publication_pending(manifest,result,marker,capture_case_receipt=capture_case_receipt)
+        if isinstance(marker,dict) and marker.get('run_id')==run.name and marker.get('terminal_published') is True:
+            return False
+        reader=ResultReader(run/'analysis.json')
+        def pending():
+            if availability_cache is not None:
+                from .trace_frame_analysis import eligible as ordinary_trace
+                header=reader.read_scalar_header(FRAME_HEADER)
+                if header and header.get('schema')=='perfsage-vnext-analysis/1' and ordinary_trace(manifest,header):
+                    return header['run_id']==run.name
+            result=reader.read(('kind','frame_card_schema','overview','run_id','report_layout'))
+            return result.get('run_id')==run.name and summary_publication_pending(
+                manifest,result,marker,capture_case_receipt=capture_case_receipt)
+        return (pending() if availability_cache is None else availability_cache.get(
+            ('pending-summary',reader.path,reader.identity,manifest_identity,capture_case_receipt),pending))
     except (OSError,ValueError,TypeError,KeyError,AttributeError,JSONError):return False
 
 
@@ -115,62 +142,79 @@ def _coverage_facts(value):
     return value
 
 
-def version_summary_retry_input(run,result=None):
+def version_summary_retry_input(run,result=None,*,availability_cache=None):
     """Verify a saved version packet and return its bounded facts receipt."""
     from .run_store import read_json
-    from .result_store import ResultReader
-    from .importer import digest
     from ijson.common import JSONError
     run=Path(run)
     try:
-        manifest=read_json(run/'import.json')
-        if not _summary_requested(manifest,False):return None
-        result=result if result is not None else ResultReader(run/'analysis.json').read(
-            ('kind','frame_card_schema','overview','run_id','status','analysis_fingerprint'))
-        if manifest.get('run_id')!=run.name or result.get('run_id')!=run.name or not version_summary_retryable(manifest,result):return None
-        from .contracts import stable_id
-        from .summary_investigation_json import rank_investigations
-        from .version_summary import _operation_frame_handoff,_saved_findings
-        operations={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):row
-            for row in (result['overview'].get('operation_comparison') or {}).get('rows') or []}
-        for directory in sorted((run/'operation-summaries').rglob('version-investigation-*'),reverse=True):
-            try:
-                request=read_json(directory/'request.json');facts=directory/'input.jsonl'
-                with facts.open('rb') as stream:header=json.loads(stream.readline(1048577))
-                if header.get('analysis_fingerprint')!=result.get('analysis_fingerprint'):continue
-                saved=request.get('operation_summaries') or []
-                two_step=request.get('version_two_step')
-                behavior={}
-                if two_step:
-                    for observation in result['overview'].get('version_execution_account',{}).get('operation_behavior', ()):
-                        if observation['behavior_difference']:
-                            behavior.setdefault(observation['operation_id'],[]).append(observation)
-                expected={identity for identity,row in operations.items()
-                          if row.get('agent_analysis') or (two_step and (_saved_findings(row) or behavior.get(identity)))}
-                if {item.get('operation_id') for item in saved}!=expected:continue
-                valid=True
-                for item in saved:
-                    row=operations[item['operation_id']]
-                    analysis=row.get('agent_analysis') or {}
-                    evidence=row.get('operation_evidence') or {}
-                    findings=_saved_findings(row) if two_step else []
-                    frames=_operation_frame_handoff(analysis,findings)
-                    if ((two_step and (item.get('operation_findings')!=findings
-                                       or item.get('operation_behavior')!=behavior.get(item['operation_id'],[])))
-                            or item.get('frame_results')!=frames or item.get('auxiliary_statistics')!=(analysis.get('retained_statistics') or [])
-                            or _coverage_facts(item.get('execution_coverage') or {})!=_coverage_facts(analysis.get('comparison_coverage') or {})):valid=False;break
-                    if ('codrax_ranked_comparisons' in item and
-                            item['codrax_ranked_comparisons']!=evidence.get('codrax_ranked_comparisons')):
-                        valid=False;break
-                    if ('codrax_ranked_roots' in item and item['codrax_ranked_roots']!=rank_investigations(
-                            analysis.get('frame_comparisons') or (),compare=False)):
-                        valid=False;break
-                if not valid:continue
-                if (request.get('run_id')==run.name and request.get('analysis_task')=='version_investigation_summary'
-                        and request.get('input_sha256')==digest(facts)):
-                    return dict(path=facts,count=request['input_record_count'],input_sha256=request['input_sha256'])
-            except (OSError,ValueError,TypeError,KeyError,AttributeError):continue
+        manifest_path=run/'import.json'
+        manifest_identity=_file_identity(manifest_path) if availability_cache is not None else None
+        manifest=read_json(manifest_path)
+        from .version_summary import _version_scope
+        if (manifest.get('run_id')!=run.name or not _version_scope(manifest)
+                or not _summary_requested(manifest,False)):return None
+        directories=sorted((run/'operation-summaries').rglob('version-investigation-*'),reverse=True)
+        if not directories:return None
+        if availability_cache is not None and result is None:
+            receipts=tuple((directory,_file_identity(directory/'request.json'),_file_identity(directory/'input.jsonl'))
+                           for directory in directories)
+            key=('version-summary-retry',run,manifest_identity,_file_identity(run/'analysis.json'),receipts)
+            return availability_cache.get(key,lambda:_version_summary_retry_receipt(run,manifest,result,directories))
+        return _version_summary_retry_receipt(run,manifest,result,directories)
     except (OSError,ValueError,TypeError,KeyError,AttributeError,JSONError):pass
+    return None
+
+
+def _version_summary_retry_receipt(run,manifest,result,directories):
+    from .run_store import read_json
+    from .result_store import ResultReader
+    from .importer import digest
+    result=result if result is not None else ResultReader(run/'analysis.json').read(
+        ('kind','frame_card_schema','overview','run_id','status','analysis_fingerprint'))
+    if result.get('run_id')!=run.name or not version_summary_retryable(manifest,result):return None
+    from .contracts import stable_id
+    from .summary_investigation_json import rank_investigations
+    from .version_summary import _operation_frame_handoff,_saved_findings
+    operations={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):row
+        for row in (result['overview'].get('operation_comparison') or {}).get('rows') or []}
+    for directory in directories:
+        try:
+            request=read_json(directory/'request.json');facts=directory/'input.jsonl'
+            with facts.open('rb') as stream:header=json.loads(stream.readline(1048577))
+            if header.get('analysis_fingerprint')!=result.get('analysis_fingerprint'):continue
+            saved=request.get('operation_summaries') or []
+            two_step=request.get('version_two_step')
+            behavior={}
+            if two_step:
+                for observation in result['overview'].get('version_execution_account',{}).get('operation_behavior', ()):
+                    if observation['behavior_difference']:
+                        behavior.setdefault(observation['operation_id'],[]).append(observation)
+            expected={identity for identity,row in operations.items()
+                      if row.get('agent_analysis') or (two_step and (_saved_findings(row) or behavior.get(identity)))}
+            if {item.get('operation_id') for item in saved}!=expected:continue
+            valid=True
+            for item in saved:
+                row=operations[item['operation_id']]
+                analysis=row.get('agent_analysis') or {}
+                evidence=row.get('operation_evidence') or {}
+                findings=_saved_findings(row) if two_step else []
+                frames=_operation_frame_handoff(analysis,findings)
+                if ((two_step and (item.get('operation_findings')!=findings
+                                   or item.get('operation_behavior')!=behavior.get(item['operation_id'],[])))
+                        or item.get('frame_results')!=frames or item.get('auxiliary_statistics')!=(analysis.get('retained_statistics') or [])
+                        or _coverage_facts(item.get('execution_coverage') or {})!=_coverage_facts(analysis.get('comparison_coverage') or {})):valid=False;break
+                if ('codrax_ranked_comparisons' in item and
+                        item['codrax_ranked_comparisons']!=evidence.get('codrax_ranked_comparisons')):
+                    valid=False;break
+                if ('codrax_ranked_roots' in item and item['codrax_ranked_roots']!=rank_investigations(
+                        analysis.get('frame_comparisons') or (),compare=False)):
+                    valid=False;break
+            if not valid:continue
+            if (request.get('run_id')==run.name and request.get('analysis_task')=='version_investigation_summary'
+                    and request.get('input_sha256')==digest(facts)):
+                return dict(path=facts,count=request['input_record_count'],input_sha256=request['input_sha256'])
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):continue
     return None
 
 

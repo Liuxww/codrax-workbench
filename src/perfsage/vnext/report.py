@@ -6,7 +6,7 @@ def render_saved_chunks(path,transform=None,projection=None,*,frame_rows=None,ga
     from pathlib import Path
     from .result_store import ResultReader
     from .frame_card_records import SCHEMA
-    if ResultReader(path).read_metadata().get('frame_card_schema')==SCHEMA:
+    if ResultReader(path).read(('frame_card_schema',)).get('frame_card_schema')==SCHEMA:
         from .frame_card_report import render_chunks
         yield from render_chunks(path,transform,projection,gap_collection_status=gap_collection_status)
         return

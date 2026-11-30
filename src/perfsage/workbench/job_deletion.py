@@ -213,6 +213,8 @@ def delete_job(store,job_id,actor,archives):
                 db.execute('DELETE FROM artifacts WHERE job_id=?',(job_id,))
                 db.execute('DELETE FROM attempts WHERE job_id=?',(job_id,))
                 db.execute('DELETE FROM result_archives WHERE job_id=?',(job_id,))
+                from .artifacts import ONLINE_REPORT_KEY
+                db.execute('DELETE FROM settings WHERE key=?',(ONLINE_REPORT_KEY+job_id,))
                 for dataset in plan['datasets']:
                     db.execute("UPDATE datasets SET status='cleaned' WHERE id=?",(dataset,))
                     db.execute('DELETE FROM assets WHERE dataset_id=?',(dataset,))

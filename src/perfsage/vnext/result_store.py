@@ -207,6 +207,33 @@ class ResultReader:
                 if prefix=='' and event=='map_key' and value==POOL and self.index_start is not None:return False
         return False
 
+    def read_scalar_header(self, keys):
+        """Read an ordered producer header, or leave unknown layouts to read()."""
+        from io import BytesIO
+        from ijson.common import JSONError
+
+        with self._open() as stream:
+            header = stream.read(65536)
+        values = {}
+        remaining = iter(keys)
+        expected = next(remaining)
+        try:
+            for prefix, event, value in _json_events(BytesIO(header)):
+                if prefix == '' and event == 'map_key' and value not in (expected, STORAGE):
+                    return None
+                if prefix != expected:
+                    continue
+                if event not in ('string', 'number', 'boolean', 'null'):
+                    return None
+                values[expected] = value
+                expected = next(remaining, None)
+                if expected is None:
+                    return values
+        except JSONError:
+            # The bounded prefix may end inside a token in an older layout.
+            pass
+        return None
+
     def _skeleton(self,keys,exclude=()):
         try:import ijson
         except ImportError:

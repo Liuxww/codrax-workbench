@@ -162,7 +162,7 @@ def _cleanup_candidates(db, limit=CLEANUP_BATCH):
         request=json.loads(data['request'])
         cleanup=request.get('version_cleanup',{})
         if (request.get('version_abandoned') is not True or not request.get('version_groups') or
-                cleanup.get('status')=='released'):
+                cleanup.get('status')=='released' or cleanup.get('blocked')):
             continue
         ready.append((cleanup.get('examined_at',0.0),data['created'],data['id']))
     ready.sort()
@@ -235,22 +235,35 @@ def _cleanup_dataset(store,dataset_id,*,stopped=None):
         request = json.loads(data['request'])
         assets = db.execute('SELECT * FROM assets WHERE dataset_id=?', (dataset_id,)).fetchall()
         if request.get('deletion'):return
-        protected={row[0] for row in db.execute('SELECT storage_path FROM assets WHERE dataset_id!=? AND available=1',(dataset_id,))}
+        protected={Path(row[0]).absolute() for row in db.execute(
+            'SELECT storage_path FROM assets WHERE dataset_id!=? AND available=1',(dataset_id,))}
     paths = []
     try:
         root = (store.root / 'projects' / data['project_id'] / 'uploads').resolve()
         # Verify every absolute target before deleting any file. Never traverse external roots.
         expected_root = store.root / 'projects' / data['project_id'] / 'uploads'
         if root != expected_root.absolute():
-            raise ValueError('managed root changed')
+            raise WorkbenchError('unsafe_deletion_path',409,'managed upload root changed')
+        from .version_trace_files import cache_directories, trace_project_directory
+        from .deletion_safety import safe_target
+        import shutil
+        project_id=data['project_id']
+        trace_root=(trace_project_directory(store,project_id)/'uploads').absolute()
+        if trace_root.resolve()!=trace_root:
+            raise WorkbenchError('unsafe_deletion_path',409,'managed Trace root changed')
+        directories=[safe_target(directory,root if directory.parent.absolute()==root else trace_root)
+                     for directory in cache_directories(store,project_id,dataset_id)]
+        if any(directory in path.parents for directory in directories for path in protected):
+            raise ValueError('shared version cache input')
         for asset in assets:
             if stopped and stopped():return
             path = Path(asset['storage_path'])
             target = path.resolve()
-            target.relative_to(root)
-            if asset['root_id'] or target != path.absolute() or path.is_symlink() or (path.exists() and not path.is_file()):
-                raise ValueError('unmanaged input')
-            if asset['storage_path'] in protected:
+            if (asset['root_id'] or target!=path.absolute() or path.is_symlink()
+                    or (path.exists() and not path.is_file())
+                    or (root not in target.parents and not any(directory in target.parents for directory in directories))):
+                raise WorkbenchError('unsafe_deletion_path',409,'unmanaged version input')
+            if target in protected:
                 raise ValueError('shared input')
             paths.append((asset, target))
         from .input_capacity import forget_removed
@@ -262,27 +275,28 @@ def _cleanup_dataset(store,dataset_id,*,stopped=None):
         for path in root.glob(temporary_prefix(dataset_id) + '*.part'):
             if stopped and stopped():return
             if path.is_symlink() or path.resolve() != path.absolute() or not path.is_file():
-                raise ValueError('unmanaged temporary input')
+                raise WorkbenchError('unsafe_deletion_path',409,'unmanaged version temporary input')
             path.unlink()
             forget_removed(store,[path])
-        from .version_trace_files import cache_directory
-        from .deletion_safety import safe_target
-        import shutil
-        directory=safe_target(cache_directory(store,data['project_id'],dataset_id),root)
-        if directory.exists():shutil.rmtree(directory)
-        forget_removed(store,[directory])
+        for directory in directories:
+            if stopped and stopped():return
+            if directory.exists():shutil.rmtree(directory)
+            forget_removed(store,[directory])
         with store.db(write=True) as db:
             request['version_cleanup'] = {'status': 'released', 'job_id': last['id'], 'at': time.time(),
                                           'examined_at': request.get('version_cleanup', {}).get('examined_at', 0)}
             db.execute('UPDATE datasets SET status=?,request=?,revision=revision+1 WHERE id=?',
                        ('cleaned', encode(request), dataset_id))
             audit(db, None, 'version.inputs_cleaned', dataset_id, data['project_id'], {'job_id': last['id']})
-    except (OSError, ValueError) as exc:
-        # Partial deletion is recorded; the next tick retries, keeping the inputs occupied.
+    except (OSError, ValueError, WorkbenchError) as exc:
+        if isinstance(exc,WorkbenchError) and exc.code!='unsafe_deletion_path':raise
+        # An unsafe path requires an operator to fix it and request release again.
+        # Transient file errors keep the existing automatic retry behavior.
         if not request.get('version_cleanup', {}).get('error_logged'):
             logging.getLogger(__name__).warning('stage=version_cleanup dataset=%s status=failed error_type=%s reason=%s', dataset_id, type(exc).__name__, exc)
         request['version_cleanup'] = {'status': 'failed', 'job_id': last['id'], 'at': time.time(),
                                       'examined_at': request.get('version_cleanup', {}).get('examined_at', 0),
                                       'error_type': type(exc).__name__, 'error_message': str(exc), 'error_logged': True}
+        if isinstance(exc,WorkbenchError):request['version_cleanup']['blocked']=True
         with store.db(write=True) as db:
             db.execute('UPDATE datasets SET request=? WHERE id=?', (encode(request), dataset_id))
