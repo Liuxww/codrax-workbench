@@ -12,7 +12,7 @@ import logging
 from threading import Event
 from threading import BoundedSemaphore
 from pathlib import Path
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager,nullcontext
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, Response, StreamingResponse
@@ -1021,7 +1021,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             rows=db.execute('SELECT j.*,u.username AS creator_name FROM jobs j LEFT JOIN users u ON u.id=j.creator WHERE '+where+' ORDER BY j.created DESC,j.id DESC LIMIT ?',args+[limit+1]).fetchall()
             result=[]
             for row in rows[:limit]:
-                item=public_job(row,job_actions(row,['read','analyze'],actor));item['creator_name']=row['creator_name']
+                item=public_job(row,job_actions(row,['read','analyze'],actor,catalog=db));item['creator_name']=row['creator_name']
                 try:frozen=json.loads(row['request']);projection=json.loads(row['projection'] or '{}')
                 except (ValueError,TypeError):frozen={};projection={}
                 datasets=frozen.get('dataset_ids',[]) if isinstance(frozen,dict) else []
@@ -1257,28 +1257,33 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.get(API+'/projects/{project}/jobs')
     def jobs(project:str,request:Request):
         actor=user(request);allowed=actions(actor,project);limit,cursor=page(request)
-        with store.db() as db:rows=db.execute('SELECT * FROM jobs WHERE project_id=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?',(project,cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
-        return conditional_page(request,{'items':[public_job(row,job_actions(row,allowed,actor)) for row in rows[:limit]],
-                                         'next_cursor':next_cursor(rows,limit)})
+        with store.db() as db:
+            rows=db.execute('SELECT * FROM jobs WHERE project_id=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?',(project,cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
+            items=[public_job(row,job_actions(row,allowed,actor,catalog=db)) for row in rows[:limit]]
+        return conditional_page(request,{'items':items,'next_cursor':next_cursor(rows,limit)})
 
-    def job_actions(row,allowed,actor):
+    def job_actions(row,allowed,actor,*,catalog=None):
         if 'analyze' not in allowed:return []
         from .job_deletion import deletable
-        with store.db() as db:saved=archive_summary(db,row['id'])
+        # List pages borrow the service catalog and leave result actions to the task detail.
+        catalog_only=catalog is not None
+        with nullcontext(catalog) if catalog_only else store.db() as db:
+            saved=archive_summary(db,row['id'])
+            archive_actions=result_archives.actions(row,catalog=db,saved=saved)
         deletion=['delete'] if deletable(row,saved['state']) else []
         if row['error_code'] in ('task_deletion_pending','task_deletion_failed'):return deletion
-        archive_actions=result_archives.actions(row)
         from .analysis_reuse import published_frame_resume_run
-        published_run=(published_frame_resume_run(store,row,preview=True) if row['status'] in ('completed','partial')
-                       or row['error_code']=='analysis_engine_changed' else None)
+        published_run=(published_frame_resume_run(store,row,preview=True) if not catalog_only and
+                       (row['status'] in ('completed','partial') or row['error_code']=='analysis_engine_changed') else None)
         from .version_lifecycle import version_datasets
         try:
-            with store.db() as db:
+            with nullcontext(catalog) if catalog_only else store.db() as db:
                 from .dataset_deletion import require_available
-                require_available(db,json.loads(row['request']),row['dataset_id'])
-                version_datasets(db,row['kind'],json.loads(row['request']),row['dataset_id'])
+                frozen=json.loads(row['request'])
+                require_available(db,frozen,row['dataset_id'])
+                version_datasets(db,row['kind'],frozen,row['dataset_id'])
         except WorkbenchError as error:
-            if error.code=='input_missing' and (published_run or row['status'] in ('failed','cancelled','recovery_required')
+            if not catalog_only and error.code=='input_missing' and (published_run or row['status'] in ('failed','cancelled','recovery_required')
                                                 and published_frame_resume_run(store,row,preview=True)):
                 return ['resume']+archive_actions+deletion
             return archive_actions+deletion
@@ -1287,9 +1292,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if row['status'] in ('failed','cancelled','recovery_required'):
             from .analysis_reuse import compatible_resume_run
             incompatible=(row['error_code']=='analysis_engine_changed' and
-                          not (published_run or compatible_resume_run(store,row)))
+                          (catalog_only or not (published_run or compatible_resume_run(store,row))))
             return (['rerun'] if incompatible else ['resume','rerun'])+deletion
         if row['status'] in ('completed','partial'):
+            if catalog_only:return ['rerun']+archive_actions+deletion
             from .analysis_reuse import incomplete_summary
             resume=['resume'] if (published_run or
                                   row['status']=='completed' and incomplete_summary(store,row,preview=True)) else []
@@ -1531,7 +1537,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     async def job_action(job_id:str,action:str,request:Request):
         actor,row=resource(request,'jobs',job_id,'task.submit',True)
         if action=='delete':raise WorkbenchError('action_unavailable',409)
-        if action not in job_actions(row,actions(actor,row['project_id']),actor):raise WorkbenchError('action_unavailable',409)
+        allowed=await run_in_threadpool(job_actions,row,actions(actor,row['project_id']),actor)
+        if action not in allowed:raise WorkbenchError('action_unavailable',409)
         if action in ('archive','load-results'):
             await body(request,())
             result_archives.submit(row,action,actor)
@@ -1550,13 +1557,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             resume_stage='version_summary_only'
         if action=='resume':
             from .analysis_reuse import compatible_resume_run,incomplete_summary,published_frame_resume_run
-            if compatible_run:=published_frame_resume_run(store,row):
+            if compatible_run:=await run_in_threadpool(published_frame_resume_run,store,row):
                 resume_stage=PUBLISHED_FRAME_RESUME
             elif row['status'] in ('completed','partial'):
-                allow_incomplete_summary=row['status']=='completed' and incomplete_summary(store,row)
+                allow_incomplete_summary=row['status']=='completed' and await run_in_threadpool(incomplete_summary,store,row)
                 if not allow_incomplete_summary:raise WorkbenchError('action_unavailable',409)
             elif row['error_code']=='analysis_engine_changed':
-                compatible_run=compatible_resume_run(store,row)
+                compatible_run=await run_in_threadpool(compatible_resume_run,store,row)
         with store.db(write=True) as db:
             current=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
             if current['status']!=row['status']:raise WorkbenchError('state_conflict',409)

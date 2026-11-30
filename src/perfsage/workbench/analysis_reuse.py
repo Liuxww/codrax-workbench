@@ -23,7 +23,7 @@ def incomplete_summary(store,job,*,preview=False):
     try:
         from .worker import execution_run
         from ..vnext.summary_publication import summary_run_pending
-        return summary_run_pending(execution_run(store,job),availability_cache=store.job_action_reads if preview else None)
+        return summary_run_pending(execution_run(store,job),preview=preview)
     except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return False
 
 
@@ -56,7 +56,7 @@ def published_frame_resume_run(store,job,*,preview=False):
     if not report or not Path(report['path']).is_file():return None
     from .worker import execution_run
     from ..vnext.summary_publication import published_frame_input
-    if published_frame_input(execution_run(store,job),availability_cache=store.job_action_reads if preview else None):
+    if published_frame_input(execution_run(store,job),preview=preview):
         return job['engine_run_id']
     return None
 

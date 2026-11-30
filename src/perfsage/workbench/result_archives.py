@@ -1,5 +1,6 @@
 """Verified result-only migration to operator-mounted storage, outside SQL locks."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import hashlib
 import json
 import logging
@@ -45,12 +46,13 @@ class ResultArchives:
         with store.db(write=True) as db:
             db.execute("UPDATE result_archives SET state=CASE WHEN state='restoring' THEN 'restore_failed' WHEN EXISTS(SELECT 1 FROM artifacts WHERE artifacts.job_id=result_archives.job_id AND artifacts.state='archived') THEN 'archived' ELSE 'archive_failed' END,error_code='archive_interrupted' WHERE state IN ('archiving','restoring')")
 
-    def actions(self,job):
+    def actions(self,job,*,catalog=None,saved=None):
         if self.root is None or job['kind']!='analysis' or job['status'] not in ('completed','partial'):return []
-        with self.store.db() as db:
-            saved=summary(db,job['id']);state=saved['state']
+        with nullcontext(catalog) if catalog is not None else self.store.db() as db:
+            if saved is None:saved=summary(db,job['id'])
             exists=db.execute('SELECT 1 FROM artifacts WHERE job_id=?',(job['id'],)).fetchone()
         if not exists:return []
+        state=saved['state']
         if state in ('local','archive_failed'):return ['archive']
         if state=='archived':return (['archive'] if saved['error_code'] else [])+['load-results']
         if state=='restore_failed':return ['load-results']

@@ -16,13 +16,7 @@ PUBLISHED_FRAME_RESUME='published_frame_investigation'
 FRAME_HEADER=('schema','frame_card_schema','status','run_id','analysis_fingerprint')
 
 
-def _file_identity(path):
-    try:stamp=path.stat()
-    except FileNotFoundError:return None
-    return stamp.st_dev,stamp.st_ino,stamp.st_size,stamp.st_mtime_ns
-
-
-def published_frame_input(run, *, availability_cache=None):
+def published_frame_input(run, *, preview=False):
     """Read the saved frame report input without consulting the current native kernel."""
     from perfsage.output_branding import report_path
     from .frame_card_records import SCHEMA
@@ -34,13 +28,13 @@ def published_frame_input(run, *, availability_cache=None):
         if not report_path(run).is_file():return None
         if read_json(run/'import.json').get('run_id')!=run.name:return None
         reader=ResultReader(run/'analysis.json')
-        # The frame-card report producer writes these scalar fields before
-        # overview/findings and has no kind field. Submission still checks the full proof.
-        result=reader.read_scalar_header(FRAME_HEADER) if availability_cache is not None else None
-        if result is None or result.get('schema')!='perfsage-vnext-analysis/1':
-            def read():return reader.read(('kind','run_id','status','frame_card_schema','analysis_fingerprint'))
-            result=(read() if availability_cache is None else availability_cache.get(
-                ('published-frame',reader.path,reader.identity),read))
+        if preview:
+            result=reader.read_scalar_header(FRAME_HEADER)
+            # Older layouts are candidates. The action checks the saved result before resuming.
+            if result is None or result.get('schema')!='perfsage-vnext-analysis/1':
+                return {'run_id':run.name}
+        else:
+            result=reader.read(('kind','run_id','status','frame_card_schema','analysis_fingerprint'))
         if (result.get('run_id')==run.name
                 and result.get('status') in ('succeeded','partial') and result.get('frame_card_schema')==SCHEMA
                 and result.get('kind') not in ('startup','fence-gap') and result.get('analysis_fingerprint')):
@@ -73,16 +67,14 @@ def summary_publication_pending(manifest,result,marker,*,capture_case_receipt=Fa
                 and marker.get('terminal_published') is True)
 
 
-def summary_run_pending(run,*,capture_case_receipt=False,availability_cache=None):
+def summary_run_pending(run,*,capture_case_receipt=False,preview=False):
     """Read saved metadata only; absent analysis cannot prove resumability."""
     from .run_store import read_json
     from .result_store import ResultReader
     from ijson.common import JSONError
     run=Path(run)
     try:
-        manifest_path=run/'import.json'
-        manifest_identity=_file_identity(manifest_path) if availability_cache is not None else None
-        manifest=read_json(manifest_path)
+        manifest=read_json(run/'import.json')
         if (not isinstance(manifest,dict) or not isinstance(manifest.get('config'),dict)
                 or manifest.get('run_id')!=run.name
                 or not _summary_requested(manifest,capture_case_receipt)):return False
@@ -94,17 +86,13 @@ def summary_run_pending(run,*,capture_case_receipt=False,availability_cache=None
         if isinstance(marker,dict) and marker.get('run_id')==run.name and marker.get('terminal_published') is True:
             return False
         reader=ResultReader(run/'analysis.json')
-        def pending():
-            if availability_cache is not None:
-                from .trace_frame_analysis import eligible as ordinary_trace
-                header=reader.read_scalar_header(FRAME_HEADER)
-                if header and header.get('schema')=='perfsage-vnext-analysis/1' and ordinary_trace(manifest,header):
-                    return header['run_id']==run.name
-            result=reader.read(('kind','frame_card_schema','overview','run_id','report_layout'))
-            return result.get('run_id')==run.name and summary_publication_pending(
-                manifest,result,marker,capture_case_receipt=capture_case_receipt)
-        return (pending() if availability_cache is None else availability_cache.get(
-            ('pending-summary',reader.path,reader.identity,manifest_identity,capture_case_receipt),pending))
+        if preview:
+            header=reader.read_scalar_header(FRAME_HEADER)
+            if header is None or header.get('schema')!='perfsage-vnext-analysis/1':return True
+            return header['run_id']==run.name and bool(header['frame_card_schema'])
+        result=reader.read(('kind','frame_card_schema','overview','run_id','report_layout'))
+        return result.get('run_id')==run.name and summary_publication_pending(
+            manifest,result,marker,capture_case_receipt=capture_case_receipt)
     except (OSError,ValueError,TypeError,KeyError,AttributeError,JSONError):return False
 
 

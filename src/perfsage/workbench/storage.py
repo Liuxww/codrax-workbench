@@ -145,7 +145,6 @@ class Store:
         self.path=self.root/'service.sqlite'
         from .artifact_reads import ArtifactReadCache
         self.artifact_reads=ArtifactReadCache()
-        self.job_action_reads=ArtifactReadCache(max_entries=512)
         self.online_report_reads=ArtifactReadCache(max_entries=4)
 
     def runtime_storage(self):

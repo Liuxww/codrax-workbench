@@ -915,7 +915,8 @@ def test_published_report_enables_agent_only_resume(service,status,error):
     assert json.loads(row['projection'])['resume_stage']==PUBLISHED_FRAME_RESUME
 
 
-def test_task_list_and_detail_read_only_header_of_saved_frame_result(service, monkeypatch):
+@pytest.mark.parametrize('layout',['header','legacy'])
+def test_task_list_and_detail_skip_full_saved_frame_result(service, monkeypatch, layout):
     from perfsage.vnext.frame_card_records import SCHEMA
     from perfsage.vnext.result_store import ResultReader
     from perfsage.workbench.artifacts import publish_job
@@ -923,6 +924,7 @@ def test_task_list_and_detail_read_only_header_of_saved_frame_result(service, mo
     store,run,result=saved_completed_summary(service,marker='terminal')
     saved=dict(schema='perfsage-vnext-analysis/1',frame_card_schema=SCHEMA,status='succeeded',
                run_id=run.name,analysis_fingerprint='frozen',findings=[])
+    if layout=='legacy':saved=dict(kind='trace',**saved)
     (run/'analysis.json').write_text(json.dumps(saved),'utf8')
     (run/'report.html').write_text('saved report','utf8')
     with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id='job'")
@@ -933,7 +935,7 @@ def test_task_list_and_detail_read_only_header_of_saved_frame_result(service, mo
     monkeypatch.setattr(ResultReader,'_skeleton',forbidden)
     route='/api/workbench/v1/jobs'
     listing=client.get(route)
-    assert 'resume' in listing.json()['items'][0]['allowed_actions']
+    assert 'resume' not in listing.json()['items'][0]['allowed_actions']
     assert client.get(route,headers={'If-None-Match':listing.headers['ETag']}).status_code==304
     assert 'resume' in client.get(route+'/job').json()['allowed_actions']
 
@@ -981,14 +983,38 @@ def test_job_reads_defer_version_summary_overview_and_packet_proof(service,monke
     action='regenerate-version-summary'
     expected=layout!='rejected-header'
     first=client.get(route)
-    assert (action in first.json()['items'][0]['allowed_actions']) is expected
+    assert action not in first.json()['items'][0]['allowed_actions']
     assert client.get(route,headers={'If-None-Match':first.headers['ETag']}).status_code==304
     project_jobs=client.get('/api/workbench/v1/projects/'+project['id']+'/jobs').json()['items']
-    assert (action in project_jobs[0]['allowed_actions']) is expected
+    assert action not in project_jobs[0]['allowed_actions']
     assert (action in client.get(route+'/job').json()['allowed_actions']) is expected
     assert reads==[]
     assert client.post(route+'/job/'+action,headers=headers).status_code==409
     assert len(reads)==int(expected)
+
+
+def test_completed_job_pages_do_not_probe_result_actions(service,monkeypatch):
+    from perfsage.workbench import analysis_reuse
+    _,client,_,project,_=service
+    store,_,_=saved_completed_summary(service,marker='terminal')
+    with store.db(write=True) as db:
+        db.executemany("""INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,
+            status,engine_run_id,created,updated)
+            SELECT ?,project_id,creator,kind,?,request_digest,request,status,engine_run_id,created,updated
+            FROM jobs WHERE id='job'""",(('job-'+str(index),str(index)) for index in range(49)))
+    def forbidden(*args,**kwargs):
+        pytest.fail('task list attempted to inspect a saved result')
+    for method in ('published_frame_resume_run','compatible_resume_run','incomplete_summary','retryable_version_summary'):
+        monkeypatch.setattr(analysis_reuse,method,forbidden)
+    base='/api/workbench/v1'
+    for path in ('/jobs','/projects/'+project['id']+'/jobs'):
+        url=base+path+'?limit=50'
+        response=client.get(url)
+        assert response.status_code==200
+        items=response.json()['items']
+        assert len(items)==50
+        assert all(row['allowed_actions']==['rerun','delete'] for row in items)
+        assert client.get(url,headers={'If-None-Match':response.headers['ETag']}).status_code==304
 
 
 def test_version_summary_regeneration_revalidates_before_queue(service,monkeypatch):
