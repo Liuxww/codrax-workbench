@@ -35,7 +35,7 @@ server {
   "allowed_hosts": ["perfsage.example.internal"],
   "allowed_origins": ["https://perfsage.example.internal"],
   "secure_cookies": true,
-  "limits": {"max_tasks": 1, "workers": 2}
+  "limits": {"workers": 2}
 }
 ```
 

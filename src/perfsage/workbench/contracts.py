@@ -45,7 +45,7 @@ def public_profile(row):
 
 
 LIMITS=dict(max_upload_bytes=1024*1024*1024,max_project_bytes=2*1024*1024*1024,
-            max_files=100000,max_http_bytes=1024*1024,max_tasks=1,workers=None,prepare_workers=8,stop_grace_seconds=15,
+            max_files=100000,max_http_bytes=1024*1024,max_tasks=None,workers=None,prepare_workers=8,stop_grace_seconds=15,
             max_tree_rss_bytes=None,max_parse_workers=None,task_timeout_seconds=None,max_output_bytes=None,
             download_workers=None,unit_prepare_workers=16)
 

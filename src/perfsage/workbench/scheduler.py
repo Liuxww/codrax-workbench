@@ -373,6 +373,11 @@ class Scheduler:
             if not rows:return []
             unresolved=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
         live=[row for row in unresolved if process_alive(row['pid'],row['start_identity'])]
+        max_tasks=self.limits['max_tasks']
+        if kind=='analysis' and max_tasks is not None:
+            running_ids={key for key,item in self.active.items() if item['kind']=='analysis'}
+            running_ids.update(row['id'] for row in live if row['kind']=='analysis')
+            if len(running_ids)>=max_tasks:return []
         download_free=self._free_download_workers(live) if kind=='analysis' else 0
         preparation_keys={}
         occupied_preparation=set()

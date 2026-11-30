@@ -247,13 +247,16 @@ def test_old_small_profile_uses_deployment_width_without_reserving_it(store,monk
     assert allocations==[16,16]
 
 
-def test_shared_worker_budget_allows_same_user_and_project(store,monkeypatch):
+@pytest.mark.parametrize('max_tasks',[None,3])
+def test_shared_worker_budget_allows_same_user_and_project(store,monkeypatch,max_tasks):
     with store.db(write=True) as db:
         db.execute("UPDATE datasets SET manifest=? WHERE id='fixture-p1'",
                    (encode(dict(complete=True,entries=[dict(kind='trace',asset_id='trace-1',path='case_01/hitrace/trace.sys')])),))
     for index in range(4):
         job(store,'small-'+str(index),request=encode(dict(dataset_ids=['fixture-p1'],kind='trace',configuration={'workers':16})))
-    scheduler=Scheduler(store,dict(workers=16,max_tasks=1));scheduler.started=True
+    limits=dict(workers=16)
+    if max_tasks is not None:limits['max_tasks']=max_tasks
+    scheduler=Scheduler(store,limits);scheduler.started=True
     monkeypatch.setattr(scheduler,'_poll',lambda:None)
     allocations=[]
     def launch(row,workers=None):
@@ -262,6 +265,12 @@ def test_shared_worker_budget_allows_same_user_and_project(store,monkeypatch):
         with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id=?",(row['id'],))
     monkeypatch.setattr(scheduler,'_launch',launch)
     for _ in range(4):scheduler.tick()
+    if max_tasks is not None:
+        assert allocations==[1]*3
+        assert get_job(store,'small-3')['status']=='queued'
+        scheduler.active.pop('small-0')
+        scheduler.tick()
+        assert get_job(store,'small-3')['status']=='running'
     assert allocations==[1]*4
 
 
@@ -271,6 +280,8 @@ def test_recovery_reserves_persisted_allocation(store,monkeypatch):
     job(store,'new')
     monkeypatch.setattr('perfsage.workbench.scheduler.process_alive',lambda *args:True)
     scheduler=Scheduler(store,dict(workers=2,max_tasks=1))
+    assert scheduler._queue('analysis')==[]
+    monkeypatch.setattr('perfsage.workbench.scheduler.process_alive',lambda *args:False)
     assert [row['id'] for row in scheduler._queue('analysis')]==['new']
 
 
