@@ -146,6 +146,21 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     }
     if(name==='frame'&&frameUiReady)renderFrames();
   }
+  function findReportFrame(keys,side,scope){
+    const frame=REPORT_DATA.frame||{};
+    const matches=card=>keys.includes(card.frame_key)&&
+      card.app_name===scope.app_name&&card.test_scene_name===scope.test_scene_name&&
+      card.atom_scene_operation===scope.atom_scene_operation;
+    return (side==='baseline'?frame.baseline_items:frame.items)?.find(matches);
+  }
+  function investigationPairLabel(record,hasBaseline){
+    const target='目标 VSync '+(record.target_frame.vsync_id??'未记录');
+    const baselines=record.baseline_frames||[];
+    if(!baselines.length)return hasBaseline?target+'（基线帧未记录）':target;
+    const ids=baselines.map(frame=>frame.vsync_id??'未记录').join('、');
+    return target+(record.matching_review?.decision==='reference_only'?
+      '（基线参考 VSync '+ids+'）':' 对比基线 VSync '+ids);
+  }
   tabs.forEach(t => t.addEventListener("click", () => showPage(t.dataset.pageTarget)));
   const initial = location.hash.replace("#","") || (REPORT_DATA.frame?.evidence_preview_only?'frame':'overview');
   if (["overview","frame"].includes(initial)) showPage(initial);
@@ -223,7 +238,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       }
       return sections;
     }
-    function operationWithInvestigation(html,evidence,frames,single,originalReports){
+    function operationWithInvestigation(html,evidence,frames,single,originalReports,operation){
       const revision=evidence.operation_summary;
       const summary=evidence.summary_html||'';
       const parts=summary.split(/<!-- (?:codrax|single-version)-investigation-summary -->/,2);
@@ -235,8 +250,6 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         if(!intervals.has(identity))intervals.set(identity,[]);
         intervals.get(identity).push(result);
       }
-      const frameKeys={target:new Set((REPORT_DATA.frame?.items||[]).map(card=>card.frame_key)),
-        baseline:new Set((REPORT_DATA.frame?.baseline_items||[]).map(card=>card.frame_key))};
       const links=Array.from(intervals.values(),members=>{
         const result=members.find(member=>member.answer_html)||members.find(member=>member.answer_markdown)||members[0];
         const hasAnswer=Boolean(result.answer_html||result.answer_markdown);
@@ -244,23 +257,20 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const status=result.status==='succeeded'&&!hasAnswer&&!structured?.roots?.length&&!structured?.comparisons?.length
           ?'inconclusive':result.status;
         const generation=hostGeneration(status,hasAnswer,result.in_progress);
-        const label=result.target_frame.vsync_id==null?'区间调查':'VSync '+esc(result.target_frame.vsync_id);
+        const pairs=members.map(member=>{
+          const target=member.target_frame;
+          const label=esc(investigationPairLabel(member,!single));
+          const key=findReportFrame(target.report_frame_keys||[target.observation_id],'target',operation)?.frame_key;
+          const link=key?`<button type="button" data-codrax-investigation-frame="${esc(key)}">查看${label}</button>`
+            :`${label}（报告未保存目标帧卡）`;
+          return {label,link};
+        });
+        const label=pairs.map(pair=>pair.label).join(' / ');
         const scope=revision&&['operation_reference','original_traces'].includes(result.context_basis)?' · 参考窗口':'';
         const original=result.answer_html
           ?`<p data-codrax-report-index="${originalReports.push(result.answer_html)-1}" role="status">正在加载原始报告…</p>`
           :result.answer_markdown?`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(codraxReportMarkdown(result.answer_markdown))}</pre>`:'';
-        const related={target:new Map(),baseline:new Map()};
-        for(const member of members){
-          const target=member.target_frame;
-          related.target.set(target.observation_id,target);
-          for(const frame of member.baseline_frames||[])related.baseline.set(frame.observation_id,frame);
-        }
-        const frameLinks=Object.entries(related).flatMap(([side,byId])=>Array.from(byId.values(),frame=>{
-          const key=(frame.report_frame_keys||[frame.observation_id]).find(value=>frameKeys[side].has(value));
-          const name=`${side==='target'?'目标':'基线'} VSync ${esc(frame.vsync_id??'未记录')}`;
-          return key?`<li><button type="button" data-codrax-investigation-frame="${esc(key)}" data-codrax-side="${side}">查看${name}</button></li>`
-            :`<li>${name}（报告未保存帧卡）</li>`;
-        }));
+        const frameLinks=pairs.map(pair=>`<li>${pair.link}</li>`);
         return `<li><details><summary>${label} · ${esc(generation.label)}${scope}</summary>${original}<p>本区间关联帧</p><ul>${frameLinks.join('')}</ul></details></li>`;
       });
       const deep=revision||investigation||links.length
@@ -436,8 +446,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           parent.postMessage({type:'codrax-load-operation-report',index:Number(placeholder.dataset.codraxReportIndex)},'*');
         },true);document.addEventListener('click',function(event){
           const button=event.target.closest('[data-codrax-investigation-frame]');
-          if(button)parent.postMessage({type:'codrax-focus-frame',observation_id:button.dataset.codraxInvestigationFrame,
-            side:button.dataset.codraxSide},'*');
+          if(button)parent.postMessage({type:'codrax-focus-frame',observation_id:button.dataset.codraxInvestigationFrame},'*');
         });window.addEventListener('message',function(event){
           if(event.source!==parent)return;
           if(event.data?.type==='codrax-operation-report-document'){
@@ -498,10 +507,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           : null;
         const keys=target?(target.report_frame_keys||[target.observation_id]):
           typeof observationId==='string'?[observationId]:[];
-        const cards=frameSide==='baseline'?REPORT_DATA.frame?.baseline_items:REPORT_DATA.frame?.items;
-        const card=(cards||[]).find(value=>keys.includes(value.frame_key)&&
-          value.app_name===activeAnalysis.app_name&&value.test_scene_name===activeAnalysis.test_scene_name&&
-          value.atom_scene_operation===activeAnalysis.atom_scene_operation);
+        const card=findReportFrame(keys,frameSide,activeAnalysis);
         if(!card)return;
         if(returnButton)operationSummaryReturn={comparisonId,observationId,side:frameSide,discard:clearAnalysis};
         dialog.close();
@@ -528,7 +534,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           item.app_name===row.app_name&&item.test_scene_name===row.test_scene_name&&item.atom_scene_operation===row.atom_scene_operation);
         const originalReports=[];
         const html=single||stagedComparison||evidence?.operation_summary?operationWithInvestigation(documentHtml,evidence,
-          group?.agent_analysis?.frame_comparisons||row.agent_analysis?.frame_comparisons||[],single,originalReports):withOperationEvidence(documentHtml,evidence);
+          group?.agent_analysis?.frame_comparisons||row.agent_analysis?.frame_comparisons||[],single,originalReports,row):withOperationEvidence(documentHtml,evidence);
         openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`,html,originalReports);
       };
       body.addEventListener('click',event=>{
@@ -669,6 +675,28 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
             section.appendChild(detail);
           }
         }
+        const frameLinks=document.createElement('ul');
+        for(const member of members){
+          const target=member.target_frame;
+          const card=findReportFrame(target.report_frame_keys||[target.observation_id],'target',scope);
+          const label=investigationPairLabel(member,Boolean(REPORT_DATA.report_layout?.has_baseline));
+          const entry=document.createElement('li');
+          if(card){
+            const link=document.createElement('button');
+            link.type='button';
+            link.className='pager-btn';
+            link.textContent='查看'+label;
+            link.addEventListener('click',()=>{
+              dialog.close();
+              focusReportFrame(card.frame_key,Boolean(operationSummaryReturn),card,'target');
+            });
+            entry.appendChild(link);
+          }else{
+            entry.textContent=label+'（报告未保存目标帧卡）';
+          }
+          frameLinks.appendChild(entry);
+        }
+        section.appendChild(frameLinks);
         if(result.source_identity_note){
           const note=document.createElement('p');
           note.textContent=result.source_identity_note;
@@ -1293,7 +1321,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       groupPanel={...groupPanel,scheduler_threads:[{role:'main',available:true,thread_id:groupPanel.scheduler_range_thread_id,metrics}]};
     }
     const referenceOnly=i.baseline_match?.reference_only||i?.baseline?.correspondence_use==='reference_only';
-    const badge=singleDataset?"":matched
+    const badge=singleDataset?"":
+      referenceOnly?'<span class="status-badge status-unmatched">基线仅供参考</span>':matched
       ? `<span class="status-badge status-matched">已匹配${candidates.length>1?' · 一对多':score!=null?` · ${(Number(score)*100).toFixed(1)}%`:""}</span>`
       : `<span class="status-badge status-unmatched">未匹配基线</span>`;
 

@@ -109,7 +109,8 @@ for(const hasBaseline of [false,true]){
   {investigation_id:'shared',status:'succeeded',target_frame:{observation_id:'target-1',vsync_id:11},
    baseline_frames:hasBaseline?[baseline]:[],answer_markdown:'Markdown for shared interval'},
   {investigation_id:'shared',status:'succeeded',target_frame:{observation_id:'target-2',vsync_id:12,report_frame_keys:['older-key','target-2']},
-   baseline_frames:hasBaseline?[baseline]:[],answer_html:'<p>Original interval HTML</p>',answer_markdown:'Markdown for shared interval'},
+   baseline_frames:hasBaseline?[baseline]:[],matching_review:{decision:'reference_only'},
+   answer_html:'<p>Original interval HTML</p>',answer_markdown:'Markdown for shared interval'},
  {investigation_id:'text',status:'succeeded',target_frame:{observation_id:'target-3',vsync_id:13},
    answer_markdown:'# 问题\n\n```text codrax-user-request\nPrompt omitted from drawer\n```\n\nMarkdown fallback <example>'},
   {investigation_id:'status',status:'timed_out',target_frame:{observation_id:'target-4',vsync_id:14}}
@@ -126,26 +127,55 @@ for(const hasBaseline of [false,true]){
  assert(html.includes('<p>结构化发现</p>'));
  assert(!html.includes('Original interval HTML'));
  assert.equal(html.split('data-codrax-report-index="0"').length-1,1);
+ const titles=Array.from(html.matchAll(/<summary>([^<]+)<\/summary>/g),match=>match[1]);
+ assert(titles.some(title=>title.startsWith(hasBaseline
+   ?'目标 VSync 11 对比基线 VSync 20 / 目标 VSync 12（基线参考 VSync 20）'
+   :'目标 VSync 11 / 目标 VSync 12')));
+ assert(titles.some(title=>title.startsWith(hasBaseline?'目标 VSync 13（基线帧未记录）':'目标 VSync 13')));
+ if(hasBaseline){
+   assert.match(html,/<li><button [^>]*="target-1"[^>]*>查看目标 VSync 11 对比基线 VSync 20<\/button><\/li>/);
+   assert.match(html,/<li><button [^>]*="target-2"[^>]*>查看目标 VSync 12（基线参考 VSync 20）<\/button><\/li>/);
+   assert(!html.includes('data-codrax-investigation-frame="baseline"'));
+ }
  assert(!html.includes('<iframe sandbox')&&!html.includes('Markdown for shared interval'));
  assert(html.includes('Markdown fallback &lt;example&gt;')&&html.includes('分析失败（超时）'));
  assert(!html.includes('Prompt omitted from drawer'));
- for(const id of ['target-1','target-2','target-3','target-4',...(hasBaseline?['baseline']:[])])
+ for(const id of ['target-1','target-2','target-3','target-4'])
   assert.equal(html.split(`data-codrax-investigation-frame="${id}"`).length-1,1);
  const script=html.match(/<script>([\s\S]*?)<\/script>$/)[1];
  const callbacks={};
  vm.runInNewContext(script,{document:{addEventListener(type,handler){callbacks[type]=handler;}},window:{addEventListener(){}},
   parent:{postMessage(message){drawer.message(message);}}});
- const click=(id,side)=>callbacks.click({target:{closest(){return {dataset:{codraxInvestigationFrame:id,codraxSide:side}};}}});
- click('target-2','target');
+ const click=id=>callbacks.click({target:{closest(){return {dataset:{codraxInvestigationFrame:id}};}}});
+ click('target-2');
  assert.equal(drawer.focused.at(-1),'target-2');
  drawer.returnButton.click();
  assert.equal(drawer.restoreMessages.at(-1).observation_id,'target-2');
- if(hasBaseline){
-  click('baseline','baseline');
-  assert.equal(drawer.focused.at(-1),'baseline');
-  assert.equal(drawer.focusedSides.at(-1),'baseline');
- }
+ assert.equal(drawer.focusedSides.at(-1),'target');
 }
+const referenceScope=rows[0];
+const referenceRow={...referenceScope,operation_statistics:{html:'<body><p>统计</p></body>'},
+ operation_evidence:{summary_html:summaryList,investigation_html:'<p>调查</p>'},
+ agent_analysis:{status:'succeeded',frame_comparisons:[
+  {investigation_id:'different-reference',status:'succeeded',
+   target_frame:{observation_id:'target',report_frame_keys:['target','published-target'],vsync_id:11},
+   matching_review:{decision:'reference_only'},baseline_frames:[
+    {observation_id:'baseline-alias',report_frame_keys:['baseline-alias','published-reference'],vsync_id:22},
+    {observation_id:'missing-reference',vsync_id:33}]}
+ ]}};
+const referenceDrawer=fixture([referenceRow],true,true,[{...referenceScope,frame_key:'published-target'}],
+ [{...referenceScope,frame_key:'baseline-alias'}]);
+referenceDrawer.open(0);
+assert.match(referenceDrawer.answer.srcdoc,/data-codrax-investigation-frame="published-target"[^>]*>查看目标 VSync 11（基线参考 VSync 22、33）/);
+assert.equal([...referenceDrawer.answer.srcdoc.matchAll(/data-codrax-investigation-frame="/g)].length,1);
+referenceDrawer.message({type:'codrax-focus-frame',observation_id:'published-target'});
+assert.equal(referenceDrawer.focusedCards.at(-1).frame_key,'published-target');
+assert.equal(referenceDrawer.focusedSides.at(-1),'target');
+
+const missingTargetDrawer=fixture([referenceRow],true,true,[],[{...referenceScope,frame_key:'baseline-alias'}]);
+missingTargetDrawer.open(0);
+assert.match(missingTargetDrawer.answer.srcdoc,/基线参考 VSync 22、33）[（]报告未保存目标帧卡/);
+assert(!missingTargetDrawer.answer.srcdoc.includes('data-codrax-investigation-frame="'));
 const extraEvidence='<details class="root-statistics-section"><summary>差异统计</summary><table class="root-cause-table"><tbody><tr><td>traversal</td></tr></tbody></table></details>';
 for(const closing of ['</details><!-- operation-difference-details -->','<!-- operation-evidence-details --></details>','</details>']){
  const oldAnalysis='<html><body><h2>辅助统计与快速分析</h2><details class="root-statistics-section"><summary>预分析根因统计</summary><details><summary>查看帧</summary></details>'+closing+'<p>其他统计</p></body></html>';
