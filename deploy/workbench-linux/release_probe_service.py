@@ -546,7 +546,6 @@ class ServiceProbe:
         from perfsage.analysis_execution_policy import deterministic_configuration
         from perfsage.workbench import worker
         from perfsage.vnext import tasks
-        from perfsage.workbench.artifacts import artifact_response
         request=dict(request_key=name,dataset_ids=[data['id'] for data in datasets],profile_id='probe',kind=kind)
         request.update(options)
         before=len(read_agent_calls(self.agent_calls))
@@ -577,23 +576,25 @@ class ServiceProbe:
         with self.store.db() as db:
             job=dict(db.execute('SELECT * FROM jobs WHERE id=?',(ack['id'],)).fetchone())
             artifact=dict(db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='report.html'",(ack['id'],)).fetchone())
-        response=artifact_response(self.store,artifact,'online')
-        assert response.status_code==200 and b'<html' in response.body.lower()
+        response=self.client.get('/api/workbench/v1/artifacts/'+artifact['id']+'/online')
+        assert response.status_code==200,dict(step='online_report',scenario=name,status=response.status_code)
+        html=response.content
+        assert b'<html' in html.lower(),dict(step='online_report_html',scenario=name)
         agent_entries=read_agent_calls(self.agent_calls)[before:]
         agent_modes=[row['mode'] for row in agent_entries]
         model_entries=[row for row in self.summary_calls[model_before:] if row.get('action')=='summary_model']
         model_calls=len(model_entries)
         phases=[row.get('phase') for row in model_entries]
         prose_calls=any(phase not in ('followup','compose','operation-first','operation-revised') for phase in phases)
-        if prose_calls:assert b'SYNTHETIC_DIRECT_SUMMARY' in response.body, dict(
+        if prose_calls:assert b'SYNTHETIC_DIRECT_SUMMARY' in html, dict(
             step='summary_model_report_publication',scenario=name,job_id=ack['id'],
             model_calls=model_calls,report=artifact['path'])
         if 'operation-first' in phases:
             final_phase='REVISED' if 'operation-revised' in phases else 'FIRST'
-            assert ('SYNTHETIC_OPERATION_SUMMARY_'+final_phase).encode() in response.body, dict(
+            assert ('SYNTHETIC_OPERATION_SUMMARY_'+final_phase).encode() in html, dict(
                 step='operation_summary_report_publication',scenario=name,job_id=ack['id'],phases=phases)
         for mode in ('startup','summary','operation'):
-            if mode in agent_modes:assert ('SYNTHETIC_AGENT_'+mode.upper()).encode() in response.body
+            if mode in agent_modes:assert ('SYNTHETIC_AGENT_'+mode.upper()).encode() in html
         result=tasks.task_status(worker.execution_workspace(self.store,job),saved['engine_run_id'])
         payload=Path(result['artifacts']['analysis.json' if kind=='trace' else 'result.json'])
         from perfsage.vnext.result_store import read_result

@@ -218,12 +218,13 @@ def test_prepared_service_runs_real_engine_like_direct_facade(service,tmp_path,k
         assert db.execute('SELECT COUNT(*) FROM artifacts WHERE job_id=?',(job['id'],)).fetchone()[0]>=2
         report=dict(db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='report.html'",(job['id'],)).fetchone())
     from perfsage.workbench.artifacts import artifact_response
-    response=artifact_response(service,report,'online')
-    assert response.status_code==200 and b'<html' in response.body.lower()
+    from fastapi.testclient import TestClient
+    response=TestClient(artifact_response(service,report,'online')).get('/')
+    assert response.status_code==200 and b'<html' in response.content.lower()
     assert 'sandbox allow-scripts' in response.headers['content-security-policy']
     assert 'allow-same-origin' not in response.headers['content-security-policy']
     assert response.headers['cache-control']=='private, no-store'
-    assert b'file://' not in response.body
+    assert b'file://' not in response.content
     workspace=worker.execution_workspace(service,job)
     # Equal-length roots keep path-dependent native audit reservations equal;
     # never remove or renormalize the budget counters for this comparison.
