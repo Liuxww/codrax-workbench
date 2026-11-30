@@ -8,6 +8,7 @@ import json
 import logging
 from select import select
 from socket import create_connection
+from socket import timeout as SocketTimeout
 from sys import exc_info
 from threading import Thread
 from time import monotonic
@@ -204,5 +205,19 @@ class ComputeClient:
             finally:
                 with preserve_failure(exc_info()[1], 'compute_slot_release'):
                     connection.sendall(b'\n')
-                    if connection.recv(1) != b'\n':
-                        raise RuntimeError('Workbench compute pool did not confirm the release')
+                    ack_started = monotonic()
+                    reason = None
+                    try:
+                        ack = connection.recv(1)
+                    except (SocketTimeout, ConnectionError) as error:
+                        if resource:
+                            raise
+                        reason = type(error).__name__
+                    else:
+                        if ack == b'' and not resource:
+                            reason = 'eof'
+                        elif ack != b'\n':
+                            raise RuntimeError('Workbench compute pool did not confirm the release')
+                    if reason is not None:
+                        LOG.warning('stage=compute_slot status=release_unconfirmed slots=%d ack_wait_s=%.3f reason=%s',
+                                    slots, monotonic() - ack_started, reason)

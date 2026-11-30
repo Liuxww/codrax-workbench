@@ -264,6 +264,7 @@
         "register(attempt, submitted_at, task_id): void",
         "acquire(attempt, required): all requested execution_slots once available",
         "release(grant): void",
+        "compute release ACK is best effort after successful send; server accounting and subsequent admission remain authoritative",
         "reserve_input(attempt, required_bytes): available raw-input buffer grant or zero",
         "retire(attempt): return compute and input grants after process-tree exit proof",
         "single local event loop; earliest submitted ready attempt first; no database access"

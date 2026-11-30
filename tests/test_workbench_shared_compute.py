@@ -272,10 +272,31 @@ def test_stopping_tree_and_engine_control_do_not_delay_other_tasks(store,monkeyp
         pool.close()
 
 
-def test_streamed_reduction_returns_compute_while_writing(monkeypatch):
+@pytest.mark.parametrize('missing_ack',[None,'timeout','reset','eof'])
+def test_streamed_reduction_returns_compute_while_writing(monkeypatch,caplog,missing_ack):
     import io
+    import socket
     import tempfile
     from perfsage import native_unit
+    from perfsage.workbench import compute_pool
+
+    if missing_ack:
+        class LostAck:
+            def __init__(self,address,timeout):
+                self.connection=create_connection(address,timeout=timeout)
+            def __enter__(self):
+                return self
+            def __exit__(self,*args):
+                self.connection.close()
+            def __getattr__(self,name):
+                return getattr(self.connection,name)
+            def recv(self,size):
+                # The real pool must process the release before faulting its reply.
+                assert self.connection.recv(size)==b'\n'
+                if missing_ack=='timeout':raise socket.timeout('timed out')
+                if missing_ack=='reset':raise ConnectionResetError('connection reset')
+                return b''
+        monkeypatch.setattr(compute_pool,'create_connection',LostAck)
 
     writing, unblock = Event(), Event()
     pool=ComputePool(1)
@@ -304,13 +325,17 @@ def test_streamed_reduction_returns_compute_while_writing(monkeypatch):
         with ThreadPoolExecutor(max_workers=1) as runner:
             result=runner.submit(native_unit.reduce_streamed,{},workspace=None,compute=lambda:first.acquire(1,lambda:None))
             try:
-                assert writing.wait(5)
+                if not writing.wait(5):
+                    result.result(timeout=0)  # Surface an exception in the writer callback.
+                    pytest.fail('reduction did not reach the write callback')
                 with second.acquire(1,lambda:None):
                     unblock.set()
                     assert not result.done()
                 assert result.result(timeout=5)['status']=='succeeded'
             finally:unblock.set()
         assert pool._call(lambda:pool.used)==0
+        if missing_ack:
+            assert 'stage=compute_slot status=release_unconfirmed' in caplog.text
     finally:pool.close()
 
 
