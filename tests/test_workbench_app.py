@@ -58,7 +58,7 @@ def test_upload_reuse_skips_bytes_across_users_and_preserves_new_side(service):
     assert client.post(base+'/uploads/reuse',json=payload,headers=another_headers).json()=={'reused':False}
 
 
-def test_analysis_reuses_completed_result_across_users_and_active_submission(service,tmp_path):
+def test_analysis_reuses_completed_result_across_users_and_active_submission(service,tmp_path,monkeypatch):
     from perfsage.workbench.inputs import prepare_dataset
     app,client,headers,project,_=service
     base='/api/workbench/v1/projects/'+project['id']
@@ -95,7 +95,11 @@ def test_analysis_reuses_completed_result_across_users_and_active_submission(ser
     login=client.post('/api/workbench/v1/login',json={'username':'outsider','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'}).json()
     other={'Origin':'http://testserver','X-CSRF-Token':login['csrf']}
     payload['request_key']='third'
-    completed=client.post(base+'/jobs',json=payload,headers=other).json()
+    with monkeypatch.context() as patch:
+        def forbidden(*args,**kwargs):pytest.fail('submission response tried to inspect a saved result')
+        patch.setattr('perfsage.workbench.analysis_reuse.published_frame_resume_run',forbidden)
+        completed=client.post(base+'/jobs',json=payload,headers=other).json()
+        assert client.post(base+'/jobs',json=payload,headers=other).json()==completed
     assert completed['id']==first['id'] and completed['reused'] and completed['status']=='completed'
     # Aliased request keys preserve the original idempotency conflict contract.
     payload['frame_platform']='harmony'
@@ -1002,6 +1006,7 @@ def test_completed_job_pages_do_not_probe_result_actions(service,monkeypatch):
             status,engine_run_id,created,updated)
             SELECT ?,project_id,creator,kind,?,request_digest,request,status,engine_run_id,created,updated
             FROM jobs WHERE id='job'""",(('job-'+str(index),str(index)) for index in range(49)))
+        db.execute("UPDATE jobs SET status='failed',error_code='analysis_engine_changed' WHERE id!='job'")
     def forbidden(*args,**kwargs):
         pytest.fail('task list attempted to inspect a saved result')
     for method in ('published_frame_resume_run','compatible_resume_run','incomplete_summary','retryable_version_summary'):

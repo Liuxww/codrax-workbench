@@ -23,7 +23,7 @@ def legacy_revision(lock_version):
         value=tasks.digest(path)
         value=manifest.get('canonical_sources',{}).get(relative.as_posix(),{}).get(value,value)
         if relative.as_posix() in reviewed:
-            group=next(group for group in reviewed[relative.as_posix()] if value in group)
+            group=next((group for group in reviewed[relative.as_posix()] if value in group),[value])
             value=group[lock_version if path.name=='task_publication.py' else 0]
         versions.append((str(relative),value))
     from perfsage.evolution.runtime import analysis_identity
@@ -138,25 +138,46 @@ def test_previously_engine_changed_job_requires_proven_frozen_run(service,compat
 
 
 def test_current_revision_does_not_enumerate_historical_combinations(monkeypatch):
-    import itertools
-    expected=tasks._engine_revisions()[0]
-    def forbidden(*args,**kwargs):raise AssertionError('canonical lookup enumerated historical variants')
-    monkeypatch.setattr(itertools,'product',forbidden)
+    expected=legacy_revision(0)
+    def forbidden(*args,**kwargs):raise AssertionError('canonical lookup evaluated historical profiles')
+    monkeypatch.setattr(tasks,'_reviewed_engine_revisions',forbidden)
     assert tasks._engine_revision()==expected
 
 
-def test_historical_revision_cache_is_bounded_and_keys_native_snapshot():
-    versions=[[('file.py','a'),('file.py','b')],[('native',{'artifact':'first'})]]
-    encoded=json.dumps(versions,ensure_ascii=False,sort_keys=True,separators=(',',':'))
-    before=tasks._historical_engine_revisions(encoded)
-    assert before==tuple(stable_id('window-engine',variant) for variant in [
-        (versions[0][0],versions[1][0]),(versions[0][1],versions[1][0])])
-    assert tasks._historical_engine_revisions(encoded) is before
-    versions[1][0]=('native',{'artifact':'changed'})
-    after=tasks._historical_engine_revisions(json.dumps(versions))
-    assert set(before).isdisjoint(after)
-    assert tasks._historical_engine_revisions.cache_info().maxsize==2
-    assert tasks._historical_engine_revisions.cache_info().currsize<=2
+def test_repeated_engine_checks_reuse_source_digests(monkeypatch):
+    digest=tasks.digest;reads=[]
+    def counted(path):
+        reads.append(path)
+        return digest(path)
+    monkeypatch.setattr(tasks,'digest',counted)
+    current=tasks._engine_revision()
+    assert reads
+    first=len(reads)
+    assert tasks._engine_revisions(expected=current)
+    assert not tasks._engine_revisions(expected='window-engine-'+'0'*16)
+    assert len(reads)==first
+
+
+def test_historical_revision_checks_only_explicit_profiles(monkeypatch):
+    versions=[[(f'src\\{i}.py','a'),(f'src\\{i}.py','b')] for i in range(67)]
+    versions.append([('native',{'artifact':'first'})])
+    profiles=[{'src/0.py':'b','src/66.py':'b'},{'src/1.py':'unreviewed'}]
+    canonical=[choices[0] for choices in versions]
+    historical=canonical.copy();historical[0]=versions[0][1];historical[66]=versions[66][1]
+    unregistered=canonical.copy();unregistered[0]=versions[0][1]
+    expected=[stable_id('window-engine',value) for value in (canonical,historical)]
+    unknown=stable_id('window-engine',unregistered)
+    calls=[]
+    def counted(namespace,values):
+        calls.append(namespace)
+        assert len(calls)<=2
+        return stable_id(namespace,values)
+    monkeypatch.setattr(tasks,'stable_id',counted)
+    assert list(tasks._reviewed_engine_revisions(versions,profiles))==expected
+    assert unknown not in expected and len(calls)==2
+    calls.clear()
+    versions[-1][0]=('native',{'artifact':'changed'})
+    assert set(expected).isdisjoint(tasks._reviewed_engine_revisions(versions,profiles))
 
 
 @pytest.mark.parametrize('relative',['vnext/case_scheduler.py','vnext/native_execution.py'])
@@ -187,21 +208,6 @@ def test_current_scheduler_newline_alias_does_not_admit_historical_code(monkeypa
     for value in (historical,hashlib.sha256(raw+b'\n# unknown\n').hexdigest()):
         use(value)
         assert not tasks._engine_revisions(expected=expected)
-
-
-@pytest.mark.parametrize('versions',[
-    [],[[['file.py','a']]],
-    [[['中文.py','a'],['中文.py','b']],[['native',{'z':2,'a':'值'}]]],
-    [[['one','a'],['one','b']],[['fixed','x']],[['two',0],['two',1],['two',None]]],
-    [[],[['native','a']]],
-])
-def test_incremental_historical_identity_is_byte_exact(versions):
-    from itertools import product
-    expected=tuple(stable_id('window-engine',variant) for variant in product(*versions))
-    snapshot=json.dumps(versions,ensure_ascii=False)
-    assert tasks._historical_engine_revisions(snapshot)==expected
-    for value in expected:assert tasks._historical_engine_revisions(snapshot,value)
-    assert not tasks._historical_engine_revisions(snapshot,'unknown-engine')
 
 
 @pytest.mark.parametrize('payload,run_id,allowed',[

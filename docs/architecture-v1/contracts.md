@@ -3008,9 +3008,8 @@ reconcile_local_inputs(store,project_id?,dataset_ids?,owner_job_id?)先读取登
 置0，增加dataset revision，保存input_reconciliation.missing_asset_ids及审计。
 不删除文件、登记、manifest、历史报告，不改内容摘要，不把重新出现的文件自动信任。
 
-数据和版本列表的自动轮询使用 `poll=true`，直接读取已登记的可用性。普通 GET
-保留即时盘点行为，分别校验当前页和已登记版本，版本列表只投影一次。非共享分析提交前
-盘点所选数据。共享POST保留既有metadata-only后台身份路径。
+数据和版本列表在首开、手动刷新和自动轮询时都直接读取已登记的可用性。非共享分析提交前
+盘点所选数据，发现缺失时更新登记状态并拒绝当前提交。共享 POST 保留既有 metadata-only 后台身份路径。
 数据列表从 SQLite 读取独立的 manifest 摘要。摘要在发布、版本输入释放或备份恢复时
 与 manifest 同事务更新，旧库在 schema 9 升级时用原数据回填。原始 manifest 仍用于分析。
 数据、任务和版本列表支持 `ETag / If-None-Match`。服务按当前响应生成 ETag，
@@ -8920,13 +8919,14 @@ ThreadPoolExecutor 观察线程执行：最多一个样本在途，无后台轮�
 `vnext/resume_compatibility.json` 是随代码发布、经 release 文件清单保护的精确 SHA256
 等价清单，不由用户配置或根据异常类型推断兼容。`window_tasks._engine_revisions` 保留
 原按路径排序、逐 Python 文件／capability snapshot／原生实现身份组成的版本算法，
-只为命中清单的文件展开等价散列；首项作为规范身份，历史组合也可通过恢复校验。
+以每组首项作为规范身份，历史校验只计算 `historical_profiles` 显式登记的源码组合。
+每个历史组合的覆盖项都必须属于当前源码命中的等价组；未登记的组合无法恢复。
+Python 源码散列按路径、修改时间、文件大小和文件状态缓存，原生实现及能力身份仍逐次核对。
 未命中清单的文件继续按实际字节参与身份；原生库、能力、其他分析代码变化仍不兼容。
 LF／CRLF 分组各自保留，不授权跨平台恢复。清单缺失或格式不支持时明确失败。
 
 发布层以独立的精确 `canonical_sources` 映射把仅复用已验证 SHA-256 的报告读取变更映射
-到先前源码身份。该映射在既有历史分组之前应用，使在线报告读取改动沿用旧任务身份和
-历史组合数量。没有命中的源码仍参与现有的精确身份校验。
+到先前源码身份。该映射在选择等价组前应用。没有命中的源码仍参与现有的精确身份校验。
 
 本次只审核 task_publication.py 在 440e9fcc 与 f5fd0859 间的超时诊断变化，以及
 window_tasks.py 本次恢复身份校验接入。今后每次等价变更都需审核完整文件差异并记录

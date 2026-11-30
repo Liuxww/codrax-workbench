@@ -144,14 +144,14 @@ def test_alias_validation_does_not_need_resolve(tmp_path,monkeypatch):
 
 
 def test_resume_membership_does_not_materialize_source_alias_product(monkeypatch):
-    snapshot=json.dumps([[['a','old'],['a','new']],[['b','old'],['b','new']]])
+    versions=[[('a','old'),('a','new')],[('b','old'),('b','new')]]
     original=window_tasks.stable_id;calls=[]
     def observed(namespace,value):
         calls.append(value)
         return original(namespace,value)
     expected=original('window-engine',[['a','old'],['b','old']])
-    window_tasks._historical_engine_revisions.cache_clear()
     monkeypatch.setattr(window_tasks,'stable_id',observed)
-    assert window_tasks._historical_engine_revisions(snapshot,expected) is True
+    assert expected in window_tasks._reviewed_engine_revisions(versions,[{'a':'new','b':'new'}])
     assert len(calls)==1
-    assert window_tasks._historical_engine_revisions(snapshot,'unknown') is False
+    assert 'unknown' not in window_tasks._reviewed_engine_revisions(versions,[{'a':'new','b':'new'}])
+    assert len(calls)==3

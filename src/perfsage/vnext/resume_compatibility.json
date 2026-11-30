@@ -1,5 +1,10 @@
 {
   "schema": "task-resume-compatibility/1",
+  "historical_profiles": {
+    "pre-policy-publication-lock": {
+      "vnext/task_publication.py": "3541f8f99d3aa66907c69d76223728204ea2ec1a14189fd68943c58b3227da06"
+    }
+  },
   "canonical_sources": {
     "vnext/completed_frames.py": {
       "c6ae3e9f1b8a624cbe0e1906210ba67946c687cccaa31ee75d03352e2380da01": "785926aa76f1c5bb8c45a3c38c7b95c94df9beb7fc54dc6dc3fdb2fd2610a645",
@@ -22,6 +27,8 @@
       "bd8d02491c4a634be9fae6dd4fd18bbdbd3af7d2f45187d71ab657269d40bfe4": "93b878d3024a574f1c759cf42a18c91576136a3fd08058393ea4551889e95595"
     },
     "vnext/window_tasks.py": {
+      "d2c96bc5d13deff1070620abfedca55f2a6e8e96b4a6b0670cbfaa75882397f0": "e4126b77b957ffaac00d93854e592e8183730693f143aa88d6d1410e7bb0ca1c",
+      "7de81ca5219edec9ed5e515b8b699c60f642f689f3eec544ca1ef1de7678617d": "b0cfcf1215c3a4bf49cf0b297d12edbf5460993c39e24809fee12a36784cf23b",
       "e28118220cdfd403c1039cd6876eece459200b1d79aa20c5dc7c2479cdd3ad64": "e4126b77b957ffaac00d93854e592e8183730693f143aa88d6d1410e7bb0ca1c",
       "77d7df0aa0e38cb9e4bf6aba5ea4c3354f0043349188f3bf28866179be387ec4": "b0cfcf1215c3a4bf49cf0b297d12edbf5460993c39e24809fee12a36784cf23b",
       "44de59758f61d2f087a9833dade045098c1197b19b6d24bd5596bd85e54386e4": "e4126b77b957ffaac00d93854e592e8183730693f143aa88d6d1410e7bb0ca1c",

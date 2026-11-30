@@ -260,14 +260,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     status='queued' if preparation else 'registered')
 
     @app.get(API+'/version-datasets')
-    def version_dataset_list(request:Request,poll:bool=False):
+    def version_dataset_list(request:Request):
         user(request)
         from .version_lifecycle import listing
-        if not poll:
-            from .version_lifecycle import retained_dataset_ids
-            from .local_input_inventory import reconcile_local_inputs
-            with store.db() as db:dataset_ids=retained_dataset_ids(db)
-            if dataset_ids:reconcile_local_inputs(store,dataset_ids=dataset_ids)
         with store.db() as db:result=listing(db)
         return conditional_page(request,result)
 
@@ -948,7 +943,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         response.headers['ETag']=etag
         return response
 
-    def dataset_page(limit,cursor,*,poll,project=None):
+    def dataset_page(limit,cursor,*,project=None):
         from .dataset_views import public_dataset
         where="status!='deleted' AND (created<? OR (created=? AND id<?))"
         args=[cursor[0],cursor[0],cursor[1]]
@@ -956,10 +951,6 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             where+=' AND project_id=?'
             args.append(project)
         query=f'FROM datasets WHERE {where} ORDER BY created DESC,id DESC LIMIT ?'
-        if not poll:
-            from .local_input_inventory import reconcile_local_inputs
-            with store.db() as db:dataset_ids=[row['id'] for row in db.execute(f'SELECT id {query}',(*args,limit))]
-            if dataset_ids:reconcile_local_inputs(store,dataset_ids=dataset_ids)
         with store.db() as db:
             rows=db.execute(f'SELECT id,project_id,status,error_code,created,revision,request,'
                             f'(SELECT summary FROM dataset_manifest_summaries WHERE dataset_id=datasets.id) AS manifest_summary '
@@ -968,9 +959,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         return {'items':result,'next_cursor':next_cursor(rows,limit)}
 
     @app.get(API+'/datasets')
-    def shared_datasets(request:Request,poll:bool=False):
+    def shared_datasets(request:Request):
         user(request)
-        return conditional_page(request,dataset_page(*page(request),poll=poll))
+        return conditional_page(request,dataset_page(*page(request)))
 
     @app.get(API+'/profiles')
     def shared_profiles(request:Request):
@@ -1056,9 +1047,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         return {'items':[public_profile(row) for row in rows],'next_cursor':None}
 
     @app.get(API+'/projects/{project}/datasets')
-    def datasets(project:str,request:Request,poll:bool=False):
+    def datasets(project:str,request:Request):
         auth.authorize(user(request),project,'read')
-        return conditional_page(request,dataset_page(*page(request),poll=poll,project=project))
+        return conditional_page(request,dataset_page(*page(request),project=project))
 
     @app.get(API+'/templates/trace-selection.xlsx')
     async def trace_selection_template(request:Request):
@@ -1402,6 +1393,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             with store.db() as db:require_available(db,value)
         reuse_config,reuse_key,historical_job=await run_in_threadpool(submission_identity,store,project,value,analysis_revision,workers=quota['workers']) if schedule_value is None and not deferred_identity else (None,None,None)
         verified_paths=await run_in_threadpool(verified_report_paths,store,reuse_key,historical_job)
+        allowed=actions(actor,project)
         with store.db(write=True) as db:
             profile=db.execute('SELECT * FROM profiles WHERE id=? AND (project_id=? OR project_id IS NULL)',(value['profile_id'],project)).fetchone()
             if not profile:raise WorkbenchError('not_found',404)
@@ -1418,7 +1410,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             digest=request_digest(dict(frozen,scheduled_at=scheduled_at) if scheduled_at is not None else frozen)
             if old and old['request_digest']==digest:
                 if analysis_request_id:analysis_requests.link_job(db,analysis_request_id,old['id'])
-                return public_job(old,job_actions(old,actions(actor,project),actor))
+                return base_public_job(old,job_actions(old,allowed,actor,catalog=db))
             alias_key='analysis-request:'+request_digest([project,actor['id'],key])
             alias=db.execute('SELECT value FROM settings WHERE key=?',(alias_key,)).fetchone()
             if alias:
@@ -1427,7 +1419,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 previous=db.execute('SELECT * FROM jobs WHERE id=? AND project_id=?',(remembered['job'],project)).fetchone()
                 if previous:
                     if analysis_request_id:analysis_requests.link_job(db,analysis_request_id,previous['id'])
-                    return dict(public_job(previous,job_actions(previous,actions(actor,project),actor)),reused=True)
+                    return dict(base_public_job(previous,job_actions(previous,allowed,actor,catalog=db)),reused=True)
             case_groups=[]
             for dataset in value['dataset_ids']:
                 from .dataset_deletion import require_available
@@ -1472,7 +1464,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 audit(db,actor['id'],'job.reused',job['id'],project)
                 db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(alias_key,encode(dict(digest=digest,job=job['id']))))
             if analysis_request_id:analysis_requests.link_job(db,analysis_request_id,job['id'])
-        return dict(public_job(job,job_actions(job,actions(actor,project),actor)),reused=reused)
+            return dict(base_public_job(job,job_actions(job,allowed,actor,catalog=db)),reused=reused)
 
     @app.post(API+'/analysis-requests',status_code=202,summary='提交数据到报告的分析请求',
               openapi_extra={'requestBody':{'required':True,'content':{'application/json':{

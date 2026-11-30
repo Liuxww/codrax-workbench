@@ -116,7 +116,7 @@ def test_dataset_revision_race_does_not_publish_stale_missing_observation(enviro
     with store.db() as db:assert db.execute('SELECT available FROM assets').fetchone()[0]==1
 
 
-def test_http_refresh_marks_missing_and_stops_analysis_without_removing_history(service,monkeypatch):
+def test_http_lists_use_saved_availability_and_submission_detects_missing_inputs(service,monkeypatch):
     from perfsage.workbench import local_input_inventory as inventory, version_lifecycle
     app,client,headers,project,_=service
     base='/api/workbench/v1/projects/'+project['id']
@@ -138,13 +138,17 @@ def test_http_refresh_marks_missing_and_stops_analysis_without_removing_history(
         return listing(db)
     monkeypatch.setattr(inventory,'reconcile_local_inputs',reconcile)
     monkeypatch.setattr(version_lifecycle,'listing',counted_listing)
-    for _ in range(2):
+    for params in ({},{'poll':'true'}):
         for url in ('/api/workbench/v1/datasets',base+'/datasets'):
-            items=client.get(url,params={'poll':'true'}).json()['items']
+            items=client.get(url,params=params).json()['items']
             assert next(row for row in items if row['id']==data['id'])['input_availability']=='registered'
-        versions=client.get('/api/workbench/v1/version-datasets',params={'poll':'true'}).json()['datasets']
+        versions=client.get('/api/workbench/v1/version-datasets',params=params).json()['datasets']
         assert next(row for row in versions if row['dataset_id']==data['id'])['input_availability']=='registered'
     assert not reconciled and len(listed)==2
+    profile=client.get(base+'/profiles').json()['items'][0]['id']
+    reply=client.post(base+'/jobs',headers=headers,json=dict(request_key='missing',dataset_ids=[data['id']],
+                         profile_id=profile,kind='trace',frame_platform='aosp'))
+    assert reply.status_code==409 and reply.json()['error_code']=='input_missing'
     versions=client.get('/api/workbench/v1/version-datasets').json()['datasets']
     assert next(row for row in versions if row['dataset_id']==data['id'])['input_availability']=='missing'
     assert reconciled==[{'dataset_ids':[data['id']]}] and len(listed)==3
@@ -154,10 +158,6 @@ def test_http_refresh_marks_missing_and_stops_analysis_without_removing_history(
     assert not found['assets'][0]['available'] and 'input_reconciliation' not in found
     project_rows=client.get(base+'/datasets').json()['items']
     assert next(row for row in project_rows if row['id']==data['id'])['input_availability']=='missing'
-    profile=client.get(base+'/profiles').json()['items'][0]['id']
-    reply=client.post(base+'/jobs',headers=headers,json=dict(request_key='missing',dataset_ids=[data['id']],
-                         profile_id=profile,kind='trace',frame_platform='aosp'))
-    assert reply.status_code==409 and reply.json()['error_code']=='input_missing'
     assert client.post('/api/workbench/v1/datasets/'+data['id']+'/release-version',headers=headers,json={}).status_code==202
     assert client.delete('/api/workbench/v1/datasets/'+data['id'],headers=headers).status_code==200
 

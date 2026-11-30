@@ -101,6 +101,11 @@ def _engine_revision():
     return _engine_revisions(canonical_only=True)[0]
 
 
+@lru_cache(maxsize=4096)
+def _source_digest(path,stamp,digest_file):
+    return digest_file(path)
+
+
 def _engine_revisions(*,canonical_only=False,expected=None):
     """Exact reviewed source aliases; all other code and kernel bytes stay frozen."""
     policy=json.loads(Path(__file__).with_name('resume_compatibility.json').read_text(encoding='utf-8'))
@@ -112,7 +117,9 @@ def _engine_revisions(*,canonical_only=False,expected=None):
     for path in sorted(root.rglob('*.py')):
         relative=path.relative_to(root)
         if relative.parts[0]=='workbench':continue
-        value=digest(path)
+        stat=path.stat()
+        stamp=stat.st_mtime_ns,stat.st_size,stat.st_ctime_ns,stat.st_ino
+        value=_source_digest(path,stamp,digest)
         value=canonical_sources.get(relative.as_posix(),{}).get(value,value)
         groups=policy['sources'].get(relative.as_posix(),[])
         equivalents=next((group for group in groups if value in group),[value])
@@ -123,36 +130,23 @@ def _engine_revisions(*,canonical_only=False,expected=None):
     from ..native_unit import implementation_identity
     versions.append([('native_unit_implementation',implementation_identity())])
     if canonical_only:return (stable_id('window-engine',[choices[0] for choices in versions]),)
-    snapshot=json.dumps(versions,ensure_ascii=False,sort_keys=True,separators=(',',':'))
-    return _historical_engine_revisions(snapshot,expected)
+    values=_reviewed_engine_revisions(versions,policy.get('historical_profiles',{}).values())
+    return expected in values if expected is not None else tuple(values)
 
 
-@lru_cache(maxsize=2)
-def _historical_engine_revisions(snapshot,expected=None):
-    # Only immutable results are cached. Source, policy and native identities
-    # are freshly captured above and all participate in this cache key.
-    import hashlib
-    # Encode each reviewed choice once. Copy the immutable hash prefix instead
-    # of serializing every unchanged source for every historical combination.
-    # Bytes remain exactly stable_id's JSON array; accepted identities do not
-    # change. Fold singleton runs to keep recursion bounded by alias groups.
-    blocks=[];fixed=b'['
-    for index,choices in enumerate(json.loads(snapshot)):
-        encoded=[(b',' if index else b'')+json.dumps(choice,ensure_ascii=False,
-            sort_keys=True,separators=(',',':')).encode('utf-8') for choice in choices]
-        if len(encoded)==1:fixed+=encoded[0]
-        else:
-            blocks.append([fixed+value for value in encoded]);fixed=b''
-    blocks.append([fixed+b']'])
-    def identities(index,prefix):
-        if index==len(blocks):
-            yield 'window-engine-'+prefix.hexdigest()[:16]
-            return
-        for value in blocks[index]:
-            branch=prefix.copy();branch.update(value)
-            yield from identities(index+1,branch)
-    values=identities(0,hashlib.sha256())
-    return any(value==expected for value in values) if expected is not None else tuple(values)
+def _reviewed_engine_revisions(versions,profiles):
+    """Hash the canonical source set and each explicitly reviewed historical set."""
+    canonical=[choices[0] for choices in versions]
+    yield stable_id('window-engine',canonical)
+    aliases={path.replace('\\','/'):(index,{digest for _,digest in choices})
+             for index,(choices,(path,_)) in enumerate(zip(versions,canonical)) if len(choices)>1}
+    for profile in profiles:
+        if not all(path in aliases and digest in aliases[path][1] for path,digest in profile.items()):continue
+        historical=canonical.copy()
+        for path,digest in profile.items():
+            index=aliases[path][0]
+            historical[index]=(canonical[index][0],digest)
+        yield stable_id('window-engine',historical)
 
 
 def _task(db,run_id):
