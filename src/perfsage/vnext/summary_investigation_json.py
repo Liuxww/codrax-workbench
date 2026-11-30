@@ -7,6 +7,66 @@ from pathlib import Path
 from .contracts import stable_id
 
 
+def read_frame_selections(attempt, clips, targets):
+    '''Bind Codrax's selected doFrame windows to the original request.'''
+    sides = {clip['side']: clip for clip in clips}
+    if set(sides) != {'target', 'baseline'} or not targets:
+        return {}
+    selections = {}
+    for path in attempt.glob('.codrax/blob/*/trace-frame-selection-*.json'):
+        try:
+            payload = json.loads(path.read_text('utf-8'))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict) or payload.get('status') != 'reference_only':
+            continue
+        selected_id, candidates = payload.get('selected_id'), payload.get('candidates')
+        if not isinstance(selected_id, str) or not selected_id or not isinstance(candidates, list):
+            continue
+        selected = [row['frame'] for row in candidates if isinstance(row, dict)
+                    and isinstance(row.get('frame'), dict) and row['frame'].get('id') == selected_id]
+        if len(selected) != 1:
+            continue
+        investigation = payload.get('investigation')
+        comparison = investigation.get('comparison') if isinstance(investigation, dict) else None
+        if not isinstance(comparison, dict):
+            continue
+        anchors = {}
+        for side, key, frame in (('target', 'current', payload.get('target')),
+                                 ('baseline', 'baseline', selected[0])):
+            clip, query = sides[side], comparison.get(key)
+            if not isinstance(frame, dict) or not isinstance(query, dict):
+                break
+            vsync, tid, lo, hi = (frame.get(name) for name in ('vsync', 'tid', 'start_ns', 'end_ns'))
+            start, end = query.get('time_start'), query.get('time_end')
+            export = clip.get('export_receipt') or {}
+            if (not all(type(value) is int for value in (vsync, tid, lo, hi))
+                    or not export.get('complete')
+                    or not max(clip['export_start_ns'], export['start_ns']) <= lo < hi <= min(clip['export_end_ns'], export['end_ns'])
+                    or not isinstance(query.get('path'), str) or Path(query['path']) != Path(clip['path'])
+                    or query.get('pid') != tid or query.get('view') != 'window_stats'
+                    or not all(type(value) in (int, float) and math.isfinite(value) for value in (start, end))
+                    or round(start * 1e9) != lo or round(end * 1e9) != hi):
+                break
+            anchors[side] = dict(vsync_id=vsync, thread_id=tid, start_ns=lo, end_ns=hi,
+                                 source_id=clip['source_id'])
+        if len(anchors) != 2:
+            continue
+        anchor = anchors['target']
+        matches = [frame for frame in targets
+                   if all(frame.get(key) == anchor[key] for key in ('source_id', 'thread_id', 'vsync_id', 'end_ns'))
+                   and frame['start_ns'] <= anchor['start_ns']]
+        if len(matches) != 1:
+            continue
+        identity = matches[0]['observation_id']
+        value = dict(status=payload['status'], **anchors)
+        if identity not in selections:
+            selections[identity] = value
+        elif selections[identity] != value:
+            selections[identity] = None
+    return {identity: value for identity, value in selections.items() if value is not None}
+
+
 def read_investigation(path, clips):
     from .codrax_runner import _normalize_result
 

@@ -308,7 +308,8 @@ def plan_interval_groups(plan:IntervalInputs,targets):
 
 def version_frame_results(frames):
     """Keep every frame's identity while providing each interval answer once."""
-    fields=('comparison_id','target_frame','baseline_frames','matching_review','status','answer_markdown','error','request_mode','prompt_version')
+    fields=('comparison_id','target_frame','baseline_frames','matching_review','codrax_frame_selection',
+            'status','answer_markdown','error','request_mode','prompt_version')
     result=[];seen={}
     for frame in frames:
         row={key:frame.get(key) for key in fields}

@@ -230,8 +230,8 @@ def _matching_reference_markdown(plan,group):
     return '\n'.join(lines)+'\n'
 
 
-def _saved_interval_output(attempt,clips,report=None):
-    from .summary_investigation_json import read_investigation
+def _saved_interval_output(attempt,clips,report=None,*,selection_targets=()):
+    from .summary_investigation_json import read_frame_selections, read_investigation
     if report is None:
         report={}
         for key,path in (('html',attempt/'report.html'),('markdown',attempt/'report.md')):
@@ -244,6 +244,8 @@ def _saved_interval_output(attempt,clips,report=None):
     raw=Path(report['markdown_path']).read_bytes().decode('utf-8-sig',errors='replace') if report.get('markdown_path') else ''
     output=dict(report=report,answer_markdown=raw,investigation_json=read_investigation(json_path,clips),
                 investigation_json_path=str(json_path) if has_json else None)
+    if selection_targets:
+        output['frame_selections']=read_frame_selections(attempt,clips,selection_targets)
     if not raw and (path:=report.get('html_path')):
         output['answer_html']=Path(path).read_bytes().decode('utf-8-sig',errors='replace')
     return output
@@ -600,7 +602,9 @@ class FramewisePlan:
         # changing its original matching review or introducing a new frame pair.
         fields={key:value for key,value in result.items() if key not in
             ('status','comparison_id','target_observation_id','target_frame','baseline_frames','matching_review','method',
-             'cache_identity','operation_observation','operation_observation_id')}
+             'cache_identity','operation_observation','operation_observation_id','frame_selections')}
+        if selection:=(result.get('frame_selections') or {}).get(identity):
+            fields['codrax_frame_selection']=selection
         return self.record(identity,result['status'],**fields)
 
     def _interval_inputs(self):
@@ -647,6 +651,7 @@ class FramewisePlan:
             if monotonic()>=local_deadline:raise TimeoutError('interval investigation deadline exhausted, including queue/preparation')
             return False
         ids=group['frame_ids'];targets=group['target_ids'];windows=group['windows']
+        selection_targets=[self.frame(identity) for identity in targets]
         directory,request_mode,prompt,prompt_sha256,attachment_source_ids,source_ids,cache_identity=(
             materials or self._interval_materials(group))
         directory.mkdir(parents=True,exist_ok=True)
@@ -659,6 +664,9 @@ class FramewisePlan:
                     raise ValueError('cached interval report content changed')
                 if old.get('operation_observation'):
                     self._operation_observation_queue.put((old['operation_observation_id'],old['operation_observation']))
+                if 'frame_selections' not in old and (path:=old.get('investigation_json_path') or report.get('html_path') or report.get('markdown_path')):
+                    from .summary_investigation_json import read_frame_selections
+                    old['frame_selections']=read_frame_selections(Path(path).parent,old['clips'],selection_targets)
                 return old
         operation_observation=None
         attempts=[]
@@ -771,7 +779,7 @@ class FramewisePlan:
                     except native_unit.NativeUnitCancelled:raise
                     except Exception as error:
                         failure=dict(error_type=type(error).__name__,error=str(error));report=None
-                output=_saved_interval_output(attempt,clips,report)
+                output=_saved_interval_output(attempt,clips,report,selection_targets=selection_targets)
                 structured=output['investigation_json'] if output else {}
                 attempts.append(dict(attempt=number,elapsed_seconds=command_timing.get('elapsed_seconds',0.0),
                     output_available=bool(output and (output['answer_markdown'] or output['report'].get('html_path'))),
@@ -997,7 +1005,7 @@ class FramewisePlan:
                     any(clip.get(key)!=value for key,value in window.items())
                     for clip,window in zip(clips,group['windows'])):
                 continue
-            output=_saved_interval_output(request.parent,clips)
+            output=_saved_interval_output(request.parent,clips,selection_targets=[self.frame(identity)])
             if output is None:continue
             directory=request.parent.parent
             attempts=directory/'attempts.json'
@@ -1403,6 +1411,19 @@ def reproject_saved_operation(directory,manifest,analysis,*,cancelled=lambda:Fal
             if saved.get(kind+'_path'):verified_files.append((saved[kind+'_path'],saved[kind+'_sha256']))
     if set(plan.dispatch_targets)!=seen:
         raise ValueError('saved frame answers do not cover the original eligible target identities')
+    from .summary_investigation_json import read_frame_selections
+    attempts=defaultdict(list)
+    for frame in frames:
+        saved=frame.get('report') or {}
+        if not frame.get('codrax_frame_selection') and frame.get('clips'):
+            if path:=frame.get('investigation_json_path') or saved.get('html_path') or saved.get('markdown_path'):
+                attempts[Path(path).parent].append(frame)
+    selections={}
+    for attempt,members in attempts.items():
+        check()
+        selections.update(read_frame_selections(attempt,members[0]['clips'],[frame['target_frame'] for frame in members]))
+    frames=[dict(frame,codrax_frame_selection=selections[frame['target_observation_id']])
+            if frame['target_observation_id'] in selections else frame for frame in frames]
     check();directory.mkdir(parents=True,exist_ok=True)
     matching_complete=(not operation.get('has_baseline',True) or bool(review and review.get('complete') is True and plan.ready))
     report=assemble_framewise(directory,dict(answer={},display_answer={}),{},frames,plan,matching_complete,None,'','')

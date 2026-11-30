@@ -12,6 +12,38 @@ from perfsage.vnext.summary_evidence import SummaryEvidence
 from perfsage.vnext.version_summary import _frame
 
 
+def test_codrax_reference_selection_requires_bound_trace_thread_and_window(tmp_path):
+    from perfsage.vnext.summary_investigation_json import read_frame_selections
+
+    clips = [dict(side=side, source_id=side, path=str(tmp_path / (side + '.ftrace')),
+                  export_start_ns=0, export_end_ns=1000,
+                  export_receipt=dict(complete=True, start_ns=0, end_ns=1000))
+             for side in ('target', 'baseline')]
+    target = dict(observation_id='target-frame', source_id='target', thread_id=9,
+                  vsync_id=13, start_ns=50, end_ns=200)
+    baseline = dict(id='b', vsync=27, tid=11, start_ns=300, end_ns=400)
+    payload = dict(status='reference_only', selected_id='b',
+                   target=dict(vsync=13, tid=9, start_ns=100, end_ns=200),
+                   candidates=[dict(frame=baseline)])
+    comparison = {key:dict(path=clip['path'], view='window_stats', pid=frame['tid'],
+                           time_start=frame['start_ns']/1e9, time_end=frame['end_ns']/1e9)
+                  for key,clip,frame in (('current', clips[0], payload['target']),
+                                         ('baseline', clips[1], baseline))}
+    payload['investigation'] = dict(comparison=comparison)
+    blob = tmp_path / '.codrax' / 'blob' / 'run' / 'trace-frame-selection-result.json'
+    blob.parent.mkdir(parents=True)
+    blob.write_text(json.dumps(payload), encoding='utf8')
+    selection = read_frame_selections(tmp_path, clips, [target])['target-frame']
+    assert selection['status'] == 'reference_only'
+    assert selection['baseline'] == dict(source_id='baseline', vsync_id=27, thread_id=11,
+                                         start_ns=300, end_ns=400)
+    for change in (dict(source_id='other'), dict(thread_id=10), dict(end_ns=201), dict(start_ns=101)):
+        assert read_frame_selections(tmp_path, clips, [dict(target, **change)]) == {}
+    comparison['baseline']['path'] = clips[0]['path']
+    blob.write_text(json.dumps(payload), encoding='utf8')
+    assert read_frame_selections(tmp_path, clips, [target]) == {}
+
+
 def test_operation_json_request_hard_deadline_cancels_inflight_response(monkeypatch):
     import asyncio
     import langchain_openai

@@ -155,6 +155,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   }
   function investigationPairLabel(record,hasBaseline){
     const target='目标 VSync '+(record.target_frame.vsync_id??'未记录');
+    if(record.codrax_frame_selection){
+      return target+'（Codrax 基线参考 VSync '+record.codrax_frame_selection.baseline.vsync_id+'）';
+    }
     const baselines=record.baseline_frames||[];
     if(!baselines.length)return hasBaseline?target+'（基线帧未记录）':target;
     const ids=baselines.map(frame=>frame.vsync_id??'未记录').join('、');
@@ -697,6 +700,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           frameLinks.appendChild(entry);
         }
         section.appendChild(frameLinks);
+        if(members.some(member=>member.codrax_frame_selection)){
+          const selectionNote=document.createElement('p');
+          selectionNote.textContent='Codrax 基线参考来自结构化选帧；原始调查中的量测仍对应其标注的取数窗口。';
+          section.appendChild(selectionNote);
+        }
         if(result.source_identity_note){
           const note=document.createElement('p');
           note.textContent=result.source_identity_note;
@@ -1320,11 +1328,24 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         .map(([key,name])=>({name,value:durationRange(groupPanel.scheduler_ranges_ns[key]),unit:' ms'}));
       groupPanel={...groupPanel,scheduler_threads:[{role:'main',available:true,thread_id:groupPanel.scheduler_range_thread_id,metrics}]};
     }
+    const selectedBaseline=side==='target'?
+      frameComparisonIndex.get(frameComparisonKey(i))?.find(result=>result.codrax_frame_selection)?.codrax_frame_selection.baseline:null;
     const referenceOnly=i.baseline_match?.reference_only||i?.baseline?.correspondence_use==='reference_only';
     const badge=singleDataset?"":
-      referenceOnly?'<span class="status-badge status-unmatched">基线仅供参考</span>':matched
+      selectedBaseline||referenceOnly?'<span class="status-badge status-unmatched">基线仅供参考</span>':matched
       ? `<span class="status-badge status-matched">已匹配${candidates.length>1?' · 一对多':score!=null?` · ${(Number(score)*100).toFixed(1)}%`:""}</span>`
       : `<span class="status-badge status-unmatched">未匹配基线</span>`;
+
+    const savedBaselinePanel=singleDataset?"" :tabbedCandidates
+      ? candidateTabs(i,index)
+      : groupPanel
+      ? versionPanel("baseline",groupPanel,"基线版本",false)
+      : candidatePanel
+      ? `<section class="version-panel"><h3>${candidates.length>1?'基线候选帧组':'基线匹配帧'}</h3>
+          <ul>${candidates.map(candidate=>`<li>帧 ID ${esc(candidate.frame_id)} · ${({normal:'正常',jank:'丢帧'})[candidate.status]||'状态待核实'}</li>`).join('')}</ul></section>`
+      : matched && i.baseline
+      ? versionPanel("baseline",i.baseline,selectedBaseline?"预分析基线":"基线版本",false)
+      : unmatchedPanel(i.baseline_match);
 
     return `<article class="frame-card">
       <div class="frame-header">
@@ -1346,17 +1367,18 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         ${verified?.reason?`<p class="muted">${esc(verified.reason)}</p>`:''}
         <div class="compare-grid">
           ${versionPanel("target",i.target||{},side==='baseline'?"基线版本":"目标版本",!matched)}
-          ${singleDataset?"":tabbedCandidates
-            ? candidateTabs(i,index)
-            : groupPanel
-            ? versionPanel("baseline",groupPanel,"基线版本",false)
-            : candidatePanel
-            ? `<section class="version-panel"><h3>${candidates.length>1?'基线候选帧组':'基线匹配帧'}</h3>
-                <ul>${candidates.map(candidate=>`<li>帧 ID ${esc(candidate.frame_id)} · ${({normal:'正常',jank:'丢帧'})[candidate.status]||'状态待核实'}</li>`).join('')}</ul></section>`
-            : matched && i.baseline
-            ? versionPanel("baseline",i.baseline,"基线版本",false)
-            : unmatchedPanel(i.baseline_match)}
+          ${selectedBaseline?`<article class="version-panel baseline" data-codrax-selected-baseline>
+            <div class="version-panel-header"><strong>Codrax 复核基线参考</strong></div>
+            <div class="version-panel-content kv-grid">
+              ${kv('帧 ID','VSync '+selectedBaseline.vsync_id)}
+              ${kv('线程 ID',selectedBaseline.thread_id)}
+              ${kv('doFrame 窗口时长',displayNumber((selectedBaseline.end_ns-selectedBaseline.start_ns)/1e6)+' ms')}
+              ${kv('doFrame 窗口 (ns)',`[${selectedBaseline.start_ns}, ${selectedBaseline.end_ns})`)}
+            </div>
+          </article>`:savedBaselinePanel}
         </div>
+
+        ${selectedBaseline&&(i.baseline||candidates.length)?`<p class="muted">下方预分析与已有量测使用原基线${i.baseline?.vsync_id!=null?' VSync '+esc(i.baseline.vsync_id):''}。</p>${savedBaselinePanel}`:''}
 
           ${tabbedCandidates
           ? `<div class="frame-analysis-columns">

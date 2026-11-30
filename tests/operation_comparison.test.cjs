@@ -176,6 +176,16 @@ const missingTargetDrawer=fixture([referenceRow],true,true,[],[{...referenceScop
 missingTargetDrawer.open(0);
 assert.match(missingTargetDrawer.answer.srcdoc,/基线参考 VSync 22、33）[（]报告未保存目标帧卡/);
 assert(!missingTargetDrawer.answer.srcdoc.includes('data-codrax-investigation-frame="'));
+
+const codraxSelection={status:'reference_only',baseline:{vsync_id:44,thread_id:8,start_ns:40,end_ns:50}};
+const selectedRecord={...referenceRow.agent_analysis.frame_comparisons[0],codrax_frame_selection:codraxSelection};
+const selectedDrawer=fixture([{...referenceRow,agent_analysis:{status:'succeeded',frame_comparisons:[selectedRecord]}}],
+ true,true,[{...referenceScope,frame_key:'published-target'}]);
+selectedDrawer.open(0);
+assert.match(selectedDrawer.answer.srcdoc,/data-codrax-investigation-frame="published-target"[^>]*>查看目标 VSync 11（Codrax 基线参考 VSync 44）/);
+selectedDrawer.message({type:'codrax-focus-frame',observation_id:'published-target'});
+assert.equal(selectedDrawer.focusedCards.at(-1).frame_key,'published-target');
+assert.deepEqual(selectedRecord.baseline_frames.map(frame=>frame.vsync_id),[22,33]);
 const extraEvidence='<details class="root-statistics-section"><summary>差异统计</summary><table class="root-cause-table"><tbody><tr><td>traversal</td></tr></tbody></table></details>';
 for(const closing of ['</details><!-- operation-difference-details -->','<!-- operation-evidence-details --></details>','</details>']){
  const oldAnalysis='<html><body><h2>辅助统计与快速分析</h2><details class="root-statistics-section"><summary>预分析根因统计</summary><details><summary>查看帧</summary></details>'+closing+'<p>其他统计</p></body></html>';
