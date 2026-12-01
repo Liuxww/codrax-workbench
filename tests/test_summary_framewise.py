@@ -875,6 +875,12 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     owner.execution_sides={(s.get('test_case_name'),s.get('test_case_execution_id'),s.get('side')) for s in owner.sources.values()}
     owner.rows['b0']=dict(owner.rows['f0'],observation_id='b0',source_id='bs',side='baseline')
     owner.rows['b0']['conclusions']=[dict(root_cause='基线布局等待',evidence='基线测量明细'*6000)]
+    buffer_limits=('按生产者等待区间并集计量，不叠加下游线程工作；'
+                   '队列容量／释放端点证据仍不完整，不能仅凭调用名确定 Buffer 不足或 GPU 慢')
+    for identity in ('f0','f1'):
+        owner.rows[identity]['conclusions'][0]['evidence']=(
+            f'未准入根因的调查证据：Buffer 提交／请求调用内实测等待 3.123000 ms；{buffer_limits}；'
+            f'补充证据：Buffer 提交／请求调用内实测等待 1.456000 ms；{buffer_limits}；等待依赖涉及 TID 27')
     owner.rows['f0'].update(trace_name='target-original.ftrace',frame_metrics=dict(vsync_id=899))
     owner.rows['b0'].update(trace_name='baseline-original.ftrace',frame_metrics=dict(vsync_id=898))
     owner.rows['f1'].update(trace_name='single-original.ftrace',frame_metrics=dict(vsync_id=802))
@@ -913,12 +919,13 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
         assert '## 裁切边界缺证' not in packet['question']
         if packet['request_mode']=='trace_difference':
             assert '基线 Trace 裁片：' in packet['question']
-            assert '的基线参考帧：ReceiveVsync 898' in packet['question'] and '帧号：ReceiveVsync 898' in text
+            assert '基线参考帧（仅供定位） ReceiveVsync 898：线程号' in packet['question']
+            assert '帧号：ReceiveVsync 898' in text
             assert len(facts)==2 and 'difference_results' not in facts[0]
             assert [row['side'] for row in facts]==['target','baseline']
             assert '## 目标帧' in text and '## 基线帧' in text
             assert 'saved native difference' not in text
-            assert '预分析根因：基线布局等待' in packet['question']
+            assert packet['question'].count('基线布局等待')==1
             assert '基线测量明细' in text and '基线测量明细' in packet['question']
         else:
             assert len(facts)==1 and not any(key in facts[0] for key in ('baseline','comparison','difference_results'))
@@ -941,7 +948,11 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
                 assert 'comparison.target_frame_vsync=899' in question
                 assert 'time_start=' in question and 'time_end=' in question and '双侧 window_stats' in question
             question=packet['question']
-        assert '预分析根因：布局高负载' in question
+        assert question.count('布局高负载')==1
+        assert text.count(buffer_limits)==2 and question.count(buffer_limits)==1
+        assert '未准入根因的调查证据：Buffer 提交／请求调用内实测等待 3.123000 ms' in question
+        assert '补充证据：Buffer 提交／请求调用内实测等待 1.456000 ms' in question
+        assert '等待依赖涉及 TID 27' in question
         assert not any(old in question for old in (str(material.resolve()),'分页读取','定点查询','read_file'))
         assert not any(arg.endswith('.jsonl') for arg in arguments)
         md=directory/'report.md';html=directory/'report.html'

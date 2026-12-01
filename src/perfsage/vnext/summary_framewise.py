@@ -22,7 +22,7 @@ from .importer import detect, digest
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='trace-interval-standard-request/13'
+FRAME_PROMPT_VERSION='trace-interval-standard-request/15'
 
 ROOT_STATISTIC_SECTIONS={
     '函数负载':('function_load','thread_high_load','image_decode','image_encode','shader_compile','jit_compile','harmony_text_measure','harmony_animation'),
@@ -125,7 +125,7 @@ def _agent_frame_label(row):
         top_function=row.get('top_function')))
 
 
-def _frame_evidence_lines(row,metrics):
+def _frame_evidence_lines(row,metrics,*,compact_request=False):
     from perfsage.analysis.result_formatting import impact_text
     def text(value):return str(value) if value is not None and value!='' else '未提供'
     def measured(value,unit):return text(value)+(' '+unit if value is not None else '')
@@ -156,7 +156,18 @@ def _frame_evidence_lines(row,metrics):
         lines.append('- '+text(cause.get('root_cause'))+'；已保存影响量：'+impact_text(cause)+'。')
         if cause.get('thread_id') is not None:
             lines.append('  根因涉及线程：'+text(cause['thread_id'])+'（'+text(cause.get('thread_role'))+'）。')
-        for sentence in prose(cause):lines.append('  '+sentence)
+        for sentence in prose(cause):
+            if compact_request:
+                # Saved native evidence can contain a second Buffer observation
+                # with the same measurement method and attribution limitation.
+                sentence=re.sub(
+                    r'(Buffer 提交／请求调用内实测等待 [0-9.]+ ms)'
+                    r'；(?P<shared>按生产者等待区间并集计量，不叠加下游线程工作'
+                    r'；队列容量／释放端点证据仍不完整，不能仅凭调用名确定 Buffer 不足或 GPU 慢)'
+                    r'；(补充证据：Buffer 提交／请求调用内实测等待 [0-9.]+ ms)；(?P=shared)(?=；|。|$)',
+                    r'\1；\3。两条 Buffer 等待证据均\g<shared>',sentence
+                )
+            lines.append('  '+sentence)
         original=['%s=%s'%(key,measured(cause[key],key.rsplit('_',1)[-1])) for key in
             ('impact_duration_ns','impact_duration_ms','target_contribution_ns','baseline_contribution_ns','contribution_delta_ns') if key in cause]
         if original:lines.append('  原始量化值：'+'；'.join(original)+'。')
@@ -309,19 +320,16 @@ def _interval_question(plan,group,clips,prompt,rows,*,detail_path=None):
         baseline_lo,baseline_hi=search['baseline']
     selection_frames=[]
 
-    def append_frame(row,side):
-        lines.append(f"{side}帧 {_agent_frame_label(row)}：线程号 {row.get('thread_id') or '未提供'}，时间范围 [{row['start_ns']}, {row['end_ns']}) ns。")
+    def append_frame(row,label):
+        lines.append(f"{label} {_agent_frame_label(row)}：线程号 {row.get('thread_id') or '未提供'}，时间范围 [{row['start_ns']}, {row['end_ns']}) ns。")
         if detail_path is not None:return
         metrics=dict(row);metrics.update(row.get('frame_metrics') or {})
-        causes=row.get('conclusions') or row.get('analysis_results') or []
-        if causes:lines.append('预分析根因：'+str(causes[0].get('root_cause') or '未提供'))
-        details=_frame_evidence_lines(row,metrics)
-        if details:lines.extend(['详细预分析：',*details])
+        lines.extend(_frame_evidence_lines(row,metrics,compact_request=True))
 
     for identity in group['target_ids']:
         lines.append('')
         row=by_id[identity]
-        append_frame(row,'目标')
+        append_frame(row,'目标帧')
         if not paired:continue
         review=plan.reviews[identity]
         references=review.get('candidate_observation_ids')
@@ -329,7 +337,6 @@ def _interval_question(plan,group,clips,prompt,rows,*,detail_path=None):
             candidate=review.get('candidate_observation_id')
             references=[candidate] if candidate else []
         label=_agent_frame_label(row)
-        lines.append(f'目标帧 {label} 的基线参考帧：'+('、'.join(_agent_frame_label(by_id[i]) for i in references) or '未建立逐帧对应')+'。')
         trusted=(group.get('basis')!='operation_reference' and review['decision']=='retain'
                  and len(references)==1 and covers(baseline,by_id[references[0]]))
         if trusted:
@@ -344,10 +351,10 @@ def _interval_question(plan,group,clips,prompt,rows,*,detail_path=None):
                     +(f'，目标 current.pid={thread}（TID）' if type(thread) is int and thread>0 else '')+'。')
             else:
                 lines.append('当前裁片或帧事件不足以执行原生逐帧选帧，保留逐帧对应未知，在独立可靠的范围内继续调查。')
-            if references:lines.append('以下基线参考只作定位线索。')
+            if not references:lines.append('未保存基线参考帧。')
         for candidate in references:
             ref=by_id[candidate]
-            append_frame(ref,'基线')
+            append_frame(ref,'基线帧' if trusted else '基线参考帧（仅供定位）')
             if not covers(baseline,ref):
                 lines.append('该参考帧未被本次基线裁片完整覆盖。')
     if selection_frames:

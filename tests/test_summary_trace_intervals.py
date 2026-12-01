@@ -617,8 +617,10 @@ def test_difference_question_leads_with_target_scene_and_demotes_baseline_frames
     plan.run(None,lambda:False)
     packet,=calls;question=packet['question']
     assert question.startswith('你是 Trace 性能分析专家。')
-    assert '目标帧 doFrame 800 的基线参考帧：doFrame 700。' in question
-    assert '目标帧 doFrame 801 的基线参考帧：doFrame 701。' in question
+    assert '目标帧 doFrame 800：线程号' in question
+    assert '基线参考帧（仅供定位） doFrame 700：线程号' in question
+    assert '目标帧 doFrame 801：线程号' in question
+    assert '基线参考帧（仅供定位） doFrame 701：线程号' in question
     assert 'read_file' not in question
     assert '保存的帧配对' not in Path(packet['preanalysis']['path']).read_text('utf-8')
 
@@ -652,10 +654,11 @@ def test_grouped_prompt_keeps_each_targets_baseline_evidence(tmp_path,monkeypatc
     plan.run(None,lambda:False)
     packet,=calls
     first,second=packet['question'].split('目标帧 doFrame 801：线程号')
-    assert '目标帧 doFrame 800 的基线参考帧：doFrame 700、doFrame 701。' in first
+    assert '基线参考帧（仅供定位） doFrame 700：线程号' in first
+    assert '基线参考帧（仅供定位） doFrame 701：线程号' in first
     assert '基线独有证据' in first and '基线独有证据' not in second
-    assert '目标帧 doFrame 801 的基线参考帧：doFrame 701。' in second
-    assert '基线帧 doFrame 701：线程号' in second and '详细预分析' not in second.split('基线帧 doFrame 701：线程号')[1]
+    assert '基线参考帧（仅供定位） doFrame 701：线程号' in second
+    assert '基线参考帧（仅供定位） doFrame 700：线程号' not in second
 
 
 def test_original_trace_prompt_does_not_assume_event_or_operation_alignment(tmp_path,monkeypatch):
