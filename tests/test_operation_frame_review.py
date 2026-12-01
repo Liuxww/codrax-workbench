@@ -34,6 +34,59 @@ def test_stage_with_application_threads_reads_normal_baseline_catalogue(monkeypa
     assert sorted(scans) == [('baseline', 5), ('target', 4)]
 
 
+@pytest.mark.parametrize(('platform','binary'), [
+    ('aosp', False), ('guest', False), ('harmony', False), ('harmony', True),
+])
+def test_profile_loader_keeps_disjoint_stage_ranges_and_rechecks_missing_required_frame(tmp_path,capfd,platform,binary):
+    from test_native_parallel_1_sources_scopes import _config
+    from test_sys_native_facts import capture
+
+    base=1_000_000_000
+    ms=1_000_000
+    fmt='openharmony_sys' if binary else 'text_ftrace'
+    marker=('H:ReceiveVsync name:WM_app dataCount: 24bytes now:{id} vsyncId:{id}, fd:17'
+            if platform=='harmony' else 'Choreographer#doFrame {id}')
+    rows=[]
+    for frame,at,end in ((1,10,15),(2,20,25),(8,350,355),(3,680,686),(4,690,695)):
+        rows.extend((stamp*ms,'print',100,dict(buf=body)) for stamp,body in
+            ((at,'B|100|'+marker.format(id=frame)),(at+1,'B|100|layout'),(at+2,'E'),(end,'E')))
+    if binary:
+        path=capture(tmp_path/'trace.sys',rows,names={100:'com.example.app'},processes={100:100})
+    else:
+        path=tmp_path/'trace.ftrace'
+        path.write_text(''.join(f"com.example.app-100 (100) [000] .... 1.{stamp:09d}: print: {row['buf']}\n"
+                                for stamp,_,_,row in rows),encoding='utf8')
+    source=dict(source_id='trace',side='target',path=str(path),format=fmt,status='observed',platform=platform)
+    config=dict(_config(),frame_platform=platform)
+    inputs=SummarySourceInputs(tmp_path,dict(sources=[source],config=config))
+    request=dict(schema='native-summary-frame-scan-request/1',source=source,configuration=config,thread_id=0,
+        operation_match_thread=100,start_ns=base,end_ns=base+720*ms,
+        operation_match_ranges=[[base,base+50*ms],[base+660*ms,base+720*ms]],
+        operation_match_required_frames=[dict(frame_id=1,start_ns=base+10*ms,end_ns=base+15*ms)])
+    with inputs.cached():
+        bounded=inputs.execute(dict(request,operation_scoped_facts=True),cancelled=lambda:False)
+        assert [row['frame_id'] for row in bounded['frames']]==[1,2,3,4]
+        retry=dict(request,operation_scoped_facts=True,operation_match_required_frames=[
+            dict(frame_id=997,start_ns=base+10*ms,end_ns=base+15*ms)])
+        full_recheck=inputs.execute(retry,cancelled=lambda:False)
+        full=inputs.execute(request,cancelled=lambda:False)
+    err=capfd.readouterr().err
+    assert 'requested_ranges=2 decode_ranges=2' in err
+    assert 'status=full_retry reason=required_profile_uncovered' in err
+    assert bounded==full_recheck==full
+    with inputs.cached():
+        inputs.execute(dict(request,operation_match_thread=0,operation_behavior_only=True,
+            operation_match_ranges=None,operation_match_required_frames=None,operation_scoped_facts=True),
+            cancelled=lambda:False)
+        catalogue=inputs.execute(dict(request,operation_match_catalogue_first=True,operation_scoped_facts=True),
+                                 cancelled=lambda:False)
+    err=capfd.readouterr().err
+    assert catalogue==full
+    assert 'provider=shared_catalogue requested_ranges=2' in err
+    assert 'status=hit source=trace storage=memory' in err
+    assert 'decode_ranges=' not in err
+
+
 @pytest.mark.parametrize('request_fields', [dict(operation_match_thread=2),
     dict(operation_resource_windows=[dict(id='dependency', evidence_only=1)])])
 def test_summary_reuses_exact_profile_and_resource_receipts(monkeypatch,tmp_path,request_fields):

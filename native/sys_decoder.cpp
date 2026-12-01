@@ -679,7 +679,8 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 last_observed=static_cast<std::int64_t>(timestamp);
                 if(!decode_plan.supplement&&!format.marker)continue; // identity markers remain compact source facts
             }
-            if(metadata_only==2&&!format.marker&&event_names.at(id)!="trace_event_clock_sync"&&event_names.at(id)!="sched_process_fork"&&event_names.at(id)!="sched_process_exit"&&event_names.at(id)!="sched_process_free"&&event_names.at(id)!="task_newtask"&&
+            // Catalogue-mode Builder uses scheduler records for thread identity and skips their timelines.
+            if(metadata_only==2&&!format.marker&&!format.scheduler&&event_names.at(id)!="trace_event_clock_sync"&&event_names.at(id)!="sched_process_fork"&&event_names.at(id)!="sched_process_exit"&&event_names.at(id)!="sched_process_free"&&event_names.at(id)!="task_newtask"&&
                     std::find(builder.present_names.begin(),builder.present_names.end(),event_names.at(id))==builder.present_names.end()) {
                 if(first_observed<0)first_observed=static_cast<std::int64_t>(timestamp);
                 last_observed=static_cast<std::int64_t>(timestamp);continue;

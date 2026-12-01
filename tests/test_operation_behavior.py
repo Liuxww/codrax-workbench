@@ -494,12 +494,37 @@ def test_summary_reads_instant_application_events_from_shared_store(tmp_path, pl
     request = dict(schema='native-summary-frame-scan-request/1', source=source, configuration={},
                    start_ns=1_000_000_000, end_ns=1_001_000_000, thread_id=0, operation_behavior_only=True)
     with inputs.cached():
-        for _ in range(2):
-            result = inputs.execute(request, cancelled=lambda:False)
+        results = [inputs.execute(dict(request, operation_scoped_facts=scoped), cancelled=lambda:False)
+                   for scoped in (True, True, False)]
+        assert results[0] == results[1] == results[2]
+        for result in results:
             resume_event, focus_event = result['events']
             assert (resume_event['kind'],focus_event['kind']) == ('resume','focus_gain')
             point, = focus_event['evidence']
             assert point['timestamp_ns'] == point['end_ns'] == 1_000_005_000
+
+
+def test_summary_behavior_catalogue_preserves_native_sys_sources(tmp_path,capfd):
+    from perfsage.vnext.summary_sources import SummarySourceInputs
+    from test_sys_native_facts import capture,sw
+
+    path=capture(tmp_path/'behavior.sys',[
+        (1,'sched_switch',100,sw(0,100)),
+        (2,'print',100,dict(buf='B|100|H:JsUIAbility::OnForeground()')),
+        (3,'print',100,dict(buf='C|100|H:onWindowFocusChanged:true')),
+        (4,'print',100,dict(buf='E')),
+        (5,'sched_switch',100,sw(100,0)),
+        ],names={100:'com.example.app'},processes={100:100})
+    source=dict(source_id='trace',side='target',path=str(path),format='openharmony_sys',
+                status='observed',platform='harmony')
+    inputs=SummarySourceInputs(tmp_path,dict(sources=[source],config={}))
+    request=dict(schema='native-summary-frame-scan-request/1',source=source,configuration={},
+        start_ns=1_000_000_000,end_ns=1_001_000_000,thread_id=0,operation_behavior_only=True)
+    with inputs.cached():
+        scoped=inputs.execute(dict(request,operation_scoped_facts=True),cancelled=lambda:False)
+        assert scoped==inputs.execute(request,cancelled=lambda:False)
+    assert [row['kind'] for row in scoped['events']]==['resume','focus_gain']
+    assert 'native_summary_behavior_catalogue' in capfd.readouterr().err
 
 
 @pytest.mark.parametrize(('platform','focus','resume'), [

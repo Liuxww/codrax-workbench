@@ -125,6 +125,9 @@ class SummarySourceInputs:
     def execute_uncached(self, request, *, cancelled):
         return execute_summary_native(request,cancelled=cancelled,admission=self.compute_admission)
 
+    def execute_catalogue(self, request, *, cancelled):
+        return self.execute(dict(request,operation_scoped_facts=True),cancelled=cancelled)
+
     def export(self, source, output, start, end, *, bounded, cancelled):
         export=export_window if bounded else export_frame_window
         options=dict(compute_admission=self.compute_admission) if self.compute_admission is not None else {}

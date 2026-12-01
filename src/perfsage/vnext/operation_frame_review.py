@@ -45,6 +45,7 @@ def _stage_profiles(plan, check):
     stage_threads = getattr(plan, 'stage_application_review_threads', {})
     stages = []
     by_source = defaultdict(list)
+    required = defaultdict(dict)
     for stage in plan.admitted_stages:
         threads = {}
         baseline_application_thread = False
@@ -63,8 +64,23 @@ def _stage_profiles(plan, check):
                 for sid, (lo, hi) in stage['windows'].items() for _, row in jank[sid]):
             continue
         stages.append((stage, threads))
+        target_sid = next(sid for sid in threads if plan.sources[sid]['side']=='target')
+        target_lo, target_hi = stage['windows'][target_sid]
+        controls = [c for _, row, candidates in saved_by_source[target_sid]
+                    if row['thread_id']==threads[target_sid] and target_lo<=row['start_ns']<row['end_ns']<=target_hi
+                    for c in candidates if c['execution_id']==stage['execution_id']]
         for sid, span in stage['windows'].items():
-            by_source[sid, threads[sid]].append(span)
+            thread = threads[sid]
+            by_source[sid, thread].append(span)
+            lo, hi = span
+            known = [(frame_id,row,False) for frame_id,row in jank[sid]]
+            known.extend((c['frame_id'],c,True) for c in controls if c['source_id']==sid)
+            for frame_id, row, exact in known:
+                if frame_id is not None and frame_id >= 0 and row['thread_id']==thread and lo <= row['start_ns'] < row['end_ns'] <= hi:
+                    first, last = row['start_ns'], row['end_ns']
+                    request = required[sid, thread].setdefault((frame_id, first, last),
+                        dict(frame_id=frame_id, start_ns=first, end_ns=last))
+                    request['exact_bounds' if exact else 'state'] = 1
     catalogues = {}
     def read_source(item):
         (sid, thread), ranges = item
@@ -74,6 +90,8 @@ def _stage_profiles(plan, check):
             catalogue = execute(dict(schema='native-summary-frame-scan-request/1',
                 source=sources[sid], configuration=plan.operation_configuration,
                 thread_id=0, operation_match_thread=thread,
+                operation_scoped_facts=True, operation_match_catalogue_first=True, operation_match_ranges=ranges,
+                operation_match_required_frames=list(required[sid, thread].values()),
                 start_ns=min(lo for lo, _ in ranges), end_ns=max(hi for _, hi in ranges)),
                 cancelled=lambda: (check() or False))
         return (sid, thread), catalogue

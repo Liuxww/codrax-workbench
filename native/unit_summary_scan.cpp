@@ -9,6 +9,7 @@
 #include "unit_presentation.h"
 #include "unit_window_submission.h"
 #include <algorithm>
+#include <cstdio>
 #include <regex>
 #include <set>
 #include <stdexcept>
@@ -1191,6 +1192,11 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const bool exhaustive=exhaustive_flag&&*exhaustive_flag;
     const auto* landmarks_flag=std::get_if<bool>(&request.at("operation_landmarks_only").data);
     const bool landmarks=behavior||(landmarks_flag&&*landmarks_flag);
+    const auto* scoped_flag=std::get_if<bool>(&request.at("operation_scoped_facts").data);
+    const bool scoped=scoped_flag&&*scoped_flag&&!database&&
+        request.at("startup_frames").null()&&(behavior||match_tid>0);
+    const auto* catalogue_first_flag=std::get_if<bool>(&request.at("operation_match_catalogue_first").data);
+    const bool catalogue_first=scoped&&match_tid>0&&catalogue_first_flag&&*catalogue_first_flag;
     if(format!="text_ftrace"&&format!="openharmony_sys"&&!((exhaustive||landmarks||resources||binder||match_tid>0)&&database))
         throw std::invalid_argument("summary frame scan requires native Trace input");
     const auto* requested=std::get_if<Array>(&request.at("operation_frame_requests").data);
@@ -1201,7 +1207,54 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
             (catalogue?tid!=0:tid<=0)||(catalogue&&evidence)||((exhaustive||landmarks)&&!catalogue))
         throw std::invalid_argument("summary scan requires one thread and a half-open window of at most 30 seconds");
     auto policy=request.at("configuration");
+    if(scoped)policy["_summary_scoped_store"]=I(1);
+    if(scoped&&match_tid>0)policy["_summary_scoped_profile"]=I(1);
+    if(catalogue_first)policy["_frame_catalogue_only"]=I(1);
     if(match_tid<=0&&!resources&&!binder&&!evidence&&!exhaustive&&!(landmarks&&database))policy["_frame_catalogue_only"]=I(1);
+    const auto& match_ranges=request.at("operation_match_ranges");
+    const auto& needed=request.at("operation_match_required_frames");
+    const auto* required_profiles=std::get_if<Array>(&needed.data);
+    std::vector<Span> profile_ranges;
+    if(!match_ranges.null()) {
+        const auto* ranges=std::get_if<Array>(&match_ranges.data);
+        if(match_tid<=0||!ranges||ranges->empty())
+            throw std::invalid_argument("operation match ranges require a thread and at least one interval");
+        for(const auto& range:*ranges) {
+            const auto* bounds=std::get_if<Array>(&range.data);
+            if(!bounds||bounds->size()!=2)throw std::invalid_argument("invalid operation match interval");
+            const I first=bounds->front().integer(-1),last=bounds->back().integer(-1);
+            if(first<start||last>end||first>=last)throw std::invalid_argument("operation match interval is outside its source bounds");
+            profile_ranges.emplace_back(first,last);
+        }
+        profile_ranges=interval_union(std::move(profile_ranges));
+    } else if(match_tid>0)profile_ranges.emplace_back(start,end);
+    if(!needed.null()) {
+        if(match_tid<=0||!required_profiles)throw std::invalid_argument("required operation profiles need a thread");
+        for(const auto& row:*required_profiles) {
+            const I first=row.at("start_ns").integer(-1),last=row.at("end_ns").integer(-1);
+            if(first<start||last>end||first>=last||row.at("frame_id").integer(-1)<0)
+                throw std::invalid_argument("invalid required operation profile");
+        }
+    }
+    const auto select_profile_windows=[&] {
+        constexpr I context_ns=200000000;
+        std::vector<Span> context;
+        I requested_ns=0,decode_ns=0;
+        for(const auto& [first,last]:profile_ranges) {
+            requested_ns+=last-first;
+            context.emplace_back(std::max<I>(0,first-context_ns),
+                std::min(last,(std::numeric_limits<I>::max)()-context_ns)+context_ns);
+        }
+        Array ranges;
+        for(const auto& [first,last]:interval_union(std::move(context))) {
+            decode_ns+=last-first;
+            ranges.emplace_back(Array{first,last});
+        }
+        std::fprintf(stderr,"[native_summary_profile_plan] source=%s requested_ranges=%zu decode_ranges=%zu requested_ns=%lld decode_ns=%lld\n",
+            source.at("source_id").text().c_str(),profile_ranges.size(),ranges.size(),
+            static_cast<long long>(requested_ns),static_cast<long long>(decode_ns));
+        policy["_frame_fact_ranges"]=Object{{source.at("source_id").text(),std::move(ranges)}};
+    };
     if(binder) {
         const auto* rows=std::get_if<Array>(&binder_requests.data);
         if(!rows||rows->empty()||resources||exhaustive||landmarks||evidence||match_tid>0)
@@ -1253,6 +1306,62 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     // A caller cannot sneak a writable recovery path into this interface.
     std::get<Object>(asset.data).erase("cache_directory");
     std::get<Object>(asset.data).erase("fact_path");
+    if(match_tid>0) {
+        const auto read_profiles=[&](bool bounded)->std::pair<Value,bool> {
+            auto inputs=load_sources(Array{source},Array{asset},policy,control);
+            const auto view=inputs.acquire(0);
+            if(!view.store) {
+                if(bounded&&view.descriptor.at("error_code").text()=="invalid_trace")return {{},false};
+                throw std::runtime_error("summary scan native source load failed: "+view.diagnostics.at("error").text());
+            }
+            const auto plan=plan_scopes(inputs,Object{{"kind","trace"},{"metrics",Array{}},{"rows",Array{}}},policy,control);
+            if(!plan.frames)throw std::runtime_error("summary scan native frame catalogue unavailable");
+            Array profiles;
+            for(const auto& frame:plan.frames->rows) {
+                check();
+                if(frame.tid!=match_tid)continue;
+                const auto range=std::upper_bound(profile_ranges.begin(),profile_ranges.end(),frame.start_ns,
+                    [](I stamp,const Span& span){return stamp<span.first;});
+                if(range==profile_ranges.begin()||frame.end_ns>std::prev(range)->second)continue;
+                auto profile=operation_match_profile(*view.store,frame);
+                if(!profile.null())profiles.emplace_back(std::move(profile));
+            }
+            std::stable_sort(profiles.begin(),profiles.end(),[](const auto& a,const auto& b){
+                return a.at("start_ns").integer()<b.at("start_ns").integer();
+            });
+            const auto mode=view.store->decode_statistics.at("mode").text();
+            const bool partial=bounded&&(mode=="frame_windows"||mode=="frame_catalogue");
+            if(partial&&required_profiles)for(const auto& row:*required_profiles) {
+                check();
+                const I first=row.at("start_ns").integer(),last=row.at("end_ns").integer(),id=row.at("frame_id").integer();
+                auto match=std::lower_bound(profiles.begin(),profiles.end(),first,
+                    [](const Value& frame,I stamp){return frame.at("start_ns").integer()<stamp;});
+                const bool exact=row.at("exact_bounds").integer()==1;
+                for(;match!=profiles.end()&&match->at("start_ns").integer()<last;++match)
+                    if(match->at("frame_id").integer()==id&&
+                       (!exact||(match->at("start_ns").integer()==first&&match->at("end_ns").integer()==last))&&
+                       (row.at("state").null()||match->at("state").integer()==row.at("state").integer()))break;
+                if(match==profiles.end()||match->at("start_ns").integer()>=last)return {{},false};
+            }
+            return {Object{{"frames",std::move(profiles)},{"start_ns",start},{"end_ns",end},
+                {"trace_integrity",view.store->metadata.at("trace_integrity")}},true};
+        };
+        auto& fields=std::get<Object>(policy.data);
+        if(catalogue_first) {
+            std::fprintf(stderr,"[native_summary_profile_plan] source=%s provider=shared_catalogue requested_ranges=%zu\n",
+                source.at("source_id").text().c_str(),profile_ranges.size());
+            auto [receipt,complete]=read_profiles(true);
+            if(complete)return receipt;
+            fields.erase("_frame_catalogue_only");
+        }
+        if(scoped)select_profile_windows();
+        auto [receipt,complete]=read_profiles(scoped);
+        if(complete)return receipt;
+        std::fprintf(stderr,"[native_summary_profile_windows] source=%s status=full_retry reason=required_profile_uncovered\n",
+            source.at("source_id").text().c_str());
+        fields.erase("_frame_fact_ranges");fields.erase("_summary_scoped_store");
+        return read_profiles(false).first;
+    }
     auto sources=load_sources(Array{source},Array{asset},policy,control);
     if(sources.entries.size()!=1)
         throw std::runtime_error("summary scan native source load failed");
@@ -1331,20 +1440,6 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     }
     const auto plan=plan_scopes(sources,Object{{"kind","trace"},{"metrics",Array{}},{"rows",Array{}}},policy,control);
     if(!plan.frames)throw std::runtime_error("summary scan native frame catalogue unavailable");
-    if(match_tid>0) {
-        Array profiles;
-        for(const auto& frame:plan.frames->rows) {
-            check();
-            if(frame.tid!=match_tid||frame.start_ns<start||frame.end_ns>end)continue;
-            auto profile=operation_match_profile(*source_view.store,frame);
-            if(!profile.null())profiles.emplace_back(std::move(profile));
-        }
-        std::stable_sort(profiles.begin(),profiles.end(),[](const auto& a,const auto& b){
-            return a.at("start_ns").integer()<b.at("start_ns").integer();
-        });
-        return Object{{"frames",std::move(profiles)},{"start_ns",start},{"end_ns",end},
-            {"trace_integrity",source_view.store->metadata.at("trace_integrity")}};
-    }
     if(catalogue) {
         const auto& store=*source_view.store;
         const auto& detector_facts=plan.frames->diagnostics.at("operation_detector_facts");

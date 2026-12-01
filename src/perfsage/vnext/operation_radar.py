@@ -51,9 +51,15 @@ def collect_operation_captures(inputs, bounds, application, cancelled, *, operat
                 request['startup_frames'] = startup_frames[identity]
             if behavior:
                 request['operation_behavior_only'] = True
+                if shared and native_landmarks and not landmarks_without_store:
+                    request['operation_scoped_facts'] = True
             else:
                 request.update(catalogue_application=application, operation_landmarks_only=True)
-            execute = inputs.execute if shared and not landmarks_without_store else uncached_summary_executor(inputs)
+            if shared and not landmarks_without_store:
+                execute = inputs.execute
+            else:
+                catalogue = getattr(inputs,'execute_catalogue',None) if shared else None
+                execute = catalogue or uncached_summary_executor(inputs)
             try:
                 result = execute(request, cancelled=cancelled)
             except native_unit.NativeUnitRejected:

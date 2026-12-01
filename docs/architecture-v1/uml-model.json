@@ -2693,6 +2693,8 @@
         "operation_behavior_only: extract actual application candidates, source-local lifecycle and high-level app events, observation phases, coverage and raw references without a catalogue application",
         "startup_frames: same-pass frame-prefix startup evidence by Trace header thread ID, with separate target and strictly matched baseline findings",
         "operation_behavior: ordered event comparison yields divergent evidence, matched boundaries, measured durations and all confirmed half-open paired stages",
+        "operation_scoped_facts: SYS/text behavior uses the lightweight catalogue, and profile queries use disjoint operation_match_ranges plus boundary context; required profiles can request the existing complete provider",
+        "operation_match_pairs: verify saved candidates and derive admitted-stage references without searching for new equivalent candidates",
         "timing_segment?: summarize complete normal-frame count, median and P90 for aligned relative phase buckets without rescanning the clip",
         "operation_evidence?: exact-window scheduler totals and non-overlapping exclusive slice states from the same bounded clip",
         "catalogue_application?: return native detector rows and predecessor anchors for the named application; retain distinct thread lifetimes",

@@ -46,6 +46,28 @@ def test_thread_identity_and_half_open_query(database):
         assert list(index.iter_wakes())[0]['wait_start_ns']==100
 
 
+def test_summary_profile_ranges_keep_the_database_provider(database,tmp_path,capfd):
+    from perfsage.vnext.summary_sources import SummarySourceInputs
+    from test_native_parallel_1_sources_scopes import _config
+
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE thread SET name='com.example.app' WHERE tid=500")
+        db.execute('UPDATE process SET pid=500')
+    source=dict(source_id='trace',side='target',path=str(database),format='trace_streamer_db',
+                status='observed',platform='aosp')
+    config=dict(_config(),frame_platform='aosp')
+    inputs=SummarySourceInputs(tmp_path,dict(sources=[source],config=config))
+    request=dict(schema='native-summary-frame-scan-request/1',source=source,configuration=config,
+                 thread_id=0,operation_match_thread=500,start_ns=100,end_ns=300,
+                 operation_match_ranges=[[100,205],[250,300]])
+    with inputs.cached():
+        scoped=inputs.execute(dict(request,operation_scoped_facts=True),cancelled=lambda:False)
+        previous=inputs.execute(request,cancelled=lambda:False)
+    assert scoped==previous
+    assert [row['frame_id'] for row in scoped['frames']]==[1]
+    assert 'native_summary_profile_plan' not in capfd.readouterr().err
+
+
 def test_range_coalescing_preserves_exact_union_and_mutable_windows(database):
     windows=[(100,120)]*70+[(150,170)]*70
     with TraceStreamerIndex(database,windows) as index:

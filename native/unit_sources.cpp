@@ -2369,10 +2369,11 @@ bool SummaryFactCache::restore(const std::string& key,SourceEntry& entry,const C
 
 void SummaryFactCache::save(const std::string& key,const SourceEntry& entry,const ControlView& control,bool resident) {
     constexpr std::uintmax_t budget=8ULL*1024*1024*1024;
+    const bool catalogue=resident&&entry.store->decode_statistics.at("mode").text()=="frame_catalogue";
     std::string file;
     {
         std::lock_guard<std::mutex> guard(store_mutex_);
-        if(bytes_<budget)
+        if(!catalogue&&bytes_<budget)
             file=(std::filesystem::u8path(directory_)/("summary-"+std::to_string(next_++)+".psfacts")).u8string();
         if(resident)entries_.try_emplace(key);
     }
@@ -2420,8 +2421,11 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
     const auto* assets=array(input_assets);
     if(!assets)throw std::runtime_error("prepared input assets must be an array");
     if(!object(requested_policy))throw std::runtime_error("parser policy must be an object");
-    const bool shared=control.summary_facts&&assets->size()==1&&
+    const bool shared_available=control.summary_facts&&assets->size()==1&&
         assets->front().at("_summary_shared_store").integer()==1;
+    const bool scoped=requested_policy.at("_summary_scoped_store").integer()==1;
+    const bool shared=shared_available&&!scoped;
+    const bool retain_catalogue=scoped&&requested_policy.at("_frame_catalogue_only").integer()==1;
     Value shared_policy;
     if(shared) {
         shared_policy=requested_policy;
@@ -2496,19 +2500,24 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
         std::shared_ptr<void> summary_query_lease;
         // A summary query leases one source and its lazy projections at a time.
         const bool retain_summary_store=shared&&rows->size()==1;
-        if(shared) {
+        if(shared_available) {
             const auto input=input_identity(*asset.value);
             const auto checksum=input.at("sha256").text();
             summary_key=Value(Array{"summary-shared-store/1",entry.descriptor.at("source_id"),
                 entry.descriptor.at("side"),format,parser_identity(entry.descriptor,parser_policy,input),I(max_bytes),
                 checksum.empty()?Value(Array{path,input}):Value(checksum)}).json();
             summary_query_lease=control.summary_facts->lock_query(summary_key,control);
-            if(control.summary_facts->restore(summary_key,entry,control,retain_summary_store)) {
+            if(control.summary_facts->restore(summary_key,entry,control,scoped||retain_summary_store)) {
                 entry.descriptor["path"]=(*rows)[index].at("path");
-                if(retain_summary_store)entry.summary_query_lease=std::move(summary_query_lease);
+                if(scoped||retain_summary_store)entry.summary_query_lease=std::move(summary_query_lease);
                 return entry;
             }
-        } else if(control.summary_facts&&!parser_policy.at("_summary_open_only").integer()&&
+            if(scoped) {
+                summary_query_lease.reset();
+                summary_key.clear();
+            }
+        }
+        if(!shared&&summary_key.empty()&&control.summary_facts&&!parser_policy.at("_summary_open_only").integer()&&
            !is_recovery_asset(asset)&&asset.value->at("cache_directory").null()&&
            (parser_policy.at("_native_execution").null()||asset.value->at("trace_streamer_identity").null())) {
             // Only settings consumed by this loader belong to the key.
@@ -2520,7 +2529,10 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                 if(!parser_policy.at(field).null())identity_policy[field]=parser_policy.at(field);
             summary_key=Value(Array{entry.descriptor,*asset.value,Value(std::move(identity_policy)),I(index)}).json();
             summary_query_lease=control.summary_facts->lock_query(summary_key,control);
-            if(control.summary_facts->restore(summary_key,entry,control,false))return entry;
+            if(control.summary_facts->restore(summary_key,entry,control,retain_catalogue)) {
+                if(retain_catalogue)entry.summary_query_lease=std::move(summary_query_lease);
+                return entry;
+            }
         }
         struct LoadTiming {
             const ControlView& control;
@@ -2588,6 +2600,9 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                 mutable_store=owned.get();entry.store=mutable_store;entry.owner=owned;
             } else if(system_trace(format,path)||text_trace(format,path)) {
                 if(shared)load_timing.label="native_summary_shared_store_build";
+                if(scoped)load_timing.label=!parser_policy.at("_frame_catalogue_only").integer()?
+                    "native_summary_profile_windows":parser_policy.at("_summary_scoped_profile").integer()?
+                    "native_summary_profile_catalogue":"native_summary_behavior_catalogue";
                 if(window_index&&!window_index->raw)window_index->text.clear();
                 const auto mapped=window_index&&window_index->raw?window_index->raw:
                     std::make_shared<const perfsage::MappedInput>(control.summary_facts?
@@ -2601,7 +2616,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                     if(object(parser_policy.at("_frame_fact_ranges")))
                         text_policy["_frame_selected_windows"]=parser_policy.at("_frame_fact_ranges").at(entry.descriptor.at("source_id").text());
                     std::unique_ptr<SummaryTextCursor> indexed;
-                    if(control.summary_facts&&!shared&&!window_index) {
+                    if(control.summary_facts&&!shared&&!scoped&&!window_index) {
                         const auto raw_index=control.summary_facts->text_index(path,*asset.value,*mapped,control.cancelled);
                         if(!raw_index.empty())indexed=std::make_unique<SummaryTextCursor>(raw_index);
                     }
@@ -2684,6 +2699,14 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             entry.diagnostics["clock_alignment"]=entry.descriptor.at("clock_alignment");
             entry.diagnostics["event_decoding"]=entry.store->decode_statistics.at("status").null()?
                 Value(Object{{"status","not_recorded"}}):entry.store->decode_statistics;
+            if(scoped) {
+                const auto& stats=entry.store->decode_statistics;
+                std::fprintf(stderr,"[native_summary_scoped_decode] source=%s mode=%s records_scanned=%lld payload_attempts=%lld skipped_outside_windows=%lld\n",
+                    entry.descriptor.at("source_id").text().c_str(),stats.at("mode").text().c_str(),
+                    static_cast<long long>(stats.at("records_scanned").integer(-1)),
+                    static_cast<long long>(stats.at("payload_attempts").integer(-1)),
+                    static_cast<long long>(stats.at("skipped_outside_windows").integer(-1)));
+            }
             if(!mutable_store->metadata.at("callstack_parent_diagnostics").null())
                 entry.diagnostics["callstack_parent_diagnostics"]=mutable_store->metadata.at("callstack_parent_diagnostics");
             if(!recovery_error.empty())entry.diagnostics["recovery_error"]=recovery_error;
@@ -2705,8 +2728,8 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             set_failure(entry,"failed",error.what());
         }
         if(!summary_key.empty()&&entry.store) {
-            control.summary_facts->save(summary_key,entry,control,retain_summary_store);
-            if(retain_summary_store)entry.summary_query_lease=std::move(summary_query_lease);
+            control.summary_facts->save(summary_key,entry,control,retain_summary_store||retain_catalogue);
+            if(retain_summary_store||retain_catalogue)entry.summary_query_lease=std::move(summary_query_lease);
         }
         return entry;
     };
