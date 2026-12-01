@@ -761,7 +761,7 @@ def test_prepare_cancellation_during_streaming_keeps_previous_inputs(tmp_path):
 
 @pytest.mark.parametrize('executables',[1,2,3])
 def test_operation_summaries_use_configured_codrax_pool_capacity(tmp_path,monkeypatch,executables):
-    capacity=executables*2;count=capacity*2
+    capacity=executables;count=capacity*2
     context,result=setup(tmp_path,list(range(count,0,-1)),executables)
     calls,state=transport(monkeypatch,barrier=Barrier(capacity))
     ops.add_summaries(context,result)
@@ -775,9 +775,9 @@ def test_operation_summary_concurrency_deduplicates_program_aliases(tmp_path,mon
     context,result=setup(tmp_path,[1]*6,1)
     entry=context.manifest['config']['codrax']['executables'][0]
     context.manifest['config']['codrax']['executables'].append(dict(entry,id='same-program-alias'))
-    calls,state=transport(monkeypatch,barrier=Barrier(2))
+    calls,state=transport(monkeypatch)
     ops.add_summaries(context,result)
-    assert len(calls)==7 and state['peak']==2
+    assert len(calls)==7 and state['peak']==1
 
 
 def test_operation_summary_concurrency_is_bounded_by_selected_count(tmp_path,monkeypatch):

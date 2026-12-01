@@ -7,8 +7,10 @@ from pathlib import Path
 import tempfile
 import time
 
+from .codrax_runtime import ENDPOINT_CONCURRENCY
 
-SUMMARY_ENDPOINT_CONCURRENCY=2
+
+SUMMARY_ENDPOINT_CONCURRENCY=1
 
 
 def endpoint_pool_capacity(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY):
@@ -56,7 +58,7 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                     try:
                         free=0;occupied=0
                         # A caller with a lower limit still observes shared slots.
-                        for index in range(max(capacity,SUMMARY_ENDPOINT_CONCURRENCY)):
+                        for index in range(max(capacity,ENDPOINT_CONCURRENCY)):
                             probe=_open_slot(root,key,index)
                             if probe is not None:
                                 if index<capacity:free+=1

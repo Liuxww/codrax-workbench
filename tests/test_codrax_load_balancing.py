@@ -12,11 +12,11 @@ def programs(tmp_path):
     return [dict(id=name,path=str(tmp_path/('codrax-'+name))) for name in ('a','b','c')]
 
 
-def test_pool_spreads_first_wave_before_filling_any_program(tmp_path,monkeypatch):
+def test_two_slot_pool_spreads_first_wave_before_filling_any_program(tmp_path,monkeypatch):
     monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'slots'))
     endpoints=programs(tmp_path)
     with ExitStack() as leases:
-        selected=[leases.enter_context(endpoint_pool_slot(endpoints))['id'] for _ in range(6)]
+        selected=[leases.enter_context(endpoint_pool_slot(endpoints,2))['id'] for _ in range(6)]
         assert selected==['a','b','c','a','b','c']
 
 
@@ -27,7 +27,7 @@ def test_pool_prefers_empty_then_lower_load(tmp_path,monkeypatch,loads,expected)
     with ExitStack() as leases:
         for endpoint,count in zip(endpoints,loads):
             for _ in range(count):leases.enter_context(endpoint_slot(endpoint))
-        with endpoint_pool_slot(endpoints) as chosen:
+        with endpoint_pool_slot(endpoints,2) as chosen:
             assert chosen['id']==expected
 
 
@@ -89,7 +89,7 @@ def test_pool_balances_without_explicit_service_directory(tmp_path,monkeypatch):
     monkeypatch.setattr('perfsage.codrax_capacity.tempfile.gettempdir',lambda:str(tmp_path))
     with ExitStack() as leases:
         endpoints=programs(tmp_path)[:2]
-        assert [leases.enter_context(endpoint_pool_slot(endpoints))['id'] for _ in range(4)]==['a','b','a','b']
+        assert [leases.enter_context(endpoint_pool_slot(endpoints))['id'] for _ in range(2)]==['a','b']
 
 
 def test_startup_invocation_prefers_idle_program_without_double_admission(tmp_path,monkeypatch):
@@ -117,10 +117,12 @@ def test_startup_capacity_wait_retains_timeout_and_releases_admission(tmp_path,m
     with endpoint_pool_slot([a],2,blocking=False) as chosen:assert chosen is a
 
 
-def test_summary_and_foreground_share_both_slots(tmp_path,monkeypatch):
+def test_summary_shares_first_slot_with_foreground(tmp_path,monkeypatch):
     monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'slots'))
     a,b=programs(tmp_path)[:2]
-    with endpoint_pool_slot([a]) as chosen,endpoint_pool_slot([a],2,blocking=False) as foreground:
-        assert chosen is foreground is a
+    with endpoint_pool_slot([a]) as chosen:
+        assert chosen is a
         with endpoint_pool_slot([a],blocking=False) as extra:assert extra is None
-        with endpoint_pool_slot([a,b],2,blocking=False) as extra:assert extra is b
+        with endpoint_pool_slot([a],2,blocking=False) as foreground:
+            assert foreground is a
+            with endpoint_pool_slot([a,b],2,blocking=False) as extra:assert extra is b
