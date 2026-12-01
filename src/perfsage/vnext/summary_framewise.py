@@ -974,15 +974,21 @@ class FramewisePlan:
         checked={}
         targets=set(self.dispatch_targets)
         focused_pairs=getattr(self,'focused_native_pairs',())
-        def matches_focused_pair(identity,result):
-            if identity not in focused_pairs:return True
-            review=result.get('matching_review')
-            current=self.reviews[identity]
-            if review and (review['decision']!=current['decision']
-                           or (review.get('candidate_observation_id') or '')!=(current.get('candidate_observation_id') or '')):
+        reference_windows=getattr(self,'operation_reference_search',{})
+        def matches_planned_windows(identity,result):
+            expected=reference_windows.get(identity)
+            if identity in focused_pairs:
+                review=result.get('matching_review')
+                current=self.reviews[identity]
+                if review and (review['decision']!=current['decision']
+                               or (review.get('candidate_observation_id') or '')!=(current.get('candidate_observation_id') or '')):
+                    return False
+                expected=self.operation_search[identity]
+            elif expected is not None and result.get('context_basis')!='operation_reference':
                 return False
+            if expected is None:return True
             windows={window['source_id']:(window['start_ns'],window['end_ns']) for window in result.get('windows',())}
-            return windows==self.operation_search[identity]
+            return windows=={sid:tuple(bounds) for sid,bounds in expected.items()}
         def available(frame):
             saved=frame.get('report') or {};expected=saved.get('html_sha256')
             if saved.get('html_path') and expected:
@@ -1003,7 +1009,7 @@ class FramewisePlan:
             members=frame.get('investigation_target_ids')
             if (identity in targets and identity not in self.completed_frames
                     and (not members or members==[identity])
-                    and matches_focused_pair(identity,frame) and available(frame)):
+                    and matches_planned_windows(identity,frame) and available(frame)):
                 self.completed_frames[identity]=frame
         # The interval receipt commits before the frame progress snapshot.
         for marker in (self.directory/'intervals').glob('*/completed.json'):
@@ -1014,7 +1020,7 @@ class FramewisePlan:
             if len(members)!=1:continue
             identity,=members
             if (identity in targets and identity not in self.completed_frames
-                    and matches_focused_pair(identity,saved) and available(saved)):
+                    and matches_planned_windows(identity,saved) and available(saved)):
                 self.completed_frames[identity]=self._frame_interval_result(identity,saved)
 
         # A stopped caller may leave the agent's output before it commits either receipt.

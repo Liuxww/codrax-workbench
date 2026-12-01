@@ -346,19 +346,26 @@ def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,mo
     if not aligned:
         context.config.pop('report_summary_scope')
     context.manifest['sources']=[]
+    frame_ids={'target':101,'baseline':201}
+    layout_ns={'target':80,'baseline':20}
     for side in ('target','baseline'):
         source=tmp_path/f'{side}.ftrace'
         source.write_text('# tracer: nop\n'
-            'worker-1 [000] .... 0.300000: tracing_mark_write: B|1|draw\n'
-            'worker-1 [000] .... 0.349999: tracing_mark_write: E\n',encoding='utf8')
+            f'worker-1 [000] .... 0.300000: tracing_mark_write: B|1|Choreographer#doFrame {frame_ids[side]}\n'
+            'worker-1 [000] .... 0.300001: tracing_mark_write: B|1|draw\n'
+            'worker-1 [000] .... 0.310000000: tracing_mark_write: B|1|layout\n'
+            f'worker-1 [000] .... 0.310000{layout_ns[side]:03d}: tracing_mark_write: E\n'
+            'worker-1 [000] .... 0.349999: tracing_mark_write: E\n'
+            'worker-1 [000] .... 0.350000: tracing_mark_write: E\n',encoding='utf8')
         context.manifest['sources'].append(dict(source_id=f'source-{side}',side=side,path=str(source),
             status='observed',format='text_ftrace',test_case_name='Case',test_case_execution_id='execution',
             trace_start_ns=0,trace_end_ns=1_000_000_000))
     for row in result['findings'].rows[:2]:
         row.update(start_ns=300_000_000,end_ns=350_000_000)
+        row['frame_card']['target']['vsync_id']=frame_ids[row['side']]
     if native_pair:
         target,baseline=result['findings'].rows[:2]
-        target['frame_card']['baseline']=dict(baseline)
+        target['frame_card']['baseline']=dict(baseline,vsync_id=frame_ids['baseline'])
         target['frame_card']['baseline_match']=dict(matched=True,codrax_context=dict(schema='aligned-trace-context/1',
             basis='paired_key_events',execution_id='execution',operation_key='Op0',**{
                 row['side']:dict(source_id=row['source_id'],thread_id=1,start_ns=250_000_000,end_ns=400_000_000,
@@ -402,18 +409,23 @@ def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,mo
         assert {clip['side'] for clip in packet['clips']}=={'target','baseline'}
         assert ('结论限于参考级观察' in packet['question']) is reference
         events.append('investigate')
-        operands={}
+        operands={};pair={}
         for clip in packet['clips']:
-            assert 'B|1|draw' in Path(clip['path']).read_text(encoding='utf8')
+            trace=Path(clip['path']).read_text(encoding='utf8')
+            assert 'B|1|draw' in trace
+            frame_id=frame_ids[clip['side']]
+            assert f'Choreographer#doFrame {frame_id}' in trace
             key='baseline' if clip['side']=='baseline' else 'current'
-            duration=20 if key=='baseline' else 80
+            duration=layout_ns[clip['side']]
+            pair[key]=dict(frame_id=frame_id,tid=1,start_ns=300_000_000,end_ns=350_000_000)
             operands[key]=dict(measurement_id=key,source_ref=clip['path'],source_generation='fixture',
-                status='available',query_ref='query',metric='layout',start_ns=300_000_000,end_ns=300_000_000+duration,
+                status='available',query_ref='query',metric='layout',start_ns=310_000_000,end_ns=310_000_000+duration,
                 value=duration,thread_id=1,caliber='closed_sync_span',coverage='complete')
         fact=dict(status='available',metric='layout',quantity_kind='measured_duration',
             operation='current_minus_baseline',unit='ns',delta=60,**operands)
         (directory/'root-causes.json').write_text(json.dumps(dict(artifact_schema_version=1,status='unavailable',
-            comparison_report=dict(schema_version=1,status='available',comparisons=[fact]))),encoding='utf8')
+            comparison_report=dict(schema_version=1,status='available',comparisons=[fact],
+                verified_evidence=dict(frame_pair=pair,selection_grade='reference_only' if reference else 'matched')))),encoding='utf8')
         report=directory/'report.md'
         report.write_text('# 回答\n\n原始区间调查',encoding='utf8')
         return dict(markdown_path=str(report))
@@ -452,7 +464,11 @@ def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,mo
         assert frame['baseline_frames'][0]['observation_id']=='baseline-0'
     assert 'agent_analysis' not in second
     if aligned:
-        assert '共同阶段内的 layout' in output['overview']['agent_version_summary']['html']
+        version=output['overview']['agent_version_summary']
+        assert version['status']=='succeeded' and version['generation_mode']=='deterministic_saved_operations'
+        assert version['editor_receipt']=={'status':'deterministic'}
+        # No model published an operation finding from the individual frame measurement.
+        assert 'layout' not in version['html']
     else:
         assert 'agent_version_summary' not in output['overview']
 

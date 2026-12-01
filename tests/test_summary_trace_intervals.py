@@ -113,6 +113,108 @@ def test_behavior_gap_keeps_same_operation_search_without_confirming_frame(tmp_p
     assert not scoped.candidates
 
 
+@pytest.mark.parametrize('baseline_end,saved_reference',[
+    (3_420_000_000,False),(4_050_000_000,False),(3_420_000_000,True)],
+    ids=['disjoint','padding_only','saved_reference'])
+def test_focused_frame_without_common_events_searches_observed_baseline_operation(
+        tmp_path,monkeypatch,baseline_end,saved_reference):
+    from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow
+
+    plan=owner(tmp_path,count=1)
+    plan.candidates.clear()
+    plan.rows['f0'].update(metric_kind='jank',baseline=None,comparison={})
+    operation={'s':(0,2*SECOND),'b':(3*SECOND,4_500_000_000)}
+    observed={'s':operation['s'],'b':(3_040_000_000,baseline_end)}
+    decision=dict(execution_id='execution-A',reason='aligned_stage_unavailable',
+        paired_sources={'target':'s','baseline':'b'},
+        operation_windows=operation,observed_windows=observed)
+    if saved_reference:
+        decision['reference_windows']=observed
+    else:
+        decision['frame_refs']={'target':['f0']}
+    flow=dict(stages=[],windows={},executions=[decision])
+    scoped=limit_to_comparable_flow(plan,flow,allow_operation_search=True,allow_reference_work=saved_reference)
+    scoped.use_native_matching(persist=False)
+    _,calls,_=stub_codrax(monkeypatch)
+
+    frame,=scoped.run(None,lambda:False)
+
+    packet,=calls
+    assert packet['analysis_task']=='trace_difference_analysis'
+    target,baseline=packet['clips']
+    assert (target['source_id'],target['start_ns'],target['end_ns'])==('s',900_000_000,1_320_000_000)
+    assert (baseline['source_id'],baseline['start_ns'],baseline['end_ns'])==('b',*observed['b'])
+    assert frame['context_basis']=='operation_reference' and not frame['baseline_frames']
+    assert '结论限于参考级观察' in packet['question']
+    scoped.directory=tmp_path/'resume'
+    scoped.directory.mkdir()
+    old=dict(frame,context_basis='frame',windows=frame['windows'][:1])
+    scoped.restore_frame_reports({'f0':old},cancelled=lambda:False)
+    assert not scoped.completed_frames
+    scoped.restore_frame_reports({'f0':dict(frame,context_basis='same_execution_operation')},cancelled=lambda:False)
+    assert not scoped.completed_frames
+    scoped.restore_frame_reports({'f0':frame},cancelled=lambda:False)
+    assert set(scoped.completed_frames)=={'f0'}
+
+
+@pytest.mark.parametrize('fragment_field,coverage',[
+    ('fragment_reference_ranges','unique'),('fragment_comparisons','unique'),
+    ('fragment_reference_ranges','outside'),('fragment_reference_ranges','ambiguous'),
+    ('fragment_comparisons','query_loss'),('fragment_comparisons','capture_loss')])
+def test_focused_frame_uses_unique_covered_fragment_without_common_events(
+        tmp_path,monkeypatch,fragment_field,coverage):
+    from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow
+
+    plan=owner(tmp_path,count=1)
+    plan.candidates.clear()
+    plan.rows['f0'].update(metric_kind='jank',baseline=None,comparison={})
+    operation={'s':(0,2*SECOND),'b':(2*SECOND,4*SECOND)}
+    fragments={'s':(SECOND,1_250_000_000),'b':(3*SECOND,3_250_000_000)}
+    if coverage=='outside':
+        fragments={'s':(SECOND,1_100_000_000),'b':(3*SECOND,3_100_000_000)}
+    part=dict(execution_id='execution-A',paired_sources={'target':'s','baseline':'b'},
+              operation_windows=operation,observed_windows=fragments)
+    if fragment_field=='fragment_reference_ranges':
+        part['reference_windows']=fragments
+    if coverage=='query_loss':
+        part.update(reason='trace_loss_observed',coverage_gaps={'baseline':{'b':'trace_loss_observed'}})
+    elif coverage=='capture_loss':
+        part.update(reason='aligned_stage_unavailable',behavior={'captures':[
+            {'source_id':'s','side':'target','trace_integrity':{'status':'loss_observed'}},
+            {'source_id':'b','side':'baseline','trace_integrity':{'status':'not_reported'}}]})
+    parts=[part]
+    observed=dict(operation)
+    if coverage=='ambiguous':
+        trace_path=tmp_path/'b2.ftrace'
+        trace_path.write_text('second baseline fragment',encoding='utf-8')
+        plan.sources['b2']=dict(plan.sources['b'],source_id='b2',path=str(trace_path))
+        observed['b2']=operation['b']
+        other={'s':fragments['s'],'b2':fragments['b']}
+        parts.append(dict(part,paired_sources={'target':'s','baseline':'b2'},
+            operation_windows={'s':operation['s'],'b2':operation['b']},
+            observed_windows=other,reference_windows=other))
+    decision=dict(execution_id='execution-A',reason='fragment_stage_unverified',
+        frame_refs={'target':['f0']},source_ids={'target':['s'],'baseline':[sid for sid in observed if sid!='s']},
+        observed_windows=observed,operation_windows=observed,**{fragment_field:parts})
+    flow=dict(stages=[],windows={},executions=[decision])
+    scoped=limit_to_comparable_flow(plan,flow,allow_operation_search=True,
+                                    allow_reference_work=fragment_field=='fragment_reference_ranges')
+    scoped.use_native_matching(persist=False)
+    _,calls,_=stub_codrax(monkeypatch)
+
+    frame,=scoped.run(None,lambda:False)
+
+    packet,=calls
+    if coverage=='unique':
+        assert packet['analysis_task']=='trace_difference_analysis'
+        baseline=packet['clips'][1]
+        assert (baseline['source_id'],baseline['start_ns'],baseline['end_ns'])==('b',*fragments['b'])
+        assert frame['context_basis']=='operation_reference' and not frame['baseline_frames']
+    else:
+        assert packet['analysis_task']=='single_trace_interval_analysis'
+        assert [clip['side'] for clip in packet['clips']]==['target']
+
+
 @pytest.mark.parametrize('scenario',[None,'catalogue_gap','missing_execution','foreign_execution',
     'application_mismatch','missing_window','uncovered_baseline','disjoint','reference','key_event_reference','no_frame','partial'])
 def test_focused_search_without_paired_sources_preserves_saved_frame_pair(tmp_path,monkeypatch,scenario):

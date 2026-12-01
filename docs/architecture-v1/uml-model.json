@@ -2901,6 +2901,7 @@
         "plan_interval_groups(TraceIntervalInputs, targets): one investigation or isolated planning error per distinct target",
         "focused search preserves same-execution native windows outside admitted stages; paired-frame reports and resume receipts remain separate from operation stage statistics",
         "single actual frame, paired native key events, admitted behavior stage or saved reference windows; same-execution operation windows support retained frame pairs and reference investigation when a baseline frame overlaps or is unspecified; one attachment per side; +/-200ms intersect original source bounds",
+        "focused operation_reference searches the recorded baseline operation when the projected target frame is outside baseline coverage, or uses the unique paired fragment containing the target frame; restoration checks both source windows",
         "operation_reference context basis remains reference-grade for summary and presentation",
         "operation windows for native frame catalogue are independent of attachment windows and frame review",
         "FramewisePlan retries an investigation without a usable response once; other targets retain their progress",
