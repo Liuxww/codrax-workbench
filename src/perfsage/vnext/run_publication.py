@@ -139,7 +139,51 @@ def _investigate_published_frames(context,result,groups,publication,cancelled,*,
     return result
 
 
+def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
+    from dataclasses import replace
+    from .frame_card_report import PlatformFindings
+    from .operation_agent_summary import add_summaries
+    from .single_version_summary import eligible as single_version, selected_operation_keys, refresh_investigation_summaries
+    from .summary_publication import SummaryPublication
+    from .trace_frame_analysis import analyze,eligible as ordinary_trace,frame_groups
+    reports=dict(result['platform_reports'])
+    config=context.manifest['config']
+    with SummaryPublication(context,result,rows,cancelled,total=len(reports)) as publication:
+        publication.state['unit']='platforms'
+        for index,(key,meta) in enumerate(tuple(reports.items())):
+            check_cancelled(cancelled)
+            selected_context=replace(context,report_platform=key)
+            scoped={**result,**meta,'findings':PlatformFindings(rows,key)}
+            del scoped['platform_reports']
+            def refresh(current,**progress):
+                reports[key]={**meta,'overview':current['overview']}
+                return publication.refresh(dict(result,platform_reports=dict(reports)),finished=index)
+            ordinary=ordinary_trace(context.manifest,scoped)
+            single=single_version(context.manifest,scoped)
+            scoped=add_summaries(selected_context,scoped,cancelled=cancelled,statistics_only=ordinary,
+                on_progress=refresh,resume_investigation=resume and not ordinary and not single)
+            investigate=(ordinary and (resume or config.get('analysis_intensity')=='high')
+                or single and (resume or (config.get('analysis_intensity')!='low' and
+                                          (config.get('codrax') or {}).get('executables'))))
+            if investigate:
+                selected=selected_operation_keys(scoped['overview'],config) if single else None
+                groups=frame_groups(scoped,lambda:check_cancelled(cancelled),operation_keys=selected)
+                if groups:
+                    scoped=analyze(selected_context,scoped,groups,cancelled=cancelled,
+                        on_progress=refresh,resume_investigation=resume or single)
+                    if single and (scoped['overview'].get('agent_version_summary') or {}).get('html'):
+                        scoped=refresh_investigation_summaries(selected_context,scoped,lambda:check_cancelled(cancelled))
+            reports[key]={**meta,'overview':scoped['overview']}
+        result=persist_analysis(context,ValidatedAnalysis(result=dict(result,platform_reports=reports),groups=[]),
+            finding_reader=lambda:iter(rows),cancelled=cancelled)
+        publication.state.update(finished=len(reports),report_available=True)
+        publication.published()
+        return result
+
+
 def resume_frame_investigation(context,result,rows,*,cancelled):
+    if result.get('platform_reports'):
+        return _publish_platform_reports(context,result,rows,cancelled,resume=True)
     from .operation_agent_summary import COMPARISON_SUMMARY_STAGES, add_summaries
     from .single_version_summary import eligible as single_version, selected_operation_keys
     from .summary_framewise import ARCHITECTURE
@@ -171,6 +215,8 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
     if result.get('frame_card_schema')==SCHEMA:
         rows=result['findings']
         try:
+            if summarize_version and result.get('platform_reports'):
+                return _publish_platform_reports(context,result,rows,cancelled)
             if summarize_version:
                 from .operation_agent_summary import add_summaries,select
                 from .single_version_summary import (

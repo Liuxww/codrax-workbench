@@ -3308,12 +3308,16 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             }
         }
     }
-    using Group=std::tuple<std::string,std::string,std::string>;struct Members {std::set<std::size_t> targets,baselines;std::vector<std::size_t> scopes;bool operation=false;bool reference=false;};std::map<Group,Members> groups;std::vector<Group> group_order;std::set<Group> scheduled_groups;std::map<std::tuple<std::size_t,std::int64_t,std::int64_t,std::int64_t>,std::size_t> locator;for(std::size_t i=0;i<plan.frames->rows.size();++i){const auto& f=plan.frames->rows[i];locator[{f.source_index,f.tid,f.start_ns,f.end_ns}]=i;}
+    using Group=std::tuple<std::string,std::string,std::string,int>;struct Members {std::set<std::size_t> targets,baselines;std::vector<std::size_t> scopes;bool operation=false;bool reference=false;};std::map<Group,Members> groups;std::vector<Group> group_order;std::set<Group> scheduled_groups;std::map<std::tuple<std::size_t,std::int64_t,std::int64_t,std::int64_t>,std::size_t> locator;for(std::size_t i=0;i<plan.frames->rows.size();++i){const auto& f=plan.frames->rows[i];locator[{f.source_index,f.tid,f.start_ns,f.end_ns}]=i;}
     std::vector<std::string> identities(prepared.size());std::map<std::pair<std::size_t,std::string>,const OperationRecord*> records;for(const auto& record:operations.operations)records[{record.source_index,record.identity}]=&record;
     std::map<std::pair<std::size_t,std::int64_t>,std::set<std::string>> scope_applications;for(const auto& scope:plan.scopes){const auto app=first_string(*observation_scope(scope.observation),{"application","application_name","app_name"});if(!app.empty())scope_applications[{scope.source_index,scope.tid}].insert(app);}
     const auto application_for=[&](std::size_t i){const auto& frame=plan.frames->rows[i];const auto operation=operations.operation_key(i);if(!operation.empty()){const auto record=records.find({frame.source_index,operation});if(record!=records.end()){const auto app=first_string(record->second->scope,{"application","application_name","app_name"});if(!app.empty())return app;}}
         const auto observed=scope_applications.find({frame.source_index,frame.tid});if(observed!=scope_applications.end()&&observed->second.size()==1)return *observed->second.begin();
         return frame.application_code>=0&&std::size_t(frame.application_code)<plan.frames->applications.size()?plan.frames->applications[std::size_t(frame.application_code)]:std::string();};
+    const auto frame_family=[&](std::size_t index) {
+        const auto& row=plan.frames->rows[index];
+        return sources.entries[row.source_index].descriptor.at("auto_frame_groups").integer()?int(row.frame_platform):0;
+    };
     const auto thread_for=[&](std::size_t i) {
         if(!cleanup_policy&&!truthy(get(input,"frame_thread_name_matching")))return std::string();
         const auto& frame=plan.frames->rows[i];const auto source=sources.acquire(frame.source_index);
@@ -3321,7 +3325,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         const auto* name=source.store?source.store->thread_name(frame.tid):nullptr;
         return name&&!name->empty()&&*name!="<...>"?*name+"\x1f"+std::to_string(frame.frame_platform):"unavailable:"+std::to_string(frame.source_index)+":"+std::to_string(frame.tid);
     };
-    for(std::size_t i=0;i<prepared.size();++i){const auto& frame=plan.frames->rows[i];identities[i]=operations.operation_key(i);if(const auto binding=operations.frame_operation_keys.find(i);binding!=operations.frame_operation_keys.end())attach_context_operation(prepared[i],operations.operations.at(binding->second));if(identities[i].empty()||(cleanup_policy&&!demand.candidates[i]))continue;const auto app=application_for(i);if(app.empty())continue;auto& group=groups[{app,identities[i],thread_for(i)}];group.operation=true;const auto side=first_string(sources.entries.at(frame.source_index).descriptor,{"side","role"});if(side=="target")group.targets.insert(i);else if(side=="baseline")group.baselines.insert(i);}
+    for(std::size_t i=0;i<prepared.size();++i){const auto& frame=plan.frames->rows[i];identities[i]=operations.operation_key(i);if(const auto binding=operations.frame_operation_keys.find(i);binding!=operations.frame_operation_keys.end())attach_context_operation(prepared[i],operations.operations.at(binding->second));if(identities[i].empty()||(cleanup_policy&&!demand.candidates[i]))continue;const auto app=application_for(i);if(app.empty())continue;auto& group=groups[{app,identities[i],thread_for(i),frame_family(i)}];group.operation=true;const auto side=first_string(sources.entries.at(frame.source_index).descriptor,{"side","role"});if(side=="target")group.targets.insert(i);else if(side=="baseline")group.baselines.insert(i);}
     std::vector<std::size_t> target_sources,baseline_sources;for(std::size_t i=0;i<sources.entries.size();++i){const auto side=first_string(sources.entries.at(i).descriptor,{"side","role"});if(side=="target")target_sources.push_back(i);if(side=="baseline")baseline_sources.push_back(i);}
     // The legacy explicit two-source fallback is a run-level contract. One
     // business-scoped metric/catalog row forbids inventing an unscoped pair
@@ -3342,17 +3346,17 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         const auto wanted=identity_scope?int_at(*identity_scope,"do_frame_vsync_id"):std::optional<I>{};
         if(wanted&&*wanted>=0)found.erase(std::remove_if(found.begin(),found.end(),[&](std::size_t i){return plan.frames->rows[i].frame_identity!=*wanted;}),found.end());
         std::sort(found.begin(),found.end());found.erase(std::unique(found.begin(),found.end()),found.end());
-        if(found.size()!=1)continue;const auto f=found.front();target_frames[s]=f;if(cleanup_policy&&identities[f].empty())continue;const auto app=application_for(f);if(app.empty())continue;if(!identities[f].empty()){const Group group_key{app,identities[f],thread_for(f)};groups[group_key].scopes.push_back(s);if(scheduled_groups.insert(group_key).second)group_order.push_back(group_key);continue;}
+        if(found.size()!=1)continue;const auto f=found.front();target_frames[s]=f;if(cleanup_policy&&identities[f].empty())continue;const auto app=application_for(f);if(app.empty())continue;if(!identities[f].empty()){const Group group_key{app,identities[f],thread_for(f),frame_family(f)};groups[group_key].scopes.push_back(s);if(scheduled_groups.insert(group_key).second)group_order.push_back(group_key);continue;}
         const auto paired_scopes=matching_baseline_scopes(plan,s,input);
         if(!paired_scopes.empty()){
             for(const auto baseline_scope:paired_scopes){if(baseline_scope>=plan.scopes.size())continue;const auto& base=plan.scopes[baseline_scope];const auto* target_business=observation_scope(scope.observation);const auto* base_business=observation_scope(base.observation);A dimensions;
                 const auto dimension=[&](std::initializer_list<const char*> fields){auto value=first_string(*target_business,fields);if(value.empty())value=first_string(*base_business,fields);dimensions.emplace_back(value);};dimension({"application","application_name","app_name"});dimension({"test_case","test_case_name","test_scene_name"});dimension({"test_case_execution_id","execution","execution_id","test_case_id","test_scene_trial_id","trial_id"});dimension({"operation_index","operation_ordinal","operation_id","operation","operation_name"});
-                const Group group_key{app,"metric:"+std::to_string(scope.source_index)+":"+std::to_string(base.source_index)+":"+V(dimensions).json(),thread_for(f)};auto& group=groups[group_key];group.scopes.push_back(s);if(scheduled_groups.insert(group_key).second)group_order.push_back(group_key);
-                for(std::size_t i=0;i<prepared.size();++i){const auto& row=plan.frames->rows[i];if(row.source_index==scope.source_index&&row.tid==scope.tid)group.targets.insert(i);if(row.source_index==base.source_index&&row.tid==base.tid)group.baselines.insert(i);}
+                const Group group_key{app,"metric:"+std::to_string(scope.source_index)+":"+std::to_string(base.source_index)+":"+V(dimensions).json(),thread_for(f),frame_family(f)};auto& group=groups[group_key];group.scopes.push_back(s);if(scheduled_groups.insert(group_key).second)group_order.push_back(group_key);
+                for(std::size_t i=0;i<prepared.size();++i){const auto& row=plan.frames->rows[i];if(frame_family(i)!=frame_family(f))continue;if(row.source_index==scope.source_index&&row.tid==scope.tid)group.targets.insert(i);if(row.source_index==base.source_index&&row.tid==base.tid)group.baselines.insert(i);}
             }
             continue;
         }
-        if(!run_business_scoped&&target_sources.size()==1&&baseline_sources.size()==1){const Group group_key{app,"explicit_source_pair",thread_for(f)};auto& group=groups[group_key];group.scopes.push_back(s);if(scheduled_groups.insert(group_key).second)group_order.push_back(group_key);for(std::size_t i=0;i<prepared.size();++i){const auto& other=plan.frames->rows[i];const auto recorded=application_for(i);if(recorded!=app&&!(recorded.size()==15&&app.size()>=15&&app.compare(app.size()-15,15,recorded)==0))continue;if(other.source_index==target_sources.front())group.targets.insert(i);if(other.source_index==baseline_sources.front())group.baselines.insert(i);}}
+        if(!run_business_scoped&&target_sources.size()==1&&baseline_sources.size()==1){const Group group_key{app,"explicit_source_pair",thread_for(f),frame_family(f)};auto& group=groups[group_key];group.scopes.push_back(s);if(scheduled_groups.insert(group_key).second)group_order.push_back(group_key);for(std::size_t i=0;i<prepared.size();++i){const auto& other=plan.frames->rows[i];if(frame_family(i)!=frame_family(f))continue;const auto recorded=application_for(i);if(recorded!=app&&!(recorded.size()==15&&app.size()>=15&&app.compare(app.size()-15,15,recorded)==0))continue;if(other.source_index==target_sources.front())group.targets.insert(i);if(other.source_index==baseline_sources.front())group.baselines.insert(i);}}
     }
     using AnimationCacheKey=std::tuple<std::size_t,std::string,std::vector<std::int64_t>>;std::map<AnimationCacheKey,std::map<std::string,V>> animation_cache;
     V history=copy(get(input,"frame_marker_history"));if(!object(&history))history=V::object();std::set<std::string> seen_batches;if(const auto* prior=array(get(input,"frame_marker_batches")))for(const auto& digest:*prior)seen_batches.insert(string(&digest));
@@ -3516,7 +3520,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         std::string diagnostic=!target_frames.count(s)?"target_frame_not_located":!baseline_observed?"baseline_population_unavailable":
             !baseline_frames_observed?"baseline_population_empty":"no_compatible_candidates";
         if(target_frames.count(s)){const auto f=target_frames.at(s);if(baseline_frames_observed&&!identities[f].empty()){
-            const auto g=groups.find({application_for(f),identities[f],thread_for(f)});if(g==groups.end()||g->second.baselines.empty()) {
+            const auto g=groups.find({application_for(f),identities[f],thread_for(f),frame_family(f)});if(g==groups.end()||g->second.baselines.empty()) {
                 diagnostic="no_same_operation_baseline";
                 if(cleanup_policy) {
                     const auto& frame=plan.frames->rows[f];const auto source=sources.acquire(frame.source_index);

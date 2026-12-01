@@ -522,7 +522,7 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
         for(const auto* key:{"status","execution_status","run_id","analysis_fingerprint","sources","findings",
                 "groups","comparison_contract","jank_detection","analysis_mode","analysis_execution_contract",
                 "problem_aggregation_version","overview_conclusion_basis","frame_result_schema","frame_card_schema",
-                "frame_results_reused","analysis_pruning","operation_startup_states"})
+                "frame_results_reused","analysis_pruning","operation_startup_states","detected_frame_counts_by_platform"})
             if(!analysis.at(key).null())page.emplace(key,std::move(analysis[key]));
         if(!analysis.at("frame_count_summary").null())page.emplace("frame_count_summary",std::move(analysis["frame_count_summary"]));
         analysis=std::move(page);
@@ -614,6 +614,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     Value startup_states=Value::array();
     std::optional<operation_analysis::FrameMatchPlan> catalogue_matches;
     std::vector<WindowSourceIndex> mapped_indexes;
+    if(request.at("kind").text()=="trace" && config.at("frame_platform").text()=="auto" &&
+       config.at("frame_platform_by_side").null())config["_auto_frame_groups"]=I(1);
     Value load_policy=config;
     load_policy["_frame_application_platforms"]=Value();
     if(windowed) {
@@ -948,10 +950,12 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     projecting("population_analysis_fields");
     memory.mark("population_rounds_complete");
     Value analysis=std::move(population.analysis_fields);object(analysis,"population analysis fields");
+    if(const auto* counts=operation_analysis::get(plan.frame_inventory,"detected_frame_counts_by_platform"))
+        analysis["detected_frame_counts_by_platform"]=*counts;
     if(!startup_states.items().empty())analysis["operation_startup_states"]=std::move(startup_states);
     if(windowed) {
         projecting("window_frame_count_summary");
-        std::map<std::tuple<std::string,std::string,std::string,std::string>,I> counts;
+        std::map<std::tuple<std::string,std::string,std::string,std::string,std::string>,I> counts;
         std::set<std::string> counted;
         for(const auto& scope:plan.scopes) {
             const auto& metric=operation_analysis::metric_payload(scope.observation);
@@ -970,12 +974,14 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             if(application.empty())application=application_in(scope.observation);
             const auto* labels=operation_analysis::get(metric,"scope");
             const auto* environment=labels?operation_analysis::get(*labels,"application_environment"):nullptr;
+            const auto* group=labels?operation_analysis::get(*labels,"report_platform"):nullptr;
             counts[{source.at("source_id").text(),source.at("side").text(),application,
-                environment?environment->text():std::string{}}]+=metric.at("count").integer(1);
+                environment?environment->text():std::string{},group?group->text():std::string{}}]+=metric.at("count").integer(1);
         }
         Array summary;for(const auto& row:counts) {
-            const auto& [source,side,application,environment]=row.first;
+            const auto& [source,side,application,environment,group]=row.first;
             Object item{{"source_id",source},{"side",side},{"application",application},{"count",row.second}};
+            if(!group.empty())item.emplace("report_platform",group);
             if(!environment.empty())item.emplace("application_environment",environment);
             summary.emplace_back(std::move(item));
         }

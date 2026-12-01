@@ -1,4 +1,5 @@
 """Single-version report composition from saved decisions and bounded native observations."""
+from .run_pipeline import summary_directory
 from collections import defaultdict
 from html import escape
 import json
@@ -698,7 +699,7 @@ def add_summary(context, result, check):
             if row is not strongest and row['point'] == strongest['point']])
     version['strongest_observed_io'] = strongest
     version['io_observations'] = observed_io
-    directory = context.run / 'version-summary'
+    directory = summary_directory(context) / 'version-summary'
     directory.mkdir(exist_ok=True)
     atomic_json(directory / 'single-version-evidence.json',
         dict(schema=SCHEMA, version=version, operations=list(selected_packets.values())), ensure_ascii=False, allow_nan=False)
@@ -718,7 +719,7 @@ def _supplement_unmeasured_samples(context, result, settings, check):
     from copy import deepcopy
     from .operation_summary_followup import choose_requests
 
-    path = context.run/'version-summary'/'single-version-evidence.json'
+    path = summary_directory(context)/'version-summary'/'single-version-evidence.json'
     if not path.is_file():
         return result
     document = json.loads(path.read_bytes())

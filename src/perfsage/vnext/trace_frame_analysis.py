@@ -1,4 +1,5 @@
 """Ordinary Trace follow-up: all saved jank frames, independent of operation ranking."""
+from .run_pipeline import summary_directory
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from threading import Event,RLock
 import logging
@@ -75,7 +76,7 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
     from .summary_sources import SummarySourceInputs
     from .codrax_runner import validate_config
     from .run_control import cancellation_requested
-    root=context.run/'trace-frame-analysis'
+    root=summary_directory(context)/'trace-frame-analysis'
     native_bounds={source['source_id']:dict(trace_start_ns=source['trace_start_ns'],trace_end_ns=source['trace_end_ns'])
         for source in result.get('sources',()) if 'trace_start_ns' in source and 'trace_end_ns' in source}
     # A deferred import can lack clock bounds until native preanalysis reads it.

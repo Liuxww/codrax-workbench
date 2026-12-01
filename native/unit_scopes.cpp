@@ -1,6 +1,7 @@
 #include "unit_scope_identity.h"
 #include "package_identity.h"
 #include "frame_marker_prefix.h"
+#include "harmony_frame_marker.h"
 #include "unit_execution_progress.h"
 #include "unit_source_lanes.h"
 #include "analysis_dependencies.h"
@@ -152,6 +153,7 @@ std::string selected_platform(const Value& descriptor,const Value& row) {
     return value;
 }
 std::string normalize_platform(const Value& descriptor,const Value& row) {
+    if(descriptor.at("auto_frame_groups").integer())return "all";
     auto value=selected_platform(descriptor,row);
     if(value=="android")return "aosp";
     if(value=="openharmony")return "harmony";
@@ -176,6 +178,10 @@ bool app_thread(const Store& store,I tid) {
     // Keep abbreviated/unknown comms for the existing recovery pass. Only a
     // known non-package worker is excluded from the application frame roster.
     return name->empty()||*name=="<...>"||name->find('.')!=std::string::npos;
+}
+bool application_frame_thread(const Store& store,I tid) {
+    const auto* name=store.thread_name(tid);
+    return perfsage::unit::render_service_name(name)||app_thread(store,tid);
 }
 
 bool parse_decimal(const std::string& input,I& output) {
@@ -339,6 +345,13 @@ FenceTemporalCandidates relevant_fence_frames(const std::vector<FrameRef>& frame
 bool startup_shell_assistant(const std::string&);
 bool startup_desktop_name(const std::string&,const std::vector<std::string>&);
 bool startup_binder_worker(const std::string&);
+bool excluded_auto_frame_owner(const Store& store,I tid,bool by_frame) {
+    const auto pid=store.process_id(tid);
+    const auto* owner=store.thread_name(pid?*pid:tid);
+    // Frame producers and foreground application candidates have different admission rules.
+    return owner&&!perfsage::unit::render_service_name(owner)&&!(by_frame&&perfsage::unit::sceneboard_name(owner))&&
+        (system_application_name(*owner)||startup_shell_assistant(*owner)||startup_desktop_name(*owner,{}));
+}
 Value window_application_selection(const Store& store,const std::vector<const FrameRef*>& frames,
     I start,I end,FenceWindowIndex& index,const perfsage::unit::ControlView& control) {
     std::map<I,std::vector<const FrameRef*>> grouped;
@@ -609,13 +622,13 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     std::vector<FrameDirectoryRow>& output,std::map<std::size_t,perfsage::unit::AospFrameWindow>& windows,
     const Value& detection,FrameScanStats& timing,
     const perfsage::unit::ControlView& control,
-    const std::string& requested={},Value* completeness=nullptr,bool fence=false) {
+    const std::string& requested,Value* completeness,const std::string& kind) {
+    const bool fence=kind=="fence-gap"||kind=="fence-window";
     std::vector<FrameRef> found;
     const auto& source=sources.acquire(source_index);if(!source.store)return found;
     static const std::regex do_frame(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\s+([0-9]+)\b)",std::regex::icase);
     static const std::regex aosp_frame_marker(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\b)",std::regex::icase);
     static const std::regex harmony_frame(R"(^\s*(?:H:)?OnVsyncEvent\b)",std::regex::icase);
-    static const std::regex harmony_receive(R"(^\s*(?:H:)?ReceiveVsync\s+name:WM_.*?\bvsyncId:\s*([0-9]+)\b)",std::regex::icase);
     static const std::regex receive_now(R"(\bnow:([0-9]+))",std::regex::icase);
     static const std::regex receive_vsync_id(R"(\bvsyncId:([0-9]+))",std::regex::icase);
     static const std::regex on_vsync(R"(^\s*(?:H:)?(?:Choreographer[#.]onVsync|onVsync)\s+([0-9]+)\b)",std::regex::icase);
@@ -637,6 +650,10 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     std::map<std::pair<I,I>,ReceiveIdentity> receive_ids;
     std::set<I> receive_threads;
     const auto& store=*source.store;
+    const auto receive_pattern=[&](const I* pid)->const std::regex& {
+        return perfsage::unit::harmony_receive_frame(kind=="trace"&&pid&&
+            perfsage::unit::render_service_name(store.thread_name(*pid)));
+    };
     const auto captured=[&](const std::regex& pattern,std::string_view name) {
         ++timing.frame_regex_calls;return capture(pattern,name);
     };
@@ -652,6 +669,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     std::map<I,std::vector<std::uint8_t>> stack_by_thread;
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);if(!pid)continue;
+        const auto& harmony_receive=receive_pattern(pid);
         auto& stack_flags=stack_by_thread[thread.first];stack_flags.reserve(thread.second.size());
         for(const auto& fn:thread.second) {
             if((++timing.functions&4095u)==0)check_cancelled(control);
@@ -688,12 +706,11 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     std::uint64_t visited=0;
     for(const auto& thread:store.function_threads()) {
         if(splashscreen_thread(store,thread.first))continue;
+        if(!source.descriptor.at("application_platform_detection").null()&&
+           excluded_auto_frame_owner(store,thread.first,source.descriptor.at("auto_frame_groups").integer()!=0))continue;
         const auto pid=store.process_id(thread.first);
-        if(!source.descriptor.at("application_platform_detection").null()) {
-            const auto* owner=store.thread_name(pid?*pid:thread.first);
-            if(owner&&(system_application_name(*owner)||startup_shell_assistant(*owner)||startup_desktop_name(*owner,{})))continue;
-        }
-        const bool aosp_candidate=app_thread(store,thread.first)||(fence&&fence_application_thread(store,thread.first,false))||(!requested.empty()&&pid&&*pid==thread.first&&
+        const auto& harmony_receive=receive_pattern(pid);
+        const bool aosp_candidate=application_frame_thread(store,thread.first)||(fence&&fence_application_thread(store,thread.first,false))||(!requested.empty()&&pid&&*pid==thread.first&&
             requested_application_thread(store,thread.first,requested));
         const auto* thread_name=store.thread_name(thread.first);
         const std::string app=thread_name?*thread_name:std::string();
@@ -903,8 +920,7 @@ Value metric_record(const SourceEntry& source,const FrameRef& frame,const std::s
     if(detector=="frame_duration") {
         I app_timestamp=-1;
         if(harmony) {
-            static const std::regex timestamp(R"(^\s*(?:H:)?(?:OnVsyncEvent\s+now:|ReceiveVsync\s+name:WM_.*?\bnow:)\s*([0-9]+)\b)",std::regex::icase);
-            app_timestamp=capture(timestamp,frame.name).value_or(-1);
+            app_timestamp=capture(perfsage::unit::harmony_frame_timestamp(),frame.name).value_or(-1);
         }
         record_id=perfsage::unit::stable_identity(harmony?"harmony-frame-duration":"frame-duration",
             Array{Value(id),harmony?Value(frame.tid):Value(std::to_string(frame.tid)),Value(frame.start),Value(frame.end),
@@ -919,6 +935,7 @@ Value metric_record(const SourceEntry& source,const FrameRef& frame,const std::s
     const Value platform_value=detector=="frame_interval"?
         (harmony?Value("openharmony"):Value()):Value(harmony?"openharmony":(frame.platform.empty()?"aosp":frame.platform));
     Object scope{{"detector",detector},{"platform",platform_value}};
+    if(source.descriptor.at("auto_frame_groups").integer())scope["report_platform"]=harmony?"harmony":"guest";
     const auto& platform_detection=source.descriptor.at("application_platform_detection");
     if(!platform_detection.null())scope["application_environment"]=harmony?Value("harmony"):
         platform_detection.at("android_application_environment");
@@ -1384,7 +1401,7 @@ std::map<std::pair<I,std::size_t>,HarmonyFrameDetails> harmony_frame_details(
     const perfsage::unit::ControlView& control,bool include_scopes=false) {
     if(std::none_of(frames.begin(),frames.end(),[&](const auto& frame){
         return frame.platform=="harmony"&&frame.end-frame.start>minimum_duration_ns;}))return {};
-    static const std::regex app_frame(R"(^\s*(?:H:)?(?:OnVsyncEvent\s+now:|ReceiveVsync\s+name:WM_.*?\bnow:)\s*([0-9]+)\b)",std::regex::icase);
+    const auto& app_frame=perfsage::unit::harmony_frame_timestamp();
     static const std::regex receive_vsync(R"(^(?:H:)?ReceiveVsync\b.*?\bnow:([0-9]+)\b.*?\bvsyncId:([0-9]+)\b)",std::regex::icase);
     static const std::regex transaction(R"(^(?:H:)?MarshRSTransactionData\b.*?\btransactionFlag:\[([0-9]+),([0-9]+)\].*?\btimestamp:([0-9]+)\b)",std::regex::icase);
     static const std::regex rs_composition(R"(^(?:H:)?RSMainThread::DoComposition\b)",std::regex::icase);
@@ -2842,20 +2859,22 @@ void auto_interval_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
     for(std::size_t source=only_source.value_or(0);source<sources.entries.size()&&(!only_source||source==*only_source);++source) {
         check_cancelled(control);const auto source_lease=sources.acquire(source);if(!source_lease.store)continue;
         static const std::regex frame_timeline(R"(^frameTimelineInfo\(frameNumber=([0-9]+),\s*vsyncId=([0-9]+))",std::regex::icase);
-        std::map<I,std::vector<IntervalPoint>> by_tid;
-        for(const auto& thread:sources.acquire(source).store->function_threads()) {
-            if(!app_thread(*sources.acquire(source).store,thread.first))continue;
+        std::map<std::pair<I,bool>,std::vector<IntervalPoint>> by_tid;
+        const bool by_frame=source_lease.descriptor.at("auto_frame_groups").integer()!=0;
+        for(const auto& thread:source_lease.store->function_threads()) {
+            if(!application_frame_thread(*source_lease.store,thread.first)||
+               (by_frame&&excluded_auto_frame_owner(*source_lease.store,thread.first,by_frame)))continue;
             for(std::size_t i=0;i<thread.second.size();++i) {
             if((i&4095u)==0)check_cancelled(control);
             const auto& fn=thread.second[i];if(!fn.closed||fn.end<=fn.start)continue;
             std::smatch match;if(!std::regex_search(fn.name,match,frame_timeline))continue;
             I frame_number=0,vsync=0;if(!parse_decimal(match[1].str(),frame_number)||!parse_decimal(match[2].str(),vsync))continue;
-            by_tid[thread.first].push_back({FrameRef{0,thread.first,frame_number,fn.start,fn.end,
+            by_tid[{thread.first,false}].push_back({FrameRef{0,thread.first,frame_number,fn.start,fn.end,
                 std::int64_t(i),-1,fn.name,"aosp"},frame_number,vsync});
             }
         }
         for(const auto& frame:frame_refs[source])if(frame.platform=="harmony") {
-            by_tid[frame.tid].push_back({frame,-1,frame.identity});
+            by_tid[{frame.tid,by_frame}].push_back({frame,-1,frame.identity});
         }
         for(auto& group:by_tid) {
             auto& frames=group.second;std::stable_sort(frames.begin(),frames.end(),[](const auto& a,const auto& b){
@@ -2889,7 +2908,7 @@ void auto_interval_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
                 if(right.frame.platform=="harmony") {
                     scope["platform"]="openharmony";
                     if(right.frame.identity>=0)scope["vsync_id"]=right.frame.identity;
-                    static const std::regex harmony_now(R"(^\s*(?:H:)?(?:OnVsyncEvent\s+now:|ReceiveVsync\s+name:WM_.*?\bnow:)\s*([0-9]+)\b)",std::regex::icase);
+                    const auto& harmony_now=perfsage::unit::harmony_frame_timestamp();
                     if(const auto timestamp=capture(harmony_now,right.frame.name))scope["app_vsync_timestamp_ns"]=*timestamp;
                 }
                 scope["threshold_ms"]=static_cast<double>(threshold_ms);
@@ -3027,6 +3046,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
     // detector contract while leaving ReceiveVsync parsing case-insensitive.
     static const std::regex radar_event(R"(^(?:H:)?JANK_FRAME_UNFILTERED:\s*(.*)$)");
     static const std::regex receive_envelope(R"(^(?:H:)?ReceiveVsync\b)",std::regex::icase);
+    static const std::regex rs_receiver(R"(^(?:H:)?ReceiveVsync\s+name:rs(?:\s|$))",std::regex::icase);
     static const std::regex receive_now(R"(\bnow:\s*([0-9]+)\b)",std::regex::icase);
     static const std::regex receive_id(R"(\bvsyncId:\s*([0-9]+)\b)",std::regex::icase);
     static const std::regex radar_duration(R"(skipppedFrameTime\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*\(ms\))",std::regex::icase);
@@ -3052,9 +3072,12 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
         counters["status"]="observed";
         if(radar_override)counters["harmony_count_missing"]=0;
         const auto selected_platform=normalize_platform(sources.entries.at(source).descriptor,Value::object());
+        const bool by_frame=sources.entries[source].descriptor.at("auto_frame_groups").integer()!=0;
         std::set<std::string> seen_jank,seen_markers;
         for(const auto& thread:store->function_threads()) {
-            check_cancelled(control);if(excluded_jank_thread(*store,thread.first))continue;
+            check_cancelled(control);
+            if(excluded_jank_thread(*store,thread.first)||(by_frame&&excluded_auto_frame_owner(*store,thread.first,by_frame)))continue;
+            const bool aosp_candidate=!by_frame||application_frame_thread(*store,thread.first);
             const auto& functions=thread.second;
             for(std::size_t index=0;index<functions.size();++index) {
                 if((index&4095u)==0)check_cancelled(control);
@@ -3110,7 +3133,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     (!is_harmony_radar&&(function.asynchronous||
                      perfsage::non_stack_marker(function.name,function.asynchronous))))continue;
                 if(is_jank&&std::regex_match(function.name,jank_event)) {
-                    if(!aosp_platform(selected_platform))continue;
+                    if(!aosp_candidate||!aosp_platform(selected_platform))continue;
                     ++std::get<I>(counters["matched_markers"].data);
                     const auto parsed_count=aosp_jank_count(function);I count=parsed_count.value_or(0);
                     if(!parsed_count) {
@@ -3202,6 +3225,10 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     continue;
                 }
                 const auto& frame=functions[*receive];
+                if(by_frame&&std::regex_search(frame.name,rs_receiver)) {
+                    const auto* pid=store->process_id(thread.first);
+                    if(!pid||!perfsage::unit::render_service_name(store->thread_name(*pid)))continue;
+                }
                 if(collect)detector_fact("harmony_radar","ms",thread.first,frame,
                     Value(double(skipped)),100,qualifies,true,function);
                 if(!qualifies)continue;
@@ -4979,6 +5006,8 @@ Value trace_frame_jank_features(const SourceSet& sources,const Value& detection,
             const auto tid=thread.first;
             if(selected_threads&&!selected_threads->count({source_index,tid}))continue;
             if(excluded_jank_thread(*source.store,tid))continue;
+            if(source.descriptor.at("auto_frame_groups").integer()&&
+               (excluded_auto_frame_owner(*source.store,tid,true)||!application_frame_thread(*source.store,tid)))continue;
             const auto& rows=source.store->function_rows(tid);
             for(const auto& marker:rows) {
                 check_cancelled(control);const auto count=aosp_jank_count(marker);
@@ -5052,7 +5081,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             result.refs=collect_frames(sources,source,normalize_platform(entry.descriptor,range_policy),
                 result.applications,result.rows,result.windows,jank,result.stats,worker_control,
                 text(range_policy.at("application_name")),&result.completeness,
-                text(range_input.at("kind"))=="fence-gap"||text(range_input.at("kind"))=="fence-window");
+                text(range_input.at("kind")));
             result.completeness["scan_complete"]=true;
         }
         return result;
@@ -5319,8 +5348,12 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         [](const FrameDirectoryRow& row){return row.detection_state==1;}));
     Array source_counts;std::vector<std::array<I,4>> counts(sources.entries.size());
     std::vector<std::set<std::string>> applications(sources.entries.size());
+    const bool count_platforms=range_policy.at("_auto_frame_groups").integer()&&
+        (detection_mode=="frame_duration"||detection_mode=="frame_interval"||detection_mode=="jank_event_sync");
+    std::array<I,3> platform_frames{};
     for(const auto& frame:directory->rows) {
         auto& values=counts.at(frame.source_index);++values[0];
+        if(count_platforms&&frame.source_call>=0)++platform_frames.at(frame.frame_platform);
         ++values[frame.detection_state<0?1:frame.detection_state==0?2:3];
         if(frame.application_code>=0&&std::size_t(frame.application_code)<directory->applications.size())
             applications[frame.source_index].insert(directory->applications[std::size_t(frame.application_code)]);
@@ -5335,6 +5368,8 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             source_counts.back()["application_check"]=(*checks)[source];
     }
     plan.frame_inventory["source_counts"]=std::move(source_counts);
+    if(count_platforms)plan.frame_inventory["detected_frame_counts_by_platform"]=Object{
+        {"guest",platform_frames[1]},{"harmony",platform_frames[2]}};
     Array application_names;for(const auto& name:directory->applications)application_names.emplace_back(name);
     plan.frame_inventory["applications"]=std::move(application_names);
     // Preserve the old Trace-owned application inference before comparison and

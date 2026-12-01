@@ -24,7 +24,7 @@ def render_saved_chunks(path,transform=None,projection=None,*,frame_rows=None,ga
                 yield from _render_projected(clean,projection(result),transform,scratch_dir=Path(path).parent,gap_collection_status=gap_collection_status)
 
 
-def _render_projected(data,result,transform,scratch_dir=None,gap_collection_status=None):
+def _render_projected(data,result,transform,scratch_dir=None,gap_collection_status=None,platform_view=None):
     from perfsage.reporting import ReportRenderer
     from .summary_frame_review import project_reviewed_frames
     data=project_reviewed_frames(data)
@@ -52,4 +52,4 @@ def _render_projected(data,result,transform,scratch_dir=None,gap_collection_stat
             summary=dict(summary,html=html,generation_mode='deterministic_published_operation_findings')
             summary.pop('investigation_editor_receipt',None)
             overview['agent_version_summary']=summary
-    yield from ReportRenderer().chunks(data,report_title='codrax分析报告',transform=transform,lazy_evidence=True,scratch_dir=scratch_dir)
+    yield from ReportRenderer().chunks(data,report_title='codrax分析报告',transform=transform,lazy_evidence=True,scratch_dir=scratch_dir,platform_view=platform_view)
