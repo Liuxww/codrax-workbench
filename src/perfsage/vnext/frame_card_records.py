@@ -112,7 +112,6 @@ def prepare(outcome,manifest):
                 for key in ('scheduler_threads','scheduler_accounting','frame_analysis','frame_information'):
                     if key in stored['target']:baseline[key]=deepcopy(stored['target'][key])
                 if page.get('conclusion_mode')=='difference':
-                    baseline.pop('analysis_results',None)
                     chart=(page.get('trace_evidence') or {}).get('baseline') or {}
                     if chart.get('supply_bands'):
                         chart['supply_bands']=[band for band in chart['supply_bands']
@@ -144,7 +143,7 @@ def prepare(outcome,manifest):
                 candidates=llm_candidates(finding)
                 if candidates:page[name]['llm_candidates']=candidates
         record={key:row[key] for key in ('observation_id','source_id','trace_id','metric_id','side','thread_id','start_ns','end_ns',
-            'metric_kind','count','frame_result_complete','completion_source_sha256','completion_analysis_fingerprint') if key in row}
+            'metric_kind','count','analysis_depth','frame_result_complete','completion_source_sha256','completion_analysis_fingerprint') if key in row}
         record['scope']={key:value for key,value in (row.get('scope') or {}).items()
             if key in ('application','test_case_name','test_case_execution_id','operation_name','operation_index',
                 'operation_type','operation_start_us','operation_end_us','frame_type','frame_types','page_name','platform',

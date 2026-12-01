@@ -1472,6 +1472,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ? (i.conclusion_mode==='difference' && (i.difference_results||[]).length
             ? analysisResultList(i.difference_results,"差异分析",[],true)
               +(i.difference_investigation?.status==='partial'?`<p class="muted">已解释两帧差异中的 ${(i.difference_investigation.explained_ns/1e6).toFixed(2)} ms；剩余 ${(i.difference_investigation.unexplained_ns/1e6).toFixed(2)} ms 尚未解释。</p>`:'')
+              +(i.baseline?.frame_status==='normal'?targetFrameAnalysis(i.baseline,"基线帧根因",[]):'')
             : (!referenceOnly && i.difference_investigation?.status!=='baseline_jank_not_compared'
               ? '<p class="muted">'+(i.difference_investigation?.status==='no_regression'
                 ? '目标帧时长不高于基线，未观察到帧时长劣化；以下分别展示两帧自身的分析结论。'

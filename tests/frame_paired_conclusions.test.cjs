@@ -43,9 +43,13 @@ assert(!chained.includes('transaction')&&!chained.includes('capture'),'legacy un
 const unavailable=ctx.frameCard({...item,baseline:{}},0);
 assert(unavailable.includes('未提供该基线帧的分析结论'));
 assert(!unavailable.includes('baseline cause'));
-const difference=ctx.frameCard({...item,conclusion_mode:'difference',difference_results:[{root_cause:'difference cause'}]},0);
-assert(difference.includes('difference cause'));
-assert(!difference.includes('frame-analysis-columns')&&!difference.includes('baseline cause'));
+const differenceCard={...item,baseline:{...item.baseline,frame_status:'normal'},
+  conclusion_mode:'difference',difference_results:[{root_cause:'difference cause'}]};
+const difference=ctx.frameCard(differenceCard,0);
+assert(difference.includes('difference cause')&&difference.includes('基线帧根因'));
+assert(difference.includes('baseline cause')&&difference.includes('&lt;baseline evidence&gt;'));
+const oldDifference=ctx.frameCard({...differenceCard,baseline:{frame_status:'normal'}},0);
+assert(oldDifference.includes('difference cause')&&!oldDifference.includes('基线帧根因'));
 const observations=ctx.frameCard({...item,difference_results:[{root_cause:'observed duration delta',causal_claim:false}]},0);
 assert(observations.includes('frame-analysis-columns')&&observations.includes('baseline cause'));
 assert(!observations.includes('observed duration delta'));
@@ -55,7 +59,7 @@ const reference=ctx.frameCard({...item,
   difference_investigation:{status:'reference_only'}},0);
 assert(!reference.includes('同操作参考'));
 assert(reference.includes('target cause')&&reference.includes('baseline cause'));
-assert(reference.includes('已匹配 · 90.0%'));
+assert(reference.includes('基线仅供参考'));
 // Legacy cards must not reintroduce the retired section or change other output.
 for(const card of [item,{...item,conclusion_mode:'difference',difference_results:[{root_cause:'difference cause'}]}]){
   assert.equal(ctx.frameCard({...card,comparison_measurements:[{root_cause:'retired delta',evidence:'retired evidence'}]},0),ctx.frameCard(card,0));

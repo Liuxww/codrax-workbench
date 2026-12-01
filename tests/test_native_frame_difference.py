@@ -92,6 +92,12 @@ def test_difference_admission_depends_on_baseline_detection(tmp_path,threshold_m
         assert cause['baseline_contribution_ns'] == 10000000
         assert cause['contribution_delta_ns'] == 20000000
         assert frame['conclusion_mode'] == 'difference'
+        baseline_id = comparison['frame_match']['baseline_observation_id']
+        baseline, = [row for row in result['findings'] if row['observation_id'] == baseline_id]
+        assert baseline['analysis_depth'] == 'deep'
+        assert baseline['metric_kind'] == 'jank_reference' and baseline['count'] == 0
+        assert frame['baseline']['frame_status'] == 'normal'
+        assert frame['baseline']['analysis_results'][0]['root_cause'] == '布局高负载'
 
 
 def test_target_only_point_below_ten_percent_has_native_cause_and_report(tmp_path):
@@ -110,6 +116,32 @@ def test_target_only_point_below_ten_percent_has_native_cause_and_report(tmp_pat
     row, = frame['difference_results']
     assert row['root_cause'] == 'AddedWork高负载'
     assert '基线贡献 0.000 ms' in row['evidence']
+
+
+@pytest.mark.parametrize('platform,scope_platform', [
+    ('aosp', 'aosp'), ('guest', 'aosp'), ('harmony', 'harmony'),
+])
+def test_normal_baseline_root_survives_frame_card_checkpoint_projection(tmp_path, platform, scope_platform):
+    t, b = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
+    trace(t, duration=.08, work=[(1.005, 1.035, 'layout')])
+    trace(b, duration=.025, work=[(1.005, 1.015, 'layout')])
+    if platform == 'harmony':
+        for path in (t, b):
+            body = path.read_text(encoding='utf8')
+            body = body.replace('Choreographer#doFrame 40', 'H:ReceiveVsync name:WM_100 now:999000000 vsyncId:40')
+            body = body.replace('Choreographer#doFrame 41', 'H:ReceiveVsync name:WM_100 now:1000000000 vsyncId:41')
+            path.write_text(body, encoding='utf8')
+    outcome = _native(tmp_path, t, b, frame_cards=True, config_overrides={'frame_platform': platform})
+    rows = outcome['analysis']['findings']
+    reference, = [row for row in rows if row['metric_kind'] == 'jank_reference']
+    assert reference['analysis_depth'] == 'deep' and reference['count'] == 0
+    assert reference['scope']['platform'] == scope_platform
+    frame, = [row['frame_card'] for row in rows if row['side'] == 'target' and row['metric_kind'] == 'jank']
+    assert frame['conclusion_mode'] == 'difference'
+    assert frame['baseline']['frame_status'] == 'normal'
+    cause = frame['baseline']['analysis_results'][0]
+    assert cause['root_cause_id'] == 'function_load'
+    assert cause['function_detail']['source_call_refs'][0]['source_id'] == 'baseline'
 
 
 def test_largest_exclusive_increase_wins_over_largest_target_function(tmp_path):

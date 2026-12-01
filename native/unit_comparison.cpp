@@ -782,13 +782,18 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     // Frame correspondence can describe all candidates, but a reference is
     // queried only when an admitted comparison actually consumes it. In
     // particular, a candidate-budget rejection must not issue extra queries.
-    std::set<std::string> admitted_references;
+    std::set<std::string> admitted_references, normal_pairs;
     for(const auto& item:result.items) {
         if(str(item.comparison,"basis")=="comparison_candidate_budget")continue;
         const auto* match=get(item.comparison,"frame_match");
         if(match&&str(*match,"status")!="unmatched") {
             const auto id=str(*match,"baseline_observation_id");
-            if(!id.empty())admitted_references.insert(id);
+            if(!id.empty()) {
+                admitted_references.insert(id);
+                if(str(*match,"status")=="baseline_normal"&&
+                   str(*match,"correspondence_use")!="reference_only"&&
+                   str(*match,"selection_tier")!="longest_fallback")normal_pairs.insert(id);
+            }
         }
     }
     for(auto& request:frames.references)
@@ -834,6 +839,9 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
             }
         if(!covered)result.evidence_requests.push_back(std::move(request));
     }
+    for(auto& request:result.evidence_requests)
+        if(request.profile=="shallow"&&str(request.identity,"purpose")=="baseline_frame_reference"&&
+           normal_pairs.count(observation_id(request.identity)))request.profile="all";
     return result;
 }
 

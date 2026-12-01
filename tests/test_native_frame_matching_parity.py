@@ -42,7 +42,7 @@ def _trace(path, frames, *, marker_duration=.00005):
 
 
 
-def _native(tmp_path, target, baseline, *, config_overrides=None, raw=False, **metadata):
+def _native(tmp_path, target, baseline, *, config_overrides=None, raw=False, frame_cards=False, **metadata):
     sources = [_source('target', target), _source('baseline', baseline, side='baseline')]
     for source in sources:
         source['sha256'] = hashlib.sha256(
@@ -58,7 +58,12 @@ def _native(tmp_path, target, baseline, *, config_overrides=None, raw=False, **m
                        native_unit.implementation_identity())
     request['input_assets'] = [dict(source, cache_directory=str(
         tmp_path / 'facts' / source['source_id'])) for source in sources]
+    if frame_cards:
+        request.update(output_profile='report', final_frame_results=True, frame_cards_only=True)
     outcome = native_unit.execute(request)
+    if frame_cards:
+        from perfsage.vnext.frame_card_records import prepare
+        return prepare(outcome, manifest)
     return outcome if raw else trace_result(outcome['analysis'], manifest)
 
 
