@@ -10511,6 +10511,9 @@ Android/AOSP 及卓易通客体的首帧是同一应用线程完成 `activityRes
 `reference_windows` 记载各次操作已覆盖的半开区间，供参考取证使用。它们独立于严格匹配的
 `stages` 和 `windows`，按同一执行、同名操作实例及实际采集来源绑定。切分采集只使用该帧
 的已核实片段，局部缺录保留相应帧的缺口。
+第三步逐目标回执以 `operation_references` 交付已核实同执行、同操作实例及覆盖范围的参照帧；
+只有区间时用 `operation_reference_windows` 交付各采集来源的半开区间。原始候选保留在
+`saved_operation_references`，层级、缺口和未用原因保留在 `operation_reference_review`。
 第四、五步优先使用严格核验结果，随后使用帧页已保存且位于该次覆盖内的同操作参照（包括一对多
 和基线正常帧），再使用已覆盖的共同阶段或操作相对窗口。参照帧和区间只保留各侧原生观测，
 不进入逐帧因果比较与丢帧对账。`frame_references` 按目标 `observation_id` 记录层级、实际帧或窗口、

@@ -5,6 +5,7 @@ import json
 
 from perfsage import native_unit
 from .contracts import stable_id
+from .operation_execution_flow import resolve_operation_reference
 from .operation_radar import investigate_capture
 from .summary_sources import map_summary_queries
 
@@ -12,64 +13,6 @@ from .summary_sources import map_summary_queries
 def detail_window_min_ns(frame):
     """Smallest integer window satisfying min(1% of full frame, 1 ms)."""
     return min((frame['end_ns']-frame['start_ns']+99)//100,1_000_000)
-
-
-def _reference_context(plan, identity, focal, stage, review):
-    sid = focal['source_id']
-    first, last = focal['start_ns'], focal['end_ns']
-    occurrence = [item for item in plan.reference_scopes.get(sid, ())
-                  if item['execution_id'] == str(review['execution_id'])
-                  and item['windows'][sid][0] <= first < last <= item['windows'][sid][1]]
-    operation = occurrence[0] if len(occurrence) == 1 else None
-    scope = operation or stage
-    saved = plan.saved_operation_references.get(identity, ())
-    controls, unused, seen = [], [], set()
-    for frame in saved:
-        source = frame['source_id']
-        start, end = frame['start_ns'], frame['end_ns']
-        token = (source,frame['thread_id'],start,end,frame['frame_id'])
-        if token in seen:
-            continue
-        seen.add(token)
-        source_identity = plan.sources.get(source, {})
-        if (source_identity.get('side') != 'baseline' or
-                str(source_identity.get('test_case_execution_id')) != str(review['execution_id']) or
-                str(frame.get('execution_id',review['execution_id'])) != str(review['execution_id'])):
-            reason = 'different_execution_or_side'
-        elif (scope is None or source not in scope['windows'] or
-              not scope['windows'][source][0] <= start < end <= scope['windows'][source][1]):
-            reason = 'outside_covered_operation_occurrence'
-        elif (type(frame['frame_id']) is not int or frame['frame_id'] < 0 or
-              type(frame['thread_id']) is not int or frame['thread_id'] <= 0 or frame['state'] not in (0,1)):
-            reason = 'saved_frame_identity_unavailable'
-        else:
-            controls.append(frame)
-            continue
-        unused.append(dict(source_id=source,thread_id=frame['thread_id'],frame_id=frame['frame_id'],
-                           start_ns=start,end_ns=end,reason=reason))
-    if controls:
-        level = 'saved_operation_frames'
-    elif stage is not None:
-        scope, level = stage, 'common_stage'
-    elif operation is not None:
-        bounds = operation['operation_windows']
-        relative_start = max(lo-bounds[source][0] for source,(lo,_) in operation['windows'].items())
-        relative_end = min(hi-bounds[source][0] for source,(_,hi) in operation['windows'].items())
-        if relative_start <= first-bounds[sid][0] < last-bounds[sid][0] <= relative_end:
-            scope = dict(operation, windows={source:(lo+relative_start,lo+relative_end)
-                                             for source,(lo,_) in bounds.items()})
-            level = 'operation_window'
-        else:
-            scope = dict(operation,windows={sid:operation['windows'][sid]})
-            level = 'target_only'
-    else:
-        level = 'unavailable'
-    reason = ('saved_reference_used' if controls else
-              'baseline_recording_unavailable_at_frame' if level=='target_only' else
-              'no_usable_saved_reference' if unused else 'no_saved_operation_reference' if scope is not None else
-              'ambiguous_operation_reference_window' if occurrence else 'operation_reference_coverage_unavailable')
-    return scope, controls, dict(level=level,reason=reason,unused_candidates=unused,
-                                 occurrence=operation.get('occurrence') if operation else None)
 
 
 def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=None, previous_work=None):
@@ -125,7 +68,7 @@ def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=N
                           if (frame['source_id'],frame['frame_id'],frame['start_ns'],frame['end_ns']) not in used]
                 row['reference'] = dict(level=level,reason='native_verified_control',unused_candidates=unused)
             else:
-                scope, controls, reference = _reference_context(plan,identity,focal,stage,review)
+                scope, controls, reference = resolve_operation_reference(plan,identity,focal,stage,review['execution_id'])
                 if stage is not None and not controls and review.get('point_comparisons'):
                     row['reference'] = dict(reference,level='shared_points',reason='whole_frame_identity_unverified')
                 else:

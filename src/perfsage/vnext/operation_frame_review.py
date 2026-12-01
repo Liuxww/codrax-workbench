@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
 from .contracts import stable_id
+from .operation_execution_flow import resolve_operation_reference
 from .summary_agent import OPERATION_COMPARISON_GUIDE, request_report_json
 from .summary_sources import map_summary_queries, uncached_summary_executor
 
@@ -440,23 +441,50 @@ def review_operation_frames(plan, settings, check):
             review_origin=REVIEW_POLICY)
         if preferred_ref is not None:
             plan.reviews[identity]['preferred_candidate'] = result['preferred_candidate']
-    for (sid, _, _, vsync), identity in by_frame.items():
-        row = plan.rows[identity]
+    for identity, row in plan.rows.items():
         if identity in processed or row.get('metric_kind')!='jank':
             continue
+        sid = row['source_id']
         old = plan.candidates.get(identity)
         rows.append(dict(execution_id=plan.sources[sid]['test_case_execution_id'], side=row['side'],
-            frame_id=vsync, observation_id=identity,
+            frame_id=plan.frame(identity)['vsync_id'], observation_id=identity,
             previous_frame_id=plan.frame(old)['vsync_id'] if old else None,
             admitted=[], rejected=[], decision='unreviewed', model_reason='缺少可核对的应用线程帧目录。',
             **({'preanalysis_candidates':row['preanalysis_candidates']} if 'preanalysis_candidates' in row else {})))
     reported = {row['observation_id'] for row in rows}
-    for identity, frame in getattr(plan, 'reference_frames', {}).items():
+    reference_frames = getattr(plan, 'reference_frames', {})
+    for identity, frame in reference_frames.items():
         if identity not in reported:
-            rows.append(dict(execution_id=plan.sources[frame['source_id']]['test_case_execution_id'], side='target',
+            execution = plan.sources.get(frame['source_id'], {}).get('test_case_execution_id')
+            receipt = dict(execution_id=execution, side='target',
                 frame_id=(frame.get('frame_metrics') or {}).get('vsync_id',frame.get('vsync_id')),
                 observation_id=identity, admitted=[], rejected=[], decision='unreviewed',
-                model_reason='目标帧不在严格可比阶段内。'))
+                model_reason='目标帧不在严格可比阶段内。' if execution else '缺少可核对的执行标识。')
+            if 'preanalysis_candidates' in frame:
+                receipt['preanalysis_candidates'] = frame['preanalysis_candidates']
+            rows.append(receipt)
+    stages = defaultdict(list)
+    for stage in getattr(plan, 'admitted_stages', ()) or ():
+        for source in stage['windows']:
+            stages[str(stage['execution_id']),source].append(stage)
+    saved = getattr(plan,'saved_operation_references',{})
+    for receipt in rows:
+        if receipt['side']!='target':
+            continue
+        identity, execution = receipt['observation_id'], receipt['execution_id']
+        focal = reference_frames.get(identity) or plan.rows[identity]
+        source = focal['source_id']
+        covered = [stage for stage in stages[str(execution),source]
+                   if stage['windows'][source][0] <= focal['start_ns'] < focal['end_ns'] <= stage['windows'][source][1]]
+        scope, controls, audit = resolve_operation_reference(plan,identity,focal,
+            covered[0] if len(covered)==1 else None,execution)
+        receipt['saved_operation_references'] = saved.get(identity, [])
+        receipt['operation_references'] = [{key:frame[key] for key in (
+            'source_id','thread_id','frame_id','start_ns','end_ns','state')} for frame in controls]
+        receipt['operation_reference_windows'] = (
+            {source:list(bounds) for source,bounds in scope['windows'].items()}
+            if scope is not None and not controls else {})
+        receipt['operation_reference_review'] = audit
     atomic_json(plan.directory/'operation-frame-candidate-review.json', dict(policy=REVIEW_POLICY,
         input_sha256=plan.input_sha256, rows=rows), ensure_ascii=False)
     return rows

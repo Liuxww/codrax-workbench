@@ -1,6 +1,6 @@
 import pytest
 
-from perfsage.vnext.operation_execution_flow import review_execution_flow
+from perfsage.vnext.operation_execution_flow import operation_trace_comparable, review_execution_flow
 from perfsage.vnext.operation_ledger import render_sections
 from test_operation_execution_flow import aligned_events
 from test_operation_fragment_summary import SECOND, fragment_plan
@@ -43,6 +43,7 @@ def test_other_files_outside_do_not_disqualify_recorded_execution(strict):
     flow,summary,details=render_runs([('full',FULL,FULL),('split',GAP,GAP)],strict)
     assert bool(flow['windows']) is strict
     full,split=flow['executions']
+    assert operation_trace_comparable(full) and operation_trace_comparable(split)
     for side in ('target','baseline'):
         assert list(full['coverage_gaps'][side].values()).count('operation_outside_trace')==2
         assert split['fragment_coverage'][side]['recording_gaps_ns']==[(2*SECOND,8*SECOND)]
@@ -60,6 +61,7 @@ def test_only_execution_with_no_recorded_side_counts_as_a_coverage_gap(target,ba
     flow,summary,details=render_runs([('covered',FULL,FULL),('uncovered',target,baseline)],strict)
     assert bool(flow['windows']) is strict
     uncovered=next(row for row in flow['executions'] if row['execution_id']=='uncovered')
+    assert not operation_trace_comparable(uncovered)
     for side in ('target','baseline'):
         assert any(sid.startswith('uncovered-'+side+'-') for sid in uncovered['observed_windows'])==(side not in missing)
     assert 'uncovered' in details

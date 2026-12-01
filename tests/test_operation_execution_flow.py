@@ -96,7 +96,9 @@ def test_application_mismatch_is_decided_before_comparable_frames_are_admitted(m
     import asyncio
 
     from perfsage.vnext.operation_behavior_report import application_mismatch_evidence, review_application_name
-    from perfsage.vnext.operation_execution_flow import apply_application_review, has_reference_windows
+    from perfsage.vnext.operation_execution_flow import (
+        apply_application_review, has_reference_windows, operation_trace_comparable,
+    )
     from perfsage.vnext import summary_agent
 
     plan = make_plan()
@@ -125,9 +127,13 @@ def test_application_mismatch_is_decided_before_comparable_frames_are_admitted(m
     shared = next(item for item in flow['executions'] if item['execution_id'] == 'shared')
     assert shared['reason'] == 'application_mismatch'
     assert shared['counts'] == {'target': 1, 'baseline': 1}
+    assert operation_trace_comparable(shared)
     assert not flow['stages'] and not flow['windows'] and not has_reference_windows(flow)
-    scoped = limit_to_comparable_flow(plan, flow)
-    assert 'shared-target' not in scoped.rows
+    scoped = limit_to_comparable_flow(plan, flow, allow_operation_search=True)
+    assert not scoped.candidates
+    assert scoped.operation_search['shared-target'] == {
+        'shared-target': shared['observed_windows']['shared-target'],
+    }
     summary, details = render_sections(operation=plan.operation, execution_flow=flow)
     assert 'data-conclusion-kind="application-mismatch"' in summary
     assert '疑似跑错应用' in summary
@@ -317,7 +323,7 @@ def test_duration_hint_still_hands_off_to_events_and_preserves_original_counts()
     summary, details = render_sections(operation=plan.operation, execution_flow=flow)
     assert '测试执行有差异' in summary and '目标操作用时比基线长 3.000 秒' in summary
     assert '目标 1 帧、基线 1 帧（两侧相同）' in summary
-    assert summary.index('测试执行有差异') < summary.index('（2 比 1）')
+    assert summary.index('（2 比 1）') < summary.index('测试执行有差异')
     assert '+3.000 秒' in details
     assert '（2 比 1）' in summary
     assert limit_to_comparable_flow(plan, flow).operation['target_count'] == 1
@@ -608,7 +614,7 @@ def test_cold_hot_stops_at_startup_even_with_saved_aligned_frames():
     assert '操作时长目标 0.000 秒、基线 0.000 秒，相差 +0.000 秒。' in table
 
 
-def test_same_id_and_saved_frame_match_cannot_admit_operation():
+def test_same_id_and_saved_frame_match_cannot_confirm_common_stage():
     plan = make_plan()
     plan.operation_scopes[1]['end_us'] += 15
     plan.sources['shared-baseline']['trace_end_ns'] += 15000

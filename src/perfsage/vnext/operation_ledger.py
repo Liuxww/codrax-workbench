@@ -2098,8 +2098,58 @@ def _net_frame_summary(ledger):
     return f'<p class="summary-frame-accounting">{"".join(lines)}</p>' if lines else ''
 
 
+def _reference_review_summary(rows):
+    labels = ('已核实唯一对应', '有帧或点位参照', '仅有共同阶段或操作区间', '仅有待核验候选', '缺少可用参照')
+    observations = {}
+    for row in rows:
+        if row['side'] != 'target':
+            continue
+        admitted = row.get('admitted') or ()
+        references = row.get('operation_references') or ()
+        points = row.get('point_comparisons') or ()
+        windows = row.get('operation_reference_windows') or {}
+        candidates = row.get('saved_operation_references') or row.get('preanalysis_candidates') or ()
+        audit = row.get('operation_reference_review')
+        if row['decision']=='retain' and admitted and row.get('matching_scope')!='same_operation_stage':
+            level = 0
+        elif admitted or references or points:
+            level = 1
+        elif len(windows)>=2:
+            level = 2
+        elif candidates and audit is None and not row.get('rejected'):
+            level = 3
+        else:
+            level = 4
+        identity = row['observation_id']
+        grouped = observations.setdefault(identity,dict(level=level, execution=row['execution_id'], sources={}))
+        grouped['level'] = min(grouped['level'],level)
+        for kind, frames in (('对照帧',admitted),('同操作参照',references),('共同点位',points),('候选',candidates)):
+            for frame in frames:
+                source = frame.get('source_id') or '来源未记录'
+                text = f'{kind} {source} / 帧 {frame.get("frame_id")}'
+                grouped['sources'][text] = None
+        for source,(start,end) in windows.items():
+            grouped['sources'][f'{source} [{start}, {end}) ns'] = None
+        for unused in (audit or {}).get('unused_candidates', ()):
+            grouped['sources'][f'未采用 {unused["source_id"]} / 帧 {unused["frame_id"]}（{unused["reason"]}）'] = None
+    if not observations:
+        return '', '', False
+    counts = Counter(item['level'] for item in observations.values())
+    description = '，'.join(f'{labels[level]} {counts[level]} 帧' for level in range(len(labels)) if counts[level])
+    fact = fact_html(f'<li>已复核 {len(observations)} 个目标帧的基线参照，{description}。</li>',
+                     'operation-coverage',len(observations))
+    details = ['<details><summary>逐帧参照复核明细</summary><ul>']
+    for identity,item in observations.items():
+        sources = '；'.join(escape(text) for text in item['sources'])
+        execution = item['execution']
+        details.append(f'<li>执行 {escape(str(execution)) if execution is not None else "标识缺失"}，目标观测 {escape(identity)}，'
+                       f'{labels[item["level"]]}{("；" + sources) if sources else ""}。</li>')
+    details.append('</ul></details>')
+    return fact, ''.join(details), any(level<=2 for level in counts)
+
+
 def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, coverage=None, saved_frames=(),
-                    execution_flow=None, ranked_evidence=None, resources=None, mechanism_frames=()):
+                    execution_flow=None, ranked_evidence=None, resources=None, mechanism_frames=(), reference_review=()):
     from .operation_behavior_report import event_label, execution_stage_labels, frame_scope_label, render_behavior, stage_interval_label
     from .operation_execution_flow import operation_trace_comparable
     from .summary_frame_review import ADMITTED_FRAME_BASES
@@ -2112,6 +2162,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         from .summary_framewise import operation_phase_coverage_notes
         if notes := operation_phase_coverage_notes(execution_flow):
             coverage_note = f'<p class="operation-phase-coverage">{escape("".join(notes))}</p>'
+    review_fact,review_details,has_review_reference = _reference_review_summary(reference_review)
     shared_executions = coverage.get('common_executions')
     no_shared = shared_executions == 0
     target, baseline = operation.get('target_count'), operation.get('baseline_count')
@@ -2512,7 +2563,9 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 observations.append('；'.join(side_notes))
             reason = '、'.join(coverage_reasons)
             scope = '尚未确认可比区间' if execution_flow.get('behavior_followup_pending') else '当前没有可比区间'
-            if any({capture['side'] for capture in item.get('operation_captures',())
+            if has_review_reference:
+                scope = '已有局部参照，尚未核实造成丢帧差异的原因'
+            elif any({capture['side'] for capture in item.get('operation_captures',())
                       if capture.get('events') or capture.get('applications')} == set(_SIDES)
                      for item in execution_flow['executions']):
                 scope = '同次操作两侧的已录观测可供对照，共同阶段和逐帧对应尚未核实'
@@ -2523,9 +2576,11 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             else:
                 scope += '，无法判断哪些丢帧由版本变化引起'
             observations.append((reason + '，' if reason else '') + scope)
+            if review_fact:
+                out.append(section_html('frames',[review_fact]))
             out.append('<p>' + '。'.join(observations) + '。</p>')
             out.extend((coverage_note, '</section>'))
-            return ''.join(out), execution_details
+            return ''.join(out), execution_details + review_details
     mechanism_facts = []
     if comparison_prose and mechanism_frames:
         from .operation_mechanism_summary import operation_mechanism_groups
@@ -2999,7 +3054,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         test_note += '。'
     if (compare_versions or conclusions or findings or target_locks or transitions
             or different_coverage or reference_findings or render_waits or class_groups or unresolved_phase
-            or crossings or measured_shared or flow_notes or flow_coverage_notes or mechanism_facts
+            or crossings or measured_shared or flow_notes or flow_coverage_notes or mechanism_facts or review_fact
             or (no_shared and has_case_comparison)):
         for marker, cases in class_groups.items():
             lower = [sample['lower_increase_ns']/1e6 for sample in cases]
@@ -3273,6 +3328,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                            for note in flow_notes]
                           +[fact_html(note,'operation-coverage') for note in flow_coverage_notes]
                           if comparison_prose else flow_notes+flow_coverage_notes)
+        if review_fact:
+            behavior_facts.append(review_fact)
         if operation_highlights and not frame_cpu:
             visible = [item for item in visible if item.source!='scenario-difference'
                        or item.verified_delta is not None]
@@ -3372,7 +3429,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
     elif background:
         out.append('<details class="root-statistics-section" data-difference-categories>'
                    '<summary><h3 style="display:inline">差异统计</h3></summary>'+background+'</details>')
-    return summary, ''.join(out) + execution_details + ledger_details
+    return summary, ''.join(out) + execution_details + review_details + ledger_details
 
 
 def revise_native_stage_observations(evidence, observations):
@@ -3408,8 +3465,8 @@ def render(packet):
     return ''.join(render_sections(packet))
 
 
-def revise_summary(summary, frames):
-    """Reuse the agent's stated conclusions without deriving new impact from prose."""
+def investigation_conclusions(frames):
+    """Read distinct conclusions from successful or usable partial investigations."""
     conclusions = {}
     for frame in frames:
         answer = (frame.get('answer_markdown') or '').strip()
@@ -3427,6 +3484,12 @@ def revise_summary(summary, frames):
             text = ' '.join(line.replace('**', '').replace('`', '').replace('预分析', '已有记录').split())
             if text:
                 conclusions[text] = None
+    return list(conclusions)
+
+
+def revise_summary(summary, frames):
+    """Reuse the agent's stated conclusions without deriving new impact from prose."""
+    conclusions = investigation_conclusions(frames)
     if not conclusions:
         return summary
     items = ''.join(f'<li>{escape(text)}</li>' for text in conclusions)

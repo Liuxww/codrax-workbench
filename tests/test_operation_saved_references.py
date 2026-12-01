@@ -105,7 +105,18 @@ def test_saved_normal_frame_group_survives_behavior_divergence_into_steps_four_a
     monkeypatch.setattr(operation_resources,'_measure_windows',measure)
     measured = operation_resources.measure_targeted(None,scoped,flow,work,lambda:None,on_demand=True)
     result = operation_resources.compare_targeted(None,scoped,work,measured,lambda:None)
-    assert {f['frame_id'] for window in requests['b'] for f in window['frames']}=={1,2}
+    by_observation = {pair['observation_id']:pair for pair in result['pairs']}
+    middle = by_observation['middle']
+    assert middle['side']=='target' and middle['focal']['source_id']=='t'
+    assert [(frame['source_id'],frame['frame_id'],frame['state']) for frame in middle['candidates']]==[
+        ('b',1,0),('b',2,0)]
+    baseline = by_observation['baseline-jank']
+    assert baseline['side']=='baseline' and baseline['candidates']==[]
+    assert (baseline['focal']['source_id'],baseline['focal']['frame_id'],baseline['focal']['state'])==('b',280,1)
+    baseline_requests = {frame['observation_id']:frame['frame_id']
+                         for window in requests['b'] for frame in window['frames']}
+    assert baseline_requests == {frame['frame']['query_id']:frame['frame_id']
+                                 for frame in [*middle['candidates'],baseline['focal']]}
     assert not result['local_comparisons'] and not result['resource_assessments']
     pairs, findings = operation_ledger.frame_step_evidence(scoped,work,lambda:None)
     assert pairs==findings==[]
@@ -169,3 +180,51 @@ def test_verified_strict_pair_wins_over_saved_reference_group(tmp_path,monkeypat
     assert pairs==[('middle','baseline-jank')]
     ledger = operation_ledger.comparison_ledger(plan.operation,scoped.rows,pairs,findings,work=work)
     assert len(ledger['transitions']['shared_jank'])==1
+
+
+def test_step_three_keeps_off_stage_references_rejection_reasons_and_aliased_rows(tmp_path,monkeypatch):
+    plan = _plan(tmp_path,repeat=True,baseline_start=245)
+    peer = dict(plan.rows['baseline-jank'], observation_id='baseline-peer',
+                start_ns=330_000,end_ns=335_000,frame_metrics={'vsync_id':330})
+    plan.rows['baseline-peer'] = peer
+    plan.rows['baseline-peer-alias'] = dict(peer,observation_id='baseline-peer-alias')
+
+    def align(target, baseline, windows, *, operation_boundaries):
+        segments = [(windows[target],windows[baseline])] if windows[target][0]==200_000 else []
+        return _alignment(segments)(target,baseline,windows,operation_boundaries=operation_boundaries)
+
+    flow = review_execution_flow(plan,align,high_level_behavior=True)
+    scoped = limit_to_comparable_flow(plan,flow,allow_reference_work=True)
+    stage, = scoped.admitted_stages
+    candidate = plan.saved_operation_references['second'][0]
+    focal = dict(frame_id=230,start_ns=230_000,end_ns=240_000,points=[],updates=[])
+    review_row = dict(side='target',segment=0,frame=focal,preanalysis_review='verified_against_stage',candidates=[
+        dict(frame=candidate,preanalysis_rank=2,unique=False,group=True,counter_evidence=[],
+             progress_measured=False,residual_ms=0)])
+    captures = {'target':('t',dict(frames=[focal])), 'baseline':('b',dict(frames=[candidate]))}
+    monkeypatch.setattr(operation_frame_review,'_stage_profiles',lambda *_:[
+        (stage,captures,[review_row],{'t':11,'b':22})])
+
+    rows = operation_frame_review.review_operation_frames(scoped,None,lambda:None)
+    assert [row['observation_id'] for row in rows]==['second','baseline-peer','baseline-peer-alias','first']
+    indexed = {row['observation_id']:row for row in rows}
+    first, second = indexed['first'], indexed['second']
+    assert first['decision']=='unreviewed' and first['model_reason']=='目标帧不在严格可比阶段内。'
+    assert [(frame['frame_id'],frame['state']) for frame in first['preanalysis_candidates']]==[(1,0),(2,0)]
+    assert first['saved_operation_references']==plan.saved_operation_references['first']
+    assert first['admitted']==[]
+    assert first['operation_references']==[]
+    assert first['operation_reference_windows']=={'t':[100_000,200_000]}
+    assert first['operation_reference_review']['reason']=='baseline_recording_unavailable_at_frame'
+    assert second['decision']=='single_control' and second['admitted'][0]['preanalysis_rank']==2
+    assert second['rejected']==[dict(frame_id=1,rank=1,reason='可比阶段内未找到同一采集、线程、时间边界和已知判定的候选帧')]
+    assert second['operation_references']==[dict(source_id='b',thread_id=22,frame_id=2,
+                                                start_ns=340_000,end_ns=345_000,state=0)]
+    assert second['operation_reference_windows']=={}
+    assert second['saved_operation_references']==plan.saved_operation_references['second']
+    assert second['operation_reference_review']['unused_candidates'][0]['reason']=='outside_covered_operation_occurrence'
+    for identity in ('baseline-peer','baseline-peer-alias'):
+        assert indexed[identity]['model_reason']=='缺少可核对的应用线程帧目录。'
+    receipt = json.loads((tmp_path/'operation-frame-candidate-review.json').read_text(encoding='utf8'))
+    assert receipt['rows']==rows
+    assert receipt['input_sha256']==plan.input_sha256

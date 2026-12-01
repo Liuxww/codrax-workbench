@@ -457,7 +457,9 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
 
     # Give the existing event query the verified range from each operation's
     # own start, checking suspected differences before other shared executions.
-    pending.sort(key=lambda item: not item[0].get('duration_comparison', {}).get('suspected', False))
+    pending.sort(key=lambda item: (
+        -(item[0].get('counts') or {}).get('target',0) if high_level_behavior else 0,
+        not item[0].get('duration_comparison', {}).get('suspected', False)))
     alignments = []
     for decision, a, b, repeated in pending:
         execution = decision['execution_id']
