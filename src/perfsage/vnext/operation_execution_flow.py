@@ -13,6 +13,20 @@ _DURATION_DIFFERENCE_NS = 2_000_000_000
 _DURATION_DIFFERENCE_PERCENT = 25
 
 
+def _same_capture(target, baseline):
+    return (bool(target.get('sha256')) and target['sha256'] == baseline.get('sha256')
+            and target.get('archive_member') == baseline.get('archive_member'))
+
+
+def _pair_has_trace_loss(execution, target, baseline):
+    gaps = execution.get('coverage_gaps', {})
+    return (execution.get('reason') == 'trace_loss_observed'
+            or gaps.get('target', {}).get(target) == 'trace_loss_observed'
+            or gaps.get('baseline', {}).get(baseline) == 'trace_loss_observed'
+            or any((capture.get('trace_integrity') or {}).get('status') == 'loss_observed'
+                   for capture in (execution.get('behavior') or {}).get('captures', ())))
+
+
 def _ordered_operation_windows(records):
     windows = defaultdict(list)
     for scope in records:
@@ -390,8 +404,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                 decision['reason'] = 'operation_occurrence_unmatched'
                 continue
             decision['paired_sources'] = selected
-            if sources[a].get('sha256') and (sources[a]['sha256'], sources[a].get('archive_member')) == (
-                    sources[b].get('sha256'), sources[b].get('archive_member')):
+            if _same_capture(sources[a], sources[b]):
                 decision['reason'] = 'identical_capture'
                 continue
         if len(duration_by_side) == 2 and (len(selected) == 2 or not repeated):
@@ -416,8 +429,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                     fragments = list(_fragment_queries(decision, selected))
                     if decision.get('duration_comparison') and not decision['duration_comparison']['suspected']:
                         for part, a, b in fragments:
-                            if not sources[a].get('sha256') or (sources[a]['sha256'], sources[a].get('archive_member')) != (
-                                    sources[b]['sha256'], sources[b].get('archive_member')):
+                            if not _same_capture(sources[a], sources[b]):
                                 part['reference_windows'] = part['observed_windows']
                     if any(side['recording_gaps_ns'] for side in decision['fragment_coverage'].values()):
                         # A recording gap splits source availability, not the execution.
@@ -440,9 +452,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                         continue
                     decision['fragment_comparisons'] = [part for part, _, _ in fragments]
                     pending.extend((part, a, b, True) for part, a, b in fragments
-                                   if not sources[a].get('sha256') or (
-                                       sources[a]['sha256'], sources[a].get('archive_member')) != (
-                                       sources[b].get('sha256'), sources[b].get('archive_member')))
+                                   if not _same_capture(sources[a], sources[b]))
             else:
                 decision['reason'] = 'operation_trace_coverage'
             continue
@@ -507,10 +517,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         if comparison.get('schema') == 'native-operation-behavior-comparison/1':
             decision['behavior'] = comparison
             decision['event_scope_complete'] = capture_bounds == operation_bounds
-            lost_trace = (any(decision['coverage_gaps'].get(sources[sid]['side'], {}).get(sid)=='trace_loss_observed'
-                              for sid in (a, b))
-                          or any((capture['trace_integrity'] or {}).get('status') == 'loss_observed'
-                                 for capture in comparison['captures']))
+            lost_trace = _pair_has_trace_loss(decision, a, b)
             if lost_trace:
                 decision.pop('reference_windows', None)
             compatible = []
@@ -602,7 +609,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
     return result
 
 
-def resolve_operation_reference(plan, identity, focal, stage, execution_id):
+def resolve_operation_reference(plan, identity, focal, stage, execution_id, *, allow_baseline_search=False):
     """Bind saved operation references and fallback windows without promoting a match."""
     sid = focal['source_id']
     first, last = focal['start_ns'], focal['end_ns']
@@ -647,6 +654,12 @@ def resolve_operation_reference(plan, identity, focal, stage, execution_id):
         if relative_start <= first-bounds[sid][0] < last-bounds[sid][0] <= relative_end:
             scope = dict(operation, windows={source:(lo+relative_start,lo+relative_end)
                                              for source,(lo,_) in bounds.items()})
+            level = 'operation_window'
+        elif allow_baseline_search:
+            lo, hi = operation['windows'][sid]
+            search = dict(operation['windows'])
+            search[sid] = (max(lo, first-PADDING_NS), min(hi, last+PADDING_NS))
+            scope = dict(operation, windows=search)
             level = 'operation_window'
         else:
             scope = dict(operation,windows={sid:operation['windows'][sid]})
@@ -840,6 +853,17 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
                 continue
             observed = execution.get('observed_windows', {})
             paired = execution.get('paired_sources', {})
+            fragments = defaultdict(list)
+            for part in (*execution.get('fragment_comparisons', ()), *execution.get('fragment_reference_ranges', ())):
+                bounds = part.get('reference_windows') or part.get('observed_windows')
+                if not bounds:
+                    continue
+                sides = {plan.sources[source]['side']: source for source in bounds}
+                target, baseline = sides['target'], sides['baseline']
+                if (not _same_capture(plan.sources[target], plan.sources[baseline])
+                        and not _pair_has_trace_loss(part, target, baseline)
+                        and not _pair_has_trace_loss(execution, target, baseline)):
+                    fragments[target].append((bounds[target], baseline, bounds[baseline]))
             mismatches = defaultdict(list)
             for part in (execution, *execution.get('fragment_comparisons', ())):
                 if part.get('reason') == 'application_mismatch':
@@ -849,7 +873,8 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
                     for sid, bounds in (gap.get('application_mismatch') or {}).get('windows', {}).items():
                         mismatches[sid].append(bounds)
             for identity in (execution.get('frame_refs') or {}).get('target', ()):
-                if identity in scoped.candidates or identity in scoped.operation_search or identity not in plan.rows:
+                if (identity in scoped.candidates or identity in scoped.operation_search
+                        or identity in scoped.operation_reference_search or identity not in plan.rows):
                     continue
                 frame = plan.rows[identity]
                 sid = frame['source_id']
@@ -870,26 +895,41 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
                 lo = max(span[0],frame['start_ns']-PADDING_NS)
                 hi = min(span[1],frame['end_ns']+PADDING_NS)
                 windows = {sid:(lo,hi)}
+                searches = scoped.operation_search
                 baseline = paired.get('baseline')
                 if (not mismatch and execution.get('reason') != 'identical_capture'
                         and paired.get('target')==sid and baseline in observed):
                     operation_windows = execution['operation_windows']
                     offset = operation_windows[baseline][0]-operation_windows[sid][0]
                     first,last = observed[baseline]
-                    base_lo,base_hi = max(first,lo+offset),min(last,hi+offset)
-                    if base_lo<base_hi:
-                        windows[baseline] = (base_lo,base_hi)
+                    if (first <= frame['start_ns']+offset < frame['end_ns']+offset <= last
+                            or _pair_has_trace_loss(execution, sid, baseline)):
+                        base_lo, base_hi = max(first,lo+offset), min(last,hi+offset)
+                        if base_lo < base_hi:
+                            windows[baseline] = (base_lo, base_hi)
+                    else:
+                        # Operation progress can differ even when both captures are complete.
+                        windows[baseline] = (first, last)
+                        searches = scoped.operation_reference_search
+                elif not paired and not mismatch:
+                    covered = [(bounds, base, base_bounds) for bounds, base, base_bounds in fragments[sid]
+                               if bounds[0] <= frame['start_ns'] < frame['end_ns'] <= bounds[1]]
+                    if len(covered) == 1:
+                        bounds, baseline, base_bounds = covered[0]
+                        windows = {sid:(max(lo,bounds[0]),min(hi,bounds[1])), baseline:base_bounds}
+                        searches = scoped.operation_reference_search
                 if any(lo < end and start < hi for source, (lo, hi) in windows.items()
                        for start, end in mismatches[source]):
                     if not operation_comparable:
                         continue
                     windows = {sid: (lo, hi)}
-                scoped.operation_search[identity] = windows
+                    searches = scoped.operation_search
+                searches[identity] = windows
         for identity, frame in getattr(scoped,'reference_frames',{}).items():
-            if identity in scoped.rows or identity in scoped.operation_search:
+            if identity in scoped.rows or identity in scoped.operation_search or identity in scoped.operation_reference_search:
                 continue
             execution = scoped.sources[frame['source_id']]['test_case_execution_id']
-            scope, _, _ = resolve_operation_reference(scoped, identity, frame, None, execution)
+            scope, _, _ = resolve_operation_reference(scoped, identity, frame, None, execution, allow_baseline_search=True)
             if scope is not None:
                 scoped.operation_reference_search[identity] = scope['windows']
         for identity, windows in (scoped.operation_search | scoped.operation_reference_search).items():

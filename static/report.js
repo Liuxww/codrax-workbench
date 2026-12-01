@@ -387,7 +387,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         return '<li data-operation-priority="P'+(index+1)+'"><p><strong>P'+(index+1)+'</strong> <span data-operation-finding>'+
           esc(text)+'</span></p>'+evidenceTable+'</li>';
       });
-      return '<section><h2>总结</h2>'+totals+overview+
+      return '<section><h2>总结</h2>'+totals+(revision?.application_review_html||'')+overview+
         (lockItems||items.length?'<ol style="list-style:none;padding:0">'+lockItems+items.join('')+'</ol>':'')+'</section>';
     }
     function withOperationEvidence(html,evidence,includeSummary=true){

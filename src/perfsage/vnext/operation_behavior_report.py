@@ -224,20 +224,52 @@ async def review_application_name(operation, executions, settings, check):
     return dict(application=expected, cue=match.group(0), executions=reviews) if reviews else None
 
 
-def _application_review_item(execution, application, cue, stage=''):
-    side = dict(_SIDES)[execution['side']]
-    position = _POSITION[execution['position']]
+def _application_review_item(mismatch, scope=None, *, occurrence=None, stage=None, windows=None, paired_sources=None):
+    sides = dict(_SIDES)
+    side = sides[mismatch['side']]
+    position = _POSITION[mismatch['position']] if mismatch['position'] != 'whole' or scope is None else ''
+    if windows and not stage:
+        source_labels = {source: sides[key] + ' ' for key, source in (paired_sources or {}).items()}
+        stage = ' / '.join(f'{source_labels.get(source, "")}{escape(source)} [{lo}, {hi}) ns'
+                           for source, (lo, hi) in windows.items())
     if stage:
-        position += f'（{stage}）'
-    return (f'<li data-conclusion-kind="application-mismatch">执行 <code>{escape(execution["execution_id"])}</code>，'
-            f'从名称推断的待测应用为 {escape(application)}（线索「{escape(cue)}」）。'
-            f'{position}，{side}实际运行 {escape(execution["actual"])}，'
-            f'<strong>{side}疑似跑错应用</strong>。</li>')
+        position = f'{position}（{stage}）' if position else stage
+    execution = f'执行 <code>{escape(mismatch["execution_id"])}</code>'
+    if occurrence is not None:
+        execution += f' · 第 {escape(str(occurrence))} 次同名操作'
+    location = f'，{position}' if position else ''
+    exclusion = (f'{scope}不参与 codrax agent 双帧对比调查。' if scope
+                 else '这条应用核对记录未注明是否因此跳过双帧对比调查。')
+    return (f'<li data-conclusion-kind="application-mismatch"><strong>{side}疑似跑错应用</strong>。'
+            f'{execution}{location}，从名称推断的待测应用为 {escape(mismatch["application"])}'
+            f'（线索「{escape(mismatch["cue"])}」），{side}实际运行 {escape(mismatch["actual"])}。'
+            f'{exclusion}</li>')
+
+
+def application_mismatch_notes(executions):
+    notes = []
+    for execution in executions:
+        for part in (execution, *execution.get('fragment_comparisons', ())):
+            occurrence = part.get('occurrence', execution.get('occurrence'))
+            paired = part.get('paired_sources')
+            if mismatch := part.get('application_mismatch'):
+                fragment = part is not execution
+                notes.append(_application_review_item(mismatch, '该录制片段' if fragment else '本次操作',
+                    occurrence=occurrence, windows=part.get('observed_windows') if fragment else None,
+                    paired_sources=paired))
+                continue
+            for gap in (part.get('behavior') or {}).get('event_differences', ()):
+                if mismatch := gap.get('application_mismatch'):
+                    stage = stage_interval_label(dict(start=gap.get('previous'), end=gap.get('next')))
+                    notes.append(_application_review_item(mismatch, '涉及该时段的帧', occurrence=occurrence,
+                        stage=stage, windows=mismatch.get('windows'), paired_sources=paired))
+    return notes
 
 
 def render_application_review(review):
-    return '<ul>' + ''.join(_application_review_item(item, review['application'], review['cue'])
-                            for item in review['executions']) + '</ul>'
+    return '<ul>' + ''.join(_application_review_item(
+        dict(item, application=review['application'], cue=review['cue']), occurrence=item.get('occurrence'))
+        for item in review['executions']) + '</ul>'
 
 
 def append_application_review(summary, review):
@@ -308,10 +340,10 @@ def _application_comparisons(executions):
 
 
 def render_behavior(executions, *, application_checks=None, comparison_details=None):
-    notes = []
+    executions = list(executions)
+    notes = application_mismatch_notes(executions)
     differences = defaultdict(Counter)
     different_apps = defaultdict(set)
-    executions = list(executions)
     for scope in _application_comparisons(executions):
         execution = escape(scope['execution'] or '')
         if scope['occurrence'] is not None:
@@ -358,8 +390,6 @@ def render_behavior(executions, *, application_checks=None, comparison_details=N
                 suffix = '，'+'、'.join(qualification) if qualification else ''
                 checks.append(f'<li>{prefix}{detail}{suffix}。</li>')
     for item in (part for execution in executions for part in (execution, *execution.get('fragment_comparisons', ()))):
-        if mismatch := item.get('application_mismatch'):
-            notes.append(_application_review_item(mismatch, mismatch['application'], mismatch['cue']))
         behavior = item.get('behavior')
         if not behavior or item.get('reason') == 'application_mismatch':
             continue
@@ -384,13 +414,9 @@ def render_behavior(executions, *, application_checks=None, comparison_details=N
                                               '现有事件显示名不足以区分对应实例。</li>')
         stage_app_difference = has_stage_application_difference(behavior)
         for gap in behavior['event_differences']:
-            stage = stage_interval_label(dict(start=gap.get('previous'), end=gap.get('next')))
-            if mismatch := gap.get('application_mismatch'):
-                if not stage:
-                    stage = ' / '.join(f'{escape(source)} [{lo}, {hi}) ns'
-                                       for source, (lo, hi) in mismatch['windows'].items())
-                notes.append(_application_review_item(mismatch, mismatch['application'], mismatch['cue'], stage))
+            if gap.get('application_mismatch'):
                 continue
+            stage = stage_interval_label(dict(start=gap.get('previous'), end=gap.get('next')))
             position = _POSITION[gap['position']]
             if stage:
                 position += f'（{stage}）'

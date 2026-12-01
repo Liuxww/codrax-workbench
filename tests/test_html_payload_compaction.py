@@ -81,6 +81,68 @@ def test_inline_export_prunes_unused_inputs_without_evidence():
     assert data==before
 
 
+@pytest.mark.parametrize('with_overview', [False, True])
+@pytest.mark.parametrize('saved_warning', [
+    '',
+    '<ul><li data-conclusion-kind="application-mismatch">基线疑似跑错应用。</li></ul>',
+    '<ol><li><div data-summary-evidence="f1" data-conclusion-kind="application-mismatch">'
+    '基线疑似跑错应用。</div></li></ol>',
+], ids=['omitted', 'legacy-list', 'legacy-edited'])
+def test_report_exports_saved_application_mismatch_in_visible_summary(tmp_path, with_overview, saved_warning):
+    data = json.loads((ROOT/'sample_report_data.json').read_text(encoding='utf-8'))
+    data['report_layout'] = {'has_baseline': True}
+    mismatch = dict(execution_id='run-wrong', position='whole', side='baseline',
+                    application='com.whatsapp', cue='WhatsApp', actual='com.xingin.xhs')
+    evidence = dict(
+        summary_html=f'<section><h2>操作总结</h2><p>原有统计。</p>{saved_warning}</section>',
+        execution_flow={'executions': [
+            dict(execution_id='run-wrong', reason='application_mismatch', application_mismatch=mismatch),
+            dict(execution_id='run-ok', status='comparable'),
+        ]},
+    )
+    if with_overview:
+        evidence['operation_summary'] = dict(overview={'text': '其他执行的丢帧增加。'}, items=[])
+    data['overview']['operation_comparison'] = {'rows': [
+        {'operation_statistics': {'html': '<p>统计</p>'}, 'operation_evidence': evidence}
+    ]}
+    before = deepcopy(data)
+    for _ in range(2):
+        exported = ''.join(ReportRenderer().chunks(data, scratch_dir=tmp_path))
+        payload = json.loads(re.search(r'const REPORT_DATA = (.*?);</script>', exported, re.S)[1])
+        published = payload['overview']['operation_comparison']['rows'][0]['operation_evidence']
+        if with_overview:
+            summary = published['operation_summary']
+            assert summary['overview']['text'] == '其他执行的丢帧增加。'
+            warning = summary['application_review_html']
+        else:
+            warning = published['summary_html']
+            assert '原有统计。' in warning
+        assert warning.count('基线疑似跑错应用') == 1
+        assert 'run-wrong' in warning and 'run-ok' not in warning
+        assert 'com.whatsapp' in warning and 'com.xingin.xhs' in warning
+        assert '本次操作不参与 codrax agent 双帧对比调查' in warning
+        assert data == before
+
+
+def test_legacy_name_review_does_not_claim_a_saved_pair_was_excluded():
+    from perfsage.reporting import _project_codrax_reports
+
+    original = ('<li>执行 <code>run</code>，从名称推断的待测应用为 expected（线索「微信」）。'
+                '操作窗口，基线实际运行 other，<strong>基线疑似跑错应用</strong>。</li>')
+    evidence = dict(summary_html='<ul>' + original + '</ul>', application_name_inference=dict(
+        application='expected', cue='微信', executions=[dict(execution_id='run', position='whole',
+                                                         side='baseline', actual='other')]))
+    rows = [dict(operation_evidence=evidence),
+            dict(operation_evidence=dict(evidence, operation_summary=dict(overview=dict(text='旧总结'), items=[])))]
+    projected = _project_codrax_reports(dict(operation_comparison=dict(rows=rows)), True, None)
+    plain, revised = projected['operation_comparison']['rows']
+    for html in (plain['operation_evidence']['summary_html'],
+                 revised['operation_evidence']['operation_summary']['application_review_html']):
+        assert html.count('基线疑似跑错应用') == 1
+        assert 'other' in html and '不参与' not in html
+        assert '未注明是否因此跳过双帧对比调查' in html
+
+
 def test_codrax_answer_is_shared_outside_the_initial_payload(tmp_path):
     data=json.loads((ROOT/'sample_report_data.json').read_text(encoding='utf-8'))
     data['report_layout']={'has_baseline':True}

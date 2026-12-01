@@ -37,6 +37,10 @@ _CODRAX_RUNTIME_ATTACHMENTS=tuple(
 _CODRAX_RUNTIME_MARKDOWN=re.compile(
     r'^##[ \t]+(?:运行时附件|Runtime Attachments)[ \t]*\r?\n(?:[ \t]*\r?\n)*'
     r'(?:^[ \t]*\|[^\r\n]*(?:\r?\n|$))+',re.I|re.M)
+# Saved summaries use list items, or divs after editing. Early name reviews had no marker.
+_APPLICATION_REVIEW_FACT = re.compile(
+    r'<(li|div)\b[^>]*\bdata-conclusion-kind="application-mismatch"[^>]*>.*?</\1>'
+    r'|<li>执行 <code>[^<]*</code>，从名称推断的待测应用为 [^<]*<strong>(?:目标|基线)疑似跑错应用</strong>。</li>', re.S)
 
 
 def _without_codrax_appendices(document):
@@ -49,6 +53,32 @@ def _without_codrax_appendices(document):
     return document
 
 
+def _project_operation_review(evidence):
+    from .vnext.operation_behavior_report import application_mismatch_notes, render_application_review
+
+    executions = (evidence.get('execution_flow') or {}).get('executions', ())
+    notes = application_mismatch_notes(executions)
+    if notes:
+        notice = '<ul>' + ''.join(notes) + '</ul>'
+    elif review := evidence.get('application_name_inference'):
+        notice = render_application_review(review)
+    else:
+        return evidence
+
+    revision = evidence.get('operation_summary') or {}
+    if revision.get('overview'):
+        return dict(evidence, operation_summary=dict(revision, application_review_html=notice))
+
+    # Only the first part is the host's summary. Preserve any investigation appendix.
+    summary = evidence.get('summary_html') or ''
+    parts = re.split(r'(<!-- (?:codrax|single-version)-investigation-summary -->)', summary, maxsplit=1)
+    body = _APPLICATION_REVIEW_FACT.sub('', parts[0])
+    body = re.sub(r'<li(?: class="summary-synthesis" data-summary-topic="operation-behavior")?>\s*</li>', '', body)
+    before, title, after = body.partition('<h2>操作总结</h2>')
+    parts[0] = before + title + notice + after if title else notice + body
+    return dict(evidence, summary_html=''.join(parts))
+
+
 def _project_codrax_reports(overview, has_baseline, pack_answer):
     projected=dict(overview)
     if (summary:=overview.get('agent_version_summary')) and summary.get('html'):
@@ -59,14 +89,19 @@ def _project_codrax_reports(overview, has_baseline, pack_answer):
             continue
         rows=[]
         for row in section[rows_key]:
-            evidence=row.get('operation_evidence') or {}
+            original_evidence=row.get('operation_evidence') or {}
+            evidence=original_evidence
+            if has_baseline and group=='operation_comparison' and evidence:
+                evidence=_project_operation_review(evidence)
             revision=evidence.get('operation_summary') or {}
             if published:=revision.get('overview'):
                 from .vnext.operation_summary_evidence import summary_wording
 
                 revision=dict(revision,overview=dict(published,text=summary_wording(published['text'])),
                               items=[dict(item,text=summary_wording(item['text'])) for item in revision['items']])
-                row=dict(row,operation_evidence=dict(evidence,operation_summary=revision))
+                evidence=dict(evidence,operation_summary=revision)
+            if evidence is not original_evidence:
+                row=dict(row,operation_evidence=evidence)
             if analysis:=row.get('agent_analysis'):
                 analysis=dict(analysis)
                 frames=analysis.get('frame_comparisons') or []

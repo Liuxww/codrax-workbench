@@ -276,7 +276,7 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
     if operation_investigation:
         strategy['operation_evidence']=OPERATION_EVIDENCE_VERSION
     if focused:
-        strategy['focused_investigation']='operation-focus/3'
+        strategy['focused_investigation']='operation-focus/4'
     if framewise and flow is not None:
         strategy['execution_flow']=dict(basis=flow.get('basis','operation_events/1'),windows=flow['windows'])
         reference_windows=[(item['execution_id'],item.get('occurrence'),item['reference_windows'])
