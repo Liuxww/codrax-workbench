@@ -66,6 +66,20 @@ assert(!sameFormat.answer.srcdoc.includes('深入调查'));
 assert(!sameFormat.answer.srcdoc.includes('应用与操作事件核对'));
 assert(sameFormat.answer.srcdoc.includes('执行对照明细')&&sameFormat.answer.srcdoc.includes('执行证据'));
 
+test('the application mismatch and the excluded comparison stay visible with either summary revision',()=>{
+ const notice='<ul><li data-conclusion-kind="application-mismatch"><strong>基线疑似跑错应用</strong>。'+
+  '执行 run-23 的该录制片段不参与 codrax agent 双帧对比调查。</li></ul>';
+ for(const phase of ['first','revised']){
+  const drawer=fixture([{...comparisonRows[0],operation_evidence:{summary_html:summaryList,
+   operation_summary:{phase,overview:{text:'其他执行中布局变慢。'},items:[],application_review_html:notice}}}]);
+  drawer.open(0);
+  const summary=drawer.answer.srcdoc.split('<h2>辅助统计与快速分析</h2>')[0];
+  assert(summary.includes(notice));
+  assert(summary.includes('其他执行中布局变慢。'));
+  assert.equal(summary.split('基线疑似跑错应用').length,2);
+ }
+});
+
 const samples=fixture([{...comparisonRows[0],operation_evidence:{summary_html:summaryList,
  operation_summary:{overview:{text:'总结正文'},items:[
   {text:'目标侧等待更长。',evidence_detail:'其中 VSync 23 等待 10 ms。'},

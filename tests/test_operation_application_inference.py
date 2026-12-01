@@ -102,7 +102,7 @@ def test_name_review_excludes_wrong_application_pairs(monkeypatch, case, cue, ex
     monkeypatch.setattr(summary_agent, 'infer_operation_application', infer)
     whole_gap = case == 'youTube_0030'
     differences = [dict(position='whole', actual_applications=dict(target=target, baseline=baseline))] if whole_gap else []
-    execution = dict(execution_id='shared', status='comparable', event_scope_complete=True,
+    execution = dict(execution_id='shared', occurrence=2, status='comparable', event_scope_complete=True,
         counts={'target': 2, 'baseline': 1}, comparable_counts={'target': 2, 'baseline': 1},
         windows={'target': (0, 100), 'baseline': (0, 100)}, reference_windows={'baseline': (0, 100)},
         behavior=dict(application_difference=not whole_gap, captures=list(_captures(target, baseline)),
@@ -118,6 +118,8 @@ def test_name_review_excludes_wrong_application_pairs(monkeypatch, case, cue, ex
     assert 'comparable_counts' not in execution and execution['counts'] == {'target': 2, 'baseline': 1}
     html = ''.join(render_behavior([execution]))
     assert 'data-conclusion-kind="application-mismatch"' in html
+    assert '第 2 次同名操作' in html
+    assert '本次操作不参与 codrax agent 双帧对比调查' in html
     assert '实际运行的应用不同' not in html
 
 
@@ -151,4 +153,32 @@ def test_name_review_preserves_a_mid_operation_application_difference(monkeypatc
     html = ''.join(render_behavior([item]))
     assert html.count('data-conclusion-kind="application-mismatch"') == 1
     assert 'target [10, 20) ns' in html and 'baseline [110, 120) ns' in html
+    assert '涉及该时段的帧不参与 codrax agent 双帧对比调查' in html
+    assert '本次操作不参与' not in html
     assert '实际运行的应用不同' not in html
+
+
+def test_fragment_application_warning_identifies_the_recorded_pair_and_wrong_side():
+    mismatch = dict(execution_id='run<1>', side='baseline', position='whole',
+                    application='com.tencent.mm', cue='微信', actual='unexpected<app>')
+    fragment = dict(execution_id='run<1>', reason='application_mismatch', application_mismatch=mismatch,
+                    observed_windows={'t<1>': (10, 30), 'b<1>': (110, 130)})
+    flow = [dict(execution_id='run<1>', occurrence=3, fragment_comparisons=[fragment])]
+    html = ''.join(render_behavior(flow))
+    assert '第 3 次同名操作' in html
+    assert '基线疑似跑错应用' in html and 'unexpected&lt;app&gt;' in html
+    assert 'run&lt;1&gt;' in html and 'com.tencent.mm' in html
+    assert 't&lt;1&gt; [10, 30) ns' in html and 'b&lt;1&gt; [110, 130) ns' in html
+    assert '该录制片段不参与 codrax agent 双帧对比调查' in html
+    assert '本次操作不参与' not in html
+
+
+def test_whole_recorded_gap_does_not_exclude_the_entire_operation():
+    mismatch = dict(execution_id='run', side='baseline', position='whole', application='com.tencent.mm',
+                    cue='微信', actual='other', windows={'baseline': (17, 38)})
+    gap = dict(position='whole', application_mismatch=mismatch)
+    execution = dict(execution_id='run', event_scope_complete=False, behavior=dict(
+        captures=[], application_difference=False, order_difference=False, event_differences=[gap]))
+    html = ''.join(render_behavior([execution]))
+    assert '涉及该时段的帧不参与 codrax agent 双帧对比调查' in html
+    assert 'baseline [17, 38) ns' in html and '本次操作不参与' not in html
