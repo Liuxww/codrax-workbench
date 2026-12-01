@@ -134,9 +134,12 @@ class ToolSession:
                         trace_asset=asset.get('source_supplement') or asset
                         request['trace']['path']=trace_asset['path']
                         request['trace']['binary']=trace_asset.get('format')=='openharmony_sys'
-                    endpoint=self.codrax['executables'][ordinal%len(self.codrax['executables'])]
-                    value=codrax_runner._execute(endpoint,folder/'codrax',request,
-                        float(self.codrax['timeout_seconds']),self.cancelled)
+                    endpoints=self.codrax['executables']
+                    index=ordinal%len(endpoints)
+                    ordered=endpoints[index:]+endpoints[:index]
+                    dispatch=dict(alternatives=ordered[1:]) if len(ordered)>1 else {}
+                    value=codrax_runner._execute(ordered[0],folder/'codrax',request,
+                        float(self.codrax['timeout_seconds']),self.cancelled,**dispatch)
                     reply=dict(observation_id=item['id'],status='succeeded',**value)
                 except codrax_runner.CodraxCancelled as exc:
                     raise native_unit.NativeUnitCancelled(str(exc)) from exc

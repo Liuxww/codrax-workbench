@@ -5351,6 +5351,10 @@ runtime_node_heartbeat 与调度 node／grant 分离：仅登记节点时显示 
 
 GET /api/workbench/v1/cluster/nodes 需要登录，参数 limit=1..100、after 最多 256 字符。响应不包含请求配置、对象引用、凭据或原始路径。控制台左侧独立集群监控页，按当前分页自动刷新，失败标示过期，不把旧遥测当新值。未接入明确 configured=false，不伪造本机计算节点或将 Agent 槽位混为节点。
 
+集群监控的 Agent 卡片通过 GET /api/workbench/v1/codrax/slots 读取 `dispatch_enabled`。已配置且启用的槽位可通过 PUT /api/workbench/v1/codrax/slots/{slot_id}/dispatch 修改该状态，请求体包含布尔字段 `enabled`，沿用共享工作台的登录与 CSRF 校验。开关按现有容量身份共享，同一可执行文件的别名默认同开同关。状态保存在工作台共享容量目录，供控制台和使用该目录的工作进程读取。
+
+关闭只阻止新的槽位准入，已获准的调用继续执行。池式分发继续选择可用 Agent，所有候选关闭时按既有取消和等待预算处理。打开后，现有等待方在下一次容量探测时即可使用空闲槽位。该运行控制共用于鸿蒙、卓易通和安卓的工作台调用。
+
 启动组合入口可通过服务进程环境变量 PERFSAGE_CLUSTER_MONITOR_DSN 接入同一 P4 PostgreSQL；只读连接默认三秒连接／语句超时，不在 Web 端初始化或迁移表，不输出 DSN 到浏览器。应使用仅能读取 runtime 节点／grant／unit 元数据的数据库账号。节点数据库初始化和 Worker 注册仍由 P4 部署完成；未安装驱动、表未部署或数据库不可达时返回通用 503，不泄露连接详情。本能力不代表生产任务调度已切换到集群。
 
 ## 正常剪枝不产生报告顶部提示（2026-10-15）

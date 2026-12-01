@@ -1,4 +1,4 @@
-"""Read-only configured endpoints and observed workbench process ownership."""
+"""Configured endpoints, dispatch control and observed workbench process ownership."""
 import hashlib
 import json
 import os
@@ -6,6 +6,9 @@ from pathlib import Path
 import shutil
 import time
 import math
+
+from ..codrax_capacity import endpoint_key,endpoint_dispatch_paused,set_endpoint_dispatch
+from .contracts import WorkbenchError
 
 
 def endpoint_progress(store, job, endpoint_id, now):
@@ -120,12 +123,11 @@ def invocation_bindings(store,job):
     return bindings
 
 
-def snapshot(store, probe=observe_processes, discover=None, installed_probe=observe_installed):
-    now=time.time()
+def _configured_slots(store, *, include_recent=False):
     with store.db() as db:
         profiles=db.execute('SELECT id,config FROM profiles ORDER BY id').fetchall()
         jobs=[dict(row) for row in db.execute("SELECT id,project_id,engine_run_id,request,status,pid,start_identity,cancel_requested FROM jobs WHERE kind='analysis' AND status IN ('running','stopping','recovery_required') ORDER BY created,id")]
-        recent_jobs=[dict(row) for row in db.execute("SELECT id,project_id,engine_run_id,request,status,pid,start_identity,updated FROM jobs WHERE kind='analysis' AND status IN ('completed','partial','failed','cancelled') AND engine_run_id IS NOT NULL ORDER BY updated DESC,id LIMIT 100")]
+        recent_jobs=[dict(row) for row in db.execute("SELECT id,project_id,engine_run_id,request,status,pid,start_identity,updated FROM jobs WHERE kind='analysis' AND status IN ('completed','partial','failed','cancelled') AND engine_run_id IS NOT NULL ORDER BY updated DESC,id LIMIT 100")] if include_recent else []
     slots={};job_slots={};configuration_complete=True
 
     def register(raw, source, existing_only=False):
@@ -146,11 +148,14 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
                 for argument in item.get('args',['--request','{request_prompt}']):
                     if '{' in argument:break
                     prefix.append(argument)
-                key=hashlib.sha256(json.dumps([name,path,cwd,prefix]).encode()).hexdigest()[:24]
+                dispatch_key=endpoint_key(dict(item,path=path))
+                identity=[name,path,cwd,prefix]
+                if item.get('capacity_key') is not None:identity.append(dispatch_key)
+                key=hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
                 if existing_only:
                     if enabled and key in slots:keys.append(key)
                     continue
-                slot=slots.setdefault(key,dict(id=key,name=name,enabled=False,path=path,cwd=cwd,prefix=prefix,profile_ids=[],job_ids=[],running_calls=0,uncertain=False))
+                slot=slots.setdefault(key,dict(id=key,name=name,enabled=False,path=path,cwd=cwd,prefix=prefix,profile_ids=[],job_ids=[],running_calls=0,uncertain=False,dispatch_key=dispatch_key))
                 slot['enabled'] |= enabled
                 if source is not None:slot['profile_ids'].append(source)
                 if enabled:keys.append(key)
@@ -161,6 +166,20 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
     for profile in profiles:register(profile['config'],profile['id'])
     for job in jobs:job_slots[job['id']]=register(job['request'],None)
     recent_slots={job['id']:register(job['request'],None,existing_only=True) for job in recent_jobs}
+    return slots,jobs,job_slots,recent_jobs,recent_slots,configuration_complete
+
+
+def change_dispatch(store, slot_id, enabled):
+    slots,*_=_configured_slots(store)
+    slot=slots.get(slot_id)
+    if not slot or not slot['enabled']:raise WorkbenchError('not_found',404)
+    set_endpoint_dispatch(store.root/'codrax-capacity',slot['dispatch_key'],enabled)
+    return dict(id=slot_id,dispatch_enabled=enabled)
+
+
+def snapshot(store, probe=observe_processes, discover=None, installed_probe=observe_installed):
+    now=time.time()
+    slots,jobs,job_slots,recent_jobs,recent_slots,configuration_complete=_configured_slots(store,include_recent=True)
     for job in jobs:
         keys=job_slots[job['id']]
         if not keys:continue
@@ -201,6 +220,8 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
     for slot in slots.values():
         status='busy' if slot['job_ids'] else 'unknown' if slot['uncertain'] else 'disabled' if not slot['enabled'] else 'unavailable' if not Path(slot['path']).is_file() else 'idle'
         result.append({key:slot[key] for key in ('id','name','enabled','profile_ids','job_ids')})
+        if slot['enabled']:
+            result[-1]['dispatch_enabled']=not endpoint_dispatch_paused(store.root/'codrax-capacity',slot['dispatch_key'])
         result[-1]['status']=status
         from ..codrax_runtime import ENDPOINT_CONCURRENCY
         result[-1]['running_calls']=slot['running_calls'] if not slot['uncertain'] else None

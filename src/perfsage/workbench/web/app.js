@@ -1122,7 +1122,7 @@ async function loadCodraxSlots(generation = state.generation,poll=false) {
     for(const slot of slots) {
       const status = slot.status === 'discovered' ? `已发现，未接入分析 · ${{running:'正在独立运行',idle:'当前无运行进程',unknown:'运行状态未知'}[slot.runtime_status] || '运行状态未知'}` : statuses[slot.status] || '占用状态未知';
       const visual = slot.status === 'discovered' ? (slot.runtime_status === 'running' ? 'busy' : slot.runtime_status === 'idle' ? 'idle' : 'unknown') : Object.hasOwnProperty.call(statuses,slot.status) ? slot.status : 'unknown';
-      const row = node('div',undefined,`slot-item slot-${visual}`); row.title = `${slot.name}：${status}`; row.tabIndex = 0; row.setAttribute('aria-label',row.title);
+      const row = node('div'); row.tabIndex = 0;
       const meter = node('span',undefined,'slot-meter'); meter.setAttribute('aria-hidden','true');
       meter.append(node('span',undefined,'slot-block'));
         row.append(node('strong',slot.name),meter);
@@ -1132,12 +1132,41 @@ async function loadCodraxSlots(generation = state.generation,poll=false) {
         face.append(node('span',undefined,'robot-smile')); head.append(face);
         const body = node('span',undefined,'robot-body'); body.append(node('span',undefined,'robot-core'));
         icon.append(head,body); row.append(icon);
-        row.append(node('p',{busy:'正在运行',idle:'空闲',unknown:'状态未知',disabled:'未启用',unavailable:'不可用'}[visual],'slot-state'));
+        const stateLabel = node('p',undefined,'slot-state');
+        row.append(stateLabel);
+        function renderState() {
+          const closed = slot.dispatch_enabled === false;
+          const display = closed && visual === 'idle' ? 'closed' : visual;
+          row.className = `slot-item slot-${display}${closed ? ' slot-dispatch-paused' : ''}`;
+          stateLabel.textContent = {busy:'正在运行',idle:'空闲',closed:'已关闭',unknown:'状态未知',disabled:'未启用',unavailable:'不可用'}[display];
+          row.title = `${slot.name}：${display === 'closed' ? '已关闭' : status}${closed && display !== 'closed' ? ' · 已停止接收新调查' : ''}`;
+          row.setAttribute('aria-label',row.title);
+        }
+        renderState();
         if(slot.concurrency_per_run) row.append(node('p',`运行调用 ${slot.running_calls ?? '未知'} · 每任务并发 ${slot.concurrency_per_run}`,'slot-count'));
         const performance = slot.performance;
         const rate = performance?.throughput_per_minute;
         row.append(node('p',speedLabel(rate)+(performance?.source === 'last_run' ? '（最近一次）' : ''),'slot-speed'));
         if(performance) row.append(node('p',`本轮完成 ${performance.successful} 次 · 失败 ${performance.failed} 次`,'slot-count'));
+      if(typeof slot.dispatch_enabled === 'boolean') {
+        const dispatchStatus=node('p',undefined,'slot-count');
+        const action=button('',async()=>{
+          const updated=await request('/codrax/slots/'+encodeURIComponent(slot.id)+'/dispatch',{
+            method:'PUT',body:{enabled:!slot.dispatch_enabled}
+          });
+          slot.dispatch_enabled=updated.dispatch_enabled;
+          renderState();
+          renderDispatch();
+          if(generation===state.generation) await loadCodraxSlots(generation);
+        });
+        function renderDispatch() {
+          dispatchStatus.textContent=slot.dispatch_enabled?'接收新调查':'已停止接收新调查';
+          action.textContent=slot.dispatch_enabled?'关闭':'打开';
+          action.setAttribute('aria-label',action.textContent+' '+slot.name+' 的调查分发');
+        }
+        renderDispatch();
+        row.append(dispatchStatus,action);
+      }
       for(const id of slot.job_ids || []) {const action = button('查看任务',()=>openAssistantJob(id));action.title = id;row.append(action);}
       $('codrax-slots').append(row);
     }

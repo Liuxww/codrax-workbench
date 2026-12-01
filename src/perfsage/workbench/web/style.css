@@ -29,6 +29,9 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 
 /* Stable instance details; border colors remain reserved for runtime status. */
 .codrax-icon{filter:hue-rotate(var(--robot-hue,0deg)) drop-shadow(0 8px 7px #32577b15)}
+.slot-closed{background:#f2f3f5;border-color:#9299a3}
+.slot-closed .slot-state{color:#48505b}
+.slot-dispatch-paused .codrax-icon{filter:grayscale(1);opacity:.6}
 .robot-color-0{--robot-hue:0deg}
 .robot-color-1{--robot-hue:55deg}
 .robot-color-2{--robot-hue:-55deg}

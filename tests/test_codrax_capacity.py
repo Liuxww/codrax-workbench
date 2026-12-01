@@ -15,6 +15,51 @@ def test_pool_capacity_uses_admission_identities(tmp_path):
     with pytest.raises(ValueError,match='positive integer'):endpoint_pool_capacity([a],0)
 
 
+def test_dispatch_pause_preserves_held_slot_and_resume_reaches_waiting_process(tmp_path,monkeypatch):
+    from perfsage.codrax_capacity import endpoint_key,endpoint_pool_slot,set_endpoint_dispatch
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path))
+    endpoint=dict(path='managed')
+    alternative=dict(path='alternative')
+    key=endpoint_key(endpoint)
+    with endpoint_slot(endpoint,1):
+        set_endpoint_dispatch(tmp_path,key,False)
+        with endpoint_pool_slot([endpoint,alternative],blocking=False) as selected:
+            assert selected==alternative
+        with endpoint_pool_slot([endpoint],blocking=False) as selected:
+            assert selected is None
+        with endpoint_slot(endpoint,2,blocking=False) as acquired:
+            assert acquired is False
+        code=("from perfsage.codrax_capacity import endpoint_pool_slot\n"
+              "print('waiting',flush=True)\n"
+              "with endpoint_pool_slot([dict(path='managed')], capacity=2): print('resumed',flush=True)")
+        with subprocess.Popen([sys.executable,'-c',code],stdout=subprocess.PIPE,stderr=subprocess.PIPE) as process:
+            try:
+                assert process.stdout.readline().strip()==b'waiting'
+                with pytest.raises(subprocess.TimeoutExpired):process.communicate(timeout=.4)
+                set_endpoint_dispatch(tmp_path,key,True)
+                stdout,stderr=process.communicate(timeout=60)
+                assert process.returncode==0,stderr
+                assert stdout.strip()==b'resumed'
+                with endpoint_slot(endpoint,1,blocking=False) as acquired:
+                    assert acquired is False
+            finally:
+                if process.poll() is None:process.kill();process.communicate()
+
+
+def test_native_tool_transport_uses_available_alternative(tmp_path,monkeypatch):
+    from perfsage.codrax_capacity import endpoint_key,set_endpoint_dispatch
+    from perfsage.vnext import codrax_runner
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path))
+    monkeypatch.setattr(codrax_runner,'_execute_owned',lambda endpoint,*args:endpoint['id'])
+    primary=dict(id='primary',path='primary')
+    alternate=dict(id='alternate',path='alternate')
+    key=endpoint_key(primary)
+    set_endpoint_dispatch(tmp_path,key,False)
+    assert codrax_runner._execute(primary,tmp_path,{},10,alternatives=[alternate])=='alternate'
+    set_endpoint_dispatch(tmp_path,key,True)
+    assert codrax_runner._execute(primary,tmp_path,{},10,alternatives=[alternate])=='primary'
+
+
 def test_summary_pool_uses_all_executables_one_each_beyond_five(tmp_path,monkeypatch):
     from contextlib import ExitStack
     from perfsage.codrax_capacity import endpoint_pool_slot

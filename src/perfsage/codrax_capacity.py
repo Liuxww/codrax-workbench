@@ -16,7 +16,7 @@ SUMMARY_ENDPOINT_CONCURRENCY=1
 def endpoint_pool_capacity(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY):
     """Count configured slots using the same physical identities as admission."""
     if type(capacity) is not int or capacity<1:raise ValueError('Codrax capacity must be a positive integer')
-    return len({_endpoint_key(endpoint) for endpoint in endpoints})*capacity
+    return len({endpoint_key(endpoint) for endpoint in endpoints})*capacity
 
 
 @contextmanager
@@ -32,7 +32,7 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
     root=Path(root);root.mkdir(parents=True,exist_ok=True)
     entries=[];seen=set();invalid=None
     for endpoint in endpoints:
-        try:key=_endpoint_key(endpoint)
+        try:key=endpoint_key(endpoint)
         except (OSError,ValueError,AttributeError) as error:
             if invalid is None:invalid=error
             continue
@@ -52,10 +52,13 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                 if not blocking and not admitted:
                     yield None
                     return
-                loads=[];failure=invalid
+                loads=[];failure=invalid;paused=False
                 for key,endpoint in entries:
                     _check_cancel(cancel_check)
                     try:
+                        if endpoint_dispatch_paused(root,key):
+                            paused=True
+                            continue
                         free=0;occupied=0
                         # A caller with a lower limit still observes shared slots.
                         for index in range(max(capacity,ENDPOINT_CONCURRENCY)):
@@ -67,7 +70,7 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                         loads.append((occupied,free,key,endpoint))
                     except (OSError,ValueError,AttributeError) as error:
                         if failure is None:failure=error
-                if not loads and failure is not None:raise failure
+                if not loads and not paused and failure is not None:raise failure
                 # Stable ties retain the caller's order; foreground dispatch
                 # supplies its existing rotation without overriding load.
                 for occupied,free,key,endpoint in sorted(loads,key=lambda item:item[0]):
@@ -75,7 +78,12 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                     _check_cancel(cancel_check)
                     for index in range(capacity):
                         held=_open_slot(root,key,index)
-                        if held is not None:chosen=endpoint;break
+                        if held is None:continue
+                        if endpoint_dispatch_paused(root,key):
+                            _release_slot(held);held=None
+                            break
+                        chosen=endpoint
+                        break
                     if held is not None:break
             if held is None:
                 if not blocking:
@@ -84,7 +92,7 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                 time.sleep(.1)
         _check_cancel(cancel_check)
         logging.getLogger(__name__).info('stage=codrax_pool_admission endpoint=%s observed_occupied=%d capacity=%d',
-            chosen.get('id') or _endpoint_key(chosen)[:12],occupied,capacity)
+            chosen.get('id') or endpoint_key(chosen)[:12],occupied,capacity)
         yield chosen
     finally:
         if held is not None:_release_slot(held)
@@ -96,10 +104,24 @@ def _check_cancel(cancel_check):
         raise CodraxCancelled('cancelled while waiting for Codrax capacity')
 
 
-def _endpoint_key(endpoint):
+def endpoint_key(endpoint):
     identity=endpoint.get('capacity_key')
     if identity is None:identity=os.path.normcase(os.path.abspath(endpoint['path']))
     return hashlib.sha256(identity.encode()).hexdigest()
+
+
+def endpoint_dispatch_paused(directory,key):
+    return (Path(directory)/(key+'.paused')).exists()
+
+
+def set_endpoint_dispatch(directory,key,enabled):
+    directory=Path(directory)
+    marker=directory/(key+'.paused')
+    if enabled:
+        marker.unlink(missing_ok=True)
+    else:
+        directory.mkdir(parents=True,exist_ok=True)
+        marker.touch()
 
 
 def _open_slot(directory,key,index):
@@ -141,14 +163,18 @@ def endpoint_slot(endpoint,capacity=2,cancel_check=None,*,directory=None,blockin
         yield None if blocking else True
         return
     directory=Path(root);directory.mkdir(parents=True,exist_ok=True)
-    key=_endpoint_key(endpoint)
+    key=endpoint_key(endpoint)
     held=None
     try:
         while held is None:
             _check_cancel(cancel_check)
-            for index in range(capacity):
-                held=_open_slot(directory,key,index)
-                if held is not None:break
+            if not endpoint_dispatch_paused(directory,key):
+                for index in range(capacity):
+                    held=_open_slot(directory,key,index)
+                    if held is None:continue
+                    if endpoint_dispatch_paused(directory,key):
+                        _release_slot(held);held=None
+                    break
             if held is None:
                 if not blocking:
                     yield False

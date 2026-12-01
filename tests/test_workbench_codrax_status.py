@@ -45,6 +45,37 @@ def test_monitor_counts_multiple_calls_for_one_job(tmp_path):
     assert slot['status']=='busy' and slot['concurrency_per_run']==2
 
 
+def test_dispatch_change_requires_csrf_and_preserves_active_job_status(tmp_path,monkeypatch):
+    from fastapi.testclient import TestClient
+    from perfsage.workbench.app import create_app
+    app=create_app(tmp_path,hosts=('testserver',),origins=('http://testserver',))
+    app.state.auth.create_user('operator','synthetic-password-1234')
+    path=tmp_path/'codrax';path.write_text('synthetic')
+    store=Store(tmp_path).initialize()
+    setup(store,{'id':'slot-1','path':str(path),'args':[]})
+    from perfsage.workbench import codrax_status
+    monitor=codrax_status.snapshot
+    processes=[dict(pid=1,executable=str(path),arguments=[str(path)],cwd=str(tmp_path))]
+    monkeypatch.setattr(codrax_status,'snapshot',lambda store:monitor(store,lambda job:(processes,True)))
+    with TestClient(app) as client:
+        base='/api/workbench/v1/codrax/slots'
+        headers={'Origin':'http://testserver'}
+        login=client.post('/api/workbench/v1/login',json=dict(username='operator',password='synthetic-password-1234'),headers=headers)
+        slot=client.get(base).json()['items'][0]
+        url=f"{base}/{slot['id']}/dispatch"
+        assert slot['dispatch_enabled'] is True
+        assert client.put(url,json={'enabled':False},headers=headers).status_code==403
+        headers['X-CSRF-Token']=login.json()['csrf']
+        assert client.put(url,json={'enabled':'false'},headers=headers).status_code==400
+        assert client.put(f'{base}/unknown/dispatch',json={'enabled':False},headers=headers).status_code==404
+        assert client.put(url,json={'enabled':False},headers=headers).json()['dispatch_enabled'] is False
+        slot=client.get(base).json()['items'][0]
+        assert slot['dispatch_enabled'] is False
+        assert slot['status']=='busy' and slot['running_calls']==1
+        assert client.put(url,json={'enabled':True},headers=headers).json()['dispatch_enabled'] is True
+        assert client.get(base).json()['items'][0]['dispatch_enabled'] is True
+
+
 def test_actual_tool_required_and_stop_request_does_not_release(tmp_path):
     store=Store(tmp_path).initialize();path=tmp_path/'codrax';path.write_text('synthetic')
     setup(store,{'id':'slot-1','path':str(path),'args':[]})

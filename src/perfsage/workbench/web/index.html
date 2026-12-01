@@ -50,7 +50,7 @@
           <p class="muted">Worker 为调度额度占用，不等同于 CPU 使用率。网络收发为整机实测吞吐，包含该机器其他流量；失联节点仍可能保留资源，不能当作空闲。</p>
           <div id="cluster-nodes" class="cluster-nodes"></div>
           <div class="row"><button id="cluster-prev" type="button" disabled>上一页</button><button id="cluster-next" type="button" disabled>下一页</button></div>
-          <h2>Agent 状态</h2><p id="codrax-summary" role="status">正在读取槽位状态…</p><p class="speed-help">分析速度为实际调用统计；没有实测数据时显示未采集。最近一次调用速度不作为当前集群吞吐量。</p><div id="codrax-slots" class="slot-grid"></div>
+          <h2>Agent 状态</h2><p id="codrax-summary" role="status">正在读取槽位状态…</p><p class="speed-help">关闭后，已分发的调查继续执行。打开后，进行中的分析任务可以继续向该 Agent 分发待执行的调查。</p><p class="speed-help">分析速度为实际调用统计；没有实测数据时显示未采集。最近一次调用速度不作为当前集群吞吐量。</p><div id="codrax-slots" class="slot-grid"></div>
         </section>
         <section id="tab-datasets" hidden>
           <div class="panel">

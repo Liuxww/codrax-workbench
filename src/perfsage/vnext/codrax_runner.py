@@ -519,9 +519,12 @@ def _prompt(request,*,attached_preanalysis=False):
     return prompt
 
 
-def _execute(endpoint,task_dir,request,timeout,cancel_check=None):
-    from ..codrax_capacity import endpoint_slot
+def _execute(endpoint,task_dir,request,timeout,cancel_check=None,*,alternatives=()):
+    from ..codrax_capacity import endpoint_pool_slot,endpoint_slot
     from ..codrax_runtime import ENDPOINT_CONCURRENCY
+    if alternatives and os.environ.get('PERFSAGE_CODRAX_CAPACITY_DIR'):
+        with endpoint_pool_slot((endpoint,*alternatives),ENDPOINT_CONCURRENCY,cancel_check) as selected:
+            return _execute_owned(selected,task_dir,request,timeout,cancel_check)
     with endpoint_slot(endpoint,ENDPOINT_CONCURRENCY,cancel_check):
         return _execute_owned(endpoint,task_dir,request,timeout,cancel_check)
 

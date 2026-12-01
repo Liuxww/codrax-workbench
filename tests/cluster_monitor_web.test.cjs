@@ -8,9 +8,17 @@ const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,new Element());retur
 let response={configured:false,items:[]};const paths=[];
 const context=vm.createContext({console,Date,Number,Map,Set,Math,encodeURIComponent,state:{generation:0},stageLabels:{},$,
   node:(tag,text,cls)=>Object.assign(new Element(tag),{textContent:text,className:cls}),
-  request:async path=>{paths.push(path);return response;}});
+  button:(text,action)=>Object.assign(new Element('button'),{textContent:text,action}),
+  request:async (path,options)=>{
+    paths.push(path);
+    if(options?.method==='PUT'){
+      response.items[0].dispatch_enabled=options.body.enabled;
+      return {dispatch_enabled:options.body.enabled};
+    }
+    return response;
+  }});
 const source=fs.readFileSync('src/perfsage/workbench/web/app.js','utf8');
-vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf('async function loadCodraxSlots')),context);
+vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf('function updateAssistantScrollButton')),context);
 (async()=>{
   await vm.runInContext('loadClusterNodes()',context);
   assert.match($('cluster-status').textContent,/尚未接入/);
@@ -34,5 +42,31 @@ vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf
   const html=fs.readFileSync('src/perfsage/workbench/web/index.html','utf8');
   assert.equal((html.match(/data-tab="cluster"/g)||[]).length,1);assert.doesNotMatch(html,/data-tab="codrax"/);
   assert.match(html.slice(html.indexOf('id="tab-cluster"'),html.indexOf('id="tab-datasets"')),/id="codrax-slots"/);
+  response={configuration_complete:true,checked_at:100,items:[
+    {id:'slot 1',name:'codrax 1',status:'busy',running_calls:1,dispatch_enabled:true},
+    {id:'slot 2',name:'codrax 2',status:'idle',running_calls:0,dispatch_enabled:false},
+    {id:'discovered',name:'discovered',status:'discovered'}]};
+  const slotRows=()=> $('codrax-slots').children;
+  const dispatchButton=()=>slotRows()[0].children.find(child=>child.tag==='button');
+  await vm.runInContext('loadCodraxSlots()',context);
+  assert.equal(dispatchButton().textContent,'关闭');
+  assert.equal(slotRows()[1].className,'slot-item slot-closed slot-dispatch-paused');
+  assert.match(texts(slotRows()[1]).join(' '),/已关闭.*打开/);
+  assert.equal(slotRows()[2].children.some(child=>child.tag==='button'),false);
+  await dispatchButton().action();
+  assert.equal(dispatchButton().textContent,'打开');
+  assert.equal(slotRows()[0].className,'slot-item slot-busy slot-dispatch-paused');
+  assert.match(texts(slotRows()[0]).join(' '),/正在运行.*已停止接收新调查/);
+  assert.ok(paths.includes('/codrax/slots/slot%201/dispatch'));
+  await dispatchButton().action();
+  assert.equal(dispatchButton().textContent,'关闭');
+  assert.equal(slotRows()[0].className,'slot-item slot-busy');
+  response.items[0].status='idle';
+  await vm.runInContext('loadCodraxSlots()',context);
+  await dispatchButton().action();
+  assert.equal(slotRows()[0].className,'slot-item slot-closed slot-dispatch-paused');
+  assert.match(texts(slotRows()[0]).join(' '),/已关闭/);
+  await dispatchButton().action();
+  assert.equal(slotRows()[0].className,'slot-item slot-idle');
   console.log('cluster monitor UI behavior passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

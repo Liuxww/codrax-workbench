@@ -356,6 +356,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         from .codrax_status import snapshot
         return snapshot(store)
 
+    @app.put(API+'/codrax/slots/{slot_id}/dispatch')
+    async def codrax_slot_dispatch(slot_id:str,request:Request):
+        user(request,True)
+        value=await body(request,('enabled',),('enabled',))
+        if type(value['enabled']) is not bool:raise WorkbenchError('invalid_request',400,'Agent 分发状态必须为布尔值。')
+        from .codrax_status import change_dispatch
+        return await run_in_threadpool(change_dispatch,store,slot_id,value['enabled'])
+
     @app.get(API+'/cluster/nodes')
     def cluster_nodes(request:Request,after:str='',limit:int=50):
         user(request)
