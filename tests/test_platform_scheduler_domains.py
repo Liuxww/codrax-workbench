@@ -38,6 +38,7 @@ def test_natural_language_cross_platform_draft_order():
     ('sys', ('harmony',), {'com.harmony.app': 'harmony'}),
     ('sys', ('guest', 'harmony'), {'com.guest.app': 'guest', 'com.harmony.app': 'harmony'}),
     ('text', ('guest', 'harmony'), {'com.guest.app': 'guest', 'com.harmony.app': 'harmony'}),
+    ('text', ('sceneboard',), {'ohos.sceneboard': 'harmony'}),
     ('text', ('guest',), {'com.guest.app': 'unknown'}),
     ('hitrace', ('guest',), {'com.guest.app': 'guest'}),
     ('android', ('guest',), {'com.guest.app': 'aosp'}),
@@ -48,10 +49,11 @@ def test_native_auto_application_platform(tmp_path, capture_kind, applications, 
     from test_native_parallel_1_sources_scopes import _config, _source
     from test_sys_native_facts import capture
 
-    names = {100: 'com.guest.app', 200: 'com.harmony.app'}
+    names = {100: 'com.guest.app', 200: 'com.harmony.app', 300: 'ohos.sceneboard'}
     markers = {
         'guest': (100, 'Choreographer#doFrame 1'),
         'harmony': (200, 'H:ReceiveVsync name:WM_Window vsyncId:2'),
+        'sceneboard': (300, 'H:ReceiveVsync name:WM_Window vsyncId:3'),
     }
     events = []
     for offset, application in enumerate(applications):
@@ -84,6 +86,11 @@ def test_native_auto_application_platform(tmp_path, capture_kind, applications, 
     actual = {row['scope']['application']: row['scope']['application_environment']
               for row in result['analysis']['findings'] if row.get('metric_kind') == 'jank'}
     assert actual == expected
+    if applications == ('sceneboard',):
+        assert result['analysis']['sources'][0]['application_platform_detection']['selected'] == 'harmony'
+    assert {row['scope']['application']:row['scope']['report_platform']
+            for row in result['analysis']['findings'] if row.get('metric_kind')=='jank'} == {
+        app:'harmony' if environment=='harmony' else 'guest' for app,environment in expected.items()}
     if capture_kind == 'hitrace':
         request.update(frame_fact_window_ms=200)
         windowed = native_unit.execute(request)['analysis']
@@ -119,8 +126,94 @@ def test_native_auto_application_platform(tmp_path, capture_kind, applications, 
         published = window_tasks.execute_window_task(workspace, task['run_id'], execution_workers=1)
         assert published['status'] == 'completed'
         report = Path(published['artifacts']['report.html']).read_text(encoding='utf-8')
-        assert '卓易通应用 · com.guest.app' in report
-        assert '鸿蒙应用 · com.harmony.app' in report
+        import json
+        import re
+        payloads={key:json.loads(payload) for key,payload in re.findall(
+            r'<template data-platform-report="([^"]+)">.*?<script type="application/json" data-platform-payload>(.*?)</script>',
+            report,re.S)}
+        assert set(payloads)=={'harmony','guest'}
+        for key,app in [('guest','com.guest.app'),('harmony','com.harmony.app')]:
+            data=payloads[key]
+            assert data['overview']['version_comparison']['target_frame_count']==1
+            assert [row['app_name'] for row in data['overview']['application_distribution']]==[app]
+            assert [card['app_name'] for card in data['frame']['items']]==[app]
+        assert report.count('class="brand-mark"')==1
+
+
+@pytest.mark.parametrize('mode', ['frame_duration', 'jank_event_sync', 'frame_interval'])
+def test_auto_keeps_sceneboard_and_render_service_frames(tmp_path, mode):
+    from collections import Counter
+    from perfsage import native_unit
+    from perfsage.vnext.native_execution import _request
+    from test_native_parallel_1_sources_scopes import _config, _source
+    from test_sys_native_facts import capture
+
+    names = {100:'com.example.app', 101:'android.anim', 102:'ll.splashscreen', 103:'Animator-Render',
+             200:'render_service', 300:'ohos.sceneboard', 400:'system_server', 401:'looks.like.app',
+             500:'shell_assistant',600:'com.rs.lookalike',700:'x.sceneboard',800:'com.launcher'}
+    processes = {tid:tid for tid in names}
+    processes.update({101:100,102:100,103:100,401:400})
+    harmony_threads = {200,300,401,500,600,700,800}
+    events = []
+    for tid in names:
+        for frame_id, start in [(1,1_000_000_000),(2,1_200_000_000)]:
+            harmony = tid in harmony_threads
+            receiver = 'rs' if tid in (200,600) else 'WM_Window'
+            marker = (f'H:ReceiveVsync name:{receiver} now:{start} vsyncId:{frame_id}' if harmony
+                      else f'Choreographer#doFrame {frame_id}')
+            radar = ('H:JANK_FRAME_UNFILTERED: skipppedFrameTime=150(ms), windowName=app0, filterType=0'
+                     if harmony else 'jank_event_sync: jank_frames=8')
+            events.append((start,'print',tid,{'buf':f'B|{processes[tid]}|{marker}'}))
+            if tid==200:
+                events.extend([(start+1_000_000,'print',tid,{'buf':'B|200|H:RSMainThread::DoComposition'}),
+                               (start+39_000_000,'print',tid,{'buf':'E'})])
+            if not harmony:
+                events.extend([(start+1_000_000,'print',tid,{'buf':f'B|{processes[tid]}|frameTimelineInfo(frameNumber={frame_id}, vsyncId={frame_id})'}),
+                               (start+2_000_000,'print',tid,{'buf':'E'})])
+            events.extend([(start+40_000_000,'print',tid,{'buf':f'B|{processes[tid]}|{radar}'}),
+                           (start+41_000_000,'print',tid,{'buf':'E'}),
+                           (start+(70_000_000 if harmony else 90_000_000),'print',tid,{'buf':'E'})])
+    path=capture(tmp_path/'filter.sys', sorted(events,key=lambda event:event[0]), names=names, processes=processes)
+    source=_source('filter',path,platform='all',format='openharmony_sys')
+    config=dict(_config(mode), frame_platform='auto')
+    manifest=dict(run_id='filter',config=config,sources=[source],metrics=[],local_scopes=[])
+    request=_request(manifest,'filter','fp',native_unit.implementation_identity())
+    request['input_assets']=[dict(source,cache_directory=str(tmp_path/'facts'))]
+    analysis=native_unit.execute(request)['analysis']
+    count=1 if mode=='frame_interval' else 2
+    assert analysis['detected_frame_counts_by_platform']=={'harmony':4,'guest':2}
+    assert Counter((row['locations'][0]['thread_id'],row['scope']['report_platform'])
+                   for row in analysis['metrics'] if row['metric_kind']=='jank') == {
+                       (100,'guest'):count,(200,'harmony'):count,(300,'harmony'):count}
+    if mode=='frame_duration':
+        from pathlib import Path
+        from perfsage.vnext import window_tasks
+        from perfsage.vnext.result_store import ResultReader
+        config['jank_detection']['frame_duration_ms']=80
+        config['analysis_intensity']='low'
+        workspace=tmp_path/'workspace'
+        task=window_tasks.submit_trace_task(workspace,'filtered-tabs',[str(path)],configuration=config)
+        done=window_tasks.execute_window_task(workspace,task['run_id'],execution_workers=1)
+        assert done['status']=='completed'
+        groups=ResultReader(Path(done['artifacts']['analysis.json'])).read(('platform_reports',))['platform_reports']
+        assert {key:(report['detected_frame_count'],report['overview']['version_comparison']['target_frame_count'])
+                for key,report in groups.items()}=={'harmony':(4,0),'guest':(2,2)}
+
+
+def test_auto_frame_matching_stays_within_runtime_on_the_same_thread(tmp_path):
+    from test_native_frame_matching_parity import _native, _trace
+
+    target, baseline = tmp_path/'target.ftrace', tmp_path/'baseline.ftrace'
+    _trace(target, [(10, 1., .08, ('BusinessPaint',))])
+    _trace(baseline, [(20, 1., .08, ('BusinessPaint',))])
+    baseline.write_text(baseline.read_text('utf8').replace(
+        'Choreographer#doFrame 20', 'H:ReceiveVsync name:WM_Window vsyncId:20'), encoding='utf8')
+    result = _native(tmp_path,target,baseline,raw=True,config_overrides={'frame_platform':'auto'})['analysis']
+    findings = [row for row in result['findings'] if row.get('metric_kind')=='jank']
+    assert {(row['side'],row['scope']['report_platform']) for row in findings} == {
+        ('target','guest'),('baseline','harmony')}
+    assert all(not (row.get('comparison') or {}).get('baseline_observation_ids')
+               for row in findings if row['side']=='target')
 
 
 def test_native_auto_startup_uses_guest_focus_endpoint(tmp_path):

@@ -223,12 +223,12 @@ class ReportRenderer:
         )
         return environment, template, context
 
-    def chunks(self, report_data, report_title="codrax分析报告", transform=None, lazy_evidence=False,scratch_dir=None):
+    def chunks(self, report_data, report_title="codrax分析报告", transform=None, lazy_evidence=False,scratch_dir=None,platform_view=None):
         from contextlib import ExitStack
         with ExitStack() as resources:
-            yield from self._chunks(report_data,report_title,transform,lazy_evidence,resources,scratch_dir)
+            yield from self._chunks(report_data,report_title,transform,lazy_evidence,resources,scratch_dir,platform_view)
 
-    def _chunks(self, report_data, report_title, transform, lazy_evidence, resources,scratch_dir):
+    def _chunks(self, report_data, report_title, transform, lazy_evidence, resources,scratch_dir,platform_view):
         """Stream the data script without allocating a full JSON/HTML copy.
 
         The shell is still rendered by the same template. Its other tojson
@@ -343,10 +343,14 @@ class ReportRenderer:
             if value is report_data: return Markup(marker)
             return original(eval_context, value, indent)
         environment.filters['tojson'] = data_filter
-        shell = template.render(**context)
+        shell = template.render(**context,platform_view=platform_view)
         from .output_branding import watermark_html
         shell = watermark_html(shell)
         if transform is not None: shell = transform(shell)
+        if platform_view:
+            header,section=shell.split('<!--platform-section-start-->',1)
+            section,footer=section.split('<!--platform-section-end-->',1)
+            shell=(header if platform_view['first'] else '')+section+(footer if platform_view['last'] else '')
         if shell.count(marker) != 1:
             raise ReportRenderError('report template must contain one data payload')
         prefix, suffix = shell.split(marker)

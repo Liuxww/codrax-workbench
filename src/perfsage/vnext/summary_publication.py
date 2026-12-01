@@ -160,8 +160,9 @@ def version_summary_retry_candidate(run):
     try:
         if _version_retry_manifest(run) is None or _version_retry_reader(run) is None:return False
         # Legacy layouts that lack the ordered header also defer the proof.
-        root=run/'operation-summaries'
+        roots=[run/'operation-summaries',*(run/'platforms'/key/'operation-summaries' for key in ('harmony','guest'))]
         return any(request.with_name('input.jsonl').is_file()
+                   for root in roots
                    for pattern in ('version-investigation-*/request.json',
                                    'version-retry-*/version-investigation-*/request.json')
                    for request in root.glob(pattern) if request.is_file())
@@ -175,6 +176,19 @@ def version_summary_retry_input(run,result=None):
     try:
         manifest=_version_retry_manifest(run)
         if manifest is None:return None
+        if (run/'platforms').is_dir():
+            if result is None:
+                reader=_version_retry_reader(run)
+                if reader is None:return None
+                result=reader.read(('kind','frame_card_schema','report_layout','platform_reports',
+                    'run_id','status','analysis_fingerprint','overview'))
+            if reports:=result.get('platform_reports'):
+                proofs={}
+                for platform,scoped in reports.items():
+                    directories=sorted((run/'platforms'/platform/'operation-summaries').rglob('version-investigation-*'),reverse=True)
+                    proof=_version_summary_retry_receipt(run,manifest,{**result,**scoped},directories)
+                    if proof:proofs[platform]=proof
+                return {'platform_proofs':proofs} if proofs else None
         directories=sorted((run/'operation-summaries').rglob('version-investigation-*'),reverse=True)
         if not directories:return None
         return _version_summary_retry_receipt(run,manifest,result,directories)
@@ -235,18 +249,14 @@ def _version_summary_retry_receipt(run,manifest,result,directories):
     return None
 
 
-def retry_version_summary(context,result,rows,*,cancelled):
-    """Retry synthesis alone; the saved operation/frame conclusions are inputs."""
+def _retry_saved_summary(context,result,proof,cancelled,on_pending):
     import shutil
     from tempfile import mkdtemp
     from .summary_llm import model_settings
     from .version_summary import add_investigation
-    from .run_publication import persist_analysis
-    from .run_pipeline import ValidatedAnalysis
-    proof=version_summary_retry_input(context.run,result)
-    if proof is None:raise ValueError('saved version summary retry proof is unavailable')
+    from .run_pipeline import summary_directory
     check_cancelled(cancelled)
-    directory=Path(mkdtemp(prefix='version-retry-',dir=context.run/'operation-summaries'))
+    directory=Path(mkdtemp(prefix='version-retry-',dir=summary_directory(context)/'operation-summaries'))
     path=directory/'version-input.jsonl';shutil.copyfile(proof['path'],path)
     from .summary_framewise import reproject_saved_operation
     overview=result['overview'];comparison=overview['operation_comparison'];operations=[]
@@ -258,14 +268,40 @@ def retry_version_summary(context,result,rows,*,cancelled):
             row=dict(row,agent_analysis=analysis)
         operations.append(row)
     result=dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=operations)))
-    with SummaryPublication(context,result,rows,cancelled,total=1) as publication:
+    pending=dict(status='pending',generation_in_progress=True,generation_mode='version_summary_retry',
+        html='<section><h3>版本总结</h3><p>结论生成中，已有操作统计与逐帧结论仍可查看。</p></section>')
+    on_pending(dict(result,overview=dict(result['overview'],agent_version_summary=pending)))
+    return add_investigation(context,result,(path,proof['count']),model_settings(context),cancelled=cancelled,
+                             allow_trace_supplement=False)
+
+
+def retry_version_summary(context,result,rows,*,cancelled):
+    """Retry synthesis alone; check the saved packet for each eligible report."""
+    from dataclasses import replace
+    from .frame_card_report import PlatformFindings
+    from .run_publication import persist_analysis
+    from .run_pipeline import ValidatedAnalysis
+    proof=version_summary_retry_input(context.run,result)
+    if proof is None:raise ValueError('saved version summary retry proof is unavailable')
+    proofs=proof.get('platform_proofs')
+    with SummaryPublication(context,result,rows,cancelled,total=len(proofs) if proofs else 1) as publication:
         publication.state['unit']='version_summaries'
-        pending=dict(status='pending',generation_in_progress=True,generation_mode='version_summary_retry',
-            html='<section><h3>版本总结</h3><p>结论生成中，已有操作统计与逐帧结论仍可查看。</p></section>')
-        publication.refresh(dict(result,overview=dict(result['overview'],agent_version_summary=pending)),finished=0)
-        updated=add_investigation(context,result,(path,proof['count']),model_settings(context),cancelled=cancelled,
-                                  allow_trace_supplement=False)
-        publication.refresh(updated,finished=1)
+        if proofs:
+            reports=dict(result['platform_reports'])
+            for index,(key,item) in enumerate(proofs.items()):
+                meta=reports[key]
+                scoped={**result,**meta,'findings':PlatformFindings(rows,key)}
+                del scoped['platform_reports']
+                def snapshot(current,finished):
+                    reports[key]={**meta,'overview':current['overview']}
+                    publication.refresh(dict(result,platform_reports=dict(reports)),finished=finished)
+                completed=_retry_saved_summary(replace(context,report_platform=key),scoped,item,cancelled,
+                    lambda current:snapshot(current,index))
+                snapshot(completed,index+1)
+            updated=dict(result,platform_reports=reports)
+        else:
+            updated=_retry_saved_summary(context,result,proof,cancelled,lambda current:publication.refresh(current,finished=0))
+            publication.refresh(updated,finished=1)
         updated=persist_analysis(context,ValidatedAnalysis(result=updated,groups=[]),
             finding_reader=lambda:iter(rows),cancelled=cancelled)
         publication.published()

@@ -1,5 +1,6 @@
 """Select a bounded second-round dependency query from verified operation facts."""
 import asyncio
+from .run_pipeline import summary_directory
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -100,7 +101,7 @@ def supplement(context, operation, evidence, settings, source_inputs, check):
 
     ledger = dict(ledger,radar_before_frame=radar)
     summary = refresh_wait_findings(evidence['summary_html'],ledger)
-    path=context.run/'operation-summaries'/f'{operation["operation_id"]}-followup.json'
+    path=summary_directory(context)/'operation-summaries'/f'{operation["operation_id"]}-followup.json'
     with context.publication_guard():
         check()
         atomic_json(path,ledger,ensure_ascii=False,allow_nan=False)

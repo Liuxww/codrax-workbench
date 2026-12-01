@@ -12,6 +12,7 @@
 #include "unit_json.h"
 #include "cpu_frequency_tracepoints.h"
 #include "frame_marker_prefix.h"
+#include "harmony_frame_marker.h"
 
 #include <algorithm>
 #include <array>
@@ -2428,16 +2429,19 @@ void detect_application_platform(SourceEntry& entry,const std::string& format,co
         trace_platform=="harmony"||trace_platform=="donghu"||trace_flavor=="harmony_hitrace";
     const bool android_host=declared=="aosp"||declared=="android"||
         trace_platform=="android"||trace_flavor=="android_atrace";
+    const bool by_frame=descriptor.at("auto_frame_groups").integer()!=0;
     bool harmony=false,android=false;
     static const std::regex aosp_frame(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\s+[0-9]+\b)",std::regex::icase);
-    static const std::regex oh_frame(R"(^(?:OnVsyncEvent\b|ReceiveVsync\s+name:WM_.*\bvsyncId:\s*[0-9]+\b))",std::regex::icase);
+    static const std::regex oh_callback(R"(^OnVsyncEvent\b)",std::regex::icase);
     for(const auto& thread:entry.store->function_threads()) {
         check_cancelled(control);
         const auto* pid=entry.store->process_id(thread.first);
         const auto* name=entry.store->thread_name(pid?*pid:thread.first);
-        const bool application=pid&&name&&name->find('.')!=std::string::npos&&
-            name->find("launcher")==std::string::npos&&name->find("shell_assistant")==std::string::npos&&
-            name->find("sceneboard")==std::string::npos;
+        const bool renderer=by_frame&&render_service_name(name);
+        const auto& receive_pattern=harmony_receive_frame(renderer);
+        const bool application=pid&&name&&(renderer||(by_frame&&sceneboard_name(name))||
+            (name->find('.')!=std::string::npos&&name->find("launcher")==std::string::npos&&
+             name->find("shell_assistant")==std::string::npos&&name->find("sceneboard")==std::string::npos));
         std::size_t visited=0;
         for(const auto& fn:thread.second) {
             if((++visited&4095u)==0)check_cancelled(control);
@@ -2447,8 +2451,8 @@ void detect_application_platform(SourceEntry& entry,const std::string& format,co
             if(!oh_host&&marker.rfind("RSMainThread::DoComposition",0)==0)oh_host=true;
             if(!application)continue;
             if(!android&&maybe_raw_aosp_frame(fn.name)&&std::regex_search(fn.name,aosp_frame))android=true;
-            if(!harmony&&((maybe_frame_marker(fn.name,"onvsyncevent")||maybe_frame_marker(fn.name,"receivevsync"))&&
-                std::regex_search(marker.begin(),marker.end(),oh_frame)))harmony=true;
+            if(!harmony&&((maybe_frame_marker(fn.name,"onvsyncevent")&&std::regex_search(marker.begin(),marker.end(),oh_callback))||
+                (maybe_frame_marker(fn.name,"receivevsync")&&std::regex_search(marker.begin(),marker.end(),receive_pattern))))harmony=true;
             if(!android&&(marker=="bindApplication"||marker=="activityResume"))android=true;
             if(!harmony&&(marker.find("JsUIAbility::OnStart")!=std::string_view::npos||
                 marker.find("JsUIAbility::OnForeground")!=std::string_view::npos))harmony=true;
@@ -2705,6 +2709,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             if(entry.descriptor.at("format").null())entry.descriptor["format"]=actual_format;
             entry.descriptor["fact_format"]=actual_format;
             if(selected.text()=="auto") {
+                if(parser_policy.at("_auto_frame_groups").integer())entry.descriptor["auto_frame_groups"]=std::int64_t(1);
                 const auto& detections=parser_policy.at("_frame_application_platforms");
                 const auto& catalogue_detection=object(detections)?
                     detections.at(entry.descriptor.at("source_id").text()):Value();

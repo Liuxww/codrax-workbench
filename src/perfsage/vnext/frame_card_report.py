@@ -27,6 +27,23 @@ class CardRecords:
             yield from self.source.iter_records(index,summary=True)
 
 
+class PlatformFindings:
+    """A view of the same checkpoint rows for platform-local summary generation."""
+    def __init__(self,rows,platform):
+        self.rows=rows
+        self.platform=platform
+
+    def _selected(self,rows):
+        return (row for row in rows if (row.get('scope') or {}).get('report_platform')==self.platform)
+
+    def __iter__(self):
+        return self._selected(self.rows)
+
+    def summary_records(self):
+        read=getattr(self.rows,'summary_records',None)
+        return self._selected(read() if read else self.rows)
+
+
 class SavedFrameCards(JsonRows):
     """The existing renderer's read-only row protocol, backed by final output."""
     def __init__(self,reader,projection=None,*,positions):
@@ -62,7 +79,8 @@ def _project_case(source,index):
     from .phase_progress import PhaseProgress
     with PhaseProgress('frame_card_case',heartbeat_seconds=None,
             unit=source.references[index]['unit_identity'],phase='read_metadata',records=0) as progress:
-        meta,records=source.read_case(index,['status','sources','overview_conclusion_basis','frame_card_schema','frame_count_summary','operation_startup_states'])
+        meta,records=source.read_case(index,['status','sources','overview_conclusion_basis','frame_card_schema',
+            'frame_count_summary','detected_frame_counts_by_platform','operation_startup_states'])
         if meta.get('frame_card_schema')!=SCHEMA:
             raise NativeUnitRejected('committed case does not contain final frame-page records')
         progress.observe(dict(phase='read_records'))
@@ -169,7 +187,19 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             expected={row['source_id']:row for row in manifest.get('sources',[])}
             owned=set();claimed=set();units=set();sources=[];summaries=[];by_id={};counts=Counter();states=[]
             applications=defaultdict(lambda:[0,0])
+            platform_counts=defaultdict(Counter)
+            detected_platform_frames=Counter()
+            platform_apps=defaultdict(lambda:defaultdict(lambda:[0,0]))
             startup_states=[]
+            def count_jank(side,count,application,scope):
+                column=0 if side=='target' else 1
+                counts[side]+=count
+                name=application_display_name(application,scope.get('application_environment'))
+                applications[name][column]+=count
+                if platform:=scope.get('report_platform'):
+                    platform_counts[platform][side]+=count
+                    platform_apps[platform][application][column]+=count
+
             def validate(ref):
                 progress.observe(dict(phase='read_cases',submitted_unit=ref['unit_identity']))
                 if ref.get('frame_card_schema')!=SCHEMA:raise NativeUnitRejected('report requires final frame-page checkpoints')
@@ -184,6 +214,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         raise NativeUnitRejected('frame-page source differs from frozen inputs')
             with _case_projections(source,references,workers,cancelled,validate) as projections:
                 for meta,rows,baseline_summaries in projections:
+                    detected_platform_frames.update(meta.get('detected_frame_counts_by_platform') or {})
                     records.baseline_summaries.update(baseline_summaries)
                     states.append(meta['status'])
                     startup_states.extend(meta.get('operation_startup_states') or [])
@@ -192,17 +223,12 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     census=meta.get('frame_count_summary')
                     if census is not None:
                         for item in census:
-                            counts[item['side']]+=item['count']
-                            name=application_display_name(item['application'],item.get('application_environment'))
-                            applications[name][0 if item['side']=='target' else 1]+=item['count']
+                            count_jank(item['side'],item['count'],item['application'],item)
                     for row in rows:
-                        if row.get('metric_kind')=='jank' and census is None:
-                            counts[row.get('side')]+=row.get('count',1)
+                        if row.get('metric_kind')=='jank' and census is None and row['observation_id'] not in by_id:
                             card=row.get('frame_card') or {}
                             scope=row.get('scope') or {}
-                            name=application_display_name(card.get('app_name') or scope.get('application') or '',
-                                                          scope.get('application_environment'))
-                            applications[name][0 if row['side']=='target' else 1]+=row.get('count',1)
+                            count_jank(row['side'],row.get('count',1),card.get('app_name') or scope.get('application') or '',scope)
                         page=row.get('frame_card')
                         by_id[row['observation_id']]=row
                         if row.get('side')=='target' and page:summaries.append(page)
@@ -211,7 +237,6 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             for item in excluded:
                 original=expected.get(item.get('source_id')) or item
                 if original.get('source_id') not in owned:sources.append(dict(original,**item));owned.add(original.get('source_id'))
-            target,baseline=counts['target'],counts['baseline']
             has_baseline=any(row.get('side')=='baseline' for row in manifest.get('sources',[]))
             profile=dict(pages=['overview','frame'],metric_kind='jank',metric_kinds=['jank'],has_baseline=has_baseline,
                 report_name='codrax分析报告',report_subtitle='目标版本与基线版本对比' if has_baseline else '单组性能数据分析',
@@ -219,63 +244,76 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 delta_metric_label='丢帧变化',metric_unit='',metric_digits=0,impact_unit='帧',impact_total=None,
                 show_application_distribution=True,show_case_distribution=False,problem_overview_enabled=True,
                 overview_conclusion_basis='displayed_first_conclusion')
-            core,distribution=aggregate(summaries,by_id,target,
-                displayed_first=profile['overview_conclusion_basis']=='displayed_first_conclusion',complete_counts=True)
-            distribution=with_baseline_counts(distribution,by_id)
-            apps=applications
-            app_rows=[dict(app_name=app,target_count=value[0],baseline_count=value[1])
-                for app,value in sorted(apps.items(),key=lambda item:(-item[1][0],item[0]))]
-            from .report_issue_projection import issues_from_core,presentation_issues
-            issues=issues_from_core(core)+presentation_issues(summaries,target,by_id)
-            progress.observe(dict(phase='assemble_report'))
-            data=_assemble_report(result=dict(jank_detection=manifest['config'].get('jank_detection') or {},
-                report_version_names=manifest['config'].get('report_version_names') or {}),
-                profile=profile,comparison_summary={},totals=ReportTotals(target,baseline,target,0),frames=summaries,
-                group_cases=GroupCases(issues,{}),roots=FrameCauseSummary(core,distribution),
-                accounting=ReportAccounting(app_rows))
-            data['overview'].update(problem_aggregation_basis='displayed_first_conclusion' if
-                profile['overview_conclusion_basis']=='displayed_first_conclusion' else 'frame_primary_conclusion',
-                problem_aggregation_version='supported-mechanism-overview/1')
-            from .page_distribution import page_distribution
-            progress.observe(dict(phase='page_distribution'))
-            pages=page_distribution([],list(by_id.values()))
-            if pages:
-                data['overview'].update(page_distribution=pages,page_coverage=dict(
-                    target_count=sum(row['target_count'] for row in pages),
-                    baseline_count=sum(row['baseline_count'] for row in pages)))
-            from .application_checks import application_checks
-            checks=application_checks(dict(frame_inventory=dict(source_counts=sources)))
-            if checks:data['overview']['application_checks']=checks
-            if any(row.get('side')=='baseline' and row.get('analysis_skipped') for row in sources):
-                data['overview']['version_comparison'].update(count_comparison_available=False,
-                    baseline_statistics_complete=False,
-                    baseline_analyzed=any(row.get('side')=='baseline' and row.get('status')=='observed' for row in sources),
-                    frame_count_delta=None,frame_count_delta_ratio=None)
-            from .operation_count_projection import operation_comparison
-            progress.observe(dict(phase='operation_comparison'))
-            data['overview']['operation_comparison']=operation_comparison(
-                by_id.values(),target,baseline,complete=not excluded and
-                all(state in ('succeeded','completed','pass') for state in states) and
-                not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources))
-            if startup_states:
-                progress.observe(dict(phase='startup_state_comparison'))
-                from perfsage import native_unit
-                from contextlib import nullcontext
-                permit=compute_admission.acquire(1,lambda:check_cancelled(cancelled)) if compute_admission else nullcontext()
-                with permit:
-                    startup=native_unit.execute(dict(schema='native-startup-state-comparison-request/1',
-                        records=startup_states),cancelled=cancelled)
-                by_operation={(row['app_name'],row['test_scene_name'],row['atom_scene_operation']):row
-                    for row in startup['rows']}
-                for row in data['overview']['operation_comparison']['rows']:
-                    comparison=by_operation.get((row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
-                    if comparison:row['startup_state_comparison']=comparison
+            def assemble(by_id,summaries,counts,apps):
+                target,baseline=counts['target'],counts['baseline']
+                core,distribution=aggregate(summaries,by_id,target,
+                    displayed_first=profile['overview_conclusion_basis']=='displayed_first_conclusion',complete_counts=True)
+                distribution=with_baseline_counts(distribution,by_id)
+                app_rows=[dict(app_name=app,target_count=value[0],baseline_count=value[1])
+                    for app,value in sorted(apps.items(),key=lambda item:(-item[1][0],item[0]))]
+                from .report_issue_projection import issues_from_core,presentation_issues
+                issues=issues_from_core(core)+presentation_issues(summaries,target,by_id)
+                progress.observe(dict(phase='assemble_report'))
+                data=_assemble_report(result=dict(jank_detection=manifest['config'].get('jank_detection') or {},
+                    report_version_names=manifest['config'].get('report_version_names') or {}),
+                    profile=profile,comparison_summary={},totals=ReportTotals(target,baseline,target,0),frames=summaries,
+                    group_cases=GroupCases(issues,{}),roots=FrameCauseSummary(core,distribution),
+                    accounting=ReportAccounting(app_rows))
+                data['overview'].update(problem_aggregation_basis='displayed_first_conclusion' if
+                    profile['overview_conclusion_basis']=='displayed_first_conclusion' else 'frame_primary_conclusion',
+                    problem_aggregation_version='supported-mechanism-overview/1')
+                from .page_distribution import page_distribution
+                progress.observe(dict(phase='page_distribution'))
+                pages=page_distribution([],list(by_id.values()))
+                if pages:
+                    data['overview'].update(page_distribution=pages,page_coverage=dict(
+                        target_count=sum(row['target_count'] for row in pages),
+                        baseline_count=sum(row['baseline_count'] for row in pages)))
+                from .application_checks import application_checks
+                checks=application_checks(dict(frame_inventory=dict(source_counts=sources)))
+                if checks:data['overview']['application_checks']=checks
+                if any(row.get('side')=='baseline' and row.get('analysis_skipped') for row in sources):
+                    data['overview']['version_comparison'].update(count_comparison_available=False,
+                        baseline_statistics_complete=False,
+                        baseline_analyzed=any(row.get('side')=='baseline' and row.get('status')=='observed' for row in sources),
+                        frame_count_delta=None,frame_count_delta_ratio=None)
+                from .operation_count_projection import operation_comparison
+                progress.observe(dict(phase='operation_comparison'))
+                data['overview']['operation_comparison']=operation_comparison(
+                    by_id.values(),target,baseline,complete=not excluded and
+                    all(state in ('succeeded','completed','pass') for state in states) and
+                    not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources))
+                if startup_states:
+                    progress.observe(dict(phase='startup_state_comparison'))
+                    from perfsage import native_unit
+                    from contextlib import nullcontext
+                    permit=compute_admission.acquire(1,lambda:check_cancelled(cancelled)) if compute_admission else nullcontext()
+                    with permit:
+                        startup=native_unit.execute(dict(schema='native-startup-state-comparison-request/1',
+                            records=startup_states),cancelled=cancelled)
+                    by_operation={(row['app_name'],row['test_scene_name'],row['atom_scene_operation']):row
+                        for row in startup['rows']}
+                    for row in data['overview']['operation_comparison']['rows']:
+                        comparison=by_operation.get((row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
+                        if comparison:row['startup_state_comparison']=comparison
+                return data
+            data=assemble(by_id,summaries,counts,applications)
+            platform_reports={}
+            for platform in ('harmony','guest'):
+                if platform not in platform_counts and not detected_platform_frames[platform]:continue
+                rows={key:row for key,row in by_id.items() if (row.get('scope') or {}).get('report_platform')==platform}
+                cards=[row['frame_card'] for row in rows.values() if row.get('side')=='target' and row.get('frame_card')]
+                scoped=assemble(rows,cards,platform_counts[platform],platform_apps[platform])
+                platform_reports[platform]=dict(overview=scoped['overview'],frame_page_overview=scoped['frame']['overview'])
+                if platform in detected_platform_frames:
+                    platform_reports[platform]['detected_frame_count']=detected_platform_frames[platform]
             status='succeeded' if references and all(state in ('succeeded','completed','pass') for state in states) and not excluded else 'partial' if references else 'failed'
             return dict(schema='perfsage-vnext-analysis/1',frame_card_schema=SCHEMA,status=status,
                 run_id=manifest['run_id'],analysis_fingerprint=fingerprint,sources=sources,
                 coverage=dict(invalid_traces=sum(bool(row.get('skipped_invalid')) for row in sources)),
                 report_layout=data['report_layout'],overview=data['overview'],frame_page_overview=data['frame']['overview'],
                 baseline_frame_cards_available=True,
+                **({'platform_reports':platform_reports} if platform_reports else {}),
                 **({'inode_path_extraction':dict(source.io_paths.summary,failures=[dict(path=path,reason=reason)
                     for path,reason in source.io_paths.errors.items()])} if source.io_paths is not None else {}),
                 findings=records,unit_count=len(references),analysis_mode='comparison' if has_baseline else 'single_dataset')
@@ -287,6 +325,8 @@ class FrameReportScan:
     """Collect the render inputs in the order findings are written."""
     def __init__(self,result):
         from .report_conclusions import PreanalysisDetails
+        self.platforms={platform:FrameReportScan({**result,**scoped,'platform_reports':{}})
+            for platform,scoped in (result.get('platform_reports') or {}).items()}
         self.evidence_details=PreanalysisDetails(result['overview'])
         self.positions={'target':[],'baseline':[]}
         self.baseline_summaries={}
@@ -314,6 +354,10 @@ class FrameReportScan:
         self.case_summaries=records.baseline_summaries if isinstance(records,CardRecords) else {}
 
     def add(self,index,row):
+        if self.platforms:
+            scoped=self.platforms.get((row.get('scope') or {}).get('report_platform'))
+            if scoped:scoped.add(index,row)
+            return
         self.evidence_details.add(row)
         side=row.get('side')
         # Pair references may have count=1 for an already detected baseline
@@ -378,14 +422,26 @@ class FrameReportScan:
 
 def render_chunks(path,transform=None,projection=None,*,gap_collection_status=None,frame_scan=None):
     from .result_store import ResultReader
-    from .report import _render_projected
     reader=ResultReader(path)
     meta=reader.read(('report_layout','overview','frame_page_overview','baseline_frame_cards_available',
-                      'status','sources'))
+                      'status','sources','platform_reports'))
     if frame_scan is None:
         frame_scan=FrameReportScan(meta)
         for index,row in enumerate(reader.iter_findings()):
             frame_scan.add(index,row)
+    platforms=meta.get('platform_reports') or {}
+    if platforms:
+        ordered=[key for key in ('harmony','guest') if key in platforms]
+        for index,key in enumerate(ordered):
+            view=dict(key=key,keys=ordered,first=index==0,last=index==len(ordered)-1)
+            yield from _render_scope(reader,{**meta,**platforms[key]},frame_scan.platforms[key],projection,
+                transform,gap_collection_status,view)
+    else:
+        yield from _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_status,None)
+
+
+def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_status,platform_view):
+    from .report import _render_projected
     positions=frame_scan.positions
     frames=SavedFrameCards(reader,projection,positions=positions['target'])
     data=dict(report_layout=meta['report_layout'],overview=meta['overview'],
@@ -414,4 +470,4 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
         if data['frame']['baseline_items_available']:
             data['frame']['baseline_items']=SavedFrameCards(reader,projection,positions=positions['baseline'])
     yield from _render_projected(data,meta,transform,scratch_dir=reader.path.parent,
-        gap_collection_status=gap_collection_status)
+        gap_collection_status=gap_collection_status,platform_view=platform_view)

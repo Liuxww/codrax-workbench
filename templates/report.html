@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{{ report_title | default("Codrax 分析报告") }}</title>
 <style>{{ report_css | safe }}</style>
+{% if platform_view %}<style>
+.application-platform-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:7px max(20px,calc((100% - var(--page-width))/2));background:var(--panel-bg);border-bottom:1px solid var(--border)}
+.application-platform-tabs span{color:var(--text-normal);font-size:13px;margin-inline-end:8px}
+@media print{.application-platform-tabs{display:none}}
+</style>{% endif %}
 </head>
 <body>
 {% set layout = report_data.report_layout | default({}, true) %}
@@ -24,14 +29,47 @@
     {% if "frame" in pages %}<button class="tab" type="button" data-page-target="frame">帧分析</button>{% endif %}
   </nav>
 </header>
+{% if platform_view %}
+<nav class="application-platform-tabs" aria-label="应用平台"><span>应用平台</span>
+  {% for key in platform_view['keys'] %}<button type="button" class="tab" data-app-platform="{{ key }}">{{ {'harmony':'鸿蒙','guest':'卓易通'}[key] }}</button>{% endfor %}
+</nav>
+<!--platform-section-start--><template data-platform-report="{{ platform_view.key }}">
+{% endif %}
 
 <main class="page-container">
   {% if "overview" in pages %}{% include "pages/overview.html" %}{% endif %}
   {% if "frame" in pages %}{% include "pages/frame.html" %}{% endif %}
 </main>
+{% if platform_view %}
+<script type="application/json" data-platform-payload>{{ report_data | tojson }}</script>
+</template><!--platform-section-end-->
 </div>
-
+<script>
+const platformSections = [...document.querySelectorAll('template[data-platform-report]')];
+const requestedPlatform = new URLSearchParams(location.search).get('app_platform');
+const selectedSection = platformSections.find(section => section.dataset.platformReport === requestedPlatform) || platformSections[0];
+const REPORT_DATA = JSON.parse(selectedSection.content.querySelector('[data-platform-payload]').textContent);
+selectedSection.content.querySelector('[data-platform-payload]').remove();
+selectedSection.replaceWith(selectedSection.content);
+for (const section of platformSections) section.remove();
+for (const button of document.querySelectorAll('[data-app-platform]')) {
+  const active = button.dataset.appPlatform === selectedSection.dataset.platformReport;
+  button.classList.toggle('active', active);
+  button.setAttribute('aria-pressed', String(active));
+  button.addEventListener('click', () => {
+    if (active) return;
+    const url = new URL(location.href);
+    url.searchParams.set('app_platform', button.dataset.appPlatform);
+    const page = document.querySelector('[data-page-target].active');
+    if (page) url.hash = page.dataset.pageTarget;
+    location.assign(url.href);
+  });
+}
+</script>
+{% else %}
+</div>
 <script>const REPORT_DATA = {{ report_data | tojson }};</script>
+{% endif %}
 <script>{{ report_js | safe }}</script>
 </body>
 </html>

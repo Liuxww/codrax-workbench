@@ -148,7 +148,7 @@ def prepare(outcome,manifest):
         record['scope']={key:value for key,value in (row.get('scope') or {}).items()
             if key in ('application','test_case_name','test_case_execution_id','operation_name','operation_index',
                 'operation_type','operation_start_us','operation_end_us','frame_type','frame_types','page_name','platform',
-                'application_environment')}
+                'application_environment','report_platform')}
         record['frame_card']=visible_card(page)
         records.append(record)
     source_rows = []
@@ -171,6 +171,8 @@ def prepare(outcome,manifest):
         sources=source_rows,findings=records)
     if 'frame_count_summary' in analysis:
         page_metadata['frame_count_summary']=analysis['frame_count_summary']
+    if 'detected_frame_counts_by_platform' in analysis:
+        page_metadata['detected_frame_counts_by_platform']=analysis['detected_frame_counts_by_platform']
     if 'operation_startup_states' in analysis:
         page_metadata['operation_startup_states']=analysis['operation_startup_states']
     return dict(schema=outcome['schema'],unit_identity=outcome['unit_identity'],

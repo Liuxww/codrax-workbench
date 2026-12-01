@@ -1,4 +1,5 @@
 """Compose version operation results; direct LLM synthesis remains for Fence."""
+from .run_pipeline import summary_directory
 from pathlib import Path
 import json
 import logging
@@ -527,7 +528,7 @@ def _large_saved_rollup(context,directory,packet,settings,cancelled):
         run_id=packet['run_id'],has_baseline=packet['has_baseline'],evidence_path=str(path),
         version_two_step=packet.get('version_two_step', False),
         input_sha256=digest(path),input_bytes=path.stat().st_size,input_record_count=count)
-    _reuse_saved_rollup_parts(context.run,directory/'reduction')
+    _reuse_saved_rollup_parts(summary_directory(context),directory/'reduction')
     report=summary_llm.invoke_summary(settings,directory/'reduction',derived,REPORT_TIMEOUT_SECONDS,cancelled,
         task_name='saved Codrax version rollup')
     display=dict(report['display_answer'],presentation='compact/1',hide_priorities=True,
@@ -917,7 +918,7 @@ def add_summary(context,result,*,cancelled=lambda:False):
     from .run_control import cancellation_requested
     def stopped():return cancelled() or cancellation_requested(context.run)
     def check():check_cancelled(stopped)
-    check();root=context.run/'version-summary';root.mkdir(parents=True,exist_ok=True)
+    check();root=summary_directory(context)/'version-summary';root.mkdir(parents=True,exist_ok=True)
     evidence=root/'input.jsonl'
     rows=result['windows'] if fence else result['findings'];summary_rows=getattr(rows,'summary_records',None)
     coverage='all_saved_window_records' if fence else 'all_completed_frame_records' if summary_rows else 'published_frame_records_only'

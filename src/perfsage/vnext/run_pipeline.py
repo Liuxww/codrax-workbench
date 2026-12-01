@@ -55,10 +55,17 @@ class AnalysisContext:
     summary_observer: Optional[Callable] = field(default=None,repr=False,compare=False)
     compute_admission: Optional[ComputeAdmission] = field(default=None,repr=False,compare=False)
 
+    report_platform: Optional[str] = None
+
     def execution_input(self):
         """Borrow frozen input and execution resources, without exposing Catalog."""
         return NativeRun(self.run,self.manifest,self.workers,self.analysis_fingerprint,
                          self.started,self.publication_guard,self.source_lifecycle,self.compute_admission)
+
+
+def summary_directory(context):
+    platform=getattr(context,'report_platform',None)
+    return context.run/'platforms'/platform if platform else context.run
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,5 @@
 """Bounded operation investigations followed by reuse-first version synthesis."""
+from .run_pipeline import summary_directory
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from collections import OrderedDict, defaultdict
 from contextlib import ExitStack
@@ -130,7 +131,7 @@ def pending_summary_snapshot(result,configuration):
 
 
 def _prepare(context,result,selected,check,*,include_version=False,root=None):
-    root=context.run/'operation-summaries' if root is None else Path(root)
+    root=summary_directory(context)/'operation-summaries' if root is None else Path(root)
     root.mkdir(parents=True,exist_ok=True)
     records=result['findings'];summary=getattr(records,'summary_records',None)
     names={source['source_id']:str(source.get('capture_name') or source.get('path') or '').replace('\\','/').rsplit('/',1)[-1]
