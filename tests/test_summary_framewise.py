@@ -616,8 +616,15 @@ def test_root_statistics_show_all_saved_vsync_ids_by_side_and_trace(tmp_path,pla
     # Distinct function groups may share their display name.
     owner.rows['f2']['conclusions'][0]['root_cause']='布局高负载'
     owner.finish_unconfirmed('scope')
+    owner.investigation_scope='statistics_only'
+    before=set(tmp_path.iterdir())
+    inline=module.render_operation_statistics(owner)
+    assert set(tmp_path.iterdir())==before
     result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[],owner,True,None,'','')
     html=Path(result['html_path']).read_text('utf8')
+    assert inline==dict(html=html,comparison_coverage=result['comparison_coverage'],
+                        retained_statistics=result['retained_statistics'])
+    assert (tmp_path/'response.json').is_file()
     markdown=Path(result['markdown_path']).read_text('utf8')
     assert '| 布局高负载 | 2 帧' in markdown
     assert f'| {prefix}9007199254740993<br>{prefix}0 | {prefix}9007199254740993 |' in markdown

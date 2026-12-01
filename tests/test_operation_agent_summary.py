@@ -140,6 +140,7 @@ def test_low_outputs_only_deterministic_statistics_without_any_model_call(tmp_pa
     assert '目标 0 帧' in rows[-1]['operation_statistics']['html']
     coverage=rows[-1]['operation_statistics']['comparison_coverage']
     assert coverage['baseline_only_frames']==3 and 'comparable_frame_count_delta' not in coverage
+    assert not list((tmp_path/'operation-summaries').glob('statistics-*'))
 
 
 @pytest.mark.parametrize('level,expected',[('medium',5),('high',6)])
@@ -725,6 +726,37 @@ def test_operation_input_keeps_saved_paired_baseline_and_difference_evidence(tmp
     assert saved['comparison']==card['baseline_match']
     assert 'trace_evidence' not in saved
     assert count==len(records)
+
+
+def test_prepare_publishes_operation_and_version_inputs_in_original_order(tmp_path):
+    context,result=setup(tmp_path,[1]*33)
+    operations=ops.select(result['overview'],statistics_only=True)
+    root=tmp_path/'inputs'
+    paths,(version,version_count)=ops._prepare(context,result,operations,lambda:None,include_version=True,root=root)
+    version_records=[json.loads(line) for line in version.read_text('utf-8').splitlines()]
+    assert version_count==len(version_records)==67
+    assert [row['observation_id'] for row in version_records[1:]]==[
+        row['observation_id'] for row in result['findings'].rows]
+    assert set(root.iterdir())=={version,*(path for path,_ in paths.values())}
+    for identity,(path,count) in paths.items():
+        records=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
+        assert count==len(records)==3
+        assert records[0]['operation']['operation_id']==identity
+        assert records[1:]==[row for row in version_records[1:] if row['operation_id']==identity]
+
+
+def test_prepare_cancellation_during_streaming_keeps_previous_inputs(tmp_path):
+    context,result=setup(tmp_path,[1])
+    operations=ops.select(result['overview'],statistics_only=True)
+    root=tmp_path/'inputs'
+    ops._prepare(context,result,operations,lambda:None,include_version=True,root=root)
+    previous={path:path.read_bytes() for path in root.iterdir()}
+    result['analysis_fingerprint']='replacement'
+    def stop():
+        raise native_unit.NativeUnitCancelled('cancelled during facts scan')
+    with pytest.raises(native_unit.NativeUnitCancelled):
+        ops._prepare(context,result,operations,stop,include_version=True,root=root)
+    assert {path:path.read_bytes() for path in root.iterdir()}==previous
 
 
 @pytest.mark.parametrize('executables',[1,2,3])

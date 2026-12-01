@@ -17,7 +17,6 @@ from perfsage.report_recovery import atomic_json
 from . import version_summary
 from .summary_llm import ISSUE_IMPACT_TABLE_STYLE,OPERATION_TIMEOUT_SECONDS as REPORT_TIMEOUT_SECONDS,model_settings,model_identity
 from .summary_agent import invoke_summary,policy_identity
-from .artifact_io import write_text_chunks
 from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import digest
@@ -138,7 +137,7 @@ def _prepare(context,result,selected,check,*,include_version=False,root=None):
         for source in result.get('sources',context.manifest.get('sources',[])) if source.get('source_id')}
     with ExitStack() as stack:
         scratch=Path(stack.enter_context(tempfile.TemporaryDirectory(dir=root)))
-        streams={row['operation_id']:scratch/(row['operation_id']+'.jsonl') for row in selected}
+        paths={row['operation_id']:root/('input-'+row['operation_id']+'.jsonl') for row in selected}
         opened=OrderedDict()
         def close_streams():
             while opened:opened.popitem(last=False)[1].close()
@@ -149,10 +148,12 @@ def _prepare(context,result,selected,check,*,include_version=False,root=None):
             stream=opened.pop(key,None)
             if stream is None:
                 if len(opened)>=32:opened.popitem(last=False)[1].close()
-                stream=streams[key].open('a',encoding='utf-8',newline='\n')
+                stream=(scratch/paths[key].name).open('a',encoding='utf-8',buffering=65536)
             opened[key]=stream
             return stream
-        version=stack.enter_context(tempfile.TemporaryFile(mode='w+t',encoding='utf-8',newline='\n',dir=root)) if include_version else None
+        version_path=root/'version-input.jsonl'
+        version_temporary=scratch/version_path.name
+        version=stack.enter_context(version_temporary.open('w',encoding='utf-8',buffering=65536)) if include_version else None
         version_count=1
         if version:
             version.write(json.dumps(dict(record_kind='header',schema=SCHEMA,analysis_status=result.get('status'),
@@ -160,7 +161,7 @@ def _prepare(context,result,selected,check,*,include_version=False,root=None):
                 operations=[dict({key:value for key,value in row.items() if key not in ('agent_analysis',)},
                     operation_id=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])))
                     for row in (result['overview'].get('operation_comparison') or {}).get('rows',[])]),ensure_ascii=False)+'\n')
-        counts={key:1 for key in streams}
+        counts={key:1 for key in paths}
         for row in selected:
             operation={key:value for key,value in row.items() if key!='rank'}
             stream_for(row['operation_id']).write(json.dumps(dict(record_kind='header',schema=SCHEMA,
@@ -169,7 +170,7 @@ def _prepare(context,result,selected,check,*,include_version=False,root=None):
         for row in summary() if summary else records:
             check()
             key=stable_id('operation',operation_key(row))
-            if key not in streams and version is None:continue
+            if key not in paths and version is None:continue
             value=version_summary._frame(row);app,case,operation=operation_key(row)
             if names.get(row.get('source_id')):value['trace_name']=names[row['source_id']]
             baseline=value.get('baseline') or {}
@@ -178,18 +179,20 @@ def _prepare(context,result,selected,check,*,include_version=False,root=None):
             line=json.dumps(value,ensure_ascii=False,allow_nan=False)+'\n'
             if version:
                 version.write(line);version_count+=1
-            if key in streams:
+            if key in paths:
                 stream_for(key).write(line);counts[key]+=1
-        paths={}
         close_streams()
-        for key,temporary in streams.items():
-            check();path=root/('input-'+key+'.jsonl')
-            with temporary.open(encoding='utf-8') as stream:
-                write_text_chunks(path,lambda:iter(stream))
-            paths[key]=(path,counts[key])
         if version:
-            check();version.seek(0);version_path=root/'version-input.jsonl'
-            write_text_chunks(version_path,lambda:iter(version))
+            version.close()
+        # Staging is on the destination filesystem. Publish each closed file
+        # by rename, without copying it through a second temporary file.
+        for path in paths.values():
+            check()
+            os.replace(scratch/path.name,path)
+        if version:
+            check()
+            os.replace(version_temporary,version_path)
+    paths={key:(path,counts[key]) for key,path in paths.items()}
     return (paths,(version_path,version_count)) if include_version else paths
 
 
@@ -488,7 +491,7 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
 
 
 def attach_single_version_statistics(context,result,check):
-    from .summary_framewise import FramewisePlan,assemble_framewise
+    from .summary_framewise import FramewisePlan,render_operation_statistics
 
     overview=result['overview']
     comparison=overview['operation_comparison']
@@ -499,12 +502,9 @@ def attach_single_version_statistics(context,result,check):
         check()
         path,_=paths[operation['operation_id']]
         directory=path.parent/('statistics-'+operation['operation_id'])
-        directory.mkdir(exist_ok=True)
         plan=FramewisePlan(directory,context.manifest,operation,path,[])
         plan.investigation_scope='statistics_only'
-        report=assemble_framewise(directory,{},{},[],plan,True,None,'','',single_version_sections=True)
-        rows.append(dict(row,operation_statistics=dict(html=Path(report['html_path']).read_text('utf-8'),
-            comparison_coverage=report['comparison_coverage'],retained_statistics=report['retained_statistics'])))
+        rows.append(dict(row,operation_statistics=render_operation_statistics(plan,single_version_sections=True)))
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows)))
 
 
@@ -640,7 +640,7 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
 
 def _attach_statistics(context,result,operations,paths,check,*,investigate=False,allow_trace=True,source_inputs=None,
                        publish_first=None,behavior_only=False,application_operations=(),application_settings=None):
-    from .summary_framewise import FramewisePlan,assemble_framewise
+    from .summary_framewise import FramewisePlan,render_operation_statistics
     from .operation_evidence import compare
     from . import operation_ledger
     from .operation_execution_flow import has_reference_windows, limit_to_comparable_flow, review_execution_flow
@@ -675,7 +675,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                       (flow is not None and not flow['windows'] and not (investigate and has_reference_windows(flow)))):
             return None
         try:
-            directory=path.parent/('statistics-'+identity);directory.mkdir(exist_ok=True)
+            directory=path.parent/('statistics-'+identity)
             plan=FramewisePlan(directory,context.manifest,operation,path,[]);plan.investigation_scope='statistics_only'
             if operation.get('has_baseline',True) and not behavior_only:
                 plan.use_native_matching(persist=False)
@@ -786,9 +786,8 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                              reason='startup_frame_scan_unavailable') for frame in frames])]
             if flow is not None:
                 plan.case_operation_coverage=flow.get('case_operation_coverage')
-            report=assemble_framewise(directory,dict(answer={},display_answer={}),{},[],plan,True,None,'','')
-            statistics[identity]=dict(html=Path(report['html_path']).read_text('utf-8'),
-                comparison_coverage=report['comparison_coverage'],retained_statistics=report['retained_statistics'])
+            report=render_operation_statistics(plan)
+            statistics[identity]=report
             summary_groups=report['retained_statistics']
             unscoped_plan=plan
             if flow is not None:
@@ -877,6 +876,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
 
         try:
             if depth:
+                directory.mkdir(exist_ok=True)
                 from .operation_frame_review import review_operation_frames
                 if reference_work:
                     plan=limit_to_comparable_flow(unscoped_plan,flow,allow_reference_work=True)
@@ -891,6 +891,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                     saved.get('resources'),snapshot,check,collect_background=save_background,batch_background=True))
                 summary_facts[identity].update(ranked_evidence=saved['comparison_ledger'], saved_frames=())
             elif selected_for_work and not modern and (raw_delta or 0)>0:
+                directory.mkdir(exist_ok=True)
                 plan.source_inputs=sources
                 if flow and flow.get('stages'):
                     save_background(flow)

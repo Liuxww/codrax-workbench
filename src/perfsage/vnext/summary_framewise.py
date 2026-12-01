@@ -1223,7 +1223,7 @@ def operation_phase_coverage_notes(flow):
     return notes
 
 
-def comparison_coverage(plan,*,single_version_view=False):
+def comparison_coverage(plan,*,single_version_view=False,include_markdown=True):
     """Project saved execution coverage, without scanning Trace or inferring causes."""
     has_baseline=plan.operation.get('has_baseline',True)
     case_coverage=plan.case_operation_coverage if has_baseline and not single_version_view else None
@@ -1342,7 +1342,8 @@ def comparison_coverage(plan,*,single_version_view=False):
             cells[-1]='**'+state+'**'
         else:
             rows.append('<tr>'+''.join('<td>'+escape(cell)+'</td>' for cell in cells)+'</tr>')
-        lines.append('| '+' | '.join(cell.replace('|','\\|').replace('\n',' ') for cell in cells)+' |')
+        if include_markdown:
+            lines.append('| '+' | '.join(cell.replace('|','\\|').replace('\n',' ') for cell in cells)+' |')
     incomplete_count=sum(str(row['execution_id']) not in unreached_ids for row in incomplete)
     if incomplete_count:
         summary_parts.append(('%d 次共有执行缺少本操作的帧对照证据'%incomplete_count,False))
@@ -1361,6 +1362,8 @@ def comparison_coverage(plan,*,single_version_view=False):
         columns='<colgroup>'+''.join('<col style="width:'+str(width)+'%">' for width in widths)+'</colgroup>'
         html+='<table style="table-layout:fixed;overflow-wrap:anywhere">'+columns+'<thead><tr>'+''.join('<th>'+name+'</th>' for name in headers)+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table>'
     html+='</details>'
+    if not include_markdown:
+        return value,html,''
     summary='；'.join('**'+part+'**' if highlight else part for part,highlight in summary_parts)+'。'
     case_notes=''.join(case_operation_coverage_notes(case_coverage,escape))
     if case_notes:summary=case_notes+'\n\n'+summary
@@ -1467,7 +1470,7 @@ def _main_thread_state_increase(target,baseline):
         f'（{delta:+.3f} ms）')
 
 
-def _frame_timing_summary(plan):
+def _frame_timing_summary(plan,*,include_markdown=True):
     """Show the largest slower and faster differences among retained pairs."""
     slower=faster=None
     for identity in plan.targets:
@@ -1514,13 +1517,15 @@ def _frame_timing_summary(plan):
             f'<td>{target}</td><td>{baseline}</td><td{style}><strong>{delta}</strong></td><td>{escape(vsync)}</td></tr>')
     html=('<details><summary><h3 style="display:inline">对照帧时长差异</h3></summary><table>'
         +table+'<tbody>'+''.join(body)+'</tbody></table></details>')
+    if not include_markdown:
+        return html,''
     markdown='### 对照帧时长差异\n\n| '+' | '.join(headers)+' |\n| '+' | '.join(['---']*len(headers))+' |\n'
     for row in rows:
         markdown+='| '+' | '.join(value.replace('|','\\|').replace('\n','<br>') for value in row)+' |\n'
     return html,markdown+'\n'
 
 
-def _operation_sequence_summary(observations,has_baseline):
+def _operation_sequence_summary(observations,has_baseline,*,include_markdown=True):
     """Project only observed clusters or worse counts in comparable windows."""
     findings=[]
     for identity in sorted(observations):
@@ -1597,18 +1602,17 @@ def _operation_sequence_summary(observations,has_baseline):
         findings.append((timeline,location))
     if not findings:return '',''
     html='<details><summary><h3 style="display:inline">绘帧时序与异常时段</h3></summary>'
-    markdown='### 绘帧时序与异常时段\n\n'
+    markdown='### 绘帧时序与异常时段\n\n' if include_markdown else ''
     for timeline,location in findings:
         for title,lines in (('绘帧时序',timeline),('异常时段样本',location)):
             if not lines:continue
             html+=f'<h4>{title}</h4><ul>'+''.join(f'<li>{escape(line)}</li>' for line in lines)+'</ul>'
-            markdown+=f'#### {title}\n\n'+''.join(f'- {line}\n' for line in lines)+'\n'
+            if include_markdown:
+                markdown+=f'#### {title}\n\n'+''.join(f'- {line}\n' for line in lines)+'\n'
     return html+'</details>',markdown
 
 
-def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,error,html,markdown,*,single_version_sections=False):
-    """Pure saved-result projection, also used for immutable progress snapshots."""
-    directory=Path(directory)
+def _render_framewise(plan,frames,*,single_version_sections=False,include_markdown=True):
     from .compact_summary import generation_state
     from .summary_statistics import SavedStatistics,ms
     from .legacy_report_adapter import _frame_display_name
@@ -1649,7 +1653,7 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
                 label=_frame_display_name(dict(vsync_id=vsync,scope=dict(platform=platform)))
             else:
                 label=str(vsync) if vsync is not None else '未提供'
-            labels.append(label)
+            if include_markdown:labels.append(label)
             observation=frame_card_keys.get(index)
             if observation and vsync is not None:
                 links.append(f'<button type="button" class="root-frame-link" data-codrax-side="{side}" '
@@ -1702,8 +1706,9 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
         rows.append(f'<th scope="row" class="root-cause-title">{title_html}</th>{metrics_html}'
             '<td><details class="root-cause-frames"><summary>查看帧</summary>'
             '<div class="root-cause-frame-sides">'+''.join(frame_html)+'</div></details></td>')
-        cells=[group['title'],*impacts,*frame_text]
-        lines.append('| '+' | '.join(value.replace('|','\\|').replace('\n','<br>') for value in cells)+' |')
+        if include_markdown:
+            cells=[group['title'],*impacts,*frame_text]
+            lines.append('| '+' | '.join(value.replace('|','\\|').replace('\n','<br>') for value in cells)+' |')
     statistics_note='同一帧可涉及多类根因，各行帧数不可相加。'
     statistic_body=[]
     for section,(rows,_) in statistic_sections.items():
@@ -1717,11 +1722,6 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
         f'<p>{statistics_note}</p><div class="root-cause-table-wrap"><table class="root-cause-table">{columns}<thead><tr>'
         +''.join(f'<th scope="col">{header}</th>' for header in headers)+'</tr></thead>'
         +''.join(statistic_body)+'</table></div></details><!-- operation-difference-details -->')
-    markdown_headers=['二级分类',*metric_labels,*(label for _,label in frame_columns)]
-    markdown_header='| '+' | '.join(markdown_headers)+' |\n| '+' | '.join(['---']*len(markdown_headers))+' |\n'
-    statistics_markdown='### 预分析根因统计\n\n'+statistics_note+'\n\n'+''.join(
-        f'#### {section}\n\n'+markdown_header+'\n'.join(lines)+'\n\n'
-        for section,(_,lines) in statistic_sections.items())
     blocks=[];frame_markdown=[];projected=[];shared_blocks={};linked_frames={}
     saved_documents={}
     report_policy='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:">'
@@ -1808,7 +1808,8 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
 });</script>"""
     section_title='Codrax 区间对比结论' if shared_blocks else 'Codrax 逐帧对比结论'
     addition='' if plan.investigation_scope=='statistics_only' else '<section><h2>'+section_title+'</h2><p>'+scope_note+'</p>'+''.join(blocks)+'</section>'
-    coverage,coverage_html,coverage_markdown=comparison_coverage(population,single_version_view=single_version_sections)
+    coverage,coverage_html,coverage_markdown=comparison_coverage(population,single_version_view=single_version_sections,
+        include_markdown=include_markdown)
     def count_label(value):return str(value) if type(value) is int else '未提供'
     target_total=population.operation.get('target_count');baseline_total=population.operation.get('baseline_count')
     is_partial=population is not plan and (target_total,baseline_total)!=(
@@ -1840,8 +1841,9 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     totals_html='<div class="operation-statistics-totals">'+' · '.join(total_items)+'</div>'
     startup_comparison=_startup_comparison_text(plan.operation)
     startup_html=f'<p><strong>{escape(startup_comparison)}</strong></p>' if startup_comparison else ''
-    difference_html,difference_markdown=_frame_timing_summary(plan) if has_baseline else ('','')
-    sequence_html,sequence_markdown=_operation_sequence_summary(plan.operation_observations,has_baseline)
+    difference_html,difference_markdown=_frame_timing_summary(plan,include_markdown=include_markdown) if has_baseline else ('','')
+    sequence_html,sequence_markdown=_operation_sequence_summary(plan.operation_observations,has_baseline,
+        include_markdown=include_markdown)
     review_html=review_markdown=''
     if plan.candidate_review_rows:
         review_html='<h3>帧匹配复核</h3><table><thead><tr><th>执行</th><th>帧</th><th>原参考</th><th>核验结果</th><th>Trace 依据</th></tr></thead><tbody>'
@@ -1868,11 +1870,33 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     auxiliary=(coverage_html+statistics_html if single_version_sections else
         '<section><h2>辅助统计与快速分析</h2>'+totals_html+startup_html+coverage_html+statistics_html+phase_html+difference_html+sequence_html+review_html+'</section>')
     html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font:14px/1.75 system-ui,sans-serif;margin:20px;color:#172033;background:#fff}h2{font-size:21px;margin:24px 0 12px}h3{font-size:17px}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #dce2eb;padding:8px;text-align:left}th{background:#f3f6fa}.operation-statistics-totals{padding:12px;background:#f3f6fa;border-radius:6px}details{margin:14px 0}summary{cursor:pointer;font-weight:600}button{padding:5px 10px;cursor:pointer}iframe{background:#fff}</style></head><body>'+auxiliary+addition+navigation+'</body></html>'
+    if not include_markdown:
+        return html,'',statistics,coverage,projected,generation_in_progress
+    markdown_headers=['二级分类',*metric_labels,*(label for _,label in frame_columns)]
+    markdown_header='| '+' | '.join(markdown_headers)+' |\n| '+' | '.join(['---']*len(markdown_headers))+' |\n'
+    statistics_markdown='### 预分析根因统计\n\n'+statistics_note+'\n\n'+''.join(
+        f'#### {section}\n\n'+markdown_header+'\n'.join(lines)+'\n\n'
+        for section,(_,lines) in statistic_sections.items())
     startup_markdown=f'**{startup_comparison}**\n\n' if startup_comparison else ''
     markdown=(coverage_markdown+statistics_markdown if single_version_sections else
         '# 辅助统计与快速分析\n\n'+' · '.join(totals+differences)+'\n\n'+startup_markdown+coverage_markdown+statistics_markdown+
         (escape(phase_text)+'\n\n' if phase_text else '')+difference_markdown+sequence_markdown+review_markdown)
     if plan.investigation_scope!='statistics_only':markdown+='\n\n# '+section_title+'\n\n'+scope_note+'\n\n'+'\n\n'.join(frame_markdown)
+    return html,markdown,statistics,coverage,projected,generation_in_progress
+
+
+def render_operation_statistics(plan,*,single_version_sections=False):
+    """Render the operation drawer from saved facts without publishing an intermediate report."""
+    html,_,statistics,coverage,_,_=_render_framewise(plan,(),single_version_sections=single_version_sections,
+        include_markdown=False)
+    return dict(html=html,comparison_coverage=coverage,retained_statistics=statistics)
+
+
+def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,error,html,markdown,*,single_version_sections=False):
+    """Publish the saved-result projection, including its immutable progress snapshots."""
+    directory=Path(directory)
+    html,markdown,statistics,coverage,projected,generation_in_progress=_render_framewise(
+        plan,frames,single_version_sections=single_version_sections)
     paths=dict(html_path=str(directory/'report.html'),markdown_path=str(directory/'report.md'))
     atomic_text(paths['html_path'],html);atomic_text(paths['markdown_path'],markdown)
     paths.update(html_sha256=digest(paths['html_path']),markdown_sha256=digest(paths['markdown_path']))

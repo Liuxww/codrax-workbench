@@ -368,15 +368,13 @@ def test_operation_ledger_is_gated_to_investigating_summary(tmp_path, monkeypatc
                      operation_id=stable_id('operation', ('app', 'case', 'operation')))
     paths = {operation['operation_id']: (tmp_path/'input.jsonl', 1)}
     result = dict(overview=dict(operation_comparison=dict(rows=[operation])))
-    statistics = tmp_path/'table.html'
-    statistics.write_text('<table></table>', encoding='utf-8')
     inputs = []
     def plan(*args):
         inputs.append(args[3])
-        return SimpleNamespace(use_native_matching=lambda **kwargs: None, rows={}, operation=operation)
+        return SimpleNamespace(use_native_matching=lambda **kwargs: None, rows={}, targets=[], operation=operation)
     monkeypatch.setattr(summary_framewise, 'FramewisePlan', plan)
-    monkeypatch.setattr(summary_framewise, 'assemble_framewise',
-                        lambda *args: dict(html_path=statistics, comparison_coverage={}, retained_statistics=[]))
+    monkeypatch.setattr(summary_framewise, 'render_operation_statistics',
+                        lambda *args: dict(html='<table></table>', comparison_coverage={}, retained_statistics=[]))
     monkeypatch.setattr(operation_evidence, 'compare', lambda *args, **kwargs: dict(status='available'))
     calls = []
     def build(*args):
@@ -413,8 +411,8 @@ def test_operation_ledger_is_gated_to_investigating_summary(tmp_path, monkeypatc
                               counts=dict(target=1, baseline=0), source_ids=dict(target=[], baseline=[]))]
     groups = [dict(title='I/O 阻塞', statistics=dict(target_frames=1,
                    baseline_comparison=dict(target_frames=None)))]
-    monkeypatch.setattr(summary_framewise, 'assemble_framewise',
-                        lambda *args: dict(html_path=statistics, comparison_coverage={}, retained_statistics=groups))
+    monkeypatch.setattr(summary_framewise, 'render_operation_statistics',
+                        lambda *args: dict(html='<table></table>', comparison_coverage={}, retained_statistics=groups))
     stopped = summary._attach_statistics(context, result, [operation], paths, lambda: None,
                                          investigate=True, allow_trace=False)
     evidence = stopped['overview']['operation_comparison']['rows'][0]['operation_evidence']
