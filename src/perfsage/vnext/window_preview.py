@@ -62,6 +62,8 @@ def project_window_preview(row,current):
         main_thread_key='',source_kind='native_content_observation',title='已观测的内容提交片段')
     platform=decision.get('frame_platform') or (decision.get('representative') or {}).get('platform')
     if platform:view['frame_platform']=platform
+    if 'application_environment' in decision:
+        view['application_environment']=decision['application_environment']
     window=row['window'];analysis=decision.get('analysis_frame_range') or {}
     starts=[int(round(window['start_ms']*1e6))];ends=[int(round(window['end_ms']*1e6))]
     if current:starts.append(current['start_ns']);ends.append(current['end_ns'])

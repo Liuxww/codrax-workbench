@@ -198,7 +198,9 @@ def _window_finding(row):
                    operation=window.get('operation_name') or '',
                    platform=identity_frame.get('platform') or decision.get('frame_platform'),
                    do_frame_vsync_id=identity_frame.get('do_frame_vsync_id',identity_frame.get('frame_identity')),
-                   observation_start_ms=window['start_ms'],observation_end_ms=window['end_ms']),
+                   observation_start_ms=window['start_ms'],observation_end_ms=window['end_ms'],
+                   **({'application_environment':decision['application_environment']}
+                      if 'application_environment' in decision else {})),
         start_ns=start,end_ns=end,top_function=(representative['name'] if representative else
             '观测区间 '+_interval_label(window)),
         # Scheduler values in the frame card belong to the selected main-frame

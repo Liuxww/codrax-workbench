@@ -220,7 +220,8 @@ def validate_parameters(action, value, message, context):
             if not row or not account_named(row,message):raise ValueError('account must be explicitly and uniquely named')
         if not row or not (identity in message or name and name in message and len(names) == 1 or any(alias in message for alias in (row or {}).get('aliases',[]))):
             raise ValueError('resource must be explicitly and uniquely named')
-    for key, allowed in (('analysis_kind', TASK_KINDS), ('mode', MODES), ('frame_platform', ('all', 'aosp', 'harmony', 'guest')), ('side', ('target', 'baseline')), ('kind', ('trace', 'metrics', 'windows'))):
+    from ..vnext.platform_scope import PLATFORMS
+    for key, allowed in (('analysis_kind', TASK_KINDS), ('mode', MODES), ('frame_platform', PLATFORMS), ('side', ('target', 'baseline')), ('kind', ('trace', 'metrics', 'windows'))):
         if key in value and value[key] not in allowed:raise ValueError('invalid form option')
     from ..analysis_intensity import validate_intensity
     validate_intensity(value.get('analysis_intensity','medium'))

@@ -1360,14 +1360,18 @@ def _aggregate_frame_causes(frames, by_id, target_total, eligible_ids=None):
 
 def _aggregate_applications(metrics, findings, metric_kind, applications):
     """Aggregate metric counts, retaining the legacy finding fallback."""
+    from .platform_scope import application_display_name
     application_metrics = defaultdict(lambda: [0, 0])
     inferred_metric_apps = {}
     for finding in findings:
         if finding.get('metric_id') and _scope(finding)['app_name']:
-            inferred_metric_apps.setdefault(finding['metric_id'], _scope(finding)['app_name'])
+            inferred_metric_apps.setdefault(finding['metric_id'], (
+                _scope(finding)['app_name'], (finding.get('scope') or {}).get('application_environment')))
     for metric in metrics:
         scope = _scope(dict(scope=metric.get('scope', {})))
-        app_name = scope['app_name'] or inferred_metric_apps.get(metric.get('metric_id'))
+        inferred_name, inferred_environment = inferred_metric_apps.get(metric.get('metric_id'), ('', None))
+        app_name = application_display_name(scope['app_name'] or inferred_name,
+            (metric.get('scope') or {}).get('application_environment', inferred_environment))
         if not app_name:
             continue
         if metric.get('metric_kind') != metric_kind:
@@ -1379,7 +1383,8 @@ def _aggregate_applications(metrics, findings, metric_kind, applications):
         for finding in findings:
             if finding.get('metric_kind') != metric_kind:
                 continue
-            app_name = _scope(finding)['app_name']
+            app_name = application_display_name(_scope(finding)['app_name'],
+                (finding.get('scope') or {}).get('application_environment'))
             identity = finding.get('metric_id') or finding.get('observation_id')
             key = (finding.get('side'), app_name, identity)
             if not app_name or key in seen:

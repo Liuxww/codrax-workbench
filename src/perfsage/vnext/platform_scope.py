@@ -1,7 +1,13 @@
 """Explicit application-frame selection, independent of parser/container format."""
 from ..startup_identity import is_container_infrastructure
 
-PLATFORMS = ('all', 'aosp', 'harmony', 'guest')
+PLATFORMS = ('all', 'aosp', 'harmony', 'guest', 'auto')
+
+
+def application_display_name(name, environment):
+    platform = {'harmony': '鸿蒙应用', 'guest': '卓易通应用', 'aosp': '安卓应用',
+                'unknown': '平台待核实'}.get(environment)
+    return f'{platform} · {name}' if name and platform else name
 
 
 def validate_side_platforms(value):
@@ -19,7 +25,7 @@ def source_platform(config,source):
 
 def select_platform_metrics(metrics, platform='all', *, source_platforms=None):
     if platform not in PLATFORMS:
-        raise ValueError('frame_platform must be all, aosp, harmony or guest')
+        raise ValueError('invalid frame_platform')
     if platform == 'all' and (not source_platforms or all(p=='all' for p in source_platforms.values())):
         return metrics, {}
     aliases={'aosp':'aosp','android':'aosp','harmony':'harmony','openharmony':'harmony'}
@@ -38,7 +44,7 @@ def select_platform_metrics(metrics, platform='all', *, source_platforms=None):
             summary['metrics_outside_scope']+=1
             continue
         actual=aliases.get((row.get('scope') or {}).get('platform'))
-        if selected!='all' and actual is not None and actual != ('aosp' if selected=='guest' else selected):
+        if selected not in ('all','auto') and actual is not None and actual != ('aosp' if selected=='guest' else selected):
             summary['metrics_outside_scope']+=1
             continue
         kept.append(row)

@@ -147,7 +147,8 @@ def prepare(outcome,manifest):
             'metric_kind','count','frame_result_complete','completion_source_sha256','completion_analysis_fingerprint') if key in row}
         record['scope']={key:value for key,value in (row.get('scope') or {}).items()
             if key in ('application','test_case_name','test_case_execution_id','operation_name','operation_index',
-                'operation_type','operation_start_us','operation_end_us','frame_type','frame_types','page_name','platform')}
+                'operation_type','operation_start_us','operation_end_us','frame_type','frame_types','page_name','platform',
+                'application_environment')}
         record['frame_card']=visible_card(page)
         records.append(record)
     source_rows = []
@@ -156,7 +157,7 @@ def prepare(outcome,manifest):
                   ('source_id', 'side', 'path', 'sha256', 'status', 'error_code', 'error',
                    'target_detection_status', 'skipped_invalid', 'analysis_skipped', 'application_check',
                    'archive_member', 'clock_alignment', 'trace_integrity',
-                   'platform', 'frame_platform', 'analysis_platform')}
+                   'platform', 'frame_platform', 'analysis_platform', 'application_platform_detection')}
         try:
             first, last = _source_bounds(raw_source)
         except ValueError:

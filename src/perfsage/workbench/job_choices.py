@@ -2,7 +2,7 @@
 from .case_selection import selected_cases
 import json
 
-PLATFORMS={'all':'全部平台（兼容）','aosp':'安卓应用','harmony':'鸿蒙应用','guest':'卓易通应用'}
+PLATFORMS={'all':'全部平台（兼容）','aosp':'安卓应用','harmony':'鸿蒙应用','guest':'卓易通应用','auto':'自动识别应用平台'}
 MODES={'frame_duration':'帧耗时','present_fence':'Fence','jank_event_sync':'雷达',
        'frame_interval':'帧间隔','trace_marker':'Trace 标记','external':'外部指标'}
 

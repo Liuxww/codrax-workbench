@@ -1463,7 +1463,7 @@ function assistantAnalysisSummary(draft) {
     lines.push(`${role}：${data?.name || `第 ${index+1} 份数据`}`);
   }
   lines.push(`分析内容：${{trace:'丢帧分析',startup:'应用启动分析','fence-gap':'时间窗丢帧分析'}[draft.kind] || '所选分析类型'}`);
-  lines.push(`分析平台：${{all:'安卓和鸿蒙',aosp:'安卓应用',harmony:'鸿蒙应用',guest:'卓易通应用'}[draft.frame_platform] || '所选平台'}`);
+  lines.push(`分析平台：${{all:'安卓和鸿蒙',aosp:'安卓应用',harmony:'鸿蒙应用',guest:'卓易通应用',auto:'自动识别应用平台'}[draft.frame_platform] || '所选平台'}`);
   if(draft.frame_platform_by_side) lines.push(`对比平台：目标${draft.frame_platform_by_side.target==='guest' ? '卓易通应用' : '安卓应用'}，基线${draft.frame_platform_by_side.baseline==='guest' ? '卓易通应用' : '安卓应用'}`);
   if(draft.kind==='trace') lines.push(`丢帧判定：按${{frame_duration:'帧耗时',frame_interval:'帧间隔',present_fence:'PresentFence 连续性',jank_event_sync:'雷达事件'}[draft.mode] || '所选方式'}识别`);
   if(draft.windows?.length) lines.push(`分析范围：${draft.windows.map(window=>`${window.start_ms/1000}s～${window.end_ms/1000}s（${traceTimeBasisLabel(window)}）`).join('；')}`);

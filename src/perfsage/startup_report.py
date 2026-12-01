@@ -810,6 +810,11 @@ def _render_page_content(result,overview,findings,details,single=False):
     if not result.get('synthetic') and (result.get('selected_startup_platform')=='guest' or
             result['startups'] and all(r.get('application_environment')=='guest' for r in result['startups'])):
         sample='卓易通应用启动分析'
+    elif not result.get('synthetic') and result.get('selected_startup_platform')=='auto':
+        names={'harmony':'鸿蒙','guest':'卓易通','aosp':'安卓','unknown':'平台待核实'}
+        detected={row.get('application_environment', row.get('platform','unknown')) for row in result['startups']}
+        sample=' / '.join(label for key,label in names.items() if key in detected) or '自动识别应用平台'
+        sample+='启动分析'
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>codrax分析报告</title><style>'+shared_css+startup_css+'</style></head>'

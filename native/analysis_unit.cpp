@@ -615,6 +615,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     std::optional<operation_analysis::FrameMatchPlan> catalogue_matches;
     std::vector<WindowSourceIndex> mapped_indexes;
     Value load_policy=config;
+    load_policy["_frame_application_platforms"]=Value();
     if(windowed) {
         for(const auto& asset:request.at("input_assets").items())
             if(asset.at("format").text()!="openharmony_sys"&&asset.at("format").text()!="text_ftrace")
@@ -668,6 +669,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             windows[request.source_index].emplace_back(std::max(I(0),range.start_ns-margin),
                 range.end_ns>(std::numeric_limits<I>::max)()-margin?(std::numeric_limits<I>::max)():range.end_ns+margin);
         load_policy=config;load_policy["_frame_fact_ranges"]=Object{};
+        load_policy["_frame_application_platforms"]=Object{};
         for(std::size_t index=0;index<sources.entries.size();++index) {
             auto& ranges=windows[index];std::sort(ranges.begin(),ranges.end());
             std::vector<std::pair<I,I>> merged;
@@ -676,7 +678,11 @@ Value execute_unit(const Value& request,const ControlView& input_control){
                 else merged.push_back(range);
             }
             Array saved;for(const auto& range:merged)saved.emplace_back(Array{range.first,range.second});
-            load_policy["_frame_fact_ranges"][sources.entries[index].descriptor.at("source_id").text()]=std::move(saved);
+            const auto& descriptor=sources.entries[index].descriptor;
+            const auto source_id=descriptor.at("source_id").text();
+            load_policy["_frame_fact_ranges"][source_id]=std::move(saved);
+            const auto& detection=descriptor.at("application_platform_detection");
+            if(!detection.null())load_policy["_frame_application_platforms"][source_id]=detection;
         }
         sources=SourceSet();memory.mark("frame_catalogue_released");
         enter("window_fact_load");
@@ -945,7 +951,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     if(!startup_states.items().empty())analysis["operation_startup_states"]=std::move(startup_states);
     if(windowed) {
         projecting("window_frame_count_summary");
-        std::map<std::tuple<std::string,std::string,std::string>,I> counts;
+        std::map<std::tuple<std::string,std::string,std::string,std::string>,I> counts;
         std::set<std::string> counted;
         for(const auto& scope:plan.scopes) {
             const auto& metric=operation_analysis::metric_payload(scope.observation);
@@ -962,11 +968,17 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             };
             auto application=application_in(metric);
             if(application.empty())application=application_in(scope.observation);
-            counts[{source.at("source_id").text(),source.at("side").text(),application}]+=metric.at("count").integer(1);
+            const auto* labels=operation_analysis::get(metric,"scope");
+            const auto* environment=labels?operation_analysis::get(*labels,"application_environment"):nullptr;
+            counts[{source.at("source_id").text(),source.at("side").text(),application,
+                environment?environment->text():std::string{}}]+=metric.at("count").integer(1);
         }
-        Array summary;for(const auto& row:counts)summary.emplace_back(Object{
-            {"source_id",std::get<0>(row.first)},{"side",std::get<1>(row.first)},
-            {"application",std::get<2>(row.first)},{"count",row.second}});
+        Array summary;for(const auto& row:counts) {
+            const auto& [source,side,application,environment]=row.first;
+            Object item{{"source_id",source},{"side",side},{"application",application},{"count",row.second}};
+            if(!environment.empty())item.emplace("application_environment",environment);
+            summary.emplace_back(std::move(item));
+        }
         analysis["frame_count_summary"]=std::move(summary);
     }
     projecting("merge_investigation_fields");

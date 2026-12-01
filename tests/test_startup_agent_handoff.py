@@ -382,3 +382,7 @@ def test_sys_text_export_counts_escaped_events_without_extra_event_comments(tmp_
     assert not result['complete'] and result['bytes']==output.stat().st_size
     assert ': print: B|1|first\\nsecond\n' in text and ': print: E\n' in text
     assert '# codrax_byte_escaped_event' not in text
+    shared=tmp_path/'shared.ftrace'
+    with native_unit.summary_fact_cache(tmp_path) as query:
+        assert export_window(asset,shared,*bounds,native_export=query.export_source)==result
+    assert shared.read_bytes()==output.read_bytes()

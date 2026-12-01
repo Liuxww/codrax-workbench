@@ -631,6 +631,16 @@ process_name、thread_id、thread_name、thread_role；独立于可选审计裁�
 Python 仅将分析指纹升级为 exact-operation-thread-event-routing/9-independent-process-thread-sequences。
 配套原生库/指纹代码发布并重跑生效；旧报告不改写。回退成对恢复上一版库及指纹代码。
 
+## 自动识别应用平台
+
+`frame_platform=auto` 启用按 Trace 识别应用平台。应用帧与启动生命周期提供运行时证据。
+SYS、已声明的来源语义或鸿蒙渲染证据提供宿主环境。同一 Trace 中的鸿蒙原生应用和
+卓易通客体应用分别进入既有检测链路。仅有安卓运行时点位而缺乏宿主证据时，应用环境为
+`unknown`。帧的 `platform` 仍表示绘制运行时，`application_environment` 记录识别结果。
+Fence 混合来源按窗口和应用帧证据确定运行时，运行时有歧义或证据不足时保留未解析状态。
+普通丢帧任务先扫描帧目录再按窗口取证时，复用目录阶段的来源识别结果。报告在同一任务中
+按应用平台展示统计，兼容报告与帧卡检查点保留相同的计数口径。
+
 ## 2026-11-13：雷达正常帧与基线选择
 
 本条取代下文 AOSP/guest 雷达模式“无计数保持未知并拒绝参考”及参考路径仅按行为排序

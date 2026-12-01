@@ -196,6 +196,8 @@ def requested_time_range(message):
 def requested_frame_platform(message):
     """Translate business aliases without changing detection modes or scope."""
     text=message.lower()
+    if any(phrase in text for phrase in ('自动识别应用平台','自动识别平台')) or (
+            '自动' in text and '鸿蒙' in text and '卓易通' in text):return 'auto'
     if '卓易通' in text:return 'guest'
     aosp=('aosp' in text or '安卓' in text or
           '丢帧' in text and any(alias in text for alias in ('东湖','双框架')))
@@ -364,7 +366,7 @@ def ask_action(endpoint, message, timeout, context=None, emit=None):
              'Only use resources explicitly named by the user, or selected_job_id when the user explicitly references the open task. '
              'Missing or ambiguous targets use help. Dataset IDs must be explicitly written or present in context.attachments, which are user-selected uploads. History IDs must be explicit. '
              'When the user asks to compare or analyze attachments, use submit_analysis with their dataset_ids, preserving target/baseline roles. Never invent attachment IDs. '
-            'Support frame_platform all/aosp/harmony/guest when explicitly requested; 卓易通应用 means guest (Harmony desktop plus AOSP application). Cross-platform frame comparison supports frame_platform_by_side {target:guest,baseline:aosp} or the reverse; keep dataset target/baseline roles explicit. Do not confuse assistant dialogue with the Codrax analysis engine. '
+            'Support frame_platform all/aosp/harmony/guest/auto when explicitly requested; 自动识别应用平台 means auto, 卓易通应用 means guest (Harmony desktop plus AOSP application). Cross-platform frame comparison supports frame_platform_by_side {target:guest,baseline:aosp} or the reverse; keep dataset target/baseline roles explicit. Do not confuse assistant dialogue with the Codrax analysis engine. '
              'For dropped-frame analysis, 东湖丢帧, AOSP丢帧 and 双框架丢帧 are business aliases for frame_platform aosp, not all. '
              'An explicit range such as 1.2s到3.4s selects window analysis. Do not invent time parameters; the server extracts bounds. '
              'Support application_name when the user explicitly names an application for startup or dropped-frame analysis. Keep the literal name or package; do not infer an application from a filename. '

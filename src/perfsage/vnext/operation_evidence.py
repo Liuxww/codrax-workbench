@@ -22,6 +22,8 @@ _PLATFORMS = {'openharmony': 'harmony', 'android': 'aosp', 'harmony': 'harmony',
 
 
 def _platform(source, scope):
+    if 'application_environment' in scope:
+        return _PLATFORMS.get(scope['application_environment'])
     return next((_PLATFORMS[value] for value in (source.get('analysis_platform'), source.get('platform'),
                 scope.get('platform'), source.get('frame_platform')) if value in _PLATFORMS), None)
 

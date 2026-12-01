@@ -1337,7 +1337,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         except ValueError:raise WorkbenchError('invalid_analysis_intensity',400,'请选择低、中或高分析强度。')
         from .reservations import execution_time
         schedule_value=value.pop('scheduled_at',None)
-        if value.get('frame_platform','all') not in ('all','aosp','harmony','guest'):raise WorkbenchError('invalid_frame_platform')
+        from ..vnext.platform_scope import PLATFORMS
+        if value.get('frame_platform','all') not in PLATFORMS:raise WorkbenchError('invalid_frame_platform')
         if 'frame_platform_by_side' in value:
             from ..vnext.platform_scope import validate_side_platforms
             try:validate_side_platforms(value['frame_platform_by_side'])

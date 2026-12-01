@@ -11,6 +11,7 @@
 #include "unit_clock.h"
 #include "unit_json.h"
 #include "cpu_frequency_tracepoints.h"
+#include "frame_marker_prefix.h"
 
 #include <algorithm>
 #include <array>
@@ -2414,6 +2415,56 @@ void SummaryFactCache::save(const std::string& key,const SourceEntry& entry,cons
     }
 }
 
+// Runtime markers identify the application. Host facts distinguish a guest
+// Android runtime from Android on an independently declared Android source.
+void detect_application_platform(SourceEntry& entry,const std::string& format,const ControlView& control) {
+    auto& descriptor=entry.descriptor;
+    const auto declared=descriptor.at("platform").text();
+    const auto trace_platform=descriptor.at("trace_platform").text();
+    const auto trace_flavor=descriptor.at("trace_flavor").text();
+    bool oh_host=format=="openharmony_sys"||format=="openharmony_sys_export"||
+        descriptor.at("format").text()=="openharmony_sys_export"||
+        declared=="harmony"||declared=="openharmony"||declared=="guest"||
+        trace_platform=="harmony"||trace_platform=="donghu"||trace_flavor=="harmony_hitrace";
+    const bool android_host=declared=="aosp"||declared=="android"||
+        trace_platform=="android"||trace_flavor=="android_atrace";
+    bool harmony=false,android=false;
+    static const std::regex aosp_frame(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\s+[0-9]+\b)",std::regex::icase);
+    static const std::regex oh_frame(R"(^(?:OnVsyncEvent\b|ReceiveVsync\s+name:WM_.*\bvsyncId:\s*[0-9]+\b))",std::regex::icase);
+    for(const auto& thread:entry.store->function_threads()) {
+        check_cancelled(control);
+        const auto* pid=entry.store->process_id(thread.first);
+        const auto* name=entry.store->thread_name(pid?*pid:thread.first);
+        const bool application=pid&&name&&name->find('.')!=std::string::npos&&
+            name->find("launcher")==std::string::npos&&name->find("shell_assistant")==std::string::npos&&
+            name->find("sceneboard")==std::string::npos;
+        std::size_t visited=0;
+        for(const auto& fn:thread.second) {
+            if((++visited&4095u)==0)check_cancelled(control);
+            if(!fn.closed||fn.end<=fn.start||fn.asynchronous)continue;
+            auto marker=perfsage::hitrace_name(fn.name);
+            if(marker.substr(0,2)=="H:")marker.remove_prefix(2);
+            if(!oh_host&&marker.rfind("RSMainThread::DoComposition",0)==0)oh_host=true;
+            if(!application)continue;
+            if(!android&&maybe_raw_aosp_frame(fn.name)&&std::regex_search(fn.name,aosp_frame))android=true;
+            if(!harmony&&((maybe_frame_marker(fn.name,"onvsyncevent")||maybe_frame_marker(fn.name,"receivevsync"))&&
+                std::regex_search(marker.begin(),marker.end(),oh_frame)))harmony=true;
+            if(!android&&(marker=="bindApplication"||marker=="activityResume"))android=true;
+            if(!harmony&&(marker.find("JsUIAbility::OnStart")!=std::string_view::npos||
+                marker.find("JsUIAbility::OnForeground")!=std::string_view::npos))harmony=true;
+            if(harmony)oh_host=true;
+            if(android&&harmony)break;
+        }
+        if(android&&harmony)break;
+    }
+    const auto android_environment=oh_host&&!android_host?"guest":android_host&&!oh_host?"aosp":"unknown";
+    const std::string selected=harmony&&!android?"harmony":
+        android&&!harmony&&std::string_view(android_environment)!="unknown"?android_environment:"all";
+    descriptor["application_platform_detection"]=Object{
+        {"selected",selected},{"harmony_observed",harmony},{"android_runtime_observed",android},
+        {"android_application_environment",android_environment}};
+}
+
 SourceSet load_sources(const Value& descriptors,const Value& input_assets,
     const Value& requested_policy,const ControlView& control) {
     const auto* rows=array(descriptors);
@@ -2455,7 +2506,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
         if(!by_side.null())selected=by_side.at(entry.descriptor.at("side").text());
         if(!selected.null()) {
             const auto name=selected.text();
-            if(name!="all"&&name!="aosp"&&name!="harmony"&&name!="guest")
+            if(name!="all"&&name!="aosp"&&name!="harmony"&&name!="guest"&&name!="auto")
                 throw std::invalid_argument("invalid selected application platform");
             entry.descriptor["frame_platform"]=selected;
             entry.descriptor["analysis_platform"]=selected;
@@ -2653,6 +2704,16 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             // extracted/converted asset consumed by the fact builder.
             if(entry.descriptor.at("format").null())entry.descriptor["format"]=actual_format;
             entry.descriptor["fact_format"]=actual_format;
+            if(selected.text()=="auto") {
+                const auto& detections=parser_policy.at("_frame_application_platforms");
+                const auto& catalogue_detection=object(detections)?
+                    detections.at(entry.descriptor.at("source_id").text()):Value();
+                if(catalogue_detection.null())detect_application_platform(entry,actual_format,control);
+                else entry.descriptor["application_platform_detection"]=catalogue_detection;
+                const auto resolved=entry.descriptor.at("application_platform_detection").at("selected").text();
+                entry.descriptor["frame_platform"]=resolved;
+                entry.descriptor["analysis_platform"]=resolved;
+            }
             // Application-frame markers never identify the host scheduler domain.
             auto priority_platform=entry.descriptor.at("analysis_platform").text();
             if(priority_platform.empty()||priority_platform=="all")priority_platform=entry.descriptor.at("platform").text();
@@ -2761,7 +2822,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
         if(!parser_policy.at("frame_platform_by_side").null())
             selected=parser_policy.at("frame_platform_by_side").at(descriptor.at("side").text());
         if(!selected.null()&&selected.text()!="all"&&selected.text()!="aosp"&&
-           selected.text()!="harmony"&&selected.text()!="guest")return resource;
+           selected.text()!="harmony"&&selected.text()!="guest"&&selected.text()!="auto")return resource;
         // Do not move whole-unit validation errors ahead of earlier sources.
         Asset asset;
         try {asset=asset_for(input_assets,index,descriptor);} catch(const std::exception&) {return resource;}

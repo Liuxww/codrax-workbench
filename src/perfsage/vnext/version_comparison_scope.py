@@ -194,7 +194,7 @@ def account(path, manifest, operations, overview, check):
             declared = (source_info.get('frame_platform'),source_info.get('analysis_platform'),
                         source_info.get('platform'))
             layer = next((key for key in declared if key in ('guest','host')),None)
-            platform_key = layer or scope.get('platform') or next((key for key in declared if key in PLATFORMS),None)
+            platform_key = scope.get('application_environment') or layer or scope.get('platform') or next((key for key in declared if key in PLATFORMS),None)
             platform = PLATFORMS.get(platform_key,'平台待核实')
             window = tuple(execution.get('operation_windows', {}).get(source) or ()) if len(candidates) == 1 else ()
             detail = (identity, execution_id, scope.get('operation_index'), platform, source, window

@@ -37,7 +37,7 @@ def test_invalid_multi_selection(selection):
 
 
 @pytest.mark.parametrize('platform,expected', [('guest',{'music','music_DH'}),('harmony',{'music'}),
-    ('aosp',{'music','music_DH'})])
+    ('aosp',{'music','music_DH'}),('auto',{'music','music_DH'})])
 @pytest.mark.parametrize('explicit', [False,True])
 @pytest.mark.parametrize('excel', [False,True])
 def test_platform_case_filter_at_submission(environment,monkeypatch,platform,expected,explicit,excel):

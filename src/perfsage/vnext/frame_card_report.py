@@ -5,6 +5,7 @@ from concurrent.futures import Future,ThreadPoolExecutor,wait
 from contextlib import contextmanager
 from threading import Event,Lock,local
 from .frame_card_records import SCHEMA
+from .platform_scope import application_display_name
 from .completed_reports import CompletedReportSource
 from .external_rows import JsonRows
 from perfsage.native_unit import NativeUnitRejected
@@ -192,12 +193,15 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     if census is not None:
                         for item in census:
                             counts[item['side']]+=item['count']
-                            applications[item['application']][0 if item['side']=='target' else 1]+=item['count']
+                            name=application_display_name(item['application'],item.get('application_environment'))
+                            applications[name][0 if item['side']=='target' else 1]+=item['count']
                     for row in rows:
                         if row.get('metric_kind')=='jank' and census is None:
                             counts[row.get('side')]+=row.get('count',1)
                             card=row.get('frame_card') or {}
-                            name=card.get('app_name') or (row.get('scope') or {}).get('application') or ''
+                            scope=row.get('scope') or {}
+                            name=application_display_name(card.get('app_name') or scope.get('application') or '',
+                                                          scope.get('application_environment'))
                             applications[name][0 if row['side']=='target' else 1]+=row.get('count',1)
                         page=row.get('frame_card')
                         by_id[row['observation_id']]=row

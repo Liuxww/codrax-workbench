@@ -145,7 +145,7 @@ std::string selected_platform(const Value& descriptor,const Value& row) {
     const auto& by_side=row.at("frame_platform_by_side");
     auto value=object(by_side)?text(by_side.at(text(descriptor.at("side")))):std::string();
     if(value.empty())value=text(row.at("frame_platform"));if(value.empty())value=text(row.at("platform"));
-    if(value.empty())value=text(descriptor.at("frame_platform"));
+    if(value.empty()||value=="auto")value=text(descriptor.at("frame_platform"));
     if(value.empty())value=text(descriptor.at("platform"));
     if(value.empty())value=text(descriptor.at("analysis_platform"));
     std::transform(value.begin(),value.end(),value.begin(),[](unsigned char c){return char(std::tolower(c));});
@@ -689,6 +689,10 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     for(const auto& thread:store.function_threads()) {
         if(splashscreen_thread(store,thread.first))continue;
         const auto pid=store.process_id(thread.first);
+        if(!source.descriptor.at("application_platform_detection").null()) {
+            const auto* owner=store.thread_name(pid?*pid:thread.first);
+            if(owner&&(system_application_name(*owner)||startup_shell_assistant(*owner)||startup_desktop_name(*owner,{})))continue;
+        }
         const bool aosp_candidate=app_thread(store,thread.first)||(fence&&fence_application_thread(store,thread.first,false))||(!requested.empty()&&pid&&*pid==thread.first&&
             requested_application_thread(store,thread.first,requested));
         const auto* thread_name=store.thread_name(thread.first);
@@ -915,6 +919,9 @@ Value metric_record(const SourceEntry& source,const FrameRef& frame,const std::s
     const Value platform_value=detector=="frame_interval"?
         (harmony?Value("openharmony"):Value()):Value(harmony?"openharmony":(frame.platform.empty()?"aosp":frame.platform));
     Object scope{{"detector",detector},{"platform",platform_value}};
+    const auto& platform_detection=source.descriptor.at("application_platform_detection");
+    if(!platform_detection.null())scope["application_environment"]=harmony?Value("harmony"):
+        platform_detection.at("android_application_environment");
     if(detector=="frame_duration") {
         scope["threshold_ms"]=threshold_ms;scope["refresh_hz"]=refresh_hz;
         scope["missed_refresh_opportunities"]=std::max<I>(1,static_cast<I>(std::ceil((end-start)/period))-1);
@@ -1889,7 +1896,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     const FenceWindowEndHistory* history=nullptr,std::size_t history_rank=0) {
     Value resolved_row;
     if(!requested_row.at("time_basis").null())resolved_row=resolve_window_time_basis(sources,requested_row);
-    const Value& row=resolved_row.null()?requested_row:resolved_row;
+    const Value& input_row=resolved_row.null()?requested_row:resolved_row;
     const auto resolutions=plan.external_frame_resolution.items().size(),qualities=plan.fence_quality.items().size(),begin=plan.scopes.size();
     check_cancelled(control);
     // M2 mode gate: off builds nothing, diagnose appends facts, on is rejected
@@ -1898,7 +1905,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
     // A user window is an observation, including when it cannot be analysed.
     // Validate its physical event bounds before explicit-thread or startup
     // dispatch, so an out-of-Trace window cannot manufacture unknown facts.
-    if(object(row)&&(kind=="fence-gap"||kind=="fence-window"||kind=="startup")) {
+    if(object(input_row)&&(kind=="fence-gap"||kind=="fence-window"||kind=="startup")) {
+        const auto& row=input_row;
         const auto source=source_by_identity(sources,row);const auto source_lease=source?sources.acquire(*source):SourceLease();
         if(source) {
             const auto& entry=sources.acquire(*source);
@@ -1922,6 +1930,39 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             }
         }
     }
+    if((kind=="fence-gap"||kind=="fence-window")&&application_selections) {
+        const auto source=source_by_identity(sources,input_row);
+        I start=0,end=0,tid=0;
+        if(source&&normalize_platform(sources.entries[*source].descriptor,input_row)=="all"&&
+           !sources.entries[*source].descriptor.at("application_platform_detection").null()&&
+           get_time(input_row,"start_ns","start_us","start_ms",start)&&
+           get_time(input_row,"end_ns","end_us","end_ms",end)&&end>start) {
+            const auto lease=sources.acquire(*source);
+            if(lease.store) {
+                const auto explicit_thread=get_int_any(input_row,{"thread_id","tid","main_thread_id"},tid)&&tid>0;
+                auto app=text(policy.at("application_name"));
+                if(app.empty())app=text(input_row.at("application_name"));
+                const auto period=round_nonnegative_i64(static_cast<double>(1000000000.0L/refresh_rate(input_row,policy.at("jank_detection"))));
+                const auto nearby=relevant_fence_frames(frame_refs[*source],application_selections->windows[*source],
+                    start,end,period,"all",control,explicit_thread?std::optional<I>{tid}:std::optional<I>{},history,history_rank);
+                std::set<std::string> platforms;
+                for(const auto* frame:nearby.frames)
+                    if(fence_application_thread(*lease.store,frame->tid,frame->platform=="harmony",app)&&
+                       (explicit_thread||app.empty()||requested_application_thread(*lease.store,frame->tid,app)))
+                        platforms.insert(frame->platform);
+                if(platforms.size()!=1||nearby.truncated) {
+                    plan.external_frame_resolution.push(Object{{"status","application_unresolved"},
+                        {"reason",platforms.size()>1?"ambiguous_application_platform":"application_platform_not_confirmed"},
+                        {"source_index",static_cast<I>(*source)},{"row",input_row.at("row")},{"window",input_row},
+                        {"observation",input_row}});
+                    return;
+                }
+                resolved_row=input_row;
+                resolved_row["platform"]=*platforms.begin();
+            }
+        }
+    }
+    const Value& row=resolved_row.null()?requested_row:resolved_row;
     Value application_selection;I application_tid=0;
     bool default_application=text(policy.at("application_name")).empty();
     std::vector<const FrameRef*> admitted_frames;bool admitted_truncated=false;
@@ -2463,6 +2504,9 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
             qualities<plan.fence_quality.items().size()?
                 text(plan.fence_quality.items()[qualities].at("selection_method")):"explicit_thread_window"}};
     decision["frame_platform"]=platform;
+    const auto& platform_detection=sources.entries[*source].descriptor.at("application_platform_detection");
+    if(!platform_detection.null())decision["application_environment"]=platform=="harmony"?Value("harmony"):
+        platform_detection.at("android_application_environment");
     decision["pre_frame_scopes"]=pre_frame_scopes;
     if(indices[0]>=0&&std::size_t(indices[0])<pre_frame_scopes.size())
         decision["pre_frame_scope"]=pre_frame_scopes[std::size_t(indices[0])];
@@ -4053,8 +4097,11 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
             if(owned_tid!=launch.tid)owned_render_ids.emplace_back(owned_tid);
         Object presentation_links;
         if(harmony_presentation.timestamp_ns>=0)presentation_links.emplace("application",harmony_presentation.evidence);
+        const auto& platform_detection=sources.entries[source_index].descriptor.at("application_platform_detection");
         Object observation{{"source_index",std::int64_t(source_index)},{"startup_platform","aosp"},
-            {"application_environment",matched?"guest":"unknown"},{"main_thread_id",launch.tid},
+            {"application_environment",matched||(!platform_detection.null()&&
+                platform_detection.at("android_application_environment").text()=="guest")?
+                "guest":"unknown"},{"main_thread_id",launch.tid},
             {"owned_render_thread_ids",Value(std::move(owned_render_ids))},
             {"application_process_id",launch.pid>=0?Value(launch.pid):Value()},{"application_name",launch.application},
             {"start_ns",start},{"application_start_ns",launch.origin},{"activation_ns",launch.activation},
@@ -4212,6 +4259,9 @@ void window_startup_candidates(perfsage::unit::ScopePlan& output,const SourceSet
         milestones.emplace_back(Object{{"name","window_end"},{"timestamp_ns",end},{"presentation_claim",false}});
         Value observation=row;
         observation["source_index"]=I(source);observation["startup_platform"]=candidate.android?"aosp":"harmony";
+        const auto& platform_detection=sources.entries[source].descriptor.at("application_platform_detection");
+        if(!platform_detection.null())observation["application_environment"]=candidate.android?
+            platform_detection.at("android_application_environment"):Value("harmony");
         observation["main_thread_id"]=candidate.tid;observation["process_id"]=candidate.pid;
         observation["application_start_ns"]=candidate.start;observation["activation_ns"]=candidate.start;
         observation["start_ns"]=begin;observation["end_ns"]=end;
@@ -4337,14 +4387,18 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
         auto declared_platform=text(source.descriptor.at("platform"));
         std::transform(declared_platform.begin(),declared_platform.end(),declared_platform.begin(),
             [](unsigned char c){return char(std::tolower(c));});
-        const bool guest=declared_platform=="guest"||selected_platform(source.descriptor,range_policy)=="guest";
-        if(guest||platform=="harmony"||platform=="openharmony")
+        const auto& platform_detection=source.descriptor.at("application_platform_detection");
+        const bool guest=selected_platform(source.descriptor,range_policy)=="guest"||
+            (declared_platform=="guest"&&platform_detection.null());
+        const bool auto_guest=!platform_detection.null()&&
+            platform_detection.at("android_application_environment").text()=="guest"&&platform!="harmony";
+        if(guest||auto_guest||platform=="harmony"||platform=="openharmony")
             auto_guest_startup_scopes(plan,sources,source_index,frame_refs[source_index],application_filter,
-                desktop_exclusions,click_delay_ns,stop_at_first_frame,guest,control);
+                desktop_exclusions,click_delay_ns,stop_at_first_frame,guest||auto_guest,control);
         if(guest) {
             continue;
         }
-        if(aosp_platform(platform)) {
+        if(aosp_platform(platform)&&!auto_guest) {
             struct Lifecycle {I start,line;std::string name;};
             std::map<I,std::vector<Lifecycle>> by_thread;
             for(const auto& thread:store.function_threads()) {
@@ -4571,6 +4625,8 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                 }
                 launch.observation["start_ns"]=scope_start;
                 launch.observation["desktop_association"]=Value(std::move(association));
+                if(!platform_detection.null()&&launch.observation.at("application_environment").null())
+                    launch.observation["application_environment"]=platform_detection.at("android_application_environment");
                 if(matched)append_desktop_response(store,clicks[choices[0]],launch.end,launch.observation,control);
                 launch.observation["startup_flow"]=startup_flow_from_milestones(
                     launch.observation.at("startup_milestones"),scope_start,launch.end,

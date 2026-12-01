@@ -31,6 +31,11 @@ def trace_context(source, configuration):
             raise ValueError('declared Trace platform and flavor conflict')
         return dict(context, **({'platform':platform} if platform else {}),
                     trace_flavor=flavor or TRACE_PLATFORMS[platform], authority='source_metadata')
+    if selected == 'auto':
+        detection = source.get('application_platform_detection') or {}
+        if detection.get('android_runtime_observed') and detection.get('android_application_environment') == 'guest':
+            return dict(context, platform='donghu', trace_flavor=TRACE_PLATFORMS['donghu'],
+                        authority='native_application_platform_detection')
     if source.get('format') in ('openharmony_sys', 'openharmony_sys_export'):
         platform, authority = ('donghu' if selected == 'guest' else 'harmony'), 'source_format'
     elif selected in ('guest', 'harmony'):

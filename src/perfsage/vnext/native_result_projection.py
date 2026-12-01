@@ -154,8 +154,9 @@ def mode_result(calculation, manifest, kind):
         if 'windows' in result:
             result['windows']=_windows(result['windows'],manifest.get('window_rows') or [],startup=True)
         result['schema_version']='startup-preview-1'
-        if manifest.get('config',{}).get('frame_platform')=='guest':
-            result['selected_startup_platform']='guest'
+        selected=manifest.get('config',{}).get('frame_platform')
+        if selected in ('guest','auto'):
+            result['selected_startup_platform']=selected
     else:
         raise ValueError('unsupported native result kind: '+kind)
     from .native_preview_projection import project_previews

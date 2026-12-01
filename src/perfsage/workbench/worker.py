@@ -61,7 +61,8 @@ def validate_request(job):
     workers=configuration.get('workers',2)
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:raise WorkbenchError('invalid_frozen_request')
     if request.get('mode') is not None and request['mode'] not in MODES:raise WorkbenchError('invalid_frozen_request')
-    if request.get('frame_platform','all') not in ('all','aosp','harmony','guest'):raise WorkbenchError('invalid_frozen_request')
+    from ..vnext.platform_scope import PLATFORMS
+    if request.get('frame_platform','all') not in PLATFORMS:raise WorkbenchError('invalid_frozen_request')
     if 'frame_platform_by_side' in request:
         from ..vnext.platform_scope import validate_side_platforms
         validate_side_platforms(request['frame_platform_by_side'])
