@@ -79,3 +79,35 @@ def test_inline_export_prunes_unused_inputs_without_evidence():
     payload=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S)[1])
     assert 'frame_analysis' not in payload['frame']['items'][0]['target']
     assert data==before
+
+
+def test_codrax_answer_is_shared_outside_the_initial_payload(tmp_path):
+    data=json.loads((ROOT/'sample_report_data.json').read_text(encoding='utf-8'))
+    data['report_layout']={'has_baseline':True}
+    answer='<html><body>'+'<p>原始深查证据</p>'*500+'<pre>&lt;script&gt;现有证据&lt;/script&gt;</pre></body></html>'
+    attachments='<h2 id="runtime">运行时附件</h2>\n<table><tr><td>附件路径</td></tr></table>'
+    original=answer.replace('<body>','<body>'+attachments).replace('</body>','<script>离线图表运行库</script></body>')
+    markdown='## 运行时附件\n\n| 附件路径 |\n| --- |\n\n# 回答\n\n主要结论。'
+    analysis={'html':'<iframe srcdoc="旧版重复报告"></iframe>',
+              'frame_comparisons':[{'answer_html':original,'answer_markdown':markdown},{'answer_html':original},
+                                   {'answer_html':'<p>短报告</p>'}]}
+    evidence={'summary_html':'<p>结论</p>','operation_summary':{'last_attempt':{'status':'succeeded'}}}
+    data['overview']['operation_comparison']={'rows':[
+        {'operation_statistics':{'html':'<p>统计</p>'},'operation_evidence':evidence,'agent_analysis':analysis}
+    ]}
+    data['overview']['trace_frame_analysis']={'groups':[{'agent_analysis':{'frame_comparisons':[{'answer_html':original}]}}]}
+    before=deepcopy(data)
+    exported=''.join(ReportRenderer().chunks(data,scratch_dir=tmp_path))
+    payload=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',exported,re.S)[1])
+    overview=payload['overview']
+    staged=overview['operation_comparison']['rows'][0]['agent_analysis']
+    assert 'html' not in staged
+    frames=staged['frame_comparisons']
+    ref=frames[0]['answer_html_ref']
+    assert frames[:2]==[{'answer_html_ref':ref,'answer_markdown':'\n# 回答\n\n主要结论。'},{'answer_html_ref':ref}]
+    assert frames[2]=={'answer_html':'<p>短报告</p>'}
+    assert overview['trace_frame_analysis']['groups'][0]['agent_analysis']['frame_comparisons']==[{'answer_html_ref':ref}]
+    packed=re.findall(r'<script type="application/gzip" id="codrax-answer-[^"]+">(.*?)</script>',exported)
+    assert len(packed)==1 and json.loads(decompress(b64decode(packed[0])))==answer
+    assert '旧版重复报告' not in exported and '原始深查证据' not in exported
+    assert data==before

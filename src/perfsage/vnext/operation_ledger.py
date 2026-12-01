@@ -2401,7 +2401,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 execution_rows.append(f'<tr><td>{name}</td><td>—</td><td>—</td><td>—</td>'
                                       '<td>— / —</td><td>两侧均未执行到当前操作</td></tr>')
         if execution_rows:
-            headers = ('执行', '确认同阶段的区间', '区间时长（目标 / 基线）', '区间丢帧（目标 / 基线）',
+            headers = ('执行', '对照范围', '同阶段时长（目标 / 基线）', '同阶段丢帧（目标 / 基线）',
                        '已观测丢帧（目标 / 基线）', '说明')
             execution_details = ('<details class="root-statistics-section">'
                 '<summary><h3 style="display:inline">执行对照明细</h3></summary>'
@@ -3296,7 +3296,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         else:
             single_frame_roots = [item for item in visible if item.metric == 'root_occurrence'
                                   and item.target_count == 1 and item.baseline_count == 0
-                                  and item.label] if counts_available and target == 1 and baseline == 0 else []
+                                  and item.label] if counts_available and operation['target_count'] == 1 and operation['baseline_count'] == 0 else []
             main_items = [item for item in visible if item.role != 'status']
             single_frame_note = ''
             if len(single_frame_roots) > 1:

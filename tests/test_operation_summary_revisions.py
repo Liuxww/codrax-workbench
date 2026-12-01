@@ -58,6 +58,96 @@ def test_summary_rejects_repeating_a_measurement_from_the_overview():
     assert _validate(dict(overview='目标慢在测量阶段。', overview_refs=['F1'], items=items), facts)['items']
 
 
+def test_langchain_operation_summary_can_fetch_one_work_metric(monkeypatch,tmp_path):
+    import json
+    import httpx
+
+    calls=[]
+    def reply(request):
+        payload=json.loads(request.content)
+        calls.append(payload)
+        assert 'response_format' not in payload
+        assert any(tool['function']['name']=='read_frame_work' for tool in payload['tools'])
+        if len(calls)==1:
+            message={'role':'assistant','content':None,'tool_calls':[{'id':'call-work','type':'function',
+                'function':{'name':'read_frame_work','arguments':json.dumps({'observation_id':'f','metric':'layout'})}}]}
+            finish='tool_calls'
+        else:
+            result=json.loads(payload['messages'][-1]['content'])
+            assert payload['messages'][-1]['tool_call_id']=='call-work'
+            assert result['reference']=='T1' and result['evidence']['difference']=='+4.000 ms'
+            assert result['evidence']['scope']=='comparable_stage'
+            message={'role':'assistant','content':json.dumps(dict(overview='目标布局更慢。',overview_refs=['T1'],
+                items=[dict(text='layout 阶段目标多 4.000 ms。',claim='measurement',refs=['T1'])]))}
+            finish='stop'
+        return httpx.Response(200,json=dict(id='fixture',object='chat.completion',created=0,
+            model='deepseek-fixture',choices=[dict(index=0,finish_reason=finish,message=message)]))
+
+    class OfflineClient(httpx.AsyncClient):
+        def __init__(self,**kwargs):
+            super().__init__(transport=httpx.MockTransport(reply),**kwargs)
+
+    monkeypatch.setattr(httpx,'AsyncClient',OfflineClient)
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'slots'))
+    settings=dict(endpoints=[dict(id='test',url='https://offline.invalid/chat/completions',model='deepseek-fixture',api_key='fixture')])
+    row=dict(operation_evidence=dict(summary_html='<p>可比阶段已保存。</p>'))
+    analysis=dict(status='succeeded',frame_comparisons=[dict(status='succeeded',comparison_id='one',
+        context_basis='comparable_stage',target_frame=dict(observation_id='f',vsync_id=1),
+        investigation_json=dict(comparisons=[dict(metric='layout',delta=4000000,
+            baseline=dict(value=3000000,coverage='complete'),
+            current=dict(value=7000000,caliber='closed_sync_span',coverage='complete'))]))])
+    updated=compose_operation_summary(row,settings,lambda:None,has_baseline=True,investigation=analysis)
+    result=updated['operation_evidence']['operation_summary']
+    assert result['last_attempt']['status']=='succeeded' and result['items'][0]['refs']==['T1']
+    assert result['supplemental_evidence']['T1']['difference']=='+4.000 ms'
+    assert len(calls)==2
+
+
+def test_operation_evidence_tools_do_not_take_a_whole_stage(monkeypatch):
+    from perfsage.vnext import operation_resources
+    from perfsage.vnext.operation_summary_tools import evidence_tools
+
+    frame=dict(observation_id='f',vsync_id=11,source_id='target',thread_id=9,start_ns=10,end_ns=30)
+    stage=dict(execution_id='run',index=1,windows={'target':[5,35]},families={'cpu':{
+        'shared_metrics':[{'metric':'running'},{'metric':'runnable'}]}})
+    row=dict(app_name='app',operation_evidence=dict(
+        execution_flow=dict(executions=[dict(execution_id='run',stages=[stage],
+            behavior=dict(event_differences=[{'position':'whole'},{'position':'stage'}]))],stages=[stage]),
+        resources=dict(stages=[stage])))
+    investigation=dict(frame_comparisons=[dict(target_frame=frame,baseline_frames=[dict(vsync_id=21),dict(vsync_id=22)],
+        matching_review=dict(decision='reference_only'))])
+    seen=[]
+    monkeypatch.setattr(operation_resources,'observe_target_frame',
+        lambda inputs,application,focal,check: seen.append(focal) or {'scheduler':{'running_ns':1800000}})
+    facts={}
+    tools,_=evidence_tools(row,investigation,[],facts,lambda:None,object())
+    read={function.__name__:function for function in tools}
+    assert read['read_execution']('run')['evidence']['execution_id']=='run'
+    behavior=read['read_behavior']('run',1)['evidence']
+    assert behavior['differences']==[{'position':'stage'}] and behavior['allowed_claims']==['behavior']
+    assert read['read_behavior_stage']('run',1)['evidence']['windows']=={'target':[5,35]}
+    assert read['read_frame_match']('f',1)['evidence']['candidate']=={'vsync_id':22}
+    assert read['read_resource']('run',1,'cpu',1)['evidence']['metric']=={'metric':'runnable'}
+    assert read['read_target_scheduler']('other')=={'status':'not_admitted'}
+    first=read['read_target_scheduler']('f')
+    assert read['read_target_scheduler']('f')==first
+    assert first['evidence']['scheduler']=={'running_ns':'1.800 ms'}
+    assert seen==[frame]
+
+
+@pytest.mark.parametrize('reminder', [
+    '该量不是整帧耗时',
+    '但仍属已保存帧根因统计',
+    '这反映该根因在目标侧覆盖更广，但不能把记录影响相加为整帧耗时或直接解释整段操作差',
+])
+def test_summary_keeps_evidence_scope_without_repeating_internal_rules(reminder):
+    facts = {'F1':dict(kind='preanalysis_root', impact='85.735 ms')}
+    finding = '目标侧记录影响 85.735 ms，基线缺少同口径量测'
+    answer = dict(overview='目标侧记录到优先级反转。', overview_refs=['F1'],
+                  items=[dict(text=f'{finding}；{reminder}。', claim='mechanism', refs=['F1'])])
+    assert _validate(answer,facts)['items'][0]['text'] == finding.replace('记录影响','影响')+'。'
+
+
 @pytest.mark.parametrize('metric', ['DrawFrames', 'Choreographer#doFrame 3550', 'H:ReceiveVsync', 'frame.window_duration'])
 def test_summary_does_not_accept_frame_container_timing_as_a_finding(metric):
     frame = dict(status='succeeded', comparison_id='one', target_frame=dict(observation_id='f', vsync_id=1),
@@ -133,7 +223,7 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
                 assert len(facts[refs[0]]['frames']) == 2
                 items = [dict(text='已调查样本观察到布局耗时 2 ms。', claim='mechanism', refs=refs)]
             else:
-                assert facts[excerpts[0]]['observation']=='布局线程出现就绪等待 12 ms。'
+                assert facts[excerpts[0]]['observation']=='布局线程出现就绪等待 （数值未核验）。'
                 assert facts[excerpts[0]]['allowed_claims']==['investigation_observation']
                 items = [dict(text='布局线程出现就绪等待。', claim='investigation_observation', refs=excerpts)]
             if reject_revision:
@@ -170,7 +260,7 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
         if available:
             assert summary['items'][0]['causality'] == '帧级因果未证实'
         else:
-            assert summary['items'][0]['text']=='Codrax 调查报告记录：布局线程出现就绪等待。'
+            assert summary['items'][0]['text']=='调查记录：布局线程出现就绪等待。'
         assert compose_operation_summary(revised, SETTINGS, lambda: None,
                                          has_baseline=False, investigation=analysis) is revised
         assert calls == ['first', 'revised']
@@ -181,7 +271,7 @@ def test_html_investigation_excerpt_cannot_supply_quantities_or_confirm_roots():
         answer_html='<body><h1>问题</h1><p>输入指令</p><h1>回答</h1><p>布局线程就绪等待 12 ms。</p></body>')
     excerpts,coverage = _investigation_facts(dict(frame_comparisons=[frame]), lambda: None)
     excerpt,=excerpts
-    assert excerpt['observation']=='布局线程就绪等待 12 ms。'
+    assert excerpt['observation']=='布局线程就绪等待 （数值未核验）。'
     assert coverage['with_investigation_text']==coverage['without_structured_evidence']==1
     facts={'F1':excerpt}
     answer=dict(overview='调查报告记录了等待现象。', overview_refs=['F1'], items=[])
@@ -271,21 +361,33 @@ def test_comparison_summary_passes_each_side_startup_evidence(monkeypatch):
     assert summary['operation_evidence']['operation_summary']['last_attempt']['status'] == 'succeeded'
 
 
-def test_first_summary_can_distinguish_observed_duration_from_review_threshold(monkeypatch):
+@pytest.mark.parametrize('case', ['similar', 'incomplete', 'flagged'])
+def test_first_summary_can_distinguish_observed_duration_from_review_threshold(monkeypatch, case):
+    flagged = case == 'flagged'
+    delta = -200_000_000 if not flagged else -3_000_000_000
     execution = dict(execution_id='a', source_ids=dict(target=['t'], baseline=['b']),
                      observed_windows={'t': (0, 1), 'b': (0, 1)},
-                     duration_comparison=dict(target_ns=9_800_000_000, baseline_ns=10_000_000_000,
-                                              delta_ns=-200_000_000, suspected=False))
+                     duration_comparison=dict(target_ns=10_000_000_000 + delta, baseline_ns=10_000_000_000,
+                                              delta_ns=delta, suspected=flagged,
+                                              trace_coverage_complete=case != 'incomplete'))
     row = dict(operation_evidence=dict(summary_html='<p>同次操作均采到。</p>',
                                       execution_flow=dict(executions=[execution])))
 
     async def request(settings, prompt, evidence, check, *, validate, **kwargs):
         facts = evidence['facts']
         assert facts['F1']['duration_comparison'] == dict(
-            paired_count=1, target_longer=0, target_shorter=1, flagged_count=0,
-            delta_min='-0.200 秒', delta_max='-0.200 秒')
-        return validate(dict(overview='同次操作对照中目标用时略短。应用行为差异未能核对。',
-                             overview_refs=['F1', 'F2'], items=[]))
+            paired_count=1, similar_covered_count=int(case == 'similar'), flagged_count=int(flagged))
+        differences = facts['F1']['suspected_duration_differences']
+        answer = dict(overview_refs=['F1', 'F2'], items=[])
+        if flagged:
+            assert differences == [dict(target='7.000 秒', baseline='10.000 秒', delta='-3.000 秒',
+                                        direction='目标用时更短', magnitude='3.000 秒')]
+            return validate(dict(answer, overview='目标用时短 3.000 秒。应用行为差异未能核对。'))
+        assert differences == []
+        with pytest.raises(ValueError, match='unbound quantity'):
+            validate(dict(answer, overview='同次操作对照中目标用时短 0.200 秒。'))
+        return validate(dict(answer, overview='同次操作执行用时接近，具备对照参考价值。' if case == 'similar'
+                             else '两侧已有时长记录，部分区间覆盖待核对。'))
 
     monkeypatch.setattr(summary_agent, 'request_report_json', request)
     assert compose_operation_summary(row, SETTINGS, lambda: None, has_baseline=True)['operation_evidence'][

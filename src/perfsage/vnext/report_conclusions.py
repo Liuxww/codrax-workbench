@@ -202,6 +202,220 @@ def _details(causes):
     return ''.join(blocks)
 
 
+def _operation_summary_examples(operation, targets):
+    from .operation_summary import _quantities
+
+    evidence=operation.get('operation_evidence') or {}
+    summary=evidence.get('operation_summary') or {}
+    items=summary.get('items') or []
+    statistics=(operation.get('operation_statistics') or {}).get('retained_statistics') or ()
+    if not items or not statistics or not targets:return operation
+
+    enriched=[]
+    for item in items:
+        selection=item.get('preanalysis_root')
+        quantities=_quantities(item['text'])
+        matches=[]
+        for group in statistics if item.get('claim')=='mechanism' else ():
+            category=group.get('root_cause_id')
+            if category not in ('sleep_dependency','io_blocking','cpu_supply'):continue
+            name=group['title']
+            if selection and selection!={'category':category,'name':name}:continue
+            values=group['statistics']
+            if not selection and (not values.get('target_ns') or
+                    not _quantities(f'{values["target_frames"]} 帧，{_ms(values["target_ns"])}')<=quantities):continue
+            samples=[(frame,cause,context) for frame,causes,context in targets if frame.get('vsync_id') is not None
+                     for cause in causes if cause.get('root_cause_id')==category and cause.get('root_cause')==name
+                     and cause.get('status')=='supported' and cause.get('impact_duration_ns')]
+            # Older summaries only saved reference IDs. Require the saved
+            # examples to account for the exact count and total in the finding.
+            if samples and (selection or (len(samples)==values['target_frames'] and
+                    sum(cause['impact_duration_ns'] for _,cause,_ in samples)==values['target_ns'])):
+                matches.append((category,samples,values))
+        if len(matches)==1:
+            category,samples,values=matches[0]
+            samples.sort(key=lambda sample:-sample[1]['impact_duration_ns'])
+            item=dict(item,**_summary_sample_evidence(category,samples,values))
+        enriched.append(item)
+    if enriched==items:return operation
+    return dict(operation,operation_evidence=dict(evidence,operation_summary=dict(summary,items=enriched)))
+
+
+def _sample_scene(frame,tags,stages):
+    from .operation_behavior_report import stage_interval_label
+    from html import unescape
+    import re
+
+    if any(tag.get('id')=='first_frame' and tag.get('evidence')=='activity_resume_first_frame' for tag in tags):
+        return 'Activity 恢复后的首帧'
+    for stage in stages:
+        window=stage['windows'].get(frame['source_id'])
+        if not window or not window[0]<=frame['start_ns']<frame['end_ns']<=window[1]:continue
+        if ((stage.get('start') or {}).get('target') or {}).get('kind')=='focus_change':
+            return '窗口焦点变化回调后'
+        if ((stage.get('end') or {}).get('target') or {}).get('kind')=='focus_change':
+            return '窗口焦点变化回调前'
+        if label:=stage_interval_label(stage,compact=True):
+            return unescape(re.sub(r'<[^>]*>','',label))
+    return ''
+
+
+def _running_clocks(frame,participants,thread_ids):
+    from collections import defaultdict
+
+    roles={'main':'主线程','application':'应用线程','render':'渲染线程',
+           'rs_main':'RS 主线程','rs_render':'RS 渲染线程','composition':'合成线程'}
+    start,end=frame['start_ns'],frame['end_ns']
+    middle=(start+end)//2
+    clocks=defaultdict(lambda:[0,0]);main={}
+    for participant in participants:
+        tid=participant['thread_id']
+        if tid not in thread_ids:continue
+        observed=defaultdict(lambda:[0,0])
+        for interval in (participant.get('frequency_supply') or {}).get('intervals') or ():
+            cpu,frequency=interval.get('cpu'),interval.get('frequency')
+            if type(cpu) is not int or cpu<0 or type(frequency) is not int or frequency<=0:continue
+            left,right=max(start,interval['start_ns']),min(end,interval['end_ns'])
+            if right<=left:continue
+            observed[cpu,frequency][0]+=max(0,min(right,middle)-left)
+            observed[cpu,frequency][1]+=max(0,right-max(left,middle))
+        if not observed:continue
+        role=roles.get(participant.get('thread_role'),f'TID {tid}')
+        for (cpu,frequency),(early,late) in sorted(observed.items()):
+            duration=clocks[role,cpu,frequency]
+            duration[0]+=early
+            duration[1]+=late
+        if tid==frame.get('thread_id'):main=observed
+    return clocks,main
+
+
+def _summary_sample_evidence(category,samples,values):
+    rows=[]
+    if category=='sleep_dependency':
+        columns=['目标 VSync','场景','等待线程优先级','阻塞线程优先级','影响时长']
+        details=[]
+        for frame,cause,context in samples:
+            sleep=cause.get('sleep_detail') or {}
+            relation=(sleep.get('root_cause') or {}).get('priority_relation') or {}
+            if relation.get('applied') and relation.get('blocker_lower_priority') and relation.get('same_semantics'):
+                vsync,scene=frame['vsync_id'],context['scene']
+                waiting,blocker=f'{relation["waiting_priority"]:g}',f'{relation["blocker_priority"]:g}'
+                rows.append([vsync,scene,waiting,blocker,_ms(cause['impact_duration_ns'])])
+                point=f'{scene}（VSync {vsync}）' if scene else f'VSync {vsync}'
+                name=sleep.get('blocker_thread_name') or '阻塞线程'
+                details.append(f'这次反转发生在 {point}，当时 {name} 的优先级（{blocker}）低于等它的线程（{waiting}）。')
+        detail=''.join(details[:2])
+    elif category=='io_blocking':
+        columns=['目标 VSync','场景','I/O 阻塞影响时长']
+        rows=[[frame['vsync_id'],context['scene'],_ms(cause['impact_duration_ns'])] for frame,cause,context in samples]
+        observations='、'.join(f'VSync {vsync}（{scene+"，" if scene else ""}{impact}）' for vsync,scene,impact in rows[:2])
+        detail=f'目标侧的帧内 I/O 阻塞出现在 {observations}。'
+    else:
+        paired=any(context.get('baseline') for _,_,context in samples)
+        columns=(['目标 / 基线 VSync'] if paired else ['目标 VSync'])+['范围','线程','CPU','MHz']
+        columns+=['目标（ms）','基线（ms）'] if paired else ['运行时长（ms）']
+        supporting_rows=[]
+        significant=None
+        for frame,cause,context in samples:
+            supply=cause.get('supply_counterfactual') or {}
+            tids=supply.get('participant_thread_ids') or [cause.get('thread_id')]
+            clocks,target_main=_running_clocks(frame,context['participants'],tids)
+            vsync=frame['vsync_id']
+            baseline=context.get('baseline') or {}
+            baseline_clock,baseline_main={},{}
+            base_frame=baseline.get('frame')
+            if base_frame:
+                participants=baseline['participants']
+                roles={p.get('thread_role') for p in context['participants'] if p['thread_id'] in tids}
+                base_tids=[p['thread_id'] for p in participants if p.get('thread_role') in roles]
+                baseline_clock,baseline_main=_running_clocks(base_frame,participants,base_tids)
+            baseline_id=baseline.get('vsync_id','—')
+            label=(f'{vsync} / {baseline_id}'+('（参考）' if baseline.get('reference_only') else '')) if paired else vsync
+            if not (keys:=sorted(clocks.keys()|baseline_clock.keys())):
+                continue
+            focus=None
+            for cpu,frequency in sorted(target_main.keys() & baseline_main.keys()):
+                low=(cpu,frequency)
+                key=('主线程',cpu,frequency)
+                if key not in clocks or key not in baseline_clock:
+                    continue
+                target,control=target_main[low],baseline_main[low]
+                higher=[high for high in baseline_main if high[0]==cpu and high[1]>frequency]
+                # Localize a low-frequency difference only when the baseline also
+                # spent more time at higher frequencies on the same core there.
+                halves=[half for half in (0,1) if control[half]>0 and target[half]>control[half] and
+                    sum(baseline_main[high][half]-target_main.get(high,(0,0))[half] for high in higher)>0]
+                if halves:
+                    difference=sum(target[half]-control[half] for half in halves)
+                    if focus is None or difference>focus[0]:
+                        focus=(difference,key,halves)
+            if focus:
+                difference,key,halves=focus
+            else:
+                key=max(keys,key=lambda item:(item[0]=='主线程',item in clocks and item in baseline_clock,
+                    abs(sum(clocks.get(item,()))-sum(baseline_clock.get(item,())))))
+                halves=(0,1)
+            role,cpu,frequency=key
+            scope=('帧前半段','帧后半段')[halves[0]] if len(halves)==1 else '整帧'
+            target_ns=sum(clocks[key][half] for half in halves) if key in clocks else None
+            baseline_ns=sum(baseline_clock[key][half] for half in halves) if key in baseline_clock else None
+            run=[f'{ns/1e6:.3f}' if ns is not None else '—' for ns in (target_ns,baseline_ns)]
+            row=[label,scope,role,cpu,f'{frequency/1000:g}',*(run if paired else run[:1])]
+            (supporting_rows if focus else rows).append(row)
+            if focus and (significant is None or difference>significant[0]):
+                significant=(difference,vsync,baseline_id,baseline.get('reference_only'),scope,cpu,frequency,target_ns,baseline_ns)
+        scenes={context['scene'] for _,_,context in samples}
+        scene=next(iter(scenes)) if len(scenes)==1 else ''
+        result={}
+        if values.get('target_ns') is not None:
+            in_frame=all((cause.get('supply_counterfactual') or {}).get('impact_basis')=='cumulative_cpu_work'
+                         for _,cause,_ in samples)
+            text=(f'{scene+"，" if scene else ""}目标侧 {values["target_frames"]} 帧出现'
+                  f'{"帧内 " if in_frame else ""}CPU 供给不足，'
+                  f'影响时长合计估算为 {_ms(values["target_ns"])}。')
+            baseline=values.get('baseline_comparison') or {}
+            if baseline.get('target_ns') is not None:
+                text=text[:-1]+f'，基线侧 {baseline["target_frames"]} 帧合计估算为 {_ms(baseline["target_ns"])}。'
+            if significant:
+                _,vsync,baseline_id,reference,scope,cpu,frequency,target_ns,baseline_ns=significant
+                text+=(f'VSync {vsync} 的{scope}，主线程在 CPU{cpu} 的 {frequency/1000:g} MHz 运行了 {_ms(target_ns)}，'
+                       f'{"参考" if reference else ""}基线 {baseline_id} 同段为 {_ms(baseline_ns)}。')
+            result['text']=text
+        rows=supporting_rows or rows
+        if rows:
+            result['evidence_table']={'columns':columns,'rows':rows}
+            if any('—' in row for row in rows):result['evidence_table']['unit_note']='— 表示未观测到'
+        return result
+    if len(rows)>2:
+        return {'evidence_table':{'columns':columns,'rows':rows}}
+    return {'evidence_detail':detail} if detail else {}
+
+
+def _summary_baseline(record,candidates,saved):
+    from .summary_frame_review import candidate_frame_key
+
+    selected=(record.get('codrax_frame_selection') or {}).get('baseline')
+    original=record.get('baseline_frames') or ()
+    if selected:
+        ref=selected
+        key=candidate_frame_key(dict(ref,frame_id=ref['vsync_id']))
+        analysis=((candidates.get(key) or {}).get('baseline') or {}).get('frame_analysis') or {}
+        scope=(analysis.get('start_ns'),analysis.get('end_ns'))
+        participants=analysis.get('participants') or []
+    elif len(original)==1:
+        ref=original[0]
+        scope=(ref['start_ns'],ref['end_ns'])
+        participants=(saved.get(_identity(ref)) or ([],[],[]))[2]
+    else:
+        return {}
+    context=dict(vsync_id=ref['vsync_id'],reference_only=(
+        bool(selected and (record.get('codrax_frame_selection') or {}).get('status')=='reference_only') or
+        (record.get('matching_review') or {}).get('decision')=='reference_only'))
+    if participants and all(value is not None for value in scope):
+        context.update(frame=dict(ref,start_ns=scope[0],end_ns=scope[1]),participants=participants)
+    return context
+
+
 class PreanalysisDetails:
     """Collect only frame identities already referenced by operation answers."""
     def __init__(self,overview):
@@ -213,21 +427,32 @@ class PreanalysisDetails:
                     if all(value is not None for value in identity):self.requested.add(identity)
 
     def add(self,row):
-        key=_identity(row)
-        if key not in self.requested:return
         card=row.get('frame_card') or {}
         target=card.get('target') or {}
-        self.saved.setdefault(key,target.get('analysis_results') or [])
+        baseline=card.get('baseline') or {}
+        for frame,entry in ((row,target),(dict(baseline,side='baseline'),baseline)):
+            key=_identity(frame)
+            if key in self.requested and entry:
+                self.saved.setdefault(key,(entry.get('analysis_results') or [],entry.get('special_frame_tags') or [],
+                                           (entry.get('frame_analysis') or {}).get('participants') or []))
 
-    def project(self,overview):
+    def project(self,overview,candidates=None):
         comparison=overview.get('operation_comparison') or {};operations=[]
         for operation in comparison.get('rows') or []:
             analysis=operation.get('agent_analysis') or {};html=analysis.get('html') or '';blocks=[];seen=set()
+            targets=[]
+            flow=(operation.get('operation_evidence') or {}).get('execution_flow') or {}
+            stages=[stage for execution in flow.get('executions') or () for stage in execution.get('stages') or ()]
             for frame in analysis.get('frame_comparisons') or []:
                 for item in [frame['target_frame']]+(frame.get('baseline_frames') or []):
                     key=_identity(item)
                     if key in seen:continue
-                    seen.add(key);body=_details(self.saved.get(key) or [])
+                    seen.add(key)
+                    causes,tags,participants=self.saved.get(key,([],[],[]))
+                    if causes and item.get('side')=='target':
+                        targets.append((item,causes,dict(scene=_sample_scene(item,tags,stages),participants=participants,
+                            baseline=_summary_baseline(frame,candidates or {},self.saved))))
+                    body=_details(causes)
                     if not body:continue
                     label=('目标' if item.get('side')=='target' else '基线')+' VSync '+str(item.get('vsync_id','未提供'))+' · TID '+str(item.get('thread_id','未提供'))
                     button='<button type="button" data-codrax-frame="'+escape(frame['comparison_id'],quote=True)+'">查看帧分析</button>'
@@ -238,5 +463,5 @@ class PreanalysisDetails:
             if blocks and marker not in html and end>=0:
                 addition='<details '+marker+'><summary><h3 style="display:inline">预分析取证详情</h3></summary><p>仅展示本操作已调查帧的内核保存事实，供核对逐帧结论；未保存的字段显示为“未提供”。</p>'+''.join(blocks)+'</details>'
                 operation=dict(operation,agent_analysis=dict(analysis,html=html[:end]+addition+html[end:]))
-            operations.append(operation)
+            operations.append(_operation_summary_examples(operation,targets))
         return dict(overview,operation_comparison=dict(comparison,rows=operations))

@@ -6,6 +6,7 @@ const context={items:[
   {frame_key:'observation-other',app_name:'other',target:{function_name:'doFrame 42'}}
 ],framePage:9,FRAME_PAGE_SIZE:20,frameUiReady:true,operationSummaryReturn:null,
 frMechanism:null,focusedReportFrame:null,
+frDurationMetric:null,frDurationMin:null,frDurationMax:null,frDurationError:null,
 switchFrameSide:side=>{
   assert.equal(side,'target');
   for(const field of ['fra','frc','fro','frr','frm','frb','frs'])context[field].value='';

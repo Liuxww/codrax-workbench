@@ -43,6 +43,18 @@ def test_version_report_rolls_up_ranked_structured_comparisons(tmp_path):
     assert '代表差值 +2.000 ms' in summary['html'] and '丢帧因果待核实' in summary['html']
     assert '旧文字' not in summary['html']
 
+    row.update(frame_count_delta=3,operation_evidence=dict(codrax_ranked_comparisons=[ranked],
+        operation_summary=dict(items=[dict(text='主线程等待更长，记录影响 4.000 ms；该量不是整帧耗时。')])))
+    result['overview']['version_comparison']=dict(target_frame_count=7,baseline_frame_count=5,frame_count_delta=2)
+    path.write_text('{}\n',encoding='utf8')
+    summary=version_summary.add_investigation(context,result,(path,1),None,allow_trace_supplement=False
+        )['overview']['agent_version_summary']
+    assert summary['generation_mode']=='deterministic_published_operation_findings'
+    assert '目标 7 帧，基线 5 帧，净增 2 帧' in summary['html']
+    assert '主线程等待更长' in summary['html'] and 'data-version-operation-row="0"' in summary['html']
+    assert '影响 4.000 ms。' in summary['html'] and '该量不是整帧耗时' not in summary['html']
+    assert '代表差值' not in summary['html']
+
 
 def test_two_step_uses_saved_ranges_and_publishes_account(tmp_path, monkeypatch):
     steps = {

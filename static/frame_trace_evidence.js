@@ -839,5 +839,5 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     container.querySelectorAll('[data-startup-focus-panel]').forEach(panel=>
       startupWindows.delete(panel.dataset.startupFocusPanel));
   }
-  return {render,renderEvidence,causeTitle,resolveEvidence,conclusionFocus,release,beginFramePage:()=>startupWindows.clear()};
+  return {render,renderEvidence,causeTitle,resolveEvidence,savedEvidence,conclusionFocus,release,beginFramePage:()=>startupWindows.clear()};
 })();

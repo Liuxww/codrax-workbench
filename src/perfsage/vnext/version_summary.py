@@ -18,7 +18,7 @@ from . import summary_editor
 SCHEMA='version-jank-summary/7-direct-llm'
 LOG=logging.getLogger(__name__)
 TWO_STEP_GUIDES=('version-execution-comparison.md','version-findings-summary.md')
-TWO_STEP_POLICY='version-execution-and-operation-findings/8'
+TWO_STEP_POLICY='version-execution-and-operation-findings/9'
 
 
 def _two_step_enabled(result):
@@ -253,6 +253,39 @@ def _version_conclusions(operations, summaries, totals):
     pending = sum(len(ledger['gaps']['target_transitions_without_causal_attribution']) for ledger in ledgers)
     gap = f'<p>{pending} 对由正常转为丢帧的样本仍缺少完整触发链。</p>' if pending else ''
     return top+summary_editor.section_html('version',items)+gap
+
+
+def published_operation_findings_html(operations, counts):
+    """Use accepted operation findings when version synthesis cannot produce usable prose."""
+    from html import escape
+    from .operation_summary_evidence import summary_wording
+
+    ordered=sorted(enumerate(operations),key=lambda item:-(item[1].get('frame_count_delta') or 0))
+    sections=[]
+    remaining=3
+    for index,row in ordered:
+        summary=(row.get('operation_evidence') or {}).get('operation_summary') or {}
+        findings=[item['text'] for item in summary.get('items',()) if item.get('text')][:remaining]
+        if not findings:
+            continue
+        name=row['atom_scene_operation']
+        scene=row.get('test_scene_name') or ''
+        if scene and name.startswith(scene+'—'):
+            name=scene.removesuffix('_DH')+' · '+name[len(scene)+1:]
+        delta=row.get('frame_count_delta')
+        change=f'（目标{"多" if delta>0 else "少"} {abs(delta)} 帧）' if delta else ''
+        link=f'<a href="#" data-version-operation-row="{index}">{escape(name)}</a>'
+        items=''.join(f'<li>{escape(summary_wording(finding))}</li>' for finding in findings)
+        sections.append(f'<p><strong>{link}{change}</strong></p><ul>{items}</ul>')
+        remaining-=len(findings)
+        if not remaining:
+            break
+    target,baseline,delta=(counts.get(key) for key in ('target_frame_count','baseline_frame_count','frame_count_delta'))
+    headline=''
+    if counts.get('count_comparison_available',True) and all(type(value) is int for value in (target,baseline,delta)):
+        change=f'净{"增" if delta>0 else "减"} {abs(delta)} 帧' if delta else '丢帧数持平'
+        headline=f'<p><strong>目标 {target} 帧，基线 {baseline} 帧，{change}。</strong></p>'
+    return '<section lang="zh-CN">'+headline+''.join(sections)+'</section>' if sections else ''
 
 
 def _deterministic_version_summary(account, operations, summaries, *, behavior_only=False):
@@ -684,6 +717,11 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
                         ((row.get('operation_evidence') or {}).get('operation_summary') or {})
                         .get('last_attempt',{}).get('investigation',{}).get('with_structured_evidence'))
                         for row in operation_rows))
+            elif operation_summary_policy and summary_only:
+                saved_html=published_operation_findings_html(operation_rows,overview.get('version_comparison') or {})
+                if saved_html:
+                    summary.update(html=saved_html,generation_mode='deterministic_published_operation_findings')
+                summary['editor_receipt']=dict(status='deterministic')
             else:
                 summary['html'],summary['editor_receipt']=summary_editor.edit(
                     settings,summary['html'],lambda:check_cancelled(cancelled))

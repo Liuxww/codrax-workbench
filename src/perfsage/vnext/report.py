@@ -41,4 +41,15 @@ def _render_projected(data,result,transform,scratch_dir=None,gap_collection_stat
         data.pop(key,None)
     data['overview']=dict(data.get('overview') or {})
     data['overview'].pop('operation_distribution',None)
+    overview=data['overview']
+    summary=overview.get('agent_version_summary') or {}
+    if (layout.get('has_baseline') and summary.get('generation_mode')=='deterministic_saved_operations'
+            and '<!-- codrax-investigation-summary -->' in summary.get('html','')):
+        from .version_summary import published_operation_findings_html
+        rows=(overview.get('operation_comparison') or {}).get('rows') or ()
+        html=published_operation_findings_html(rows,overview.get('version_comparison') or {})
+        if html:
+            summary=dict(summary,html=html,generation_mode='deterministic_published_operation_findings')
+            summary.pop('investigation_editor_receipt',None)
+            overview['agent_version_summary']=summary
     yield from ReportRenderer().chunks(data,report_title='codrax分析报告',transform=transform,lazy_evidence=True,scratch_dir=scratch_dir)

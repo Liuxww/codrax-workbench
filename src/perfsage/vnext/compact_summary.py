@@ -15,7 +15,7 @@ def generation_state(status, has_answer=False, in_progress=False):
     return dict(label=labels.get(status,'状态未确认'),in_progress=False,
         detail='下方为已生成的分析结论。' if status in ('succeeded','compared') and has_answer else
             '分析已结束；下方保留已生成的部分结论，未完成部分与失败原因见详情。' if has_answer else
-            '本项未交付有效分析结论；原生统计已保留，具体原因见详情。')
+            '本项未交付有效分析结论，已保留统计，具体原因见详情。')
 
 
 def _agent_generation(answer):

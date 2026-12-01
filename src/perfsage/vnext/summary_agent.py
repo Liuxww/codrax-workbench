@@ -375,7 +375,7 @@ async def infer_operation_application(settings, evidence, check):
 
 
 async def request_operation_json(settings, prompt, evidence, check, *, max_tokens, capacity=5, temperature=None,
-                                 request_seconds=MODEL_REQUEST_SECONDS):
+                                 request_seconds=MODEL_REQUEST_SECONDS,evidence_tools=()):
     """Use the configured summary endpoint for a bounded JSON decision."""
     endpoint = settings['endpoints'][0]
     url = endpoint['url'].rstrip('/')
@@ -383,9 +383,11 @@ async def request_operation_json(settings, prompt, evidence, check, *, max_token
     if not key or not url.endswith('/chat/completions'):
         return None
     import httpx
-    from langchain_core.messages import HumanMessage, SystemMessage
+    from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+    from langchain_core.tools import StructuredTool
     from langchain_openai import ChatOpenAI
     from langsmith import tracing_context
+    from pydantic import ValidationError
     from perfsage.codrax_capacity import endpoint_slot
 
     messages = [SystemMessage(content=prompt), HumanMessage(content=_json(evidence))]
@@ -396,38 +398,64 @@ async def request_operation_json(settings, prompt, evidence, check, *, max_token
         async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(request_seconds)) as client:
             model = ChatOpenAI(model=endpoint['model'], base_url=url[:-len('/chat/completions')],
                 api_key=key, timeout=request_seconds, max_retries=0, max_tokens=max_tokens, temperature=temperature,
-                http_async_client=client, model_kwargs={'response_format': {'type':'json_object'}},
+                http_async_client=client,
                 **({'extra_body':extra_body} if extra_body else {}))
+            json_model = model.bind(response_format={'type':'json_object'})
             with tracing_context(enabled=False):
                 deadline = monotonic() + request_seconds
-                task = asyncio.create_task(model.ainvoke(messages))
-                try:
-                    while not task.done():
+                async def invoke(runnable):
+                    task = asyncio.create_task(runnable.ainvoke(messages))
+                    try:
+                        while not task.done():
+                            check()
+                            remaining = deadline - monotonic()
+                            if remaining <= 0:
+                                raise TimeoutError('summary model request deadline exceeded')
+                            await asyncio.wait({task}, timeout=min(.25, remaining))
                         check()
-                        remaining = deadline - monotonic()
-                        if remaining <= 0:
+                        if monotonic() >= deadline:
                             raise TimeoutError('summary model request deadline exceeded')
-                        await asyncio.wait({task}, timeout=min(.25, remaining))
-                    check()
-                    if monotonic() >= deadline:
-                        raise TimeoutError('summary model request deadline exceeded')
-                    message = task.result()
-                    if getattr(message,'response_metadata',{}).get('finish_reason') == 'content_filter':
-                        raise ValueError('summary model response blocked by content filter')
-                    if not isinstance(message.content, str):
-                        raise InvalidSummaryResponse('summary model response is not JSON text')
-                    response = json.loads(message.content)
-                    if not isinstance(response, dict):
-                        raise InvalidSummaryResponse('summary model response is not a JSON object')
-                    return response
-                finally:
-                    if not task.done():
-                        task.cancel()
-                        await asyncio.gather(task, return_exceptions=True)
+                        message=task.result()
+                        if getattr(message,'response_metadata',{}).get('finish_reason')=='content_filter':
+                            raise ValueError('summary model response blocked by content filter')
+                        return message
+                    finally:
+                        if not task.done():
+                            task.cancel()
+                            await asyncio.gather(task, return_exceptions=True)
+
+                tools={function.__name__:StructuredTool.from_function(function) for function in evidence_tools}
+                available=model.bind_tools(list(tools.values())) if tools else json_model
+                remaining=5 if tools else 0
+                while True:
+                    message=await invoke(available if remaining else json_model)
+                    calls=getattr(message,'tool_calls',())
+                    if not calls:break
+                    if not remaining:
+                        raise InvalidSummaryResponse('output the final summary JSON')
+                    messages.append(message)
+                    for call in calls:
+                        tool=tools.get(call['name'])
+                        result={'status':'tool_limit' if not remaining else 'unknown_tool'}
+                        if remaining:
+                            remaining-=1
+                            if tool:
+                                check()
+                                try:
+                                    result=tool.invoke(call['args'])
+                                except ValidationError:
+                                    result={'status':'invalid_arguments'}
+                        messages.append(ToolMessage(content=_json(result),tool_call_id=call['id']))
+                if not isinstance(message.content, str):
+                    raise InvalidSummaryResponse('summary model response is not JSON text')
+                response=json.loads(message.content)
+                if not isinstance(response,dict):
+                    raise InvalidSummaryResponse('summary model response is not a JSON object')
+                return response
 
 
 async def request_report_json(settings, prompt, evidence, check, *, max_tokens, capacity=5, temperature=None,
-                              validate=None, repair_validation=False, max_tokens_after_truncation=None):
+                              validate=None, repair_validation=False, max_tokens_after_truncation=None,evidence_tools=()):
     from openai import LengthFinishReasonError
 
     feedback = ''
@@ -437,7 +465,8 @@ async def request_report_json(settings, prompt, evidence, check, *, max_tokens, 
         nonlocal feedback, output_tokens
         try:
             response = await request_operation_json(settings, prompt + feedback, evidence, check, max_tokens=output_tokens,
-                capacity=capacity, temperature=temperature, request_seconds=MODEL_REQUEST_SECONDS)
+                capacity=capacity, temperature=temperature, request_seconds=MODEL_REQUEST_SECONDS,
+                **({'evidence_tools':evidence_tools} if evidence_tools else {}))
         except LengthFinishReasonError as error:
             if not repair_validation:
                 raise

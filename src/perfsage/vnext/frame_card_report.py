@@ -286,14 +286,24 @@ class FrameReportScan:
         self.evidence_details=PreanalysisDetails(result['overview'])
         self.positions={'target':[],'baseline':[]}
         self.baseline_summaries={}
-        from .summary_frame_review import review_index
+        from .summary_frame_review import candidate_frame_key, review_index
         self.candidates={}
-        for match in review_index(result['overview']).values():
+        overview=result['overview']
+        groups=[*((overview.get('operation_comparison') or {}).get('rows') or ()),
+                *((overview.get('trace_frame_analysis') or {}).get('groups') or ())]
+        for group in groups:
+            for record in (group.get('agent_analysis') or {}).get('frame_comparisons') or ():
+                if selection:=record.get('codrax_frame_selection'):
+                    baseline=selection['baseline']
+                    candidate=dict(baseline,frame_id=baseline['vsync_id'],status=None,codrax_selected=True)
+                    key=(baseline['source_id'],baseline['thread_id'],baseline['vsync_id'],baseline['end_ns'])
+                    self.candidates.setdefault(key,{})[candidate_frame_key(candidate)]=candidate
+        for match in review_index(overview).values():
             if match and (candidates:=(match.get('operation_match') or {}).get('candidates')) and len(candidates)>1:
                 for candidate in candidates:
                     if candidate.get('detail_key'):
                         key=(candidate['source_id'],candidate['thread_id'],candidate['frame_id'],candidate['end_ns'])
-                        self.candidates.setdefault(key,{})[candidate['detail_key']]=candidate
+                        self.candidates.setdefault(key,{}).setdefault(candidate['detail_key'],candidate)
         self.candidate_positions={}
         self.include_baseline=result.get('baseline_frame_cards_available')
         records=result.get('findings')
@@ -343,11 +353,21 @@ class FrameReportScan:
                 if choice:=self.candidate_positions.get(identity):
                     page=reader.finding_at(choice[0])['frame_card']
                     field=choice[2]
-                    detail['baseline']={**entry,**page[field],'frame_status':candidate['status']}
+                    detail['baseline']={**entry,**page[field]}
+                    if not candidate.get('codrax_selected'):
+                        detail['baseline']['frame_status']=candidate['status']
+                    else:
+                        detail['baseline']['duration_label']='整帧时长'
                     if trace:=(page.get('trace_evidence') or {}).get(field):
                         detail['trace_evidence']=dict(baseline=trace)
                     if field=='target' and page.get('key_evidence'):
                         detail['key_evidence']=page['key_evidence']
+                if candidate.get('codrax_selected'):
+                    baseline=detail['baseline']
+                    baseline['duration_label']=baseline.get('duration_label') or 'doFrame 窗口时长'
+                    baseline['codrax_window']={k:candidate[k] for k in ('thread_id','start_ns','end_ns')}
+                    if identity not in self.candidate_positions:
+                        baseline['measurement_note']='仅保存复核窗口，暂无该帧的预分析量测。'
                 details[identity]=detail
         return details
 
@@ -376,12 +396,12 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
         data['overview']=dict(data['overview'],operation_comparison=operation_comparison(
             reader.iter_findings(),totals['target_frame_count'],totals['baseline_frame_count'],
             complete=meta.get('status')=='succeeded' and totals.get('count_comparison_available',True)))
+    if frame_scan.candidates:
+        data['frame']['candidate_details']=frame_scan.candidate_details(reader,meta.get('sources') or [])
     if 'operation_comparison' in data['overview']:
         from .operation_count_projection import restore_count_deltas
         data['overview']=dict(data['overview'],operation_comparison=restore_count_deltas(data['overview']['operation_comparison']))
-        data['overview']=frame_scan.evidence_details.project(data['overview'])
-    if frame_scan.candidates:
-        data['frame']['candidate_details']=frame_scan.candidate_details(reader,meta.get('sources') or [])
+        data['overview']=frame_scan.evidence_details.project(data['overview'],data['frame'].get('candidate_details'))
     if projection:
         data=projection(data)
     data['frame']['items']=frames

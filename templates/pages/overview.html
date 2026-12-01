@@ -21,6 +21,9 @@
     .summary-problems > li > div[data-summary-evidence] + div[data-summary-evidence],
     .summary-subproblem { margin-top: .5em; }
     .summary-subproblem { border-inline-start: 2px solid currentColor; padding-inline-start: .75em; }
+    table[data-operation-evidence-table] { width: auto; margin: .25em 0 .65em; font-size: .88em; line-height: 1.35; }
+    table[data-operation-evidence-table] caption { text-align: left; color: #526176; padding-bottom: 3px; }
+    table[data-operation-evidence-table] :is(th, td) { padding: 3px 8px; text-align: left; vertical-align: top; white-space: pre-line; }
   </style>
   {%- endset %}
   <template id="summaryProblemStyles">{{ summary_problem_styles | safe }}</template>

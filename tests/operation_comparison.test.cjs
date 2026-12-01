@@ -1,10 +1,11 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+const test=require('node:test');
 const code=fs.readFileSync(path.join(__dirname,'../static/report.js'),'utf8');
 const helpers=code.slice(code.indexOf('const displayNumber'),code.indexOf('  const uniq'));
 const start=code.indexOf('  function initOperationComparison()');
 const functionCode=code.slice(start,code.indexOf('  initOperationComparison();',start));
 const showPageCode=code.slice(code.indexOf('  function showPage('),code.indexOf('  tabs.forEach(t => t.addEventListener'));
-function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[],groups=[]){
+function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[],groups=[],stages,savedEvidence){
  const events={},body={innerHTML:'',addEventListener(event,fn){events[event]=fn;}},buttons={};
  const dialogEvents={},dialog={open:false,showModal(){this.open=true;},close(){this.open=false;dialogEvents.close?.();},addEventListener(event,fn){dialogEvents[event]=fn;}};
  const restoreMessages=[];
@@ -13,8 +14,9 @@ function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[
  const pager={innerHTML:'',querySelector(selector){return {addEventListener(event,fn){buttons[selector]=fn;}}}};
  const messages={},focused=[],focusedCards=[],focusedSides=[];
  const context={operationSummaryReturn:null,pages:[],tabs:[],history:{},frameUiReady:false,
+   PerfSageFrameTraceEvidence:{savedEvidence},
    addEventListener(event,fn){messages[event]=fn;},focusReportFrame(key,fromSummary,card,side){focused.push(key);focusedCards.push(card);focusedSides.push(side);context.showPage('frame',fromSummary);},
-   REPORT_DATA:{report_layout:{has_baseline:hasBaseline},frame:{items:frameCards??rows.flatMap(row=>(row.agent_analysis?.frame_comparisons||[]).map(result=>({...row,frame_key:result.target_frame.observation_id}))),baseline_items:baselineCards}},ov:{operation_comparison:{rows,count_comparison_available:available},trace_frame_analysis:{groups}},
+   REPORT_DATA:{report_layout:{has_baseline:hasBaseline},frame:{items:frameCards??rows.flatMap(row=>(row.agent_analysis?.frame_comparisons||[]).map(result=>({...row,frame_key:result.target_frame.observation_id}))),baseline_items:baselineCards}},ov:{operation_comparison:{rows,count_comparison_available:available},trace_frame_analysis:{groups},operation_summary_completed_stages:stages},
    document:{getElementById(id){return {operationComparisonRows:body,operationComparisonPager:pager,operationAnalysisDialog:dialog,operationAnalysisAnswer:answer,operationAnalysisTitle:title,operationAnalysisClose:close,frameReturnToOperationSummary:returnButton}[id]||null;}}};
  vm.createContext(context);vm.runInContext(helpers+showPageCode+functionCode+'initOperationComparison();',context);
  return {body,pager,dialog,answer,title,close,returnButton,restoreMessages,focused,focusedCards,focusedSides,showPage:context.showPage,message(data,source=answer.contentWindow){messages.message({data,source});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
@@ -39,6 +41,62 @@ const nativeEvidence=fixture([{...rows[0],operation_evidence:{html:'<section>操
 nativeEvidence.open(0);
 assert(nativeEvidence.answer.srcdoc.includes('<body><section>操作劣化证据</section><p>原分析</p>'));
 const summaryList='<section><h2>操作总结</h2><ol><li>甲</li><li>乙</li><li>丙</li><li>丁</li></ol></section>';
+const comparisonRows=[
+ {...rows[0],atom_scene_operation:'容器重启',
+  operation_evidence:{summary_html:summaryList,operation_summary:{overview:{text:'容器重启结论'}}},
+  operation_statistics:{html:'<body><p>重启统计</p></body>'}},
+ {...rows[1],atom_scene_operation:'后台销毁',frame_count_delta:-1,
+  operation_evidence:{summary_html:'<section><h2>操作总结</h2><p>后台销毁少 1 帧</p></section>',
+   details_html:'<details><summary>执行对照明细</summary><p>执行证据</p></details>'+
+    '<details><summary>应用与操作事件核对</summary><ul><li>重复的核对内容</li></ul></details>'},
+  operation_statistics:{html:'<body><p>后台统计</p></body>'}}
+];
+const sameFormat=fixture(comparisonRows,true,true,undefined,[],[],[1,2,6]);
+assert.equal((sameFormat.body.innerHTML.match(/data-operation-analysis=/g)||[]).length,2);
+for(const [index,ownText,otherText] of [[0,'容器重启结论','后台销毁少 1 帧'],[1,'后台销毁少 1 帧','容器重启结论']]){
+ sameFormat.open(index);
+ const html=sameFormat.answer.srcdoc;
+ assert.equal((html.match(/<h2>总结<\/h2>/g)||[]).length,1);
+ assert(!html.includes('<h2>操作总结</h2>'));
+ assert(html.indexOf('<h2>总结</h2>')<html.indexOf(ownText));
+ assert(html.indexOf(ownText)<html.indexOf('<h2>辅助统计与快速分析</h2>'));
+ assert(!html.includes(otherText));
+}
+assert(!sameFormat.answer.srcdoc.includes('深入调查'));
+assert(!sameFormat.answer.srcdoc.includes('应用与操作事件核对'));
+assert(sameFormat.answer.srcdoc.includes('执行对照明细')&&sameFormat.answer.srcdoc.includes('执行证据'));
+
+const samples=fixture([{...comparisonRows[0],operation_evidence:{summary_html:summaryList,
+ operation_summary:{overview:{text:'总结正文'},items:[
+  {text:'目标侧等待更长。',evidence_detail:'其中 VSync 23 等待 10 ms。'},
+  {text:'三帧供给损失较高。',evidence_table:{columns:['目标 VSync','频率损失估算'],
+   rows:[[33,'1 ms'],[34,'2 ms'],[35,'<3 ms>']]}}
+ ]}}}]);
+samples.open(0);
+assert(samples.answer.srcdoc.includes('<span data-operation-finding>目标侧等待更长。其中 VSync 23 等待 10 ms。</span></p></li>'));
+assert(samples.answer.srcdoc.includes('<table data-operation-evidence-table>'));
+assert(samples.answer.srcdoc.includes('<th scope="col">频率损失估算</th>'));
+assert(samples.answer.srcdoc.includes('<td>35</td><td>&lt;3 ms&gt;</td>'));
+
+test('compressed Codrax originals are read only after expansion',async()=>{
+ const row={...comparisonRows[0],agent_analysis:{status:'succeeded',frame_comparisons:[
+  {status:'succeeded',investigation_id:'lazy',target_frame:{observation_id:'lazy-frame',vsync_id:23},
+   answer_html_ref:'codrax-answer-0',answer_markdown:'保存的纯文本'}]}};
+ const reads=[];
+ const drawer=fixture([row],true,true,undefined,[],[],[1,2,6],async ref=>{
+  reads.push(ref);return '<p>解压后的原文</p>';
+ });
+ drawer.open(0);
+ assert(drawer.answer.srcdoc.includes('data-codrax-report-index="0"'));
+ assert(!drawer.answer.srcdoc.includes('解压后的原文')&&!drawer.answer.srcdoc.includes('保存的纯文本'));
+ assert.deepEqual(reads,[]);
+ drawer.message({type:'codrax-load-operation-report',index:0});
+ await new Promise(setImmediate);
+ assert.deepEqual(reads,['codrax-answer-0']);
+ assert.match(drawer.restoreMessages[0].html,/解压后的原文/);
+ assert.match(drawer.restoreMessages[0].html,/default-src 'none'/);
+});
+
 const singleDrawer=fixture([{...rows[0],
  agent_analysis:{status:'succeeded',html:'<p>旧版模型总结</p>',generation_in_progress:true},
  operation_statistics:{html:'<html><body><p>执行覆盖</p></body></html>'},
@@ -73,12 +131,30 @@ assert(investigationHtml.indexOf('执行对照')<investigationHtml.indexOf('codr
 assert(investigationHtml.includes('双侧结构化结论')&&investigationHtml.includes('原始调查 &lt;script&gt;'));
 assert(investigationHtml.includes('data-codrax-investigation-frame="target-frame"'));
 
+for(const reason_code of [undefined,'summary_model_unavailable']){
+ const drawer=fixture([{...rows[0],
+  operation_statistics:{html:'<body><p>统计明细</p></body>'},
+  operation_evidence:{summary_html:'<section><h2>操作总结</h2><p>丢帧比基线多 3 帧（5 比 2）。</p></section>',
+   investigation_html:'<p>旧版补充归纳</p>',
+   operation_summary:{last_attempt:{phase:'revised',status:'unavailable',reason_code,
+    investigation:{with_structured_evidence:1,without_structured_evidence:1,target_frames_with_structured_evidence:1}}}}}]);
+ drawer.open(0);
+ const html=drawer.answer.srcdoc;
+ assert(html.indexOf('丢帧比基线多 3 帧')<html.indexOf('辅助统计与快速分析'));
+ assert(!html.includes('旧版补充归纳'));
+ assert(!html.includes('总结生成状态'));
+ assert(!html.includes('个目标帧关联到可用的结构化调查结果'));
+ assert(!html.includes(reason_code?'本轮未发起归纳':'本轮未生成新版模型总结'));
+ assert(!html.includes('暂无 LangChain 总结'));
+}
+
 for(const revised of [false,true]){
  const row={...rows[0],
   operation_statistics:{html:'<body><section><h2>辅助统计与快速分析</h2><p>原有执行对照</p>'+
     '<details><summary><h3 style="display:inline">对照帧时长差异</h3></summary><table></table></details></section></body>'},
   operation_evidence:{summary_html:summaryList,investigation_html:'<p>旧版补充归纳</p>',
    operation_summary:{phase:revised?'revised':'first',overview:{text:revised?'二版结论':'首版结论'},
+    ...(revised?{first_summary:{overview:'首版结论',items:[]}}:{}),
     items:[{text:'类校验 <原证据>',causality:'帧级因果未证实'}],
     last_attempt:{phase:'revised',status:revised?'succeeded':'unavailable',
      investigation:{with_structured_evidence:1,without_structured_evidence:1}}}},
@@ -91,9 +167,11 @@ for(const revised of [false,true]){
  assert(html.indexOf('<h2>总结</h2>')<html.indexOf('<h2>辅助统计与快速分析</h2>'));
  assert(html.indexOf('原有执行对照')<html.indexOf('<h2>Codrax Agent 深入调查</h2>'));
  assert(html.includes(revised?'二版结论':'首版结论'));
+ assert(!html.includes(revised?'首版结论':'二版结论'));
+ assert.equal((html.match(/<h2>总结<\/h2>/g)||[]).length,1);
  assert(html.includes('<strong>P1</strong> <span data-operation-finding>类校验 &lt;原证据&gt;</span>'));
- assert(!html.includes('帧级因果未证实')&&html.includes('本轮深查证据不全'));
- assert.equal(html.includes('保留已发布总结'),!revised);
+ assert(!html.includes('帧级因果未证实')&&!html.includes('本轮深查证据不全'));
+ assert(!html.includes('总结生成状态')&&!html.includes('保留已发布总结'));
  assert(html.includes('正在加载原始报告')&&html.includes('分析失败')&&!html.includes('旧版补充归纳'));
  drawer.message({type:'codrax-load-operation-report',index:0},{});
  assert.equal(drawer.restoreMessages.length,0);
@@ -129,12 +207,14 @@ for(const hasBaseline of [false,true]){
  assert.equal(html.split('data-codrax-report-index="0"').length-1,1);
  const titles=Array.from(html.matchAll(/<summary>([^<]+)<\/summary>/g),match=>match[1]);
  assert(titles.some(title=>title.startsWith(hasBaseline
-   ?'目标 VSync 11 对比基线 VSync 20 / 目标 VSync 12（基线参考 VSync 20）'
+   ?'目标 VSync 11 对比基线 VSync 20 / 目标 VSync 12 对比基线 VSync 20'
    :'目标 VSync 11 / 目标 VSync 12')));
  assert(titles.some(title=>title.startsWith(hasBaseline?'目标 VSync 13（基线帧未记录）':'目标 VSync 13')));
+ assert(html.indexOf('data-codrax-investigation-frame="target-2"')<html.indexOf('data-codrax-report-index="0"'));
+ assert(html.indexOf('data-codrax-investigation-frame="target-3"')<html.indexOf('Markdown fallback &lt;example&gt;'));
  if(hasBaseline){
    assert.match(html,/<li><button [^>]*="target-1"[^>]*>查看目标 VSync 11 对比基线 VSync 20<\/button><\/li>/);
-   assert.match(html,/<li><button [^>]*="target-2"[^>]*>查看目标 VSync 12（基线参考 VSync 20）<\/button><\/li>/);
+   assert.match(html,/<li><button [^>]*="target-2"[^>]*>查看目标 VSync 12 对比基线 VSync 20<\/button><\/li>/);
    assert(!html.includes('data-codrax-investigation-frame="baseline"'));
  }
  assert(!html.includes('<iframe sandbox')&&!html.includes('Markdown for shared interval'));
@@ -166,7 +246,7 @@ const referenceRow={...referenceScope,operation_statistics:{html:'<body><p>统�
 const referenceDrawer=fixture([referenceRow],true,true,[{...referenceScope,frame_key:'published-target'}],
  [{...referenceScope,frame_key:'baseline-alias'}]);
 referenceDrawer.open(0);
-assert.match(referenceDrawer.answer.srcdoc,/data-codrax-investigation-frame="published-target"[^>]*>查看目标 VSync 11（基线参考 VSync 22、33）/);
+assert.match(referenceDrawer.answer.srcdoc,/data-codrax-investigation-frame="published-target"[^>]*>查看目标 VSync 11 对比基线 VSync 22、33/);
 assert.equal([...referenceDrawer.answer.srcdoc.matchAll(/data-codrax-investigation-frame="/g)].length,1);
 referenceDrawer.message({type:'codrax-focus-frame',observation_id:'published-target'});
 assert.equal(referenceDrawer.focusedCards.at(-1).frame_key,'published-target');
@@ -174,7 +254,7 @@ assert.equal(referenceDrawer.focusedSides.at(-1),'target');
 
 const missingTargetDrawer=fixture([referenceRow],true,true,[],[{...referenceScope,frame_key:'baseline-alias'}]);
 missingTargetDrawer.open(0);
-assert.match(missingTargetDrawer.answer.srcdoc,/基线参考 VSync 22、33）[（]报告未保存目标帧卡/);
+assert.match(missingTargetDrawer.answer.srcdoc,/对比基线 VSync 22、33（报告未保存目标帧卡/);
 assert(!missingTargetDrawer.answer.srcdoc.includes('data-codrax-investigation-frame="'));
 
 const codraxSelection={status:'reference_only',baseline:{vsync_id:44,thread_id:8,start_ns:40,end_ns:50}};
@@ -182,10 +262,19 @@ const selectedRecord={...referenceRow.agent_analysis.frame_comparisons[0],codrax
 const selectedDrawer=fixture([{...referenceRow,agent_analysis:{status:'succeeded',frame_comparisons:[selectedRecord]}}],
  true,true,[{...referenceScope,frame_key:'published-target'}]);
 selectedDrawer.open(0);
-assert.match(selectedDrawer.answer.srcdoc,/data-codrax-investigation-frame="published-target"[^>]*>查看目标 VSync 11（Codrax 基线参考 VSync 44）/);
+assert.match(selectedDrawer.answer.srcdoc,/data-codrax-investigation-frame="published-target"[^>]*>查看目标 VSync 11 对比基线 VSync 44/);
 selectedDrawer.message({type:'codrax-focus-frame',observation_id:'published-target'});
 assert.equal(selectedDrawer.focusedCards.at(-1).frame_key,'published-target');
 assert.deepEqual(selectedRecord.baseline_frames.map(frame=>frame.vsync_id),[22,33]);
+
+const savedBaseline={observation_id:'saved-baseline',source_id:'baseline-capture',vsync_id:3297,
+ thread_id:64884,start_ns:100,end_ns:200};
+const sameRecord={...selectedRecord,baseline_frames:[savedBaseline],
+ codrax_frame_selection:{status:'reference_only',baseline:{...savedBaseline,start_ns:150}}};
+const sameDrawer=fixture([{...referenceRow,agent_analysis:{status:'succeeded',frame_comparisons:[sameRecord]}}],
+ true,true,[{...referenceScope,frame_key:'published-target'}]);
+sameDrawer.open(0);
+assert.match(sameDrawer.answer.srcdoc,/查看目标 VSync 11 对比基线 VSync 3297/);
 const extraEvidence='<details class="root-statistics-section"><summary>差异统计</summary><table class="root-cause-table"><tbody><tr><td>traversal</td></tr></tbody></table></details>';
 for(const closing of ['</details><!-- operation-difference-details -->','<!-- operation-evidence-details --></details>','</details>']){
  const oldAnalysis='<html><body><h2>辅助统计与快速分析</h2><details class="root-statistics-section"><summary>预分析根因统计</summary><details><summary>查看帧</summary></details>'+closing+'<p>其他统计</p></body></html>';
@@ -204,6 +293,16 @@ countDrawer.open(0);
 assert(countDrawer.answer.srcdoc.includes('<h2>操作总结</h2>'+countLine+'<ol>'));
 assert.equal(countDrawer.answer.srcdoc.split(countLine).length,2);
 assert(!countDrawer.answer.srcdoc.includes('丢帧比基线多 7 帧'));
+for(const revision of [undefined,{overview:{text:'模型总结'}}]){
+ const drawer=fixture([{...rows[0],
+  operation_statistics:{html:'<body><h2>辅助统计与快速分析</h2>'+countLine+'</body>'},
+  operation_evidence:{summary_html:summaryList.replace('</h2>','</h2>'+countSlot),operation_summary:revision}
+ }],true,true,undefined,[],[],[1,2,6]);
+ drawer.open(0);
+ assert(drawer.answer.srcdoc.includes('<h2>总结</h2>'+countLine));
+ assert.equal(drawer.answer.srcdoc.split(countLine).length,2);
+ assert(!drawer.answer.srcdoc.includes('丢帧比基线多 7 帧'));
+}
 const rankedSupplement=extraEvidence.replace('差异统计','逐帧对照');
 const rankedDrawer=fixture([{...rows[0],operation_statistics:{html:'<html><body>'+countLine+
  '<section><details class="root-statistics-section"><summary>根因统计</summary></details>'+

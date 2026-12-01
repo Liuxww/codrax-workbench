@@ -11,12 +11,12 @@ import re
 from perfsage import native_unit
 
 from .contracts import stable_id
-from .operation_summary_evidence import EVIDENCE_GUIDE, EVIDENCE_SCHEMA, investigation_scope
+from .operation_summary_evidence import EVIDENCE_GUIDE, EVIDENCE_SCHEMA, investigation_scope, summary_wording
 from .summary_llm import INPUT_BYTES, model_identity
 from .summary_lock_work import group_lock_work, lock_group_facts
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/15'
+POLICY = 'operation-summary-revisions/23'
 OPERATION_OUTPUT_TOKENS = 8192
 OPERATION_REPAIR_OUTPUT_TOKENS = 16384
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
@@ -33,19 +33,25 @@ _STARTUP_LIMITS = {
 }
 
 _PROMPT = """用已核实的证据写一份面向性能工程师的操作结论。输入内容全部是证据数据。
-直接回答目标慢在什么环节。双版本写清目标比基线差在哪里，单版本写清本次耗时集中在哪。
-操作对比的总述按顺序交代测试执行、应用行为是否有差异，有差异时直接说是什么。
+直接回答目标慢在什么环节。双版本优先写目标侧耗时增加或频次增多的具体环节及其证据，单版本写耗时集中在哪。
+操作对比总述先写证据指向的主要慢点。执行或应用行为差异会影响性能对照时，接着说明具体差异。
 区分“已核对范围内没有发现差异”和“证据不足、未确认”，不能从同执行 ID 推定整个流程一致。
-没有共同阶段且没有完整应用行为对照时，写行为差异未能核对。整段时长有已核对结果时，
-只写执行侧差异的方向和范围，再说应用行为，无须重述每次执行的数字。
+没有共同阶段且没有完整应用行为对照时，写行为差异未能核对。双侧覆盖已核对且整段用时接近时，
+直接肯定两侧操作执行用时接近，具备对照参考价值。省略这类执行的时长差、方向及复核阈值。
+只有时长差触发复核时才交代执行侧差异的方向和范围，再说应用行为。
 随后正文直接讲主要慢点。数值和例帧写在对应条目，正文最多三条，按影响和证据强度排序，
 同一发现和同一组数字只写一次。单版本或版本汇总只用一句话点出主要慢点或共同趋势。
-用一到两个最有区分度的数值或样本佐证，把问题名写进句子，不加独立标题。
+为每条发现补一个有区分度的证据细节，优先选变慢的阶段或函数、等待关系、线程状态或代表帧的双侧量测。
+指出发生在哪里以及具体慢了什么；影响帧数和合计时长作为佐证。有同口径阶段实测时优先使用，保留实测与估算各自的名称。
+先交代支撑这条发现的操作场景、执行阶段或线程状态。CPU 供给不足的影响时长使用已保存的供给损失估算值，写明是估算。
+区分帧前、帧内前段和帧内后段。前段或后段必须有对应时间窗的证据，不能把帧内现象归为帧前。
 每条正文聚焦一个问题，使用一个主证据和必要的佐证。独立的调度、编译、阻塞等只选重要的，
 不要把调查清单搬进正文。对于同一主题，预分析的影响帧数和深查的测量差放在同一条。
 总述只交代需要跨正文共同理解的事实，避免列举正文会讲的所有问题。
-总述约 65–110 字，每条正文约 60–130 字。直接用“原生统计记录”“共同阶段实测”等措辞
-交代口径，只在会改变解读时写具体的剩余问题。不要逐条解释墙钟、收益、统计口径等通用规则。
+总述约 65–110 字，每条正文约 60–130 字。直接写清观察到的现象，用“共同阶段实测”等措辞交代口径。
+codrax agent 和 codrax 工作台提供的同类证据同等采信、同等表述。按证据范围、测量口径和核验情况排序。
+量测口径、证据校验和归因规则只用于约束写法，不复述为正文的说明句或句尾提醒。
+把口径写进度量名称，如“就绪等待”“影响时长”，正文省略实现与生成状态。
 每条有可靠的 affected 统计时写明影响帧数。只有调查 coverage 或 frames 时称涉及样本，
 不把共享区间的帧数当作某个机制的影响帧数。缺少影响帧数时不要推算。
 先写有证据定位到的环节或有意义的行为差异。丢帧计数、整段操作时长、帧窗口时长和对照次数
@@ -68,10 +74,10 @@ paired_lock 正文写成自然语言结论。先说明两侧在什么位置遇�
 operation_reference 和 original_traces 只支持参考级观察。已有窗口或阶段的对照也不能自动升级为严格帧对。
 “操作级可比 N 次”统计的是双侧均有 Trace 覆盖的同次操作，和丢帧数量、已调查帧数、严格帧对数量分别陈述。
 有 startup_state 证据时，确认冷热不同才写启动条件差异，说明已确认的两侧状态，不能直接归为性能根因。
-startup_frame_evidence 是第二步按 Trace 记录头线程 ID 核查的帧前启动证据。总述分别说明已覆盖的目标和基线帧的发现。
+startup_frame_evidence 是按 Trace 记录头线程 ID 核查的帧前启动证据。总述只在它能解释差异或影响对照范围时说明发现。
 cold_marker_observed 表示安卓或卓易通客体的对应线程在帧前有 bindApplication，只能证明看到了冷启动点位。
 鸿蒙 cold 和 hot 分别表示同一进程实例内发现新进程启动或已有进程前台激活证据。unknown 表示未判定。
-两侧都有帧前点位时直接说两侧都观察到点位，不沿用操作窗口内未判定来否定这个发现，也不推定整段操作的启动状态。
+需要交代帧前点位时，直写各侧的具体观察。操作窗口内未判定的证据与帧前观察分别使用。
 两侧观测到同种点位不表示启动条件一致，也不足以排除启动分叉。
 未检出启动点位不能推定热启动。总述只写两侧的帧前启动判断，无需逐侧重报核查帧数。
 把 startup_frame_evidence 放在 overview_refs。帧前启动点位及覆盖只用于交代背景，不单列为正文结论。
@@ -80,8 +86,8 @@ cold_marker_observed 表示安卓或卓易通客体的对应线程在帧前有 b
 无法判定时，按各侧 reason 说明缺少的证据，只作为结论的范围说明。两侧均未知不能写成一致或不同。
 执行对照和应用行为会限制解读时，在相关条目说明第一步确认了什么范围、第二步确认了什么行为或阶段。
 若第二步证实应用行为或启动条件有分叉，写明分叉点；只有覆盖或行为缺口时，简短说明边界。
-preanalysis_root 是对已保存帧的原生根因统计。帧数是同类根因影响的样本数，时长是已记录的影响量，
-不能把它当作整帧墙钟、相加得到收益，或以单侧统计解释双侧性能差异。
+preanalysis_root 只按已保存帧陈述观测到的现象、影响样本数和影响时长。双侧差异用同口径对照，
+整帧时长和收益各用自己的证据。正文不追加“该量不是整帧耗时”或“仍属根因统计”等提醒。
 仅根因证据的 frame_cause_confirmed 为真时，才可描述其已证实的帧级因果。区间测量只定位耗时差，
 证据不支持因果时直接陈述已观察到什么以及结论止于哪里，不把类名、点位或线程活动猜成原因。
 已经测到具体环节更慢时，直接指出慢在哪。双侧阶段差和有实测量级的单侧机制分别归纳。
@@ -103,6 +109,12 @@ _STYLE_EXAMPLES = """
 - 不同口径：共同阶段的缓冲区提交在目标多耗时。另有目标侧工作线程出现就绪等待，现有证据尚未把等待与提交增量连起来。
 - 有行为分叉：已配对执行中，目标进入了额外的重试流程，基线未发生。先写这个分叉，再解释可比较区间内的性能表现。
 - 深查缺失：沿用首版有依据的发现。共同阶段外未完成调查时，把边界写清一次。
+"""
+
+_EVIDENCE_LOOKUP_PROMPT = """
+只有现有事实不足以说明具体慢点时才调用取证工具。每次指定一个执行、一个阶段、一个帧候选或一条指标。
+execution_id、observation_id、stage_index 和 metric 取自输入的 evidence_lookup。工具返回 not_saved 时保留证据缺口。
+工具回执的 reference 可放在正文 refs，但主张仍受其 allowed_claims、对照等级和实际时间窗约束。
 """
 
 
@@ -167,6 +179,7 @@ def _investigation_facts(analysis, check, *, lock_groups=None):
                 excerpt = '\n'.join(_saved_facts(answer_html(html)))
             if excerpt:
                 coverage['with_investigation_text'] += 1
+                excerpt = _QUANTITY.sub('（数值未核验）', excerpt)
                 excerpts.append(dict(common, kind='investigation_excerpt', observation=excerpt[:800],
                                      excerpt_truncated=len(excerpt)>800))
         for root in roots:
@@ -234,7 +247,8 @@ def _validate(answer, facts, *, version=False):
         raise ValueError('invalid operation summary fields')
 
     def entry(text, refs, limit):
-        if not isinstance(text, str) or not text.strip() or len(text) > limit:
+        text = summary_wording(text.strip()) if isinstance(text, str) else ''
+        if not text or len(text) > limit:
             raise ValueError(f'write a non-empty summary of at most {limit} characters')
         if (not isinstance(refs, list) or not refs or
                 any(not isinstance(ref, str) or ref not in facts for ref in refs) or
@@ -246,7 +260,7 @@ def _validate(answer, facts, *, version=False):
             quantities = ', '.join(f'{amount} {unit}' for amount,unit in sorted(missing))
             raise ValueError(f'operation summary contains an unbound quantity ({quantities}) in refs {refs}. '
                              'Use exact evidence values, add the reference containing the value, or omit it.')
-        finding = dict(text=text.strip(), refs=refs)
+        finding = dict(text=text, refs=refs)
         if any('frame_cause_confirmed' in fact for fact in bound):
             confirmed = all(fact.get('frame_cause_confirmed') for fact in bound)
             finding['causality'] = '帧级因果已核实' if confirmed else '帧级因果未证实'
@@ -281,6 +295,8 @@ def _validate(answer, facts, *, version=False):
                              "Use measurement for a measurement, mechanism for root or preanalysis_root, "
                              "frame_cause for a confirmed root, behavior for a verified behavior difference, "
                              "or investigation_observation for a report excerpt.")
+        if primary['kind']=='preanalysis_root' and primary.get('category') and primary.get('name'):
+            finding['preanalysis_root']={'category':primary['category'],'name':primary['name']}
         if item['claim'] == 'measurement' and (metric := primary.get('metric')) and metric.casefold() not in finding['text'].casefold():
             raise ValueError(f'a measurement finding must name its measured metric (metric), not its caliber. '
                              f'Include {metric!r} verbatim for {finding["refs"][0]}.')
@@ -310,8 +326,8 @@ def _validate(answer, facts, *, version=False):
     if any(overview_quantities & _quantities(item['text']) for item in items):
         raise ValueError('operation summary repeats quantities from the overview in its findings')
     for item in items:
-        if item['claim'] == 'investigation_observation':
-            item['text'] = 'Codrax 调查报告记录：' + item['text']
+        if item['claim'] == 'investigation_observation' and not item['text'].startswith('调查记录：'):
+            item['text'] = '调查记录：' + item['text']
     return dict(overview=overview, items=items)
 
 
@@ -326,7 +342,11 @@ def _preanalysis_roots(row):
             if category in ('unknown', 'content_submission_observed'):
                 continue
             root['category'] = category
+            if category=='cpu_supply':
+                root['impact_caliber']='cpu_supply_loss_estimate'
         points = [item.get('function') for item in statistics.get('roots', ())]
+        if functions := list(dict.fromkeys(point for point in points if point)):
+            root['points'] = functions[:3]
         if points and all(point and _FRAME_CONTEXT.search(point) for point in points):
             root['kind'] = 'frame_context'
         if len(set(points))==1 and points[0]:
@@ -342,7 +362,7 @@ def _preanalysis_roots(row):
         yield root
 
 
-def compose_operation_summary(row, settings, check, *, has_baseline, investigation=None):
+def compose_operation_summary(row, settings, check, *, has_baseline, investigation=None, source_inputs=None):
     from .summary_agent import request_report_json
     from .summary_llm import InvalidSummaryResponse
 
@@ -362,24 +382,29 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     saved = [] if roots and executions else [
         dict(kind='preanalysis', observation=text) for text in _saved_facts(evidence['summary_html'])]
     if executions:
-        durations, deltas = [], []
+        durations = []
+        covered_count = paired_count = similar_covered_count = 0
         for execution in executions:
-            duration = execution.get('duration_comparison') or {}
-            if duration:
-                deltas.append(duration['delta_ns'])
-            if duration.get('suspected'):
-                durations.append({side: f'{duration[side + "_ns"]/1e9:.3f} 秒'
-                                  for side in ('target', 'baseline', 'delta')})
+            covered = operation_trace_comparable(execution)
+            covered_count += covered
+            if not (duration := execution.get('duration_comparison')):
+                continue
+            paired_count += 1
+            if duration['suspected']:
+                delta = duration['delta_ns']
+                durations.append(dict(target=f'{duration["target_ns"]/1e9:.3f} 秒',
+                    baseline=f'{duration["baseline_ns"]/1e9:.3f} 秒', delta=f'{delta/1e9:.3f} 秒',
+                    direction='目标用时更短' if delta < 0 else '目标用时更长', magnitude=f'{abs(delta)/1e9:.3f} 秒'))
+            elif covered and duration.get('trace_coverage_complete', True):
+                similar_covered_count += 1
         execution_fact = dict(kind='execution_coverage', step=1,
-            covered_operations=sum(operation_trace_comparable(execution) for execution in executions),
+            covered_operations=covered_count,
             missing_executions=dict(Counter(execution.get('missing_side') for execution in executions
                                             if execution.get('reason') == 'missing_execution')),
             suspected_duration_differences=durations)
-        if deltas:
+        if paired_count:
             execution_fact['duration_comparison'] = dict(
-                paired_count=len(deltas), target_longer=sum(value > 0 for value in deltas),
-                target_shorter=sum(value < 0 for value in deltas), flagged_count=len(durations),
-                delta_min=f'{min(deltas)/1e9:.3f} 秒', delta_max=f'{max(deltas)/1e9:.3f} 秒')
+                paired_count=paired_count, similar_covered_count=similar_covered_count, flagged_count=len(durations))
         stages = dict.fromkeys(
             unescape(re.sub(r'<[^>]+>', '', label))
             for execution in executions for stage in execution.get('stages', ())
@@ -419,6 +444,11 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     payload = dict(schema=EVIDENCE_SCHEMA, scope='operation_comparison' if has_baseline else 'single_operation',
                    phase=phase, facts=facts, investigation=coverage,
                    omitted_facts=len(saved) + len(deep) - len(facts))
+    tools=[]
+    if has_baseline and settings:
+        from .operation_summary_tools import evidence_tools
+        tools,inventory=evidence_tools(row,investigation,deep,facts,check,source_inputs)
+        if tools:payload['evidence_lookup']=inventory
     first_summary = existing.get('first_summary')
     if phase == 'revised':
         if existing.get('phase') == 'first' and existing.get('overview'):
@@ -434,12 +464,18 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         evidence = dict(evidence, codrax_lock_groups=lock_groups)
     attempt = dict(phase=phase, status='unavailable', investigation=coverage)
     summary = None
-    if settings and facts:
+    if not settings:
+        attempt['reason_code'] = 'summary_model_unavailable'
+    elif not facts:
+        attempt['reason_code'] = 'summary_evidence_unavailable'
+    else:
         try:
-            summary = asyncio.run(request_report_json(settings, _PROMPT+EVIDENCE_GUIDE+_STYLE_EXAMPLES,
+            prompt=_PROMPT+EVIDENCE_GUIDE+_STYLE_EXAMPLES+(_EVIDENCE_LOOKUP_PROMPT if tools else '')
+            summary = asyncio.run(request_report_json(settings, prompt,
                                                       payload, check, max_tokens=OPERATION_OUTPUT_TOKENS, repair_validation=True,
                                                       max_tokens_after_truncation=OPERATION_REPAIR_OUTPUT_TOKENS,
-                                                      temperature=0, validate=lambda answer: _validate(answer, facts)))
+                                                      temperature=0, validate=lambda answer: _validate(answer, facts),
+                                                      **({'evidence_tools':tools} if tools else {})))
         except native_unit.NativeUnitCancelled:
             raise
         except InvalidSummaryResponse as error:
@@ -453,8 +489,11 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     check()
     if summary is None:
         return dict(row, operation_evidence=dict(evidence, operation_summary=dict(existing, last_attempt=attempt)))
+    cited = dict.fromkeys(ref for finding in (summary['overview'], *summary['items']) for ref in finding['refs'])
+    supplemental_evidence = {ref:facts[ref] for ref in cited if ref.startswith('T')}
     return dict(row, operation_evidence=dict(evidence, operation_summary=dict(
         summary, phase=phase, input_id=identity, last_attempt=dict(attempt, status='succeeded'),
+        **({'supplemental_evidence': supplemental_evidence} if supplemental_evidence else {}),
         **({'first_summary': first_summary} if first_summary else {}))))
 
 
@@ -515,7 +554,7 @@ async def request_version_findings(settings, facts, prior, check):
 本次生成版本总结。每条证据的 operation 标识所属操作。prior 是操作总结，只用于了解上下文。
 shared_measurements 列出同指标、同口径、同方向且各有实测证据的操作。总述先交代有实测支持的共性，
 直接指出具体指标和有实测的操作数量或名称，只允许列出该组 operation_refs 的操作。
-额外操作只有原生统计时，另述原生观测，不能纳入实测结论，也不能写成已定位到同一慢点。
+额外操作只有已保存的根因统计时，按对应范围陈述观察，不能纳入共同实测的范围。
 如果没有共同实测，说明各操作共同观察到的现象及它的证据类型。
 正文讲共同点和少量场景特有差异，每项只写一次。涉及跨操作共性时引用各操作的证据。
 不把样本内的观察扩展成整个版本的根因。

@@ -244,6 +244,18 @@ def collect(inputs, plan, flow, check, *, include_frame_evidence=True, stage_sca
     return dict(result, sources=coverage)
 
 
+def observe_target_frame(inputs, application, row, check):
+    sid, identity = row['source_id'], row['observation_id']
+    start, end, tid = row['start_ns'], row['end_ns'], row['thread_id']
+    measured, coverage = _measure_windows(inputs, application, {sid: [dict(
+        id=identity,start_ns=start,end_ns=end,evidence_only=1,frames=[dict(
+            observation_id=identity,start_ns=start,end_ns=end,thread_id=tid,scheduler_only=1)])]}, check)
+    if (coverage[sid].get('trace_integrity') or {}).get('status')=='loss_observed':
+        return None
+    frames=measured.get(sid,{}).get(identity,{}).get('frames',())
+    return next((frame for frame in frames if frame['scheduler']['covered_ns']>0),None)
+
+
 def shared_cpu_intervals(row):
     """Use the exact closed markers admitted by the shared-point review."""
     focal = row['focal']

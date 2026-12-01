@@ -29,34 +29,71 @@ _CODRAX_APPENDICES=tuple(
             _CODRAX_APPENDIX_OPEN,_CODRAX_APPENDIX_TITLE,'</section>',_CODRAX_APPENDIX_POINTER)),
     )
 )
+_CODRAX_RUNTIME_ATTACHMENTS=tuple(
+    re.compile(rf'{left}h2\b(?:(?!{right}).)*{right}\s*(?:运行时附件|Runtime Attachments)\s*{left}/h2{right}'
+               rf'\s*{left}table\b(?:(?!{right}).)*{right}.*?{left}/table{right}\s*',re.I|re.S)
+    for left,right in (('<','>'),('&lt;','&gt;'))
+)
+_CODRAX_RUNTIME_MARKDOWN=re.compile(
+    r'^##[ \t]+(?:运行时附件|Runtime Attachments)[ \t]*\r?\n(?:[ \t]*\r?\n)*'
+    r'(?:^[ \t]*\|[^\r\n]*(?:\r?\n|$))+',re.I|re.M)
 
 
-def _without_codrax_reading_appendix(document):
+def _without_codrax_appendices(document):
     for opening,appendix,pointer in _CODRAX_APPENDICES:
         if opening in document:
             document=appendix.sub('',document)
         document=document.replace(pointer,'')
+    for attachments in _CODRAX_RUNTIME_ATTACHMENTS:
+        document=attachments.sub('',document)
     return document
 
 
-def _project_codrax_reports(overview):
+def _project_codrax_reports(overview, has_baseline, pack_answer):
     projected=dict(overview)
     if (summary:=overview.get('agent_version_summary')) and summary.get('html'):
-        projected['agent_version_summary']=dict(summary,html=_without_codrax_reading_appendix(summary['html']))
+        projected['agent_version_summary']=dict(summary,html=_without_codrax_appendices(summary['html']))
     for group,rows_key in (('operation_comparison','rows'),('trace_frame_analysis','groups')):
         section=overview.get(group) or {}
         if not section.get(rows_key):
             continue
         rows=[]
         for row in section[rows_key]:
+            evidence=row.get('operation_evidence') or {}
+            revision=evidence.get('operation_summary') or {}
+            if published:=revision.get('overview'):
+                from .vnext.operation_summary_evidence import summary_wording
+
+                revision=dict(revision,overview=dict(published,text=summary_wording(published['text'])),
+                              items=[dict(item,text=summary_wording(item['text'])) for item in revision['items']])
+                row=dict(row,operation_evidence=dict(evidence,operation_summary=revision))
             if analysis:=row.get('agent_analysis'):
                 analysis=dict(analysis)
-                if analysis.get('html'):
-                    analysis['html']=_without_codrax_reading_appendix(analysis['html'])
-                if analysis.get('frame_comparisons'):
-                    analysis['frame_comparisons']=[
-                        dict(frame,answer_html=_without_codrax_reading_appendix(frame['answer_html']))
-                        if frame.get('answer_html') else frame for frame in analysis['frame_comparisons']]
+                frames=analysis.get('frame_comparisons') or []
+                staged_comparison=(has_baseline and evidence.get('summary_html') and row.get('operation_statistics')
+                    and (revision or evidence.get('investigation_html') or frames or overview.get('operation_summary_completed_stages')))
+                if group=='operation_comparison' and staged_comparison:
+                    # The drawer uses operation_statistics and opens the frame
+                    # answers individually in this layout.
+                    analysis.pop('html',None)
+                elif analysis.get('html'):
+                    analysis['html']=_without_codrax_appendices(analysis['html'])
+                if frames:
+                    projected_frames=[]
+                    for frame in frames:
+                        if (markdown:=frame.get('answer_markdown')) and (clean:=_CODRAX_RUNTIME_MARKDOWN.sub('',markdown))!=markdown:
+                            frame=dict(frame,answer_markdown=clean)
+                        if frame.get('answer_html'):
+                            frame=dict(frame)
+                            html=_without_codrax_appendices(frame.pop('answer_html'))
+                            # The original answer iframe has no script permissions.
+                            html=re.sub(r'<script\b[^>]*>.*?</script\s*>','',html,flags=re.I|re.S)
+                            if reference:=pack_answer(html):
+                                frame['answer_html_ref']=reference
+                            else:
+                                frame['answer_html']=html
+                        projected_frames.append(frame)
+                    analysis['frame_comparisons']=projected_frames
                 row=dict(row,agent_analysis=analysis)
             rows.append(row)
         projected[group]=dict(section,**{rows_key:rows})
@@ -168,22 +205,42 @@ class ReportRenderer:
         from gzip import compress
         from hashlib import sha256
         from markupsafe import Markup
+        from .vnext.external_rows import JsonRows
         self._validate_data(report_data)
         LOGGER.info(json.dumps({'stage':'html_render','status':'started'},sort_keys=True))
+        sidecars=[]
+        def append_sidecar(identity,value):
+            nonlocal sidecars
+            if not isinstance(sidecars,JsonRows):
+                sidecars=resources.enter_context(JsonRows(directory=scratch_dir))
+            sidecars.append_row((identity,value))
+
+        answer_ids={}
+        def pack_answer(html):
+            encoded=json.dumps(html,ensure_ascii=False).encode('utf-8')
+            if len(encoded)<4096:return None
+            digest=sha256(encoded).digest()
+            if digest not in answer_ids:
+                packed=b64encode(compress(encoded,compresslevel=3,mtime=0)).decode('ascii')
+                identity=None
+                if len(packed)<len(encoded):
+                    identity='codrax-answer-'+str(len(answer_ids))
+                    append_sidecar(identity,packed)
+                answer_ids[digest]=identity
+            return answer_ids[digest]
+
         # Failure diagnostics stay in the saved result, never in public HTML
         # or its embedded REPORT_DATA payload.
-        overview=_project_codrax_reports(report_data['overview'])
+        has_baseline=bool((report_data.get('report_layout') or {}).get('has_baseline'))
+        overview=_project_codrax_reports(report_data['overview'],has_baseline,pack_answer)
         report_data=dict(report_data,overview=overview)
         summary=overview.get('agent_version_summary')
         if isinstance(summary,dict) and summary.get('status')!='succeeded':
             report_data=dict(report_data,overview=dict(overview,
                 agent_version_summary=dict(status=summary.get('status','failed'),
                     transport='direct_llm' if summary.get('transport')=='direct_llm' else '')))
-        sidecars=[]
         window_ids={}
         def shared_evidence(evidence):
-            nonlocal sidecars
-            from .vnext.external_rows import JsonRows
             evidence=_compact_trace_marks(evidence)
             if not isinstance(evidence,dict):return evidence
             result=evidence
@@ -199,10 +256,8 @@ class ReportRenderer:
                 if identity is None:
                     identity='codrax-trace-window-'+str(len(window_ids))
                     window_ids[digest]=identity
-                    if not isinstance(sidecars,JsonRows):
-                        sidecars=resources.enter_context(JsonRows(directory=scratch_dir))
                     packed=b64encode(compress(encoded,compresslevel=3,mtime=0)).decode('ascii')
-                    sidecars.append_row((identity,packed if len(packed)<len(encoded) else window))
+                    append_sidecar(identity,packed if len(packed)<len(encoded) else window)
                 if result is evidence:result=dict(evidence)
                 result[side]={'_codrax_lazy_window':identity}
             return result
@@ -220,10 +275,7 @@ class ReportRenderer:
             if lazy_evidence and items:
                 count_matching = field=='items' and report_data['frame'].get('operation_matching_applied')
                 matched = unmatched = 0
-                from .vnext.external_rows import JsonRows
                 projected=resources.enter_context(JsonRows(directory=scratch_dir))
-                if not isinstance(sidecars,JsonRows):
-                    sidecars=resources.enter_context(JsonRows(directory=scratch_dir))
                 for position,item in enumerate(items):
                     if count_matching:
                         match = item.get('baseline_match') or {}
@@ -235,7 +287,7 @@ class ReportRenderer:
                     evidence=shared_evidence(item.get('trace_evidence'))
                     if evidence and len(items)>=256:
                         identity=('codrax-frame-evidence-' if field=='items' else 'codrax-baseline-evidence-')+str(position)
-                        sidecars.append_row((identity,evidence))
+                        append_sidecar(identity,evidence)
                         item=dict(item,trace_evidence={'_codrax_lazy_evidence':identity})
                     elif evidence:
                         item=dict(item,trace_evidence=evidence)
@@ -244,7 +296,6 @@ class ReportRenderer:
                 if count_matching:
                     report_data['frame']['reviewed_match_counts'] = dict(matched=matched,unmatched=unmatched)
             elif items:
-                from .vnext.external_rows import JsonRows
                 if not isinstance(items,JsonRows):
                     report_data=dict(report_data,frame=dict(report_data['frame'],
                         **{field:[_compact_frame_item(item) for item in items]}))
