@@ -68,13 +68,15 @@ def test_distinct_directories_read_validate_once_and_share_object(tmp_path,monke
     assert all(row['status']=='mapped' for row in replies.values()) and maps==before
 
 
-def test_wait_repeats_each_minute_with_memory_and_resident_bytes(monkeypatch,caplog):
+@pytest.mark.parametrize('reuse_sample',[False,True])
+def test_wait_repeats_each_minute_with_memory_and_resident_bytes(monkeypatch,caplog,reuse_sample):
     from perfsage.vnext import case_scheduler
     ticks=[0];samples=[];checks=[0]
     monkeypatch.setattr(case_scheduler,'monotonic',lambda:ticks[0])
     def can_admit():
         checks[0]+=1;ticks[0]+=30
-        return checks[0]>6
+        allowed=checks[0]>6
+        return (allowed,dict(uss_bytes=123,budget_bytes=456)) if reuse_sample else allowed
     def status():
         samples.append(ticks[0]);return dict(uss_bytes=123,budget_bytes=456)
     jobs=[dict(id=0,batch=dict(sources=[{}]))]
@@ -82,5 +84,5 @@ def test_wait_repeats_each_minute_with_memory_and_resident_bytes(monkeypatch,cap
             can_admit=can_admit,memory_status=status) as batches:
         assert len(list(batches))==1
     repeated=[row.message for row in caplog.records if 'status=waiting' in row.message and 'uss_bytes=' in row.message]
-    assert len(repeated)==2 and len(samples)==2
+    assert len(repeated)==2 and len(samples)==(0 if reuse_sample else 2)
     assert all('reason=memory_headroom' in row and 'uss_bytes=123 budget_bytes=456 resident_bytes=0' in row for row in repeated)

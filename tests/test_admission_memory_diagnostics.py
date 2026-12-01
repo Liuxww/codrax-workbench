@@ -3,7 +3,7 @@ import pytest
 from pathlib import Path
 
 from perfsage import parse_admission
-from perfsage.vnext.run_control import admission_memory_status, memory_headroom
+from perfsage.vnext.run_control import admission_memory_status, memory_headroom, sample_memory_headroom
 
 
 @pytest.mark.parametrize('uss,complete,available,allowed', [
@@ -22,6 +22,14 @@ def test_memory_gate_and_wait_diagnostics_use_same_tree_sample(monkeypatch,uss,c
         sampled.append(root_pid)
         return observed
     monkeypatch.setattr(parse_admission,'memory_observation',sample)
+    status=dict(observed,budget_bytes=118*gib,root_pid=99)
+    assert sample_memory_headroom(Path('run'),43)==(allowed,status)
+    assert sampled==[99]
     assert memory_headroom(Path('run'),43) is allowed
-    assert admission_memory_status(Path('run'),43)==dict(observed,budget_bytes=118*gib,root_pid=99)
-    assert sampled==[99,99]
+    assert admission_memory_status(Path('run'),43)==status
+
+
+def test_unbudgeted_gate_does_not_sample_tree(monkeypatch):
+    monkeypatch.setattr(parse_admission,'settings',lambda *args,**kwargs:{})
+    monkeypatch.setattr(parse_admission,'memory_observation',lambda *_:pytest.fail('unexpected USS sample'))
+    assert sample_memory_headroom(Path('run'),43)==(True,{})

@@ -65,7 +65,7 @@ def resident_batch_bytes(sources, byte_capacity):
 
 @contextmanager
 def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
-                     byte_capacity=None, can_admit=lambda: True, max_job_slots=None,
+                     byte_capacity=None, can_admit=None, max_job_slots=None,
                      ready=lambda job:True,retire=lambda job:None,run_id=None,ready_bypass=True,
                      completion_slots=None,slot_limit=None,memory_status=lambda:{},ordered=True,
                      minimum_slots=None,deferred_completion=False,ordered_followup=False,ready_slots=False,
@@ -80,6 +80,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     input_prepare(job) optionally runs on a separately bounded IO pool before
     a compute grant; prepare then receives its completed value as a fourth
     argument. Raw bytes remain reserved through both phases until retirement.
+    can_admit may return a decision with the memory sample used for diagnostics.
     """
     capacity = max(1, capacity)
     def weight_for(job):
@@ -168,9 +169,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     submitted=set();order={id(job):index for index,job in enumerate(jobs)}
     stopped=False;admission_error=None;failed=False;waiting_completions=0
     def input_completed(_):
-        # Memory admission may be sampling while holding this existing state
-        # lock. Never park an IO worker on its notification; the owner also
-        # polls, so skipping a busy notification cannot lose a ready result.
+        # Never park an IO worker on notification; the owner also polls.
         if guard.acquire(False):
             try:guard.notify_all()
             finally:guard.release()
@@ -180,17 +179,21 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     peak_slots=0;peak_units=0
     wait_reason=None;wait_started=0.;wait_logged=0.
 
-    def record_wait(reason):
+    def record_wait(reason,observed=None):
         nonlocal wait_reason,wait_started,wait_logged
         now=monotonic()
         if reason==wait_reason:
             if reason is not None and now-wait_logged>=60:
-                observed=memory_status()
+                wait_reserved,wait_resident=reserved,resident_bytes
+                if observed is None:
+                    guard.release()
+                    try:observed=memory_status()
+                    finally:guard.acquire()
                 LOG.warning('stage=case_admission_wait status=waiting reason=%s elapsed_s=%.6f run_id=%s '
                     'capacity=%d reserved_slots=%d uss_bytes=%s budget_bytes=%s resident_bytes=%d '
                     'available_bytes=%s memory_sample_complete=%s unmeasured_processes=%s root_pid=%s',
-                    reason,now-wait_started,run_id,capacity,reserved,observed.get('uss_bytes'),
-                    observed.get('budget_bytes'),resident_bytes,observed.get('available_bytes'),
+                    reason,now-wait_started,run_id,capacity,wait_reserved,observed.get('uss_bytes'),
+                    observed.get('budget_bytes'),wait_resident,observed.get('available_bytes'),
                     observed.get('memory_sample_complete'),observed.get('unmeasured_processes'),observed.get('root_pid'))
                 wait_logged=now
             return
@@ -287,8 +290,24 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                 record_wait('completion_backpressure');break
                         if room<minimums[id(job)]:
                             record_wait('ordered_head' if protect_head else 'compute_slots');break
-                        if not can_admit():
-                            record_wait('memory_headroom');break
+                        if can_admit is not None:
+                            guard.release()
+                            try:admission=can_admit()
+                            finally:guard.acquire()
+                            if not ordered:
+                                failed=failed or any(f.done() and (f.cancelled() or f.exception() is not None) for f in active)
+                            if stopped or failed or waiting_completions:break
+                            check()
+                            allowed,observed=admission if isinstance(admission,tuple) else (admission,None)
+                            if not allowed:
+                                record_wait('memory_headroom',observed);break
+                            # Keep the readiness snapshot. Completion may have
+                            # reclaimed or reacquired slots during sampling.
+                            room=capacity-reserved-head_slots
+                            if completion_slots is not None and not deferred_completion:
+                                room=min(room,capacity+job_limit-pending_slots-head_slots)
+                            if room<minimums[id(job)]:
+                                record_wait('ordered_head' if protect_head else 'compute_slots');break
                         weight=(inputs[candidate][1] if input_pool is not None else
                                 weight_for(job))
                         if byte_capacity is not None and input_pool is None:

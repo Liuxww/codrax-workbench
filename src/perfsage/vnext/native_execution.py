@@ -19,7 +19,7 @@ from .native_checkpoints import _document, _encode, _execution_status, _save_out
 from .source_preparation import prepare_sources, release_sources, native_raw_format
 from .source_snapshot import _source_snapshot_error
 from .run_store import append_event
-from .run_control import _raise_if_cancelled, cancellation_requested, memory_headroom, admission_memory_status
+from .run_control import _raise_if_cancelled, cancellation_requested, sample_memory_headroom, admission_memory_status
 from .execution_control import check_cancelled as _check
 from .history_snapshots import freeze_marker_history, record_marker_profiles,prepare_marker_profiles
 from .frame_card_report import compose as compose_frame_report
@@ -51,7 +51,7 @@ def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', ro
 
 
 def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=None,
-                  parallel=True,can_admit=lambda:True,on_unit=None,on_checkpoint=None,stage_metrics=None,checkpoint_stream=False,marker_profiles=None,
+                  parallel=True,can_admit=None,on_unit=None,on_checkpoint=None,stage_metrics=None,checkpoint_stream=False,marker_profiles=None,
                   compute_admission=None):
     from .case_scheduler import prepared_batches
     from ..runtime_storage import run_storage
@@ -617,7 +617,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                     inventory_jobs.append(dict(batch=dict(sources=[source]),request=request))
                 catalogues=_execute_jobs(run,inventory_jobs,context.config,context.workers,
                     context.publication_guard,lambda:(check_compute() or False),resume=resume,
-                    lifecycle=context.source_lifecycle,can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=planning_metrics,**compute_options)
+                     lifecycle=context.source_lifecycle,can_admit=lambda:sample_memory_headroom(context.run,context.workers),stage_metrics=planning_metrics,**compute_options)
                 check_compute()
                 planning_started=perf_counter()
                 with admission.acquire(1,check_compute) if admission is not None else nullcontext():
@@ -650,7 +650,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
             stage_metrics=list(planning_metrics)
             references=_execute_jobs(run,jobs,context.config,context.workers,context.publication_guard,
                 lambda: (check_compute() or False),resume=resume,lifecycle=context.source_lifecycle,
-                parallel=manifest.get('cache_scope')=='run',can_admit=lambda:memory_headroom(context.run,context.workers),stage_metrics=stage_metrics,checkpoint_stream=True,marker_profiles=collect_markers,**compute_options)
+                parallel=manifest.get('cache_scope')=='run',can_admit=lambda:sample_memory_headroom(context.run,context.workers),stage_metrics=stage_metrics,checkpoint_stream=True,marker_profiles=collect_markers,**compute_options)
             check_compute.finish()
         except DeliveryCutoffReached as stop:
             check()

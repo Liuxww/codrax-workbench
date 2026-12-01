@@ -11,6 +11,49 @@ def jobs(count=3, size=2):
                                    sources=[{}]*size)) for index in range(count)]
 
 
+def test_slow_memory_sample_allows_compute_release_and_result_consumption():
+    sampling=Event();consumed=Event();started=[];checks=0
+
+    def can_admit():
+        nonlocal checks
+        checks+=1
+        if checks==2:
+            sampling.set()
+            assert consumed.wait(3)
+        return True
+
+    def prepare(job,slots,complete_compute):
+        started.append(job['id'])
+        if job['id']==0:
+            assert sampling.wait(3)
+        complete_compute()
+        return job['id']
+
+    with prepared_batches(jobs(2,size=1),2,prepare,lambda _:None,lambda:None,
+                          can_admit=can_admit,completion_slots=1,deferred_completion=True) as batches:
+        try:
+            assert next(batches)[1]==0
+            assert started==[0]
+        finally:
+            consumed.set()
+        assert [result for _,result in batches]==[1]
+
+
+def test_cancellation_during_memory_sample_prevents_admission():
+    cancelled=Event()
+    def can_admit():
+        cancelled.set()
+        return True
+    def check():
+        if cancelled.is_set():raise RuntimeError('cancelled during memory sample')
+    def prepare(*_):
+        pytest.fail('cancelled unit was submitted')
+
+    with pytest.raises(RuntimeError,match='cancelled during memory sample'):
+        with prepared_batches(jobs(1),2,prepare,lambda _:None,check,can_admit=can_admit) as batches:
+            list(batches)
+
+
 def test_spare_slot_admits_next_execution_and_results_keep_order():
     second=Event();third=Event();released=[];allocations={};lock=Lock()
     def prepare(job,slots):

@@ -37,18 +37,22 @@ def _clear_cancellation(run,run_id):
     return True
 
 def memory_headroom(run, workers):
-    from ..parse_admission import settings,memory_observation
-    policy=settings(run.parent,workers=workers)
-    budget=policy.get('memory_bytes')
-    if budget is None:return True
-    observed=memory_observation(policy.get('root_pid'))
-    return observed['memory_sample_complete'] and observed['available_bytes']>0 and observed['uss_bytes']<budget
+    return sample_memory_headroom(run,workers)[0]
 
 
-def admission_memory_status(run,workers):
+def sample_memory_headroom(run,workers):
+    observed=admission_memory_status(run,workers,only_if_budgeted=True)
+    if not observed:return True,observed
+    allowed=(observed['memory_sample_complete'] and observed['available_bytes']>0 and
+             observed['uss_bytes']<observed['budget_bytes'])
+    return allowed,observed
+
+
+def admission_memory_status(run,workers,*,only_if_budgeted=False):
     """Sample the existing process-tree USS policy for wait diagnostics."""
     from ..parse_admission import settings,memory_observation
     policy=settings(run.parent,workers=workers)
+    if only_if_budgeted and policy.get('memory_bytes') is None:return {}
     observed=memory_observation(policy.get('root_pid'))
     return dict(uss_bytes=observed['uss_bytes'],budget_bytes=policy.get('memory_bytes'),
                 available_bytes=observed['available_bytes'],root_pid=policy.get('root_pid'),
