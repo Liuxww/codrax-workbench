@@ -112,6 +112,16 @@ def test_native_bounded_evidence_counts_nested_running_once(tmp_path):
     assert measured['running_ns']==4_000_000
     assert {row['name'] for row in measured['slices']}=={'measure'}
 
+    from perfsage.vnext.operation_resources import observe_target_frame
+    from perfsage.vnext.summary_sources import SummarySourceInputs
+
+    inputs=SummarySourceInputs(tmp_path,dict(config=_config(),sources=[
+        dict(source_id='s',path=str(source),platform='aosp',format='text_ftrace',side='target',status='observed')]))
+    observed=observe_target_frame(inputs,'app',dict(observation_id='f1',source_id='s',
+        thread_id=100,start_ns=1_000_000_000,end_ns=1_010_000_000),lambda:None)
+    assert observed['observation_id']=='f1'
+    assert observed['scheduler']['running_ns']==observed['scheduler']['covered_ns']==10_000_000
+
 
 def test_radar_candidate_distinguishes_observed_zero_from_missing_baseline():
     missing = dict(source_id='missing', side='baseline', observed=0, jank=0)
@@ -447,24 +457,30 @@ def test_no_comparable_window_keeps_capture_reason_and_moves_routine_checks_to_d
 
 
 def test_one_frame_summary_groups_root_records_and_repeated_execution_caveats():
-    captures = [dict(side=side, applications=[dict(application=app, layer='guest', role='foreground_candidate')])
-                for side, app in [('target','app.A'), ('baseline','app.B')]]
-    rows = [dict(execution_id=identity, counts=dict(target=count, baseline=0),
-                 status='unverified', reason='operation_trace_coverage',
-                 source_ids=dict(target=[], baseline=[]), coverage_gaps=dict(target={'t':'operation_outside_trace'}),
-                 duration_comparison=dict(target_ns=100, baseline_ns=100, delta_ns=0, suspected=False),
-                 behavior=dict(captures=captures, application_difference=True, order_difference=False,
-                               event_differences=[])) for identity,count in [('run-1',1),('run-2',0)]]
+    windows = {'t': (10,20), 'b': (110,120)}
+    complete = dict(execution_id='shared', status='comparable', complete=True,
+                    counts=dict(target=1,baseline=0), comparable_counts=dict(target=1,baseline=0),
+                    source_ids=dict(target=['t'],baseline=['b']), operation_windows=windows,
+                    observed_windows=windows)
+    rows = [complete]
+    for identity in ('run-1', 'run-2'):
+        source = identity+'-target'
+        rows.append(dict(execution_id=identity, counts=dict(target=0,baseline=0),
+                         status='unverified', reason='operation_trace_coverage',
+                         source_ids=dict(target=[source],baseline=[]),
+                         coverage_gaps=dict(target={source:'operation_outside_trace'}),
+                         duration_comparison=dict(target_ns=100,baseline_ns=100,delta_ns=0,suspected=False)))
     groups = [dict(title=name, statistics=dict(target_frames=1, target_ns=ns,
                    baseline_comparison=dict(target_frames=0,frame_delta=1,root_facts_complete=True)))
               for name, ns in [('优先级反转',3_000_000),('高负载',2_000_000)]]
     summary, details = operation_ledger.render_sections(operation=dict(target_count=1, baseline_count=0,
-        count_comparison_available=True), preanalysis_statistics=groups, coverage=dict(common_executions=2),
-        execution_flow=dict(executions=rows, windows={'t':(1,2)}))
+        count_comparison_available=True), preanalysis_statistics=groups, coverage=dict(common_executions=1),
+        execution_flow=dict(executions=rows, windows=windows))
     assert '优先级反转（3.00 ms）' in summary and '高负载（2.00 ms）' in summary
-    assert summary.count('两侧实际运行的应用不同') == 1
-    assert summary.index('同时记录到') < summary.index('两侧实际运行的应用不同')
-    assert '2 组执行对照的计时或采集覆盖不完整' in summary
+    coverage_note = '2 组执行对照的计时或采集覆盖不完整'
+    assert summary.count(coverage_note) == 1
+    assert summary.index('同时记录到') < summary.index(coverage_note)
+    assert '两侧实际运行的应用不同' not in summary + details
     assert '暂无补查回执' not in summary and '暂无能单独列出' not in summary
     for text in ('run-1','run-2','未发现明显操作时长差异','操作窗口在 Trace 覆盖范围之外'):
         assert text not in summary and text in details
@@ -472,19 +488,24 @@ def test_one_frame_summary_groups_root_records_and_repeated_execution_caveats():
 
 def test_operation_summary_distinguishes_counts_mechanism_and_missing_evidence():
     operation = dict(target_count=7, baseline_count=3, count_comparison_available=True)
-    groups = [dict(title='IO 阻塞', statistics=dict(target_frames=2, target_ns=12_000_000,
-                  baseline_comparison=dict(target_frames=1, target_ns=4_000_000, frame_delta=1)))]
-    frames = [dict(side='target', observation_id='frame', normal_to_jank_ms=2.5,
-                   paired_causes=[dict(root_cause='锁等待', contribution_delta_ns=2_000_000)])]
+    groups = [dict(title='IO 阻塞', root_cause_id='io_blocking', statistics=dict(target_frames=2, target_ns=12_000_000,
+                  baseline_comparison=dict(target_frames=1, target_ns=4_000_000, frame_delta=1,
+                                           root_facts_complete=True)))]
+    paired = dict(root_cause='锁等待', root_cause_id='lock_contention', baseline_source_id='baseline-trace',
+                  baseline_observation_id='baseline-frame', target_contribution_ns=4_000_000,
+                  baseline_contribution_ns=2_000_000, contribution_delta_ns=2_000_000)
+    frames = [dict(side='target', observation_id='target-frame', normal_to_jank_ms=2.5, paired_causes=[paired])]
     coverage = dict(excluded_test_execution_frames=3, target_only_frames=2,
                     baseline_only_frames=1, comparable_frame_count_delta=3, common_executions=1)
     summary, details = operation_ledger.render_sections(operation=operation, preanalysis_statistics=groups,
                                                        saved_frames=frames, coverage=coverage)
-    assert 'IO 阻塞</strong>，比基线多 1 帧' in summary
+    assert 'IO 阻塞</strong>，记录到该原因的丢帧比基线多 1 帧' in summary
     assert '锁等待</strong>，比基线多 2.00 ms' in summary
     assert '帧时长变化 +2.50 ms。距判定阈值尚未核实' in summary
     assert '共有执行丢帧差 +3 帧' in summary
+    assert '丢帧比基线多 4 帧（7 比 3）' in summary
     assert '多出 4 帧的净差' not in summary
+    assert '临界帧跨线' not in summary
     assert '锁等待</th>' in details
 
 

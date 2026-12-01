@@ -3,13 +3,13 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from openai import APIConnectionError
 
 from perfsage.vnext import operation_radar_work, operation_summary_followup
 from perfsage.vnext.summary_editor import fact_html
 
 
 def test_followup_model_connection_failure_uses_optional_failure_contract(monkeypatch):
+    from openai import APIConnectionError
     failure = APIConnectionError(request=httpx.Request('POST', 'http://127.0.0.1/'))
 
     async def disconnected(*args, **kwargs):
@@ -19,6 +19,60 @@ def test_followup_model_connection_failure_uses_optional_failure_contract(monkey
     with pytest.raises(RuntimeError, match='APIConnectionError') as error:
         operation_summary_followup.choose_requests({}, '', [{'ref': 'q1'}], lambda: None)
     assert error.value.__cause__ is failure
+
+
+def test_model_selection_cannot_exceed_the_investigation_budget(monkeypatch):
+    async def select(settings,prompt,payload,check,*,validate,**kwargs):
+        return validate({'requests':['q1','q1','q2']})
+
+    monkeypatch.setattr(operation_summary_followup,'request_report_json',select)
+    facts=[{'ref':'q1'},{'ref':'q2'}]
+    assert operation_summary_followup.choose_requests({},'',facts,lambda:None,limit=2)==['q1','q2']
+    with pytest.raises(ValueError,match='request budget'):
+        operation_summary_followup.choose_requests({},'',facts,lambda:None,limit=1)
+
+
+def test_all_reviewed_frames_reach_native_work_and_resources_without_model_selection(monkeypatch,tmp_path):
+    from perfsage.vnext import operation_agent_summary, operation_frame_work, operation_ledger, operation_resources
+
+    frames={f'f{i}':dict(start_ns=0,end_ns=(8+i)*1_000_000) for i in range(4)}
+    frames['sub-ms']=dict(start_ns=0,end_ns=5_400_000)
+    reviews=[dict(observation_id=identity, side='target', frame_id=i, execution_id='same',
+                  admitted=[dict(start_ns=0,end_ns=5_000_000,state=0)])
+             for i,identity in enumerate(frames)]
+    plan=SimpleNamespace(directory=tmp_path,rows=frames,source_inputs=None)
+    calls=[]
+
+    def choose(*args,**kwargs):
+        pytest.fail('model must not select fourth- or fifth-step evidence')
+
+    def frame_work(plan,check,*,frame_reviews):
+        calls.append(('work',len(frame_reviews)))
+        rows=[dict(row,candidates=row['admitted'],comparison=dict(
+            before_frame=dict(scheduler={}),in_frame=dict(scheduler={'runnable_ns':{'delta_ns':4_000_000}})))
+              for row in frame_reviews]
+        return dict(rows=rows,focus_windows=[],source_windows={})
+
+    def resources(inputs,plan,flow,work,check,*,background,on_demand):
+        calls.append(('resources',len(work['rows'])))
+        return None
+
+    monkeypatch.setattr(operation_summary_followup,'choose_requests',choose)
+    monkeypatch.setattr(operation_frame_work,'build_frame_work_comparison',frame_work)
+    monkeypatch.setattr(operation_ledger,'frame_step_evidence',lambda *args:([],[]))
+    monkeypatch.setattr(operation_ledger,'comparison_ledger',lambda *args,**kwargs:{})
+    monkeypatch.setattr(operation_ledger,'step_evidence',lambda *args,**kwargs:([],[]))
+    monkeypatch.setattr(operation_ledger,'supplement_render_waits',lambda *args:None)
+    monkeypatch.setattr(operation_ledger,'handoff_dependency_resources',lambda *args:None)
+    monkeypatch.setattr(operation_radar_work,'collect',lambda *args,**kwargs:[])
+    monkeypatch.setattr(operation_resources,'collect_targeted',resources)
+    monkeypatch.setattr(operation_resources,'targeted_resource_artifact',lambda _: {})
+    for renderer in ('render_file_io','render_runnable','render_resource_assessments'):
+        monkeypatch.setattr(operation_resources,renderer,lambda _: '')
+
+    operation_agent_summary._measure_operation_comparison(
+        tmp_path,plan,dict(operation_id='op'),{},None,dict(rows=reviews),lambda:None)
+    assert calls==[('work',5),('resources',5)]
 
 
 def _radar(identifier, frame, start, wait, mechanism=None, point=None):

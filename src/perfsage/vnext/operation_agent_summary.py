@@ -990,6 +990,14 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                 **summary_facts[identity], resources=saved.get('resources'))
         if resources := saved.get('resources'):
             saved['details_html'] += operation_resources.render(resources, execution_flow=saved.get('execution_flow'))
+        if observed := saved.get('target_frame_resource'):
+            scheduler=observed['scheduler']
+            vsync=f' Vsync {int(observed["vsync"])}' if observed['vsync'] is not None else ''
+            saved['summary_html'] += (
+                f'<p>目标代表帧{vsync}（TID {observed["thread_id"]}）在已观测的 '
+                f'{scheduler["covered_ns"]/1e6:.3f} ms 内，'
+                f'Running {scheduler["running_ns"]/1e6:.3f} ms，Runnable {scheduler["runnable_ns"]/1e6:.3f} ms，'
+                f'I/O 等待 {scheduler["io_wait_ns"]/1e6:.3f} ms。此处为目标侧观测。</p>')
         if file_io := saved.pop('file_io_html', None):
             saved['details_html'] += file_io
         if runnable := saved.pop('runnable_html', None):

@@ -277,7 +277,8 @@ def render_themes(packet, themes, evidence):
     from .single_version_resources import render_resource_leads
     from .summary_editor import fact_html, section_html
 
-    heading = '<h4>重点结论</h4>' if 'operation_count' in packet else '<h3>主要问题</h3>'
+    version = 'operation_count' in packet
+    heading = '<h4>重点结论</h4>' if version else '<h3>主要问题</h3>'
     out = [f'<div class="single-version-themes">{heading}']
     items = []
     pending_leads = list(packet.get('operation_resource_leads', ()))
@@ -298,7 +299,7 @@ def render_themes(packet, themes, evidence):
             ordered = sorted(aggregates, key=lambda entry: entry[1]['topic'] == 'locks')
             vsync = ordered[0][1]['representative']['vsync']
             prefix = '测量和遍历之后，' if index and themes[index - 1]['topic'] == 'ui_work' else ''
-            judgement = f'{prefix}继续追 Vsync {vsync} 的等待链'
+            judgement = f'Vsync {vsync} 同帧记录到多项等待相关证据' if version else f'{prefix}继续追 Vsync {vsync} 的等待链'
             for ref, row in ordered:
                 sample = row['representative']
                 point = _point_label(sample['point'])
@@ -320,9 +321,14 @@ def render_themes(packet, themes, evidence):
             judgement = f'{operations} 项操作的代表帧均定位到 {waits[0][1]["point"]} 的 I/O 等待'
         elif relation == 'across_operations':
             covered = set.intersection(*({name for name, _ in row['operations']} for _, row in aggregates))
-            action = '优先查' if index == 0 else '也需关注'
-            reach = '三项操作均出现，' if len(covered) == packet['operation_count'] == 3 else '跨操作'
-            judgement = reach + action + title
+            judgement = f'{len(covered)} 项操作均记录到{title}'
+        elif version:
+            if waits:
+                judgement = f'代表帧记录到 {waits[0][1]["point"]} 的 I/O 等待'
+            elif len(aggregates) == 1:
+                judgement = aggregates[0][1]['title']
+            else:
+                judgement = title
         else:
             if waits:
                 action = '优先查' if index == 0 else '继续核查'
@@ -345,7 +351,7 @@ def render_themes(packet, themes, evidence):
             if waits:
                 best_ref, best = max(waits, key=lambda entry: entry[1]['known_ns'])
                 for ref, row in waits:
-                    scope = row['operation'] + '的 ' if 'operation_count' in packet else ''
+                    scope = row['operation'] + '的 ' if version else ''
                     fact = (f'{scope}{row["queried_count"]} 个已查代表帧中有 {row["matching_count"]} 个'
                             f'记录到 {row["point"]} 的 I/O 等待')
                     if ref == best_ref:
@@ -402,11 +408,20 @@ def render_themes(packet, themes, evidence):
         pending_leads = [lead for lead in pending_leads if lead not in linked_leads]
         if linked_leads and waits:
             breakpoint = '核实整段执行里哪些等待可归到上述阻塞点，并' + breakpoint
-        transition = ' ' if relation == 'parallel_frame' else ' 接下来需要'
-        body += transition + escape(breakpoint) + '。</p></li>'
+        if version:
+            if waits:
+                body += ' 现有证据尚未确认具体文件和设备请求。'
+            elif relation == 'parallel_frame':
+                body += ' 现有证据只确认这些观测发生在同一帧，具体同步关系尚未确认。'
+            elif topic == 'locks':
+                body += ' 现有证据尚未确认实际持锁线程及其工作。'
+        else:
+            transition = ' ' if relation == 'parallel_frame' else ' 接下来需要'
+            body += transition + escape(breakpoint) + '。'
+        body += '</p></li>'
         frames = max((row['frames'] for _, row in aggregates), default=None)
         items.append(fact_html(body, f'single-problem-{index}', frames))
-    out.append(section_html('version' if 'operation_count' in packet else 'frames', items))
+    out.append(section_html('version' if version else 'frames', items))
     if pending_leads:
         out.append('<p>' + render_resource_leads(pending_leads) + '</p>')
     return ''.join(out) + '</div>'

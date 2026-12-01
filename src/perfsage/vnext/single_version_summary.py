@@ -723,9 +723,13 @@ def _supplement_unmeasured_samples(context, result, settings, check):
         return result
     document = json.loads(path.read_bytes())
     packets = {tuple(packet['operation']):packet for packet in document['operations']}
-    unresolved = [(operation,issue) for operation,packet in packets.items() for issue in packet['findings']
-                  if not issue['sample'].get('trace_observations') and
-                     (issue['sample'].get('resource_observations') or {}).get('status')!='observed']
+    unresolved = []
+    for operation,packet in packets.items():
+        gaps = [issue for issue in packet['findings'] if not issue['sample'].get('trace_observations')
+                and (issue['sample'].get('resource_observations') or {}).get('status')!='observed']
+        if gaps:
+            issue = max(gaps,key=lambda item:(item['frames'],item['sample']['impact_ns'] or 0))
+            unresolved.append((operation,issue))
     indexed = {f'q{i}':entry for i,entry in enumerate(unresolved,1)}
     if not indexed:
         return result

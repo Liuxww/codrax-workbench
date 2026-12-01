@@ -586,7 +586,8 @@ def compare_targeted(inputs, plan, work, measured, check):
 
 
 def collect_targeted(inputs, plan, flow, work, check, *, background=None, on_demand=False):
-    measured = measure_targeted(inputs, plan, flow, work, check, background=background, on_demand=on_demand)
+    measured = measure_targeted(inputs, plan, flow, work, check, background=background,
+                                on_demand=on_demand)
     return compare_targeted(inputs, plan, work, measured, check)
 
 
