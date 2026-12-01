@@ -18,6 +18,10 @@ const items=[
   row('alpha-switch','Alpha 客户端','设置','切换','Scheduler wait',{matched:true},'normal'),
   row('gamma-start','Gamma 客户端','设置','启动','CPU busy',{matched:false},null)
 ];
+items[0].target.frame_duration_ms=30.3;
+items[0].baseline.frame_duration_ms=40.4;
+items[2].target.frame_duration_ms=18;
+items[3].target.frame_duration_ms=null;
 items[2].operation_frame_match={candidates:[{status:'normal'},{status:'jank'}]};
 const baseline=[row('baseline-saved','Baseline 客户端','回归','启动','Baseline CPU',{not_applicable:true})];
 
@@ -111,9 +115,50 @@ async function main(){
     await check(status,'基线未丢帧');
     await count(3);
 
+    await load(true);
+    const metric=page.locator('#frDurationMetric');
+    const min=page.locator('#frDurationMin');
+    const max=page.locator('#frDurationMax');
+    await min.fill('30.3');
+    await count(2);
+    await max.fill('30.3');
+    await count(1);
+    const durationApps=await open('frFilterApplication');
+    await check(durationApps,'Beta 客户端');
+    await count(0);
+    await durationApps.getByRole('button',{name:'清空应用筛选'}).click();
+    await min.fill('31');
+    assert.match(await page.locator('#frDurationError').textContent(),/下限不能大于上限/);
+    await min.fill('');
+    await count(2);
+    await max.fill('');
+    await count(4);
+    await metric.selectOption('baseline');
+    await min.fill('20');
+    await max.fill('20');
+    await count(0);
+    await max.fill('40.4');
+    await min.fill('40.4');
+    await count(1);
+    await metric.selectOption('difference');
+    await min.fill('-10.1');
+    await max.fill('-10.1');
+    await count(1);
+    await page.locator('#frViewSide').selectOption('baseline');
+    assert.equal(await metric.inputValue(),'current');
+    assert.equal(await min.inputValue(),'');
+    assert.equal(await max.inputValue(),'');
+    assert(await metric.locator('[value=difference]').evaluate(option=>option.hidden&&option.disabled));
+    await max.fill('39.9');
+    await count(0);
+    await max.fill('40');
+    await count(1);
+
     await page.setViewportSize({width:390,height:844});
     await load(false);
     assert.equal(await picker('frFilterMatchStatus').count(),0);
+    assert.equal(await metric.locator('option').count(),1);
+    assert(await max.evaluate(el=>el.getBoundingClientRect().right<=innerWidth));
     const mechanisms=await open('frFilterMechanism');
     await mechanisms.getByRole('searchbox').fill('首帧');
     await check(mechanisms,'首帧');
@@ -122,7 +167,11 @@ async function main(){
       const rect=el.getBoundingClientRect();
       return rect.left>=0&&rect.right<=innerWidth;
     }));
-    console.log('Frame filters passed in Chromium: multi-select, fuzzy search, cascade, reset and narrow viewport');
+    await max.fill('30');
+    await count(0);
+    await max.fill('30.3');
+    await count(1);
+    console.log('Frame filters passed in Chromium: multi-select, search, duration ranges, reset and narrow viewport');
   }finally{
     await browser.close();
   }

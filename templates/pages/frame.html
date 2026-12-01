@@ -63,6 +63,18 @@
         <label><span>搜索</span><input id="frSearch" type="search" placeholder="Frame ID / 应用 / 用例 / 原子操作 / 机制标签"></label>
         <label class="frame-first-cause-toggle" title="搜索仅匹配每帧第一套根因的名称和证据"><input id="frFirstCauseOnly" type="checkbox"> 只看首因</label>
       </div>
+      <div class="frame-duration-filter">
+        <label><span>时长指标</span><select id="frDurationMetric">
+          <option value="current">当前帧时长</option>
+          {% if layout.has_baseline | default(true) %}
+            <option value="baseline" data-target-frame-only>配对基线帧时长</option>
+            <option value="difference" data-target-frame-only>帧时长差值（目标 − 基线）</option>
+          {% endif %}
+        </select></label>
+        <label><span>下限（ms）</span><input id="frDurationMin" type="number" step="any" placeholder="不限" aria-describedby="frDurationError"></label>
+        <label><span>上限（ms）</span><input id="frDurationMax" type="number" step="any" placeholder="不限" aria-describedby="frDurationError"></label>
+        <span id="frDurationError" class="frame-duration-error" role="status"></span>
+      </div>
     </div>
   </section>
 

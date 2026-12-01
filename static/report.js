@@ -827,6 +827,10 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   });
   const frEvidence=document.getElementById('frTraceEvidenceOnly');
   const frCodrax=document.getElementById('frCodraxAnalysisOnly');
+  const frDurationMetric=document.getElementById('frDurationMetric');
+  const frDurationMin=document.getElementById('frDurationMin');
+  const frDurationMax=document.getElementById('frDurationMax');
+  const frDurationError=document.getElementById('frDurationError');
   const codraxCount=document.getElementById('frCodraxAnalysisCount');
   if(codraxCount)codraxCount.textContent=items.filter(frameHasCodraxAnalysis).length;
   let framePage=1;
@@ -852,6 +856,10 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       setFrameSelection(select,[]);
     }
     if(frs)frs.value='';
+    if(frDurationMetric){
+      frDurationMetric.value='current';
+      frDurationMin.value=frDurationMax.value='';
+    }
     if(frr)delete frr.overviewFirstConclusionRoot;
     if(frsort)frsort.value=baseline?'target_duration_desc':(frame.overview?.comparison_enabled?'duration_diff_desc':'target_duration_desc');
     document.querySelectorAll('[data-target-frame-only]').forEach(el=>{el.hidden=baseline;el.disabled=baseline;});
@@ -885,6 +893,17 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     if(!i.baseline_match?.matched||!i.baseline) return -Infinity;
     const t=Number(i.target?.frame_duration_ms),b=Number(i.baseline?.frame_duration_ms);
     return Number.isFinite(t)&&Number.isFinite(b)?t-b:-Infinity;
+  }
+  function frameDurationMetric(item,metric){
+    const current=item.target?.frame_duration_ms;
+    if(metric==='current')return current;
+    const candidates=item.operation_frame_match?.candidates;
+    if(!item.baseline_match?.matched||candidates?.length>1)return null;
+    const baseline=(item.baseline||(candidates?.length===1?candidateDetails(item).baseline:null))?.frame_duration_ms;
+    if(metric==='baseline')return baseline;
+    // Measurements are projected from integer nanoseconds. Preserve inclusive decimal bounds.
+    return Number.isFinite(current)&&Number.isFinite(baseline)
+      ? (Math.round(current*1e6)-Math.round(baseline*1e6))/1e6 : null;
   }
   function frameCauseUnresolved(item){
     const placeholders=new Set(['原因未明确','原因未明','根因未明确','原因待确认','长帧原因待确认','帧间隔原因待确认','Fence关联帧原因待确认']);
@@ -1587,7 +1606,19 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         .map(select=>new Set(selectedFrameValues(select)));
       const roots=new Set(selectedFrameValues(frr).map(causeClusterKey));
       const firstCauseOnly=document.getElementById('frFirstCauseOnly')?.checked;
+      const min=frDurationMin?.valueAsNumber??NaN, max=frDurationMax?.valueAsNumber??NaN;
+      const durationMetric=frDurationMetric?.value;
+      const durationError=frDurationMin?.validity.badInput||frDurationMax?.validity.badInput
+        ? '时长上下限需填写数字。'
+        : min>max?'时长下限不能大于上限。':'';
+      if(frDurationError)frDurationError.textContent=durationError;
+      const checkDuration=Number.isFinite(min)||Number.isFinite(max);
       filteredFrames=items.filter(i=>{
+        if(durationError)return false;
+        if(checkDuration){
+          const ms=frameDurationMetric(i,durationMetric);
+          if(!Number.isFinite(ms)||ms<min||ms>max)return false;
+        }
         if(frEvidence?.checked&&!i.trace_evidence)return false;
         if(frCodrax?.checked&&!frameHasCodraxAnalysis(i))return false;
         if(apps.size&&!apps.has(i.app_name))return false;
@@ -1629,6 +1660,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   if(frb)frb.addEventListener("change",renderFrames);
   frMechanism?.addEventListener('change',renderFrames);
   if(frs)frs.addEventListener("input",()=>{focusedReportFrame=null;renderFrames();});
+  frDurationMetric?.addEventListener('change',renderFrames);
+  frDurationMin?.addEventListener('input',renderFrames);
+  frDurationMax?.addEventListener('input',renderFrames);
   document.getElementById('frFirstCauseOnly')?.addEventListener('change',renderFrames);
   if(frsort)frsort.addEventListener("change",renderFrames);
   if(frEvidence)frEvidence.addEventListener('change',renderFrames);
