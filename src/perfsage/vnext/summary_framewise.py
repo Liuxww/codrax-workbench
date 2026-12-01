@@ -1,4 +1,4 @@
-"""Review saved pairings, run ordinary Codrax requests per aligned interval, retain prose."""
+"""Review saved pairings, run Codrax requests per target frame, retain prose."""
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import nullcontext
@@ -7,6 +7,7 @@ from hashlib import sha256
 from html import escape
 from pathlib import Path
 from queue import Empty, SimpleQueue
+from threading import Lock
 from time import monotonic
 import json
 import re
@@ -241,7 +242,7 @@ def _matching_reference_markdown(plan,group):
     return '\n'.join(lines)+'\n'
 
 
-def _saved_interval_output(attempt,clips,report=None,*,selection_targets=()):
+def _saved_interval_output(attempt,clips,report=None,*,frame_scope=None,selection_targets=()):
     from .summary_investigation_json import read_frame_selections, read_investigation
     if report is None:
         report={}
@@ -253,7 +254,8 @@ def _saved_interval_output(attempt,clips,report=None,*,selection_targets=()):
     has_json=json_path.is_file() and json_path.stat().st_size>0
     if not report and not has_json:return None
     raw=Path(report['markdown_path']).read_bytes().decode('utf-8-sig',errors='replace') if report.get('markdown_path') else ''
-    output=dict(report=report,answer_markdown=raw,investigation_json=read_investigation(json_path,clips),
+    output=dict(report=report,answer_markdown=raw,
+                investigation_json=read_investigation(json_path,clips,frame_scope=frame_scope),
                 investigation_json_path=str(json_path) if has_json else None)
     if selection_targets:
         output['frame_selections']=read_frame_selections(attempt,clips,selection_targets)
@@ -285,8 +287,25 @@ def project_saved_report(saved, documents):
     return projected
 
 
-def _interval_question(plan,group,clips,prompt,rows,*,detail_path=None):
-    by_id={row['observation_id']:row for row in rows}
+def _interval_frame_scope(group,clips,rows):
+    target,*references=rows
+    def anchor(row):
+        return dict(frame_id=(row.get('frame_metrics') or {}).get('vsync_id',row.get('vsync_id')),
+                    tid=row['thread_id'],start_ns=row['start_ns'],end_ns=row['end_ns'])
+    scope=dict(current=anchor(target))
+    if group['confirmed_pair']:
+        baseline,=references
+        clip=clips[1];receipt=clip['export_receipt']
+        if (baseline['source_id']==clip['source_id']
+                and max(clip['export_start_ns'],receipt['start_ns'])<=baseline['start_ns']
+                <baseline['end_ns']<=min(clip['export_end_ns'],receipt['end_ns'])):
+            scope['baseline']=anchor(baseline)
+    return scope
+
+
+def _interval_question(plan,group,clips,prompt,rows,*,frame_scope=None,detail_path=None):
+    target_row,*references=rows
+    if frame_scope is None:frame_scope=_interval_frame_scope(group,clips,rows)
     lines=[prompt.strip()]
     if group.get('basis')=='operation_reference':
         lines.append('本次使用已保存的操作参考窗口。结论限于参考级观察，不能写成已确认的帧对差异或归因。')
@@ -318,7 +337,7 @@ def _interval_question(plan,group,clips,prompt,rows,*,detail_path=None):
             search[clip['side']]=(max(clip['start_ns'],lo),min(clip['end_ns'],hi))
         target_lo,target_hi=search['target']
         baseline_lo,baseline_hi=search['baseline']
-    selection_frames=[]
+    selection=None
 
     def append_frame(row,label):
         lines.append(f"{label} {_agent_frame_label(row)}：线程号 {row.get('thread_id') or '未提供'}，时间范围 [{row['start_ns']}, {row['end_ns']}) ns。")
@@ -326,48 +345,39 @@ def _interval_question(plan,group,clips,prompt,rows,*,detail_path=None):
         metrics=dict(row);metrics.update(row.get('frame_metrics') or {})
         lines.extend(_frame_evidence_lines(row,metrics,compact_request=True))
 
-    for identity in group['target_ids']:
-        lines.append('')
-        row=by_id[identity]
-        append_frame(row,'目标帧')
-        if not paired:continue
-        review=plan.reviews[identity]
-        references=review.get('candidate_observation_ids')
-        if references is None:
-            candidate=review.get('candidate_observation_id')
-            references=[candidate] if candidate else []
-        label=_agent_frame_label(row)
-        trusted=(group.get('basis')!='operation_reference' and review['decision']=='retain'
-                 and len(references)==1 and covers(baseline,by_id[references[0]]))
+    lines.append('')
+    append_frame(target_row,'目标帧')
+    if paired:
+        label=_agent_frame_label(target_row)
+        trusted='baseline' in frame_scope
         if trusted:
             lines.append('沿用已核验且完整覆盖的基线帧，按所列两侧帧边界和线程测量。')
         else:
             number=re.fullmatch(r'doFrame ([0-9]+)',label)
-            frame_start=(row.get('scope') or {}).get('do_frame_start_ns')
-            if frame_start is None:frame_start=row['start_ns']
-            if (number and covers(target,row) and target_lo<=frame_start<target_hi and baseline_lo<baseline_hi):
-                thread=row.get('thread_id')
-                selection_frames.append(f'目标帧 {label}：comparison.target_frame_vsync={number[1]}'
-                    +(f'，目标 current.pid={thread}（TID）' if type(thread) is int and thread>0 else '')+'。')
+            frame_start=(target_row.get('scope') or {}).get('do_frame_start_ns')
+            if frame_start is None:frame_start=target_row['start_ns']
+            thread=target_row.get('thread_id')
+            if (number and type(thread) is int and thread>0 and covers(target,target_row)
+                    and target_lo<=frame_start<target_hi and baseline_lo<baseline_hi):
+                selection=f'目标帧 {label}：comparison.target_frame_vsync={number[1]}，目标 current.pid={thread}（TID）。'
             else:
                 lines.append('当前裁片或帧事件不足以执行原生逐帧选帧，保留逐帧对应未知，在独立可靠的范围内继续调查。')
             if not references:lines.append('未保存基线参考帧。')
-        for candidate in references:
-            ref=by_id[candidate]
+        for ref in references:
             append_frame(ref,'基线帧' if trusted else '基线参考帧（仅供定位）')
             if not covers(baseline,ref):
                 lines.append('该参考帧未被本次基线裁片完整覆盖。')
-    if selection_frames:
+    if selection:
         def seconds(ns):
             second,fraction=divmod(ns,1_000_000_000)
             return f'{second}.{fraction:09d}'
-        lines.extend(['','原生选帧任务（仅适用于下列目标帧）',
+        lines.extend(['','原生选帧任务（仅适用于本次目标帧）',
             '先调用 trace_query 的 comparison。目标 current 和基线 baseline 均用 source=path、view=frame_catalog，使用上述各自裁片路径。',
             '搜索窗采用各自的 Trace 时钟，半开区间 [time_start, time_end)，工具参数单位为秒。',
             f'目标 current：time_start={seconds(target_lo)}，time_end={seconds(target_hi)}。',
             f'基线 baseline：time_start={seconds(baseline_lo)}，time_end={seconds(baseline_hi)}。',
-            *selection_frames,
-            '为每帧单独选帧，基线可以没有丢帧。选帧后执行工具返回的双侧 window_stats 测量查询，再调查丢帧及耗时差异。',
+            selection,
+            '基线可以没有丢帧。选帧后执行工具返回的双侧 window_stats 测量查询，再调查丢帧及耗时差异。',
             '若原生选帧未解决，或平台、采集缺少所需帧事件，保留逐帧对应未知，在各侧独立可靠的范围内继续调查。'])
     if detail_path is not None:
         lines.append('完整请求及详细预分析：'+str(detail_path))
@@ -425,6 +435,8 @@ class FramewisePlan:
         self.frame_observer=None
         self.operation_observations={}
         self._operation_observation_queue=SimpleQueue()
+        self._operation_catalogues={}
+        self._operation_catalogues_lock=Lock()
         self.source_inputs=None
         self.operation_configuration=None
         self.endpoints=[dict(e,runtime_args=e['runtime_args'] if 'runtime_args' in e else standard_runtime_arguments(e)) for e in endpoints]
@@ -605,8 +617,7 @@ class FramewisePlan:
             status=status,context_basis=group['basis'],windows=group['windows'],answer_markdown='',**extra)
 
     def _frame_interval_result(self,identity,result):
-        # A shared investigation is associated with each saved frame without
-        # changing its original matching review or introducing a new frame pair.
+        # Keep the saved matching review separate from the investigation result.
         fields={key:value for key,value in result.items() if key not in
             ('status','comparison_id','target_observation_id','target_frame','baseline_frames','matching_review','method',
              'cache_identity','operation_observation','operation_observation_id','frame_selections')}
@@ -681,10 +692,10 @@ class FramewisePlan:
             check()
             clips=[]
             prepared={}
-            for side,(future,index) in (batches or {}).items():
+            for side,(future,index,path) in (batches or {}).items():
                 receipt=future.result()[index]
                 if isinstance(receipt,Exception):raise receipt
-                prepared[side]=receipt
+                prepared[side]=(path,receipt)
             operation_windows=group.get('operation_windows',[])
             needed=list(dict.fromkeys([window['source_id'] for window in windows if window['side'] not in prepared]+
                 [window['source_id'] for window in operation_windows]))
@@ -695,9 +706,10 @@ class FramewisePlan:
                     if source.get('format') in (None,'unverified_trace'):source['format']=detect(source['path'],max_bytes=1024*1024)
                 for window in windows:
                     check()
-                    path=directory/(window['side']+'.ftrace')
-                    exported=prepared.get(window['side'])
-                    if exported is None:
+                    if window['side'] in prepared:
+                        path,exported=prepared[window['side']]
+                    else:
+                        path=directory/(window['side']+'.ftrace')
                         admission=getattr(self.source_inputs,'compute_admission',None)
                         options=dict(compute_admission=admission) if admission is not None else {}
                         exported=export_window(sources[window['source_id']],path,window['export_start_ns'],window['export_end_ns'],
@@ -725,8 +737,21 @@ class FramewisePlan:
                         bins=max(1,min(80,shortest//50_000_000))
                         for clip,(start,end) in zip(operation_clips,segments):
                             clip['timing_segment']=dict(start_ns=start,end_ns=end,bins=bins)
-                operation_context=(_operation_clip_markdown(operation_clips,sources,self.operation_configuration,check,observations,self.source_inputs)
-                    if operation_clips else '')
+                operation_context=''
+                if operation_clips:
+                    key=stable_id('operation-clip-catalogue',operation_clips)
+                    with self._operation_catalogues_lock:
+                        lock,cached=self._operation_catalogues.setdefault(key,(Lock(),{}))
+                    with lock:
+                        check()
+                        if cached:
+                            operation_context=cached['markdown']
+                            observations=cached['observations']
+                        else:
+                            operation_context=_operation_clip_markdown(operation_clips,sources,
+                                self.operation_configuration,check,observations,self.source_inputs)
+                            if len(observations)==len(operation_clips):
+                                cached.update(markdown=operation_context,observations=observations)
             if observations:
                 operation_observation=dict(sides=observations,comparable_stage=comparable_stage)
                 operation_observation_id=group['operation_observation_id']
@@ -749,11 +774,12 @@ class FramewisePlan:
             atomic_text(readable,preanalysis_text)
             preanalysis=dict(path=str(readable.resolve()),sha256=digest(readable),source_facts_sha256=self.input_sha256,
                 observation_ids=ids,content='saved native measurements, root results and frame correspondence reference')
-            question=_interval_question(self,group,clips,prompt,preanalysis_rows)
+            frame_scope=_interval_frame_scope(group,clips,preanalysis_rows)
+            question=_interval_question(self,group,clips,prompt,preanalysis_rows,frame_scope=frame_scope)
             packet=dict(analysis_task='trace_difference_analysis' if len(windows)>1 else 'single_trace_interval_analysis',
                 request_mode=request_mode,prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256,
                 operation=self.operation,frame=targets[0],frames=targets,investigation_id=group['id'],
-                clips=clips,preanalysis=preanalysis,question=question)
+                clips=clips,preanalysis=preanalysis,question=question,frame_scope=frame_scope)
             def arguments(endpoint,packet,html,md,request):
                 args=list(endpoint.get('runtime_args') or [])+['--request',question]
                 if len(clips)==1:args+=['--htrace',clips[0]['path']]
@@ -761,12 +787,13 @@ class FramewisePlan:
                     args+=['--cache-dir',str(html.parent/'cache')]
                 args+=['--report-html',str(html),'--report-md',str(md),
                        '--root-causes-out',str(html.parent/'root-causes.json')]
-                # Keep the full grouped request when it exceeds the Windows CLI limit.
+                # Keep the full request when it exceeds the Windows CLI limit.
                 if len(subprocess.list2cmdline([endpoint['path'],*args]).encode('utf-16-le'))>=32767*2:
                     detail=html.parent/'frame-request.md'
                     atomic_text(detail,question)
                     request_index=args.index('--request')+1
-                    args[request_index]=_interval_question(self,group,clips,prompt,preanalysis_rows,detail_path=detail.resolve())
+                    args[request_index]=_interval_question(self,group,clips,prompt,preanalysis_rows,
+                        frame_scope=frame_scope,detail_path=detail.resolve())
                     if len(subprocess.list2cmdline([endpoint['path'],*args]).encode('utf-16-le'))>=32767*2:
                         args[request_index]='\n'.join([prompt.strip(),*[
                             ('目标' if c['side']=='target' else '基线')+' Trace 裁片：'+c['path'] for c in clips],
@@ -786,7 +813,7 @@ class FramewisePlan:
                     except native_unit.NativeUnitCancelled:raise
                     except Exception as error:
                         failure=dict(error_type=type(error).__name__,error=str(error));report=None
-                output=_saved_interval_output(attempt,clips,report,selection_targets=selection_targets)
+                output=_saved_interval_output(attempt,clips,report,frame_scope=frame_scope,selection_targets=selection_targets)
                 structured=output['investigation_json'] if output else {}
                 attempts.append(dict(attempt=number,elapsed_seconds=command_timing.get('elapsed_seconds',0.0),
                     output_available=bool(output and (output['answer_markdown'] or output['report'].get('html_path'))),
@@ -864,15 +891,21 @@ class FramewisePlan:
         batches=defaultdict(dict)
         for entries in by_source.values():
             if len(entries)<2:continue
-            future=pool.submit(export,entries[0][0],[entry[3] for entry in entries])
-            for index,(_,identity,side,_) in enumerate(entries):
-                batches[identity][side]=(future,index)
+            unique={}
+            for _,_,side,(path,start,end) in entries:
+                if (side,start,end) not in unique:
+                    unique[side,start,end]=(len(unique),path)
+            future=pool.submit(export,entries[0][0],[
+                (path,start,end) for (_,start,end),(_,path) in unique.items()])
+            for _,identity,side,(_,start,end) in entries:
+                index,path=unique[side,start,end]
+                batches[identity][side]=(future,index,path)
         return materials,batches
 
     def run(self,deadline,cancelled):
         from .summary_trace_intervals import plan_interval_groups
         if not self.ready:raise ValueError('all frame matching reviews must finish before Codrax dispatch')
-        targets=list(self.dispatch_targets)
+        targets=list(dict.fromkeys(self.dispatch_targets))
         remaining=[i for i in targets if i not in self.completed_frames]
         if not targets:return []
         if remaining and not self.endpoints:
@@ -927,10 +960,11 @@ class FramewisePlan:
                     continue
                 for future in done:
                     group=pending.pop(future)
-                    try:shared=future.result()
+                    try:result=future.result()
                     except native_unit.NativeUnitCancelled:raise
-                    except Exception as error:shared=self._interval_record(group,'failed',error_type=type(error).__name__,error=str(error))
-                    for identity in group['target_ids']:results[identity]=self._frame_interval_result(identity,shared)
+                    except Exception as error:result=self._interval_record(group,'failed',error_type=type(error).__name__,error=str(error))
+                    identity,=group['target_ids']
+                    results[identity]=self._frame_interval_result(identity,result)
                 publish(force=not pending)
         return [results[i] for i in targets]
 
@@ -966,18 +1000,22 @@ class FramewisePlan:
         for frame in (frame for batch in candidates for frame in batch):
             check_cancelled(cancelled)
             identity=frame['target_observation_id']
+            members=frame.get('investigation_target_ids')
             if (identity in targets and identity not in self.completed_frames
+                    and (not members or members==[identity])
                     and matches_focused_pair(identity,frame) and available(frame)):
                 self.completed_frames[identity]=frame
         # The interval receipt commits before the frame progress snapshot.
         for marker in (self.directory/'intervals').glob('*/completed.json'):
             if targets<=self.completed_frames.keys():break
             check_cancelled(cancelled)
-            shared=json.loads(marker.read_text('utf8'))
-            missing=[i for i in shared.get('investigation_target_ids',()) if i in targets and i not in self.completed_frames
-                     and matches_focused_pair(i,shared)]
-            if missing and available(shared):
-                for identity in missing:self.completed_frames[identity]=self._frame_interval_result(identity,shared)
+            saved=json.loads(marker.read_text('utf8'))
+            members=saved.get('investigation_target_ids') or ()
+            if len(members)!=1:continue
+            identity,=members
+            if (identity in targets and identity not in self.completed_frames
+                    and matches_focused_pair(identity,saved) and available(saved)):
+                self.completed_frames[identity]=self._frame_interval_result(identity,saved)
 
         # A stopped caller may leave the agent's output before it commits either receipt.
         if targets<=self.completed_frames.keys():return
@@ -998,12 +1036,12 @@ class FramewisePlan:
         for request in requests:
             check_cancelled(cancelled)
             packet=json.loads(request.read_text('utf8'))
+            if len(packet['frames'])!=1:continue
+            identity,=packet['frames']
+            if identity not in targets or identity in self.completed_frames:continue
             if ((packet.get('operation') or {}).get('operation_id')!=self.operation['operation_id']
                     or (packet.get('preanalysis') or {}).get('source_facts_sha256')!=self.input_sha256):
                 continue
-            missing=targets.intersection(packet['frames']).difference(self.completed_frames)
-            if not missing:continue
-            if not targets.issuperset(packet['frames']):continue
             groups,_=plan_interval_groups(self._interval_inputs(),packet['frames'])
             group=next((g for g in groups if g['id']==packet['investigation_id']),None)
             if group is None:continue
@@ -1012,16 +1050,21 @@ class FramewisePlan:
                     any(clip.get(key)!=value for key,value in window.items())
                     for clip,window in zip(clips,group['windows'])):
                 continue
-            output=_saved_interval_output(request.parent,clips,selection_targets=[self.frame(identity)])
+            frame_scope=packet.get('frame_scope')
+            if frame_scope is not None and frame_scope!=_interval_frame_scope(
+                    group,clips,[self.rows[i] for i in group['frame_ids']]):
+                continue
+            output=_saved_interval_output(request.parent,clips,frame_scope=frame_scope,
+                selection_targets=[self.frame(identity)])
             if output is None:continue
             directory=request.parent.parent
             attempts=directory/'attempts.json'
-            shared=self._interval_record(group,'succeeded',clips=clips,request_mode=packet['request_mode'],
+            saved=self._interval_record(group,'succeeded',clips=clips,request_mode=packet['request_mode'],
                 prompt_version=packet['prompt_version'],recovered_from=str(request.parent),
                 attempts=json.loads(attempts.read_text('utf8')) if attempts.is_file() else [])
-            shared.update(output)
-            atomic_json(directory/'completed.json',shared,ensure_ascii=False)
-            for identity in missing:self.completed_frames[identity]=self._frame_interval_result(identity,shared)
+            saved.update(output)
+            atomic_json(directory/'completed.json',saved,ensure_ascii=False)
+            self.completed_frames[identity]=self._frame_interval_result(identity,saved)
             if targets<=self.completed_frames.keys():break
 
 

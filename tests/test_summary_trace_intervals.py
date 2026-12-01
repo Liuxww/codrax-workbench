@@ -1,4 +1,4 @@
-"""Aligned Trace intervals are the investigation unit; frames remain navigable."""
+"""Target frames own investigations and may reuse aligned Trace materials."""
 from pathlib import Path
 import json
 
@@ -59,13 +59,13 @@ def groups(plan):
     return plan_interval_groups(plan,plan.targets)
 
 
-def test_aligned_interval_precedes_larger_operation_fallback_and_merges_frames(tmp_path):
+def test_aligned_interval_precedes_larger_operation_fallback_for_each_frame(tmp_path):
     plan=owner(tmp_path)
     selected,errors=groups(plan)
-    assert not errors and len(selected)==1
-    group,=selected
-    assert group['target_ids']==['f0','f1']
-    assert set(group['frame_ids'])=={'f0','f1','b0','b1'}
+    assert not errors and [item['target_ids'] for item in selected]==[['f0'],['f1']]
+    group,other=selected
+    assert group['frame_ids']==['f0','b0'] and other['frame_ids']==['f1','b1']
+    assert group['windows']==other['windows']
     assert group['basis']=='paired_key_events'
     assert [(w['side'],w['start_ns'],w['end_ns']) for w in group['windows']]==[
         ('target',SECOND,2*SECOND),('baseline',3*SECOND,4*SECOND)]
@@ -305,10 +305,10 @@ def test_native_verified_identity_is_usable_when_source_descriptors_lack_executi
         plan.rows[identity]['comparison']['codrax_context'].update(
             basis=basis,execution_id='native-verified-execution',operation_key='native-operation-key')
     selected,errors=groups(plan)
-    assert not errors
-    group,=selected
-    assert group['basis']==('paired_key_events' if basis=='paired_key_events' else 'operation_reference')
-    assert [window['source_id'] for window in group['windows']]==['s','b']
+    assert not errors and len(selected)==2
+    for group in selected:
+        assert group['basis']==('paired_key_events' if basis=='paired_key_events' else 'operation_reference')
+        assert [window['source_id'] for window in group['windows']]==['s','b']
 
 
 @pytest.mark.parametrize('side',['s','b'])
@@ -374,14 +374,14 @@ def test_legacy_operation_fallback_cannot_borrow_other_execution_or_operation(tm
     assert not selected and set(errors)=={'f0','f1'}
 
 
-def test_same_trace_interval_can_include_distinct_frame_threads_without_extra_calls(tmp_path):
+def test_same_trace_interval_keeps_distinct_frame_threads(tmp_path):
     plan=owner(tmp_path)
     plan.rows['f1']['thread_id']=11;plan.rows['b1']['thread_id']=21
     value=plan.rows['f1']['comparison']['codrax_context']
     value['target']['thread_id']=11;value['baseline']['thread_id']=21
     selected,errors=groups(plan)
-    assert not errors and len(selected)==1
-    assert selected[0]['target_ids']==['f0','f1']
+    assert not errors and [item['target_ids'] for item in selected]==[['f0'],['f1']]
+    assert [item['windows'][0]['thread_id'] for item in selected]==[10,11]
 
 
 def test_interval_for_another_frame_is_rejected_instead_of_exported(tmp_path):
@@ -415,9 +415,9 @@ def stub_codrax(monkeypatch,*,missing=0,fail_export=False,answers=()):
         assert options['endpoint_admitted'] is True
         if len(calls)<=missing:raise RuntimeError('no answer')
         md=directory/'report.md';html=directory/'report.html'
-        answer=answers[len(calls)-1] if len(calls)<=len(answers) else 'Unique shared interval explanation'
+        answer=answers[len(calls)-1] if len(calls)<=len(answers) else 'Independent frame explanation'
         md.write_text('# 回答\n\n'+answer,encoding='utf-8')
-        html.write_text('<body><h1>回答</h1><p>Unique shared interval explanation</p></body>',encoding='utf-8')
+        html.write_text('<body><h1>回答</h1><p>Independent frame explanation</p></body>',encoding='utf-8')
         return dict(markdown_path=str(md),html_path=str(html),markdown_sha256=module.digest(md),html_sha256=module.digest(html))
     monkeypatch.setattr(module,'export_window',export)
     monkeypatch.setattr(module,'export_windows',lambda source,windows,**options:
@@ -450,30 +450,51 @@ def test_sys_window_with_an_undecodable_event_reaches_interval_agent(tmp_path,mo
     assert 'B|10|draw' in Path(clip['path']).read_text('utf-8')
 
 
-def test_shared_interval_calls_once_and_preserves_each_frame_mapping(tmp_path,monkeypatch):
+def test_shared_interval_exports_once_but_dispatches_each_frame(tmp_path,monkeypatch):
     plan=owner(tmp_path);exports,calls,commands=stub_codrax(monkeypatch)
+    plan.targets.append('f0')
     progress=[];plan.frame_observer=lambda rows:progress.append([r['target_observation_id'] for r in rows])
     result=plan.run(None,lambda:False)
-    assert len(calls)==1 and len(exports)==2
+    assert len(calls)==2 and len(exports)==2
     assert [r['target_observation_id'] for r in result]==['f0','f1']
     assert {r['status'] for r in result}=={'succeeded'}
     assert len({r['comparison_id'] for r in result})==2
-    assert len({r['investigation_id'] for r in result})==1
-    assert len({r['report']['html_path'] for r in result})==1
+    assert len({r['investigation_id'] for r in result})==2
+    assert len({r['report']['html_path'] for r in result})==2
     assert [r['matching_review']['target_observation_id'] for r in result]==['f0','f1']
     assert [r['baseline_frames'][0]['observation_id'] for r in result]==['b0','b1']
     assert progress[-1]==['f0','f1']
-    args,=commands
-    assert '--request' in args and '--htrace' not in args
-    assert not any('frame-comparison' in arg for arg in args)
-    assert all(source['path'] not in args for source in plan.sources.values())
+    assert sorted(packet['frames'] for packet in calls)==[['f0'],['f1']]
     assert {clip['source_id'] for clip in calls[0]['clips']}=={'s','b'}
+    assert [clip['path'] for clip in calls[0]['clips']]==[clip['path'] for clip in calls[1]['clips']]
+    for args in commands:
+        assert '--request' in args and '--htrace' not in args
+        assert not any('frame-comparison' in arg for arg in args)
+        assert all(source['path'] not in args for source in plan.sources.values())
+
+
+def test_shared_source_keeps_separate_target_and_baseline_clip_paths(tmp_path,monkeypatch):
+    plan=owner(tmp_path)
+    plan.sources['b']['path']=plan.sources['s']['path']
+    for identity in plan.targets:
+        plan.rows[identity]['comparison']['codrax_context']['baseline'].update(start_ns=SECOND,end_ns=2*SECOND)
+        baseline=plan.rows[plan.candidates[identity]]
+        baseline['start_ns']-=2*SECOND
+        baseline['end_ns']-=2*SECOND
+    exports,calls,_=stub_codrax(monkeypatch)
+
+    results=plan.run(None,lambda:False)
+
+    assert len(exports)==2 and len(calls)==2
+    assert {row['status'] for row in results}=={'succeeded'}
+    paths=[[clip['path'] for clip in packet['clips']] for packet in calls]
+    assert paths[0]==paths[1] and paths[0][0]!=paths[0][1]
 
 
 @pytest.mark.parametrize('platform',['harmony','guest','aosp'])
 @pytest.mark.parametrize('native_context',[True,False])
-def test_retained_frames_share_a_dual_operation_request_without_key_events(tmp_path,monkeypatch,platform,native_context):
-    from perfsage.native_trace_text import export_window
+def test_retained_frames_have_separate_dual_operation_requests_without_key_events(tmp_path,monkeypatch,platform,native_context):
+    from perfsage.native_trace_text import export_windows
 
     plan=owner(tmp_path)
     bounds={'s':(500_000_000,5*SECOND),'b':(2_500_000_000,6*SECOND)}
@@ -505,16 +526,17 @@ def test_retained_frames_share_a_dual_operation_request_without_key_events(tmp_p
                 for stamp,text in events),encoding='utf8')
     plan.use_native_matching(persist=False)
     _,calls,commands=stub_codrax(monkeypatch)
-    monkeypatch.setattr(module,'export_window',export_window)
+    monkeypatch.setattr(module,'export_windows',export_windows)
 
     frames=plan.run(None,lambda:False)
 
-    packet,=calls
-    assert packet['analysis_task']=='trace_difference_analysis' and packet['frames']==['f0','f1']
-    assert '--htrace' not in commands[0]
-    assert packet['question'].count('沿用已核验且完整覆盖的基线帧')==2
-    assert [(w['start_ns'],w['end_ns']) for w in packet['clips']]==list(bounds.values())
-    assert all(w['export_receipt']['complete'] and w['export_receipt']['event_count'] for w in packet['clips'])
+    assert sorted(packet['frames'] for packet in calls)==[['f0'],['f1']]
+    assert all('--htrace' not in command for command in commands)
+    for packet in calls:
+        assert packet['analysis_task']=='trace_difference_analysis'
+        assert packet['question'].count('沿用已核验且完整覆盖的基线帧')==1
+        assert [(w['start_ns'],w['end_ns']) for w in packet['clips']]==list(bounds.values())
+        assert all(w['export_receipt']['complete'] and w['export_receipt']['event_count'] for w in packet['clips'])
     assert all(frame['status']=='succeeded' and frame['context_basis']=='same_execution_operation' for frame in frames)
     assert [frame['baseline_frames'][0]['observation_id'] for frame in frames]==['b0','b1']
 
@@ -557,12 +579,12 @@ def test_frame_dispatch_exports_all_known_windows_once_per_source(tmp_path,monke
     assert plan.run(None,lambda:False)==result and len(calls)==2
 
 
-def test_shared_interval_report_is_embedded_once_with_each_frame_navigable(tmp_path,monkeypatch):
+def test_each_investigation_report_is_navigable(tmp_path,monkeypatch):
     plan=owner(tmp_path);stub_codrax(monkeypatch)
     frames=plan.run(None,lambda:False)
     result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},frames,plan,True,None,'','')
     html=Path(result['html_path']).read_text('utf-8')
-    assert html.count('sandbox="" srcdoc=')==1
+    assert html.count('sandbox="" srcdoc=')==2
     for frame in frames:
         assert frame['comparison_id'] in html
     assert len(result['frame_comparisons'])==2
@@ -597,32 +619,32 @@ def test_operation_summary_shows_retained_frame_differences_before_codrax(tmp_pa
     assert '800 / 700' in markdown and '801 / 701' in markdown
 
 
-def test_prompt_and_preanalysis_keep_all_frames_as_reference_not_absolute_identity(tmp_path,monkeypatch):
+def test_prompt_and_preanalysis_use_only_the_investigated_frame_and_its_baseline(tmp_path,monkeypatch):
     plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
     for identity in plan.targets:plan.rows[identity]['comparison']['quality']='high'
     result=plan.run(None,lambda:False)
-    packet,=calls
-    assert packet['frames']==['f0','f1'] and len(result)==2
-    text=Path(packet['preanalysis']['path']).read_text('utf-8')
-    for vsync in (800,801,700,701):assert '帧号：doFrame '+str(vsync) in text
-    assert text.count('## 目标帧')==2 and text.count('## 基线帧')==2
-    assert '帧匹配预分析参考' in text and '不是准确率' in text
-    assert '目标侧与基线侧的耗时差异' in packet['question']
-    assert '围绕所列目标帧的丢帧问题调查' in text
-    assert 'reference_only' not in packet['question']
+    assert len(calls)==len(result)==2
+    for packet in calls:
+        index=int(packet['frame'][1:])
+        text=Path(packet['preanalysis']['path']).read_text('utf-8')
+        for vsync in (800+index,700+index):assert '帧号：doFrame '+str(vsync) in text
+        assert text.count('## 目标帧')==1 and text.count('## 基线帧')==1
+        assert '帧匹配预分析参考' in text and '不是准确率' in text
+        assert '目标侧与基线侧的耗时差异' in packet['question']
+        assert 'reference_only' not in packet['question']
 
 
 def test_difference_question_leads_with_target_scene_and_demotes_baseline_frames(tmp_path,monkeypatch):
     plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
     plan.run(None,lambda:False)
-    packet,=calls;question=packet['question']
-    assert question.startswith('你是 Trace 性能分析专家。')
-    assert '目标帧 doFrame 800：线程号' in question
-    assert '基线参考帧（仅供定位） doFrame 700：线程号' in question
-    assert '目标帧 doFrame 801：线程号' in question
-    assert '基线参考帧（仅供定位） doFrame 701：线程号' in question
-    assert 'read_file' not in question
-    assert '保存的帧配对' not in Path(packet['preanalysis']['path']).read_text('utf-8')
+    assert len(calls)==2
+    for packet in calls:
+        index=int(packet['frame'][1:]);question=packet['question']
+        assert question.startswith('你是 Trace 性能分析专家。')
+        assert f'目标帧 doFrame {800+index}：线程号' in question
+        assert f'基线参考帧（仅供定位） doFrame {700+index}：线程号' in question
+        assert 'read_file' not in question
+        assert '保存的帧配对' not in Path(packet['preanalysis']['path']).read_text('utf-8')
 
 
 @pytest.mark.parametrize('baseline_window_available',[True,False])
@@ -645,20 +667,22 @@ def test_outside_saved_baseline_does_not_block_interval_request(tmp_path,monkeyp
         assert 'comparison.target_frame_vsync' not in question
 
 
-def test_grouped_prompt_keeps_each_targets_baseline_evidence(tmp_path,monkeypatch):
+def test_reference_clues_do_not_declare_a_baseline_anchor(tmp_path,monkeypatch):
     plan=owner(tmp_path)
+    plan.use_native_matching()
     plan.reviews['f0']['candidate_observation_ids']=['b0','b1']
     plan.reviews['f1']['candidate_observation_ids']=['b1']
     plan.rows['b0']['conclusions']=[dict(root_cause='基线等待',evidence=['基线独有证据'])]
     _,calls,_=stub_codrax(monkeypatch)
     plan.run(None,lambda:False)
-    packet,=calls
-    first,second=packet['question'].split('目标帧 doFrame 801：线程号')
+    first,second=[packet['question'] for packet in sorted(calls,key=lambda packet:packet['frame'])]
     assert '基线参考帧（仅供定位） doFrame 700：线程号' in first
     assert '基线参考帧（仅供定位） doFrame 701：线程号' in first
     assert '基线独有证据' in first and '基线独有证据' not in second
-    assert '基线参考帧（仅供定位） doFrame 701：线程号' in second
-    assert '基线参考帧（仅供定位） doFrame 700：线程号' not in second
+    assert not any(line.startswith('基线帧 ') for line in first.splitlines())
+    assert 'comparison.target_frame_vsync=800，' in first
+    assert '基线参考帧（仅供定位）' not in second
+    assert '基线帧 doFrame 701：线程号' in second and '详细预分析' not in second.split('基线帧 doFrame 701：线程号')[1]
 
 
 def test_original_trace_prompt_does_not_assume_event_or_operation_alignment(tmp_path,monkeypatch):
@@ -731,19 +755,19 @@ def test_top_operation_submits_aligned_clips_and_keeps_whole_operation_native_co
     monkeypatch.setattr('perfsage.vnext.summary_scan.scan_operation_clip',scan)
     results=plan.run(None,lambda:False)
     assert observed.is_set()
-    packet,=calls
+    packet=next(packet for packet in calls if packet['frame']=='f0')
     assert {row['status'] for row in results}=={'succeeded'}
     assert [(clip['start_ns'],clip['end_ns']) for clip in packet['clips']]==[(SECOND,2*SECOND),(3*SECOND,4*SECOND)]
     if decision=='insufficient':
         assert all(not row['baseline_frames'] for row in results)
-    assert len({row['investigation_id'] for row in results})==1
+    assert len({row['investigation_id'] for row in results})==2
     assert scanned==[('target',500_000_000,5*SECOND),('baseline',2_500_000_000,6*SECOND)]
     assert '操作' not in packet['question']
     materials=Path(packet['preanalysis']['path']).read_text(encoding='utf8')
     assert '调查区间帧记录' in materials and '正常 6，丢帧 2' in materials
     assert '目标 [1000000000, 2000000000) ns；基线 [3000000000, 4000000000) ns' in materials
     assert '冷启动' in materials and 'unrelated startup' not in materials
-    assert plan.run(None,lambda:False)==results and len(calls)==1 and len(scanned)==2
+    assert plan.run(None,lambda:False)==results and len(calls)==2 and len(scanned)==2
     report=module.assemble_framewise(tmp_path,{}, {},results,plan,True,None,'','')
     html=Path(report['html_path']).read_text('utf8')
     assert '启动条件不同 · 目标 冷启动 1 次；基线 热启动 1 次' in html
@@ -767,7 +791,7 @@ def test_top_operation_submits_aligned_clips_and_keeps_whole_operation_native_co
     for identity in plan.targets:
         plan.rows[identity]['scope']['operation_end_us']=15_000_000
     fallback,errors=plan_interval_groups(plan._interval_inputs(),plan.targets)
-    assert not errors and [group['basis'] for group in fallback]==['paired_key_events']
+    assert not errors and [group['basis'] for group in fallback]==['paired_key_events','paired_key_events']
 
 def test_top_operation_export_failure_retains_narrow_investigation(tmp_path,monkeypatch):
     plan=owner(tmp_path)
@@ -782,10 +806,10 @@ def test_top_operation_export_failure_retains_narrow_investigation(tmp_path,monk
     results=plan.run(None,lambda:False)
     assert {row['status'] for row in results}=={'succeeded'}
     assert {row['context_basis'] for row in results}=={'paired_key_events'}
-    assert len(calls)==1 and len(exports)==2
+    assert len(calls)==2 and len(exports)==2
 
 
-def test_version_projection_keeps_frame_members_and_writes_shared_answer_once(tmp_path,monkeypatch):
+def test_version_projection_preserves_each_frames_answer(tmp_path,monkeypatch):
     from perfsage.vnext.summary_trace_intervals import version_frame_results
     plan=owner(tmp_path);stub_codrax(monkeypatch)
     frames=plan.run(None,lambda:False);before=json.dumps(frames,sort_keys=True)
@@ -794,37 +818,45 @@ def test_version_projection_keeps_frame_members_and_writes_shared_answer_once(tm
     assert [row['target_frame']['observation_id'] for row in result]==['f0','f1']
     assert [row['baseline_frames'][0]['observation_id'] for row in result]==['b0','b1']
     assert [row['status'] for row in result]==['succeeded','succeeded']
-    assert sum(bool(row['answer_markdown']) for row in result)==1
-    assert result[0]['answer_markdown'].splitlines()==['# 回答','','Unique shared interval explanation']
-    assert result[1]['answer_markdown']=='' and result[1]['shared_answer_from']=='f0'
-    assert result[0]['investigation_id']==result[1]['investigation_id']
+    assert all(row['answer_markdown'].splitlines()==['# 回答','','Independent frame explanation'] for row in result)
+    assert result[0]['investigation_id']!=result[1]['investigation_id']
     assert json.dumps(frames,sort_keys=True)==before
 
 
-def test_interval_cache_reuses_shared_answer_but_boundary_change_invalidates_it(tmp_path,monkeypatch):
+def test_interval_cache_reuses_each_answer_and_invalidates_only_changed_frame(tmp_path,monkeypatch):
     plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
     first=plan.run(None,lambda:False)
     again=plan.run(None,lambda:False)
-    assert len(calls)==1
-    assert {r['report']['html_path'] for r in again}=={r['report']['html_path'] for r in first}
-    for identity in plan.targets:
-        value=plan.rows[identity]['comparison']['codrax_context']
-        value['target']['end_ns']+=50_000_000
-    changed=plan.run(None,lambda:False)
     assert len(calls)==2
-    assert {r['report']['html_path'] for r in changed}!={r['report']['html_path'] for r in first}
+    assert {r['report']['html_path'] for r in again}=={r['report']['html_path'] for r in first}
+    value=plan.rows['f0']['comparison']['codrax_context']
+    value['target']['end_ns']+=50_000_000
+    changed=plan.run(None,lambda:False)
+    assert len(calls)==3 and calls[-1]['frame']=='f0'
+    assert changed[0]['report']['html_path']!=first[0]['report']['html_path']
+    assert changed[1]['report']['html_path']==first[1]['report']['html_path']
 
 
-def test_no_answer_retry_is_once_per_interval_then_maps_failure_to_all_frames(tmp_path,monkeypatch):
-    plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch,missing=99)
+def test_missing_answer_retries_only_the_failing_target(tmp_path,monkeypatch):
+    from perfsage.vnext import agent_report
+    plan=owner(tmp_path);exports,calls,_=stub_codrax(monkeypatch)
+    original=agent_report.invoke_report
+    failures=[]
+    def invoke(endpoint,directory,packet,*args,**options):
+        if packet['frame']=='f0':
+            failures.append(directory.name)
+            raise RuntimeError('no answer')
+        return original(endpoint,directory,packet,*args,**options)
+    monkeypatch.setattr(agent_report,'invoke_report',invoke)
     result=plan.run(None,lambda:False)
-    assert len(calls)==2 and len(result)==2
-    assert {r['status'] for r in result}=={'failed'}
-    assert len({r['investigation_id'] for r in result})==1
+    assert failures==['attempt-1','attempt-2'] and [packet['frame'] for packet in calls]==['f1']
+    assert len(exports)==2
+    assert [row['status'] for row in result]==['failed','succeeded']
+    assert len({row['investigation_id'] for row in result})==2
 
 
 def test_aligned_behavior_stage_keeps_comparison_and_attachment_ranges_separate(tmp_path):
-    plan=owner(tmp_path)
+    plan=owner(tmp_path,count=1)
     ranges={'s':(SECOND,2*SECOND),'b':(3*SECOND,4*SECOND)}
     plan.admitted_ranges={source:[span] for source,span in ranges.items()}
     plan.admitted_stages=[dict(windows=ranges)]
@@ -840,11 +872,11 @@ def test_aligned_behavior_stage_keeps_comparison_and_attachment_ranges_separate(
 def test_explicit_boundary_gap_is_published_without_another_request(tmp_path,monkeypatch):
     plan=owner(tmp_path)
     gap='已有等待证据。\n\n## 裁切边界缺证\n\n基线 TID 20 在 4.2 秒处仍未收到回复。'
-    exports,calls,_=stub_codrax(monkeypatch,answers=(gap,))
+    exports,calls,_=stub_codrax(monkeypatch,answers=(gap,gap))
     result=plan.run(None,lambda:False)
-    assert len(calls)==1 and len(exports)==2
+    assert len(calls)==2 and len(exports)==2
     assert all(r['status']=='succeeded' and r['answer_markdown'].splitlines()==('# 回答\n\n'+gap).splitlines() for r in result)
-    assert plan.run(None,lambda:False)==result and len(calls)==1
+    assert plan.run(None,lambda:False)==result and len(calls)==2
 
 
 @pytest.mark.parametrize('name,content',[
@@ -866,14 +898,14 @@ def test_artifact_survives_command_error_without_content_based_redispatch(tmp_pa
     assert plan.run(None,lambda:False)==result
     plan.restore_frame_reports({},cancelled=lambda:False)
     assert set(plan.completed_frames)==set(plan.dispatch_targets)
-    assert len(calls)==1
+    assert len(calls)==2
 
 
 def test_generic_inconclusive_answer_does_not_expand(tmp_path,monkeypatch):
     plan=owner(tmp_path)
     _,calls,_=stub_codrax(monkeypatch,answers=('## 结论\n\n证据不足，保留未知。',))
     plan.run(None,lambda:False)
-    assert len(calls)==1
+    assert len(calls)==2
 
 
 @pytest.mark.parametrize('paired,artifact,body',[
@@ -899,7 +931,7 @@ def test_resume_picks_up_raw_agent_outputs_before_reexport(tmp_path,monkeypatch,
     for marker in intervals.glob('*/completed.json'):marker.unlink()
     (plan.directory/'frame-progress.json').unlink()
     requests=sorted(intervals.glob('*/attempt-1/request.json'))
-    assert len(requests)==(1 if paired else 2)
+    assert len(requests)==2
     for i,request in enumerate(requests):
         attempt=request.parent
         (attempt/'report.md').unlink()
@@ -923,10 +955,25 @@ def test_resume_picks_up_raw_agent_outputs_before_reexport(tmp_path,monkeypatch,
     assert (requests[0].parent.parent/'completed.json').is_file()
     frames=resumed.run(None,lambda:False)
     assert len(frames)==len(first) and all(f['status']=='succeeded' for f in frames)
-    assert len(calls)==len(exports)==(0 if paired else 1)
+    assert len(calls)==1 and len(exports)==(2 if paired else 1)
     assert not calls or set(calls[0]['frames']).isdisjoint(recovered)
     progress=json.loads((resumed.directory/'frame-progress.json').read_text('utf8'))
     assert progress['completed']==progress['total']==len(first)
+
+
+def test_resume_retains_single_frame_output_and_redispatches_legacy_group(tmp_path,monkeypatch):
+    plan=owner(tmp_path,count=3)
+    _,calls,_=stub_codrax(monkeypatch)
+    single=plan.investigate_frame('f0',None,lambda:False)
+    legacy=dict(single,investigation_id='historical-group',investigation_target_ids=['f1','f2'])
+    published={'f0':single,**{identity:dict(legacy,target_observation_id=identity) for identity in ('f1','f2')}}
+    plan.restore_frame_reports(published,cancelled=lambda:False)
+
+    frames=plan.run(None,lambda:False)
+
+    assert frames[0]==single
+    assert sorted(packet['frames'] for packet in calls)==[['f0'],['f1'],['f2']]
+    assert [row['investigation_target_ids'] for row in frames]==[['f0'],['f1'],['f2']]
 
 
 def test_export_failure_never_calls_codrax_with_raw_trace(tmp_path,monkeypatch):
@@ -944,12 +991,12 @@ def test_invalid_frame_context_does_not_block_valid_interval_conclusion(tmp_path
     assert [r['status'] for r in result]==['succeeded','failed']
 
 
-def test_refresh_error_does_not_discard_shared_interval_result(tmp_path,monkeypatch):
+def test_refresh_error_does_not_discard_independent_results(tmp_path,monkeypatch):
     plan=owner(tmp_path);_,calls,_=stub_codrax(monkeypatch)
     def refresh(rows):raise OSError('report writer unavailable')
     plan.frame_observer=refresh
     result=plan.run(None,lambda:False)
-    assert len(calls)==1 and {r['status'] for r in result}=={'succeeded'}
+    assert len(calls)==2 and {r['status'] for r in result}=={'succeeded'}
 
 
 def test_cancelled_interval_does_not_become_failed_or_start_codrax(tmp_path,monkeypatch):

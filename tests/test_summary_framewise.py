@@ -90,6 +90,39 @@ def test_available_comparisons_survive_unavailable_roots_and_shared_frames_count
     assert receipt['status']=='invalid' and len(receipt['comparisons'])==1
 
 
+def test_structured_comparisons_bind_to_this_targets_frame_and_selected_baseline(tmp_path):
+    from perfsage.vnext.summary_investigation_json import read_investigation
+
+    clips=[dict(side=side,source_id=side,path=str(tmp_path/f'{side}.ftrace'),
+        start_ns=0,end_ns=100,export_start_ns=0,export_end_ns=100,
+        export_receipt=dict(start_ns=0,end_ns=100)) for side in ('baseline','target')]
+    pair=dict(current=dict(frame_id=12,tid=7,start_ns=20,end_ns=40),
+        baseline=dict(frame_id=28,tid=8,start_ns=60,end_ns=80))
+    baseline,current=[dict(measurement_id=clip['side'],source_ref=clip['path'],
+        source_generation='generation',query_ref='query',metric='layout',caliber='closed_sync_span',
+        coverage='complete',status='available',thread_id=anchor['tid'],start_ns=anchor['start_ns'],
+        end_ns=anchor['end_ns'],value=value) for clip,anchor,value in zip(
+            clips,(pair['baseline'],pair['current']),(10,15),strict=True)]
+    fact=dict(comparison_id='comparison',metric='layout',quantity_kind='measured_duration',
+        operation='current_minus_baseline',unit='ns',delta=5,status='available',baseline=baseline,current=current)
+    comparison=dict(schema_version=1,status='available',verified_evidence=dict(frame_pair=pair),
+        comparisons=[fact,dict(fact,current=dict(current,start_ns=45,end_ns=55)),
+            dict(fact,baseline=dict(baseline,thread_id=9))])
+    path=tmp_path/'root-causes.json'
+
+    def read(scope):
+        path.write_text(json.dumps(dict(artifact_schema_version=1,status='unavailable',
+            comparison_report=comparison)),encoding='utf8')
+        return read_investigation(path,clips,frame_scope=scope)['comparisons']
+
+    assert len(read(dict(current=dict(pair['current'],start_ns=18,end_ns=41))))==1
+    assert len(read(pair))==1
+    assert not read(dict(pair,current=dict(pair['current'],frame_id=13)))
+    assert not read(dict(pair,baseline=dict(pair['baseline'],frame_id=29)))
+    comparison.pop('verified_evidence')
+    assert not read(dict(current=pair['current']))
+
+
 def test_published_frame_resume_dispatches_only_frames_without_valid_html(tmp_path,monkeypatch):
     from perfsage.vnext.summary_trace_intervals import plan_interval_groups
 
@@ -831,7 +864,7 @@ def test_readable_preanalysis_preserves_measurements_without_control_metadata():
     assert not any(value in text for value in ('private-observation','private-root','private-scope-path','reference_only'))
 
 
-def test_group_request_only_selects_frames_without_a_covered_verified_pair(tmp_path):
+def test_single_frame_request_only_selects_without_a_covered_verified_pair(tmp_path):
     from types import SimpleNamespace
 
     def source_frame(oid, side, ns, vsync, *, platform='aosp'):
@@ -854,20 +887,28 @@ def test_group_request_only_selects_frames_without_a_covered_verified_pair(tmp_p
         start_ns=lo,end_ns=hi,export_start_ns=lo-100,export_end_ns=hi+100,
         export_receipt=dict(start_ns=receipt_lo,end_ns=receipt_hi))
         for side,lo,hi,receipt_lo,receipt_hi in ((target,100,200,120,230),(base,300,450,250,430))]
-    group=dict(target_ids=['a','b','c','d','e'])
-    text=module._interval_question(owner,group,clips,'对比帧',rows)
-    assert '沿用已核验且完整覆盖的基线帧' in text
-    assert 'comparison.target_frame_vsync=11' not in text
-    assert 'comparison.target_frame_vsync=12，目标 current.pid=42（TID）' in text
-    assert 'comparison.target_frame_vsync=13' in text
-    assert 'comparison.target_frame_vsync=14' not in text
-    assert 'comparison.target_frame_vsync=15' not in text
-    assert 'time_start=0.000000120，time_end=0.000000200' in text
-    assert 'time_start=0.000000300，time_end=0.000000430' in text
-    assert '该参考帧未被本次基线裁片完整覆盖' in text
-    assert '双侧 window_stats' in text
-    assert '内部复核说明' not in text
-    single=module._interval_question(owner,group,clips[:1],'单帧调查',rows)
+    by_id={row['observation_id']:row for row in rows}
+    def question(identity,clips):
+        group=dict(target_ids=[identity],confirmed_pair=identity in ('a','c') and len(clips)==2)
+        reference=owner.reviews[identity].get('candidate_observation_id')
+        selected=[by_id[identity]]+([by_id[reference]] if reference else [])
+        return module._interval_question(owner,group,clips,'对比帧',selected)
+
+    verified=question('a',clips)
+    assert '沿用已核验且完整覆盖的基线帧' in verified
+    assert 'comparison.target_frame_vsync=11' not in verified
+    selected=question('b',clips)
+    assert 'comparison.target_frame_vsync=12，目标 current.pid=42（TID）' in selected
+    assert 'time_start=0.000000120，time_end=0.000000200' in selected
+    assert 'time_start=0.000000300，time_end=0.000000430' in selected
+    assert '双侧 window_stats' in selected
+    outside=question('c',clips)
+    assert 'comparison.target_frame_vsync=13，' in outside
+    assert '该参考帧未被本次基线裁片完整覆盖' in outside
+    assert 'comparison.target_frame_vsync' not in question('d',clips)
+    assert 'comparison.target_frame_vsync' not in question('e',clips)
+    assert '内部复核说明' not in verified
+    single=question('a',clips[:1])
     assert '本次缺少已对齐的双侧调查区间' in single
     assert 'comparison.target_frame_vsync' not in single
 

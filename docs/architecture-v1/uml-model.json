@@ -2792,14 +2792,14 @@
         "summary ftrace raw input -> disk-backed physical-line index shared by the window builder and clip export; bounded scratch, original offsets retained",
         "summary full frame profile and compatible Sleep queries -> verified preanalysis Store when raw identity and parser match; other scopes keep their original source view",
         "existing baseline retained under uncertainty; unpaired frames may receive Trace context without inventing a frame match",
-        "borrowed IntervalInputs -> TraceIntervalPlan; ready windows grouped by actual source -> native export_windows -> independent receipts and standard Trace-vs-Trace/single-Trace requests",
-        "two clip receipts and each saved frame -> covered verified pair or bounded source-local frame_catalog selection followed by returned window_stats",
+        "borrowed IntervalInputs -> one investigation per target; ready windows grouped by actual source and identical bounds -> native export_windows; same-scope operation catalogue reused",
+        "one target and its clip receipts -> covered verified pair or bounded source-local frame_catalog selection -> frame-bound comparison acceptance",
         "frame requests include saved evidence inline or in a full request file and pass through configured pipeline step limits; SYS export receipt aggregates escaped events",
         "selected version operations may widen to verified whole-operation windows and add compact native frame/event observations plus source-local startup evidence",
         "publish saved paired thread-state evidence with native statistics and attach compact timing observations before Codrax completes",
         "least occupied live OS slots first; three per program with shared cross-process admission",
         "no summary wall deadline; cancellation and ownership propagate; no-answer retry once; isolated failures and progressive downloadable report",
-        "one original Codrax HTML/Markdown answer per investigation_id; per-frame drawer links; version rollup reads each shared answer once"
+        "one original Codrax HTML/Markdown answer per target investigation; single-frame receipts restored without redispatch; version rollup preserves historical shared answers"
       ]
     },
     "OrdinaryTraceFrameAnalysis": {
@@ -2897,12 +2897,12 @@
       "kind": "module",
       "implementation": "vnext/summary_trace_intervals.py",
       "members": [
-        "plan_interval_groups(TraceIntervalInputs, targets): groups and isolated errors",
+        "plan_interval_groups(TraceIntervalInputs, targets): one investigation or isolated planning error per distinct target",
         "focused search preserves same-execution native windows outside admitted stages; paired-frame reports and resume receipts remain separate from operation stage statistics",
         "single actual frame, paired native key events, admitted behavior stage or saved reference windows; same-execution operation windows support retained frame pairs and reference investigation when a baseline frame overlaps or is unspecified; one attachment per side; +/-200ms intersect original source bounds",
         "operation_reference context basis remains reference-grade for summary and presentation",
         "operation windows for native frame catalogue are independent of attachment windows and frame review",
-        "FramewisePlan retries a reported attachment boundary gap once with +/-200ms of additional source context; analytical scope stays fixed",
+        "FramewisePlan retries an investigation without a usable response once; other targets retain their progress",
         "saved source fallback only; invalid/missing bounds fail closed without new scans",
         "version_frame_results: each shared answer once, exact per-frame identity and readable shared references retained"
       ]

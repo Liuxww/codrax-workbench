@@ -67,7 +67,7 @@ def read_frame_selections(attempt, clips, targets):
     return {identity: value for identity, value in selections.items() if value is not None}
 
 
-def read_investigation(path, clips):
+def read_investigation(path, clips, *, frame_scope=None):
     from .codrax_runner import _normalize_result
 
     try:
@@ -108,9 +108,12 @@ def read_investigation(path, clips):
 
     comparison = payload.get('comparison_report')
     comparisons = []
+    anchors = None
     if len(sides) == 2 and isinstance(comparison, dict) and comparison.get('schema_version') == 1:
+        if frame_scope is not None:
+            anchors = _comparison_anchors(comparison, sides, frame_scope)
         records = comparison.get('comparisons')
-        if isinstance(records, list):
+        if isinstance(records, list) and (frame_scope is None or anchors):
             for record in records:
                 if not isinstance(record, dict) or record.get('status') != 'available':
                     continue
@@ -130,6 +133,11 @@ def read_investigation(path, clips):
                             or not clip['export_start_ns'] <= measurement['start_ns'] < measurement['end_ns'] <= clip['export_end_ns']
                             or measurement['value'] < 0):
                         break
+                    if anchors:
+                        anchor = anchors[key]
+                        if (measurement['thread_id'] != anchor['tid']
+                                or not anchor['start_ns'] <= measurement['start_ns'] < measurement['end_ns'] <= anchor['end_ns']):
+                            break
                     operands.append(dict(measurement, source_id=clip['source_id']))
                 if len(operands) != 2:
                     continue
@@ -140,12 +148,52 @@ def read_investigation(path, clips):
                         or delta != current['value'] - baseline['value']):
                     continue
                 comparisons.append(dict(record, baseline=baseline, current=current))
+    comparison_status = comparison.get('status') if isinstance(comparison, dict) else None
+    if frame_scope is not None and not comparisons and comparison_status in ('available', 'partial'):
+        comparison_status = 'unavailable'
     result = dict(status=root_status, reason_code=reason, roots=roots, comparisons=comparisons,
-                  comparison_status=comparison.get('status') if isinstance(comparison, dict) else None)
+                  comparison_status=comparison_status)
+    if anchors:
+        verified = comparison.get('verified_evidence')
+        result.update(frame_pair=anchors,
+                      selection_grade=verified.get('selection_grade') if isinstance(verified, dict) else None)
     if set(sides) == {'baseline', 'target'} and isinstance(comparison, dict) and comparison.get('schema_version') == 1:
         from .summary_lock_work import read_lock_work
-        result['lock_work'] = read_lock_work(comparison, sides)
+        result['lock_work'] = read_lock_work(comparison, sides) if frame_scope is None or anchors else []
     return result
+
+
+def _comparison_anchors(comparison, sides, requested):
+    """Check the native pair against the one target and its authorized baseline."""
+    verified = comparison.get('verified_evidence')
+    pair = verified.get('frame_pair') if isinstance(verified, dict) else None
+    if pair is None and 'baseline' in requested:
+        pair = requested
+    if not isinstance(pair, dict):
+        return None
+    for key, side in (('current', 'target'), ('baseline', 'baseline')):
+        clip = sides[side]
+        anchor = pair.get(key)
+        if not isinstance(anchor, dict):
+            return None
+        frame_id, tid, lo, hi = (anchor.get(field) for field in ('frame_id','tid','start_ns','end_ns'))
+        if not all(type(value) is int for value in (frame_id, tid, lo, hi)) or tid <= 0:
+            return None
+        receipt = clip['export_receipt']
+        if not max(clip['export_start_ns'], receipt['start_ns']) <= lo < hi <= min(clip['export_end_ns'], receipt['end_ns']):
+            return None
+        expected = requested.get(key)
+        if expected is not None:
+            if frame_id != expected['frame_id'] or tid != expected['tid']:
+                return None
+            if 'baseline' in requested:
+                if (lo, hi) != (expected['start_ns'], expected['end_ns']):
+                    return None
+            elif not expected['start_ns'] <= lo < hi <= expected['end_ns']:
+                return None
+        elif not clip['start_ns'] <= lo < hi <= clip['end_ns']:
+            return None
+    return pair
 
 
 def root_proves_frame_cause(frame_record, root):

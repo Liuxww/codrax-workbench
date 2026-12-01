@@ -150,8 +150,8 @@ def _operation_catalogue_windows(plan,windows,rows,basis):
 
 
 def plan_interval_groups(plan:IntervalInputs,targets):
-    """Use native aligned ranges first; source/operation identities bound groups."""
-    grouped={};operation_segments={};errors={}
+    """Plan an independent investigation for each target using saved Trace bounds."""
+    requests=[];operation_segments={};errors={}
     admitted=getattr(plan,'admitted_ranges',None)
     stages=getattr(plan,'admitted_stages',None)
     stages_by_source={}
@@ -160,7 +160,7 @@ def plan_interval_groups(plan:IntervalInputs,targets):
             stages_by_source.setdefault(sid,[]).append((span,stage))
     baseline_by_execution = ({source['test_case_execution_id']: sid for sid,source in plan.sources.items()
                               if source['side']=='baseline'} if admitted is not None and stages is None else {})
-    for identity in targets:
+    for identity in dict.fromkeys(targets):
         try:
             row=plan.rows[identity];review=plan.reviews[identity]
             candidate=review.get('candidate_observation_id')
@@ -253,7 +253,8 @@ def plan_interval_groups(plan:IntervalInputs,targets):
             operation_windows=_operation_catalogue_windows(plan,windows,(row,base),basis) if stages is None else None
             baseline_overlap=(baseline is not None and base is not None and baseline['source_id']==base['source_id']
                 and baseline['start_ns']<base['end_ns'] and base['start_ns']<baseline['end_ns'])
-            confirmed_pair=(baseline_overlap and review.get('decision')=='retain' and len(controls)==1
+            confirmed_pair=(basis!='operation_reference' and baseline_overlap
+                and review.get('decision')=='retain' and len(controls)==1
                 and (context or {}).get('baseline_frame_confirmed') is not False
                 and target['start_ns']<=row['start_ns']<row['end_ns']<=target['end_ns']
                 and baseline['start_ns']<=base['start_ns']<base['end_ns']<=baseline['end_ns'])
@@ -275,7 +276,8 @@ def plan_interval_groups(plan:IntervalInputs,targets):
             key=stable_id('trace-interval-materials',dict(schema=SCHEMA,basis=basis,operation=plan.operation['operation_id'],
                 execution=native_execution or a.get('test_case_execution_id'),native_operation_key=(context or {}).get('operation_key'),
                 case=a.get('test_case_name'),windows=material_windows,operation_windows=operation_windows))
-            group=grouped.setdefault(key,dict(target_ids=[],frame_ids=[],windows=windows,basis=basis))
+            group=dict(target_ids=[identity],frame_ids=list(dict.fromkeys((identity,*controls))),
+                       windows=windows,basis=basis,confirmed_pair=confirmed_pair and len(windows)==2)
             if stages is not None and basis=='comparable_stage':
                 group['comparable_stage']=True
                 group['aligned_segments']=[anchors]
@@ -288,17 +290,12 @@ def plan_interval_groups(plan:IntervalInputs,targets):
                 group['comparable_stage']=bool(native_identity or (
                     x and x==y and a.get('test_case_name') and a['test_case_name']==b.get('test_case_name')))
             if operation_windows and anchors:
-                aligned=group.setdefault('aligned_segments',[])
-                if anchors not in aligned:
-                    if len(aligned)<8:aligned.append(anchors)
-                    else:group['aligned_segments_truncated']=True
-            group['target_ids'].append(identity)
-            for item in (identity,*controls):
-                if item and item not in group['frame_ids']:group['frame_ids'].append(item)
+                group['aligned_segments']=[anchors]
+            requests.append((key,group))
         except (KeyError,ValueError,TypeError,OverflowError) as error:
             errors[identity]=dict(error_type=type(error).__name__,error=str(error))
     groups=[]
-    for key,group in grouped.items():
+    for key,group in requests:
         segment=operation_segments.get(group.get('operation_observation_id'))
         if segment:group['operation_timing_segment']=segment
         group['id']=stable_id('trace-interval-request',dict(materials=key,members=group['target_ids'],frames=group['frame_ids']))
