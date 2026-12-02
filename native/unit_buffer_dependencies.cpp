@@ -418,6 +418,11 @@ Value BufferDependencyIndex::investigate(const ScopeDescriptor& scope,const Scop
     }
     waits=unite(std::move(waits));
     if(waits.empty())return Value();
+    struct LinkedWait {
+        std::vector<Span> ranges;
+        I first_wait_line=0,last_wake_line=0;
+    };
+    std::map<std::pair<I,std::string>,LinkedWait> linked_waits;
     bool truncated=false;I supported=0;
     for(const auto& segment:rows(get(sleep,"segments"))) {
         poll(c);const I a=get(segment,"start_ns").integer(-1),b=get(segment,"end_ns").integer(-1);
@@ -466,7 +471,21 @@ Value BufferDependencyIndex::investigate(const ScopeDescriptor& scope,const Scop
                     const bool same=same_key&&!release->sequence.empty();
                     const bool mismatch=!release->queue.empty()&&!keys.empty()&&!same_key;
                     if(mismatch){gaps.emplace_back("request_release_queue_identity_conflict");continue;}
-                    if(same)++supported;
+                    if(same) {
+                        ++supported;
+                        // The request and release belong to one queue. Only their observed
+                        // wait's overlap with the producer's blocked interval is attributable.
+                        for(const auto& span:overlap) {
+                            const I start=std::max({span.first,actual->wait_start,get(edge,"start_ns").integer(a)});
+                            const I end=std::min({span.second,actual->stamp,get(edge,"end_ns").integer(b)});
+                            if(start>=end)continue;
+                            auto& wait=linked_waits[{*release_pid,release->queue}];
+                            wait.ranges.emplace_back(start,end);
+                            if(!wait.first_wait_line || actual->wait_line<wait.first_wait_line)
+                                wait.first_wait_line=actual->wait_line;
+                            wait.last_wake_line=std::max(wait.last_wake_line,actual->line);
+                        }
+                    }
                     const auto* release_name=d.store->thread_name(waker);
                     release_links.emplace_back(Object{{"relationship",same?"same_queue_release_wakeup":"observed_release_wakeup"},
                         {"release_thread_name",release_name?Value(*release_name):Value()},
@@ -503,12 +522,29 @@ Value BufferDependencyIndex::investigate(const ScopeDescriptor& scope,const Scop
             {"worker_states",std::move(worker_states)},{"worker_conclusions",std::move(worker_conclusions)},
             {"gaps",std::move(gaps)}});
     }
-    return Object{{"schema","buffer-backpressure/1"},{"thread_id",scope.tid},
+    Array linked;
+    for(auto& [queue,wait]:linked_waits) {
+        const auto intervals=unite(std::move(wait.ranges));
+        const auto resource="queue:"+std::to_string(queue.first)+":"+queue.second;
+        Array ranges;
+        for(const auto& [start,end]:intervals)
+            ranges.emplace_back(Object{{"start_ns",start},{"end_ns",end}});
+        const auto contribution=stable_identity("producer-wait",Array{d.source_namespace,scope.tid,resource,ranges});
+        linked.emplace_back(Object{{"mechanism","bufferqueue_wait"},{"mechanism_proven",true},
+            {"impact_kind","measured"},{"impact_ns",duration(intervals)},{"resource_id",resource},
+            {"contribution_id",contribution},{"producer_wait_ranges",std::move(ranges)},
+            {"evidence_level","same_queue_release_wakeup"},
+            {"start_evidence_ref","trace:L"+std::to_string(wait.first_wait_line)},
+            {"end_evidence_ref","trace:L"+std::to_string(wait.last_wake_line)}});
+    }
+    Object result{{"schema","buffer-backpressure/1"},{"thread_id",scope.tid},
         {"status",supported?"release_link_observed":episodes.empty()?"dependency_unavailable":"wait_observed"},
         {"wait_ns",duration(waits)},{"wait_intervals_ns",span_rows(waits)},
         {"producer_markers",std::move(markers)},{"episodes",std::move(episodes)},
         {"dependency_budget_truncated",truncated},{"accounting","producer_wait_union"},
         {"presentation_claim",false},{"delay_owner_claim",false}};
+    if(!linked.empty())result["linked_producer_waits"]=std::move(linked);
+    return result;
 }
 
 Value BufferDependencyIndex::buffer_lifecycle(I start,I end,std::size_t limit,

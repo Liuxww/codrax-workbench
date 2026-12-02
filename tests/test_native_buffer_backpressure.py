@@ -111,6 +111,12 @@ def test_same_queue_release_is_connected_through_multiple_wakeup_levels(tmp_path
     assert strong[0]['buffer_sequence'] == '7'
     assert strong[0]['release']['thread_id'] == 300
     assert strong[0]['release_thread_name'] == 'CompThread_0'
+    [linked] = value['linked_producer_waits']
+    assert linked['resource_id'] == f'queue:200:{QUEUE}'
+    assert linked['impact_ns'] == 110_000_000
+    assert linked['producer_wait_ranges'] == [dict(start_ns=1_030_000_000, end_ns=1_140_000_000)]
+    assert linked['start_evidence_ref'] != linked['end_evidence_ref']
+    assert linked['contribution_id'] and linked['mechanism'] == 'bufferqueue_wait'
     assert value['presentation_claim'] is False and value['delay_owner_claim'] is False
     path = value['episodes'][0]['path']
     assert {(e['wakee_tid'], e['waker_tid']) for e in path} >= {(100, 200), (200, 300)}
@@ -127,6 +133,7 @@ def test_aosp_bare_slot_release_is_an_observation_not_same_queue_proof(tmp_path)
     finding, value = packet(analysis)
     assert links(value) and all(not link['queue_identity_confirmed'] for link in links(value))
     assert all(link['relationship'] == 'observed_release_wakeup' for link in links(value))
+    assert not value.get('linked_producer_waits')
     assert value['delay_owner_claim'] is False
     assert len(buffer_causes(finding)) == 1
 
