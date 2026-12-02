@@ -2814,7 +2814,7 @@
         "selected version operations may widen to verified whole-operation windows and add compact native frame/event observations plus source-local startup evidence",
         "publish saved paired thread-state evidence with native statistics and attach compact timing observations before Codrax completes",
         "one deep OS slot per executable; shared recent timeout rate, other failure rate and success P95 precede occupied slots; timeout cooldown excludes unhealthy executables",
-        "cancellation and existing investigation deadlines propagate; retry a timeout once on a different executable when time remains",
+        "deep CLI progress watchdog terminates the owned process tree after 12 minutes without advancing milestones; retry a timeout once on a different executable within the existing deadline",
         "one original Codrax HTML/Markdown answer per target investigation; single-frame receipts restored without redispatch; version rollup preserves historical shared answers"
       ]
     },

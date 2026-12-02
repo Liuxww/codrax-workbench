@@ -410,7 +410,8 @@ class CodraxSummaryInvestigations:
                         report = invoke_report(endpoint, output_directory, packet,
                             None if remaining==float('inf') else deadline-monotonic(),lambda: (check() or False),
                             argument_builder=_arguments,task_name='summary_trace_investigation',
-                            preserve_original=True,endpoint_concurrency=SUMMARY_ENDPOINT_CONCURRENCY,endpoint_admitted=True)
+                            preserve_original=True,endpoint_concurrency=SUMMARY_ENDPOINT_CONCURRENCY,endpoint_admitted=True,
+                            watch_progress=True)
                     break
                 except (TimeoutError,TimeoutExpired):
                     if attempt==2 or endpoint is None or monotonic()>=deadline:

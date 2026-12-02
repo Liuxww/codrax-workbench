@@ -271,6 +271,7 @@ def test_deadline_never_starts_a_process(tmp_path,monkeypatch):
 
 @pytest.mark.parametrize('alternate',[False,True])
 def test_call_timeout_only_retries_on_a_different_program(tmp_path,monkeypatch,alternate):
+    from perfsage.vnext.agent_report import CodraxStalledError
     _,_,owner=plan(tmp_path);calls=[]
     monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'slots'))
     if alternate:
@@ -282,7 +283,7 @@ def test_call_timeout_only_retries_on_a_different_program(tmp_path,monkeypatch,a
         identity=packet['frame']
         first=not any(frame==identity for frame,_ in calls)
         calls.append((identity,endpoint['id']))
-        if identity=='f0' and first:raise TimeoutError('Codrax made no progress')
+        if identity=='f0' and first:raise CodraxStalledError('Codrax made no progress')
         md=directory/'report.md';html=directory/'report.html'
         md.write_text('# 回答\n\nOriginal '+identity,encoding='utf8');html.write_text('<p>ok</p>',encoding='utf8')
         return dict(markdown_path=str(md),html_path=str(html),markdown_sha256=module.digest(md),html_sha256=module.digest(html))

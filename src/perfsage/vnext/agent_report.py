@@ -13,6 +13,12 @@ from .importer import digest
 
 LOG=logging.getLogger(__name__)
 REPORT_TIMEOUT_SECONDS=None
+DEEP_STALL_TIMEOUT_SECONDS=12*60
+_PROGRESS_POLL_SECONDS=1
+
+
+class CodraxStalledError(TimeoutError):
+    """A deep investigation stopped making observable progress."""
 
 
 def _verified_fact_packet(packet,cancelled):
@@ -41,7 +47,8 @@ def _verified_fact_packet(packet,cancelled):
         saved_supported_lines=supported_lines)
 
 
-def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder,task_name,preserve_original=False,endpoint_concurrency=None,endpoint_admitted=False,command_timing=None):
+def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder,task_name,preserve_original=False,
+                  endpoint_concurrency=None,endpoint_admitted=False,command_timing=None,watch_progress=False):
     from perfsage.workbench.processes import ProcessTree
     from perfsage.codrax_capacity import endpoint_slot
     from perfsage.codrax_runtime import ENDPOINT_CONCURRENCY,running,invocation_timeout_seconds
@@ -78,16 +85,36 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
             if remaining is not None and remaining<=0:
                 raise TimeoutError('%s agent deadline exhausted before launch'%task_name)
             timeout=invocation_timeout_seconds(remaining)
+            log_path=directory/'agent.log'
+            progress=None
+            if watch_progress:
+                from perfsage.workbench.inquiry_log import InquiryLog,investigation_progress
+                progress=InquiryLog(log_path,project=investigation_progress,
+                    offset=log_path.stat().st_size if log_path.is_file() else 0)
+                high_water={}
             started=time.monotonic()
             identity.update(timeout_seconds=timeout,timeout_timezone='UTC+08:00')
-            tree=ProcessTree([endpoint['path']]+args,log_path=directory/'agent.log',cwd=directory)
+            tree=ProcessTree([endpoint['path']]+args,log_path=log_path,cwd=directory)
             log('started')
             tree.process.stdin.close()
             with running(directory,endpoint,tree.pid):
                 deadline=started+timeout
+                last_progress=started
+                next_progress_check=started
                 while True:
-                    check();remaining=deadline-time.monotonic()
+                    check();now=time.monotonic();remaining=deadline-now
                     if remaining<=0:raise TimeoutError('%s agent exceeded %.1f seconds'%(task_name,timeout))
+                    if progress is not None and (now>=next_progress_check or now-last_progress>=DEEP_STALL_TIMEOUT_SECONDS):
+                        next_progress_check=now+_PROGRESS_POLL_SECONDS
+                        for counters in progress.read(final=False,max_bytes=1024*1024):
+                            for key,counter in counters:
+                                if counter>high_water.get(key,-1):
+                                    high_water[key]=counter
+                                    last_progress=now
+                        if now-last_progress>=DEEP_STALL_TIMEOUT_SECONDS and tree.process.poll() is None:
+                            identity['without_progress_seconds']=round(now-last_progress,3)
+                            raise CodraxStalledError('%s agent made no progress for %.1f seconds'%(
+                                task_name,DEEP_STALL_TIMEOUT_SECONDS))
                     try:
                         tree.process.wait(timeout=min(.25,remaining))
                         if command_timing is not None:command_timing['elapsed_seconds']=time.monotonic()-started

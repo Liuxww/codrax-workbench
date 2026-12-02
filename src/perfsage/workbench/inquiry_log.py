@@ -29,7 +29,7 @@ def public_progress(raw):
         return '↻ 调查步骤正在重试'
     if line.startswith('✗ '):
         return '✗ 调查步骤执行失败'
-    if line.startswith('› Runtime artifacts ready ('):
+    if line.startswith(('› Runtime artifacts ready (','› 运行时附件已就绪（')):
         return 'Trace 已准备，开始分析'
     if line.startswith('› '):
         wait = re.search(r'(?:等待模型响应 已 |still waiting for the model · )([0-9hms]{1,20})\b', line)
@@ -37,30 +37,57 @@ def public_progress(raw):
             return '等待模型响应 ' + wait[1]
 
 
+def investigation_progress(raw):
+    """Read comparable progress counters from recognised CLI milestones."""
+    line=raw.decode('utf-8','replace').strip()
+    if line.startswith('⇢ '):
+        round_no=re.search(r'第\s*(\d{1,4})\s*轮|\bRound\s+(\d{1,4})\b',line)
+        if round_no:
+            return ((line[:round_no.start()],int(round_no[1] or round_no[2])),)
+    if line.startswith(('progress: stage=','进度：阶段=')):
+        stage=re.split(r' (?:status|状态)=',line,maxsplit=1)[0]
+        source=re.search(r' (?:path|路径)=(.*?)(?= (?:output|输出|bytes|字节|records|记录|elapsed|耗时)=|$)',line)
+        scope=stage+' '+(source[1] if source else '')
+        return tuple((scope+' '+name,int(count)) for name,count in
+                     re.findall(r' (bytes|字节|records|记录)=(\d+)',line))
+    for marker in (' · 已收到模型语义输出，持续生成中',
+                   ' · semantic model output received; generation continues'):
+        if line.startswith('› ') and marker in line:
+            trace=re.split(r'等待模型响应|still waiting for the model',line,maxsplit=1)[0]
+            return (('first semantic output '+trace,1),)
+    label=public_progress(raw)
+    if label and (label.startswith(('→ ','✓ ')) or label=='Trace 已准备，开始分析'):
+        return ((label,1),)
+
+
 class InquiryLog:
-    def __init__(self, path):
+    def __init__(self, path, *, project=public_progress, offset=0):
         self.path = path
-        self.offset = 0
+        self.project = project
+        self.offset = offset
         self.partial = b''
         self.skip_line = False
 
-    def read(self, *, final):
+    def read(self, *, final, max_bytes=None):
         if not self.path.is_file():
             return
         with self.path.open('rb') as source:
             source.seek(self.offset)
-            while chunk := source.read(65536):
+            remaining=max_bytes
+            while chunk := source.read(65536 if remaining is None else min(65536,remaining)):
+                if remaining is not None:
+                    remaining-=len(chunk)
                 self.offset += len(chunk)
                 parts = (self.partial + chunk).split(b'\n')
                 self.partial = parts.pop()
                 for part in parts:
-                    if not self.skip_line and (line := public_progress(part)):
+                    if not self.skip_line and (line := self.project(part)):
                         yield line
                     self.skip_line = False
                 if self.skip_line or len(self.partial) > 8192:
                     self.skip_line = True
                     self.partial = b''
             if final and self.partial and not self.skip_line:
-                if line := public_progress(self.partial):
+                if line := self.project(self.partial):
                     yield line
                 self.partial = b''

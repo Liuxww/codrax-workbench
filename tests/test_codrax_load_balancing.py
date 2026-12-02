@@ -147,13 +147,14 @@ def test_deep_pool_prefers_lower_p95_and_penalizes_recent_timeout(tmp_path,monke
 
 def test_deep_timeout_circuit_skips_program_and_allows_recovery(tmp_path,monkeypatch):
     from perfsage import codrax_capacity as capacity
+    from perfsage.vnext.agent_report import CodraxStalledError
     a,b=programs(tmp_path)[:2]
     now=100_000
     monkeypatch.setattr(capacity.time,'time',lambda:now)
     for _ in range(3):
         with pytest.raises(TimeoutError):
             with endpoint_pool_slot([a],directory=tmp_path,deep=True):
-                raise TimeoutError('no progress')
+                raise CodraxStalledError('no progress')
     with pytest.raises(capacity.CodraxCircuitOpen):
         with endpoint_pool_slot([a],directory=tmp_path,deep=True):
             pytest.fail('circuit admitted another deep call')

@@ -687,7 +687,7 @@ class FramewisePlan:
         return directory,request_mode,prompt,prompt_sha256,attachment_source_ids,source_ids,cache_identity
 
     def investigate_group(self,group,deadline,cancelled,*,materials=None,batches=None):
-        from .agent_report import invoke_report
+        from .agent_report import CodraxStalledError,invoke_report
         tick=monotonic();local_deadline=float('inf') if deadline is None else deadline
         def check():
             check_cancelled(cancelled)
@@ -851,15 +851,17 @@ class FramewisePlan:
                 json_path=attempt/'root-causes.json';json_path.unlink(missing_ok=True)
                 command_timing={};failure=None
                 endpoint=None
-                timed_out=False
+                timed_out=stalled=False
                 try:
                     with endpoint_pool_slot(endpoints,SUMMARY_ENDPOINT_CONCURRENCY,check,deep=True) as endpoint:
                         report=invoke_report(endpoint,attempt,packet,None if local_deadline==float('inf') else local_deadline-monotonic(),cancelled,
                             argument_builder=arguments,task_name='Trace interval standard request attempt %d'%number,preserve_original=True,
-                            endpoint_concurrency=SUMMARY_ENDPOINT_CONCURRENCY,endpoint_admitted=True,command_timing=command_timing)
+                            endpoint_concurrency=SUMMARY_ENDPOINT_CONCURRENCY,endpoint_admitted=True,command_timing=command_timing,
+                            watch_progress=True)
                 except native_unit.NativeUnitCancelled:raise
                 except Exception as error:
                     timed_out=isinstance(error,(TimeoutError,subprocess.TimeoutExpired))
+                    stalled=isinstance(error,CodraxStalledError)
                     failure=dict(error_type=type(error).__name__,error=str(error));report=None
                 output=_saved_interval_output(attempt,clips,report,frame_scope=packet['frame_scope'],selection_targets=() if handoff else selection_targets)
                 if output and handoff:
@@ -871,7 +873,7 @@ class FramewisePlan:
                     output_available=bool(output and (output['answer_markdown'] or output['report'].get('html_path'))),
                     structured_output_available=bool(structured.get('roots') or structured.get('comparisons') or structured.get('lock_work')),failure=failure))
                 atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
-                if output and _workbench_conclusion_available(output):
+                if output and not stalled and _workbench_conclusion_available(output):
                     result=self._interval_record(group,'succeeded',attempts=attempts,clips=clips)
                     result.update(output)
                     break

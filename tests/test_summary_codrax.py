@@ -102,8 +102,9 @@ def test_shared_view_does_not_repeat_cli_and_keeps_normal_baseline_source(tmp_pa
         time.sleep(.05);calls.append(packet)
         endpoints.append(endpoint['path'])
         if first_timeout and len(calls)==1:
+            from perfsage.vnext.agent_report import CodraxStalledError
             (directory/'report.html').write_text('<p>partial</p>',encoding='utf8')
-            raise TimeoutError('first program made no progress')
+            raise CodraxStalledError('first program made no progress')
         html=directory/'report.html';md=directory/'report.md'
         html.write_text('<p>finding</p>',encoding='utf8');md.write_text('finding',encoding='utf8')
         return dict(html_path=str(html),markdown_path=str(md),html_sha256=module.digest(html),markdown_sha256=module.digest(md))
