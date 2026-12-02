@@ -376,7 +376,7 @@ def test_actual_langchain_review_then_standard_per_frame_requests(tmp_path,monke
     result=invoke_summary(settings,tmp_path,packet,60,lambda:False,task_name='framewise test',investigations=owner)
     assert len(result['frame_comparisons'])==3 and result['frame_matching_review_complete']
     assert result['synthesis_status']=='complete'
-    assert 'investigate_operation' not in observed
+    assert not {'investigate_operation','screen_operation'}.intersection(observed)
     assert ('review_frame_matches' in observed) is review_matching
     if review_matching:
         assert any('当前读取阶段已结束，只提交review_frame_matches' in prompt

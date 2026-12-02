@@ -95,6 +95,59 @@ def answer(rows):
         other_issues='GC需另查证。',limitations='已读样本范围。')
 
 
+def test_summary_agent_pages_historical_codrax_receipt_without_dispatch(tmp_path, monkeypatch):
+    import langchain_openai
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessage
+    from perfsage.vnext.summary_codrax import CodraxSummaryInvestigations
+
+    rows, packet = facts(tmp_path)
+    packet['summary_architecture'] = 'langchain-codrax-cooperation/1'
+    report = tmp_path / 'historical.md'
+    report.write_text('历史首段\n' * 5000 + '历史末段', encoding='utf8')
+    receipt = dict(status='succeeded', investigation_id='archived', operation_ids=['op'],
+                   report=dict(markdown_path=str(report)), source_errors=[])
+    packet['operation']['operation_id'] = 'op'
+    packet['codrax_preflight'] = receipt
+    investigations = CodraxSummaryInvestigations(
+        tmp_path, dict(config={}), packet['evidence_path'], [packet['operation']], [], lambda: False)
+    investigations.cooperative = True
+
+    def unexpected_dispatch(*args, **kwargs):
+        pytest.fail('summary attempted to dispatch a saved investigation')
+
+    monkeypatch.setattr(investigations, 'investigate', unexpected_dispatch)
+    observed = set()
+
+    class Model(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            observed.update(tool.name for tool in tools)
+            return self
+
+    first_page = investigations.page(receipt)
+    assert first_page['next_part'] == 1
+    tool_calls = [dict(name='read_codrax_analysis', args=dict(investigation_id='archived', part=1), id='receipt')]
+    tool_calls.extend(dict(name='read_evidence', args=dict(observation_id=ref), id=ref) for ref in ('f0', 'f1'))
+    responses = [
+        AIMessage(content='', tool_calls=tool_calls),
+        AIMessage(content=json.dumps(answer(rows), ensure_ascii=False)),
+        AIMessage(content='{"amendments":[]}'),
+    ]
+    monkeypatch.setattr(langchain_openai, 'ChatOpenAI', lambda **kwargs: Model(responses=responses))
+    settings = dict(endpoints=[dict(id='fake', url='https://example.invalid/v1/chat/completions',
+                                    api_key='test', model='fake')])
+    result = agent.invoke_summary(settings, tmp_path, packet, 60, lambda: False,
+                                  task_name='saved receipt', investigations=investigations)
+
+    assert 'read_codrax_analysis' in observed
+    assert not {'investigate_operation', 'screen_operation'}.intersection(observed)
+    assert result['codrax_investigations'] == [receipt]
+    assert result['synthesis_status'] == 'complete'
+    saved = json.loads((tmp_path / 'response.json').read_text('utf8'))
+    pages = [entry['result'] for entry in saved['tools'] if entry['tool'] == 'read_codrax_analysis']
+    assert pages == [first_page, investigations.page(receipt, 1)]
+
+
 @pytest.mark.parametrize('complete',[True,False])
 def test_unpaired_inventory_exposes_full_group_counts_and_baseline_coverage(tmp_path,complete):
     from perfsage.vnext.summary_statistics import cause_ref

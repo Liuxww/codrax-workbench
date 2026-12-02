@@ -133,4 +133,3 @@ def test_budget_values_cover_minute_calls_without_increasing_query_limits():
     assert runtime.OPERATION_TIMEOUT_SECONDS is None
     assert runtime.REPORT_TIMEOUT_SECONDS is None
     assert runtime.OPERATION_DEEP_SECONDS==2700
-    assert runtime.FINAL_REVIEW_SECONDS==360

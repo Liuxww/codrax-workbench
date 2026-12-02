@@ -46,7 +46,7 @@ LangChain 已提供工具选择和多轮调用能力，项目也已有引用校�
 | 主动触发深查 | 已保存帧的前台调查、后台逐帧裁片、端点池、取消和结果绑定 | 新增一个 LangChain 工具，建议命名为 `request_frame_investigation(observation_id, question, reason)`。模型传已读帧 ID、具体问题、选择依据；服务端解析真实来源并调用原执行链 |
 | 执行后收尾 | 报告引用、原生观测、已有 Markdown 和结构化结果 | 向任务或本轮对话回传调查 ID、实际状态、证据引用及缺口。已排队、已启动、已取证和已有结论分别展示 |
 
-**前后台的适配有两处实质区别。** 前台今天会从自然语言解析一个已保存帧；要让它接受本轮 Agent 选定的精确 ID，复用后面的权限核验、裁片和执行。后台逐帧模式由宿主统一派发，通用总结里的 `investigate_operation` 在此模式会被移除。定制选择应接在宿主原有派发点，以同一份问题支持 `--workbench-frame` 和 `--request` 两条调用路径。某个对象已由同一方法调查过时可直接使用其结果。旧执行端缺少所需专项回执时，展示实际完成的基础结果和专项状态。[前台已保存帧调查](../src/perfsage/workbench/codrax_inquiry.py) · [操作证据工具](../src/perfsage/vnext/operation_summary_tools.py) · [总结工具分流](../src/perfsage/vnext/summary_agent.py) · [后台逐帧派发](../src/perfsage/vnext/summary_framewise.py)
+**前后台的适配有两处实质区别。** 前台今天会从自然语言解析一个已保存帧；要让它接受本轮 Agent 选定的精确 ID，复用后面的权限核验、裁片和执行。后台由宿主的 `FramewisePlan` 逐帧派发并回收结果，操作和版本总结消费已保存证据。定制选择应接在宿主原有派发点，以同一份问题支持 `--workbench-frame` 和 `--request` 两条调用路径。某个对象已由同一方法调查过时可直接使用其结果。旧执行端缺少所需专项回执时，展示实际完成的基础结果和专项状态。[前台已保存帧调查](../src/perfsage/workbench/codrax_inquiry.py) · [操作证据工具](../src/perfsage/vnext/operation_summary_tools.py) · [总结 Agent](../src/perfsage/vnext/summary_agent.py) · [后台逐帧派发](../src/perfsage/vnext/summary_framewise.py)
 
 ## 怎样让用户方法改变实际调查
 

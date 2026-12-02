@@ -2674,7 +2674,7 @@
     "SummaryInvestigation": {
       "kind": "orchestrator",
       "members": [
-        "LangChain create_agent with existing assistant_model and endpoint_slot; read-only evidence tools; no task execution or scheduling",
+        "LangChain create_agent with existing assistant_model and endpoint_slot; read saved evidence and submit saved-candidate match reviews; read_codrax_analysis pages historical investigation receipts; FramewisePlan owns Trace dispatch",
         "per operation/version: 10 model calls, 18 tool calls, 100000 tool bytes and 1800-second deadline; standard limit middleware; at most three in-budget corrections; missing receipts may query/read saved facts or operation summaries, never rescan Trace; reserve final model position for synthesis during repair reads",
         "schema whitelist discards extra model metadata/statistics before required shape/type checks; operation mixed themes split only when each pattern uniquely belongs to one saved group and every group has patterns; merge duplicate single-group issues preserving all patterns/supports/counterexamples and limits; preserve group findings, use conditional generic guidance and disclose normalization; validate all original full-read receipts and exact root support in issue or pattern evidence; counterexamples never substitute support",
         "partial_answer: retain last validated candidate or individually validated issues; otherwise fixed host boundary with no unverified claims; synthesis_status complete/partial/unavailable accompanies report and response receipt; only complete success may be reused; partial/unavailable explain coverage or unfinished review in summary/limitations",
@@ -5118,7 +5118,7 @@
           "CurrentOperationSummary",
           "FramewisePlan",
           "dependency",
-          "post-publication interval investigation for selected operations with admitted windows"
+          "host dispatches and collects results per eligible frame; summaries consume saved evidence"
         ],
         [
           "FramewisePlan",
