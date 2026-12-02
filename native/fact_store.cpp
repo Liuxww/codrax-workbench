@@ -1023,6 +1023,8 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
             if(!found)continue;const auto index=std::get<3>(best);available.erase(index);auto& row=rows[index];
             const bool io=reason.at("io_wait").integer(-1)==1;
             reason["wait_start_ns"]=row.start;reason["wait_end_ns"]=row.end;reason["wait_duration_ns"]=row.end-row.start;
+            reason["wait_start_line"]=row.line;reason["wait_end_line"]=row.end_line;
+            reason["raw_wait_state"]="d";
             reason["resolved_wait_state"]=io?"io":"d";if(io)row.kind=5;
         }
     }
@@ -1225,7 +1227,12 @@ Value Store::project(const std::vector<std::pair<std::int64_t,std::int64_t>>& wi
         Value item=Object{{"timestamp_ns",t},{"waker_tid",row.waker},{"wakee_tid",row.wakee},{"event_kind",row.kind==1?"sched_wakeup":row.kind==2?"sched_wakeup_new":"sched_waking"},
             {"source_line",row.line},{"exited_state",state_name(row.state)},{"wait_start_ns",row.wait_start>=0?Value(row.wait_start):Value()},
             {"wait_start_line",row.wait_line>=0?Value(row.wait_line):Value()},{"emitter_context","task_or_interrupt_unresolved"},{"causal_claim",false}};
-        if(row.io){item["io_classification"]="udk_irq_wakeup";item["io_wait_start_ns"]=row.wait_start;item["io_wait_end_ns"]=t;}
+        if(row.wait_start>=0){
+            item["raw_exited_state"]=state_name(row.io?3:row.state);
+            if(const auto* name=thread_name(row.waker))item["waker_thread_name"]=*name;
+        }
+        if(row.io){item["io_classification"]="udk_irq_wakeup";
+            item["io_wait_start_ns"]=row.wait_start;item["io_wait_end_ns"]=t;}
         rows.push_back(std::move(item));}
         if(!rows.empty())result["wakes"][std::to_string(thread.first)]=std::move(rows);}
     for(const auto& family:timelines)for(const auto& thread:family.second){Array rows;
