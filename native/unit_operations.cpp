@@ -5,10 +5,93 @@
 #include "trace_source_metadata.h"
 
 #include <filesystem>
+#include <array>
 #include <map>
 #include <set>
 
 namespace perfsage::unit::operation_analysis {
+V operation_threshold_counts(const SourceSet& sources,const ScopePlan& plan,
+        const V& input,const V& detection,const ControlView& control) {
+    A result,interval_operations;
+    if(!plan.frames)return O{{"counts",A{}},{"interval_operations",A{}}};
+    const auto mode=str(detection,"mode");
+    const I radar_threshold=detection.at("radar_frames_gt").integer(
+        detection.at("jank_frames_gt").integer(6));
+    std::vector<std::size_t> counted;
+    std::size_t visited=0;
+    if(mode=="jank_event_sync")for(const auto& [index,window]:plan.frames->aosp_windows) {
+        if((visited++&4095u)==0)check_cancelled(control);
+        const auto& frame=plan.frames->rows[index];
+        if(window.jank_frames>=0&&frame.detection_state==I(window.jank_frames>radar_threshold))
+            counted.push_back(index);
+    }
+    if(plan.frame_duration_threshold_ns) {
+        counted.reserve(plan.frames->rows.size());
+        for(std::size_t index=0;index<plan.frames->rows.size();++index) {
+            if((index&4095u)==0)check_cancelled(control);
+            if(plan.frames->rows[index].detection_state>=0)counted.push_back(index);
+        }
+    }
+    using Group=std::tuple<std::string,std::string,std::string,std::string,std::string,std::string,I>;
+    std::map<Group,std::array<I,3>> groups;
+    const auto add=[&](const OperationRecord& operation,const FrameDirectoryRow& frame,
+            const char* detector,I value,I threshold) {
+        auto application=first_string(operation.scope,{"application","app","app_name","application_name"});
+        if(application.empty()&&frame.application_code>=0)application=plan.frames->applications[std::size_t(frame.application_code)];
+        if(application.empty()) {
+            const auto& source=sources.acquire(frame.source_index);
+            if(const auto* name=source.store?source.store->thread_name(frame.tid):nullptr)application=*name;
+        }
+        const auto test_case=first_string(operation.scope,{"test_case","case","test_scene_name","case_name","test_case_name"});
+        const auto action=first_string(operation.scope,{"operation","operation_name","atom_scene_operation"});
+        if(action.empty())return;
+        const auto& descriptor=sources.entries[frame.source_index].descriptor;
+        const auto platform=descriptor.at("auto_frame_groups").integer()?(frame.frame_platform==2?"harmony":"guest"):"";
+        auto& counts=groups[{application,test_case,action,operation.side,platform,detector,threshold}];
+        const I margin=std::string_view(detector)=="radar_count"?1:threshold/10;
+        ++counts[0];
+        const I distance=value>=threshold?value-threshold:threshold-value;
+        if(distance<=margin)++counts[frame.detection_state?1:2];
+    };
+    if(!counted.empty()) {
+        const auto bindings=bind_jank_operations(sources,plan,input,control,true,&counted);
+        visited=0;
+        for(const auto& [index,operation_index]:bindings.frame_operation_keys) {
+            if((visited++&4095u)==0)check_cancelled(control);
+            const auto& frame=plan.frames->rows[index];
+            if(plan.frame_duration_threshold_ns)
+                add(bindings.operations[operation_index],frame,"frame_duration",
+                    frame.end_ns-frame.start_ns,*plan.frame_duration_threshold_ns);
+            else add(bindings.operations[operation_index],frame,"radar_count",
+                    plan.frames->aosp_windows.at(index).jank_frames,radar_threshold);
+        }
+    }
+    if(!plan.threshold_samples.empty()) {
+        const auto bindings=bind_jank_operations(sources,plan,input,control,true,nullptr,&plan.threshold_samples);
+        visited=0;
+        for(const auto& [index,operation_index]:bindings.frame_operation_keys) {
+            if((visited++&4095u)==0)check_cancelled(control);
+            const auto& operation=bindings.operations[operation_index];
+            const auto& sample=plan.threshold_samples[index];
+            if(mode=="frame_interval") {
+                if(sample.frame.end_ns>=*operation.end_ns)continue;
+                if(sample.frame.detection_state)interval_operations.emplace_back(O{
+                    {"source_index",I(sample.frame.source_index)},{"thread_id",sample.frame.tid},
+                    {"start_ns",sample.frame.start_ns},{"end_ns",sample.frame.end_ns},
+                    {"scope",operation.scope}});
+            }
+            add(operation,sample.frame,mode=="frame_interval"?"frame_interval":"radar_time",sample.value,sample.threshold);
+        }
+    }
+    for(const auto& [key,counts]:groups) {
+        const auto& [application,test_case,action,side,platform,detector,threshold]=key;
+        result.emplace_back(O{{"application",application},{"test_case_name",test_case},
+            {"operation_name",action},{"side",side},{"report_platform",platform},{"threshold",threshold},{"detector",detector},
+            {"sample_count",counts[0]},{"near_jank_count",counts[1]},{"near_normal_count",counts[2]}});
+    }
+    return O{{"counts",std::move(result)},{"interval_operations",std::move(interval_operations)}};
+}
+
 // Consume the existing full marker catalogue before window hydration releases it.
 // No parser policy, frame decisions or matching inputs are changed.
 V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const V& input,const ControlView& control) {
@@ -327,7 +410,9 @@ std::string startup_identity(const V& observation) {
 }
 
 OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan& plan,
-        const V& comparison_input,const ControlView& control,bool bind_frames) {
+        const V& comparison_input,const ControlView& control,bool bind_frames,
+        const std::vector<std::size_t>* frame_subset,
+        const std::vector<FrameThresholdSample>* threshold_samples) {
     check_cancelled(control);
     OperationBindings result;
     const V* manifest=get(comparison_input,"manifest");
@@ -503,7 +588,10 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
 
     progress.advance(result.operations.size());
     if(!bind_frames)return result; // Startup facts need the catalogue, not another frame assignment.
-    const auto frame_count=plan.frames?plan.frames->rows.size():0;
+    const auto frame_count=threshold_samples?threshold_samples->size():(plan.frames?plan.frames->rows.size():0);
+    const auto frame_at=[&](std::size_t i)->const FrameDirectoryRow& {
+        return threshold_samples?(*threshold_samples)[i].frame:plan.frames->rows[i];
+    };
     progress.reset("frame_sort","frames",frame_count);
     std::vector<std::size_t> frame_order;
     // Comparison needs normal frames in the same operation as controls and
@@ -514,11 +602,12 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
     const bool comparison=has_operation&&std::any_of(sources.entries.begin(),sources.entries.end(),[](const auto& source) {
         return first_string(source.descriptor,{"side","role"})=="baseline";
     });
-    for(std::size_t i=0;i<frame_count;++i)
-        if(comparison||plan.frames->rows[i].detection_state>0)frame_order.push_back(i);
+    if(frame_subset)frame_order=*frame_subset;
+    else for(std::size_t i=0;i<frame_count;++i)
+        if(threshold_samples||comparison||frame_at(i).detection_state>0)frame_order.push_back(i);
     const auto selected_frame_count=frame_order.size();
     std::stable_sort(frame_order.begin(),frame_order.end(),[&](auto left,auto right) {
-        const auto& a=plan.frames->rows[left];const auto& b=plan.frames->rows[right];
+        const auto& a=frame_at(left);const auto& b=frame_at(right);
         return std::tie(a.source_index,a.start_ns,a.end_ns,a.tid,a.frame_identity)<
                std::tie(b.source_index,b.start_ns,b.end_ns,b.tid,b.frame_identity);
     });
@@ -546,7 +635,7 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
         if((order_index&511u)==0)progress.advance(order_index);
         if((order_index&511u)==0)check_cancelled(control);
         const auto frame_index=frame_order[order_index];
-        const auto& frame=plan.frames->rows[frame_index];
+        const auto& frame=frame_at(frame_index);
         // Normal matching candidates need only an operation index, not result rows.
         auto& reason=frame.detection_state>0?frame_reasons[frame_index]:candidate_reason;
         reason="no_unique_operation_scope";

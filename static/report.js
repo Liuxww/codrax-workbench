@@ -373,6 +373,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         .replace(/(<p data-operation-jank-overview>)[^<]*?(?=逐帧核实)/,'$1');
       const overview=revision?.overview?'<p data-operation-overview>'+esc(revision.overview.text)+'</p>'
         :fallback.replace(/^<section>\s*<h2>操作总结<\/h2>([\s\S]*)<\/section>\s*$/,'$1');
+      const thresholdNotes=revision?.overview?(fallback.match(/<p class="operation-(?:threshold-note|radar-threshold)">[^<]*<\/p>/g)||[]).join(''):'';
       const items=(revision?.items||[]).filter(item=>!item.paired_lock||!lockItems).map((item,index)=>{
         const table=item.evidence_table;
         let text=item.text;
@@ -387,7 +388,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         return '<li data-operation-priority="P'+(index+1)+'"><p><strong>P'+(index+1)+'</strong> <span data-operation-finding>'+
           esc(text)+'</span></p>'+evidenceTable+'</li>';
       });
-      return '<section><h2>总结</h2>'+totals+(revision?.application_review_html||'')+overview+
+      return '<section><h2>总结</h2>'+totals+(revision?.application_review_html||'')+overview+thresholdNotes+
         (lockItems||items.length?'<ol style="list-style:none;padding:0">'+lockItems+items.join('')+'</ol>':'')+'</section>';
     }
     function withOperationEvidence(html,evidence,includeSummary=true){
@@ -604,6 +605,14 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const deltaLabel=delta==null?'—':delta>0||(adjusted&&delta===0)?'+'+delta:String(delta);
         const label=adjusted?`${deltaLabel}（排除测试用例执行差异 ${coverage.excluded_test_execution_frames} 帧）`:
           noSharedExecution?`${deltaLabel}（原始差值，无同执行对照）`:deltaLabel;
+        const threshold=row.threshold_sensitivity??row.radar_threshold_sensitivity;
+        const nearDelta=threshold?.near_jank_delta;
+        const fluctuation=threshold?.possible_fluctuation_frames;
+        const nearLabel=Number.isInteger(nearDelta)?`临界丢帧净差 ${nearDelta>0?'+':''}${nearDelta} 帧`:'';
+        const fluctuationLabel=fluctuation>0?`可能受阈值波动影响 ${fluctuation} 帧`:'';
+        const thresholdText=[nearLabel,fluctuationLabel].filter(Boolean).join('，');
+        const thresholdLabel=thresholdText
+          ? `<br><span class="muted" title="按已观测且同阈值的记录统计，时长取阈值上下 10%，雷达帧数取上下 1 帧">${adjusted?'原始口径：':''}${thresholdText}</span>`:'';
         const rawDelta=row.frame_count_delta;
         const color=rawDelta==null||rawDelta===0?'diff-neutral':rawDelta>0?'diff-positive':'';
         const style=rawDelta!=null&&rawDelta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
@@ -621,7 +630,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const analysis=`${analysisAvailable?`<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`:''}${analysisStatus?` <span class="muted">${analysisStatus}</span>`:''}`;
         if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
         const rawTitle=adjusted?` title="原始丢帧差值：${esc(row.frame_count_delta>0?'+'+row.frame_count_delta:row.frame_count_delta)}；排除不对应执行后仅比较共有执行的数量变化"`:'';
-        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}${rawTitle}>${esc(label)}</td><td>${analysis}</td></tr>`;
+        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}${rawTitle}>${esc(label)}${thresholdLabel}</td><td>${analysis}</td></tr>`;
       }).join('')||`<tr><td colspan="${hasBaseline?7:5}">暂无操作记录</td></tr>`;
       pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
       pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});

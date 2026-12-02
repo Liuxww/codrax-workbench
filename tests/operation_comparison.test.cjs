@@ -35,6 +35,23 @@ const partial=fixture(rows,false);assert(partial.body.innerHTML.includes('+12'))
 const empty=fixture([]);assert(empty.pager.innerHTML.includes('0 项')&&empty.body.innerHTML.includes('暂无操作记录'));
 console.log('operation comparison pagination, escaping, bounds and unavailable deltas passed');
 
+test('the threshold net stays separate from the execution-adjusted delta and survives a summary revision',()=>{
+ const notes=['<p class="operation-threshold-note">基线有 5 帧贴近时长阈值。</p>',
+  '<p class="operation-radar-threshold">基线有 6 帧贴近雷达阈值。</p>'];
+ const row={...rows[0],threshold_sensitivity:{near_jank_delta:3,possible_fluctuation_frames:2},
+  operation_statistics:{html:'<body><p>统计</p></body>',comparison_coverage:{
+   common_executions:2,comparable_frame_count_delta:4,excluded_test_execution_frames:8}},
+  operation_evidence:{summary_html:'<section><h2>操作总结</h2>'+notes.join('')+'</section>',
+   operation_summary:{overview:{text:'已有总结'},items:[]}}};
+ const report=fixture([row]);
+ assert.match(report.body.innerHTML,/\+4（排除测试用例执行差异 8 帧）/);
+ assert.match(report.body.innerHTML,/原始口径：临界丢帧净差 \+3 帧，可能受阈值波动影响 2 帧/);
+ report.open(0);
+ for(const note of notes)assert.equal(report.answer.srcdoc.split(note).length,2);
+ assert.doesNotMatch(fixture([{...row,threshold_sensitivity:{near_jank_delta:null}}]).body.innerHTML,
+  /临界丢帧净差/);
+});
+
 test('an unselected operation opens statistics from saved counts',()=>{
  const drawer=fixture([{...rows[0],operation_statistics:{retained_statistics:[
   {title:'<root>',statistics:{target_frames:2,baseline_comparison:{target_frames:0,frame_delta:2}}}

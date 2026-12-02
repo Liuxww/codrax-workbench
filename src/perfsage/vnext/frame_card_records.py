@@ -188,6 +188,8 @@ def prepare(outcome,manifest):
         page_metadata['detected_frame_counts_by_platform']=analysis['detected_frame_counts_by_platform']
     if 'operation_startup_states' in analysis:
         page_metadata['operation_startup_states']=analysis['operation_startup_states']
+    if 'operation_threshold_counts' in analysis:
+        page_metadata['operation_threshold_counts']=analysis['operation_threshold_counts']
     return dict(schema=outcome['schema'],unit_identity=outcome['unit_identity'],
         analysis_fingerprint=outcome['analysis_fingerprint'],analysis=page_metadata,
         receipt=dict(source_identities=outcome['receipt']['source_identities']))

@@ -80,7 +80,8 @@ def _project_case(source,index):
     with PhaseProgress('frame_card_case',heartbeat_seconds=None,
             unit=source.references[index]['unit_identity'],phase='read_metadata',records=0) as progress:
         meta,records=source.read_case(index,['status','sources','overview_conclusion_basis','frame_card_schema',
-            'frame_count_summary','detected_frame_counts_by_platform','operation_startup_states'])
+            'frame_count_summary','detected_frame_counts_by_platform','operation_startup_states',
+            'operation_threshold_counts','operation_radar_threshold_counts'])
         if meta.get('frame_card_schema')!=SCHEMA:
             raise NativeUnitRejected('committed case does not contain final frame-page records')
         progress.observe(dict(phase='read_records'))
@@ -191,6 +192,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             detected_platform_frames=Counter()
             platform_apps=defaultdict(lambda:defaultdict(lambda:[0,0]))
             startup_states=[]
+            threshold_counts=[]
             def count_jank(side,count,application,scope):
                 column=0 if side=='target' else 1
                 counts[side]+=count
@@ -218,6 +220,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     records.baseline_summaries.update(baseline_summaries)
                     states.append(meta['status'])
                     startup_states.extend(meta.get('operation_startup_states') or [])
+                    threshold_counts.extend(meta.get('operation_threshold_counts') or
+                                            meta.get('operation_radar_threshold_counts') or [])
                     for item in meta.get('sources',[]):
                         if item['source_id'] not in owned:sources.append(item);owned.add(item['source_id'])
                     census=meta.get('frame_count_summary')
@@ -244,7 +248,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 delta_metric_label='丢帧变化',metric_unit='',metric_digits=0,impact_unit='帧',impact_total=None,
                 show_application_distribution=True,show_case_distribution=False,problem_overview_enabled=True,
                 overview_conclusion_basis='displayed_first_conclusion')
-            def assemble(by_id,summaries,counts,apps):
+            def assemble(by_id,summaries,counts,apps,platform=None):
                 target,baseline=counts['target'],counts['baseline']
                 core,distribution=aggregate(summaries,by_id,target,
                     displayed_first=profile['overview_conclusion_basis']=='displayed_first_conclusion',complete_counts=True)
@@ -282,7 +286,9 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 data['overview']['operation_comparison']=operation_comparison(
                     by_id.values(),target,baseline,complete=not excluded and
                     all(state in ('succeeded','completed','pass') for state in states) and
-                    not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources))
+                    not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources),
+                    threshold_counts=(row for row in threshold_counts
+                                      if platform is None or row['report_platform']==platform))
                 if startup_states:
                     progress.observe(dict(phase='startup_state_comparison'))
                     from perfsage import native_unit
@@ -303,7 +309,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 if platform not in platform_counts and not detected_platform_frames[platform]:continue
                 rows={key:row for key,row in by_id.items() if (row.get('scope') or {}).get('report_platform')==platform}
                 cards=[row['frame_card'] for row in rows.values() if row.get('side')=='target' and row.get('frame_card')]
-                scoped=assemble(rows,cards,platform_counts[platform],platform_apps[platform])
+                scoped=assemble(rows,cards,platform_counts[platform],platform_apps[platform],platform)
                 platform_reports[platform]=dict(overview=scoped['overview'],frame_page_overview=scoped['frame']['overview'])
                 if platform in detected_platform_frames:
                     platform_reports[platform]['detected_frame_count']=detected_platform_frames[platform]

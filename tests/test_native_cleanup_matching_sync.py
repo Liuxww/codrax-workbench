@@ -41,7 +41,7 @@ def frame(identity,start,duration,markers=('BusinessPaint',),*,tid=100,name='com
 
 def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,baseline_operation='open',period_ms=16,
             baseline_calls=(),target_calls=(),frame_cards=False,selected_platform='all',operation_window_basis=None,
-            application_name='shared.app', operation_windows=None):
+            application_name='shared.app', operation_windows=None, interval_threshold_ms=None, requested_application=None):
     sources=[];operations=[]
     for side,frames in [('target',target),('baseline',baseline)]:
         path=tmp_path/side/'case_A/hitrace'/f'{side}.ftrace'
@@ -59,12 +59,16 @@ def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,base
             if operation_window_basis:
                 operations[-1]['operation_window_basis']=operation_window_basis
     config=_config(mode);config['frame_platform']=selected_platform;config['jank_detection']['frame_duration_ms']=50
+    if interval_threshold_ms is not None:config['jank_detection']['frame_interval_ms']=interval_threshold_ms
+    if requested_application is not None:config['application_name']=requested_application
     config['jank_detection']['jank_frame_period_ms']=period_ms
     if windowed:config['frame_fact_window_ms']=500
     manifest=dict(run_id='matching-sync',config=config,sources=sources,metrics=[],local_scopes=operations,comparison_context={})
     request=_request(manifest,'matching-sync','matching-sync',native_unit.implementation_identity())
     request['input_assets']=[dict(source,cache_directory=str(tmp_path/'facts'/source['source_id'])) for source in sources]
-    if frame_cards:request.update(output_profile='report',final_frame_results=True,frame_cards_only=True)
+    if frame_cards:
+        request.update(output_profile='report',final_frame_results=True,frame_cards_only=True)
+        if windowed:request['frame_fact_window_ms']=config['frame_fact_window_ms']
     return native_unit.execute(request)
 
 

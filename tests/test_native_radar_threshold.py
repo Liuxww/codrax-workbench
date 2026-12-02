@@ -67,6 +67,28 @@ def test_legacy_aosp_threshold_does_not_override_oh_100ms_without_public_field(t
     assert len(execute(tmp_path,'harmony',99,legacy=1)['metrics'])==0
 
 
+@pytest.mark.parametrize('platform,reading,threshold,expected',[
+    ('aosp',4,3,('radar_count',3)),('harmony',110,None,('radar_time',100_000_000)),
+    ('harmony',110,3,None),
+])
+def test_operation_boundary_uses_actual_threshold_and_measurement_unit(
+        tmp_path,platform,reading,threshold,expected):
+    data=request(tmp_path,platform,reading,threshold)
+    data['manifest']['config']['application_name']='controlled'
+    data['manifest']['local_scopes']=[dict(source_id='radar-controlled',side='target',
+        application_name='controlled',test_case_name='case',operation_name='open',
+        test_case_execution_id='A',operation_index=1,
+        start_us=995000,end_us=1155000,time_domain='trace')]
+    analysis=native_unit.execute(data)['analysis']
+    counts=analysis.get('operation_threshold_counts',[])
+    if expected:
+        count,=counts
+        assert (count['detector'],count['threshold'])==expected
+        assert count['near_jank_count']==1
+    else:
+        assert not counts
+
+
 @pytest.mark.parametrize('frame_name,now,vsync',[
     ('H:ReceiveVsync 42',None,None),
     ('H:ReceiveVsync name:WM_100 now:1000000000',1000000000,None),

@@ -36,6 +36,33 @@ def test_missing_kernel_has_no_python_statistical_fallback(monkeypatch):
     assert projection.operation_comparison([row('a','target','Open')],1,0)['status']=='unavailable'
 
 
+@pytest.mark.parametrize('detector,threshold,normal_band',[
+    ('radar_count',6,'雷达计数 5–6'),('frame_duration',50_000_000,'帧耗时 45–50 ms'),
+    ('frame_interval',20_000_000,'帧间隔 18–20 ms'),('radar_time',100_000_000,'雷达跳帧时长 90–100 ms'),
+])
+def test_threshold_breakdown_keeps_raw_compare_and_explains_test_variation(detector,threshold,normal_band):
+    from perfsage.vnext.operation_agent_summary import select
+    from perfsage.vnext.operation_ledger import render_sections
+    from functools import partial
+
+    receipt=partial(dict,application='App',test_case_name='Case',operation_name='Open',
+                    threshold=threshold,detector=detector)
+    counts=[receipt(side='target',sample_count=6,near_jank_count=4,near_normal_count=0),
+            receipt(side='baseline',sample_count=9,near_jank_count=1,near_normal_count=5)]
+    observations=[row('a','target','Open',6),row('b','baseline','Open',5)]
+    for available_receipts, expected_delta in ((counts,3),(counts[:1],None),
+            ([counts[0],dict(counts[1],threshold=threshold*2)],None)):
+        result=projection.operation_comparison(observations,6,5,threshold_counts=available_receipts)
+        operation,=select({'operation_comparison':result})
+        assert operation['frame_count_delta']==1
+        assert operation['threshold_sensitivity']['near_jank_delta']==expected_delta
+        assert operation['threshold_sensitivity']['possible_fluctuation_frames']==int(expected_delta is not None)
+        summary,_=render_sections(operation=operation)
+        assert '临界丢帧净差 +3 帧' in summary if expected_delta else '缺少同口径记录' in summary
+        if expected_delta:
+            assert normal_band in summary and '测试环境波动' in summary
+
+
 def test_many_operations_reuse_actual_native_counts():
     rows=[row(str(i),side,'Operation%04d'%i,(i%9)+1) for i in range(2000) for side in ('target','baseline')]
     result=projection.operation_comparison(rows,9993,9993)

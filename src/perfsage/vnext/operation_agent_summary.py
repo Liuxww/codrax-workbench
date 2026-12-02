@@ -66,6 +66,7 @@ def select(overview,*,has_baseline=True,intensity='medium',statistics_only=False
     if has_baseline:fields+=('baseline_count','frame_count_delta')
     return [dict({key:row[key] for key in fields},
         **({'startup_state_comparison':row['startup_state_comparison']} if row.get('startup_state_comparison') else {}),
+        **({'threshold_sensitivity':row['threshold_sensitivity']} if row.get('threshold_sensitivity') else {}),
         **({} if has_baseline else dict(has_baseline=False)),
         operation_id=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])),rank=i+1,
         count_comparison_available=bool(comparison.get('count_comparison_available')),

@@ -4,6 +4,105 @@ import pytest
 from test_native_cleanup_matching_sync import execute, frame, match_for
 
 
+def _saved_operation(tmp_path,result):
+    from contextlib import nullcontext
+    from perfsage import native_unit
+    from perfsage.vnext import completed_frames
+    from perfsage.vnext.frame_card_records import prepare
+    from perfsage.vnext.frame_card_report import compose
+
+    manifest=dict(run_id=result['receipt']['run_id'],config=result['receipt']['configuration'],
+                  sources=result['analysis']['sources'])
+    implementation=native_unit.implementation_identity()
+    fingerprint=result['analysis_fingerprint']
+    request=dict(unit_identity=result['unit_identity'],analysis_fingerprint=fingerprint,
+                 manifest=manifest,implementation=implementation)
+    ref=completed_frames.save(tmp_path,request,prepare(result,manifest),nullcontext,lambda:False)
+    report=compose(manifest,[ref],fingerprint,implementation,cancelled=lambda:False)
+    try:
+        return next(row for row in report['overview']['operation_comparison']['rows']
+                    if row['atom_scene_operation']=='open')
+    finally:
+        report['findings'].close()
+
+
+@pytest.mark.parametrize('platform,windowed',[('aosp',False),('aosp',True),('guest',True)])
+def test_operation_radar_threshold_counts_use_observed_counters(tmp_path,platform,windowed):
+    def radar(identity,start,value):
+        markers=() if value is None else (f'jank_event_sync: jank_frames={value}',)
+        return frame(identity,start,.15,markers)
+
+    result=execute(tmp_path,
+        [radar(41,1.1,7),radar(42,1.4,7),radar(43,1.7,12)],
+        [radar(91,1.1,5),radar(92,1.4,6),radar(93,1.7,7),radar(94,2.0,None),radar(95,4.1,6)],
+        mode='jank_event_sync',windowed=windowed,selected_platform=platform,frame_cards=True)
+    counts={row['side']:row for row in result['analysis']['operation_threshold_counts']}
+    assert {side:[row[k] for k in ('sample_count','near_jank_count','near_normal_count')]
+            for side,row in counts.items()} == {'target':[3,2,0],'baseline':[3,1,2]}
+    assert all(row['threshold']==6 and row['operation_name']=='open' for row in counts.values())
+    operation=_saved_operation(tmp_path,result)
+    assert (operation['target_count'],operation['baseline_count'],operation['frame_count_delta'])==(3,1,2)
+    sensitivity=operation['threshold_sensitivity']
+    assert sensitivity['near_jank_delta']==1
+    assert sensitivity['bands'][0]['baseline_near_normal']==2
+
+
+@pytest.mark.parametrize('platform,mode,detector',[
+    ('aosp','frame_duration','frame_duration'),('guest','frame_duration','frame_duration'),
+    ('harmony','frame_duration','frame_duration'),('aosp','frame_interval','frame_interval'),
+    ('harmony','frame_interval','frame_interval'),('harmony','jank_event_sync','radar_time'),
+])
+def test_operation_time_thresholds_use_detector_measurements(tmp_path,platform,mode,detector):
+    actual='harmony' if platform=='harmony' else 'aosp'
+
+    def observations(values):
+        frames=[]
+        start=1
+        for i,value in enumerate(values):
+            duration=.008 if mode=='frame_interval' else .15 if detector=='radar_time' else value/1000
+            if detector=='radar_time':
+                mark=f'H:JANK_FRAME_UNFILTERED: skipppedFrameTime={value}(ms), windowName=app, filterType=0'
+                marks=(mark,mark)
+            elif mode=='frame_interval' and actual=='aosp':
+                marks=(f'frameTimelineInfo(frameNumber={i + 1}, vsyncId={i + 1})',)
+            else:
+                marks=()
+            frames.append(frame(i+1,start,duration,marks,platform=actual))
+            start+=value/1000 if mode=='frame_interval' else .3
+        return frames
+
+    threshold=100 if detector=='radar_time' else 50
+    target=[threshold+2,threshold+20]
+    baseline=[threshold-4,threshold,threshold+20]
+    if mode=='frame_interval':
+        target.append(1)
+        baseline.append(1)
+    result=execute(tmp_path,observations(target),observations(baseline),mode=mode,
+        windowed=True,frame_cards=True,selected_platform=platform,interval_threshold_ms=50)
+    counts={row['side']:row for row in result['analysis']['operation_threshold_counts']}
+    assert {side:[row[k] for k in ('sample_count','near_jank_count','near_normal_count')]
+            for side,row in counts.items()}=={'target':[2,1,0],'baseline':[3,0,2]}
+    assert all(row['threshold']==threshold*1_000_000 and row['detector']==detector
+               for row in counts.values())
+    operation=_saved_operation(tmp_path,result)
+    assert operation['frame_count_delta']==1
+    assert operation['threshold_sensitivity']['possible_fluctuation_frames']==1
+
+
+def test_threshold_counters_follow_native_application_selection(tmp_path):
+    def radar(identity,start,value,**kwargs):
+        return frame(identity,start,.15,(f'jank_event_sync: jank_frames={value}',),**kwargs)
+
+    result=execute(tmp_path,
+        [radar(10,1.1,25,tid=20,name='com.example.noise'),radar(12,1.4,7)],
+        [radar(20,1.1,25,tid=20,name='com.example.noise'),radar(22,1.4,7),radar(23,1.7,5)],
+        mode='jank_event_sync',windowed=True,frame_cards=True,selected_platform='aosp',
+        requested_application='com.example.app')
+    counts={row['side']:row for row in result['analysis']['operation_threshold_counts']}
+    assert [counts[side]['sample_count'] for side in ('target','baseline')]==[1,2]
+    assert [counts[side]['near_jank_count'] for side in ('target','baseline')]==[1,1]
+
+
 @pytest.mark.parametrize('windowed', [False, True])
 @pytest.mark.parametrize('count', [None, 'invalid', 0, 6, 7])
 def test_radar_only_classifies_counts_above_six_as_jank(tmp_path, windowed, count):

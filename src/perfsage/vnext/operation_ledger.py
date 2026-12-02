@@ -2205,6 +2205,35 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         out.append('<!-- operation-summary-totals:end -->')
         if frame_cpu:
             out.append(_net_frame_summary(ranked_evidence))
+    threshold_sensitivity = operation.get('threshold_sensitivity') or {}
+    for band in threshold_sensitivity.get('bands', ()):
+        detector, threshold = band['detector'], band['threshold']
+        label = {'radar_count':'雷达计数','radar_time':'雷达跳帧时长',
+                 'frame_duration':'帧耗时','frame_interval':'帧间隔'}[detector]
+        if detector == 'radar_count':
+            limit, upper = f'{threshold} 帧', f'{threshold + 1} 帧'
+            lower = f'{threshold - 1}–{threshold} 帧' if threshold else '0 帧'
+        else:
+            margin = threshold // 10
+            limit = f'{threshold / 1e6:g} ms'
+            upper = f'大于 {threshold / 1e6:g} 至 {(threshold + margin) / 1e6:g} ms'
+            lower = f'{(threshold - margin) / 1e6:g}–{threshold / 1e6:g} ms'
+        note = f'{label}阈值为 {limit}。'
+        if band['target_samples']:
+            note += f'目标临界丢帧 {band["target_near_jank"]} 帧（{label} {upper}）。'
+        if operation.get('has_baseline', True):
+            if band['baseline_samples']:
+                note += (f'基线临界丢帧 {band["baseline_near_jank"]} 帧，'
+                         f'接近阈值但未超过的有 {band["baseline_near_normal"]} 帧（{label} {lower}）。')
+            if band['near_jank_delta'] is None:
+                note += '一侧缺少同口径记录，无法计算临界丢帧净差。'
+            else:
+                note += f'临界丢帧净差 {band["near_jank_delta"]:+d} 帧。'
+                if band['target_near_jank'] and band['baseline_near_normal']:
+                    note += '两侧均有记录贴近判定边界，解读差异时应考虑测试环境波动。'
+        out.append(f'<p class="operation-threshold-note">{escape(note)}</p>')
+    if fluctuation := threshold_sensitivity.get('possible_fluctuation_frames'):
+        out.append(f'<p class="operation-threshold-note">原始丢帧增量中，最多 {fluctuation} 帧可能受阈值波动影响。</p>')
     principal_phases=[]
     cpu_note, cpu_details = _render_frame_cpu(frame_cpu)
     resource_findings = [] if frame_cpu else None

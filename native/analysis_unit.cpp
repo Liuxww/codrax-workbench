@@ -522,7 +522,8 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
         for(const auto* key:{"status","execution_status","run_id","analysis_fingerprint","sources","findings",
                 "groups","comparison_contract","jank_detection","analysis_mode","analysis_execution_contract",
                 "problem_aggregation_version","overview_conclusion_basis","frame_result_schema","frame_card_schema",
-                "frame_results_reused","analysis_pruning","operation_startup_states","detected_frame_counts_by_platform"})
+                "frame_results_reused","analysis_pruning","operation_startup_states","operation_threshold_counts",
+                "detected_frame_counts_by_platform"})
             if(!analysis.at(key).null())page.emplace(key,std::move(analysis[key]));
         if(!analysis.at("frame_count_summary").null())page.emplace("frame_count_summary",std::move(analysis["frame_count_summary"]));
         analysis=std::move(page);
@@ -612,10 +613,16 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     ScopePlan plan;
     Value frame_context=Value::object();
     Value startup_states=Value::array();
+    Value threshold_projection=Object{{"counts",Array{}},{"interval_operations",Array{}}};
     std::optional<operation_analysis::FrameMatchPlan> catalogue_matches;
     std::vector<WindowSourceIndex> mapped_indexes;
     if(request.at("kind").text()=="trace" && config.at("frame_platform").text()=="auto" &&
        config.at("frame_platform_by_side").null())config["_auto_frame_groups"]=I(1);
+    const bool operation_thresholds=request.at("kind").text()=="trace"&&
+        !manifest.at("local_scopes").items().empty();
+    const auto threshold_mode=config.at("jank_detection").at("mode").text();
+    if(operation_thresholds&&(threshold_mode=="frame_interval"||threshold_mode=="jank_event_sync"))
+        config["jank_detection"]["_operation_threshold_counts"]=I(1);
     Value load_policy=config;
     load_policy["_frame_application_platforms"]=Value();
     if(windowed) {
@@ -639,6 +646,12 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             subtiming.next("bind_observation_identities");bind_observation_identities(plan,sources);
             subtiming.next("operation_startup_states");
             startup_states=operation_analysis::operation_startup_states(sources,plan,range_input,control);
+            if(operation_thresholds) {
+                subtiming.next("operation_threshold_counts");
+                threshold_projection=operation_analysis::operation_threshold_counts(
+                    sources,plan,range_input,config.at("jank_detection"),control);
+                std::vector<FrameThresholdSample>().swap(plan.threshold_samples);
+            }
             subtiming.next("apply_frame_detail_demand");
             operation_analysis::apply_frame_detail_demand(plan,sources,range_input,control);
             if(frame_context_tags_enabled(config)) {
@@ -743,8 +756,14 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     }
     enter("plan_scopes");
     if(!windowed)plan=plan_scopes(sources,range_input,config,control);
-    if(!windowed&&request.at("kind").text()=="trace")
+    if(!windowed&&request.at("kind").text()=="trace") {
         startup_states=operation_analysis::operation_startup_states(sources,plan,range_input,control);
+        if(operation_thresholds) {
+            threshold_projection=operation_analysis::operation_threshold_counts(
+                sources,plan,range_input,config.at("jank_detection"),control);
+            std::vector<FrameThresholdSample>().swap(plan.threshold_samples);
+        }
+    }
     check(control);
     memory.mark("frames_and_scopes_planned");
     enter("bind_observation_identities");
@@ -836,6 +855,11 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     std::map<std::string,const Value*> operation_bindings;
     for(const auto& binding:comparisons.operation_bindings.items())
         operation_bindings.emplace(binding.at("observation_id").json(),&binding);
+    std::map<std::tuple<I,I,I,I>,const Value*> interval_operations;
+    for(const auto& interval:threshold_projection.at("interval_operations").items())
+        interval_operations.emplace(std::make_tuple(interval.at("source_index").integer(),
+            interval.at("thread_id").integer(),interval.at("start_ns").integer(),interval.at("end_ns").integer()),
+            &interval.at("scope"));
     for(auto& finding:investigation.findings.items()) {
         if(const auto* done=std::get_if<bool>(&finding.at("frame_result_complete").data);done&&*done)continue;
         const auto binding=operation_bindings.find(finding.at("observation_id").json());
@@ -845,8 +869,20 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             for(const auto& field:std::get<Object>(scope.data))finding["scope"][field.first]=field.second;
         if(!binding->second->at("operation_alignment").null())
             finding["operation_alignment"]=binding->second->at("operation_alignment");
-        finding["result"]["scope"]=finding.at("scope");
         const auto source_index=finding.at("scope_identity").at("source_index").integer(-1);
+        if(finding.at("scope").at("detector").text()=="frame_interval"&&
+           finding.at("scope").at("operation_name").null()) {
+            // A submitted-frame interval can lack a doFrame link. Reuse
+            // its verified, whole-operation interval assignment for reporting.
+            const auto interval=interval_operations.find({source_index,finding.at("thread_id").integer(),
+                finding.at("start_ns").integer(),finding.at("end_ns").integer()});
+            if(interval!=interval_operations.end()) {
+                for(const auto& field:std::get<Object>(interval->second->data))finding["scope"][field.first]=field.second;
+                finding["operation_alignment"]=Object{{"status","matched"},
+                    {"reason","whole_submitted_interval_in_operation"}};
+            }
+        }
+        finding["result"]["scope"]=finding.at("scope");
         if(source_index>=0&&std::size_t(source_index)<sources.entries.size()) {
             finding["physical_execution_identity"]=physical_execution_identity(
                 sources.entries.at(std::size_t(source_index)).descriptor,finding.at("scope"));
@@ -953,6 +989,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     if(const auto* counts=operation_analysis::get(plan.frame_inventory,"detected_frame_counts_by_platform"))
         analysis["detected_frame_counts_by_platform"]=*counts;
     if(!startup_states.items().empty())analysis["operation_startup_states"]=std::move(startup_states);
+    if(!threshold_projection.at("counts").items().empty())
+        analysis["operation_threshold_counts"]=std::move(threshold_projection["counts"]);
     if(windowed) {
         projecting("window_frame_count_summary");
         std::map<std::tuple<std::string,std::string,std::string,std::string,std::string>,I> counts;

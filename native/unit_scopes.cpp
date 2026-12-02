@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <deque>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -584,6 +585,16 @@ void select_requested_application(perfsage::unit::ScopePlan& plan,const SourceSe
         source.erase(std::remove_if(source.begin(),source.end(),[&](const auto& frame){return remap[frame.row]>=retained.size();}),source.end());
         for(auto& frame:source)frame.row=remap[frame.row];
     }
+    std::map<std::size_t,perfsage::unit::AospFrameWindow> retained_windows;
+    for(auto& [index,window]:directory.aosp_windows)
+        if(remap[index]<retained.size())retained_windows.emplace(remap[index],std::move(window));
+    directory.aosp_windows=std::move(retained_windows);
+    auto& samples=plan.threshold_samples;
+    samples.erase(std::remove_if(samples.begin(),samples.end(),[&](const auto& sample) {
+        const auto& frame=sample.frame;
+        return selected[frame.source_index]&&
+            !requested_application_thread(*sources.acquire(frame.source_index).store,frame.tid,requested);
+    }),samples.end());
     directory.rows=std::move(retained);
     auto remap_frame_index=[&](Value& row) {
         const auto* index=integer(row.at("frame_index"));
@@ -2789,6 +2800,7 @@ void auto_duration_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
         throw std::runtime_error("jank_detection.frame_duration_ms must be positive and finite");
     I threshold=static_cast<I>(static_cast<double>(threshold_ms)*1000000.0);
     if(policy.at("frame_duration_ms").null())threshold=33300000;
+    plan.frame_duration_threshold_ns=threshold;
     const auto refresh=refresh_rate(Value::object(),policy);
     const auto period_ns=1000000000.0/static_cast<double>(refresh);
     const bool collect=sources.entries.size()==1&&policy.at("_summary_detector_facts").integer()==1;
@@ -2860,6 +2872,8 @@ void auto_interval_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
         check_cancelled(control);const auto source_lease=sources.acquire(source);if(!source_lease.store)continue;
         static const std::regex frame_timeline(R"(^frameTimelineInfo\(frameNumber=([0-9]+),\s*vsyncId=([0-9]+))",std::regex::icase);
         std::map<std::pair<I,bool>,std::vector<IntervalPoint>> by_tid;
+        const bool threshold_samples=detection.at("_operation_threshold_counts").integer()!=0;
+        const bool count_aosp=aosp_platform(normalize_platform(source_lease.descriptor,range_policy));
         const bool by_frame=source_lease.descriptor.at("auto_frame_groups").integer()!=0;
         for(const auto& thread:source_lease.store->function_threads()) {
             if(!application_frame_thread(*source_lease.store,thread.first)||
@@ -2882,8 +2896,14 @@ void auto_interval_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
                 const I right_number=b.frame_number==0?-1:b.frame_number;
                 return std::tie(a.frame.start,left_number)<std::tie(b.frame.start,right_number);});
             for(std::size_t i=1;i<frames.size();++i) {
-                const auto gap=frames[i].frame.start-frames[i-1].frame.start;if(gap<=threshold)continue;
                 const auto& left=frames[i-1];const auto& right=frames[i];
+                const auto gap=right.frame.start-left.frame.start;
+                if(threshold_samples&&gap>0&&(right.frame.platform=="harmony"||count_aosp))
+                    plan.threshold_samples.push_back({
+                        {source,right.frame.tid,right.frame.identity,right.frame.source_call,left.frame.start,
+                         right.frame.start,-1,I(gap>threshold),std::uint8_t(right.frame.platform=="harmony"?2:1)},
+                        gap,threshold});
+                if(gap<=threshold)continue;
                 const auto period=1000000000.0/static_cast<double>(refresh);
                 const auto missed=std::max<I>(1,static_cast<I>(std::ceil(static_cast<double>(gap)/period))-1);
                 auto metric=metric_record(sources.acquire(source),right.frame,"frame_interval",
@@ -2959,6 +2979,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
     const auto mode=text(detection.at("mode"));
     if(mode!="jank_event_sync"&&mode!="trace_marker")return;
     const bool collect=sources.entries.size()==1&&detection.at("_summary_detector_facts").integer()==1;
+    const bool collect_threshold=detection.at("_operation_threshold_counts").integer()!=0;
     const auto detector_fact=[&](const char* detector,const char* unit,I tid,const Function& frame,
             Value value,I threshold,bool anomalous,bool take_max,const Function& marker) {
         auto& facts=directory.diagnostics["operation_detector_facts"];
@@ -3074,6 +3095,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
         const auto selected_platform=normalize_platform(sources.entries.at(source).descriptor,Value::object());
         const bool by_frame=sources.entries[source].descriptor.at("auto_frame_groups").integer()!=0;
         std::set<std::string> seen_jank,seen_markers;
+        std::map<std::pair<I,std::size_t>,std::size_t> threshold_callbacks;
         for(const auto& thread:store->function_threads()) {
             check_cancelled(control);
             if(excluded_jank_thread(*store,thread.first)||(by_frame&&excluded_auto_frame_owner(*store,thread.first,by_frame)))continue;
@@ -3200,7 +3222,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 const bool qualifies=filter_type==0&&skipped>100;
                 if(!qualifies) {
                     ++std::get<I>(counters["harmony_below_threshold"].data);
-                    if(!collect||filter_type!=0)continue;
+                    if((!collect&&!collect_threshold)||filter_type!=0)continue;
                 }
                 const auto skipped_ns=skipped*1000000.0L;
                 if(!std::isfinite(skipped_ns)||skipped_ns>=static_cast<long double>((std::numeric_limits<I>::max)())) {
@@ -3231,6 +3253,19 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 }
                 if(collect)detector_fact("harmony_radar","ms",thread.first,frame,
                     Value(double(skipped)),100,qualifies,true,function);
+                if(collect_threshold) {
+                    const I value=round_nonnegative_i64(static_cast<double>(skipped_ns));
+                    const auto [index,inserted]=threshold_callbacks.emplace(
+                        std::make_pair(thread.first,*receive),plan.threshold_samples.size());
+                    if(inserted)plan.threshold_samples.push_back({
+                        {source,thread.first,-1,static_cast<I>(*receive),frame.start,frame.end,-1,I(qualifies),2},
+                        value,100000000});
+                    else {
+                        auto& sample=plan.threshold_samples[index->second];
+                        sample.value=std::max(sample.value,value);
+                        if(qualifies)sample.frame.detection_state=1;
+                    }
+                }
                 if(!qualifies)continue;
                 const I now=capture(receive_now,frame.name).value_or(-1);
                 const I vsync=capture(receive_id,frame.name).value_or(-1);
@@ -5171,7 +5206,12 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             (detection_mode=="frame_duration"||detection_mode=="frame_interval"||
              detection_mode=="jank_event_sync"||detection_mode=="trace_marker"||detection_mode=="present_fence");
         if(parallel_detection) {
-            struct SourceDetection {std::vector<DetectedMetric> metrics;Value diagnostics,fence_quality;};
+            struct SourceDetection {
+                std::vector<DetectedMetric> metrics;
+                std::vector<perfsage::unit::FrameThresholdSample> threshold_samples;
+                std::optional<I> frame_duration_threshold_ns;
+                Value diagnostics,fence_quality;
+            };
             std::vector<SourceDetection> detected(sources.entries.size());
             plan_source_lanes(sources.entries.size(),control,[&](std::size_t source) {
                 SourceDetection result;ScopePlan local;
@@ -5184,6 +5224,8 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
                 auto_interval_scopes(local,*directory,sources,range_policy,frame_refs,worker_control,source,&result.metrics);
                 auto_marker_scopes(local,*directory,sources,jank,frame_refs,worker_control,source,&result.metrics);
                 auto_present_fence_scopes(local,*directory,sources,range_input,jank,frame_refs,worker_control,source,&result.metrics);
+                result.threshold_samples=std::move(local.threshold_samples);
+                result.frame_duration_threshold_ns=local.frame_duration_threshold_ns;
                 result.diagnostics=std::move(local.diagnostics);result.fence_quality=std::move(local.fence_quality);
                 return result;
             },[&](std::size_t source,SourceDetection result){detected[source]=std::move(result);});
@@ -5194,6 +5236,11 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
                 if(metric.after_sources==delayed)
                     emit_detected_metric(plan,*directory,sources,frame_refs,control,std::move(metric),nullptr);
             for(auto& source:detected) {
+                if(source.frame_duration_threshold_ns)
+                    plan.frame_duration_threshold_ns=source.frame_duration_threshold_ns;
+                plan.threshold_samples.insert(plan.threshold_samples.end(),
+                    std::make_move_iterator(source.threshold_samples.begin()),
+                    std::make_move_iterator(source.threshold_samples.end()));
                 for(auto& row:source.fence_quality.items())plan.fence_quality.push(std::move(row));
                 for(auto& diagnostic:std::get<Object>(source.diagnostics.data)) {
                     auto& target=plan.diagnostics[diagnostic.first];

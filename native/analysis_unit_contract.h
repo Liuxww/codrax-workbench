@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 #include <stdexcept>
@@ -170,6 +171,10 @@ struct FrameDirectoryRow {
     I detection_state=-1; // -1 unmeasured/unknown, 0 normal, 1 observed anomaly.
     std::uint8_t frame_platform=0; // Actual directory row: 0 unknown, 1 AOSP, 2 Harmony.
 };
+struct FrameThresholdSample {
+    FrameDirectoryRow frame;
+    I value=0,threshold=0; // Detector-native measurement in nanoseconds.
+};
 enum class AospFrameWindowBasis : std::uint8_t {jank_counter,on_vsync,previous_do_frame_end,jank_and_actual_frame};
 struct AospFrameWindow {
     I start_ns=-1,jank_frames=-1;
@@ -195,6 +200,8 @@ struct WindowPreviewSeeds {
 };
 struct ScopePlan {
     std::vector<ScopeDescriptor> scopes;
+    std::vector<FrameThresholdSample> threshold_samples;
+    std::optional<I> frame_duration_threshold_ns;
     std::shared_ptr<const FrameDirectory> frames; // Compact full inventory for operations.
     // Host-derived demand only; counts remain in the immutable FrameDirectory.
     std::vector<std::uint8_t> comparison_count_only_frames;

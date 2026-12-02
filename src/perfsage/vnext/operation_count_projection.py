@@ -10,7 +10,7 @@ def operation_key(row):
             scope['atom_scene_operation'] or card.get('atom_scene_operation') or '未提供操作')
 
 
-def operation_comparison(records, target_total, baseline_total, *, complete=True):
+def operation_comparison(records, target_total, baseline_total, *, complete=True, threshold_counts=()):
     groups={};identities={};encoded=[]
     unavailable=dict(status='unavailable',rows=[],count_comparison_available=False)
     for row in records:
@@ -41,8 +41,53 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
                            for i,r in enumerate(rows)],1,0)
     if totals is None:return unavailable
     available=complete and int(totals[0])==target_total and int(totals[1])==baseline_total
+    _attach_threshold_counts(rows, threshold_counts)
     rows.sort(key=lambda r:(-r['frame_count_delta'],r['baseline_count'],r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
     return dict(status='available',rows=rows,count_comparison_available=bool(available))
+
+
+def _attach_threshold_counts(rows, counts):
+    groups={}
+    definitions={}
+    encoded=[]
+    for identity, receipt in enumerate(counts):
+        side=receipt['side']
+        key=operation_key({'scope':receipt})
+        detector=receipt.get('detector','radar_count')
+        threshold=receipt['threshold']
+        definitions.setdefault(key,{})[detector,threshold]=None
+        group=groups.setdefault((key,detector,threshold),len(groups))*3
+        for offset, field in enumerate(('sample_count','near_jank_count','near_normal_count')):
+            count=receipt[field]
+            target,baseline=(count,0) if side=='target' else (0,count)
+            encoded.append((group+offset,identity,target,baseline,target-baseline))
+    if not encoded:
+        return
+    values=project_counts(encoded,len(groups)*3,0)
+    if values is None:
+        return
+    for row in rows:
+        key=(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])
+        bands=[]
+        for detector,threshold in definitions.get(key,()):
+            start=groups[key,detector,threshold]*9
+            target_samples,baseline_samples,_,target_jank,baseline_jank,delta,target_normal,baseline_normal,_=map(
+                int,values[start:start+9])
+            if target_jank or baseline_jank:
+                bands.append(dict(detector=detector,threshold=threshold,
+                    target_samples=target_samples,baseline_samples=baseline_samples,
+                    target_near_jank=target_jank,baseline_near_jank=baseline_jank,
+                    target_near_normal=target_normal,baseline_near_normal=baseline_normal,
+                    near_jank_delta=delta if target_samples and baseline_samples else None))
+        if bands:
+            deltas=[band['near_jank_delta'] for band in bands]
+            # This is a bound on the observed increase, with a same-threshold
+            # baseline near-normal count available to support each component.
+            candidates=sum(min(band['near_jank_delta'],band['baseline_near_normal'])
+                           for band in bands if (band['near_jank_delta'] or 0)>0)
+            row['threshold_sensitivity']=dict(bands=bands,
+                near_jank_delta=None if None in deltas else sum(deltas),
+                possible_fluctuation_frames=min(candidates,max(0,row['frame_count_delta'])))
 
 
 def restore_count_deltas(comparison):
