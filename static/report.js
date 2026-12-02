@@ -1607,6 +1607,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       ['ability_background','同一 Ability 已切换到后台'], ['window_hidden','同一窗口已变为不可见'],
       ['dropped_surface_frame','已关联图层的实际 FrameTimeline 记录明确标记丢弃'],
       ['dropped_buffer_generation','帧提交的 Buffer 在同一队列提交代次被明确丢弃'],
+      ['no_render_submission','同帧渲染任务已结束，至下一应用帧前未观察到应用提交新内容'],
+      ['no_rs_transaction','至下一应用帧前未观察到应用提交 RS 事务或独立 Buffer'],
       ['hidumper_frame_call','帧内函数包含 hidumper'], ['hidumper_dependency_thread','依赖线程名包含 hidumper'],
       ['hidumper_dependency_call','依赖线程在关联区间内的函数包含 hidumper']
     ]);

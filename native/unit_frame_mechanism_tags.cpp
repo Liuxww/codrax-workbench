@@ -2,6 +2,8 @@
 #include "hitrace_name.h"
 #include "marker_semantics.h"
 #include "analysis_evidence.h"
+#include "analysis_dependencies.h"
+#include "aosp_markers.h"
 #include "oh_frame_events.h"
 #include "trace_source_metadata.h"
 #include "unit_content_paths.h"
@@ -223,11 +225,16 @@ Value frame_context_evidence(const ScopePlan& plan,const SourceSet& sources,cons
     for(const auto& scope:plan.scopes)
         if(context_tag_frame(scope)&&application_frame(scope))candidates[scope.source_index][scope.tid].push_back(&scope);
     std::map<std::pair<std::size_t,I>,std::vector<Span>> android_frames;
+    std::map<std::tuple<std::size_t,I,bool>,std::vector<I>> callback_starts;
     for(const auto& frame:plan.frames->rows) {
         const auto source=candidates.find(frame.source_index);
-        if(frame.frame_platform==1&&source!=candidates.end()&&source->second.count(frame.tid))
+        if(source==candidates.end()||!source->second.count(frame.tid))continue;
+        if(frame.frame_platform==1||frame.frame_platform==2)
+            callback_starts[{frame.source_index,frame.tid,frame.frame_platform==1}].push_back(frame.start_ns);
+        if(frame.frame_platform==1)
             android_frames[{frame.source_index,frame.tid}].emplace_back(frame.start_ns,frame.end_ns);
     }
+    for(auto& group:callback_starts)std::sort(group.second.begin(),group.second.end());
     Object result;
     for(const auto& [source_index,threads]:candidates) {
         poll(control);
@@ -235,17 +242,45 @@ Value frame_context_evidence(const ScopePlan& plan,const SourceSet& sources,cons
         if(!source.store||!facts::trace_integrity_complete(*source.store))continue;
         const auto& store=*source.store;
         std::unique_ptr<ContentPathIndex> drops;
+        std::set<I> processes;
+        for(const auto& group:threads)processes.insert(process_of(store,group.first));
+        std::map<std::pair<I,I>,std::vector<analysis::FrameFunctionRef>> render_frames;
+        std::map<I,std::vector<I>> swap_witnesses,transaction_witnesses;
+        std::map<I,std::vector<Span>> submissions;
         std::size_t seen=0;
         // Guest frames can share an OpenHarmony queue even in mixed-platform traces.
         for(const auto& [tid,functions]:store.function_threads()) {
             poll(control);
-            if(std::any_of(functions.begin(),functions.end(),[&](const auto& call){
+            const I pid=process_of(store,tid);
+            const bool target=pid>0&&processes.count(pid);
+            for(const auto& call:functions) {
                 if((seen++&4095u)==0)poll(control);
-                return call.closed&&hitrace_name(call.name).rfind("DropBuffer name:",0)==0;
-            })) {
-                drops=std::make_unique<ContentPathIndex>(store,control,-1,true);
-                break;
+                const auto name=hitrace_name(call.name);
+                if(!drops&&call.closed&&name.rfind("DropBuffer name:",0)==0)
+                    drops=std::make_unique<ContentPathIndex>(store,control,-1,true);
+                if(!target)continue;
+                if(!threads.count(tid)&&!call.asynchronous) {
+                    const I id=analysis::render_frame_identity(call.name);
+                    if(id>=0)render_frames[{pid,id}].push_back({tid,&call});
+                }
+                const bool swap=aosp::label(name,"eglSwapBuffers")||aosp::label(name,"swapBuffers")||
+                    aosp::label(name,"eglSwapBuffersWithDamageKHR");
+                const bool transaction=aosp::label(name,"MarshRSTransactionData");
+                if(!swap&&!transaction&&name.find("queueBuffer")==name.npos&&name.find("QueueBuffer")==name.npos&&
+                   name.find("FlushBuffer")==name.npos&&name.find("vkQueuePresent")==name.npos&&
+                   name.find("QueuedBuffer")==name.npos&&name.find("SwapBuffers")==name.npos&&
+                   name.find("swapBuffers")==name.npos)continue;
+                submissions[pid].emplace_back(call.start,call.closed?std::max(call.end,call.start+1):store.last);
+                if(call.closed&&!call.asynchronous&&call.end>call.start) {
+                    if(swap)swap_witnesses[tid].push_back(call.start);
+                    if(transaction)transaction_witnesses[tid].push_back(call.start);
+                }
             }
+        }
+        for(auto& [pid,spans]:submissions) {
+            std::sort(spans.begin(),spans.end());
+            I end=-1;
+            for(auto& span:spans)span.second=end=std::max(end,span.second);
         }
         std::map<I,std::map<std::string,Visibility>> visibility;
         const auto* points=store.metadata_family("frame_context_points");
@@ -316,12 +351,13 @@ Value frame_context_evidence(const ScopePlan& plan,const SourceSet& sources,cons
                 if((seen++&4095u)==0)poll(control);
                 const auto* frame=application_frame(*scope);
                 const Span bounds{frame->start_ns,frame->end_ns};
-                I lifetime_start=0;
+                I lifetime_start=0,lifetime_end=store.last;
                 for(const auto& life:lifetimes) {
                     const I begin=member(life,"start_ns").integer(-1);
                     const I end=member(life,"end_ns").integer(store.last);
                     if(begin>=0&&begin<=bounds.first&&bounds.first<end) {
                         lifetime_start=end>=bounds.second?begin:-1;
+                        lifetime_end=end;
                         break;
                     }
                 }
@@ -329,6 +365,35 @@ Value frame_context_evidence(const ScopePlan& plan,const SourceSet& sources,cons
                 const auto platform=mechanism_frame_platform(*scope,source.descriptor);
                 const auto id=member(scope->observation,"observation_id").text();
                 if(id.empty())continue;
+                const bool android=android_frame_platform(platform);
+                const auto& starts=callback_starts[{source_index,tid,android}];
+                const auto next=std::upper_bound(starts.begin(),starts.end(),bounds.first);
+                if(next!=starts.end()&&*next>=bounds.second&&*next<=lifetime_end&&store.first<=bounds.first) {
+                    const auto& spans=submissions[pid];
+                    const auto prior=std::lower_bound(spans.begin(),spans.end(),*next,
+                        [](const Span& s,I stamp){return s.first<stamp;});
+                    if(prior==spans.begin()||std::prev(prior)->second<=bounds.first) {
+                        I emitter=tid;
+                        if(android) {
+                            emitter=-1;
+                            const auto found=render_frames.find({pid,frame->frame_identity});
+                            if(found!=render_frames.end()) {
+                                const auto render=analysis::find_render_thread(store,tid,frame->frame_identity,
+                                    bounds.first,*next,found->second);
+                                if(render.status=="linked"&&render.task_start_ns>=bounds.first&&render.task_end_ns<=*next)
+                                    emitter=render.thread_id;
+                            }
+                        }
+                        const auto& witnesses=android?swap_witnesses:transaction_witnesses;
+                        const auto witness=witnesses.find(emitter);
+                        if(witness!=witnesses.end()) {
+                            const auto first=std::lower_bound(witness->second.begin(),witness->second.end(),lifetime_start);
+                            if(first!=witness->second.end()&&*first<lifetime_end)
+                                result.try_emplace(id,Value::object()).first->second["drop"]=Object{
+                                    {"id","not_presented_frame"},{"evidence",android?"no_render_submission":"no_rs_transaction"}};
+                        }
+                    }
+                }
                 if(drops&&drops->application_buffer_dropped(tid,bounds.first,bounds.second,control))
                     result.try_emplace(id,Value::object()).first->second["drop"]=
                         Object{{"id","not_presented_frame"},{"evidence","dropped_buffer_generation"}};

@@ -46,7 +46,7 @@ def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed
 
     switch(-90, 100, 0, 100)
     if platform == 'harmony':
-        marker = 'ReceiveVsync name:WM_Target' if scenario in ('first_draw', 'not_first_draw') else 'OnVsyncEvent'
+        marker = 'ReceiveVsync name:WM_Target' if radar or scenario in ('first_draw', 'not_first_draw') else 'OnVsyncEvent'
         span(-1, 0, 100, f'H:{marker} now:999000000 vsyncId:41')
         span(0, 100, 100, f'H:{marker} now:1000000000 vsyncId:42')
     else:
@@ -54,6 +54,24 @@ def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed
         span(previous, previous+1, 100, 'Choreographer#doFrame 41')
         span(0, 100, 100, 'Choreographer#doFrame 42')
 
+    if scenario.startswith('source_'):
+        harmony = platform == 'harmony'
+        submit_tid = 100 if harmony else 102
+        submit = 'H:MarshRSTransactionData transactionFlag:[100,1] timestamp:10' if harmony else 'eglSwapBuffers'
+        if scenario == 'source_later_coverage':
+            span(108.1, 108.4, submit_tid, submit)
+        elif scenario != 'source_no_coverage':
+            span(-0.8, -0.4, submit_tid, submit)
+        if not harmony and scenario != 'source_no_renderer':
+            span(101, 105, 102, 'DrawFrames 42')
+            if scenario == 'source_ambiguous':
+                span(101, 106, 103, 'DrawFrames 42')
+        if scenario == 'source_submitted':
+            span(50 if harmony else 102, 51 if harmony else 103, submit_tid, submit)
+        if scenario == 'source_independent':
+            span(101, 102, 101, 'NativeWindowFlushBuffer')
+        if scenario != 'source_trace_tail':
+            span(108, 109, 100, f'H:{marker} now:1108000000 vsyncId:43' if harmony else 'Choreographer#doFrame 43')
     if scenario.startswith('background'):
         if platform == 'harmony':
             span(-420, -419, 100, 'H:void OHOS::AbilityRuntime::JsUIAbility::OnStart(const Want &)|I31')
@@ -89,7 +107,8 @@ def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed
     if scenario == 'activity_resume_outside_window':
         span(-360, -350, 100, 'ActivityResume')
     if radar:
-        span(96, 97, 100, 'jank_event_sync: jank_frames=8')
+        span(96, 97, 100, 'H:JANK_FRAME_UNFILTERED: skipppedFrameTime=130(ms), filterType=0' if platform == 'harmony'
+             else 'jank_event_sync: jank_frames=8')
     if scenario == 'not_first_draw':
         span(11, 12, 100, 'H:UIVsyncTask[vsyncID:42][firstDrawFrame:0]')
         span(13, 14, 100, 'H:UIVsyncTask[vsyncID:41][firstDrawFrame:1]')
@@ -179,6 +198,28 @@ def test_frame_tags_are_independent_of_root_thresholds(tmp_path, platform):
 
 def tags(frame):
     return {row['id']: row['evidence'] for row in frame.get('special_frame_tags', [])}
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('scenario', ['source_absent', 'source_later_coverage', 'source_submitted', 'source_independent',
+                                      'source_no_coverage', 'source_trace_tail'])
+def test_source_submission_tag(tmp_path, platform, scenario):
+    evidence = tags(tagged_frame(tmp_path, platform, scenario, windowed=True)).get('not_presented_frame')
+    expected = 'no_rs_transaction' if platform == 'harmony' else 'no_render_submission'
+    assert evidence == (expected if scenario in ('source_absent', 'source_later_coverage') else None)
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+@pytest.mark.parametrize('scenario', ['source_no_renderer', 'source_ambiguous'])
+def test_unresolved_renderer_is_unknown(tmp_path, platform, scenario):
+    assert 'not_presented_frame' not in tags(tagged_frame(tmp_path, platform, scenario))
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('scenario', ['source_absent', 'source_submitted'])
+def test_radar_source_submission_uses_linked_callback(tmp_path, platform, scenario):
+    frame = tagged_frame(tmp_path, platform, scenario, radar=True, windowed=True)
+    assert ('not_presented_frame' in tags(frame)) == (scenario == 'source_absent')
 
 
 @pytest.mark.parametrize(('platform', 'scenario', 'expected'), [
