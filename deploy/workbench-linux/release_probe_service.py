@@ -772,9 +772,9 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     assert evidence['summary_investigations']==0 and evidence['summary_operation_ids']==[],evidence
                     assert evidence['agent_modes']==[] and evidence['agent_request_kinds']==[],evidence
                     assert not frames and 'SYNTHETIC_' not in summary['html']
-                    for row in operation_rows:
-                        startup=row['operation_evidence']['startup_frame_evidence']
-                        assert sorted(item['side'] for item in startup)==['baseline','target'],startup
+                    # Equal frame counts leave both operations outside the selected behavior scans.
+                    assert all('startup_frame_evidence' not in row['operation_evidence']
+                               for row in operation_rows),operation_rows
                 intervals={frame.get('investigation_id') or frame['comparison_id']:frame for frame in frames}
                 assert evidence['agent_modes']==['frame_standard']*len(intervals),evidence
                 assert evidence['agent_request_kinds']==['single_trace_interval_analysis']*len(intervals),evidence
