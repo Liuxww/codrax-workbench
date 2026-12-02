@@ -118,7 +118,21 @@ else:
  Path(a.report_md).write_text('Synthetic frame analysis found no confirmed cause.',encoding='utf-8')
 if interval or mode=='frame':
  # Explicitly unknown: protocol acceptance must never invent a confirmed cause.
- Path(a.root_causes_out).write_text(json.dumps(dict(artifact_schema_version=1,status='unavailable',reason_code='synthetic_protocol_only')),encoding='utf-8')
+ result=dict(artifact_schema_version=1,status='unavailable',reason_code='synthetic_protocol_only')
+ if a.workbench_frame:
+  selection=dict(schema=handoff['schema'],investigation_id=handoff['investigation_id'],
+      receipt_id='synthetic-'+handoff['investigation_id'],selection_grade='unverified',
+      reason='synthetic_protocol_only')
+  final=dict(selection=selection,comparison_status='incomparable',comparison_reason='synthetic_protocol_only')
+  for role in ('target','baseline'):
+   if role not in handoff:continue
+   side=handoff[role]
+   final[role]={key:side[key] for key in ('source_id','source_version','platform','search','coverage','frame','window') if key in side}
+   selection[role]={key:side[key] for key in ('source_id','source_version','search','frame') if key in side}
+   selection[role]['verified']=False
+  if 'baseline' in handoff:selection['baseline_clue']=handoff['baseline'].get('frame')
+  result['workbench_frame']=final
+ Path(a.root_causes_out).write_text(json.dumps(result),encoding='utf-8')
 if mode!='frame':
  text='SYNTHETIC_AGENT_'+mode.upper()
  Path(a.report_html).write_text('<!doctype html><html><body><h1>'+text+'</h1><p>'+text+' saved evidence comparison.</p></body></html>',encoding='utf-8')
