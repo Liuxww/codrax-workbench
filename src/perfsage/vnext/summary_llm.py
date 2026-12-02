@@ -105,7 +105,7 @@ def model_identity(settings):
 
 
 def operation_prompt(*,has_baseline=True):
-    prompt=PROMPT.replace('最多3项','最多10项').replace('正文约900字以内','正文约2400字以内')
+    prompt=PROMPT.replace('最多3个重点问题','按影响帧数和影响时长选出的重点问题').replace('最多3项','最多10项').replace('正文约900字以内','正文约2400字以内')
     prompt+='\n模型负责基于已保存证据选择重点问题、评定P1/P2/P3优先级，并撰写问题说明和有适用前提的优化建议。问题名称、目标/基线影响帧数与时长、问题帧数差及证据标签均由主机确定；不得虚构或改写。已有建议优先复用，没有现成方案的建议明确为待验证方案，不能把建议或推测写成已证实的根因。\n'
     prompt+='\n问题必须按已保存的root_group_ref同类跨帧归并，读取每帧全部conclusions，不限rank=1。不同root_group_ref不能合成同一项，即使同帧、同线程或属于阻塞链。同一root_group_ref只输出一次；不同函数的function_load仍分别输出。每项结合基线相同root_group_ref的问题对比总结，包括未与目标配对的基线丢帧；不能把基线单侧根因当作配对差异根因。主机会扩展该类在目标和基线全部已保存帧中的根因并统计数量、时长及问题帧数差，模型不计算；标题由帧分析根因原名填入，不自行发明根因。不输出时长口径/证据状态字段。基线未提供与已保存范围未观测到同类问题须区分，均不能推断完整基线不存在该问题。\n'
     prompt+='\n本操作汇总的每项影响时长按其包含根因的时长累计，允许包含重叠，不是整帧墙钟或可节省时长；该累计由主机填入，模型不计算。\n'
@@ -128,7 +128,7 @@ def _validate(value,known,issue_limit=3,statistics=None):
     for key in ('summary','other_issues','limitations'):
         if not isinstance(value.get(key),str):raise ValueError('summary response missing text field: '+key)
     if not value['summary'].strip():raise ValueError('summary response is empty')
-    if not isinstance(value.get('highlights'),list) or len(value['highlights'])>3 or any(
+    if not isinstance(value.get('highlights'),list) or len(value['highlights'])>(10 if issue_limit==10 else 3) or any(
             not isinstance(item,str) for item in value['highlights']):raise ValueError('invalid summary highlights')
     if not isinstance(value.get('issues'),list) or len(value['issues'])>issue_limit:raise ValueError('invalid summary issues')
     for issue in value['issues']:
@@ -569,8 +569,8 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
             issue.pop('evidence_refs',None);issue.pop('root_cause_refs',None);issue.pop('root_group_ref',None)
         display['issues'].sort(key=lambda issue:({'P1':1,'P2':2,'P3':3}[issue['priority']],
             -(issue['statistics']['target_frames'] or 0),-(issue['statistics']['target_ns'] or 0)))
-        display['summary']=(prefix if operation else '')+('主要根因：'+'；'.join(issue['title'] for issue in display['issues'][:3])+'。' if display['issues'] else '当前未生成可展示的根因结论。')
-        display['highlights']=[issue['title']+'：'+impact_label(issue['statistics']) for issue in display['issues'][:3]]
+        display['summary']=(prefix if operation else '')+('主要根因：'+'；'.join(issue['title'] for issue in display['issues'])+'。' if display['issues'] else '当前未生成可展示的根因结论。')
+        display['highlights']=[issue['title']+'：'+impact_label(issue['statistics']) for issue in display['issues']]
         display['limitations']+=' 统计仅覆盖本操作已保存的丢帧，正常参考帧不计问题帧；每项时长为其包含根因时长的累计值，可含重叠，不代表整帧墙钟时长或可节省时长。问题帧数仍去重，未量化不等于0。'
     if not has_baseline:display['has_baseline']=False
     report=render_saved_summary(directory,display,evidence,operation=statistics is not None)

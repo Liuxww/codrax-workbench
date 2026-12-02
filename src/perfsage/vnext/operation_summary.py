@@ -16,7 +16,7 @@ from .summary_llm import INPUT_BYTES, model_identity
 from .summary_lock_work import group_lock_work, lock_group_facts
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/23'
+POLICY = 'operation-summary-revisions/24'
 OPERATION_OUTPUT_TOKENS = 8192
 OPERATION_REPAIR_OUTPUT_TOKENS = 16384
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
@@ -39,7 +39,7 @@ _PROMPT = """用已核实的证据写一份面向性能工程师的操作结论�
 没有共同阶段且没有完整应用行为对照时，写行为差异未能核对。双侧覆盖已核对且整段用时接近时，
 直接肯定两侧操作执行用时接近，具备对照参考价值。省略这类执行的时长差、方向及复核阈值。
 只有时长差触发复核时才交代执行侧差异的方向和范围，再说应用行为。
-随后正文直接讲主要慢点。数值和例帧写在对应条目，正文最多三条，按影响和证据强度排序，
+随后正文直接讲主要慢点。数值和例帧写在对应条目，按影响和证据强度排序，
 同一发现和同一组数字只写一次。单版本或版本汇总只用一句话点出主要慢点或共同趋势。
 为每条发现补一个有区分度的证据细节，优先选变慢的阶段或函数、等待关系、线程状态或代表帧的双侧量测。
 指出发生在哪里以及具体慢了什么；影响帧数和合计时长作为佐证。有同口径阶段实测时优先使用，保留实测与估算各自的名称。
@@ -277,7 +277,7 @@ def _validate(answer, facts, *, version=False):
     if version and len({fact['operation'] for fact in facts.values()}) > 1:
         if len({facts[ref]['operation'] for ref in overview['refs']}) < 2:
             raise ValueError('version overview must cite evidence from at least two operations')
-    if not isinstance(answer['items'], list) or len(answer['items']) > 3:
+    if not isinstance(answer['items'], list) or (version and len(answer['items']) > 3):
         raise ValueError('invalid operation summary item count')
     items, topics = [], set()
     for item in answer['items']:
@@ -551,7 +551,7 @@ async def request_version_findings(settings, facts, prior, check):
         for (metric, caliber, scope, direction), by_operation in group_by_scope.items() if len(by_operation) > 1
     ]
     prompt = _PROMPT + EVIDENCE_GUIDE + _STYLE_EXAMPLES + """
-本次生成版本总结。每条证据的 operation 标识所属操作。prior 是操作总结，只用于了解上下文。
+本次生成版本总结，正文最多三条。每条证据的 operation 标识所属操作。prior 是操作总结，只用于了解上下文。
 shared_measurements 列出同指标、同口径、同方向且各有实测证据的操作。总述先交代有实测支持的共性，
 直接指出具体指标和有实测的操作数量或名称，只允许列出该组 operation_refs 的操作。
 额外操作只有已保存的根因统计时，按对应范围陈述观察，不能纳入共同实测的范围。

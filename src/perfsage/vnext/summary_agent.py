@@ -56,7 +56,7 @@ header_delivery=paged时按具体范围疑问使用read_summary_metadata，不�
 数值复用主机库存，不自行累计帧数、影响时长或收益。根因名称保持原名；建议优先复用已有optimization_proposals/code_guidance，没有证据时给有条件的待验证方案，不虚构源码和收益。
 窗口起止不是帧耗时指标，缺frame_duration_ms不能按时间窗长度补填帧耗时；不能用帧耗时减根因影响推断“剩余未解释”，已保存difference_investigation才可支持对应未解释量。影响时长与墙钟不可相减。操作名只表示归属，缺少执行身份/operation_index时只能比较同名操作，不能称同一次操作序列，也不能从名称推断点击、滑动或后台状态。
 summary优先80至160字，硬上限420字符。第一句直接给总结性结论：对比场景说明目标相对基线多了哪些问题、主要新增根因或已有根因影响变化如何分布，以及尚未解释的部分；单版本说明主要问题及发生场景。数值只能引用主机已有统计，不自算。已有完整基线根因统计时，不得仅因没有匹配帧就写增加原因完全未确认；具体配对帧差异缺证据的部分单独说明。随后只补充改变判断的关键边界，不罗列全部限制。少量样本跨操作出现仅说明已查样本不限于一种操作，不能推断某机制不依赖交互或在所有操作中普遍存在。
-最终只返回JSON。summary应给综合判断及其边界；highlights最多3项，每项含text和evidence_refs，引用本轮完整读到的事实。issues最多10项；版本综合最多5项。
+最终只返回JSON。summary应给综合判断及其边界；操作总结依据已保存的影响帧数和影响时长评定问题优先级。highlights逐项概括重点问题，每项含text和evidence_refs，引用本轮完整读到的事实。issues最多10项；版本综合最多5项。
 每项issue只能包含priority(P1/P2/P3)、title、detail、recommendation、evidence_refs、root_cause_refs、patterns七个字段，不增加limitations或其他字段。limitations仅放在最终JSON顶层，场景边界放patterns.uncertainty。
 detail是首屏直接展示的总结性结论，优先一至两句、100字以内，回答为什么值得关注、什么原因已经证实、什么尚不确定，不重复统计表和summary。recommendation用一句话给下一步。patterns才展开查证过程、场景区别、反例和依据；只保留改变结论的场景，避免重复detail。limitations集中写必要边界，不在每处重复。
 操作issue按保存根因分组，root_cause_refs只引用同一root_group_ref，可在patterns拆分场景；版本issue可跨多个根因，但必须解释共同依据，保留涉及的原始根因引用，不能只是拼接操作正文。
@@ -117,7 +117,7 @@ def answer_schema(*,version=False):
         evidence_refs=refs,root_cause_refs=refs,patterns=dict(type='array',minItems=1,maxItems=6,items=pattern)))
     return record(dict(summary=dict(type='string',minLength=1,maxLength=420),
         summary_evidence_refs=dict(type='array',items=text),
-        highlights=dict(type='array',maxItems=3,items=record(dict(text=text,evidence_refs=refs))),
+        highlights=dict(type='array',maxItems=3 if version else 10,items=record(dict(text=text,evidence_refs=refs))),
         issues=dict(type='array',maxItems=5 if version else 10,items=issue),
         other_issues=dict(type='string'),limitations=dict(type='string')))
 
@@ -241,7 +241,7 @@ def validate_answer(value, evidence, *, version=False,themes=False):
         raise ValueError('summary answer must be an object')
     refs(value.get('summary_evidence_refs'), required=bool(value.get('issues')))
     highlights = value.get('highlights')
-    if not isinstance(highlights, list) or len(highlights) > 3:
+    if not isinstance(highlights, list) or len(highlights) > (3 if version else 10):
         raise ValueError('invalid summary highlights')
     for highlight in highlights:
         if not isinstance(highlight, dict) or not isinstance(highlight.get('text'), str):
