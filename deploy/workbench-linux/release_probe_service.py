@@ -27,6 +27,7 @@ def synthetic_agent(scratch):
 from pathlib import Path
 p=argparse.ArgumentParser()
 p.add_argument('--request');p.add_argument('--request-json')
+p.add_argument('--workbench-frame')
 p.add_argument('--htrace',action='append',default=[]);p.add_argument('--root-causes-out')
 p.add_argument('--report-html');p.add_argument('--report-md');p.add_argument('--log',action='append',default=[]);p.add_argument('--mode');p.add_argument('--calls',required=True);p.add_argument('--cache-dir');p.add_argument('--pipeline-max-steps',type=int)
 a=p.parse_args();packet=json.loads(Path(a.request_json or 'request.json').read_text('utf-8'))
@@ -34,7 +35,9 @@ kind=packet.get('analysis_task');mode='frame'
 interval=kind in ('trace_difference_analysis','single_trace_interval_analysis')
 if kind in ('frame_difference_analysis','single_frame_analysis','trace_difference_analysis','single_trace_interval_analysis'):
  mode='frame_standard'
- assert len(a.htrace)<=1 and a.request==packet['question']
+ assert len(a.htrace)<=1
+ assert bool(a.workbench_frame)==bool(packet.get('workbench_frame'))
+ if not a.workbench_frame:assert a.request==packet['question']
  assert (len(packet['clips'])==2)==(kind in ('frame_difference_analysis','trace_difference_analysis'))
  facts=Path(packet['preanalysis']['path']);assert facts.is_file()
  assert all(Path(clip['path']).is_file() and clip['start_ns']<clip['end_ns'] for clip in packet['clips'])
@@ -43,21 +46,32 @@ if kind in ('frame_difference_analysis','single_frame_analysis','trace_differenc
  assert facts.name=='preanalysis.md' and '## 目标帧' in text
  assert ('## 基线帧' in text)==any(row.get('side')=='baseline' for row in selected)
  assert not any(path.endswith('.jsonl') for path in a.log)
- assert '匹配复核' not in a.request and 'reference_only' not in a.request
+ assert '匹配复核' not in packet['question'] and 'reference_only' not in packet['question']
  if interval:
   assert a.root_causes_out and Path(a.root_causes_out)==Path(a.report_md).with_name('root-causes.json')
   assert not a.log, 'Trace interval requests carry the investigation context in the question'
   assert packet.get('investigation_id') and packet.get('frames')
   frames={row['observation_id']:row for row in selected}
+  if a.workbench_frame:
+   handoff_path=Path(a.workbench_frame)
+   assert str(handoff_path)==packet['workbench_frame']['path']
+   handoff=json.loads(handoff_path.read_text('utf-8'))
+   assert handoff['schema']=='workbench-frame/1' and handoff['investigation_id']==packet['investigation_id']
+   assert handoff['request']==packet['question'] and len(packet['frames'])==1
   for identity in packet['frames']:
    frame=frames[identity]
-   scope=f"线程号 {frame['thread_id']}，时间范围 [{frame['start_ns']}, {frame['end_ns']}) ns。"
-   assert scope in a.request, scope
+   if a.workbench_frame:
+    anchor=handoff['target']['frame']
+    assert anchor==packet['frame_scope']['current'] and anchor['tid']==frame['thread_id']
+   else:
+    scope=f"线程号 {frame['thread_id']}，时间范围 [{frame['start_ns']}, {frame['end_ns']}) ns。"
+    assert scope in a.request, scope
   assert '帧匹配预分析参考' in text
   assert len({clip['side'] for clip in packet['clips']})==len(packet['clips'])
   for clip in packet['clips']:
    side='目标' if clip['side']=='target' else '基线'
-   assert f"{side} Trace 裁片：{clip['path']}" in a.request
+   if a.workbench_frame:assert handoff[clip['side']]['path']==clip['path']
+   else:assert f"{side} Trace 裁片：{clip['path']}" in a.request
    assert clip['export_start_ns']==max(clip['trace_start_ns'],clip['start_ns']-200000000)
    assert clip['export_end_ns']==min(clip['trace_end_ns'],clip['end_ns']+200000000)
    assert clip['trace_start_ns']<=clip['export_start_ns']<clip['export_end_ns']<=clip['trace_end_ns']
