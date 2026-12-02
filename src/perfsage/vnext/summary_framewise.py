@@ -14,7 +14,7 @@ import re
 import subprocess
 
 from perfsage import native_unit
-from perfsage.codrax_capacity import endpoint_pool_slot, SUMMARY_ENDPOINT_CONCURRENCY
+from perfsage.codrax_capacity import endpoint_key, endpoint_pool_slot, SUMMARY_ENDPOINT_CONCURRENCY
 from perfsage.native_trace_text import export_window,export_windows
 from perfsage.report_recovery import atomic_json, atomic_text
 from .contracts import stable_id
@@ -845,24 +845,29 @@ class FramewisePlan:
             check()
             result=None
             partial_output=None
+            endpoints=self.endpoints
             for number in (1,2):
                 check();attempt=directory/('attempt-%d'%number);attempt.mkdir(exist_ok=True)
                 json_path=attempt/'root-causes.json';json_path.unlink(missing_ok=True)
                 command_timing={};failure=None
-                with endpoint_pool_slot(self.endpoints,SUMMARY_ENDPOINT_CONCURRENCY,check) as endpoint:
-                    try:
+                endpoint=None
+                timed_out=False
+                try:
+                    with endpoint_pool_slot(endpoints,SUMMARY_ENDPOINT_CONCURRENCY,check,deep=True) as endpoint:
                         report=invoke_report(endpoint,attempt,packet,None if local_deadline==float('inf') else local_deadline-monotonic(),cancelled,
                             argument_builder=arguments,task_name='Trace interval standard request attempt %d'%number,preserve_original=True,
                             endpoint_concurrency=SUMMARY_ENDPOINT_CONCURRENCY,endpoint_admitted=True,command_timing=command_timing)
-                    except native_unit.NativeUnitCancelled:raise
-                    except Exception as error:
-                        failure=dict(error_type=type(error).__name__,error=str(error));report=None
+                except native_unit.NativeUnitCancelled:raise
+                except Exception as error:
+                    timed_out=isinstance(error,(TimeoutError,subprocess.TimeoutExpired))
+                    failure=dict(error_type=type(error).__name__,error=str(error));report=None
                 output=_saved_interval_output(attempt,clips,report,frame_scope=packet['frame_scope'],selection_targets=() if handoff else selection_targets)
                 if output and handoff:
                     from .workbench_frame_handoff import bind_final_output
                     bind_final_output(output, handoff, targets[0])
                 structured=output['investigation_json'] if output else {}
-                attempts.append(dict(attempt=number,elapsed_seconds=command_timing.get('elapsed_seconds',0.0),
+                attempts.append(dict(attempt=number,endpoint_id=endpoint['id'] if endpoint else None,
+                    elapsed_seconds=command_timing.get('elapsed_seconds',0.0),
                     output_available=bool(output and (output['answer_markdown'] or output['report'].get('html_path'))),
                     structured_output_available=bool(structured.get('roots') or structured.get('comparisons') or structured.get('lock_work')),failure=failure))
                 atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
@@ -877,9 +882,17 @@ class FramewisePlan:
                     handoff = None
                     packet.pop('workbench_frame')
                     packet.update(frame_scope=frame_scope, question=question)
-                if failure and failure['error_type'] in ('TimeoutError','FileNotFoundError','PermissionError'):
-                    status='timed_out' if failure['error_type']=='TimeoutError' else 'failed'
-                    result=self._interval_record(group,status,error_type=failure['error_type'],
+                if timed_out:
+                    if endpoint is not None:
+                        key=endpoint_key(endpoint)
+                        endpoints=[candidate for candidate in endpoints if endpoint_key(candidate)!=key]
+                    if number==1 and endpoint is not None and endpoints and monotonic()<local_deadline:
+                        continue
+                    result=self._interval_record(group,'timed_out',error_type=failure['error_type'],
+                        error=failure['error'],attempts=attempts,clips=clips)
+                    break
+                if failure and (endpoint is None or failure['error_type'] in ('FileNotFoundError','PermissionError')):
+                    result=self._interval_record(group,'failed',error_type=failure['error_type'],
                         error=failure['error'],attempts=attempts,clips=clips)
                     break
             if result is None:
@@ -888,7 +901,8 @@ class FramewisePlan:
                 result.update(partial_output)
         except native_unit.NativeUnitCancelled:raise
         except Exception as error:
-            result=self._interval_record(group,'timed_out' if isinstance(error,TimeoutError) else 'failed',error_type=type(error).__name__,error=str(error))
+            result=self._interval_record(group,'timed_out' if isinstance(error,TimeoutError) else 'failed',
+                error_type=type(error).__name__,error=str(error),attempts=attempts)
         result.update(cache_identity=cache_identity,elapsed_seconds=sum(item['elapsed_seconds'] for item in attempts),
             interval_wall_seconds=monotonic()-tick,request_mode=request_mode,
             prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256)

@@ -73,7 +73,8 @@ def test_named_traces_never_flattened_and_prompt_does_not_inline_large_packet(tm
 
 
 @pytest.mark.parametrize('frame_platform',[None,'guest'])
-def test_shared_view_does_not_repeat_cli_and_keeps_normal_baseline_source(tmp_path, monkeypatch, frame_platform):
+@pytest.mark.parametrize('first_timeout',[False,True])
+def test_shared_view_does_not_repeat_cli_and_keeps_normal_baseline_source(tmp_path, monkeypatch, frame_platform, first_timeout):
     trace = tmp_path/'capture.ftrace'; trace.write_text('trace',encoding='utf8')
     executable = tmp_path/'agent.exe'; executable.write_bytes(b'agent')
     operations=[dict(operation_id=str(n),test_scene_name='case',atom_scene_operation='operation',app_name=str(n)) for n in range(2)]
@@ -85,15 +86,24 @@ def test_shared_view_does_not_repeat_cli_and_keeps_normal_baseline_source(tmp_pa
         scope=dict(operation_index=1,operation_start_us=100,operation_end_us=200)))+'\n',encoding='utf8')
     scopes=[dict(source_id=s['source_id'],side=s['side'],test_case_name='case',test_case_execution_id='shared',
         operation_name='operation',operation_index=1,start_us=100,end_us=200,time_domain='trace') for s in sources]
-    manifest=dict(config=dict(codrax=dict(semantic_version='test',executables=[dict(path=str(executable))]),prepared_local_tools=dict(scopes=scopes)),sources=sources)
+    programs=[dict(path=str(executable))]
+    if first_timeout:
+        alternate=tmp_path/'alternate.exe';alternate.write_bytes(b'agent')
+        programs.append(dict(path=str(alternate)))
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'slots'))
+    manifest=dict(config=dict(codrax=dict(semantic_version='test',executables=programs),prepared_local_tools=dict(scopes=scopes)),sources=sources)
     if frame_platform:
         manifest['config']['frame_platform']=frame_platform
-    exports=[];calls=[]
+    exports=[];calls=[];endpoints=[]
     def export(source,path,start,end,**kwargs):
         exports.append((source['source_id'],start,end));Path(path).write_text('events',encoding='utf8')
         return dict(start_ns=start,end_ns=end,complete=True)
     def invoke(endpoint,directory,packet,*args,**kwargs):
         time.sleep(.05);calls.append(packet)
+        endpoints.append(endpoint['path'])
+        if first_timeout and len(calls)==1:
+            (directory/'report.html').write_text('<p>partial</p>',encoding='utf8')
+            raise TimeoutError('first program made no progress')
         html=directory/'report.html';md=directory/'report.md'
         html.write_text('<p>finding</p>',encoding='utf8');md.write_text('finding',encoding='utf8')
         return dict(html_path=str(html),markdown_path=str(md),html_sha256=module.digest(html),markdown_sha256=module.digest(md))
@@ -102,7 +112,13 @@ def test_shared_view_does_not_repeat_cli_and_keeps_normal_baseline_source(tmp_pa
     owner=module.CodraxSummaryInvestigations(tmp_path,manifest,facts,operations,sources,lambda:False)
     with ThreadPoolExecutor(2) as pool:
         results=list(pool.map(lambda op:owner.investigate(op,'difference',lambda:None,30),('0','1')))
-    assert results[0] == results[1] and len(calls) == 1
+    expected_calls=2 if first_timeout else 1
+    assert results[0] == results[1] and results[0]['status']=='succeeded'
+    assert len(calls)==len(set(endpoints))==expected_calls
+    if first_timeout:
+        report=Path(results[0]['report']['html_path'])
+        assert report.parent.name=='timeout-retry'
+        assert (report.parent.parent/'report.html').read_text('utf8')=='<p>partial</p>'
     assert {t['side'] for t in calls[0]['traces']} == {'target','baseline'}
     metadata=calls[0].get('trace_source_metadata_path')
     if frame_platform=='guest':
@@ -124,7 +140,7 @@ def test_shared_view_does_not_repeat_cli_and_keeps_normal_baseline_source(tmp_pa
     # A new owner reuses only a byte-verified completed investigation.
     another=module.CodraxSummaryInvestigations(tmp_path,manifest,facts,operations,sources,lambda:False)
     another.investigate('0','difference',lambda:None,30)
-    assert len(calls)==1
+    assert len(calls)==expected_calls
     briefing=json.loads(Path(calls[0]['briefing_path']).read_text('utf8'))
     assert briefing['source_counts']==dict(target=1,baseline=1)
     index=[json.loads(line) for line in Path(calls[0]['facts_index_path']).read_text('utf8').splitlines()]

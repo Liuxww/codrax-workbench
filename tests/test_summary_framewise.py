@@ -269,19 +269,29 @@ def test_deadline_never_starts_a_process(tmp_path,monkeypatch):
     assert all(r['status']=='timed_out' for r in results)
 
 
-def test_call_timeout_does_not_retry_or_stop_other_intervals(tmp_path,monkeypatch):
+@pytest.mark.parametrize('alternate',[False,True])
+def test_call_timeout_only_retries_on_a_different_program(tmp_path,monkeypatch,alternate):
     _,_,owner=plan(tmp_path);calls=[]
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'slots'))
+    if alternate:
+        owner.endpoints=[*owner.endpoints,dict(id='alternate',path=str(tmp_path/'alternate.exe'),runtime_args=[])]
+    else:
+        owner.endpoints=[*owner.endpoints,dict(owner.endpoints[0],id='same-program-alias')]
     mock_exports(monkeypatch)
     def invoke(endpoint,directory,packet,*args,**kwargs):
-        identity=packet['frame'];calls.append(identity)
-        if identity=='f0':raise TimeoutError('Codrax exceeded scheduled call budget')
+        identity=packet['frame']
+        first=not any(frame==identity for frame,_ in calls)
+        calls.append((identity,endpoint['id']))
+        if identity=='f0' and first:raise TimeoutError('Codrax made no progress')
         md=directory/'report.md';html=directory/'report.html'
         md.write_text('# 回答\n\nOriginal '+identity,encoding='utf8');html.write_text('<p>ok</p>',encoding='utf8')
         return dict(markdown_path=str(md),html_path=str(html),markdown_sha256=module.digest(md),html_sha256=module.digest(html))
     monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
     results=owner.run(None,lambda:False)
-    assert [r['status'] for r in results]==['timed_out','succeeded','succeeded']
-    assert sorted(calls)==['f0','f1','f2']
+    assert [r['status'] for r in results]==['succeeded' if alternate else 'timed_out','succeeded','succeeded']
+    endpoints=[endpoint for identity,endpoint in calls if identity=='f0']
+    assert len(endpoints)==len(set(endpoints))==(2 if alternate else 1)
+    assert sorted(identity for identity,_ in calls if identity!='f0')==['f1','f2']
 
 
 def test_trace_preparation_precedes_admission_and_records_only_command_time(tmp_path,monkeypatch):
@@ -290,7 +300,8 @@ def test_trace_preparation_precedes_admission_and_records_only_command_time(tmp_
     _,_,owner=plan(tmp_path)
     worker=local()
     @contextmanager
-    def slot(endpoints,capacity,check):
+    def slot(endpoints,capacity,check,*,deep):
+        assert deep
         worker.admitted=True
         try:yield endpoints[0]
         finally:worker.admitted=False

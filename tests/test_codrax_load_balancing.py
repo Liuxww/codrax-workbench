@@ -126,3 +126,43 @@ def test_summary_shares_first_slot_with_foreground(tmp_path,monkeypatch):
         with endpoint_pool_slot([a],2,blocking=False) as foreground:
             assert foreground is a
             with endpoint_pool_slot([a,b],2,blocking=False) as extra:assert extra is b
+
+
+def test_deep_pool_prefers_lower_p95_and_penalizes_recent_timeout(tmp_path,monkeypatch):
+    from perfsage import codrax_capacity as capacity
+    a,b=programs(tmp_path)[:2]
+    now=100_000
+    monkeypatch.setattr(capacity.time,'time',lambda:now)
+    for endpoint,seconds in ((a,20),(b,2)):
+        path=tmp_path/(capacity.endpoint_key(endpoint)+'.deep-health.json')
+        capacity._record_outcome(path,'succeeded',seconds)
+    with endpoint_pool_slot([a,b],directory=tmp_path,deep=True) as chosen:
+        assert chosen==b
+    with pytest.raises(TimeoutError):
+        with endpoint_pool_slot([b],directory=tmp_path,deep=True):
+            raise TimeoutError
+    with endpoint_pool_slot([b,a],directory=tmp_path,deep=True) as chosen:
+        assert chosen==a
+
+
+def test_deep_timeout_circuit_skips_program_and_allows_recovery(tmp_path,monkeypatch):
+    from perfsage import codrax_capacity as capacity
+    a,b=programs(tmp_path)[:2]
+    now=100_000
+    monkeypatch.setattr(capacity.time,'time',lambda:now)
+    for _ in range(3):
+        with pytest.raises(TimeoutError):
+            with endpoint_pool_slot([a],directory=tmp_path,deep=True):
+                raise TimeoutError('no progress')
+    with pytest.raises(capacity.CodraxCircuitOpen):
+        with endpoint_pool_slot([a],directory=tmp_path,deep=True):
+            pytest.fail('circuit admitted another deep call')
+    with endpoint_pool_slot([a,b],directory=tmp_path,deep=True) as chosen:
+        assert chosen==b
+    with endpoint_pool_slot([a],2,directory=tmp_path,blocking=False) as chosen:
+        assert chosen==a
+    now+=capacity._TIMEOUT_COOLDOWN_SECONDS
+    with endpoint_pool_slot([a],directory=tmp_path,deep=True) as chosen:
+        assert chosen==a
+    with endpoint_pool_slot([a],directory=tmp_path,deep=True) as chosen:
+        assert chosen==a

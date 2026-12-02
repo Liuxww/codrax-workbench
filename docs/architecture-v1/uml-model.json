@@ -2813,8 +2813,8 @@
         "frame requests include saved evidence inline or in a full request file and pass through configured pipeline step limits; SYS export receipt aggregates escaped events",
         "selected version operations may widen to verified whole-operation windows and add compact native frame/event observations plus source-local startup evidence",
         "publish saved paired thread-state evidence with native statistics and attach compact timing observations before Codrax completes",
-        "least occupied live OS slots first; three per program with shared cross-process admission",
-        "no summary wall deadline; cancellation and ownership propagate; no-answer retry once; isolated failures and progressive downloadable report",
+        "one deep OS slot per executable; shared recent timeout rate, other failure rate and success P95 precede occupied slots; timeout cooldown excludes unhealthy executables",
+        "cancellation and existing investigation deadlines propagate; retry a timeout once on a different executable when time remains",
         "one original Codrax HTML/Markdown answer per target investigation; single-frame receipts restored without redispatch; version rollup preserves historical shared answers"
       ]
     },

@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic
 import json
+from subprocess import TimeoutExpired
 
 from perfsage import native_unit
 from perfsage.native_trace_text import export_window
@@ -392,8 +393,9 @@ class CodraxSummaryInvestigations:
         remaining = float('inf') if timeout is None or timeout==float('inf') else timeout-(monotonic()-started)
         if remaining <= 0: raise TimeoutError('Trace delivery exhausted operation investigation budget')
         failure = None
+        output_directory=directory
         try:
-            from perfsage.codrax_capacity import endpoint_pool_slot,SUMMARY_ENDPOINT_CONCURRENCY
+            from perfsage.codrax_capacity import endpoint_key,endpoint_pool_slot,SUMMARY_ENDPOINT_CONCURRENCY
             index=self.config['executables'].index(endpoint)
             endpoints=self.config['executables'][index:]+self.config['executables'][:index]
             deadline=monotonic()+remaining
@@ -401,14 +403,33 @@ class CodraxSummaryInvestigations:
                 check()
                 if monotonic()>=deadline:raise TimeoutError('deep endpoint capacity wait exceeded investigation deadline')
                 return False
-            with endpoint_pool_slot(endpoints,SUMMARY_ENDPOINT_CONCURRENCY,waiting_check) as endpoint:
-                report = invoke_report(endpoint, directory, packet, None if remaining==float('inf') else deadline-monotonic(), lambda: (check() or False),
-                                       argument_builder=_arguments, task_name='summary_trace_investigation',
-                                       preserve_original=True,endpoint_concurrency=SUMMARY_ENDPOINT_CONCURRENCY,endpoint_admitted=True)
+            for attempt in (1,2):
+                endpoint=None
+                try:
+                    with endpoint_pool_slot(endpoints,SUMMARY_ENDPOINT_CONCURRENCY,waiting_check,deep=True) as endpoint:
+                        report = invoke_report(endpoint, output_directory, packet,
+                            None if remaining==float('inf') else deadline-monotonic(),lambda: (check() or False),
+                            argument_builder=_arguments,task_name='summary_trace_investigation',
+                            preserve_original=True,endpoint_concurrency=SUMMARY_ENDPOINT_CONCURRENCY,endpoint_admitted=True)
+                    break
+                except (TimeoutError,TimeoutExpired):
+                    if attempt==2 or endpoint is None or monotonic()>=deadline:
+                        raise
+                    key=endpoint_key(endpoint)
+                    endpoints=[candidate for candidate in endpoints if endpoint_key(candidate)!=key]
+                    if not endpoints:
+                        raise
+                    output_directory=directory/'timeout-retry'
+                    output_directory.mkdir(exist_ok=True)
+                    if output := packet.get('frame_comparison_output_path'):
+                        output=Path(output)
+                        packet=dict(packet,frame_comparison_output_path=str(output.with_name(output.stem+'-timeout-retry.json')))
         except native_unit.NativeUnitCancelled: raise
         except Exception as error:
             check_cancelled(self.cancelled)
-            paths = {key: directory/name for key, name in (('html', 'report.html'), ('markdown', 'report.md'))}
+            if not (output_directory/'report.html').is_file() or not (output_directory/'report.html').stat().st_size:
+                output_directory=directory
+            paths = {key: output_directory/name for key, name in (('html', 'report.html'), ('markdown', 'report.md'))}
             if not paths['html'].is_file() or not paths['html'].stat().st_size:
                 result=dict(status='failed',investigation_id=identity,operation_ids=sorted(ids),comparison_scope=comparison_scope,
                     source_errors=errors,elapsed_seconds=round(monotonic()-started,3),**frame_receipt(),

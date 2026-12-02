@@ -1,7 +1,9 @@
 """Crash-safe cross-process endpoint slots for a workbench service."""
 from contextlib import contextmanager
 import hashlib
+import json
 import logging
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -11,6 +13,51 @@ from .codrax_runtime import ENDPOINT_CONCURRENCY
 
 
 SUMMARY_ENDPOINT_CONCURRENCY=1
+_HEALTH_WINDOW_SECONDS=6*3600
+_HEALTH_SAMPLE_LIMIT=32
+_TIMEOUT_COOLDOWN_SECONDS=15*60
+LOG=logging.getLogger(__name__)
+
+
+class CodraxCircuitOpen(RuntimeError):
+    """Every available deep executable is in its timeout cooldown."""
+
+
+def _recent_outcomes(path, now):
+    try:
+        rows=json.loads(path.read_bytes())
+        return [[stamp,outcome,elapsed] for stamp,outcome,elapsed in rows
+                if now-_HEALTH_WINDOW_SECONDS <= stamp <= now and outcome in ('succeeded','failed','timeout')
+                and type(elapsed) in (int,float) and elapsed>=0 and math.isfinite(elapsed)]
+    except FileNotFoundError:
+        return []
+    except (OSError,ValueError,TypeError,IndexError):
+        LOG.warning('stage=codrax_deep_health status=unreadable endpoint=%s',path.stem)
+        return []
+
+
+def _record_outcome(path, outcome, elapsed):
+    from .report_recovery import atomic_json
+    now=time.time()
+    rows=_recent_outcomes(path,now)
+    rows.append([now,outcome,elapsed])
+    try:
+        atomic_json(path,rows[-_HEALTH_SAMPLE_LIMIT:],ensure_ascii=False,allow_nan=False)
+    except OSError:
+        LOG.warning('stage=codrax_deep_health status=write_failed endpoint=%s',path.stem,exc_info=True)
+
+
+def _deep_health(rows, now):
+    if not rows:
+        return False,(0,0,0)
+    timeouts=sum(row[1]=='timeout' for row in rows)
+    failures=sum(row[1]=='failed' for row in rows)
+    durations=sorted(row[2] for row in rows if row[1]=='succeeded')
+    p95=durations[math.ceil(.95*len(durations))-1] if durations else 0
+    timeout_rate=timeouts/len(rows)
+    opened=(timeouts>=3 and timeout_rate>=.5 and rows[-1][1]=='timeout'
+            and now-rows[-1][0]<_TIMEOUT_COOLDOWN_SECONDS)
+    return opened,(timeout_rate,failures/len(rows),p95)
 
 
 def endpoint_pool_capacity(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY):
@@ -20,11 +67,14 @@ def endpoint_pool_capacity(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY):
 
 
 @contextmanager
-def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_check=None,*,directory=None,blocking=True):
+def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_check=None,*,directory=None,
+                       blocking=True,deep=False):
     """Reserve the least occupied program using live cross-process slot locks."""
     endpoints=tuple(endpoints)
     if not endpoints:raise ValueError('Codrax endpoint pool is empty')
     if type(capacity) is not int or capacity<1:raise ValueError('Codrax capacity must be a positive integer')
+    if deep and capacity!=SUMMARY_ENDPOINT_CONCURRENCY:
+        raise ValueError('Deep Codrax health requires the exclusive investigation slot')
     _check_cancel(cancel_check)
     root=directory or os.environ.get('PERFSAGE_CODRAX_CAPACITY_DIR')
     if not root:
@@ -52,13 +102,20 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                 if not blocking and not admitted:
                     yield None
                     return
-                loads=[];failure=invalid;paused=False
+                loads=[];failure=invalid;paused=False;open_count=0
+                now=time.time() if deep else None
                 for key,endpoint in entries:
                     _check_cancel(cancel_check)
                     try:
                         if endpoint_dispatch_paused(root,key):
                             paused=True
                             continue
+                        health=()
+                        if deep:
+                            opened,health=_deep_health(_recent_outcomes(root/(key+'.deep-health.json'),now),now)
+                            if opened:
+                                open_count+=1
+                                continue
                         free=0;occupied=0
                         # A caller with a lower limit still observes shared slots.
                         for index in range(max(capacity,ENDPOINT_CONCURRENCY)):
@@ -67,13 +124,18 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                                 if index<capacity:free+=1
                                 _release_slot(probe)
                             else:occupied+=1
-                        loads.append((occupied,free,key,endpoint))
+                        loads.append((occupied,free,key,endpoint,health))
                     except (OSError,ValueError,AttributeError) as error:
                         if failure is None:failure=error
+                if not loads and open_count:
+                    if not blocking:
+                        yield None
+                        return
+                    raise CodraxCircuitOpen('All available Codrax deep investigation endpoints are cooling down after timeouts')
                 if not loads and not paused and failure is not None:raise failure
                 # Stable ties retain the caller's order; foreground dispatch
                 # supplies its existing rotation without overriding load.
-                for occupied,free,key,endpoint in sorted(loads,key=lambda item:item[0]):
+                for occupied,free,key,endpoint,health in sorted(loads,key=lambda item:(*item[4],item[0])):
                     if not free:continue
                     _check_cancel(cancel_check)
                     for index in range(capacity):
@@ -82,6 +144,12 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                         if endpoint_dispatch_paused(root,key):
                             _release_slot(held);held=None
                             break
+                        if deep:
+                            now=time.time()
+                            opened,health=_deep_health(_recent_outcomes(root/(key+'.deep-health.json'),now),now)
+                            if opened:
+                                _release_slot(held);held=None
+                                break
                         chosen=endpoint
                         break
                     if held is not None:break
@@ -91,9 +159,26 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                     return
                 time.sleep(.1)
         _check_cancel(cancel_check)
-        logging.getLogger(__name__).info('stage=codrax_pool_admission endpoint=%s observed_occupied=%d capacity=%d',
-            chosen.get('id') or endpoint_key(chosen)[:12],occupied,capacity)
-        yield chosen
+        LOG.info('stage=codrax_pool_admission endpoint=%s observed_occupied=%d capacity=%d health=%s',
+                 chosen.get('id') or key[:12],occupied,capacity,health)
+        if not deep:
+            yield chosen
+        else:
+            from subprocess import TimeoutExpired
+            from .native_unit import NativeUnitCancelled
+            from .vnext.codrax_runner import CodraxCancelled
+            path=root/(key+'.deep-health.json')
+            started=time.monotonic()
+            try:
+                yield chosen
+            except (NativeUnitCancelled,CodraxCancelled):
+                raise
+            except Exception as error:
+                outcome='timeout' if isinstance(error,(TimeoutError,TimeoutExpired)) else 'failed'
+                _record_outcome(path,outcome,time.monotonic()-started)
+                raise
+            else:
+                _record_outcome(path,'succeeded',time.monotonic()-started)
     finally:
         if held is not None:_release_slot(held)
 
