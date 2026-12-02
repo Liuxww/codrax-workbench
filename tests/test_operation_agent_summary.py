@@ -185,6 +185,67 @@ def test_framewise_publication_preserves_operation_selection_without_deep_tasks(
             assert '同类根因增量' not in evidence['summary_html']
 
 
+@pytest.mark.parametrize('batched',[False,True])
+@pytest.mark.parametrize('selected',[False,True])
+def test_unselected_operations_keep_saved_coverage_without_behavior_queries(tmp_path,monkeypatch,batched,selected):
+    from types import SimpleNamespace
+    from perfsage.vnext import operation_radar
+
+    context,result=setup(tmp_path,[-1,2 if selected else -2],executables=0)
+    context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
+    for item in result['findings'].rows:
+        item['start_ns']+=1000
+        item['end_ns']+=1000
+    context.manifest['sources']=[
+        dict(source_id='source-'+side,side=side,test_case_name='Case',test_case_execution_id='A',
+             trace_start_ns=0,trace_end_ns=4000,status='observed')
+        for side in ('target','baseline')]
+    context.manifest['local_scopes']=[
+        dict(source_id='source-'+side,side=side,test_case_name='Case',test_case_execution_id='A',
+             application_name='App',operation_name=f'Op{i}',start_us=i+1,end_us=i+2,time_domain='trace')
+        for side in ('target','baseline') for i in range(2)]
+    calls=[]
+
+    def batch(sid,windows,check):
+        assert batched
+        for window in windows:
+            calls.append((sid,window['start_ns'],window['end_ns']))
+        return {window['id']:dict(schema='native-operation-trace-gap/1',reason='fixture')
+                for window in windows}
+
+    def trace_query(bounds,options):
+        if batched:
+            assert all((sid,*span) in options['behavior_receipts'] for sid,span in bounds.items())
+        else:
+            calls.extend((sid,*span) for sid,span in bounds.items())
+
+    def align(inputs,target,baseline,bounds,application,check,**options):
+        trace_query(bounds,options)
+
+    def collect(inputs,bounds,application,check,**options):
+        trace_query(bounds,options)
+        return []
+
+    sources=SimpleNamespace(shared_store=batched,query_pool=SimpleNamespace(map=map) if batched else None,
+                            operation_behavior_batch=batch)
+    monkeypatch.setattr(operation_radar,'align_operation_events',align)
+    monkeypatch.setattr(operation_radar,'collect_operation_captures',collect)
+    monkeypatch.setattr(ops,'model_settings',lambda *_:None)
+    output=ops._add_summaries(context,result,source_inputs=sources)
+    rows={row['atom_scene_operation']:row for row in output['overview']['operation_comparison']['rows']}
+    assert set(rows)=={'Op0','Op1'}
+    assert any(start==2000 and end==3000 for _,start,end in calls) is selected
+    assert bool(calls) is selected
+    assert all(start>=2000 for _,start,end in calls)
+    unselected=rows['Op0']
+    assert unselected['operation_statistics']['retained_statistics']
+    assert 'html' not in unselected['operation_statistics']
+    execution,=unselected['operation_evidence']['execution_flow']['executions']
+    assert execution['execution_id']=='A'
+    assert execution['duration_comparison']['target_ns']==1000
+    assert ('summary_html' in rows['Op1']['operation_evidence']) is selected
+
+
 def test_saved_facts_publication_resumes_deterministic_evidence(tmp_path,monkeypatch):
     from perfsage.vnext.run_publication import resume_frame_investigation
     from perfsage.vnext import run_publication

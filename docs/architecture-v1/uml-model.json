@@ -2835,7 +2835,7 @@
       "members": [
         "medium default; low: deterministic auxiliary statistics, no Agent and no version summary",
         "medium: existing selected-operation policy; high: every raw frame_count_delta > 0 operation; single version: every jank operation",
-        "version comparison first publication completes 1, 2, 6 from execution coverage and application behavior, including optional identity review; saved frame and root statistics remain auxiliary",
+        "version comparison first publication projects saved statistics and execution coverage for all operations; batch application behavior and startup queries, optional identity review, and full summary rendering are limited to selected operations",
         "complete operation workflows bounded by selected count and unique configured program slots (three each); native first roots, counts and raw-delta overview order/colors unchanged",
         "reuse saved facts; selected operations use catalogue-only scans on streamed clips rather than constructing extra full Trace facts",
         "first publication projects native startup counts: AOSP/guest bindApplication and Harmony process birth plus application lifecycle evidence",
