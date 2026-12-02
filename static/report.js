@@ -1605,6 +1605,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       ['first_draw_marker','同一帧的明确首绘点位'],
       ['activity_resume_first_frame','同一应用线程 ActivityResume 完成后的第一帧'],
       ['ability_background','同一 Ability 已切换到后台'], ['window_hidden','同一窗口已变为不可见'],
+      ['activities_stopped','从进程启动跟踪的 Activity 均已停止'],
       ['dropped_surface_frame','已关联图层的实际 FrameTimeline 记录明确标记丢弃'],
       ['dropped_buffer_generation','帧提交的 Buffer 在同一队列提交代次被明确丢弃'],
       ['no_render_submission','同帧渲染任务已结束，至下一应用帧前未观察到应用提交新内容'],

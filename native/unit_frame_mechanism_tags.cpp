@@ -169,6 +169,35 @@ const FrameLink* application_frame(const ScopeDescriptor& scope) {
 }
 
 using Visibility = std::vector<std::pair<I,bool>>;
+struct AndroidActivityState {
+    Visibility hidden;
+    std::map<std::string,int> started;
+    bool observed_bind=false;
+    bool awaiting_start=false;
+
+    void observe(std::string_view name,I time) {
+        if(name=="bindApplication") {
+            started.clear();
+            observed_bind=true;
+            awaiting_start=false;
+        } else if(name=="activityStart"||name=="ActivityStart") {
+            if(awaiting_start)observed_bind=false;
+            awaiting_start=true;
+        } else if(name.substr(0,13)=="performStart:") {
+            if(name.size()==13)observed_bind=false;
+            ++started[std::string(name.substr(13))];
+            awaiting_start=false;
+        } else if(name.substr(0,12)=="performStop:") {
+            auto activity=started.find(std::string(name.substr(12)));
+            if(activity==started.end())observed_bind=false;
+            else if(--activity->second==0)started.erase(activity);
+            hidden.emplace_back(time,observed_bind&&!awaiting_start&&started.empty());
+            return;
+        } else if(started.empty()||awaiting_start)observed_bind=false;
+        hidden.emplace_back(time,false);
+    }
+};
+
 bool hidden_during(const Visibility& states,Span frame,I lifetime_start) {
     const auto next=std::upper_bound(states.begin(),states.end(),frame.first,
         [](I stamp,const auto& event){return stamp<event.first;});
@@ -283,6 +312,27 @@ Value frame_context_evidence(const ScopePlan& plan,const SourceSet& sources,cons
             for(auto& span:spans)span.second=end=std::max(end,span.second);
         }
         std::map<I,std::map<std::string,Visibility>> visibility;
+        // Catalogue pass: callbacks include processes with no jank observation.
+        std::map<I,AndroidActivityState> activity_states;
+        std::map<I,I> resumed_process;
+        std::vector<std::tuple<I,I,std::string>> activity_events;
+        if(const auto* callbacks=store.metadata_family("android_activity_callbacks")) {
+            for(const auto& callback:rows(*callbacks)) {
+                const I tid=member(callback,"emitter_tid").integer(-1);
+                if(tid<=0||process_of(store,tid)!=tid)continue;
+                const auto name=member(callback,"name").text();
+                const I start=member(callback,"start_ns").integer();
+                const I end=member(callback,"end_ns").integer();
+                if(name=="activityResume"||name=="ActivityResume") {
+                    auto [owner,inserted]=resumed_process.emplace(end,tid);
+                    if(!inserted&&owner->second!=tid)owner->second=-1;
+                }
+                activity_events.emplace_back(name.rfind("performStop:",0)==0?end:start,tid,name);
+            }
+            std::stable_sort(activity_events.begin(),activity_events.end(),
+                [](const auto& a,const auto& b){return std::get<0>(a)<std::get<0>(b);});
+            for(const auto& [time,pid,name]:activity_events)activity_states[pid].observe(name,time);
+        }
         const auto* points=store.metadata_family("frame_context_points");
         for(const auto& point:points?rows(*points):rows(Value())) {
             if((seen++&4095u)==0)poll(control);
@@ -407,6 +457,21 @@ Value frame_context_evidence(const ScopePlan& plan,const SourceSet& sources,cons
                     if(resume!=first_after_resume.end()&&resume->second>=lifetime_start)
                         result.try_emplace(id,Value::object()).first->second["first"]=
                             Object{{"id","first_frame"},{"evidence","activity_resume_first_frame"}};
+                    const auto state=activity_states.find(pid);
+                    if(pid==tid&&state!=activity_states.end()&&hidden_during(state->second.hidden,bounds,lifetime_start)) {
+                        Object tag{{"id","background_frame"},{"evidence","activities_stopped"},
+                                   {"duration_ns",bounds.second-bounds.first}};
+                        const auto next=resumed_process.upper_bound(bounds.first);
+                        if(next!=resumed_process.begin()) {
+                            const auto [stamp,other]=*std::prev(next);
+                            if(other>0&&other!=pid&&stamp>=lifetime_start&&
+                               (next==resumed_process.end()||next->first>=bounds.second)) {
+                                tag["resumed_process_id"]=other;
+                                tag["resume_end_ns"]=stamp;
+                            }
+                        }
+                        result.try_emplace(id,Value::object()).first->second["background"]=std::move(tag);
+                    }
                     if(windows.empty())continue;
                     const auto work=std::lower_bound(window_work.begin(),window_work.end(),bounds.first,
                         [](const auto& entry,I stamp){return entry.first<stamp;});
@@ -420,6 +485,17 @@ Value frame_context_evidence(const ScopePlan& plan,const SourceSet& sources,cons
                         result.try_emplace(id,Value::object()).first->second["background"]=
                             Object{{"id","background_frame"},{"evidence","window_hidden"},
                             {"duration_ns",bounds.second-bounds.first}};
+                    else if(window!=windows.end()) {
+                        const auto first=std::lower_bound(window->second.begin(),window->second.end(),
+                            std::make_pair(bounds.first,false));
+                        const bool prior_visible=first!=window->second.begin()&&std::prev(first)->first>=lifetime_start&&
+                            !std::prev(first)->second;
+                        const auto last_state=std::lower_bound(first,window->second.end(),std::make_pair(bounds.second,false));
+                        if(prior_visible||std::any_of(first,last_state,[](const auto& event){return !event.second;})) {
+                            const auto entry=result.find(id);
+                            if(entry!=result.end())std::get<Object>(entry->second.data).erase("background");
+                        }
+                    }
                 }
             }
         }

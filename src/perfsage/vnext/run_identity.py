@@ -40,7 +40,7 @@ def _analysis_fingerprint(manifest,backend):
             completed_batch_reports='frame-card-checkpoint/1',
             frame_card_projection='native-final-frame-card/1',
             special_frame_tags='android-guest-frame-mechanisms/2',
-            frame_context_tags='application-window-drop-hidumper-activity/5-source-submission',
+            frame_context_tags='application-window-drop-hidumper-activity/6-source-submission-lifecycle',
             root_cause_semantics='reviewed-marker-display-and-exact-stage-merge/1',
             cross_frame_explanations='no-phase-reference-layout-recurrence-or-rare-work/1',
             gc_wait_explanations='observed-wait-exclusive-runtime/2',

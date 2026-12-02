@@ -1905,6 +1905,7 @@
       "kind": "cpp",
       "implementation": "native/unit_frame_mechanism_tags.cpp",
       "members": [
+        "Collect source-wide Activity callbacks during the native catalogue scan and attach corroborating resume evidence to confirmed background frames",
         "UnitQueryPort owns one lazy index per source",
         "query frame participants, process-owned JIT, existing wakeup and blocker evidence",
         "find the preceding accessibility Binder reply using a sorted timestamp axis",

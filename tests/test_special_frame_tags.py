@@ -104,9 +104,27 @@ def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed
         span(-20, -10, 100, 'activityResume')
     if scenario == 'activity_resume_other_thread':
         span(-0.5, -0.25, 101, 'ActivityResume')
+    if scenario.startswith('lifecycle_'):
+        if scenario == 'lifecycle_foreign':
+            span(-450, -449, 200, 'activityResume')
+        if scenario != 'lifecycle_unknown':
+            span(-550, -549, 100, 'bindApplication')
+        span(-520, -519, 100, 'performStart:example.Page')
+        if scenario == 'lifecycle_switch':
+            span(-490, -489, 100, 'performStart:example.Second')
+        span(-480, -479, 100, 'performStop:example.Page')
+    if scenario.startswith('foreign_'):
+        span(-550, -549, 200, 'ActivityResume')
+        if scenario == 'foreign_visible':
+            emit(-400, 100, 'print: I|100|VRI[Target] visibilityChanged oldVisibility=false newVisibility=true')
+            span(50, 55, 100, 'draw-VRI[Target]')
+        if scenario == 'foreign_switch_inside':
+            span(40, 45, 100, 'activityResume')
     if scenario == 'activity_resume_outside_window':
         span(-360, -350, 100, 'ActivityResume')
     if radar:
+        if platform == 'guest' and scenario in ('activity_resume', 'activity_resume_normal_first', 'background_guest_pid'):
+            span(98, 105, 102, 'DrawFrames 42')
         span(96, 97, 100, 'H:JANK_FRAME_UNFILTERED: skipppedFrameTime=130(ms), filterType=0' if platform == 'harmony'
              else 'jank_event_sync: jank_frames=8')
     if scenario == 'not_first_draw':
@@ -194,6 +212,24 @@ def test_frame_tags_are_independent_of_root_thresholds(tmp_path, platform):
     assert tags(frame) == dict(accessibility_wakeup='frame_interface', shader_compile='frame_shader',
                                jit_compile='process_overlap', gc_activity='frame_gc')
     assert all(row['root_cause_id'] not in tags(frame) for row in frame['native_frame_explanations'])
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+@pytest.mark.parametrize('scenario,expected', [
+    ('foreign_resume', {}),
+    ('foreign_visible', {}),
+    ('foreign_switch_inside', {}),
+    ('lifecycle_stopped', {'background_frame': 'activities_stopped'}),
+    ('lifecycle_foreign', {'background_frame': 'activities_stopped'}),
+    ('lifecycle_unknown', {}),
+    ('lifecycle_switch', {}),
+])
+def test_catalogue_activity_coverage(tmp_path, platform, scenario, expected):
+    frame = tagged_frame(tmp_path, platform, scenario, windowed=True)
+    assert tags(frame) == expected
+    if scenario == 'lifecycle_foreign':
+        tag, = frame['special_frame_tags']
+        assert (tag['resumed_process_id'], tag['resume_end_ns']) == (200, 551 * MS)
 
 
 def tags(frame):

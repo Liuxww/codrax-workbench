@@ -668,6 +668,16 @@ void Builder::event(Event& e){
             auto& node=spans[tid][index];
             if(t<node.start)throw std::runtime_error("marker_clock_regression");
             node.end=t;node.end_line=l;node.closed=true;
+            // Keep rare app lifecycle callbacks even when the owning process has no frame window.
+            const std::string_view name=node.name;
+            if(name=="activityResume"||name=="ActivityResume"||name=="bindApplication"||
+               name=="activityStart"||name=="ActivityStart"||
+               name.substr(0,13)=="performStart:"||name.substr(0,12)=="performStop:") {
+                auto& callbacks=store.metadata["android_activity_callbacks"];
+                if(callbacks.null())callbacks=Value::array();
+                callbacks.push(Object{
+                    {"name",node.name},{"start_ns",node.start},{"end_ns",t},{"emitter_tid",tid}});
+            }
             if(!retains(node.start,node.end))spans[tid].resize(index);
         }else if(action=='S'||action=='F'){
             if(count!=4||!parse_integer(parts[1],pid)||pid<0||parts[2].empty()||parts[3].empty())
