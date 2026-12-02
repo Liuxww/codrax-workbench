@@ -1,17 +1,20 @@
 """Bounded native text export; Python owns cancellation and atomic publication."""
 import ctypes
+from collections import OrderedDict
 from contextlib import nullcontext
 import logging
 import os
 from pathlib import Path
 import tempfile
-from threading import Event,Thread
+from threading import Event,Lock,Thread
 from time import perf_counter
 
 from .native_unit import available_library,NativeUnitCancelled,NativeUnitUnavailable
 from .stage_cache_vnext import _native_path
 
 LOG=logging.getLogger(__name__)
+_ORDER_PROOFS=OrderedDict()
+_ORDER_LOCK=Lock()
 
 
 class TraceWindowEmpty(ValueError):
@@ -20,9 +23,10 @@ class TraceWindowEmpty(ValueError):
 
 def export_frame_window(source, output, start_ns, end_ns, *, cancelled=lambda: False, native_export=None,compute_admission=None):
     """Export the shared 200 ms context on either side of a saved frame."""
-    return export_window(source, output, max(0, start_ns - 200_000_000),
-                         min(2**63 - 1, end_ns + 200_000_000), cancelled=cancelled,
-                         native_export=native_export,compute_admission=compute_admission)
+    result,=_export(source,[(output,max(0,start_ns-200_000_000),min(2**63-1,end_ns+200_000_000))],
+                    cancelled,512*1024*1024,compute_admission,native_export,verify_order=True)
+    if isinstance(result,Exception):raise result
+    return result
 
 
 def export_window(source,output,start_ns,end_ns,*,cancelled=lambda:False,max_output_bytes=512*1024*1024,
@@ -44,7 +48,7 @@ def export_windows(source,windows,*,cancelled=lambda:False,max_output_bytes=512*
     return _export(source,windows,cancelled,max_output_bytes,compute_admission,None)
 
 
-def _export(source,windows,cancelled,max_output_bytes,compute_admission,native_export):
+def _export(source,windows,cancelled,max_output_bytes,compute_admission,native_export,*,verify_order=False):
     path=Path(source['path']);resolved=path.resolve()
     targets=[Path(output) for output,_,_ in windows]
     target_identities={target.resolve() for target in targets}
@@ -59,17 +63,24 @@ def _export(source,windows,cancelled,max_output_bytes,compute_admission,native_e
     if not hasattr(library,prefix+'_text_export_abi'):raise NativeUnitUnavailable('rebuild native library: '+prefix+'_text_export_abi is missing')
     abi=getattr(library,prefix+'_text_export_abi');abi.argtypes=();abi.restype=ctypes.c_int
     if abi()!=1:raise NativeUnitUnavailable('native Trace text export ABI mismatch')
-    name=prefix+'_export_text_batch' if batch else prefix+'_export_text'
+    windowed=verify_order and native_export is None and family=='ftrace' and hasattr(library,'perfsage_ftrace_export_text_windowed')
+    name=prefix+('_export_text_windowed' if windowed else '_export_text_batch' if batch else '_export_text')
     if not hasattr(library,name):raise NativeUnitUnavailable('rebuild native library: '+name+' is missing')
     call=getattr(library,name)
     call.argtypes=(ctypes.c_char_p,ctypes.POINTER(ctypes.c_char_p) if batch else ctypes.c_char_p,
         ctypes.POINTER(ctypes.c_int64),ctypes.c_size_t,
         ctypes.c_uint64,ctypes.c_uint64,ctypes.c_uint64,ctypes.c_uint64,
         ctypes.POINTER(ctypes.c_uint32),ctypes.POINTER(ctypes.c_uint64))+(
-        (ctypes.POINTER(ctypes.c_int),) if batch else ())
+        (ctypes.POINTER(ctypes.c_int),) if batch else (ctypes.POINTER(ctypes.c_uint64),) if windowed else ())
     call.restype=ctypes.c_int
     error=getattr(library,prefix+'_text_export_error');error.argtypes=();error.restype=ctypes.c_char_p
-    before=path.stat();identity=(before.st_size,before.st_mtime_ns,before.st_ino)
+    before=path.stat()
+    identity=(before.st_size,before.st_mtime_ns,before.st_ctime_ns,before.st_ino,before.st_dev)
+    proof_key=(resolved,identity)
+    with _ORDER_LOCK:
+        ordered=windowed and proof_key in _ORDER_PROOFS
+        if ordered:_ORDER_PROOFS.move_to_end(proof_key)
+    order=(ctypes.c_uint64*3)(int(ordered))
     scratch=[]
     receipts=[None]*count
     flag=ctypes.c_uint32();stop=Event();errors=[]
@@ -105,15 +116,24 @@ def _export(source,windows,cancelled,max_output_bytes,compute_admission,native_e
             started=perf_counter()
             code=export_call(source_argument,destinations,ranges,count,max(1,before.st_size),
                 20_000_000,1024*1024,0 if max_output_bytes is None else max_output_bytes,ctypes.byref(flag),stats,
-                *((statuses,) if batch else ()))
+                *((statuses,) if batch else (order,) if windowed else ()))
         if errors:raise errors[0]
         if code==5:raise NativeUnitCancelled('startup Trace export cancelled')
         if code:raise RuntimeError('startup Trace export failed (code %d): %s'%(code,(error() or b'').decode('utf-8','replace')))
         after=path.stat()
-        if identity!=(after.st_size,after.st_mtime_ns,after.st_ino):raise ValueError('Trace changed during startup export')
+        if identity!=(after.st_size,after.st_mtime_ns,after.st_ctime_ns,after.st_ino,after.st_dev):
+            raise ValueError('Trace changed during startup export')
+        if windowed and order[0] and not ordered:
+            with _ORDER_LOCK:
+                _ORDER_PROOFS[proof_key]=None
+                if len(_ORDER_PROOFS)>256:_ORDER_PROOFS.popitem(last=False)
         if batch:
             LOG.info('stage=trace_export_batch format=%s windows=%d source_passes=1 scanned_records=%d elapsed_s=%.6f',
                 family,count,stats[0],perf_counter()-started)
+        elif windowed:
+            LOG.info('stage=trace_export format=ftrace mode=%s order_proven=%s scanned_records=%d source_bytes_examined=%d locate_s=%.6f elapsed_s=%.6f',
+                'timestamp_seek' if ordered else 'full_scan',bool(order[0]),stats[0],
+                order[1] if ordered else before.st_size,order[2]/1e6,perf_counter()-started)
         else:
             LOG.debug('stage=trace_export format=%s source_passes=1 scanned_records=%d elapsed_s=%.6f',
                 family,stats[0],perf_counter()-started)

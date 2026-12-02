@@ -4,6 +4,7 @@
 // reconstructed by the auditable Python reference state machine instead.
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -1145,12 +1146,15 @@ template<typename NextLine>
 static int export_ftrace_lines(const char* source,const char* const* destinations,
         const std::int64_t* windows,std::size_t count,std::size_t output_count,
         std::uint64_t max_input,std::uint64_t max_events,std::uint64_t max_line,std::uint64_t max_output,
-        const std::uint32_t* cancelled,std::uint64_t* stats,int* statuses,NextLine next_line) {
+        const std::uint32_t* cancelled,std::uint64_t* stats,int* statuses,NextLine next_line,
+        std::uint64_t* order_proven=nullptr) {
     if(!stats||!max_input||!max_events||!max_line)throw std::invalid_argument("invalid ftrace text export request");
     perfsage::TraceExportOutputs outputs(source,destinations,windows,count,output_count,max_output);
     std::string_view line;
     bool header=true;
     std::uint64_t scanned=0,unknown=0;
+    std::int64_t last_stamp=-1;
+    bool sorted=true;
     std::vector<std::size_t> last_selected;
     const perfsage::unit::SummaryTextRow* saved=nullptr;
     while(next_line(line,saved)) {
@@ -1161,9 +1165,14 @@ static int export_ftrace_lines(const char* source,const char* const* destination
         PerfSageTraceLine row{};
         const bool event=saved?saved->event!=0:parse_header(line.data(),0,line.size(),row,false);
         if(event) {
+            const auto stamp=saved?saved->timestamp_ns:row.timestamp_ns;
+            if(order_proven) {
+                sorted=sorted&&last_stamp<=stamp;
+                last_stamp=stamp;
+            }
             header=false;
             last_selected.clear();
-            outputs.selected(saved?saved->timestamp_ns:row.timestamp_ns,[&](std::size_t index) {
+            outputs.selected(stamp,[&](std::size_t index) {
                 auto& output=outputs.rows[index];
                 if(++output.stats[1]>max_events){output.fail(3,"selected event budget exceeded");return;}
                 if(outputs.write(index,line,true)) {
@@ -1185,13 +1194,15 @@ static int export_ftrace_lines(const char* source,const char* const* destination
         if(!statuses&&outputs.rows.front().status)break;
     }
     for(auto& output:outputs.rows)output.stats[3]=unknown;
-    return outputs.finish(scanned,stats,statuses,ftrace_export_error);
+    const auto result=outputs.finish(scanned,stats,statuses,ftrace_export_error);
+    if(order_proven)*order_proven=!result&&sorted&&!unknown&&last_stamp>=0;
+    return result;
 }
 
 static int export_ftrace_file(const char* source,const char* const* destinations,
         const std::int64_t* windows,std::size_t count,std::size_t output_count,
         std::uint64_t max_input,std::uint64_t max_events,std::uint64_t max_line,std::uint64_t max_output,
-        const std::uint32_t* cancelled,std::uint64_t* stats,int* statuses) noexcept {
+        const std::uint32_t* cancelled,std::uint64_t* stats,int* statuses,std::uint64_t* order_proven=nullptr) noexcept {
     ftrace_export_error.clear();
     try {
         if(!source)throw std::invalid_argument("invalid ftrace text export request");
@@ -1204,12 +1215,72 @@ static int export_ftrace_file(const char* source,const char* const* destinations
             cancelled,stats,statuses,[&](std::string_view& line,const perfsage::unit::SummaryTextRow*&){
                 if(!std::getline(input,buffer))return false;
                 line=buffer;return true;
-            });
+            },order_proven);
         if(!code&&input.bad()){ftrace_export_error="ftrace input read failed";return 6;}
         return code;
     } catch(const std::bad_alloc&) {ftrace_export_error="allocation failed";return 4;}
       catch(const std::exception& error) {ftrace_export_error=error.what();return 2;}
       catch(...) {ftrace_export_error="unknown ftrace export error";return 2;}
+}
+
+// The caller supplies an order proof from a successful full export of the
+// same file identity. Only touch the header, probes and the selected interval.
+EXPORT int perfsage_ftrace_export_text_windowed(const char* source,const char* destination,
+        const std::int64_t* windows,std::size_t count,std::uint64_t max_input,
+        std::uint64_t max_events,std::uint64_t max_line,std::uint64_t max_output,
+        const std::uint32_t* cancelled,std::uint64_t* stats,std::uint64_t* order) noexcept {
+    if(!order||!windows||count!=1)return 1;
+    if(!order[0])return export_ftrace_file(source,&destination,windows,count,1,max_input,max_events,max_line,
+        max_output,cancelled,stats,nullptr,order);
+    ftrace_export_error.clear();
+    try {
+        const perfsage::MappedInput mapped(source,max_input);
+        const auto* current=reinterpret_cast<const char*>(mapped.data);
+        const auto* end=current+mapped.size;
+        bool header=true,done=false;
+        const auto read_line=[&](const char*& cursor) {
+            const auto* newline=static_cast<const char*>(std::memchr(cursor,'\n',std::size_t(end-cursor)));
+            const auto* stop=newline?newline:end;
+            const std::string_view line(cursor,std::size_t(stop-cursor));
+            cursor=newline?stop+1:stop;
+            order[1]+=line.size()+(newline!=nullptr);
+            return line;
+        };
+        return export_ftrace_lines(source,&destination,windows,count,1,max_input,max_events,max_line,max_output,
+            cancelled,stats,nullptr,[&](std::string_view& line,const perfsage::unit::SummaryTextRow*&) {
+                if(current==end||done)return false;
+                line=read_line(current);
+                PerfSageTraceLine row{};
+                if(!parse_header(line.data(),0,line.size(),row,false))return true;
+                if(!header)return row.timestamp_ns<windows[1];
+                header=false;
+                done=row.timestamp_ns>=windows[1];
+                if(row.timestamp_ns>=windows[0])return true;
+                const auto started=std::chrono::steady_clock::now();
+                const auto* low=current;
+                const auto* high=end;
+                while(high-low>128*1024&&!(cancelled&&*cancelled)) {
+                    const auto* probe=low+(high-low)/2;
+                    read_line(probe); // Start at the next physical line.
+                    bool narrowed=false;
+                    while(probe<high&&!(cancelled&&*cancelled)) {
+                        const auto* offset=probe;
+                        const auto candidate=read_line(probe);
+                        if(!parse_header(candidate.data(),0,candidate.size(),row,false))continue;
+                        if(row.timestamp_ns<windows[0])low=probe;
+                        else high=offset;
+                        narrowed=true;
+                        break;
+                    }
+                    if(!narrowed)break;
+                }
+                current=low;
+                order[2]=std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now()-started).count();
+                return true;
+            });
+    } catch(const std::exception& error) {ftrace_export_error=error.what();return 2;}
+      catch(...) {ftrace_export_error="unknown ftrace window export error";return 2;}
 }
 
 EXPORT int perfsage_ftrace_export_text(const char* source,const char* destination,
