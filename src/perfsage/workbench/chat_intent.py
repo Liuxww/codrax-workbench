@@ -12,11 +12,12 @@ from jsonschema import Draft202012Validator, ValidationError
 from .contracts import WorkbenchError
 
 LOG = logging.getLogger(__name__)
-INTENTS = ('operation', 'report', 'performance', 'saved_trace', 'mcp', 'conversation', 'clarify')
+INTENTS = ('operation', 'report', 'performance', 'saved_trace', 'select_frame', 'verify_mechanism', 'mcp', 'conversation', 'clarify')
 SCHEMA = dict(type='object', additionalProperties=False,
     required=['intent', 'focus', 'target_job_id', 'clarification', 'create_analysis', 'application_name'], properties=dict(
         intent=dict(type='string', enum=list(INTENTS)),
         focus=dict(type='string', maxLength=4096),
+        mechanism_check=dict(type='string', enum=['lock_wait','general']),
         target_job_id=dict(anyOf=[dict(type='null'), dict(type='string', pattern=r'^job-[a-f0-9]{32}$')]),
         clarification=dict(type='string', maxLength=240), create_analysis=dict(type='boolean'),
         application_name=dict(anyOf=[dict(type='null'),dict(type='string',minLength=1,maxLength=128)])))
@@ -28,6 +29,11 @@ operation：创建/提交已有类型的分析任务、导入、任务管理、�
 report：解释已发布报告的结果、根因判定依据、证据来源、优化建议或文字含义；只读保存事实。
 performance：用户要调查原始 Trace 中应用的性能问题，且不是创建已有类型的分析任务。
 saved_trace：用户要重新核验已保存帧/根因的实际因果，继续查原始 Trace，而不只是解释报告怎么判定。
+select_frame：用户要求在某份已有报告中按自己的标准或所选个人 Skill 比较候选、选出帧并进一步调查。用户说“按这个 Skill 查”时结合 selected_skill 判断。若只要解释报告或禁止深入，则选 report；继续调查上一轮已确定的具体帧选 saved_trace。
+verify_mechanism：用户给出性能机制或假设，要在所选报告中抽一帧核实它是否实际发生，未指定具体帧。即使用户只描述原理并问这里是否存在，也选本意图。抽查允许从候选中探索取样。用户要求预分析先命中某个条件才准调查、指定排序标准、或要求全范围比较时用 select_frame。只问原理本身用 conversation；要求只看报告、只选帧、不要深查时用 report。
+verify_mechanism 同时填写 mechanism_check。若用户要核实帧关键线程是否争用锁、持锁方或锁是否拖慢该帧，用 lock_wait；若还要求核查其他独立机制，用 general。其他意图省略此字段。否定深查或引用别人提出的机制不授权取证。
+lock_wait 提供本帧的锁事件、持锁身份及实测阻塞。核对特定锁对象、用户指名的持锁者、量化阈值、跨帧比例或与候选解释做对照等额外断言，用 general 或相应比较意图，保留原断言。
+若选样必须满足特定操作阶段、指定线程名称、排除条件或跨侧比较等语义约束，用 select_frame 按条件选样；仅描述 UI 或渲染线程如何工作属于机制原理。已有应用名、对比侧、明确 TID 和绝对时间窗可作为抽查范围。
 mcp：用户本轮明确要求使用所配置的 MCP 做原始 Trace 取证。
 codrax agent 与 MCP 是不同的能力，禁止互换。明确指定 codrax agent 核验已有帧/结论时选 saved_trace；
 指定 codrax agent 调查新的应用性能问题时选 performance。只有实际指定 MCP/perf MCP 才选 mcp。
@@ -64,6 +70,7 @@ class Decision:
     clarification: str = ''
     create_analysis: bool = False
     application_name: str = None
+    mechanism_check: str = None
 
 
 def packet(message, history, context):
@@ -82,6 +89,8 @@ def packet(message, history, context):
     value = dict(message=message, history=[dict(row, content=row['content'][-1500:])
                  for row in public_history(history)[-6:]], selected_job_id=selected,
                  allowed_job_ids=sorted(allowed), jobs=jobs, attachments=attachments, schema=SCHEMA)
+    if context.get('selected_skill'):
+        value['selected_skill']=context['selected_skill']
     require_public(value)
     return value
 
@@ -112,7 +121,10 @@ def validate(value, request):
         from .performance_inquiry import scope
         try:scope(focus,application)
         except ValueError as error:raise ValueError('literal_scope_conflict') from error
-    return Decision(intent, focus, target, value['clarification'], value['create_analysis'], application)
+    if intent=='verify_mechanism' and 'mechanism_check' not in value:
+        raise ValueError('missing mechanism check')
+    return Decision(intent, focus, target, value['clarification'], value['create_analysis'], application,
+                    value.get('mechanism_check') if intent=='verify_mechanism' else None)
 
 
 async def classify(model, message, history, context):

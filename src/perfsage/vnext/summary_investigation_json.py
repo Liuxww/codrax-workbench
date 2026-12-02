@@ -220,9 +220,12 @@ def rank_investigations(frames, *, compare):
     for identity, frame_record in by_interval.items():
         receipt = frame_record['investigation_json']
         if compare:
-            for fact in receipt['comparisons']:
+            workbench = receipt.get('workbench_frame')
+            facts = _workbench_comparisons(workbench) if workbench else receipt['comparisons']
+            for fact in facts:
                 baseline, current = fact['baseline'], fact['current']
-                basis = frame_record.get('context_basis')
+                basis = ('paired_frame' if workbench['comparison_status'] == 'attribution_allowed' else
+                         'operation_reference') if workbench else frame_record.get('context_basis')
                 key = (fact['metric'], current['caliber'], baseline['coverage'], current['coverage'],
                        (fact['delta'] > 0) - (fact['delta'] < 0), basis)
                 group = grouped.setdefault(key, dict(samples=set(), example=fact, context_basis=basis))
@@ -255,6 +258,23 @@ def rank_investigations(frames, *, compare):
     return sorted(ranked, key=lambda row: _ranking_key(row, compare))
 
 
+def _workbench_comparisons(workbench):
+    if workbench['comparison_status'] not in ('attribution_allowed', 'descriptive'):
+        return
+    windows = workbench['windows']
+    selection = workbench['selection']
+    for name, delta in (workbench.get('deltas') or {}).items():
+        target = selection['target']
+        baseline = selection['baseline']
+        yield dict(metric=name, delta=delta['delta_ns'], baseline_reason=delta.get('baseline_reason'),
+            current=dict(windows.get('paired_target') or windows['target'], source_id=target['source_id'],
+                value=delta['target_ns'], caliber=delta['caliber'], coverage='complete',
+                thread_id=target['frame']['tid']),
+            baseline=dict(windows['baseline'], source_id=baseline['source_id'],
+                value=delta['baseline_ns'], caliber=delta['caliber'], coverage=delta['baseline_status'],
+                thread_id=baseline['frame']['tid']))
+
+
 def _ranking_key(row, compare):
     value = row['example']
     if compare:
@@ -280,7 +300,9 @@ def refresh_investigation_html(evidence, field, batches, settings, check, *, com
             baseline, current = value['baseline'], value['current']
             scope = ('共同阶段' if row.get('context_basis') in ('comparable_stage', 'paired_key_events')
                      else '已匹配帧调查区间' if row.get('context_basis') == 'paired_frame' else '双侧样本参考')
-            text = (f"{scope}内的 {value['metric']}，目标 {current['value']/1e6:.3f} ms，基线 {baseline['value']/1e6:.3f} ms，"
+            baseline_qualifier = ('（缺测按零计，' + (value.get('baseline_reason') or '未提供原因') + '）'
+                if baseline['coverage'] == 'assumed_zero' else '（实测零）' if baseline['coverage'] == 'measured_zero' else '')
+            text = (f"{scope}内的 {value['metric']}，目标 {current['value']/1e6:.3f} ms，基线 {baseline['value']/1e6:.3f} ms{baseline_qualifier}，"
                     f"代表差值 {value['delta']/1e6:+.3f} ms，{row['sample_count']} 组测量，口径 {current['caliber']}，丢帧因果待核实。")
         else:
             bound = f"已核实关联 {row['frame_count']} 帧，" if row['frame_count'] else ''

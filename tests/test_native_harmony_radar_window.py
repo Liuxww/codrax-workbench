@@ -98,6 +98,25 @@ def test_radar_window_keeps_requested_bounds_when_trace_starts_late(tmp_path):
     assert finding['unknown_ns'] >= 135_000_000
 
 
+@pytest.mark.parametrize('trace_format,offset', [('text_ftrace', 0), ('openharmony_sys', 1_000_000_000)])
+def test_workbench_handoff_resolves_original_harmony_window(tmp_path, trace_format, offset):
+    data = radar_request(tmp_path, format=trace_format)
+    request = dict(schema='native-summary-frame-scan-request/1', source=data['input_assets'][0],
+        configuration=data['manifest']['config'], thread_id=0, start_ns=700_000_000+offset,
+        end_ns=1_016_000_000+offset, workbench_frame=dict(frame_id=42, tid=100,
+            start_ns=1_000_000_000+offset, end_ns=1_005_000_000+offset))
+    windows = native_unit.execute(request)
+    assert windows['original'] == dict(start_ns=855_000_000+offset, end_ns=1_005_000_000+offset,
+        rule='skipped_time_or_actual_start_to_receive_end')
+    assert 'common' not in windows
+    result = native_unit.execute(dict(request, workbench_window=windows['original'],
+        workbench_functions=['work_before_receive'], workbench_evidence_ref='harmony-wide-window'))
+    assert result['main_unknown_ns'] == 0
+    assert result['main_states_ns']['running'] == 150_000_000
+    measured = result['function_measurements']['work_before_receive']
+    assert (measured['exclusive_running_ns'], measured['inclusive_wall_ns'], measured['calls']) == (120_000_000, 120_000_000, 1)
+
+
 @pytest.mark.parametrize('frame_name', [None, 'H:ReceiveVsync 42'])
 def test_expanded_window_keeps_only_own_callback_link(tmp_path, frame_name):
     result = native_unit.execute(radar_request(tmp_path, frame_name=frame_name, neighbour=True))

@@ -1,0 +1,241 @@
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from perfsage.vnext.workbench_frame_handoff import bind_final_output, prepare_handoff
+
+
+TARGET = dict(frame_id=4179, tid=56888, start_ns=2500620287000, end_ns=2500623095000)
+CLUE = dict(frame_id=3503, tid=64884, start_ns=2673401530000, end_ns=2673402524000)
+BASELINE = dict(frame_id=4201, tid=64884, start_ns=2675009888000, end_ns=2675011428000)
+ORIGINAL = dict(start_ns=2500495095000, end_ns=2500623095000)
+
+
+def test_native_wait_evidence_reaches_handoff_with_endpoints():
+    from perfsage.vnext.version_summary import _frame
+    timing = dict(start_ns=10, end_ns=80)
+    proof = dict(mechanism='bufferqueue_wait', impact_ns=70, impact_kind='measured',
+        evidence_level='same_queue_release_wakeup', mechanism_proven=True, resource_id='queue:200:7',
+        start_evidence_ref='trace:L15', end_evidence_ref='trace:L52', contribution_id='same-wait',
+        producer_wait_ranges=[timing])
+    observation = dict(root_cause_id='bufferqueue_wait', investigation_detail=dict(
+        thread_id=10, wait_ns=85, wait_intervals_ns=[[5, 90]], linked_producer_waits=[proof]))
+    causes = [dict(root_cause='queue wait', root_cause_id='bufferqueue_wait',
+        native_investigation_evidence=[dict(merged_explanations=[observation])])]
+    row = dict(source_id='s', observation_id='ob1', thread_id=10, vsync_id=1, start_ns=0,
+        end_ns=100, scope=dict(platform='guest', do_frame_start_ns=20, do_frame_end_ns=80,
+        analysis_window_basis='test', analysis_start_ns=0, analysis_end_ns=100),
+        frame_card=dict(target=dict(vsync_id=1, analysis_results=causes, frame_analysis=dict(candidate_audit=[
+            dict(proof, mechanism='lock_contention', impact_duration_ns=70,
+                 impact_admission='frame_work_threshold', critical_path=True)]))))
+    row = _frame(row)
+    clip = dict(side='target', source_id='s', path='trace', start_ns=0, end_ns=100,
+        export_start_ns=0, export_end_ns=100, export_receipt=dict(complete=True, start_ns=0, end_ns=100))
+    request = prepare_handoff('case', [clip], {'s': dict(sha256='version', platform='guest')}, [row])
+    lock, wait = request['target']['candidates']
+    assert lock['critical_path'] and lock['producer_wait_ranges'] == [timing]
+    assert {k: wait[k] for k in proof} == proof
+    assert wait['evidence_ref'].endswith('/merged_explanations/0/investigation_detail/linked_producer_waits/0')
+    assert request['target']['facts']['buffer_wait_observations'][0]['wait_intervals_ns'] == [[5, 90]]
+
+
+@pytest.fixture
+def selection():
+    def clip(role, first, last):
+        return dict(side=role, source_id=role, path=role + '.ftrace', start_ns=first,
+            end_ns=last, export_start_ns=first, export_end_ns=last,
+            export_receipt=dict(start_ns=first, end_ns=last, complete=True))
+
+    def row(role, frame, wide, rule):
+        return dict(source_id=role, observation_id=role, thread_id=frame['tid'], vsync_id=frame['frame_id'],
+            **wide, scope=dict(platform='aosp', analysis_window_basis=rule,
+                analysis_start_ns=wide['start_ns'], analysis_end_ns=wide['end_ns'],
+                do_frame_start_ns=frame['start_ns'], do_frame_end_ns=frame['end_ns']))
+
+    clips = [clip('target', 2500000000000, 2501000000000), clip('baseline', 2673000000000, 2676000000000)]
+    sources = {role: dict(sha256='fixture-v1', platform='aosp') for role in ('target', 'baseline')}
+    target = row('target', TARGET, ORIGINAL, 'severity_fixed_periods_ending_at_do_frame_end')
+    target['frame_metrics'] = dict(scheduler_states=[
+        dict(name=name, duration_ms=duration) for name, duration in
+        [('running', 102.456), ('runnable', 2.314), ('d', 1.586), ('io', 20.566), ('sleep', 1.078)]])
+    target['frame_metrics'].update(main_unknown_ns=0, main_states_ns={
+        'running':102_456_000, 'runnable':2_314_000, 'd':1_586_000, 'io':20_566_000, 'sleep':1_078_000})
+    target['conclusions'] = [dict(root_cause_id='io', root_cause='io wait', evidence=['read witness'],
+                                  root_cause_ref='root-4179', impact_duration_ns=20_566_000)]
+    previous = row('baseline', CLUE, dict(start_ns=CLUE['start_ns'] - 50000, end_ns=CLUE['end_ns']), 'other')
+    request = prepare_handoff('4179-switch', clips, sources, [target, previous])
+    receipt = dict(schema=request['schema'], investigation_id=request['investigation_id'],
+        receipt_id='fixture-receipt', baseline_clue=CLUE, selection_grade='reference_only', reason='changed_candidate')
+    for role, frame in (('target', TARGET), ('baseline', BASELINE)):
+        receipt[role] = dict({key: request[role][key] for key in ('source_id', 'source_version', 'search')},
+            frame=frame, verified=True)
+    return request, receipt
+
+
+def test_binds_final_selection_to_request(selection, tmp_path):
+    request, receipt = selection
+    assert request['jank_frame_period_ms'] == 16
+    assert 'selection' not in request
+    assert request['target']['metrics']['main.io']['value_ns'] == 20_566_000
+    primary = request['target']['facts']['conclusions'][0]
+    assert primary['evidence_ref'] == 'root-4179' and primary['evidence'] == ['read witness']
+    path = tmp_path / 'root-causes.json'
+    output = dict(investigation_json_path=str(path), investigation_json={})
+    baseline = {key: value for key, value in request['baseline'].items()
+                if key not in ('facts', 'metrics', 'window', 'frame')}
+    final = dict(selection=receipt, target=request['target'], baseline=dict(baseline, frame=BASELINE),
+                 comparison_status='incomparable')
+    path.write_text(json.dumps(dict(workbench_frame=final)), encoding='utf8')
+    bind_final_output(output, request, 'target')
+    assert output['frame_selections']['target']['baseline']['vsync_id'] == 4201
+    assert output['frame_selections']['target']['baseline_clue']['frame_id'] == 3503
+    assert output['investigation_json']['workbench_frame']['windows']['baseline'] is None
+    stale = copy.deepcopy(final)
+    stale['baseline']['frame'] = CLUE
+    path.write_text(json.dumps(dict(workbench_frame=stale)), encoding='utf8')
+    with pytest.raises(ValueError, match='changed frame identity'):
+        bind_final_output(output, request, 'target')
+    receipt['baseline']['search'] = dict(start_ns=0, end_ns=10**13)
+    path.write_text(json.dumps(dict(workbench_frame=final)), encoding='utf8')
+    with pytest.raises(ValueError, match='authorized search'):
+        bind_final_output(output, request, 'target')
+
+
+def test_partial_original_window_is_supplemented_and_metric_sources_remain_visible(selection, tmp_path):
+    request, receipt = selection
+    request.pop('baseline')
+    request['target']['window']['coverage'] = 'partial'
+    receipt.pop('baseline')
+    receipt.pop('baseline_clue')
+    receipt['selection_grade'] = 'unverified'
+    target = copy.deepcopy(request['target'])
+    target['window']['coverage'] = 'complete'
+    target['metrics']['main.runnable'] = dict(value_ns=600, producer='codrax_trace', evidence_ref='trace-ref')
+    path = tmp_path/'root-causes.json'
+    path.write_text(json.dumps(dict(workbench_frame=dict(selection=receipt, target=target))), encoding='utf8')
+    out = dict(investigation_json_path=str(path), investigation_json={})
+    bind_final_output(out, request, 'frame')
+    metrics = out['investigation_json']['workbench_frame']['metrics']['target']
+    assert metrics['main.runnable']['producer'] == 'codrax_trace'
+    assert metrics['main.io']['producer'] == 'workbench_frame'
+
+
+@pytest.mark.parametrize('raw', [{}, {'main_unknown_ns':1,
+    'main_states_ns':{'running':1000,'runnable':0,'sleep':0,'io':0,'d':0}}])
+def test_display_milliseconds_do_not_satisfy_scheduler_measurements(raw):
+    row = dict(source_id='s', observation_id='f', thread_id=7, vsync_id=99, start_ns=0,end_ns=1000,
+        scope=dict(platform='aosp',analysis_window_basis='fixture',analysis_start_ns=0,analysis_end_ns=1000,
+                   do_frame_start_ns=500,do_frame_end_ns=1000),
+        frame_metrics=dict(scheduler_states=[dict(name='running',duration_ms=0.001)], **raw))
+    clip = dict(side='target',source_id='s',path='a.ftrace',start_ns=0,end_ns=1000,
+        export_start_ns=0,export_end_ns=1000,export_receipt=dict(start_ns=0,end_ns=1000,complete=True))
+    handoff = prepare_handoff('frame', [clip], {'s':dict(sha256='source',platform='aosp')}, [row])
+    assert handoff['target']['metrics'] == {}
+
+
+@pytest.mark.parametrize('paired,legacy,report', [(False, False, True), (True, False, True), (True, True, True), (True, False, False)])
+def test_framewise_dispatches_one_structured_input(tmp_path, monkeypatch, paired, legacy, report):
+    from test_summary_trace_intervals import groups, owner, stub_codrax
+
+    plan = owner(tmp_path, paired=paired, count=1)
+    plan.jank_frame_period_ms = 8.333
+    for source in plan.sources.values():
+        source.update(platform='aosp', sha256='fixture-v1')
+    for row in plan.rows.values():
+        row['scope'].update(platform='aosp', do_frame_start_ns=row['start_ns'] + 1000,
+                            do_frame_end_ns=row['end_ns'], analysis_start_ns=row['start_ns'],
+                            analysis_end_ns=row['end_ns'], analysis_window_basis='fixture_common')
+        row['frame_metrics'].update(scheduler_states=[dict(name='running', duration_ms=20)],
+            main_states_ns={'running':20_000_000,'runnable':0,'d':0,'io':0,'sleep':0},main_unknown_ns=0)
+    if paired:
+        alternative = copy.deepcopy(plan.rows['b0'])
+        alternative.update(observation_id='b-alternative')
+        alternative['frame_metrics']['vsync_id'] = 908
+        from perfsage.vnext.workbench_frame_handoff import index_saved_frames
+        plan.workbench_saved_frames = index_saved_frames([alternative])
+        ref = dict(source_id='b', frame_id=908, thread_id=alternative['thread_id'],
+                   start_ns=alternative['scope']['do_frame_start_ns'], end_ns=alternative['end_ns'])
+        plan.saved_operation_references['f0'] = [ref, alternative, plan.rows['f0']]
+    stub_codrax(monkeypatch)
+    calls = []
+    def invoke(endpoint, directory, packet, timeout, cancelled, *, argument_builder, **options):
+        args = argument_builder(endpoint, packet, directory/'report.html', directory/'report.md', directory/'request.json')
+        calls.append(args)
+        if legacy and len(calls) == 1:
+            raise RuntimeError('unknown flag: --workbench-frame')
+        if not legacy:
+            assert args.count('--workbench-frame') == 1 and '--request' not in args and '--htrace' not in args
+            request = json.loads(Path(args[args.index('--workbench-frame') + 1]).read_text('utf8'))
+            assert request['jank_frame_period_ms'] == 8.333
+            assert 'request' in request and 'selection' not in request
+            assert 'frame_catalog' not in request['request']
+            assert request['target']['metrics']['main.running']['value_ns'] == 20_000_000
+            if paired:
+                assert [c['frame']['frame_id'] for c in request['baseline_alternatives']] == [908]
+            selection = dict(schema=request['schema'], investigation_id=request['investigation_id'],
+                             receipt_id='final-receipt', reason='fixture frame selection',
+                             selection_grade='reference_only' if paired else 'unverified')
+            final = dict(selection=selection)
+            for role in ('target','baseline') if paired else ('target',):
+                final[role] = request[role]
+                selection[role] = {key: request[role][key] for key in ('source_id','source_version','search','frame')}
+                selection[role]['verified'] = True
+            if paired:
+                selection['baseline_clue'] = request['baseline']['frame']
+            (directory/'root-causes.json').write_text(json.dumps(dict(artifact_schema_version=1,
+                status='unavailable', workbench_frame=final)), encoding='utf8')
+        else:
+            assert '--request' in args and '--workbench-frame' not in args
+        if not report:
+            raise RuntimeError('no report.html produced')
+        md = directory/'report.md'
+        md.write_text('frame analysis', encoding='utf8')
+        return dict(markdown_path=str(md))
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report', invoke)
+    selected, _ = groups(plan)
+    result = plan.investigate_group(selected[0], None, lambda: False)
+    if not report:
+        assert result['status'] == 'failed' and len(calls) == 2
+        assert result['investigation_json']['status'] == 'unavailable'
+        assert result['frame_selections']['f0']['receipt_id'] == 'final-receipt'
+        assert all(attempt['failure'] and not attempt['structured_output_available'] for attempt in result['attempts'])
+        plan.restore_frame_reports({},cancelled=lambda:False)
+        assert not plan.completed_frames
+        return
+    assert result['status'] == 'succeeded', result
+    assert len(calls) == (2 if legacy else 1)
+    if not legacy:
+        assert result['investigation_json']['workbench_frame']['selection']['target']['verified']
+
+
+def test_native_ns_stays_attached_to_side_in_summary_facts():
+    from perfsage.vnext.version_summary import _frame
+    target = dict(main_states_ns={'io':17}, main_unknown_ns=3)
+    baseline = dict(main_states_ns={'io':1}, main_unknown_ns=0)
+    row = dict(frame_card=dict(target={'vsync_id':4179},baseline={'vsync_id':4201}),
+               workbench_main_states=dict(target=target, baseline=baseline))
+    result = _frame(row)
+    assert result['frame_metrics']['main_states_ns'] == {'io':17}
+    assert result['frame_metrics']['main_unknown_ns'] == 3
+    assert result['baseline']['main_states_ns'] == {'io':1}
+    assert result['baseline']['main_unknown_ns'] == 0
+
+
+def test_report_uses_handoff_wide_window_and_missing_base_reason(selection):
+    from perfsage.vnext.summary_investigation_json import rank_investigations
+
+    _, receipt = selection
+    workbench = dict(selection=receipt, comparison_status='descriptive',
+        windows=dict(target=ORIGINAL, baseline=dict(start_ns=2674883428000, end_ns=BASELINE['end_ns'])),
+        deltas={'main.io': dict(target_ns=20_566_000, baseline_ns=0, delta_ns=20_566_000,
+            baseline_status='assumed_zero', baseline_reason='capture_event_unavailable',
+            caliber='workbench_main_scheduler')})
+    frame = dict(status='succeeded', investigation_id='4179-switch', investigation_json=dict(workbench_frame=workbench))
+    example = rank_investigations([frame], compare=True)[0]['example']
+    assert example['current']['start_ns'] == ORIGINAL['start_ns']
+    assert example['baseline']['coverage'] == 'assumed_zero'
+    assert example['baseline_reason'] == 'capture_event_unavailable'
+    workbench['comparison_status'] = 'incomparable'
+    assert rank_investigations([frame], compare=True) == []

@@ -819,6 +819,8 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
                             frame_count_delta=counts['target']-counts['baseline'])
     scoped.report_population = getattr(plan, 'report_population', None) or plan
     scoped.report_execution_flow = flow
+    from .workbench_frame_handoff import index_business_steps
+    scoped.workbench_business_steps = index_business_steps(flow)
     if allow_reference_work and modern:
         scoped.reference_frames = {identity: plan.rows[identity] for identity in plan.targets
                                    if plan.rows[identity].get('metric_kind') == 'jank'}

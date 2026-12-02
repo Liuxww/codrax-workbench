@@ -234,36 +234,57 @@ def _backfill(store,job_id,*,check):
 
 def validate_filters(value):
     if value is None:return None
-    allowed={'observation_id','source_id','vsync_id','application','thread_id','side','start_ns','end_ns','after','cause'}
+    allowed={'observation_id','source_id','vsync_id','application','thread_id','side','start_ns','end_ns','after','cause','replay_threshold_ns','sample_terms'}
     if not isinstance(value,dict) or not value or set(value)-allowed:
         raise WorkbenchError('invalid_agent_query')
     for key,item in value.items():
-        if key in ('observation_id','source_id','application','cause'):
+        if key in ('observation_id','source_id','application','cause','sample_terms'):
             valid=isinstance(item,str) and 1<=len(item)<=(2048 if key=='cause' else 256)
         elif key=='side':valid=item in ('target','baseline')
         else:valid=type(item) is int and (0<=item<2**63 if key!='after' else -1<=item<FINDING_BASE)
         if not valid:raise WorkbenchError('invalid_agent_query')
     if ('start_ns' in value)!=('end_ns' in value) or 'start_ns' in value and value['end_ns']<=value['start_ns']:
         raise WorkbenchError('invalid_agent_query')
+    if 'replay_threshold_ns' in value and (value['replay_threshold_ns']<=0 or set(value)-{'replay_threshold_ns','observation_id','start_ns','end_ns'}):
+        raise WorkbenchError('invalid_agent_query')
+    if 'sample_terms' in value and (value.get('after')!=-1 or set(value)-{'sample_terms','after','side','application','thread_id','source_id','start_ns','end_ns'}):
+        raise WorkbenchError('invalid_agent_query')
     return value
 
 
-def query_published(store, job, report, question, excerpt_id='', filters=None, cancelled=lambda:False):
-    """Read only a sealed index, never hash/scan a huge artifact in the request."""
-    from .artifacts import _controlled
-    from . import report_cause_index as causes
+def query_published(store, job, report, question, excerpt_id='', filters=None, cancelled=lambda:False, authorize=None,
+                    resolve_path=None, charge_read=None):
+    """Use the sealed report index and bounded saved finding offsets for review requests."""
+    from .artifacts import artifact_path_resolver
+    from . import report_cause_index as causes, report_replay_index as replay
+    from ..vnext.result_store import ResultReadBudgetExceeded
     filters=validate_filters(filters)
+    eligible_sources=[]
     with store.db() as catalog:
         rows=[dict(row) for row in catalog.execute("SELECT * FROM artifacts WHERE job_id=? ORDER BY name",(job['id'],))
               if row['name'] in (NAME,'report.html','analysis.json','result.json')]
         index=next((row for row in rows if row['name']==NAME),None)
         receipt=catalog.execute('SELECT identities FROM report_indexes WHERE artifact_id=?',(index['id'],)).fetchone() if index else None
+        if authorize and filters and ('sample_terms' in filters or 'replay_threshold_ns' in filters and 'observation_id' not in filters):
+            from .dataset_roles import apply_role
+            authorize(job['project_id'],'raw_trace.read')
+            request=json.loads(job['request'])
+            datasets=set(request.get('dataset_ids') or ())
+            if job.get('dataset_id'):
+                datasets.add(job['dataset_id'])
+            for asset in catalog.execute("SELECT DISTINCT dataset_id,side,sha256 FROM assets WHERE project_id=? "
+                    "AND dataset_id IN (SELECT value FROM json_each(?)) AND kind='trace' AND available=1 AND sha256 IS NOT NULL",
+                    (job['project_id'],json.dumps(sorted(datasets)))):
+                side=apply_role(dict(side=asset['side']),request,asset['dataset_id'])['side']
+                eligible_sources.append((asset['sha256'],side))
     if not index:return None
     if not receipt or any(row['state']!='published' for row in rows):
         return dict(status='index_unavailable',job_id=job['id'],excerpts=[],message='报告索引未就绪，请先离线补建或恢复结果。')
     if next((row for row in rows if row['name']=='report.html'),None)!=dict(report):
         raise WorkbenchError('artifact_changed',409)
-    paths={row['name']:_controlled(store,job['project_id'],row['path']) for row in rows}
+    if resolve_path is None:
+        resolve_path=artifact_path_resolver(store,job['project_id'])
+    paths={row['name']:resolve_path(row['path']) for row in rows}
     identities=json.loads(receipt['identities'])
     try:
         if seal(paths)!=identities:raise WorkbenchError('artifact_changed',409)
@@ -272,12 +293,28 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
     deadline=time.monotonic()+2
     db.set_progress_handler(lambda:int(cancelled() or time.monotonic()>deadline),1000)
     try:
-        db.execute('PRAGMA query_only=ON');db.execute('PRAGMA trusted_schema=OFF');db.execute('PRAGMA cache_size=-2048')
+        db.execute('PRAGMA temp_store=MEMORY');db.execute('PRAGMA query_only=ON')
+        db.execute('PRAGMA trusted_schema=OFF');db.execute('PRAGMA cache_size=-2048')
         metadata=dict(db.execute('SELECT name,value FROM metadata'))
         expected={row['name']:row['sha256'] for row in rows if row['name']!=NAME}
         if metadata.get('schema')!=SCHEMA or json.loads(metadata['hashes'])!=expected:
             raise WorkbenchError('artifact_changed',409)
         frame_identity=metadata.get('frame_identity')==FRAME_IDENTITY
+        threshold=(filters or {}).get('replay_threshold_ns')
+        bounds=(filters['start_ns'],filters['end_ns']) if threshold and 'start_ns' in filters else ()
+        memory_selection=bool(threshold and metadata.get('replay_hints')!='1')
+        selection_scope=''
+        if memory_selection:
+            if not frame_identity:
+                return dict(status='unavailable',job_id=job['id'],excerpts=[],message='旧索引缺少可追溯的帧身份，本次未扫描报告或 Trace。')
+            db.execute('PRAGMA query_only=OFF')  # main is mode=ro&immutable; writable tables are TEMP in RAM.
+            def resume_sql():
+                nonlocal deadline
+                deadline=time.monotonic()+2
+            seed,selection_scope=replay.prepare(db,paths.get('analysis.json') or paths.get('result.json'),filters,bounds,
+                                        eligible_sources,FINDING_BASE,cancelled,charge_read,resume_sql)
+            db.execute('PRAGMA query_only=ON')
+            deadline=time.monotonic()+2
         cause_selection=None
         if filters and 'cause' in filters and (metadata.get('cause_selection')!=causes.CAPABILITY
                 or metadata.get('cause_bindings')!=causes.BINDING_CAPABILITY):
@@ -293,8 +330,13 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
             clauses.append('e.ordinal<?');arguments.append(causes.CAUSE_BASE)
             for key in ('observation_id','source_id','vsync_id','application','thread_id','side'):
                 if key in filters:clauses.append('e.'+key+'=?');arguments.append(filters[key])
-            if 'start_ns' in filters:
-                clauses.extend(('e.start_ns<?','e.end_ns>?'));arguments.extend((filters['end_ns'],filters['start_ns']))
+            if threshold and 'observation_id' not in filters:
+                clauses.append('e.ordinal=?');arguments.append(seed if memory_selection else replay.seed_ordinal(db,threshold,bounds,eligible_sources))
+            if 'start_ns' in filters and not threshold:
+                if 'sample_terms' in filters:
+                    clauses.extend(('e.start_ns>=?','e.end_ns<=?'));arguments.extend((filters['start_ns'],filters['end_ns']))
+                else:
+                    clauses.extend(('e.start_ns<?','e.end_ns>?'));arguments.extend((filters['end_ns'],filters['start_ns']))
             if 'after' in filters:
                 clauses.append('e.ordinal>?');arguments.append(FINDING_BASE+filters['after'])
             if 'cause' in filters:
@@ -305,7 +347,30 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
                 arguments.append(cause_selection['cause_key'])
                 if selected:clauses.append('e.ordinal=?');arguments.append(selected[0])
         columns='e.ordinal,e.text,e.anchor'
-        if not excerpt_id and not filters:
+        sample_basis=None
+        exploratory_frame=None
+        if filters and 'sample_terms' in filters:
+            if not frame_identity:
+                return dict(status='index_upgrade_required',job_id=job['id'],excerpts=[],message='现有索引缺少可核验的帧身份。')
+            clauses.extend(('e.vsync_id IS NOT NULL','e.thread_id IS NOT NULL','e.end_ns>e.start_ns',
+                '(e.source_id,e.side) IN (SELECT s.source_id,s.side FROM source_catalog s JOIN json_each(?) a '
+                "ON s.sha256=json_extract(a.value,'$[0]') AND s.side=json_extract(a.value,'$[1]') WHERE s.ambiguous=0)"))
+            arguments.append(json.dumps(eligible_sources))
+            where=' AND '.join(clauses)
+            terms=sorted(ReportExcerpts(filters['sample_terms']).terms)
+            match=' OR '.join('"'+term+'"' for term in terms)
+            found=db.execute('SELECT '+columns+' FROM search JOIN entries e ON e.ordinal=search.rowid WHERE '+where+
+                ' AND search MATCH ? ORDER BY rank,e.ordinal LIMIT 3',(*arguments,match)).fetchall() if match else []
+            sample_basis='indexed_terms' if found else 'exploratory'
+            if not found:
+                sample=db.execute('SELECT '+columns+',e.observation_id,e.end_ns-e.start_ns FROM entries e WHERE '+where+
+                                  ' ORDER BY e.ordinal LIMIT 3',arguments).fetchall()
+                if sample:
+                    # max retains the first ordinal when two sampled windows have equal duration.
+                    _,_,_,observation_id,duration_ns=max(sample,key=lambda row:row[4])
+                    exploratory_frame=dict(observation_id=observation_id,duration_ns=duration_ns)
+                found=[row[:3] for row in sample]
+        elif not excerpt_id and not filters:
             terms=sorted(ReportExcerpts(question).terms)[:64]
             match=' OR '.join('"'+term.replace('"','""')+'"' for term in terms)
             found=db.execute('SELECT '+columns+' FROM search JOIN entries e ON e.ordinal=search.rowid '
@@ -331,7 +396,27 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         excerpts=[dict(reference=i,text=text,anchor=anchor,excerpt_id=report['sha256']+':'+str(ordinal))
                   for i,(ordinal,text,anchor) in enumerate(citation_rows,1)]
         observations=[]
-        if frame_identity and filters and ('vsync_id' in filters or 'observation_id' in filters or 'cause' in filters):
+        # Page identities come from indexed columns, independently of the
+        # bounded preview text (which may end in the middle of a JSON field).
+        candidates = []
+        if filters and 'after' in filters and frame_identity and frame_rows:
+            ordinals = [row[0] for row in frame_rows]
+            by_ordinal=dict(db.execute('SELECT ordinal,observation_id FROM entries WHERE ordinal IN ('
+                                      + ','.join('?' for _ in ordinals) + ')',ordinals))
+            candidates = [dict(observation_id=by_ordinal[ordinal],excerpt_id=report['sha256']+':'+str(ordinal))
+                          for ordinal in ordinals if by_ordinal[ordinal]]
+        include_observations=frame_identity and filters and ('vsync_id' in filters or 'observation_id' in filters or 'cause' in filters or threshold)
+        replay_selection=None
+        if threshold:
+            replay_selection=replay.select(db,frame_rows[0][0],threshold,bounds) if len(frame_rows)==1 else dict(
+                status='unavailable',frames=[],source_integrity_status=None,reason='已保存的回调中未能唯一定位具备充分调度线索的种子。')
+            if selection_scope:
+                replay_selection['selection_scope']=selection_scope
+                if not frame_rows or replay_selection['status']!='ready':
+                    return dict(status='unavailable',job_id=job['id'],excerpts=[],message=selection_scope+'已读取的种子线索不足。')
+                if not replay_selection['frames']:
+                    replay_selection['reason']=selection_scope+'已读取记录中缺少可比帧。'
+        if include_observations:
             # Identity is separate from the bounded/truncated display excerpt.
             for ordinal,_,_ in frame_rows:
                 row=db.execute('SELECT observation_id,vsync_id,source_id,thread_id,side,start_ns,end_ns,application '
@@ -343,6 +428,10 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
                 observations.append(dict(zip(('observation_id','vsync_id','source_id','thread_id','side','start_ns','end_ns',
                     'application','source_sha256','trace_name'),row),interval='half_open',timestamp_unit='ns',clock='original_trace',
                     excerpt_id=report['sha256']+':'+str(ordinal),source_identity=identity))
+                if memory_selection or metadata.get('frame_callbacks')=='1':
+                    callback=db.execute('SELECT start_ns,end_ns,platform,operation_start_us,operation_end_us FROM frame_callbacks WHERE ordinal=?',(ordinal,)).fetchone()
+                    if callback:
+                        observations[-1]['callback']=dict(zip(('start_ns','end_ns','platform','operation_start_us','operation_end_us'),callback))
                 if metadata.get('cause_bindings')==causes.BINDING_CAPABILITY:
                     condition=' AND c.cause_key=?' if cause_selection else ''
                     parameters=(ordinal,cause_selection['cause_key']) if cause_selection else (ordinal,)
@@ -353,6 +442,8 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
                         observations[-1]['cause_scope']=dict(cause_key=binding[0],title=binding[1],label=binding[2],
                             event_roots=json.loads(binding[3]),roots_incomplete=bool(binding[5]),
                             excerpt_id=report['sha256']+':'+str(binding[4] if cause_selection else ordinal))
+    except ResultReadBudgetExceeded as error:
+        return dict(status='unavailable',job_id=job['id'],excerpts=[],message=str(error))
     except sqlite3.OperationalError as error:
         if 'interrupted' in str(error):
             if cancelled():raise WorkbenchError('cancelled',409) from error
@@ -366,8 +457,12 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
                  if row['name'] in paths]
     if current!=rows or seal(paths)!=identities:raise WorkbenchError('artifact_changed',409)
     return dict(status='ready',job_id=job['id'],sha256=report['sha256'],excerpts=excerpts,question=question[-2048:],
-        **({'observations':observations} if filters and ('vsync_id' in filters or 'observation_id' in filters or 'cause' in filters) and frame_identity else {}),
+        **({'observations':observations} if include_observations else {}),
+        **({'replay_selection':replay_selection} if replay_selection is not None else {}),
         **({'frame_selection':cause_selection} if cause_selection else {}),
+        **({'sample_basis':sample_basis} if sample_basis else {}),
+        **({'exploratory_frame':exploratory_frame} if exploratory_frame else {}),
+        **({'frame_candidates':candidates} if filters and 'after' in filters else {}),
         truncated=len(found)>24,next_after=found[23][0]-FINDING_BASE if filters and len(found)>24 else None,
         scope='Indexed published text and saved analyzed observations only. Half-open windows; stored order. '
               'Missing threads/frames are unknown; no new Trace analysis or aggregate recomputation.')

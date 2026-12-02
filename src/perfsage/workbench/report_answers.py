@@ -227,15 +227,17 @@ class ReportExcerpts(HTMLParser):
         return [{'reference':index,'text':text} for index,text in enumerate(texts[:24],1)]
 
 
-def report_context(store,job,question,*,max_read_bytes=None,collector=None,artifact_row=None,check=lambda:None):
+def report_context(store,job,question,*,max_read_bytes=None,collector=None,artifact_row=None,check=lambda:None,resolve_path=None):
     row=artifact_row
     if row is None:
         with store.db() as db:
             row=db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='report.html'",(job['id'],)).fetchone()
     if not row:return dict(status='pending' if job['status'] not in ('completed','partial','failed','cancelled') else 'unavailable',job_id=job['id'],excerpts=[])
     if row['state']!='published':return dict(status='archived',job_id=job['id'],excerpts=[])
-    from .artifacts import _controlled
-    path=_controlled(store,job['project_id'],row['path'])
+    if resolve_path is None:
+        from .artifacts import artifact_path_resolver
+        resolve_path=artifact_path_resolver(store,job['project_id'])
+    path=resolve_path(row['path'])
     parser=ReportExcerpts(question,collector);digest=hashlib.sha256();scanned=0;limit=64*1024*1024;read_bytes=0
     import codecs
     decoder=codecs.getincrementaldecoder('utf-8')('replace')

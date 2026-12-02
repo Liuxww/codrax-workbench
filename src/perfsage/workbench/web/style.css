@@ -209,6 +209,12 @@ body:has(#workspace:not([hidden]))>.account-menu .account-actions{top:auto;botto
 .job-creation-choices dl{display:grid;grid-template-columns:minmax(100px,1fr) minmax(0,2fr);gap:9px 16px;margin:0;font-size:12px;line-height:1.6}
 .job-creation-choices dt{color:#777}.job-creation-choices dd{margin:0;color:#252525;overflow-wrap:anywhere}
 .chat-tool-calls{margin-top:12px;border-top:1px solid #e5e5e5;padding-top:9px;font-size:12px;color:#555}
+.chat-skills{font-size:13px;margin:4px 0 8px}
+.chat-skills summary{cursor:pointer;width:fit-content}
+.chat-skills[open]{max-height:32vh;overflow:auto}
+.chat-skills label{display:grid;gap:3px;margin:6px 0}
+.chat-skills textarea{resize:vertical}
+.chat-activity .chat-tool-calls{width:100%;max-height:15rem;overflow:auto;white-space:pre-wrap}
 .chat-tool-calls summary{cursor:pointer;padding:4px 0}.chat-tool-call{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 16px;padding:5px 0}
 .chat-tool-call span{min-width:0;overflow-wrap:anywhere}.chat-tool-call small{color:#777}.chat-inquiry-state{display:block;margin-top:10px;color:#777}
 @media(max-width:480px){.job-creation-choices dl{grid-template-columns:1fr;gap:3px}.job-creation-choices dd{margin-bottom:8px}}

@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from .auth import Auth
 from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job as base_public_job, request_digest, runtime_limits
 from .storage import Store, audit, encode, identity, is_write_admission_timeout
+from .frame_issue_replay import has_replay_history
 from .job_names import display_name, catalog_version_name
 from . import analysis_requests
 
@@ -75,6 +76,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     app.state.codrax_dispatch=codrax_dispatch
     from .conversations import Conversations, validate_snapshot
     conversations=Conversations(store)
+    from .personal_skills import PersonalSkills
+    personal_skills=PersonalSkills(store)
     from .version_provider import create_provider,VersionCatalog
     version_provider=create_provider(version_source,store.root) if version_source else None
     version_catalog=VersionCatalog(store,version_provider) if version_provider else None
@@ -382,6 +385,33 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             except Exception:result['cluster_available']=False
         return result
 
+    @app.get(API+'/skills')
+    def list_skills(request:Request):
+        return dict(items=personal_skills.list(user(request)['id']))
+
+    @app.get(API+'/skills/{skill_id}')
+    def get_skill(skill_id:str, request:Request):
+        return personal_skills.get(user(request)['id'],skill_id)
+
+    @app.post(API+'/skills')
+    async def create_skill(request:Request):
+        actor=user(request,True)
+        value=await body(request,('name','body'),('name','body'))
+        return await run_in_threadpool(personal_skills.save,actor['id'],value)
+
+    @app.put(API+'/skills/{skill_id}')
+    async def edit_skill(skill_id:str, request:Request):
+        actor=user(request,True)
+        value=await body(request,('name','body','version'),('name','body','version'))
+        return await run_in_threadpool(personal_skills.save,actor['id'],value,skill_id)
+
+    @app.delete(API+'/skills/{skill_id}')
+    async def delete_skill(skill_id:str, request:Request):
+        actor=user(request,True)
+        value=await body(request,('version',),('version',))
+        await run_in_threadpool(personal_skills.delete,actor['id'],skill_id,value['version'])
+        return dict(deleted=True)
+
     @app.get(API+'/conversations')
     def conversation_list(request:Request, query:str='', archived:bool=False):
         return {'items':conversations.list(user(request)['id'],query,archived)}
@@ -399,6 +429,12 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         for job_id in snapshot.get('inquiry_context',{}).get('job_ids',[]):resource(request,'jobs',job_id,'report.read')
         for message in snapshot['messages']:
             for source in message.get('sources',[]):resource(request,'jobs',source['job_id'],'report.read')
+            if ref:=message.get('frame_replay'):
+                resource(request,'jobs',ref['job_id'],'report.read')
+                with store.db() as db:
+                    if not has_replay_history(db) or not db.execute('SELECT 1 FROM frame_issue_replays WHERE job_id=? AND id=? AND owner=?',
+                            (ref['job_id'],ref['id'],actor['id'])).fetchone():
+                        raise WorkbenchError('not_found',404)
         for attachment in snapshot['attachments']:resource(request,'datasets',attachment['dataset_id'])
         return await run_in_threadpool(conversations.save,actor['id'],conversation_id,value['revision'],snapshot)
 
@@ -416,18 +452,57 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         await run_in_threadpool(conversations.delete,actor['id'],conversation_id,value['revision'])
         return {'deleted':True}
 
+    @app.get(API+'/jobs/{job_id}/frame-issue-replays/{replay_id}')
+    def read_frame_issue_replay(job_id:str,replay_id:str,request:Request):
+        actor,_=resource(request,'jobs',job_id,'report.read')
+        with store.db() as db:
+            if not has_replay_history(db):raise WorkbenchError('not_found',404)
+            row=db.execute('SELECT * FROM frame_issue_replays WHERE job_id=? AND id=? AND owner=?',
+                (job_id,replay_id,actor['id'])).fetchone()
+            if not row:raise WorkbenchError('not_found',404)
+            data=json.loads(row['result'])
+            asset=db.execute('SELECT project_id FROM assets WHERE id=? AND available=1',(data['asset_id'],)).fetchone()
+        if not asset:raise WorkbenchError('source_unavailable',409)
+        auth.authorize(actor,asset['project_id'],'raw_trace.read')
+        return JSONResponse(dict(id=replay_id,job_id=job_id,observation_id=row['observation_id'],
+            report_sha256=row['report_sha256'],receipt=json.loads(row['receipt']),**data),headers={'Cache-Control':'no-store'})
+
     @app.post(API+'/chat')
     async def unified_chat(request:Request,stream:bool=True):
-        user(request,True)
-        value=await body(request,('message','history','profile_id','selected_job_id','attachment_ids','inquiry_context'),('message',))
+        actor=user(request,True)
+        value=getattr(request.state,'unified_value',None)
+        if value is None:
+            value=await body(request,('message','history','profile_id','selected_job_id','attachment_ids','inquiry_context','skill'),('message',))
         message,history=agent_runtime.validate_message(value)
         attachments=value.get('attachment_ids',[])
         if (not isinstance(attachments,list) or len(attachments)>10 or
                 any(not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',identity) for identity in attachments)):
             raise WorkbenchError('invalid_assistant_attachments')
+        from .frame_issue_replay import chat_command
+        replay = chat_command(message)
+        if replay:
+            from .codrax_inquiry import response as inquiry_response, SAVED_SCOPE
+            current = value.get('inquiry_context') or {}
+            jobs = current.get('job_ids',[])
+            job_id = value.get('selected_job_id') or (jobs[0] if len(jobs)==1 else None)
+            if not job_id:
+                raise WorkbenchError('replay_report_required',message='请先在工作台选择一份已完成的报告。')
+            resource(request,'jobs',job_id,'report.read')
+            if 'skill' in value:
+                raise WorkbenchError('replay_fixed_rule',message='复判执行已登记的调度等待判据，请在选帧或深入调查时使用个人 Skill。')
+            has_seed = job_id in jobs and current.get('question','').startswith(SAVED_SCOPE)
+            focus = f"vsync ID {replay['vsync_id']}" if replay['vsync_id'] is not None else '继续该帧' if has_seed else '根据预分析自动复查调度等待'
+            def session():return user(request,True)
+            def authorize(project,capability):auth.authorize(session(),project,capability)
+            return await inquiry_response(store,authorize,session,dict(value,message=focus,selected_job_id=job_id),
+                                          stream,codrax_dispatch,replay=replay)
         from .assistant_actions import resource_context
         context=await run_in_threadpool(resource_context,store,value.get('selected_job_id'),[],message)
         context=dict(context,attachments=[dict(id=identity) for identity in attachments])
+        if 'skill' in value:
+            skill=personal_skills.resolve(actor['id'],value['skill'])
+            request.state.personal_skill=skill
+            context['selected_skill']={key:skill[key] for key in ('name','body')}
         from .dialogue_disclosure import public_answer
         from .chat_intent import classify, packet
         decision=None
@@ -453,7 +528,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         except ValueError:
             raise WorkbenchError('invalid_assistant_parameters',400,message='请求中的数据选择、来源路径或分析范围无效，请核对后重试。') from None
         report_pair=decision and decision.intent=='report' and len(set(re.findall(r'job-[a-f0-9]{32}(?![a-f0-9])',decision.focus)))==2
-        if decision and (decision.intent=='clarify' or decision.intent in ('report','saved_trace') and not decision.target_job_id and not report_pair):
+        if 'skill' in value and report_pair and not decision.target_job_id:
+            raise WorkbenchError('skill_scope_required',message='本轮个人 Skill 适用于一份报告，请指定要调查的任务。')
+        if decision and (decision.intent=='clarify' or decision.intent in ('report','saved_trace','select_frame','verify_mechanism') and not decision.target_job_id and not report_pair):
             reply=decision.clarification or '请先选择或明确要解释、调查的任务或报告。'
             result=dict(source='builtin',plan=dict(action='chat',reply=reply),execution='review')
             if not stream:return result
@@ -470,7 +547,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if decision.target_job_id and decision.intent in ('performance','mcp'):
                 attachments=[]
                 value['attachment_ids']=[]
-        target='inquiry' if decision and decision.intent in ('report','performance','saved_trace','mcp') else 'platform'
+        if 'skill' in value and decision and decision.intent not in ('report','saved_trace','select_frame','verify_mechanism'):
+            raise WorkbenchError('skill_scope_required',message='请选定已有报告，并说明需要按 Skill 调查的问题。')
+        target='inquiry' if decision and decision.intent in ('report','performance','saved_trace','select_frame','verify_mechanism','mcp') else 'platform'
         if target=='inquiry':
             request.state.agent_value=dict(value,message=message,history=history,mode='inquiry')
             request.state.codrax_attachment_ids=attachments
@@ -625,12 +704,38 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     async def agent_chat_reply(request:Request, stream:bool=True):
         user(request,True)
         value=getattr(request.state,'agent_value',None)
-        if value is None:value=await body(request,('message','history','mode','profile_id','selected_job_id','attachment_ids','inquiry_context'),('message',))
+        if value is None:
+            value=await body(request,('message','history','mode','profile_id','selected_job_id','attachment_ids','inquiry_context','skill'),('message',))
+            if 'skill' in value:
+                if value.get('mode','inquiry')!='inquiry':
+                    raise WorkbenchError('skill_scope_required')
+                request.state.unified_value={key:item for key,item in value.items() if key!='mode'}
+                return await unified_chat(request,stream)
         message,history=agent_runtime.validate_message(value)
         mode=value.get('mode','inquiry')
         decision=getattr(request.state,'chat_intent',None)
         from .agent_frame_scope import without_vsync_ids
         focus=decision.focus if decision else message
+        selected_job=value.get('selected_job_id')
+        skill=getattr(request.state,'personal_skill',None)
+        from .agent_frame_scope import requested_vsync
+        from .codrax_inquiry import CONTINUATION
+        mechanism=bool(decision and decision.intent=='verify_mechanism')
+        selecting=bool(decision and (decision.intent in ('select_frame','verify_mechanism') or
+            skill and decision.intent=='saved_trace' and requested_vsync(focus) is None))
+        method_id=None
+        method=None
+        previous=value.get('inquiry_context') or {}
+        if skill and selected_job:
+            actor,_=resource(request,'jobs',selected_job,'report.read')
+            method=dict(skill=skill,request=message)
+            method_id=personal_skills.freeze(actor['id'],selected_job,skill,message)
+        elif (previous.get('method_id') and previous.get('job_ids')==[selected_job] and decision and CONTINUATION.search(message)
+              and (decision.intent=='saved_trace' and requested_vsync(focus) is None
+                   or decision.intent in ('select_frame','verify_mechanism','report') and re.search(r'Skill|方法|规则|标准',message,re.I))):
+            actor,_=resource(request,'jobs',selected_job,'report.read')
+            method_id=previous['method_id']
+            method=personal_skills.restore(actor['id'],selected_job,method_id)
         report_targets=({decision.target_job_id} if decision.target_job_id else set(re.findall(r'job-[a-f0-9]{32}(?![a-f0-9])',focus))) if decision and decision.intent=='report' else set()
         identity_message=without_vsync_ids(focus) if mode=='inquiry' else focus
         attachment_ids=value.get('attachment_ids',[])
@@ -638,17 +743,21 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 or any(not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',identity) for identity in attachment_ids)):
             raise WorkbenchError('invalid_assistant_attachments')
         for identity in attachment_ids:resource(request,'datasets',identity,'raw_trace.read')
-        lightweight=(decision.intent=='report' if decision else mode=='inquiry' and not agent_runtime.needs_investigation(message,attachment_ids,value.get('selected_job_id')))
+        lock_filters=None
+        if mechanism and decision.mechanism_check=='lock_wait' and not method and not attachment_ids:
+            from .agent_frame_scope import lock_sample_filters
+            lock_filters=lock_sample_filters(focus,decision.application_name)
+        lightweight=selecting or (decision.intent=='report' if decision else mode=='inquiry' and not agent_runtime.needs_investigation(message,attachment_ids,value.get('selected_job_id')))
         def check_session():return user(request,True)
         def authorize(project,capability):auth.authorize(check_session(),project,capability)
-        if mode=='inquiry' and (decision is None or decision.intent in ('performance','saved_trace')):
+        if mode=='inquiry' and not selecting and (decision is None or decision.intent in ('performance','saved_trace')):
             from .codrax_inquiry import response as codrax_inquiry_response
             direct=await codrax_inquiry_response(store,authorize,check_session,
                 dict(value,message=message,history=history,
                      attachment_ids=getattr(request.state,'codrax_attachment_ids',attachment_ids)),stream,codrax_dispatch,
-                **({'decision':decision} if decision else {}))
+                **({'decision':decision} if decision else {}),**({'method':method,'method_id':method_id} if method else {}))
             if direct is not None:return direct
-        if not agent_config['enabled'] or not agent_runtime.available():
+        if not agent_config['enabled'] or (lock_filters is None and not agent_runtime.available()):
             raise WorkbenchError('agent_unavailable',503,message='深入调查服务尚未启用或未安装；本轮未启动MCP或提交分析任务。')
         if not agent_capacity.acquire(blocking=False):
             raise WorkbenchError('agent_busy',429,message='调查并发已满，请稍后重试。')
@@ -657,6 +766,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         inquiry_context=value.get('inquiry_context')
         report_queries=None
         resource_snapshot=None
+        candidate_ids={}
+        candidate_filters=None
+        exploratory_frame=None
+        next_page=None
+        selected_request=None
         async def list_resources():
             nonlocal resource_snapshot
             started=time.monotonic()
@@ -680,7 +794,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if report_targets:context['jobs']=[row for row in context.get('jobs',[]) if row['id'] in report_targets]
             return context
         async def read_report(job_id,question,excerpt_id='',filters=None):
-            nonlocal report_queries
+            nonlocal report_queries,candidate_filters,next_page,exploratory_frame
+            if selecting and job_id!=selected_job:
+                return dict(status='clarification_required',message='本轮只查询所选任务。',excerpts=[])
+            if mechanism:
+                if candidate_filters is not None or excerpt_id or filters and set(filters)-{'side','thread_id','application','source_id','start_ns','end_ns'}:
+                    return dict(status='sample_limit',message='本轮只读一组有界候选，请使用已返回的帧和证据。',excerpts=[])
+                candidate_filters={}
+                filters=dict(filters or {},sample_terms=question[:256],after=-1)
             if report_targets and job_id not in report_targets:
                 return dict(status='clarification_required',message='只能查询本轮明确选择的报告。',excerpts=[])
             # Identity metadata is a turn-local snapshot. The selected report
@@ -712,11 +833,59 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 report_queries=ReportQuerySession(store,authorize,selected,previous)
             started=time.monotonic()
             try:
-                return await run_in_threadpool(report_queries.read,job_id,question,excerpt_id,filters)
+                report=await run_in_threadpool(report_queries.read,job_id,question,excerpt_id,filters)
+                if selecting and filters and 'after' in filters and not excerpt_id and report.get('status')=='ready':
+                    if report.get('excerpts') and not report.get('frame_candidates'):
+                        return dict(status='index_upgrade_required',message='当前索引没有可用于自动选帧的身份，请补建本报告的查询索引。',excerpts=[])
+                    if len(json.dumps(report,ensure_ascii=False).encode('utf-8'))>47*1024:
+                        return dict(status='too_large',message='候选页超过读取预算，请用对比侧、应用或线程限定范围。',excerpts=[])
+                    scope={k:v for k,v in filters.items() if k!='after'}
+                    if filters['after']==-1:
+                        candidate_ids.clear()
+                        candidate_filters=scope
+                    elif scope!=candidate_filters or filters['after']!=next_page:
+                        return dict(status='invalid_cursor',message='请按同一查询范围的 next_after 连续翻页。',excerpts=[])
+                    next_page=report.get('next_after')
+                    for row in report.get('frame_candidates',[]):
+                        candidate_ids[row['observation_id']]=report['sha256']
+                    if mechanism and not method and (decision.mechanism_check!='lock_wait' or lock_filters is not None):
+                        exploratory_frame=report.get('exploratory_frame')
+                return report
             finally:
                 elapsed=time.monotonic()-started
                 logging.getLogger(__name__).log(logging.WARNING if elapsed>=1 else logging.INFO,
                     'agent_builtin_stage stage=report_query job_id=%s elapsed_seconds=%.3f',job_id,elapsed)
+        async def request_frame_investigation(observation_id,question,reason):
+            nonlocal selected_request
+            if observation_id not in candidate_ids or next_page is not None:
+                raise WorkbenchError('frame_selection_incomplete',409,message='选帧范围尚未查全或指定帧未在本轮候选中。请缩小范围再调查。')
+            if not 1<=len(question.strip())<=2048 or not 1<=len(reason.strip())<=512:
+                raise WorkbenchError('invalid_agent_query',message='选帧须给出具体调查问题和简短依据。')
+            if selected_request is not None:
+                raise WorkbenchError('frame_selection_ambiguous',409,message='本轮选择了多个调查请求，请限定为一帧。')
+            selected_request=dict(observation_id=observation_id,question=question,reason=reason,report_sha256=candidate_ids[observation_id])
+            return selected_request
+
+        async def request_exploratory_frame():
+            return await request_frame_investigation(exploratory_frame['observation_id'],message[:2048],
+                '报告索引未命中机制线索。从本次 %d 条候选中选取已保存窗口最长的一帧（%.3f ms）做探索性核验。' %
+                (len(candidate_ids),exploratory_frame['duration_ns']/1e6))
+
+        async def select_lock_frame():
+            started=time.monotonic()
+            page=await read_report(selected_job,'锁竞 锁等 等锁 持锁 monitor futex mutex InternTable',filters=lock_filters)
+            yield dict(type='tool_call',call=dict(id=1,kind='builtin',server='',tool='read_report',status='succeeded',
+                                                 elapsed_seconds=round(time.monotonic()-started,3)))
+            if page.get('status')!='ready' or not page.get('frame_candidates'):
+                yield dict(type='result',result=dict(provider='codrax',reply=page.get('message') or '当前范围没有可核验的卡帧，证据不足。'))
+                return
+            if exploratory_frame:
+                selection=await request_exploratory_frame()
+            else:
+                selection=await request_frame_investigation(page['frame_candidates'][0]['observation_id'],message[:2048],
+                    '选取当前授权范围内与锁机制检索词匹配度最高的已保存帧，核验实际等待与持锁关系。')
+            yield dict(type='result',result=dict(frame_request=selection))
+
         async def prepare_task():
             if mode!='task':raise WorkbenchError('agent_read_only',403)
             request.state.assistant_value={k:value[k] for k in ('message','profile_id','selected_job_id','attachment_ids') if k in value}
@@ -751,6 +920,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             nonlocal released
             if not released:released=True;agent_capacity.release()
         async def events():
+            nonlocal report_queries
             try:
                 import asyncio,time,anyio
                 from .agent_limits import TURN_SECONDS
@@ -793,17 +963,24 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                         cancelled.set()
                         with anyio.CancelScope(shield=True):await asyncio.gather(grant_task,return_exceptions=True)
                 handlers=dict(list_resources=list_resources,read_report=read_report,**trace_handlers,**({'prepare_task':prepare_task} if mode=='task' else {}))
-                if lightweight:
+                if selecting:
+                    handlers['request_frame_investigation']=request_frame_investigation
+                if lock_filters is not None:
+                    source=select_lock_frame()
+                elif lightweight:
                     # Local report tools have the same authorization/read/citation budgets;
                     # no external tool or task executor can reach this in-process graph.
                     source=agent_runtime.reply(dict(agent_config,mcp_servers={}),assistant_model,message,history,mode,handlers,check_session,
-                        **({'report_only':True,'intent_focus':decision.focus} if decision else {}))
+                        **({'report_only':True,'intent_focus':decision.focus} if decision else {}),
+                        **({'mechanism_sample':True} if mechanism else {}),
+                        **({'analysis_method':method} if method else {}))
                 else:
                     from .agent_process import reply as isolated_agent_reply
                     source=isolated_agent_reply(agent_config,assistant_model,message,history,mode,handlers,check_session,
                         trace_paths=[dict(path=item['path'],fingerprint=item['fingerprint']) for item in granted_sources.values()],turn_deadline=turn_deadline,
                         **({'intent_focus':decision.focus} if decision else {}))
                 calls={}
+                frame_request=None
                 try:
                     async for event in source:
                         if lightweight:
@@ -811,12 +988,37 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                             if event['type']=='tool_call':
                                 call=validate_tool_calls([event['call']])[0]
                                 calls[call['id']]=call
-                            elif event['type']=='result' and calls:
-                                event['result']['tool_calls']=validate_tool_calls(list(calls.values()))
+                                if lock_filters is None and exploratory_frame and call['tool']=='read_report' and call['status']=='succeeded':
+                                    frame_request=await request_exploratory_frame()
+                                    yield event
+                                    break
+                            elif event['type']=='result':
+                                if selecting and 'frame_request' in event['result']:
+                                    frame_request=event['result']['frame_request']
+                                    break
+                                if selecting:
+                                    event['result']['reply']='本轮仅查询已发布报告，未发起 Trace 深查。\n\n'+event['result']['reply']
+                                if method_id and event['result'].get('inquiry_context'):
+                                    event['result']['inquiry_context']['method_id']=method_id
+                                if calls:event['result']['tool_calls']=validate_tool_calls(list(calls.values()))
                         yield event
                 finally:await source.aclose()
+                if frame_request:
+                    if report_queries is not None:
+                        await run_in_threadpool(report_queries.close)
+                        report_queries=None
+                    release()
+                    from .codrax_inquiry import response as codrax_inquiry_response
+                    investigation=await codrax_inquiry_response(store,authorize,check_session,value,stream,codrax_dispatch,
+                        decision=decision,selected_frame=frame_request,method=method,method_id=method_id,events_only=True)
+                    try:
+                        async for event in investigation:
+                            if event['type']=='result' and calls:event['result']['tool_calls']=list(calls.values())
+                            yield event
+                    finally:
+                        with anyio.CancelScope(shield=True):await investigation.aclose()
             except WorkbenchError as exc:
-                yield dict(type='error',error_code=exc.code,message=exc.message)
+                yield dict(type='error',error_code=exc.code,message=exc.message,status_code=exc.status)
             finally:
                 try:
                     if report_queries is not None:
@@ -833,7 +1035,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             iterator=events()
             try:
                 async for event in iterator:
-                    if event['type']=='error':raise WorkbenchError(event['error_code'],503,message=event['message'])
+                    if event['type']=='error':raise WorkbenchError(event['error_code'],event.get('status_code',503),message=event['message'])
                     if event['type']=='result':return event['result']
             finally:await iterator.aclose()
         output=encoded()

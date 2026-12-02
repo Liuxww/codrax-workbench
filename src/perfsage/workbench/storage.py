@@ -63,7 +63,7 @@ def _acquire_write(db, cancelled,wait_seconds=None):
         from .contracts import WorkbenchError
         raise WorkbenchError('cancelled', 409)
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 TABLES = [
 '''CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,
  enabled INTEGER NOT NULL DEFAULT 1,admin INTEGER NOT NULL DEFAULT 0,must_change INTEGER NOT NULL DEFAULT 0,
@@ -180,7 +180,8 @@ class Store:
         self.root.mkdir(parents=True,exist_ok=True)
         with self.db(write=True) as db:
             version=db.execute('PRAGMA user_version').fetchone()[0]
-            if version>SCHEMA_VERSION:raise ValueError('unsupported service schema')
+            # The v11 pilot only added optional replay history. Keep it readable in place.
+            if version>SCHEMA_VERSION and version!=11:raise ValueError('unsupported service schema')
             if version==0:
                 for statement in TABLES:db.execute(statement)
                 db.execute('PRAGMA user_version=1')
@@ -243,6 +244,11 @@ class Store:
                 for row in db.execute("SELECT id,manifest FROM datasets WHERE manifest IS NOT NULL ORDER BY id"):
                     save_manifest_summary(db,row['id'],manifest_summary(json.loads(row['manifest'] or '{}')))
                 db.execute('PRAGMA user_version=9')
+            if version<10:
+                db.execute('CREATE TABLE IF NOT EXISTS personal_skills(id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL, body TEXT NOT NULL, version INTEGER NOT NULL)')
+                db.execute('CREATE INDEX IF NOT EXISTS personal_skills_owner ON personal_skills(owner,name)')
+                db.execute('CREATE TABLE IF NOT EXISTS inquiry_methods(id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, snapshot TEXT NOT NULL)')
+                db.execute('PRAGMA user_version=10')
         from .input_capacity import recover_stopped_writers
         if recover:recover_stopped_writers(self)
         return self

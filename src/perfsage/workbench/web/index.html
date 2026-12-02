@@ -93,6 +93,12 @@
             <div id="assistant-messages" class="assistant-messages" role="log" aria-live="polite"><div class="chat-welcome"><h2>今天需要分析什么？</h2><p>询问已有报告、指定根因或帧深入调查，也可以添加 Trace 开始分析。</p></div></div>
             <div class="chat-composer"><button id="assistant-scroll-latest" class="chat-scroll-latest" type="button" aria-label="跳到最新消息" title="跳到最新消息" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button><div class="assistant-shortcuts"><button type="button" data-assistant="查看正在运行的任务">运行中的任务</button><button type="button" data-assistant="查看 Agent 状态">Agent 状态</button><button type="button" data-assistant="新建分析">新建分析</button></div>
               <div id="assistant-attachments" aria-live="polite"></div>
+              <details id="assistant-skills" class="chat-skills"><summary id="assistant-skill-title">我的 Skill</summary>
+                <label>本轮分析方法<select id="assistant-skill-select"><option value="">仅使用本轮提示词</option></select></label>
+                <label>Skill 名称<input id="assistant-skill-name" maxlength="80"></label>
+                <label>分析要求<textarea id="assistant-skill-body" rows="3" maxlength="4096" placeholder="例如：在当前报告的目标侧，选主线程 Runnable 时长最大的帧，调查该等待区间。"></textarea></label>
+                <div class="row"><button id="assistant-skill-save" type="button">保存并选用</button><button id="assistant-skill-delete" type="button" disabled>删除此 Skill</button></div>
+              </details>
               <form id="assistant-form"><label class="sr-only" for="assistant-input">发送消息</label><textarea id="assistant-input" rows="1" maxlength="4096" placeholder="描述问题，或添加 Trace 开始分析" required></textarea><div class="chat-composer-actions"><button id="assistant-attach" type="button" aria-label="添加附件" title="添加附件"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 15 7-7a3 3 0 0 0-4-4L5 11a5 5 0 0 0 7 7l7-7"/></svg></button><input id="assistant-files" type="file" multiple accept=".sys,.ftrace,.systrace,.trace,.perfetto-trace,.zip,.xlsx" hidden aria-label="添加分析附件"><span>Enter 发送 · Shift+Enter 换行</span><button type="submit" aria-label="发送消息" title="发送消息"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></div></form>
               <p class="assistant-help" id="assistant-help">原始 Trace 不发送给对话模型 · 提交分析前需确认</p>
             </div>

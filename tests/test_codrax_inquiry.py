@@ -53,10 +53,18 @@ with Path(a.record).open('a',encoding='utf-8') as out:
     out.write(json.dumps(dict(pid=os.getpid(),child=child.pid if child else None,
         prompt=a.request,path=a.htrace,sha256=hashlib.sha256(Path(a.htrace).read_bytes()).hexdigest(),
         trace_text=Path(a.htrace).read_text(encoding='utf-8'),arguments=sys.argv))+'\\n')
-if a.behavior=='slow':time.sleep(60)
-if a.behavior=='progress':
-    for step in range(3):
-        print('analysis progress '+str(step),flush=True)
+if a.behavior=='slow':
+    Path(a.record).with_suffix('.ready').touch()
+    time.sleep(60)
+if a.behavior in ('progress','progress-handshake'):
+    for index,line in enumerate(('→ Understanding the request','→ Collecting evidence','✓ Evidence collected')):
+        sys.stdout.buffer.write((line+'\\n').encode('utf-8'))
+        sys.stdout.buffer.flush()
+        if index==0 and a.behavior=='progress-handshake':
+            deadline=time.monotonic()+30
+            while not Path(a.record).with_suffix('.ack').exists():
+                if time.monotonic()>deadline:sys.exit(9)
+                time.sleep(.05)
         time.sleep(.2)
 if a.behavior=='fail':
     print('Error: synthetic decode rejected input; api_key=synthetic-secret',flush=True)
@@ -141,7 +149,7 @@ def test_general_performance_request_hands_original_scope_to_agent(investigation
     assert response.status_code == 200, response.text
     assert response.json()['provider'] == 'codrax'
     call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
-    handoff = json.loads(call['prompt'].split('\n', 1)[1])
+    handoff = json.loads(call['prompt'].rsplit('\n', 1)[1])
     assert handoff['scope']['application_name'] == '微信'
     assert handoff['scope']['time_range']['start_ns'] == '1000000000'
     assert handoff['scope']['time_range']['end_ns'] == '1040000000'
@@ -227,7 +235,7 @@ def test_general_performance_converts_original_trace_without_changing_scope(inve
                   attachment_ids=[asset['id']], profile_id=case['profile']))
     assert response.status_code == 200, response.text
     call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
-    handoff = json.loads(call['prompt'].split('\n', 1)[1])
+    handoff = json.loads(call['prompt'].rsplit('\n', 1)[1])
     assert Path(call['path']).name == 'investigation-context.ftrace'
     assert handoff['scope']['application_name'] == '微信'
     assert handoff['scope']['time_range']['time_basis'] == 'trace-relative'
@@ -251,7 +259,7 @@ def test_existing_cause_handoff_exports_frame_context_without_task_mutations(inv
     result = response.json()
     assert result['provider'] == 'codrax' and '尚不能确认' in result['reply']
     call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
-    handoff = json.loads(call['prompt'].split('\n', 1)[1])
+    handoff = json.loads(call['prompt'].rsplit('\n', 1)[1])
     assert Path(call['path']).name == 'frame-context.ftrace'
     assert str(case['trace']) not in call['prompt'] and str(case['trace']) not in call['arguments']
     assert handoff['trace']['path'] == call['path']
@@ -459,11 +467,12 @@ def test_disconnect_cancels_owned_cli_and_descendants(investigation, generic):
     async def run():
         from threading import Event
         task = asyncio.create_task(inquiry._execute(endpoint, None, prepared, '为什么供给不足', [], directory, lambda: None, Event()))
+        ready = case['record'].with_suffix('.ready')
         for _ in range(500):
-            if case['record'].exists():
+            if ready.exists():
                 break
             await asyncio.sleep(.01)
-        assert case['record'].exists()
+        assert ready.exists()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -491,7 +500,7 @@ def test_side_specific_frame_framework_is_preserved_in_handoff(investigation):
     response=invoke(case)
     assert response.status_code==200
     call=json.loads(case['record'].read_text('utf-8').splitlines()[0])
-    handoff=json.loads(call['prompt'].split('\n',1)[1])
+    handoff=json.loads(call['prompt'].rsplit('\n',1)[1])
     assert handoff['trace']['frame_platform']=='guest'
     assert 'query_parameters' not in handoff['trace']
 
@@ -683,7 +692,7 @@ def test_short_followup_and_switching_task_do_not_reuse_old_frame(investigation)
     assert response.status_code == 200, response.text
     calls = [json.loads(line) for line in case['record'].read_text('utf-8').splitlines()]
     assert len(calls) == 3, response.text
-    handoffs = [json.loads(call['prompt'].split('\n', 1)[1]) for call in calls]
+    handoffs = [json.loads(call['prompt'].rsplit('\n', 1)[1]) for call in calls]
     assert [row['frame']['vsync_id'] for row in handoffs] == [500, 500, 888]
     assert handoffs[-1]['frame']['thread_id'] == 456 and handoffs[-1]['report']['job_id'] == job
 
@@ -724,7 +733,7 @@ def test_saved_scope_survives_long_questions_and_missing_vsync(investigation, vs
     assert response.status_code == 200, response.text
     calls = [json.loads(line) for line in case['record'].read_text('utf-8').splitlines()]
     assert len(calls) == 2
-    frames = [json.loads(call['prompt'].split('\n', 1)[1])['frame'] for call in calls]
+    frames = [json.loads(call['prompt'].rsplit('\n', 1)[1])['frame'] for call in calls]
     assert [frame['observation_id'] for frame in frames] == ['observation-500', 'observation-500']
 
 
@@ -755,7 +764,7 @@ def test_session_revocation_kills_cli_and_descendants(investigation, tmp_path):
     endpoints = inquiry._endpoints(case['store'], job)
     endpoint = endpoints[0]
     def check_session():
-        if case['record'].exists():
+        if case['record'].with_suffix('.ready').exists():
             raise WorkbenchError('session_revoked', 403)
     with pytest.raises(WorkbenchError, match='session_revoked'):
         asyncio.run(inquiry._execute(endpoint, None, prepared, '为什么供给不足', [], tmp_path, check_session, Event(),

@@ -593,7 +593,8 @@
         "frame_preview_facts(final conclusions): duration-first states with pinned evidence/Unknown and explicit omitted ranges; full same-frame renderer calls; envelope includes complete render task; authoritative source-scoped IDs",
         "Running preview events: source/thread-scoped priority_segments from Store; clipped half-open ranges, raw values and observation refs; projection converts endpoints for hover/click detail",
         "wake relation root_decision_ids: union native owner identities across shared and nested paths; saved final conclusion identities or exact same-source relation refs project arrows after report folding; retain tracks and old unowned previews",
-        "conclusion_impact(scope): startup measured 10ms; frame ceil(scope/10); native dependency and merged-explanation admission share objective policy",
+        "conclusion_impact(scope): startup measured 10ms; frame ceil(scope/20); native dependency and merged-explanation admission share objective policy",
+        "workbench_frame(source, authorized range, closed anchor): resolve the original or common frame window; selectively measure it using native frame investigation",
         "startup_work_details(measured functions): bounded exclusive leaf/self loads and representative recorded ancestry; shared blocker investigation; no report-side root decisions",
         "harmony_startup_process(source lease, located startup cohort): bounded source index -> early initialization, exact target PID first-frame report, half-open L1 phases, scheduler intersections, exclusive execution flow and existing root call intervals; no scope/root/legacy measurement mutation",
         "harmony-startup-process/1: same-source/instance and proven process-birth guards for evidence outside original scope; explicit windows clipped; shared 8MiB/256KiB optional envelope; checkpoint/reduction preserve saved evidence without source reopening",
@@ -2215,6 +2216,7 @@
       "kind": "module",
       "implementation": "workbench/agent_chat.py",
       "members": [
+        "personal report inquiry: account-owned frozen Skill + current question; read bounded saved candidate pages and hand one grounded observation, reason and question to CodraxInquiry",
         "reply(config, model, message, history, mode, authorized_handlers): async events",
         "needs_investigation(message, attachment_ids, selected_job_id): current-turn opt-in; shared report-explanation predicate and negative MCP instructions stay local, history never enables external tools",
         "inquiry: authorized read/reference tools and configured MCP Trace analysis; task: existing planner draft, confirmation required",
@@ -2267,6 +2269,7 @@
       "implementation": "workbench/report_query_session.py",
       "members": [
         "authorized per-turn sealed report query; existing read budget, cancellation and artifact identity",
+        "verify_mechanism: one query for up to three saved frame excerpts from authorized source identities and sides, with explicit exploratory fallback in report order",
         "legacy attribution: bounded overview prefix cached only this turn; no reindex, Trace read or saved-statistics change"
       ]
     },
@@ -2282,10 +2285,14 @@
       "kind": "module",
       "implementation": "workbench/codrax_inquiry.py + performance_inquiry.py",
       "members": [
+        "revalidate selection by report digest and exact observation_id; stream allocated endpoint and public non-TTY progress before final result using the existing process log",
+        "single-frame mechanism check passes the original hypothesis and requests evidence for, against or insufficient for each claim, distinguishing lock owner namespaces and frame critical path",
+        "lock_wait verifies one authorized frame using native callback, ART marker and scheduler intervals; Python projects measured evidence directly and releases the temporary clip",
         "foreground has no total deadline or inherited background profile timeout; session checks and cancellation cover preparation/export/execution; heartbeat shows elapsed wait; quiet logs do not imply failure",
         "foreground saved-frame or unmatched performance investigation; explicit Trace attachment/profile or selected task; no new task artifacts",
         "unmatched performance: authorized Trace + literal application/time_range/time_basis + question/history to CLI; SYS/container uses bounded native text conversion; no saved-frame requirement or jank coercion",
         "ReportQuerySession saved scope + trace_grants identity/permission; shared native ftrace export with 200 ms on each side; original-clock frame and thread; no raw fallback",
+        "single text ftrace export proves total timestamp order during a full scan, then seeks on a current file identity with a bounded in-process proof cache; absent proof and SYS retain their existing routes",
         "frame_window_seconds: saved ns bounds / 1e9 for trace_query time_start/time_end; original ns identity and report statistics unchanged",
         "existing conclusion and evidence passed for deeper why-explanation; contradictions remain unconfirmed; no report/statistics overwrite",
         "task-associated profile.codrax.executables; own provider configuration; shared endpoint_slot(directory=workspace/codrax-capacity) + ProcessTree ownership",
@@ -2688,6 +2695,9 @@
     "NativeSummaryFrameScan": {
       "kind": "cpp",
       "members": [
+        "frame_issue_replay: verify exact seed callback, build one source frame directory, classify other callbacks of the same thread and marker platform using scheduler coverage, return unique rows, evidence and counts",
+        "frame_issue_sample: Workbench selects at most two exact callbacks from authorized preanalysis in memory or an existing pilot index. The native unit compares complete saved callback measurements or an explicitly supplied bounded clip. New sample evidence is returned to chat in memory.",
+        "frame_issue_sample.kind=frame_lock_evidence: bind one closed callback to platform, VSYNC, thread and bounds, returning native-frame-lock-evidence/1 with paired ART lock markers, reported owner and intersecting scheduler intervals",
         "native-summary-frame-scan-request/1 via existing coarse ABI: reuse catalogue-only load_sources and plan_scopes; same native detector; no root investigation or recovery persistence",
         "one source/thread/half-open window; <=5000 ordered frames, whole-window observed counts/run, <=8 jank gap samples and selected-thread coverage; explicit truncation/integrity, paged rows do not limit aggregate scope; no report count replacement",
         "operation_context_only: read only a streamed operation clip; omit frame rows and include first/last known marker positions and counts by event family",
@@ -2796,7 +2806,10 @@
         "summary full frame profile and compatible Sleep queries -> verified preanalysis Store when raw identity and parser match; other scopes keep their original source view",
         "existing baseline retained under uncertainty; unpaired frames may receive Trace context without inventing a frame match",
         "borrowed IntervalInputs -> one investigation per target; ready windows grouped by actual source and identical bounds -> native export_windows; same-scope operation catalogue reused",
-        "one target and its clip receipts -> covered verified pair or bounded source-local frame_catalog selection -> frame-bound comparison acceptance",
+        "one workbench-frame request with scoped saved evidence -> Codrax selects and investigates in-process -> final source-bound selection, measurements and gaps",
+        "per-callback platform (legacy Android callback without environment inherits an unambiguous guest source) and named business event with source-line evidence and operation-wide occurrence count -> rebind on final baseline -> automatic matched only for two verified unique keys",
+        "resource and edge evidence, contribution identity, critical path and same-queue producer waits -> overlap union for measured waiting; capacity, GPU and responsibility require independent evidence",
+        "complete like-rule comparison windows plus measured target function -> measured_zero or assumed_zero baseline with reason; missing target or window produces no delta",
         "frame requests include saved evidence inline or in a full request file and pass through configured pipeline step limits; SYS export receipt aggregates escaped events",
         "selected version operations may widen to verified whole-operation windows and add compact native frame/event observations plus source-local startup evidence",
         "publish saved paired thread-state evidence with native statistics and attach compact timing observations before Codrax completes",

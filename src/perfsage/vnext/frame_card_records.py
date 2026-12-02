@@ -147,7 +147,21 @@ def prepare(outcome,manifest):
         record['scope']={key:value for key,value in (row.get('scope') or {}).items()
             if key in ('application','test_case_name','test_case_execution_id','operation_name','operation_index',
                 'operation_type','operation_start_us','operation_end_us','frame_type','frame_types','page_name','platform',
-                'application_environment','report_platform')}
+                'application_environment','report_platform','detector','frame_window_status','analysis_window_basis','analysis_start_ns',
+                'analysis_end_ns','analysis_end_basis','do_frame_start_ns','do_frame_end_ns',
+                'on_vsync_start_ns','previous_do_frame_end_ns','frame_window_reason',
+                'receive_vsync_start_ns','receive_vsync_end_ns','vsync_id')}
+        # Keep native units alongside the page so the renderer stays independent of the exchange.
+        if page:
+            baseline_id = frame_comparison(row.get('comparison')).get('baseline_observation_id')
+            for role, finding in (('target', row), ('baseline', by_id.get(baseline_id, {}))):
+                raw = finding.get('result') or finding
+                if 'frame_display_states_ns' in raw and 'frame_display_unknown_ns' in raw:
+                    measured = dict(main_states_ns=raw['frame_display_states_ns'], main_unknown_ns=raw['frame_display_unknown_ns'])
+                else:
+                    measured = (finding.get('workbench_main_states') or {}).get('target')
+                if measured:
+                    record.setdefault('workbench_main_states', {})[role] = measured
         record['frame_card']=visible_card(page)
         records.append(record)
     source_rows = []

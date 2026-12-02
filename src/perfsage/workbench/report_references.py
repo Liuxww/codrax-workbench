@@ -46,7 +46,8 @@ class ReportReferences:
 
 
 def validate_context(value):
-    if (not isinstance(value,dict) or not {'job_ids','question'}<=set(value) or set(value)-{'job_ids','question','references'}
+    if (not isinstance(value,dict) or not {'job_ids','question'}<=set(value) or set(value)-{'job_ids','question','references','method_id'}
+            or 'method_id' in value and (not isinstance(value['method_id'],str) or not re.fullmatch(r'method-[a-f0-9]{32}',value['method_id']))
             or not isinstance(value['job_ids'],list) or not 1<=len(value['job_ids'])<=2
             or any(not isinstance(job,str) or not re.fullmatch(r'job-[a-f0-9]{32}',job) for job in value['job_ids'])
             or len(set(value['job_ids']))!=len(value['job_ids'])

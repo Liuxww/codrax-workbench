@@ -169,7 +169,7 @@ def needs_investigation(message, attachment_ids=(), selected_job_id=None):
     return False
 
 
-async def reply(configuration, model_settings, message, history, mode, handlers, check_session,*,trace_paths=(),report_only=False,intent_focus=None):
+async def reply(configuration, model_settings, message, history, mode, handlers, check_session,*,trace_paths=(),report_only=False,intent_focus=None,analysis_method=None,mechanism_sample=False):
     """Authorized references may reach stdio MCP; no codrax job executor is reachable."""
     if not configuration['enabled'] or not available() or not model_settings or not model_settings['enabled']:
         raise WorkbenchError('agent_unavailable', 503, message='报告调查服务暂不可用，请联系管理员检查模型及服务配置。')
@@ -217,6 +217,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
     references = ReportReferences()
     citation_repair=False
     verified_answer=None
+    frame_request=None
     async def invoke(name, operation, arguments, *, server='', remote_tool=''):
         nonlocal tool_count, trusted_plan
         check_session()
@@ -278,6 +279,16 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
         return await invoke('prepare_task', once, {})
     tools = [StructuredTool.from_function(coroutine=resources, name='list_resources'),
              StructuredTool.from_function(coroutine=read_report, name='read_report')]
+    if 'request_frame_investigation' in handlers:
+        async def request_frame_investigation(observation_id: str, question: str, reason: str):
+            """为本轮已读报告中的一帧发起深入调查。给出真实 observation_id、需要 Trace 核验的问题、基于实测值的选帧依据。"""
+            nonlocal frame_request
+            selection = await invoke('request_frame_investigation', handlers['request_frame_investigation'],
+                                     dict(observation_id=observation_id, question=question, reason=reason))
+            frame_request = json.loads(selection)
+            return selection
+        tools.append(StructuredTool.from_function(coroutine=request_frame_investigation,
+                                                  name='request_frame_investigation', return_direct=True))
     if mode == 'task':
         tools.append(StructuredTool.from_function(coroutine=prepare_task, name='prepare_task'))
     if mode == 'inquiry' and all(name in handlers for name in ('list_trace_files', 'get_trace_source')):
@@ -306,10 +317,13 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             context=json.loads(await resources())
             initial_resources=context
             selection=select_report(identity_message,context)
-            if selection['status']=='selected':
+            if selection['status']=='selected' and not mechanism_sample:
                 job_id=selection['job_id']
-                initial_report=await query_frame(read_report,job_id,focus,vsync) if vsync is not None or cause is not None else json.loads(await read_report(job_id,focus[:2048]))
-            elif identities:
+                if 'request_frame_investigation' in handlers:
+                    initial_report=json.loads(await read_report(job_id,focus[:2048],filters={'after':-1}))
+                else:
+                    initial_report=await query_frame(read_report,job_id,focus,vsync) if vsync is not None or cause is not None else json.loads(await read_report(job_id,focus[:2048]))
+            elif selection['status']!='selected' and identities:
                 initial_report=selection
         if vsync is not None or cause is not None:
             frame_scope=resolve_frame(initial_report,initial_resources)
@@ -414,6 +428,8 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                   '使用原始observation_id和thread_id，不把展示序号猜成帧ID；旧索引未保存vsync ID时需离线补建，不从根因名称或函数名称猜帧号。'
                   '分页返回next_after时可继续查询，未保存记录不等于Trace中不存在；index_required时说明需离线补建索引。'
                   '模式=' + mode + '。' + ('任务操作请求必须调用prepare_task，操作仍需界面确认。' if mode == 'task'
+                  else '用户要在当前报告抽查一个机制。用 read_report 一次，question 仅填最有区分度的报告证据词和同义事件名，如“锁竞争 monitor contention futex”，不传 after 或帧号。只使用返回的 frame_candidates。优先选有机制线索的帧；若 sample_basis 为 exploratory，说明未命中机制线索，从有限候选中选较长的异常帧探索。原因待确认、耗时长或 Sleeping 都不能证实等锁。保留原机制的每项待验证条件，一次调用 request_frame_investigation；候选为空时说明证据不足。' if mechanism_sample
+                  else '从选定任务的已保存帧中按本轮要求比较实测值；frame_candidates列出真实身份和对应摘录。按next_after翻页，比较限定范围时可用side、thread_id或application和after=-1重新查询。缺少必需测量、覆盖不足或条件未触发时说明缺口。只有满足本轮要求且确需深查时调用request_frame_investigation一次，禁止猜测指标或窗口。' if 'request_frame_investigation' in handlers
                   else '当前追问可把已授权Trace源文件交给MCP分析；不能创建、提交或重跑codrax分析任务。' if investigation
                   else '本轮仅查询已发布报告和已保存观测，不读取原始Trace或启动MCP；详细解释报告无需源文件。未保存的信息明确说明未知，不能创建、提交或重跑分析任务。'))
         if initial_report is not None:
@@ -432,6 +448,9 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             model = ChatOpenAI(model=endpoint['model'], base_url=endpoint['url'].rstrip('/')[:-len(suffix)],
                 api_key=key, timeout=request_timeout, max_retries=0,
                 http_async_client=http_client, max_tokens=2048,
+                # The selection tools consume complete arguments. Streaming their JSON adds a
+                # session DB check per token without providing any displayable Trace evidence.
+                **({'disable_streaming':True} if mechanism_sample else {}),
                 **({'extra_body': {'thinking': {'type': endpoint['thinking']}}} if endpoint.get('thinking') else {}))
             class WaitingModel(AgentMiddleware):
                 async def abefore_model(self, state, runtime):
@@ -498,7 +517,10 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             held_preview=False
             phase = '模型调用'
             with tracing_context(enabled=False):
-                async for chunk, metadata in agent.astream({'messages': [*history, {'role': 'user', 'content': message}]},
+                user_question = message
+                if analysis_method:
+                    user_question = '本次个人分析方法及原始要求：\n'+json.dumps(analysis_method,ensure_ascii=False)+'\n本轮要求（优先）：\n'+message
+                async for chunk, metadata in agent.astream({'messages': [*history, {'role': 'user', 'content': user_question}]},
                         # Account for the standard budget middleware's graph nodes;
                         # actual model/tool ceilings remain four/six, including prefetch.
                         config={'recursion_limit': 36, 'callbacks': []}, stream_mode='messages'):
@@ -528,6 +550,8 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                             continue
                         if preview:await events.put(dict(type='text', text=preview, provisional=True))
             check_session()
+            if frame_request is not None:
+                return dict(frame_request=frame_request)
             if verified_answer is not None:content=verified_answer
             if _tool_protocol_text(content):
                 raise WorkbenchError('agent_incomplete',503,message='模型返回工具协议而非分析正文；没有发布未核验答复。')

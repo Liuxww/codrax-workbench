@@ -190,24 +190,25 @@ class Auth:
             audit(db, current['id'], 'login.success')
             return {'token': token, 'csrf': csrf, 'user': _public(current)}
 
-    def authenticate(self, token):
+    def _session(self, token):
         with self.store.db() as db:
-            row = db.execute('SELECT u.*,s.expires,s.user_revision FROM sessions s '
+            row = db.execute('SELECT u.*,s.csrf,s.expires,s.user_revision FROM sessions s '
                              'JOIN users u ON u.id=s.user_id WHERE s.digest=?', (_digest(token),)).fetchone()
             if not row or not row['enabled'] or row['expires'] <= time.time() or row['revision'] != row['user_revision']:
                 raise WorkbenchError('unauthenticated', 401)
-            return _public(row)
+            return row
+
+    def authenticate(self, token):
+        return _public(self._session(token))
 
     def check_mutation(self, token, csrf, origin, allowed_origins):
         """HTTP supplies its explicit Origin allowlist; no substring matching."""
-        user = self.authenticate(token)
-        with self.store.db() as db:
-            row = db.execute('SELECT csrf FROM sessions WHERE digest=?', (_digest(token),)).fetchone()
-        if (not row or not isinstance(csrf, str) or not csrf.isascii()
+        row = self._session(token)
+        if (not isinstance(csrf, str) or not csrf.isascii()
                 or not hmac.compare_digest(row['csrf'], csrf)
                 or not isinstance(origin, str) or not origin or origin not in allowed_origins):
             raise WorkbenchError('csrf_rejected', 403)
-        return user
+        return _public(row)
 
     def logout(self, token):
         with self.store.db(write=True) as db:

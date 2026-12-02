@@ -83,7 +83,10 @@ def test_legacy_private_answer_is_redacted_on_read_without_database_rewrite(tmp_
 def test_schema_two_migrates_without_losing_existing_data(tmp_path):
     store,chats,first,_=setup(tmp_path)
     with store.db(write=True) as db:
-        db.execute('DROP TABLE assistant_conversations');db.execute('PRAGMA user_version=2')
+        # These tables do not exist in a version-two database.
+        for table in ('inquiry_methods','personal_skills','dataset_manifest_summaries','assistant_conversations'):
+            db.execute('DROP TABLE '+table)
+        db.execute('PRAGMA user_version=2')
     Store(tmp_path).initialize()
     with store.db() as db:
         assert db.execute('PRAGMA user_version').fetchone()[0]==SCHEMA_VERSION

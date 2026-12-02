@@ -59,6 +59,9 @@ def saved_findings(store, project, job):
         hypotheses=[dict(status='supported',source='codrax',cause='保存的布局结论')],
         result={'status':'ok','thread_name':'UI','states_ns':{'running':6,'runnable':4},'unknown_ns':0,
                 'functions':[{'name':'must not hydrate','states':[[0,1,'running']]}]}) for i in range(60)]
+    rows[2]['hypotheses']=[dict(source='window_execution',mechanism='function_load',status='supported',
+        function='layout',root_cause_display=dict(schema='native-root-cause-display/1',mechanism='function_load',
+                                                  title='保存的布局结论'))]
     rows.append(dict(observation_id='unknown-thread',side='target',start_ns=600,end_ns=610,result={}))
     write_result(path,{'findings':rows})
     with store.db(write=True) as db:
@@ -123,6 +126,8 @@ def test_saved_frame_thread_windows_pagination_and_missing_facts(reports,monkeyp
         exact=query.read(job,'这个帧',filters={'observation_id':'frame-2'})
         assert len(exact['excerpts'])==1 and '保存的布局结论' in exact['excerpts'][0]['text']
         assert '"running":6' in exact['excerpts'][0]['text'] and '"thread_name":"UI"' in exact['excerpts'][0]['text']
+        model_only=query.read(job,'模型候选',filters={'observation_id':'frame-4'})
+        assert json.loads(model_only['excerpts'][0]['text'])['primary_cause']=='原因待确认'
         assert query.read(job,'其他来源',filters={'source_id':'source-b','thread_id':7})['excerpts']==[]
         assert query.read(job,'原引用',exact['excerpts'][0]['excerpt_id'])['excerpts']==exact['excerpts']
         window=query.read(job,'时间窗',filters={'thread_id':7,'side':'target','start_ns':20,'end_ns':40})

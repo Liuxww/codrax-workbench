@@ -60,6 +60,12 @@ class ReportQuerySession:
     def _check(self):
         if self.cancelled.is_set():raise WorkbenchError('cancelled',409)
 
+    def _charge_result(self,length):
+        from ..vnext.result_store import ResultReadBudgetExceeded
+        if length>MAX_REPORT_BYTES-self.bytes_read:
+            raise ResultReadBudgetExceeded('已达到本轮 64 MiB 的报告读取预算。')
+        self.bytes_read+=length
+
     def read(self, job_id, question, excerpt_id='', filters=None):
         with self.lock:return self._read(job_id, question, excerpt_id, filters)
 
@@ -80,8 +86,9 @@ class ReportQuerySession:
             return dict(status='unavailable',job_id=job_id,excerpts=[])
         if excerpt_id and excerpt_id.split(':')[0]!=artifact['sha256']:
             return dict(status='stale_reference',job_id=job_id,excerpts=[],message='引用对应的报告已变化，请重新查询。')
-        from .artifacts import _controlled
-        path=_controlled(self.store,job['project_id'],artifact['path'])
+        from .artifacts import artifact_path_resolver
+        resolve_path=artifact_path_resolver(self.store,job['project_id'])
+        path=resolve_path(artifact['path'])
         try:stat=path.stat()
         except FileNotFoundError:return dict(status='missing',job_id=job_id,excerpts=[])
         identity=(artifact['id'],artifact['sha256'],str(path),stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
@@ -92,7 +99,8 @@ class ReportQuerySession:
         query=question
         if job_id==self.selected_job_id and self.question:
             query=report_followup_query(question,[dict(role='user',content=self.question)])
-        indexed=query_published(self.store,dict(job),artifact,query,excerpt_id,filters,self.cancelled.is_set)
+        indexed=query_published(self.store,dict(job),artifact,query,excerpt_id,filters,self.cancelled.is_set,
+                                self.authorize,resolve_path,self._charge_result)
         if indexed is not None:
             state=self.reports.setdefault(job_id,dict(identity=identity))
             state['truncated']=indexed.get('truncated',False)
@@ -128,7 +136,8 @@ class ReportQuerySession:
             # Charge attempted IO, including failures, so retries cannot grow the turn budget.
             self.bytes_read+=stat.st_size
             try:
-                result=report_context(self.store,dict(job),question,max_read_bytes=stat.st_size,collector=collect,artifact_row=artifact,check=self._check)
+                result=report_context(self.store,dict(job),question,max_read_bytes=stat.st_size,collector=collect,
+                                      artifact_row=artifact,check=self._check,resolve_path=resolve_path)
                 if result['status']!='ready':return result
                 after=path.stat()
                 if (after.st_size,after.st_mtime_ns,after.st_ctime_ns)!=(stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns):

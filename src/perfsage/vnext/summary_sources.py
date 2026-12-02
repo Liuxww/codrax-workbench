@@ -52,7 +52,7 @@ class SummarySourceInputs:
         self._receipt_lock = Lock()
         self.query_pool = None
         self._query = None
-        self._receipts = {'frame_profile': {}, 'targeted_resource': {}}
+        self._receipts = {'frame_profile': {}, 'targeted_resource': {}, 'workbench_frame': {}}
         self._receipt_bytes = dict.fromkeys(self._receipts, 0)
 
     @contextmanager
@@ -87,7 +87,8 @@ class SummarySourceInputs:
         frame_profile = request.get('operation_match_thread',0)>0
         windows = request.get('operation_resource_windows') or ()
         receipt_kind = ('frame_profile' if frame_profile else 'targeted_resource'
-                        if windows and all(window.get('evidence_only') == 1 for window in windows) else None)
+                        if windows and all(window.get('evidence_only') == 1 for window in windows) else
+                        'workbench_frame' if request.get('workbench_frame') else None)
         source = assets[0] if len(assets)==1 else request.get('source')
         if receipt_kind:
             receipts = self._receipts[receipt_kind]
@@ -112,6 +113,8 @@ class SummarySourceInputs:
         with permit:
             receipt = self._query(request, cancelled=cancelled)
         cacheable = receipt_kind and (frame_profile or receipt.get('status') != 'unavailable')
+        if receipt_kind == 'workbench_frame':
+            cacheable = receipt.get('schema') == 'native-workbench-frame/1' and not receipt.get('reason')
         with self._receipt_lock:
             cache_receipt = cacheable and self._receipt_bytes[receipt_kind] < _RECEIPT_CACHE_BYTES
         if cache_receipt:

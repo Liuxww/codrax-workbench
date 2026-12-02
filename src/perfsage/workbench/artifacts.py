@@ -60,7 +60,8 @@ def _scopes(value,entry):
             if isinstance(item,(dict,list)):yield from _scopes(item,entry)
 
 
-def _controlled(store,project,path):
+def artifact_path_resolver(store,project):
+    """Load this project's allowed directories once for a single artifact read operation."""
     from .inputs import resolve_relative
     from .worker import execution_workspace
     workspace=execution_workspace(store,{'project_id':project})
@@ -69,11 +70,18 @@ def _controlled(store,project,path):
     if storage.get('results'):
         from ..runtime_storage import namespace
         roots.append(Path(storage['results'])/namespace(workspace))
-    for root in roots:
-        try:relative=Path(path).absolute().relative_to(root.absolute())
-        except ValueError:continue
-        return resolve_relative(root,str(relative))
-    raise WorkbenchError('artifact_unavailable',404)
+    def resolve(path):
+        absolute=Path(path).absolute()
+        for root in roots:
+            try:relative=absolute.relative_to(root.absolute())
+            except ValueError:continue
+            return resolve_relative(root,str(relative))
+        raise WorkbenchError('artifact_unavailable',404)
+    return resolve
+
+
+def _controlled(store,project,path):
+    return artifact_path_resolver(store,project)(path)
 
 
 def _digest(path):

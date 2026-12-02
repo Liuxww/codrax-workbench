@@ -58,6 +58,32 @@ def frame_filters(message,vsync,report=None):
     return result
 
 
+def lock_sample_filters(focus,application):
+    """Resolve literal filters for a classifier-authorized single lock sample."""
+    from .assistant import requested_time_range
+    from .assistant_intents import explicit_filenames
+    if requested_vsync(focus) is not None or explicit_filenames(focus):
+        return None
+    filters=frame_filters(focus,None)
+    if application:
+        filters['application']=application
+    tids=set(re.findall(r'(?:TID|线程(?:号|编号|\s*ID))\s*[:：=#]?\s*(\d+)',focus,re.I))
+    if (len(tids)>1 or len(set(re.findall(r'(?<![A-Za-z0-9_-])source-[A-Za-z0-9_-]+',focus)))>1
+            or ('[' in focus and 'start_ns' not in filters)
+            or ('side' not in filters and re.search(r'baseline|基线',focus,re.I))):
+        return None
+    if tids:
+        filters['thread_id']=int(tids.pop())
+    try:
+        time_range=requested_time_range(focus)
+    except ValueError:
+        return None
+    if time_range:
+        if time_range['time_basis']!='trace-local' or 'start_ns' in filters:return None
+        filters.update(start_ns=int(time_range['start_ns']),end_ns=int(time_range['end_ns']))
+    return filters
+
+
 async def query_frame(read_report,job,message,vsync):
     filters=frame_filters(message,vsync)
     cause=requested_cause(message)

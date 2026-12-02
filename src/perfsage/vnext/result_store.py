@@ -169,20 +169,33 @@ def write_result(path,value):
     from .result_writer import write_indexed
     return write_indexed(path,value)
 
+class ResultReadBudgetExceeded(ValueError):
+    """A bounded read stopped before opening the next saved record."""
+
+
 class ResultReader:
     """Read-only selection capability; never keep raw Trace or mutable globals."""
-    def __init__(self,path):
+    def __init__(self,path,*,max_indexed_bytes=None,charge_read=None):
         self.path=Path(path)
+        self._remaining=max_indexed_bytes
+        self._charge_read=charge_read
         with self.path.open('rb') as stream:
             self.identity=self._identity(os.fstat(stream.fileno()))
             stream.seek(0,2);self.size=stream.tell()
-            stream.seek(max(0,self.size-100));tail=stream.read()
+            stream.seek(max(0,self.size-100));self._charge(min(self.size,100));tail=stream.read()
         match=re.search(rb',"_codrax_index_start":"([0-9]{20})"}\s*$',tail)
         self.index_start=int(match.group(1)) if match else None
         self._index=None
         self._blobs=OrderedDict();self._blob_bytes=0
         self._finding_positions=None;self._finding_paths=None
         self._position_paths=None
+
+    def _charge(self,length):
+        if self._remaining is not None:
+            if length>self._remaining:
+                raise ResultReadBudgetExceeded('已保存结果的偏移表或候选证据超过本次读取预算。')
+        if self._charge_read:self._charge_read(length)
+        if self._remaining is not None:self._remaining-=length
 
     @staticmethod
     def _identity(stat):
@@ -260,6 +273,7 @@ class ResultReader:
                 raise ValueError('invalid result evidence index')
             with self._open() as stream:
                 stream.seek(self.index_start)
+                self._charge(self.size-self.index_start)
                 self._index=json.JSONDecoder().raw_decode(stream.read().decode('utf8'))[0]
             if (not isinstance(self._index,dict) or not isinstance(self._index.get('records'),list)
                     or self._index.get('schema',SCHEMA)!=SCHEMA
@@ -288,6 +302,7 @@ class ResultReader:
                         raise ValueError('invalid result evidence bounds')
                     blob=self._blobs.pop(value,None)
                     if blob is None:
+                        self._charge(length)
                         stream.seek(start);blob=stream.read(length)
                     else:self._blob_bytes-=len(blob)
                     if len(blob)<=2*1024*1024:
@@ -310,10 +325,11 @@ class ResultReader:
 
     def _read_span(self,stream,span):
         start,length=self._field_bounds(span)
+        self._charge(length)
         stream.seek(start)
         return json.loads(stream.read(length))
 
-    def iter_source_headers(self):
+    def iter_source_headers(self, *, include_trace_integrity=False):
         """Stream saved source identity, without retaining source inventories/evidence."""
         import ijson
         index=self._record_index() if self.index_start is not None else None
@@ -322,13 +338,19 @@ class ResultReader:
         with self._open() as stream:
             span=index.get('fields',{}).get('sources') if index is not None else None
             if span is not None:
-                source=_ResultSpan(stream,*self._field_bounds(span))
+                start,length=self._field_bounds(span)
+                self._charge(length)
+                source=_ResultSpan(stream,start,length)
                 prefix='item'
             else:
+                if self._remaining is not None:
+                    raise ResultReadBudgetExceeded('已保存结果缺少来源字节位置，无法定点读取来源证据。')
                 source=stream
                 prefix='sources.item'
             try:
                 selected={prefix+'.'+key:key for key in fields}
+                if include_trace_integrity:
+                    selected[prefix+'.trace_integrity.status']='trace_integrity_status'
                 row=None
                 for location,event,value in ijson.parse(source):
                     if location==prefix:
@@ -539,7 +561,7 @@ class ResultReader:
         row['result']={key:value for key,value in row['result'].items() if key in fields}
         return [path for path in paths if not (len(path)>2 and path[1]=='result' and path[2] not in fields)]
 
-    def finding_at(self,position,*,result_fields=None):
+    def finding_at(self,position,*,result_fields=None,evidence_paths=None):
         """Read a stored position, retaining duplicate-ID semantics explicitly."""
         index=self._record_index()
         identity,start,length=index['findings'][position]
@@ -554,6 +576,8 @@ class ResultReader:
             paths=self._position_paths.get(position,[])
         else:paths=self._finding_paths.get(position,[])
         paths=self._project_finding(row,paths,self._result_fields(result_fields))
+        if evidence_paths is not None:
+            paths=[path for path in paths if tuple(path[1:]) in evidence_paths]
         if paths:self._hydrate({'finding':row},paths)
         return row
 

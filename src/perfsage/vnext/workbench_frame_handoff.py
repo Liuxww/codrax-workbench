@@ -1,0 +1,406 @@
+"""Build one Workbench frame request and bind the final Codrax selection to its sources."""
+from bisect import bisect_left
+from collections import Counter, defaultdict
+from pathlib import Path
+import json
+
+SCHEMA = 'workbench-frame/1'
+STATES = ('running', 'runnable', 'sleep', 'd', 'io')
+
+
+def _range(start, end):
+    return dict(start_ns=start, end_ns=end)
+
+
+def _contains(outer, inner):
+    return (type(inner.get('start_ns')) is int and type(inner.get('end_ns')) is int
+            and outer['start_ns'] <= inner['start_ns'] < inner['end_ns'] <= outer['end_ns'])
+
+
+def _business_captures(execution):
+    fragments = execution.get('fragment_comparisons') or ()
+    if execution.get('application_mismatch'):
+        return []
+    captures = []
+    for part in fragments or (execution,):
+        behavior = part.get('behavior') or {}
+        scope = behavior.get('application_scope') or {}
+        sources = behavior.get('captures') or ()
+        if (scope.get('status') != 'confirmed' or behavior.get('application_difference')
+                or part.get('application_mismatch') or {s.get('side') for s in sources} != {'target', 'baseline'}
+                or any((s.get('trace_integrity') or {}).get('status') == 'loss_observed' for s in sources)):
+            return []
+        captures.extend((source, scope.get(source['side']) or {}) for source in sources)
+    if not fragments:
+        return captures if execution.get('event_scope_complete') and not execution.get('fragment_coverage') else []
+    # A source can have several native query spans. Their union must cover the
+    # entire admitted operation fragment before its count can establish uniqueness.
+    coverage = execution.get('fragment_coverage') or {}
+    required = execution.get('observed_windows') or {}
+    if not coverage or not required or not all(side.get('complete') for side in coverage.values()):
+        return []
+    spans = defaultdict(list)
+    for source, _ in captures:
+        if source.get('start_ns') is None or source.get('end_ns') is None:
+            return []
+        spans[source['source_id']].append((source['start_ns'], source['end_ns']))
+    for sid, (first, last) in required.items():
+        cursor = first
+        for start, end in sorted(spans[sid]):
+            if start > cursor:
+                break
+            cursor = max(cursor, end)
+        if cursor < last:
+            return []
+    return captures
+
+
+def index_business_steps(flow):
+    """Count each named event across one side of an operation before binding frames."""
+    index = defaultdict(list)
+    for execution in flow.get('executions', ()):
+        captures = _business_captures(execution)
+        actions = {}
+        for cap, app in captures:
+            sid, role = cap['source_id'], cap['side']
+            tid = (app.get('main_thread') or {}).get('thread_id')
+            if not tid:
+                continue
+            for event in cap.get('events', ()):
+                if (event.get('category') not in ('page', 'lifecycle', 'window') or not event.get('name')
+                        or event.get('application') != app.get('application') or event.get('layer') != app.get('layer')):
+                    continue
+                key = json.dumps([execution['execution_id'], execution.get('occurrence'), event['layer'],
+                    event['application'], event['category'], event['phase'], event['kind'], event['name']],
+                    ensure_ascii=False, separators=(',', ':'))
+                stamp = event['timestamp_ns']
+                evidence = event.get('evidence') or ()
+                # The same physical event can occur in two overlapping capture queries.
+                location = tuple((p.get('thread_id'), p.get('line')) for p in evidence)
+                witness = next((p for p in evidence if p.get('thread_id') == tid
+                                and p.get('timestamp_ns') == stamp and p.get('line', 0) > 0), None)
+                actions[role, key, sid, stamp, location] = (tid, witness)
+        counts = Counter((role, key) for role, key, _, _, _ in actions)
+        for (role, key, sid, stamp, _), (tid, witness) in actions.items():
+            if witness:
+                index[sid, tid].append((stamp, witness['end_ns'], key, counts[role, key], witness['line']))
+    return {identity: sorted(set(points)) for identity, points in index.items()}
+
+
+def _frame_domain(row, source):
+    scope = (row or {}).get('scope') or {}
+    platform = scope.get('platform')
+    if platform in ('aosp', 'android'):
+        environment = scope.get('application_environment')
+        domains = (source.get('frame_platform'), source.get('platform'))
+        # Older captures used the Android callback family for identified guest sources.
+        if environment == 'guest' or (not environment and 'guest' in domains
+                                      and all(domain in (None, '', 'auto', 'guest') for domain in domains)):
+            return 'guest'
+    return platform
+
+
+def _anchor(row):
+    scope = row.get('scope') or {}
+    vsync = (row.get('frame_metrics') or {}).get('vsync_id', row.get('vsync_id'))
+    start, end = scope.get('do_frame_start_ns'), scope.get('do_frame_end_ns')
+    if scope.get('platform') in ('openharmony', 'harmony'):
+        start, end = scope.get('receive_vsync_start_ns'), scope.get('receive_vsync_end_ns')
+        if vsync is None:
+            vsync = scope.get('vsync_id')
+    if (start is None and end is None and scope.get('detector') == 'frame_duration'
+            and row.get('metric_kind') == 'jank' and row.get('observation_id')):
+        # Native frame_duration stores frame.start and frame.end as the measurement itself.
+        start, end = row.get('start_ns'), row.get('end_ns')
+    if all(type(x) is int for x in (vsync, row.get('thread_id'), start, end)) and 0 <= start < end:
+        return dict(frame_id=vsync, tid=row['thread_id'], **_range(start, end))
+
+
+def index_saved_frames(rows):
+    index = {}
+    for row in rows:
+        if row.get('side') == 'baseline' and (anchor := _anchor(row)):
+            key = (row['source_id'], anchor['frame_id'], anchor['tid'], anchor['start_ns'], anchor['end_ns'])
+            index.setdefault(key, []).append(row)
+    return index
+
+
+def saved_baseline_candidates(references, index):
+    for ref in references:
+        if _anchor(ref) and ref.get('observation_id'):
+            yield ref
+            continue
+        key = tuple(ref.get(name) for name in ('source_id', 'frame_id', 'thread_id', 'start_ns', 'end_ns'))
+        rows = index.get(key, ())
+        if len(rows) == 1:
+            yield rows[0]
+        elif not rows and ref.get('source_id') and all(type(part) is int for part in key[1:]):
+            yield ref
+
+
+def _saved_facts(side, row, window):
+    if (row['start_ns'], row['end_ns']) != (window['start_ns'], window['end_ns']):
+        return
+    values = row.get('frame_metrics') or row
+    ref = row['observation_id']
+    states = values.get('main_states_ns') or {}
+    metrics = side['metrics']
+    if (values.get('main_unknown_ns') == 0 and set(states) == set(STATES)
+            and all(type(ns) is int and ns >= 0 for ns in states.values())
+            and sum(states.values()) == window['end_ns'] - window['start_ns']):
+        for state, ns in states.items():
+            metrics['main.' + state] = dict(value_ns=ns, caliber='workbench_main_scheduler',
+                coverage='complete', producer='workbench_frame', evidence_ref=f'{ref}#main_states_ns/{state}')
+    _frame_analysis(side, values.get('frame_analysis') or {}, ref)
+    facts = side['facts']
+    if values.get('presentation_validation'):
+        presentation = values['presentation_validation']
+        facts['presentation'] = dict(status=presentation.get('status'), evidence_ref=ref + '#presentation_validation')
+    conclusions = row.get('conclusions') or values.get('analysis_results') or ()
+    section = 'conclusions' if row.get('conclusions') else 'analysis_results'
+    for index, cause in enumerate(conclusions):
+        if cause.get('root_cause') or cause.get('root_cause_id'):
+            conclusion = {key: cause[key] for key in (
+                'root_cause', 'root_cause_id', 'rank', 'status', 'impact_duration_ns', 'impact_admission',
+                'root_cause_scope', 'thread_id', 'thread_role', 'scheduler_state', 'primary_function',
+                'function_detail', 'io_detail', 'wait_detail', 'supply_counterfactual', 'evidence') if key in cause}
+            conclusion['evidence_ref'] = cause.get('root_cause_ref') or f'{ref}#{section}/{index}'
+            facts.setdefault('conclusions', []).append(conclusion)
+        if waits := cause.get('buffer_wait_observations'):
+            for wait in waits:
+                facts.setdefault('buffer_wait_observations', []).append(
+                    {key: value for key, value in wait.items() if key != 'linked_producer_waits'})
+                for linked in wait.get('linked_producer_waits', ()):
+                    if all(_contains(side['coverage'], span) and _contains(side['search'], span)
+                           for span in linked['producer_wait_ranges']):
+                        side.setdefault('candidates', []).append(linked)
+        if presentation := cause.get('presentation_observation'):
+            facts.setdefault('presentation_observations', []).append(dict(presentation,
+                evidence_ref=cause.get('root_cause_ref') or f'{ref}#conclusions/{index}'))
+    if tags := values.get('special_frame_tags'):
+        facts['special_frame_tags'] = dict(evidence_ref=ref + '#special_frame_tags', tags=tags)
+    facts['saved_observation_ref'] = ref
+
+
+def _frame_analysis(side, analysis, ref):
+    metrics, facts = side['metrics'], side['facts']
+    supply = analysis.get('supply') or {}
+    if supply.get('status') == 'estimated':
+        for name in ('compute_saved_ns', 'frequency_total_saved_ns', 'limit_saved_ns', 'ramp_saved_ns', 'cluster_saved_ns'):
+            if type(supply.get(name)) is int:
+                metrics['cpu_supply.' + name] = dict(value_ns=supply[name], caliber='workbench_frame_supply',
+                    coverage='complete', evidence_ref=ref + '#frame_analysis/supply/' + name)
+    for key in ('work_states_ns', 'unknown_ns', 'impact_threshold_ns', 'supply'):
+        if key in analysis:
+            facts[key] = analysis[key]
+    candidates = []
+    for index, cause in enumerate(analysis.get('candidate_audit') or ()):
+        mechanism = cause.get('mechanism') or cause.get('root_cause_id')
+        impact = cause.get('impact_duration_ns')
+        evidence_ref = f'{ref}#frame_analysis/candidate_audit/{index}'
+        if mechanism and type(impact) is int:
+            candidate = dict(mechanism=mechanism, impact_ns=impact, evidence_ref=evidence_ref,
+                impact_kind=cause.get('impact_kind') or (
+                    'estimated' if cause.get('impact_basis') == 'cumulative_cpu_work' else 'measured'),
+                mechanism_proven=cause.get('impact_admission') == 'frame_work_threshold' and cause.get('mechanism_proven', True),
+                evidence_level=cause.get('impact_admission') or 'candidate')
+            for field in ('contribution_id', 'critical_path', 'resource_id', 'start_evidence_ref', 'end_evidence_ref'):
+                if field in cause:
+                    candidate[field] = cause[field]
+            if ranges := cause.get('producer_wait_ranges'):
+                if not all(_contains(side['search'], span) and _contains(side['coverage'], span) for span in ranges):
+                    continue
+                candidate['producer_wait_ranges'] = ranges
+            candidates.append(candidate)
+        fn = cause.get('function_detail') or {}
+        running = fn.get('exclusive_running_ns')
+        if type(running) is int and (name := fn.get('function_key') or fn.get('name')):
+            # A candidate describes one participant. It is evidence for that
+            # participant, not an all-thread function total used for a delta.
+            details = facts.setdefault('function_candidates', [])
+            details.append(dict(function=name, thread_id=cause.get('thread_id'), exclusive_running_ns=running,
+                call_wall_ns=fn.get('inclusive_wall_ns'), call_count=fn.get('calls'), evidence_ref=evidence_ref))
+    if candidates:
+        side['candidates'] = candidates
+
+
+def _attach_business_step(side, anchor, steps):
+    points = steps.get((side['source_id'], anchor['tid']), ())
+    begin = bisect_left(points, (anchor['start_ns'],))
+    end = bisect_left(points, (anchor['end_ns'],), begin)
+    inside = [point for point in points[begin:end] if point[0] <= point[1] <= anchor['end_ns']]
+    if len(inside) == 1:
+        _, _, key, matches, line = inside[0]
+        side['business_step'] = dict(key=key, matches=matches, evidence_ref=f"{side['source_id']}#line={line}")
+
+
+def _attach_frame(side, row, steps):
+    anchor = _anchor(row)
+    if not anchor or not _contains(side['search'], anchor) or not _contains(side['coverage'], anchor):
+        return
+    side['frame'] = anchor
+    _attach_business_step(side, anchor, steps)
+    scope = row['scope']
+    window = _range(scope.get('analysis_start_ns'), scope.get('analysis_end_ns'))
+    if (rule := scope.get('analysis_window_basis')) and _contains(side['search'], window) and _contains(window, anchor):
+        side['window'] = dict(window, rule=rule, coverage='complete' if _contains(side['coverage'], window) else 'partial')
+        _saved_facts(side, row, window)
+    else:
+        side['window_missing'] = scope.get('frame_window_reason') or 'original_analysis_window_unavailable'
+
+
+def prepare_handoff(investigation_id, clips, source_rows, rows, *, period_ms=16, alternatives=(), business_steps=None):
+    """Use the original measurement scope and the task's existing clip permissions."""
+    if _anchor(rows[0]) is None:
+        return None
+    req = dict(schema=SCHEMA, investigation_id=investigation_id, jank_frame_period_ms=period_ms,
+               required_metrics=['main.' + name for name in STATES])
+    steps = business_steps or {}
+    for clip in clips:
+        role, sid = clip['side'], clip['source_id']
+        receipt = clip['export_receipt']
+        source = source_rows[sid]
+        version = source.get('sha256')
+        side_rows = rows[:1] if role == 'target' else rows[1:]
+        row = next((row for row in side_rows if row['source_id'] == sid), None)
+        frame_domain = _frame_domain(row, source)
+        platform = frame_domain or next((source[field] for field in ('frame_platform', 'platform')
+                                         if source.get(field) in ('aosp', 'android', 'guest', 'harmony', 'openharmony')), None)
+        if not platform and role == 'baseline':
+            # A mixed source without a saved baseline clue searches the target's callback family.
+            platform = _frame_domain(rows[0], source_rows[rows[0]['source_id']])
+        if (not version or not platform or not receipt.get('complete')
+                or type(receipt.get('start_ns')) is not int or type(receipt.get('end_ns')) is not int):
+            return None
+        coverage = _range(max(clip['export_start_ns'], receipt['start_ns']), min(clip['export_end_ns'], receipt['end_ns']))
+        search = _range(clip['start_ns'], clip['end_ns'])
+        side = dict(source_id=sid, source_version=version, path=clip['path'], platform=platform,
+                    search=search, coverage=coverage, facts={}, metrics={})
+        req[role] = side
+        if role == 'baseline':
+            seen = set()
+            for candidate in (*rows[1:], *alternatives):
+                if candidate.get('source_id') != sid:
+                    continue
+                candidate_domain = _frame_domain(candidate, source) or platform
+                if candidate_domain != platform:
+                    continue
+                alternative = dict(side, facts={}, metrics={})
+                if candidate.get('observation_id'):
+                    _attach_frame(alternative, candidate, steps)
+                else:
+                    # A saved catalogue reference can carry its own business witness
+                    # even when no measured baseline observation was retained.
+                    anchor = dict(frame_id=candidate['frame_id'], tid=candidate['thread_id'],
+                                  start_ns=candidate['start_ns'], end_ns=candidate['end_ns'])
+                    if _contains(search, anchor) and _contains(coverage, anchor):
+                        alternative['frame'] = anchor
+                        _attach_business_step(alternative, anchor, steps)
+                anchor = alternative.get('frame')
+                if (not anchor or anchor == (_anchor(row) if row else None)
+                        or not (alternative.get('business_step') or alternative['metrics'] or alternative.get('candidates')
+                                or len(alternative['facts']) > 1)):
+                    continue
+                key = (anchor['frame_id'], anchor['tid'], anchor['start_ns'], anchor['end_ns'])
+                if key not in seen:
+                    seen.add(key)
+                    req.setdefault('baseline_alternatives', []).append(alternative)
+        if row:
+            _attach_frame(side, row, steps)
+        if role == 'target' and 'frame' not in side:
+            return None
+    function_keys = {item['function'] for role in ('target', 'baseline') if role in req
+                     for item in req[role]['facts'].get('function_candidates', ())}
+    req['required_metrics'].extend('function.' + key for key in sorted(function_keys))
+    return req
+
+
+def _check_selection(request, receipt):
+    if (not isinstance(receipt, dict) or receipt.get('schema') != SCHEMA
+            or receipt.get('investigation_id') != request['investigation_id']
+            or not receipt.get('receipt_id') or not receipt.get('reason')
+            or receipt.get('selection_grade') not in ('matched', 'reference_only', 'unverified')
+            or ('baseline' in receipt) != ('baseline' in request)):
+        raise ValueError('Codrax frame receipt does not belong to this investigation')
+    for role in ('target', 'baseline'):
+        if role not in request:
+            continue
+        side, selected = request[role], receipt[role]
+        if any(side[key] != selected.get(key) for key in ('source_id', 'source_version', 'search')):
+            raise ValueError('Codrax frame receipt changed source or authorized search')
+        anchor = selected.get('frame')
+        if anchor and (not _contains(side['search'], anchor) or not _contains(side['coverage'], anchor)):
+            raise ValueError('Codrax selected a frame outside its authorized coverage')
+        if role == 'target' and anchor != side['frame']:
+            raise ValueError('Codrax frame receipt changed the target anchor')
+        if role == 'baseline' and not request.get('selection') and receipt.get('baseline_clue') != side.get('frame'):
+            raise ValueError('Codrax frame receipt changed the original baseline clue')
+    if receipt['selection_grade'] == 'matched':
+        baseline = receipt.get('baseline') or {}
+        selected_source = next((s for s in (request.get('baseline'), *request.get('baseline_alternatives', ()))
+                                if s and s.get('frame') == baseline.get('frame')), {})
+        left = request['target'].get('business_step') or {}
+        right = selected_source.get('business_step') or {}
+        refs = [left.get('evidence_ref'), right.get('evidence_ref')]
+        if (not receipt['target'].get('verified') or not baseline.get('verified') or not all(refs)
+                or left.get('matches') != 1 or right.get('matches') != 1
+                or not left.get('key') or left['key'] != right.get('key')
+                or refs != receipt.get('business_step_evidence')):
+            raise ValueError('Codrax matched receipt lacks unique business steps on both selected frames')
+
+
+def bind_final_output(output, handoff, observation_id):
+    artifact = output.get('investigation_json_path')
+    payload = json.loads(Path(artifact).read_text('utf-8-sig')) if artifact else {}
+    final = payload.get('workbench_frame')
+    if not isinstance(final, dict):
+        raise ValueError('Codrax final artifact is missing the Workbench frame result')
+    selection = final.get('selection')
+    _check_selection(handoff, selection)
+    if handoff.get('selection') and handoff['selection'] != selection:
+        raise ValueError('Codrax final artifact changed the saved selection')
+    windows = {}
+    for role in ('target', 'paired_target', 'baseline'):
+        actual = final.get(role)
+        expected = handoff.get('target' if role == 'paired_target' else role)
+        if actual is None and (expected is None or role == 'paired_target'):
+            continue
+        if (not isinstance(actual, dict) or expected is None
+                or any(actual.get(key) != expected.get(key) for key in ('source_id', 'source_version', 'platform', 'search', 'coverage'))
+                or actual.get('frame') != selection['target' if role == 'paired_target' else role].get('frame')):
+            raise ValueError('Codrax final artifact changed frame identity or authorized range')
+        window = actual.get('window')
+        if window and (not actual.get('frame') or not _contains(expected['search'], window)
+                or not _contains(window, actual['frame'])
+                or (window.get('coverage') == 'complete' and not _contains(expected['coverage'], window))):
+            raise ValueError('Codrax final artifact contains an unauthorized measurement range')
+        if role == 'target' and (expected.get('window') or {}).get('coverage') == 'complete' and window != expected['window']:
+            raise ValueError('Codrax final artifact changed original target measurement range')
+        windows[role] = window
+    projected = output['investigation_json']
+    projected['workbench_frame'] = {key: value for key, value in final.items() if key in (
+        'selection', 'comparison_status', 'comparison_reason', 'impact_threshold_ns',
+        'deltas', 'missing', 'candidates', 'primary')}
+    projected['workbench_frame']['windows'] = windows
+    if final.get('replay') is not None:
+        from .frame_issue_receipt import validate_receipt
+        projected['workbench_frame']['replay'] = validate_receipt(final['replay'], handoff)
+        if final['replay']['status']!='insufficient' and not selection['target'].get('verified'):
+            raise ValueError('Codrax replay measurement requires a verified target callback')
+    projected['workbench_frame']['metrics'] = {
+        role: {name: dict(metric, producer=metric.get('producer') or 'workbench_frame')
+               if metric.get('value_ns') is not None else metric
+               for name, metric in (final[role].get('metrics') or {}).items()}
+        for role in windows}
+    projected['workbench_frame']['facts'] = {role: final[role].get('facts') or {} for role in windows}
+    projected['selection_grade'] = selection['selection_grade']
+    verified = {}
+    for role in ('target', 'baseline'):
+        identity = selection.get(role)
+        if identity and identity.get('verified'):
+            anchor = identity['frame']
+            verified[role] = dict(source_id=identity['source_id'], vsync_id=anchor['frame_id'],
+                thread_id=anchor['tid'], start_ns=anchor['start_ns'], end_ns=anchor['end_ns'])
+    if len(verified) == 2:
+        output['frame_selections'] = {observation_id: dict(verified, status=selection['selection_grade'],
+            reason=selection['reason'], receipt_id=selection['receipt_id'], baseline_clue=selection.get('baseline_clue'))}

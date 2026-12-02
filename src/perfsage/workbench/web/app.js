@@ -442,6 +442,8 @@ function signedOut() {
   state.assistantJobScope = null;
   $('assistant-panel').hidden = true; $('assistant-toggle').setAttribute('aria-expanded','false');
   $('assistant-messages').replaceChildren(); $('assistant-input').value = ''; state.assistantHistory=[];
+  resetSkillChoice();$('assistant-skills').open=false;
+  options($('assistant-skill-select'),[{id:'',name:'仅使用本轮提示词'}],item=>item.name);
   assistantConversations.length=0;state.assistantAttachments=[];state.assistantJobNodes=[];state.assistantConversation=null;$('assistant-attachments').replaceChildren();$('assistant-conversations').replaceChildren();
   state.user = null; state.csrf = ''; state.project = null; state.generation += 1;
   state.pending = null; state.reruns.clear(); state.selectedJob = null;closeJobDetail();
@@ -1143,7 +1145,7 @@ async function loadCodraxSlots(generation = state.generation,poll=false) {
           row.setAttribute('aria-label',row.title);
         }
         renderState();
-        if(slot.concurrency_per_run) row.append(node('p',`运行调用 ${slot.running_calls ?? '未知'} · 每任务并发 ${slot.concurrency_per_run}`,'slot-count'));
+        if(slot.concurrency_per_run) row.append(node('p',`运行调用 ${slot.running_calls ?? '未知'} · 逐帧深查并发 ${slot.concurrency_per_run}`,'slot-count'));
         const performance = slot.performance;
         const rate = performance?.throughput_per_minute;
         row.append(node('p',speedLabel(rate)+(performance?.source === 'last_run' ? '（最近一次）' : ''),'slot-speed'));
@@ -1613,8 +1615,13 @@ async function sendAssistant(message, shortcut) {
     else guarded(()=>persistConversation(conversation));}
 }
 $('assistant-toggle').addEventListener('click',() => openAssistant(true));
-async function sendInquiry(message) {
+async function sendInquiry(message, frameContext=null) {
   const provider='langchain';
+  if($('assistant-skills').open && ($('assistant-skill-name').value.trim()!==($('assistant-skills').chosen?.name || '') ||
+     $('assistant-skill-body').value.trim()!==($('assistant-skills').chosen?.body || ''))) {
+    notice('分析方法有未保存的修改，请先保存或重新选择。');$('assistant-input').value=message;return;
+  }
+  const chosen=$('assistant-skills').chosen;
   if(!state.assistantConversation) {
     const selectedJob=state.selectedJob;newAssistantConversation(provider);
     const created=assistantConversations.find(item=>item.id===state.assistantConversation);
@@ -1622,16 +1629,17 @@ async function sendInquiry(message) {
   }
   const conversation=assistantConversations.find(item=>item.id===state.assistantConversation);
   if(!conversation || conversation.busy) return;
+  if(chosen) {resetSkillChoice();$('assistant-skills').open=false;}
   conversation.provider=provider;
   const generation=state.generation;
   conversation.lastUser=message;
   if(conversation.title==='新对话') {conversation.title=message.slice(0,24);$('assistant-title').textContent=conversation.title;renderConversationList();}
-  openAssistant(true);assistantMessage(message,true);
+  openAssistant(true);assistantMessage(chosen?`${message}\n\n使用个人 Skill：${chosen.name} · v${chosen.version}`:message,true);
   conversation.busy=true;conversation.cancelled=false;
   conversation.controller=new AbortController();
   const activity=assistantActivity(conversation);
   updateAssistantComposer();
-  let preview=null,previewLabel=null,toolView=null;
+  let preview=null,previewLabel=null,toolView=null,terminal=null,terminalTitle=null;
   const toolCalls=new Map();
   const current=()=>generation===state.generation && state.assistantConversation===conversation.id;
   const updateTools=()=>{
@@ -1645,9 +1653,20 @@ async function sendInquiry(message) {
     const streaming=typeof ReadableStream!=='undefined' && typeof TextDecoder!=='undefined';
     const result=await request('/chat'+(streaming?'':'?stream=false'),{
       method:'POST',signal:conversation.controller.signal,timeout_ms:null,
-      body:{message,history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:conversation.attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{})},
+      body:{message,...(chosen?{skill:{id:chosen.id,version:chosen.version}}:{}),history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:conversation.attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{}),...(frameContext?{selected_job_id:frameContext.job_ids[0],inquiry_context:frameContext}:{})},
       ...(streaming?{onEvent:event=>{
         if(generation!==state.generation || conversation.cancelled) return;
+        if(event.phase==='allocated' || event.type==='investigation_log') {
+          if(!terminal) {
+            terminal=node('details',undefined,'chat-tool-calls');
+            terminalTitle=node('summary');terminal.append(terminalTitle);
+            activity.element.append(terminal);
+          }
+          const line=event.type==='investigation_log'?`+${event.elapsed_seconds}s · ${event.message}`:event.message;
+          terminalTitle.textContent=`调查日志 · ${event.endpoint} · ${line}`;
+          terminal.append(node('div',line));
+          if(terminal.children.length>201) terminal.children[1].remove();
+        }
         if(event.type==='tool_call') toolCalls.set(event.call.id,event.call);
         if(!current()) return;
         if(event.type==='tool_call' || (!toolView && toolCalls.size)) updateTools();
@@ -1689,6 +1708,14 @@ async function sendInquiry(message) {
       const answer=assistantMessage(result.reply);
       appendInquirySources(answer,result.sources || []);
       appendInquiryToolCalls(answer,result.tool_calls);
+      if(result.can_replay_runnable) answer.append(button('自动复查调度等待',()=>sendInquiry('自动复查调度等待',result.inquiry_context)));
+      if(result.replay_id) appendReplayEvidence(answer,{id:result.replay_id,job_id:result.report_job_id});
+      else if(result.replay_evidence) {
+        const evidence=node('details');
+        evidence.dataset.transient='true';
+        evidence.append(node('summary','查看本轮逐帧证据'),node('pre',JSON.stringify(result.replay_evidence,null,2)));
+        answer.append(evidence);
+      }
     }
     if(preview) preview.hidden=true;
   } catch(error) {
@@ -1710,6 +1737,49 @@ async function sendInquiry(message) {
   }
 }
 $('assistant-close').addEventListener('click',() => openAssistant(false));
+function resetSkillChoice(skill=null) {
+  $('assistant-skills').chosen=skill;
+  $('assistant-skill-select').value=skill?.id || '';
+  $('assistant-skill-title').textContent=skill?`我的 Skill · ${skill.name} · v${skill.version}`:'我的 Skill';
+  $('assistant-skill-name').value=skill?.name || '';
+  $('assistant-skill-body').value=skill?.body || '';
+  $('assistant-skill-delete').disabled=!skill;
+}
+async function loadPersonalSkills() {
+  const generation=state.generation,list=await request('/skills');
+  if(generation!==state.generation) return;
+  const select=$('assistant-skill-select');
+  const picked=select.value;
+  options(select,[{id:'',name:'仅使用本轮提示词'},...list.items],s=>s.id?`${s.name} · v${s.version}`:s.name);
+  if(list.items.some(s=>s.id===picked)) select.value=picked;
+  else if(picked) resetSkillChoice();
+}
+$('assistant-skills').addEventListener('toggle',()=>{if($('assistant-skills').open) guarded(loadPersonalSkills);});
+$('assistant-skill-select').addEventListener('change',()=>guarded(async()=>{
+  const generation=state.generation,id=$('assistant-skill-select').value;
+  if(!id) {resetSkillChoice();return;}
+  const skill=await request('/skills/'+encodeURIComponent(id));
+  if(generation===state.generation && $('assistant-skill-select').value===id) resetSkillChoice(skill);
+}));
+$('assistant-skill-save').addEventListener('click',()=>guarded(async()=>{
+  const control=$('assistant-skill-save'),generation=state.generation,old=$('assistant-skills').chosen;
+  if(control.disabled) return;
+  control.disabled=true;
+  try {
+    const value={name:$('assistant-skill-name').value.trim(),body:$('assistant-skill-body').value.trim()};
+    const skill=await request(old?'/skills/'+encodeURIComponent(old.id):'/skills',
+      {method:old?'PUT':'POST',body:old?{...value,version:old.version}:value});
+    if(generation!==state.generation) return;
+    await loadPersonalSkills();
+    if(generation===state.generation) resetSkillChoice(skill);
+  } finally {control.disabled=false;}
+}));
+$('assistant-skill-delete').addEventListener('click',()=>guarded(async()=>{
+  const generation=state.generation,skill=$('assistant-skills').chosen;
+  if(!skill || !window.confirm(`从个人库删除「${skill.name}」？`)) return;
+  await request('/skills/'+encodeURIComponent(skill.id),{method:'DELETE',body:{version:skill.version}});
+  if(generation===state.generation) {resetSkillChoice();await loadPersonalSkills();}
+}));
 $('assistant-panel').addEventListener('keydown',event => {if(event.key === 'Escape') openAssistant(false);});
 $('assistant-form').addEventListener('submit',event => {event.preventDefault();if($('assistant-form').dataset.busy || state.assistantMutationBusy) return;const message = $('assistant-input').value.trim();if(message) {$('assistant-input').value = '';sendAssistant(message);}});
 const assistantShortcuts = {'查看正在运行的任务':{action:'jobs',status:'running'},'查看 Agent 状态':{action:'agents'},'新建分析':{action:'analysis'}};
@@ -1867,6 +1937,12 @@ async function appendReportCard(answer,jobId,generation=state.generation) {
     card.append(actions);
   } catch(error) {if(generation===state.generation) card.append(node('p','报告链接暂不可用，可稍后从任务管理打开。'));}
 }
+function appendReplayEvidence(answer,ref) {
+  answer.replayRef=ref;
+  const link=node('a','下载逐帧复判证据');
+  link.href=API+'/jobs/'+encodeURIComponent(ref.job_id)+'/frame-issue-replays/'+encodeURIComponent(ref.id);
+  link.download=ref.id+'.json';answer.append(link);
+}
 function appendInquirySources(answer,sources) {
   if(!sources.length) return;
   // Keep provenance for saved conversations without rendering report excerpts.
@@ -1889,8 +1965,8 @@ function appendInquiryToolCalls(answer,calls) {
   answer.toolCallsView=detail;
 }
 function conversationSnapshot(item) {
-  const messages=(item.transcript || item.messages || []).filter(x=>x.className==='assistant-question' || x.className==='assistant-answer').map(x=>({role:x.className==='assistant-question'?'user':'assistant',content:((x.statisticsRef || x.reportRef || x.inquirySources || x.toolCalls)?(x.children[0].dataset.rawText ?? x.children[0].textContent):[...x.children].filter(c=>c.className!=='chat-message-tools').map(c=>c.dataset.rawText ?? c.textContent).join('\n')).slice(0,32768),...(x.statisticsRef?{statistics:x.statisticsRef}:{}),...(x.reportRef?{report_job_id:x.reportRef}:{}),...(x.inquirySources?{sources:x.inquirySources}:{}),...(x.toolCalls?{tool_calls:x.toolCalls}:{})}));
-  if(item.pendingResult) {const result=item.pendingResult,content=['langchain','codrax'].includes(result.provider)?result.reply:result.plan?.action==='chat'?result.plan.reply:result.message || '已生成操作建议。历史记录不恢复确认操作，请重新提出请求。';messages.push({role:'assistant',content:content.slice(0,32768),...(result.sources?{sources:result.sources}:{}),...(result.tool_calls?{tool_calls:result.tool_calls}:{})});}
+  const messages=(item.transcript || item.messages || []).filter(x=>x.className==='assistant-question' || x.className==='assistant-answer').map(x=>({role:x.className==='assistant-question'?'user':'assistant',content:((x.statisticsRef || x.reportRef || x.inquirySources || x.toolCalls)?(x.children[0].dataset.rawText ?? x.children[0].textContent):[...x.children].filter(c=>c.className!=='chat-message-tools' && !c.dataset.transient).map(c=>c.dataset.rawText ?? c.textContent).join('\n')).slice(0,32768),...(x.statisticsRef?{statistics:x.statisticsRef}:{}),...(x.reportRef?{report_job_id:x.reportRef}:{}),...(x.inquirySources?{sources:x.inquirySources}:{}),...(x.toolCalls?{tool_calls:x.toolCalls}:{}),...(x.replayRef?{frame_replay:x.replayRef}:{})}));
+  if(item.pendingResult) {const result=item.pendingResult,content=['langchain','codrax'].includes(result.provider)?result.reply:result.plan?.action==='chat'?result.plan.reply:result.message || '已生成操作建议。历史记录不恢复确认操作，请重新提出请求。';messages.push({role:'assistant',content:content.slice(0,32768),...(result.sources?{sources:result.sources}:{}),...(result.tool_calls?{tool_calls:result.tool_calls}:{}),...(result.replay_id?{frame_replay:{job_id:result.report_job_id,id:result.replay_id}}:{})});}
   const snapshot={title:item.title,provider:item.provider || 'task',messages:messages.slice(-100),history:item.history || [],attachments:(item.attachments || []).filter(x=>x.id).map(x=>({dataset_id:x.id,name:x.file?.name || x.name,side:x.side,kind:x.kind || (/\.xlsx$/i.test(x.file?.name || x.name)?'windows':'trace')})),selected_job_id:item.selectedJob || null,...(item.inquiryContext?{inquiry_context:item.inquiryContext}:{}),draft:(item.input || '').slice(0,4096)};
   if(snapshot.provider==='langchain') {
     snapshot.history=snapshot.history.slice();
@@ -1931,6 +2007,7 @@ async function openSavedConversation(id) {
     const value=data.snapshot,transcript=value.messages.map(x=>{
       const message=conversationMessage(x.content,x.role==='user');
       if(x.sources) appendInquirySources(message,x.sources);
+      if(x.frame_replay) appendReplayEvidence(message,x.frame_replay);
       if(x.tool_calls) appendInquiryToolCalls(message,x.tool_calls);
       if(x.report_job_id) {message.reportRef=x.report_job_id;appendReportCard(message,x.report_job_id,generation);}
       if(x.statistics) {
@@ -1990,7 +2067,7 @@ function assistantActivity(conversation) {
       label.textContent='模型响应较慢，仍在等待，可随时停止。';
     timer=setTimeout(tick,1000);
   };tick();
-  return {update:(text,loaded,total,nextPhase)=>{
+  return {element:answer,update:(text,loaded,total,nextPhase)=>{
     if(finished || stopped) return;
     if(nextPhase && nextPhase!==phase) {phase=nextPhase;phaseStarted=Date.now();}
     label.textContent=text;
@@ -1999,7 +2076,7 @@ function assistantActivity(conversation) {
   },finish:()=>{
     if(finished) return;
     finished=true;clearTimeout(timer);bar.hidden=true;cancel.disabled=true;cancel.hidden=true;elapsed.hidden=true;
-    if(transient) {label.textContent='请求已处理。';answer.hidden=true;}
+    if(transient) {label.textContent='请求已处理。';answer.hidden=!answer.querySelector('details');}
   }};
 }
 
@@ -2056,7 +2133,7 @@ function selectAssistantConversation(id) {
     if(state.assistantConversation!==id) return;
     const log=$('assistant-messages');log.scrollTop=log.scrollHeight;updateAssistantScrollButton();
   });
-  if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;if(['langchain','codrax'].includes(result.provider) && typeof result.reply==='string' && !result.plan) {const answer=assistantMessage(result.reply);appendInquirySources(answer,result.sources || []);appendInquiryToolCalls(answer,result.tool_calls || []);saveAssistantConversation();return;}guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
+  if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;if(['langchain','codrax'].includes(result.provider) && typeof result.reply==='string' && !result.plan) {const answer=assistantMessage(result.reply);appendInquirySources(answer,result.sources || []);appendInquiryToolCalls(answer,result.tool_calls || []);if(result.replay_id) appendReplayEvidence(answer,{id:result.replay_id,job_id:result.report_job_id});saveAssistantConversation();return;}guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
 }
 function renderAssistantAttachments() {
   const list=$('assistant-attachments');list.replaceChildren();

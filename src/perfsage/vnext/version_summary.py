@@ -831,6 +831,30 @@ def _summary_causes(causes):
                     'file','file_identity_kind','count','impact_duration_ns','impact_ns','estimated')
                     if key in obj} for obj in objects]
         value['root_cause_ref']=cause_ref(value);value['root_group_ref']=root_group_ref(value)
+        waits=[]
+        for i, entry in enumerate(cause.get('native_investigation_evidence') or ()):
+            for j, observation in enumerate([entry, *(entry.get('merged_explanations') or ())]):
+                detail = observation.get('investigation_detail') or {}
+                if observation.get('root_cause_id') == 'bufferqueue_wait' and type(detail.get('wait_ns')) is int:
+                    wait = dict(wait_ns=detail['wait_ns'], thread_id=detail.get('thread_id'),
+                        accounting=detail.get('accounting'), status=detail.get('status'),
+                        evidence_ref=f"{value['root_cause_ref']}#native_investigation_evidence/{i}/observation/{j}")
+                    if detail.get('wait_intervals_ns'):
+                        wait['wait_intervals_ns'] = detail['wait_intervals_ns']
+                    if linked := detail.get('linked_producer_waits'):
+                        path = f"{value['root_cause_ref']}#native_investigation_evidence/{i}"
+                        if j:
+                            path += f'/merged_explanations/{j - 1}'
+                        wait['linked_producer_waits'] = [
+                            dict(candidate, evidence_ref=f'{path}/investigation_detail/linked_producer_waits/{k}')
+                            for k, candidate in enumerate(linked)]
+                    waits.append(wait)
+        if waits:
+            value['buffer_wait_observations']=waits
+        if type(cause.get('presented_buffer_count')) is int:
+            value['presentation_observation']={key:cause[key] for key in ('presented_buffer_count',
+                'fence_linked_frame_count','max_presentation_gap_ns','presentation_claim','queue_id',
+                'first_presented_ns','last_presented_ns') if key in cause}
         result.append(value)
     return result
 
@@ -843,13 +867,16 @@ def _frame(row):
     value.update(record_kind='frame',application=app,test_case=case,trace_name=frame.get('trace_name') or row.get('trace_id'),
         operation=operation,comparison=page.get('baseline_match'),
         frame_metrics={key:frame[key] for key in ('vsync_id','frame_duration_ms','scheduler_states','metrics','function_name',
-            'scheduler_accounting','scheduler_threads') if key in frame},
+            'scheduler_accounting','scheduler_threads','main_states_ns','main_unknown_ns','special_frame_tags') if key in frame},
         optimization_proposals=frame.get('optimization_proposals') or [],
         conclusions=_summary_causes(frame.get('analysis_results') or []),
         agent_investigation=frame.get('agent_investigation'),agent_candidates=frame.get('llm_candidates') or [])
     value['scope']={key:value for key,value in (row.get('scope') or {}).items() if key in (
         'test_case_execution_id','operation_index','operation_type','operation_start_us','operation_end_us',
-        'page_name','platform','application_environment','frame_type','frame_types')}
+        'page_name','platform','application_environment','frame_type','frame_types','frame_window_status',
+        'detector','analysis_window_basis','analysis_start_ns','analysis_end_ns','analysis_end_basis','do_frame_start_ns',
+        'do_frame_end_ns','on_vsync_start_ns','previous_do_frame_end_ns','frame_window_reason',
+        'receive_vsync_start_ns','receive_vsync_end_ns','vsync_id')}
     for key in ('operation_alignment','baseline_operation_alignment','preanalysis_candidates'):
         if key in page:value[key]=page[key]
         elif key in row:value[key]=row[key]
@@ -862,11 +889,30 @@ def _frame(row):
     baseline=page.get('baseline')
     if baseline:
         value['baseline']={key:baseline[key] for key in ('vsync_id','trace_name','frame_status','frame_duration_ms',
-            'function_name','scheduler_states','scheduler_accounting','scheduler_threads',
+            'function_name','scheduler_states','scheduler_accounting','scheduler_threads','main_states_ns','main_unknown_ns','special_frame_tags',
             'observation_id','source_id','thread_id','start_ns','end_ns','count') if key in baseline}
         value['baseline']['summary_context']=baseline.get('summary_context') or dict(status='unavailable',input_coverage='unknown')
         if baseline.get('scope'):value['baseline']['scope']=baseline['scope']
         value['baseline']['analysis_results']=_summary_causes(baseline.get('analysis_results') or [])
+    for role, source, output in (('target', frame, value['frame_metrics']), ('baseline', baseline or {}, value.get('baseline', {}))):
+        if measured := (row.get('workbench_main_states') or {}).get(role):
+            output.update(measured)
+        if analysis := source.get('frame_analysis'):
+            compact = {key: analysis[key] for key in ('start_ns', 'end_ns', 'work_states_ns',
+                'unknown_ns', 'impact_threshold_ns', 'work_coverage', 'supply') if key in analysis}
+            compact['candidate_audit'] = []
+            for candidate in analysis.get('candidate_audit', []):
+                item = {key: candidate[key] for key in ('mechanism', 'root_cause_id',
+                    'impact_duration_ns', 'impact_basis', 'impact_admission', 'thread_id', 'impact_kind',
+                    'mechanism_proven', 'critical_path', 'contribution_id', 'resource_id', 'start_evidence_ref',
+                    'end_evidence_ref', 'producer_wait_ranges') if key in candidate}
+                if detail := candidate.get('function_detail'):
+                    item['function_detail'] = {key: detail[key] for key in ('name', 'function_key',
+                        'exclusive_running_ns', 'inclusive_wall_ns', 'calls') if key in detail}
+                compact['candidate_audit'].append(item)
+            output['frame_analysis'] = compact
+        if presentation := source.get('presentation_validation'):
+            output['presentation_validation'] = {key: presentation[key] for key in ('status', 'reason') if key in presentation}
     value['difference_results']=[{key:c[key] for key in cause_keys if key in c}
         for c in page.get('difference_results') or []]
     value['difference_investigation']=page.get('difference_investigation')

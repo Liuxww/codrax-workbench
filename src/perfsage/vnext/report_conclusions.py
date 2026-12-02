@@ -395,6 +395,15 @@ def _summary_baseline(record,candidates,saved):
     from .summary_frame_review import candidate_frame_key
 
     selected=(record.get('codrax_frame_selection') or {}).get('baseline')
+    workbench = (record.get('investigation_json') or {}).get('workbench_frame')
+    if workbench:
+        selection = workbench['selection']
+        baseline = selection.get('baseline') or {}
+        if not baseline.get('verified'):
+            return {}
+        anchor = baseline['frame']
+        selected = dict(source_id=baseline['source_id'], vsync_id=anchor['frame_id'],
+            thread_id=anchor['tid'], start_ns=anchor['start_ns'], end_ns=anchor['end_ns'])
     original=record.get('baseline_frames') or ()
     if selected:
         ref=selected
@@ -408,9 +417,10 @@ def _summary_baseline(record,candidates,saved):
         participants=(saved.get(_identity(ref)) or ([],[],[]))[2]
     else:
         return {}
-    context=dict(vsync_id=ref['vsync_id'],reference_only=(
+    reference_only = (selection['selection_grade'] != 'matched' if workbench else
         bool(selected and (record.get('codrax_frame_selection') or {}).get('status')=='reference_only') or
-        (record.get('matching_review') or {}).get('decision')=='reference_only'))
+        (record.get('matching_review') or {}).get('decision')=='reference_only')
+    context=dict(vsync_id=ref['vsync_id'],reference_only=reference_only)
     if participants and all(value is not None for value in scope):
         context.update(frame=dict(ref,start_ns=scope[0],end_ns=scope[1]),participants=participants)
     return context

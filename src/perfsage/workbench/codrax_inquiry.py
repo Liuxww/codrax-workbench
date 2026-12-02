@@ -20,6 +20,7 @@ from .contracts import WorkbenchError
 
 LOG = logging.getLogger(__name__)
 SAVED_SCOPE = '已选帧 observation_id='
+CONTINUATION = re.compile(r'继续|这个|该|上述|刚才|它|进一步|再解释|^(?:为什么呢|为何呢|然后呢)[？?。！!\s]*$')
 
 
 def stop_requested(message):
@@ -54,7 +55,7 @@ def requested(message, history=()):
         message, re.I))
 
 
-def _endpoints(store, job, *, generic=False):
+def _endpoints(store, job, *, generic=False, replay=False):
     """Operator's current tool configuration; never enable the task's native LLM lane."""
     request = json.loads(job['request'])
     with store.db() as db:
@@ -78,6 +79,8 @@ def _endpoints(store, job, *, generic=False):
         configuration = validate_config(section)
     except (ValueError, OSError) as error:
         raise WorkbenchError('codrax_unavailable', 503, message='codrax agent 配置无效，请检查任务关联配置的可执行文件。') from error
+    if replay:
+        return configuration['executables']
     entries = [entry for entry in configuration['executables']
                if any('{request_prompt}' in arg for arg in entry['args'])
                and any('{trace_path}' in arg for arg in entry['args'])
@@ -89,7 +92,7 @@ def _endpoints(store, job, *, generic=False):
     return entries
 
 
-def _prepare(store, authorize, job, message, history, context, cancelled):
+def _prepare(store, authorize, job, message, history, context, cancelled, *, selected_frame=None, replay=None):
     from .agent_frame_scope import frame_filters, requested_vsync, resolve_frame, clarification, selection_notice, VSYNC_REQUEST, POINTED_FRAME_REQUEST
     from .agent_trace_sources import trace_grants
     from .report_query_session import ReportQuerySession
@@ -100,7 +103,7 @@ def _prepare(store, authorize, job, message, history, context, cancelled):
     previous = context.get('question', '') if context else ''
     if context and job['id'] not in context.get('job_ids', []):
         question = message
-    if previous and job['id'] in context.get('job_ids', []) and re.search(r'继续|这个|该|上述|刚才|它|进一步|再解释|^(?:为什么呢|为何呢|然后呢)[？?。！!\s]*$', message):
+    if previous and job['id'] in context.get('job_ids', []) and CONTINUATION.search(message):
         question = previous + '\n' + message
         if previous.startswith(SAVED_SCOPE):
             try:
@@ -108,10 +111,10 @@ def _prepare(store, authorize, job, message, history, context, cancelled):
             except ValueError:
                 pass
     explicit_vsync = requested_vsync(message)
-    if explicit_vsync is None and (VSYNC_REQUEST.search(message) or POINTED_FRAME_REQUEST.search(message)
+    if not selected_frame and explicit_vsync is None and (VSYNC_REQUEST.search(message) or POINTED_FRAME_REQUEST.search(message)
                                    or re.search(r'第\s*\d+\s*帧', message)):
         return dict(clarification='请指定一个原始 vsync ID 或一个已保存时间窗；本轮不猜测展示帧序号，也不从多个帧中任选一个。')
-    if len(re.findall(r'\[\s*\d+\s*[,，]\s*\d+\s*\)\s*(?:ns|纳秒)', message, re.I)) > 1:
+    if not selected_frame and len(re.findall(r'\[\s*\d+\s*[,，]\s*\d+\s*\)\s*(?:ns|纳秒)', message, re.I)) > 1:
         return dict(clarification='本轮只调查一个已保存时间窗，请先选定一个窗口。')
     if frame_filters(message, explicit_vsync):
         question = message
@@ -123,11 +126,20 @@ def _prepare(store, authorize, job, message, history, context, cancelled):
     # The saved cause index resolves natural questions (e.g. why supply is low)
     # against existing cause aliases, without adding new business rules or data.
     filters['cause'] = question[:2048]
+    if selected_frame:
+        filters = dict(observation_id=selected_frame['observation_id'])
+    if replay:
+        filters = dict(vsync_id=explicit_vsync) if explicit_vsync is not None else (
+            dict(observation_id=observation) if observation else dict(replay_threshold_ns=replay['threshold_ns']))
+        if 'replay_threshold_ns' in filters and replay['bounds']:
+            filters.update(start_ns=replay['bounds'][0],end_ns=replay['bounds'][1])
     with_query = ReportQuerySession(store, authorize, job['id'])
     try:
         report = with_query.read(job['id'], question[:2048], filters=filters)
-        named_cause = report.get('status') != 'not_found'
-        if not named_cause:
+        named_cause = 'cause' in filters and report.get('status') != 'not_found'
+        if selected_frame and report.get('sha256') != selected_frame['report_sha256']:
+            raise WorkbenchError('artifact_changed',409,message='报告已变化，请重新选帧。')
+        if not replay and not named_cause and not selected_frame:
             # A frame/window can be investigated without naming a saved cause.
             # Never silently take the first frame from a multi-frame task.
             filters = {key: value for key, value in filters.items() if key != 'cause'} or {'after': -1}
@@ -158,15 +170,31 @@ def _prepare(store, authorize, job, message, history, context, cancelled):
                 filters = dict(filters, observation_id=identities.pop())
                 filters.pop('after', None)
                 report = with_query.read(job['id'], question[:2048], filters=filters)
-        refined = frame_filters(question, vsync, report)
+        refined = dict(filters) if selected_frame else frame_filters(question, vsync, report)
         if 'observation_id' in filters:
             refined['observation_id'] = filters['observation_id']
         if named_cause:
             refined['cause'] = question[:2048]
         elif not refined:
             refined = {'after': -1}
-        if refined != filters:
+        if not replay and refined != filters:
             report = with_query.read(job['id'], question[:2048], filters=refined)
+        if replay:
+            if report.get('status')!='ready' or len(report.get('observations',[]))!=1 or report.get('truncated'):
+                return dict(clarification=report.get('message') or '预分析中没有可唯一定位且有调度等待线索的种子帧，本次复查已结束。')
+            sample_filters = dict(observation_id=report['observations'][0]['observation_id'],replay_threshold_ns=replay['threshold_ns'])
+            if replay['bounds']:
+                sample_filters.update(start_ns=replay['bounds'][0],end_ns=replay['bounds'][1])
+            sample_report=report if 'replay_threshold_ns' in filters else with_query.read(job['id'],'选取相似帧和对照帧',filters=sample_filters)
+            selection=sample_report.get('replay_selection')
+            if not selection or selection.get('status')!='ready':
+                return dict(clarification=sample_report.get('message') or (selection or {}).get('reason') or '已有报告缺少能定位到同一操作的预分析记录，当前证据不足。')
+            if selection['source_integrity_status'] not in ('complete','not_reported'):
+                return dict(clarification='种子帧的原采集记录缺少完整性依据或已记录丢失，证据不足，本次复查已结束。')
+            if sample_report.get('sha256')!=report['sha256']:
+                raise WorkbenchError('artifact_changed',409)
+            report=sample_report
+            replay_selection=selection
     finally:
         with_query.close()
     references = ReportReferences()
@@ -194,6 +222,7 @@ def _prepare(store, authorize, job, message, history, context, cancelled):
     request=json.loads(job['request'])
     return dict(frame=frame, source=selection['trace_source'], report=report,
                 frame_platform=(request.get('frame_platform_by_side') or {}).get(frame['side'],request.get('frame_platform')),
+                **({'replay_selection':replay_selection} if replay else {}),
                 reference_result=reference_result, notice=selection_notice(report, dict(authorized_trace_sources=list(sources.values()))))
 
 
@@ -210,6 +239,23 @@ def _prompt(prepared, message, history, trace_path, exported):
         frame=frame, report=dict(job_id=prepared['report']['job_id'],
             excerpts=prepared['report'].get('excerpts', [])))
     handoff['frame_window_seconds']=dict(time_start=frame['start_ns']/1e9,time_end=frame['end_ns']/1e9)
+    if prepared.get('method'):
+        handoff['analysis_method'] = prepared['method']
+    if prepared.get('selection'):
+        handoff['selection'] = prepared['selection']
+        handoff['user_request'] = message
+        handoff['question'] = prepared['selection']['question']
+    mechanism_instruction = ''
+    if prepared.get('verify_mechanism'):
+        mechanism_instruction = (
+            '将用户原话中的因果环节逐项回答，每项明确标记“证据支持”“证据反驳”或“证据不足”，'
+            '并列出该帧实际事件、线程、时间窗或直接反证。缺事件、身份无法映射或窗口不完整归为证据不足。'
+            '若机制涉及锁等待，分别核验等待、持锁方和帧影响。等待需要锁竞争点位或可归因的等待区间，Sleeping 本身不够。'
+            '支持时使用 trace_query 的 critical_blocking_calls 视图，以选中线程和 frame_window_seconds 查询；'
+            '结合回调嵌套和原始锁标记核对 owner_tid_raw、holder_source 及其命名空间。'
+            '持锁方只报告锁记录明示或同一把锁可核对的所有者，区分本地线程号、宿主 TID 与唤醒者。'
+            '帧影响须核对实际回调/关键依赖链与锁等待的相交时间，区分阻塞本帧与导致错过截止时间。'
+            '禁止把整个帧窗或整个睡眠时长都计为锁等待。')
     return (
         '不读取或分析源码，只根据 Trace 和前置分析取证。\n'
         '这是用户发起的单份 Trace 进一步调查，不是工作台新建或重跑分析任务。'
@@ -227,7 +273,7 @@ def _prompt(prepared, message, history, trace_path, exported):
         '不覆写报告、不生成平台任务、不改源码或私人配置。'
         '回答聚焦性能事实和直接相关的未知项，不附带关于仓库或源码引用状态的通用免责声明。'
         '你的新证据用 Trace: 标识，不使用 [数字] 冒充原报告引用；不要声称合成数据是实机证据。\n'
-        + json.dumps(handoff, ensure_ascii=False))
+        + mechanism_instruction + '\n' + json.dumps(handoff, ensure_ascii=False))
 
 
 def _path_variants(path):
@@ -461,8 +507,22 @@ def _failure_reason(path):
     return detail
 
 
-async def _export_trace(prepared, target, deadline, check_session, cancelled):
-    from ..native_trace_text import export_frame_window, export_window
+async def _export_replay_clips(prepared, directory, include_seed, deadline, check_session, cancelled):
+    from .frame_issue_replay import clip_plan
+    windows = clip_plan(prepared,directory,include_seed)
+    if not windows:
+        return None
+    receipts = await _export_trace(prepared,windows[0][0],deadline,check_session,cancelled,sample_windows=windows)
+    for (path,begin,end), info in zip(windows,receipts):
+        if isinstance(info,dict) and info['complete'] and info['start_ns']<=begin and info['end_ns']>=end:
+            prepared['complete_clips'].add(path)
+    if include_seed and windows[0][0] in prepared['complete_clips']:
+        return receipts[0]
+    return None
+
+
+async def _export_trace(prepared, target, deadline, check_session, cancelled, *, sample_windows=None, prepare=None):
+    from ..native_trace_text import export_frame_window, export_window, export_windows
     from ..vnext.importer import detect
     from .inputs import _fingerprint
 
@@ -471,7 +531,9 @@ async def _export_trace(prepared, target, deadline, check_session, cancelled):
 
     def export():
         path = Path(source['path'])
-        source_format = source.get('format') or detect(path)
+        source_format = source.get('format')
+        if not source_format or source_format=='unverified_trace':
+            source_format=detect(path)
         unpacked = target.with_name('trace-payload.ftrace')
         try:
             if source_format in ('gzip_text_ftrace', 'html_systrace', 'zip_text_ftrace',
@@ -484,6 +546,8 @@ async def _export_trace(prepared, target, deadline, check_session, cancelled):
                 unpacked.write_bytes(payload)
                 del payload
                 path, source_format = unpacked, 'text_ftrace'
+            if sample_windows is not None:
+                return export_windows(dict(path=path,format=source_format),sample_windows,cancelled=cancelled.is_set)
             if frame is None:
                 # Retain original clock and origin; the agent resolves the
                 # user's relative/auto coordinates from Trace facts.
@@ -494,7 +558,7 @@ async def _export_trace(prepared, target, deadline, check_session, cancelled):
         finally:
             unpacked.unlink(missing_ok=True)
 
-    worker = asyncio.create_task(asyncio.to_thread(export))
+    worker = asyncio.create_task(prepare(export,deadline,check_session,cancelled.is_set) if prepare else asyncio.to_thread(export))
     try:
         exported = await asyncio.wait_for(asyncio.shield(worker),
             None if deadline is None else max(0, deadline - time.monotonic()))
@@ -564,21 +628,34 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
                 exported = await _export_trace(prepared, trace_path, deadline, check_session, cancelled)
                 LOG.info('codrax_inquiry_stage stage=trace_export scope=performance elapsed_s=%.3f events=%s bytes=%s',
                          time.monotonic() - export_started, exported['event_count'], exported['bytes'])
+        elif 'replay_request' in prepared:
+            trace_path = directory / 'frame-context.ftrace'
+            exported = await _export_replay_clips(prepared,directory,True,deadline,check_session,cancelled)
+            if exported is None:
+                return dict(prepared['unconfirmed_seed'],reason='限定窗口未能导出完整的种子回调，证据不足。')
         else:
             trace_path = directory / 'frame-context.ftrace'
             export_started = time.monotonic()
             exported = await _export_trace(prepared, trace_path, deadline, check_session, cancelled)
             LOG.info('codrax_inquiry_stage stage=trace_export observation=%s elapsed_s=%.3f events=%s bytes=%s',
                      frame['observation_id'], time.monotonic() - export_started, exported['event_count'], exported['bytes'])
-        values = dict(output_json=str(output), trace_path=str(trace_path),
-            request_prompt=_prompt(prepared, message, history, trace_path, exported))
-        if not generic:
-            values.update(observation_id=frame['observation_id'], thread_id=frame['thread_id'],
-                start_us=Decimal(frame['start_ns']) / 1000, end_us=Decimal(frame['end_ns']) / 1000)
-        command = [endpoint['path']] + [arg.format(**values) for arg in endpoint['args']]
-        command += ['--report-md', str(report), '--log-dir', str(directory / 'logs'),
-                    '--memory-dir', str(directory / 'memory'), '--cache-dir', str(directory / 'cache'),
-                    '--mode', 'code', '--color', 'never']
+        if 'replay_request' in prepared:
+            handoff = prepared['replay_request']
+            bounds = dict(start_ns=exported['start_ns'],end_ns=exported['end_ns'])
+            handoff = dict(handoff,target=dict(handoff['target'],path=str(trace_path),search=bounds,coverage=bounds))
+            handoff_path = directory/'workbench-frame.json'
+            handoff_path.write_text(json.dumps(handoff,ensure_ascii=False),'utf-8')
+            command = [endpoint['path'],'workbench-replay-seed',str(handoff_path),'--output',str(output)]
+        else:
+            values = dict(output_json=str(output), trace_path=str(trace_path),
+                request_prompt=_prompt(prepared, message, history, trace_path, exported))
+            if not generic:
+                values.update(observation_id=frame['observation_id'], thread_id=frame['thread_id'],
+                    start_us=Decimal(frame['start_ns']) / 1000, end_us=Decimal(frame['end_ns']) / 1000)
+            command = [endpoint['path']] + [arg.format(**values) for arg in endpoint['args']]
+            command += ['--report-md', str(report), '--log-dir', str(directory / 'logs'),
+                        '--memory-dir', str(directory / 'memory'), '--cache-dir', str(directory / 'cache'),
+                        '--mode', 'code', '--color', 'never']
         if os.name == 'nt' and len(subprocess.list2cmdline(command).encode('utf-16-le')) // 2 >= 32767:
             raise WorkbenchError('codrax_context_too_large', 413,
                 message='对话上下文超过 codrax 可执行文件的单次输入上限，请新开对话并指定当前帧或问题；未截断历史或启动调查。')
@@ -597,9 +674,13 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
                 raise WorkbenchError('codrax_timeout', 504, message='codrax agent 调查超时，本轮已停止；原任务不受影响。')
             await asyncio.sleep(.2)
         if tree.process.returncode:
+            reason = _failure_reason(directory / 'process.log')
             LOG.error('codrax_inquiry_failed stage=cli endpoint=%s returncode=%s elapsed_s=%.3f reason=%s',
-                endpoint['id'], tree.process.returncode, time.monotonic()-started, _failure_reason(directory / 'process.log'))
+                endpoint['id'], tree.process.returncode, time.monotonic()-started, reason)
             raise WorkbenchError('codrax_failed', 503, message='codrax agent 执行失败（退出码 %s）；原任务未重跑。' % tree.process.returncode)
+        if 'replay_request' in prepared:
+            from .frame_issue_replay import read_receipt
+            return read_receipt(output,prepared['replay_request'])
         try:
             return _answer(report, prepared['source'])
         except WorkbenchError as error:
@@ -624,7 +705,20 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
                 LOG.info('codrax_inquiry_stage stage=cleanup endpoint=%s elapsed_s=%.3f', endpoint['id'], time.monotonic()-started)
 
 
-async def response(store, authorize, check_session, value, stream, dispatch, *, decision=None):
+def _inquiry_result(prepared, answer, method_id, *, native_lock=False):
+    result = dict(prepared['reference_result'], provider='codrax')
+    if method_id and result.get('inquiry_context'):
+        result['inquiry_context']['method_id'] = method_id
+    report_note = re.sub(r'\[(\d+)\]', r'报告证据 #\1', result['reply'])
+    heading = 'Trace 单帧核验（工作台原生测量）' if native_lock else 'Trace 补充调查（下文标记属于本轮 Trace）'
+    result['reply'] = ((prepared['notice'] + '\n\n') if prepared['notice'] else '') + heading + '：\n\n' + answer + ('\n\n' + report_note if report_note else '')
+    if prepared.get('frame',{}).get('callback'):
+        result['can_replay_runnable'] = True
+    return result
+
+
+async def response(store, authorize, check_session, value, stream, dispatch, *, decision=None, selected_frame=None,
+                   method=None, method_id=None, events_only=False, replay=None):
     """Return None only for an unconfigured legacy entry; execution never falls back."""
     from .dialogue_disclosure import public_answer, public_history
     message, history = value['message'], value.get('history', [])
@@ -633,7 +727,7 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
         return _reply('请点击当前调查的“停止等待”按钮停止本轮调查；这不会取消原分析任务。', stream)
     from . import performance_inquiry
     generic = decision.intent=='performance' if decision else performance_inquiry.requested(message)
-    if (decision is None and not generic and not requested(message, history)) or public_answer(message, history):
+    if not replay and ((decision is None and not generic and not selected_frame and not requested(message, history)) or public_answer(message, history)):
         return None
     if generic:
         # Validate user coordinates before admitting or launching any work.
@@ -649,9 +743,12 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
     else:
         from .agent_queries import resources
         from .agent_frame_scope import select_report, without_vsync_ids
-        context = await run_in_threadpool(resources, store, authorize, value.get('selected_job_id'),
-                                          without_vsync_ids(focus), (), False, report_only=True)
-        selection = select_report(without_vsync_ids(focus), context)
+        if selected_frame or replay:
+            selection = dict(status='selected',job_id=value['selected_job_id'])
+        else:
+            context = await run_in_threadpool(resources, store, authorize, value.get('selected_job_id'),
+                                              without_vsync_ids(focus), (), False, report_only=True)
+            selection = select_report(without_vsync_ids(focus), context)
         if selection['status'] != 'selected':
             if value.get('selected_job_id') or re.search(r'job-[a-f0-9]{32}|codrax\s+agent', message, re.I):
                 return _reply(selection['message'], stream)
@@ -663,9 +760,10 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
         job = dict(row)
         authorize(job['project_id'], 'report.read')
         configuration_job = job
-    endpoints = _endpoints(store, configuration_job, generic=generic)
-    if endpoints is None:
-        if decision or generic or re.search(r'codrax\s+agent', message, re.I):
+    native_lock=bool(selected_frame and not method and decision and decision.mechanism_check=='lock_wait')
+    endpoints = None if replay or native_lock else _endpoints(store, configuration_job, generic=generic)
+    if endpoints is None and not replay and not native_lock:
+        if selected_frame or decision or generic or replay or re.search(r'codrax\s+agent', message, re.I):
             raise WorkbenchError('codrax_unavailable', 503, message='所选配置未启用 codrax agent；本轮未创建分析任务。')
         return None
     if not generic:
@@ -673,7 +771,7 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
         if job.get('dataset_id'):
             task_inputs.add(job['dataset_id'])
         if set(value.get('attachment_ids', [])) - task_inputs:
-            return _reply('当前附件与所选任务不同。请明确要继续调查当前任务，还是提交新附件分析；本轮未启动调查或创建任务。', stream)
+            return _reply('当前附件与所选任务不同。请明确要继续调查当前任务，还是提交新附件分析；本轮未启动调查或创建任务。', stream, events_only)
         if job['status'] not in ('completed', 'partial'):
             raise WorkbenchError('codrax_task_not_ready', 409, message='请等待原分析任务产出报告后再深入调查。')
     admitted = time.monotonic()
@@ -685,6 +783,7 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
             released = True
             dispatch.release(turn)
     async def events():
+        nonlocal endpoints
         cancelled = Event()
         # A connected, authorized foreground request owns its willingness to
         # wait. Background-analysis profile timeouts do not end this inquiry.
@@ -694,7 +793,8 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
             preparation = asyncio.create_task(dispatch.prepare(
                 lambda: performance_inquiry.prepare(store, authorize, selection, focus, cancelled.is_set,
                     **({'application_name':decision.application_name} if decision and decision.application_name is not None else {})) if generic
-                    else _prepare(store, authorize, job, focus, history, value.get('inquiry_context'), cancelled.is_set),
+                    else _prepare(store, authorize, job, focus, history, value.get('inquiry_context'), cancelled.is_set,
+                                  **({'selected_frame':selected_frame} if selected_frame else {}),**({'replay':replay} if replay else {})),
                 deadline, check_session, cancelled.is_set))
             try:
                 while not preparation.done():
@@ -713,7 +813,90 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
             if 'clarification' in prepared:
                 yield dict(type='result', result=dict(provider='codrax', reply=prepared['clarification']))
                 return
+            if replay:
+                from .frame_issue_replay import (seed_request, saved_receipt, finish_scan, bind_previous,
+                    report_seed_receipt, check_replay_access, replay_reply, needs_candidate_clip, clip_bounds)
+                prepared['replay_request'] = seed_request(prepared, replay['threshold_ns'])
+                prepared.update(sample_clips={},complete_clips=set())
+                frames=prepared['replay_selection']['frames']
+                labels=['%s %s'%('相似帧' if f['role']=='similar' else '对照帧',f['frame_id']) for f in prepared['replay_selection']['frames']]
+                if labels:
+                    yield dict(type='status',phase='selecting_frame',message='已根据预分析自动选取'+'、'.join(labels)+'。')
+                prior,batch,reused_id = saved_receipt(store,check_session()['id'],job['id'],prepared)
+                yield dict(type='status',phase='replaying',message='正在按已保存的回调证据核验…')
+                if reused_id:
+                    release()
+                    check_replay_access(store,authorize,job,prepared['source'],cancelled.is_set)
+                    check_session()
+                    yield dict(type='result',result=dict(prepared['reference_result'],provider='codrax',
+                        replay_reused=True,**replay_reply(prior,batch,reused_id,
+                            selection_scope=prepared['replay_selection'].get('selection_scope'))))
+                    return
+                if batch:
+                    bind_previous(prepared,batch['frames'])
+                seed = prior or report_seed_receipt(prepared,cancelled.is_set)
+                if seed['status']=='insufficient' and prior is None:
+                    # A fresh seed needs the offline verifier only when the saved report cannot establish it.
+                    if clip_bounds(seed['seed']) is not None:
+                        endpoints = _endpoints(store,configuration_job,replay=True)
+                        if not endpoints:
+                            seed=dict(seed,reason=seed['reason']+' 当前任务未配置可用的种子核验实例。')
+                    else:
+                        seed=dict(seed,reason='核验种子需要的裁片超过单片 1 秒预算。')
+                if endpoints:
+                    prepared['unconfirmed_seed']=seed
+                else:
+                    from contextlib import ExitStack
+                    release()
+                    with ExitStack() as clips:
+                        if seed['status']=='confirmed' and any(needs_candidate_clip(f) for f in frames):
+                            check_replay_access(store,authorize,job,prepared['source'],cancelled.is_set)
+                            root=store.root/'tmp'
+                            root.mkdir(exist_ok=True)
+                            directory=clips.enter_context(tempfile.TemporaryDirectory(prefix='codrax-inquiry-',dir=str(root)))
+                            yield dict(type='status',phase='replaying',message='正在临时裁取缺少回调证据的样本…')
+                            await _export_replay_clips(prepared,Path(directory),False,deadline,check_session,cancelled)
+                        result = await finish_scan(store,check_session,authorize,dispatch,job,prepared,seed)
+                    yield dict(type='result',result=result)
+                    return
+            if method:
+                prepared['method'] = method
+            if selected_frame:
+                if decision and decision.intent=='verify_mechanism':
+                    prepared['verify_mechanism']=True
+                prepared['selection'] = {key:selected_frame[key] for key in ('observation_id','question','reason')}
+                label=selected_frame['observation_id']
+                if prepared.get('verify_mechanism'):
+                    label='VSYNC %s（TID %s，%s）' % (prepared['frame']['vsync_id'],prepared['frame']['thread_id'],label)
+                prepared['notice'] = '已选帧 %s。选帧依据：%s' % (label,selected_frame['reason'])
+                yield dict(type='status',phase='selecting_frame',message=prepared['notice'])
             check_session()
+            if native_lock:
+                from .frame_lock_answer import render_frame_lock_answer
+                from .frame_lock_evidence import collect_frame_lock_evidence
+                from .frame_issue_replay import check_replay_access
+                yield dict(type='status',phase='investigating',message='正在限定的单帧回调内核对锁标记与线程调度。')
+                root=store.root/'tmp'
+                root.mkdir(exist_ok=True)
+                with tempfile.TemporaryDirectory(prefix='codrax-inquiry-',dir=root) as temporary:
+                    clip=Path(temporary)/'frame-context.ftrace'
+                    exported=await _export_trace(prepared,clip,deadline,check_session,cancelled,prepare=dispatch.prepare)
+                    if exported['complete']:
+                        work=asyncio.create_task(dispatch.prepare(
+                            lambda:collect_frame_lock_evidence(clip,prepared['frame'],prepared['frame_platform'],cancelled=cancelled.is_set),
+                            deadline,check_session,cancelled.is_set))
+                        try:
+                            evidence=await asyncio.shield(work)
+                        finally:
+                            if not work.done():
+                                cancelled.set()
+                                with anyio.CancelScope(shield=True):await asyncio.gather(work,return_exceptions=True)
+                    else:
+                        evidence=dict(status='insufficient',reason='本次导出的 Trace 裁片未完整覆盖选中回调。')
+                    check_replay_access(store,authorize,job,prepared['source'],cancelled.is_set)
+                    answer=_public_trace_answer(render_frame_lock_answer(prepared['frame'],evidence),prepared['source'],clip.parent)
+                yield dict(type='result',result=_inquiry_result(prepared,answer,method_id,native_lock=True))
+                return
             prepared_at = time.monotonic()
             yield dict(type='status', phase='queued', message='正在等待调查执行资源；未创建新任务…')
             allocation = asyncio.create_task(dispatch.wait(turn, endpoints, deadline, check_session))
@@ -742,15 +925,28 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
             root = store.root / 'tmp'
             root.mkdir(exist_ok=True)
             with tempfile.TemporaryDirectory(prefix='codrax-inquiry-', dir=str(root)) as temporary:
-                yield dict(type='status', phase='investigating', message='正在将应用性能问题及指定范围交给 codrax agent…' if generic else '正在导出单帧上下文并交接给 codrax agent…')
+                yield dict(type='status', phase='allocated', endpoint=endpoint['id'],
+                           message='已分配调查实例 ' + endpoint['id'])
+                yield dict(type='status', phase='investigating', message='正在准备限定裁片并核验种子帧…' if replay else '正在将应用性能问题及指定范围交给 codrax agent…' if generic else '正在导出单帧上下文并交接给 codrax agent…')
                 worker = asyncio.create_task(_execute(endpoint, None, prepared, message,
                     public_history(history), Path(temporary), check_session, cancelled,
                     capacity_root=store.root / 'codrax-capacity', slot_owned=True))
                 try:
-                    while not worker.done():
+                    from .inquiry_log import InquiryLog
+                    terminal = InquiryLog(Path(temporary) / 'process.log')
+                    heartbeat = time.monotonic() + 5
+                    while True:
+                        await asyncio.wait((worker,), timeout=.3 if stream else 5)
                         check_session()
-                        done, _ = await asyncio.wait((worker,), timeout=5)
-                        if not done:
+                        finished = worker.done()
+                        if stream:
+                            for line in terminal.read(final=finished):
+                                yield dict(type='investigation_log', elapsed_seconds=int(time.monotonic()-admitted),
+                                           endpoint=endpoint['id'], message=line)
+                        if finished:
+                            break
+                        if time.monotonic() >= heartbeat:
+                            heartbeat = time.monotonic() + 5
                             elapsed = int(time.monotonic() - admitted)
                             yield dict(type='status', phase='investigating',
                                 message='codrax 调查仍在处理中，已等待 %s 秒；可继续等待或停止本轮。' % elapsed)
@@ -760,10 +956,13 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
                         worker.cancel()
                     with anyio.CancelScope(shield=True):
                         await asyncio.gather(worker, return_exceptions=True)
-            result = dict(prepared['reference_result'], provider='codrax')
-            report_note = re.sub(r'\[(\d+)\]', r'报告证据 #\1', result['reply'])
-            result['reply'] = ((prepared['notice'] + '\n\n') if prepared['notice'] else '') + 'Trace 补充调查（下文标记属于本轮 Trace）：\n\n' + answer + ('\n\n' + report_note if report_note else '')
-            yield dict(type='result', result=result)
+                if replay:
+                    release()
+                    result=await finish_scan(store,check_session,authorize,dispatch,job,prepared,answer)
+            if replay:
+                yield dict(type='result',result=result)
+                return
+            yield dict(type='result', result=_inquiry_result(prepared,answer,method_id))
         except WorkbenchError as error:
             yield dict(type='error', error_code=error.code, message=error.message, status_code=error.status)
         except Exception as error:
@@ -773,6 +972,8 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
             cancelled.set()
             release()
     iterator = events()
+    if events_only:
+        return iterator
     if not stream:
         try:
             async for event in iterator:
@@ -805,10 +1006,12 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
         headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
 
 
-def _reply(text, stream):
+def _reply(text, stream, events_only=False):
     result = dict(provider='codrax', reply=text)
-    if not stream:
+    if not stream and not events_only:
         return result
     async def event():
-        yield json.dumps(dict(type='result', result=result), ensure_ascii=False) + '\n'
+        yield dict(type='result',result=result) if events_only else json.dumps(dict(type='result', result=result), ensure_ascii=False) + '\n'
+    if events_only:
+        return event()
     return StreamingResponse(event(), media_type='application/x-ndjson')

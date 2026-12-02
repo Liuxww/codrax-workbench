@@ -23,7 +23,7 @@ from .importer import detect, digest
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='trace-interval-standard-request/15'
+FRAME_PROMPT_VERSION='trace-interval-standard-request/17'
 
 ROOT_STATISTIC_SECTIONS={
     '函数负载':('function_load','thread_high_load','image_decode','image_encode','shader_compile','jit_compile','harmony_text_measure','harmony_animation'),
@@ -264,6 +264,16 @@ def _saved_interval_output(attempt,clips,report=None,*,frame_scope=None,selectio
     return output
 
 
+def _workbench_conclusion_available(output):
+    investigation = output.get('investigation_json') or {}
+    if 'workbench_frame' not in investigation:
+        return True
+    report = output.get('report') or {}
+    return bool((output.get('answer_markdown') or '').strip() or (output.get('answer_html') or '').strip()
+                or report.get('markdown_path') or report.get('html_path')
+                or investigation.get('roots') or investigation.get('comparisons') or investigation.get('lock_work'))
+
+
 def project_saved_report(saved, documents):
     """Read each shared original report once for presentation."""
     projected={}
@@ -303,12 +313,17 @@ def _interval_frame_scope(group,clips,rows):
     return scope
 
 
+def _interval_prompt(group,prompt):
+    text=prompt.strip()
+    if group.get('basis')=='operation_reference':
+        text+='\n本次使用已保存的操作参考窗口。结论限于参考级观察，不能写成已确认的帧对差异或归因。'
+    return text
+
+
 def _interval_question(plan,group,clips,prompt,rows,*,frame_scope=None,detail_path=None):
     target_row,*references=rows
     if frame_scope is None:frame_scope=_interval_frame_scope(group,clips,rows)
-    lines=[prompt.strip()]
-    if group.get('basis')=='operation_reference':
-        lines.append('本次使用已保存的操作参考窗口。结论限于参考级观察，不能写成已确认的帧对差异或归因。')
+    lines=[_interval_prompt(group,prompt)]
     lines.append('只打开以下 Trace 裁片，每侧最多一份。')
     for clip in clips:
         side='目标' if clip['side']=='target' else '基线'
@@ -396,7 +411,7 @@ def _execution_display_label(source):
 def standard_runtime_arguments(endpoint):
     """Keep provider options while this adapter owns standard input/output flags."""
     owned={'--request','--request-json','--htrace','--trace','--root-causes-out','--report-html','--report-md',
-        '--frame-comparison-input','--frame-comparison-result','--trace-source-metadata','--log',
+        '--workbench-frame','--frame-comparison-input','--frame-comparison-result','--trace-source-metadata','--log',
         '--operation-frame-comparisons-input','--operation-frame-comparisons-out'}
     source=iter(endpoint.get('args') or []);result=[]
     for arg in source:
@@ -417,6 +432,9 @@ class FramewisePlan:
     def __init__(self,directory,manifest,operation,facts_path,endpoints):
         self.directory=Path(directory)
         self.operation=operation
+        detection = (manifest.get('config') or {}).get('jank_detection') or {}
+        self.jank_frame_period_ms = detection.get('jank_frame_period_ms', 16)
+        self.frame_detection_mode = detection.get('mode')
         self.sources={s['source_id']:s for s in manifest['sources']}
         self.operation_scopes=manifest.get('local_scopes') or []
         self.case_operation_coverage=None
@@ -448,6 +466,9 @@ class FramewisePlan:
         for line in self.facts_path.open(encoding='utf8'):
             row=json.loads(line)
             if not row.get('observation_id'):continue
+            if (self.frame_detection_mode == 'frame_duration' and row.get('record_kind') == 'frame'
+                    and row.get('metric_kind') == 'jank' and row.get('scope')):
+                row['scope'].setdefault('detector', self.frame_detection_mode)
             if row.get('operation_id') not in (None,operation['operation_id']):
                 raise ValueError('frame facts belong to another operation')
             identity=row['observation_id']
@@ -482,6 +503,8 @@ class FramewisePlan:
         for row in self.rows.values():
             key=tuple(row.get(k) for k in ('source_id','side','thread_id','start_ns','end_ns'))
             self.frame_aliases.setdefault(key,[]).append(row['observation_id'])
+        from .workbench_frame_handoff import index_saved_frames
+        self.workbench_saved_frames = index_saved_frames(self.rows.values())
 
     @property
     def ready(self):return all(identity in self.reviews for identity in self.targets)
@@ -652,11 +675,13 @@ class FramewisePlan:
         directory=Path(_native_path(self.directory/'intervals'/identity))
         attachment_source_ids=[window['source_id'] for window in windows]
         source_ids=list(dict.fromkeys(attachment_source_ids+[window['source_id'] for window in group.get('operation_windows',[])]))
-        cache_identity=dict(facts=self.input_sha256,reviews=[self.reviews[i] for i in targets],
+        cache_identity=dict(facts=self.input_sha256,jank_frame_period_ms=self.jank_frame_period_ms,reviews=[self.reviews[i] for i in targets],
             group=group,prompt_version=FRAME_PROMPT_VERSION,request_mode=request_mode,prompt_sha256=prompt_sha256,
             sources=[{k:self.sources[i].get(k) for k in
                 ('source_id','path','sha256','file_identity','size_bytes','plan_identity','acquisition_identity')} for i in source_ids],
             executables=self.executable_identity)
+        if self.frame_detection_mode == 'frame_duration':
+            cache_identity['frame_detection_mode'] = self.frame_detection_mode
         if self.operation_configuration is not None:
             cache_identity['operation_evidence']=OPERATION_EVIDENCE_VERSION
         return directory,request_mode,prompt,prompt_sha256,attachment_source_ids,source_ids,cache_identity
@@ -676,7 +701,7 @@ class FramewisePlan:
         marker=directory/'completed.json'
         if marker.is_file():
             old=json.loads(marker.read_text('utf8'))
-            if old.get('cache_identity')==cache_identity and old.get('status')=='succeeded':
+            if old.get('cache_identity')==cache_identity and old.get('status')=='succeeded' and _workbench_conclusion_available(old):
                 report=old.get('report') or {}
                 if not all(digest(report[k+'_path'])==report[k+'_sha256'] for k in ('html','markdown') if report.get(k+'_path')):
                     raise ValueError('cached interval report content changed')
@@ -780,27 +805,46 @@ class FramewisePlan:
                 request_mode=request_mode,prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256,
                 operation=self.operation,frame=targets[0],frames=targets,investigation_id=group['id'],
                 clips=clips,preanalysis=preanalysis,question=question,frame_scope=frame_scope)
+            from .workbench_frame_handoff import prepare_handoff, saved_baseline_candidates
+            handoff = None
+            if len(targets) == 1:
+                references = self.saved_operation_references.get(targets[0], ())
+                handoff = prepare_handoff(group['id'], clips, self.sources, preanalysis_rows,
+                    period_ms=self.jank_frame_period_ms, business_steps=getattr(self, 'workbench_business_steps', None),
+                    alternatives=saved_baseline_candidates(references, self.workbench_saved_frames))
+            if handoff:
+                handoff['request'] = _interval_prompt(group,prompt)
+                handoff_path = directory / 'workbench-frame.json'
+                atomic_json(handoff_path, handoff, ensure_ascii=False, allow_nan=False)
+                packet['workbench_frame'] = dict(path=str(handoff_path), sha256=digest(handoff_path))
+                packet['frame_scope'] = dict(current=handoff['target']['frame'])
+                packet['question'] = handoff['request']
             def arguments(endpoint,packet,html,md,request):
-                args=list(endpoint.get('runtime_args') or [])+['--request',question]
-                if len(clips)==1:args+=['--htrace',clips[0]['path']]
+                args=list(endpoint.get('runtime_args') or [])
+                if handoff:
+                    args+=['--workbench-frame',str(handoff_path)]
+                else:
+                    args+=['--request',question]
+                    if len(clips)==1:args+=['--htrace',clips[0]['path']]
                 if not any(arg=='--cache-dir' or arg.startswith('--cache-dir=') for arg in args):
                     args+=['--cache-dir',str(html.parent/'cache')]
                 args+=['--report-html',str(html),'--report-md',str(md),
                        '--root-causes-out',str(html.parent/'root-causes.json')]
                 # Keep the full request when it exceeds the Windows CLI limit.
-                if len(subprocess.list2cmdline([endpoint['path'],*args]).encode('utf-16-le'))>=32767*2:
+                if not handoff and len(subprocess.list2cmdline([endpoint['path'],*args]).encode('utf-16-le'))>=32767*2:
                     detail=html.parent/'frame-request.md'
                     atomic_text(detail,question)
                     request_index=args.index('--request')+1
                     args[request_index]=_interval_question(self,group,clips,prompt,preanalysis_rows,
                         frame_scope=frame_scope,detail_path=detail.resolve())
                     if len(subprocess.list2cmdline([endpoint['path'],*args]).encode('utf-16-le'))>=32767*2:
-                        args[request_index]='\n'.join([prompt.strip(),*[
+                        args[request_index]='\n'.join([_interval_prompt(group,prompt),*[
                             ('目标' if c['side']=='target' else '基线')+' Trace 裁片：'+c['path'] for c in clips],
                             '先读取完整请求，按其中每帧的搜索窗和调查动作执行：'+str(detail.resolve())])
                 return args
             check()
             result=None
+            partial_output=None
             for number in (1,2):
                 check();attempt=directory/('attempt-%d'%number);attempt.mkdir(exist_ok=True)
                 json_path=attempt/'root-causes.json';json_path.unlink(missing_ok=True)
@@ -813,16 +857,26 @@ class FramewisePlan:
                     except native_unit.NativeUnitCancelled:raise
                     except Exception as error:
                         failure=dict(error_type=type(error).__name__,error=str(error));report=None
-                output=_saved_interval_output(attempt,clips,report,frame_scope=frame_scope,selection_targets=selection_targets)
+                output=_saved_interval_output(attempt,clips,report,frame_scope=packet['frame_scope'],selection_targets=() if handoff else selection_targets)
+                if output and handoff:
+                    from .workbench_frame_handoff import bind_final_output
+                    bind_final_output(output, handoff, targets[0])
                 structured=output['investigation_json'] if output else {}
                 attempts.append(dict(attempt=number,elapsed_seconds=command_timing.get('elapsed_seconds',0.0),
                     output_available=bool(output and (output['answer_markdown'] or output['report'].get('html_path'))),
                     structured_output_available=bool(structured.get('roots') or structured.get('comparisons') or structured.get('lock_work')),failure=failure))
                 atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
-                if output:
+                if output and _workbench_conclusion_available(output):
                     result=self._interval_record(group,'succeeded',attempts=attempts,clips=clips)
                     result.update(output)
                     break
+                if output:
+                    partial_output=output
+                if number == 1 and handoff and failure and 'unknown flag: --workbench-frame' in failure['error']:
+                    # Older executables accept the legacy request on the normal retry.
+                    handoff = None
+                    packet.pop('workbench_frame')
+                    packet.update(frame_scope=frame_scope, question=question)
                 if failure and failure['error_type'] in ('TimeoutError','FileNotFoundError','PermissionError'):
                     status='timed_out' if failure['error_type']=='TimeoutError' else 'failed'
                     result=self._interval_record(group,status,error_type=failure['error_type'],
@@ -830,6 +884,8 @@ class FramewisePlan:
                     break
             if result is None:
                 result=self._interval_record(group,'failed',error='分析失败：Codrax首次调用及一次重试均未输出有效结论。',attempts=attempts,clips=clips)
+            if partial_output and result['status']!='succeeded':
+                result.update(partial_output)
         except native_unit.NativeUnitCancelled:raise
         except Exception as error:
             result=self._interval_record(group,'timed_out' if isinstance(error,TimeoutError) else 'failed',error_type=type(error).__name__,error=str(error))
@@ -865,7 +921,7 @@ class FramewisePlan:
                 marker=directory/'completed.json'
                 if marker.is_file():
                     saved=json.loads(marker.read_text('utf8'))
-                    if saved.get('status')=='succeeded' and saved.get('cache_identity')==cache_identity:
+                    if saved.get('status')=='succeeded' and saved.get('cache_identity')==cache_identity and _workbench_conclusion_available(saved):
                         continue
             except (OSError,ValueError):
                 # Keep malformed saved requests isolated in their normal worker.
@@ -990,6 +1046,7 @@ class FramewisePlan:
             windows={window['source_id']:(window['start_ns'],window['end_ns']) for window in result.get('windows',())}
             return windows=={sid:tuple(bounds) for sid,bounds in expected.items()}
         def available(frame):
+            if not _workbench_conclusion_available(frame):return False
             saved=frame.get('report') or {};expected=saved.get('html_sha256')
             if saved.get('html_path') and expected:
                 path=Path(saved['html_path']);key=(path,expected)
@@ -1000,7 +1057,8 @@ class FramewisePlan:
             for name in (frame.get('investigation_json_path'),saved.get('markdown_path')):
                 if name and Path(name).is_file() and Path(name).stat().st_size:return True
             receipt=frame.get('investigation_json') or {}
-            return bool(receipt.get('roots') or receipt.get('comparisons') or receipt.get('lock_work'))
+            return bool(receipt.get('roots') or receipt.get('comparisons') or receipt.get('lock_work') or
+                receipt.get('workbench_frame'))
         candidates=[[published[i] for i in self.dispatch_targets if i in published]]
         if progress.is_file():candidates.append(json.loads(progress.read_text('utf8'))['frames'])
         for frame in (frame for batch in candidates for frame in batch):
@@ -1057,12 +1115,26 @@ class FramewisePlan:
                     for clip,window in zip(clips,group['windows'])):
                 continue
             frame_scope=packet.get('frame_scope')
-            if frame_scope is not None and frame_scope!=_interval_frame_scope(
+            handoff = None
+            transport = packet.get('workbench_frame')
+            if transport:
+                path = request.parent.parent / 'workbench-frame.json'
+                if not path.is_file() or digest(path) != transport.get('sha256'):
+                    continue
+                handoff = json.loads(path.read_text('utf-8'))
+                if (handoff.get('investigation_id') != group['id'] or
+                        handoff.get('jank_frame_period_ms', 16) != self.jank_frame_period_ms):
+                    continue
+            elif frame_scope is not None and frame_scope!=_interval_frame_scope(
                     group,clips,[self.rows[i] for i in group['frame_ids']]):
                 continue
             output=_saved_interval_output(request.parent,clips,frame_scope=frame_scope,
-                selection_targets=[self.frame(identity)])
+                selection_targets=() if handoff else [self.frame(identity)])
             if output is None:continue
+            if handoff:
+                from .workbench_frame_handoff import bind_final_output
+                bind_final_output(output, handoff, identity)
+                if not _workbench_conclusion_available(output):continue
             directory=request.parent.parent
             attempts=directory/'attempts.json'
             saved=self._interval_record(group,'succeeded',clips=clips,request_mode=packet['request_mode'],
