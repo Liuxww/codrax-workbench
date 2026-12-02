@@ -1428,6 +1428,26 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const bool defer_binder=defer_binder_flag&&*defer_binder_flag;
     const auto* behavior_flag=std::get_if<bool>(&request.at("operation_behavior_only").data);
     const bool behavior=behavior_flag&&*behavior_flag;
+    const auto& batch=request.at("operation_behavior_windows");
+    const auto* behavior_windows=std::get_if<Array>(&batch.data);
+    bool batch_startup=false;
+    if(!batch.null()) {
+        if(!behavior||!behavior_windows||behavior_windows->empty()||source.at("source_id").text().empty()||
+                resources||binder||evidence||compact||!request.at("startup_frames").null()||
+                request.at("operation_match_thread").integer()>0||frame_handoff||!replay.null()||!sample.null()||
+                !request.at("workbench_frame").null())
+            throw std::invalid_argument("operation behavior batch requires one source and independent windows");
+        std::set<std::string> ids;
+        for(const auto& window:*behavior_windows) {
+            check();
+            const auto id=window.at("id").text();
+            const I first=window.at("start_ns").integer(-1),last=window.at("end_ns").integer(-1);
+            if(id.empty()||!ids.insert(id).second||first<start||last>end||first>=last||
+                    (!window.at("startup_frames").null()&&!std::get_if<Array>(&window.at("startup_frames").data)))
+                throw std::invalid_argument("invalid operation behavior window");
+            batch_startup|=!window.at("startup_frames").null();
+        }
+    }
     const auto match_tid=request.at("operation_match_thread").integer();
     const bool catalogue=!application.empty()||behavior||resources||binder||match_tid>0||frame_handoff||!replay.null()||!sample.null();
     const auto* exhaustive_flag=std::get_if<bool>(&request.at("exhaustive_operation").data);
@@ -1435,8 +1455,10 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const auto* landmarks_flag=std::get_if<bool>(&request.at("operation_landmarks_only").data);
     const bool landmarks=behavior||(landmarks_flag&&*landmarks_flag);
     const auto* scoped_flag=std::get_if<bool>(&request.at("operation_scoped_facts").data);
-    const bool scoped=scoped_flag&&*scoped_flag&&!database&&
-        request.at("startup_frames").null()&&(behavior||match_tid>0);
+    // The catalogue contains the whole source's behavior facts. A startup
+    // query also reads earlier callbacks, which require the complete Store.
+    const bool scoped=!database&&(behavior_windows?!batch_startup:
+        scoped_flag&&*scoped_flag&&request.at("startup_frames").null()&&(behavior||match_tid>0));
     const auto* catalogue_first_flag=std::get_if<bool>(&request.at("operation_match_catalogue_first").data);
     const bool catalogue_first=scoped&&match_tid>0&&catalogue_first_flag&&*catalogue_first_flag;
     if(format!="text_ftrace"&&format!="openharmony_sys"&&
@@ -1455,7 +1477,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     if(scoped)policy["_summary_scoped_store"]=I(1);
     if(scoped&&match_tid>0)policy["_summary_scoped_profile"]=I(1);
     if(catalogue_first)policy["_frame_catalogue_only"]=I(1);
-    if(match_tid<=0&&!resources&&!binder&&!evidence&&!exhaustive&&!frame_handoff&&replay.null()&&sample.null()&&!(landmarks&&database))policy["_frame_catalogue_only"]=I(1);
+    if((!behavior_windows||scoped)&&match_tid<=0&&!resources&&!binder&&!evidence&&!exhaustive&&!frame_handoff&&replay.null()&&sample.null()&&!(landmarks&&database))policy["_frame_catalogue_only"]=I(1);
     const auto& match_ranges=request.at("operation_match_ranges");
     const auto& needed=request.at("operation_match_required_frames");
     const auto* required_profiles=std::get_if<Array>(&needed.data);
@@ -1747,14 +1769,14 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     }
     if(resources)
         return operation_resources::measure(*source_view.store,Object{{"application",application}},source,resource_windows,control);
-    if(landmarks) {
+    const auto read_landmarks=[&](I start,I end,const Value& startup_frames) {
         const auto& store=*source_view.store;
         auto platform=source.at("analysis_platform").text();
         if(platform.empty())platform=source.at("platform").text();
         if(platform.empty())platform=policy.at("frame_platform").text();
         auto result=behavior?operation_analysis::operation_behavior(store,platform,start,end,control):
             operation_analysis::operation_landmarks(store,application,start,end);
-        if(const auto* frames=std::get_if<Array>(&request.at("startup_frames").data)) {
+        if(const auto* frames=std::get_if<Array>(&startup_frames.data)) {
             Array evidence;
             for(const auto& frame:*frames) {
                 check();
@@ -1805,9 +1827,23 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         }
         result["trace_integrity"]=store.metadata.at("trace_integrity");
         return result;
+    };
+    if(behavior_windows) {
+        Array receipts;
+        receipts.reserve(behavior_windows->size());
+        for(const auto& window:*behavior_windows) {
+            check();
+            receipts.emplace_back(Object{{"id",window.at("id")},
+                {"result",read_landmarks(window.at("start_ns").integer(),window.at("end_ns").integer(),
+                    window.at("startup_frames"))}});
+        }
+        return Object{{"schema","native-operation-behavior-batch/1"},
+            {"source_id",source.at("source_id")},{"windows",std::move(receipts)}};
     }
+    if(landmarks)return read_landmarks(start,end,request.at("startup_frames"));
     const auto plan=plan_scopes(sources,Object{{"kind","trace"},{"metrics",Array{}},{"rows",Array{}}},policy,control);
     if(!plan.frames)throw std::runtime_error("summary scan native frame catalogue unavailable");
+    if(!replay.null())return replay_frame_thread_runnable(*source_view.store,*plan.frames,source,replay,start,end,control);
     if(catalogue) {
         const auto& store=*source_view.store;
         const auto& detector_facts=plan.frames->diagnostics.at("operation_detector_facts");

@@ -35,6 +35,15 @@ const partial=fixture(rows,false);assert(partial.body.innerHTML.includes('+12'))
 const empty=fixture([]);assert(empty.pager.innerHTML.includes('0 项')&&empty.body.innerHTML.includes('暂无操作记录'));
 console.log('operation comparison pagination, escaping, bounds and unavailable deltas passed');
 
+test('an unselected operation opens statistics from saved counts',()=>{
+ const drawer=fixture([{...rows[0],operation_statistics:{retained_statistics:[
+  {title:'<root>',statistics:{target_frames:2,baseline_comparison:{target_frames:0,frame_delta:2}}}
+ ]}}]);
+ assert.match(drawer.body.innerHTML,/查看分析/);
+ drawer.open(0);
+ assert.match(drawer.answer.srcdoc,/<th scope="row">&lt;root&gt;<\/th><td>2<\/td><td>0<\/td><td>2<\/td>/);
+});
+
 const analyzed=fixture([{...rows[0],agent_analysis:{status:'succeeded',rank:1,title:'<title>',conclusion:'<script>evil()</script>'}},{...rows[1],agent_analysis:{status:'failed',rank:2,error:'/srv/private/report.html'}}]);
 const nativeEvidence=fixture([{...rows[0],operation_evidence:{html:'<section>操作劣化证据</section>'},
  agent_analysis:{status:'succeeded',html:'<!doctype html><html><head><meta charset="utf-8"></head><body><p>原分析</p></body></html>'}}]);

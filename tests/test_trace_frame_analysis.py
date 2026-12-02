@@ -50,7 +50,8 @@ def test_publish_before_all_frames_without_operation_ranking_or_version_rollup(t
     assert len(seen)==len(set(seen))==10
     assert 'agent_version_summary' not in output['overview']
     comparison=output['overview']['operation_comparison']
-    assert all(row.get('operation_statistics',{}).get('html') for row in comparison['rows'])
+    assert all('retained_statistics' in row['operation_statistics'] and 'html' not in row['operation_statistics']
+               for row in comparison['rows'])
     assert dict(comparison,rows=[{k:v for k,v in row.items() if k!='operation_statistics'}
         for row in comparison['rows']])==original['operation_comparison']
     assert events[-1]==('report',True)
@@ -266,8 +267,8 @@ def test_low_and_medium_keep_preanalysis_without_codrax_or_pending_summary(tmp_p
     output=run_publication.publish_trace(context,result,[])
     assert 'trace_frame_analysis' not in output['overview']
     for row in output['overview']['operation_comparison']['rows']:
-        html=row['operation_statistics']['html']
-        assert '辅助统计与快速分析' in html and '<strong>基线 ' not in html
+        assert 'retained_statistics' in row['operation_statistics']
+        assert 'html' not in row['operation_statistics']
     assert not summary_publication_pending(context.manifest,result,None)
     (tmp_path/'import.json').write_text(json.dumps(context.manifest),encoding='utf8')
     assert not summary_run_pending(tmp_path)

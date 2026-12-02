@@ -56,13 +56,14 @@ class SummarySourceInputs:
         self._receipt_bytes = dict.fromkeys(self._receipts, 0)
 
     @contextmanager
-    def cached(self):
+    def cached(self, *, workers=None):
         with ExitStack() as stack:
             if environ.get('PERFSAGE_SUMMARY_FACT_REUSE') != '0':
                 directory = stack.enter_context(TemporaryDirectory(prefix='summary-facts-', dir=self.run))
                 self._query = stack.enter_context(native_unit.summary_fact_cache(directory))
             # Each native query obtains its own permit from the shared pool.
-            workers = self.compute_admission.capacity if self.compute_admission is not None else 2
+            if workers is None:
+                workers = self.compute_admission.capacity if self.compute_admission is not None else 2
             self.query_pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='summary-trace')
             try:
                 yield self
@@ -130,6 +131,21 @@ class SummarySourceInputs:
 
     def execute_catalogue(self, request, *, cancelled):
         return self.execute(dict(request,operation_scoped_facts=True),cancelled=cancelled)
+
+    def operation_behavior_batch(self, source_id, windows, check):
+        """Use the query pool's shared native Store for every window of a source."""
+        with self.borrow([source_id], check) as sources:
+            receipt = self.execute(dict(schema='native-summary-frame-scan-request/1',
+                source=sources[source_id], configuration=self.configuration,
+                start_ns=min(window['start_ns'] for window in windows),
+                end_ns=max(window['end_ns'] for window in windows), thread_id=0,
+                operation_behavior_only=True, operation_behavior_windows=windows),
+                cancelled=lambda: (check() or False))
+        if receipt['schema'] == 'native-operation-trace-gap/1':
+            return {window['id']: receipt for window in windows}
+        if receipt['schema'] != 'native-operation-behavior-batch/1':
+            raise RuntimeError('native operation behavior batch returned an incompatible receipt')
+        return {window['id']: window['result'] for window in receipt['windows']}
 
     def export(self, source, output, start, end, *, bounded, cancelled):
         export=export_window if bounded else export_frame_window

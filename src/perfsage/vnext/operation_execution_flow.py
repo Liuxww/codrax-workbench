@@ -107,7 +107,7 @@ def apply_application_review(executions, review):
 
 def review_execution_flow(plan, align_events=None, *, source_summaries=(), catalog_status=None,
                           high_level_behavior=False, source_inputs=None, collect_captures=None,
-                          review_applications=None):
+                          review_applications=None, plan_capture=None):
     operation = plan.operation
     case = operation['test_scene_name']
     summaries = {source['source_id']: source for source in source_summaries}
@@ -435,11 +435,14 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                         # A recording gap splits source availability, not the execution.
                         decision['fragment_reference_ranges'] = [
                             part for part, _, _ in fragments if part.get('reference_windows')]
-                        if collect_captures is not None:
+                        if collect_captures is not None or plan_capture is not None:
                             ids = dict.fromkeys(selected.values())
                             for side in decision['fragment_coverage'].values():
                                 ids.update(dict.fromkeys(side['sources']))
                             bounds = {sid:capture_bounds[sid] for sid in ids}
+                            if plan_capture is not None:
+                                plan_capture(bounds)
+                                continue
                             captures = collect_captures(bounds,operation_boundaries={sid:boundaries[sid] for sid in ids})
                             decision['operation_captures'] = [capture for capture in captures if 'reason' not in capture]
                             missed = {capture['source_id']:capture['reason'] for capture in captures if 'reason' in capture}
@@ -448,7 +451,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                                 if 'operation_behavior_followup_pending' in missed.values():
                                     decision['reason'] = 'operation_behavior_followup_pending'
                         continue
-                    if align_events is None:
+                    if align_events is None and plan_capture is None:
                         continue
                     decision['fragment_comparisons'] = [part for part, _, _ in fragments]
                     pending.extend((part, a, b, True) for part, a, b in fragments
@@ -487,10 +490,16 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
             if not high_level_behavior and not decision.get('duration_comparison', {}).get('suspected'):
                 decision.update(status='different', reason='startup_state')
                 continue
+        if plan_capture is not None:
+            plan_capture({sid:decision['observed_windows'][sid] for sid in (a,b)})
+            continue
         if align_events is None:
             decision['reason'] = 'operation_events_unchecked'
             continue
         alignments.append((decision, a, b))
+
+    if plan_capture is not None:
+        return
 
     def read_alignment(item):
         decision, a, b = item

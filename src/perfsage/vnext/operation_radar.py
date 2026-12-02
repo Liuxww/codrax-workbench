@@ -21,12 +21,27 @@ def _export_operation_window(inputs, source, output, start, end, *, bounded, can
 
 def collect_operation_captures(inputs, bounds, application, cancelled, *, operation_boundaries=None,
                                landmarks_without_store=False, behavior=True, startup_frames=None,
-                               startup_evidence=None):
+                               startup_evidence=None, behavior_receipts=None):
     """Read one covered interval per source in its native Trace clock."""
     check = lambda: check_cancelled(cancelled)
     captures = []
     shared = behavior and getattr(inputs, 'shared_store', False)
     for identity, (start, end) in bounds.items():
+        if behavior_receipts is not None and (result := behavior_receipts.get((identity,start,end))) is not None:
+            check()
+            if result.get('schema')=='native-operation-trace-gap/1':
+                return dict(schema='operation-event-alignment-gap/1',source_id=identity,reason=result['reason'])
+            side=inputs.sources[identity]['side']
+            capture=dict(result,source_id=identity,side=side)
+            if 'startup_frame_evidence' in capture:
+                frames=capture.pop('startup_frame_evidence')
+                if identity not in startup_evidence:
+                    startup_evidence.setdefault(identity,
+                        [dict(frame,source_id=identity,side=side) for frame in frames])
+            if operation_boundaries is not None:
+                capture['operation_boundaries']=operation_boundaries[identity]
+            captures.append(capture)
+            continue
         scratch_context = nullcontext() if shared or landmarks_without_store else TemporaryDirectory(dir=inputs.run)
         with inputs.borrow([identity], check) as sources, scratch_context as scratch:
             check()
@@ -85,12 +100,13 @@ def collect_operation_captures(inputs, bounds, application, cancelled, *, operat
 
 def align_operation_events(inputs, target, baseline, bounds, application, check, *, behavior=False,
                            operation_boundaries=None, landmarks_without_store=False, startup_frames=None,
-                           startup_evidence=None):
+                           startup_evidence=None, behavior_receipts=None):
     """Query only the operation's event landmarks on both sides."""
     cancelled = lambda: (check() or False)
     captures = collect_operation_captures(inputs, {sid:bounds[sid] for sid in (target,baseline)},
         application, cancelled, operation_boundaries=operation_boundaries,
         landmarks_without_store=landmarks_without_store, behavior=behavior,
+        **(dict(behavior_receipts=behavior_receipts) if behavior_receipts is not None else {}),
         **(dict(startup_frames=startup_frames,startup_evidence=startup_evidence) if startup_frames else {}))
     if not isinstance(captures,list):
         return captures

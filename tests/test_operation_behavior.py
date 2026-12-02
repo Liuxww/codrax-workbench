@@ -478,7 +478,7 @@ def test_android_input_and_nested_resume_deduplicate(tmp_path: Path):
     ('guest','MSG_WINDOW_FOCUS_CHANGED','activityResume'),
     ('harmony','H:onWindowFocusChanged','H:JsUIAbility::OnForeground()'),
 ])
-def test_summary_reads_instant_application_events_from_shared_store(tmp_path, platform, focus, resume):
+def test_summary_reads_instant_application_events_from_shared_store(tmp_path, capfd, platform, focus, resume):
     from perfsage.vnext.summary_sources import SummarySourceInputs
 
     trace = tmp_path/'instant.ftrace'
@@ -489,11 +489,22 @@ def test_summary_reads_instant_application_events_from_shared_store(tmp_path, pl
         f'app-100 (100) [000] .... 1.000004: tracing_mark_write: C|200|{focus}:false\n'
         f'app-100 (100) [000] .... 1.000005: tracing_mark_write: C|100|{focus}:true\n',
         encoding='utf-8')
-    source = dict(source_id='source', path=str(trace), format='text_ftrace', platform=platform)
+    source = dict(source_id='source', side='target', status='observed',
+                  path=str(trace), format='text_ftrace', platform=platform)
     inputs = SummarySourceInputs(tmp_path, dict(sources=[source], config={}))
     request = dict(schema='native-summary-frame-scan-request/1', source=source, configuration={},
                    start_ns=1_000_000_000, end_ns=1_001_000_000, thread_id=0, operation_behavior_only=True)
+    windows = [
+        dict(id='outer', start_ns=request['start_ns'], end_ns=request['end_ns']),
+        dict(id='inner', start_ns=1_000_002_000, end_ns=1_000_005_000,
+             startup_frames=[dict(observation_id='frame', thread_id=100, start_ns=1_000_002_000)]),
+    ]
     with inputs.cached():
+        batch = inputs.operation_behavior_batch('source', windows, lambda:None)
+        assert capfd.readouterr().err.count('[native_summary_shared_store_build]') == 1
+        for window in windows:
+            query = dict(request, **{key: value for key,value in window.items() if key != 'id'})
+            assert batch[window['id']] == inputs.execute(query, cancelled=lambda:False)
         results = [inputs.execute(dict(request, operation_scoped_facts=scoped), cancelled=lambda:False)
                    for scoped in (True, True, False)]
         assert results[0] == results[1] == results[2]
@@ -502,6 +513,7 @@ def test_summary_reads_instant_application_events_from_shared_store(tmp_path, pl
             assert (resume_event['kind'],focus_event['kind']) == ('resume','focus_gain')
             point, = focus_event['evidence']
             assert point['timestamp_ns'] == point['end_ns'] == 1_000_005_000
+        assert all(event['timestamp_ns'] < windows[1]['end_ns'] for event in batch['inner']['events'])
 
 
 def test_summary_behavior_catalogue_preserves_native_sys_sources(tmp_path,capfd):
@@ -521,10 +533,12 @@ def test_summary_behavior_catalogue_preserves_native_sys_sources(tmp_path,capfd)
     request=dict(schema='native-summary-frame-scan-request/1',source=source,configuration={},
         start_ns=1_000_000_000,end_ns=1_001_000_000,thread_id=0,operation_behavior_only=True)
     with inputs.cached():
+        batch=inputs.operation_behavior_batch('trace',
+            [dict(id='sys',start_ns=request['start_ns'],end_ns=request['end_ns'])],lambda:None)
         scoped=inputs.execute(dict(request,operation_scoped_facts=True),cancelled=lambda:False)
-        assert scoped==inputs.execute(request,cancelled=lambda:False)
+        assert scoped==inputs.execute(request,cancelled=lambda:False)==batch['sys']
     assert [row['kind'] for row in scoped['events']]==['resume','focus_gain']
-    assert 'native_summary_behavior_catalogue' in capfd.readouterr().err
+    assert capfd.readouterr().err.count('[native_summary_behavior_catalogue]')==1
 
 
 @pytest.mark.parametrize(('platform','focus','resume'), [

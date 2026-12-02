@@ -2865,7 +2865,7 @@
         "borrow(source_ids, check): at most one target and one baseline from frozen manifest",
         "reuse acquisition owner and existing source preparation; raw text/SYS directly exported without per-frame full copies",
         "borrow for bounded clip export or scoped comparison summary queries; release on success, failure and cancellation",
-        "first comparison publication reads native behavior catalogues without the shared Store marker; deferred behavior and deep queries use the shared Store",
+        "operation_behavior_batch(source_id, windows, check): query one source-wide native behavior catalogue or complete startup Store for all half-open windows",
         "summary resource requests use observed work and dependency intervals; stage background skips duplicate frame detail",
         "frame work requests carry a per-focal-frame detail minimum; shared samples use the least restrictive participating minimum, full frames remain admitted",
         "comparison summary sends an internal shared Store marker for deep queries; native cache keys use frozen source and parser identity independent of query windows",

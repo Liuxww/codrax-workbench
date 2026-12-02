@@ -1344,7 +1344,7 @@ def operation_phase_coverage_notes(flow):
     return notes
 
 
-def comparison_coverage(plan,*,single_version_view=False,include_markdown=True):
+def comparison_coverage(plan,*,single_version_view=False,include_markdown=True,include_html=True):
     """Project saved execution coverage, without scanning Trace or inferring causes."""
     has_baseline=plan.operation.get('has_baseline',True)
     case_coverage=plan.case_operation_coverage if has_baseline and not single_version_view else None
@@ -1433,6 +1433,8 @@ def comparison_coverage(plan,*,single_version_view=False,include_markdown=True):
                 target_operation_ms=_saved_operation_duration_ms(plan,identity,'target') if target_exists else None,
                 baseline_operation_ms=_saved_operation_duration_ms(plan,identity,'baseline') if baseline_exists else None,
                 comparable_frame_delta=None))
+    if not include_html:
+        return value,'',''
     rows=[];lines=[]
     missing_execution_ids={row['execution_id'] for row in missing}
     def duration(value):return '%.3f'%value if value is not None else '未提供'
@@ -1733,7 +1735,7 @@ def _operation_sequence_summary(observations,has_baseline,*,include_markdown=Tru
     return html+'</details>',markdown
 
 
-def _render_framewise(plan,frames,*,single_version_sections=False,include_markdown=True):
+def _render_framewise(plan,frames,*,single_version_sections=False,include_markdown=True,include_html=True):
     from .compact_summary import generation_state
     from .summary_statistics import SavedStatistics,ms
     from .legacy_report_adapter import _frame_display_name
@@ -1748,6 +1750,10 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
         delta=(group['statistics'].get('baseline_comparison') or {}).get('frame_delta')
         return (delta is None,-delta if delta is not None else 0)
     statistics.sort(key=difference_order)
+    if not include_html:
+        coverage,_,_=comparison_coverage(population,single_version_view=single_version_sections,
+            include_markdown=False,include_html=False)
+        return '','',statistics,coverage,[],False
     # Use the same saved physical-frame memberships as the native counts. Do not
     # sample IDs or deduplicate by VSync: different traces/threads may reuse it.
     frame_evidence={};frame_platforms={};frame_card_keys={}
@@ -2006,11 +2012,14 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
     return html,markdown,statistics,coverage,projected,generation_in_progress
 
 
-def render_operation_statistics(plan,*,single_version_sections=False):
+def render_operation_statistics(plan,*,single_version_sections=False,include_html=True):
     """Render the operation drawer from saved facts without publishing an intermediate report."""
     html,_,statistics,coverage,_,_=_render_framewise(plan,(),single_version_sections=single_version_sections,
-        include_markdown=False)
-    return dict(html=html,comparison_coverage=coverage,retained_statistics=statistics)
+        include_markdown=False,include_html=include_html)
+    result=dict(comparison_coverage=coverage,retained_statistics=statistics)
+    if include_html:
+        result['html']=html
+    return result
 
 
 def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,error,html,markdown,*,single_version_sections=False):

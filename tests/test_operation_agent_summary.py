@@ -136,8 +136,7 @@ def test_low_outputs_only_deterministic_statistics_without_any_model_call(tmp_pa
         assert 'agent_analysis' not in row
         statistics=row['operation_statistics']
         assert statistics['retained_statistics']
-        assert '辅助统计与快速分析' in statistics['html'] and 'Codrax 逐帧对比结论' not in statistics['html']
-    assert '目标 0 帧' in rows[-1]['operation_statistics']['html']
+        assert 'html' not in statistics
     coverage=rows[-1]['operation_statistics']['comparison_coverage']
     assert coverage['baseline_only_frames']==3 and 'comparable_frame_count_delta' not in coverage
     assert not list((tmp_path/'operation-summaries').glob('statistics-*'))
@@ -177,10 +176,13 @@ def test_framewise_publication_preserves_operation_selection_without_deep_tasks(
     rows=output['overview']['operation_comparison']['rows']
     assert len(rows)==8 and all(row['operation_statistics']['retained_statistics'] for row in rows)
     assert all('agent_analysis' not in row for row in rows)
-    for row in rows:
+    for index,row in enumerate(rows):
         evidence=row['operation_evidence']
         assert 'preanalysis_statistics' not in evidence and 'frame_reference_review_path' not in evidence
-        assert '同类根因增量' not in evidence['summary_html']
+        assert ('html' in row['operation_statistics']) == (index<expected)
+        assert ('summary_html' in evidence and 'details_html' in evidence) == (index<expected)
+        if index<expected:
+            assert '同类根因增量' not in evidence['summary_html']
 
 
 def test_saved_facts_publication_resumes_deterministic_evidence(tmp_path,monkeypatch):
@@ -324,13 +326,17 @@ def test_single_version_caps_summaries_and_keeps_all_statistics(tmp_path,monkeyp
     assert [row['atom_scene_operation'] for row in rows if 'operation_evidence' in row]==[
         'Op1','Op3','Op4','Op2','Op5','Op0','Op6'][:expected]
     for row in rows:
+        statistics=row['operation_statistics']
+        assert statistics['retained_statistics']
         if evidence:=row.get('operation_evidence'):
             html=evidence['summary_html']
             assert html.startswith('<section><h2>操作总结</h2>')
             assert f'共 {row["target_count"]} 帧丢帧' in html
-        statistics=row['operation_statistics']['html']
-        assert '测试任务执行覆盖' in statistics and '预分析根因统计' in statistics
-        assert '基线丢帧' not in statistics and '基线影响' not in statistics
+            statistics_html=statistics['html']
+            assert '测试任务执行覆盖' in statistics_html and '预分析根因统计' in statistics_html
+            assert '基线丢帧' not in statistics_html and '基线影响' not in statistics_html
+        else:
+            assert 'html' not in statistics
 
 
 @pytest.mark.parametrize('resume',[False,True])
@@ -1041,7 +1047,8 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
         assert 'trace_frame_analysis' not in result['overview'] and 'agent_version_summary' not in result['overview']
         assert not list(workspace.rglob('trace-frame-analysis')) and not list(workspace.rglob('version-input.jsonl'))
         for row in result['overview']['operation_comparison']['rows']:
-            assert '辅助统计与快速分析' in row['operation_statistics']['html']
+            assert 'retained_statistics' in row['operation_statistics']
+            assert 'html' not in row['operation_statistics']
         return
     if not version_scope:
         assert calls and 'agent_version_summary' not in result['overview']
@@ -1051,7 +1058,8 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
         assert ordinary['status']=='succeeded' and ordinary['finished']==ordinary['total']==3
         assert not any(row.get('agent_analysis') for row in result['overview']['operation_comparison']['rows'])
         for row in result['overview']['operation_comparison']['rows']:
-            assert '辅助统计与快速分析' in row['operation_statistics']['html']
+            assert 'retained_statistics' in row['operation_statistics']
+            assert 'html' not in row['operation_statistics']
         frames=[frame for group in ordinary['groups'] for frame in group['agent_analysis']['frame_comparisons']]
     else:
         summary=result['overview']['agent_version_summary']

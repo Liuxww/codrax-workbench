@@ -29,6 +29,11 @@ _OPERATION_CONCURRENCY=5
 COMPARISON_SUMMARY_STAGES = [1, 2, 6]
 
 
+def _statistics_workers(context):
+    admission=getattr(context,'compute_admission',None)
+    return min(64,admission.capacity) if admission is not None else getattr(context,'workers',1)
+
+
 def _within_operation_budget(intensity, count, cumulative, version_delta, delta):
     return (intensity=='high' or count<5 or
             (version_delta>0 and cumulative<=version_delta and delta>0))
@@ -460,10 +465,11 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
             return edit_summaries(context,result,check,on_progress=on_progress)
         if statistics_only:
             base=dict(result,overview=_clean(result['overview']))
-            operations=select(base['overview'],has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,
-                statistics_only=True)
+            has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False
+            operations=select(base['overview'],has_baseline=has_baseline,statistics_only=True)
             if not operations:return base
-            return _attach_statistics(context,base,operations,_prepare(context,base,operations,check),check)
+            return _attach_statistics(context,base,operations,_prepare(context,base,operations,check),check,
+                html_operations=())
         from .summary_framewise import ARCHITECTURE
         if (context.manifest['config'].get('summary_architecture')==ARCHITECTURE and
                 (result.get('report_layout') or {}).get('has_baseline') is not False and
@@ -471,7 +477,7 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
             from .summary_sources import SummarySourceInputs
             inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
                 compute_admission=getattr(context,'compute_admission',None))
-            with inputs.cached():
+            with inputs.cached(workers=_statistics_workers(context)):
                 return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress,source_inputs=inputs,
                                       resume_investigation=resume_investigation)
         return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress)
@@ -505,7 +511,8 @@ def attach_single_version_statistics(context,result,check):
         directory=path.parent/('statistics-'+operation['operation_id'])
         plan=FramewisePlan(directory,context.manifest,operation,path,[])
         plan.investigation_scope='statistics_only'
-        rows.append(dict(row,operation_statistics=render_operation_statistics(plan,single_version_sections=True)))
+        rows.append(dict(row,operation_statistics=render_operation_statistics(plan,single_version_sections=True,
+            include_html=bool((row.get('operation_evidence') or {}).get('summary_html')))))
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows)))
 
 
@@ -640,15 +647,17 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
 
 
 def _attach_statistics(context,result,operations,paths,check,*,investigate=False,allow_trace=True,source_inputs=None,
-                       publish_first=None,behavior_only=False,application_operations=(),application_settings=None):
+                       publish_first=None,behavior_only=False,application_operations=(),application_settings=None,
+                       html_operations=None):
     from .summary_framewise import FramewisePlan,render_operation_statistics
     from .operation_evidence import compare
     from . import operation_ledger
     from .operation_execution_flow import has_reference_windows, limit_to_comparable_flow, review_execution_flow
     from .operation_radar import align_operation_events, collect_operation_captures
-    from .summary_sources import SummarySourceInputs
+    from .summary_sources import SummarySourceInputs,map_summary_queries
     from .summary_statistics import SavedStatistics
     if not operations:return result
+    workers=min(len(operations),_statistics_workers(context))
     if investigate:
         from . import operation_resources
     statistics={}
@@ -668,7 +677,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
     if investigate:
         operations=sorted(operations,key=lambda row: (-(row.get('frame_count_delta') or 0),
             row.get('baseline_count') or 0,row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
-    def prepare_operation(operation, *, lightweight=True, reuse=False):
+    def prepare_operation(operation, *, lightweight=True, reuse=False, plan_queries=False, behavior_receipts=None):
         check()
         identity=operation['operation_id'];path,_=paths[identity]
         flow=evidence.get(identity, {}).get('execution_flow') if reuse else None
@@ -708,6 +717,22 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                         observation_id=frame_id,thread_id=row['thread_id'],start_ns=row['start_ns'],
                         platform={1:'aosp',2:'harmony'}.get(platform,platform or '')))
             startup=dict(startup_frames=startup_frames,startup_evidence=startup_evidence) if startup_frames else {}
+            if plan_queries:
+                queries={}
+
+                def collect_windows(bounds):
+                    for sid,(start,end) in bounds.items():
+                        queries[sid,start,end]=startup_frames.get(sid)
+
+                review_execution_flow(plan,plan_capture=collect_windows,source_summaries=source_summaries,
+                    catalog_status=catalog_status,high_level_behavior=True)
+                for sid,frames in startup_frames.items():
+                    if sid not in plan.sources:
+                        continue
+                    stamps=[frame['start_ns'] for frame in frames]
+                    queries[sid,min(stamps),max(stamps)+1]=frames
+                return queries
+            prefetched=dict(behavior_receipts=behavior_receipts) if behavior_receipts is not None else {}
 
             def align(target, baseline, bounds, *, operation_boundaries):
                 try:
@@ -716,8 +741,8 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                         return first_pass_alignments.pop(key)
                     result=align_operation_events(sources, target, baseline, bounds, operation['app_name'], check,
                                                   behavior=True, operation_boundaries=operation_boundaries,
-                                                  landmarks_without_store=lightweight, **startup)
-                    if lightweight and result and result['schema']=='native-operation-behavior-comparison/1':
+                                                  landmarks_without_store=lightweight, **startup, **prefetched)
+                    if lightweight and behavior_receipts is None and result and result['schema']=='native-operation-behavior-comparison/1':
                         first_pass_alignments[key]=result
                     return result
                 except native_unit.NativeUnitCancelled:
@@ -735,7 +760,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                     try:
                         capture=collect_operation_captures(sources,{sid:span},operation['app_name'],
                             lambda:(check() or False),operation_boundaries=operation_boundaries,
-                            landmarks_without_store=lightweight, **startup)
+                            landmarks_without_store=lightweight, **startup, **prefetched)
                     except native_unit.NativeUnitCancelled:raise
                     except (OSError, RuntimeError, ValueError):
                         check()
@@ -777,17 +802,18 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                                            if application_settings and identity in application_operations else {}))
                   if operation.get('has_baseline',True) else None)
             for sid, frames in startup_frames.items():
-                if sid not in startup_evidence:
+                if sid in plan.sources and sid not in startup_evidence:
                     stamps=[frame['start_ns'] for frame in frames]
                     collect({sid:(min(stamps),max(stamps)+1)})
             if startup_frames:
                 evidence.setdefault(identity,{})['startup_frame_evidence']=[
                     frame for sid, frames in startup_frames.items() for frame in startup_evidence.get(sid, [
-                        dict(frame,source_id=sid,side=plan.sources[sid]['side'],state='unknown',
+                        dict(frame,source_id=sid,side=plan.rows[frame['observation_id']]['side'],state='unknown',
                              reason='startup_frame_scan_unavailable') for frame in frames])]
             if flow is not None:
                 plan.case_operation_coverage=flow.get('case_operation_coverage')
-            report=render_operation_statistics(plan)
+            report=(render_operation_statistics(plan) if html_operations is None or identity in html_operations
+                    else render_operation_statistics(plan,include_html=False))
             statistics[identity]=report
             summary_groups=report['retained_statistics']
             unscoped_plan=plan
@@ -847,10 +873,11 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
             return prepare_operation(operation, lightweight=False)
         return prepare_operation(operation, reuse=True)
 
-    def prepare_without_publication(operation):
-        item=prepare_operation(operation)
+    def prepare_without_publication(operation, *, behavior_receipts=None):
+        item=prepare_operation(operation,behavior_receipts=behavior_receipts)
         flow=evidence.get(operation['operation_id'], {}).get('execution_flow') or {}
-        return prepare_operation(operation, lightweight=False) if flow.get('behavior_followup_pending') else item
+        return (prepare_operation(operation,lightweight=False,behavior_receipts=behavior_receipts)
+                if flow.get('behavior_followup_pending') else item)
 
     def finish_operation(item):
         operation, plan, flow, directory, unscoped_plan, selected_for_work, depth = item
@@ -931,29 +958,75 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
             yield (*item, selected_for_work, depth)
 
     if behavior_only:
-        def prepare_behavior_summary(operation):
-            prepare_without_publication(operation)
+        def prepare_behavior_summary(operation, receipts=None):
+            prepare_without_publication(operation,behavior_receipts=receipts)
             identity=operation['operation_id']
-            saved=evidence[identity]
-            saved['summary_html'],saved['details_html']=operation_ledger.render_sections(**summary_facts[identity])
+            if html_operations is None or identity in html_operations:
+                saved=evidence[identity]
+                saved['summary_html'],saved['details_html']=operation_ledger.render_sections(**summary_facts[identity])
 
-        if getattr(sources,'query_pool',None) is not None:
-            with ThreadPoolExecutor(max_workers=_OPERATION_CONCURRENCY,thread_name_prefix='summary-behavior') as pool:
+        use_batches=getattr(sources,'shared_store',False) and getattr(sources,'query_pool',None) is not None
+        LOG.info('stage=operation_statistics operations=%d concurrency=%d behavior_batch=%s',
+                 len(operations),workers,use_batches)
+        with ThreadPoolExecutor(max_workers=workers,thread_name_prefix='summary-behavior') as pool:
+            if use_batches:
+                # Keep a case together so its shared captures are loaded once.
+                # Run small cases together to fill the preanalysis worker pool.
+                by_case=defaultdict(list)
+                for operation in operations:
+                    by_case[operation['test_scene_name']].append(operation)
+                groups=[[]]
+                for case_operations in by_case.values():
+                    if len(groups[-1])>=workers:
+                        groups.append([])
+                    groups[-1].extend(case_operations)
+                for case_operations in groups:
+                    windows_by_source=defaultdict(list)
+                    lookup={}
+                    planned=pool.map(lambda op:prepare_operation(op,plan_queries=True),case_operations)
+                    for operation,queries in zip(case_operations,planned):
+                        identity=operation['operation_id']
+                        for (sid,start,end),frames in queries.items():
+                            key=f'{identity}:{start}:{end}'
+                            window=dict(id=key,start_ns=start,end_ns=end)
+                            if frames:
+                                window['startup_frames']=frames
+                            windows_by_source[sid].append(window)
+                            lookup[sid,key]=(identity,(sid,start,end))
+
+                    def batch(item):
+                        sid,windows=item
+                        try:
+                            return sid,sources.operation_behavior_batch(sid,windows,check)
+                        except native_unit.NativeUnitCancelled:raise
+                        except (OSError,RuntimeError,ValueError):
+                            check()
+                            LOG.exception('stage=operation_behavior_batch status=failed source_id=%s windows=%d',sid,len(windows))
+                            return sid,{}
+
+                    receipts={op['operation_id']:{} for op in case_operations}
+                    LOG.info('stage=operation_behavior_batch sources=%d windows=%d operations=%d',
+                             len(windows_by_source),len(lookup),len(case_operations))
+                    for sid,results in map_summary_queries(sources,batch,windows_by_source.items()):
+                        for key,receipt in results.items():
+                            identity,span=lookup[sid,key]
+                            receipts[identity][span]=receipt
+                    for _ in pool.map(prepare_behavior_summary,case_operations,receipts.values()):
+                        pass
+            else:
                 for _ in pool.map(prepare_behavior_summary,operations):
                     pass
-        else:
-            for operation in operations:prepare_behavior_summary(operation)
         return with_operation_rows(evidence)
 
-    if investigate and getattr(sources, 'query_pool', None) is not None:
-        with ThreadPoolExecutor(max_workers=_OPERATION_CONCURRENCY, thread_name_prefix='summary-operation') as pool:
+    if workers>1 and (not investigate or getattr(sources, 'query_pool', None) is not None):
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='summary-operation') as pool:
             if publish_first is not None:
-                for start in range(0,len(operations),_OPERATION_CONCURRENCY):
-                    for _ in pool.map(prepare_operation,operations[start:start+_OPERATION_CONCURRENCY]):
+                for start in range(0,len(operations),workers):
+                    for _ in pool.map(prepare_operation,operations[start:start+workers]):
                         pass
                 publish_saved_findings()
-            for start in range(0, len(operations), _OPERATION_CONCURRENCY):
-                batch=operations[start:start+_OPERATION_CONCURRENCY]
+            for start in range(0,len(operations),workers):
+                batch=operations[start:start+workers]
                 items=pool.map(prepare_followup if publish_first is not None else prepare_without_publication, batch)
                 for _ in pool.map(finish_operation, admitted(items)):
                     pass
@@ -985,6 +1058,11 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                              reconciliation=packet['reconciliation'],test=packet['test'],
                              trace_reads=packet['trace_reads'])
     for identity in statistics:
+        if html_operations is not None and identity not in html_operations and identity not in ledgers:
+            if saved:=evidence.get(identity):
+                for key in ('file_io_html','runnable_html','resource_assessments_html'):
+                    saved.pop(key,None)
+            continue
         saved=evidence.setdefault(identity,{})
         if identity not in ledgers:
             saved['summary_html'], saved['details_html']=operation_ledger.render_sections(
@@ -1048,7 +1126,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         identities={row['operation_id'] for row in selected}
         snapshot=_attach_statistics(context,base,operations,paths,check,investigate=True,
             allow_trace=False,source_inputs=source_inputs,behavior_only=True,application_operations=identities,
-            application_settings=config)
+            application_settings=config,html_operations=identities)
         overview=snapshot['overview']
         comparison=overview.get('operation_comparison') or {}
         def edit_selected(row):
@@ -1113,7 +1191,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         if resume_investigation and not result['overview'].get('operation_summary_deep_pending'):
             base=result
         else:
-            base=_attach_statistics(context,base,operations,paths,check,source_inputs=source_inputs)
+            base=_attach_statistics(context,base,operations,paths,check,source_inputs=source_inputs,
+                html_operations={operation['operation_id'] for operation in selected})
     analyses={op['operation_id']:saved_analyses[op['operation_id']] for op in selected} if resume_investigation else {}
     publication_lock=RLock();completed_operations=set()
     def publish_progress(snapshot=None):

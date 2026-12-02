@@ -564,7 +564,21 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           (evidence.operation_summary||evidence.investigation_html||agent?.frame_comparisons?.length||ov.operation_summary_completed_stages);
         const analysis=(!stagedComparison&&agent?.status==='succeeded'?agent:row?.operation_statistics);
         if(!analysis&&!evidence)return;
-        const documentHtml=analysis?.html||`<!doctype html><meta charset="utf-8"><p>${esc(analysis?.conclusion||'')}</p>`;
+        const statistics=analysis?.retained_statistics;
+        let documentHtml=analysis?.html;
+        if(!documentHtml&&statistics){
+          const count=value=>esc(value??'未提供');
+          const rows=statistics.map(({title,statistics:counts})=>{
+            const baseline=counts.baseline_comparison;
+            return `<tr><th scope="row">${esc(title)}</th><td>${count(counts.target_frames)}</td>${
+              hasBaseline?`<td>${count(baseline?.target_frames)}</td><td>${count(baseline?.frame_delta)}</td>`:''}</tr>`;
+          }).join('');
+          const comparisonHeaders=hasBaseline?'<th>基线帧数</th><th>差值</th>':'';
+          documentHtml=`<!doctype html><meta charset="utf-8"><section><h2>预分析根因统计</h2>
+            <p>同一帧可涉及多类根因，各行帧数不可相加。</p>
+            <table><thead><tr><th>根因</th><th>目标帧数</th>${comparisonHeaders}</tr></thead><tbody>${rows}</tbody></table></section>`;
+        }
+        documentHtml||=`<!doctype html><meta charset="utf-8"><p>${esc(analysis?.conclusion||'')}</p>`;
         const single=!hasBaseline&&evidence?.schema==='single-version-summary/1';
         const group=single&&(ov.trace_frame_analysis?.groups||[]).find(item=>
           item.app_name===row.app_name&&item.test_scene_name===row.test_scene_name&&item.atom_scene_operation===row.atom_scene_operation);
@@ -599,6 +613,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const missingAnalysis=!hasBaseline?(row.target_count>0?'未生成分析':'无丢帧，未触发'):delta==null?'数量不可用，未触发':delta<=0?'差值未增加，未触发':
           (page-1)*pageSize+index>=5?'未纳入总结范围':'未生成分析';
         const analysisAvailable=agent?.status==='succeeded'||Boolean(row.operation_statistics?.html||
+          row.operation_statistics?.retained_statistics||
           row.operation_evidence?.summary_html||row.operation_evidence?.details_html||row.operation_evidence?.html);
         const analysisStatus=agent?.status==='succeeded'
           ? (operationGenerating?'结论生成中':agent.synthesis_status==='partial'?'部分完成':agent.synthesis_status==='unavailable'?'未形成可靠归纳':'')
