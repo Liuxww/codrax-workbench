@@ -43,13 +43,14 @@ vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf
   assert.equal((html.match(/data-tab="cluster"/g)||[]).length,1);assert.doesNotMatch(html,/data-tab="codrax"/);
   assert.match(html.slice(html.indexOf('id="tab-cluster"'),html.indexOf('id="tab-datasets"')),/id="codrax-slots"/);
   response={configuration_complete:true,checked_at:100,items:[
-    {id:'slot 1',name:'codrax 1',status:'busy',running_calls:1,dispatch_enabled:true},
+    {id:'slot 1',name:'codrax 1',status:'busy',running_calls:1,concurrency_per_run:1,dispatch_enabled:true},
     {id:'slot 2',name:'codrax 2',status:'idle',running_calls:0,dispatch_enabled:false},
     {id:'discovered',name:'discovered',status:'discovered'}]};
   const slotRows=()=> $('codrax-slots').children;
   const dispatchButton=()=>slotRows()[0].children.find(child=>child.tag==='button');
   await vm.runInContext('loadCodraxSlots()',context);
   assert.equal(dispatchButton().textContent,'关闭');
+  assert.match(texts(slotRows()[0]).join(' '),/运行调用 1 · 逐帧深查并发 1/);
   assert.equal(slotRows()[1].className,'slot-item slot-closed slot-dispatch-paused');
   assert.match(texts(slotRows()[1]).join(' '),/已关闭.*打开/);
   assert.equal(slotRows()[2].children.some(child=>child.tag==='button'),false);

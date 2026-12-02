@@ -7,7 +7,7 @@ import shutil
 import time
 import math
 
-from ..codrax_capacity import endpoint_key,endpoint_dispatch_paused,set_endpoint_dispatch
+from ..codrax_capacity import SUMMARY_ENDPOINT_CONCURRENCY,endpoint_key,endpoint_dispatch_paused,set_endpoint_dispatch
 from .contracts import WorkbenchError
 
 
@@ -223,9 +223,8 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
         if slot['enabled']:
             result[-1]['dispatch_enabled']=not endpoint_dispatch_paused(store.root/'codrax-capacity',slot['dispatch_key'])
         result[-1]['status']=status
-        from ..codrax_runtime import ENDPOINT_CONCURRENCY
         result[-1]['running_calls']=slot['running_calls'] if not slot['uncertain'] else None
-        result[-1]['concurrency_per_run']=ENDPOINT_CONCURRENCY
+        result[-1]['concurrency_per_run']=SUMMARY_ENDPOINT_CONCURRENCY
         result[-1]['source']='configuration'
         # Ownership determines the border; telemetry survives gaps between calls.
         metrics=[endpoint_progress(store,job,slot['name'],now) for job in jobs if slot['id'] in job_slots[job['id']]]
