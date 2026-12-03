@@ -16,7 +16,7 @@ def visible_card(page):
     if isinstance(page.get('difference_investigation'),dict):
         value=page['difference_investigation']
         page['difference_investigation']={k:v for k,v in value.items()
-            if k in ('status','explained_ns','unexplained_ns','diagnostics')}
+            if k in ('status','state_deltas_ns','explained_ns','unexplained_ns','diagnostics')}
         if 'diagnostics' in page['difference_investigation']:
             page['difference_investigation']['diagnostics']=[{'reason':row.get('reason')}
                 for row in value['diagnostics'] if isinstance(row,dict)]

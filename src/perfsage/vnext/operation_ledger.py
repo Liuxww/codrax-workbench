@@ -49,14 +49,23 @@ def verified_saved_causes(row):
             and all((cause.get('measurement_scope') or {}).get(k) == v for k,v in boundary.items())]
 
 
-def verified_saved_differences(row, sources):
+def _verified_saved_baseline(row, sources):
     match = row.get('comparison') or {}
     baseline = row.get('baseline') or {}
     source_id = baseline.get('source_id')
     if (row.get('side') != 'target' or match.get('matched') is not True or match.get('reference_only')
             or sources.get(source_id, {}).get('side') != 'baseline'
             or not baseline.get('observation_id')):
-        return []
+        return None
+    return baseline
+
+
+def verified_saved_differences(row, sources):
+    baseline = _verified_saved_baseline(row, sources)
+    return _saved_difference_causes(row,baseline) if baseline else []
+
+
+def _saved_difference_causes(row, baseline):
     results = []
     for cause in row.get('difference_results', ()):
         target, prior, delta = (cause.get(key) for key in ('target_contribution_ns',
@@ -65,9 +74,22 @@ def verified_saved_differences(row, sources):
                 and cause.get('root_cause') and cause.get('evidence')
                 and all(type(value) is int for value in (target, prior, delta))
                 and prior >= 0 and delta > 0 and target-prior == delta):
-            results.append(dict(cause, baseline_source_id=source_id,
+            results.append(dict(cause, baseline_source_id=baseline['source_id'],
                                 baseline_observation_id=baseline['observation_id']))
     return results
+
+
+def summary_pair_differences(row, sources):
+    baseline = _verified_saved_baseline(row, sources)
+    if not baseline or baseline.get('frame_status') != 'normal':return
+    pair = dict(target_frame=row['observation_id'],baseline_frame=baseline['observation_id'],
+                target_vsync=row['frame_metrics'].get('vsync_id'),baseline_vsync=baseline.get('vsync_id'))
+    states = (row.get('difference_investigation') or {}).get('state_deltas_ns')
+    if states:yield dict(pair,state_deltas_ns=states)
+    for cause in _saved_difference_causes(row,baseline):
+        yield dict(pair,metric=cause['root_cause'],function=cause.get('function'),state=cause.get('scheduler_state'),
+                   target_ns=cause['target_contribution_ns'],baseline_ns=cause['baseline_contribution_ns'],
+                   delta_ns=cause['contribution_delta_ns'])
 
 
 def _supplemental_lock_waits(observation):

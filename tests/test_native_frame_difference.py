@@ -136,12 +136,25 @@ def test_normal_baseline_root_survives_frame_card_checkpoint_projection(tmp_path
     reference, = [row for row in rows if row['metric_kind'] == 'jank_reference']
     assert reference['analysis_depth'] == 'deep' and reference['count'] == 0
     assert reference['scope']['platform'] == scope_platform
-    frame, = [row['frame_card'] for row in rows if row['side'] == 'target' and row['metric_kind'] == 'jank']
+    target, = [row for row in rows if row['side'] == 'target' and row['metric_kind'] == 'jank']
+    frame = target['frame_card']
     assert frame['conclusion_mode'] == 'difference'
     assert frame['baseline']['frame_status'] == 'normal'
     cause = frame['baseline']['analysis_results'][0]
     assert cause['root_cause_id'] == 'function_load'
     assert cause['function_detail']['source_call_refs'][0]['source_id'] == 'baseline'
+    from perfsage.vnext import operation_ledger, version_summary
+    paired = list(operation_ledger.summary_pair_differences(version_summary._frame(target),{'baseline':{'side':'baseline'}}))
+    states, = [fact['state_deltas_ns'] for fact in paired if 'state_deltas_ns' in fact]
+    assert set(states)=={'running','runnable','sleep','d','io'}
+    work, = [fact for fact in paired if fact.get('function')]
+    if platform=='harmony':
+        assert 'ReceiveVsync' in work['function']
+        expected=(49950000,14950000,35000000)
+    else:
+        assert work['function']=='layout'
+        expected=(30000000,10000000,20000000)
+    assert (work['target_ns'],work['baseline_ns'],work['delta_ns']) == expected
 
 
 def test_largest_exclusive_increase_wins_over_largest_target_function(tmp_path):

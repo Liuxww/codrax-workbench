@@ -114,6 +114,52 @@ def test_legacy_comparison_resumes_through_behavior_only_path(tmp_path,monkeypat
     assert len(calls)==1
 
 
+def test_resume_completes_only_missing_selected_operation_summary(tmp_path,monkeypatch):
+    context,result=setup(tmp_path,[3,2,-1],executables=0)
+    context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
+    overview=result['overview']
+    overview['operation_summary_completed_stages']=[1,2,6]
+    first,second,unselected=overview['operation_comparison']['rows']
+    for row in (first,second,unselected):
+        row['operation_evidence']=dict(summary_html='<p>已有预分析。</p>')
+    first['operation_evidence']['operation_summary']=dict(phase='first',overview=dict(text='已有总结'),items=[])
+    context.manifest['sources'].append(dict(source_id='source-baseline',side='baseline'))
+    target=result['findings'].rows[2]['frame_card']
+    target['target']['vsync_id']=45
+    target.update(baseline_match=dict(matched=True),difference_investigation=dict(state_deltas_ns={'running':20000000,'sleep':-1000000}),
+        baseline=dict(source_id='source-baseline',
+        observation_id='normal-9',frame_status='normal',vsync_id=9),difference_results=[
+        dict(causal_claim=True,impact_admission='admitted',root_cause='布局负载',function='layout',
+             evidence=['saved paired observation'],target_contribution_ns=30000000,
+             baseline_contribution_ns=10000000,contribution_delta_ns=20000000)])
+    # The same measurements on a reference frame cannot establish a paired increase.
+    result['findings'].rows[0]['frame_card']=dict(target,baseline_match=dict(matched=True,reference_only=True))
+    calls=[]
+    async def reply(settings,prompt,payload,check,*,validate,**kwargs):
+        calls.append(payload['phase'])
+        ref,pair=next((ref,fact) for ref,fact in payload['facts'].items() if fact.get('source')=='native_frame_difference')
+        states,=[fact for fact in payload['facts'].values() if fact.get('source')=='paired_state_deltas']
+        assert states['differences']=={'running':'+20.000000 ms','sleep':'-1.000000 ms'}
+        assert (pair['target_frame'],pair['baseline_frame'],pair['target_vsync'],pair['baseline_vsync'])==('target-1','normal-9',45,9)
+        answer=dict(overview='已定位到布局阶段。',overview_refs=['F1'],items=[])
+        with pytest.raises(ValueError,match='target-side contribution'):
+            validate(answer)
+        answer['items']=[dict(text='布局负载的目标贡献 30 ms，基线 10 ms，增加 20 ms。',claim='measurement',refs=[ref])]
+        return validate(answer)
+    monkeypatch.setattr(summary_agent,'request_report_json',reply)
+    monkeypatch.setattr(ops,'model_settings',lambda *_:dict(endpoints=[dict(id='test',url='https://offline.invalid',model='test')]))
+    output=ops.add_summaries(context,result,resume_investigation=True)
+    saved=[row['operation_evidence'] for row in output['overview']['operation_comparison']['rows']]
+    assert calls==['first']
+    assert saved[0]==first['operation_evidence'] and saved[2]==unselected['operation_evidence']
+    assert saved[1]['operation_summary']['last_attempt']['status']=='succeeded'
+    from perfsage.vnext.operation_summary import compose_operation_summary
+    revised=compose_operation_summary(output['overview']['operation_comparison']['rows'][1],ops.model_settings(context),
+        lambda:None,has_baseline=True,investigation={'frame_comparisons':[]})
+    assert calls==['first','revised']
+    assert '增加 20 ms' in revised['operation_evidence']['operation_summary']['items'][0]['text']
+
+
 def test_low_outputs_only_deterministic_statistics_without_any_model_call(tmp_path,monkeypatch):
     context,result=setup(tmp_path,[3,0,-1,-2])
     result['findings'].rows=[row for row in result['findings'].rows if row['observation_id']!='target-3']

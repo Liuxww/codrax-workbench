@@ -45,9 +45,27 @@ def test_operation_summary_repairs_truncated_sdk_json(tmp_path, monkeypatch, alw
                for prompt,_,_ in calls[1:])
     if always_truncated:
         assert 'phase' not in summary
+        assert summary['last_attempt']['reason_code']=='summary_response_rejected'
         assert summary['last_attempt']['reason']=='finish_reason=length, requested_max_output_tokens=16384'
     else:
         assert summary['phase']=='first' and summary['last_attempt']['status']=='succeeded'
+
+
+def test_selected_comparison_keeps_request_failure_receipt_without_summary_html(monkeypatch):
+    async def fail(*args,**kwargs):
+        raise TimeoutError('test timeout')
+    monkeypatch.setattr(summary_agent,'request_report_json',fail)
+    row=dict(target_count=4,baseline_count=2)
+    result=compose_operation_summary(row,SETTINGS,lambda:None,has_baseline=True)
+    receipt=result['operation_evidence']['operation_summary']['last_attempt']
+    assert (receipt['status'],receipt['reason_code'],receipt['error_type'])==(
+        'unavailable','summary_request_failed','TimeoutError')
+
+
+def test_selected_comparison_records_unusable_summary_endpoint():
+    row=dict(target_count=4,baseline_count=2,operation_evidence=dict(summary_html='<p>原始统计</p>'))
+    result=compose_operation_summary(row,SETTINGS,lambda:None,has_baseline=True)
+    assert result['operation_evidence']['operation_summary']['last_attempt']['reason_code']=='summary_endpoint_unavailable'
 
 
 def test_summary_rejects_repeating_a_measurement_from_the_overview():

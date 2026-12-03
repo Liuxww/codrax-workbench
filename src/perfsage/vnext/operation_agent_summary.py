@@ -136,7 +136,9 @@ def pending_summary_snapshot(result,configuration):
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows))) if identities else result
 
 
-def _prepare(context,result,selected,check,*,include_version=False,root=None):
+def _prepare(context,result,selected,check,*,include_version=False,root=None,paired_differences=None):
+    from .operation_ledger import summary_pair_differences
+    sources={source['source_id']:source for source in context.manifest.get('sources',())}
     root=summary_directory(context)/'operation-summaries' if root is None else Path(root)
     root.mkdir(parents=True,exist_ok=True)
     records=result['findings'];summary=getattr(records,'summary_records',None)
@@ -181,6 +183,8 @@ def _prepare(context,result,selected,check,*,include_version=False,root=None):
             value=version_summary._frame(row);app,case,operation=operation_key(row)
             if names.get(row.get('source_id')):value['trace_name']=names[row['source_id']]
             baseline=value.get('baseline') or {}
+            if paired_differences is not None and key in paired_differences:
+                paired_differences[key].extend(summary_pair_differences(value,sources))
             if names.get(baseline.get('source_id')):baseline['trace_name']=names[baseline['source_id']]
             value.update(application=app,test_case=case,operation=operation,operation_id=key)
             line=json.dumps(value,ensure_ascii=False,allow_nan=False)+'\n'
@@ -1122,16 +1126,18 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     from .run_control import cancellation_requested
     def stopped():return stop.is_set() or cancelled() or cancellation_requested(context.run)
     check=lambda:check_cancelled(stopped)
-    if version_requested:
-        paths,version_facts=_prepare(context,base,inputs.values(),check,include_version=True)
-    else:
-        paths=_prepare(context,base,inputs.values(),check);version_facts=None
     staged_comparison=has_baseline and framewise
+    paired={op['operation_id']:[] for op in selected} if staged_comparison else {}
+    prepare_options={'paired_differences':paired} if staged_comparison else {}
+    if version_requested:
+        paths,version_facts=_prepare(context,base,inputs.values(),check,include_version=True,**prepare_options)
+    else:
+        paths=_prepare(context,base,inputs.values(),check,**prepare_options);version_facts=None
     saved_quick_summary=(resume_investigation and
                          result['overview'].get('operation_summary_completed_stages')==COMPARISON_SUMMARY_STAGES)
-    if staged_comparison and not saved_quick_summary:
-        identities={row['operation_id'] for row in selected}
-        snapshot=_attach_statistics(context,base,operations,paths,check,investigate=True,
+    if staged_comparison:
+        identities=set(paired)
+        snapshot=result if saved_quick_summary else _attach_statistics(context,base,operations,paths,check,investigate=True,
             allow_trace=False,source_inputs=source_inputs,behavior_only=True,behavior_operations=identities,
             application_settings=config,html_operations=identities)
         overview=snapshot['overview']
@@ -1139,11 +1145,19 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         def edit_selected(row):
             check()
             key=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
-            return compose_operation_summary(row,config,check,has_baseline=True) if key in identities else row
+            if key not in identities:return row
+            evidence=row.get('operation_evidence') or {}
+            differences=paired[key]
+            if saved_quick_summary and (evidence.get('operation_summary') or {}).get('overview') and (
+                    differences==evidence.get('preanalysis_pair_differences',[])):
+                return row
+            if differences:
+                row=dict(row,operation_evidence=dict(evidence,preanalysis_pair_differences=differences))
+            return compose_operation_summary(row,config,check,has_baseline=True)
         with ThreadPoolExecutor(max_workers=_OPERATION_CONCURRENCY,thread_name_prefix='operation-prose') as pool:
             rows=list(pool.map(edit_selected,comparison.get('rows',())))
         overview=dict(overview,operation_comparison=dict(comparison,rows=rows))
-        if version_requested:
+        if version_requested and not saved_quick_summary:
             from .version_comparison_scope import account as account_scope
             by_id={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):row
                    for row in rows}
@@ -1158,7 +1172,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             overview.update(version_execution_account=account,agent_version_summary=summary)
         overview['operation_summary_completed_stages']=COMPARISON_SUMMARY_STAGES
         snapshot=dict(snapshot,overview=overview)
-        if on_progress is not None:
+        if on_progress is not None and not saved_quick_summary:
             try:
                 on_progress(snapshot,finished=len(selected),total=len(selected))
             except native_unit.NativeUnitCancelled:
@@ -1167,8 +1181,6 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 check();LOG.exception('stage=summary_refresh status=deferred')
         check()
         base=snapshot
-    elif staged_comparison:
-        base=result
 
     if staged_comparison:
         from .operation_execution_flow import has_reference_windows, operation_trace_comparable

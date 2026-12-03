@@ -16,7 +16,7 @@ from .summary_llm import INPUT_BYTES, model_identity
 from .summary_lock_work import group_lock_work, lock_group_facts
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/24'
+POLICY = 'operation-summary-revisions/26'
 OPERATION_OUTPUT_TOKENS = 8192
 OPERATION_REPAIR_OUTPUT_TOKENS = 16384
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
@@ -87,6 +87,10 @@ cold_marker_observed 表示安卓或卓易通客体的对应线程在帧前有 b
 执行对照和应用行为会限制解读时，在相关条目说明第一步确认了什么范围、第二步确认了什么行为或阶段。
 若第二步证实应用行为或启动条件有分叉，写明分叉点；只有覆盖或行为缺口时，简短说明边界。
 preanalysis_root 只按已保存帧陈述观测到的现象、影响样本数和影响时长。双侧差异用同口径对照，
+来源为 native_frame_difference 的量测是已核实帧对中同一机制的贡献耗时。正文解释哪些环节在目标侧增加，
+paired_state_deltas 是目标减基线的调度状态耗时差，正值表示目标更长。仅有状态差时可以说明慢在哪个状态，原因尚未定位。
+结合对应函数或调度状态，引用代表帧对的目标值、基线值和差值。不得将机制贡献差当成整帧时长差，
+也不得把基线贡献为零解释为整个基线没有这个问题。首版和深查后总结都要保留有依据的增量解释。
 整帧时长和收益各用自己的证据。正文不追加“该量不是整帧耗时”或“仍属根因统计”等提醒。
 仅根因证据的 frame_cause_confirmed 为真时，才可描述其已证实的帧级因果。区间测量只定位耗时差，
 证据不支持因果时直接陈述已观察到什么以及结论止于哪里，不把类名、点位或线程活动猜成原因。
@@ -322,6 +326,12 @@ def _validate(answer, facts, *, version=False):
         if finding['text'] in {previous['text'] for previous in items}:
             raise ValueError('operation summary repeats a finding')
         items.append(finding)
+    if not version:
+        paired={ref:fact for ref,fact in facts.items() if fact.get('source')=='native_frame_difference'}
+        if paired and not any(
+                _quantities(paired[ref]['difference']) <= _quantities(item['text'])
+                for item in items for ref in item['refs'] if ref in paired):
+            raise ValueError('explain the target-side contribution increase using a verified preanalysis frame pair')
     overview_quantities = _quantities(overview['text'])
     if any(overview_quantities & _quantities(item['text']) for item in items):
         raise ValueError('operation summary repeats quantities from the overview in its findings')
@@ -367,7 +377,7 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     from .summary_llm import InvalidSummaryResponse
 
     evidence = row.get('operation_evidence') or {}
-    if not evidence.get('summary_html'):
+    if not has_baseline and not evidence.get('summary_html'):
         return row
     existing = evidence.get('operation_summary') or {}
     phase = 'first' if investigation is None else 'revised'
@@ -380,7 +390,7 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     roots = list(_preanalysis_roots(row))
     executions = (evidence.get('execution_flow') or {}).get('executions') or ()
     saved = [] if roots and executions else [
-        dict(kind='preanalysis', observation=text) for text in _saved_facts(evidence['summary_html'])]
+        dict(kind='preanalysis', observation=text) for text in _saved_facts(evidence.get('summary_html',''))]
     if executions:
         durations = []
         covered_count = paired_count = similar_covered_count = 0
@@ -434,7 +444,27 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     lock_groups = group_lock_work((investigation or {}).get('frame_comparisons') or ())
     deep, coverage = (_investigation_facts(investigation, check, lock_groups=lock_groups)
                       if investigation is not None else ([], {}))
-    saved_facts = _bounded_facts(saved, INPUT_BYTES//5)
+    paired_facts=[]
+    mechanisms=set()
+    pairs=evidence.get('preanalysis_pair_differences',())
+    for pair in sorted((p for p in pairs if 'delta_ns' in p),key=lambda p:-p['delta_ns']):
+        mechanism=(pair['metric'],pair['function'],pair['state'])
+        if mechanism in mechanisms:continue
+        mechanisms.add(mechanism)
+        paired_facts.append(dict(kind='measurement',source='native_frame_difference',scope='matched_frame',
+            metric=pair['metric'],function=pair['function'],state=pair['state'],
+            target_frame=pair['target_frame'],baseline_frame=pair['baseline_frame'],
+            target_vsync=pair['target_vsync'],baseline_vsync=pair['baseline_vsync'],
+            target=f'{pair["target_ns"]/1e6:.6f} ms',baseline=f'{pair["baseline_ns"]/1e6:.6f} ms',
+            difference=f'{pair["delta_ns"]/1e6:+.6f} ms',caliber='配对帧内同一机制的贡献耗时，基线缺失同类观测按零计'))
+    for pair in pairs:
+        if states:=pair.get('state_deltas_ns'):
+            paired_facts.append(dict(kind='measurement',source='paired_state_deltas',
+                target_frame=pair['target_frame'],baseline_frame=pair['baseline_frame'],
+                target_vsync=pair['target_vsync'],baseline_vsync=pair['baseline_vsync'],
+                differences={state:f'{delta/1e6:+.6f} ms' for state,delta in states.items()},
+                caliber='帧对调度状态耗时差，目标减基线'))
+    saved_facts = _bounded_facts(saved, INPUT_BYTES//5) + _bounded_facts(paired_facts, INPUT_BYTES//5)
     priority = {'paired_lock': 0, 'measurement': 1, 'root': 2, 'frame_context': 3, 'investigation_excerpt': 4}
     deep.sort(key=lambda fact: (priority[fact['kind']], not fact.get('frame_cause_confirmed')))
     deep_facts = _bounded_facts(deep, INPUT_BYTES//2)
@@ -443,7 +473,7 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
              for i, fact in enumerate(saved_facts + deep_facts, 1)}
     payload = dict(schema=EVIDENCE_SCHEMA, scope='operation_comparison' if has_baseline else 'single_operation',
                    phase=phase, facts=facts, investigation=coverage,
-                   omitted_facts=len(saved) + len(deep) - len(facts))
+                   omitted_facts=len(saved) + len(paired_facts) + len(deep) - len(facts))
     tools=[]
     if has_baseline and settings:
         from .operation_summary_tools import evidence_tools
@@ -480,14 +510,17 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
             raise
         except InvalidSummaryResponse as error:
             check()
+            attempt['reason_code'] = 'summary_response_rejected'
             attempt['reason'] = str(error)
             LOG.warning('stage=operation_summary_composition phase=%s status=rejected reason=%s', phase, error)
         except Exception as error:
             check()
+            attempt.update(reason_code='summary_request_failed',error_type=type(error).__name__)
             LOG.warning('stage=operation_summary_composition phase=%s status=unavailable error_type=%s',
                         phase, type(error).__name__)
     check()
     if summary is None:
+        attempt.setdefault('reason_code','summary_endpoint_unavailable')
         return dict(row, operation_evidence=dict(evidence, operation_summary=dict(existing, last_attempt=attempt)))
     cited = dict.fromkeys(ref for finding in (summary['overview'], *summary['items']) for ref in finding['refs'])
     supplemental_evidence = {ref:facts[ref] for ref in cited if ref.startswith('T')}
