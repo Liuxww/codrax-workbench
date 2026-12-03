@@ -1637,6 +1637,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if previous:
                     if analysis_request_id:analysis_requests.link_job(db,analysis_request_id,previous['id'])
                     return dict(base_public_job(previous,job_actions(previous,allowed,actor,catalog=db)),reused=True)
+            if frozen['configuration']['codrax']['enabled']:
+                from ..vnext.codrax_runner import validate_config as validate_codrax
+                try:
+                    validate_codrax(frozen['configuration']['codrax'])
+                except ValueError as error:
+                    raise WorkbenchError('invalid_startup_codrax_profile',422,
+                        f'当前强度的启动分析需要可用的 codrax 执行器。请选择已配置的分析配置。详情：{error}') from error
             case_groups=[]
             for dataset in value['dataset_ids']:
                 from .dataset_deletion import require_available

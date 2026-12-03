@@ -532,7 +532,10 @@ function profileDisplayName(profile) {
 function updateProfiles() {
   updateAnalysisRanges();
   let owner; try {owner = submissionProject();} catch(error) {return;}
-  options($('profile-select'),state.profiles.filter(x => !x.project_id || x.project_id === owner),profileDisplayName,$('profile-select').value);
+  const profiles=state.profiles.filter(x => !x.project_id || x.project_id === owner);
+  const selected=$('profile-select').value;
+  const preferred=profiles.find(x=>!x.project_id && profileDisplayName(x)==='默认分析');
+  options($('profile-select'),profiles,profileDisplayName,profiles.some(x=>x.id===selected) ? selected : preferred?.id);
   updateRadarThresholdHelp();
 }
 function updateRadarThresholdHelp() {

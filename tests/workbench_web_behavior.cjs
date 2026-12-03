@@ -71,6 +71,9 @@ async function main() {
   if(process.argv[3]==='--analysis-draft') {
     run("Object.assign(state,{user:{id:'u'},csrf:'csrf',project:{id:'p',allowed_actions:['analyze']},assistantConversation:'first',profiles:[{id:'profile'}],datasets:[{id:'data',status:'ready',assets:[],project_id:'p'}]});assistantConversations.push({id:'first',messages:[]},{id:'second',messages:[]})");
     const input=new Element('input');input.value='data';input.checked=true;get('dataset-selection').children=[input];
+    run("state.profiles=[{id:'custom',project_id:'p',name:'专项验收'},{id:'profile',name:'默认分析'}];updateProfiles()");
+    assert.equal(get('profile-select').value,'profile');
+    get('profile-select').value='custom';run('updateProfiles()');assert.equal(get('profile-select').value,'custom');
     get('profile-select').value='profile';
     const apply=plan=>run('applyAssistantPlan('+JSON.stringify(plan)+',state.generation)');
     const submits=()=>calls.filter(call=>call.path==='/projects/p/jobs');

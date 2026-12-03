@@ -114,6 +114,15 @@ def test_draft_http_chain_and_legacy_planners_do_not_enqueue_until_submit(servic
         assert answer['plan']['action'] in ('chat','job')
     assert counts()==initial
     request=dict(request_key='confirmed-draft',dataset_ids=[asset['id']],profile_id=profile,kind='startup',frame_platform='guest')
+    # A rules-only profile cannot supply the required medium-intensity startup agent.
+    rejected=browser.post(url+'/jobs',headers=headers,json=request)
+    assert rejected.status_code==422 and 'invalid_startup_codrax_profile' in rejected.text
+    assert counts()==initial
+    import sys
+    with app.state.store.db(write=True) as db:
+        config=json.loads(db.execute('SELECT config FROM profiles WHERE id=?',(profile,)).fetchone()[0])
+        config['codrax']=dict(enabled=True,semantic_version='test-startup/1',executables=[dict(path=sys.executable)])
+        db.execute('UPDATE profiles SET config=?,revision=revision+1 WHERE id=?',(json.dumps(config),profile))
     first=browser.post(url+'/jobs',headers=headers,json=request)
     assert first.status_code==202,first.text
     assert browser.post(url+'/jobs',headers=headers,json=request).json()['id']==first.json()['id']
