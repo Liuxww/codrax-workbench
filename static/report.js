@@ -178,6 +178,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const baselines=selected?[selected]:record.baseline_frames||[];
     if(!baselines.length)return hasBaseline?target+'（基线帧未记录）':target;
     const ids=baselines.map(frame=>frame.vsync_id??'未记录').join('、');
+    if((record.codrax_frame_selection?.status??record.matching_review?.decision)==='reference_only')
+      return target+' 对照基线 VSync '+ids+'（仅供参考）';
     return target+' 对比基线 VSync '+ids;
   }
   tabs.forEach(t => t.addEventListener("click", () => showPage(t.dataset.pageTarget)));

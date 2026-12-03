@@ -436,7 +436,8 @@ def review_operation_frames(plan, settings, check):
                 by_frame[key] = candidate_id
             identities.append(candidate_id)
         plan.reviews[identity] = dict(target_observation_id=identity, decision=result['decision'],
-            candidate_observation_id=identities[0] if result['decision'] == 'retain' else '',
+            candidate_observation_id=(identities[0] if result['decision'] == 'retain' else
+                                      old if old and result['decision']=='reference_only' and old_profile else ''),
             candidate_observation_ids=identities, reason=result.get('verification_reason', result['model_reason']),
             review_origin=REVIEW_POLICY)
         if preferred_ref is not None:

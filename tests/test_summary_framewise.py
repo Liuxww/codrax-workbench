@@ -742,6 +742,21 @@ def test_coverage_includes_common_execution_and_saved_operation_ms(tmp_path):
     assert module._saved_operation_duration_ms(owner,'exec','target') is None
 
 
+def test_common_execution_counts_and_flow_duration_without_frame_pair(tmp_path):
+    _,_,owner=plan(tmp_path,baseline=True)
+    owner.sources['s']['test_case_name']='Case'
+    owner.sources['bs']=dict(source_id='bs',side='baseline',test_case_name='Case',test_case_execution_id='exec')
+    owner.rows['b']=dict(owner.rows['f0'],source_id='bs',side='baseline',observation_id='b')
+    owner.operation.update(target_count=3,baseline_count=1)
+    owner.report_execution_flow=dict(executions=[dict(execution_id='exec',
+        duration_comparison=dict(target_ns=125000000,baseline_ns=150000000))])
+    owner.candidates.clear()
+    value,html,markdown=module.comparison_coverage(owner)
+    assert value['executions'][0]['comparable_frame_delta'] is None
+    assert '| exec | 3 | 1 | 2 | 125.000 | 150.000 | 同执行基线存在' in markdown
+    assert '<td>2</td><td>125.000</td><td>150.000</td>' in html
+
+
 @pytest.mark.parametrize('platform',['harmony','aosp','guest'])
 def test_coverage_uses_saved_native_operation_bounds_without_catalogue(tmp_path,platform):
     _,_,owner=plan(tmp_path,baseline=True)

@@ -23,7 +23,7 @@ from .importer import detect, digest
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='trace-interval-standard-request/17'
+FRAME_PROMPT_VERSION='trace-interval-standard-request/20'
 
 ROOT_STATISTIC_SECTIONS={
     '函数负载':('function_load','thread_high_load','image_decode','image_encode','shader_compile','jit_compile','harmony_text_measure','harmony_animation'),
@@ -222,6 +222,8 @@ def _matching_reference_markdown(plan,group):
             verified=[_agent_frame_label(plan.rows[item]) for item in review['candidate_observation_ids']]
             if verified:
                 label+='；已核验'+('一对一基线帧 ' if review['decision']=='retain' else '基线对照样本 ')+'、'.join(verified)
+            elif review.get('candidate_observation_id'):
+                label+='；基线参考帧（仅供定位） '+_agent_frame_label(plan.rows[review['candidate_observation_id']])
             else:
                 label+='；缺少通过核验的基线帧'
             lines.append('- '+label+'。')
@@ -1226,6 +1228,13 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
     except native_unit.NativeUnitCancelled:raise
     except Exception as exc:error=dict(error_type=type(exc).__name__,error=str(exc))
     check_cancelled(cancelled)
+    # A stage review may have no admitted pair while the wider operation
+    # investigation still has a saved reference inside its permitted window.
+    for identity,candidate in plan.candidates.items():
+        review=plan.reviews.get(identity)
+        if (review and (plan.rows[identity].get('comparison') or {}).get('reference_only')
+                and not review.get('candidate_observation_id') and not review.get('candidate_observation_ids')):
+            plan.reviews[identity]=dict(review,decision='reference_only',candidate_observation_id=candidate)
     matching_complete=plan.ready
     if not matching_complete:plan.finish_unconfirmed('匹配复核未完成；已有基线保留作参考，原本无基线的帧按单帧调查。')
     if plan.resume_investigation:
@@ -1286,7 +1295,7 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
 def _saved_operation_duration_ms(plan,execution,side):
     import math
     cases={plan.sources.get(plan.rows[i]['source_id'],{}).get('test_case_name') for i in plan.targets}
-    if not cases and plan.operation.get('has_baseline') is False:
+    if not cases:
         cases.add(plan.operation.get('test_scene_name'))
     sources=[source for source in plan.sources.values() if source.get('test_case_execution_id')==execution and source.get('side')==side and source.get('test_case_name') in cases]
     durations_us=set()
@@ -1301,13 +1310,19 @@ def _saved_operation_duration_ms(plan,execution,side):
         if type(start) in (int,float) and type(end) in (int,float) and math.isfinite(start) and math.isfinite(end) and end>start:
             durations_us.add(end-start)
     if not durations_us:
+        from .local_tools import _source_matches
+        decisions=[item for item in (getattr(plan,'report_execution_flow',None) or {}).get('executions',())
+                   if item['execution_id']==execution]
+        if len(decisions)==1 and (duration:=decisions[0].get('duration_comparison')):
+            bounds=decisions[0].get('operation_boundaries',{})
+            if not any(boundary.get('basis')=='capture_envelope' for boundary in bounds.values()):
+                return duration[side+'_ns']/1e6
         for source in sources:
             for scope in plan.operation_scopes:
-                if scope.get('source_id') and scope['source_id']!=source.get('source_id'):continue
-                if (scope.get('side')!=side or scope.get('test_case_execution_id')!=execution or
-                        scope.get('test_case_name')!=source.get('test_case_name') or
-                        scope.get('operation_name')!=plan.operation.get('atom_scene_operation')):continue
-                if scope.get('data_directory') and scope['data_directory']!=source.get('data_directory'):continue
+                if (scope.get('operation_window_basis')=='capture_envelope' or
+                        scope.get('operation_name')!=plan.operation.get('atom_scene_operation') or
+                        not _source_matches(scope,source,identity=dict(test_case_name=source.get('test_case_name') or '',
+                            test_case_execution_id=str(execution)))):continue
                 start,end=scope.get('start_us'),scope.get('end_us')
                 if type(start) in (int,float) and type(end) in (int,float) and math.isfinite(start) and math.isfinite(end) and end>start:
                     durations_us.add(end-start)
@@ -1464,7 +1479,8 @@ def comparison_coverage(plan,*,single_version_view=False,include_markdown=True,i
         if common and row['execution_id'] in {r['execution_id'] for r in incomplete}:state='同执行基线存在；本操作/帧对照证据未保存'
         cells=[row['execution_label'],str(row['target_frames']) if target_present and row.get('target_frames') is not None else '未提供' if target_present else '不适用',
             str(row['baseline_frames']) if baseline_present and row.get('baseline_frames') is not None else '未提供' if baseline_present else '不适用',
-            str(row['comparable_frame_delta']) if row['comparable_frame_delta'] is not None else '不适用',
+            (str(row['frame_delta']) if common and row.get('frame_delta') is not None else
+             '未提供' if common else '不适用'),
             duration(row['target_operation_ms']) if target_present else '不适用',duration(row['baseline_operation_ms']) if baseline_present else '不适用',state]
         if single_version_view:
             cells=[cells[0],cells[1],cells[4]]

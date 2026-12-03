@@ -937,11 +937,15 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
                     searches = scoped.operation_search
                 searches[identity] = windows
         for identity, frame in getattr(scoped,'reference_frames',{}).items():
-            if identity in scoped.rows or identity in scoped.operation_search or identity in scoped.operation_reference_search:
+            if identity in scoped.rows or identity in scoped.focused_native_pairs:
                 continue
             execution = scoped.sources[frame['source_id']]['test_case_execution_id']
-            scope, _, _ = resolve_operation_reference(scoped, identity, frame, None, execution, allow_baseline_search=True)
-            if scope is not None:
+            scope, controls, _ = resolve_operation_reference(scoped, identity, frame, None, execution, allow_baseline_search=True)
+            existing = scoped.operation_search.get(identity) or scoped.operation_reference_search.get(identity) or {}
+            covered = any((span := existing.get(control['source_id'])) and
+                          span[0] <= control['start_ns'] < control['end_ns'] <= span[1] for control in controls)
+            if scope is not None and (not existing or controls and not covered):
+                scoped.operation_search.pop(identity, None)
                 scoped.operation_reference_search[identity] = scope['windows']
         for identity, windows in (scoped.operation_search | scoped.operation_reference_search).items():
             if identity in scoped.focused_native_pairs:
@@ -950,6 +954,15 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
                     scoped.rows[candidate] = plan.rows[candidate]
             else:
                 scoped.rows[identity] = dict(plan.rows[identity],baseline=None,difference_results=[])
+                candidate = plan.candidates.get(identity)
+                if candidate and (plan.rows[identity].get('comparison') or {}).get('reference_only'):
+                    base = plan.rows[candidate]
+                    span = windows.get(base['source_id'])
+                    if (span and span[0] <= base['start_ns'] < base['end_ns'] <= span[1]
+                            and plan.sources[base['source_id']].get('test_case_execution_id')
+                            == plan.sources[plan.rows[identity]['source_id']].get('test_case_execution_id')):
+                        scoped.candidates[identity] = candidate
+                        scoped.rows[candidate] = base
             for source, bounds in windows.items():
                 scoped.sources[source] = plan.sources[source]
                 ranges = scoped.admitted_ranges.setdefault(source,[])

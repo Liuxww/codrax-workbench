@@ -809,6 +809,46 @@ def test_original_trace_prompt_without_baseline_observation_never_claims_alignme
     assert len(calls)==2 and not any(row['baseline_frames'] for row in result)
     assert all(len(packet['clips'])==1 and '基线 Trace 路径' not in packet['question'] for packet in calls)
 
+
+def test_saved_reference_in_original_traces_dispatches_both_frames(tmp_path,monkeypatch):
+    plan=owner(tmp_path,count=1)
+    comparison=plan.rows['f0']['comparison']
+    comparison.update(matched=False,reference_only=True)
+    context=comparison['codrax_context']
+    context['basis']='original_traces'
+    for side in ('target','baseline'):
+        context[side].update(start_ns=0,end_ns=10*SECOND)
+    plan.use_native_matching()
+    _,calls,_=stub_codrax(monkeypatch)
+    frame,=plan.run(None,lambda:False)
+    packet,=calls
+    assert packet['analysis_task']=='trace_difference_analysis'
+    assert [(clip['side'],clip['start_ns']) for clip in packet['clips']]==[
+        ('target',plan.rows['f0']['start_ns']),('baseline',plan.rows['b0']['start_ns'])]
+    assert frame['baseline_frames'][0]['vsync_id']==700
+    assert frame['context_basis']=='operation_reference' and 'baseline' not in packet['frame_scope']
+
+
+def test_focused_single_window_recovers_saved_operation_reference(tmp_path,monkeypatch):
+    from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow
+    plan=owner(tmp_path,count=1)
+    row=plan.rows['f0']
+    row.update(metric_kind='jank',comparison=dict(matched=False,reference_only=True))
+    base=plan.rows['b0']
+    plan.saved_operation_references['f0']=[dict(base,frame_id=700,state=0)]
+    bounds={'s':(SECOND,2*SECOND),'b':(3*SECOND,4*SECOND)}
+    decision=dict(execution_id='execution-A',frame_refs={'target':['f0']},observed_windows=bounds,
+                  operation_windows=bounds,reference_windows=bounds)
+    scoped=limit_to_comparable_flow(plan,dict(stages=[],windows={},executions=[decision]),
+        allow_operation_search=True,allow_reference_work=True)
+    scoped.use_native_matching(persist=False)
+    _,calls,_=stub_codrax(monkeypatch)
+    result,=scoped.run(None,lambda:False)
+    packet,=calls
+    assert packet['analysis_task']=='trace_difference_analysis'
+    assert result['matching_review']['decision']=='reference_only'
+    assert result['baseline_frames'][0]['vsync_id']==700
+
 @pytest.mark.parametrize('decision',['retain','reference_only','insufficient'])
 def test_top_operation_submits_aligned_clips_and_keeps_whole_operation_native_context(tmp_path,monkeypatch,decision):
     plan=owner(tmp_path)

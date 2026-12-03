@@ -258,11 +258,21 @@ def plan_interval_groups(plan:IntervalInputs,targets):
                 and (context or {}).get('baseline_frame_confirmed') is not False
                 and target['start_ns']<=row['start_ns']<row['end_ns']<=target['end_ns']
                 and baseline['start_ns']<=base['start_ns']<base['end_ns']<=baseline['end_ns'])
+            saved_reference=(admitted is None and baseline_overlap and len(controls)==1
+                and comparison.get('reference_only') and review.get('decision')=='reference_only'
+                and comparison.get('reference_scope')!='cross_execution'
+                and x and x==y and a.get('test_case_name') and a['test_case_name']==b.get('test_case_name')
+                and baseline['start_ns']<=base['start_ns']<base['end_ns']<=baseline['end_ns'])
             paired_operation=(basis=='same_execution_operation' and baseline is not None
                 and all(w['interval_complete'] for w in windows)
                 and (baseline_overlap if base is not None else context is not None)
-                and (context is not None or review.get('decision')=='retain'))
-            if baseline is None or not (basis=='paired_key_events' or paired_operation or admitted is not None and search):
+                and (context is not None or review.get('decision')=='retain' or saved_reference))
+            if saved_reference and basis=='original_traces':
+                windows=[_window(plan,dict(window,start_ns=frame['start_ns'],end_ns=frame['end_ns'],
+                    thread_id=frame['thread_id']),side,frame)
+                    for window,frame,side in ((target,row,'target'),(baseline,base,'baseline'))]
+                basis='operation_reference'
+            elif baseline is None or not (basis=='paired_key_events' or paired_operation or admitted is not None and search):
                 windows=[_window(plan,dict(target,start_ns=row['start_ns'],end_ns=row['end_ns'],
                     thread_id=row['thread_id']),'target',row)]
                 if not reference:
