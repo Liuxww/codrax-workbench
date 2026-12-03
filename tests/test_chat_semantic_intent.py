@@ -16,6 +16,110 @@ MODEL = dict(enabled=True, timeout_seconds=2,
     endpoints=[dict(url='https://model.invalid/v1/chat/completions', model='test', api_key='synthetic')])
 
 
+@pytest.mark.parametrize('message,focus,create,expected', [
+    ('看一下 demo.trace 的安卓启动分析进度',None,False,'job'),
+    ('把 demo.trace 改为安卓启动分析',None,False,'chat'),
+    ('用 demo.trace 做安卓启动分析，并删除该数据','用 demo.trace 做安卓启动分析',True,'chat'),
+    ('只分析指定原子操作：登录，对 demo.trace 做安卓启动分析','对 demo.trace 做安卓启动分析',True,'chat'),
+    ('别解释旧报告，只分析指定原子操作：登录，对 demo.trace 做安卓启动分析','对 demo.trace 做安卓启动分析',True,'chat'),
+    ('用 demo.trace 做安卓启动分析，然后列出所有任务',None,True,'chat'),
+    ('用 demo.trace 做安卓启动分析',None,True,'submit_analysis'),
+    ('用 demo.trace 做鸿蒙启动分析',None,True,'submit_analysis'),
+    ('用 demo.trace 做卓易通启动分析',None,True,'submit_analysis'),
+])
+def test_creation_admission_keeps_original_business_controls(message,focus,create,expected):
+    from perfsage.workbench.assistant import plan
+    job='job-'+'c'*32
+    dataset=dict(id='dataset-'+'a'*32,files=['demo.trace'])
+    ctx=dict(current_message=message,datasets=[dataset],attachments=[dataset],jobs=[dict(id=job,trace_names=['demo.trace'])],
+             semantic_intent=dict(intent='operation',create_analysis=create))
+    result=plan({},focus or message,context=ctx)
+    assert result['plan']['action']==expected
+    if expected=='job':assert result['plan']['job_id']==job
+    if expected=='submit_analysis':
+        assert result['execution']=='auto'
+        platform='harmony' if '鸿蒙' in message else 'guest' if '卓易通' in message else 'aosp'
+        assert result['plan']['parameters']['frame_platform']==platform
+
+
+def test_draft_actions_require_current_draft_and_only_literal_submission_runs():
+    from perfsage.workbench.assistant import plan
+    for action,focus,mode in [('edit','把平台改为卓易通','review'),('submit','按这个提交','auto'),
+                              ('submit','不要提交','review'),('discard','舍弃草案','review')]:
+        value=dict(response('operation',focus),draft_action=action)
+        packet=dict(message=focus,allowed_job_ids=[],history=[])
+        with pytest.raises(ValueError):chat_intent.validate(value,packet)
+        assert chat_intent.validate(value,dict(packet,has_analysis_draft=True)).draft_action==action
+        result=plan({},focus,context=dict(semantic_intent=value))
+        assert result['plan']['action']=='analysis_draft' and result['execution']==mode
+        if action=='edit':assert result['plan']['parameters']==dict(frame_platform='guest')
+
+
+def test_same_source_progress_needs_one_job_and_cross_platform_edit_preserves_sides():
+    from perfsage.workbench.assistant import plan
+    ctx=dict(jobs=[dict(id='job-'+c*32,trace_names=['demo.trace']) for c in 'ab'],
+             semantic_intent=dict(intent='operation',create_analysis=False))
+    result=plan({},'看一下 demo.trace 的分析进度',context=ctx)
+    assert result['plan']['action']=='jobs' and result['plan']['query']=='demo.trace'
+    ctx['semantic_intent']['draft_action']='edit'
+    result=plan({},'改成卓易通对比安卓的丢帧分析',context=ctx)
+    assert result['execution']=='review'
+    assert result['plan']['parameters']['frame_platform_by_side']==dict(target='guest',baseline='aosp')
+
+
+def test_prepare_only_and_source_analysis_are_independently_gated():
+    from perfsage.workbench.assistant import plan
+    dataset=dict(id='dataset-'+'a'*32,files=['demo.trace'])
+    ctx=dict(datasets=[dataset],attachments=[dataset],semantic_intent=dict(intent='operation',create_analysis=True,draft_action='prepare'))
+    result=plan({},'用 demo.trace 做安卓启动分析',context=ctx)
+    assert result['plan']['action']=='submit_analysis' and result['execution']=='review'
+    for create in (True,False):
+        ctx=dict(roots=[dict(id='root',label='样本')],semantic_intent=dict(intent='operation',create_analysis=create))
+        result=plan({},'导入样本目录下的 run 并做安卓启动分析',context=ctx)
+        assert result['plan']['action']=='import_directory'
+        assert ('analysis_kind' in result['plan']['parameters'])==create
+    for semantic in ({},dict(intent='operation',create_analysis=False)):
+        result=plan({},'只导入版本 1.2.3',context=dict(semantic_intent=semantic))
+        assert result['plan']['action']=='import_version'
+        assert result['plan']['parameters']==dict(version_name='1.2.3')
+
+
+def test_draft_http_chain_and_legacy_planners_do_not_enqueue_until_submit(service,monkeypatch):
+    from perfsage.workbench.inputs import prepare_dataset
+    app,browser,headers,project,_=service
+    base='/api/workbench/v1'
+    url=base+'/projects/'+project['id']
+    profile=browser.get(url+'/profiles').json()['items'][0]['id']
+    asset=browser.post(url+'/uploads',params={'name':'demo.ftrace'},content=b'# tracer: nop\n',headers=headers).json()
+    prepare_dataset(app.state.store,asset['id'])
+    def counts():
+        with app.state.store.db() as db:
+            return (db.execute("SELECT count(*) FROM jobs WHERE kind='analysis'").fetchone()[0],
+                    db.execute("SELECT count(*) FROM job_intents WHERE action='start'").fetchone()[0])
+    initial=counts()
+    async def classify(model,message,history,context):
+        assert context['has_analysis_draft']
+        return Decision('operation',message,draft_action='submit' if '提交' in message else 'edit')
+    monkeypatch.setattr(chat_intent,'classify',classify)
+    payload=dict(message='把当前草案改为卓易通',profile_id=profile,has_analysis_draft=True)
+    for message,mode in [(payload['message'],'review'),('按这个提交','auto')]:
+        reply=browser.post(base+'/chat?stream=false',headers=headers,json=dict(payload,message=message))
+        assert reply.status_code==200,reply.text
+        assert reply.json()['plan']['action']=='analysis_draft' and reply.json()['execution']==mode
+    for endpoint in ('plan','stream'):
+        result=browser.post(base+'/assistant/'+endpoint,headers=headers,json=dict(
+            profile_id=profile,message='看一下 demo.ftrace 的安卓启动分析进度',attachment_ids=[asset['id']]))
+        assert result.status_code==200,result.text
+        answer=result.json() if endpoint=='plan' else next(row['result'] for row in map(json.loads,result.text.splitlines()) if row['type']=='result')
+        assert answer['plan']['action'] in ('chat','job')
+    assert counts()==initial
+    request=dict(request_key='confirmed-draft',dataset_ids=[asset['id']],profile_id=profile,kind='startup',frame_platform='guest')
+    first=browser.post(url+'/jobs',headers=headers,json=request)
+    assert first.status_code==202,first.text
+    assert browser.post(url+'/jobs',headers=headers,json=request).json()['id']==first.json()['id']
+    assert counts()==(initial[0]+1,initial[1]+1)
+
+
 def response(intent='report', focus='解释依据', target=None, question=''):
     return dict(intent=intent, focus=focus, target_job_id=target, clarification=question, create_analysis=False,application_name=None)
 
@@ -131,7 +235,7 @@ def test_semantic_performance_dispatch_preserves_literal_scope_and_original_ques
     assert result.status_code == 200, result.text
     assert result.json()['provider'] == 'codrax'
     call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
-    handoff = json.loads(call['prompt'].split('\n', 1)[1])
+    handoff = json.loads(call['prompt'].rsplit('\n', 1)[1])
     assert handoff['question'] == message and handoff['scope']['application_name'] == application
     assert handoff['scope']['time_range']['start_ns'] == '1000000000'
     assert handoff['scope']['time_range']['end_ns'] == '1040000000'

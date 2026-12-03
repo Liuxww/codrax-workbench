@@ -1223,6 +1223,31 @@ async function applyAssistantPlan(plan, generation) {
   const runMutation=perform=>assistantRunMutation(generation,perform,originConversation);
   const {action,status = '',query = '',job_id = ''} = plan;
   const execute=plan.execution==='auto';
+  if(action==='analysis_draft') {
+    const item=assistantConversations.find(row=>row.id===originConversation);
+    if(!item?.analysisDraft) {assistantMessage('当前对话没有待提交的分析配置。');return;}
+    if(plan.operation==='discard') {delete item.analysisDraft;assistantMessage('已舍弃当前分析草案。');return;}
+    const saved=item.analysisDraft;
+    const patch=plan.parameters || {};
+    const replacingData=plan.operation==='edit' && patch.dataset_ids && JSON.stringify(patch.dataset_ids)!==JSON.stringify(saved.parameters.dataset_ids);
+    const source=replacingData ? {dataset_ids:patch.dataset_ids} : saved.parameters;
+    await fillAssistantAnalysis(source);
+    assertAssistantContext(generation,originConversation);
+    for(const [id,value] of Object.entries(saved.fields)) $(id).value=value;
+    setDurationThreshold(saved.fields['duration-threshold-number']);
+    updateAnalysisRanges();
+    if(plan.operation==='submit' && execute) {
+      await runAssistantAnalysis(generation,originConversation);
+    } else {
+      if(plan.operation==='edit') {
+        const {dataset_ids,...changes}=patch;
+        await fillAssistantAnalysis(changes,true);
+      }
+      assertAssistantContext(generation,originConversation);
+      openAnalysisDialog(generation);
+    }
+    return;
+  }
   if(action==='model_info') return;
   if(action==='browse_directory') {await fillAssistantDirectory(plan.parameters);await browseDirectory(plan.parameters.relative_path);assistantMessage('已打开指定目录。');return;}
   if(action==='new_conversation') {newAssistantConversation();return;}
@@ -1399,6 +1424,16 @@ async function applyAssistantPlan(plan, generation) {
     if(execute) await runMutation(perform);else assistantConfirm(answer,'确认导入',generation,perform);return;
   }
   if(action === 'import_version') {
+    if(!plan.parameters?.analysis_kind) {
+      const perform=async()=>{
+        const groups=await resolveAssistantVersion(plan.parameters || {},()=>assertAssistantContext(generation,originConversation));
+        assertAssistantContext(generation,originConversation);
+        return submitVersionSelection(groups,generation);
+      };
+      if(execute) await runMutation(perform);
+      else assistantConfirm(assistantMessage('请确认导入指定版本的数据。'),'确认导入',generation,perform);
+      return;
+    }
     await prepareAssistantSourceAnalysis(plan.parameters || {},generation,'正在查找版本并准备分析配置…',async checkCurrent=>{
       const groups=await resolveAssistantVersion(plan.parameters || {},checkCurrent);checkCurrent();
       return submitVersionSelection(groups,generation);
@@ -1511,6 +1546,8 @@ async function runAssistantAnalysis(generation,conversation=state.assistantConve
   assistantMessage(assistantAnalysisSummary(analysisDraft()));
   await assistantRunMutation(generation,async()=>{
     const job=await submitAnalysis();
+    const owner=assistantConversations.find(item=>item.id===conversation);
+    if(job && owner) delete owner.analysisDraft;
     if(generation===state.generation && conversation===state.assistantConversation) {
       state.selectedJob=job.id;tab('assistant',true);
       const answer=assistantMessage(`${jobTitle(job)} · ${job.reused?'已关联相同任务':'分析已提交'}`);answer.dataset.task='analysis';
@@ -1519,19 +1556,21 @@ async function runAssistantAnalysis(generation,conversation=state.assistantConve
     }
   },conversation);
 }
-async function fillAssistantAnalysis(parameters) {
+async function fillAssistantAnalysis(parameters,editing=false) {
   const generation=state.generation;
-  if(!Object.keys(parameters).length) {state.analysisTimeRange=null;$('kind-select').value='trace';$('mode-select').value=DEFAULT_JANK_MODE;}
-  $('analysis-application').value=parameters.application_name || '';
+  if(!editing && !Object.keys(parameters).length) {state.analysisTimeRange=null;$('kind-select').value='trace';$('mode-select').value=DEFAULT_JANK_MODE;}
+  if(!editing || parameters.application_name) $('analysis-application').value=parameters.application_name || '';
   const applicationOnly=parameters.application_name && Object.keys(parameters).every(key=>['application_name','dataset_ids'].includes(key));
   if(applicationOnly) {
     const selected=[...$('dataset-selection').querySelectorAll('input:checked')].map(x=>x.value).sort();
     if(!parameters.dataset_ids || JSON.stringify(selected)===JSON.stringify([...parameters.dataset_ids].sort())) return;
   }
-  $('analysis-intensity').value=parameters.analysis_intensity || 'medium';
-  setDurationThreshold(33.3);
-  $('radar-frames-threshold-number').value='';
-  for(const [field,value] of Object.entries(THRESHOLD_FIELDS)) $(field).value=String(value);
+  if(!editing || parameters.analysis_intensity) $('analysis-intensity').value=parameters.analysis_intensity || 'medium';
+  if(!editing) {
+    setDurationThreshold(33.3);
+    $('radar-frames-threshold-number').value='';
+    for(const [field,value] of Object.entries(THRESHOLD_FIELDS)) $(field).value=String(value);
+  }
   if(parameters.dataset_ids) {
     const selected=new Set(parameters.dataset_ids);
     const traceNames=state.datasets.filter(d=>selected.has(d.id)).flatMap(d=>d.assets || []).filter(a=>a.kind==='trace').map(a=>a.name || '');
@@ -1653,7 +1692,7 @@ async function sendInquiry(message, frameContext=null) {
     const streaming=typeof ReadableStream!=='undefined' && typeof TextDecoder!=='undefined';
     const result=await request('/chat'+(streaming?'':'?stream=false'),{
       method:'POST',signal:conversation.controller.signal,timeout_ms:null,
-      body:{message,...(chosen?{skill:{id:chosen.id,version:chosen.version}}:{}),history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:conversation.attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{}),...(frameContext?{selected_job_id:frameContext.job_ids[0],inquiry_context:frameContext}:{})},
+      body:{message,...(conversation.analysisDraft?{has_analysis_draft:true}:{}),...(chosen?{skill:{id:chosen.id,version:chosen.version}}:{}),history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:conversation.attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{}),...(frameContext?{selected_job_id:frameContext.job_ids[0],inquiry_context:frameContext}:{})},
       ...(streaming?{onEvent:event=>{
         if(generation!==state.generation || conversation.cancelled) return;
         if(event.phase==='allocated' || event.type==='investigation_log') {
@@ -2588,7 +2627,19 @@ function openAnalysisDialog(generation) {
   $('analysis-dialog-error').textContent='';$('analysis-dialog-body').append($('analysis-form'));
   $('analysis-submit').textContent='确认提交分析';updateAnalysisRanges();$('analysis-dialog').showModal();
 }
-function closeAnalysisDialog() {
+function closeAnalysisDialog(submitted=false) {
+  const owner=assistantConversations.find(item=>item.id===analysisDialogContext?.conversation);
+  if(owner && submitted) delete owner.analysisDraft;
+  else if(owner) {
+    const dataset_ids=[...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value);
+    const parameters={dataset_ids,dataset_roles:Object.fromEntries(dataset_ids.map(id=>[id,state.datasetRoles?.[id] || 'target'])),history_ids:[...(state.historySelected || new Map()).keys()],
+      test_case_names:[...$('analysis-test-case').options].filter(option=>option.selected).map(option=>option.value),
+      time_range:state.analysisTimeRange,profile_id:$('profile-select').value};
+    const fields={};
+    for(const id of ['platform-select','kind-select','mode-select','analysis-application','analysis-intensity','analysis-scheduled-at',
+      'duration-threshold-number','frame-interval-threshold-number','radar-frames-threshold-number','fence-gap-threshold-number']) fields[id]=$(id).value;
+    owner.analysisDraft={parameters,fields};
+  }
   analysisDialogContext=null;$('analysis-dialog').close();$('tab-analysis').append($('analysis-form'));
   $('analysis-submit').textContent='提交后台分析';
 }
@@ -2604,7 +2655,7 @@ $('analysis-form').addEventListener('submit',async event => {
     if(context.generation!==state.generation || context.conversation!==state.assistantConversation) throw new Error('会话已改变，请重新创建分析任务。');
     $('analysis-dialog-error').textContent='';const job=await submitAnalysis();
     if(job) {
-      closeAnalysisDialog();
+      closeAnalysisDialog(true);
       if(context.generation===state.generation && context.conversation===state.assistantConversation) {
         state.selectedJob=job.id;tab('assistant',true);
         const answer=assistantMessage(`${jobTitle(job)} · ${job.reused ? (job.status==='completed'?'已复用分析结果':'已关联正在分析的任务') : '分析已提交'}`);answer.dataset.task='analysis';

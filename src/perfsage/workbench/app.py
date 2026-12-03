@@ -472,7 +472,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         actor=user(request,True)
         value=getattr(request.state,'unified_value',None)
         if value is None:
-            value=await body(request,('message','history','profile_id','selected_job_id','attachment_ids','inquiry_context','skill'),('message',))
+            value=await body(request,('message','history','profile_id','selected_job_id','attachment_ids','inquiry_context','skill','has_analysis_draft'),('message',))
+        if not isinstance(value.get('has_analysis_draft',False),bool):
+            raise WorkbenchError('invalid_assistant_context')
         message,history=agent_runtime.validate_message(value)
         attachments=value.get('attachment_ids',[])
         if (not isinstance(attachments,list) or len(attachments)>10 or
@@ -498,7 +500,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                                           stream,codrax_dispatch,replay=replay)
         from .assistant_actions import resource_context
         context=await run_in_threadpool(resource_context,store,value.get('selected_job_id'),[],message)
-        context=dict(context,attachments=[dict(id=identity) for identity in attachments])
+        context=dict(context,attachments=[dict(id=identity) for identity in attachments],
+                     has_analysis_draft=value.get('has_analysis_draft',False))
         if 'skill' in value:
             skill=personal_skills.resolve(actor['id'],value['skill'])
             request.state.personal_skill=skill
@@ -564,9 +567,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             else:
                 context=dict(context,attachments=[])
             legacy_target=resolve_job('',decision.focus,context)
-            context=dict(context,semantic_intent=dict(intent=decision.intent,
+            context=dict(context,current_message=message,semantic_intent=dict(intent=decision.intent,
                 target_job_id=decision.target_job_id,automatic_target=legacy_target==decision.target_job_id,
-                create_analysis=decision.create_analysis,application_name=decision.application_name))
+                create_analysis=decision.create_analysis,application_name=decision.application_name,draft_action=decision.draft_action))
         request.state.assistant_context=context
         request.state.assistant_value={key:value[key] for key in ('profile_id','selected_job_id','attachment_ids') if key in value}
         request.state.assistant_value.update(message=decision.focus if decision else message,history=[dict(row,content=row['content'][:4096]) for row in history[-6:]])
@@ -597,7 +600,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             context=getattr(request.state,'assistant_context',None)
             if context is None:context=resource_context(store,value.get('selected_job_id'),value.get('attachment_ids'),value['message'])
             from .assistant import is_source_operation
-            try:new_source=is_source_operation(value['message'],context)
+            semantic=context.get('semantic_intent')
+            try:
+                new_source=(semantic['create_analysis'] or bool(semantic.get('draft_action'))
+                            if semantic else is_source_operation(value['message'],context))
             except ValueError:
                 raise WorkbenchError('invalid_assistant_parameters',400,message='请求中的数据选择、来源路径或分析范围无效，请核对后重试。') from None
             if new_source:statistics_query=None

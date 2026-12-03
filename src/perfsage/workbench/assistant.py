@@ -98,7 +98,7 @@ def common_plan(message, context=None):
 def directory_analysis_draft(message,context):
     """Literal named allowlisted root and relative path; no filesystem discovery."""
     if re.search(r'不要|取消|停止|为什么|如何|是否',message):return None
-    match=re.search(r'(?:分析\s*)?([^\s/\\，,]+?)\s*目录(?:下|中|的)?\s*(?:[`“"]([^`”"]+)[`”"]|([^\s`“”"，,]+))',message)
+    match=re.search(r'(?:(?:分析|导入|接入)\s*)?([^\s/\\，,]+?)\s*目录(?:下|中)?(?:的)?\s*(?:[`“"]([^`”"]+)[`”"]|([^\s`“”"，,]+))',message)
     if match:
         label=match.group(1);path=match.group(2) or match.group(3)
     else:
@@ -116,8 +116,9 @@ def directory_analysis_draft(message,context):
     roots=[row for row in (context or {}).get('roots',[]) if row.get('label')==label or row['id']==label or label in row.get('aliases',[])]
     if len(roots)!=1:
         return dict(action='chat',reply='请指定已登记的共享目录名称及其相对路径；无法唯一匹配该数据来源。')
-    parameters=dict(root_id=roots[0]['id'],relative_path=path,side='target',
-                    analysis_kind='startup' if '启动' in message else 'trace')
+    parameters=dict(root_id=roots[0]['id'],relative_path=path,side='target')
+    if not re.search(r'导入|接入',message) or re.search(r'分析|丢帧|启动',message):
+        parameters['analysis_kind']='startup' if '启动' in message else 'trace'
     platform=requested_frame_platform(message)
     if platform:parameters['frame_platform']=platform
     if '雷达' in message:parameters['mode']='jank_event_sync'
@@ -132,7 +133,8 @@ def version_analysis_draft(message,context):
     prefixed=re.fullmatch(r'\s*版本(?:号)?\s*[:：]?\s*[`“"]?([^\s`”"，,]+)[`”"]?\s*',message)
     bare=bool(prefixed or re.fullmatch(r'\s*(?:[A-Za-z0-9]+(?:[._@+\-][A-Za-z0-9]+)+|\d{4,}|[A-Za-z]+\d[A-Za-z0-9_.@+\-]*)\s*(?:版本)?\s*',message))
     if re.search(r'\.(?:sys|ftrace|systrace|zip|xlsx)\s*$',message,re.I) and not prefixed:bare=False
-    if not bare and not any(word in message for word in ('分析','丢帧','启动')):return None
+    importing=bool(re.search(r'(?:导入|接入).*版本',message))
+    if not bare and not importing and not any(word in message for word in ('分析','丢帧','启动')):return None
     token=r'[A-Za-z0-9][A-Za-z0-9_.@+\-]*(?:\([A-Za-z0-9_.@+\-]+\)|（[A-Za-z0-9_.@+\-]+）)?'
     matches=list(re.finditer(r'版本(?:号)?\s*[:：]?\s*[`“"]?('+token+r')|('+token+r')\s*版本',message))
     names=list(dict.fromkeys(match.group(1) or match.group(2) for match in matches))
@@ -141,7 +143,8 @@ def version_analysis_draft(message,context):
     if not names:return None
     if len(names)!=1 or len(matches)>1:return dict(action='chat',reply='检测到多个版本，请先明确本次分析的目标版本；版本对比可在数据接入中分别选择目标和基线。')
     if matches and re.match(r'\.(?:sys|ftrace|systrace|zip|xlsx|json|html)(?![A-Za-z0-9_])',message[matches[0].end():],re.I):return None
-    parameters=dict(version_name=names[0],analysis_kind='startup' if '启动' in message else 'trace')
+    parameters=dict(version_name=names[0])
+    if not importing or re.search(r'分析|丢帧|启动',message):parameters['analysis_kind']='startup' if '启动' in message else 'trace'
     product=re.search(r'产品\s*[:：]?\s*[`“"]?([^\s`”"，,]+?)(?:\s|的?版本)',message)
     if product:parameters['product_name']=product.group(1)
     elif matches:
@@ -149,7 +152,7 @@ def version_analysis_draft(message,context):
         # version label. Retain both literals: product filtering must never
         # shorten the version sent to the provider's exact unique lookup.
         prefix=message[:matches[0].start()].strip()
-        prefix=re.sub(r'^\s*(?:请(?:你)?\s*)?(?:帮我|帮忙|麻烦(?:你)?|给我)?\s*(?:分析|检查|查看)(?:一下)?\s*','',prefix).strip()
+        prefix=re.sub(r'^\s*(?:请(?:你)?\s*)?(?:帮我|帮忙|麻烦(?:你)?|给我)?\s*(?:只|仅)?(?:分析|检查|查看|导入|接入)(?:一下)?\s*','',prefix).strip()
         if re.search(r'\.(?:sys|ftrace|systrace|zip|xlsx|json|html)$',prefix,re.I):return None
         if (prefix and len(prefix)<=128 and prefix not in ('这个','该','当前','这些','全部','所有','版本','数据') and
                 re.fullmatch(r'[\w\u4e00-\u9fff][\w\u4e00-\u9fff .+()（）\-]*',prefix)):
@@ -460,13 +463,27 @@ def plan(config, message, call=ask_action, context=None, history=None, emit=None
     conversation=public_history(conversation)
     history=conversation
     model_context=dict(context,conversation=conversation) if context is not None else None
+    if model_context is not None:model_context.pop('current_message',None)
     context=dict(context or {},**({'conversation':conversation} if conversation else {}))
-    from .assistant_intents import command_plan,execution_mode
+    from .assistant_intents import analysis_form,analysis_restriction,command_plan,execution_mode
     semantic=context.get('semantic_intent',{})
+    draft=semantic.get('draft_action')
+    restriction=analysis_restriction(context.get('current_message',message),context) if draft or semantic.get('create_analysis') else None
+    if restriction:return dict(source='builtin',plan=restriction,execution='review')
+    if draft in ('edit','submit','discard'):
+        parameters={}
+        if draft=='edit':
+            parameters=analysis_form(message,dict(context,attachments=[])).get('parameters',{})
+            cross=requested_side_platforms(message)
+            if cross:parameters['frame_platform_by_side']=cross
+        original=context.get('current_message',message).strip()
+        explicit_submit=re.fullmatch(r'(?:请|帮我)?(?:确认|现在|直接|就)?(?:按(?:这个|当前|这份)(?:配置|草案|表单)?)?提交(?:这个|当前|这份)?(?:分析|任务|草案|配置)?[吧。！!\s]*',original)
+        mode='auto' if draft=='submit' and explicit_submit else 'review'
+        return dict(source='builtin',plan=dict(action='analysis_draft',operation=draft,parameters=parameters),execution=mode)
     command=None if context.get('report') or semantic.get('intent')=='conversation' else command_plan(message,context)
-    if semantic.get('create_analysis') and (not command or command['action'] not in ('analysis','submit_analysis')):
-        from .assistant_intents import analysis_form
-        command=analysis_form(message,context)
+    if semantic.get('create_analysis') and (not command or command['action']=='analysis'):
+        command=(directory_analysis_draft(message,context) or version_analysis_draft(message,context)
+                 or command or analysis_form(message,context))
     try:
         require_public(model_context or {})
         result=dict(source='builtin',plan=command) if command else _plan(config,message,call,model_context,history,emit)
@@ -474,7 +491,19 @@ def plan(config, message, call=ask_action, context=None, history=None, emit=None
     except WorkbenchError as error:
         if error.code=='protected_platform_information':return protected_reply()
         raise
-    mode=execution_mode(result['plan'],message,context)
+    action=result['plan']['action']
+    parameters=result['plan'].get('parameters',{})
+    import_action=action in ('import_directory','import_version','import_links')
+    creates_analysis=action in ('analysis','submit_analysis','source_comparison') or (import_action and bool(parameters.get('analysis_kind')))
+    if semantic.get('create_analysis') is False and creates_analysis:
+        if import_action and re.search(r'导入|接入|下载',message):
+            result['plan']=dict(result['plan'],parameters={k:v for k,v in parameters.items()
+                if k in ('urls','root_id','relative_path','version_name','product_name','side')})
+        else:
+            result=dict(source='builtin',plan=dict(action='chat',reply='请明确要查询哪个已有任务、修改当前配置，还是创建新的分析任务。'))
+    elif semantic.get('create_analysis') and not creates_analysis and action not in ('chat','help'):
+        result=dict(source='builtin',plan=dict(action='chat',reply='本轮同时涉及创建和另一项操作，请明确先处理哪项。'))
+    mode='review' if draft=='prepare' else execution_mode(result['plan'],message,context)
     if semantic.get('intent')=='conversation' and result['plan']['action']!='chat':
         result=dict(source='builtin',plan=dict(action='chat',reply='请明确你是在了解使用方法，还是希望现在执行一项操作。'))
         mode='review'

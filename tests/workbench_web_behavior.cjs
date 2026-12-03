@@ -68,6 +68,31 @@ async function main() {
   assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
+  if(process.argv[3]==='--analysis-draft') {
+    run("Object.assign(state,{user:{id:'u'},csrf:'csrf',project:{id:'p',allowed_actions:['analyze']},assistantConversation:'first',profiles:[{id:'profile'}],datasets:[{id:'data',status:'ready',assets:[],project_id:'p'}]});assistantConversations.push({id:'first',messages:[]},{id:'second',messages:[]})");
+    const input=new Element('input');input.value='data';input.checked=true;get('dataset-selection').children=[input];
+    get('profile-select').value='profile';
+    const apply=plan=>run('applyAssistantPlan('+JSON.stringify(plan)+',state.generation)');
+    const submits=()=>calls.filter(call=>call.path==='/projects/p/jobs');
+    await apply({action:'analysis',parameters:{dataset_ids:['data'],frame_platform:'harmony',analysis_kind:'startup',application_name:'样本'}});
+    get('analysis-dialog-close').listeners.click();
+    run("state.assistantConversation='second'");
+    await apply({action:'analysis_draft',operation:'submit',execution:'auto'});
+    assert.equal(submits().length,0);
+    run("state.assistantConversation='first'");
+    await apply({action:'analysis_draft',operation:'edit',parameters:{frame_platform:'guest'}});
+    assert.equal(get('platform-select').value,'guest');assert.equal(get('analysis-application').value,'样本');
+    assert.equal(get('kind-select').value,'startup');assert.equal(submits().length,0);
+    get('analysis-dialog-close').listeners.click();
+    route=async()=>({body:{id:'created',status:'queued',items:[]}});
+    await apply({action:'analysis_draft',operation:'submit',execution:'auto'});
+    assert.equal(submits().length,1);
+    const body=JSON.parse(submits()[0].body);
+    assert.equal(body.kind,'startup');assert.equal(body.frame_platform,'guest');assert.deepEqual(body.dataset_ids,['data']);
+    await apply({action:'analysis_draft',operation:'submit',execution:'auto'});
+    assert.equal(submits().length,1);
+    return;
+  }
   await checkJobSearchPolling();
   if(process.argv[3]==='--job-search') return;
   const requestTimers=[];

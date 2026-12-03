@@ -236,6 +236,20 @@ def literal_version_comparison(message):
     return sources if len(identities)==len(set(identities)) else []
 
 
+def analysis_restriction(message, context):
+    description = without_filenames(message, context)
+    if not explicit_request(description):
+        description='，'.join(clause for clause in re.split(r'[，,；;。]',description) if explicit_request(clause))
+    if (re.search(r'分析|解析|对比|比较|检查|排查', description, re.I)
+            and re.search(r'删除|释放|清理', description)
+            and re.search(r'并|然后|同时|接着|以及|且|\band\b|\bthen\b', description, re.I)):
+        return dict(action='chat',reply='请分开发送分析与删除／释放请求，并分别明确目标。本次没有执行任何操作。')
+    if re.search(r'(?:只分析|仅分析|只跑|仅跑|只检查|仅检查|分析原子|指定)\s*(?:原子)?操作\s*[:：]?\s*\S',description):
+        return dict(action='chat',reply='当前自然语言入口不支持按操作名称限定分析。本次未提交任务；请使用已包含所需范围的时间窗或选择完整测试用例。')
+    if re.search(r'(?:分析|创建任务).*(?:然后|同时|接着|并且|并)(?:再)?(?:列出|列举|解释报告|解读报告)', description):
+        return dict(action='chat',reply='本轮包含分析和另一项独立请求，请指定先处理哪项。')
+
+
 def command_plan(message,context):
     """Return one validated command, or defer dialogue/ambiguous requests."""
     from .assistant import validate_plan
@@ -243,13 +257,17 @@ def command_plan(message,context):
     if not explicit_request(message):return None
     text=message.lower(); context=context or {}
     description=without_filenames(message,context)
-    analysis=r'(?:分析|解析|对比|比较|检查|排查)'
-    destructive=r'(?:删除|释放|清理)'
-    sequence=r'(?:并|然后|同时|接着|以及|且|\band\b|\bthen\b)'
-    if re.search(analysis,description,re.I) and re.search(destructive,description,re.I) and re.search(sequence,description,re.I):
-        return dict(action='chat',reply='请分开发送分析与删除／释放请求，并分别明确目标。本次没有执行任何操作。')
-    if re.search(r'(?:只分析|仅分析|只跑|仅跑|只检查|仅检查|分析原子|指定)\s*(?:原子)?操作\s*[:：]?\s*\S',description):
-        return dict(action='chat',reply='当前自然语言入口不支持按操作名称限定分析。本次未提交任务；请使用已包含所需范围的时间窗或选择完整测试用例。')
+    restriction=analysis_restriction(message,context)
+    if restriction:return restriction
+    if not context.get('semantic_intent') and re.search(r'(?:改为|改成|修改).*(?:启动分析|丢帧分析|分析配置|草案)',description):
+        return dict(action='chat',reply='请通过当前对话的待提交表单修改分析配置。')
+    if not context.get('semantic_intent',{}).get('create_analysis') and re.search(r'(?:任务|分析).*进度|进度(?:如何|怎么样|呢)?[？?。]?$',description):
+        job=resolve_job('',message,context)
+        if job:return validate_plan(dict(action='job',job_id=job),message,context)
+        names={name for row in context.get('jobs',[]) for name in row.get('trace_names',[])
+               if 0<len(name)<=128 and literal_named(name,message)}
+        if len(names)==1:return validate_plan(dict(action='jobs',query=names.pop()),message,context)
+        return dict(action='chat',reply='请选中要查询进度的任务，或提供唯一任务编号。')
     if re.search(r'浏览|列出.*目录|打开.*(?:目录|文件夹)',message):
         from .assistant import directory_analysis_draft
         draft=directory_analysis_draft(message,context)

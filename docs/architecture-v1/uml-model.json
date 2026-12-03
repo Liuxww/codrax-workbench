@@ -2413,6 +2413,7 @@
         "legacy oracle only: chat_router.route(current_message, bounded_history, selected_job_id, attachment_ids, resource_metadata, inquiry_available): platform | inquiry; not used by unified chat",
         "report decision evidence and explanations stay on saved-report queries; quoted investigation suggestions are topics, not commands; stale attachments/history never grant escalation",
         "creation uses existing reviewed drafts/forms; preserve explicit app/kind, one attachment only, no inferred kind from filename/app; missing inputs remain for user selection",
+        "has_analysis_draft: current browser conversation owns unsent form values; draft_action prepares, edits, submits or discards via existing form and job API; create_analysis gates direct and source-assisted creation; domain refusals remain terminal",
         "clear task listings use builtin filters; bare open-report navigation may use the UI-selected task, otherwise clarify; destructive target selection unchanged; report graph shares the same explanation gate",
         "explicit deep request preserves existing MCP admission; ordinary report keeps lightweight path; old attachments/history do not opt in",
         "gateway caches validated input and resource metadata, delegates existing handler semaphores and action confirmation"
