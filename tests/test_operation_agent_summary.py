@@ -136,7 +136,7 @@ def test_low_outputs_only_deterministic_statistics_without_any_model_call(tmp_pa
         assert 'agent_analysis' not in row
         statistics=row['operation_statistics']
         assert statistics['retained_statistics']
-        assert 'html' not in statistics
+        assert '测试任务执行与对照覆盖' in statistics['html']
     coverage=rows[-1]['operation_statistics']['comparison_coverage']
     assert coverage['baseline_only_frames']==3 and 'comparable_frame_count_delta' not in coverage
     assert not list((tmp_path/'operation-summaries').glob('statistics-*'))
@@ -179,7 +179,7 @@ def test_framewise_publication_preserves_operation_selection_without_deep_tasks(
     for index,row in enumerate(rows):
         evidence=row['operation_evidence']
         assert 'preanalysis_statistics' not in evidence and 'frame_reference_review_path' not in evidence
-        assert ('html' in row['operation_statistics']) == (index<expected)
+        assert '测试任务执行与对照覆盖' in row['operation_statistics']['html']
         assert ('summary_html' in evidence and 'details_html' in evidence) == (index<expected)
         if index<expected:
             assert '同类根因增量' not in evidence['summary_html']
@@ -239,7 +239,11 @@ def test_unselected_operations_keep_saved_coverage_without_behavior_queries(tmp_
     assert all(start>=2000 for _,start,end in calls)
     unselected=rows['Op0']
     assert unselected['operation_statistics']['retained_statistics']
-    assert 'html' not in unselected['operation_statistics']
+    html=unselected['operation_statistics']['html']
+    assert '测试任务执行与对照覆盖' in html
+    assert '<table class="root-cause-table">' in html
+    for header in ('一级分类','二级分类','目标影响','基线影响','差值','帧证据'):
+        assert f'<th scope="col">{header}</th>' in html
     execution,=unselected['operation_evidence']['execution_flow']['executions']
     assert execution['execution_id']=='A'
     assert execution['duration_comparison']['target_ns']==1000
@@ -397,7 +401,7 @@ def test_single_version_caps_summaries_and_keeps_all_statistics(tmp_path,monkeyp
             assert '测试任务执行覆盖' in statistics_html and '预分析根因统计' in statistics_html
             assert '基线丢帧' not in statistics_html and '基线影响' not in statistics_html
         else:
-            assert 'html' not in statistics
+            assert '测试任务执行覆盖' in statistics['html']
 
 
 @pytest.mark.parametrize('resume',[False,True])
@@ -1109,7 +1113,7 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
         assert not list(workspace.rglob('trace-frame-analysis')) and not list(workspace.rglob('version-input.jsonl'))
         for row in result['overview']['operation_comparison']['rows']:
             assert 'retained_statistics' in row['operation_statistics']
-            assert 'html' not in row['operation_statistics']
+            assert '测试任务执行覆盖' in row['operation_statistics']['html']
         return
     if not version_scope:
         assert calls and 'agent_version_summary' not in result['overview']
@@ -1120,7 +1124,7 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
         assert not any(row.get('agent_analysis') for row in result['overview']['operation_comparison']['rows'])
         for row in result['overview']['operation_comparison']['rows']:
             assert 'retained_statistics' in row['operation_statistics']
-            assert 'html' not in row['operation_statistics']
+            assert '测试任务执行覆盖' in row['operation_statistics']['html']
         frames=[frame for group in ordinary['groups'] for frame in group['agent_analysis']['frame_comparisons']]
     else:
         summary=result['overview']['agent_version_summary']

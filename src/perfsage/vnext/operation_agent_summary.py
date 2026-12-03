@@ -512,8 +512,7 @@ def attach_single_version_statistics(context,result,check):
         directory=path.parent/('statistics-'+operation['operation_id'])
         plan=FramewisePlan(directory,context.manifest,operation,path,[])
         plan.investigation_scope='statistics_only'
-        rows.append(dict(row,operation_statistics=render_operation_statistics(plan,single_version_sections=True,
-            include_html=bool((row.get('operation_evidence') or {}).get('summary_html')))))
+        rows.append(dict(row,operation_statistics=render_operation_statistics(plan,single_version_sections=True)))
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows)))
 
 
@@ -814,8 +813,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                              reason='startup_frame_scan_unavailable') for frame in frames])]
             if flow is not None:
                 plan.case_operation_coverage=flow.get('case_operation_coverage')
-            report=(render_operation_statistics(plan) if html_operations is None or identity in html_operations
-                    else render_operation_statistics(plan,include_html=False))
+            report=render_operation_statistics(plan)
             statistics[identity]=report
             summary_groups=report['retained_statistics']
             unscoped_plan=plan

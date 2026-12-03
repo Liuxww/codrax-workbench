@@ -2010,8 +2010,9 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
         review_html+='</tbody></table>'
     # The saved quick-analysis prose belongs to a previous run. Only retain its
     # shared deterministic statistics implementation in this presentation.
-    auxiliary=(coverage_html+statistics_html if single_version_sections else
-        '<section><h2>辅助统计与快速分析</h2>'+totals_html+startup_html+coverage_html+statistics_html+phase_html+difference_html+sequence_html+review_html+'</section>')
+    auxiliary_content=(coverage_html+statistics_html if single_version_sections else
+        totals_html+startup_html+coverage_html+statistics_html+phase_html+difference_html+sequence_html+review_html)
+    auxiliary='<section><h2>辅助统计与快速分析</h2>'+auxiliary_content+'</section>'
     html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font:14px/1.75 system-ui,sans-serif;margin:20px;color:#172033;background:#fff}h2{font-size:21px;margin:24px 0 12px}h3{font-size:17px}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid #dce2eb;padding:8px;text-align:left}th{background:#f3f6fa}.operation-statistics-totals{padding:12px;background:#f3f6fa;border-radius:6px}details{margin:14px 0}summary{cursor:pointer;font-weight:600}button{padding:5px 10px;cursor:pointer}iframe{background:#fff}</style></head><body>'+auxiliary+addition+navigation+'</body></html>'
     if not include_markdown:
         return html,'',statistics,coverage,projected,generation_in_progress
@@ -2030,6 +2031,7 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
 
 def render_operation_statistics(plan,*,single_version_sections=False,include_html=True):
     """Render the operation drawer from saved facts without publishing an intermediate report."""
+    single_version_sections=single_version_sections or plan.operation.get('has_baseline') is False
     html,_,statistics,coverage,_,_=_render_framewise(plan,(),single_version_sections=single_version_sections,
         include_markdown=False,include_html=include_html)
     result=dict(comparison_coverage=coverage,retained_statistics=statistics)
