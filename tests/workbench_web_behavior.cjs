@@ -94,6 +94,12 @@ async function main() {
     assert.equal(body.kind,'startup');assert.equal(body.frame_platform,'guest');assert.deepEqual(body.dataset_ids,['data']);
     await apply({action:'analysis_draft',operation:'submit',execution:'auto'});
     assert.equal(submits().length,1);
+    run("state.datasets=[{id:'data',name:'已选择',status:'ready',project_id:'p',assets:[]},{id:'second-data',name:'另一个 Trace',status:'ready',project_id:'p',assets:[]}];renderDatasets()");
+    get('analysis-dataset-filter').value='second-data';
+    get('analysis-dataset-filter').listeners.input();
+    const dataRows=get('dataset-selection').children.filter(element=>element.tag==='label');
+    assert.deepEqual(dataRows.map(element=>element.hidden),[true,false]);
+    assert.deepEqual(get('dataset-selection').querySelectorAll('input:checked').map(element=>element.value),['data']);
     return;
   }
   await checkJobSearchPolling();

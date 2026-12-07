@@ -762,16 +762,26 @@ function renderDatasetManager() {
     for(const input of $('dataset-selection').querySelectorAll('input')) input.checked=input.value===id;
     submissionProject();updateProfiles();updateTestCases();tab('analysis');notice('已选择：'+datasetName(data)+'。可再勾选需要对比的基线数据。');
   }
+  $('analysis-dataset-filter').addEventListener('input',()=>{
+    state.datasetPage=0;
+    renderDatasets();
+  });
   function renderDatasets() {
   renderDatasetManager();
   const selected = new Set([...$('dataset-selection').querySelectorAll('input:checked')].map(x => x.value));
   state.datasetRoles ||= {};
   for(const select of $('dataset-selection').querySelectorAll('select')) state.datasetRoles[select.dataset.id]=select.value;
   $('dataset-selection').replaceChildren();
-    const ready = state.datasets.filter(datasetCanAnalyze);
+  const ready = state.datasets.filter(datasetCanAnalyze);
+  const filter=$('analysis-dataset-filter').value.trim().toLowerCase();
+  const matchesFilter=data=>!filter || [data.id,datasetName(data),...(data.assets || []).map(asset=>asset.name)]
+    .some(value=>String(value || '').toLowerCase().includes(filter));
+  const matching=ready.filter(matchesFilter);
+  const hiddenSelected=filter?ready.filter(data=>selected.has(data.id) && !matchesFilter(data)).length:0;
+  const visibleIndex=new Map(matching.map((data,index)=>[data.id,index]));
   const pageSize=10;
-  state.datasetPage=Math.min(state.datasetPage || 0,Math.max(0,Math.ceil(ready.length/pageSize)-1));
-  for (const [index,data] of ready.entries()) {
+  state.datasetPage=Math.min(state.datasetPage || 0,Math.max(0,Math.ceil(matching.length/pageSize)-1));
+  for (const data of ready) {
     const label = node('label',undefined,'check'); const input = node('input'); input.type = 'checkbox'; input.value = data.id; input.checked = selected.has(data.id);
     input.addEventListener('change',() => guarded(async () => {
       state.datasetRoles ||= {};
@@ -783,21 +793,26 @@ function renderDatasetManager() {
       if(role && state.datasetRoles[data.id]) role.value=state.datasetRoles[data.id];
       submissionProject(); updateProfiles();updateTestCases();
     }));
-    label.hidden=Math.floor(index/pageSize)!==state.datasetPage;
+    label.hidden=Math.floor(visibleIndex.get(data.id)/pageSize)!==state.datasetPage;
     const role=node('select');role.dataset.id=data.id;role.setAttribute('aria-label',datasetName(data)+'在本次分析中的角色');
     for(const [value,title] of [['target','目标'],['baseline','基线']]) {const option=node('option',title);option.value=value;role.append(option);}
     role.value=state.datasetRoles[data.id] || 'target';role.addEventListener('change',()=>{state.datasetRoles[data.id]=role.value;updateTestCases();});
       label.append(input,node('span',datasetName(data)+' · '+datasetDescription(data)+(state.recentDatasetIds?.has(data.id)?' · 本次接入':'')),role); $('dataset-selection').append(label);
   }
     if (!ready.length) $('dataset-selection').append(node('p','尚无可分析的数据，请先上传 Trace 或创建版本数据。'));
+    else if (!matching.length) $('dataset-selection').append(node('p','已加载的数据中没有匹配项。'));
   const pager=node('div',undefined,'row');
   const previous=button('上一页',()=>{state.datasetPage--;renderDatasets();});previous.disabled=!state.datasetPage;
   const next=button('下一页',async()=>{
     const nextPage=state.datasetPage+1;
-    if(nextPage*pageSize>=ready.length && state.datasetCursor) await loadDatasets(true);
-    state.datasetPage=nextPage;renderDatasets();
-  });next.disabled=(state.datasetPage+1)*pageSize>=ready.length && !state.datasetCursor;
-  pager.append(previous,node('span',`第 ${state.datasetPage+1} 页 · 已加载 ${ready.length} 份数据`),next);$('dataset-selection').append(pager);
+    if(nextPage*pageSize>=matching.length && state.datasetCursor) await loadDatasets(true);
+    if($('analysis-dataset-filter').value.trim().toLowerCase()!==filter) return;
+    if(nextPage*pageSize<state.datasets.filter(data=>datasetCanAnalyze(data) && matchesFilter(data)).length) state.datasetPage=nextPage;
+    renderDatasets();
+  });next.disabled=(state.datasetPage+1)*pageSize>=matching.length && !state.datasetCursor;
+  if(filter && (state.datasetPage+1)*pageSize>=matching.length && state.datasetCursor) next.textContent='加载更早的数据';
+  const count=filter?`匹配 ${matching.length} / 已加载 ${ready.length} 份`:`第 ${state.datasetPage+1} 页 · 已加载 ${ready.length} 份数据`;
+  pager.append(previous,node('span',hiddenSelected?`${count} · 筛选外仍选中 ${hiddenSelected} 份`:count),next);$('dataset-selection').append(pager);
   updateTestCases();
   updateProfiles();
 }
