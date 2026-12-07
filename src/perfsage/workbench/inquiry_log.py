@@ -40,6 +40,9 @@ def public_progress(raw):
 def investigation_progress(raw):
     """Read comparable progress counters from recognised CLI milestones."""
     line=raw.decode('utf-8','replace').strip()
+    note = re.match(r'^⋯ (探索|Investigate|Explore) · (?:第\s*(\d{1,4})\s*轮|Round\s+(\d{1,4})\b)', line)
+    if note:
+        return (('exploration round', int(note[2] or note[3])),)
     if line.startswith('⇢ '):
         round_no=re.search(r'第\s*(\d{1,4})\s*轮|\bRound\s+(\d{1,4})\b',line)
         if round_no:

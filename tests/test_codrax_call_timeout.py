@@ -143,3 +143,10 @@ def test_watchdog_recognises_trace_counters_and_semantic_milestone():
     assert project(heartbeat%30) is None
     marker=' · semantic model output received; generation continues'
     assert project((heartbeat%30)+marker)==project((heartbeat%60)+marker)
+
+
+def test_combined_explorer_line_advances_by_round_only():
+    from perfsage.workbench.inquiry_log import investigation_progress
+    for n in (1, 17):
+        line = f'  ⋯ 探索 · 第 {n} 轮 正在核对区间。  ⇢ 探索 · 第 {n} 轮 调用 2 个工具 trace_query x2'
+        assert investigation_progress(line.encode()) == (('exploration round', n),)
