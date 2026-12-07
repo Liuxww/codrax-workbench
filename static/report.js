@@ -172,12 +172,13 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       selected.end_ns===original.end_ns&&selected.start_ns>=original.start_ns;
     return same?null:selected;
   }
-  function investigationPairLabel(record,hasBaseline){
+  function investigationPairLabel(record,hasBaseline,uniformComparison=false){
     const target='目标 VSync '+(record.target_frame.vsync_id??'未记录');
     const selected=changedCodraxBaseline(record);
     const baselines=selected?[selected]:record.baseline_frames||[];
-    if(!baselines.length)return hasBaseline?target+'（基线帧未记录）':target;
     const ids=baselines.map(frame=>frame.vsync_id??'未记录').join('、');
+    if(uniformComparison)return target+' 对比基线 VSync '+(ids||'未记录');
+    if(!baselines.length)return hasBaseline?target+'（基线帧未记录）':target;
     if((record.codrax_frame_selection?.status??record.matching_review?.decision)==='reference_only')
       return target+' 对照基线 VSync '+ids+'（仅供参考）';
     return target+' 对比基线 VSync '+ids;
@@ -282,19 +283,19 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const generation=hostGeneration(status,hasAnswer,result.in_progress);
         const pairs=members.map(member=>{
           const target=member.target_frame;
-          const label=esc(investigationPairLabel(member,!single));
+          const label=esc(investigationPairLabel(member,!single,!single));
           const key=findReportFrame(target.report_frame_keys||[target.observation_id],'target',operation)?.frame_key;
           const link=key?`<button type="button" data-codrax-investigation-frame="${esc(key)}">查看${label}</button>`
             :`${label}（报告未保存目标帧卡）`;
           return {label,link};
         });
-        const label=pairs.map(pair=>pair.label).join(' / ');
-        const scope=revision&&['operation_reference','original_traces'].includes(result.context_basis)?' · 参考窗口':'';
+        const title=pairs.map(pair=>pair.label).join(' / ');
+        const statusLabel=esc(generation.label);
         const original=hasCodraxDocument(result)
           ?`<p data-codrax-report-index="${originalReports.push(result)-1}" role="status">正在加载原始报告…</p>`
           :result.answer_markdown?`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(codraxReportMarkdown(result.answer_markdown))}</pre>`:'';
         const frameLinks=pairs.map(pair=>`<li>${pair.link}</li>`);
-        return `<li><details><summary>${label} · ${esc(generation.label)}${scope}</summary><p>本区间关联帧</p><ul>${frameLinks.join('')}</ul>${original}</details></li>`;
+        return `<li><details><summary>${single?title+' · '+statusLabel:title}</summary>${single?'':`<p>${statusLabel}</p>`}<p>本区间关联帧</p><ul>${frameLinks.join('')}</ul>${original}</details></li>`;
       });
       const lockItems=renderOperationLockItems(evidence.codrax_lock_groups||[]);
       const deep=revision||investigation||links.length||lockItems
