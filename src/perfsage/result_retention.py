@@ -103,13 +103,11 @@ def _operation_summary_targets(root):
     for directory in directories:
         summaries=directory/'operation-summaries'
         if not summaries.is_dir() or summaries.resolve()!=summaries.absolute():continue
-        children=list(summaries.iterdir())
-        # Version-only retries read frozen request/evidence packets in both
-        # layouts. Normal operation resumes rebuild their input from analysis.
-        work=[child for child in children if not os.path.normcase(child.name).startswith(
-            ('version-investigation-','version-retry-'))]
-        if len(work)==len(children):yield summaries
-        else:yield from work
+        # _prepare rebuilds these spools from analysis. Published frame answers
+        # and reprojection reference files in the per-investigation directories.
+        for child in summaries.iterdir():
+            if child.is_file() and (child.name=='version-input.jsonl' or fnmatch(child.name,'input-*.jsonl')):
+                yield child
 
 
 def working_targets(root):

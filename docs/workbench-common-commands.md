@@ -161,7 +161,7 @@ partial、failed、cancelled、recovery_required、queued/running 均保留恢�
 
 独占清理回执位于运行目录 result-retention.json（removed_bytes、removed、status）；旧共享缓存脱离记录在服务审计 results.derived_work_detached。清理失败不改变结论或任务状态，不把部分完成升级为已完成。更新服务后也会检查既有已完成任务，无需重新分析。Linux 实际释放空间仍需在部署环境核对。
 
-已确认完成、报告和 `analysis.json` 已落盘且无待提交原生续查时，回收普通运行的 `completed-frames`（含旧版 SQLite 文件）及操作总结中间产物。鸿蒙、卓易通宿主与客体、安卓沿用相同门禁。版本总结重试包、待转交的用例帧库、冻结的 marker history、输入清单和运行身份记录继续保留。`case-inputs` 仍按运行归属回收，登记资产、原始输入和外部链接沿用现有保护。
+已确认完成、报告和 `analysis.json` 已落盘且无待提交原生续查时，回收普通运行的 `completed-frames`（含旧版 SQLite 文件）及 `operation-summaries` 顶层的 `input-*.jsonl`、`version-input.jsonl`。鸿蒙、卓易通宿主与客体、安卓沿用相同门禁。逐帧调查引用文件、版本总结重试包、待转交的用例帧库、冻结的 marker history、输入清单和运行身份记录继续保留。`case-inputs` 仍按运行归属回收，登记资产、原始输入和外部链接沿用现有保护。
 
 
 ### 上传途中连接中断

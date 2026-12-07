@@ -33,20 +33,30 @@ def _version_retry_fixture(tmp_path):
 
 def test_cleanup_preserves_frozen_version_retry_inputs(tmp_path):
     from perfsage.result_retention import clean_completed_run
+    from perfsage.vnext.result_store import write_result
     from perfsage.vnext.summary_publication import version_summary_retry_input
-    run,_,packet=_version_retry_fixture(tmp_path)
+    run,saved,packet=_version_retry_fixture(tmp_path)
     summaries=packet.parent
     work=summaries/'version-input.jsonl'
     work.write_bytes(b'duplicate')
     guest=run/'platforms'/'guest'/'operation-summaries';guest.mkdir(parents=True)
     (guest/'input-op.jsonl').write_bytes(b'intermediate')
+    frame_report=summaries/'operation-summary-op'/'frames'/'attempt-1'/'report.html'
+    frame_report.parent.mkdir(parents=True)
+    frame_report.write_bytes(b'published frame answer')
+    frame_json=frame_report.with_name('investigation.json')
+    frame_json.write_bytes(b'{}')
+    frame=saved['overview']['operation_comparison']['rows'][0]['agent_analysis']['frame_comparisons'][0]
+    frame.update(report={'html_path':str(frame_report)},investigation_json_path=str(frame_json))
+    write_result(run/'analysis.json',saved)
     proof=version_summary_retry_input(run)
     assert proof is not None
 
     receipt=clean_completed_run(run,'completed')
     assert set(receipt['removed'])=={'operation-summaries/version-input.jsonl',
-                                    'platforms/guest/operation-summaries'}
-    assert not work.exists() and not guest.exists()
+                                    'platforms/guest/operation-summaries/input-op.jsonl'}
+    assert not work.exists() and not (guest/'input-op.jsonl').exists()
+    assert frame_report.read_bytes()==b'published frame answer' and frame_json.read_bytes()==b'{}'
     assert version_summary_retry_input(run)==proof
 
 
