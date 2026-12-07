@@ -2596,16 +2596,21 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             bool windowed,local_copy;
             const char* label="native_source_load";
             std::chrono::steady_clock::time_point started=std::chrono::steady_clock::now();
-            ThreadWorkSnapshot before=thread_work_snapshot();
+            const bool diagnostics=performance_diagnostics_enabled();
+            ThreadWorkSnapshot before=diagnostics?thread_work_snapshot():ThreadWorkSnapshot{};
             ~LoadTiming() {
-                const auto after=thread_work_snapshot();
                 const auto wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
-                std::fprintf(stderr,"[%s] unit=%s source=%s workers=%llu windowed=%s local_copy=%s wall_ms=%.3f thread_cpu_ms=%.3f major_faults=%lld block_reads=%lld\n",
+                char thread_work[128]={};
+                if(diagnostics) {
+                    const auto after=thread_work_snapshot();
+                    std::snprintf(thread_work,sizeof(thread_work)," thread_cpu_ms=%.3f major_faults=%lld block_reads=%lld",
+                        after.cpu_ms<0||before.cpu_ms<0?-1:after.cpu_ms-before.cpu_ms,
+                        static_cast<long long>(after.major_faults<0||before.major_faults<0?-1:after.major_faults-before.major_faults),
+                        static_cast<long long>(after.block_reads<0||before.block_reads<0?-1:after.block_reads-before.block_reads));
+                }
+                std::fprintf(stderr,"[%s] unit=%s source=%s workers=%llu windowed=%s local_copy=%s wall_ms=%.3f%s\n",
                     label,control.execution_progress?control.execution_progress->unit():"null",descriptor.at("source_id").text().c_str(),
-                    static_cast<unsigned long long>(control.workers),windowed?"true":"false",local_copy?"true":"false",wall,
-                    after.cpu_ms<0||before.cpu_ms<0?-1:after.cpu_ms-before.cpu_ms,
-                    static_cast<long long>(after.major_faults<0||before.major_faults<0?-1:after.major_faults-before.major_faults),
-                    static_cast<long long>(after.block_reads<0||before.block_reads<0?-1:after.block_reads-before.block_reads));
+                    static_cast<unsigned long long>(control.workers),windowed?"true":"false",local_copy?"true":"false",wall,thread_work);
                 std::fflush(stderr);
             }
         };

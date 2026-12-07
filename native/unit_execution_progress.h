@@ -21,13 +21,14 @@ public:
         const char* kind="unknown";
         std::uint64_t finished=0,total=0;
         bool known=false;
+        Clock::time_point started{},last_emit{};
     };
 private:
     std::string unit_="null";
     const char* phase_="request_validation";
     Clock::time_point started_=Clock::now(),last_advance_=started_;
-    Clock::time_point last_emit_=started_;
-    ThreadWorkSnapshot work_started_=thread_work_snapshot();
+    const bool diagnostics_=performance_diagnostics_enabled();
+    ThreadWorkSnapshot work_started_=diagnostics_?thread_work_snapshot():ThreadWorkSnapshot{};
     std::chrono::milliseconds interval_;
     bool planning_=false;
     Items items_;
@@ -51,7 +52,6 @@ private:
         const auto now=Clock::now();
         const auto ms=std::chrono::duration<double,std::milli>(now-started_).count();
         const auto stalled=std::chrono::duration<double>(now-last_advance_).count();
-        const auto work=thread_work_snapshot();
         if(items_.known)
             std::fprintf(stderr,"[native_phase] unit=%s phase=%s status=%s elapsed_ms=%.3f phase_scope=unit phase_index=%u phase_total=%u step=%s finished=%llu total=%llu count_unit=%s progress_known=true last_advance_s=%.3f\n",
                 unit_.c_str(),phase_,status,ms,index(),planning_?4u:12u,items_.step,
@@ -59,10 +59,13 @@ private:
         else
             std::fprintf(stderr,"[native_phase] unit=%s phase=%s status=%s elapsed_ms=%.3f phase_scope=unit phase_index=%u phase_total=%u step=%s finished=unknown total=unknown progress_known=false last_advance_s=%.3f\n",
                 unit_.c_str(),phase_,status,ms,index(),planning_?4u:12u,items_.step,stalled);
-        std::fprintf(stderr,"[native_thread_work] unit=%s phase=%s status=%s wall_ms=%.3f calling_thread_cpu_ms=%.3f major_faults=%lld block_reads=%lld scope=calling_thread\n",
-            unit_.c_str(),phase_,status,ms,work.cpu_ms<0||work_started_.cpu_ms<0?-1:work.cpu_ms-work_started_.cpu_ms,
-            static_cast<long long>(work.major_faults<0||work_started_.major_faults<0?-1:work.major_faults-work_started_.major_faults),
-            static_cast<long long>(work.block_reads<0||work_started_.block_reads<0?-1:work.block_reads-work_started_.block_reads));
+        if(diagnostics_) {
+            const auto work=thread_work_snapshot();
+            std::fprintf(stderr,"[native_thread_work] unit=%s phase=%s status=%s wall_ms=%.3f calling_thread_cpu_ms=%.3f major_faults=%lld block_reads=%lld scope=calling_thread\n",
+                unit_.c_str(),phase_,status,ms,work.cpu_ms<0||work_started_.cpu_ms<0?-1:work.cpu_ms-work_started_.cpu_ms,
+                static_cast<long long>(work.major_faults<0||work_started_.major_faults<0?-1:work.major_faults-work_started_.major_faults),
+                static_cast<long long>(work.block_reads<0||work_started_.block_reads<0?-1:work.block_reads-work_started_.block_reads));
+        }
         std::fflush(stderr);
     }
 public:
@@ -73,20 +76,31 @@ public:
     void context(std::string unit,bool planning=false) {unit_=std::move(unit);planning_=planning;emit("started");}
     void enter(const char* phase) {
         emit("completed");phase_=phase;items_=Items{};
-        started_=last_advance_=Clock::now();work_started_=thread_work_snapshot();emit("started");
+        started_=last_advance_=Clock::now();
+        if(diagnostics_)work_started_=thread_work_snapshot();
+        emit("started");
     }
     Items items(Items next) {
-        const auto previous=items_;items_=next;last_advance_=Clock::now();emit("running");return previous;
+        const auto previous=items_;
+        next.started=next.last_emit=last_advance_=Clock::now();
+        items_=next;
+        if(diagnostics_)emit("running");
+        return previous;
     }
     void advance(std::uint64_t finished) {
         if(finished==items_.finished)return;
         last_advance_=Clock::now();
         items_.finished=finished;
-        if(last_advance_-last_emit_>=interval_) {emit("running");last_emit_=last_advance_;}
+        if(last_advance_-items_.last_emit>=interval_) {
+            emit("running");items_.last_emit=last_advance_;
+        }
     }
     void restore(Items previous,bool failed) {
         // A counted step is distinct from completion of its containing phase.
-        emit(failed?"step_failed":"step_completed");items_=previous;last_advance_=Clock::now();
+        const auto now=Clock::now();
+        if(failed||diagnostics_||now-items_.started>=interval_)
+            emit(failed?"step_failed":"step_completed");
+        items_=previous;last_advance_=now;
     }
     ~ExecutionProgress() {
         emit(std::uncaught_exceptions()>exceptions_?"failed":"completed");

@@ -1,5 +1,7 @@
 """Exercise stage observations through the actual native ABI."""
 from contextlib import nullcontext
+import os
+from pathlib import Path
 import subprocess
 import sys
 import pytest
@@ -8,7 +10,8 @@ from perfsage.vnext.native_checkpoints import _save_outcome
 from test_native_unit_error_context import request
 
 
-def test_execute_reduce_and_free_emit_memory_stages(tmp_path, capfd):
+def test_execute_reduce_and_free_emit_memory_stages(tmp_path, capfd, caplog, monkeypatch):
+    monkeypatch.setenv('PERFSAGE_PERFORMANCE_DIAGNOSTICS', '1')
     data = request(tmp_path)
     outcome = native_unit.execute(data)
     reference = _save_outcome(tmp_path / 'receipts', data, outcome, nullcontext, lambda: False)
@@ -24,18 +27,40 @@ def test_execute_reduce_and_free_emit_memory_stages(tmp_path, capfd):
         assert 'stage=' + stage in logs
     assert 'scope=process' in logs
     assert 'rss_bytes=' in logs
+    assert '[native_thread_work]' in logs
+    assert 'thread_cpu_ms=' in logs
+    assert 'memory_stage operation=' in caplog.text
     assert 'memory' not in outcome['diagnostics']
 
 
-def test_rejected_request_still_reports_scope_exit(tmp_path, capfd):
+def test_rejected_request_still_reports_scope_exit(tmp_path, capfd, monkeypatch):
+    monkeypatch.setenv('PERFSAGE_PERFORMANCE_DIAGNOSTICS', '1')
     data = request(tmp_path)
-    data['manifest']['config']['jank_detection'] = 7
-    with pytest.raises(native_unit.NativeUnitRejected, match='stage=plan_scopes'):
+    data['analysis_unit_identity'] = ''
+    with pytest.raises(native_unit.NativeUnitRejected, match='stage=configuration: invalid analysis_unit_identity'):
         native_unit.execute(data)
     logs = capfd.readouterr().err
     assert 'stage=locals_released' in logs
     assert 'stage=request_and_locals_released' in logs
     assert 'stage=buffer_released' in logs
+
+
+def test_default_logs_keep_wall_time_and_failure_without_performance_samples(tmp_path, capfd, caplog, monkeypatch):
+    monkeypatch.delenv('PERFSAGE_PERFORMANCE_DIAGNOSTICS', raising=False)
+    data = request(tmp_path)
+    native_unit.execute(data)
+    data['analysis_unit_identity'] = ''
+    with pytest.raises(native_unit.NativeUnitRejected, match='stage=configuration: invalid analysis_unit_identity'):
+        native_unit.execute(data)
+
+    logs = capfd.readouterr().err
+    assert 'phase=load_sources status=completed elapsed_ms=' in logs
+    assert '[native_source_load]' in logs and 'wall_ms=' in logs
+    assert 'phase=configuration status=failed' in logs
+    assert '[native_memory]' not in logs
+    assert '[native_thread_work]' not in logs
+    assert 'thread_cpu_ms=' not in logs
+    assert 'memory_stage operation=' not in caplog.text
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows standard handle lifetime')
@@ -64,12 +89,12 @@ try:
     first.flush(); first.seek(0); saved = first.read()
     assert b'[native_memory]' in saved and b'[native_phase]' in saved
     os.dup2(second.fileno(), 2)
-    data['manifest']['config']['jank_detection'] = 7
+    data['analysis_unit_identity'] = ''
     def reject():
         try:
             native_unit.execute(data)
         except native_unit.NativeUnitRejected as error:
-            assert 'stage=plan_scopes' in str(error), str(error)
+            assert 'stage=configuration: invalid analysis_unit_identity' in str(error), str(error)
         else:
             raise AssertionError('invalid configuration was accepted')
     reject()
@@ -91,7 +116,9 @@ finally:
     first.close(); second.close()
 '''
     completed = subprocess.run([sys.executable, '-B', '-c', script, str(tmp_path)],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True,
+                               cwd=Path(__file__).parent,
+                               env=dict(os.environ, PERFSAGE_PERFORMANCE_DIAGNOSTICS='1'))
     assert completed.returncode == 0, completed.stderr
 
 

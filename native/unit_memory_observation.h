@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -19,6 +20,16 @@
 #endif
 
 namespace perfsage::unit {
+inline bool performance_diagnostics_enabled() noexcept {
+#ifdef _WIN32
+    char value[2];
+    return GetEnvironmentVariableA("PERFSAGE_PERFORMANCE_DIAGNOSTICS",value,sizeof(value))==1&&value[0]=='1';
+#else
+    const auto* value=std::getenv("PERFSAGE_PERFORMANCE_DIAGNOSTICS");
+    return value&&value[0]=='1'&&value[1]=='\0';
+#endif
+}
+
 struct ThreadWorkSnapshot {
     double cpu_ms=-1;
     std::int64_t major_faults=-1,block_reads=-1;
@@ -70,7 +81,8 @@ inline ProcessMemorySnapshot process_memory_snapshot() noexcept {
     return out;
 }
 class MemoryObservation {
-    std::uint64_t id_;
+    const bool enabled_=performance_diagnostics_enabled();
+    std::uint64_t id_=0;
     const char* operation_;
     const char* released_;
     std::string context_="null";
@@ -80,14 +92,17 @@ class MemoryObservation {
 public:
     explicit MemoryObservation(const char* operation,const char* released="locals_released") noexcept
         :operation_(operation),released_(released) {
+        if(!enabled_)return;
         static std::atomic<std::uint64_t> sequence{0};
         id_=++sequence;previous_=process_memory_snapshot();mark("begin");
     }
     ~MemoryObservation(){mark(released_);}
     template<class Identity> void context(const Identity& identity) noexcept {
+        if(!enabled_)return;
         try { context_=identity.json(); } catch(...) {}
     }
     void mark(const char* stage) noexcept {
+        if(!enabled_)return;
         const auto now=process_memory_snapshot();
         const auto delta=now.rss<0||previous_.rss<0?std::int64_t(0):now.rss-previous_.rss;
         const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started_).count();

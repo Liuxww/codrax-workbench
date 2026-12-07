@@ -8,6 +8,7 @@ LOG = logging.getLogger('perfsage.memory')
 
 class MemoryObservation:
     def __init__(self, operation, unit=None, *, full=True):
+        self.enabled = os.environ.get('PERFSAGE_PERFORMANCE_DIAGNOSTICS') == '1'
         self.operation = operation
         self.unit = unit
         self.started = perf_counter()
@@ -15,6 +16,8 @@ class MemoryObservation:
         self.full = full
 
     def mark(self, stage):
+        if not self.enabled:
+            return
         # Observability must not turn an otherwise valid analysis into a failure.
         try:
             import psutil
