@@ -24,6 +24,21 @@ def test_dependency_metadata_supports_binary_extras_in_multiline_arrays(tmp_path
     assert requirements(tmp_path)==['jsonschema>=4','psycopg[binary]>=3.1,<4','psycopg2-binary>=2.9,<3']
 
 
+def test_default_deployment_installs_summary_dependencies_without_mcp(tmp_path):
+    from packaging.requirements import Requirement
+    from render import deployment_config
+    from source_runtime import requirements
+
+    project=Path(__file__).resolve().parents[1]
+    deployment=tmp_path/'deployment.json'
+    deployment.write_text(json.dumps(deployment_config('10.0.0.1',80)),encoding='utf8')
+    selected={requirement.name:requirement for requirement in map(Requirement,requirements(project,deployment=deployment))}
+    for name in ('langchain','langchain-openai'):
+        assert selected[name].marker.evaluate({'python_version':'3.10'})
+        assert not selected[name].marker.evaluate({'python_version':'3.8'})
+    assert {'langchain-mcp-adapters','mcp'}.isdisjoint(selected)
+
+
 def test_build_environment_removes_old_python_and_pip_destinations(tmp_path):
     project,_,_,_=installation(tmp_path)
     old=dict(PYTHONHOME='/old/python',PYTHONUSERBASE='/old/user',PYTHONPYCACHEPREFIX='/old/cache',
@@ -190,13 +205,17 @@ def test_configuration_validation_failure_precedes_service_stop(tmp_path):
     assert ['systemctl','stop','perfsage'] not in calls
 
 
-@pytest.mark.parametrize('version',[3,4,5])
+@pytest.mark.parametrize('version',[3,4,5,9])
 def test_preserved_legacy_backup_can_be_restored(tmp_path,version):
     import sqlite3
     from perfsage.workbench.storage import Store,SCHEMA_VERSION
     from perfsage.workbench.operations import backup,restore
     store=Store(tmp_path/'service').initialize()
-    with sqlite3.connect(store.path) as db:db.execute('PRAGMA user_version='+str(version))
+    with sqlite3.connect(store.path) as db:
+        if version<9:db.execute('DROP TABLE dataset_manifest_summaries')
+        db.execute('DROP TABLE personal_skills')
+        db.execute('DROP TABLE inquiry_methods')
+        db.execute('PRAGMA user_version='+str(version))
     archive=tmp_path/'before.zip';backup(store,archive)
     clone=tmp_path/'restored';restore(archive,clone)
     with sqlite3.connect(clone/'service.sqlite') as db:
@@ -293,7 +312,7 @@ def test_migration_drift_preserves_operator_changes_and_does_not_start_candidate
     assert ('operator migration edit' in unit.read_text()) if changed=='unit' else ('operator' in config.read_text())
 
 
-@pytest.mark.parametrize('version',[0,9])
+@pytest.mark.parametrize('version',[0,999])
 def test_backup_restore_still_rejects_unknown_schema(tmp_path,version):
     import sqlite3
     from perfsage.workbench.storage import Store

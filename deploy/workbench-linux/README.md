@@ -239,7 +239,7 @@ worker 后新执行的总结才会打印；历史失败的回答无法补回。�
 
 ## 日常管理
 
-对话框提供平台助手与追问模式；追问依赖随已启用的 agent 配置安装，不再部署聊天平台或 MongoDB。
+操作与版本总结共用的模型客户端随工作台安装。MCP 依赖随已启用的 agent 配置安装。
 
 曾安装试验版 LibreChat 的服务器，应停用其专用 `perfsage-librechat`、`perfsage-chat-mongo`
 服务，并移除原安装器标记的 `perfsage.service.d/20-librechat.conf` 启动关联后执行
