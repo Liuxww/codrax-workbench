@@ -2090,9 +2090,17 @@ function renderConversationList() {
   $('assistant-conversations').replaceChildren();
   for(const item of items) {
     const row=node('div',undefined,'conversation-row'),control=button((item.pinned?'★ ':'')+item.title,()=>openSavedConversation(item.id));control.setAttribute('aria-current',String(item.id===state.assistantConversation));
-    const menu=node('details'),summary=node('summary','⋯');summary.setAttribute('aria-label',item.title+'的会话操作');menu.append(summary);
+    const menu=node('details'),summary=node('summary','⋯'),actions=node('div',undefined,'conversation-actions');
+    menu.setAttribute('name','workbench-conversation-menu');summary.setAttribute('aria-label',item.title+'的会话操作');menu.append(summary,actions);
+    menu.addEventListener('toggle',()=>{
+      if(!menu.open) return;
+      const anchor=summary.getBoundingClientRect();
+      const account=$('account').getBoundingClientRect();
+      const bottom=account.height && account.top>=anchor.bottom ? account.top : window.innerHeight;
+      menu.dataset.placement=bottom-anchor.bottom < actions.offsetHeight+4 ? 'above' : 'below';
+    });
     const change=async changes=>{if(item.busy) throw new Error('请等待当前回复完成。');await openSavedConversation(item.id);saveAssistantConversation(false);clearTimeout(item.saveTimer);await persistConversation(item);const result=await request('/conversations/'+encodeURIComponent(item.id),{method:'PATCH',body:{revision:item.revision,...changes}});Object.assign(item,changes,{revision:result.revision});renderConversationList();};
-    menu.append(button(item.pinned?'取消置顶':'置顶',()=>change({pinned:!item.pinned})),button('重命名',async()=>{await openSavedConversation(item.id);const title=window.prompt('会话名称',item.title);if(!title?.trim()) return;item.title=title.trim().slice(0,128);await persistConversation(item);renderConversationList();}),button(item.archived?'取消归档':'归档',()=>change({archived:!item.archived})),button('删除对话',async()=>{if(item.busy) throw new Error('请等待当前回复完成。');if(!window.confirm('仅删除对话记录，不删除报告或停止任务。继续？')) return;await openSavedConversation(item.id);clearTimeout(item.saveTimer);await persistConversation(item);await request('/conversations/'+encodeURIComponent(item.id),{method:'DELETE',body:{revision:item.revision}});assistantConversations.splice(assistantConversations.indexOf(item),1);state.assistantConversation=null;$('assistant-messages').replaceChildren();renderConversationList();}));row.append(control,menu);$('assistant-conversations').append(row);
+    actions.append(button(item.pinned?'取消置顶':'置顶',()=>change({pinned:!item.pinned})),button('重命名',async()=>{await openSavedConversation(item.id);const title=window.prompt('会话名称',item.title);if(!title?.trim()) return;item.title=title.trim().slice(0,128);await persistConversation(item);renderConversationList();}),button(item.archived?'取消归档':'归档',()=>change({archived:!item.archived})),button('删除对话',async()=>{if(item.busy) throw new Error('请等待当前回复完成。');if(!window.confirm('仅删除对话记录，不删除报告或停止任务。继续？')) return;await openSavedConversation(item.id);clearTimeout(item.saveTimer);await persistConversation(item);await request('/conversations/'+encodeURIComponent(item.id),{method:'DELETE',body:{revision:item.revision}});assistantConversations.splice(assistantConversations.indexOf(item),1);state.assistantConversation=null;$('assistant-messages').replaceChildren();renderConversationList();}));row.append(control,menu);$('assistant-conversations').append(row);
   }
 }
 function updateAssistantComposer() {
