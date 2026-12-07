@@ -3,6 +3,7 @@ import asyncio
 from html import escape, unescape
 import logging
 import re
+from urllib.parse import urlsplit
 
 from perfsage import native_unit
 
@@ -161,7 +162,7 @@ def _titles(topic, facts):
     return titles
 
 
-def _paragraphs(entries, paragraphs):
+def _paragraphs(entries, paragraphs, topic_aliases=None):
     facts={ref:fact for ref,(_,fact) in entries.items()}
     groups=_group_facts(facts)
     remaining=set(groups)
@@ -171,7 +172,11 @@ def _paragraphs(entries, paragraphs):
         if not isinstance(paragraph,dict) or set(paragraph)!={'topic','title','text'}:
             raise InvalidComposition('paragraph_fields')
         topic,title,text=(paragraph[key] for key in ('topic','title','text'))
-        if not all(isinstance(value,str) for value in (topic,title,text)) or topic not in remaining:
+        if not all(isinstance(value,str) for value in (topic,title,text)):
+            raise InvalidComposition('paragraph_fields')
+        if topic_aliases:
+            topic = topic_aliases.get(topic, topic)
+        if topic not in remaining:
             raise InvalidComposition('unknown_or_duplicate_topic')
         expected=groups[topic]
         if title not in _titles(topic,expected):
@@ -202,7 +207,7 @@ def _paragraphs(entries, paragraphs):
     return [(location,html) for _,location,html in sorted(result,key=lambda item:item[0])]
 
 
-def _apply(html, sections, units, answer):
+def _apply(html, sections, units, answer, topic_aliases=None):
     if not isinstance(answer, dict) or set(answer) != {'sections'} or not isinstance(answer['sections'], list):
         raise InvalidComposition('response_fields')
     remaining = set(units)
@@ -214,7 +219,7 @@ def _apply(html, sections, units, answer):
         if not isinstance(section, str) or section not in remaining:
             raise InvalidComposition('unknown_or_duplicate_section')
         remaining.remove(section)
-        for location,paragraph in _paragraphs(units[section],edit['paragraphs']):
+        for location,paragraph in _paragraphs(units[section],edit['paragraphs'],(topic_aliases or {}).get(section)):
             prose[location].append(paragraph)
     if remaining:
         raise InvalidComposition('missing_section')
@@ -246,17 +251,24 @@ def edit(settings, html, check, *, guide='', prompt_prefix='', operation_compari
         receipt = dict(input_fact_count=0) if operation_comparison else {}
         return html, dict(receipt,status='deterministic')
     units=_units(sections)
+    # The public endpoint composes references. The original investigation prose
+    # is inserted by _paragraphs locally, after the response has been checked.
+    public_deepseek = bool(settings and any(
+        urlsplit(endpoint.get('url', '')).hostname == 'api.deepseek.com'
+        for endpoint in settings.get('endpoints', ())
+    ))
     payload = {'sections': [], 'bridges': _BRIDGES}
     for name,entries in units.items():
         items=[]
         for key,(scope,fact) in entries.items():
             kind,frames,delta,body=fact.groups()
-            item=dict(id=key,kind=kind,points=[point for point in _POINTS if point in body],
-                      priority=_priority(scope,kind),scope=scope,
+            item=dict(id=key,priority=_priority(scope,kind),scope=scope,
                       frames=int(frames) if frames else None,
                       duration_delta_ns=int(delta) if delta else None)
-            if kind.startswith('codrax-investigation-conclusion-'):
-                item['observation']=unescape(fact_content(body))
+            if not public_deepseek:
+                item.update(kind=kind, points=[point for point in _POINTS if point in body])
+                if kind.startswith('codrax-investigation-conclusion-'):
+                    item['observation']=unescape(fact_content(body))
             if operation_comparison:
                 if kind=='operation-coverage':
                     item['evidence_grade']='coverage_limit'
@@ -284,15 +296,26 @@ def edit(settings, html, check, *, guide='', prompt_prefix='', operation_compari
     from .summary_agent import request_report_json
     from .summary_llm import InvalidSummaryResponse
 
+    # Measured topics can carry a caller-supplied name. Keep that lookup local.
+    topic_aliases = {}
+    if public_deepseek:
+        for section in payload['sections']:
+            for index, item in enumerate(section['topics'], 1):
+                original = item['topic']
+                if original not in _TOPICS:
+                    alias = f'topic{index}'
+                    topic_aliases.setdefault(section['section'], {})[alias] = original
+                    item['topic'] = alias
+
     def validate(answer):
         try:
-            return _apply(html,sections,units,answer),answer
+            return _apply(html,sections,units,answer,topic_aliases),answer
         except InvalidComposition as error:
             payload['validation_error']=str(error)
             raise
 
     try:
-        prompt = '\n\n'.join(part for part in (prompt_prefix, _PROMPT, guide) if part)
+        prompt = _PROMPT if public_deepseek else '\n\n'.join(part for part in (prompt_prefix, _PROMPT, guide) if part)
         result=asyncio.run(request_report_json(settings,prompt,payload,check,max_tokens=3200,temperature=0,
                                              validate=validate))
         if result is not None:

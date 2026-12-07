@@ -652,7 +652,7 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
             if unsupported:
                 raise WorkbenchError('codrax_inquiry_unsupported', 503,
                     message='该 codrax agent 配置要求已保存帧参数，无法执行通用性能调查；请使用支持 request_prompt 和 trace_path 的配置。')
-            if (prepared['source'].get('format') or detect(trace_path)) != 'text_ftrace':
+            if frame or (prepared['source'].get('format') or detect(trace_path)) != 'text_ftrace':
                 trace_path = directory / 'investigation-context.ftrace'
                 export_started = time.monotonic()
                 exported = await _export_trace(prepared, trace_path, deadline, check_session, cancelled)
@@ -748,7 +748,8 @@ def _inquiry_result(prepared, answer, method_id, *, native_lock=False):
 
 
 async def response(store, authorize, check_session, value, stream, dispatch, *, decision=None, selected_frame=None,
-                   method=None, method_id=None, events_only=False, replay=None):
+                   method=None, method_id=None, events_only=False, replay=None, investigation_question=None,
+                   trace_anchor=None):
     """Return None only for an unconfigured legacy entry; execution never falls back."""
     from .dialogue_disclosure import public_answer, public_history
     message, history = value['message'], value.get('history', [])
@@ -767,7 +768,7 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
             raise WorkbenchError('invalid_agent_query', 400, message=str(error)) from error
         selection = await run_in_threadpool(performance_inquiry.select_inputs, store, authorize, dict(value,message=focus))
         if 'clarification' in selection:
-            return _reply(selection['clarification'], stream)
+            return _reply(selection['clarification'], stream, events_only)
         job = selection['job']
         configuration_job = selection['configuration_job']
     else:
@@ -781,7 +782,7 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
             selection = select_report(without_vsync_ids(focus), context)
         if selection['status'] != 'selected':
             if value.get('selected_job_id') or re.search(r'job-[a-f0-9]{32}|codrax\s+agent', message, re.I):
-                return _reply(selection['message'], stream)
+                return _reply(selection['message'], stream, events_only)
             return None
         with store.db() as db:
             row = db.execute('SELECT * FROM jobs WHERE id=?', (selection['job_id'],)).fetchone()
@@ -812,7 +813,7 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
     released = False
     def release():
         nonlocal released
-        if not released:
+        if turn is not None and not released:
             released = True
             dispatch.release(turn)
     async def events():
@@ -837,6 +838,9 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
                     if not done:
                         yield dict(type='status', phase='locating_data', message='正在等待或核验已有报告和Trace，可停止本轮等待…')
                 prepared = await preparation
+                if trace_anchor and 'investigation_scope' in prepared:
+                    prepared['frame'] = trace_anchor
+                    prepared['investigation_scope']['thread_id'] = trace_anchor['thread_id']
             except asyncio.TimeoutError as error:
                 raise WorkbenchError('codrax_timeout', 504, message='已有报告或 Trace 授权准备超时，未启动 codrax 调查。') from error
             finally:
@@ -968,7 +972,13 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
                 yield dict(type='status', phase='allocated', endpoint=endpoint['id'],
                            message='已分配调查实例 ' + endpoint['id'])
                 yield dict(type='status', phase='investigating', message='正在准备限定裁片并核验种子帧…' if replay else '正在将应用性能问题及指定范围交给 codrax agent…' if generic else '正在导出单帧上下文并交接给 codrax agent…')
-                worker = asyncio.create_task(_execute(endpoint, None, prepared, message,
+                task_message = message
+                if investigation_question:
+                    task_message += '\n本步补查（沿用原问题全部范围和限制）：' + investigation_question
+                    if prepared.get('selection') and prepared['selection']['question']!=investigation_question:
+                        prepared = dict(prepared, selection=dict(prepared['selection'],
+                            question=prepared['selection']['question']+'\n'+investigation_question))
+                worker = asyncio.create_task(_execute(endpoint, None, prepared, task_message,
                     public_history(history), Path(temporary), check_session, cancelled,
                     capacity_root=store.root / 'codrax-capacity', slot_owned=True))
                 try:

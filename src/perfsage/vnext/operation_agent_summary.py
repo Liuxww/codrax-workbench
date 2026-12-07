@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import tempfile
+from time import monotonic
 
 from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
@@ -250,6 +251,8 @@ def _analysis(report,directory):
     value=dict(status='succeeded',title='操作丢帧总结' if (report.get('display_answer') or {}).get('has_baseline') is False else '操作劣化对比',conclusion=text,html=html,issues=(report.get('display_answer') or answer or {}).get('issues') or [])
     if framewise:
         value.update(summary_architecture=report['summary_architecture'],frame_comparisons=report.get('frame_comparisons') or [])
+        if planning := report.get('operation_planning'):
+            value['operation_planning']=planning
         value['comparison_coverage']=report.get('comparison_coverage') or {}
         value['retained_statistics']=report.get('retained_statistics') or []
         value['operation_observations']=report.get('operation_observations') or {}
@@ -287,7 +290,7 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
     if operation_investigation:
         strategy['operation_evidence']=OPERATION_EVIDENCE_VERSION
     if focused:
-        strategy['focused_investigation']='operation-focus/4'
+        strategy['focused_investigation']='operation-focus/5'
     if framewise and flow is not None:
         strategy['execution_flow']=dict(basis=flow.get('basis','operation_events/1'),windows=flow['windows'])
         reference_windows=[(item['execution_id'],item.get('occurrence'),item['reference_windows'])
@@ -444,6 +447,8 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
         LOG.warning('operation summary failed: %s',exc)
     with context.publication_guard():
         check();atomic_json(marker,dict(identity=identity,report=report,analysis=analysis,error=error),ensure_ascii=False,allow_nan=False)
+        if (analysis.get('operation_planning') or {}).get('decisions'):
+            (directory/'planning-progress.json').unlink(missing_ok=True)
     return analysis
 
 
@@ -1182,6 +1187,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         check()
         base=snapshot
 
+    configuration=context.manifest['config']
     if staged_comparison:
         from .operation_execution_flow import has_reference_windows, operation_trace_comparable
 
@@ -1192,6 +1198,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                         for row in base['overview']['operation_comparison']['rows']}
         admitted=[]
         for operation in selected:
+            if operation['operation_id'] in configuration.get('operation_focus_ids',()):
+                operation=dict(operation,planning_basis='user_focus')
             row=operation_rows[operation['operation_id']]
             evidence=row.get('operation_evidence') or {}
             flow=evidence.get('execution_flow')
@@ -1286,7 +1294,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                     row=compose_operation_summary(row, config, check, has_baseline=True, investigation=analysis,
                                                   source_inputs=source_inputs)
                     revision=(row.get('operation_evidence') or {}).get('operation_summary') or {}
-                    if revision.get('last_attempt',{}).get('investigation',{}).get('with_structured_evidence'):
+                    if (revision.get('last_attempt',{}).get('investigation',{}).get('with_structured_evidence') or
+                            (revision.get('phase')=='revised' and (analysis.get('operation_planning') or {}).get('checks'))):
                         has_structured_evidence=True
                     if ranked:=rank_investigations(analysis.get('frame_comparisons') or (),compare=True):
                         row=dict(row,operation_evidence=dict(row['operation_evidence'],codrax_ranked_comparisons=ranked))

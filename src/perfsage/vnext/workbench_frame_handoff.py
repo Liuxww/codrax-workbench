@@ -88,7 +88,8 @@ def index_business_steps(flow):
                 # The same physical event can occur in two overlapping capture queries.
                 location = tuple((p.get('thread_id'), p.get('line')) for p in evidence)
                 witness = next((p for p in evidence if p.get('thread_id') == tid
-                                and p.get('timestamp_ns') == stamp and p.get('line', 0) > 0), None)
+                                and p.get('timestamp_ns') == stamp and type(p.get('end_ns')) is int
+                                and p.get('line', 0) > 0), None)
                 actions[role, key, sid, stamp, location] = (tid, witness)
         counts = Counter((role, key) for role, key, _, _, _ in actions)
         for (role, key, sid, stamp, _), (tid, witness) in actions.items():

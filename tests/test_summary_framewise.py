@@ -493,6 +493,17 @@ def test_missing_execution_is_test_coverage_not_regression(tmp_path):
     assert '1 次共有执行缺少本操作的帧对照证据' in markdown
 
 
+def test_investigation_receipt_binds_only_its_targets_saved_root_groups(tmp_path):
+    _,_,owner=plan(tmp_path)
+    first,second=owner.targets[:2]
+    for identity,function in ((first,'layout'),(second,'draw')):
+        owner.rows[identity]['conclusions']=[dict(root_cause_id='function_load',root_cause=function,function=function)]
+    statistics=module.render_operation_statistics(owner)['retained_statistics']
+    refs={row['title']:row['root_group_ref'] for row in statistics}
+    assert owner.record(first,'succeeded')['preanalysis_root_groups']==[refs['layout']]
+    assert owner.record(second,'succeeded')['preanalysis_root_groups']==[refs['draw']]
+
+
 def test_execution_coverage_uses_saved_id_without_a_display_label(tmp_path):
     _,_,owner=plan(tmp_path,baseline=True)
     owner.sources['s']['test_case_execution_id']='546e1995afc9'

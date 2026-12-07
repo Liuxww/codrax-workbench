@@ -1,5 +1,6 @@
 """Single-record reads of the operation evidence already produced by stages 1–5."""
 import json
+from collections import Counter
 
 
 def evidence_tools(row, investigation, investigated_facts, facts, check, source_inputs=None):
@@ -31,7 +32,7 @@ def evidence_tools(row, investigation, investigated_facts, facts, check, source_
         if key not in delivered:
             reference=f'T{len(delivered)+1}'
             delivered[key]=reference
-            claims=('measurement','mechanism','frame_cause','behavior','investigation_observation')
+            claims=('measurement','mechanism','frame_cause','behavior')
             facts[reference]=dict(fact,allowed_claims=[claim for claim in claims if _claim_supported(claim,fact)])
         reference=delivered[key]
         return {'status':'available','reference':reference,'evidence':facts[reference]}
@@ -140,3 +141,17 @@ def evidence_tools(row, investigation, investigated_facts, facts, check, source_
         resource_stages=[dict(execution_id=str(stage['execution_id']),stage_index=stage['index'],
                               dimensions=list(stage.get('families') or ())) for stage in resources[:12]])
     return tools,inventory
+
+
+def behavior_measurements(batch):
+    """Expose native categories and collection coverage without Trace labels or timestamps."""
+    events = batch.get("events")
+    if not isinstance(events, list):
+        return {"available": False}
+    counts = Counter((event["layer"], event["category"]) for event in events)
+    return dict(available=True, event_count=len(events),
+        sequence=[{key:row[key] for key in ('layer','from','to','elapsed_ns','first_event','second_event')}
+                  for row in batch.get('behavior_sequence',())], observations=[
+        dict(layer=row["layer"], category=row["category"], coverage=row["status"],
+             count=counts[row["layer"], row["category"]])
+        for row in batch.get("coverage", ())])

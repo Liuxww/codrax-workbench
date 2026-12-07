@@ -146,13 +146,15 @@ def _resume_windows_process(pid):
 
 
 class ProcessTree:
-    def __init__(self,command,*,log_path,memory_bytes=0,process_limit=0,cwd=None):
+    def __init__(self,command,*,log_path=None,memory_bytes=0,process_limit=0,cwd=None,env=None):
         self.stop_lock=RLock();self.closed=False;self.members={};self.exit_confirmed=False
         self.memory_budget_bytes=memory_bytes
-        self.log=Path(log_path).open('ab');self.job=None;self.peak_rss=0;self.peak_uss=0;self.started=time.monotonic()
+        self.log=Path(log_path).open('ab') if log_path is not None else None
+        self.job=None;self.peak_rss=0;self.peak_uss=0;self.started=time.monotonic()
         try:
             if os.name=='nt':self.job=WindowsJob(process_limit)
-            self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=self.log,stderr=self.log,cwd=cwd,
+            self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=self.log or subprocess.PIPE,
+                stderr=self.log or subprocess.PIPE,cwd=cwd,**({'env':env} if env is not None else {}),
                 start_new_session=os.name!='nt',creationflags=(subprocess.CREATE_NO_WINDOW|0x4) if os.name=='nt' else 0)
             self.identity=process_identity(self.process.pid)
             if os.name=='nt':

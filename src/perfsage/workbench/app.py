@@ -486,10 +486,22 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         actor=user(request,True)
         value=getattr(request.state,'unified_value',None)
         if value is None:
-            value=await body(request,('message','history','profile_id','selected_job_id','attachment_ids','inquiry_context','skill','has_analysis_draft'),('message',))
+            value=await body(request,('message','history','profile_id','selected_job_id','attachment_ids','inquiry_context','skill','has_analysis_draft','continue_preanalysis'),('message',))
         if not isinstance(value.get('has_analysis_draft',False),bool):
             raise WorkbenchError('invalid_assistant_context')
         message,history=agent_runtime.validate_message(value)
+        if value.get('continue_preanalysis') is True:
+            job_id=value.get('selected_job_id')
+            if not isinstance(job_id,str) or not re.fullmatch(r'job-[a-f0-9]{32}',job_id) or value.get('attachment_ids'):
+                raise WorkbenchError('invalid_assistant_context')
+            _,job=resource(request,'jobs',job_id,'report.read')
+            if job['status'] not in ('completed','partial'):
+                raise WorkbenchError('codrax_task_not_ready',409)
+            from .chat_intent import Decision
+            paired=len(json.loads(job['request']).get('dataset_ids',[]))>1
+            request.state.chat_intent=Decision('report' if paired else 'performance',message,job_id)
+            request.state.agent_value=dict(message=message,history=history,mode='inquiry',selected_job_id=job_id)
+            return await agent_chat_reply(request,stream=stream)
         attachments=value.get('attachment_ids',[])
         if (not isinstance(attachments,list) or len(attachments)>10 or
                 any(not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',identity) for identity in attachments)):
@@ -513,12 +525,73 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             return await inquiry_response(store,authorize,session,dict(value,message=focus,selected_job_id=job_id),
                                           stream,codrax_dispatch,replay=replay)
         from .assistant_actions import resource_context
+        from .assistant_intents import personal_trace_intent,requested_analysis_kind
+        skill=personal_skills.resolve(actor['id'],value['skill']) if 'skill' in value else None
+        if skill is not None:request.state.personal_skill=skill
+        intent=personal_trace_intent(message) if attachments else None
+        if intent:
+            overview_mode,wanted=intent
+            datasets={identity:resource(request,'datasets',identity,'raw_trace.read')[1]
+                      for identity in dict.fromkeys(attachments)}
+            inputs=(await run_in_threadpool(resource_context,store,None,attachments,message))['attachments']
+            if overview_mode=='radar_scope_required':
+                plan=dict(action='chat',reply='已识别你要求按雷达。当前前台严格雷达只支持本轮完整 Trace；所指定的附加范围或条件尚无法按此口径核验。')
+            elif (wanted and len(inputs)!=wanted) or len(inputs)>2:
+                limit='要对比的两份' if wanted==2 else '要调查的一份' if wanted==1 else '一份或两份'
+                plan=dict(action='chat',reply=f'本轮附有 {len(inputs)} 份文件。请在附件栏只保留{limit} Trace。')
+            elif any(row['status'] not in ('ready','completed') for row in inputs):
+                plan=dict(action='chat',reply='请等本轮 Trace 附件准备完成后再调查。')
+            elif any(row['kind']!='trace' or len(row['files'])!=1 for row in inputs):
+                plan=dict(action='chat',reply='请附上独立的 Trace 文件。含多份 Trace 的数据包或 Excel 时间窗需要先明确源文件。')
+            elif overview_mode=='auto' and requested_analysis_kind(message)=='startup':
+                plan=dict(action='chat',reply='已定位本轮 Trace 附件。启动差异需要核对两侧启动类型与同义起止点，当前回调快查不足以得出启动结论。')
+            else:
+                labels=[re.sub(r'\.[^.]+$','',row['files'][0]).casefold() for row in inputs]
+                if (len(labels)==2 and (labels[0] in ('baseline','基线') or labels[1] in ('target','目标'))
+                    and labels[0] not in ('target','目标') and labels[1] not in ('baseline','基线')):
+                    inputs.reverse()
+                from .trace_overview import investigate
+                from ..vnext.configuration import load_configuration
+                defaults=load_configuration()
+                configuration={'frame_platform':'all','budgets':defaults['budgets'],
+                               'jank_detection':defaults['jank_detection']}
+                profile_id=value.get('profile_id')
+                projects={row['project_id'] for row in datasets.values()}
+                selected_config={}
+                if isinstance(profile_id,str) and profile_id:
+                    with store.db() as db:
+                        profile=db.execute('SELECT config,project_id FROM profiles WHERE id=?',(profile_id,)).fetchone()
+                    if profile and (profile['project_id'] is None or projects=={profile['project_id']}):
+                        selected_config=json.loads(profile['config'])
+                    else:
+                        profile_id=None
+                else:
+                    profile_id=None
+                codrax_profile=None
+                if overview_mode=='radar':
+                    detection=dict(defaults['jank_detection'],**selected_config.get('jank_detection',{}))
+                    configuration['jank_detection']=dict(detection,mode='jank_event_sync')
+                else:
+                    detector=dict(defaults['jank_detection'],**selected_config.get('jank_detection',{}))
+                    if detector['mode']=='external':
+                        detector['mode']='frame_duration'
+                    configuration['jank_detection']=detector
+                    configuration['thresholds']=dict(defaults['thresholds'],**selected_config.get('thresholds',{}))
+                    if profile_id and selected_config.get('codrax',{}).get('enabled'):
+                        codrax_profile=profile_id
+                def session():return user(request,True)
+                def authorize(project,capability):auth.authorize(session(),project,capability)
+                return await investigate(store,codrax_dispatch,session,authorize,inputs,configuration,overview_mode,stream,
+                    question=message,codrax_profile=codrax_profile)
+            result=dict(source='builtin',plan=plan,execution='review')
+            if not stream:return result
+            async def attachment_comparison_events():
+                yield json.dumps(dict(type='result',result=result),ensure_ascii=False)+'\n'
+            return StreamingResponse(attachment_comparison_events(),media_type='application/x-ndjson')
         context=await run_in_threadpool(resource_context,store,value.get('selected_job_id'),[],message)
         context=dict(context,attachments=[dict(id=identity) for identity in attachments],
                      has_analysis_draft=value.get('has_analysis_draft',False))
-        if 'skill' in value:
-            skill=personal_skills.resolve(actor['id'],value['skill'])
-            request.state.personal_skill=skill
+        if skill is not None:
             context['selected_skill']={key:skill[key] for key in ('name','body')}
         from .dialogue_disclosure import public_answer
         from .chat_intent import classify, packet

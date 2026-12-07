@@ -923,7 +923,8 @@ def test_top_operation_submits_aligned_clips_and_keeps_whole_operation_native_co
         assert all(not row['baseline_frames'] for row in results)
     assert len({row['investigation_id'] for row in results})==2
     assert scanned==[('target',500_000_000,5*SECOND),('baseline',2_500_000_000,6*SECOND)]
-    assert '操作' not in packet['question']
+    assert '操作「scroll」' in packet['question']
+    assert 'unrelated startup' not in packet['question']
     materials=Path(packet['preanalysis']['path']).read_text(encoding='utf8')
     assert '调查区间帧记录' in materials and '正常 6，丢帧 2' in materials
     assert '目标 [1000000000, 2000000000) ns；基线 [3000000000, 4000000000) ns' in materials

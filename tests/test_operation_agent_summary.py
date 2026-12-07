@@ -715,8 +715,8 @@ def test_single_version_model_groups_references_without_rewriting_evidence(tmp_p
         if evidence.get('phase')=='first':
             attempts.append('operation')
             ref = next(ref for ref,fact in evidence['facts'].items() if '原始已保存丢帧计数' in fact['observation'])
-            return dict(overview='已有保存的丢帧计数。',overview_refs=[ref],
-                        items=[dict(text='影响 9 帧。' if rewrite else '查看已保存的丢帧范围。',refs=[ref])])
+            return dict(overview='影响 9 帧。' if rewrite else '已有保存的丢帧计数。',
+                        overview_refs=[ref],items=[])
         section, = evidence['sections']
         attempts.append(section['section'])
         assert '流程从第 2 步开始' in prompt
@@ -743,7 +743,7 @@ def test_single_version_model_groups_references_without_rewriting_evidence(tmp_p
     revision=preview_row['operation_evidence']['operation_summary']
     assert revision['last_attempt']['status']==('unavailable' if rewrite else 'succeeded')
     if not rewrite:
-        assert revision['items'][0]['text']=='查看已保存的丢帧范围。'
+        assert revision['overview']['text']=='已有保存的丢帧计数。'
 
 
 def test_shared_editor_retries_timeout_and_bad_json_and_recovers(monkeypatch):
@@ -1123,8 +1123,30 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
             assert Path(clip['path']).is_file() and Path(clip['path']).stat().st_size>0
             assert Path(clip['path']).resolve() not in (target.resolve(),baseline.resolve())
         args=argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json')
-        assert '--request' in args and '--log' not in args
-        assert ('--htrace' in args)==(len(clips)==1)
+        assert '--log' not in args
+        if 'workbench_frame' in packet:
+            path=Path(args[args.index('--workbench-frame')+1])
+            assert path==Path(packet['workbench_frame']['path'])
+            assert '--request' not in args and '--htrace' not in args
+            handoff=json.loads(path.read_text('utf8'))
+            target_side=handoff['target']
+            assert Path(target_side['path'])==Path(clips[0]['path'])
+            selection=dict(schema=handoff['schema'],investigation_id=handoff['investigation_id'],
+                           receipt_id='test-selection',selection_grade='unverified',reason='fixture')
+            final=dict(selection=selection)
+            for role in ('target','baseline'):
+                if role in handoff:
+                    side=handoff[role]
+                    final[role]=side
+                    selection[role]=dict(verified=False,**{k:side[k] for k in
+                        ('source_id','source_version','search','frame') if k in side})
+            if 'baseline' in handoff:
+                selection['baseline_clue']=handoff['baseline'].get('frame')
+            (directory/'root-causes.json').write_text(json.dumps(dict(artifact_schema_version=1,
+                status='unavailable',reason_code='fixture',workbench_frame=final)),encoding='utf8')
+        else:
+            assert '--request' in args
+            assert ('--htrace' in args)==(len(clips)==1)
         assert not any('frame-comparison' in value for value in args)
         assert str(target) not in args and str(baseline) not in args
         html=directory/'report.html';md=directory/'report.md'

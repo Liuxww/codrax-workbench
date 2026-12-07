@@ -6,6 +6,29 @@
     "kernel": "C++"
   },
   "classes": {
+    "WorkbenchTraceOverview": {
+      "kind": "orchestration",
+      "members": [
+        "investigate: authorize one or two explicit Trace attachments through the foreground dispatcher",
+        "native-workbench-trace-overview/1: bounded callback and scheduler facts or original detector-only radar facts",
+        "workbench_detector_evidence: run configured native preanalysis on the same Store and project covered detector windows with bounded representative detail",
+        "personal Trace observations bind the authorized attachment, callback thread and original half-open interval",
+        "inspect_trace: reuse operation call slices over the admitted original-source window",
+        "operation_wait_evidence: optionally attach the longest observed wakeup and the waker scheduler state",
+        "compare: project comparable callback evidence without creating an analysis job"
+      ]
+    },
+    "WorkbenchInquiryPlanning": {
+      "kind": "orchestration",
+      "members": [
+        "planned_events: ask the configured Harness for one allowed evidence action",
+        "read_report: retrieve published evidence through the authorized report session",
+        "investigate: delegate a scoped question through existing inquiry dispatch",
+        "initial_evidence: start from the workbench quick measurements and admit tools by observation",
+        "deep_trace: after native inspection, delegate only a requested and unresolved causal question",
+        "finish: return public summary and original investigation receipts"
+      ]
+    },
     "FrameEmbeddingModel": {
       "kind": "value",
       "members": [
@@ -2677,6 +2700,7 @@
     "SummaryInvestigation": {
       "kind": "orchestrator",
       "members": [
+        "FramewisePlan reuses native same-source behavior windows, bounded single-frame diagnoses and the common operation summary publication path",
         "LangChain create_agent with existing assistant_model and endpoint_slot; read saved evidence and submit saved-candidate match reviews; read_codrax_analysis pages historical investigation receipts; FramewisePlan owns Trace dispatch",
         "per operation/version: 10 model calls, 18 tool calls, 100000 tool bytes and 1800-second deadline; standard limit middleware; at most three in-budget corrections; missing receipts may query/read saved facts or operation summaries, never rescan Trace; reserve final model position for synthesis during repair reads",
         "schema whitelist discards extra model metadata/statistics before required shape/type checks; operation mixed themes split only when each pattern uniquely belongs to one saved group and every group has patterns; merge duplicate single-group issues preserving all patterns/supports/counterexamples and limits; preserve group findings, use conditional generic guidance and disclose normalization; validate all original full-read receipts and exact root support in issue or pattern evidence; counterexamples never substitute support",

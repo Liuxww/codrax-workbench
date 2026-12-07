@@ -99,7 +99,11 @@ paired_state_deltas 是目标减基线的调度状态耗时差，正值表示目
 不写“帧级因果未证实”之类的固定标签。只有会影响本条解读时才用具体措辞说明缺少什么，并且只写一次。
 双侧测量必须直接写出 metric 对应的环节，包含该名称。如果 metric 是英文函数名，在中文说明后附上原文。
 caliber 只说明怎么量，不能用“完整同步区间”等口径描述替代具体指标。不要在正文显示内部 ID、字段名或布尔值。
-调查已结束时，以 first_summary 为首版结论，结合首版事实与可用的调查证据更新。
+调查结束后，综合 first_summary、预分析和深入调查，重新撰写完整的操作总述和排序后的发现。
+调查证据的 preanalysis_groups_by_frame 按目标 observation_id 列出该帧已有的 root_group_ref，与预分析根因对应；
+同帧且同一问题的观测写入同一条，引用双方，说明调查怎样解释、收窄或纠正原判断。同一帧的不同现象仍需分别判断。
+调查正文摘录只作佐证。把可归属的观测写入对应发现；仅有摘录且缺乏独立证据时可在总述中说明观测局限。
+正文直接写调查后的判断，不另列“调查记录”或按来源追加条目。新证据支持独立问题时可单列该问题。
 保留首版仍被证据支持的独立发现，深查未覆盖的发现继续按原口径说明；合并同一问题的新增证据，
 只有新证据推翻或收窄原判断时才修正。不要用深查发现替换整份首版结论。
 失败、无结构化结果和省略的证据说明调查覆盖。全部无结构化结果时，保留有依据的首版结论；
@@ -141,18 +145,30 @@ def _investigation_facts(analysis, check, *, lock_groups=None):
     locked_intervals = {sample['investigation_id'] or sample['comparison_id']
                         for group in lock_groups for sample in group['samples']}
     intervals = {}
+    target_frames = set()
+    undispatched = set()
     for frame in frames:
         check()
+        target = frame.get('target_frame') or {}
+        observation = target.get('observation_id') or frame.get('target_observation_id')
+        if observation:
+            target_frames.add(observation)
+        if frame['status'] == 'not_investigated':
+            if observation:
+                undispatched.add(observation)
+            continue
         identity = frame.get('investigation_id') or frame.get('comparison_id') or frame['target_observation_id']
         interval = intervals.setdefault(identity, dict(record=frame, frames={}))
-        target = frame.get('target_frame') or {}
-        if observation := target.get('observation_id') or frame.get('target_observation_id'):
+        if observation:
             interval['frames'][observation] = target.get('vsync_id')
         if not interval['record'].get('investigation_json') and frame.get('investigation_json'):
             interval['record'] = frame
 
     coverage = Counter()
-    coverage['target_frames'] = len({frame for interval in intervals.values() for frame in interval['frames']})
+    coverage['target_frames'] = len(target_frames)
+    if undispatched:
+        coverage['not_investigated'] = len(undispatched)
+        coverage['intervals'] = 0
     facts, excerpts = list(lock_group_facts(lock_groups)), []
     frames_with_evidence = set()
     delivery = Counter()
@@ -292,15 +308,26 @@ def _validate(answer, facts, *, version=False):
         if len(finding['refs']) > 5:
             raise ValueError('keep each item focused: cite one primary evidence and at most four supporting facts')
         primary = facts[finding['refs'][0]]
+        if not version and (primary.get('kind')=='investigation_excerpt' or
+                            re.match(r'^(?:[Cc]odrax\s*(?:agent\s*)?)?调查(?:报告)?记录\s*[:：]',finding['text'])):
+            raise ValueError('Integrate the observation into the related finding using its primary evidence; '
+                             'cite the excerpt as support. An excerpt alone may qualify the overview.')
         if primary.get('kind') == 'frame_context':
             raise ValueError('operation summary uses top-level frame timing as a finding')
         if not _claim_supported(item['claim'], primary):
             raise ValueError(f"claim {item['claim']!r} is not supported by its first ref of kind {primary.get('kind')!r}. "
                              "Use measurement for a measurement, mechanism for root or preanalysis_root, "
                              "frame_cause for a confirmed root, behavior for a verified behavior difference, "
-                             "or investigation_observation for a report excerpt.")
+                             "or cite a report excerpt as supporting evidence.")
         if primary['kind']=='preanalysis_root' and primary.get('category') and primary.get('name'):
             finding['preanalysis_root']={'category':primary['category'],'name':primary['name']}
+        if not version and (group:=primary.get('root_group_ref')):
+            for ref in finding['refs'][1:]:
+                support=facts[ref]
+                membership=support.get('preanalysis_groups_by_frame')
+                if (support.get('kind')=='investigation_excerpt' and membership and
+                        not any(group in groups for groups in membership.values())):
+                    raise ValueError('the excerpt and its preanalysis finding must share a target observation')
         if item['claim'] == 'measurement' and (metric := primary.get('metric')) and metric.casefold() not in finding['text'].casefold():
             raise ValueError(f'a measurement finding must name its measured metric (metric), not its caliber. '
                              f'Include {metric!r} verbatim for {finding["refs"][0]}.')
@@ -332,11 +359,15 @@ def _validate(answer, facts, *, version=False):
                 _quantities(paired[ref]['difference']) <= _quantities(item['text'])
                 for item in items for ref in item['refs'] if ref in paired):
             raise ValueError('explain the target-side contribution increase using a verified preanalysis frame pair')
+        supporting_roots={ref for finding in items for ref in finding['refs'][1:]
+                          if facts[ref].get('kind')=='preanalysis_root'}
+        if any(len(item['refs'])==1 and item['refs'][0] in supporting_roots for item in items):
+            raise ValueError('merge the repeated preanalysis finding into the item citing it as supporting evidence')
     overview_quantities = _quantities(overview['text'])
     if any(overview_quantities & _quantities(item['text']) for item in items):
         raise ValueError('operation summary repeats quantities from the overview in its findings')
     for item in items:
-        if item['claim'] == 'investigation_observation' and not item['text'].startswith('调查记录：'):
+        if version and item['claim'] == 'investigation_observation' and not item['text'].startswith('调查记录：'):
             item['text'] = '调查记录：' + item['text']
     return dict(overview=overview, items=items)
 
@@ -348,6 +379,8 @@ def _preanalysis_roots(row):
     for group in groups:
         statistics = group['statistics']
         root = dict(kind='preanalysis_root', name=group['title'])
+        if group.get('root_group_ref'):
+            root['root_group_ref']=group['root_group_ref']
         if category := group.get('root_cause_id'):
             if category in ('unknown', 'content_submission_observed'):
                 continue
@@ -370,6 +403,27 @@ def _preanalysis_roots(row):
             if values.get('target_ns') is not None:
                 root[side]['recorded_impact'] = f'{values["target_ns"]/1e6:.3f} ms'
         yield root
+
+
+def _planning_measurements(planning):
+    from .operation_summary_tools import behavior_measurements
+    batch_facts=[]
+    checked=planning.get('checks') or {}
+    for frame, batch in checked.items():
+        measurement = behavior_measurements(batch)
+        for sequence in measurement.get('sequence', ()):
+            batch_facts.append(dict(kind='measurement', source='workbench_behavior_sequence',
+                frames=[frame], metric='相邻行为点位间隔', layer=sequence['layer'],
+                first=sequence['from'], second=sequence['to'], elapsed=f'{sequence["elapsed_ns"]/1e6:.6f} ms',
+                event_indices=[sequence['first_event'],sequence['second_event']],
+                caliber='帧窗口内同层同进程相邻已观测事件的时间差，仅表示先后顺序'))
+        for item in measurement.get('observations', ()):
+            if item['count']:
+                batch_facts.append(dict(kind='measurement', source='workbench_behavior_batch',
+                    scope='target_frame_window', frames=[frame], metric='操作行为事件数',
+                    layer=item['layer'], category=item['category'], count=item['count'],
+                    coverage=item['coverage'], caliber='目标帧窗口内已观察到的事件，仅限该层及类别'))
+    return batch_facts
 
 
 def compose_operation_summary(row, settings, check, *, has_baseline, investigation=None, source_inputs=None):
@@ -440,10 +494,28 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         if type(row.get(key)) is int]
     if counts:
         saved.insert(0, dict(kind='preanalysis', observation='原始已保存丢帧计数：'+'，'.join(counts)))
+    planning = (investigation or {}).get('operation_planning')
+    if planning:
+        frames = investigation.get('frame_comparisons') or ()
+        checked = planning.get('checks') or {}
+        saved.insert(0, dict(kind='preanalysis', observation=(
+            f'操作中共有 {len(frames)} 帧进入调查候选。'
+            f'其中 {sum(frame["status"] == "succeeded" for frame in frames)} 帧完成单帧诊断，'
+            f'{sum(frame["status"] == "not_investigated" for frame in frames)} 帧未派发单帧诊断。'
+            f'工作台收到 {len(checked)} 个帧窗口的批查回执，'
+            '单帧根因的适用范围以原帧证据为准。')))
+        if gaps:=planning.get('preanalysis_groups_without_diagnosis'):
+            saved.append(dict(kind='preanalysis',observation='以下预分析分组缺少已诊断代表，原因有待核实。',groups=gaps))
     saved.extend(roots)
+    if planning:saved.extend(_planning_measurements(planning))
     lock_groups = group_lock_work((investigation or {}).get('frame_comparisons') or ())
     deep, coverage = (_investigation_facts(investigation, check, lock_groups=lock_groups)
                       if investigation is not None else ([], {}))
+    groups_by_frame={(frame.get('target_frame') or {}).get('observation_id') or frame.get('target_observation_id'):groups
+                     for frame in (investigation or {}).get('frame_comparisons',()) if (groups:=frame.get('preanalysis_root_groups'))}
+    for fact in deep:
+        if membership:={key:groups_by_frame[key] for key in fact.get('frames',()) if key in groups_by_frame}:
+            fact['preanalysis_groups_by_frame']=membership
     paired_facts=[]
     mechanisms=set()
     pairs=evidence.get('preanalysis_pair_differences',())
@@ -468,7 +540,7 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     priority = {'paired_lock': 0, 'measurement': 1, 'root': 2, 'frame_context': 3, 'investigation_excerpt': 4}
     deep.sort(key=lambda fact: (priority[fact['kind']], not fact.get('frame_cause_confirmed')))
     deep_facts = _bounded_facts(deep, INPUT_BYTES//2)
-    facts = {f'F{i}': dict(fact, allowed_claims=[claim for claim in ('measurement','mechanism','frame_cause','behavior','investigation_observation')
+    facts = {f'F{i}': dict(fact, allowed_claims=[claim for claim in ('measurement','mechanism','frame_cause','behavior')
                                               if _claim_supported(claim, fact)])
              for i, fact in enumerate(saved_facts + deep_facts, 1)}
     payload = dict(schema=EVIDENCE_SCHEMA, scope='operation_comparison' if has_baseline else 'single_operation',
@@ -543,6 +615,8 @@ def compose_version_findings(rows, settings, check):
             continue
         evidence, _ = _investigation_facts(analysis or {}, check)
         evidence.extend(_preanalysis_roots(row))
+        if planning:=(analysis or {}).get('operation_planning'):
+            evidence.extend(_planning_measurements(planning))
         operation = row['atom_scene_operation']
         if evidence:
             saved.extend(dict(fact, operation=operation) for fact in _bounded_facts(evidence, INPUT_BYTES//12))

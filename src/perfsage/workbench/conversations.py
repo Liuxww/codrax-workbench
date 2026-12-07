@@ -27,7 +27,7 @@ def migrate_snapshot(value):
 
 
 def validate_snapshot(value):
-    if not isinstance(value,dict) or set(value)-{'title','messages','history','attachments','selected_job_id','draft','provider','inquiry_context'}:raise WorkbenchError('invalid_conversation')
+    if not isinstance(value,dict) or set(value)-{'title','messages','history','attachments','selected_job_id','draft','provider','inquiry_context','pending_investigation'}:raise WorkbenchError('invalid_conversation')
     value=migrate_snapshot(value)
     provider=value.get('provider','task')
     if provider not in ('task','langchain'):raise WorkbenchError('invalid_conversation')
@@ -74,6 +74,13 @@ def validate_snapshot(value):
     if not isinstance(draft,str) or len(draft)>4096:raise WorkbenchError('invalid_conversation')
     if re.search(r'(?:密码|api_key|token|密钥)\s*[:：=]\s*\S+',draft,re.I):raise WorkbenchError('assistant_sensitive_input')
     snapshot=dict(title=title.strip(),messages=messages,history=history,attachments=attachments,selected_job_id=selected,draft=draft)
+    if 'pending_investigation' in value:
+        pending=value['pending_investigation']
+        if not isinstance(pending,dict) or set(pending)!={'job_id','question'} or not isinstance(pending['job_id'],str) or not re.fullmatch(r'job-[a-f0-9]{32}',pending['job_id']):
+            raise WorkbenchError('invalid_conversation')
+        from .chat_input import validate_message
+        question,_=validate_message(dict(message=pending['question']))
+        snapshot['pending_investigation']=dict(job_id=pending['job_id'],question=question)
     if 'provider' in value:snapshot['provider']=provider
     if 'inquiry_context' in value:
         from .report_references import validate_context

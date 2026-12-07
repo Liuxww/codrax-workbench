@@ -210,6 +210,9 @@ def test_measured_stage_must_be_named_and_merged_with_same_topic_statistics():
     combined = dict(measurement, text='FlushLayoutTask 多 5 ms，预分析记录布局高负载影响 2 帧。',
                     refs=['F1', 'F2'])
     assert validate([combined])['items']
+    facts['F2']['topic']='mechanism:layout'
+    with pytest.raises(ValueError, match='repeated preanalysis'):
+        validate([combined, dict(text='布局高负载影响 2 帧。',claim='mechanism',refs=['F2'])])
 
 
 @pytest.mark.parametrize('available', [True, False])
@@ -218,15 +221,19 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
     calls = []
     row = dict(target_count=4, operation_evidence=dict(
         summary_html='<section><h2>操作总结</h2><p>预分析观察到布局负载。</p></section>'),
-        operation_statistics=dict(html='<p>原统计</p>'))
+        operation_statistics=dict(html='<p>原统计</p>',retained_statistics=[
+            dict(title='布局负载',root_group_ref='layout-group',root_cause_id='function_load',
+                 statistics=dict(target_frames=2))]))
 
     async def request(settings, prompt, evidence, check, *, validate, **kwargs):
         calls.append(evidence['phase'])
         facts = evidence['facts']
         refs = ['F1']
-        items = []
+        layout=next(ref for ref,fact in facts.items() if fact['kind']=='preanalysis_root')
+        items = [dict(text='布局阶段有负载。',claim='mechanism',refs=[layout])]
         if evidence['phase'] == 'revised':
-            assert evidence['first_summary'] == dict(overview='布局耗时待核对。', items=[])
+            assert evidence['first_summary'] == dict(overview='布局耗时待核对。', items=['布局阶段有负载。'])
+            assert facts[layout]['root_group_ref']=='layout-group'
             coverage = evidence['investigation']
             assert coverage['intervals'] == 2 and coverage['failed'] == 1
             assert coverage['target_frames'] == 3
@@ -236,14 +243,16 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
             assert len(roots) == int(available)
             excerpts = [ref for ref, fact in facts.items() if fact['kind'] == 'investigation_excerpt']
             assert len(excerpts) == int(not available)
+            assert facts[(roots or excerpts)[0]]['preanalysis_groups_by_frame']=={
+                'f0':['layout-group'],'f1':['layout-group']}
             if available:
                 refs = roots
                 assert len(facts[refs[0]]['frames']) == 2
-                items = [dict(text='已调查样本观察到布局耗时 2 ms。', claim='mechanism', refs=refs)]
+                items = [dict(text='已调查样本观察到布局耗时 2 ms。', claim='mechanism', refs=[*refs,layout])]
             else:
                 assert facts[excerpts[0]]['observation']=='布局线程出现就绪等待 （数值未核验）。'
-                assert facts[excerpts[0]]['allowed_claims']==['investigation_observation']
-                items = [dict(text='布局线程出现就绪等待。', claim='investigation_observation', refs=excerpts)]
+                assert facts[excerpts[0]]['allowed_claims']==[]
+                items = [dict(text='布局阶段有负载，调查样本中布局线程出现就绪等待。', claim='mechanism', refs=[layout,*excerpts])]
             if reject_revision:
                 items = [dict(text='耗时 999 ms。', claim='mechanism', refs=refs)]
         return validate(dict(overview='布局耗时待核对。', overview_refs=refs, items=items))
@@ -257,6 +266,7 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
     root = dict(side='target', mechanism='layout', summary='布局负载',
                 impact_ms=2.0, impact_caliber='window_projection', causal_qualifier='frame_unproven')
     frames = [dict(investigation_id='shared', status='succeeded',
+                   preanalysis_root_groups=['layout-group'],
                    answer_markdown='# 问题\n\n输入指令\n\n# 回答\n\n布局线程出现就绪等待 12 ms。',
                    target_frame=dict(observation_id=f'f{i}', vsync_id=i),
                    investigation_json=dict(roots=[root] if available else [], comparisons=[]))
@@ -278,7 +288,9 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
         if available:
             assert summary['items'][0]['causality'] == '帧级因果未证实'
         else:
-            assert summary['items'][0]['text']=='调查记录：布局线程出现就绪等待。'
+            finding,=summary['items']
+            assert finding['text']=='布局阶段有负载，调查样本中布局线程出现就绪等待。'
+            assert len(finding['refs'])==2
         assert compose_operation_summary(revised, SETTINGS, lambda: None,
                                          has_baseline=False, investigation=analysis) is revised
         assert calls == ['first', 'revised']
@@ -295,9 +307,13 @@ def test_html_investigation_excerpt_cannot_supply_quantities_or_confirm_roots():
     answer=dict(overview='调查报告记录了等待现象。', overview_refs=['F1'], items=[])
     with pytest.raises(ValueError, match='unbound quantity'):
         _validate(dict(answer, overview='调查报告记录等待 12 ms。'),facts)
-    for claim in ('mechanism','measurement','frame_cause','behavior'):
-        with pytest.raises(ValueError,match='not supported'):
+    for claim in ('mechanism','measurement','frame_cause','behavior','investigation_observation'):
+        with pytest.raises(ValueError,match='Integrate'):
             _validate(dict(answer,items=[dict(text='布局线程出现就绪等待。',claim=claim,refs=['F1'])]),facts)
+    facts['F2']=dict(kind='preanalysis_root',root_group_ref='layout')
+    excerpt['preanalysis_groups_by_frame']={'f1':['io']}
+    with pytest.raises(ValueError,match='share a target observation'):
+        _validate(dict(answer,items=[dict(text='布局阶段出现就绪等待。',claim='mechanism',refs=['F2','F1'])]),facts)
 
 
 @pytest.mark.parametrize('basis,expected', [('frame', True), ('operation_reference', False)])
@@ -441,3 +457,14 @@ def test_version_summary_uses_accepted_measurements_from_both_operations(monkeyp
 
     monkeypatch.setattr(summary_agent, 'request_report_json', request)
     assert '两个启动样本都在 measure 阶段更慢。' in compose_version_findings(rows, SETTINGS, lambda: None)
+
+
+def test_planner_skips_do_not_count_as_investigation_intervals():
+    from perfsage.vnext.operation_summary import _investigation_facts
+    frames = [dict(target_observation_id='a', status='failed'),
+              dict(target_observation_id='b', status='not_investigated')]
+    facts, coverage = _investigation_facts(dict(frame_comparisons=frames), lambda: None)
+    assert not facts
+    assert coverage['target_frames'] == 2
+    assert coverage['intervals'] == coverage['without_structured_evidence'] == coverage['failed'] == 1
+    assert coverage['not_investigated'] == 1

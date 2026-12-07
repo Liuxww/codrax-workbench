@@ -1041,6 +1041,41 @@ static Value measure_callback_locks(const facts::Store& store,I tid,const facts:
             {"begin_line",root.line},{"end_line",root.end_line}}},{"waits",std::move(waits)}};
 }
 
+static Value workbench_trace_overview(const facts::Store& store,I start,I end,const ControlView& control) {
+    struct Candidate { I tid; const facts::Function* call; const char* layer; };
+    std::vector<Candidate> longest;
+    I count=0;
+    constexpr std::size_t max_candidates=4;
+    const auto slower=[](const Candidate& a,const Candidate& b) {
+        return std::make_tuple(a.call->start-a.call->end,a.call->start,a.tid,a.call->line)<
+               std::make_tuple(b.call->start-b.call->end,b.call->start,b.tid,b.call->line);
+    };
+    for(const auto& [tid,calls]:store.function_threads())for(const auto& call:calls) {
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("Workbench Trace overview cancelled");
+        if(!call.closed||call.asynchronous||call.start<start||call.end>end||call.end<=call.start)continue;
+        const char* layer=nullptr;
+        if(perfsage::analysis::application_frame_identity(call.name)>=0)layer="android";
+        else if(std::regex_search(call.name,harmony_receive_frame(render_service_name(store.thread_name(call.pid)))))
+            layer="harmony";
+        if(!layer)continue;
+        ++count;
+        const Candidate candidate{tid,&call,layer};
+        const auto position=std::lower_bound(longest.begin(),longest.end(),candidate,slower);
+        if(longest.size()==max_candidates&&position==longest.end())continue;
+        longest.insert(position,candidate);
+        if(longest.size()>max_candidates)longest.pop_back();
+    }
+    Array callbacks;
+    for(const auto& candidate:longest) {
+        const auto& call=*candidate.call;
+        auto result=measure_callback_locks(store,candidate.tid,call,control);
+        result["callback"]["layer"]=candidate.layer;
+        result["scheduler"]=operation_scheduler_evidence(store,candidate.tid,call.start,call.end,control);
+        callbacks.emplace_back(std::move(result));
+    }
+    return Object{{"callback_count",count},{"callbacks",std::move(callbacks)}};
+}
+
 static Value sample_frame_callback(const facts::Store* store,const Value& source,
         const Value& sample,const ControlView& control) {
     const auto platform=source.at("frame_platform").null()?source.at("platform").text():source.at("frame_platform").text();
@@ -1361,6 +1396,89 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
     return result;
 }
 
+static void project_operation_longest_wait(Value& details,const facts::Store& store,I start,
+                                           const ControlView& control) {
+    const auto& wakes=details.at("wakeup_observations").items();
+    const Value* longest=nullptr;
+    I duration=0;
+    for(const auto& wake:wakes) {
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation wait cancelled");
+        const I span=wake.at("end_ns").integer()-std::max(start,wake.at("start_ns").integer());
+        if(span>duration) {duration=span;longest=&wake;}
+    }
+    if(longest) {
+        auto wait=*longest;
+        const auto waker=wait.at("waker_tid").integer();
+        const auto first=std::max(start,wait.at("start_ns").integer());
+        if(waker>0)wait["waker_scheduler"]=operation_scheduler_evidence(
+            store,waker,first,wait.at("end_ns").integer(),control);
+        details["operation_longest_observed_wait"]=std::move(wait);
+    }
+    std::get<Object>(details.data).erase("wakeup_observations");
+}
+
+static Value workbench_detector_evidence(const SourceSet& sources,const facts::Store& store,
+                                         const Value& policy,I start,I end,const ControlView& control) {
+    const auto plan=plan_scopes(sources,Object{{"kind","trace"},{"metrics",Array{}},{"rows",Array{}}},policy,control);
+    struct Group { I count=0,duration=0,best=0; const ScopeDescriptor* representative=nullptr; };
+    std::map<std::pair<std::string,std::string>,Group> groups;
+    std::set<std::tuple<I,I,I>> observed;
+    I unknown=0;
+    const auto mode=policy.at("jank_detection").at("mode").text();
+    for(const auto& scope:plan.scopes) {
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("Workbench detector evidence cancelled");
+        if(scope.tid<=0||scope.start_ns<start||scope.end_ns>end||scope.end_ns<=scope.start_ns)continue;
+        if(!observed.emplace(scope.tid,scope.start_ns,scope.end_ns).second)continue;
+        const auto states=operation_scheduler_evidence(store,scope.tid,scope.start_ns,scope.end_ns,control);
+        const auto wall=scope.end_ns-scope.start_ns;
+        if(states.at("covered_ns").integer()!=wall) {++unknown;continue;}
+        const std::array<I,3> durations{states.at("running_ns").integer(),states.at("runnable_ns").integer(),
+            states.at("sleep_ns").integer()+states.at("blocked_ns").integer()};
+        const auto largest=std::max_element(durations.begin(),durations.end());
+        const char* keys[]={"running","runnable","waiting"};
+        const auto& metric=scope.observation.at("metric");
+        const auto& metadata=(metric.null()?scope.observation:metric).at("scope");
+        auto platform=metadata.at("application_environment").text();
+        if(platform.empty())platform=metadata.at("platform").text();
+        if(platform.empty())platform=mode=="present_fence"?"display":"unknown";
+        auto& group=groups[{platform,keys[largest-durations.begin()]}];
+        ++group.count;group.duration+=*largest;
+        if(*largest>group.best) {group.best=*largest;group.representative=&scope;}
+    }
+    std::vector<const decltype(groups)::value_type*> ordered;
+    for(const auto& entry:groups)ordered.push_back(&entry);
+    std::stable_sort(ordered.begin(),ordered.end(),[](const auto* a,const auto* b){
+        return std::tie(a->second.duration,a->second.count)>std::tie(b->second.duration,b->second.count);});
+    Array summary;
+    for(std::size_t i=0;i<ordered.size();++i) {
+        const auto& [key,group]=*ordered[i];
+        auto row=Object{{"platform",key.first},{"state",key.second},{"count",group.count}};
+        if(i<3) {
+            const auto& scope=*group.representative;
+            const bool waits=key.second=="waiting";
+            auto detail=operation_window_evidence(store,scope.tid,scope.start_ns,scope.end_ns,
+                                                   key.first=="aosp"||key.first=="guest",control,waits);
+            if(waits)project_operation_longest_wait(detail,store,scope.start_ns,control);
+            auto& slices=std::get<Array>(detail["operation_state_slices"].data);
+            const auto* active=key.second=="running"?"running_ns":"runnable_ns";
+            const auto score=[waits,active](const Value& slice) {
+                if(waits)return slice.at("sleep_ns").integer()+slice.at("blocked_ns").integer();
+                return slice.at(active).integer();
+            };
+            const auto keep=std::min(std::size_t(3),slices.size());
+            std::partial_sort(slices.begin(),slices.begin()+keep,slices.end(),[&](const auto& a,const auto& b){
+                return score(a)>score(b);});
+            slices.resize(keep);
+            detail["thread_id"]=scope.tid;detail["start_ns"]=scope.start_ns;detail["end_ns"]=scope.end_ns;
+            row["representative"]=std::move(detail);
+        }
+        summary.emplace_back(std::move(row));
+    }
+    return Object{{"mode",mode},{"metric_count",I(plan.metrics.items().size())},
+        {"window_count",I(observed.size())},{"unmeasured_window_count",unknown},
+        {"frame_inventory",plan.frame_inventory},{"groups",std::move(summary)}};
+}
+
 // The caller may be a normal control frame. Bind the worker to the exact
 // caller sleep, the enclosing point and the same process before reading it.
 static void attach_operation_render_wait(const facts::Store& store,I tid,Value& wake,
@@ -1423,6 +1541,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const auto* evidence_flag=std::get_if<bool>(&request.at("operation_evidence").data);
     const bool evidence=evidence_flag&&*evidence_flag;
     const auto application=request.at("catalogue_application").text();
+    const auto overview=request.at("workbench_trace_overview").text();
     const auto& resource_windows=request.at("operation_resource_windows");
     const bool resources=!resource_windows.null();
     const auto& binder_requests=request.at("operation_binder_downstream_requests");
@@ -1452,7 +1571,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         }
     }
     const auto match_tid=request.at("operation_match_thread").integer();
-    const bool catalogue=!application.empty()||behavior||resources||binder||match_tid>0||frame_handoff||!replay.null()||!sample.null();
+    const bool catalogue=!overview.empty()||!application.empty()||behavior||resources||binder||match_tid>0||frame_handoff||!replay.null()||!sample.null();
     const auto* exhaustive_flag=std::get_if<bool>(&request.at("exhaustive_operation").data);
     const bool exhaustive=exhaustive_flag&&*exhaustive_flag;
     const auto* landmarks_flag=std::get_if<bool>(&request.at("operation_landmarks_only").data);
@@ -1465,7 +1584,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const auto* catalogue_first_flag=std::get_if<bool>(&request.at("operation_match_catalogue_first").data);
     const bool catalogue_first=scoped&&match_tid>0&&catalogue_first_flag&&*catalogue_first_flag;
     if(format!="text_ftrace"&&format!="openharmony_sys"&&
-       !((exhaustive||landmarks||resources||binder||match_tid>0||frame_handoff||!replay.null())&&database))
+       !((!overview.empty()||exhaustive||landmarks||resources||binder||match_tid>0||frame_handoff||!replay.null())&&database))
         throw std::invalid_argument("summary frame scan requires native Trace input");
     const auto* requested=std::get_if<Array>(&request.at("operation_frame_requests").data);
     std::set<std::pair<I,I>> requested_frames;
@@ -1480,7 +1599,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     if(scoped)policy["_summary_scoped_store"]=I(1);
     if(scoped&&match_tid>0)policy["_summary_scoped_profile"]=I(1);
     if(catalogue_first)policy["_frame_catalogue_only"]=I(1);
-    if((!behavior_windows||scoped)&&match_tid<=0&&!resources&&!binder&&!evidence&&!exhaustive&&!frame_handoff&&replay.null()&&sample.null()&&!(landmarks&&database))policy["_frame_catalogue_only"]=I(1);
+    if(overview.empty()&&(!behavior_windows||scoped)&&match_tid<=0&&!resources&&!binder&&!evidence&&!exhaustive&&!frame_handoff&&replay.null()&&sample.null()&&!(landmarks&&database))policy["_frame_catalogue_only"]=I(1);
     const auto& match_ranges=request.at("operation_match_ranges");
     const auto& needed=request.at("operation_match_required_frames");
     const auto* required_profiles=std::get_if<Array>(&needed.data);
@@ -1644,6 +1763,28 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
            source_view.descriptor.at("error_code").text()=="invalid_trace")
             return Object{{"schema","native-operation-trace-gap/1"},{"reason","operation_window_no_trace_events"}};
         throw std::runtime_error("summary scan native source load failed: "+source_view.diagnostics.at("error").text());
+    }
+    if(!overview.empty()) {
+        const auto& store=*source_view.store;
+        Value result;
+        if(overview=="auto") {
+            result=workbench_trace_overview(store,start,end,control);
+            const auto* detector=std::get_if<bool>(&request.at("workbench_detector_evidence").data);
+            if(detector&&*detector)result["detector_evidence"]=workbench_detector_evidence(sources,store,policy,start,end,control);
+        }
+        else if(overview=="radar"&&policy.at("jank_detection").at("mode").text()=="jank_event_sync") {
+            if(start!=0||end!=(std::numeric_limits<I>::max)())
+                throw std::invalid_argument("Workbench radar overview requires the entire authorized source");
+            const auto plan=plan_scopes(sources,Object{{"kind","trace"},{"metrics",Array{}},{"rows",Array{}}},policy,control);
+            const auto& reports=plan.diagnostics.at("jank_detection").at("sources").items();
+            const auto radar=reports.empty()?Value():reports.front();
+            result=Object{{"radar",radar},
+                {"radar_frames",radar.at("qualifying_markers").integer()+radar.at("harmony_qualifying_frames").integer()},
+                {"scan_complete",plan.frames->diagnostics.at("source_frame_completeness").at("0").at("scan_complete")}};
+        } else throw std::invalid_argument("invalid Workbench overview mode");
+        result["schema"]="native-workbench-trace-overview/1";
+        result["trace_integrity"]=store.metadata.at("trace_integrity").at("status");
+        return result;
     }
     if(!sample.null())return sample_frame_callback(source_view.store,source,sample,control);
     if(binder)
@@ -1853,9 +1994,28 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         receipts.reserve(behavior_windows->size());
         for(const auto& window:*behavior_windows) {
             check();
-            receipts.emplace_back(Object{{"id",window.at("id")},
-                {"result",read_landmarks(window.at("start_ns").integer(),window.at("end_ns").integer(),
-                    window.at("startup_frames"))}});
+            auto result=read_landmarks(window.at("start_ns").integer(),window.at("end_ns").integer(),
+                window.at("startup_frames"));
+            if(window.at("measure").text()=="behavior_sequence") {
+                Array relations;
+                const auto& events=result.at("events").items();
+                for(std::size_t index=1;index<events.size();++index) {
+                    check();
+                    const auto& first=events[index-1];
+                    const auto& second=events[index];
+                    const auto pid=first.at("pid").integer();
+                    if(pid<=0||pid!=second.at("pid").integer()||
+                            first.at("application").text()!=second.at("application").text()||
+                            first.at("layer").text()!=second.at("layer").text())continue;
+                    const auto elapsed=second.at("timestamp_ns").integer()-first.at("timestamp_ns").integer();
+                    if(elapsed<=0)continue;
+                    relations.emplace_back(Object{{"layer",first.at("layer")},{"from",first.at("category")},
+                        {"to",second.at("category")},{"elapsed_ns",elapsed},
+                        {"first_event",I(index-1)},{"second_event",I(index)}});
+                }
+                result["behavior_sequence"]=std::move(relations);
+            }
+            receipts.emplace_back(Object{{"id",window.at("id")},{"result",std::move(result)}});
         }
         return Object{{"schema","native-operation-behavior-batch/1"},
             {"source_id",source.at("source_id")},{"windows",std::move(receipts)}};
@@ -2304,7 +2464,11 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     if(evidence) {
         const bool aosp_scope=std::any_of(plan.frames->rows.begin(),plan.frames->rows.end(),[&](const auto& f){
             return f.tid==tid&&f.frame_platform==1;});
-        auto details=operation_window_evidence(*source_view.store,tid,start,end,aosp_scope,control);
+        const auto* waits_flag=std::get_if<bool>(&request.at("operation_wait_evidence").data);
+        const bool waits=waits_flag&&*waits_flag;
+        const auto& store=*source_view.store;
+        auto details=operation_window_evidence(store,tid,start,end,aosp_scope,control,waits);
+        if(waits)project_operation_longest_wait(details,store,start,control);
         for(auto& [key,field]:std::get<Object>(details.data))result[key]=std::move(field);
     }
     if(compact) {

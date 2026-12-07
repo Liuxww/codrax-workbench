@@ -199,17 +199,16 @@ def test_single_version_automatically_investigates_and_refreshes_published_summa
             events.append('operation_revision')
             ref, = [ref for ref,fact in evidence['facts'].items() if fact['kind']=='root']
             assert evidence['facts'][ref]['observation']=='结构化额外等待'
-            assert '原始回答' not in str(evidence)
+            assert '原始回答' not in evidence['facts'][ref]['observation']
             return dict(overview='结构化额外等待',overview_refs=[ref],
-                        items=[dict(text='等待额外增加，具体因果待核实。',refs=[ref])])
+                        items=[dict(text='等待额外增加，具体因果待核实。',claim='mechanism',refs=[ref])])
         unit,=evidence['sections']
         events.append(unit['section'])
-        fact,=unit['facts']
+        fact=unit['facts'][0]
         assert '结构化额外等待' in fact['observation']
         assert '原始回答' not in fact['observation']
-        topic,=unit['topics']
         return dict(sections=[dict(section=unit['section'],paragraphs=[dict(
-            topic=topic['topic'],title='',text=topic['draft'])])])
+            topic=topic['topic'],title='',text=topic['draft']) for topic in unit['topics']])])
 
     monkeypatch.setattr(operation_agent_summary,'add_summaries',first_summary)
     monkeypatch.setattr(run_publication,'persist_analysis',persist)

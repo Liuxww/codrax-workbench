@@ -140,6 +140,7 @@ def test_framewise_dispatches_one_structured_input(tmp_path, monkeypatch, paired
     from test_summary_trace_intervals import groups, owner, stub_codrax
 
     plan = owner(tmp_path, paired=paired, count=1)
+    plan.operation.update(test_scene_name='进入推荐页', atom_scene_operation='点击推荐入口')
     plan.jank_frame_period_ms = 8.333
     for source in plan.sources.values():
         source.update(platform='aosp', sha256='fixture-v1')
@@ -173,6 +174,8 @@ def test_framewise_dispatches_one_structured_input(tmp_path, monkeypatch, paired
             assert request['jank_frame_period_ms'] == 8.333
             assert 'request' in request and 'selection' not in request
             assert 'frame_catalog' not in request['request']
+            assert '测试场景「进入推荐页」' in request['request']
+            assert '操作「点击推荐入口」' in request['request']
             assert request['target']['metrics']['main.running']['value_ns'] == 20_000_000
             if paired:
                 assert [c['frame']['frame_id'] for c in request['baseline_alternatives']] == [908]

@@ -282,13 +282,13 @@ def _ranking_key(row, compare):
     return (-row['frame_count'], value['impact_caliber'] != 'effective_attribution', -value['impact_ms'])
 
 
-def refresh_investigation_html(evidence, field, batches, settings, check, *, compare, section):
+def refresh_investigation_html(evidence, field, batches, settings, check, *, compare, section, operation_notes=()):
     from .summary_editor import edit, fact_html, section_html
 
-    if not batches:
+    if not batches and not operation_notes:
         return evidence
     marker = '<!-- codrax-investigation-summary -->'
-    identity = stable_id('codrax-investigation-summary', batches)
+    identity = stable_id('codrax-investigation-summary', (batches,operation_notes) if operation_notes else batches)
     if (evidence.get('investigation_editor_receipt') or {}).get('identity') == identity and marker in evidence[field]:
         return evidence
     facts = []
@@ -314,6 +314,8 @@ def refresh_investigation_html(evidence, field, batches, settings, check, *, com
                 text = (f"{'目标侧观测：' if compare else ''}{value['summary']}。{bound}{row['sample_count']} 个调查区间，"
                         f"代表影响 {value['impact_ms']:.3f} ms（{caliber}）。")
         facts.append(fact_html(f'<li>{escape(label+text)}</li>', f'codrax-investigation-conclusion-{index}'))
+    for index,note in enumerate(operation_notes):
+        facts.append(fact_html('<li>'+escape(note)+'</li>',f'operation-planning-{index}'))
     check()
     body, receipt = edit(settings, section_html(section, facts), check,
                          prompt_prefix='使用结构化调查证据组织补充说明，保留已有排序及测量和因果限定。')

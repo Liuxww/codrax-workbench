@@ -514,6 +514,11 @@ def test_summary_reads_instant_application_events_from_shared_store(tmp_path, ca
             point, = focus_event['evidence']
             assert point['timestamp_ns'] == point['end_ns'] == 1_000_005_000
         assert all(event['timestamp_ns'] < windows[1]['end_ns'] for event in batch['inner']['events'])
+        measured = inputs.operation_behavior_batch('source', [dict(windows[0], measure='behavior_sequence')], lambda:None)
+        before, after = measured['outer']['events']
+        assert measured['outer']['behavior_sequence'] == [dict(layer=before['layer'],
+            **{'from':before['category'], 'to':after['category']}, first_event=0, second_event=1,
+            elapsed_ns=after['timestamp_ns']-before['timestamp_ns'])]
 
 
 def test_summary_behavior_catalogue_preserves_native_sys_sources(tmp_path,capfd):

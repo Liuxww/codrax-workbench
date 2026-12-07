@@ -846,14 +846,27 @@ def refresh_investigation_summaries(context, result, check):
         settings = None
 
     rows = []
+    operation_notes=[]
     for row in comparison['rows']:
         key = tuple(row[field] for field in OPERATION_FIELDS)
         if key in investigations:
             row = compose_operation_summary(row, settings, check, has_baseline=False, investigation=investigations[key])
+            analysis=investigations[key]
+            if planning:=analysis.get('operation_planning'):
+                frames=analysis['frame_comparisons']
+                gaps=planning.get('preanalysis_groups_without_diagnosis',())
+                note=(' / '.join(key)+f'：候选 {len(frames)} 帧，已完成单帧诊断 '
+                      f'{sum(f["status"]=="succeeded" for f in frames)} 帧，'
+                      f'工作台批查回执 {len(planning.get("checks",{}))} 个。')
+                if gaps:note+=f'仍有 {len(gaps)} 类预分析线索没有深查代表。'
+                revision=(row.get('operation_evidence') or {}).get('operation_summary') or {}
+                if revision.get('phase')=='revised':
+                    note+=revision['overview']['text']
+                operation_notes.append(note)
         rows.append(row)
     batches = [(f'{" / ".join(key)}：', items) for key,analysis in investigations.items()
                if (items := rank_investigations(analysis['frame_comparisons'], compare=False))]
     version = refresh_investigation_html(overview['agent_version_summary'], 'html', batches,
-                                        settings, check, compare=False, section='version')
+                                        settings, check, compare=False, section='version',operation_notes=operation_notes)
     return dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows),
                                      agent_version_summary=version))

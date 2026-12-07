@@ -292,7 +292,7 @@ def test_export_failure_never_launches_agent(investigation, monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError('synthetic export failure')
 
-    monkeypatch.setattr(native_trace_text, 'export_window', fail)
+    monkeypatch.setattr(native_trace_text, 'export_frame_window', fail)
     response = invoke(investigation)
     assert response.status_code == 503
     assert response.json()['error_code'] == 'codrax_trace_export_failed'

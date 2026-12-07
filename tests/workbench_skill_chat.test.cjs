@@ -10,7 +10,7 @@ test('replacing Trace attachments immediately sends only the new files', async (
   const job='job-'+'a'.repeat(32);
   const history=[{role:'assistant',content:'旧问题的结论'}];
   const conversation={id:'one',title:'已有对话',history,attachments:old,selectedJob:job,
-    inquiryContext:{job_ids:[job]},analysisDraft:{parameters:{dataset_ids:['dataset-old']}}};
+    pendingInvestigation:{job_id:job},inquiryContext:{job_ids:[job]},analysisDraft:{parameters:{dataset_ids:['dataset-old']}}};
   const state={generation:1,assistantConversation:'one',user:{id:'user'},selectedJob:job,assistantAttachments:old,assistantHistory:history};
   const fresh=[{file:{name:'qqmusic_trace.ftrace'}},{file:{name:'trace.ftrace'}}];
   const messages=[];
@@ -41,6 +41,7 @@ test('replacing Trace attachments immediately sends only the new files', async (
   }
   context.setAssistantAttachments(fresh);
   assert.equal(conversation.attachments,fresh);
+  assert.equal(conversation.pendingInvestigation,undefined);
   await context.sendInquiry('这两个 Trace 的性能问题差异是什么？');
   assert.match(messages[0].children[0].text,/qqmusic_trace\.ftrace、trace\.ftrace/);
   assert.equal(messages.at(-1).text,'新文件的结论');

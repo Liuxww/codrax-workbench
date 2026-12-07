@@ -36,6 +36,144 @@ def test_investigation_unavailable_never_becomes_task_submission():
     assert route('继续',[],None,['old-upload'],{},inquiry_available=True)=='platform'
 
 
+@pytest.mark.parametrize('stream',[False,True])
+def test_attached_trace_investigation_is_read_only_even_with_an_open_report(service,monkeypatch,stream):
+    from test_report_followups import publish
+    app,browser,headers,project=client(service)
+    job,_=publish(app.state.store,project,'d','<p>与本轮附件无关的旧报告。</p>')
+    ids=[]
+    for name,side in [('baseline.systrace','target'),('target.systrace','baseline'),('other.systrace','target')]:
+        uploaded=browser.post(f'/api/workbench/v1/projects/{project["id"]}/uploads',params=dict(name=name,side=side),
+                              headers=headers,content=f'# synthetic {name}\n'.encode())
+        assert uploaded.status_code<300,uploaded.text
+        ids.append(uploaded.json()['id'])
+    def forbidden(*args,**kwargs):pytest.fail('an explicit attachment pair reached intent classification')
+    monkeypatch.setattr('perfsage.workbench.chat_intent.classify',forbidden)
+    seen=[]
+    focused=[]
+    callback_count=1
+    baseline_unavailable=False
+    detector_supported=False
+    def read(store,authorize,dataset,side,configuration,mode,cancelled,*,anchor=None,inspect_wait=False):
+        from perfsage.vnext.configuration import load_configuration
+        assert configuration['budgets']==load_configuration()['budgets']
+        if anchor:
+            assert not detector_supported
+            focused.append((dataset['id'],anchor['thread_id'],anchor['start_ns'],anchor['end_ns']))
+            result=dict(name=dataset['files'][0],operation_state_slices=[
+                dict(name='GC: Wait For Completion Alloc',sleep_ns=19_000_000,blocked_ns=0)])
+            if inspect_wait:
+                result['operation_longest_observed_wait']=dict(waker_tid=80,waker_name='worker',
+                                                               start_ns=1_000_000,end_ns=19_000_000)
+            return result
+        seen.append((dataset['id'],side,mode))
+        if mode=='radar':
+            assert configuration['jank_detection']['mode']=='jank_event_sync'
+            return dict(name=dataset['files'][0],side=side,radar={},radar_frames=0)
+        if baseline_unavailable and side=='baseline':
+            return dict(name=dataset['files'][0],side=side,unavailable='没有可用 Trace 证据。')
+        duration=44_000_000 if side=='target' else 33_000_000
+        blocked=40_900_000 if side=='target' else 29_900_000
+        result=dict(name=dataset['files'][0],side=side,trace_format='text_ftrace',callback_count=callback_count,callbacks=[dict(
+            callback=dict(name='Choreographer#doFrame 901',layer='android',start_ns=0,end_ns=duration,thread_id=25),
+            scheduler=dict(covered_ns=duration,running_ns=duration-blocked,runnable_ns=0,sleep_ns=blocked,blocked_ns=0),
+            waits=[dict(holder_site='Holder.run()',wait_site='Main.refresh()',blocked_ns=blocked)])])
+        if detector_supported:
+            name='GC: Wait For Completion Alloc' if side=='target' else 'transact[android.app.IActivityManager:13]'
+            groups=[dict(platform='aosp',state='waiting',count=1 if side=='target' else 2,
+                         representative=dict(thread_id=25,start_ns=0,end_ns=duration,operation_state_slices=[
+                             dict(name=name,sleep_ns=20_000_000,blocked_ns=0,running_ns=0)]))]
+            if side=='target':
+                groups.append(dict(platform='aosp',state='running',count=1,
+                                   representative=dict(thread_id=25,start_ns=0,end_ns=duration,operation_state_slices=[
+                                       dict(name='measure',sleep_ns=0,blocked_ns=0,running_ns=19_000_000)])))
+            result['detector_evidence']=dict(mode='frame_duration',metric_count=3,window_count=3,
+                unmeasured_window_count=1,groups=groups)
+        return result
+    monkeypatch.setattr('perfsage.workbench.trace_overview._read',read)
+    with app.state.store.db(write=True) as db:
+        db.executemany("UPDATE datasets SET status='ready' WHERE id=?",[(identity,) for identity in ids])
+        before=db.execute('SELECT count(*) FROM jobs').fetchone()[0]
+    url=f'/api/workbench/v1/chat?stream={str(stream).lower()}'
+    def send(attachments,message='这两个Trace的性能问题差异是什么',**context):
+        response=browser.post(url,headers=headers,json=dict(message=message,selected_job_id=job,
+                              attachment_ids=attachments,**context))
+        assert response.status_code==200,response.text
+        if not stream:return response.json()
+        events=list(map(json.loads,response.text.splitlines()))
+        for call in events[-1]['result'].get('tool_calls',[]):
+            assert dict(type='tool_call',call=call) in events
+        return events[-1]['result']
+    result=send(ids[:2]);reply=result['reply']
+    assert result['provider']=='codrax'
+    assert all(part in reply for part in ('目标 `target.systrace`','基线 `baseline.systrace`','更慢 11 ms','40.9 ms','29.9 ms'))
+    assert seen==[(ids[1],'target','auto'),(ids[0],'baseline','auto')]
+    assert [call['tool'] for call in result['tool_calls']]==['目标 · 故障预分析','基线 · 故障预分析']
+    callback_count=4
+    separate=send(ids[:2])['reply']
+    assert separate.count('最长回调已测部分中')==2
+    assert all(part in separate for part in ('等待位置 `Main.refresh()`','两侧总结','都以睡眠或不可中断等待为主','未对齐同一操作'))
+    assert '更慢 11 ms' not in separate
+    assert 'GC: Wait For Completion Alloc' in separate
+    assert focused==[(ids[1],25,0,44_000_000),(ids[0],25,0,33_000_000)]
+    baseline_unavailable=True
+    partial=send(ids[:2])
+    from perfsage.workbench.agent_tool_calls import validate_tool_calls
+    assert [call['status'] for call in validate_tool_calls(partial['tool_calls'])]==['succeeded','failed','succeeded']
+    assert '目标 `target.systrace`' in partial['reply'] and '最长回调已测部分中' in partial['reply']
+    assert '至少一侧没有可用回调' in partial['reply']
+    strict=send(ids[:2],'只按雷达对比这两份 Trace')['reply']
+    assert strict.count('未发现雷达标记')==2 and '锁竞争' not in strict
+    assert seen[-2:]==[(ids[1],'target','radar'),(ids[0],'baseline','radar')]
+    assert '未发现雷达标记' in send(ids[:1],'按雷达分析')['reply']
+    constrained=send(ids[:1],'只按雷达分析这份 Trace 第 3～5 秒')['plan']
+    assert constrained['action']=='chat' and '严格雷达只支持本轮完整 Trace' in constrained['reply']
+    assert seen[-1]==(ids[0],'target','radar')
+    assert send(ids)['plan']['action']=='chat'
+    assert '3 份文件' in send(ids)['plan']['reply']
+    baseline_unavailable=False
+    assert 'GC: Wait For Completion Alloc' in send(ids[:2])['reply']
+    wake_question='这两个Trace的性能问题差异是什么，核对基线侧谁唤醒'
+    root_question='这两个Trace的性能问题差异是什么，追查基线侧等待链'
+    assert 'TID 80' in send(ids[:2],wake_question)['reply']
+    with app.state.store.db(write=True) as db:
+        profile=db.execute('SELECT id,config FROM profiles LIMIT 1').fetchone()
+        config=json.loads(profile['config'])
+        config['codrax']['enabled']=True
+        db.execute('UPDATE profiles SET config=? WHERE id=?',(json.dumps(config),profile['id']))
+    assert 'TID 80' in send(ids[:2],wake_question,profile_id=profile['id'])['reply']
+
+    async def deep(store,authorize,session,value,stream,dispatcher,**kwargs):
+        assert value['attachment_ids']==[ids[0]]
+        assert kwargs['trace_anchor']['thread_id']==25
+        assert kwargs['trace_anchor']['end_ns']==33_000_000
+        assert kwargs['investigation_question']==root_question
+        async def events():
+            yield dict(type='result',result=dict(reply='已核对基线唤醒事件。'))
+        return events()
+    monkeypatch.setattr('perfsage.workbench.codrax_inquiry.response',deep)
+    result=send(ids[:2],root_question,profile_id=profile['id'])
+    assert '已核对基线唤醒事件' in result['reply']
+    detector_supported=True
+    result=send(ids[:2],profile_id=profile['id'])
+    assert '检出 3 条故障记录' in result['reply'] and '调度覆盖不完整' in result['reply']
+    answer,_,details=result['reply'].partition('帧长预分析')
+    assert answer.startswith('**性能差异**') and '等待集中在不同调用中' in answer
+    sleep_row=next(line for line in answer.splitlines() if line.startswith('| 睡眠'))
+    assert 'GC: Wait For Completion Alloc' in sleep_row and 'transact[android.app.IActivityManager:13]' in sleep_row
+    assert '| 线程执行 | 1 个窗口。代表窗内 `measure` 19 ms | 已测窗口中未观察到这一类 |' in answer
+    assert '2/3 个窗口' in answer and 'Trace 时间' in details
+    assert len(result['tool_calls'])==2
+    with app.state.store.db() as db:
+        assert db.execute('SELECT count(*) FROM jobs').fetchone()[0]==before
+
+
+@pytest.mark.parametrize('message',['分析这两个文件','不要比较这两个Trace','解释已有报告里这两个Trace的性能差异'])
+def test_explicit_attachment_pair_does_not_override_other_requests(message):
+    from perfsage.workbench.assistant_intents import personal_trace_intent
+    assert personal_trace_intent(message) is None
+
+
 @pytest.mark.parametrize('negative', ['不重跑分析或创建任务', '无需重新分析或提交任务',
     '不再重跑，也不创建任务', '无须新建或重跑任务', '不必重新分析'])
 def test_report_question_with_negated_actions_is_read_only(negative):

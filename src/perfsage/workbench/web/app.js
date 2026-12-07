@@ -1258,14 +1258,14 @@ async function applyAssistantPlan(plan, generation) {
     setDurationThreshold(saved.fields['duration-threshold-number']);
     updateAnalysisRanges();
     if(plan.operation==='submit' && execute) {
-      await runAssistantAnalysis(generation,originConversation);
+      await runAssistantAnalysis(generation,originConversation,saved.investigationQuestion);
     } else {
       if(plan.operation==='edit') {
         const {dataset_ids,...changes}=patch;
         await fillAssistantAnalysis(changes,true);
       }
       assertAssistantContext(generation,originConversation);
-      openAnalysisDialog(generation);
+      openAnalysisDialog(generation,saved.investigationQuestion);
     }
     return;
   }
@@ -1312,7 +1312,7 @@ async function applyAssistantPlan(plan, generation) {
       await uploadAssistantAttachments(generation,[{id:admitted.id}],text=>assistantMessage(text),()=>conversation!==state.assistantConversation);
     }
     check();await fillAssistantAnalysis({...plan.parameters,dataset_ids:ids,dataset_roles:roles});check();
-    if(execute) await runAssistantAnalysis(generation,originConversation);else openAnalysisDialog(generation);return;
+    if(execute) await runAssistantAnalysis(generation,originConversation);else openAnalysisDialog(generation,plan.investigation_question);return;
   }
   if(action==='import_links') {
     if(!plan.parameters?.urls?.length) {assistantMessage('请提供需要接入的 HTTP 或 HTTPS 下载链接。');return;}
@@ -1435,7 +1435,9 @@ async function applyAssistantPlan(plan, generation) {
     await fillAssistantAnalysis(plan.parameters || {});
     if(generation !== state.generation) return;
     assertAssistantContext(generation,originConversation);
-    if(execute) await runAssistantAnalysis(generation,originConversation);else openAnalysisDialog(generation);return;
+    if(execute) await runAssistantAnalysis(generation,originConversation,plan.investigation_question);
+    else openAnalysisDialog(generation,plan.investigation_question);
+    return;
   }
   if(action === 'import_directory') {
     await fillAssistantDirectory(plan.parameters || {});if(generation !== state.generation) return;
@@ -1570,13 +1572,16 @@ async function assistantRunMutation(generation,action,conversation=state.assista
     return await action();
   } finally {state.assistantMutationBusy=false;}
 }
-async function runAssistantAnalysis(generation,conversation=state.assistantConversation) {
+async function runAssistantAnalysis(generation,conversation=state.assistantConversation,investigationQuestion) {
   assertAssistantContext(generation,conversation);
   assistantMessage(assistantAnalysisSummary(analysisDraft()));
   await assistantRunMutation(generation,async()=>{
     const job=await submitAnalysis();
     const owner=assistantConversations.find(item=>item.id===conversation);
-    if(job && owner) delete owner.analysisDraft;
+    if(job && owner) {
+      delete owner.analysisDraft;
+      if(investigationQuestion) owner.pendingInvestigation={job_id:job.id,question:investigationQuestion};
+    }
     if(generation===state.generation && conversation===state.assistantConversation) {
       state.selectedJob=job.id;tab('assistant',true);
       const answer=assistantMessage(`${jobTitle(job)} · ${job.reused?'已关联相同任务':'分析已提交'}`);answer.dataset.task='analysis';
@@ -1683,9 +1688,9 @@ async function sendAssistant(message, shortcut) {
     else guarded(()=>persistConversation(conversation));}
 }
 $('assistant-toggle').addEventListener('click',() => openAssistant(true));
-async function sendInquiry(message, frameContext=null) {
+async function sendInquiry(message, frameContext=null, continuationJob=null) {
   const provider='langchain';
-  const chosen=$('assistant-skills').activeSkill;
+  const chosen=!continuationJob && $('assistant-skills').activeSkill;
   if(!state.assistantConversation) {
     const selectedJob=state.selectedJob;newAssistantConversation(provider);
     const created=assistantConversations.find(item=>item.id===state.assistantConversation);
@@ -1693,21 +1698,24 @@ async function sendInquiry(message, frameContext=null) {
   }
   const conversation=assistantConversations.find(item=>item.id===state.assistantConversation);
   if(!conversation || conversation.busy) return;
+  const attachments=continuationJob?[]:[...(state.assistantAttachments || conversation.attachments || [])];
   if(conversation.jobChoices) {
     delete conversation.jobChoices;
     renderAssistantJobChoices(conversation);
   }
   if(chosen) setActiveSkill();
-  const attachments=[...(state.assistantAttachments || conversation.attachments || [])];
   conversation.provider=provider;
   const generation=state.generation;
   conversation.lastUser=message;
   if(conversation.title==='新对话') {conversation.title=message.slice(0,24);$('assistant-title').textContent=conversation.title;renderConversationList();}
   openAssistant(true);
-  const question=assistantMessage(chosen?`${message}\n\n使用个人 Skill：${chosen.name} · v${chosen.version}`:message,true);
-  if(attachments.length) {
-    const context=node('small',`本轮附件：${attachments.map(item=>item.file?.name || item.name).join('、')}`,'chat-inquiry-state');
-    context.dataset.transient='true';question.append(context);
+  if(continuationJob) assistantMessage('预分析结果已就绪，正在继续调查原问题。');
+  else {
+    const question=assistantMessage(chosen?`${message}\n\n使用个人 Skill：${chosen.name} · v${chosen.version}`:message,true);
+    if(attachments.length) {
+      const context=node('small',`本轮附件：${attachments.map(item=>item.file?.name || item.name).join('、')}`,'chat-inquiry-state');
+      context.dataset.transient='true';question.append(context);
+    }
   }
   conversation.busy=true;conversation.cancelled=false;
   conversation.controller=new AbortController();
@@ -1722,12 +1730,12 @@ async function sendInquiry(message, frameContext=null) {
     appendInquiryToolCalls(toolView,[...toolCalls.values()]);
   };
   try {
-    await uploadAssistantAttachments(generation,attachments,activity.update,()=>conversation.cancelled);
+    if(!continuationJob) await uploadAssistantAttachments(generation,attachments,activity.update,()=>conversation.cancelled);
     if(conversation.cancelled) throw new Error('已停止等待；源文件附件保留在数据接入中。');
     const streaming=typeof ReadableStream!=='undefined' && typeof TextDecoder!=='undefined';
     const result=await request('/chat'+(streaming?'':'?stream=false'),{
       method:'POST',signal:conversation.controller.signal,timeout_ms:null,
-      body:{message,...(conversation.analysisDraft?{has_analysis_draft:true}:{}),...(chosen?{skill:{id:chosen.id,version:chosen.version}}:{}),history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{}),...(frameContext?{selected_job_id:frameContext.job_ids[0],inquiry_context:frameContext}:{})},
+      body:continuationJob?{message,history:conversation.history || [],selected_job_id:continuationJob,continue_preanalysis:true}:{message,...(conversation.analysisDraft?{has_analysis_draft:true}:{}),...(chosen?{skill:{id:chosen.id,version:chosen.version}}:{}),history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{}),...(frameContext?{selected_job_id:frameContext.job_ids[0],inquiry_context:frameContext}:{})},
       ...(streaming?{onEvent:event=>{
         if(generation!==state.generation || conversation.cancelled) return;
         if(event.phase==='allocated' || event.type==='investigation_log') {
@@ -1761,6 +1769,7 @@ async function sendInquiry(message, frameContext=null) {
       conversation.jobChoices=result.job_choices;
       if(current()) renderAssistantJobChoices(conversation);
     }
+    if(continuationJob) delete conversation.pendingInvestigation;
     result.tool_calls=result.tool_calls || [...toolCalls.values()];
     if(result.inquiry_context) {
       conversation.inquiryContext=result.inquiry_context;
@@ -1797,6 +1806,7 @@ async function sendInquiry(message, frameContext=null) {
     }
     if(preview) preview.hidden=true;
   } catch(error) {
+    if(continuationJob) delete conversation.pendingInvestigation;
     activity.update(error.message);
     if(generation===state.generation && !conversation.deleted) {
       for(const call of toolCalls.values()) if(call.status==='running') call.status='interrupted';
@@ -2287,6 +2297,7 @@ function appendInquirySources(answer,sources) {
   answer.inquirySources=sources;
 }
 function appendInquiryToolCalls(answer,calls) {
+  if(!calls.length) return;
   answer.toolCalls=calls;
   const previous=answer.toolCallsView,detail=node('details',undefined,'chat-tool-calls');
   detail.open=previous?previous.open:calls.some(call=>call.status==='running');
@@ -2307,6 +2318,7 @@ function conversationSnapshot(item) {
   if(item.pendingResult) {const result=item.pendingResult,content=['langchain','codrax'].includes(result.provider)?result.reply:result.plan?.action==='chat'?result.plan.reply:result.message || '已生成操作建议。历史记录不恢复确认操作，请重新提出请求。';messages.push({role:'assistant',content:content.slice(0,32768),...(result.sources?{sources:result.sources}:{}),...(result.tool_calls?{tool_calls:result.tool_calls}:{}),...(result.replay_id?{frame_replay:{job_id:result.report_job_id,id:result.replay_id}}:{})});}
   const snapshot={title:item.title,provider:item.provider || 'task',messages:messages.slice(-100),history:item.history || [],attachments:(item.attachments || []).filter(x=>x.id).map(x=>({dataset_id:x.id,name:x.file?.name || x.name,side:x.side,kind:x.kind || (/\.xlsx$/i.test(x.file?.name || x.name)?'windows':'trace')})),selected_job_id:item.selectedJob || null,...(item.inquiryContext?{inquiry_context:item.inquiryContext}:{}),draft:(item.input || '').slice(0,4096)};
   if(snapshot.provider==='langchain') {
+    if(item.pendingInvestigation) snapshot.pending_investigation=item.pendingInvestigation;
     snapshot.history=snapshot.history.slice();
     while(new TextEncoder().encode(JSON.stringify(snapshot)).length>190000) {
       if(snapshot.messages.length>2) snapshot.messages.splice(0,2);
@@ -2359,7 +2371,8 @@ async function openSavedConversation(id) {
       }
       return message;
     });
-    Object.assign(item,{...data,title:value.title,transcript,provider:'langchain',inquiryContext:value.inquiry_context,messages:transcript.slice(-30),history:value.history,attachments:value.attachments.map(x=>({id:x.dataset_id,name:x.name,side:x.side,kind:x.kind})),input:value.draft,selectedJob:value.selected_job_id || [...value.messages].reverse().find(row=>row.report_job_id)?.report_job_id || null,unloaded:false,conflict:false});
+    Object.assign(item,{...data,title:value.title,transcript,provider:'langchain',inquiryContext:value.inquiry_context,messages:transcript.slice(-30),history:value.history,attachments:value.attachments.map(x=>({id:x.dataset_id,name:x.name,side:x.side,kind:x.kind})),input:value.draft,selectedJob:value.selected_job_id || (value.provider!=='langchain'?[...value.messages].reverse().find(row=>row.report_job_id)?.report_job_id:null) || null,unloaded:false,conflict:false});
+    item.pendingInvestigation=value.pending_investigation;
   if(item.selectedJob) {const link=node('div',undefined,'assistant-answer');link.append(node('p','此会话关联的分析任务'),button('查看任务',()=>openAssistantJob(item.selectedJob)));item.messages.push(link);}
   }
   selectAssistantConversation(id);
@@ -2518,6 +2531,7 @@ function setAssistantAttachments(attachments) {
   const priorIds=new Set((conversation.attachments || []).map(item=>item.id).filter(Boolean));
   if(conversation.analysisDraft?.parameters.dataset_ids?.some(id=>priorIds.has(id))) delete conversation.analysisDraft;
   delete conversation.inquiryContext;
+  delete conversation.pendingInvestigation;
   delete conversation.jobChoices;
   state.selectedJob=conversation.selectedJob=null;
   state.assistantHistory=conversation.history=[];
@@ -2977,9 +2991,9 @@ async function submitAnalysis() {
   });
 }
 let analysisDialogContext=null;
-function openAnalysisDialog(generation) {
+function openAnalysisDialog(generation,investigationQuestion) {
   if($('analysis-form').dataset.busy) throw new Error('分析正在提交，请等待结果。');
-  analysisDialogContext={generation,conversation:state.assistantConversation};
+  analysisDialogContext={generation,conversation:state.assistantConversation,investigationQuestion};
   $('analysis-dialog-error').textContent='';$('analysis-dialog-body').append($('analysis-form'));
   $('analysis-submit').textContent='确认提交分析';updateAnalysisRanges();$('analysis-dialog').showModal();
 }
@@ -2994,7 +3008,7 @@ function closeAnalysisDialog(submitted=false) {
     const fields={};
     for(const id of ['platform-select','kind-select','mode-select','analysis-application','analysis-intensity','analysis-scheduled-at',
       'duration-threshold-number','frame-interval-threshold-number','radar-frames-threshold-number','fence-gap-threshold-number']) fields[id]=$(id).value;
-    owner.analysisDraft={parameters,fields};
+    owner.analysisDraft={parameters,fields,investigationQuestion:analysisDialogContext.investigationQuestion};
   }
   analysisDialogContext=null;$('analysis-dialog').close();$('tab-analysis').append($('analysis-form'));
   $('analysis-submit').textContent='提交后台分析';
@@ -3011,6 +3025,11 @@ $('analysis-form').addEventListener('submit',async event => {
     if(context.generation!==state.generation || context.conversation!==state.assistantConversation) throw new Error('会话已改变，请重新创建分析任务。');
     $('analysis-dialog-error').textContent='';const job=await submitAnalysis();
     if(job) {
+      const owner=assistantConversations.find(item=>item.id===context.conversation);
+      if(owner && context.investigationQuestion) {
+        owner.pendingInvestigation={job_id:job.id,question:context.investigationQuestion};
+        scheduleConversationSave(owner);
+      }
       closeAnalysisDialog(true);
       if(context.generation===state.generation && context.conversation===state.assistantConversation) {
         state.selectedJob=job.id;tab('assistant',true);
@@ -3128,6 +3147,32 @@ async function listPage(resource,path,poll) {
   return result.body;
 }
 
+async function continuePreparedInvestigation(generation) {
+  const owner=assistantConversations.find(item=>item.id===state.assistantConversation);
+  const pending=owner?.pendingInvestigation;
+  if(!pending || owner.busy || state.assistantMutationBusy || analysisDialogContext) return;
+  if(owner.waitingNotice!==pending) {
+    owner.waitingNotice=pending;
+    const answer=assistantMessage('等待预分析结果，完成后会继续回答原问题。');
+    answer.append(button('停止等待',()=>{
+      if(owner.pendingInvestigation===pending) {
+        delete owner.pendingInvestigation;
+        assistantMessage('已停止等待，后台分析任务可在任务列表中查看。');
+        scheduleConversationSave(owner);
+      }
+    }));
+  }
+  const detail=await request('/jobs/'+encodeURIComponent(pending.job_id));
+  if(generation!==state.generation || state.assistantConversation!==owner.id || owner.pendingInvestigation!==pending || owner.busy) return;
+  const job=detail.job || detail;
+  if(['completed','partial'].includes(job.status)) {
+    guarded(()=>sendInquiry(pending.question,null,pending.job_id));
+  } else if(['failed','cancelled','recovery_required'].includes(job.status)) {
+    delete owner.pendingInvestigation;
+    assistantMessage('预分析'+jobStatus(job)+'，已停止本轮调查。');
+    scheduleConversationSave(owner);
+  }
+}
 async function poll() {
   let delay = document.hidden ? backgroundPollMs : foregroundPollMs;
   if(releaseChanged) return;
@@ -3152,6 +3197,7 @@ async function poll() {
           case 'cluster':
             await Promise.all([loadClusterNodes(generation,true),loadClusterPerformance(generation,true),loadCodraxSlots(generation,true)]);break;
           case 'assistant':
+            await continuePreparedInvestigation(generation);
             if(state.assistantJobNodes?.some(({box})=>box.isConnected && !['completed','partial','failed','cancelled'].includes(box.dataset.status))) {
               await loadJobs(false,generation,true);
             }

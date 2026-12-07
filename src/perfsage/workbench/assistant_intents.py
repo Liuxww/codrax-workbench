@@ -160,6 +160,56 @@ def requested_analysis_kind(message, context=None):
     return None
 
 
+def attached_trace_comparison_requested(message):
+    """Resolve an explicit two-attachment reference before selecting a report."""
+    pair=r'(?:(?:这|刚上传的|刚才上传的|本轮上传的)?(?:两|二|2)(?:个|份|段)?\s*(?:Trace|轨迹|附件|文件)|这(?:两|2)(?:个|份|段))'
+    prompt=r'(?:(?:请|帮我|麻烦|想请你)\s*)*'
+    subject=r'(?:(?:的)?(?:性能问题|性能|启动性能|启动|卡顿|丢帧))?'
+    return bool(re.fullmatch(prompt+rf'(?:'
+        rf'{pair}\s*{subject}(?:的)?(?:差异|区别|有何不同|有什么不同|有什么区别|有什么差异|哪里不同|哪里不一样)(?:是)?(?:什么|哪些|在哪|有多大)?'
+        rf'|(?:对比|比较)\s*(?:(?:一下|下)\s*)?{pair}\s*{subject}(?:的)?(?:差异|区别)?'
+        rf'|分析\s*(?:(?:一下|下)\s*)?{pair}\s*{subject}(?:的)?(?:差异|区别)'
+        rf')[\s。？?！!]*',message.strip(),re.I))
+
+
+def personal_trace_intent(message):
+    """Unambiguous attachment investigations keep their source and detector constraints."""
+    text=message.strip().rstrip('。！？?!')
+    radar=r'(?:(?:只|仅|严格)?(?:按|用|使用)|只看|仅看)\s*雷达(?:口径|模式)?'
+    if re.fullmatch(rf'(?:请|帮我)?\s*{radar}\s*(?:分析|统计|查|看看|对比|比较)?(?:一下)?',text,re.I):
+        return 'radar',None
+    pruned,count=re.subn(rf'^(?:请|帮我)?\s*{radar}\s*|[,， ]+{radar}\s*(?:分析|统计)?$', '',text,flags=re.I)
+    if attached_trace_comparison_requested(pruned):return ('radar' if count else 'auto'),2
+    single=r'(?:这(?:份|个|段)|本轮(?:的)?|刚上传的)\s*(?:Trace|轨迹|附件|文件)'
+    clauses=re.split(r'[，,；;]',pruned,maxsplit=1)
+    if not count and len(clauses)==2 and attached_trace_comparison_requested(clauses[0]) and (
+            personal_wait_request(pruned) or re.fullmatch(r'\s*(?:先)?(?:不|不要|不用|无需|别)\s*(?:深查|追根因|追查(?:唤醒|等待)链)',clauses[1])):
+        return 'auto',2
+    if not count and personal_wait_request(pruned):
+        if re.fullmatch(rf'(?:请|帮我)?\s*(?:继续)?(?:追查|调查|分析|核对|查|看看)?\s*{single}(?:里|中|的)?[^，,；;。]{{0,70}}',pruned,re.I):
+            return 'auto',1
+    if count and re.fullmatch(single,pruned.strip(),re.I):return 'radar',1
+    if re.fullmatch(rf'(?:请|帮我)?\s*(?:分析|调查|排查|看一下|看看)\s*(?:一下)?{single}(?:的性能问题)?'
+                    rf'|{single}(?:的)?(?:为什么卡|为什么慢|有什么性能问题|有没有卡顿)',pruned,re.I):
+        return ('radar' if count else 'auto'),1
+    if (re.match(rf'^(?:请|帮我)?\s*{radar}',text,re.I) or re.match(rf'^{single}\s*{radar}',text,re.I)) and not re.search(
+            r'新建|创建|提交|生成(?:标准)?(?:报告|任务)|已有报告|已发布报告',text):
+        return 'radar_scope_required',None
+    return None
+
+
+def personal_wait_request(message):
+    """Recognize an explicit wait-chain question at the attachment entry."""
+    focus=re.split(r'[，,；;]',message,maxsplit=1)[-1]
+    if re.search(r'不要|不用|无需|不必|别查|不再|不追|不查|\d\s*(?:毫秒|秒|ms|s)(?![A-Za-z])|时间窗|指定范围|指定应用|已有报告|已发布报告',focus,re.I):
+        return None
+    if not re.search(r'谁(?:把|将)?(?:它|主线程|线程)?唤醒|哪个线程唤醒|唤醒(?:链|源|线程|对象)|等待链|阻塞链|等待对象|根因',focus):
+        return None
+    kind='root' if re.search(r'等待链|阻塞链|唤醒链|等待对象|根因',focus) else 'wake'
+    side='target' if '目标侧' in focus else 'baseline' if '基线侧' in focus else None
+    return kind,side
+
+
 def analysis_form(message, context):
     """Assemble the existing reviewed form after semantic creation admission."""
     from .assistant import validate_plan

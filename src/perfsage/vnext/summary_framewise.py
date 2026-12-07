@@ -10,6 +10,8 @@ from queue import Empty, SimpleQueue
 from threading import Lock
 from time import monotonic
 import json
+import math
+import os
 import re
 import subprocess
 
@@ -40,6 +42,12 @@ ROOT_STATISTIC_SECTIONS={
 ROOT_STATISTIC_SECTION_BY_ID={identity:section for section,identities in ROOT_STATISTIC_SECTIONS.items() for identity in identities}
 OPERATION_EVIDENCE_VERSION='whole-operation/7'
 STARTUP_LABELS={'cold':'冷启动','hot':'热启动','unknown':'无法判定'}
+
+
+def scheduler_durations_ms(metrics):
+    return {s['name']: s['duration_ms'] for s in metrics.get('scheduler_states', ())
+            if s.get('name') in {'running', 'runnable', 'sleep', 'io', 'd'}
+            and type(s.get('duration_ms')) in (float, int) and math.isfinite(s['duration_ms'])}
 
 
 def _startup_evidence_markdown(operation,source_ids):
@@ -317,8 +325,14 @@ def _interval_frame_scope(group,clips,rows):
     return scope
 
 
-def _interval_prompt(group,prompt):
+def _interval_prompt(group,prompt,operation):
     text=prompt.strip()
+    labels = [] if os.environ.get('CODRAX_OMIT_TRACE_ATTACHMENT_PREVIEW') == '1' else [(label, ' '.join(value.split())) for key, label in (
+        ('test_scene_name', '测试场景'), ('atom_scene_operation', '操作'))
+        if isinstance(value := operation.get(key), str) and value.strip()]
+    if labels:
+        text += '\n本次操作记录（场景信息）：' + '，'.join(
+            label + '「' + value + '」' for label, value in labels) + '。'
     if group.get('basis')=='operation_reference':
         text+='\n本次使用已保存的操作参考窗口。结论限于参考级观察，不能写成已确认的帧对差异或归因。'
     return text
@@ -327,11 +341,15 @@ def _interval_prompt(group,prompt):
 def _interval_question(plan,group,clips,prompt,rows,*,frame_scope=None,detail_path=None):
     target_row,*references=rows
     if frame_scope is None:frame_scope=_interval_frame_scope(group,clips,rows)
-    lines=[_interval_prompt(group,prompt)]
+    local_preview = os.environ.get('CODRAX_OMIT_TRACE_ATTACHMENT_PREVIEW') == '1'
+    lines=[_interval_prompt(group,prompt,plan.operation)]
     lines.append('只打开以下 Trace 裁片，每侧最多一份。')
     for clip in clips:
         side='目标' if clip['side']=='target' else '基线'
-        lines.append(f"{side} Trace 裁片：{clip['path']}")
+        # Each invocation runs in intervals/<id>/attempt-N with the exported
+        # target.ftrace and baseline.ftrace directly above that directory.
+        path = '../' + clip['side'] + '.ftrace' if local_preview else clip['path']
+        lines.append(f"{side} Trace 裁片：{path}")
         malformed=clip['export_receipt'].get('malformed_events',0)
         if malformed:lines.append(f'{side}裁片跳过 {malformed} 条无法解码的事件。')
     by_side={clip['side']:clip for clip in clips}
@@ -359,7 +377,14 @@ def _interval_question(plan,group,clips,prompt,rows,*,frame_scope=None,detail_pa
     selection=None
 
     def append_frame(row,label):
-        lines.append(f"{label} {_agent_frame_label(row)}：线程号 {row.get('thread_id') or '未提供'}，时间范围 [{row['start_ns']}, {row['end_ns']}) ns。")
+        frame_label = _agent_frame_label(row)
+        if local_preview and not re.fullmatch(r'doFrame [0-9]+', frame_label):
+            frame_label = ''
+        lines.append(f"{label} {frame_label}：线程号 {row.get('thread_id') or '未提供'}，时间范围 [{row['start_ns']}, {row['end_ns']}) ns。")
+        if local_preview:
+            durations = scheduler_durations_ms(row.get('frame_metrics') or {})
+            lines.append('已保存调度耗时（毫秒）：'+json.dumps(durations))
+            return
         if detail_path is not None:return
         metrics=dict(row);metrics.update(row.get('frame_metrics') or {})
         lines.extend(_frame_evidence_lines(row,metrics,compact_request=True))
@@ -398,7 +423,7 @@ def _interval_question(plan,group,clips,prompt,rows,*,frame_scope=None,detail_pa
             selection,
             '基线可以没有丢帧。选帧后执行工具返回的双侧 window_stats 测量查询，再调查丢帧及耗时差异。',
             '若原生选帧未解决，或平台、采集缺少所需帧事件，保留逐帧对应未知，在各侧独立可靠的范围内继续调查。'])
-    if detail_path is not None:
+    if detail_path is not None and not local_preview:
         lines.append('完整请求及详细预分析：'+str(detail_path))
     return '\n'.join(lines)
 
@@ -630,6 +655,10 @@ class FramewisePlan:
         if unread is not None:result['next_inventory']=self.inventory(unread)
         return result
 
+    def preanalysis_root_groups(self,identity):
+        from .summary_statistics import root_group_ref
+        return list(dict.fromkeys(root_group_ref(cause) for cause in self.rows[identity].get('conclusions') or ()))
+
     def record(self,identity,status,**extra):
         review=self.reviews.get(identity)
         base=(review or {}).get('candidate_observation_id')
@@ -638,6 +667,8 @@ class FramewisePlan:
             operation_id=self.operation['operation_id'],target_observation_id=identity,
             target_frame=self.frame(identity),baseline_frames=[self.frame(candidate) for candidate in baselines],
             matching_review=review,status=status,method='standard_request',answer_markdown='')
+        if groups:=self.preanalysis_root_groups(identity):
+            value['preanalysis_root_groups']=groups
         value.update(extra);return value
 
     def _interval_record(self,group,status,**extra):
@@ -676,7 +707,10 @@ class FramewisePlan:
         request_mode='trace_difference' if len(windows)>1 else 'single_trace_interval'
         guide=Path(__file__).with_name('guides')/('trace-difference-request.md' if len(windows)>1 else 'single-trace-interval-request.md')
         prompt=guide.read_text('utf8');prompt_sha256=digest(guide)
-        identity=stable_id('trace-request',(group['id'],FRAME_PROMPT_VERSION,request_mode,prompt_sha256))
+        request_context=sha256(_interval_prompt(group,prompt,self.operation).encode('utf8')).hexdigest()
+        if os.environ.get('CODRAX_OMIT_TRACE_ATTACHMENT_PREVIEW') == '1':
+            request_context += '-local-preview-1'
+        identity=stable_id('trace-request',(group['id'],FRAME_PROMPT_VERSION,request_mode,prompt_sha256,request_context))
         directory=Path(_native_path(self.directory/'intervals'/identity))
         attachment_source_ids=[window['source_id'] for window in windows]
         source_ids=list(dict.fromkeys(attachment_source_ids+[window['source_id'] for window in group.get('operation_windows',[])]))
@@ -684,7 +718,7 @@ class FramewisePlan:
             group=group,prompt_version=FRAME_PROMPT_VERSION,request_mode=request_mode,prompt_sha256=prompt_sha256,
             sources=[{k:self.sources[i].get(k) for k in
                 ('source_id','path','sha256','file_identity','size_bytes','plan_identity','acquisition_identity')} for i in source_ids],
-            executables=self.executable_identity)
+            executables=self.executable_identity, request_context=request_context)
         if self.frame_detection_mode == 'frame_duration':
             cache_identity['frame_detection_mode'] = self.frame_detection_mode
         if self.operation_configuration is not None:
@@ -824,7 +858,7 @@ class FramewisePlan:
                 with borrowed as full_sources:
                     attach_supply_context(handoff, full_sources, self.configuration,
                         inputs.execute if inputs else native_unit.execute, check)
-                handoff['request'] = _interval_prompt(group,prompt)
+                handoff['request'] = _interval_prompt(group,prompt,self.operation)
                 handoff_path = directory / 'workbench-frame.json'
                 atomic_json(handoff_path, handoff, ensure_ascii=False, allow_nan=False)
                 packet['workbench_frame'] = dict(path=str(handoff_path), sha256=digest(handoff_path))
@@ -849,7 +883,7 @@ class FramewisePlan:
                     args[request_index]=_interval_question(self,group,clips,prompt,preanalysis_rows,
                         frame_scope=frame_scope,detail_path=detail.resolve())
                     if len(subprocess.list2cmdline([endpoint['path'],*args]).encode('utf-16-le'))>=32767*2:
-                        args[request_index]='\n'.join([_interval_prompt(group,prompt),*[
+                        args[request_index]='\n'.join([_interval_prompt(group,prompt,self.operation),*[
                             ('目标' if c['side']=='target' else '基线')+' Trace 裁片：'+c['path'] for c in clips],
                             '先读取完整请求，按其中每帧的搜索窗和调查动作执行：'+str(detail.resolve())])
                 return args
@@ -985,10 +1019,10 @@ class FramewisePlan:
                 batches[identity][side]=(future,index,path)
         return materials,batches
 
-    def run(self,deadline,cancelled):
+    def run(self,deadline,cancelled,*,targets=None):
         from .summary_trace_intervals import plan_interval_groups
         if not self.ready:raise ValueError('all frame matching reviews must finish before Codrax dispatch')
-        targets=list(dict.fromkeys(self.dispatch_targets))
+        targets=list(dict.fromkeys(self.dispatch_targets if targets is None else targets))
         remaining=[i for i in targets if i not in self.completed_frames]
         if not targets:return []
         if remaining and not self.endpoints:
@@ -997,7 +1031,7 @@ class FramewisePlan:
         groups,errors=plan_interval_groups(self._interval_inputs(),remaining)
         investigation_count=len(groups)+len({frame['investigation_id'] for frame in self.completed_frames.values()
                                              if frame.get('investigation_id')})
-        results=dict(self.completed_frames)
+        results={identity:self.completed_frames[identity] for identity in targets if identity in self.completed_frames}
         results.update({identity:self.record(identity,'failed',**error) for identity,error in errors.items()})
         next_refresh=0.0
         refresh_pending=False
@@ -1106,6 +1140,8 @@ class FramewisePlan:
             if (identity in targets and identity not in self.completed_frames
                     and (not members or members==[identity])
                     and matches_planned_windows(identity,frame) and available(frame)):
+                if 'preanalysis_root_groups' not in frame and (groups:=self.preanalysis_root_groups(identity)):
+                    frame=dict(frame,preanalysis_root_groups=groups)
                 self.completed_frames[identity]=frame
         # The interval receipt commits before the frame progress snapshot.
         for marker in (self.directory/'intervals').glob('*/completed.json'):
@@ -1268,7 +1304,8 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
             plan.report_observer(projected)
         plan.frame_observer=observe_frames
     investigation_deadline=float('inf') if timeout is None else monotonic()+timeout
-    try:frames=plan.run(investigation_deadline,cancelled)
+    try:
+        frames=plan.run(investigation_deadline,cancelled)
     except native_unit.NativeUnitCancelled:raise
     except Exception as exc:
         frames=[plan.completed_frames.get(i) or plan.record(i,'failed',error='分析失败：'+str(exc)) for i in plan.targets]
@@ -2081,10 +2118,41 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     directory=Path(directory)
     html,markdown,statistics,coverage,projected,generation_in_progress=_render_framewise(
         plan,frames,single_version_sections=single_version_sections)
+    planning=receipt.get('operation_planning')
+    if planning:
+        from .operation_summary_tools import behavior_measurements
+        status={'full_path_fallback':'规划未完成，转入全帧调查','round_budget':'规划轮数已用尽',
+                'admitted_actions_exhausted':'所有候选帧均已批查并尝试单帧诊断',
+                'planner_finished':'规划器结束调查','no_eligible_frames':'没有准入帧'}[planning['status']]
+        lines=[]
+        for frame in frames:
+            identity=frame['target_observation_id']
+            batch=planning.get('checks',{}).get(identity)
+            if batch is None:continue
+            measured=behavior_measurements(batch)
+            point=(frame.get('target_frame') or {}).get('vsync_id')
+            label=str(identity) if point is None else f'VSync {point}（{identity}）'
+            items=[f'{row["layer"]}/{row["category"]} {row["count"]} 次（{row["coverage"]}）'
+                   for row in measured.get('observations',())]
+            lines.append(label+'：'+('，'.join(items) if items else '缺少可用的分类覆盖记录'))
+        reports=[frame for frame in frames if frame['status']=='succeeded']
+        note=f'{status}。候选 {len(frames)} 帧，已交付单帧报告 {len(reports)} 帧，取得批查回执 {len(lines)} 帧。'
+        unavailable=sum((frame.get('investigation_json') or {}).get('status')=='unavailable' for frame in reports)
+        if unavailable:
+            note+=f'其中 {unavailable} 份单帧报告缺少可用的结构化诊断回执。'
+        if gaps:=planning.get('preanalysis_groups_without_diagnosis'):
+            uncovered={identity for group in gaps for identity in group['frames']}
+            note+=f'仍有 {len(gaps)} 类预分析线索没有代表帧完成诊断，涉及 {len(uncovered)} 个不同候选帧。'
+        detail=('<details><summary>工作台批查范围</summary><ul>'+
+                ''.join('<li>'+escape(line)+'</li>' for line in lines)+'</ul></details>') if lines else ''
+        html=html.removesuffix('</body></html>')+'<p>'+escape(note)+'</p>'+detail+'</body></html>'
+        markdown+='\n\n'+note+''.join('\n\n'+line for line in lines)
     paths=dict(html_path=str(directory/'report.html'),markdown_path=str(directory/'report.md'))
     atomic_text(paths['html_path'],html);atomic_text(paths['markdown_path'],markdown)
     paths.update(html_sha256=digest(paths['html_path']),markdown_sha256=digest(paths['markdown_path']))
-    complete=matching_complete and all(f['status']=='succeeded' for f in frames)
+    planned_finish=planning and planning['status']=='planner_finished'
+    complete=matching_complete and all(f['status']=='succeeded' or
+        (planned_finish and f['status']=='not_investigated') for f in frames)
     frames=projected
     investigations={}
     for frame in frames:

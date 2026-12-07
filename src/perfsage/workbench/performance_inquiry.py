@@ -77,6 +77,42 @@ def prepare(store, authorize, selection, message, cancelled, *, application_name
                 reference_result=dict(reply=''), notice='')
 
 
+def measure_behavior(store, authorize, selection, message, cancelled, application_name, configuration):
+    """Reuse the operation planner's native observation in an explicit Trace-clock window."""
+    from pathlib import Path
+    from .. import native_unit
+    from ..vnext.importer import detect
+    from ..vnext.operation_summary_tools import behavior_measurements
+    from .inputs import _fingerprint
+
+    prepared = prepare(store, authorize, selection, message, cancelled, application_name=application_name)
+    if 'clarification' in prepared:
+        return dict(reply=prepared['clarification'])
+    source = prepared['source']
+    path = Path(source['path'])
+    fmt = source['format']
+    if fmt == 'unverified_trace' or not fmt:
+        fmt = detect(path)
+    if fmt not in ('text_ftrace', 'openharmony_sys'):
+        return dict(reply='原生行为快查没有覆盖此 Trace 格式。')
+    interval = prepared['investigation_scope']['time_range']
+    request = dict(schema='native-summary-frame-scan-request/1',
+        source=dict(source_id=source['asset_id'], path=str(path), format=fmt),
+        configuration=dict(frame_platform=configuration.get('frame_platform','all')),
+        catalogue_application=prepared['investigation_scope']['application_name'] or '',
+        start_ns=int(interval['start_ns']), end_ns=int(interval['end_ns']), thread_id=0,
+        operation_behavior_only=True, operation_scoped_facts=True)
+    measured = behavior_measurements(native_unit.execute(request, cancelled=cancelled))
+    if _fingerprint(path.stat()) != source['fingerprint']:
+        raise WorkbenchError('source_changed',409,message='快查期间 Trace 已变化。')
+    if not measured['available']:
+        return dict(reply='该区间未取得可用的原生行为测量。')
+    lines=[f"Trace 时钟 [{interval['start_ns']}, {interval['end_ns']}) ns 共识别 {measured['event_count']} 个行为事件。"]
+    for row in measured['observations']:
+        lines.append(f"{row['layer']} / {row['category']}：{row['count']}，覆盖状态 {row['coverage']}。")
+    return dict(reply='\n'.join(lines))
+
+
 def prompt(prepared, message, history, trace_path, exported=None):
     handoff = dict(question=message, history=history, scope=prepared['investigation_scope'],
                    trace=dict(path=str(trace_path), identity=prepared['source']['source_identity']))

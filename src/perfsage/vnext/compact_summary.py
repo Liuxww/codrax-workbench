@@ -11,6 +11,7 @@ def generation_state(status, has_answer=False, in_progress=False):
             detail='下方展示已生成的结论；其余结论生成中。' if has_answer else '结论生成中，原始统计已保留。',
             in_progress=True)
     labels={'succeeded':'分析完成','compared':'对比完成','partial':'分析部分完成',
+        'not_investigated':'保留预分析，未派发单帧诊断',
         'failed':'分析失败','timed_out':'分析失败（超时）','cancelled':'分析已取消','inconclusive':'证据不足'}
     return dict(label=labels.get(status,'状态未确认'),in_progress=False,
         detail='下方为已生成的分析结论。' if status in ('succeeded','compared') and has_answer else

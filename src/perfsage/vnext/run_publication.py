@@ -80,7 +80,11 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
             publish()
             catalog.stage(manifest['run_id'],'analyze',result['status'],str(run/'analysis.json'),elapsed_ms=result['elapsed_ms'])
             catalog.stage(manifest['run_id'],'render','succeeded',str(run/report.name),elapsed_ms=round((perf_counter()-started)*1000,3))
-            if terminal:catalog.stage(manifest['run_id'],'complete',result['status'],str(run/report.name))
+            if terminal:
+                catalog.stage(manifest['run_id'],'complete',result['status'],str(run/report.name))
+                for pattern in ('trace-frame-analysis/*/planned-*/planning-progress.json',
+                                'platforms/*/trace-frame-analysis/*/planned-*/planning-progress.json'):
+                    for checkpoint in run.glob(pattern):checkpoint.unlink(missing_ok=True)
         append_event(run,run_id=manifest['run_id'],stage='analyze',status=result['status'],elapsed_ms=result['elapsed_ms'],groups=len(groups))
         append_event(run,run_id=manifest['run_id'],stage='render',status='succeeded',artifact=str(run/report.name))
     if finding_reader is not None:
