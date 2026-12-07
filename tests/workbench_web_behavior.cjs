@@ -24,13 +24,14 @@ const alerts=[];
 let route=async path=>path==='/bootstrap' ? {body:{user:null,csrf:''}} : {body:{items:[]}};
 let healthResult={body:{status:'ok'}}, serverRelease=null;
 let uuid=0;
+const windowListeners={};
 const context=vm.createContext({console,Blob,URL,URLSearchParams,Date,Map,Set,JSON,Promise,Number,Error,AbortController,TextEncoder,Event:class {constructor(type){this.type=type;}},
   location:{origin:'http://testserver',href:'http://testserver/'},
   Worker:class {postMessage(){queueMicrotask(()=>this.onmessage({data:{sha256:'a'.repeat(64)}}));}terminate(){}},
   crypto:{randomUUID:()=>`key-${++uuid}`},setTimeout:()=>{},clearTimeout:()=>{},setInterval:()=>{},clearInterval:()=>{},
   requestAnimationFrame:callback=>queueMicrotask(callback),
   document:{hidden:false,querySelector:()=>({content:'old-release'}),getElementById:get,createElement:tag=>new Element(tag),createTextNode:value=>Object.assign(new Element('#text'),{textContent:value}),createElementNS:(_,tag)=>new Element(tag),querySelectorAll:()=>[],addEventListener:()=>{}},
-  window:{addEventListener:()=>{},alert:message=>alerts.push(message)},
+  window:{addEventListener:(type,handler)=>{windowListeners[type]=handler;},alert:message=>alerts.push(message)},
   fetch:async(url,options)=>{const path=url.replace('/api/workbench/v1','');calls.push({path,...options});const result=path==='/status'?healthResult:await route(path,options);let chunk=0;return {ok:(result.status||200)<400,status:result.status||200,headers:{get:key=>key==='ETag'?result.etag:serverRelease},...(result.stream?{body:{getReader:()=>({read:async()=>chunk<result.stream.length?{value:result.stream[chunk++],done:false}:{done:true},cancel:async()=>{}})}}:{}),json:async()=>{if(result.invalidJson)throw Error('invalid JSON');return result.body||{};}};}});
 const run=code=>vm.runInContext(code,context);
 const text=element=>[element.textContent||'',...element.children.map(text)].join(' ');
@@ -59,6 +60,30 @@ async function checkJobSearchPolling() {
   run('state.jobHead=null;state.jobSearch=null;state.listPages=new Map()');
   calls.length=0;route=originalRoute;
 }
+function checkReportPlatform() {
+  const reportFrame=get('report-frame');
+  reportFrame.contentWindow={};
+  run("openReport({id:'published',name:'report.html'},'job','p','frame')");
+  const firstReportUrl=new URL(reportFrame.src,'http://testserver');
+  const switchPlatform={type:'perfsage.report-platform',load_id:firstReportUrl.searchParams.get('load_id'),platform:'guest',page:'frame'};
+  const receiveReportMessage=(data,source=reportFrame.contentWindow,origin='null')=>windowListeners.message({source,origin,data});
+  receiveReportMessage(switchPlatform,{});
+  receiveReportMessage(switchPlatform,reportFrame.contentWindow,'http://testserver');
+  receiveReportMessage({...switchPlatform,load_id:'stale'});
+  receiveReportMessage({...switchPlatform,platform:'https://example.invalid'});
+  assert.equal(new URL(reportFrame.src,'http://testserver').href,firstReportUrl.href);
+  receiveReportMessage(switchPlatform);
+  const guestReportUrl=new URL(reportFrame.src,'http://testserver');
+  assert.equal(guestReportUrl.pathname,firstReportUrl.pathname);
+  assert.equal(guestReportUrl.searchParams.get('app_platform'),'guest');
+  assert.notEqual(guestReportUrl.searchParams.get('load_id'),switchPlatform.load_id);
+  assert.equal(guestReportUrl.hash,'#frame');
+  receiveReportMessage({...switchPlatform,load_id:guestReportUrl.searchParams.get('load_id'),platform:'harmony',page:'overview'});
+  const harmonyReportUrl=new URL(reportFrame.src,'http://testserver');
+  assert.equal(harmonyReportUrl.searchParams.get('app_platform'),'harmony');
+  assert.equal(harmonyReportUrl.hash,'#overview');
+  get('report-dialog').close();
+}
 async function main() {
   const formHtml=fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'index.html'),'utf8');
   for(const mode of ['frame_duration','present_fence','jank_event_sync','frame_interval']) assert(formHtml.includes(`option value="${mode}"`));
@@ -68,6 +93,8 @@ async function main() {
   assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
+  checkReportPlatform();
+  if(process.argv[3]==='--report-platform') return;
   if(process.argv[3]==='--analysis-draft') {
     run("Object.assign(state,{user:{id:'u'},csrf:'csrf',project:{id:'p',allowed_actions:['analyze']},assistantConversation:'first',profiles:[{id:'profile'}],datasets:[{id:'data',status:'ready',assets:[],project_id:'p'}]});assistantConversations.push({id:'first',messages:[]},{id:'second',messages:[]})");
     const input=new Element('input');input.value='data';input.checked=true;get('dataset-selection').children=[input];

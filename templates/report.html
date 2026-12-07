@@ -50,7 +50,8 @@
 </div>
 <script>
 const platformSections = [...document.querySelectorAll('template[data-platform-report]')];
-const requestedPlatform = new URLSearchParams(location.search).get('app_platform');
+const reportParams = new URLSearchParams(location.search);
+const requestedPlatform = reportParams.get('app_platform');
 const selectedSection = platformSections.find(section => section.dataset.platformReport === requestedPlatform) || platformSections[0];
 const REPORT_DATA = JSON.parse(selectedSection.content.querySelector('[data-platform-payload]').textContent);
 selectedSection.content.querySelector('[data-platform-payload]').remove();
@@ -62,10 +63,16 @@ for (const button of document.querySelectorAll('[data-app-platform]')) {
   button.setAttribute('aria-pressed', String(active));
   button.addEventListener('click', () => {
     if (active) return;
+    const platform = button.dataset.appPlatform;
+    const page = document.querySelector('[data-page-target].active')?.dataset.pageTarget;
+    const loadId = reportParams.get('load_id');
+    if (loadId && window.parent !== window) {
+      window.parent.postMessage({type:'perfsage.report-platform',load_id:loadId,platform,page},'*');
+      return;
+    }
     const url = new URL(location.href);
-    url.searchParams.set('app_platform', button.dataset.appPlatform);
-    const page = document.querySelector('[data-page-target].active');
-    if (page) url.hash = page.dataset.pageTarget;
+    url.searchParams.set('app_platform', platform);
+    if (page) url.hash = page;
     location.assign(url.href);
   });
 }

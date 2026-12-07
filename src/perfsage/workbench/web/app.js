@@ -1060,16 +1060,31 @@ async function showJob(id,{refresh=false}={}) {
   return job;
 }
 let reportBridge = null;
+function loadReportFrame(anchor, platform) {
+  reportBridge.loadId = randomId();
+  const params = new URLSearchParams({load_id:reportBridge.loadId});
+  if (platform) params.set('app_platform',platform);
+  const fragment = anchor ? '#'+encodeURIComponent(anchor) : '';
+  $('report-frame').src = API + `/artifacts/${encodeURIComponent(reportBridge.artifactId)}/online?${params}${fragment}`;
+}
 function openReport(artifact, jobId, projectId, anchor='') {
-  const loadId = randomId(); reportBridge = {loadId,jobId,artifactId:artifact.id,projectId};
+  reportBridge = {jobId,artifactId:artifact.id,projectId};
   $('report-title').textContent = artifact.name; $('evidence-status').textContent = '证据定位仅限服务登记项；未登记时提供摘要或下载，不自动打开查看器。';
-  $('report-frame').src = API + `/artifacts/${encodeURIComponent(artifact.id)}/online?load_id=${encodeURIComponent(loadId)}`+(anchor?'#'+encodeURIComponent(anchor):'');
+  loadReportFrame(anchor);
   $('report-dialog').showModal();
 }
 window.addEventListener('message',event => {
   if (!reportBridge || !$('report-dialog').open || event.source !== $('report-frame').contentWindow || event.origin !== 'null') return;
   const data = event.data;
-  if (!data || data.type !== 'perfsage.evidence' || data.load_id !== reportBridge.loadId || typeof data.evidence_id !== 'string') return;
+  if (!data || data.load_id !== reportBridge.loadId) return;
+  if (data.type === 'perfsage.report-platform') {
+    // A navigation initiated inside the sandbox can omit the Strict session cookie.
+    if (['harmony','guest'].includes(data.platform) && ['overview','frame'].includes(data.page)) {
+      loadReportFrame(data.page,data.platform);
+    }
+    return;
+  }
+  if (data.type !== 'perfsage.evidence' || typeof data.evidence_id !== 'string') return;
   // The host resolves registered evidence; it never opens a report-supplied URL.
   document.dispatchEvent(new CustomEvent('workbench-evidence',{detail:{...reportBridge,evidenceId:data.evidence_id}}));
 });

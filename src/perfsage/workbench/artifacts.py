@@ -200,7 +200,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                     for chunk in _report_chunks(candidate,source,kind,projection,gap_status):stream.write(chunk)
                     stream.flush();os.fsync(stream.fileno())
                 replacements[name]=(content,candidate)
-                if name=='report.html':online_identity=_online_projection_identity(kind,link_inputs,gap_status)
+                if name=='report.html':online_identity=_online_projection_identity(request,link_inputs,gap_status)
         stamp=file_stamp(content)
         digest=_digest(content)
         if file_stamp(content)!=stamp:raise WorkbenchError('artifact_changed',409)
@@ -378,9 +378,10 @@ def artifact_response(store,row,operation,load_id=None):
     if row['media_type']!='text/html':raise WorkbenchError('online_report_required')
     if not source_row:raise WorkbenchError('report_projection_unavailable',409)
     source,source_stamp=verified_file(store,source_row)
-    kind=json.loads(job['request']).get('kind','trace')
+    request=json.loads(job['request'])
+    kind=request.get('kind','trace')
     gap_status=_online_gap_status(store,row['job_id']) if kind=='trace' else None
-    projection_id=_online_projection_identity(kind,link_inputs,gap_status)
+    projection_id=_online_projection_identity(request,link_inputs,gap_status)
     if receipt is not None and json.loads(receipt[0])==[projection_id,row['sha256'],source_row['sha256']]:
         return FileResponse(path,media_type='text/html',headers=ONLINE_REPORT_HEADERS)
     report=store.online_report_reads.get((report_stamp,source_stamp,projection_id),lambda:OnlineReport(
@@ -390,8 +391,10 @@ def artifact_response(store,row,operation,load_id=None):
                              headers=dict(ONLINE_REPORT_HEADERS,**{'Content-Length':str(report.size)}))
 
 
-def _online_projection_identity(kind,link_inputs,gap_status):
-    return request_digest(('workbench-online-report/1',kind,link_inputs,gap_status))
+def _online_projection_identity(request,link_inputs,gap_status):
+    kind=request.get('kind','trace')
+    version=2 if kind=='trace' and request.get('frame_platform')=='auto' else 1
+    return request_digest((f'workbench-online-report/{version}',kind,link_inputs,gap_status))
 
 
 def _online_gap_status(store,job_id):
