@@ -415,8 +415,13 @@ def test_operation_selection_extends_until_strictly_above_version_delta(version_
 
 
 @pytest.mark.parametrize('partial',[False,True])
-@pytest.mark.parametrize('intensity,expected',[('medium',5),('high',7)])
+@pytest.mark.parametrize('intensity,expected',[('low',7),('medium',5),('high',7)])
 def test_single_version_caps_summaries_and_keeps_all_statistics(tmp_path,monkeypatch,partial,intensity,expected):
+    from perfsage.vnext import single_version_summary
+    from unittest.mock import Mock
+
+    trace_samples=Mock(wraps=single_version_summary._trace_samples)
+    monkeypatch.setattr(single_version_summary,'_trace_samples',trace_samples)
     context,result=setup(tmp_path,[1,6,3,5,4,2,0])
     context.manifest['config']['analysis_intensity']=intensity
     context.summary_model=None
@@ -428,6 +433,10 @@ def test_single_version_caps_summaries_and_keeps_all_statistics(tmp_path,monkeyp
     def forbidden(*args,**kwargs):pytest.fail('single-version summary started the comparison workflow')
     monkeypatch.setattr(ops,'_add_summaries',forbidden)
     output=ops.add_summaries(context,result)
+    if intensity=='low':
+        trace_samples.assert_not_called()
+    else:
+        trace_samples.assert_called_once()
     summary=output['overview']['agent_version_summary']
     assert summary['generation_mode']=='deterministic'
     assert '分布在 7 项操作' in summary['html']
