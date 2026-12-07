@@ -23,6 +23,27 @@ def test_single_version_without_operation_rows_does_not_request_model(monkeypatc
     assert summaries.add_summaries(SimpleNamespace(manifest={},run=tmp_path),result)==result
 
 
+def test_first_publication_creates_single_version_summary_for_each_platform(tmp_path, monkeypatch):
+    from perfsage.vnext import run_publication
+    from perfsage.vnext.run_pipeline import AnalysisContext
+
+    config = dict(report_summary_scope='version', analysis_intensity='low', frame_platform='auto')
+    context = AnalysisContext(tmp_path, dict(run_id='run', config=config), config, 1, 'native', 'fp', None, 0)
+    platforms = ('harmony', 'guest', 'aosp')
+    reports = {platform: dict(overview=dict(operation_comparison=dict(status='available', rows=[])))
+               for platform in platforms}
+    result = dict(frame_card_schema=SCHEMA, report_layout=dict(has_baseline=False), platform_reports=reports)
+    monkeypatch.setattr(run_publication, 'persist_analysis', lambda context, validated, **kwargs: validated.result)
+
+    published = run_publication._publish_platform_reports(context, result, [], lambda: False)
+
+    for platform in platforms:
+        summary = published['platform_reports'][platform]['overview']['agent_version_summary']
+        assert summary['status'] == 'succeeded', (platform, summary)
+        assert summary['html']
+        assert (tmp_path/'platforms'/platform/'version-summary'/'single-version-evidence.json').is_file()
+
+
 @pytest.mark.parametrize('status', ['succeeded', 'partial'])
 def test_single_version_composes_and_renders_operation_counts(tmp_path, status):
     sources=[dict(source_id='source-target',side='target',status='observed')]

@@ -700,7 +700,7 @@ def add_summary(context, result, check):
     version['strongest_observed_io'] = strongest
     version['io_observations'] = observed_io
     directory = summary_directory(context) / 'version-summary'
-    directory.mkdir(exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
     atomic_json(directory / 'single-version-evidence.json',
         dict(schema=SCHEMA, version=version, operations=list(selected_packets.values())), ensure_ascii=False, allow_nan=False)
     rows = []
