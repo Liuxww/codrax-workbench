@@ -157,6 +157,25 @@ def test_focused_frame_without_common_events_searches_observed_baseline_operatio
     assert set(scoped.completed_frames)=={'f0'}
 
 
+def test_same_operation_covered_sources_dispatch_without_event_or_frame_pair(tmp_path,monkeypatch):
+    from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow, operation_trace_comparable
+    plan=owner(tmp_path,count=1)
+    plan.candidates.clear()
+    plan.rows['f0'].update(metric_kind='jank',baseline=None,comparison={})
+    bounds={'s':(SECOND,2*SECOND),'b':(3*SECOND,4*SECOND)}
+    execution=dict(execution_id='execution-A',source_ids={'target':['s'],'baseline':['b']},
+                   observed_windows=bounds,operation_windows=bounds,frame_refs={'target':['f0']})
+    assert operation_trace_comparable(execution)
+    scoped=limit_to_comparable_flow(plan,dict(stages=[],windows={},executions=[execution]),allow_operation_search=True)
+    scoped.use_native_matching(persist=False)
+    _,calls,_=stub_codrax(monkeypatch)
+    frame,=scoped.run(None,lambda:False)
+    packet,=calls
+    assert packet['analysis_task']=='trace_difference_analysis'
+    assert packet['clips'][1]['source_id']=='b' and 'comparison.target_frame_vsync=800' in packet['question']
+    assert frame['context_basis']=='operation_reference' and not frame['baseline_frames']
+
+
 @pytest.mark.parametrize('fragment_field,coverage',[
     ('fragment_reference_ranges','unique'),('fragment_comparisons','unique'),
     ('fragment_reference_ranges','outside'),('fragment_reference_ranges','ambiguous'),

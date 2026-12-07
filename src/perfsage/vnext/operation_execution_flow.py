@@ -929,6 +929,16 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
                         bounds, baseline, base_bounds = covered[0]
                         windows = {sid:(max(lo,bounds[0]),min(hi,bounds[1])), baseline:base_bounds}
                         searches = scoped.operation_reference_search
+                    elif (operation_comparable and sid in execution['source_ids']['target']
+                          and not any(execution.get(key) for key in (
+                              'fragment_coverage','fragment_comparisons','fragment_reference_ranges'))):
+                        baselines = [source for source in execution['source_ids']['baseline'] if source in observed]
+                        if len(baselines) == 1:
+                            baseline, = baselines
+                            if (not _same_capture(plan.sources[sid],plan.sources[baseline])
+                                    and not _pair_has_trace_loss(execution,sid,baseline)):
+                                windows[baseline] = observed[baseline]
+                                searches = scoped.operation_reference_search
                 if any(lo < end and start < hi for source, (lo, hi) in windows.items()
                        for start, end in mismatches[source]):
                     if not operation_comparable:
