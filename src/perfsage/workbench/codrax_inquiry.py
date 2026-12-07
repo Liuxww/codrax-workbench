@@ -1,4 +1,5 @@
 """Foreground, read-only handoff of an existing saved frame to codrax agent."""
+from .identifiers import JOB_ID
 import asyncio
 from decimal import Decimal
 from html import unescape
@@ -781,7 +782,7 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
                                               without_vsync_ids(focus), (), False, report_only=True)
             selection = select_report(without_vsync_ids(focus), context)
         if selection['status'] != 'selected':
-            if value.get('selected_job_id') or re.search(r'job-[a-f0-9]{32}|codrax\s+agent', message, re.I):
+            if value.get('selected_job_id') or re.search(rf'{JOB_ID}|codrax\s+agent', message, re.I):
                 return _reply(selection['message'], stream, events_only)
             return None
         with store.db() as db:

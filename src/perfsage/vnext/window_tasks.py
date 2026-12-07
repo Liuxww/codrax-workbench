@@ -10,6 +10,7 @@ from time import time
 from uuid import uuid4
 import json
 import logging
+import re
 import sqlite3
 from .catalog import Catalog, _acquire_transaction, _acquire_writer
 from .contracts import stable_id
@@ -213,7 +214,7 @@ def _verify_task_inputs(request):
                 progress.update(finished=count)
 
 
-def submit_window_task(workspace,request_id,rows,*,kind,configuration,registered_digests=None,storage=None):
+def submit_window_task(workspace,request_id,rows,*,kind,configuration,registered_digests=None,storage=None,run_id=None):
     if not isinstance(request_id,str) or not request_id.strip():raise ValueError('request_id must be nonempty')
     if kind not in ('fence-gap','startup'):raise ValueError('unsupported window kind')
     if not isinstance(configuration,dict):raise ValueError('configuration must be an operator-provided object')
@@ -226,19 +227,19 @@ def submit_window_task(workspace,request_id,rows,*,kind,configuration,registered
         if str(path) not in sources:sources[str(path)]=_input_identity(path,configuration,registered_digests)
     request=dict(schema=VERSION,kind=kind,rows=rows,configuration=configuration,sources=sources,
         engine_revision=_engine_revision())
-    return _submit(workspace,request_id,request,storage)
+    return _submit(workspace,request_id,request,storage,run_id=run_id)
 
 
-def submit_trace_task(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,source_bindings=None,acquisition_metadata=None,registered_digests=None,storage=None):
-    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,metrics=metrics,kind='trace',source_bindings=source_bindings,acquisition_metadata=acquisition_metadata,registered_digests=registered_digests,storage=storage)
+def submit_trace_task(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,source_bindings=None,acquisition_metadata=None,registered_digests=None,storage=None,run_id=None):
+    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,metrics=metrics,kind='trace',source_bindings=source_bindings,acquisition_metadata=acquisition_metadata,registered_digests=registered_digests,storage=storage,run_id=run_id)
 
 
-def submit_startup_task(workspace,request_id,inputs,*,configuration,baseline=None,registered_digests=None,storage=None):
+def submit_startup_task(workspace,request_id,inputs,*,configuration,baseline=None,registered_digests=None,storage=None,run_id=None):
     """Freeze whole Trace inputs for automatic launch discovery."""
-    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,kind='startup',registered_digests=registered_digests,storage=storage)
+    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,kind='startup',registered_digests=registered_digests,storage=storage,run_id=run_id)
 
 
-def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None,registered_digests=None,storage=None):
+def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None,registered_digests=None,storage=None,run_id=None):
     """Freeze immutable locators; the owning worker acquires bytes per execution."""
     from .source_lifecycle import validate_plan
     if not isinstance(configuration,dict):raise ValueError('configuration must be an object')
@@ -260,10 +261,10 @@ def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None
     request=dict(schema=VERSION,kind='trace',metrics=metrics,inputs=[row['path'] for row in sources if row['side']=='target'],
         baseline=[row['path'] for row in sources if row['side']=='baseline'],planned_sources=sources,
         configuration=configuration,sources=snapshots,engine_revision=_engine_revision())
-    return _submit(workspace,request_id,request,storage)
+    return _submit(workspace,request_id,request,storage,run_id=run_id)
 
 
-def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,kind,source_bindings=None,acquisition_metadata=None,registered_digests=None,storage=None):
+def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,kind,source_bindings=None,acquisition_metadata=None,registered_digests=None,storage=None,run_id=None):
     """Freeze an explicit Trace file set, not a mutable directory glob."""
     from .importer import _directory_candidates,_trace_candidate
     if not isinstance(configuration,dict):raise ValueError('configuration must be an object')
@@ -330,11 +331,13 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
         _snapshot_files(sources,(path for context in acquisition_metadata['source_contexts'].values()
             for path in context.get('io_map_files',[])+([context['io_map_file']] if context.get('io_map_file') else [])),registered_digests)
         request['acquisition_metadata']=acquisition_metadata
-    return _submit(workspace,request_id,request,storage)
+    return _submit(workspace,request_id,request,storage,run_id=run_id)
 
 
-def _submit(workspace,request_id,request,storage=None):
+def _submit(workspace,request_id,request,storage=None,*,run_id=None):
     if not isinstance(request_id,str) or not request_id.strip():raise ValueError('request_id must be nonempty')
+    if run_id is not None and (not isinstance(run_id,str) or not re.fullmatch(r'run-[0-9]{8}_[0-9]{6}_[a-f0-9]{12}',run_id)):
+        raise ValueError('invalid requested run identity')
     from ..analysis_execution_policy import deterministic_configuration,execution_policy
     kind=request.get('kind','trace')
     if storage:
@@ -348,10 +351,10 @@ def _submit(workspace,request_id,request,storage=None):
     with catalog.db() as db:
         prior=db.execute('SELECT run_id,payload FROM window_task WHERE request_id=?',(request_id,)).fetchone()
         if prior:
-            if prior[1]!=encoded:raise ValueError('submission idempotency conflict')
+            if prior[1]!=encoded or run_id is not None and run_id!=prior[0]:raise ValueError('submission idempotency conflict')
             run_id=prior[0]
         else:
-            run_id=uuid4().hex
+            run_id=run_id or uuid4().hex
             db.execute('INSERT INTO window_task(request_id,run_id,payload,status) VALUES(?,?,?,?)',
                 (request_id,run_id,encoded,'queued'))
     run=Path(workspace).resolve()/run_id;run.mkdir(exist_ok=True)

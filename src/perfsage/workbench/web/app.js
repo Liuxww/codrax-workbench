@@ -985,6 +985,17 @@ async function showJob(id,{refresh=false}={}) {
   const savedJob = detail.job || detail;
   const job = {...savedJob,report_artifact_id:rows(artifacts,'artifacts').find(item=>item.media_type==='text/html')?.id || savedJob.report_artifact_id};
   $('job-detail-content').append(node('h3',jobTitle(state.jobs.find(item => item.id === id) || job)),node('p',`${job.id} · ${jobStatus(job)}`,'detail-identity'),jobActions(job));
+  const related = detail.related_ids;
+  if (related) {
+    const card = node('section',null,'job-creation-choices');
+    const list = node('dl');
+    for (const [label,ids] of [['项目',[job.project_id]],['数据集',related.dataset_ids],
+      ['引擎运行',[related.engine_run_id]],['引擎请求',[related.engine_request_id]],['报告修订',related.report_revision_ids]]) {
+      const values = ids.filter(Boolean);
+      if (values.length) list.append(node('dt',label),node('dd',values.join('、')));
+    }
+    card.append(node('h4','关联标识'),list);$('job-detail-content').append(card);
+  }
   if((detail.creation_choices || []).length) {
     const card=node('section',null,'job-creation-choices');card.append(node('h4','创建时的选择'));
     const list=node('dl');

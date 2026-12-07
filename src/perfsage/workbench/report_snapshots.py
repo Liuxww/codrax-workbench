@@ -1,17 +1,21 @@
 """Storage and retention for immutable Workbench report revisions."""
 from collections import Counter
 from contextvars import ContextVar
+import json
 import logging
 import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
 from threading import RLock
 
 from ..runtime_storage import namespace
 from .contracts import WorkbenchError
 from .deletion_safety import safe_target
+from .identifiers import DATED_JOB_ID
 from .inputs import _linked
+from .storage import encode
 
 
 LOG = logging.getLogger(__name__)
@@ -30,7 +34,29 @@ def snapshot_roots(store, project_id, storage):
     return (Path(storage['results']) / namespace(workspace) / 'summary-reports', legacy)
 
 
-def _revision(path):
+def create_revision(store, job):
+    job_id = job['id']
+    root = snapshot_roots(store, job['project_id'], store.runtime_storage())[0] / job_id
+    if not re.fullmatch(DATED_JOB_ID, job_id):
+        root.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix='r-', dir=root))
+    # Reserve before writing files so concurrent publication or retention never reuses a path.
+    with store.db(write=True) as db:
+        active = db.execute("SELECT projection FROM jobs WHERE id=? AND attempt=? AND status='running' "
+                            'AND cancel_requested=0 AND engine_run_id=?',
+                            (job_id, job['attempt'], job['engine_run_id'])).fetchone()
+        if active is None:
+            return None
+        projection = json.loads(active['projection'] or '{}')
+        version = projection.get('snapshot_sequence', 0) + 1
+        projection['snapshot_sequence'] = version
+        db.execute('UPDATE jobs SET projection=? WHERE id=?', (encode(projection), job_id))
+    revision = root / f"r-{job_id.removeprefix('job-')}_v{version}"
+    revision.mkdir(parents=True)
+    return revision
+
+
+def revision_directory(path):
     for parent in Path(path).absolute().parents:
         if parent.parent.parent.name == 'summary-reports' and _revision_name.fullmatch(parent.name):
             return parent
@@ -41,7 +67,7 @@ def pin(path):
     paths = _request_paths.get()
     if paths is None:
         return
-    revision = _revision(path)
+    revision = revision_directory(path)
     with read_guard:
         if revision is not None and revision not in paths:
             paths.add(revision)
@@ -98,7 +124,7 @@ def prune_snapshots(store, db, *, stopped=None):
     try:
         if db.execute("SELECT 1 FROM jobs WHERE status IN ('accepted','queued','ready','preparing','running','stopping') LIMIT 1").fetchone():
             return
-        referenced = {_revision(row[0]) for row in db.execute('SELECT path FROM artifacts')}
+        referenced = {revision_directory(row[0]) for row in db.execute('SELECT path FROM artifacts')}
     finally:
         db.rollback()
     for boundary, path in candidates:

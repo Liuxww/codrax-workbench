@@ -1,4 +1,5 @@
 """Turn-local report retrieval; SQLite FTS5 ranks existing published text only."""
+from .identifiers import JOB_ID
 import re
 import sqlite3
 import threading
@@ -73,7 +74,7 @@ class ReportQuerySession:
         self._check()
         from .report_index import query_published,validate_filters
         validate_filters(filters)
-        if not isinstance(job_id,str) or not re.fullmatch(r'job-[a-f0-9]{32}',job_id) or not isinstance(question,str) or not 1<=len(question)<=2048:
+        if not isinstance(job_id,str) or not re.fullmatch(JOB_ID,job_id) or not isinstance(question,str) or not 1<=len(question)<=2048:
             raise WorkbenchError('invalid_agent_query')
         if not isinstance(excerpt_id,str) or excerpt_id and not re.fullmatch(r'[a-f0-9]{64}:-?\d{1,10}',excerpt_id):
             raise WorkbenchError('invalid_agent_query')

@@ -1,4 +1,5 @@
 """Ground explicit console commands in resource metadata, not model confidence."""
+from .identifiers import DATASET_ID
 import re
 
 
@@ -56,8 +57,8 @@ def requested_application(message,context=None):
         if name.endswith('的'):name=name[:-1]
         if name.lower() in ('安卓','android','aosp','东湖','双框架','鸿蒙','harmony','harmonyos','卓易通','guest','ios','linux','windows'):continue
         # A displayed dataset handle identifies the input, never the app.
-        name=re.sub(r'^(?:dataset-[a-f0-9]{32}|[a-f0-9]{8})的','',name,flags=re.I)
-        if re.fullmatch(r'(?:(?:请|帮我|请帮我|麻烦)?(?:分析|检查|排查))?(?:dataset-[a-f0-9]{32}|[a-f0-9]{8})',name,re.I):continue
+        name=re.sub(rf'^(?:{DATASET_ID}|[a-f0-9]{{8}})的','',name,flags=re.I)
+        if re.fullmatch(rf'(?:(?:请|帮我|请帮我|麻烦)?(?:分析|检查|排查))?(?:{DATASET_ID}|[a-f0-9]{{8}})',name,re.I):continue
         if pattern not in performance_patterns:
             name=re.split(r'的?(?:启动|丢帧|掉帧|卡顿)',name,maxsplit=1)[0]
         if name and len(name)<=128 and name not in ('这份','这个','当前','附件','应用','一下','全部','所有','分析','检查','排查') and not re.search(r'trace|ftrace|数据|附件|用户反馈|用户反映|过程中|[/\\]',name,re.I):return name

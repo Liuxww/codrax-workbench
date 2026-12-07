@@ -5,11 +5,13 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 from threading import RLock
 import time
 from uuid import uuid4
 
 from .storage import encode
+from .identifiers import DATED_JOB_ID
 from .task_steps import step_projection
 
 TERMINAL={'completed','partial','failed','cancelled'}
@@ -21,16 +23,21 @@ FIELDS=frozenset(('phase','checked_at','resources','stage_resources','execution_
     'time_observed_seconds','resource_limit_value','resource_observed_value','application_checks'))
 
 
-def _directory(root,job_id,attempt):
+def progress_directory(root,job_id,attempt):
+    root=Path(root)/'progress'
     key=hashlib.sha256(encode([job_id,attempt]).encode()).hexdigest()
-    return Path(root)/'progress'/key
+    legacy=root/key
+    if re.fullmatch(DATED_JOB_ID,job_id) and not legacy.is_dir():
+        return root/f'{job_id}-{attempt}'
+    return legacy
 
 
 def read_progress(root,job_id,attempt):
     snapshots=[]
+    directory=progress_directory(root,job_id,attempt)
     for channel in ('worker','monitor'):
         try:
-            path=_directory(root,job_id,attempt)/(channel+'.json')
+            path=directory/(channel+'.json')
             value=json.loads(path.read_text(encoding='utf-8'))
             if (value['attempt']==attempt and value['job_id']==job_id and isinstance(value['values'],dict)
                     and isinstance(value['updated'],(int,float)) and math.isfinite(value['updated'])):
@@ -89,7 +96,7 @@ class ProgressWriter:
     def flush(self):
         with self.lock:
             if not self.pending:return
-            directory=_directory(self.root,self.job_id,self.attempt)
+            directory=progress_directory(self.root,self.job_id,self.attempt)
             path=directory/(self.channel+'.json');temporary=directory/(uuid4().hex+'.tmp')
             try:
                 directory.mkdir(parents=True,exist_ok=True)

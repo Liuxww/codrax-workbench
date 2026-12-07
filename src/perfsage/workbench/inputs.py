@@ -16,6 +16,7 @@ from zipfile import BadZipFile, LargeZipFile, ZipFile
 
 from .contracts import LIMITS, WorkbenchError, runtime_limits
 from .storage import audit, encode, identity
+from .identifiers import DATASET_ID
 from ..source_identity import fingerprint as _fingerprint
 
 
@@ -190,9 +191,9 @@ class UploadSink:
     def reopen_reserved(cls,store,record,limits):
         """Reopen only a server-issued, reserved resumable HTTP upload identity."""
         import re
-        for key,prefix in (('asset_id','asset'),('dataset_id','dataset')):
-            if not re.fullmatch(prefix+r'-[0-9a-f]{32}',record[key]):
-                raise WorkbenchError('invalid_upload_identity')
+        if (not re.fullmatch(r'asset-[0-9a-f]{32}',record['asset_id'])
+                or not re.fullmatch(DATASET_ID,record['dataset_id'])):
+            raise WorkbenchError('invalid_upload_identity')
         sink=cls.__new__(cls)
         sink._configure(store,record['project_id'],record['creator'],record['name'],record['side'],
                         record['kind'],limits,'',False,record['asset_id'],record['dataset_id'])

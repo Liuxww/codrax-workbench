@@ -1,4 +1,5 @@
 """Resolve a requested VSYNC from saved report identity, before starting MCP."""
+from .identifiers import JOB_ID
 import json
 import re
 
@@ -15,7 +16,7 @@ def requested_cause(message):
     if not re.search(r'深度分析|深入(?:分析|调查|取证)|深挖|进一步(?:分析|调查|取证)',message):return None
     if re.search(r'根因|原因',message):return message[:2048]
     text=without_vsync_ids(message)
-    text=re.sub(r'job-[a-f0-9]{32}|(?<![A-Za-z0-9])[a-f0-9]{8}(?![A-Za-z0-9])',' ',text)
+    text=re.sub(rf'{JOB_ID}|(?<![A-Za-z0-9])[a-f0-9]{{8}}(?![A-Za-z0-9])',' ',text)
     text=re.sub(r'(?:perf[\s_-]*)?mcp|深度分析|深入(?:分析|调查|取证)|深挖|进一步(?:分析|调查|取证)|这个|这条|这一|该|一下|帮我|请|帧|报告|问题|的|中|用|对','',text,flags=re.I)
     return message[:2048] if len(re.findall(r'[A-Za-z\u4e00-\u9fff]',text))>=2 else None
 
@@ -29,7 +30,7 @@ def select_report(identity_message,context):
     """Reuse the established resolver, without a latest-task fallback for bad IDs."""
     from .assistant_actions import resolve_job
     from .assistant_intents import explicit_filenames
-    identities=re.findall(r'(?<![A-Za-z0-9])job-[a-f0-9]{32}(?![a-f0-9])|(?<![A-Za-z0-9])[a-f0-9]{8}(?![A-Za-z0-9])',identity_message)
+    identities=re.findall(rf'(?<![A-Za-z0-9]){JOB_ID}(?![a-f0-9])|(?<![A-Za-z0-9])[a-f0-9]{{8}}(?![A-Za-z0-9])',identity_message)
     jobs=[row for row in context.get('jobs',[]) if row['id'] in identities or row['id'][-8:] in identities]
     job=resolve_job('',identity_message,dict(jobs=jobs)) if identities else resolve_job('',identity_message,context)
     if not identities and not job and not explicit_filenames(identity_message):job=context.get('selected_job_id')

@@ -1,4 +1,5 @@
 """HTTP composition: authorization and admission, never analysis in a request."""
+from .identifiers import JOB_ID
 import json
 import re
 import base64
@@ -22,6 +23,7 @@ from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchEr
 from .storage import Store, audit, encode, identity, is_write_admission_timeout
 from .frame_issue_replay import has_replay_history
 from .job_names import display_name, catalog_version_name
+from .report_snapshots import revision_directory
 from . import analysis_requests
 
 
@@ -168,9 +170,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             return dict(old)
         from .version_lifecycle import check_job
         check_job(db,kind,request,dataset)
-        job=identity('job');now=time.time()
+        now=time.time();job=identity('job',created=now)
+        engine_request='eng-'+job.removeprefix('job-') if kind=='analysis' else None
         db.execute('INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,dataset_id,engine_request_id,created,updated,scheduled_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                   (job,project,actor['id'],kind,key,digest,encode(request),'queued',dataset,identity('eng') if kind=='analysis' else None,now,now,scheduled_at))
+                   (job,project,actor['id'],kind,key,digest,encode(request),'queued',dataset,engine_request,now,now,scheduled_at))
         from .job_intents import enqueue
         enqueue(db,job,1,'start')
         from .evolution_collection import freeze_job
@@ -492,7 +495,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         message,history=agent_runtime.validate_message(value)
         if value.get('continue_preanalysis') is True:
             job_id=value.get('selected_job_id')
-            if not isinstance(job_id,str) or not re.fullmatch(r'job-[a-f0-9]{32}',job_id) or value.get('attachment_ids'):
+            if not isinstance(job_id,str) or not re.fullmatch(JOB_ID,job_id) or value.get('attachment_ids'):
                 raise WorkbenchError('invalid_assistant_context')
             _,job=resource(request,'jobs',job_id,'report.read')
             if job['status'] not in ('completed','partial'):
@@ -617,7 +620,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 user(request,True)
         except ValueError:
             raise WorkbenchError('invalid_assistant_parameters',400,message='请求中的数据选择、来源路径或分析范围无效，请核对后重试。') from None
-        report_pair=decision and decision.intent=='report' and len(set(re.findall(r'job-[a-f0-9]{32}(?![a-f0-9])',decision.focus)))==2
+        report_pair=decision and decision.intent=='report' and len(set(re.findall(rf'{JOB_ID}(?![a-f0-9])',decision.focus)))==2
         if 'skill' in value and report_pair and not decision.target_job_id:
             raise WorkbenchError('skill_scope_required',message='本轮个人 Skill 适用于一份报告，请指定要调查的任务。')
         if decision and (decision.intent=='clarify' or decision.intent in ('report','saved_trace','select_frame','verify_mechanism') and not decision.target_job_id and not report_pair):
@@ -628,7 +631,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 rerun_pattern=next(pattern for action,pattern in JOB_WORDS if action=='rerun')
                 if re.search(rerun_pattern,message,re.I):
                     from .dialogue_disclosure import public_history
-                    job_pattern=r'job-[a-f0-9]{32}(?![a-f0-9])'
+                    job_pattern=rf'{JOB_ID}(?![a-f0-9])'
                     known=set(candidates)
                     for row in public_history(history)[-6:]:
                         known.update(re.findall(job_pattern,row['content'][-1500:]))
@@ -721,7 +724,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     return dict(source='builtin',plan=dict(action='chat',reply='图表支持丢帧／窗口的数量、区间时长和主要根因影响时长；启动结果支持完整业务分组的次数和已保存阶段中位数。暂不支持启动根因统计、平均数、百分位及CPU／内存时间序列统计。'))
                 from .assistant_actions import resolve_job
                 target=resolve_job('',value['message'],context)
-                explicit_jobs=set(re.findall(r'job-[a-f0-9]{32}(?![a-f0-9])',value['message']))
+                explicit_jobs=set(re.findall(rf'{JOB_ID}(?![a-f0-9])',value['message']))
                 if len(explicit_jobs)==1:target=next(iter(explicit_jobs))
                 elif len(explicit_jobs)>1:target=None
                 if not target and not re.search(r'job-[a-f0-9]+|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',value['message']):
@@ -888,7 +891,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             actor,_=resource(request,'jobs',selected_job,'report.read')
             method_id=previous['method_id']
             method=personal_skills.restore(actor['id'],selected_job,method_id)
-        report_targets=({decision.target_job_id} if decision.target_job_id else set(re.findall(r'job-[a-f0-9]{32}(?![a-f0-9])',focus))) if decision and decision.intent=='report' else set()
+        report_targets=({decision.target_job_id} if decision.target_job_id else set(re.findall(rf'{JOB_ID}(?![a-f0-9])',focus))) if decision and decision.intent=='report' else set()
         identity_message=without_vsync_ids(focus) if mode=='inquiry' else focus
         attachment_ids=value.get('attachment_ids',[])
         if (not isinstance(attachment_ids,list) or len(attachment_ids)>8
@@ -964,7 +967,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             context=resource_snapshot if lightweight and resource_snapshot is not None else await list_resources()
             from .assistant_actions import resolve_job
             # History and model arguments cannot silently choose a different task.
-            explicit=bool(re.search(r'job-[a-f0-9]{32}|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',identity_message))
+            explicit=bool(re.search(rf'{JOB_ID}|(?<![a-f0-9])[a-f0-9]{{8}}(?![a-f0-9])',identity_message))
             requested=''
             try:
                 requested=resolve_job('',identity_message,context)
@@ -1364,15 +1367,20 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             match='%'+query.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
             # Keep the task's dataset IDs on the outer side of the asset lookup.
             where+=r""" AND (j.id LIKE ? ESCAPE '\' OR u.username LIKE ? ESCAPE '\'
+                OR j.project_id=? OR j.engine_run_id=? OR j.engine_request_id=?
                 OR EXISTS (
                     SELECT 1 FROM (
                         SELECT j.dataset_id AS id
                         UNION ALL
                         SELECT value FROM json_each(CASE WHEN json_valid(j.request) THEN j.request ELSE '{}' END,'$.dataset_ids')
-                    ) AS related CROSS JOIN assets a
-                    WHERE a.dataset_id=related.id AND a.project_id=j.project_id AND a.name LIKE ? ESCAPE '\'
-                ) OR json_extract(CASE WHEN json_valid(j.projection) THEN j.projection ELSE '{}' END,'$.display_name') LIKE ? ESCAPE '\')"""
-            args.extend([match]*4)
+                    ) AS related LEFT JOIN assets a ON a.dataset_id=related.id AND a.project_id=j.project_id
+                    WHERE related.id=? OR a.name LIKE ? ESCAPE '\'
+                ) OR json_extract(CASE WHEN json_valid(j.projection) THEN j.projection ELSE '{}' END,'$.display_name') LIKE ? ESCAPE '\'"""
+            args.extend((match,match,query,query,query,query,match,match))
+            if query.startswith('r-'):
+                where+=" OR EXISTS (SELECT 1 FROM artifacts a WHERE a.job_id=j.id AND instr(replace(a.path,char(92),'/'),?)>0)"
+                args.append(f'/{query}/')
+            where+=')'
         with store.db() as db:
             rows=db.execute('SELECT j.*,u.username AS creator_name FROM jobs j LEFT JOIN users u ON u.id=j.creator WHERE '+where+' ORDER BY j.created DESC,j.id DESC LIMIT ?',args+[limit+1]).fetchall()
             result=[]
@@ -1468,7 +1476,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             relative_parts(source['relative_path'])
             require_allowed(db,source['root_id'])
             if not db.execute('SELECT 1 FROM import_roots WHERE id=? AND project_id=?',(source['root_id'],project)).fetchone():raise WorkbenchError('not_found',404)
-        dataset=identity('data');now=time.time()
+        now=time.time();dataset=identity('dataset',created=now)
         db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',(dataset,project,actor['id'],'accepted',encode(dict(value,limits=quota)),now))
         job=queued(db,actor,project,'prepare',{},identity('request'),dataset)
         return dataset,job
@@ -1486,9 +1494,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if old:
                 if old['kind']!='prepare' or json.loads(old['request']).get('download_links')!=links:raise WorkbenchError('idempotency_conflict',409)
                 return dict(id=old['dataset_id'],job=public_job(old),reused=True)
-            dataset=identity('data')
+            now=time.time();dataset=identity('dataset',created=now)
             db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
-                (dataset,project,actor['id'],'accepted',encode(dict(download_links=links,sources=[],limits=quota)),time.time()))
+                (dataset,project,actor['id'],'accepted',encode(dict(download_links=links,sources=[],limits=quota)),now))
             job=queued(db,actor,project,'prepare',dict(download_links=links),value['request_key'],dataset)
             audit(db,actor['id'],'dataset.links_registered',dataset,project,dict(files=len(links)))
         return dict(id=dataset,status='accepted',job=public_job(job))
@@ -1870,6 +1878,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         result=public_job(row,job_actions(row,actions(actor,row['project_id']),actor))
         with store.db() as db:
             result['result_storage']=archive_summary(db,job_id)
+            frozen=json.loads(row['request'])
+            datasets=list(frozen.get('dataset_ids') or ())
+            if row['dataset_id']:datasets.append(row['dataset_id'])
+            report_paths=db.execute("SELECT path FROM artifacts WHERE job_id=? AND name='report.html'",(job_id,))
+            result['related_ids']=dict(dataset_ids=list(dict.fromkeys(datasets)),
+                                       engine_run_id=row['engine_run_id'],engine_request_id=row['engine_request_id'],
+                                       report_revision_ids=[revision.name for path, in report_paths
+                                                            if (revision:=revision_directory(path)) is not None])
             from .job_choices import detail_choices
             result['creation_choices']=detail_choices(db,row)
             result['display_name']=display_name(db,row)

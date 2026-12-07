@@ -1,4 +1,5 @@
 """Choose existing dialogue handlers; routing never executes a console action."""
+from .identifiers import JOB_ID
 import re
 
 
@@ -28,7 +29,7 @@ def route(message,history,selected_job_id,attachment_ids,context,*,inquiry_avail
     # including when the optional investigation runtime is unavailable.
     if needs_investigation(message,(),selected_job_id) and not new_task:return 'inquiry'
     if new_task:return 'platform'
-    if codrax_inquiry_requested(message,history) and (selected_job_id or re.search(r'job-[a-f0-9]{32}|codrax\s+agent',message,re.I)):
+    if codrax_inquiry_requested(message,history) and (selected_job_id or re.search(rf'{JOB_ID}|codrax\s+agent',message,re.I)):
         return 'inquiry'
     if is_source_operation(message,context) or statistics_intent(message):return 'platform'
     report=is_report_question(message,history,selected_job_id)

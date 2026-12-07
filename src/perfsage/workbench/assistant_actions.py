@@ -1,4 +1,5 @@
 """Action contracts and bounded resource grounding for the assistant."""
+from .identifiers import JOB_ID, DATASET_ID
 import json
 import re
 from .contracts import WorkbenchError, TASK_KINDS, MODES
@@ -51,7 +52,7 @@ def _job_trace_names(db,job):
 
 def resource_context(store, selected_job_id=None, attachment_ids=None, message='', *, report_only=False):
     """Bounded metadata only: no Trace, model configuration, credentials or paths."""
-    if selected_job_id is not None and (not isinstance(selected_job_id, str) or not re.fullmatch(r'job-[a-f0-9]{32}', selected_job_id)):
+    if selected_job_id is not None and (not isinstance(selected_job_id, str) or not re.fullmatch(JOB_ID, selected_job_id)):
         raise WorkbenchError('invalid_assistant_context')
     if attachment_ids is None:attachment_ids = []
     if not isinstance(attachment_ids, list) or len(attachment_ids) > 10 or any(not isinstance(x, str) for x in attachment_ids) or len(set(attachment_ids)) != len(attachment_ids):
@@ -59,7 +60,7 @@ def resource_context(store, selected_job_id=None, attachment_ids=None, message='
     with store.db() as db:
         jobs = [dict(row) for row in db.execute('SELECT id,kind,status,created,dataset_id,request FROM jobs ORDER BY created DESC,id DESC LIMIT 20')]
         # Explicit task identities must resolve across history, not only the recent page.
-        identities=set(re.findall(r'(?<![a-f0-9])(?:(?:job|dataset)-[a-f0-9]{32}|[a-f0-9]{8})(?![a-f0-9])',message))
+        identities=set(re.findall(rf'(?<![a-f0-9])(?:{JOB_ID}|{DATASET_ID}|[a-f0-9]{{8}})(?![a-f0-9])',message))
         for identity in identities:
             historical=db.execute('SELECT id,kind,status,created,dataset_id,request FROM jobs WHERE id=? OR substr(id,-8)=? LIMIT 3',
                                   (identity,identity)).fetchall()
@@ -160,7 +161,7 @@ def resolve_job(job_id, message, context):
         if not job_id or job_id == selected:return selected
     literal=lambda identity:bool(re.search(r'(?<![a-f0-9])'+re.escape(identity)+r'(?![a-f0-9])',message))
     named=lambda value:bool(re.search(r'(?<![A-Za-z0-9_.@+\-])'+re.escape(value)+r'(?![A-Za-z0-9_.@+\-])',message))
-    if job_id and re.fullmatch(r'job-[a-f0-9]{32}', job_id) and literal(job_id):return job_id
+    if job_id and re.fullmatch(JOB_ID, job_id) and literal(job_id):return job_id
     # A task also answers to the files it touches, the title the console shows,
     # not only its id; an ambiguous file must not select one task over another.
     matches = [row['id'] for row in (context or {}).get('jobs', [])

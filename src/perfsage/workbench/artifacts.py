@@ -5,6 +5,7 @@ import re
 import sqlite3
 import os
 import tempfile
+import time
 from contextlib import ExitStack
 from pathlib import Path
 from threading import Lock
@@ -14,7 +15,7 @@ from .artifact_reads import file_stamp, record_stamp, verified_file
 from .contracts import WorkbenchError, request_digest
 from .storage import identity, encode
 from .result_artifact_names import RESULT_NAMES,INTERNAL_NAMES,FRAME_EXPLANATIONS
-from .report_snapshots import pin,read_guard,snapshot_roots
+from .report_snapshots import create_revision,pin,read_guard
 
 ONLINE_REPORT_KEY='online-report-projection:'
 ONLINE_REPORT_HEADERS={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'}
@@ -162,10 +163,8 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         # Published revisions are immutable: a concurrent download keeps its
         # original file during a progressive publish or when another job reuses its result.
         import shutil
-        # Keep the revision component short for Windows report/index sidecars.
-        revisions=snapshot_roots(store,job['project_id'],store.runtime_storage())[0]/job_id
-        revisions.mkdir(parents=True,exist_ok=True)
-        revision=Path(tempfile.mkdtemp(prefix='r-',dir=revisions))
+        revision=create_revision(store,job)
+        if revision is None:return
         sealed=[False]
         cleanup.callback(lambda:None if sealed[0] else shutil.rmtree(revision,ignore_errors=True))
         paths={}
@@ -224,7 +223,6 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         cleanup.callback(index_candidate.unlink,missing_ok=True)
         last_check=[0.]
         def check_index():
-            import time
             now=time.monotonic()
             if now-last_check[0]<.25:return
             last_check[0]=now

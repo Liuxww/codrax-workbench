@@ -1,4 +1,5 @@
 """Bounded dialogue routing with server-grounded console execution decisions."""
+from .identifiers import JOB_ID
 import json
 import re
 import logging
@@ -89,7 +90,7 @@ def common_plan(message, context=None):
         ) if any(word in text for word in words)]
         if len(statuses) > 1:return validate_plan({'action': 'help'}, message)
         value['status'] = statuses[0] if statuses else ''
-        ids = re.findall(r'job-[a-f0-9]{32}', message)
+        ids = re.findall(JOB_ID, message)
         if len(ids) == 1:value = {'action': 'job', 'job_id': ids[0]}
         elif ids:return validate_plan({'action': 'help'}, message)
     return validate_plan(value, message)

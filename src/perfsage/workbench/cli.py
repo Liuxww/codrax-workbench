@@ -37,6 +37,8 @@ def main(argv=None):
     restore=commands.add_parser('restore');restore.add_argument('archive')
     reindex=commands.add_parser('reindex-report',help='只升级指定任务的报告查询索引，不运行Trace分析')
     reindex.add_argument('--job-id',required=True,help='完整任务ID或唯一八位尾号')
+    locate=commands.add_parser('locate-task',help='按前端任务编号定位执行日志、结果和过程目录')
+    locate.add_argument('job',help='完整任务 ID、去掉 job- 的编号或唯一八位尾号')
     args=parser.parse_args(argv)
     if args.command=='restore':
         from .operations import restore
@@ -44,6 +46,37 @@ def main(argv=None):
     # Backup must snapshot the existing schema before the new service migrates
     # it. Constructing Store is read-only; initialize belongs to other commands.
     store=Store(args.workspace)
+    if args.command=='locate-task':
+        if not store.path.is_file():parser.error('须指定已有服务工作目录。')
+        from .job_progress import progress_directory
+        from .worker import execution_run
+        from ..runtime_storage import artifact_directory
+
+        with store.db() as db:
+            matches=db.execute('SELECT * FROM jobs WHERE id=? OR id=? OR substr(id,-8)=? LIMIT 2',
+                               (args.job,'job-'+args.job,args.job)).fetchall()
+            if not matches:raise SystemExit('未找到任务。')
+            if len(matches)>1:raise SystemExit('尾号对应多个任务，请使用完整任务 ID。')
+            job=matches[0];job_id=job['id']
+            attempts=db.execute('SELECT number FROM attempts WHERE job_id=? ORDER BY number',(job_id,)).fetchall()
+            artifacts=[dict(row) for row in db.execute('SELECT name,path,state FROM artifacts WHERE job_id=? ORDER BY name',(job_id,))]
+        locations=[]
+        for (number,) in attempts:
+            log=store.root/'logs'/f'{job_id}-{number}.log'
+            progress=progress_directory(store.root,job_id,number)
+            locations.append(dict(attempt=number,log=str(log) if log.is_file() else None,
+                                  progress=str(progress) if progress.is_dir() else None))
+        process={}
+        if job['engine_run_id']:
+            run=execution_run(store,job)
+            process['run']=str(run)
+            storage=json.loads(job['projection'] or '{}').get('runtime_storage')
+            for name in ('native-unit-checkpoints','native-planning-results','case-inputs','completed-frames'):
+                path=artifact_directory(run,name,storage=storage if name=='case-inputs' else None)
+                if path.is_dir():process[name]=str(path)
+        print(json.dumps(dict(job_id=job_id,run_id=job['engine_run_id'],attempts=locations,
+                              artifacts=artifacts,process=process),ensure_ascii=False,indent=2))
+        return
     if args.command=='reindex-report':
         if not store.path.is_file():parser.error('须指定已有服务工作目录，不创建新数据库。')
         from .agent_frame_scope import select_report

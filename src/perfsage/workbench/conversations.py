@@ -1,4 +1,5 @@
 """Private conversation snapshots; no analysis dispatch or executable UI state."""
+from .identifiers import JOB_ID
 import json
 import re
 import time
@@ -40,7 +41,7 @@ def validate_snapshot(value):
         if 'frame_replay' in row:
             ref=row['frame_replay']
             if (row['role']!='assistant' or not isinstance(ref,dict) or set(ref)!={'job_id','id'}
-                    or not isinstance(ref['job_id'],str) or not re.fullmatch(r'job-[a-f0-9]{32}',ref['job_id'])
+                    or not isinstance(ref['job_id'],str) or not re.fullmatch(JOB_ID,ref['job_id'])
                     or not isinstance(ref['id'],str) or not re.fullmatch(r'replay-[a-f0-9]{32}',ref['id'])):
                 raise WorkbenchError('invalid_conversation')
         if 'tool_calls' in row:
@@ -51,10 +52,10 @@ def validate_snapshot(value):
             from .report_references import validate_sources
             if row['role']!='assistant':raise WorkbenchError('invalid_conversation')
             validate_sources(row['sources'])
-        if 'report_job_id' in row and (row['role']!='assistant' or not isinstance(row['report_job_id'],str) or not re.fullmatch(r'job-[a-f0-9]{32}',row['report_job_id'])):raise WorkbenchError('invalid_conversation')
+        if 'report_job_id' in row and (row['role']!='assistant' or not isinstance(row['report_job_id'],str) or not re.fullmatch(JOB_ID,row['report_job_id'])):raise WorkbenchError('invalid_conversation')
         if 'statistics' in row:
             ref=row['statistics']
-            if row['role']!='assistant' or not isinstance(ref,dict) or set(ref)!={'job_id','group','metric','side','chart'} or not isinstance(ref['job_id'],str) or not re.fullmatch(r'job-[a-f0-9]{32}',ref['job_id']):raise WorkbenchError('invalid_conversation')
+            if row['role']!='assistant' or not isinstance(ref,dict) or set(ref)!={'job_id','group','metric','side','chart'} or not isinstance(ref['job_id'],str) or not re.fullmatch(JOB_ID,ref['job_id']):raise WorkbenchError('invalid_conversation')
             from .statistics import validate_query
             validate_query(**{key:ref[key] for key in ('group','metric','side','chart')})
     if provider=='langchain':
@@ -69,14 +70,14 @@ def validate_snapshot(value):
     for row in attachments:
         if not isinstance(row,dict) or set(row)!={'dataset_id','name','side','kind'} or not isinstance(row['dataset_id'],str) or not isinstance(row['name'],str) or len(row['name'])>256 or row['side'] not in ('target','baseline') or row['kind'] not in ('trace','windows'):raise WorkbenchError('invalid_conversation')
     selected=value.get('selected_job_id')
-    if selected is not None and (not isinstance(selected,str) or not re.fullmatch(r'job-[a-f0-9]{32}',selected)):raise WorkbenchError('invalid_conversation')
+    if selected is not None and (not isinstance(selected,str) or not re.fullmatch(JOB_ID,selected)):raise WorkbenchError('invalid_conversation')
     draft=value.get('draft','')
     if not isinstance(draft,str) or len(draft)>4096:raise WorkbenchError('invalid_conversation')
     if re.search(r'(?:密码|api_key|token|密钥)\s*[:：=]\s*\S+',draft,re.I):raise WorkbenchError('assistant_sensitive_input')
     snapshot=dict(title=title.strip(),messages=messages,history=history,attachments=attachments,selected_job_id=selected,draft=draft)
     if 'pending_investigation' in value:
         pending=value['pending_investigation']
-        if not isinstance(pending,dict) or set(pending)!={'job_id','question'} or not isinstance(pending['job_id'],str) or not re.fullmatch(r'job-[a-f0-9]{32}',pending['job_id']):
+        if not isinstance(pending,dict) or set(pending)!={'job_id','question'} or not isinstance(pending['job_id'],str) or not re.fullmatch(JOB_ID,pending['job_id']):
             raise WorkbenchError('invalid_conversation')
         from .chat_input import validate_message
         question,_=validate_message(dict(message=pending['question']))

@@ -94,6 +94,7 @@ def test_legacy_failed_task_reaches_engine_with_resume_enabled(tmp_path,monkeypa
         db.execute("UPDATE window_task SET payload=?,status='failed' WHERE run_id=?",(json.dumps(frozen),task['run_id']))
     seen=[];registered=[]
     def create(inputs,root,**options):
+        assert options['run_id']==task['run_id']
         registered.append(options['registered_digests'])
         (root/options['run_id']/'import.json').write_text('{}')
     def analyze(run,**options):
@@ -104,7 +105,8 @@ def test_legacy_failed_task_reaches_engine_with_resume_enabled(tmp_path,monkeypa
     if changed_input:trace.write_text('different input')
     # Registered inputs are immutable by contract: forward the frozen digest,
     # rather than rehashing or silently replacing identity on explicit resume.
-    assert tasks.execute_window_task(workspace,task['run_id'],resume=True)['status']=='completed'
+    resumed=tasks.execute_window_task(workspace,task['run_id'],resume=True)
+    assert resumed['status']=='completed' and resumed['run_id']==task['run_id']
     assert seen==[True] and registered==[frozen['sources']]
 
 
@@ -135,6 +137,7 @@ def test_previously_engine_changed_job_requires_proven_frozen_run(service,compat
         current=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
     assert current['status']==('queued' if compatible else 'failed')
     assert current['explicit_resume']==int(compatible)
+    assert current['engine_run_id']==task['run_id']
 
 
 def test_current_revision_does_not_enumerate_historical_combinations(monkeypatch):

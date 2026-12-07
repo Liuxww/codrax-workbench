@@ -3,6 +3,7 @@ from .case_selection import selected_cases
 import json
 import hashlib
 from pathlib import Path
+import re
 import sys
 import time
 from .contracts import MODES,TASK_KINDS,WorkbenchError
@@ -10,6 +11,7 @@ from .storage import Store,encode
 from ..vnext import tasks
 from ..failure_diagnostics import preserve_failure,secondary_failure
 from .job_authority import record_engine_mapping
+from .identifiers import DATED_JOB_ID
 
 
 def authorized(db,job):
@@ -373,17 +375,21 @@ def submit_analysis(store,job,request,*,planned_sources=None):
             request['history_comparison_pairs'],config['history_runs'])
     save_projection(store,job['id'],job['attempt'],'submit',frozen_entries=len(entries))
     if cancellation_requested(store,job['id'],job['attempt']):return None
+    storage=projection.get('runtime_storage',dict(store.runtime_storage(),control=str(store.root)))
+    submission=dict(storage=storage)
+    if re.fullmatch(DATED_JOB_ID,job['id']):
+        submission['run_id']='run-'+job['id'].removeprefix('job-')
     if planned_sources is not None:
         metrics=[entry['path'] for entry in entries if entry.get('kind')=='metrics']
         if len(metrics)>1:raise ValueError('multiple_metric_files')
         return tasks.submit_source_plan(workspace,job['engine_request_id'],planned_sources,configuration=config,
-                                       metrics=metrics[0] if metrics else None,registered_digests=registered_digests,storage=json.loads(job['projection'] or '{}').get('runtime_storage',dict(store.runtime_storage(),control=str(store.root))))
+                                       metrics=metrics[0] if metrics else None,registered_digests=registered_digests,**submission)
     kind=request.get('kind','trace')
     if kind=='startup' and not request.get('windows') and not any(entry.get('kind')=='windows' for entry in entries):
         traces=[entry for entry in entries if entry.get('kind')=='trace']
         return tasks.submit_startup_task(workspace,job['engine_request_id'],
             [entry['path'] for entry in traces if entry['side']=='target'],configuration=config,
-            baseline=[entry['path'] for entry in traces if entry['side']=='baseline'] or None,registered_digests=registered_digests,storage=json.loads(job['projection'] or '{}').get('runtime_storage',dict(store.runtime_storage(),control=str(store.root))))
+            baseline=[entry['path'] for entry in traces if entry['side']=='baseline'] or None,registered_digests=registered_digests,**submission)
     if kind=='trace':
         trace=[entry for entry in entries if entry.get('kind','trace')=='trace']
         metrics=[entry['path'] for entry in entries if entry.get('kind')=='metrics']
@@ -391,7 +397,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         return tasks.submit_trace_task(workspace,job['engine_request_id'],
             [entry['path'] for entry in trace if entry['side']=='target'],configuration=config,
             baseline=[entry['path'] for entry in trace if entry['side']=='baseline'] or None,
-            metrics=metrics[0] if metrics else None,registered_digests=registered_digests,storage=json.loads(job['projection'] or '{}').get('runtime_storage',dict(store.runtime_storage(),control=str(store.root))))
+            metrics=metrics[0] if metrics else None,registered_digests=registered_digests,**submission)
     by_id={entry['asset_id']:entry for entry in entries}
     rows=[];unresolved=[]
     declared=request.get('windows',[])
@@ -453,7 +459,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     if not rows and has_platform_case_filter(request):
         raise WorkbenchError('window_selection_empty',409,
             message='时间窗经平台和用例筛选后为空。请检查所选平台与用例名，鸿蒙应用会排除名称含 _DH 的用例。')
-    return tasks.submit_window_task(workspace,job['engine_request_id'],rows,kind=kind,configuration=config,registered_digests=registered_digests,storage=json.loads(job['projection'] or '{}').get('runtime_storage',dict(store.runtime_storage(),control=str(store.root))))
+    return tasks.submit_window_task(workspace,job['engine_request_id'],rows,kind=kind,configuration=config,registered_digests=registered_digests,**submission)
 
 
 def optional_input_summary(store,request):

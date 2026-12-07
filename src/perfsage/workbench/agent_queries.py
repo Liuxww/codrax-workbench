@@ -1,4 +1,5 @@
 """Read-only dialogue projections over existing workbench query contracts."""
+from .identifiers import JOB_ID
 import re
 
 from .contracts import WorkbenchError
@@ -32,7 +33,7 @@ def resources(store, authorize, selected_job_id, message, attachment_ids=(), inc
 
 
 def read_report(store, authorize, job_id, question):
-    if not re.fullmatch(r'job-[a-f0-9]{32}', job_id) or not 1 <= len(question) <= 2048:
+    if not re.fullmatch(JOB_ID, job_id) or not 1 <= len(question) <= 2048:
         raise WorkbenchError('invalid_agent_query')
     with store.db() as db:
         row = db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()

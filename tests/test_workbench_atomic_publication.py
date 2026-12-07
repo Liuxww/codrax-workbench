@@ -1,8 +1,91 @@
+import json
+from pathlib import Path
+import re
+
 import pytest
 
 from test_workbench_app import service
 from test_workbench_artifacts import registered
 from perfsage.workbench.artifacts import publish_job
+
+
+def test_new_task_identifiers_link_submission_run_and_report(service,capsys):
+    from perfsage.runtime_storage import artifact_directory
+    from perfsage.vnext.tasks import task_execution_directory
+    from perfsage.workbench.cli import main
+    from perfsage.workbench.inputs import prepare_dataset
+    from perfsage.workbench.job_progress import ProgressWriter, read_progress
+    from perfsage.workbench.worker import execution_workspace, submit_analysis, validate_request
+
+    app,client,headers,project,_=service
+    store=app.state.store
+    api='/api/workbench/v1'
+    base=f"{api}/projects/{project['id']}"
+    uploaded=client.post(base+'/uploads?name=screen.ftrace',content=b'# synthetic trace',headers=headers).json()
+    dataset=uploaded['id']
+    prepare_dataset(store,dataset)
+    profile=client.get(base+'/profiles').json()['items'][0]['id']
+    response=client.post(base+'/jobs',json=dict(request_key='identifiers',dataset_ids=[dataset],
+                         profile_id=profile,kind='trace'),headers=headers)
+    assert response.status_code==202,response.text
+    job_id=response.json()['id']
+    for prefix,value in [('prj',project['id']),('dataset',dataset),('job',job_id)]:
+        assert re.fullmatch(rf'{prefix}-\d{{8}}_\d{{6}}_[a-f0-9]{{12}}',value)
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET status='running',attempt=1 WHERE id=?",(job_id,))
+        db.execute("INSERT INTO attempts(id,job_id,number,status,started) VALUES('a',?,1,'running',1)",(job_id,))
+        job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
+    request=validate_request(job)
+    run=submit_analysis(store,job,request)
+    run_id='run-'+job_id.removeprefix('job-')
+    assert run['run_id']==run_id
+    assert submit_analysis(store,job,request)['run_id']==run_id
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET engine_run_id=? WHERE id=?',(run_id,job_id))
+    directory=task_execution_directory(execution_workspace(store,job),run_id)
+    directory.mkdir(parents=True,exist_ok=True)
+    log=store.root/'logs'/f'{job_id}-1.log'
+    log.parent.mkdir(exist_ok=True)
+    log.write_text('worker log',encoding='utf-8')
+    writer=ProgressWriter(store.root,job_id,1)
+    writer('running')
+    assert read_progress(store.root,job_id,1)['phase']=='running'
+    checkpoints=store.root/'external-checkpoints'
+    (directory/'import.json').write_text(json.dumps({'_runtime_storage':{'checkpoints':str(checkpoints)}}),encoding='utf-8')
+    checkpoint_dir=artifact_directory(directory,'native-unit-checkpoints')
+    checkpoint_dir.mkdir(parents=True)
+    report=directory/'report.html'
+    report.write_text('<p>synthetic report</p>',encoding='utf-8')
+    analysis=directory/'analysis.json'
+    analysis.write_text(json.dumps(dict(findings=[],groups=[],ledgers={})),encoding='utf-8')
+    result=dict(status='completed',run_id=run_id,artifacts={'report.html':str(report),'analysis.json':str(analysis)})
+    assert publish_job(store,job_id,result,attempt=1,progressive=True)
+    detail=client.get(f'{api}/jobs/{job_id}').json()['related_ids']
+    assert detail['dataset_ids']==[dataset] and detail['engine_run_id']==run_id
+    revision,=detail['report_revision_ids']
+    revision_stem='r-'+job_id.removeprefix('job-')
+    assert revision==revision_stem+'_v1'
+    published=store.project_dir(project['id'])/'summary-reports'/job_id
+    first=published/revision/'report.html'
+    assert first.is_file()
+    previous=first.read_bytes()
+    report.write_text('<p>second revision</p>',encoding='utf-8')
+    assert publish_job(store,job_id,result,attempt=1,progressive=True)
+    current=revision_stem+'_v2'
+    assert client.get(f'{api}/jobs/{job_id}').json()['related_ids']['report_revision_ids']==[current]
+    assert first.read_bytes()==previous
+    assert 'second revision' in (published/current/'report.html').read_text(encoding='utf-8')
+    for value in (project['id'],dataset,job_id,run_id,job['engine_request_id'],current):
+        matches=client.get(api+'/jobs',params={'q':value,'status':'running'}).json()['items']
+        assert [match['id'] for match in matches]==[job_id]
+    capsys.readouterr()
+    main(['--workspace',str(store.root),'locate-task',job_id.removeprefix('job-')])
+    locations=json.loads(capsys.readouterr().out)
+    assert locations['job_id']==job_id and locations['run_id']==run_id
+    assert locations['attempts']==[dict(attempt=1,log=str(log),progress=str(store.root/'progress'/f'{job_id}-1'))]
+    assert locations['process']['run']==str(directory)
+    assert locations['process']['native-unit-checkpoints']==str(checkpoint_dir)
+    assert any(Path(artifact['path']).parent.name==current for artifact in locations['artifacts'])
 
 
 def test_artifacts_and_terminal_status_commit_together(service):
@@ -117,6 +200,9 @@ def test_snapshot_storage_and_retention_preserve_legacy_inflight_download(servic
     legacy = published()['report.html']
     legacy_file = Path(legacy['path'])
     old_bytes = legacy_file.read_bytes()
+    old_revision=legacy_file.parent.name
+    assert re.fullmatch(r'r-[a-z0-9_]{8}',old_revision)
+    assert client.get('/api/workbench/v1/jobs',params={'q':old_revision}).json()['items'][0]['id']=='job'
 
     results = tmp_path.with_name(tmp_path.name + '-results')
     store.configure_storage({'results': str(results)})
@@ -140,6 +226,8 @@ def test_snapshot_storage_and_retention_preserve_legacy_inflight_download(servic
         assert revision.parent == root
         assert all(revision in Path(row['path']).parents for row in current.values())
         assert current['report.html']['id'] == legacy['id']
+        with store.db() as db:
+            assert db.execute("SELECT engine_run_id FROM jobs WHERE id='job'").fetchone()[0] == result['run_id']
 
         cleanup_completed(store)
         assert not obsolete.exists()

@@ -10,6 +10,8 @@ import threading
 import traceback
 import uuid
 
+from .identifiers import dated_identity
+
 WRITE_LOCK_WAIT_SECONDS = 30
 LOG = logging.getLogger(__name__)
 
@@ -126,7 +128,9 @@ WRITE_INDEXES = (
 )
 
 
-def identity(prefix):
+def identity(prefix, *, created=None):
+    if prefix in ('prj', 'dataset', 'job'):
+        return dated_identity(prefix, time.time() if created is None else created)
     return prefix + '-' + uuid.uuid4().hex
 
 

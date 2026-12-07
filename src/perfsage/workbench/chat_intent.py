@@ -1,4 +1,5 @@
 """Model-owned language interpretation; server-owned scope and execution gates."""
+from .identifiers import JOB_ID
 from dataclasses import dataclass
 import asyncio
 import json
@@ -19,7 +20,7 @@ SCHEMA = dict(type='object', additionalProperties=False,
         focus=dict(type='string', maxLength=4096),
         mechanism_check=dict(type='string', enum=['lock_wait','general']),
         draft_action=dict(type='string',enum=['prepare','edit','submit','discard']),
-        target_job_id=dict(anyOf=[dict(type='null'), dict(type='string', pattern=r'^job-[a-f0-9]{32}$')]),
+        target_job_id=dict(anyOf=[dict(type='null'), dict(type='string', pattern=rf'^{JOB_ID}$')]),
         clarification=dict(type='string', maxLength=240), create_analysis=dict(type='boolean'),
         application_name=dict(anyOf=[dict(type='null'),dict(type='string',minLength=1,maxLength=128)])))
 VALIDATOR = Draft202012Validator(SCHEMA)
@@ -84,7 +85,7 @@ def packet(message, history, context):
     """No inventory, configuration, report body, file path or Trace reaches this model."""
     from .dialogue_disclosure import public_history, require_public
     selected = context.get('selected_job_id')
-    explicit = set(re.findall(r'job-[a-f0-9]{32}(?![a-f0-9])', message))
+    explicit = set(re.findall(rf'{JOB_ID}(?![a-f0-9])', message))
     from .assistant_actions import resolve_job
     resolved = resolve_job('', message, context)
     # Resource metadata has already been authorized at the composition entry.
@@ -109,7 +110,7 @@ def validate(value, request):
     intent, focus, target = value['intent'], value['focus'], value['target_job_id']
     if target is not None and target not in request['allowed_job_ids']:
         raise ValueError('ungrounded intent target')
-    literal_targets=set(re.findall(r'job-[a-f0-9]{32}(?![a-f0-9])',focus))
+    literal_targets=set(re.findall(rf'{JOB_ID}(?![a-f0-9])',focus))
     if target and len(literal_targets)==1 and target not in literal_targets:
         raise ValueError('intent target contradicts literal focus')
     if value['create_analysis'] and (intent != 'operation' or target is not None):

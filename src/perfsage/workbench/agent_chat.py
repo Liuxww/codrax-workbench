@@ -1,4 +1,5 @@
 """Bounded LangChain dialogue; tools are supplied by the authorized HTTP boundary."""
+from .identifiers import JOB_ID
 import asyncio
 import importlib.util
 import hashlib
@@ -133,7 +134,7 @@ def validate_message(value):
     message, history = validate_text({k: value[k] for k in ('message', 'history') if k in value})
     if value.get('mode', 'inquiry') not in ('inquiry', 'task'):
         raise WorkbenchError('invalid_agent_mode')
-    if value.get('selected_job_id') is not None and not re.fullmatch(r'job-[a-f0-9]{32}', str(value['selected_job_id'])):
+    if value.get('selected_job_id') is not None and not re.fullmatch(JOB_ID, str(value['selected_job_id'])):
         raise WorkbenchError('invalid_assistant_context')
     if 'inquiry_context' in value:
         from .report_references import validate_context
@@ -309,7 +310,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
         cause=requested_cause(focus) if mode=='inquiry' and not report_only else None
         from .report_answers import is_report_question
         identity_message=without_vsync_ids(focus) if mode=='inquiry' else focus
-        identities=re.findall(r'(?<![A-Za-z0-9])job-[a-f0-9]{32}(?![a-f0-9])|(?<![A-Za-z0-9])[a-f0-9]{8}(?![A-Za-z0-9])',identity_message)
+        identities=re.findall(rf'(?<![A-Za-z0-9]){JOB_ID}(?![a-f0-9])|(?<![A-Za-z0-9])[a-f0-9]{{8}}(?![A-Za-z0-9])',identity_message)
         explicit_report=len(set(identities))==1 and (report_only or is_report_question(message) or vsync is not None or cause is not None)
         selected_investigation=not identities and mode=='inquiry' and (report_only or 'get_trace_source' in handlers or vsync is not None or cause is not None)
         if (explicit_report or selected_investigation) and all(name in handlers for name in ('list_resources','read_report')):

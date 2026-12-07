@@ -1,4 +1,5 @@
 """References originate in authorized local query results, never model-supplied URLs."""
+from .identifiers import JOB_ID
 import hashlib
 import re
 
@@ -49,7 +50,7 @@ def validate_context(value):
     if (not isinstance(value,dict) or not {'job_ids','question'}<=set(value) or set(value)-{'job_ids','question','references','method_id'}
             or 'method_id' in value and (not isinstance(value['method_id'],str) or not re.fullmatch(r'method-[a-f0-9]{32}',value['method_id']))
             or not isinstance(value['job_ids'],list) or not 1<=len(value['job_ids'])<=2
-            or any(not isinstance(job,str) or not re.fullmatch(r'job-[a-f0-9]{32}',job) for job in value['job_ids'])
+            or any(not isinstance(job,str) or not re.fullmatch(JOB_ID,job) for job in value['job_ids'])
             or len(set(value['job_ids']))!=len(value['job_ids'])
             or not isinstance(value['question'],str) or not 1<=len(value['question'])<=2048):
         raise WorkbenchError('invalid_assistant_context')
@@ -72,7 +73,7 @@ def validate_sources(value):
     for row in value:
         if (not isinstance(row,dict) or set(row)!={'reference','job_id','excerpt_id','sha256','text','anchor'}
                 or type(row['reference']) is not int or not 1<=row['reference']<=144 or row['reference'] in seen
-                or not isinstance(row['job_id'],str) or not re.fullmatch(r'job-[a-f0-9]{32}',row['job_id'])
+                or not isinstance(row['job_id'],str) or not re.fullmatch(JOB_ID,row['job_id'])
                 or not isinstance(row['sha256'],str) or not re.fullmatch(r'[a-f0-9]{64}',row['sha256'])
                 or not isinstance(row['excerpt_id'],str) or not re.fullmatch(re.escape(row['sha256'])+r':-?\d+',row['excerpt_id'])
                 or not isinstance(row['text'],str) or not 1<=len(row['text'])<=1600
