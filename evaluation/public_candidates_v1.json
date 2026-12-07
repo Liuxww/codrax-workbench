@@ -7,7 +7,7 @@
     "selected_count": 20,
     "selected_candidate_ids": ["PUB-EVAL-001", "PUB-EVAL-002", "PUB-EVAL-003", "PUB-EVAL-004", "PUB-EVAL-005", "PUB-EVAL-006", "PUB-EVAL-007", "PUB-EVAL-008", "PUB-EVAL-009", "PUB-EVAL-010", "PUB-EVAL-011", "PUB-EVAL-012", "PUB-EVAL-013", "PUB-EVAL-014", "PUB-EVAL-015", "PUB-EVAL-016", "PUB-EVAL-017", "PUB-EVAL-018", "PUB-EVAL-019", "PUB-EVAL-020"]
   },
-  "purpose": "用于评估PerfSage能否根据公开Android性能案例的结构化特征，生成正确、具体且风险受控的优化建议。候选条目未经人工选择，不属于正式评测集。",
+  "purpose": "用于评估 workbench 能否根据公开Android性能案例的结构化特征，生成正确、具体且风险受控的优化建议。候选条目未经人工选择，不属于正式评测集。",
   "data_policy": {
     "contains_internal_data": false,
     "source_facts_are_public": true,

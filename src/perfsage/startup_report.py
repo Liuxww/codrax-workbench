@@ -817,13 +817,13 @@ def _render_page_content(result,overview,findings,details,single=False):
         sample+='启动分析'
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>codrax分析报告</title><style>'+shared_css+startup_css+'</style></head>'
+            '<title>codrax workbench 分析报告</title><style>'+shared_css+startup_css+'</style></head>'
             '<body class="startup-report"><div class="app-shell"><header class="top-nav">'
-            '<div class="brand"><span class="brand-mark"></span><div><div class="brand-title">codrax分析报告</div>'
+            '<div class="brand"><span class="brand-mark"></span><div><div class="brand-title">codrax workbench 分析报告</div>'
             '<div class="brand-subtitle">'+sample+'</div></div></div>'
             '<nav class="tabs" aria-label="报告页面"><button type="button" class="tab active" data-page-target="overview" aria-current="page">总览</button>'
             '<button type="button" class="tab" data-page-target="issues">问题清单</button><button type="button" class="tab" data-page-target="details">启动详情</button></nav></header>'
-            '<main class="page-container"><div class="page-heading"><h1>codrax分析报告</h1></div>'
+            '<main class="page-container"><div class="page-heading"><h1>codrax workbench 分析报告</h1></div>'
             '<section id="overview" class="report-page active"><h3>总览</h3>'+notices+''.join(overview)+failures+
             '</section><section id="issues" class="report-page"><h3>问题清单</h3>'+
             (''.join(findings) or ('<article>未提取到具体耗时工作</article>' if single else '<article>未发现达到当前阈值的差异</article>'))+

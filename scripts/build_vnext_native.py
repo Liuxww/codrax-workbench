@@ -1,4 +1,4 @@
-"""Canonical entry for building the PerfSage vNext native acceleration library."""
+"""Canonical entry for building the workbench vNext native acceleration library."""
 from pathlib import Path
 import sys
 

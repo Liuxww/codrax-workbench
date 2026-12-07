@@ -1087,7 +1087,7 @@ EXPORT int perfsage_scheduler_facts_alloc(const char* data,std::size_t size,std:
     return 0;
 }
 
-// Combined entry point used by PerfSage: one native scan produces both the
+// Combined entry point used by workbench: one native scan produces both the
 // physical/header rows and normalized scheduler facts.  This avoids paying a
 // second scan merely to accelerate the Python state machine.
 EXPORT int perfsage_extract_ftrace_alloc(const char* data,std::size_t size,std::size_t max_line_bytes,

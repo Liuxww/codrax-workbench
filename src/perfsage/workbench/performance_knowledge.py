@@ -11,7 +11,7 @@ KERNEL_TRACE='https://docs.kernel.org/trace/ftrace.html'
 ANDROID_STARTUP='https://developer.android.com/topic/performance/issues/launch-time'
 
 
-# Official mechanisms and PerfSage evidence checks are deliberately separate.
+# Official mechanisms and workbench evidence checks are deliberately separate.
 TOPICS=(
     ('analysis-method','both',('性能','瓶颈','关键路径','耗时'),
      '性能分析应从用户观测的响应/显示截止时刻逆向定位关键路径，而不是把每个长函数都列为问题。CPU状态、函数树、依赖线程与显示通路需要共同解释耗时。',
@@ -21,13 +21,13 @@ TOPICS=(
      '关联主线程 doFrame 帧号与 RenderThread DrawFrame(s)、同步等待和 buffer/layer 身份；postAndWait 是跨线程同步，不将主线程与渲染线程割裂，也不默认假定 TID=PID。',ANDROID_GRAPHICS),
     ('harmony-pipeline','harmony',('鸿蒙','openharmony','arkui','rs','receivevsync','flush','脏节点','布局','渲染','vsync','懒加载','lazyforeach','列表','滚动','动画'),
      '公开 OpenHarmony 通路：应用 UI 接收 Vsync，OnVsyncEvent/FlushVsync、UITaskScheduler::FlushTask、FlushLayoutTask/FlushRenderTask 更新布局与渲染任务，FlushMessages 向图形侧传递指令；RS 处理指令、动画、遮挡、节点脏区、合成/重绘，提交显示。应用帧和 RS 合成帧不是同一个身份，商业鸿蒙实现需以实际点位验证。',
-     'ReceiveVsync 是 PerfSage 识别鸿蒙应用帧的入口之一，不等于 RS 已上屏。看到 FlushLayoutTask 不能直接归因脏节点过多；需节点名、更新触发、重复次数与关键路径影响证据。',OH_TRACE),
+     'ReceiveVsync 是 workbench 识别鸿蒙应用帧的入口之一，不等于 RS 已上屏。看到 FlushLayoutTask 不能直接归因脏节点过多；需节点名、更新触发、重复次数与关键路径影响证据。',OH_TRACE),
     ('presentation','both',('送显','上屏','fence','swapbuffer','buffer','surfaceflinger','hwc','合成','多帧','短帧'),
      '生产/提交缓冲、GPU 完成、消费者获取、显示提交和实际呈现是不同边界；acquire/release/present fence 各有同步职责。FrameTimeline 可提供应用帧与合成帧关联及丢帧信息，前提是 Trace 已采集。',
-     'PerfSage 业务口径把目标应用关联的 swapBuffers 作为送显判据，但必须说明它是提交代理，不等同于物理显示完成。不能用其他应用的 SwapBuffers 补证，也不能仅凭时间接近绑定 PresentFence。短帧链先看主线程是否绘制，再查匹配的渲染帧及提交；有绘制无提交和无实际绘制应分别解释。',ANDROID_SYNC),
+     'workbench 业务口径把目标应用关联的 swapBuffers 作为送显判据，但必须说明它是提交代理，不等同于物理显示完成。不能用其他应用的 SwapBuffers 补证，也不能仅凭时间接近绑定 PresentFence。短帧链先看主线程是否绘制，再查匹配的渲染帧及提交；有绘制无提交和无实际绘制应分别解释。',ANDROID_SYNC),
     ('frame-timeline','aosp',('frametimeline','deadline','丢帧','掉帧','卡顿','帧间隔','多帧','短帧','列表','滚动','动画','刷新率'),
      'FrameTimeline 区分 expected/actual 时间线，支持应用 SurfaceFrame 与显示 DisplayFrame 的关系和 jank 类型；帧耗时长、错过截止时刻和用户观测的显示间隔不是同一指标。',
-     '查询期间和前序帧的关联链；避免只看给定窗口中的 CPU slice。PerfSage 窗口规则：若存在超过两帧阈值的最长帧，深入该帧；都是短帧时核查前序未送显、未绘制或全部未送显。阈值和刷新率、所选检测模式必须明确，不把固定100ms作为供给不足门槛。',FRAME_TIMELINE),
+     '查询期间和前序帧的关联链；避免只看给定窗口中的 CPU slice。workbench 窗口规则：若存在超过两帧阈值的最长帧，深入该帧；都是短帧时核查前序未送显、未绘制或全部未送显。阈值和刷新率、所选检测模式必须明确，不把固定100ms作为供给不足门槛。',FRAME_TIMELINE),
     ('scheduling','both',('running','runnable','调度','优先级','频率','限频','提频','cpu','负载','供给','cpufreq','sched_switch','uclamp','cgroup','thermal','eas'),
      'Running 是正在占用 CPU，Runnable 是可运行但尚未获得 CPU；CPU 执行时间和墙钟时间不同。频率、核型、竞争、迁移、调度组等会影响供给，但仅凭状态不能断言具体原因。',
      '先算半开分析区间内各状态占比。超过60%的单一状态主导时深入该状态，否则分析多个主要分支。Running 找真实叶子函数并分清工作量与低供给；Runnable 查唤醒至运行延迟、优先级、同核竞争。限频与提频慢需频率上限/变化、核型与运行重叠证据；可节省时间只能给带假设的估计，不能当作实测。',KERNEL_TRACE),
@@ -38,8 +38,8 @@ TOPICS=(
      'FFRT 基于任务和依赖进行执行与调度，任务提交、等待依赖、排队和执行应分开看；并发与串行队列、同步等待会改变关键路径。',
      '关联任务身份、submit/ready/start/end、依赖和执行 worker。任务未开始需区分依赖未满足与资源排队；不能看到 ffrt_wait 就断言线程池不足。扩大并发可能加剧 CPU、I/O 与锁竞争，优化应先去除关键路径同步依赖并保留生命周期取消语义。',OH_FFRT),
     ('startup','both',('启动','首帧','响应','完成','生命周期','点击','抬手','卓易通','容器','uiability','makeapplication','bindapplication','launchactivity','drawncompleted','action_up','action_down','action_move'),
-     '安卓冷启动通常涉及进程创建、Application 初始化、Activity 创建/启动/恢复、首次布局绘制和显示；热启动可能复用进程或 Activity。OpenHarmony 使用 UIAbility 等不同生命周期与绘制链路。安卓 TTID 与 TTFD 分别衡量首次显示和完全显示，不是 PerfSage 三阶段耗时的同义词；首帧显示与业务完全可用也是不同完成标准。',
-     'PerfSage 顶层业务阶段只有响应/首帧/完成：桌面抬手到桌面第一帧送显；其后到应用第一帧送显；再到外部窗口结束或有证据的完成点。细分官方流程放在下一层。找不到呈现证据时可回退到首帧绘制结束并明确边界性质。卓易通场景使用鸿蒙桌面点击、AOSP应用行为，需真实应用点位才分析，不能把 shell_assistant/容器桌面冒充目标应用。',ANDROID_STARTUP),
+     '安卓冷启动通常涉及进程创建、Application 初始化、Activity 创建/启动/恢复、首次布局绘制和显示；热启动可能复用进程或 Activity。OpenHarmony 使用 UIAbility 等不同生命周期与绘制链路。安卓 TTID 与 TTFD 分别衡量首次显示和完全显示，不是 workbench 三阶段耗时的同义词；首帧显示与业务完全可用也是不同完成标准。',
+     'workbench 顶层业务阶段只有响应/首帧/完成：桌面抬手到桌面第一帧送显；其后到应用第一帧送显；再到外部窗口结束或有证据的完成点。细分官方流程放在下一层。找不到呈现证据时可回退到首帧绘制结束并明确边界性质。卓易通场景使用鸿蒙桌面点击、AOSP应用行为，需真实应用点位才分析，不能把 shell_assistant/容器桌面冒充目标应用。',ANDROID_STARTUP),
     ('resources','both',('图片','decode','解码','纹理','texture','shader','编译','gc','jit','内存','gpu'),
      '图片解码、纹理上传、shader 编译、GC/JIT 与资源初始化都可能造成停顿，但机制出现不等于主要根因。',
      '匹配具体资源/函数与关键线程、排除父子重复耗时、判断 Running 或等待分量及关键路径占比。图片后缀只作候选，需要解码点位关联；shader 需编译证据而非泛化 draw；GC 需暂停与分配证据。影响很小则不作为主要根因。',ANDROID_GRAPHICS),

@@ -1,4 +1,4 @@
-"""Stable, parser-neutral Trace fact envelope used by PerfSage vNext.
+"""Stable, parser-neutral Trace fact envelope used by workbench vNext.
 
 Text ftrace, an official Streamer adapter, and a future native binary decoder
 must all terminate at this boundary.  Analysis code must not depend on the

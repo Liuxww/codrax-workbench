@@ -55,7 +55,7 @@ def test_saved_native_report_uses_original_three_page_template_without_recomputa
         html=render_startup_report(result)
     assert '<body class="startup-report">' in html
     assert all('data-page-target="'+page+'"' in html for page in ('overview','issues','details'))
-    assert all(text in html for text in ('codrax分析报告','启动流程统计','主要耗时','根因详情','measure高负载','73.08'))
+    assert all(text in html for text in ('codrax workbench 分析报告','启动流程统计','主要耗时','根因详情','measure高负载','73.08'))
     assert '<title>Codrax · 启动分析</title>' not in html
     assert '&quot;function_detail&quot;' not in html
     assert '200.00' in html and '自启动开始' in html

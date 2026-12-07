@@ -1,4 +1,4 @@
-"""Incrementally collect public, abstract-only papers for the PerfSage radar.
+"""Incrementally collect public, abstract-only papers for the workbench radar.
 
 External/offline maintenance only: no PDF download and no automatic promotion
 into an expert playbook. A strict top-venue/exact-problem filter emits a small
@@ -29,7 +29,7 @@ from perfsage.research_radar import (
     render_brief,
 )
 
-USER_AGENT = "PerfSage-ResearchRadar/0.2 (public metadata collection)"
+USER_AGENT = "codrax-workbench-research-radar/0.2 (public metadata collection)"
 
 
 def _get_bytes(url: str, *, retries: int = 3) -> bytes:
@@ -180,7 +180,7 @@ def _default_since(state: Mapping[str, Any]) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Incrementally update the review-only PerfSage research radar")
+    parser = argparse.ArgumentParser(description="Incrementally update the review-only workbench research radar")
     parser.add_argument("--input", help="optional normalized metadata JSON (list or {papers: []})")
     parser.add_argument("--fetch", action="store_true", help="fetch configured public metadata feeds")
     parser.add_argument("--sources", default="config/research-radar-sources.json")

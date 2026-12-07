@@ -42,8 +42,9 @@ def test_query_intent_and_export_never_evaluate_labels():
     assert book['统计数据']['B2'].data_type=='s'
     assert book['统计数据']['B2'].value.startswith('=')
     assert book.properties.creator=='Codrax'
-    assert book['统计数据'].oddFooter.right.text=='Codrax'
-    assert book['统计口径'].cell(book['统计口径'].max_row,1).value=='由 Codrax 生成'
+    assert book.properties.title=='codrax workbench 统计数据'
+    assert book['统计数据'].oddFooter.right.text=='workbench'
+    assert book['统计口径'].cell(book['统计口径'].max_row,1).value=='由 codrax workbench 生成'
 
 
 def test_automatic_presentation_uses_data_not_saved_chart_choice(monkeypatch):

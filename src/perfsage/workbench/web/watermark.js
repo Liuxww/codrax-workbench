@@ -13,7 +13,7 @@
       svg.setAttribute('viewBox',`${box[0]} ${box[1]} ${box[2]} ${box[3]+margin}`);
       const text=document.createElementNS(svg.namespaceURI,'text');
       for(const [key,value] of Object.entries({x:box[0]+box[2]-8,y:y+margin*.72,'text-anchor':'end',fill:'#777',stroke:'none','font-family':'Arial, sans-serif','font-size':margin*.66,'font-weight':500,'pointer-events':'none','aria-hidden':'true'})) text.setAttribute(key,String(value));
-      text.textContent='Codrax';svg.append(text);
+      text.textContent='workbench';svg.append(text);
     }
   }
   window.CodraxWatermark={mount};

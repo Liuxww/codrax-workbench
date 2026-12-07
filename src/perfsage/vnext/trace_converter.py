@@ -1,6 +1,6 @@
 """Strict, optional adapter from binary trace containers to text ftrace.
 
-PerfSage deliberately does not guess protobuf/HiTrace layouts.  A configured
+workbench deliberately does not guess protobuf/HiTrace layouts.  A configured
 converter owns that format-specific work and must create an on-disk artifact;
 stdout is diagnostic only.  The converted artifact is then handled by the
 same bounded text parser as native text inputs.
@@ -19,7 +19,7 @@ from .fact_model import load_facts
 
 
 TRACE_CONVERTER_VERSION='trace-converter/1'
-# Plain ``.sys`` is a first-class PerfSage input and must never be routed
+# Plain ``.sys`` is a first-class workbench input and must never be routed
 # through a binary-to-text converter. Compressed/container variants remain
 # explicit adapter formats until their envelope handling is implemented.
 DEFAULT_EXTENSIONS=['.perfetto-trace','.pftrace','.htrace',

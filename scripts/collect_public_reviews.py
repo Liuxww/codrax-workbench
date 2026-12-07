@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 
-USER_AGENT = "PerfSage-PublicResearch/0.1"
+USER_AGENT = "codrax-workbench-public-research/0.1"
 PERFORMANCE_WORDS = re.compile(r"发热|发烫|卡顿|掉帧|耗电|掉电|闪退|死机|降频|帧率|不流畅")
 DATE_PATTERN = re.compile(r"发表于[：:]?\s*(\d{4}[年/-]\d{1,2}[月/-]\d{1,2})")
 

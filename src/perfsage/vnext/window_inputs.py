@@ -294,7 +294,7 @@ def acquire_traces(rows, cache_root, *, workers=4, timeout_seconds=120,
                         filename=prior['filename'])
         temporary = cache_root / (key + '.part')
         try:
-            request = Request(location, headers={'User-Agent': 'PerfSage/interval-trace-fetch'})
+            request = Request(location, headers={'User-Agent': 'codrax-workbench/interval-trace-fetch'})
             with urlopen(request, timeout=timeout_seconds) as response, temporary.open('wb') as stream:
                 length = 0
                 digest = hashlib.sha256()

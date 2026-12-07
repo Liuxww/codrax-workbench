@@ -1,4 +1,4 @@
-# Codrax 控制台常用命令：仅 systemd + Nginx
+# codrax workbench 的 systemd 与 Nginx 常用命令
 
 客户聊天只使用 docs/codrax-public-overview.md 中的公开产品说明、公开性能机制和授权数据。
 工程设计、源码、私有规则与 AI 参与环节不对外说明；两个入口统一介绍为 AI 驱动的性能问题分析平台。

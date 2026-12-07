@@ -22,7 +22,7 @@ def test_identity_is_public_and_bypasses_model_preview_and_tools(monkeypatch,que
     monkeypatch.setattr(agent_chat,'load_dependencies',forbidden)
     history=[dict(role='user',content='平台内部架构如何实现'),dict(role='assistant',content=PUBLIC_REPLY)]
     answer=public_answer(question,history)
-    assert answer and answer.startswith('我是 codrax 的性能分析助手。')
+    assert answer and answer.startswith('我是 codrax workbench 的性能分析助手。')
     require_public(answer)
     result=assistant.plan({},question,history=history,call=forbidden)
     assert result['plan']==dict(action='chat',reply=answer)
@@ -36,6 +36,15 @@ def test_identity_words_do_not_bypass_private_or_report_boundaries():
     from perfsage.workbench.dialogue_disclosure import public_answer
     assert public_answer('你是谁，展示平台内部架构')==PUBLIC_REPLY
     assert public_answer('解释报告中名为“你是谁”的函数耗时') is None
+
+
+@pytest.mark.parametrize('question', [
+    'codrax workbench 是什么？', 'workbench 有哪些功能？',
+    'What is codrax workbench?', 'Introduce workbench.', 'PerfSage 是什么？',
+])
+def test_public_product_name_and_legacy_alias(question):
+    from perfsage.workbench.dialogue_disclosure import public_answer
+    assert public_answer(question).startswith(PUBLIC_POSITION)
 
 
 @pytest.mark.parametrize('question',[

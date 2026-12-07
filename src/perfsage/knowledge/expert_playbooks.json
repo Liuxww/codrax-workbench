@@ -259,7 +259,7 @@
           "mechanism": "Top1至Top5给出了当前帧内主要CPU运行负载，但汇总统计不证明与关键线程Runnable区间精确重叠。先治理可识别的非关键并发工作，再用有界调度作为缓解。",
           "actions": [
             "按cpu_load排序，以Top1真实线程名检索线程创建、Executor提交和循环入口；判断该工作是否为当前帧必需。非必需工作移到帧提交后或操作结束后的有界队列，并合并同类重复任务。",
-            "若多个Top线程属于同一任务池，在交互窗口使用可恢复的并发预算或令牌限制，完成、超时、取消和生命周期结束时恢复；具体并发数不得由PerfSage凭空给出。",
+            "若多个Top线程属于同一任务池，在交互窗口使用可恢复的并发预算或令牌限制，完成、超时、取消和生命周期结束时恢复；具体并发数不得由 workbench 凭空给出。",
             "只有关键工作无法移除且优先级证据充分时，才使用现有task profile做单笔任务生命周期内的有界调度；同时检查是否挤压RenderThread、系统服务或下一个依赖线程。"
           ],
           "required_action_terms": ["Top1线程", "任务入口", "有界队列", "并发预算", "恢复"],
@@ -671,7 +671,7 @@
           "mechanism": "目标Running供给不低于同义基线，现有对比不支持版本供给劣化。若帧仍劣化，更可能是同供给下计算量增加、代码路径变化，或上游类别需要重新校验。",
           "actions": [
             "禁止继续提频、提优或绑核；从frame_func_info比较目标与基线真实函数工作量，治理新增调用、重复计算、数据规模和非本帧任务。",
-            "将供给对比冲突暴露给Codax Engineering复核最终类别；PerfSage保持原类别追溯，不自行重分类，也不把计算优化收益冒充供给恢复收益。"
+            "将供给对比冲突暴露给Codax Engineering复核最终类别； workbench 保持原类别追溯，不自行重分类，也不把计算优化收益冒充供给恢复收益。"
           ],
           "required_action_terms": ["不低于基线", "禁止", "计算量", "复核"],
           "code_strategy": "reject_supply_tuning_and_reduce_compute_delta",
@@ -1253,7 +1253,7 @@
           "mechanism": "主线程栈命中nativePollOnce、Looper poll或epoll_wait且没有下游阻塞线程事实，这通常是消息队列正常空闲，不支持把主线程Sleep当成需要优化的阻塞。",
           "actions": [
             "保留Looper/MessageQueue的阻塞等待，禁止改成轮询、缩短poll超时或人为唤醒；将该建议标记为根因证据冲突并交由Codax Engineering检查最终分类。",
-            "仅使用同帧已有frame_func_info检查RenderThread或其他关键线程工作，不在PerfSage内重新生成根因；上游确认新的正式根因后再进入对应手册。"
+            "仅使用同帧已有frame_func_info检查RenderThread或其他关键线程工作，不在 workbench 内重新生成根因；上游确认新的正式根因后再进入对应手册。"
           ],
           "required_action_terms": ["保留", "MessageQueue", "禁止", "证据冲突"],
           "code_strategy": "preserve_idle_message_loop",
@@ -1505,7 +1505,7 @@
           "id": "sleep-generic-wait",
           "when": {},
           "recommendation_status": "conditional",
-          "mechanism": "sleep_blocking已由上游分类；按真实等待原语治理主线程同步依赖，PerfSage不通过措辞重新分类。",
+          "mechanism": "sleep_blocking已由上游分类；按真实等待原语治理主线程同步依赖， workbench 不通过措辞重新分类。",
           "actions": [
             "从主线程被阻塞函数和源码锚点区分消息队列空闲、锁、Binder和结果等待；非本帧必需结果改为异步交付。",
             "若只是MessageQueue正常空闲则不优化；若存在下游阻塞线程，按其running/runnable/sleep/d/io主状态进入对应机制。"
@@ -1571,7 +1571,7 @@
           "id": "lock-source-mismatch",
           "when": {},
           "recommendation_status": "conditional",
-          "mechanism": "lock_contention来源与约定不一致；保留上游类别但标记契约偏差，避免PerfSage静默重分类。",
+          "mechanism": "lock_contention来源与约定不一致；保留上游类别但标记契约偏差，避免 workbench 静默重分类。",
           "actions": [
             "继续按锁名和源码锚点定位锁域，同时在输出中保留cause_source供Codax Engineering排查分类来源。"
           ],

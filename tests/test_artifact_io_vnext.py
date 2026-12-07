@@ -15,6 +15,7 @@ def test_streamed_report_is_byte_identical_to_original_jinja_render():
     renderer=ReportRenderer(project_root=root)
     _,template,context=renderer._template(data,'codrax分析报告')
     expected=watermark_html(template.render(**context))
+    assert '<title>codrax workbench 分析报告</title>' in expected
     assert ''.join(renderer.chunks(data))==expected
 
 

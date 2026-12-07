@@ -180,7 +180,7 @@ def published_statistics(store, job, **query):
 def excel_bytes(result):
     from openpyxl import Workbook
     book = Workbook(); sheet = book.active; sheet.title = '统计数据'
-    book.properties.creator='Codrax';book.properties.title='Codrax 统计数据'
+    book.properties.creator='Codrax';book.properties.title='codrax workbench 统计数据'
     startup = result['query']['group'] == STARTUP_GROUP
     metrics = STARTUP_METRICS if startup else {'count':'已分析记录数', 'duration_ms':'区间总时长',
         'impact_ms':'主要根因影响时长', 'impact_known_count':'已知影响记录数'}
@@ -194,7 +194,7 @@ def excel_bytes(result):
     sheet.column_dimensions['B'].width = 48
     notes = book.create_sheet('统计口径')
     for line in (result['scope'], result['accounting']): notes.append([line])
-    notes.append(['由 Codrax 生成'])
+    notes.append(['由 codrax workbench 生成'])
     for page in book:
-        page.oddFooter.right.text='Codrax';page.evenFooter.right.text='Codrax'
+        page.oddFooter.right.text='workbench';page.evenFooter.right.text='workbench'
     out = BytesIO(); book.save(out); return out.getvalue()

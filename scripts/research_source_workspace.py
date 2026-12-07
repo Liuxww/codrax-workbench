@@ -35,7 +35,7 @@ def main():
     parser.add_argument('--config',type=Path)
     parser.add_argument('--source-root',type=Path,help='Git checkout, bare mirror or repo root; overrides config')
     parser.add_argument('--workspace',type=Path,help='persistent ledger and private task root outside source/core')
-    parser.add_argument('--model-config',type=Path,help='reuse existing PerfSage model settings; no secret copied to artifacts')
+    parser.add_argument('--model-config',type=Path,help='reuse existing workbench model settings; no secret copied to artifacts')
     parser.add_argument('--materialize',action='store_true',help='explicitly fetch missing selected blobs from origin without moving refs')
     parser.add_argument('--limit',type=int,help='optional number of chunks this invocation; absent means continue to completion or blocker')
     parser.add_argument('--retry-failed',action='store_true',help='explicit new model attempt for recorded failures; original records remain')
@@ -56,7 +56,7 @@ def main():
     if args.model_config:
         from perfsage.config import Settings
         configured=Settings.from_file(args.model_config)
-        if not configured.model_endpoint or not configured.model_api_key:raise ValueError('PerfSage model is not configured')
+        if not configured.model_endpoint or not configured.model_api_key:raise ValueError('workbench model is not configured')
         endpoint=configured.model_endpoint.rstrip('/')
         if not endpoint.endswith('/chat/completions'):endpoint+='/chat/completions'
         os.environ['CODRAX_SOURCE_PROCESS_KEY']=configured.model_api_key

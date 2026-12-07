@@ -3,7 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{{ report_title | default("Codrax 分析报告") }}</title>
+{% set default_title = "codrax workbench 分析报告" %}
+{% set legacy_titles = ["codrax分析报告", "Codrax 分析报告"] %}
+{% set title = report_title | default(default_title) %}
+<title>{{ default_title if title in legacy_titles else title }}</title>
 <style>{{ report_css | safe }}</style>
 {% if platform_view %}<style>
 .application-platform-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:7px max(20px,calc((100% - var(--page-width))/2));background:var(--panel-bg);border-bottom:1px solid var(--border)}
@@ -18,8 +21,9 @@
   <div class="brand">
     <div class="brand-mark"></div>
     <div>
-      {% set name = layout.report_name | default("Codrax 分析报告") %}
-      <div class="brand-title">{% if "codrax" not in name | lower %}Codrax · {% endif %}{{ name }}</div>
+      {% set name = layout.report_name | default(default_title) %}
+      {% set name = default_title if name in legacy_titles else name %}
+      <div class="brand-title">{% if "codrax" not in name | lower %}codrax workbench · {% endif %}{{ name }}</div>
       <div class="brand-subtitle">{{ layout.report_subtitle | default("目标版本与基线版本对比") }}</div>
     </div>
   </div>

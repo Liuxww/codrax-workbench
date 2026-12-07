@@ -18,7 +18,7 @@ def basic_profile(store):
 
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(description='PerfSage 多用户本机工作台')
+    parser=argparse.ArgumentParser(description='codrax workbench 多用户服务')
     parser.add_argument('--workspace',default='outputs/workbench-local/service')
     commands=parser.add_subparsers(dest='command',required=True)
     commands.add_parser('init');commands.add_parser('doctor')

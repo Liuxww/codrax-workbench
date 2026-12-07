@@ -197,7 +197,7 @@ class ReportRenderer:
             from jinja2 import Environment, FileSystemLoader, select_autoescape
         except ImportError as exc:
             raise ReportRenderError(
-                "Jinja2 is required for report rendering; reinstall the complete PerfSage package"
+                "Jinja2 is required for report rendering; reinstall the complete workbench package"
             ) from exc
 
         template_path = self.template_dir / "report.html"

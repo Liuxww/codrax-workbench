@@ -6,7 +6,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || fail 'Run as root on the target Linux server.'
 source_project=$(realpath -- "$1")
 config=$(realpath -- "$2")
-[[ -f "$source_project/src/perfsage/workbench/cli.py" && -f "$source_project/pyproject.toml" ]] || fail 'Full PerfSage source project required.'
+[[ -f "$source_project/src/perfsage/workbench/cli.py" && -f "$source_project/pyproject.toml" ]] || fail 'Full codrax workbench source project required.'
 for file in deployment.json perfsage.conf perfsage.service layout.json; do
     [[ -f "$config/$file" ]] || fail "Missing generated file: $file"
 done

@@ -195,7 +195,7 @@ def _export_admitted(source, digest, directory, config=None, max_bytes=None):
     output_argument=temporary.as_posix() if sys.platform=='win32' else str(temporary)
     command=[str(tool),source_argument,'-e',output_argument]
     # The distributed Linux tool does not accept the Windows -tn option.
-    # Batch concurrency is still controlled by PerfSage's Trace workers.
+    # Batch concurrency is still controlled by workbench's Trace workers.
     if sys.platform=='win32':command.extend(['-tn',str(threads)])
     # The official executable disables diagnostic messages by default. This is
     # logging only: parser options, budgets and facts remain unchanged.

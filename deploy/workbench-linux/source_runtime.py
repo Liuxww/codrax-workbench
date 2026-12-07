@@ -1,4 +1,4 @@
-"""Source runtime assembly; installs third-party dependencies, never PerfSage."""
+"""Source runtime assembly; installs third-party dependencies for running workbench from source."""
 import ast
 import hashlib
 import json

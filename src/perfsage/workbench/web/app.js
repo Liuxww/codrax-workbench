@@ -323,7 +323,7 @@ Object.assign(errors,{invalid_analysis_threshold:'阈值须为不小于 1ms 的�
 Object.assign(errors,{analysis_engine_changed:'分析引擎已变更，原任务不能恢复。请点击“重新分析（新任务）”，或重新提交分析任务；原任务和报告保留。'});
 Object.assign(errors,{task_must_stop_before_delete:'任务尚未停止。请先取消任务，等待退出后再删除。',task_data_in_use:'相关数据正在被其他任务使用，暂时不能删除。',task_deletion_pending:'正在清理任务数据。',task_deletion_failed:'任务数据未全部清理，请再次点击删除重试。',unsafe_deletion_path:'清理路径未通过安全检查，未删除外部文件。'});
 function registrationForm(open) {
-  $('login-title').textContent = open ? '注册 Codrax 账号' : '登录 Codrax';
+  $('login-title').textContent = open ? '注册 codrax workbench 账号' : '登录 codrax workbench';
   $('default-login').hidden = open;
   $('login-form').hidden = open; $('register-form').hidden = !open;
   $('register-open').hidden = open; $('login-open').hidden = !open;
@@ -2160,7 +2160,7 @@ function renderStatistics(answer,data) {
   const csv=button('导出筛选 CSV',()=>{const blob=new Blob([statisticsCsv(selectedRows(),data.group_label,columns)],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),link=node('a');link.href=url;link.download='statistics.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
   const excel=node('a','导出全量 Excel');excel.href=API+`/jobs/${encodeURIComponent(data.job_id)}/statistics?`+new URLSearchParams({...data.query,format:'xlsx'});excel.setAttribute('download','');
   const detail=button('查看分析任务',()=>openAssistantJob(data.job_id));
-  controls.append(metric,filter,csv,excel,detail);box.append(controls,caption,plot,scroll,node('p',data.scope,'statistics-accounting'),node('p',data.accounting,'statistics-accounting'),node('p','Codrax','codrax-statistics-watermark'));answer.append(box);
+  controls.append(metric,filter,csv,excel,detail);box.append(controls,caption,plot,scroll,node('p',data.scope,'statistics-accounting'),node('p',data.accounting,'statistics-accounting'),node('p','workbench','codrax-statistics-watermark'));answer.append(box);
   answer.statisticsRef={job_id:data.job_id,...data.query};
   const number=value=>value==null?'未观测':Number(value).toLocaleString('zh-CN',{maximumFractionDigits:3});
   const svgNode=(tag,attrs={},text)=>{const item=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [key,value] of Object.entries(attrs)) item.setAttribute(key,String(value));if(text!==undefined) item.textContent=text;return item;};

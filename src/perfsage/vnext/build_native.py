@@ -1,4 +1,4 @@
-﻿"""Build the optional PerfSage vNext C++ acceleration library."""
+﻿"""Build the optional workbench vNext C++ acceleration library."""
 import argparse
 import os
 from pathlib import Path
@@ -64,7 +64,7 @@ def _source_directory():
             continue
         if all((candidate/name).is_file() for name in ('interval_ops.cpp','interval_sets.cpp','interval_sets.h','state_queries.cpp','span_queries.cpp','point_queries.cpp','function_tree.cpp','function_load.cpp','frequency_queries.cpp','thread_names.cpp','line_filter.cpp','text_replacements.cpp','sequence_matching.cpp','decision_projection.cpp','analysis_core.cpp','analysis_core.h','trace_engine.cpp','trace_engine.h','mechanism_investigation.cpp','mechanism_investigation.h','frame_engine.cpp','frame_engine.h','kernel_api.h','trace_lexer.cpp','sys_decoder.cpp')):
             return candidate
-    raise FileNotFoundError('PerfSage native sources are not installed; reinstall the complete package')
+    raise FileNotFoundError('workbench native sources are not installed; reinstall the complete package')
 
 
 def main(argv=None):

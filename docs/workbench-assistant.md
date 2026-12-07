@@ -1,4 +1,4 @@
-# codrax 对话与报告追问
+# codrax workbench 对话与报告追问
 
 当前部署采用控制台对话页，左侧有最近会话和“新对话”入口；旧的右下角悬浮助手说明已退役。用户操作示例见[控制台手册](codrax-console-user-guide.md)，能力边界见[助手操作说明](workbench-assistant-controls.md)。
 

@@ -4,7 +4,7 @@ The reader follows the self-describing layout used by the OpenHarmony
 ``hitrace_converter`` implementation: a native-endian file header, typed
 segments, event-format metadata and 4096-byte per-CPU raw pages.  It never
 creates a text trace artifact.  Decoded events are yielded one at a time in
-the canonical event-record shape consumed by PerfSage's existing fact
+the canonical event-record shape consumed by workbench's existing fact
 builder, keeping format parsing separate from analysis policy.
 """
 from __future__ import annotations

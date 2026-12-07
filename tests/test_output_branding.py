@@ -14,7 +14,8 @@ def test_offline_report_watermark_is_idempotent_and_preserves_content():
     assert 'codrax-output-watermark' in marked and 'CodraxWatermark' in marked
     assert watermark_html(marked)==marked
     assert 'src="http' not in marked
-    assert '<title>Codrax · 报告</title>' in marked
+    assert '<title>codrax workbench · 报告</title>' in marked
+    assert 'aria-label="由 codrax workbench 生成">workbench</div>' in marked
     assert '<meta name="generator" content="Codrax">' in marked
     assert 'rel="icon"' in marked and 'data:image/svg+xml;base64,' in marked
 
@@ -79,7 +80,7 @@ class Svg {
 global.window={};global.document={readyState:'loading',addEventListener(){},createElementNS(){return new Svg('');}};
 eval(require('node:fs').readFileSync(process.argv[1],'utf8'));
 const chart=new Svg('0 0 720 330');window.CodraxWatermark.mount(chart);window.CodraxWatermark.mount(chart);
-assert.equal(chart.children.length,1);assert.equal(chart.children[0].textContent,'Codrax');
+assert.equal(chart.children.length,1);assert.equal(chart.children[0].textContent,'workbench');
 assert.equal(chart.attrs.viewBox,'0 0 720 348');assert(Number(chart.children[0].attrs.y)>330);
 assert.equal(chart.children[0].attrs['pointer-events'],'none');
 const icon=new Svg('0 0 24 24');window.CodraxWatermark.mount(icon);assert.equal(icon.children.length,0);

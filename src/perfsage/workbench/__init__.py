@@ -1,1 +1,1 @@
-"""Optional multi-user hosting of the existing PerfSage task protocol."""
+"""Multi-user service and web interface for codrax workbench."""

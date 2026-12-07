@@ -1,6 +1,6 @@
-# Codrax
+# codrax workbench
 
-集中式 Trace 分析控制台。用户通过浏览器接入数据、提交任务、查看进度和下载报告。正式入口只有控制台；独立 `perfsage`、`perfsage-vnext` 和 `run_trace_vnext.py` 已退役。
+codrax workbench 是集中式 Trace 分析工作台。用户通过浏览器接入数据、提交任务、查看进度和下载报告。正式入口只有控制台；独立 `perfsage`、`perfsage-vnext` 和 `run_trace_vnext.py` 已退役。
 
 - [Linux 安装、启动和更新](deploy/workbench-linux/README.md)
 - [控制台使用手册](docs/codrax-console-user-guide.md)

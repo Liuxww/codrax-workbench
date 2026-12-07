@@ -40,7 +40,7 @@ def finite(value, path):
 def validate_comparison_context(value):
     """Validate optional caller-supplied comparison eligibility metadata.
 
-    Metric records remain useful without this object.  In that case PerfSage
+    Metric records remain useful without this object.  In that case workbench
     may compare raw counts or infer exact same-sample pairs, but it must not
     invent exposure denominators or a requested execution universe.
     """

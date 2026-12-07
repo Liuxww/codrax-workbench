@@ -273,6 +273,9 @@ async function main() {
   }
   assert.equal(new Set(variants).size,15);
   get('register-open').listeners.click();assert.equal(get('register-form').hidden,false);assert.equal(get('login-form').hidden,true);
+  assert.equal(get('login-title').textContent,'注册 codrax workbench 账号');
+  get('login-open').listeners.click();assert.equal(get('login-title').textContent,'登录 codrax workbench');
+  get('register-open').listeners.click();
   get('register-username').value='new-user';get('register-password').value='synthetic-password';get('register-confirm').value='different';
   const submitRegistration=()=>get('register-form').listeners.submit({preventDefault(){},target:get('register-form')});
   submitRegistration();await new Promise(resolve=>setImmediate(resolve));
