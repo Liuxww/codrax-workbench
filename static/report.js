@@ -712,10 +712,12 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const frameLabel=frame=>`VSync ${frame.vsync_id??'未记录'} · ${duration(frame)}`;
         const focusedFrame=[...related.target,...related.baseline].find(frame=>(frame.report_frame_keys||[frame.observation_id]).includes(focused[0]))||result.target_frame;
         const intervalWindows=result.clips?.length?result.clips:result.windows||[];
-        const baselineInterval=related.baseline.length||result.request_mode==='trace_difference'||intervalWindows.some(window=>window.side==='baseline');
+        const baselines=members.flatMap(member=>member.codrax_frame_selection?.baseline
+          ?[member.codrax_frame_selection.baseline]:member.baseline_frames||[]);
+        const baselineInterval=baselines.length||result.request_mode==='trace_difference'||intervalWindows.some(window=>window.side==='baseline');
         heading.textContent=interval
           ?`${baselineInterval?'Trace 对 Trace':'单侧 Trace'} 区间分析 · 当前帧 ${frameLabel(focusedFrame)}`
-          :`目标 ${frameLabel(result.target_frame)}${result.baseline_frames?.length?' · 基线 '+result.baseline_frames.map(frameLabel).join(' / '):' · 单帧调查'}`;
+          :`目标 ${frameLabel(result.target_frame)}${baselines.length?' · 基线 '+baselines.map(frameLabel).join(' / '):' · 单帧调查'}`;
         section.appendChild(heading);
         const status=document.createElement('p');
         status.className='muted';
@@ -725,7 +727,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         section.appendChild(status);
         if(interval){
           const context=document.createElement('p');
-          context.textContent=`当前帧属于本次区间调查；结论由该区间内的关联帧共用，帧匹配仅作预分析参考。目标关联 VSync：${related.target.map(frame=>frame.vsync_id??'未记录').join('、')}${baselineInterval?'；基线关联 VSync：'+(related.baseline.length?related.baseline.map(frame=>frame.vsync_id??'未记录').join('、'):'未建立逐帧对照'):''}。`;
+          const baselineIds=[...new Set(baselines.map(frame=>frame.vsync_id??'未记录'))];
+          context.textContent=`当前帧属于本次区间调查；结论由该区间内的关联帧共用。目标关联 VSync：${related.target.map(frame=>frame.vsync_id??'未记录').join('、')}${baselineInterval?'；基线关联 VSync：'+(baselineIds.length?baselineIds.join('、'):'未建立逐帧对照'):''}。`;
           if(result.context_basis==='original_traces')context.textContent+='未取得可信的对齐事件区间或同执行操作窗口；本次使用各自整份原始 Trace，不能据此声称逐帧对应。';
           section.appendChild(context);
           const seconds=value=>Number.isFinite(value)?(value/1e9).toFixed(9):'未提供';

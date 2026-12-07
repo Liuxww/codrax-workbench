@@ -2,7 +2,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const script=fs.readFileSync(require('node:path').join(__dirname,'../static/report.js'),'utf8');
 const start=script.indexOf('  const frameComparisonIndex=');
 const end=script.indexOf('  initFrameComparison();',start)+'  initFrameComparison();'.length;
-const generation=script.slice(script.indexOf('  const hostGeneration ='),script.indexOf('  const uniq ='));
+const generation=script.slice(script.indexOf('  const hostGeneration ='),script.indexOf('  const uniq ='))+
+  'const REPORT_DATA={frame:{},report_layout:{has_baseline:true}};'+
+  script.slice(script.indexOf('  function findReportFrame('),script.indexOf('  tabs.forEach',script.indexOf('  function findReportFrame(')));
 class Node{
   constructor(){this.children=[];this.listeners={};this.attributes={};this.open=false;}
   replaceChildren(){this.children=[];}
@@ -59,6 +61,10 @@ assert.match(text(nodes.frameComparisonBody),/整份原始 Trace，不能据此�
 assert.match(text(nodes.frameComparisonBody),/原始 Trace 整体范围/);
 assert.doesNotMatch(text(nodes.frameComparisonBody),/对齐事件区间 \[/);
 console.log('Trace interval dialog: shared report, exact per-frame focus, bounds, sources and frame-count filter passed');
+records[0].baseline_frames=[];
+records[0].codrax_frame_selection={status:'reference_only',baseline:frame('selected',720,'b',3.5e9)};
+document.listeners.click({target:{closest:()=>({dataset:{frameComparison:JSON.stringify(['f0','app','case','scroll'])}})}});
+assert.match(text(nodes.frameComparisonBody),/基线关联 VSync：720、701/);
 
 const ordinaryScope={app_name:'app',test_scene_name:'',atom_scene_operation:''};
 const ordinaryRecords=records.map(record=>({...record,report_scope:ordinaryScope}));
