@@ -673,7 +673,7 @@ def add_summary(context, result, check):
             findings=_project_findings(groups[key], frames),
             unexplained_frames=_count(frames, operations[key] - covered))
     selected_packets = {key: packet for key, packet in packets.items() if key in selected}
-    if selected_packets:
+    if selected_packets and context.manifest['config'].get('analysis_intensity') != 'low':
         _trace_samples(context, selected_packets, saved_frames, check)
     themes = []
     leaders = {packet['findings'][0]['id'] for packet in packets.values() if packet['findings']}
