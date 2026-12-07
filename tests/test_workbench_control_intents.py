@@ -67,7 +67,9 @@ def test_cancel_delivery_is_bounded_and_outside_sql_writer(store):
 def test_schema_upgrade_seeds_legacy_queue_and_cancellation(store):
     job(store,'queued');job(store,'cancelled',status='running',attempt=1,cancel_requested=1)
     with store.db(write=True) as db:
-        db.execute('DROP TABLE job_intents');db.execute('PRAGMA user_version=4')
+        db.execute('DROP TABLE job_intents')
+        db.execute('DROP TABLE dataset_manifest_summaries')
+        db.execute('PRAGMA user_version=4')
     store.initialize()
     with store.db() as db:
         assert len(pending(db,'start'))==1 and len(pending(db,'cancel'))==1
