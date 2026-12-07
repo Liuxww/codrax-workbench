@@ -279,10 +279,12 @@ class Scheduler:
                 workspace=execution_workspace(self.store,job)
                 run=job['engine_run_id']
                 from .worker import execution_run
-                roots=[workspace/run,execution_run(self.store,job),self.store.project_dir(job['project_id'])/'summary-reports'/job_id] if run else []
+                roots=[workspace/run,execution_run(self.store,job)] if run else []
                 if run:
                     from ..runtime_storage import artifact_directory
+                    from .report_snapshots import snapshot_roots
                     execution=roots[1]
+                    roots.extend(root/job_id for root in snapshot_roots(self.store,job['project_id'],self.store.runtime_storage()))
                     for name in ('completed-frames','native-unit-checkpoints','native-planning-results','case-inputs'):
                         path=artifact_directory(execution,name)
                         if not any(root==path or root in path.parents for root in roots):roots.append(path)

@@ -56,6 +56,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 finally:tasks.cancel_scope.cancel()
         finally:await run_in_threadpool(result_archives.pool.shutdown,wait=True)
     app=FastAPI(title='codrax API',docs_url='/docs',redoc_url=None,openapi_url='/openapi.json',lifespan=lifespan)
+    from .report_snapshots import SnapshotReads
+    app.add_middleware(SnapshotReads)
     from .ui_assets import load_ui
     release, index_html, ui_assets = load_ui()
     runtime_root=Path(__file__).resolve().parents[3]

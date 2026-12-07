@@ -23,7 +23,7 @@ systemd负责后台进程、异常重启、开机启动；关闭终端和SSH不�
 | `storage.traces` | `/data/codrax/traces` | 版本任务下载的 Trace 临时缓存 |
 | `storage.shared_traces` | `/data/codrax/shared-traces` | 执行期间 `case-inputs` 内的 Trace 工作副本，例如从 CIFS 复制的副本 |
 | `storage.checkpoints` | `/data_ext/codrax/checkpoints` | native unit checkpoint、planning results |
-| `storage.results` | `/data_ext2/codrax/results` | completed-frames、最终 JSON/报告、执行目录及 stage catalog/events |
+| `storage.results` | `/data_ext2/codrax/results` | completed-frames、最终 JSON/报告、执行目录、stage catalog/events 及 Workbench 报告发布快照 |
 
 示例每文件系统设备限制 1 个结果 writer，内存队列最多 32 个 unit、2 GiB 对象估算，
 不新增 spool。代理 spool 由代理单独配置，`storage` 不改变 `--workspace` 或自动迁移旧数据。
@@ -33,6 +33,11 @@ systemd负责后台进程、异常重启、开机启动；关闭终端和SSH不�
 新任务从该盘读写工作副本，容量也按该盘计算。运行过的任务按其已冻结路径恢复。
 追踪副本与结果目录应在独立设备上，避免两者争用同一设备的 I/O。
 `queue_units`/`queue_bytes` 可调整，仅影响之后冻结的新任务，不改正在运行或恢复中的任务。
+
+设置 `storage.results` 后，新发布的 Workbench 快照写入该盘的
+`<项目执行命名空间>/summary-reports/<任务 ID>/`，已有报告继续使用数据库登记的路径。
+服务在任务空闲时回收新旧位置中已被替换且无活动读取的快照。部署时保留原控制目录和结果盘，
+已有的报告登记无需迁移。回退上一版时继续挂载同一结果盘，使已登记的新路径仍可读取。
 
 `limits.unit_prepare_workers` 独立控制 unit 输入准备，默认 16，可设 8/16 做整批对照，范围 1～64。
 它不同于任务准备的 `prepare_workers`、source 下载的 `download_workers` 和计算的 `workers`。

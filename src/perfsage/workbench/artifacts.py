@@ -14,6 +14,7 @@ from .artifact_reads import file_stamp, record_stamp, verified_file
 from .contracts import WorkbenchError, request_digest
 from .storage import identity, encode
 from .result_artifact_names import RESULT_NAMES,INTERNAL_NAMES,FRAME_EXPLANATIONS
+from .report_snapshots import pin,read_guard,snapshot_roots
 
 ONLINE_REPORT_KEY='online-report-projection:'
 ONLINE_REPORT_HEADERS={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'}
@@ -75,6 +76,7 @@ def artifact_path_resolver(store,project):
         for root in roots:
             try:relative=absolute.relative_to(root.absolute())
             except ValueError:continue
+            pin(absolute)
             return resolve_relative(root,str(relative))
         raise WorkbenchError('artifact_unavailable',404)
     return resolve
@@ -161,7 +163,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         # original file during a progressive publish or when another job reuses its result.
         import shutil
         # Keep the revision component short for Windows report/index sidecars.
-        revisions=store.project_dir(job['project_id'])/'summary-reports'/job_id
+        revisions=snapshot_roots(store,job['project_id'],store.runtime_storage())[0]/job_id
         revisions.mkdir(parents=True,exist_ok=True)
         revision=Path(tempfile.mkdtemp(prefix='r-',dir=revisions))
         sealed=[False]
@@ -351,8 +353,19 @@ def public_artifact(job,row):
 
 def artifact_response(store,row,operation,load_id=None):
     if row['state']!='published' or operation not in ('online','download'):raise WorkbenchError('not_found',404)
-    with store.db() as db:job=db.execute('SELECT request FROM jobs WHERE id=?',(row['job_id'],)).fetchone()
-    if not job or not public_artifact(job,row):raise WorkbenchError('not_found',404)
+    # Select and pin the same publication before the collector can detach it.
+    with read_guard,store.db() as db:
+        db.execute('BEGIN')
+        job=db.execute('SELECT request FROM jobs WHERE id=?',(row['job_id'],)).fetchone()
+        row=db.execute("SELECT * FROM artifacts WHERE id=? AND state='published'",(row['id'],)).fetchone()
+        if not row or not job or not public_artifact(job,row):raise WorkbenchError('not_found',404)
+        pin(row['path'])
+        source_row=receipt=None
+        if operation=='online' and row['media_type']=='text/html':
+            source_row=db.execute("SELECT * FROM artifacts WHERE job_id=? AND state='published' "
+                                  "AND name IN ('analysis.json','result.json') ORDER BY name LIMIT 1",(row['job_id'],)).fetchone()
+            receipt=db.execute('SELECT value FROM settings WHERE key=?',(ONLINE_REPORT_KEY+row['job_id'],)).fetchone()
+            if source_row:pin(source_row['path'])
     path,report_stamp=verified_file(store,row)
     if operation=='download' and row['media_type']!='application/json':
         from ..output_branding import public_output_name
@@ -365,10 +378,6 @@ def artifact_response(store,row,operation,load_id=None):
         from ..vnext.result_store import read_result
         return JSONResponse(projection(read_result(path)),headers={'Content-Disposition':'attachment; filename="'+row['name']+'"'})
     if row['media_type']!='text/html':raise WorkbenchError('online_report_required')
-    with store.db() as db:
-        source_row=db.execute("SELECT * FROM artifacts WHERE job_id=? AND state='published' "
-                              "AND name IN ('analysis.json','result.json') ORDER BY name LIMIT 1",(row['job_id'],)).fetchone()
-        receipt=db.execute('SELECT value FROM settings WHERE key=?',(ONLINE_REPORT_KEY+row['job_id'],)).fetchone()
     if not source_row:raise WorkbenchError('report_projection_unavailable',409)
     source,source_stamp=verified_file(store,source_row)
     kind=json.loads(job['request']).get('kind','trace')

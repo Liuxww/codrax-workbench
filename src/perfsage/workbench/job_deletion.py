@@ -10,6 +10,7 @@ import time
 from .contracts import WorkbenchError
 from .deletion_safety import safe_target as _safe_target, require_engine_stopped as _require_engine_stopped
 from .processes import process_alive
+from .report_snapshots import snapshot_roots
 from .storage import audit, encode
 from .worker import execution_workspace
 
@@ -54,9 +55,10 @@ def _plan(store,db,job,archives):
     def add(path,root):
         if store.root in Path(root).parents:_safe_target(root,store.root)
         targets.append(dict(path=str(_safe_target(path,root)),root=str(root)))
-    summary_root=project/'summary-reports'
-    summary_revisions=summary_root/job['id']
-    if summary_revisions.exists():add(summary_revisions,summary_root)
+    summary_roots=snapshot_roots(store,job['project_id'],store.runtime_storage())
+    for root in summary_roots:
+        revisions=root/job['id']
+        if revisions.exists():add(revisions,root)
     run=job['engine_run_id']
     if run:
         if not re.fullmatch(r'[A-Za-z0-9_-]+',run):raise WorkbenchError('unsafe_deletion_path',409)
@@ -72,7 +74,7 @@ def _plan(store,db,job,archives):
         if db.execute('SELECT 1 FROM artifacts WHERE path=? AND job_id!=?',(row['path'],job['id'])).fetchone():
             raise WorkbenchError('task_data_in_use',409)
         path=Path(row['path']).absolute()
-        root=next((root for root in (project,engine,*external) if root in path.parents),None)
+        root=next((root for root in (project,engine,*external,*summary_roots) if root in path.parents),None)
         if root is None:raise WorkbenchError('unsafe_deletion_path',409)
         add(path,root)
     for dataset in datasets:
@@ -125,7 +127,8 @@ def _clear_engine(store,job,run):
 def _validate_plan(store,job,archives,plan):
     """A restored retry plan may not delete paths in the old workspace."""
     project=store.project_dir(job['project_id'])
-    roots={project,project/'summary-reports',execution_workspace(store,job),store.root/'logs'}
+    roots={project,execution_workspace(store,job),store.root/'logs',
+           *snapshot_roots(store,job['project_id'],store.runtime_storage())}
     if job['engine_run_id']:
         from .worker import execution_run
         from ..runtime_storage import artifact_directory

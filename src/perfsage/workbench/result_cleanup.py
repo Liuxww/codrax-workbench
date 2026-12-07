@@ -98,6 +98,8 @@ def cleanup_completed(store,*,stopped=None):
     with store.db() as db:
         if db.execute("SELECT 1 FROM jobs WHERE status IN ('accepted','queued','ready','preparing','running','stopping') LIMIT 1").fetchone():
             return
+        from .report_snapshots import prune_snapshots
+        prune_snapshots(store,db,stopped=stopped)
     # Explicit input release shares this one maintenance worker. A slow unlink
     # or dataset publication gate must never hold the dispatcher guard.
     from .version_lifecycle import cleanup_finished

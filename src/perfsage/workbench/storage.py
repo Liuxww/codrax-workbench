@@ -147,9 +147,11 @@ class Store:
         self.artifact_reads=ArtifactReadCache()
         self.online_report_reads=ArtifactReadCache(max_entries=4)
 
-    def runtime_storage(self):
-        with self.db() as db:
-            row=db.execute("SELECT value FROM settings WHERE key='runtime-storage'").fetchone()
+    def runtime_storage(self, *, db=None):
+        if db is None:
+            with self.db() as db:
+                return self.runtime_storage(db=db)
+        row=db.execute("SELECT value FROM settings WHERE key='runtime-storage'").fetchone()
         return json.loads(row[0]) if row else {}
 
     def configure_storage(self,value):
