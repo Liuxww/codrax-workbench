@@ -296,9 +296,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const frameLinks=pairs.map(pair=>`<li>${pair.link}</li>`);
         return `<li><details><summary>${label} · ${esc(generation.label)}${scope}</summary><p>本区间关联帧</p><ul>${frameLinks.join('')}</ul>${original}</details></li>`;
       });
-      const deep=revision||investigation||links.length
+      const lockItems=renderOperationLockItems(evidence.codrax_lock_groups||[]);
+      const deep=revision||investigation||links.length||lockItems
         ? '<section><h2>'+(revision?'Codrax Agent':'codrax agent')+' 深入调查</h2>'+investigation+
-          (links.length?'<ul>'+links.join('')+'</ul>':revision?'<p>暂无调查回执。</p>':'')+'</section>'
+          (lockItems?'<ol>'+lockItems+'</ol>':'')+
+          (links.length?'<ul>'+links.join('')+'</ul>':revision&&!lockItems?'<p>暂无调查回执。</p>':'')+'</section>'
         : '';
       if(!single){
         let details=evidence.details_html;
@@ -319,11 +321,10 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         }
       }
       const title='<h2>辅助统计与快速分析</h2>';
-      const lockItems=renderOperationLockItems(evidence.codrax_lock_groups||[]);
       const totals=hasBaseline&&(revision||stagedComparison)?html.match(operationTotals)?.[0]:'';
       if(totals)html=html.replace(totals,'');
-      const summaryHtml=revision||lockItems||stagedComparison
-        ?renderOperationSummary(revision,lockItems,revision||stagedComparison?parts[0]:'',totals||'')
+      const summaryHtml=revision||stagedComparison
+        ?renderOperationSummary(revision,parts[0],totals||'')
         :'';
       const content=stats=>summaryHtml+'<section>'+title+stats.replace(title,'')+
         (single&&!revision?parts[0]:'')+'</section>'+deep;
@@ -370,13 +371,20 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       }).join('');
     }
 
-    function renderOperationSummary(revision,lockItems,fallback,totals){
+    function comparisonFallback(html){
+      if(!hasBaseline||!html.includes('class="summary-problems"')&&!html.includes('<h3>主要问题</h3>'))return html;
+      const content=html.replace('<h3>主要问题</h3>','<h3 data-operation-findings>结论</h3>');
+      return '<style>[data-operation-fallback] ol.summary-problems>li::marker,'+
+        '[data-operation-fallback] [data-operation-findings]+ol>li::marker{content:"P" counter(list-item) " ";font-weight:bold}</style>'+
+        '<div data-operation-fallback>'+content+'</div>';
+    }
+    function renderOperationSummary(revision,fallback,totals){
       if(totals)fallback=fallback.replace(countsSlot,'')
         .replace(/(<p data-operation-jank-overview>)[^<]*?(?=逐帧核实)/,'$1');
       const overview=revision?.overview?'<p data-operation-overview>'+esc(revision.overview.text)+'</p>'
-        :fallback.replace(/^<section>\s*<h2>操作总结<\/h2>([\s\S]*)<\/section>\s*$/,'$1');
+        :comparisonFallback(fallback.replace(/^<section>\s*<h2>操作总结<\/h2>([\s\S]*)<\/section>\s*$/,'$1'));
       const thresholdNotes=revision?.overview?(fallback.match(/<p class="operation-(?:threshold-note|radar-threshold)">[^<]*<\/p>/g)||[]).join(''):'';
-      const items=(revision?.items||[]).filter(item=>!item.paired_lock||!lockItems).map((item,index)=>{
+      const items=(revision?.items||[]).map((item,index)=>{
         const table=item.evidence_table;
         let text=item.text;
         if(!table&&item.evidence_detail){
@@ -391,10 +399,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           esc(text)+'</span></p>'+evidenceTable+'</li>';
       });
       return '<section><h2>总结</h2>'+totals+(revision?.application_review_html||'')+overview+thresholdNotes+
-        (lockItems||items.length?'<ol style="list-style:none;padding:0">'+lockItems+items.join('')+'</ol>':'')+'</section>';
+        (items.length?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+'</section>';
     }
     function withOperationEvidence(html,evidence,includeSummary=true){
       let summary=includeSummary?(evidence?.summary_html||evidence?.html||''):'';
+      if(includeSummary&&evidence?.summary_html)summary=comparisonFallback(summary);
       const hasRankedSummary=Boolean(evidence?.summary_html&&evidence?.comparison_ledger?.findings);
       if(summary.includes('data-operation-jank-overview')){
         html=html.replace(operationTotals,'');

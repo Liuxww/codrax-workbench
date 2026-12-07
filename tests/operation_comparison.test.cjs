@@ -78,6 +78,19 @@ const comparisonRows=[
   operation_statistics:{html:'<body><p>后台统计</p></body>'}}
 ];
 const sameFormat=fixture(comparisonRows,true,true,undefined,[],[],[1,2,6]);
+test('two operations in one comparison retain priority formatting with a saved fallback',()=>{
+ const report=fixture([{
+  ...comparisonRows[0],operation_evidence:{operation_summary:{overview:{text:'首项结论'},items:[{text:'首项发现'}]},summary_html:summaryList}
+ },{
+  ...comparisonRows[1],operation_evidence:{summary_html:'<section><h2>操作总结</h2><h3>主要问题</h3><ol class="summary-problems"><li>等待增加</li><li>绘制变慢</li></ol></section>'}
+ }],true,true,undefined,[],[],[1,2,6]);
+ report.open(0);
+ assert.match(report.answer.srcdoc,/data-operation-priority="P1"/);
+ report.open(1);
+ assert.doesNotMatch(report.answer.srcdoc,/主要问题/);
+ assert.match(report.answer.srcdoc,/content:\s*"P" counter\(list-item\)/);
+ assert.match(report.answer.srcdoc,/<li>等待增加<\/li><li>绘制变慢<\/li>/);
+});
 assert.equal((sameFormat.body.innerHTML.match(/data-operation-analysis=/g)||[]).length,2);
 for(const [index,ownText,otherText] of [[0,'容器重启结论','后台销毁少 1 帧'],[1,'后台销毁少 1 帧','容器重启结论']]){
  sameFormat.open(index);
@@ -193,9 +206,11 @@ for(const revised of [false,true]){
   operation_statistics:{html:'<body><section><h2>辅助统计与快速分析</h2><p>原有执行对照</p>'+
     '<details><summary><h3 style="display:inline">对照帧时长差异</h3></summary><table></table></details></section></body>'},
   operation_evidence:{summary_html:summaryList,investigation_html:'<p>旧版补充归纳</p>',
+   codrax_lock_groups:[{kind:'monitor_contention',holder_site:'Ui.update',representative:'one',
+    samples:[{comparison_id:'one',delta_ns:2000000,work:[],target:{source_id:'s',thread_id:1,start_ns:0,end_ns:3}}]}],
    operation_summary:{phase:revised?'revised':'first',overview:{text:revised?'二版结论':'首版结论'},
     ...(revised?{first_summary:{overview:'首版结论',items:[]}}:{}),
-    items:[{text:'类校验 <原证据>',causality:'帧级因果未证实'}],
+    items:[{text:'类校验 <原证据>',causality:'帧级因果未证实',paired_lock:revised}],
     last_attempt:{phase:'revised',status:revised?'succeeded':'unavailable',
      investigation:{with_structured_evidence:1,without_structured_evidence:1}}}},
   agent_analysis:{status:'succeeded',frame_comparisons:[
@@ -210,6 +225,7 @@ for(const revised of [false,true]){
  assert(!html.includes(revised?'首版结论':'二版结论'));
  assert.equal((html.match(/<h2>总结<\/h2>/g)||[]).length,1);
  assert(html.includes('<strong>P1</strong> <span data-operation-finding>类校验 &lt;原证据&gt;</span>'));
+ assert(html.indexOf('data-operation-lock-conclusion')>html.indexOf('<h2>Codrax Agent 深入调查</h2>'));
  assert(!html.includes('帧级因果未证实')&&!html.includes('本轮深查证据不全'));
  assert(!html.includes('总结生成状态')&&!html.includes('保留已发布总结'));
  assert(html.includes('正在加载原始报告')&&html.includes('分析失败')&&!html.includes('旧版补充归纳'));
