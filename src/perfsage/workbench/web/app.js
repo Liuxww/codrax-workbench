@@ -1384,14 +1384,22 @@ async function applyAssistantPlan(plan, generation) {
     if(generation !== state.generation) return;
     const job = detail.job || detail;
     if(action === 'job') {if(originConversation!==state.assistantConversation)return;const conversation=assistantConversations.find(item=>item.id===originConversation);if(conversation){conversation.selectedJob=job.id;state.selectedJob=job.id;}const answer=assistantMessage(`${job.id} · ${jobStatus(job)} · ${jobTitle(job)}`);answer.append(progressNode(job),button('打开任务详情',()=>openAssistantJob(job.id)));return;}
-    const message = assistantMessage(`任务 ${job.id} 当前${jobStatus(job)}。${action === 'rerun' ? '重新分析会创建新任务。' : ''}`);
-    if(!(job.allowed_actions || []).includes(action==='delete_job'?'delete':action)) {message.append(node('p','当前状态不支持该操作，请刷新任务详情。'));return;}
+    if(!(job.allowed_actions || []).includes(action==='delete_job'?'delete':action)) {
+      assistantMessage(`任务 ${job.id} 当前${jobStatus(job)}，此状态不支持该操作。`);return;
+    }
     const perform=async()=>{
       const result=action==='delete_job' ? await request(`/jobs/${encodeURIComponent(job.id)}`,{method:'DELETE'}) : await submitJobAction(job,action);
-      await loadJobs();assistantMessage(`${action==='rerun' ? result.id : job.id}：请求已接受。`);
+      if(action==='rerun') {
+        const answer=assistantMessage(`已提交重新分析。新任务 ${result.id}。`);
+        answer.append(button('查看新任务',()=>openAssistantJob(result.id)));
+      } else assistantMessage(`${job.id}：请求已接受。`);
+      void loadJobs().catch(()=>{});
     };
     if(execute) await runMutation(perform);
-    else assistantConfirm(message,({cancel:'确认请求取消',resume:'确认恢复',rerun:'确认重新分析',archive:'确认归档结果','load-results':'确认加载结果',delete_job:'确认删除任务'})[action],generation,perform);
+    else {
+      const confirmation=assistantMessage(`任务 ${job.id} 当前${jobStatus(job)}。${action==='rerun'?'确认后将创建新的分析任务。':''}`);
+      assistantConfirm(confirmation,({cancel:'确认请求取消',resume:'确认恢复',rerun:'确认重新分析',archive:'确认归档结果','load-results':'确认加载结果',delete_job:'确认删除任务'})[action],generation,perform);
+    }
     return;
   }
   if(action === 'jobs') {
@@ -1686,6 +1694,10 @@ async function sendInquiry(message, frameContext=null) {
   }
   const conversation=assistantConversations.find(item=>item.id===state.assistantConversation);
   if(!conversation || conversation.busy) return;
+  if(conversation.jobChoices) {
+    delete conversation.jobChoices;
+    renderAssistantJobChoices(conversation);
+  }
   if(chosen) {resetSkillChoice();$('assistant-skills').open=false;}
   conversation.provider=provider;
   const generation=state.generation;
@@ -1740,6 +1752,10 @@ async function sendInquiry(message, frameContext=null) {
     });
     if(generation!==state.generation || conversation.cancelled || conversation.deleted) return;
     if(result.plan ? typeof result.plan.action!=='string' : ![provider,'codrax'].includes(result.provider) || typeof result.reply!=='string') throw new Error('对话回答内容无效。');
+    if(result.job_choices?.length) {
+      conversation.jobChoices=result.job_choices;
+      if(current()) renderAssistantJobChoices(conversation);
+    }
     result.tool_calls=result.tool_calls || [...toolCalls.values()];
     if(result.inquiry_context) {
       conversation.inquiryContext=result.inquiry_context;
@@ -1758,7 +1774,7 @@ async function sendInquiry(message, frameContext=null) {
     if(result.plan) {
       state.assistantExecuting=true;
       try {
-        if(result.message && result.plan.action!=='submit_analysis') assistantMessage(result.message);
+        if(result.message && result.execution!=='auto' && result.plan.action!=='submit_analysis') assistantMessage(result.message);
         await applyAssistantPlan({...result.plan,execution:result.execution},generation);
       } finally {state.assistantExecuting=false;}
     } else {
@@ -2202,6 +2218,7 @@ function selectAssistantConversation(id) {
   state.assistantProvider='langchain';
   state.selectedJob=conversation.selectedJob;
   $('assistant-input').value=conversation.input;$('assistant-messages').replaceChildren(...conversation.messages);
+  renderAssistantJobChoices(conversation);
   if(!conversation.messages.length) {const welcome=node('div',undefined,'chat-welcome');welcome.append(node('h2','今天需要分析什么？'),node('p','询问已有报告、指定根因或帧深入调查，也可以添加 Trace 开始分析。'));$('assistant-messages').append(welcome);}
   $('assistant-title').textContent=conversation.title;
   updateConversationPresentation();
@@ -2211,7 +2228,24 @@ function selectAssistantConversation(id) {
     if(state.assistantConversation!==id) return;
     const log=$('assistant-messages');log.scrollTop=log.scrollHeight;updateAssistantScrollButton();
   });
-  if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;if(['langchain','codrax'].includes(result.provider) && typeof result.reply==='string' && !result.plan) {const answer=assistantMessage(result.reply);appendInquirySources(answer,result.sources || []);appendInquiryToolCalls(answer,result.tool_calls || []);if(result.replay_id) appendReplayEvidence(answer,{id:result.replay_id,job_id:result.report_job_id});saveAssistantConversation();return;}guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
+  if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;if(['langchain','codrax'].includes(result.provider) && typeof result.reply==='string' && !result.plan) {const answer=assistantMessage(result.reply);appendInquirySources(answer,result.sources || []);appendInquiryToolCalls(answer,result.tool_calls || []);if(result.replay_id) appendReplayEvidence(answer,{id:result.replay_id,job_id:result.report_job_id});saveAssistantConversation();return;}guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.execution!=='auto' && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
+}
+function renderAssistantJobChoices(conversation) {
+  const container=$('assistant-job-choices');
+  container.replaceChildren();
+  container.hidden=!conversation.jobChoices?.length;
+  for(const job of conversation.jobChoices || []) {
+    const label=`${job.selected?'当前选中 · ':''}${jobStatus(job)} · ${job.id}`;
+    container.append(button(label,()=>{
+      if(state.assistantConversation!==conversation.id || conversation.busy) return;
+      delete conversation.jobChoices;
+      renderAssistantJobChoices(conversation);
+      const input=$('assistant-input');
+      input.value=`重新分析 ${job.id}`;
+      input.focus();
+      saveAssistantConversation();
+    }));
+  }
 }
 function renderAssistantAttachments() {
   const list=$('assistant-attachments');list.replaceChildren();

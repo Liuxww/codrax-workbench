@@ -133,6 +133,9 @@ body:has(#workspace:not([hidden]))>.account-menu .account-actions{bottom:calc(10
 .chat-main #assistant-form:focus-within{border-color:#aaa;box-shadow:0 0 0 1px #aaa}
 .chat-main .assistant-heading,.chat-main .chat-composer{flex-shrink:0}
 .chat-main .chat-composer{position:relative}
+.chat-job-choices:not([hidden]){display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+.chat-job-choices button{background:#fff;color:#333;border:1px solid #ddd;border-radius:8px;padding:6px 10px;font-size:12px;overflow-wrap:anywhere;text-align:left}
+.chat-job-choices button:hover,.chat-job-choices button:focus-visible{background:#f3f3f3;border-color:#888}
 .chat-main .chat-scroll-latest{position:absolute;top:-46px;left:50%;transform:translateX(-50%);z-index:3;width:34px;height:34px;display:grid;place-items:center;padding:0;margin:0;border:1px solid #d4d4d4;border-radius:50%;background:#fff;color:#222;box-shadow:0 2px 8px #00000012;cursor:pointer}
 .chat-main .chat-scroll-latest[hidden]{display:none}
 .chat-main .chat-scroll-latest:hover{background:#f3f3f3}

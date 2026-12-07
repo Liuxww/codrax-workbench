@@ -536,6 +536,28 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if decision and (decision.intent=='clarify' or decision.intent in ('report','saved_trace','select_frame','verify_mechanism') and not decision.target_job_id and not report_pair):
             reply=decision.clarification or '请先选择或明确要解释、调查的任务或报告。'
             result=dict(source='builtin',plan=dict(action='chat',reply=reply),execution='review')
+            if decision.intent=='clarify':
+                from .assistant_intents import JOB_WORDS
+                rerun_pattern=next(pattern for action,pattern in JOB_WORDS if action=='rerun')
+                if re.search(rerun_pattern,message,re.I):
+                    from .dialogue_disclosure import public_history
+                    job_pattern=r'job-[a-f0-9]{32}(?![a-f0-9])'
+                    known=set(candidates)
+                    for row in public_history(history)[-6:]:
+                        known.update(re.findall(job_pattern,row['content'][-1500:]))
+                    choices=[]
+                    for job_id in dict.fromkeys(re.findall(job_pattern,reply)):
+                        if job_id not in known:continue
+                        try:
+                            _,job=resource(request,'jobs',job_id)
+                        except WorkbenchError as error:
+                            if error.status in (403,404):continue
+                            raise
+                        choices.append(dict(id=job_id,status=job['status'],selected=job_id==value.get('selected_job_id')))
+                        if len(choices)==4:break
+                    if len(choices)>1:
+                        result['job_choices']=choices
+                        result['plan']['reply']='请选择要重新分析的任务。'
             if not stream:return result
             async def clarification_events():
                 yield json.dumps(dict(type='result',result=result),ensure_ascii=False)+'\n'

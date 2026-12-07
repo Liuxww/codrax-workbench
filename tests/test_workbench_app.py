@@ -184,6 +184,32 @@ def test_explicit_trace_problem_request_is_not_routed_to_old_report(service):
     assert result['plan']['parameters']['dataset_ids']==[dataset]
 
 
+def test_rerun_clarification_offers_known_readable_jobs(service, monkeypatch):
+    from perfsage.workbench.chat_intent import Decision
+    from test_report_followups import publish
+
+    app,client,headers,project,_=service
+    store=app.state.store
+    selected,_=publish(store,project,'a','<p>已完成</p>')
+    previous,_=publish(store,project,'b','<p>已有任务</p>')
+    unknown='job-'+'c'*32
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET status='failed' WHERE id=?",(previous,))
+    async def classify(*args):
+        return Decision('clarify','',clarification=f'要重新分析 {selected}、{previous} 还是 {unknown}？')
+    monkeypatch.setattr('perfsage.workbench.chat_intent.classify',classify)
+    result=client.post('/api/workbench/v1/chat?stream=false',headers=headers,json=dict(
+        message='重新分析刚才的任务',selected_job_id=selected,
+        history=[dict(role='user',content=f'查看任务 {previous}')]))
+    assert result.status_code==200,result.text
+    assert result.json()['job_choices']==[
+        dict(id=selected,status='completed',selected=True),
+        dict(id=previous,status='failed',selected=False),
+    ]
+    with store.db() as db:
+        assert db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0]==2
+
+
 @pytest.fixture
 def service(tmp_path,request,monkeypatch):
     app=create_app(tmp_path,hosts=('testserver',),origins=('http://testserver',),limits=getattr(request,'param',None))
