@@ -4,6 +4,48 @@ const path = require('node:path');
 const vm = require('node:vm');
 const {test} = require('node:test');
 
+test('replacing Trace attachments immediately sends only the new files', async () => {
+  const source=fs.readFileSync(path.join(__dirname,'../src/perfsage/workbench/web/app.js'),'utf8');
+  const old=[{id:'dataset-old',name:'prior.ftrace'}];
+  const job='job-'+'a'.repeat(32);
+  const history=[{role:'assistant',content:'旧问题的结论'}];
+  const conversation={id:'one',title:'已有对话',history,attachments:old,selectedJob:job,
+    inquiryContext:{job_ids:[job]},analysisDraft:{parameters:{dataset_ids:['dataset-old']}}};
+  const state={generation:1,assistantConversation:'one',user:{id:'user'},selectedJob:job,assistantAttachments:old,assistantHistory:history};
+  const fresh=[{file:{name:'qqmusic_trace.ftrace'}},{file:{name:'trace.ftrace'}}];
+  const messages=[];
+  const node=(tag,text='')=>({tag,text,dataset:{},children:[],append(value){this.children.push(value);}});
+  const noop=()=>{};
+  const context=vm.createContext({state,assistantConversations:[conversation],node,TextEncoder,AbortController,
+    $:()=>({value:'profile',dataset:{}}),openAssistant:noop,updateAssistantComposer:noop,renderAssistantJobChoices:noop,
+    renderAssistantAttachments:noop,saveAssistantConversation:noop,appendInquirySources:noop,appendInquiryToolCalls:noop,
+    assistantMessage(text){const message=node('div',text);messages.push(message);return message;},
+    assistantActivity:()=>({update:noop,finish:noop}),
+    uploadAssistantAttachments:async(_,items)=>{
+      assert.deepEqual(Array.from(items,item=>item.file.name),['qqmusic_trace.ftrace','trace.ftrace']);
+      items[0].id='dataset-new-one';items[1].id='dataset-new-two';
+      state.assistantAttachments=[{id:'dataset-other-chat'}];
+    },
+    request:async(_,options)=>{
+      assert.deepEqual(Array.from(options.body.attachment_ids),['dataset-new-one','dataset-new-two']);
+      assert.equal(options.body.history.length,0);
+      assert.equal(options.body.selected_job_id,undefined);
+      assert.equal(options.body.inquiry_context,undefined);
+      assert.equal(options.body.has_analysis_draft,undefined);
+      return {provider:'codrax',reply:'新文件的结论'};
+    },
+  });
+  for(const [start,end] of [['function setAssistantAttachments(','function renderAssistantAttachments('],
+    ['async function sendInquiry(',"$('assistant-close').addEventListener"]]) {
+    vm.runInContext(source.slice(source.indexOf(start),source.indexOf(end)),context);
+  }
+  context.setAssistantAttachments(fresh);
+  assert.equal(conversation.attachments,fresh);
+  await context.sendInquiry('这两个 Trace 的性能问题差异是什么？');
+  assert.match(messages[0].children[0].text,/qqmusic_trace\.ftrace、trace\.ftrace/);
+  assert.equal(messages.at(-1).text,'新文件的结论');
+});
+
 test('frame replay evidence remains downloadable from a saved answer', () => {
   const source=fs.readFileSync(path.join(__dirname,'../src/perfsage/workbench/web/app.js'),'utf8');
   const context={API:'/api/workbench/v1',node:(tag,text)=>({tag,text}),TextEncoder};

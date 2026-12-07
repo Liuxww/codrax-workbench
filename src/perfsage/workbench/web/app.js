@@ -1699,11 +1699,17 @@ async function sendInquiry(message, frameContext=null) {
     renderAssistantJobChoices(conversation);
   }
   if(chosen) {resetSkillChoice();$('assistant-skills').open=false;}
+  const attachments=[...(state.assistantAttachments || conversation.attachments || [])];
   conversation.provider=provider;
   const generation=state.generation;
   conversation.lastUser=message;
   if(conversation.title==='新对话') {conversation.title=message.slice(0,24);$('assistant-title').textContent=conversation.title;renderConversationList();}
-  openAssistant(true);assistantMessage(chosen?`${message}\n\n使用个人 Skill：${chosen.name} · v${chosen.version}`:message,true);
+  openAssistant(true);
+  const question=assistantMessage(chosen?`${message}\n\n使用个人 Skill：${chosen.name} · v${chosen.version}`:message,true);
+  if(attachments.length) {
+    const context=node('small',`本轮附件：${attachments.map(item=>item.file?.name || item.name).join('、')}`,'chat-inquiry-state');
+    context.dataset.transient='true';question.append(context);
+  }
   conversation.busy=true;conversation.cancelled=false;
   conversation.controller=new AbortController();
   const activity=assistantActivity(conversation);
@@ -1717,12 +1723,12 @@ async function sendInquiry(message, frameContext=null) {
     appendInquiryToolCalls(toolView,[...toolCalls.values()]);
   };
   try {
-    await uploadAssistantAttachments(generation,conversation.attachments,activity.update,()=>conversation.cancelled);
+    await uploadAssistantAttachments(generation,attachments,activity.update,()=>conversation.cancelled);
     if(conversation.cancelled) throw new Error('已停止等待；源文件附件保留在数据接入中。');
     const streaming=typeof ReadableStream!=='undefined' && typeof TextDecoder!=='undefined';
     const result=await request('/chat'+(streaming?'':'?stream=false'),{
       method:'POST',signal:conversation.controller.signal,timeout_ms:null,
-      body:{message,...(conversation.analysisDraft?{has_analysis_draft:true}:{}),...(chosen?{skill:{id:chosen.id,version:chosen.version}}:{}),history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:conversation.attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{}),...(frameContext?{selected_job_id:frameContext.job_ids[0],inquiry_context:frameContext}:{})},
+      body:{message,...(conversation.analysisDraft?{has_analysis_draft:true}:{}),...(chosen?{skill:{id:chosen.id,version:chosen.version}}:{}),history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{}),...(frameContext?{selected_job_id:frameContext.job_ids[0],inquiry_context:frameContext}:{})},
       ...(streaming?{onEvent:event=>{
         if(generation!==state.generation || conversation.cancelled) return;
         if(event.phase==='allocated' || event.type==='investigation_log') {
@@ -2247,12 +2253,26 @@ function renderAssistantJobChoices(conversation) {
     }));
   }
 }
+function setAssistantAttachments(attachments) {
+  const conversation=assistantConversations.find(item=>item.id===state.assistantConversation);
+  if(!conversation || conversation.busy) return;
+  const priorIds=new Set((conversation.attachments || []).map(item=>item.id).filter(Boolean));
+  if(conversation.analysisDraft?.parameters.dataset_ids?.some(id=>priorIds.has(id))) delete conversation.analysisDraft;
+  delete conversation.inquiryContext;
+  delete conversation.jobChoices;
+  state.selectedJob=conversation.selectedJob=null;
+  state.assistantHistory=conversation.history=[];
+  state.assistantAttachments=conversation.attachments=attachments;
+  renderAssistantJobChoices(conversation);
+  renderAssistantAttachments();
+  saveAssistantConversation();
+}
 function renderAssistantAttachments() {
   const list=$('assistant-attachments');list.replaceChildren();
   for(const item of state.assistantAttachments || []) {
     const name=item.file?.name || item.name;
     const row=node('div',undefined,'chat-attachment');row.append(node('span',`${name} · ${item.id ? '已上传（不重复上传）' : (item.file.size/1048576).toFixed(1)+' MiB'}`));
-    row.append(button('移除',()=>{if($('assistant-form').dataset.busy) return;state.assistantAttachments=state.assistantAttachments.filter(x=>x!==item);renderAssistantAttachments();}));list.append(row);
+    row.append(button('移除',()=>{if($('assistant-form').dataset.busy) return;setAssistantAttachments(state.assistantAttachments.filter(x=>x!==item));}));list.append(row);
   }
 }
 const attachmentHashes=new WeakMap();
@@ -2377,10 +2397,12 @@ $('assistant-attach').addEventListener('click',()=>{if(!$('assistant-form').data
 $('assistant-files').addEventListener('change',()=>{
   if($('assistant-form').dataset.busy) return;
   if(!state.assistantConversation) newAssistantConversation();
-  const files=[...$('assistant-files').files];const attachments=state.assistantAttachments || [];
+  const files=[...$('assistant-files').files];const attachments=[...(state.assistantAttachments || [])];
+  const before=attachments.length;
   if(attachments.length+files.length>10) {assistantMessage('每次对话最多添加 10 个附件。');return;}
   for(const file of files) {if(!/\.(sys|ftrace|systrace|trace|perfetto-trace|zip|xlsx)$/i.test(file.name)) {assistantMessage(`${file.name} 不是支持的 Trace、ZIP 或 Excel 时间窗附件。`);continue;}attachments.push({file,side:attachments.length===1?'baseline':'target'});}
-  state.assistantAttachments=attachments;$('assistant-files').value='';renderAssistantAttachments();
+  $('assistant-files').value='';
+  if(attachments.length!==before) setAssistantAttachments(attachments);
 });
 $('assistant-input').addEventListener('keydown',event=>{if(event.key==='Enter' && !event.shiftKey && !event.isComposing) {event.preventDefault();if(!$('assistant-form').dataset.busy) $('assistant-form').requestSubmit();}});
 $('assistant-input').addEventListener('input',()=>saveAssistantConversation());

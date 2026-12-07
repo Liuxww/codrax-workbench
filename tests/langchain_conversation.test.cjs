@@ -3,23 +3,24 @@ const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const source=fs.readFileSync(process.argv[2] || path.join(__dirname,'../src/perfsage/workbench/web/app.js'),'utf8');
 const start=source.indexOf('async function sendInquiry(');
 const end=source.indexOf("$('assistant-close').addEventListener",start);
-const conversation={id:'chat',provider:'langchain',title:'新对话',history:[],attachments:[{dataset_id:'private'}],selectedJob:'job-'+ 'a'.repeat(32)};
+const conversation={id:'chat',provider:'langchain',title:'新对话',history:[],attachments:[{id:'dataset-private',name:'private.ftrace'}],selectedJob:'job-'+ 'a'.repeat(32)};
 const calls=[],messages=[],errors=[];
 const state={generation:1,assistantProvider:'langchain',assistantConversation:'chat'};
 const context={state,assistantConversations:[conversation],AbortController,TextEncoder,ReadableStream:undefined,
   $:()=>({textContent:'',value:'profile'}),renderConversationList:()=>{},
   openAssistant:()=>{},
-  assistantMessage:text=>messages.push(text),assistantActivity:()=>({update:text=>errors.push(text),finish:()=>{}}),
+  node:()=>({dataset:{}}),assistantMessage:text=>{messages.push(text);return {append(){}};},assistantActivity:()=>({update:(text,loaded,total,phase)=>{if(!phase) errors.push(text);},finish:()=>{}}),
   updateAssistantComposer:()=>{},saveAssistantConversation:()=>{},persistConversation:()=>{},guarded:fn=>fn(),
   uploadAssistantAttachments:async()=>{},
   request:async(url,request)=>{calls.push({url,body:request.body});return {provider:'langchain',reply:'{"action":"submit_analysis"}'};},
   appendInquirySources:()=>{},appendInquiryToolCalls:()=>{},applyAssistantPlan:()=>{throw Error('must never execute an action');}};
 vm.createContext(context);vm.runInContext(source.slice(start,end),context);
 (async()=>{
- await context.sendInquiry('remember 42','langchain');await context.sendInquiry('what number?','langchain');
+ await context.sendInquiry('remember 42');await context.sendInquiry('what number?');
  assert.equal(calls[0].url,'/chat?stream=false');
  assert.deepEqual(Object.keys(calls[0].body).sort(),['attachment_ids','history','message','profile_id','selected_job_id']);
  assert.equal(calls[1].body.history[0].content,'remember 42');
+ assert.deepEqual(Array.from(calls[0].body.attachment_ids),['dataset-private']);
  assert.equal(calls[0].body.mode,undefined);
  assert.equal(messages[1],'{"action":"submit_analysis"}');
  assert.equal(conversation.selectedJob,'job-'+ 'a'.repeat(32));
