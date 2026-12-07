@@ -298,10 +298,10 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         return `<li><details><summary>${single?title+' · '+statusLabel:title}</summary>${single?'':`<p>${statusLabel}</p>`}<p>本区间关联帧</p><ul>${frameLinks.join('')}</ul>${original}</details></li>`;
       });
       const lockItems=renderOperationLockItems(evidence.codrax_lock_groups||[]);
-      const deep=revision||investigation||links.length||lockItems
+      const deep=investigation||links.length||lockItems
         ? '<section><h2>'+(revision?'Codrax Agent':'codrax agent')+' 深入调查</h2>'+investigation+
           (lockItems?'<ol>'+lockItems+'</ol>':'')+
-          (links.length?'<ul>'+links.join('')+'</ul>':revision&&!lockItems?'<p>暂无调查回执。</p>':'')+'</section>'
+          (links.length?'<ul>'+links.join('')+'</ul>':'')+'</section>'
         : '';
       if(!single){
         let details=evidence.details_html;
@@ -374,10 +374,15 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
 
     function comparisonFallback(html){
       if(!hasBaseline||!html.includes('class="summary-problems"')&&!html.includes('<h3>主要问题</h3>'))return html;
-      const content=html.replace('<h3>主要问题</h3>','<h3 data-operation-findings>结论</h3>');
+      let coverage='';
+      const content=html.replace('<h3>主要问题</h3>','<h3 data-operation-findings>结论</h3>')
+        .replace(/<li data-conclusion-kind="unresolved"><strong>原因待确认<\/strong>。([^<]*)<\/li>/g,(_,note)=>{
+          coverage+='<p>'+note+'</p>';
+          return '';
+        });
       return '<style>[data-operation-fallback] ol.summary-problems>li::marker,'+
         '[data-operation-fallback] [data-operation-findings]+ol>li::marker{content:"P" counter(list-item) " ";font-weight:bold}</style>'+
-        '<div data-operation-fallback>'+content+'</div>';
+        '<div data-operation-fallback>'+content+(coverage?'<details><summary>Trace 证据覆盖</summary>'+coverage+'</details>':'')+'</div>';
     }
     function renderOperationSummary(revision,fallback,totals){
       if(totals)fallback=fallback.replace(countsSlot,'')
@@ -387,17 +392,14 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       const thresholdNotes=revision?.overview?(fallback.match(/<p class="operation-(?:threshold-note|radar-threshold)">[^<]*<\/p>/g)||[]).join(''):'';
       const items=(revision?.items||[]).map((item,index)=>{
         const table=item.evidence_table;
-        let text=item.text;
-        if(!table&&item.evidence_detail){
-          text+=(/[。！？.!?]$/.test(text)?'':'。')+item.evidence_detail;
-        }
+        const detail=!table&&item.evidence_detail?'<details><summary>证据明细</summary><p>'+esc(item.evidence_detail)+'</p></details>':'';
         const evidenceTable=table?'<div style="overflow-x:auto"><table data-operation-evidence-table>'+
           (table.unit_note?'<caption>'+esc(table.unit_note)+'</caption>':'')+'<thead><tr>'+
           table.columns.map(column=>'<th scope="col">'+esc(column)+'</th>').join('')+'</tr></thead><tbody>'+
           table.rows.map(row=>'<tr>'+row.map(cell=>'<td>'+esc(cell)+'</td>').join('')+'</tr>').join('')+
           '</tbody></table></div>':'';
         return '<li data-operation-priority="P'+(index+1)+'"><p><strong>P'+(index+1)+'</strong> <span data-operation-finding>'+
-          esc(text)+'</span></p>'+evidenceTable+'</li>';
+          esc(item.text)+'</span></p>'+evidenceTable+detail+'</li>';
       });
       return '<section><h2>总结</h2>'+totals+(revision?.application_review_html||'')+overview+thresholdNotes+
         (items.length?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+'</section>';

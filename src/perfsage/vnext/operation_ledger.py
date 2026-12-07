@@ -1349,7 +1349,8 @@ def _paired_ipc_highlights(ledger):
             html += ''.join(f'<div class="summary-subproblem"><strong>{heading}</strong><p>{detail}</p></div>'
                             for heading, detail in issues)
         else:
-            html += reference or 'Trace 仅核实到请求和回复，服务端变慢的具体原因待核实。'
+            html += reference or ('<details><summary>服务端证据范围</summary>'
+                '<p>Trace 仅核实到请求和回复，服务端变慢的具体原因待核实。</p></details>')
         html += '</li>'
         note = (opening + f'{scope_name}中 {len(increases)} 个目标样本多等 {total/1e6:.3f} ms。'
                 f'目标帧 {example} 多等 {wait/1e6:.3f} ms'
@@ -1805,7 +1806,8 @@ def _frame_cpu_highlights(rows):
         html = (f'<li data-conclusion-kind="{source}"><strong>{label}占用更多主线程 CPU。</strong>'
                 f'{len(evidence)} 个仅共有点位可比的目标丢帧中，{len(slower)} 个在该点位都高于各自全部基线参考帧，'
                 f'按逐帧最小差额合计多 {lower/1e6:.3f} ms。目标帧 {escape(str(row["frame_id"]))} '
-                f'比 {count} 个基线参考帧多 {span}。整帧对应仍待核实。</li>')
+                f'比 {count} 个基线参考帧多 {span}。'
+                '<details><summary>对照范围</summary><p>整帧对应仍待核实。</p></details></li>')
         highlights.append(Candidate(source,len(slower),None,lower,html,
                                     label=f'{name} 占用更多主线程 CPU',metric=name,
                                     evidence_note=(f'目标帧 {row["frame_id"]} 的 {name} 比 {count} 个基线参考帧'
@@ -2567,7 +2569,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 f'<li data-conclusion-kind="execution-variation"><strong>{title}</strong>。'
                 f'{len(items)} {unit}中，目标操作用时比基线{direction} {span} 秒。'
                 f'{scope}的整段丢帧为目标 {counts["target"]} 帧、基线 {counts["baseline"]} 帧（{frame_delta}）。'
-                '时长差的原因和它对丢帧的影响待核实。</li>')
+                '<details><summary>时长对照范围</summary><p>时长差的原因和它对丢帧的影响待核实。</p></details></li>')
         if partial_comparisons and execution_flow['windows']:
             scope = '、'.join(label+'侧' for side,label in (('target','目标'),('baseline','基线'))
                              if side in uncovered_sides)
@@ -2906,7 +2908,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         for sleep_root in _saved_sleep_highlights(ranked_evidence) if frame_cpu else ():
             findings.append(Candidate('saved-sleep-root',1,None,None,
                 '<li data-conclusion-kind="saved-sleep-root"><strong>主线程长休眠已追到阻塞线程。</strong>'
-                +escape(_sleep_root_detail(sleep_root))+'对应基线等待链待核实。</li>'))
+                +escape(_sleep_root_detail(sleep_root))+'<details><summary>基线等待链</summary>'
+                '<p>对应基线等待链待核实。</p></details></li>'))
         ipc_highlights = _paired_ipc_highlights(ranked_evidence)
         findings.extend(ipc_highlights)
         operation_highlights.extend(ipc_highlights)
@@ -3127,15 +3130,17 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             gaps = [sample['drawing_gap_ns']/1e6 for sample in unresolved_phase]
             callback_max = max(sample['callback_to_frame_ns'] for sample in unresolved_phase)/1e6
             findings.append(Candidate('unresolved', len(gaps), None, None,
-                '<li data-conclusion-kind="unresolved"><strong>VSync 回调前的延迟待定位</strong>。'
+                '<li data-conclusion-kind="unresolved"><strong>绘帧间隔与 VSync 回调</strong>。'
                 f'{len(gaps)} 个目标丢帧样本的绘帧间隔为 {min(gaps):.2f}–{max(gaps):.2f} ms，'
-                f'收到 VSync 后均在 {callback_max:.2f} ms 内开始绘帧。Trace 信息不足以核实回调前的原因。</li>',
+                f'收到 VSync 后均在 {callback_max:.2f} ms 内开始绘帧。'
+                '<details><summary>回调前的证据范围</summary>'
+                '<p>Trace 信息不足以核实回调前的原因。</p></details></li>',
                 role='callback_gap', frames=frozenset(sample['observation_id'] for sample in unresolved_phase),
                 impact_by_frame={sample['observation_id']:sample['drawing_gap_ns']-sample['baseline_gap_ns']
                                  for sample in unresolved_phase},
-                table=('VSync 回调前延迟待定位',
+                table=('绘帧间隔与 VSync 回调',
                        f'{len(gaps)} 帧\n绘帧间隔 {_range_ms(sample["drawing_gap_ns"] for sample in unresolved_phase)}',
-                       _range_ms(sample['baseline_gap_ns'] for sample in unresolved_phase), '原因待核实')))
+                       _range_ms(sample['baseline_gap_ns'] for sample in unresolved_phase), '—')))
         for marker, groups in render_waits.items():
             frames = {frame for visits in groups.values() for frame in visits}
             examples = []
@@ -3160,7 +3165,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 f'<li data-conclusion-kind="scenario-difference">'
                 f'<strong>主线程等待 RenderThread（<code>{escape(marker)}</code>）</strong>，'
                 f'涉及 {len(frames)} 个目标丢帧样本，均由 RenderThread 唤醒主线程。'
-                f'{samples}{overlap}基线对应帧待核实。</li>',
+                f'{samples}{overlap}<details><summary>基线对照范围</summary>'
+                '<p>基线对应帧待核实。</p></details></li>',
                 role='render_wait', frames=frozenset(frames),
                 impact_by_frame={frame:max(visits[frame][0] for visits in groups.values() if frame in visits)
                                  for frame in frames},
@@ -3228,6 +3234,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             examples = [(lock_frames[frame], ns, before_draw[title][frame])
                         for frame, ns in strongest if ns>=_SUMMARY_LOCK_WAIT_NS]
             labels = []
+            owner_scope = ''
             for row, ns, before_ns in examples:
                 elapsed = row['trace'].get('on_vsync_to_frame_ns')
                 before_scope = before_ns>=_SUMMARY_LOCK_WAIT_NS and elapsed is not None
@@ -3257,7 +3264,9 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 elif location:
                     wait_text = f'等锁 {owner_ns/1e6:.2f} ms{location}'
                 else:
-                    wait_text = f'{owner_ns/1e6:.2f} ms 的锁等待，持锁方名称和源码位置待确认'
+                    wait_text = f'{owner_ns/1e6:.2f} ms 的锁等待'
+                    owner_scope = ('<details><summary>锁等待证据范围</summary>'
+                                   '<p>部分代表帧的持锁方名称和源码位置待确认。</p></details>')
                 if before_scope:
                     labels.append(f'收到回调后 {elapsed/1e6:.2f} ms 才开始绘帧，其中{wait_text}')
                 elif ns!=owner_ns:
@@ -3269,7 +3278,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                              len(baseline_samples) if baseline_samples is not None else None,
                              sum(measured['target'])-sum(baseline_samples) if baseline_samples is not None else None,
                              f'<li data-conclusion-kind="root-increase"><strong>{escape(title)}</strong>。目标 {"，另一个样本 ".join(labels)}。'
-                             f'{"，".join(stats)}。</li>', role='lock',
+                             f'{"，".join(stats)}。{owner_scope}</li>', role='lock',
                              frames=frozenset(frame for frame, ns in sides['target'].items()
                                               if ns>=_SUMMARY_LOCK_WAIT_NS),
                              metric='art_runtime_lock' if title.startswith('ART ') else 'monitor_wait',
@@ -3337,9 +3346,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                     +root_note+'</li>', role='status'))
             strict = 0 if no_shared else (packet or {}).get('strict_normal_pair_count', 0)
             if strict and not crossings:
-                findings.append(Candidate('threshold-crossing', 0, None, None,
-                    '<li data-conclusion-kind="threshold-crossing"><strong>临界帧跨线</strong>。'
-                    f'{strict} 对正常帧与丢帧已有严格匹配，双侧同口径的判定值未能核实。</li>', role='status'))
+                ledger_details += ('<details><summary>帧判定对照覆盖</summary>'
+                    f'<p>{strict} 对正常帧与丢帧已有严格匹配，双侧同口径的判定值未能核实。</p></details>')
             investigated = [row for row in (packet or {}).get('frames', ())
                             if row['side']=='target' and row.get('trace')]
             stages = {key:Counter() for key in _CHECK_LABELS}
@@ -3365,9 +3373,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             else:
                 unknown_note = ''
             if unknown_note:
-                findings.append(Candidate('unresolved', 0, None, None,
-                    '<li data-conclusion-kind="unresolved"><strong>原因待确认</strong>。'+unknown_note+'</li>',
-                    role='status'))
+                ledger_details += '<details><summary>Trace 证据覆盖</summary><p>'+escape(unknown_note)+'</p></details>'
         top_findings, _ = select_conclusions(findings, verified_ranking=ranked_evidence is not None)
         visible = top_findings
         if comparison_prose:
@@ -3428,7 +3434,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 out.extend(('<ol class="summary-problems">', single_frame_note, *(item.html for item in main_items),
                             *behavior_facts,_AGENT_CONCLUSIONS,*statuses,'</ol>'))
             if ranked_note:
-                out.append(f'<p>{ranked_note}</p>')
+                ledger_details += f'<details><summary>配对证据覆盖</summary><p>{escape(ranked_note)}</p></details>'
             if ranked_evidence is not None and sum(item.source == 'scenario-difference' for item in visible) > 1:
                 out.append('<p>同一帧可能涉及多项差异，以上帧数和耗时不可相加。</p>')
         if incomplete_comparison:
@@ -3438,7 +3444,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             else:
                 out.append(note)
     else:
-        out.append('<p>现有证据还无法确认这组丢帧的具体原因。</p>')
+        out.append('<p>本次操作的丢帧统计见下方。</p>')
     if background and not frame_cpu:
         out.append(background)
         background = ''

@@ -254,7 +254,7 @@ def _matching_reference_markdown(plan,group):
     return '\n'.join(lines)+'\n'
 
 
-def _saved_interval_output(attempt,clips,report=None,*,frame_scope=None,selection_targets=()):
+def _saved_interval_output(attempt,clips,report=None,*,frame_scope=None,selection_targets=(),handoff=None,observation_id=None):
     from .summary_investigation_json import read_frame_selections, read_investigation
     if report is None:
         report={}
@@ -273,11 +273,22 @@ def _saved_interval_output(attempt,clips,report=None,*,frame_scope=None,selectio
         output['frame_selections']=read_frame_selections(attempt,clips,selection_targets)
     if not raw and (path:=report.get('html_path')):
         output['answer_html']=Path(path).read_bytes().decode('utf-8-sig',errors='replace')
+    if handoff:
+        from .workbench_frame_handoff import bind_final_output
+        try:
+            bind_final_output(output, handoff, observation_id)
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            # Keep the original report available to the writer even if its frame evidence cannot be bound.
+            output['investigation_json']=dict(status='invalid',reason_code='frame_binding_failed',
+                roots=[],comparisons=[])
+            output['frame_binding_error']=f'{type(error).__name__}: {error}'
     return output
 
 
 def _workbench_conclusion_available(output):
     investigation = output.get('investigation_json') or {}
+    if output.get('frame_binding_error'):
+        return bool(output.get('report'))
     if 'workbench_frame' not in investigation:
         return True
     report = output.get('report') or {}
@@ -908,18 +919,19 @@ class FramewisePlan:
                     timed_out=isinstance(error,(TimeoutError,subprocess.TimeoutExpired))
                     stalled=isinstance(error,CodraxStalledError)
                     failure=dict(error_type=type(error).__name__,error=str(error));report=None
-                output=_saved_interval_output(attempt,clips,report,frame_scope=packet['frame_scope'],selection_targets=() if handoff else selection_targets)
-                if output and handoff:
-                    from .workbench_frame_handoff import bind_final_output
-                    bind_final_output(output, handoff, targets[0])
+                output=_saved_interval_output(attempt,clips,report,frame_scope=packet['frame_scope'],
+                    selection_targets=() if handoff else selection_targets,handoff=handoff,observation_id=targets[0])
                 structured=output['investigation_json'] if output else {}
+                binding_error=output.get('frame_binding_error') if output else None
                 attempts.append(dict(attempt=number,endpoint_id=endpoint['id'] if endpoint else None,
                     elapsed_seconds=command_timing.get('elapsed_seconds',0.0),
                     output_available=bool(output and (output['answer_markdown'] or output['report'].get('html_path'))),
                     structured_output_available=bool(structured.get('roots') or structured.get('comparisons') or structured.get('lock_work')),failure=failure))
+                if binding_error:
+                    attempts[-1]['frame_binding_error']=binding_error
                 atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
                 if output and not stalled and _workbench_conclusion_available(output):
-                    result=self._interval_record(group,'succeeded',attempts=attempts,clips=clips)
+                    result=self._interval_record(group,'partial' if binding_error else 'succeeded',attempts=attempts,clips=clips)
                     result.update(output)
                     break
                 if output:
@@ -944,7 +956,7 @@ class FramewisePlan:
                     break
             if result is None:
                 result=self._interval_record(group,'failed',error='分析失败：Codrax首次调用及一次重试均未输出有效结论。',attempts=attempts,clips=clips)
-            if partial_output and result['status']!='succeeded':
+            if partial_output and result['status'] in ('failed','timed_out'):
                 result.update(partial_output)
         except native_unit.NativeUnitCancelled:raise
         except Exception as error:
@@ -1203,15 +1215,13 @@ class FramewisePlan:
                     group,clips,[self.rows[i] for i in group['frame_ids']]):
                 continue
             output=_saved_interval_output(request.parent,clips,frame_scope=frame_scope,
-                selection_targets=() if handoff else [self.frame(identity)])
+                selection_targets=() if handoff else [self.frame(identity)],handoff=handoff,observation_id=identity)
             if output is None:continue
-            if handoff:
-                from .workbench_frame_handoff import bind_final_output
-                bind_final_output(output, handoff, identity)
-                if not _workbench_conclusion_available(output):continue
+            binding_error=output.get('frame_binding_error')
+            if handoff and not _workbench_conclusion_available(output):continue
             directory=request.parent.parent
             attempts=directory/'attempts.json'
-            saved=self._interval_record(group,'succeeded',clips=clips,request_mode=packet['request_mode'],
+            saved=self._interval_record(group,'partial' if binding_error else 'succeeded',clips=clips,request_mode=packet['request_mode'],
                 prompt_version=packet['prompt_version'],recovered_from=str(request.parent),
                 attempts=json.loads(attempts.read_text('utf8')) if attempts.is_file() else [])
             saved.update(output)

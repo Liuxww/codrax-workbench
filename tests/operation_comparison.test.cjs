@@ -80,16 +80,24 @@ const comparisonRows=[
 const sameFormat=fixture(comparisonRows,true,true,undefined,[],[],[1,2,6]);
 test('two operations in one comparison retain priority formatting with a saved fallback',()=>{
  const report=fixture([{
-  ...comparisonRows[0],operation_evidence:{operation_summary:{overview:{text:'首项结论'},items:[{text:'首项发现'}]},summary_html:summaryList}
+  ...comparisonRows[0],operation_evidence:{operation_summary:{overview:{text:'首项结论'},items:[{text:'首项发现',evidence_detail:'持锁方身份待确认。'}],
+   validation_warning:'unbound quantity'},summary_html:summaryList}
  },{
-  ...comparisonRows[1],operation_evidence:{summary_html:'<section><h2>操作总结</h2><h3>主要问题</h3><ol class="summary-problems"><li>等待增加</li><li>绘制变慢</li></ol></section>'}
+  ...comparisonRows[1],operation_evidence:{summary_html:'<section><h2>操作总结</h2><h3>主要问题</h3><ol class="summary-problems"><li>等待增加</li><li>绘制变慢</li><li data-conclusion-kind="unresolved"><strong>原因待确认</strong>。Trace 信息不足。</li></ol></section>'}
  }],true,true,undefined,[],[],[1,2,6]);
  report.open(0);
  assert.match(report.answer.srcdoc,/data-operation-priority="P1"/);
+ assert.match(report.answer.srcdoc,/首项结论/);
+ assert.match(report.answer.srcdoc,/<span data-operation-finding>首项发现<\/span><\/p><details><summary>证据明细<\/summary><p>持锁方身份待确认。<\/p>/);
+ assert.doesNotMatch(report.answer.srcdoc,/待复核|data-operation-summary-review/);
+ assert.doesNotMatch(report.answer.srcdoc,/暂无调查回执|深入调查/);
  report.open(1);
+ assert.doesNotMatch(report.answer.srcdoc,/data-operation-summary-review/);
  assert.doesNotMatch(report.answer.srcdoc,/主要问题/);
  assert.match(report.answer.srcdoc,/content:\s*"P" counter\(list-item\)/);
  assert.match(report.answer.srcdoc,/<li>等待增加<\/li><li>绘制变慢<\/li>/);
+ assert.doesNotMatch(report.answer.srcdoc,/原因待确认/);
+ assert.match(report.answer.srcdoc,/<details><summary>Trace 证据覆盖<\/summary><p>Trace 信息不足。<\/p>/);
 });
 assert.equal((sameFormat.body.innerHTML.match(/data-operation-analysis=/g)||[]).length,2);
 for(const [index,ownText,otherText] of [[0,'容器重启结论','后台销毁少 1 帧'],[1,'后台销毁少 1 帧','容器重启结论']]){
@@ -126,7 +134,7 @@ const samples=fixture([{...comparisonRows[0],operation_evidence:{summary_html:su
    rows:[[33,'1 ms'],[34,'2 ms'],[35,'<3 ms>']]}}
  ]}}}]);
 samples.open(0);
-assert(samples.answer.srcdoc.includes('<span data-operation-finding>目标侧等待更长。其中 VSync 23 等待 10 ms。</span></p></li>'));
+assert(samples.answer.srcdoc.includes('<span data-operation-finding>目标侧等待更长。</span></p><details><summary>证据明细</summary><p>其中 VSync 23 等待 10 ms。</p></details></li>'));
 assert(samples.answer.srcdoc.includes('<table data-operation-evidence-table>'));
 assert(samples.answer.srcdoc.includes('<th scope="col">频率损失估算</th>'));
 assert(samples.answer.srcdoc.includes('<td>35</td><td>&lt;3 ms&gt;</td>'));

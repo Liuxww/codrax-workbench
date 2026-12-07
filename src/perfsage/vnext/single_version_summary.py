@@ -535,9 +535,12 @@ def _render_observed_io(observation, *, version, ref=None):
             observation['operation'], *repeats]) + '。' + text
     if stage := observation['bound_stage']:
         text += stage + '。'
-    text += '该阻塞点对应的具体文件和设备请求仍待核实。'
+    scope = '该阻塞点对应的具体文件和设备请求仍待核实。'
+    if version:
+        text += scope
     anchor = f' id="summary-{ref}" tabindex="-1"' if ref else ''
-    return f'<p{anchor} class="single-version-trace-finding"><strong>已定位的内核阻塞</strong> · ' + escape(text) + '</p>'
+    finding = f'<p{anchor} class="single-version-trace-finding"><strong>已定位的内核阻塞</strong> · ' + escape(text) + '</p>'
+    return finding if version else finding + '<details><summary>I/O 证据范围</summary><p>' + escape(scope) + '</p></details>'
 
 
 def _priority_options(packet):
@@ -595,12 +598,11 @@ def _render(packet, *, version=False, focus=None, themes=None):
     if version:
         count += f'，分布在 {packet["operation_count"]} 项操作'
     out.append(f'<p><strong>{count}。</strong></p>')
-    if not packet['complete']:
-        out.append('<p>以下结论覆盖已保存帧，采集或统计范围未完整对账。</p>')
+    coverage = '<p>以下结论覆盖已保存帧，采集或统计范围未完整对账。</p>' if not packet['complete'] else ''
+    if version and coverage:
+        out.append(coverage)
     unexplained = packet['unexplained_frames']
     gap = f'<p>另有 {unexplained} 帧的原因仍缺少足够 Trace 信息。</p>' if unexplained else ''
-    if themes and not version:
-        out.append(gap)
     resource_links = {}
     if themes:
         resource_links = {row['resource_id']: ref for ref, row in evidence.items()
@@ -634,24 +636,30 @@ def _render(packet, *, version=False, focus=None, themes=None):
             distribution = '、'.join(f'{name} {frames} 帧' for name, frames in item['operations'])
             out.append('<p>主要见于 ' + escape(distribution) + '。</p>')
         sample = item['sample']
+        sample_text = ''
         if not version:
-            out.append('<p><strong>发生阶段（代表帧）</strong> · ' + escape(_operation_stage(sample)) + '</p>')
-        out.append('<p>' + escape(_sample_text(sample)) + '</p>')
+            sample_text += '<p><strong>发生阶段（代表帧）</strong> · ' + escape(_operation_stage(sample)) + '</p>'
+        sample_text += '<p>' + escape(_sample_text(sample)) + '</p>'
         resource = sample.get('resource_observations')
         ref = resource_links.get(resource['id']) if resource else None
         if resource and resource['id'] not in shown_resources and (not version or ref):
             shown_resources.add(resource['id'])
             anchor = f' id="summary-{ref}" tabindex="-1"' if ref else ''
             text = _resource_text(sample, resource)
-            out.append(f'<p{anchor}><strong>同帧资源证据</strong> · {escape(text)}</p>')
+            sample_text += f'<p{anchor}><strong>同帧资源证据</strong> · {escape(text)}</p>'
+        if not version and not themes:
+            sample_text = '<details><summary>代表帧证据</summary>' + sample_text + '</details>'
+        out.append(sample_text)
         out.append('</li>')
     if packet['findings']:
         out.append('</ol><p>各问题按物理帧去重。同一帧可同时出现在多项问题中，各项帧数和时长不可相加推算净影响。</p>')
     if themes:
         out.append('</details>')
         out.append(EVIDENCE_NAVIGATION)
-    if not themes or version:
+    if version:
         out.append(gap)
+    elif gap or coverage:
+        out.append('<details><summary>Trace 证据覆盖</summary>' + coverage + gap + '</details>')
     if not packet['total_frames']:
         out.append('<p>此范围内没有已记录的丢帧。</p>')
     return ''.join(out) + '</section>'
@@ -860,7 +868,7 @@ def refresh_investigation_summaries(context, result, check):
                       f'工作台批查回执 {len(planning.get("checks",{}))} 个。')
                 if gaps:note+=f'仍有 {len(gaps)} 类预分析线索没有深查代表。'
                 revision=(row.get('operation_evidence') or {}).get('operation_summary') or {}
-                if revision.get('phase')=='revised':
+                if revision.get('phase')=='revised' and not revision.get('validation_warning'):
                     note+=revision['overview']['text']
                 operation_notes.append(note)
         rows.append(row)

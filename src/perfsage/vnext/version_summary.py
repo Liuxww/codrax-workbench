@@ -266,6 +266,8 @@ def published_operation_findings_html(operations, counts):
     remaining=3
     for index,row in ordered:
         summary=(row.get('operation_evidence') or {}).get('operation_summary') or {}
+        if summary.get('validation_warning'):
+            continue
         findings=[item['text'] for item in summary.get('items',()) if item.get('text')][:remaining]
         if not findings:
             continue

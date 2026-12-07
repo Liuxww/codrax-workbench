@@ -232,7 +232,7 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
         layout=next(ref for ref,fact in facts.items() if fact['kind']=='preanalysis_root')
         items = [dict(text='布局阶段有负载。',claim='mechanism',refs=[layout])]
         if evidence['phase'] == 'revised':
-            assert evidence['first_summary'] == dict(overview='布局耗时待核对。', items=['布局阶段有负载。'])
+            assert evidence['first_summary'] == dict(overview='观察到布局负载。', items=['布局阶段有负载。'])
             assert facts[layout]['root_group_ref']=='layout-group'
             coverage = evidence['investigation']
             assert coverage['intervals'] == 2 and coverage['failed'] == 1
@@ -242,7 +242,7 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
             roots = [ref for ref, fact in facts.items() if fact['kind'] == 'root']
             assert len(roots) == int(available)
             excerpts = [ref for ref, fact in facts.items() if fact['kind'] == 'investigation_excerpt']
-            assert len(excerpts) == int(not available)
+            assert len(excerpts) == 1
             assert facts[(roots or excerpts)[0]]['preanalysis_groups_by_frame']=={
                 'f0':['layout-group'],'f1':['layout-group']}
             if available:
@@ -250,12 +250,12 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
                 assert len(facts[refs[0]]['frames']) == 2
                 items = [dict(text='已调查样本观察到布局耗时 2 ms。', claim='mechanism', refs=[*refs,layout])]
             else:
-                assert facts[excerpts[0]]['observation']=='布局线程出现就绪等待 （数值未核验）。'
-                assert facts[excerpts[0]]['allowed_claims']==[]
+                assert facts[excerpts[0]]['observation']=='布局线程出现就绪等待 12 ms。'
+                assert facts[excerpts[0]]['allowed_claims']==['investigation_observation']
                 items = [dict(text='布局阶段有负载，调查样本中布局线程出现就绪等待。', claim='mechanism', refs=[layout,*excerpts])]
             if reject_revision:
                 items = [dict(text='耗时 999 ms。', claim='mechanism', refs=refs)]
-        return validate(dict(overview='布局耗时待核对。', overview_refs=refs, items=items))
+        return validate(dict(overview='观察到布局负载。', overview_refs=refs, items=items))
 
     monkeypatch.setattr(summary_agent, 'request_report_json', request)
     first = compose_operation_summary(row, SETTINGS, lambda: None, has_baseline=False)
@@ -280,8 +280,9 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
     assert revised['operation_statistics'] == row['operation_statistics']
     assert revised['operation_evidence']['summary_html'] == row['operation_evidence']['summary_html']
     if reject_revision:
-        assert summary['overview'] == initial['overview'] and summary['items'] == initial['items']
-        assert summary['phase'] == 'first' and summary['last_attempt']['status'] == 'unavailable'
+        assert summary['overview']['text'] == initial['overview']['text'] and summary['items'][0]['text'] == '耗时 999 ms。'
+        assert summary['phase'] == 'revised' and summary['last_attempt']['status'] == 'succeeded'
+        assert 'unbound quantity' in summary['last_attempt']['validation_warning']
     else:
         assert summary['phase'] == 'revised'
         assert summary['last_attempt']['status'] == 'succeeded'
@@ -294,6 +295,67 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
         assert compose_operation_summary(revised, SETTINGS, lambda: None,
                                          has_baseline=False, investigation=analysis) is revised
         assert calls == ['first', 'revised']
+
+
+@pytest.mark.parametrize('overview, kinds, warning', [
+    ('', ['execution_coverage'], 'non-empty summary'),
+    ('较长总述。' * 40, ['execution_coverage'], 'at most 145'),
+    ('目标发现布局等待。', ['execution_coverage'], 'both execution and application behavior'),
+    ('目标发现布局等待。', ['execution_coverage', 'application_behavior'], 'cite frame-prefix startup'),
+])
+def test_operation_summary_publishes_despite_overview_validation(monkeypatch, overview, kinds, warning):
+    async def request(settings, prompt, evidence, check, *, validate, **kwargs):
+        facts = evidence['facts']
+        assert {'execution_coverage', 'application_behavior', 'startup_frame_evidence'} <= {
+            fact['kind'] for fact in facts.values()}
+        refs = [ref for ref, fact in facts.items() if fact['kind'] in kinds]
+        return validate(dict(overview=overview, overview_refs=refs,
+                             items=[dict(text='布局线程有等待。', claim='mechanism', refs=[])]))
+
+    monkeypatch.setattr(summary_agent, 'request_report_json', request)
+    row = dict(operation_evidence=dict(execution_flow=dict(executions=[dict(execution_id='run')]),
+        startup_frame_evidence=[dict(side='target', state='unknown', reason='fixture')]))
+    summary = compose_operation_summary(row, SETTINGS, lambda: None, has_baseline=True)[
+        'operation_evidence']['operation_summary']
+    assert summary['overview']['text'] == (overview or '布局线程有等待。')
+    assert summary['phase'] == 'first' and summary['last_attempt']['status'] == 'succeeded'
+    assert warning in summary['last_attempt']['validation_warning']
+
+
+def test_operation_summary_omits_unconfirmed_sentences_without_promoting_them(monkeypatch):
+    async def request(settings, prompt, evidence, check, *, validate, **kwargs):
+        return validate(dict(overview='记录到布局等待。影响待确认。', overview_refs=['F1'], items=[
+            dict(text='锁竞争可能是根因。', claim='mechanism', refs=['F1']),
+            dict(text='布局线程出现等待。影响范围待复核。', claim='mechanism', refs=['F1'])]))
+
+    monkeypatch.setattr(summary_agent, 'request_report_json', request)
+    row = dict(target_count=1, operation_evidence=dict(summary_html='<p>记录到布局等待。</p>'))
+    summary = compose_operation_summary(row, SETTINGS, lambda: None, has_baseline=False)[
+        'operation_evidence']['operation_summary']
+    assert summary['overview']['text'] == '记录到布局等待。'
+    assert [item['text'] for item in summary['items']] == ['布局线程出现等待。']
+
+
+def test_frame_binding_failure_preserves_original_report_for_operation_summary(tmp_path, monkeypatch):
+    from perfsage.vnext.summary_framewise import _saved_interval_output
+
+    (tmp_path/'report.md').write_text('# 回答\n\n布局线程出现就绪等待 12 ms。', encoding='utf-8')
+    output = _saved_interval_output(tmp_path, [], handoff={'investigation_id': 'frame'}, observation_id='f1')
+    assert output['frame_binding_error'] == 'ValueError: Codrax final artifact is missing the Workbench frame result'
+    assert output['investigation_json']['reason_code'] == 'frame_binding_failed'
+    frame = dict(output, status='partial', comparison_id='frame', target_observation_id='f1')
+    async def request(settings, prompt, evidence, check, *, validate, **kwargs):
+        fact = evidence['facts']['F1']
+        assert fact['kind'] == 'investigation_excerpt'
+        assert fact['observation'] == '布局线程出现就绪等待 12 ms。'
+        return validate(dict(overview='调查报告记录了 12 ms 的等待。', overview_refs=['F1'], items=[]))
+
+    monkeypatch.setattr(summary_agent, 'request_report_json', request)
+    result = compose_operation_summary({}, SETTINGS, lambda: None, has_baseline=False,
+                                       investigation=dict(frame_comparisons=[frame]))
+    summary = result['operation_evidence']['operation_summary']
+    assert summary['overview']['text'] == '调查报告记录了 12 ms 的等待。'
+    assert summary['last_attempt']['status'] == 'succeeded'
 
 
 def test_html_investigation_excerpt_cannot_supply_quantities_or_confirm_roots():
@@ -419,7 +481,7 @@ def test_first_summary_can_distinguish_observed_duration_from_review_threshold(m
             return validate(dict(answer, overview='目标用时短 3.000 秒。应用行为差异未能核对。'))
         assert differences == []
         with pytest.raises(ValueError, match='unbound quantity'):
-            validate(dict(answer, overview='同次操作对照中目标用时短 0.200 秒。'))
+            _validate(dict(answer, overview='同次操作对照中目标用时短 0.200 秒。'), facts)
         return validate(dict(answer, overview='同次操作执行用时接近，具备对照参考价值。' if case == 'similar'
                              else '两侧已有时长记录，部分区间覆盖待核对。'))
 
@@ -440,12 +502,14 @@ def test_version_summary_uses_accepted_measurements_from_both_operations(monkeyp
         rows.append(dict(atom_scene_operation=f'启动{i}', agent_analysis=dict(frame_comparisons=[frame]),
                          operation_evidence=dict(operation_summary=dict(overview=dict(text='测量阶段耗时增加。'),
                                                                         items=[]))))
+    rows[1]['operation_evidence']['operation_summary']['validation_warning'] = 'draft fixture'
 
     async def request(settings, prompt, evidence, check, *, validate, **kwargs):
         assert evidence['scope'] == 'version'
         facts = evidence['facts']
         assert [fact['metric'] for fact in facts.values()] == ['measure', 'measure']
         assert [fact['operation'] for fact in facts.values()] == ['启动0', '启动1']
+        assert [entry['operation'] for entry in evidence['prior']] == ['启动0']
         assert evidence['shared_measurements'] == [dict(metric='measure', caliber='closed_sync_span',
             scope='comparable_stage', direction='slower', operation_refs={'启动0': ['F1'], '启动1': ['F2']})]
         with pytest.raises(ValueError, match='at least two operations'):

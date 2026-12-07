@@ -16,7 +16,7 @@ from .summary_llm import INPUT_BYTES, model_identity
 from .summary_lock_work import group_lock_work, lock_group_facts
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/26'
+POLICY = 'operation-summary-revisions/28'
 OPERATION_OUTPUT_TOKENS = 8192
 OPERATION_REPAIR_OUTPUT_TOKENS = 16384
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
@@ -80,7 +80,7 @@ cold_marker_observed 表示安卓或卓易通客体的对应线程在帧前有 b
 需要交代帧前点位时，直写各侧的具体观察。操作窗口内未判定的证据与帧前观察分别使用。
 两侧观测到同种点位不表示启动条件一致，也不足以排除启动分叉。
 未检出启动点位不能推定热启动。总述只写两侧的帧前启动判断，无需逐侧重报核查帧数。
-把 startup_frame_evidence 放在 overview_refs。帧前启动点位及覆盖只用于交代背景，不单列为正文结论。
+总述用到帧前启动证据时，把 startup_frame_evidence 放在 overview_refs。帧前启动点位及覆盖只用于交代背景。
 每项正文的首条引用必须在 allowed_claims 中列出该项 claim。没有合适的首条引用就不写该条。
 带单位的数值保持证据中的精度和正负号，正文中的每个数值都要能从本条引用直接读到。
 无法判定时，按各侧 reason 说明缺少的证据，只作为结论的范围说明。两侧均未知不能写成一致或不同。
@@ -102,7 +102,7 @@ caliber 只说明怎么量，不能用“完整同步区间”等口径描述替
 调查结束后，综合 first_summary、预分析和深入调查，重新撰写完整的操作总述和排序后的发现。
 调查证据的 preanalysis_groups_by_frame 按目标 observation_id 列出该帧已有的 root_group_ref，与预分析根因对应；
 同帧且同一问题的观测写入同一条，引用双方，说明调查怎样解释、收窄或纠正原判断。同一帧的不同现象仍需分别判断。
-调查正文摘录只作佐证。把可归属的观测写入对应发现；仅有摘录且缺乏独立证据时可在总述中说明观测局限。
+调查正文摘录可用于描述原报告中的观察。把可归属的观测写入对应发现，证据等级沿用原调查。
 正文直接写调查后的判断，不另列“调查记录”或按来源追加条目。新证据支持独立问题时可单列该问题。
 保留首版仍被证据支持的独立发现，深查未覆盖的发现继续按原口径说明；合并同一问题的新增证据，
 只有新证据推翻或收窄原判断时才修正。不要用深查发现替换整份首版结论。
@@ -136,7 +136,7 @@ def _saved_facts(html):
     ]
 
 
-def _investigation_facts(analysis, check, *, lock_groups=None):
+def _investigation_facts(analysis, check, *, lock_groups=None, include_report_text=False):
     from .summary_answer import answer_html, answer_markdown
     from .summary_investigation_json import root_proves_frame_cause
 
@@ -191,7 +191,7 @@ def _investigation_facts(analysis, check, *, lock_groups=None):
         common = dict(investigation_id=identity, context_basis=record.get('context_basis'),
                       scope=investigation_scope(record), frames=interval['frames'],
                       linked_samples=f'{len(interval["frames"])} 帧')
-        if not roots and not has_paired_lock and status in ('succeeded', 'partial'):
+        if include_report_text or (not roots and not has_paired_lock and status in ('succeeded', 'partial')):
             markdown = record.get('answer_markdown')
             html = record.get('answer_html')
             excerpt = answer_markdown(markdown).strip() if markdown else ''
@@ -199,9 +199,11 @@ def _investigation_facts(analysis, check, *, lock_groups=None):
                 excerpt = '\n'.join(_saved_facts(answer_html(html)))
             if excerpt:
                 coverage['with_investigation_text'] += 1
-                excerpt = _QUANTITY.sub('（数值未核验）', excerpt)
-                excerpts.append(dict(common, kind='investigation_excerpt', observation=excerpt[:800],
-                                     excerpt_truncated=len(excerpt)>800))
+                if not include_report_text:
+                    excerpt = _QUANTITY.sub('（数值未核验）', excerpt)
+                limit = 4000 if include_report_text else 800
+                excerpts.append(dict(common, kind='investigation_excerpt', observation=excerpt[:limit],
+                                     excerpt_truncated=len(excerpt)>limit))
         for root in roots:
             confirmed = root_proves_frame_cause(record, root)
             fact = dict(common, kind='root', side=root['side'], mechanism=root['mechanism'],
@@ -230,7 +232,7 @@ def _investigation_facts(analysis, check, *, lock_groups=None):
                 difference=f'{measurement["delta"]/1e6:+.3f} ms', caliber=current['caliber'],
                 target_coverage=current['coverage'], baseline_coverage=baseline['coverage'],
                 frame_cause_confirmed=False))
-    return facts + _bounded_facts(excerpts, INPUT_BYTES//20), dict(coverage, reason_codes=dict(delivery), target_frames_with_structured_evidence=len(frames_with_evidence),
+    return facts + (excerpts if include_report_text else _bounded_facts(excerpts, INPUT_BYTES//20)), dict(coverage, reason_codes=dict(delivery), target_frames_with_structured_evidence=len(frames_with_evidence),
                        operation_status=analysis.get('status'))
 
 
@@ -431,7 +433,7 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     from .summary_llm import InvalidSummaryResponse
 
     evidence = row.get('operation_evidence') or {}
-    if not has_baseline and not evidence.get('summary_html'):
+    if not has_baseline and not evidence.get('summary_html') and investigation is None:
         return row
     existing = evidence.get('operation_summary') or {}
     phase = 'first' if investigation is None else 'revised'
@@ -509,7 +511,7 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     saved.extend(roots)
     if planning:saved.extend(_planning_measurements(planning))
     lock_groups = group_lock_work((investigation or {}).get('frame_comparisons') or ())
-    deep, coverage = (_investigation_facts(investigation, check, lock_groups=lock_groups)
+    deep, coverage = (_investigation_facts(investigation, check, lock_groups=lock_groups, include_report_text=True)
                       if investigation is not None else ([], {}))
     groups_by_frame={(frame.get('target_frame') or {}).get('observation_id') or frame.get('target_observation_id'):groups
                      for frame in (investigation or {}).get('frame_comparisons',()) if (groups:=frame.get('preanalysis_root_groups'))}
@@ -537,10 +539,13 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
                 differences={state:f'{delta/1e6:+.6f} ms' for state,delta in states.items()},
                 caliber='帧对调度状态耗时差，目标减基线'))
     saved_facts = _bounded_facts(saved, INPUT_BYTES//5) + _bounded_facts(paired_facts, INPUT_BYTES//5)
-    priority = {'paired_lock': 0, 'measurement': 1, 'root': 2, 'frame_context': 3, 'investigation_excerpt': 4}
-    deep.sort(key=lambda fact: (priority[fact['kind']], not fact.get('frame_cause_confirmed')))
-    deep_facts = _bounded_facts(deep, INPUT_BYTES//2)
-    facts = {f'F{i}': dict(fact, allowed_claims=[claim for claim in ('measurement','mechanism','frame_cause','behavior')
+    priority = {'paired_lock': 0, 'measurement': 1, 'root': 2, 'frame_context': 3}
+    structured = sorted((fact for fact in deep if fact['kind'] != 'investigation_excerpt'),
+                        key=lambda fact: (priority[fact['kind']], not fact.get('frame_cause_confirmed')))
+    excerpts = _bounded_facts((fact for fact in deep if fact['kind'] == 'investigation_excerpt'), INPUT_BYTES//4)
+    deep_facts = _bounded_facts(structured, INPUT_BYTES//2 - sum(
+        len(json.dumps(fact, ensure_ascii=False).encode('utf-8')) + 24 for fact in excerpts)) + excerpts
+    facts = {f'F{i}': dict(fact, allowed_claims=[claim for claim in ('measurement','mechanism','frame_cause','behavior','investigation_observation')
                                               if _claim_supported(claim, fact)])
              for i, fact in enumerate(saved_facts + deep_facts, 1)}
     payload = dict(schema=EVIDENCE_SCHEMA, scope='operation_comparison' if has_baseline else 'single_operation',
@@ -566,17 +571,53 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         evidence = dict(evidence, codrax_lock_groups=lock_groups)
     attempt = dict(phase=phase, status='unavailable', investigation=coverage)
     summary = None
+
+    def publish_answer(answer):
+        try:
+            return _validate(answer, facts)
+        except ValueError as error:
+            attempt['validation_warning'] = str(error)
+            LOG.info('stage=operation_summary_composition phase=%s status=published_with_warning reason=%s', phase, error)
+
+        def entry(text, refs):
+            return dict(text=text.strip() if isinstance(text, str) else '',
+                        refs=list(dict.fromkeys(ref for ref in refs if isinstance(ref, str) and ref in facts))
+                        if isinstance(refs, list) else [])
+
+        overview = entry(answer.get('overview'), answer.get('overview_refs'))
+        items = []
+        if isinstance(answer.get('items'), list):
+            for item in answer['items']:
+                if isinstance(item, str):
+                    item = dict(text=item)
+                if isinstance(item, dict) and (finding := entry(item.get('text'), item.get('refs')))['text']:
+                    items.append(finding)
+        if not overview['text']:
+            if items:
+                overview = items.pop(0)
+            elif existing.get('overview'):
+                overview = dict(existing['overview'], refs=[])
+                items = [dict(item, refs=[]) for item in existing['items']]
+            elif excerpts:
+                text = '调查报告观察：' + excerpts[0]['observation']
+                overview = dict(text=text, refs=[ref for ref, fact in facts.items()
+                                                if fact['kind']=='investigation_excerpt'][:1])
+            else:
+                overview = dict(text='本次操作的统计见下方。', refs=[])
+        return dict(overview=overview, items=items)
+
     if not settings:
         attempt['reason_code'] = 'summary_model_unavailable'
-    elif not facts:
-        attempt['reason_code'] = 'summary_evidence_unavailable'
     else:
         try:
             prompt=_PROMPT+EVIDENCE_GUIDE+_STYLE_EXAMPLES+(_EVIDENCE_LOOKUP_PROMPT if tools else '')
+            prompt += ('\n操作总结只写证据直接支持的观测和结论，省略推测、待复核、待确认和其他不确定表述。'
+                '总述只引用实际使用的证据。可以用 investigation_excerpt 陈述报告记载的观察和原有数值，'
+                '只在直接证据成立时写因果。')
             summary = asyncio.run(request_report_json(settings, prompt,
                                                       payload, check, max_tokens=OPERATION_OUTPUT_TOKENS, repair_validation=True,
                                                       max_tokens_after_truncation=OPERATION_REPAIR_OUTPUT_TOKENS,
-                                                      temperature=0, validate=lambda answer: _validate(answer, facts),
+                                                      temperature=0, validate=publish_answer,
                                                       **({'evidence_tools':tools} if tools else {})))
         except native_unit.NativeUnitCancelled:
             raise
@@ -594,10 +635,23 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     if summary is None:
         attempt.setdefault('reason_code','summary_endpoint_unavailable')
         return dict(row, operation_evidence=dict(evidence, operation_summary=dict(existing, last_attempt=attempt)))
+    # Removing a qualifier alone would turn a speculative sentence into a factual claim.
+    uncertainty = re.compile(r'(?<!等)待(?:进一步)?(?:复核|核实|核对|核查|确认|查证|验证|排查|定)|尚待|'
+                             r'未(?:确认|核实|证实|判定|验证)|'
+                             r'(?:无法|未能|不能)(?:确认|核实|证实|判定|确定|排除|判断|核对|验证)|'
+                             r'证据不足|不确定|疑似|推测|可能|猜测|尚不明确|未知')
+    for finding in (summary['overview'], *summary['items']):
+        finding['text'] = ''.join(sentence for sentence in re.split(r'(?<=[。！？；!?;])|\n', finding['text'])
+                                  if sentence.strip() and not uncertainty.search(sentence)).strip()
+    summary['items'] = [item for item in summary['items'] if item['text']]
+    if not summary['overview']['text']:
+        summary['overview'] = (summary['items'].pop(0) if summary['items'] else
+                               dict(text='本次操作的统计见下方。', refs=[]))
     cited = dict.fromkeys(ref for finding in (summary['overview'], *summary['items']) for ref in finding['refs'])
     supplemental_evidence = {ref:facts[ref] for ref in cited if ref.startswith('T')}
     return dict(row, operation_evidence=dict(evidence, operation_summary=dict(
         summary, phase=phase, input_id=identity, last_attempt=dict(attempt, status='succeeded'),
+        **({'validation_warning': attempt['validation_warning']} if 'validation_warning' in attempt else {}),
         **({'supplemental_evidence': supplemental_evidence} if supplemental_evidence else {}),
         **({'first_summary': first_summary} if first_summary else {}))))
 
@@ -620,8 +674,9 @@ def compose_version_findings(rows, settings, check):
         operation = row['atom_scene_operation']
         if evidence:
             saved.extend(dict(fact, operation=operation) for fact in _bounded_facts(evidence, INPUT_BYTES//12))
-            prior.append(dict(operation=operation, overview=revision['overview']['text'],
-                              findings=[item['text'] for item in revision['items']]))
+            if not revision.get('validation_warning'):
+                prior.append(dict(operation=operation, overview=revision['overview']['text'],
+                                  findings=[item['text'] for item in revision['items']]))
     facts = {f'F{i}': fact for i, fact in enumerate(_bounded_facts(saved, INPUT_BYTES//2), 1)}
     if not facts:
         return ''
