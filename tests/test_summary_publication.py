@@ -11,6 +11,7 @@ from perfsage.vnext.tasks import task_progress
 def _version_retry_fixture(tmp_path):
     from perfsage.vnext.contracts import stable_id
     from perfsage.vnext.importer import digest
+    from perfsage.vnext.summary_trace_intervals import version_frame_results
     run,saved=_saved_summary_fixture(tmp_path)
     analysis=dict(status='succeeded',retained_statistics=[dict(count=2)],
         comparison_coverage=dict(executions=[dict(execution_id='internal-id',execution_label='old label',target_frames=2)]),
@@ -22,13 +23,31 @@ def _version_retry_fixture(tmp_path):
     write_result(run/'analysis.json',saved)
     directory=run/'operation-summaries'/'version-investigation-old';directory.mkdir(parents=True)
     facts=directory/'input.jsonl';facts.write_text(json.dumps(dict(analysis_fingerprint='frozen'))+'\n',encoding='utf8')
-    fields=('comparison_id','target_frame','baseline_frames','matching_review','status','answer_markdown','error','request_mode','prompt_version')
     request=dict(run_id=run.name,analysis_task='version_investigation_summary',input_sha256=digest(facts),input_record_count=1,
         operation_summaries=[dict(operation_id=stable_id('operation',('app','case','op')),
-            frame_results=[{key:frame.get(key) for key in fields} for frame in analysis['frame_comparisons']],
+            frame_results=version_frame_results(analysis['frame_comparisons']),
             auxiliary_statistics=analysis['retained_statistics'],execution_coverage=analysis['comparison_coverage'])])
     (directory/'request.json').write_text(json.dumps(request),encoding='utf8')
     return run,saved,directory
+
+
+def test_cleanup_preserves_frozen_version_retry_inputs(tmp_path):
+    from perfsage.result_retention import clean_completed_run
+    from perfsage.vnext.summary_publication import version_summary_retry_input
+    run,_,packet=_version_retry_fixture(tmp_path)
+    summaries=packet.parent
+    work=summaries/'version-input.jsonl'
+    work.write_bytes(b'duplicate')
+    guest=run/'platforms'/'guest'/'operation-summaries';guest.mkdir(parents=True)
+    (guest/'input-op.jsonl').write_bytes(b'intermediate')
+    proof=version_summary_retry_input(run)
+    assert proof is not None
+
+    receipt=clean_completed_run(run,'completed')
+    assert set(receipt['removed'])=={'operation-summaries/version-input.jsonl',
+                                    'platforms/guest/operation-summaries'}
+    assert not work.exists() and not guest.exists()
+    assert version_summary_retry_input(run)==proof
 
 
 @pytest.mark.parametrize('damage',['none','low','complete','frame','facts','run','missing_receipt','stats'])
@@ -329,6 +348,7 @@ def test_terminal_summary_receipt_requires_final_report_publication(tmp_path,mon
 
 @pytest.mark.parametrize('sealed',[False,True])
 def test_resume_only_reuses_summary_after_final_publication(tmp_path,monkeypatch,sealed):
+    from perfsage.result_retention import clean_completed_run
     from perfsage.vnext import engine,native_checkpoints,native_execution
     run=tmp_path/'run';run.mkdir()
     manifest=dict(run_id='run',sources=[],config={})
@@ -338,6 +358,11 @@ def test_resume_only_reuses_summary_after_final_publication(tmp_path,monkeypatch
     (run/'report.html').write_text('previous successful native snapshot',encoding='utf8')
     (run/'summary-progress.json').write_text(json.dumps(dict(run_id='run',stage='summary_finalization',
         summary_complete=True,terminal_published=sealed)),encoding='utf8')
+    frames=run/'completed-frames';frames.mkdir()
+    (frames/'unit.sqlite').write_bytes(b'frame work')
+    if sealed:
+        clean_completed_run(run,'completed')
+        assert not frames.exists()
     monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'frozen')
     monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:True)
     monkeypatch.setattr('perfsage.vnext.tasks.task_execution_directory',lambda *a:run)

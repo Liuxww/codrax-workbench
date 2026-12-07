@@ -16,6 +16,9 @@ WORK_DIRECTORIES=('c','stage-cache','trace_cache','trace-parse-cache','trace-dow
                   'compact-indices','official-traces','native-facts','native-tool-checkpoints','tmp','temp')
 WORK_FILES=('fact-query-cache.sqlite','analysis-cache.sqlite','codrax-cache.sqlite',
             'io-conversion-cache.sqlite','startup-checkpoints.json')
+COMPLETED_FRAME_WORK=('completed-frames','completed-frames.sqlite',
+                      'completed-frames.sqlite-wal','completed-frames.sqlite-shm',
+                      'completed-frames.sqlite-journal')
 
 
 class ProtectedPaths:
@@ -86,6 +89,29 @@ def _confirmed_completed(root):
     return True
 
 
+def completed_result_available(root):
+    """A published result may still have an uncommitted continuation."""
+    pending=root/'native-continuation-pending.json'
+    return (not (pending.exists() or pending.is_symlink())
+            and report_path(root).is_file()
+            and any((root/name).is_file() for name in ('analysis.json','result.json')))
+
+
+def _operation_summary_targets(root):
+    platforms=root/'platforms'
+    directories=(root,platforms/'harmony',platforms/'guest') if platforms.is_dir() else (root,)
+    for directory in directories:
+        summaries=directory/'operation-summaries'
+        if not summaries.is_dir() or summaries.resolve()!=summaries.absolute():continue
+        children=list(summaries.iterdir())
+        # Version-only retries read frozen request/evidence packets in both
+        # layouts. Normal operation resumes rebuild their input from analysis.
+        work=[child for child in children if not os.path.normcase(child.name).startswith(
+            ('version-investigation-','version-retry-'))]
+        if len(work)==len(children):yield summaries
+        else:yield from work
+
+
 def working_targets(root):
     """Recognized regenerable names only; conclusions and identity are not targets."""
     root=Path(root)
@@ -94,6 +120,9 @@ def working_targets(root):
     targets.extend(path for pattern in ('*.part','*.tmp') for path in root.glob(pattern) if not path.is_dir())
     for name in (name for name in WORK_FILES if name.endswith('.sqlite')):
         targets.extend(root/(name+suffix) for suffix in ('-wal','-shm','-journal','.artifacts','.leases'))
+    if (root/'analysis.json').is_file():
+        if not (root/'case-receipts.json').is_file():targets.extend(root/name for name in COMPLETED_FRAME_WORK)
+        targets.extend(_operation_summary_targets(root))
     return list(dict.fromkeys(targets))
 
 
@@ -110,6 +139,11 @@ def existing_working_targets(root):
     names.extend(name+suffix for name in WORK_FILES if name.endswith('.sqlite')
                  for suffix in ('-wal','-shm','-journal','.artifacts','.leases') if os.path.normcase(name+suffix) in entries)
     targets=[root/name for name in dict.fromkeys(names)]
+    analysis=entries.get(os.path.normcase('analysis.json'))
+    if analysis is not None and analysis.is_file():
+        if os.path.normcase('case-receipts.json') not in entries:
+            targets.extend(root/name for name in COMPLETED_FRAME_WORK if os.path.normcase(name) in entries)
+        targets.extend(_operation_summary_targets(root))
     from .runtime_storage import artifact_directory
     copies=artifact_directory(root,'case-inputs')
     if copies!=root/'case-inputs' and (copies.exists() or copies.is_symlink()):targets.append(copies)
@@ -140,10 +174,7 @@ def _clean_completed_run(run, status, *, protected_paths=()):
     if root.resolve()!=root or root.is_symlink():return None
     if str(status).lower() not in ('succeeded','completed','pass'):return None
     if not _confirmed_completed(root):return None
-    if (root/'native-continuation-pending.json').exists():return None
-    if not report_path(root).is_file() or not any(
-            (root/name).is_file() for name in ('analysis.json','result.json')):
-        return None
+    if not completed_result_available(root):return None
     protected=protected_index(protected_paths)
     additional=[]
     saved=None;value={}
@@ -163,7 +194,10 @@ def _clean_completed_run(run, status, *, protected_paths=()):
                              for source in value.get('sources',[]) if isinstance(source,dict) and source.get('path'))
         except (OSError,ValueError,TypeError,AttributeError):return None
     extra=protected_index(additional)
-    targets=[target for target in existing_working_targets(root) if not protected.blocks(target) and not extra.blocks(target)]
+    targets=[]
+    for target in existing_working_targets(root):
+        scope=target.parent if target.parent.name=='operation-summaries' else target
+        if not protected.blocks(scope) and not extra.blocks(scope):targets.append(target)
     facts=root/'native-facts'
     if facts in targets and saved is not None:
         targets.remove(facts)

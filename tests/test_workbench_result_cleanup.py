@@ -67,6 +67,18 @@ def test_shared_cache_only_planned_after_every_consumer_completes(store):
     assert shared_cache_plan(store,completed_run_plans(store)[0]) is None
 
 
+def test_pending_continuation_blocks_owned_and_shared_cleanup(store):
+    from perfsage.workbench.result_cleanup import cleanup_completed
+    run,cache=legacy(store)
+    frames=run/'completed-frames';frames.mkdir()
+    plan=completed_run_plans(store)[0]
+    (run/'native-continuation-pending.json').write_text('{}')
+    assert completed_run_plans(store)==[]
+    assert shared_cache_plan(store,plan) is None
+    cleanup_completed(store)
+    assert frames.is_dir() and cache.is_dir()
+
+
 @pytest.mark.parametrize('state',['partial','running','failed','cancelled','imported'])
 def test_catalogued_incomplete_consumer_blocks_shared_plan(store,state):
     run,cache=legacy(store)

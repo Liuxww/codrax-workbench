@@ -5,8 +5,8 @@ import logging
 from pathlib import Path
 import sqlite3
 
-from ..output_branding import report_path
-from ..result_retention import WORK_FILES,existing_working_targets,_confirmed_completed,protected_index
+from ..result_retention import (WORK_FILES,completed_result_available,existing_working_targets,
+                               _confirmed_completed,protected_index)
 from .deletion_safety import safe_target
 from .processes import process_alive
 from .worker import execution_workspace
@@ -81,7 +81,7 @@ def completed_run_plans(store,job_id=None,*,protected_snapshot=None):
                 if run.parent not in shared:shared[run.parent]=_shared_targets(run.parent,protected)
                 if not shared[run.parent]:continue
             safe_target(run,store.root if store.root in run.parents else expected.parent)
-            if not _confirmed_completed(run) or not report_path(run).is_file() or not any((run/name).is_file() for name in ('analysis.json','result.json')):continue
+            if not _confirmed_completed(run) or not completed_result_available(run):continue
             targets=[path for path in present if not protected.blocks(path)]
         except (OSError,ValueError,sqlite3.Error,WorkbenchError):
             logging.getLogger(__name__).warning('stage=result_retention status=ownership_unconfirmed job=%s',job['id'])
@@ -122,7 +122,7 @@ def shared_cache_plan(store,plan):
                     if str(status).lower() not in ('completed','succeeded','pass'):return None
                     sibling=directory/run_id
                     safe_target(sibling,store.root)
-                    if not report_path(sibling).is_file() or not any((sibling/name).is_file() for name in ('analysis.json','result.json')):return None
+                    if not completed_result_available(sibling):return None
                     source=sibling/'import.json'
                     if not source.is_file():return None
                     manifest=json.loads(source.read_text(encoding='utf-8'))

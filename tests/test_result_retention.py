@@ -43,6 +43,23 @@ def test_completed_cleanup_releases_only_this_runs_external_copies(tmp_path):
     assert not copies.exists() and (other/'two.sys').is_file() and (run/'report.html').is_file()
 
 
+@pytest.mark.parametrize('capture',[False,True])
+def test_published_run_releases_frame_work_unless_owned_by_case_delivery(tmp_path,capture):
+    run=tmp_path/'run';published(run)
+    (run/'analysis.json').write_text('{}')
+    frames=run/'completed-frames';frames.mkdir()
+    (frames/'unit.sqlite').write_bytes(b'frames')
+    legacy=run/'completed-frames.sqlite-wal';legacy.write_bytes(b'wal')
+    names=['import.json','native-unit-order.json','native-frame-marker-history.json']
+    if capture:names.append('case-receipts.json')
+    for name in names:
+        (run/name).write_text('{"receipts":[]}')
+
+    assert clean_completed_run(run,'completed')['removed_bytes']==(0 if capture else 9)
+    assert frames.exists() is capture and legacy.exists() is capture
+    assert all((run/name).is_file() for name in names)
+
+
 @pytest.mark.parametrize('status',['failed','cancelled','partial','running'])
 def test_incomplete_tasks_preserve_recovery_data(tmp_path,status):
     run=tmp_path/'run';published(run)

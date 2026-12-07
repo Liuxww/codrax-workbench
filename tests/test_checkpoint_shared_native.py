@@ -30,7 +30,7 @@ def _long_dependency_request(tmp_path):
     return request
 
 
-def test_continuation_uses_retained_facts_after_other_source_cleanup(tmp_path):
+def test_continuation_reopens_original_trace_after_completed_run_cleanup(tmp_path):
     request=_long_dependency_request(tmp_path)
     root=tmp_path/'run';root.mkdir()
     source=request['manifest']['sources'][0]
@@ -43,9 +43,12 @@ def test_continuation_uses_retained_facts_after_other_source_cleanup(tmp_path):
     assert restored==durable_outcome(original)
     needed=_continue_request(request,restored)
     assert all(asset['format']=='native_facts' for asset in needed['input_assets'])
-    # Independent completed unit's fact copy is not needed for any frontier.
+    raw_request=dict(needed,input_assets=[source])
+    expected=native_unit.execute(raw_request)
+    # Cleanup can also reclaim a different completed unit's fact copy.
     other=dict(source_id='done',side='target',sha256='done')
     done=root/'native-facts/done';done.mkdir();(done/'facts.psfacts').write_bytes(b'completed facts'*100)
+    frames=root/'completed-frames';frames.mkdir();(frames/'frame.sqlite').write_bytes(b'completed frame work')
     order=dict(schema='native-analysis-unit-order/1',receipts=[ref,dict(schema='native-analysis-unit-reference/1',
         source_identities=[other],continuation_observation_ids=[])])
     (root/'native-unit-order.json').write_text(json.dumps(order))
@@ -54,10 +57,9 @@ def test_continuation_uses_retained_facts_after_other_source_cleanup(tmp_path):
     (root/'report.html').write_text('published')
     result_bytes=(root/'analysis.json').read_bytes()
     receipt=clean_completed_run(root,'completed')
-    assert receipt['removed_bytes']==len(b'completed facts'*100) and not done.exists()
-    assert all(Path(asset['path']).is_file() for asset in needed['input_assets'])
-    expected=native_unit.execute(_continue_request(request,original))
-    actual=native_unit.execute(needed)
+    assert set(receipt['removed'])=={'completed-frames','native-facts/done','native-facts/'+source['source_id']}
+    assert all(not Path(asset['path']).exists() for asset in needed['input_assets'])
+    actual=native_unit.execute(raw_request)
     from test_checkpoint_subtrees import without_computation_stopwatch
     for key in ('analysis','receipt','continuation'):
         assert without_computation_stopwatch(actual[key])==without_computation_stopwatch(expected[key])
