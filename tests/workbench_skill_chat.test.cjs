@@ -76,11 +76,11 @@ test('the composer submits a private Skill version and keeps terminal progress i
   const conversation = {id:'one',title:'查询',selectedJob:'job-one',attachments:[],history:[]};
   const activityNode = node('div');
   const chosen = {id:'skill-one',version:2,name:'调度等待',body:'选择 Runnable 最大的帧'};
-  $('assistant-skills').chosen=chosen;
+  $('assistant-skills').activeSkill=chosen;
   const noop=()=>{};
   const context = {
     state,assistantConversations:[conversation],$,node,TextDecoder,TextEncoder,AbortController,ReadableStream,
-    resetSkillChoice:()=>{$('assistant-skills').chosen=null;},openAssistant:noop,assistantMessage:()=>node('div'),
+    setActiveSkill:()=>{$('assistant-skills').activeSkill=null;},openAssistant:noop,assistantMessage:()=>node('div'),
     uploadAssistantAttachments:async()=>{},updateAssistantComposer:noop,saveAssistantConversation:noop,
     assistantActivity:()=>({element:activityNode,update:noop,finish:noop}),persistConversation:async()=>{},guarded:fn=>fn(),
     request:async(url,options)=>{
@@ -97,7 +97,7 @@ test('the composer submits a private Skill version and keeps terminal progress i
   const start=source.indexOf('async function sendInquiry(');
   vm.runInContext(source.slice(start,source.indexOf("$('assistant-close').addEventListener",start)),context);
   await context.sendInquiry('按这个方法查');
-  assert.equal($('assistant-skills').chosen,null);
+  assert.equal($('assistant-skills').activeSkill,null);
   const details=activityNode.children[0];
   assert.equal(details.tag,'details');
   assert.match(details.children[0].textContent,/worker-2.*8s.*正在收集证据/);

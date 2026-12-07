@@ -31,6 +31,7 @@
           <button data-tab="jobs"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 9 1 1 2-2M14 9h3M8 15h3M14 15h3"/></svg>任务管理</button>
           <button data-tab="datasets"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V3m-4 4 4-4 4 4M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>数据接入</button>
           <button data-tab="cluster"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="8" y="14" width="8" height="7" rx="2"/><path d="M6 10v2h12v-2M12 12v2"/></svg>集群监控</button>
+          <button data-tab="customize" aria-controls="tab-customize"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 9V5m10 4V5M5 9h14v3a7 7 0 0 1-14 0V9Zm7 10v2"/></svg>插件</button>
         </nav>
         <a class="sidebar-help" href="/help/user-guide" target="_blank" rel="noopener">使用手册 ↗</a>
         <div class="sidebar-heading">最近会话</div><input id="conversation-search" type="search" maxlength="128" aria-label="搜索会话" placeholder="搜索会话…"><label class="conversation-archive-toggle"><input id="conversation-archived" type="checkbox">查看已归档</label><div id="assistant-conversations" aria-label="会话列表"></div>
@@ -40,6 +41,53 @@
       <div class="page-heading"><div><span class="eyebrow">Codrax / 工作台</span><h1 id="page-title">任务管理</h1></div><div class="row"><button id="refresh">刷新</button><button id="new-analysis" class="primary">新建分析</button></div></div>
       <div hidden><select id="project-select"></select><button id="project-open" hidden>建立项目</button><div id="empty-project" hidden></div></div>
       <div id="project-content">
+        <section id="tab-customize" hidden aria-label="插件">
+          <nav class="customize-tabs" aria-label="插件与技能">
+            <button type="button" data-customize="skills" aria-controls="customize-skills">技能</button>
+            <button type="button" data-customize="plugins" aria-controls="customize-plugins">插件</button>
+          </nav>
+          <div class="catalog-toolbar">
+            <h2 id="catalog-title">技能库</h2>
+            <div class="catalog-actions"><label class="sr-only" for="catalog-search">搜索目录</label><input id="catalog-search" type="search" placeholder="搜索技能" maxlength="128"><button id="assistant-skill-add" class="primary" type="button">添加技能</button><button id="workbench-plugin-add" class="primary" type="button" hidden>添加插件</button></div>
+          </div>
+          <div id="customize-skills">
+            <div class="catalog-filters" role="group" aria-label="筛选技能">
+              <button type="button" data-skill-filter="all" aria-pressed="true">全部</button><button type="button" data-skill-filter="system" aria-pressed="false">系统</button><button type="button" data-skill-filter="personal" aria-pressed="false">个人</button>
+            </div>
+            <section class="catalog-group" data-skill-group="system" aria-label="系统技能"><h3>系统技能</h3><ul id="catalog-system-skills" class="catalog-grid"></ul></section>
+            <section class="catalog-group" data-skill-group="personal" aria-label="个人技能"><h3>个人技能</h3><ul id="catalog-personal-skills" class="catalog-grid"></ul><p id="catalog-personal-empty" class="muted" hidden>还没有个人技能。</p></section>
+            <p id="catalog-skill-no-match" class="muted" role="status" hidden>没有匹配的技能。</p>
+          </div>
+          <dialog id="assistant-skills" class="skill-editor catalog-dialog" aria-labelledby="assistant-skill-title">
+            <header class="catalog-dialog-head"><h2 id="assistant-skill-title">新建技能</h2><button id="assistant-skill-close" type="button">关闭</button></header>
+            <p id="assistant-skill-source" hidden>开源方法 · 工作台适配 · <a id="assistant-skill-source-link" target="_blank" rel="noopener noreferrer">查看原版</a></p>
+            <section id="skill-creator-panel" class="chat-skill-generator" aria-label="Skill Creator" hidden>
+              <h2>Skill Creator</h2>
+              <label>用途或修改要求<textarea id="assistant-skill-description" rows="3" maxlength="4096" placeholder="描述想复用的方法，或说明现有技能要怎么改。"></textarea></label>
+              <p id="assistant-skill-question" role="status" hidden></p>
+              <button id="assistant-skill-generate" type="button">起草技能</button>
+            </section>
+            <label>名称<input id="assistant-skill-name" maxlength="80"></label>
+            <label>技能正文<textarea id="assistant-skill-body" rows="12" maxlength="4096"></textarea></label>
+            <p id="assistant-skill-notice" role="status"></p>
+            <div class="row"><button id="assistant-skill-save" class="primary" type="button">添加到我的技能</button><button id="assistant-skill-use" type="button" hidden>在对话中启用</button><button id="assistant-skill-delete" type="button" hidden>删除</button></div>
+          </dialog>
+          <section id="customize-plugins" hidden aria-label="工作台插件">
+            <p id="workbench-plugin-status" role="status"></p>
+            <ul id="workbench-plugin-list" class="catalog-grid"></ul>
+          </section>
+          <dialog id="workbench-plugin-detail" class="catalog-dialog" aria-labelledby="workbench-plugin-name">
+            <header class="catalog-dialog-head"><h2 id="workbench-plugin-name"></h2><form method="dialog"><button>关闭</button></form></header>
+            <p id="workbench-plugin-description"></p><p id="workbench-plugin-detail-status" class="muted"></p>
+            <p id="workbench-plugin-detail-error" class="catalog-error" role="status"></p>
+            <button id="workbench-plugin-toggle" type="button">启用</button>
+          </dialog>
+          <dialog id="workbench-plugin-picker" class="catalog-dialog" aria-labelledby="workbench-plugin-picker-title">
+            <header class="catalog-dialog-head"><h2 id="workbench-plugin-picker-title">添加插件</h2><form method="dialog"><button>关闭</button></form></header>
+            <p id="workbench-plugin-picker-status" role="status"></p>
+            <ul id="workbench-plugin-picker-list" class="catalog-grid"></ul>
+          </dialog>
+        </section>
 
         <section id="tab-cluster" hidden aria-label="集群监控">
           <h2>整体分析效率</h2><p id="cluster-performance-status" role="status">正在读取实测指标…</p><div id="cluster-performance" class="cluster-summary"></div>
@@ -93,12 +141,7 @@
             <div id="assistant-messages" class="assistant-messages" role="log" aria-live="polite"><div class="chat-welcome"><h2>今天需要分析什么？</h2><p>询问已有报告、指定根因或帧深入调查，也可以添加 Trace 开始分析。</p></div></div>
             <div class="chat-composer"><button id="assistant-scroll-latest" class="chat-scroll-latest" type="button" aria-label="跳到最新消息" title="跳到最新消息" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button><div class="assistant-shortcuts"><button type="button" data-assistant="查看正在运行的任务">运行中的任务</button><button type="button" data-assistant="查看 Agent 状态">Agent 状态</button><button type="button" data-assistant="新建分析">新建分析</button></div>
               <div id="assistant-attachments" aria-live="polite"></div>
-              <details id="assistant-skills" class="chat-skills"><summary id="assistant-skill-title">我的 Skill</summary>
-                <label>本轮分析方法<select id="assistant-skill-select"><option value="">仅使用本轮提示词</option></select></label>
-                <label>Skill 名称<input id="assistant-skill-name" maxlength="80"></label>
-                <label>分析要求<textarea id="assistant-skill-body" rows="3" maxlength="4096" placeholder="例如：在当前报告的目标侧，选主线程 Runnable 时长最大的帧，调查该等待区间。"></textarea></label>
-                <div class="row"><button id="assistant-skill-save" type="button">保存并选用</button><button id="assistant-skill-delete" type="button" disabled>删除此 Skill</button></div>
-              </details>
+              <button id="assistant-active-skill" class="chat-active-skill" type="button" hidden></button>
               <div id="assistant-job-choices" class="chat-job-choices" role="group" aria-label="选择要重新分析的任务" hidden></div>
               <form id="assistant-form"><label class="sr-only" for="assistant-input">发送消息</label><textarea id="assistant-input" rows="1" maxlength="4096" placeholder="描述问题，或添加 Trace 开始分析" required></textarea><div class="chat-composer-actions"><button id="assistant-attach" type="button" aria-label="添加附件" title="添加附件"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 15 7-7a3 3 0 0 0-4-4L5 11a5 5 0 0 0 7 7l7-7"/></svg></button><input id="assistant-files" type="file" multiple accept=".sys,.ftrace,.systrace,.trace,.perfetto-trace,.zip,.xlsx" hidden aria-label="添加分析附件"><span>Enter 发送 · Shift+Enter 换行</span><button type="submit" aria-label="发送消息" title="发送消息"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></div></form>
               <p class="assistant-help" id="assistant-help">原始 Trace 不发送给对话模型 · 提交分析前需确认</p>

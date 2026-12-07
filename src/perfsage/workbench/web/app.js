@@ -304,8 +304,10 @@ Object.assign(errors,{input_missing:'原始输入文件已缺失，请重新接�
 let noticeTimer;
 function notice(message = '') {
   clearTimeout(noticeTimer);
-  $('notice').textContent = message;
-  if(message) noticeTimer = setTimeout(() => {$('notice').textContent = '';},6000);
+  const skillDialogOpen=$('assistant-skills').open;
+  $('notice').textContent=skillDialogOpen?'':message;
+  $('assistant-skill-notice').textContent=skillDialogOpen?message:'';
+  if(message && !skillDialogOpen) noticeTimer=setTimeout(() => {$('notice').textContent='';},6000);
 }
 $('notice').addEventListener('click',() => notice());
 Object.assign(errors,{archive_busy:'已有归档或加载正在进行，请完成后重试。',archive_unavailable:'归档目录不可用，请检查远端挂载和服务账号权限。',history_results_archived:'引用的历史结果已归档，请先加载结果再提交分析。'});
@@ -442,8 +444,9 @@ function signedOut() {
   state.assistantJobScope = null;
   $('assistant-panel').hidden = true; $('assistant-toggle').setAttribute('aria-expanded','false');
   $('assistant-messages').replaceChildren(); $('assistant-input').value = ''; state.assistantHistory=[];
-  resetSkillChoice();$('assistant-skills').open=false;
-  options($('assistant-skill-select'),[{id:'',name:'仅使用本轮提示词'}],item=>item.name);
+  resetSkillChoice();setActiveSkill();
+  $('catalog-personal-skills').replaceChildren();
+  $('catalog-search').value='';
   assistantConversations.length=0;state.assistantAttachments=[];state.assistantJobNodes=[];state.assistantConversation=null;$('assistant-attachments').replaceChildren();$('assistant-conversations').replaceChildren();
   state.user = null; state.csrf = ''; state.project = null; state.generation += 1;
   state.pending = null; state.reruns.clear(); state.selectedJob = null;closeJobDetail();
@@ -462,9 +465,9 @@ function tab(name,userInitiated=false) {
   state.activeTab=name;
   $('workspace').dataset.page=name;
   for (const item of document.querySelectorAll('[data-tab]')) item.setAttribute('aria-selected', String(item.dataset.tab === name));
-    $('page-title').textContent = {jobs:'任务管理',datasets:'数据接入',analysis:'新建分析',codrax:'Agent监控',cluster:'集群监控',assistant:'Codrax'}[name];
-  $('new-analysis').hidden = name === 'analysis' || name === 'assistant';
-    for (const item of ['datasets','analysis','jobs','cluster','assistant']) $('tab-' + item).hidden = item !== name;
+    $('page-title').textContent = {jobs:'任务管理',datasets:'数据接入',analysis:'新建分析',codrax:'Agent监控',cluster:'集群监控',assistant:'workbench 对话',customize:'插件'}[name];
+  $('new-analysis').hidden = ['analysis','assistant','customize'].includes(name);
+    for (const item of ['datasets','analysis','jobs','cluster','assistant','customize']) $('tab-' + item).hidden = item !== name;
   if(name==='cluster') {loadClusterNodes();loadClusterPerformance();loadCodraxSlots();}
 }
 function merge(old, incoming) {const seen = new Set(); return [...incoming,...old].filter(x => {if(seen.has(x.id)) return false; seen.add(x.id); return true;}).sort((a,b) => b.created-a.created || b.id.localeCompare(a.id));}
@@ -1682,11 +1685,7 @@ async function sendAssistant(message, shortcut) {
 $('assistant-toggle').addEventListener('click',() => openAssistant(true));
 async function sendInquiry(message, frameContext=null) {
   const provider='langchain';
-  if($('assistant-skills').open && ($('assistant-skill-name').value.trim()!==($('assistant-skills').chosen?.name || '') ||
-     $('assistant-skill-body').value.trim()!==($('assistant-skills').chosen?.body || ''))) {
-    notice('分析方法有未保存的修改，请先保存或重新选择。');$('assistant-input').value=message;return;
-  }
-  const chosen=$('assistant-skills').chosen;
+  const chosen=$('assistant-skills').activeSkill;
   if(!state.assistantConversation) {
     const selectedJob=state.selectedJob;newAssistantConversation(provider);
     const created=assistantConversations.find(item=>item.id===state.assistantConversation);
@@ -1698,7 +1697,7 @@ async function sendInquiry(message, frameContext=null) {
     delete conversation.jobChoices;
     renderAssistantJobChoices(conversation);
   }
-  if(chosen) {resetSkillChoice();$('assistant-skills').open=false;}
+  if(chosen) setActiveSkill();
   const attachments=[...(state.assistantAttachments || conversation.attachments || [])];
   conversation.provider=provider;
   const generation=state.generation;
@@ -1818,27 +1817,281 @@ async function sendInquiry(message, frameContext=null) {
 $('assistant-close').addEventListener('click',() => openAssistant(false));
 function resetSkillChoice(skill=null) {
   $('assistant-skills').chosen=skill;
-  $('assistant-skill-select').value=skill?.id || '';
-  $('assistant-skill-title').textContent=skill?`我的 Skill · ${skill.name} · v${skill.version}`:'我的 Skill';
+  $('assistant-skill-title').textContent=skill?`${skill.name} · v${skill.version}`:'新建技能';
   $('assistant-skill-name').value=skill?.name || '';
   $('assistant-skill-body').value=skill?.body || '';
-  $('assistant-skill-delete').disabled=!skill;
+  $('assistant-skill-save').textContent=skill?'保存修改':'添加到我的技能';
+  $('assistant-skill-delete').hidden=!skill;
+  $('assistant-skill-use').hidden=!skill;
+}
+function openSkillEditor({skill=null,draft=null,creator=false,source=null}={}) {
+  resetSkillChoice(skill);
+  const dialog=$('assistant-skills'),link=$('assistant-skill-source-link');
+  $('assistant-skill-source').hidden=!source;
+  if(source) {link.href=source.url;link.textContent=source.label;}
+  $('skill-creator-panel').hidden=!creator;
+  $('assistant-skill-description').value='';
+  $('assistant-skill-question').hidden=true;
+  $('assistant-skill-notice').textContent='';
+  if(draft) {
+    $('assistant-skill-title').textContent=draft.name;
+    $('assistant-skill-name').value=draft.name;
+    $('assistant-skill-body').value=draft.body;
+  }
+  if(!dialog.open) dialog.showModal();
+  $(creator?'assistant-skill-description':'assistant-skill-name').focus();
+}
+function setActiveSkill(skill=null) {
+  $('assistant-skills').activeSkill=skill;
+  const control=$('assistant-active-skill');
+  control.hidden=!skill;
+  control.textContent=skill?`本轮技能：${skill.name} · 移除`:'';
 }
 async function loadPersonalSkills() {
   const generation=state.generation,list=await request('/skills');
   if(generation!==state.generation) return;
-  const select=$('assistant-skill-select');
-  const picked=select.value;
-  options(select,[{id:'',name:'仅使用本轮提示词'},...list.items],s=>s.id?`${s.name} · v${s.version}`:s.name);
-  if(list.items.some(s=>s.id===picked)) select.value=picked;
-  else if(picked) resetSkillChoice();
+  $('catalog-personal-skills').replaceChildren(...list.items.map(item=>{
+    const open=async enable=>{
+      const skill=await request('/skills/'+encodeURIComponent(item.id));
+      if(generation!==state.generation || state.activeTab!=='customize' || customizeSection!=='skills') return;
+      if(enable) enableSkillForTurn(skill);
+      else openSkillEditor({skill,creator:true});
+    };
+    return catalogCard(item.name,`个人技能 · v${item.version}`,'◇','personal','已添加',()=>open(false),
+      {label:'启用',action:()=>open(true)});
+  }));
+  filterCatalog();
 }
-$('assistant-skills').addEventListener('toggle',()=>{if($('assistant-skills').open) guarded(loadPersonalSkills);});
-$('assistant-skill-select').addEventListener('change',()=>guarded(async()=>{
-  const generation=state.generation,id=$('assistant-skill-select').value;
-  if(!id) {resetSkillChoice();return;}
-  const skill=await request('/skills/'+encodeURIComponent(id));
-  if(generation===state.generation && $('assistant-skill-select').value===id) resetSkillChoice(skill);
+let customizeSection='skills';
+let skillFilter='all';
+let pluginsLoaded=false;
+let catalogPlugins={enabled:false,items:[]};
+function catalogCard(name,description,icon,tone,status,action,secondary=null) {
+  const entry=node('li'),control=button('',action),label=node('span'),mark=node('span',icon);
+  entry.className='catalog-entry';
+  control.className='catalog-card';label.className='catalog-card-label';mark.className=`catalog-icon catalog-icon-${tone}`;
+  mark.setAttribute('aria-hidden','true');
+  label.append(node('strong',name),node('small',description));
+  const badge=node('span',status);badge.className='catalog-badge';
+  control.append(mark,label,badge);entry.append(control);
+  if(secondary) {
+    const cta=button(secondary.label,secondary.action);
+    cta.className='catalog-cta';cta.setAttribute('aria-label',`${secondary.label} ${name}`);entry.append(cta);
+  }
+  entry.dataset.search=`${name} ${description} ${status}`.toLocaleLowerCase();
+  return entry;
+}
+function filterCatalog() {
+  const query=$('catalog-search').value.trim().toLocaleLowerCase();
+  if(customizeSection==='plugins') {
+    const items=[...$('workbench-plugin-list').children];
+    for(const entry of items) entry.hidden=!entry.dataset.search.includes(query);
+    if(pluginsLoaded) $('workbench-plugin-status').textContent=items.some(item=>!item.hidden)?'':
+      (items.length?'没有匹配的插件。':'当前工作台未配置插件。');
+    return;
+  }
+  let hasResults=false;
+  for(const group of document.querySelectorAll('[data-skill-group]')) {
+    const kind=group.dataset.skillGroup,items=[...$(`catalog-${kind}-skills`).children];
+    for(const entry of items) entry.hidden=!entry.dataset.search.includes(query);
+    const hasItems=items.some(item=>!item.hidden),selected=skillFilter==='all' || skillFilter===kind;
+    group.hidden=!selected || (Boolean(query) && !hasItems);
+    hasResults ||= selected && hasItems;
+  }
+  $('catalog-personal-empty').hidden=Boolean($('catalog-personal-skills').children.length);
+  $('catalog-skill-no-match').hidden=!query || hasResults;
+}
+async function openCustomizeSection(section) {
+  const search=$('catalog-search');
+  if(customizeSection!==section) search.value='';
+  customizeSection=section;
+  const skills=section==='skills';
+  for(const item of document.querySelectorAll('[data-customize]')) item.setAttribute('aria-selected',String(item.dataset.customize===section));
+  $('catalog-title').textContent=skills?'技能库':'工作台插件';
+  search.placeholder=skills?'搜索技能':'搜索插件';
+  $('assistant-skill-add').hidden=!skills;
+  $('workbench-plugin-add').hidden=skills;
+  $('customize-skills').hidden=!skills;
+  $('customize-plugins').hidden=skills;
+  if(skills) {filterCatalog();return loadPersonalSkills();}
+  const generation=state.generation,status=$('workbench-plugin-status'),list=$('workbench-plugin-list');
+  $('workbench-plugin-add').disabled=true;
+  catalogPlugins={enabled:false,items:[]};
+  pluginsLoaded=false;
+  status.textContent='正在读取插件配置…';list.replaceChildren();
+  const result=await request('/agent/plugins');
+  if(generation!==state.generation || customizeSection!=='plugins') return;
+  catalogPlugins=result;
+  $('workbench-plugin-add').disabled=false;
+  for(const plugin of result.items) {
+    const description=plugin.name==='filesystem'?'访问工作台配置允许的目录。':
+      plugin.name==='harmony_perf'?'在授权的鸿蒙 Trace 中补查事件、调用树和性能指标。':'为工作台对话提供已配置的 MCP 工具。';
+    const badge=!result.enabled?'部署未启用':plugin.enabled?'已启用':'可启用';
+    const open=()=>{
+      $('workbench-plugin-name').textContent=plugin.display_name;
+      $('workbench-plugin-description').textContent=description;
+      $('workbench-plugin-detail-status').textContent=badge;
+      $('workbench-plugin-detail-error').textContent='';
+      const toggle=$('workbench-plugin-toggle');toggle.hidden=!result.enabled;
+      toggle.textContent=plugin.enabled?'停用':'启用';
+      toggle.dataset.name=plugin.name;toggle.dataset.enabled=String(!plugin.enabled);
+      $('workbench-plugin-detail').showModal();
+    };
+    const entry=catalogCard(plugin.display_name,description,'⎔','plugin',badge,open,
+      result.enabled?{label:plugin.enabled?'管理':'启用',action:open}:null);
+    entry.dataset.search+=` ${plugin.name.toLocaleLowerCase()}`;
+    list.append(entry);
+  }
+  pluginsLoaded=true;filterCatalog();
+}
+async function setWorkbenchPlugin(name,enabled) {
+  const generation=state.generation;
+  await request('/agent/plugins/'+encodeURIComponent(name),{method:'PUT',body:{enabled}});
+  if(generation!==state.generation) return;
+  $('workbench-plugin-detail').close();$('workbench-plugin-picker').close();
+  if(customizeSection==='plugins') await openCustomizeSection('plugins');
+}
+$('workbench-plugin-toggle').addEventListener('click',async()=>{
+  const control=$('workbench-plugin-toggle');
+  control.disabled=true;
+  try {await setWorkbenchPlugin(control.dataset.name,control.dataset.enabled==='true');}
+  catch(error) {$('workbench-plugin-detail-error').textContent=error.message;}
+  finally {control.disabled=false;}
+});
+$('workbench-plugin-add').addEventListener('click',()=>{
+  const {enabled,items}=catalogPlugins,available=items.filter(item=>!item.enabled);
+  const status=$('workbench-plugin-picker-status');
+  status.textContent=!enabled?'部署尚未启用工作台对话插件。':available.length?'选择要为当前账号启用的插件。':'暂无其他可添加的插件。';
+  $('workbench-plugin-picker-list').replaceChildren(...(enabled?available.map(plugin=>{
+    const entry=node('li');
+    entry.append(button(`添加 ${plugin.display_name}`,async()=>{
+      try {await setWorkbenchPlugin(plugin.name,true);} catch(error) {status.textContent=error.message;}
+    }));
+    return entry;
+  }):[]));
+  $('workbench-plugin-picker').showModal();
+});
+$('catalog-search').addEventListener('input',filterCatalog);
+document.querySelectorAll('[data-skill-filter]').forEach(control=>control.addEventListener('click',()=>{
+  skillFilter=control.dataset.skillFilter;
+  for(const item of document.querySelectorAll('[data-skill-filter]')) item.setAttribute('aria-pressed',String(item===control));
+  filterCatalog();
+}));
+$('assistant-skill-add').addEventListener('click',()=>openSkillEditor({creator:true}));
+$('assistant-skill-close').addEventListener('click',()=>$('assistant-skills').close());
+document.querySelectorAll('[data-customize]').forEach(item=>item.addEventListener('click',()=>guarded(()=>openCustomizeSection(item.dataset.customize))));
+$('assistant-active-skill').addEventListener('click',()=>setActiveSkill());
+function enableSkillForTurn(skill) {
+  if(state.assistantConversation && assistantConversations.find(item=>item.id===state.assistantConversation)?.busy) {
+    notice('请等待当前回复完成。');return;
+  }
+  setActiveSkill(skill);
+  if($('assistant-skills').open) $('assistant-skills').close();
+  openAssistant(true);
+}
+$('assistant-skill-use').addEventListener('click',()=>{
+  const skill=$('assistant-skills').chosen;
+  if(!skill) return;
+  if($('assistant-skill-name').value.trim()!==skill.name || $('assistant-skill-body').value.trim()!==skill.body) {
+    notice('请先保存技能修改。');return;
+  }
+  enableSkillForTurn(skill);
+});
+const skillTemplates={
+  frame:{name:'单帧卡顿调查',body:`适用范围
+用于解释已有任务中的一个卡顿帧，或按用户指定的条件从报告里选择一帧深入调查。先核对任务、版本侧、操作、应用、帧标识和 Trace 来源；存在多个同样符合的对象且选择会改变结论时，先请用户选择。
+
+调查步骤
+1. 从报告取得帧起止在 Trace 时钟中的半开区间、线程与报告引用。区分展示序号、观测 ID 和平台帧 ID。使用报告确认的帧边界与平台帧预算，标明采集缺口和无法关联的端点。
+2. 沿影响该帧完成的链路，量化关键线程的 Running、Runnable、阻塞和未知区间。标注每段起止、持续时间和线程。跨线程区间会重叠，沿关键路径解释对帧完成的影响。
+3. 根据最长且可能影响帧完成的区间选择下一步：Running 查耗时事件及其子过程；Runnable 查唤醒、实际调度和相关 CPU 占用；阻塞查等待对象、持有者或可关联的 IPC 请求和回复。只有因果链能闭合时，才写成已确认原因。
+4. Android 对照可见的 FrameTimeline 或帧事件；鸿蒙使用报告关联的帧边界和实际 HiTrace、调度事件；卓易通分别标注宿主与客体的线程归属，跨侧推断需要时钟和事件对应证据。仅在已授权的帧或窗口内补查。
+
+输出与停止条件
+先交代帧耗时与直接观察到的主要区间，再给出证据引用、已证实的影响和剩余未知。举例：唤醒后 9 ms 才运行，可确认这段调度等待；若缺少同一 CPU 的占用证据，具体竞争者待核验。若有正常帧对照，将目标帧耗时与两帧差值分开写。`},
+  compare:{name:'版本性能对比',body:`适用范围
+用于解读一份已有目标版本和基线版本的对比报告。先记录两个版本、平台、来源、应用及用户关注的操作和指标；报告任一侧缺失时，请用户选定已有对比报告。
+
+调查步骤
+1. 按各侧的执行 ID、操作和 Trace 覆盖确认对应关系。保留可比的重复执行和操作阶段。把整窗观测、可比阶段和已确认配对帧分别核对，并说明样本数、覆盖率与排除原因。
+2. 比较同义阶段和指标，列目标值、基线值、差值及单位。核对启动类型、实际起止点、覆盖与分母。首绘、提交和呈现使用各自端点；目标冷启动与基线热启动的整体差值只作背景，共有可比阶段可单独对照。
+3. 优先复查影响结论的差异。用同阶段的线程状态、调用、等待链或可信配对帧核对。将目标自身最耗时区间与相比基线增加的区间分开。需要补查时只查对应两侧的授权窗口，以相同字段和统计口径记录覆盖。
+4. Android 与鸿蒙分别使用各自有证据的事件语义；卓易通先区分宿主、客体及可见窗口。跨平台匹配须有相同行为端点与明确对应证据。将直接可比、可参考、无法判断逐项标明。
+
+输出与停止条件
+回答哪个阶段或指标有何差异，并提供两侧数值、引用和可比范围。举例：仅首帧呈现在两侧都有采集，就比较该端点；若基线缺采 Binder，只说明该机制的版本差异待核验。保留报告原有统计和根因排序。`},
+  review:{name:'报告结论核验',body:`适用范围
+用于核对已有报告里的指定结论、统计或证据引用。先确定任务、版本侧、应用、报告段落和要核验的原句。无法确定对象时先问清所指结论。
+
+核验步骤
+1. 把原句拆成可验证的事实、比较、推断和因果主张。逐项打开对应引用，核对任务、观测、侧别、帧或窗口及来源，对引用缺失与引用内容不符分别记录。
+2. 对数值核对单位、样本、分母、时间窗、阈值和统计方式。用同一范围内的数值做一致性复算。区分真实零值、缺采、未知及未通过阈值的候选。
+3. 对因果主张核对事件顺序、涉及线程或进程、覆盖关键路径的时间和替代解释。Android、鸿蒙和卓易通均核对对应平台的已采点位；卓易通涉及跨侧归因时，还需两侧的时间对齐与关联证据。
+4. 优先用现有报告与可核验引用。用户允许回溯且当前工具具备能力时，只补查对应引用或窗口，并保留报告原有结果。遇到口径或证据冲突，记录冲突位置及待复核项。
+
+输出与停止条件
+逐条给出原结论、核验状态、证据引用和剩余限制。状态使用有证据支持、部分支持、证据不足或与证据冲突。例如，报告写“锁竞争导致 20 ms”，若现有证据只支持 20 ms 阻塞，则标记耗时有支持、锁机制待核验。`},
+  perfetto:{name:'Perfetto Trace 分析',body:`适用范围
+用于从已有任务的追踪证据解释启动、操作卡顿或指定区间的性能现象。仅使用工作台当前可用、且已授权到该任务的查询能力。先明确任务、来源、平台、应用或线程、起止、时间单位与 Trace 时钟基准。范围不唯一时先澄清。
+
+调查步骤
+1. 从报告、关键事件或帧记录定位现象。启动先核对冷、温、热状态能否确认，以及开始与结束各代表的事件；操作卡顿先找触发动作、异常阶段和呈现端点。部分端点缺采时，只量化已闭合的区间。
+2. 对关键线程分解 Running、Runnable、阻塞及未知耗时，核对区间是否跨层重叠。调度等待查唤醒到上 CPU 的时间；运行热点查事件及子过程；同步 IPC 查请求、对端处理、返回以及与调用方等待的重叠。
+3. Android 按实际采到的 FrameTimeline、调度与 Binder 验证；鸿蒙使用可关联的 HiTrace、帧、调度和 IPC 证据；卓易通分别核对宿主与客体，时钟与事件关联验证通过后再串联两侧。
+4. 按可见证据选择最能区分原因的下一次查询。CPU 繁忙、频率降低或 GPU 事件只在时间关系及关键路径证据匹配时用于归因。工具无法查询的信号，写明所缺点位或范围。
+
+输出与停止条件
+给出一条带起止点、线程和引用的短时间线；分别列出实测耗时、可证实的机制以及待核验部分。举例：若启动进程在窗内等待 18 ms，但只可见 Binder 请求，则保留等待事实，并指出需配对回复和对端执行记录才能量化 Binder 的影响。`},
+  systematicDebugging:{name:'系统化排障',body:`适用范围
+用于已有报告或 Trace 中原因尚不明确、证据互相冲突、或者有多个候选原因的性能异常。先确认预期、实际偏差、任务和要验证的指标。明确样本是单次观测、稳定复现还是偶发。
+
+调查步骤
+1. 用现有报告和授权的追踪片段固定异常窗口，列出已确认事实与未知项。有正常样本时，先核对同平台、同操作、同阶段与同口径，保留能比较的区间。
+2. 从异常完成点沿线程、进程或渲染阶段向上游找最早可测偏离。保留 Android、鸿蒙的实际点位语义；卓易通先分别查宿主与客体，跨侧结论要求时钟和事件关联。
+3. 针对主要候选写出可证伪预期，再选择能区分候选的一次查询。例：若猜测调度等待，预期主要时间处于 Runnable 且唤醒到上 CPU 间隔明显；若猜测同步阻塞，预期有等待区间及可核对的依赖链。根据观测更新候选。
+4. 证据链闭合后量化影响。证据不足时，指出下一条最能区分候选的查询或需补采的点位。若建议修复，只给出用户可采取且有证据指向的改动，并写明复验条件。
+
+输出与停止条件
+给出可复核的异常描述、证据和反证、已确认的影响、仍待验证的候选，以及用同场景和同指标复测的验收标准。`},
+};
+const systemSkillCards=[
+  {name:'Skill Creator',description:'根据用途起草新技能，或改写已有技能。',icon:'✎',tone:'creator',status:'内置',creator:true},
+  {draft:skillTemplates.perfetto,description:'调查启动、卡顿、调度等待和 IPC 的 Trace 证据。',icon:'∿',tone:'trace',status:'开源适配',
+    source:{label:'Google Perfetto 原版',url:'https://perfetto.dev/docs/getting-started/using-ai'}},
+  {draft:skillTemplates.systematicDebugging,description:'通过复现、对照和逐个验证假设定位原因。',icon:'◎',tone:'trace',status:'开源适配',
+    source:{label:'Superpowers 原版',url:'https://github.com/obra/superpowers/tree/main/skills/systematic-debugging'}},
+  {draft:skillTemplates.frame,description:'核对单帧的执行、等调度和阻塞时间。',icon:'▣',tone:'template',status:'模板'},
+  {draft:skillTemplates.compare,description:'在已有对比报告里核对阶段、指标和可信配对帧。',icon:'◫',tone:'template',status:'模板'},
+  {draft:skillTemplates.review,description:'核验报告中的测量口径、证据和结论。',icon:'⊙',tone:'template',status:'模板'},
+];
+$('catalog-system-skills').replaceChildren(...systemSkillCards.map(item=>{
+  const open=()=>openSkillEditor(item);
+  return catalogCard(item.name || item.draft.name,item.description,item.icon,item.tone,item.status,open,
+    {label:item.creator?'创建':'添加',action:open});
+}));
+$('assistant-skill-generate').addEventListener('click',()=>guarded(async()=>{
+  const control=$('assistant-skill-generate'),input=$('assistant-skill-description'),generation=state.generation;
+  const description=input.value.trim();
+  if(!description) {input.focus();notice('请描述希望复用的分析方法。');return;}
+  if(control.disabled) return;
+  const nameField=$('assistant-skill-name'),bodyField=$('assistant-skill-body'),question=$('assistant-skill-question');
+  const name=nameField.value,body=bodyField.value;
+  const chosen=$('assistant-skills').chosen;
+  question.hidden=true;
+  control.disabled=true;control.textContent='正在生成…';
+  try {
+    const draft=await request('/skills/draft',{method:'POST',body:{description,...(name.trim() && body.trim()?{draft:{name,body}}:{})},timeout_ms:120000});
+    if(generation!==state.generation || !$('assistant-skills').open || input.value.trim()!==description || nameField.value!==name || bodyField.value!==body || $('assistant-skills').chosen!==chosen) return;
+    if(draft.question) {
+      question.textContent=draft.question;question.hidden=false;
+      const followup=`${description}\n\n${draft.question}\n回答：`;
+      if(followup.length<input.maxLength) input.value=followup;
+      input.focus();
+    } else {
+      nameField.value=draft.name;bodyField.value=draft.body;
+      nameField.focus();
+    }
+  } finally {control.disabled=false;control.textContent='起草技能';}
 }));
 $('assistant-skill-save').addEventListener('click',()=>guarded(async()=>{
   const control=$('assistant-skill-save'),generation=state.generation,old=$('assistant-skills').chosen;
@@ -1850,14 +2103,20 @@ $('assistant-skill-save').addEventListener('click',()=>guarded(async()=>{
       {method:old?'PUT':'POST',body:old?{...value,version:old.version}:value});
     if(generation!==state.generation) return;
     await loadPersonalSkills();
-    if(generation===state.generation) resetSkillChoice(skill);
+    if(generation===state.generation) {
+      if($('assistant-skills').activeSkill?.id===skill.id) setActiveSkill(skill);
+      resetSkillChoice(skill);
+    }
   } finally {control.disabled=false;}
 }));
 $('assistant-skill-delete').addEventListener('click',()=>guarded(async()=>{
   const generation=state.generation,skill=$('assistant-skills').chosen;
   if(!skill || !window.confirm(`从个人库删除「${skill.name}」？`)) return;
   await request('/skills/'+encodeURIComponent(skill.id),{method:'DELETE',body:{version:skill.version}});
-  if(generation===state.generation) {resetSkillChoice();await loadPersonalSkills();}
+  if(generation===state.generation) {
+    if($('assistant-skills').activeSkill?.id===skill.id) setActiveSkill();
+    $('assistant-skills').close();resetSkillChoice();await loadPersonalSkills();
+  }
 }));
 $('assistant-panel').addEventListener('keydown',event => {if(event.key === 'Escape') openAssistant(false);});
 $('assistant-form').addEventListener('submit',event => {event.preventDefault();if($('assistant-form').dataset.busy || state.assistantMutationBusy) return;const message = $('assistant-input').value.trim();if(message) {$('assistant-input').value = '';sendAssistant(message);}});
@@ -2477,6 +2736,7 @@ async function refreshCurrentPage() {
       case 'datasets': await loadDatasets(); await loadVersionDatasets(); break;
       case 'cluster': await Promise.all([loadClusterNodes(),loadClusterPerformance(),loadCodraxSlots()]); break;
       case 'analysis': await loadDatasets(); break;
+      case 'customize': await openCustomizeSection(customizeSection); break;
     }
   } finally {control.disabled = false;}
 }
@@ -2487,6 +2747,7 @@ function openWorkbenchTab(name) {
   if(name==='jobs') guarded(()=>loadJobs(false,generation,true));
   if(name==='datasets') guarded(()=>readBatch([loadDatasets(false,generation,true),loadVersionDatasets(generation,true)]));
   if(name==='analysis') guarded(()=>loadDatasets(false,generation,true));
+  if(name==='customize') guarded(()=>openCustomizeSection(customizeSection));
 }
 document.querySelectorAll('[data-tab]').forEach(x => x.addEventListener('click',() => openWorkbenchTab(x.dataset.tab)));
 document.querySelectorAll('[data-close]').forEach(x => x.addEventListener('click',() => $(x.dataset.close).close()));

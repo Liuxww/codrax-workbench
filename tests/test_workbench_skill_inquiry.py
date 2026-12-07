@@ -137,6 +137,74 @@ def test_private_skill_crud_and_revision(service):
     assert client.get(path).status_code==404
 
 
+def test_generated_skill_remains_unsaved_until_review(service, monkeypatch):
+    import httpx
+    _,client,headers,_,_=service
+    app=create_app(service[0].state.store.root,hosts=('testserver',),origins=('http://testserver',),
+                   assistant_model=MODEL)
+    browser=TestClient(app,cookies=client.cookies)
+    description='选一帧核对主线程调度等待'
+    draft=dict(name='调度等待核验',body='先定位帧与线程，再核对调度切换和等待时长。')
+    original=httpx.AsyncClient
+    calls=[]
+    def model(request):
+        payload=json.loads(request.content)
+        assert 'Skill Creator' in payload['messages'][0]['content']
+        calls.append(payload['messages'][-1]['content'])
+        result={'question':'只查主线程还是也核对渲染线程？'} if len(calls)==2 else draft
+        return httpx.Response(200,json=dict(choices=[dict(message=dict(content=json.dumps(result)))]))
+    monkeypatch.setattr(httpx,'AsyncClient',lambda **kwargs:original(transport=httpx.MockTransport(model),**kwargs))
+    response=browser.post(API+'/skills/draft',headers=headers,json=dict(description=description))
+    assert response.status_code==200,response.text
+    assert response.json()==draft
+    assert calls==[description]
+    revision='增加线程范围'
+    response=browser.post(API+'/skills/draft',headers=headers,json=dict(description=revision,draft=draft))
+    assert response.json()=={'question':'只查主线程还是也核对渲染线程？'}
+    assert json.loads(calls[-1])==dict(request=revision,draft=draft)
+    assert browser.get(API+'/skills').json()==dict(items=[])
+
+
+def test_plugin_catalogue_and_enablement_are_scoped_to_account(service,monkeypatch):
+    from perfsage.workbench import agent_chat,agent_process
+    existing,client,headers,_,_=service
+    app=create_app(existing.state.store.root,hosts=('testserver',),origins=('http://testserver',),
+        agent_chat=dict(enabled=True,mcp_servers={
+            'harmony_perf':dict(command='node',args=['scripts/perf_mcp_stdio.mjs'],read_only=True),
+            'trace_tools':dict(name='Trace 工具',url='http://internal.test/mcp',
+                               headers_env={'Authorization':'TEST_MCP_TOKEN'},read_only=True),
+        }))
+    url=API+'/agent/plugins'
+    assert TestClient(app).get(url).status_code==401
+    browser=TestClient(app,cookies=client.cookies)
+    result=browser.get(url)
+    assert result.status_code==200,result.text
+    assert result.json()==dict(enabled=True,items=[
+        dict(name='harmony_perf',display_name='Perf MCP（鸿蒙性能分析）',enabled=True),
+        dict(name='trace_tools',display_name='Trace 工具',enabled=True),
+    ])
+    outsider=TestClient(app)
+    outsider.post(API+'/login',headers={'Origin':'http://testserver'},
+                  json=dict(username='outsider',password='synthetic-password-1234')).raise_for_status()
+    assert browser.put(url+'/trace_tools',headers=headers,json=dict(enabled=False)).json()==dict(name='trace_tools',enabled=False)
+    assert browser.get(url).json()['items'][1]['enabled'] is False
+    assert outsider.get(url).json()['items'][1]['enabled'] is True
+    assert browser.put(url+'/missing',headers=headers,json=dict(enabled=True)).status_code==404
+    assert browser.put(url+'/harmony_perf',headers=headers,json=dict(enabled='yes')).status_code==422
+    calls=[]
+    async def reply(config,*args,**kwargs):
+        calls.append(tuple(config['mcp_servers']))
+        yield dict(type='result',result=dict(reply='测试回复'))
+    monkeypatch.setattr(agent_chat,'available',lambda:True)
+    monkeypatch.setattr(agent_process,'reply',reply)
+    for enabled in (False,True):
+        response=browser.post(API+'/agent/chat?stream=false',headers=headers,json=dict(message='测试插件设置',mode='task'))
+        assert response.status_code==200,response.text
+        assert calls[-1]==(('harmony_perf','trace_tools') if enabled else ('harmony_perf',))
+        if not enabled:
+            assert browser.put(url+'/trace_tools',headers=headers,json=dict(enabled=True)).json()==dict(name='trace_tools',enabled=True)
+
+
 def test_terminal_tail_only_publishes_complete_public_lines(tmp_path):
     path=tmp_path/'process.log'
     tail=InquiryLog(path)

@@ -401,6 +401,18 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         value=await body(request,('name','body'),('name','body'))
         return await run_in_threadpool(personal_skills.save,actor['id'],value)
 
+    @app.post(API+'/skills/draft')
+    async def generate_skill_draft(request:Request):
+        from .personal_skills import generate_draft
+        user(request,True)
+        value=await body(request,('description','draft'),('description',))
+        if not assistant_capacity.acquire(blocking=False):
+            raise WorkbenchError('assistant_busy',429,message='对话模型正在处理其他请求，请稍后再生成。')
+        try:
+            return await generate_draft(assistant_model,value['description'],value.get('draft'))
+        finally:
+            assistant_capacity.release()
+
     @app.put(API+'/skills/{skill_id}')
     async def edit_skill(skill_id:str, request:Request):
         actor=user(request,True)
@@ -730,9 +742,46 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         return dict(enabled=agent_config['enabled'], installed=agent_runtime.available(),
                     provider='langchain', modes=['inquiry','task'], inquiry_task_submission=False)
 
+    def disabled_agent_plugins(owner):
+        prefix=f'agent-plugin:{owner}:'
+        with store.db() as db:
+            return {row['key'][len(prefix):] for row in db.execute(
+                'SELECT key FROM settings WHERE key>=? AND key<?',(prefix,prefix[:-1]+';'))}
+
+    @app.get(API+'/agent/plugins')
+    def agent_plugins(request:Request):
+        owner=user(request)['id']
+        disabled=disabled_agent_plugins(owner) if agent_config['mcp_servers'] else set()
+        items=[]
+        for name,server in sorted(agent_config['mcp_servers'].items()):
+            display_name=server.get('name')
+            if display_name is None and any(Path(arg).name=='perf_mcp_stdio.mjs' for arg in server.get('args', ())):
+                display_name='Perf MCP（鸿蒙性能分析）'
+            items.append(dict(name=name,display_name=display_name or name,enabled=agent_config['enabled'] and name not in disabled))
+        return dict(enabled=agent_config['enabled'],items=items)
+
+    @app.put(API+'/agent/plugins/{name}')
+    async def update_agent_plugin(name:str,request:Request):
+        owner=user(request,True)['id']
+        if name not in agent_config['mcp_servers']:
+            raise WorkbenchError('not_found',404)
+        if not agent_config['enabled']:
+            raise WorkbenchError('agent_unavailable',503,message='部署尚未启用工作台对话插件。')
+        value=await body(request,('enabled',),('enabled',))
+        enabled=value['enabled']
+        if type(enabled) is not bool:
+            raise WorkbenchError('invalid_agent_configuration')
+        key=f'agent-plugin:{owner}:{name}'
+        with store.db(write=True) as db:
+            if enabled:
+                db.execute('DELETE FROM settings WHERE key=?',(key,))
+            else:
+                db.execute('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)',(key,'false'))
+        return dict(name=name,enabled=enabled)
+
     @app.post(API+'/agent/chat')
     async def agent_chat_reply(request:Request, stream:bool=True):
-        user(request,True)
+        owner=user(request,True)['id']
         value=getattr(request.state,'agent_value',None)
         if value is None:
             value=await body(request,('message','history','mode','profile_id','selected_job_id','attachment_ids','inquiry_context','skill'),('message',))
@@ -789,6 +838,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if direct is not None:return direct
         if not agent_config['enabled'] or (lock_filters is None and not agent_runtime.available()):
             raise WorkbenchError('agent_unavailable',503,message='深入调查服务尚未启用或未安装；本轮未启动MCP或提交分析任务。')
+        servers=agent_config['mcp_servers']
+        disabled=disabled_agent_plugins(owner) if servers and not lightweight else set()
+        turn_config=dict(agent_config,mcp_servers={name:server for name,server in servers.items() if name not in disabled})
         if not agent_capacity.acquire(blocking=False):
             raise WorkbenchError('agent_busy',429,message='调查并发已满，请稍后重试。')
         from .agent_queries import resources as query_resources
@@ -926,7 +978,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         from .agent_mcp import transport as mcp_transport
         trace_handlers={}
         granted_sources={}
-        if mode=='inquiry' and not lightweight and any(mcp_transport(server)=='stdio' for server in agent_config['mcp_servers'].values()):
+        if mode=='inquiry' and not lightweight and any(mcp_transport(server)=='stdio' for server in turn_config['mcp_servers'].values()):
             from .agent_trace_sources import list_trace_files as trace_files,get_trace_source as trace_source
             async def list_trace_files(dataset_id,after=''):
                 return await run_in_threadpool(trace_files,store,authorize,dataset_id,after)
@@ -1000,13 +1052,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 elif lightweight:
                     # Local report tools have the same authorization/read/citation budgets;
                     # no external tool or task executor can reach this in-process graph.
-                    source=agent_runtime.reply(dict(agent_config,mcp_servers={}),assistant_model,message,history,mode,handlers,check_session,
+                    source=agent_runtime.reply(dict(turn_config,mcp_servers={}),assistant_model,message,history,mode,handlers,check_session,
                         **({'report_only':True,'intent_focus':decision.focus} if decision else {}),
                         **({'mechanism_sample':True} if mechanism else {}),
                         **({'analysis_method':method} if method else {}))
                 else:
                     from .agent_process import reply as isolated_agent_reply
-                    source=isolated_agent_reply(agent_config,assistant_model,message,history,mode,handlers,check_session,
+                    source=isolated_agent_reply(turn_config,assistant_model,message,history,mode,handlers,check_session,
                         trace_paths=[dict(path=item['path'],fingerprint=item['fingerprint']) for item in granted_sources.values()],turn_deadline=turn_deadline,
                         **({'intent_focus':decision.focus} if decision else {}))
                 calls={}

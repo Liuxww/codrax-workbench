@@ -100,6 +100,60 @@ async function main() {
     const dataRows=get('dataset-selection').children.filter(element=>element.tag==='label');
     assert.deepEqual(dataRows.map(element=>element.hidden),[true,false]);
     assert.deepEqual(get('dataset-selection').querySelectorAll('input:checked').map(element=>element.value),['data']);
+    assert.match(formHtml,/<button data-tab="customize" aria-controls="tab-customize"/);
+    assert.match(formHtml,/<section id="tab-customize" hidden/);
+    let pluginEnabled=true;
+    route=async (path,options)=>{
+      if(path==='/agent/plugins/harmony_perf') {
+        assert.equal(options.method,'PUT');pluginEnabled=JSON.parse(options.body).enabled;
+        return {body:{name:'harmony_perf',enabled:pluginEnabled}};
+      }
+      return {body:path==='/agent/plugins'?{enabled:true,items:[{name:'harmony_perf',display_name:'Perf MCP（鸿蒙性能分析）',enabled:pluginEnabled}]}:{items:[]}};
+    };
+    run("tab('customize',true)");
+    assert.equal(get('tab-customize').hidden,false);
+    assert.equal(get('tab-assistant').hidden,true);
+    await run("openCustomizeSection('plugins')");
+    assert.equal(get('customize-skills').hidden,true);
+    assert.equal(get('customize-plugins').hidden,false);
+    assert.match(text(get('workbench-plugin-list')),/Perf MCP（鸿蒙性能分析）.*已启用/);
+    const perfPlugin=get('workbench-plugin-list').children[0];
+    get('catalog-search').value='没有这个插件';get('catalog-search').listeners.input();
+    assert.equal(perfPlugin.hidden,true);
+    assert.match(get('workbench-plugin-status').textContent,/没有匹配/);
+    get('catalog-search').value='harmony_perf';get('catalog-search').listeners.input();
+    assert.equal(perfPlugin.hidden,false);
+    await perfPlugin.children[0].listeners.click();
+    assert.equal(get('workbench-plugin-detail').open,true);
+    assert.equal(get('workbench-plugin-toggle').textContent,'停用');
+    await get('workbench-plugin-toggle').listeners.click();
+    assert.match(text(get('workbench-plugin-list')),/可启用/);
+    get('workbench-plugin-add').listeners.click();
+    assert.equal(get('workbench-plugin-picker').open,true);
+    await get('workbench-plugin-picker-list').children[0].children[0].listeners.click();
+    assert.match(text(get('workbench-plugin-list')),/已启用/);
+    await run("openCustomizeSection('skills')");
+    assert.equal(get('customize-skills').hidden,false);
+    assert.equal(get('customize-plugins').hidden,true);
+    const perfetto=get('catalog-system-skills').children.find(item=>text(item).includes('Perfetto Trace 分析'));
+    await perfetto.children[1].listeners.click();
+    assert.equal(get('assistant-skills').open,true);
+    assert.equal(get('assistant-skills').chosen,null);
+    assert.equal(get('assistant-skill-name').value,'Perfetto Trace 分析');
+    assert.match(get('assistant-skill-body').value,/Android.*Binder.*鸿蒙.*卓易通/);
+    assert.match(get('assistant-skill-source-link').href,/perfetto.dev/);
+    get('assistant-skill-close').listeners.click();
+    for(const card of get('catalog-system-skills').children.filter(item=>!text(item).includes('Skill Creator'))) {
+      await card.children[0].listeners.click();
+      const skill=get('assistant-skill-body').value;
+      for(const section of ['适用范围','输出与停止条件']) assert.ok(skill.includes(section),`${text(card)} missing ${section}`);
+      assert.match(skill,/(调查|核验)步骤/);
+      assert.ok(skill.length<=4096);
+      get('assistant-skill-close').listeners.click();
+    }
+    get('assistant-skill-add').listeners.click();
+    assert.equal(get('skill-creator-panel').hidden,false);
+    assert.equal(get('assistant-skill-name').value,'');
     return;
   }
   await checkJobSearchPolling();
