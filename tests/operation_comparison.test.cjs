@@ -35,7 +35,7 @@ const partial=fixture(rows,false);assert(partial.body.innerHTML.includes('+12'))
 const empty=fixture([]);assert(empty.pager.innerHTML.includes('0 项')&&empty.body.innerHTML.includes('暂无操作记录'));
 console.log('operation comparison pagination, escaping, bounds and unavailable deltas passed');
 
-test('the threshold net stays separate from the execution-adjusted delta and survives a summary revision',()=>{
+test('the threshold fluctuation estimate appears below the delta and the summary keeps its threshold notes',()=>{
  const notes=['<p class="operation-threshold-note">基线有 5 帧贴近时长阈值。</p>',
   '<p class="operation-radar-threshold">基线有 6 帧贴近雷达阈值。</p>'];
  const row={...rows[0],threshold_sensitivity:{near_jank_delta:3,possible_fluctuation_frames:2},
@@ -44,12 +44,13 @@ test('the threshold net stays separate from the execution-adjusted delta and sur
   operation_evidence:{summary_html:'<section><h2>操作总结</h2>'+notes.join('')+'</section>',
    operation_summary:{overview:{text:'已有总结'},items:[]}}};
  const report=fixture([row]);
- assert.match(report.body.innerHTML,/\+4（排除测试用例执行差异 8 帧）/);
- assert.match(report.body.innerHTML,/原始口径：临界丢帧净差 \+3 帧，可能受阈值波动影响 2 帧/);
+ assert.match(report.body.innerHTML,/<td class="diff-positive">\+12<br><span class="muted">（可比执行差值 \+4，排除测试用例执行差异 8 帧）<\/span><br>/);
+ assert.match(report.body.innerHTML,/（可能受阈值波动影响 2 帧）<\/span><\/td>/);
+ assert.doesNotMatch(report.body.innerHTML,/临界丢帧净差/);
  report.open(0);
  for(const note of notes)assert.equal(report.answer.srcdoc.split(note).length,2);
- assert.doesNotMatch(fixture([{...row,threshold_sensitivity:{near_jank_delta:null}}]).body.innerHTML,
-  /临界丢帧净差/);
+ assert.doesNotMatch(fixture([{...row,threshold_sensitivity:{near_jank_delta:3,possible_fluctuation_frames:0}}]).body.innerHTML,
+  /可能受阈值波动影响/);
 });
 
 test('an unselected operation opens statistics from saved counts',()=>{
@@ -520,13 +521,11 @@ assert.equal(baselineStats.restoreMessages[0].side,'baseline');
 assert.equal(baselineStats.restoreMessages[0].observation_id,'saved-frame');
 
 const adjusted=fixture([{...rows[0],target_count:29,baseline_count:5,frame_count_delta:24,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:0,excluded_test_execution_frames:24}}}]);
-assert(adjusted.body.innerHTML.includes('+0（排除测试用例执行差异 24 帧）'));
-assert(adjusted.body.innerHTML.includes('原始丢帧差值：+24'));
-assert(adjusted.body.innerHTML.includes('class="diff-positive"'));
+assert.match(adjusted.body.innerHTML,/<td class="diff-positive">\+24<br><span class="muted">（可比执行差值 \+0，排除测试用例执行差异 24 帧）<\/span><\/td>/);
 const noShared=fixture([{...rows[0],target_count:17,baseline_count:10,frame_count_delta:7,
  operation_statistics:{comparison_coverage:{common_executions:0,raw_frame_count_delta:7,
   comparable_frame_count_delta:0,excluded_test_execution_frames:27}}}]);
-assert(noShared.body.innerHTML.includes('+7（原始差值，无同执行对照）'));
+assert.match(noShared.body.innerHTML,/<td class="diff-positive">\+7<br><span class="muted">（无同执行对照）<\/span><\/td>/);
 assert(!noShared.body.innerHTML.includes('27 帧'));
 const rawOrder=fixture([
  {...rows[0],atom_scene_operation:'raw-first',frame_count_delta:24,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:0,excluded_test_execution_frames:24}}},
@@ -534,7 +533,7 @@ const rawOrder=fixture([
 ]);
 assert(rawOrder.body.innerHTML.indexOf('raw-first')<rawOrder.body.innerHTML.indexOf('raw-second'));
 const rawNegative=fixture([{...rows[0],frame_count_delta:-4,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:1,excluded_test_execution_frames:5}}}]);
-assert(rawNegative.body.innerHTML.includes('+1（排除测试用例执行差异 5 帧）'));
+assert.match(rawNegative.body.innerHTML,/>-4<br><span class="muted">（可比执行差值 \+1，排除测试用例执行差异 5 帧）<\/span><\/td>/);
 assert(rawNegative.body.innerHTML.includes('var(--success-text,#15803d)'));
 
 if(process.argv.includes('--chrome')){

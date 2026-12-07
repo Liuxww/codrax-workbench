@@ -615,25 +615,24 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const coverage=row.agent_analysis?.comparison_coverage??row.operation_statistics?.comparison_coverage;
         const noSharedExecution=hasBaseline&&coverage?.common_executions===0&&Number.isInteger(coverage.raw_frame_count_delta);
         const adjusted=hasBaseline&&!noSharedExecution&&Number.isInteger(coverage?.comparable_frame_count_delta)&&Number.isInteger(coverage?.excluded_test_execution_frames)&&coverage.excluded_test_execution_frames>0;
-        const delta=adjusted?coverage.comparable_frame_count_delta:noSharedExecution?coverage.raw_frame_count_delta:row.frame_count_delta;
-        const deltaLabel=delta==null?'—':delta>0||(adjusted&&delta===0)?'+'+delta:String(delta);
-        const label=adjusted?`${deltaLabel}（排除测试用例执行差异 ${coverage.excluded_test_execution_frames} 帧）`:
-          noSharedExecution?`${deltaLabel}（原始差值，无同执行对照）`:deltaLabel;
-        const threshold=row.threshold_sensitivity??row.radar_threshold_sensitivity;
-        const nearDelta=threshold?.near_jank_delta;
-        const fluctuation=threshold?.possible_fluctuation_frames;
-        const nearLabel=Number.isInteger(nearDelta)?`临界丢帧净差 ${nearDelta>0?'+':''}${nearDelta} 帧`:'';
-        const fluctuationLabel=fluctuation>0?`可能受阈值波动影响 ${fluctuation} 帧`:'';
-        const thresholdText=[nearLabel,fluctuationLabel].filter(Boolean).join('，');
-        const thresholdLabel=thresholdText
-          ? `<br><span class="muted" title="按已观测且同阈值的记录统计，时长取阈值上下 10%，雷达帧数取上下 1 帧">${adjusted?'原始口径：':''}${thresholdText}</span>`:'';
         const rawDelta=row.frame_count_delta;
+        const rawLabel=rawDelta==null?'—':rawDelta>0?'+'+rawDelta:String(rawDelta);
+        const comparableDelta=coverage?.comparable_frame_count_delta;
+        const coverageNote=adjusted
+          ? `可比执行差值 ${comparableDelta>=0?'+':''}${comparableDelta}，排除测试用例执行差异 ${coverage.excluded_test_execution_frames} 帧`
+          : noSharedExecution?'无同执行对照':'';
+        const coverageLabel=coverageNote?`<br><span class="muted">（${esc(coverageNote)}）</span>`:'';
+        const threshold=row.threshold_sensitivity??row.radar_threshold_sensitivity;
+        const fluctuation=threshold?.possible_fluctuation_frames;
+        const thresholdLabel=fluctuation>0
+          ? `<br><span class="muted" title="按原始统计口径和同阈值记录估计，时长取阈值上下 10%，雷达帧数取上下 1 帧">（可能受阈值波动影响 ${fluctuation} 帧）</span>`:'';
         const color=rawDelta==null||rawDelta===0?'diff-neutral':rawDelta>0?'diff-positive':'';
         const style=rawDelta!=null&&rawDelta<0?' style="color:var(--success-text,#15803d);font-weight:700"':'';
         const agent=legacyAgent(row);
         const operationGenerating=agent?.generation_in_progress===true||(agent?.frame_comparisons||[]).some(frame=>
           hostGeneration(frame.status,false,frame.in_progress).active);
-        const missingAnalysis=!hasBaseline?(row.target_count>0?'未生成分析':'无丢帧，未触发'):delta==null?'数量不可用，未触发':delta<=0?'差值未增加，未触发':
+        const analysisDelta=adjusted?comparableDelta:noSharedExecution?coverage.raw_frame_count_delta:rawDelta;
+        const missingAnalysis=!hasBaseline?(row.target_count>0?'未生成分析':'无丢帧，未触发'):analysisDelta==null?'数量不可用，未触发':analysisDelta<=0?'差值未增加，未触发':
           (page-1)*pageSize+index>=5?'未纳入总结范围':'未生成分析';
         const analysisAvailable=agent?.status==='succeeded'||Boolean(row.operation_statistics?.html||
           row.operation_statistics?.retained_statistics||
@@ -643,8 +642,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           : agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:analysisAvailable?'':missingAnalysis;
         const analysis=`${analysisAvailable?`<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`:''}${analysisStatus?` <span class="muted">${analysisStatus}</span>`:''}`;
         if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
-        const rawTitle=adjusted?` title="原始丢帧差值：${esc(row.frame_count_delta>0?'+'+row.frame_count_delta:row.frame_count_delta)}；排除不对应执行后仅比较共有执行的数量变化"`:'';
-        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}${rawTitle}>${esc(label)}${thresholdLabel}</td><td>${analysis}</td></tr>`;
+        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
       }).join('')||`<tr><td colspan="${hasBaseline?7:5}">暂无操作记录</td></tr>`;
       pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
       pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});
