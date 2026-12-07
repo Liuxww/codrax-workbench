@@ -4,7 +4,11 @@ from collections import Counter, defaultdict
 from pathlib import Path
 import json
 
+from .jank_detection import DEFAULT_JANK_FRAME_PERIOD_MS
+
 SCHEMA = 'workbench-frame/1'
+JANK_MARKER_WINDOW = 'jank_marker_lookback_to_render_end'
+RETIRED_JANK_WINDOWS = ('severity_fixed_periods_ending_at_do_frame_end', 'jank_counter_or_actual_start_to_frame_end')
 STATES = ('running', 'runnable', 'sleep', 'd', 'io')
 
 
@@ -15,6 +19,12 @@ def _range(start, end):
 def _contains(outer, inner):
     return (type(inner.get('start_ns')) is int and type(inner.get('end_ns')) is int
             and outer['start_ns'] <= inner['start_ns'] < inner['end_ns'] <= outer['end_ns'])
+
+
+def _frame_window_matches(rule, window, anchor):
+    # The marker lookback and the same-frame RenderThread end are independent of doFrame's bounds.
+    return (rule not in (*RETIRED_JANK_WINDOWS, 'unavailable')
+            and (rule == JANK_MARKER_WINDOW or _contains(window, anchor)))
 
 
 def _business_captures(execution):
@@ -242,14 +252,16 @@ def _attach_frame(side, row, steps):
     _attach_business_step(side, anchor, steps)
     scope = row['scope']
     window = _range(scope.get('analysis_start_ns'), scope.get('analysis_end_ns'))
-    if (rule := scope.get('analysis_window_basis')) and _contains(side['search'], window) and _contains(window, anchor):
+    if (rule := scope.get('analysis_window_basis')) and _contains(side['search'], window) and _frame_window_matches(rule, window, anchor):
         side['window'] = dict(window, rule=rule, coverage='complete' if _contains(side['coverage'], window) else 'partial')
         _saved_facts(side, row, window)
     else:
-        side['window_missing'] = scope.get('frame_window_reason') or 'original_analysis_window_unavailable'
+        side['window_missing'] = ('legacy_jank_window_requires_remeasurement' if rule in RETIRED_JANK_WINDOWS
+                                  else scope.get('frame_window_reason') or 'original_analysis_window_unavailable')
 
 
-def prepare_handoff(investigation_id, clips, source_rows, rows, *, period_ms=16, alternatives=(), business_steps=None):
+
+def prepare_handoff(investigation_id, clips, source_rows, rows, *, period_ms=DEFAULT_JANK_FRAME_PERIOD_MS, alternatives=(), business_steps=None):
     """Use the original measurement scope and the task's existing clip permissions."""
     if _anchor(rows[0]) is None:
         return None
@@ -371,9 +383,15 @@ def bind_final_output(output, handoff, observation_id):
             raise ValueError('Codrax final artifact changed frame identity or authorized range')
         window = actual.get('window')
         if window and (not actual.get('frame') or not _contains(expected['search'], window)
-                or not _contains(window, actual['frame'])
+                or not _frame_window_matches(window.get('rule'), window, actual['frame'])
                 or (window.get('coverage') == 'complete' and not _contains(expected['coverage'], window))):
             raise ValueError('Codrax final artifact contains an unauthorized measurement range')
+        if (window and role != 'paired_target' and expected.get('frame')
+                and expected.get('window_missing') in ('legacy_jank_window_requires_remeasurement',
+                    'jank_marker_or_unique_same_frame_render_end_unavailable')
+                and all(actual['frame'].get(key) == expected['frame'][key] for key in ('frame_id','tid','start_ns','end_ns'))
+                and window.get('rule') != JANK_MARKER_WINDOW):
+            raise ValueError('Codrax final artifact substituted a reference window for the original counter window')
         if role == 'target' and (expected.get('window') or {}).get('coverage') == 'complete' and window != expected['window']:
             raise ValueError('Codrax final artifact changed original target measurement range')
         windows[role] = window

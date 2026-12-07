@@ -20,6 +20,8 @@ from perfsage.report_recovery import atomic_json, atomic_text
 from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import detect, digest
+from .jank_detection import DEFAULT_JANK_FRAME_PERIOD_MS
+from .workbench_frame_handoff import JANK_MARKER_WINDOW, RETIRED_JANK_WINDOWS
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
@@ -435,7 +437,7 @@ class FramewisePlan:
         self.directory=Path(directory)
         self.operation=operation
         detection = (manifest.get('config') or {}).get('jank_detection') or {}
-        self.jank_frame_period_ms = detection.get('jank_frame_period_ms', 16)
+        self.jank_frame_period_ms = detection.get('jank_frame_period_ms', DEFAULT_JANK_FRAME_PERIOD_MS)
         self.frame_detection_mode = detection.get('mode')
         self.sources={s['source_id']:s for s in manifest['sources']}
         self.operation_scopes=manifest.get('local_scopes') or []
@@ -1064,6 +1066,17 @@ class FramewisePlan:
             windows={window['source_id']:(window['start_ns'],window['end_ns']) for window in result.get('windows',())}
             return windows=={sid:tuple(bounds) for sid,bounds in expected.items()}
         def available(frame):
+            version = frame.get('prompt_version')
+            if version is not None and version != FRAME_PROMPT_VERSION:
+                return False
+            windows = ((frame.get('investigation_json') or {}).get('workbench_frame') or {}).get('windows') or {}
+            if any((window or {}).get('rule') in RETIRED_JANK_WINDOWS for window in windows.values()):
+                return False
+            if version is None:
+                ids = frame.get('investigation_target_ids') or [frame.get('target_observation_id')]
+                if any((self.rows.get(i, {}).get('scope') or {}).get('analysis_window_basis')
+                       in (JANK_MARKER_WINDOW, *RETIRED_JANK_WINDOWS) for i in ids):
+                    return False
             if not _workbench_conclusion_available(frame):return False
             saved=frame.get('report') or {};expected=saved.get('html_sha256')
             if saved.get('html_path') and expected:
@@ -1118,7 +1131,7 @@ class FramewisePlan:
         for request in requests:
             check_cancelled(cancelled)
             packet=json.loads(request.read_text('utf8'))
-            if len(packet['frames'])!=1:continue
+            if len(packet['frames'])!=1 or packet.get('prompt_version')!=FRAME_PROMPT_VERSION:continue
             identity,=packet['frames']
             if identity not in targets or identity in self.completed_frames:continue
             if ((packet.get('operation') or {}).get('operation_id')!=self.operation['operation_id']
@@ -1141,7 +1154,7 @@ class FramewisePlan:
                     continue
                 handoff = json.loads(path.read_text('utf-8'))
                 if (handoff.get('investigation_id') != group['id'] or
-                        handoff.get('jank_frame_period_ms', 16) != self.jank_frame_period_ms):
+                        handoff.get('jank_frame_period_ms') != self.jank_frame_period_ms):
                     continue
             elif frame_scope is not None and frame_scope!=_interval_frame_scope(
                     group,clips,[self.rows[i] for i in group['frame_ids']]):

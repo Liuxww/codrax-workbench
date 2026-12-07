@@ -47,7 +47,7 @@
     "mode": "external",
     "refresh_hz": 60.0,
     "jank_frames_gt": 6,
-    "jank_frame_period_ms": 16
+    "jank_frame_period_ms": 16.6
   },
   "thresholds": {
     "frame_duration_ms": null,

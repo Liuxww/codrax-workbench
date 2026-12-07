@@ -7,7 +7,8 @@ import re
 JANK_MODES=('jank_event_sync','trace_marker','frame_duration','frame_interval','present_fence','external')
 
 
-JANK_DETECTION_VERSION='jank-detection/11-radar-event-authority'
+DEFAULT_JANK_FRAME_PERIOD_MS = 16.6
+JANK_DETECTION_VERSION='jank-detection/12-jank-marker-render-window'
 
 
 def validate_config(value):
@@ -31,7 +32,7 @@ def validate_config(value):
         threshold=value.get('jank_frames_gt',6)
         if isinstance(threshold,bool) or not isinstance(threshold,int) or threshold<0:
             raise ValueError('jank_detection.jank_frames_gt must be a nonnegative integer')
-        period=value.get('jank_frame_period_ms',16)
+        period=value.get('jank_frame_period_ms',DEFAULT_JANK_FRAME_PERIOD_MS)
         if (isinstance(period,bool) or not isinstance(period,(int,float)) or
                 not math.isfinite(period) or period<=0):
             raise ValueError('jank_detection.jank_frame_period_ms must be a positive finite number')

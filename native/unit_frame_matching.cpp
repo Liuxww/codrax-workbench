@@ -50,8 +50,7 @@ void apply_baseline_jank_window(ScopeRequest& request,const V& frame) {
     const auto end=int_at(frame,"_frame_window_end_ns").value_or(do_frame_end);
     scope["do_frame_start_ns"]=frame.at("_vnext_start_ns");
     scope["do_frame_end_ns"]=do_frame_end;
-    scope["analysis_start_ns"]=start?V(*start):V();scope["analysis_end_ns"]=end;
-    scope["analysis_end_basis"]="max_same_frame_draw_and_do_frame_end";
+    scope["analysis_start_ns"]=start?V(*start):V();scope["analysis_end_ns"]=start?V(end):V();
     scope["frame_window_status"]=start?"available":"unavailable";
     if(!start) {
         scope["analysis_window_basis"]="unavailable";
@@ -60,7 +59,8 @@ void apply_baseline_jank_window(ScopeRequest& request,const V& frame) {
         return;
     }
     const auto basis=str(frame,"_frame_window_basis");
-    if(basis=="severity_fixed_periods_ending_at_do_frame_end"||basis=="jank_counter_or_actual_start_to_frame_end") {
+    scope["analysis_end_basis"]=basis=="jank_marker_lookback_to_render_end"?"closed_same_process_render_thread_draw_end":"max_same_frame_draw_and_do_frame_end";
+    if(basis=="jank_marker_lookback_to_render_end") {
         if(!object(&frame.at("_matching_jank_marker")))throw std::runtime_error("baseline jank marker missing: basis="+basis+" source="+str(frame,"_vnext_source_id"));
         scope["declared_jank_frames"]=frame.at("_matching_jank_frames");
         scope["jank_frame_period_ms"]=frame.at("_matching_jank_frame_period_ms");
@@ -2179,9 +2179,9 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
         auto& frame=result[i];const auto window=plan.frames->aosp_windows.find(i);
         frame["_frame_window_basis"]="unavailable";
         frame["function_cost"]=0.; // No observed duration: neutral numeric input, never raw doFrame cost.
-        if(window==plan.frames->aosp_windows.end())continue;
+        if(window==plan.frames->aosp_windows.end()||window->second.start_ns<0)continue;
         frame["_frame_window_start_ns"]=window->second.start_ns;
-        const I analysis_end=window->second.end_ns>=plan.frames->rows[i].end_ns?window->second.end_ns:plan.frames->rows[i].end_ns;
+        const I analysis_end=window->second.end_ns;
         frame["_frame_window_end_ns"]=analysis_end;
         frame["_frame_window_basis"]=aosp_frame_window_basis(window->second.basis);
         const auto duration=analysis_end-window->second.start_ns;
@@ -3467,7 +3467,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                     const auto basis=str(frame,"_frame_window_basis");
                     const auto duration=int_at(frame,"_matching_duration_ns");
                     return O{{"actual_duration_ns",actual},{"matching_duration_ns",basis=="unavailable"?V():duration?V(*duration):V(actual)},
-                        {"duration_source",basis=="unavailable"?"unavailable":basis=="jank_counter_or_actual_start_to_frame_end"?"frame_bounds":basis=="severity_fixed_periods_ending_at_do_frame_end"?"jank_frames":basis=="on_vsync_to_do_frame_end"?"on_vsync":basis=="previous_do_frame_end_to_do_frame_end"?"previous_do_frame_end":"actual_frame"},
+                        {"duration_source",basis=="unavailable"?"unavailable":basis=="jank_marker_lookback_to_render_end"?"jank_frames":basis=="on_vsync_to_do_frame_end"?"on_vsync":basis=="previous_do_frame_end_to_do_frame_end"?"previous_do_frame_end":"actual_frame"},
                         {"jank_frames",copy(get(frame,"_matching_jank_frames"))},
                         {"detection_state_origin",has(frame,"_matching_state_origin")?frame.at("_matching_state_origin"):V("catalogue")}};
                 };

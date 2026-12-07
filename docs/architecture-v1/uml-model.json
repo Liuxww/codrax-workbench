@@ -2810,6 +2810,7 @@
         "existing baseline retained under uncertainty; unpaired frames may receive Trace context without inventing a frame match",
         "borrowed IntervalInputs -> one investigation per target; ready windows grouped by actual source and identical bounds -> native export_windows; same-scope operation catalogue reused",
         "one workbench-frame request with scoped saved evidence -> Codrax selects and investigates in-process -> final source-bound selection, measurements and gaps",
+        "explicit AOSP/guest counter: B marker minus count x 16.6 ms to the unique closed same-process same-frame RenderThread draw end; missing endpoints keep the frame identity; retired counter windows require fresh measurement; pair comparison windows remain independent",
         "per-callback platform (legacy Android callback without environment inherits an unambiguous guest source) and named business event with source-line evidence and operation-wide occurrence count -> rebind on final baseline -> automatic matched only for two verified unique keys",
         "resource and edge evidence, contribution identity, critical path and same-queue producer waits -> overlap union for measured waiting; capacity, GPU and responsibility require independent evidence",
         "complete like-rule comparison windows plus measured target function -> measured_zero or assumed_zero baseline with reason; missing target or window produces no delta",

@@ -221,7 +221,8 @@ struct FrameRef {
 struct ContainingFrame {std::size_t index=0;std::string association;};
 std::optional<ContainingFrame> containing_frame(const std::vector<Function>&,const Function&);
 std::optional<I> aosp_jank_count(const Function&);
-double jank_period_ms(const Value&);
+constexpr double marker_period_ms=16.6;
+void validate_jank_period_ms(const Value&);
 I jank_severity_ns(I,double);
 
 // Fence application inference is Trace-owned, rather than a side effect of
@@ -631,7 +632,7 @@ struct FrameScanStats {
 std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source_index,
     const std::string& platform,std::vector<std::string>& applications,
     std::vector<FrameDirectoryRow>& output,std::map<std::size_t,perfsage::unit::AospFrameWindow>& windows,
-    const Value& detection,FrameScanStats& timing,
+    FrameScanStats& timing,
     const perfsage::unit::ControlView& control,
     const std::string& requested,Value* completeness,const std::string& kind) {
     const bool fence=kind=="fence-gap"||kind=="fence-window";
@@ -644,7 +645,8 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     static const std::regex receive_vsync_id(R"(\bvsyncId:([0-9]+))",std::regex::icase);
     static const std::regex on_vsync(R"(^\s*(?:H:)?(?:Choreographer[#.]onVsync|onVsync)\s+([0-9]+)\b)",std::regex::icase);
     std::map<std::tuple<I,I,I>,std::vector<I>> callbacks;
-    std::map<std::pair<I,I>,I> counted_frames;
+    struct CountedMarker {I count,start;};
+    std::map<std::pair<I,I>,CountedMarker> counted_frames;
     const auto aosp_prefix=[](std::string_view name) {
         name=perfsage::hitrace_name(name);
         while(!name.empty()&&std::isspace(static_cast<unsigned char>(name.front())))name.remove_prefix(1);
@@ -695,8 +697,13 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
             if(stack) {
                 if(fn.pid>0&&(fn.name.find("Vsync")!=std::string::npos||fn.name.find("vsync")!=std::string::npos))
                     if(const auto id=captured(on_vsync,fn.name))callbacks[{thread.first,fn.pid,*id}].push_back(fn.start);
-                if(const auto count=aosp_jank_count(fn))if(const auto frame=containing_frame(thread.second,fn))
-                    counted_frames.emplace(std::make_pair(thread.first,I(frame->index)),*count);
+            }
+            if(const auto count=aosp_jank_count(fn))if(const auto frame=containing_frame(thread.second,fn)) {
+                auto [record,inserted]=counted_frames.emplace(std::make_pair(thread.first,I(frame->index)),CountedMarker{*count,fn.start});
+                if(!inserted&&*count>0) {
+                    if(record->second.count>0)record->second.start=-1;
+                    else record->second={*count,fn.start};
+                }
             }
             if(stack&&maybe_frame_marker(fn.name,"receivevsync")&&captured(harmony_receive,fn.name))
                 receive_threads.insert(thread.first);
@@ -786,18 +793,18 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                     if(last-first==1)callback_start=*first;
                 }
                 const auto count=counted_frames.find({thread.first,I(index)});
-                if(count!=counted_frames.end()) {
-                    const I counted_start=fn.end-jank_severity_ns(count->second,jank_period_ms(detection));
-                    windows.emplace(row_index,perfsage::unit::AospFrameWindow{
-                        std::min(fn.start,counted_start),count->second,
-                        fn.start<counted_start?Basis::jank_and_actual_frame:Basis::jank_counter});
+                const bool positive=count!=counted_frames.end()&&count->second.count>0;
+                if(positive) {
+                    windows.emplace(row_index,perfsage::unit::AospFrameWindow{-1,count->second.count,Basis::jank_marker_render_end});
                 }
                 else if(callback_start)windows.emplace(row_index,perfsage::unit::AospFrameWindow{*callback_start,-1,Basis::on_vsync});
                 else if(fn.pid>0&&previous_process==fn.pid&&previous_frame_end>=0&&previous_frame_end<=fn.start)
                     windows.emplace(row_index,perfsage::unit::AospFrameWindow{previous_frame_end,-1,Basis::previous_do_frame_end});
+                else if(count!=counted_frames.end())windows.emplace(row_index,perfsage::unit::AospFrameWindow{});
                 const auto window=windows.find(row_index);
                 if(window!=windows.end()) {
-                    window->second.end_ns=fn.end;
+                    if(count!=counted_frames.end())window->second.jank_frames=count->second.count;
+                    window->second.common_end_ns=fn.end;
                     const auto renders=render_frames.find({fn.pid,identity});
                     if(renders!=render_frames.end()) {
                         auto render=perfsage::analysis::find_render_thread(store,thread.first,identity,fn.start,fn.end,renders->second);
@@ -811,10 +818,29 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                             const I end=render_end;
                             render=perfsage::analysis::find_render_thread(store,thread.first,identity,fn.start,end,renders->second);
                         }
-                        if(render.status=="linked")window->second.end_ns=std::max(fn.end,render.task_end_ns);
+                        if(render.status=="linked")window->second.common_end_ns=std::max(fn.end,render.task_end_ns);
                     }
-                    if(window->second.end_ns>fn.end&&window->second.jank_frames>=0)
-                        window->second.basis=Basis::jank_and_actual_frame;
+                    if(!positive)window->second.end_ns=window->second.common_end_ns;
+                    else if(count->second.start>=0&&pid) {
+                        // Android guest marker payload PIDs can differ from the physical ftrace TGID.
+                        const auto physical=render_frames.find({*pid,identity});
+                        const Function* draw=nullptr;
+                        if(physical!=render_frames.end())for(const auto& task:physical->second) {
+                            const auto* owner=store.thread_name(task.thread_id);
+                            static const std::regex render_thread("RenderThread",std::regex::icase);
+                            if(task.thread_id==thread.first||!owner||!std::regex_match(*owner,render_thread)||
+                                    task.function->start<fn.start)continue;
+                            static const std::regex draw_marker(R"((?:^|[#.: ])drawFrames?\s+[0-9]+\b)",std::regex::icase);
+                            if(!std::regex_search(task.function->name,draw_marker))continue;
+                            if(draw){draw=nullptr;break;}
+                            draw=task.function;
+                        }
+                        const I start=count->second.start-jank_severity_ns(count->second.count,marker_period_ms);
+                        if(draw&&start>=0&&draw->end>start) {
+                            window->second.start_ns=start;
+                            window->second.end_ns=draw->end;
+                        }
+                    }
                 }
             }
             if(kind=="aosp"){previous_frame_end=fn.end;previous_process=fn.pid;}
@@ -1203,8 +1229,13 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
         }
         const auto& metadata=metric.at("scope");
         const bool harmony_delay=text(metadata.at("analysis_window_basis"))=="skipped_time_or_actual_start_to_receive_end";
+        const bool marker_window=text(metadata.at("analysis_window_basis"))=="jank_marker_lookback_to_render_end";
         I frame_start=start,frame_end=end;
-        if(harmony_delay) {
+        if(marker_window) {
+            frame_start=metadata.at("do_frame_start_ns").integer();
+            frame_end=metadata.at("do_frame_end_ns").integer();
+            matched=exact_frame(candidates,tid,-1,frame_start,frame_end);
+        } else if(harmony_delay) {
             frame_start=metadata.at("receive_vsync_start_ns").integer();
             frame_end=metadata.at("receive_vsync_end_ns").integer();
             // Match the recorded callback, never another frame in the wider evidence window.
@@ -1215,8 +1246,8 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
         }
         const auto begin=plan.scopes.size();
         add_scope(plan,*source,tid,start,end,Value(std::move(observation)),purpose,candidates);
-        if(harmony_delay) {
-            const auto* vsync=integer(metadata.at("vsync_id"));
+        if(harmony_delay||marker_window) {
+            const auto* vsync=integer(metadata.at(marker_window?"do_frame_vsync_id":"vsync_id"));
             plan.scopes.back().frame_links={{tid,vsync?*vsync:-1,frame_start,frame_end,"main"}};
         }
         Value association=Object{{"metric_index",std::int64_t(metric_index)},
@@ -2944,12 +2975,11 @@ void auto_interval_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
     }
 }
 
-double jank_period_ms(const Value& detection) {
-    const auto& configured=detection.at("jank_frame_period_ms");double period=16;
+void validate_jank_period_ms(const Value& detection) {
+    const auto& configured=detection.at("jank_frame_period_ms");double period=marker_period_ms;
     if(const auto* number=integer(configured))period=static_cast<double>(*number);
     else if(const auto* number=real(configured))period=*number;
     if(!std::isfinite(period)||period<=0)throw std::runtime_error("jank_frame_period_ms must be positive and finite");
-    return period;
 }
 bool jank_prefix(const std::string& name) {
     constexpr char prefix[]="jank_event_sync:";
@@ -2963,13 +2993,13 @@ std::optional<I> aosp_frame_vsync(const std::string& name) {
 }
 std::optional<I> aosp_jank_count(const Function& marker) {
     static const std::regex event(R"(^jank_event_sync:\s*(.*)$)",std::regex::icase);
-    if(!jank_prefix(marker.name)||!marker.closed||marker.end<=marker.start||marker.asynchronous||
+    if(!jank_prefix(marker.name)||!marker.closed||marker.end<marker.start||marker.asynchronous||
        perfsage::non_stack_marker(marker.name,marker.asynchronous)||!std::regex_match(marker.name,event))return {};
     const auto raw=field_value(marker.name,"jank_frames");I count=0;
     return raw&&parse_decimal(*raw,count)?std::optional<I>(count):std::nullopt;
 }
 I jank_severity_ns(I count,double period) {
-    return std::max<I>(1,round_nonnegative_i64(static_cast<double>(count)*period*1000000.0));
+    return round_nonnegative_i64(static_cast<double>(count)*period*1000000.0);
 }
 
 void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDirectory& directory,
@@ -3013,14 +3043,14 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             {"source_line",marker.line},{"observed_window",std::move(observed_window)}};
     };
     Value threshold_identity=detection.at("jank_frames_gt").null()?Value(6):detection.at("jank_frames_gt");
-    Value period_identity=detection.at("jank_frame_period_ms").null()?Value(16):detection.at("jank_frame_period_ms");
-    I event_threshold=6;double period_ms=16;
+
+    I event_threshold=6;
     if(!detection.at("jank_frames_gt").null()) {
         const auto* value=integer(detection.at("jank_frames_gt"));
         if(!value||*value<0)throw std::runtime_error("jank_frames_gt must be a nonnegative integer");
         event_threshold=*value;
     }
-    period_ms=jank_period_ms(detection);
+    validate_jank_period_ms(detection);
     std::optional<I> radar_override;
     if(!detection.at("radar_frames_gt").null()) {
         const auto* value=integer(detection.at("radar_frames_gt"));
@@ -3033,8 +3063,8 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
     // Explicit thresholds consume declared counts only. OH's legacy duration
     // marker cannot supply a count; absence retains its unchanged >100ms rule.
     const auto event_revision=perfsage::unit::stable_identity("event-sync-rule",Object{
-        {"jank_frames_gt",threshold_identity},{"jank_frame_period_ms",period_identity},
-        {"detector_version","jank-detection/11-radar-event-authority"}});
+        {"jank_frames_gt",threshold_identity},{"jank_frame_period_ms",marker_period_ms},
+        {"detector_version","jank-detection/12-jank-marker-render-window"}});
     const auto& marker_value=detection.at("marker");
     const Value empty_marker=Value::object();
     Object marker_fields=object(marker_value)?*object(marker_value):*object(empty_marker);
@@ -3151,7 +3181,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     function.name.rfind("H:JANK_FRAME_UNFILTERED:",0)==0;
                 if(!is_jank&&!radar_prefix)continue;
                 const bool is_harmony_radar=radar_prefix&&std::regex_search(function.name,radar_event);
-                if(!function.closed||function.end<=function.start||
+                if(!function.closed||function.end<function.start||(!is_jank&&function.end==function.start)||
                     (!is_harmony_radar&&(function.asynchronous||
                      perfsage::non_stack_marker(function.name,function.asynchronous))))continue;
                 if(is_jank&&std::regex_match(function.name,jank_event)) {
@@ -3178,11 +3208,17 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     const Value identity=Array{Value(thread.first),Value(frame_identity),Value(frame.start),
                         Value(frame.end),Value(vsync)};
                     if(!seen_jank.insert(identity.json()).second)continue;
-                    const auto severity=jank_severity_ns(count,period_ms);
-                    const I location_start=frame.end-severity;
+                    const auto severity=jank_severity_ns(count,marker_period_ms);
+                    const auto& catalogue=frame_refs[source]; // Sorted by physical start in collect_frames.
+                    auto found=std::lower_bound(catalogue.begin(),catalogue.end(),frame.start,[](const FrameRef& row,I stamp){return row.start<stamp;});
+                    while(found!=catalogue.end()&&found->start==frame.start&&
+                            (found->tid!=thread.first||found->source_call!=static_cast<I>(selected->index)))++found;
+                    const auto wide=(found!=catalogue.end()&&found->start==frame.start)?
+                        directory.aosp_windows.find(found->row):directory.aosp_windows.end();
+                    const bool measured=wide!=directory.aosp_windows.end()&&wide->second.start_ns>=0;
                     FrameRef frame_ref{0,thread.first,vsync,frame.start,frame.end,
                         static_cast<I>(selected->index),frame.pid,frame.name,"aosp"};
-                    auto metric=metric_record(sources.acquire(source),frame_ref,"jank_event_sync",location_start,frame.end,0);
+                    auto metric=metric_record(sources.acquire(source),frame_ref,"jank_event_sync",measured?wide->second.start_ns:frame.start,measured?wide->second.end_ns:frame.end,0);
                     const auto source_id=text(sources.entries.at(source).descriptor.at("source_id"));
                     const auto record_id=perfsage::unit::stable_identity("jank-event-sync",
                         Array{Value(source_id),identity,Value(count),Value(event_revision)});
@@ -3192,10 +3228,15 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     scope["do_frame_vsync_id"]=vsync;scope["declared_jank_frames"]=count;
                     const auto appid=field_value(function.name,"appid");
                     scope["appid"]=appid?Value(*appid):Value();
-                    scope["jank_frames_gt"]=event_threshold;scope["jank_frame_period_ms"]=static_cast<double>(period_ms);
+                    scope["jank_frames_gt"]=event_threshold;scope["jank_frame_period_ms"]=marker_period_ms;
                     if(radar_override)scope["radar_frames_gt"]=*radar_override;
                     scope["frame_association"]=selected->association;
-                    scope["analysis_window_basis"]="severity_fixed_periods_ending_at_do_frame_end";
+                    scope["frame_window_status"]=measured?"available":"unavailable";
+                    scope["analysis_window_basis"]=measured?perfsage::unit::aosp_frame_window_basis(wide->second.basis):"unavailable";
+                    if(measured) {
+                        scope["analysis_start_ns"]=wide->second.start_ns;scope["analysis_end_ns"]=wide->second.end_ns;
+                        scope["analysis_end_basis"]="closed_same_process_render_thread_draw_end";
+                    } else scope["frame_window_reason"]="jank_marker_or_unique_same_frame_render_end_unavailable";
                     scope["severity_window_ns"]=severity;scope["do_frame_start_ns"]=frame.start;
                     scope["do_frame_end_ns"]=frame.end;scope["marker_start_ns"]=function.start;
                     scope["marker_end_ns"]=function.end;
@@ -5025,7 +5066,7 @@ Value locate_probe_metrics(const SourceSet& catalogue,const Value& metrics,const
 
 Value trace_frame_jank_features(const SourceSet& sources,const Value& detection,const ControlView& control,
     const std::set<std::pair<std::size_t,I>>* selected_threads) {
-    const auto period=jank_period_ms(detection);Array output;std::set<std::tuple<std::size_t,I,I,I,I>> seen;
+    validate_jank_period_ms(detection);constexpr auto period=marker_period_ms;Array output;std::set<std::tuple<std::size_t,I,I,I,I>> seen;
     I threshold=6;
     if(const auto* value=integer(detection.at("jank_frames_gt")))threshold=*value;
     if(const auto* value=integer(detection.at("radar_frames_gt")))threshold=*value;
@@ -5056,7 +5097,7 @@ Value trace_frame_jank_features(const SourceSet& sources,const Value& detection,
                     {"frame_start_ns",frame.start},{"frame_end_ns",frame.end},{"frame_id",*vsync},{"jank_frames",*count},
                     {"jank_frame_period_ms",period},{"severity_window_ns",severity},
                     {"matching_duration_ns",severity},{"duration_source","jank_frames"},{"is_jank",*count>threshold},
-                    {"severity_start_ns",frame.end-severity},{"severity_end_ns",frame.end},
+                    {"severity_start_ns",marker.start-severity},{"severity_end_ns",marker.start},
                     {"marker_start_ns",marker.start},{"marker_end_ns",marker.end},
                     {"frame_association",selected->association}});
             }
@@ -5114,7 +5155,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         if(entry.store) {
             auto worker_control=control;worker_control.execution_progress=nullptr;
             result.refs=collect_frames(sources,source,normalize_platform(entry.descriptor,range_policy),
-                result.applications,result.rows,result.windows,jank,result.stats,worker_control,
+                result.applications,result.rows,result.windows,result.stats,worker_control,
                 text(range_policy.at("application_name")),&result.completeness,
                 text(range_input.at("kind")));
             result.completeness["scan_complete"]=true;
@@ -5513,7 +5554,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         const auto& frame=directory->rows[std::size_t(*frame_index)];
         if(scope.purpose!="jank"||frame.frame_platform!=1)continue;
         const auto window=directory->aosp_windows.find(std::size_t(*frame_index));
-        const bool available=window!=directory->aosp_windows.end();
+        const bool available=window!=directory->aosp_windows.end()&&window->second.start_ns>=0;
         auto& metric=object(scope.observation.at("metric"))?scope.observation["metric"]:scope.observation;
         if(!object(metric.at("scope")))metric["scope"]=Object{};
         auto& metadata=metric["scope"];
@@ -5523,16 +5564,17 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         scope.observation["frame_window_status"]=metadata.at("frame_window_status");
         if(available) {
             scope.start_ns=window->second.start_ns;
-            scope.end_ns=window->second.end_ns>=frame.end_ns?window->second.end_ns:frame.end_ns;
+            scope.end_ns=window->second.end_ns;
             metadata["analysis_start_ns"]=scope.start_ns;metadata["analysis_end_ns"]=scope.end_ns;
-            metadata["analysis_end_basis"]="max_same_frame_draw_and_do_frame_end";
+            metadata["analysis_end_basis"]=window->second.basis==AospFrameWindowBasis::jank_marker_render_end?"closed_same_process_render_thread_draw_end":"max_same_frame_draw_and_do_frame_end";
             if(window->second.jank_frames>=0) {
                 metadata["declared_jank_frames"]=window->second.jank_frames;
-                metadata["jank_frame_period_ms"]=static_cast<double>(jank_period_ms(jank));
+                metadata["jank_frame_period_ms"]=marker_period_ms;
             }
             if(window->second.basis==AospFrameWindowBasis::on_vsync)metadata["on_vsync_start_ns"]=scope.start_ns;
             if(window->second.basis==AospFrameWindowBasis::previous_do_frame_end)metadata["previous_do_frame_end_ns"]=scope.start_ns;
-        } else metadata["frame_window_reason"]="counter_callback_and_previous_frame_unavailable";
+        } else metadata["frame_window_reason"]=window!=directory->aosp_windows.end()&&window->second.basis==AospFrameWindowBasis::jank_marker_render_end?
+            "jank_marker_or_unique_same_frame_render_end_unavailable":"counter_callback_and_previous_frame_unavailable";
     }
     plan.diagnostics["scope_count"]=std::int64_t(plan.scopes.size());
     plan.diagnostics["unresolved_count"]=std::int64_t(plan.external_frame_resolution.items().size());

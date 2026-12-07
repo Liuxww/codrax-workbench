@@ -91,5 +91,5 @@ def test_valid_jank_counter_has_priority_over_onvsync(tmp_path,count,windowed):
         baseline_calls=[(100,'Choreographer#onVsync 901',1.,1.0001)],
         mode='jank_event_sync',windowed=windowed)
     _,row,reference=match_for(result,41)
-    assert reference['end_ns']-reference['start_ns']==count*16000000
+    assert reference['end_ns']-reference['start_ns']==count*16_600_000+4_800_000
     assert row['frame_duration_features']['baseline']['duration_source']=='jank_frames'

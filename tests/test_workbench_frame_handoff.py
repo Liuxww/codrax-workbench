@@ -56,7 +56,7 @@ def selection():
 
     clips = [clip('target', 2500000000000, 2501000000000), clip('baseline', 2673000000000, 2676000000000)]
     sources = {role: dict(sha256='fixture-v1', platform='aosp') for role in ('target', 'baseline')}
-    target = row('target', TARGET, ORIGINAL, 'severity_fixed_periods_ending_at_do_frame_end')
+    target = row('target', TARGET, ORIGINAL, 'fixture_measured_window')
     target['frame_metrics'] = dict(scheduler_states=[
         dict(name=name, duration_ms=duration) for name, duration in
         [('running', 102.456), ('runnable', 2.314), ('d', 1.586), ('io', 20.566), ('sleep', 1.078)]])
@@ -76,7 +76,7 @@ def selection():
 
 def test_binds_final_selection_to_request(selection, tmp_path):
     request, receipt = selection
-    assert request['jank_frame_period_ms'] == 16
+    assert request['jank_frame_period_ms'] == 16.6
     assert 'selection' not in request
     assert request['target']['metrics']['main.io']['value_ns'] == 20_566_000
     primary = request['target']['facts']['conclusions'][0]
@@ -208,6 +208,73 @@ def test_framewise_dispatches_one_structured_input(tmp_path, monkeypatch, paired
     assert len(calls) == (2 if legacy else 1)
     if not legacy:
         assert result['investigation_json']['workbench_frame']['selection']['target']['verified']
+
+
+@pytest.mark.parametrize('analysis,rule,accepted', [
+    ((180, 240), 'jank_marker_lookback_to_render_end', True),
+    ((80, 360), 'jank_marker_lookback_to_render_end', True),
+    ((180, 240), 'on_vsync_to_do_frame_end', False),
+    ((80, 300), 'severity_fixed_periods_ending_at_do_frame_end', False),
+    ((80, 300), 'jank_counter_or_actual_start_to_frame_end', False),
+    ((80, 300), 'unavailable', False),
+])
+def test_counter_window_and_frame_have_independent_bounds(tmp_path, analysis, rule, accepted):
+    lo, hi = analysis
+    window = dict(start_ns=lo, end_ns=hi)
+    row = dict(side='target', observation_id='f', source_id='s', thread_id=7, vsync_id=42, **window,
+        scope=dict(platform='aosp', do_frame_start_ns=100, do_frame_end_ns=300, analysis_window_basis=rule,
+                   analysis_start_ns=lo, analysis_end_ns=hi),
+        frame_metrics=dict(main_states_ns=dict(running=hi-lo, runnable=0, sleep=0, d=0, io=0), main_unknown_ns=0))
+    clip = dict(side='target', source_id='s', path='trace', start_ns=0, end_ns=400, export_start_ns=0, export_end_ns=400,
+                export_receipt=dict(complete=True, start_ns=0, end_ns=400))
+    req = prepare_handoff('group', [clip], {'s':dict(sha256='source',platform='aosp')}, [row])
+    side = req['target']
+    assert side['frame']['start_ns'] == 100 and side['frame']['end_ns'] == 300
+    if accepted:
+        assert side['window'] == dict(window, rule=rule, coverage='complete')
+        assert side['metrics']['main.running']['value_ns'] == hi-lo
+    else:
+        assert 'window' not in side and side['metrics'] == {} and side['facts'] == {}
+    receipt = dict(schema=req['schema'], investigation_id='group', receipt_id='r', reason='target_point_verified',
+                   selection_grade='unverified', target=dict(verified=True, **{k:side[k] for k in ('source_id','source_version','search','frame')}))
+    forged = dict(side, window=dict(window, rule=rule, coverage='complete'))
+    path = tmp_path/'root-causes.json'
+    path.write_text(json.dumps(dict(workbench_frame=dict(selection=receipt,target=forged))), encoding='utf8')
+    output = dict(investigation_json_path=str(path),investigation_json={})
+    if accepted:
+        bind_final_output(output,req,'f')
+        assert output['investigation_json']['workbench_frame']['windows']['target']==side['window']
+    else:
+        with pytest.raises(ValueError, match='unauthorized measurement range'):
+            bind_final_output(output,req,'f')
+        if rule in ('severity_fixed_periods_ending_at_do_frame_end', 'jank_counter_or_actual_start_to_frame_end'):
+            forged['window']['rule'] = 'on_vsync_to_do_frame_end'
+            path.write_text(json.dumps(dict(workbench_frame=dict(selection=receipt,target=forged))), encoding='utf8')
+            with pytest.raises(ValueError, match='original counter window'):
+                bind_final_output(output,req,'f')
+
+
+def test_old_explicit_window_reports_do_not_restore(tmp_path):
+    from test_summary_trace_intervals import owner
+    from perfsage.vnext.summary_framewise import FRAME_PROMPT_VERSION
+    plan = owner(tmp_path, paired=False, count=1)
+    plan.rows['f0']['scope']['analysis_window_basis'] = 'jank_marker_lookback_to_render_end'
+    old = dict(plan.record('f0','succeeded'), answer_markdown='saved finding', investigation_json=dict(workbench_frame=dict(
+        windows={'target':dict(rule='severity_fixed_periods_ending_at_do_frame_end')})))
+    for frame in (old,dict(old,prompt_version='trace-interval-standard-request/17'),dict(old,prompt_version=FRAME_PROMPT_VERSION)):
+        plan.restore_frame_reports({'f0':frame},cancelled=lambda:False)
+        assert not plan.completed_frames
+    current = dict(old, prompt_version=FRAME_PROMPT_VERSION, investigation_json=dict(workbench_frame=dict(
+        windows={'target':dict(rule='jank_marker_lookback_to_render_end')})))
+    plan.restore_frame_reports({'f0':current},cancelled=lambda:False)
+    assert 'f0' in plan.completed_frames
+
+
+def test_jank_period_default_and_separate_reference_override():
+    from perfsage.vnext.jank_detection import validate_config
+    assert validate_config(dict(mode='jank_event_sync'))['jank_frame_period_ms'] == 16.6
+    assert validate_config(dict(mode='jank_event_sync',jank_frame_period_ms=16))['jank_frame_period_ms'] == 16
+
 
 
 def test_native_ns_stays_attached_to_side_in_summary_facts():

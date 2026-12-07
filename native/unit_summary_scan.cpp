@@ -1669,12 +1669,12 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         }
         if(!frame){out["reason"]="closed_anchor_not_found";return out;}
         const auto original=plan.frames->aosp_windows.find(index);
-        const auto window_end=original==plan.frames->aosp_windows.end()?last:std::max(last,original->second.end_ns);
-        const auto window=[&](I a,const char* rule) {
-            return Object{{"start_ns",a},{"end_ns",window_end},{"rule",rule}};
+        const auto common_end=original==plan.frames->aosp_windows.end()?last:std::max(last,original->second.common_end_ns);
+        const auto window=[](I a,I b,const char* rule) {
+            return Object{{"start_ns",a},{"end_ns",b},{"rule",rule}};
         };
-        if(original!=plan.frames->aosp_windows.end()&&original->second.start_ns>=start&&window_end<=end)
-            out["original"]=window(original->second.start_ns,aosp_frame_window_basis(original->second.basis));
+        if(original!=plan.frames->aosp_windows.end()&&original->second.start_ns>=start&&original->second.end_ns<=end)
+            out["original"]=window(original->second.start_ns,original->second.end_ns,aosp_frame_window_basis(original->second.basis));
         if(frame->frame_platform==2)for(const auto& planned:plan.scopes) {
             const auto& metric=planned.observation.at("metric");
             const auto& metadata=(metric.null()?planned.observation:metric).at("scope");
@@ -1682,15 +1682,15 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                     metadata.at("receive_vsync_end_ns").integer(-1)==last&&planned.start_ns>=start&&
                     planned.end_ns==last&&metadata.at("analysis_window_basis").text()==
                     "skipped_time_or_actual_start_to_receive_end") {
-                out["original"]=window(planned.start_ns,"skipped_time_or_actual_start_to_receive_end");
+                out["original"]=window(planned.start_ns,last,"skipped_time_or_actual_start_to_receive_end");
                 break;
             }
         }
         // The preceding complete frame is an independently observed anchor.
         // Until another platform has the same association contract, only
         // AOSP-shaped frame markers can use this alternate window.
-        if(frame->frame_platform==1&&previous&&previous->end<first&&window_end<=end)
-            out["common"]=window(previous->end,"previous_do_frame_end_to_do_frame_end");
+        if(frame->frame_platform==1&&previous&&previous->end<first&&common_end<=end)
+            out["common"]=window(previous->end,common_end,"previous_do_frame_end_to_do_frame_end");
         const auto& requested=request.at("workbench_window");
         if(requested.null())return out;
         const auto a=requested.at("start_ns").integer(-1),b=requested.at("end_ns").integer(-1);
@@ -1913,8 +1913,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                 frames.emplace_back(Array{frame.frame_identity,frame.start_ns,frame.end_ns,
                     frame.detection_state,previous_start,
                     window!=plan.frames->aosp_windows.end()&&
-                    (window->second.basis==AospFrameWindowBasis::jank_counter||
-                        window->second.basis==AospFrameWindowBasis::jank_and_actual_frame)
+                    window->second.basis==AospFrameWindowBasis::jank_marker_render_end
                         ?window->second.start_ns:I(-1),I(frame.frame_platform)});
                 if(work_frames) {
                     const auto work=work_requests.find({thread,frame.start_ns,frame.frame_identity});

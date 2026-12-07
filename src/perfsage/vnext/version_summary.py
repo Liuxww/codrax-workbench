@@ -876,6 +876,7 @@ def _frame(row):
         'page_name','platform','application_environment','frame_type','frame_types','frame_window_status',
         'detector','analysis_window_basis','analysis_start_ns','analysis_end_ns','analysis_end_basis','do_frame_start_ns',
         'do_frame_end_ns','on_vsync_start_ns','previous_do_frame_end_ns','frame_window_reason',
+        'marker_start_ns','marker_end_ns','declared_jank_frames','jank_frame_period_ms',
         'receive_vsync_start_ns','receive_vsync_end_ns','vsync_id')}
     for key in ('operation_alignment','baseline_operation_alignment','preanalysis_candidates'):
         if key in page:value[key]=page[key]

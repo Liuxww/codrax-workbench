@@ -38,6 +38,9 @@ def _trace(path, *, rise=False, cap=1_000_000, work=True, wait=True):
     event(1.2, 'cpu_frequency_limits: min=300000 max=3000000 cpu_id=0', 0)
     event(.9, 'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> '
           'next_comm=com.example.app next_pid=100 next_prio=120')
+    # The preceding closed callback establishes the frame's exact start boundary.
+    event(.98, 'print: B|100|Choreographer#doFrame 40')
+    event(1., 'print: E')
     event(1., 'print: B|100|Choreographer#doFrame 41')
     if work:
         event(1.000001, 'print: B|100|KnownWork')
@@ -181,7 +184,7 @@ def test_submillisecond_supply_requires_deadline_crossing(tmp_path,monkeypatch,t
     cause,=causes
     assert cause['supply_output_rule']=='threshold_crossing'
     assert cause['impact_duration_ns']==pytest.approx(333333,abs=2)
-    assert cause['impact_threshold_ns']==15_000_000
+    assert cause['impact_threshold_ns']==7_500_000  # 5% of the measured 150 ms window.
     assert cause['impact_admission']=='threshold_crossing'
     assert finding['primary_conclusion']['mechanism']=='function_load'
     displayed=next(row for row in rows if row.get('root_cause_id')=='cpu_supply')

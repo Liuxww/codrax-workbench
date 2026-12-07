@@ -4,8 +4,7 @@
 namespace perfsage::unit {
 inline const char* aosp_frame_window_basis(AospFrameWindowBasis basis) {
     switch(basis) {
-    case AospFrameWindowBasis::jank_counter:return "severity_fixed_periods_ending_at_do_frame_end";
-    case AospFrameWindowBasis::jank_and_actual_frame:return "jank_counter_or_actual_start_to_frame_end";
+    case AospFrameWindowBasis::jank_marker_render_end:return "jank_marker_lookback_to_render_end";
     case AospFrameWindowBasis::on_vsync:return "on_vsync_to_do_frame_end";
     default:return "previous_do_frame_end_to_do_frame_end";
     }

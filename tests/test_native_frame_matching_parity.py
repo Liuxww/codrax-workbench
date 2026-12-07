@@ -13,7 +13,7 @@ from perfsage.vnext.native_result_projection import trace_result
 from test_native_parallel_1_sources_scopes import _config, _source
 
 
-def _trace(path, frames, *, marker_duration=.00005):
+def _trace(path, frames, *, marker_duration=.00005, render=False, first_on_vsync=False):
     events = []
     def event(t, body):
         events.append((t, 'com.example.app-100 (100) [000] .... %.9f: %s\n' % (t, body)))
@@ -24,6 +24,9 @@ def _trace(path, frames, *, marker_duration=.00005):
         root_id = len(functions)
         functions.append(dict(id=root_id, parent_id=None, name='Choreographer#doFrame %d' % identity,
                               start_ns=round(start * 1e9), end_ns=round(end * 1e9)))
+        if first_on_vsync and root_id == 0:
+            event(start-.002, 'print: B|100|Choreographer#onVsync %d' % identity)
+            event(start-.001, 'print: E')
         event(start, 'print: B|100|Choreographer#doFrame %d' % identity)
         for index, marker in enumerate(markers):
             left = start + .0001 * (index + 1)
@@ -33,6 +36,9 @@ def _trace(path, frames, *, marker_duration=.00005):
             functions.append(dict(id=len(functions), parent_id=root_id, name=marker,
                                   start_ns=round(left * 1e9), end_ns=round(right * 1e9)))
         event(end, 'print: E')
+        if render:
+            for at, payload in ((end-.000005, f'B|100|DrawFrames {identity}'), (end, 'E')):
+                events.append((at, f'RenderThread-200 (100) [001] .... {at:.9f}: print: {payload}\n'))
     event(max(t for t, _ in events) + .01,
           'sched_switch: prev_comm=com.example.app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120')
     path.write_text(''.join(line for _, line in sorted(events)), encoding='utf-8')
@@ -116,7 +122,7 @@ def test_candidate_budget_never_queries_unadmitted_normal_references(
     baseline = [(901, 1., .01, ('FirstWork',)), (902, 1.3, .01, ('SecondWork',))]
     target_path, baseline_path = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
     _trace(target_path, target)
-    _trace(baseline_path, baseline)
+    _trace(baseline_path, baseline, first_on_vsync=True)
     outcome = _native(tmp_path, target_path, baseline_path, raw=True,
                       config_overrides={'max_comparison_candidates': limit})
     matching = outcome['analysis']['comparison_contract']['frame_matching']
@@ -146,10 +152,8 @@ def test_candidate_budget_never_queries_unadmitted_normal_references(
                 for identity in (finding.get('comparison') or {}).get('baseline_observation_ids',[])}
     assert set(profiles)<=authorized
     assert measured.get('baseline_frame_reference',0)==len(requests)
-    if limit==2:
-        assert len(requests)==3
-        assert sorted(profiles.values())==[['all'],['shallow','all']]
-    else:
-        assert len(requests)==expected_queries
+    # Both eligible baseline windows support a direct full measurement.
+    assert len(requests)==expected_queries
+    assert list(profiles.values())==[['all'] for _ in range(expected_queries)]
 
 

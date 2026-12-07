@@ -1640,8 +1640,9 @@ Python的independent_frame_page复用完整单帧报告装配，独立基线卡�
 ## 2026-11-03 AOSP 三级窗口与丢帧判定解耦
 
 本条替代下文 onVsync 修改中的检测扩展及单 doFrame 兜底。普通 AOSP 帧的匹配
-帧长、报告帧长和分析窗口统一按以下优先级，终点均为当前 doFrame.end：
-1. 有效 jank_frames × 配置周期（含未超过阈值的计数）；
+帧长、报告帧长和分析窗口采用各自已核实的端点。2026-12-02 更新后的计数窗同时适用于 AOSP 与卓易通客体的 Android 应用帧：
+
+1. 同帧具备有效计数 marker 时（含未超过阈值的计数），起点为 marker 的 B 事件时间减去 `jank_frames × 16.6 ms`，终点为同进程、同帧标识、唯一闭合的 RenderThread DrawFrame / DrawFrames 结束事件。规则名为 `jank_marker_lookback_to_render_end`。计数窗固定使用 16.6 ms；端点无法核实时保留帧身份并记录窗口缺失。以下两项用于无有效计数的帧。
 2. 唯一同 source/thread/process/frame-ID 的 onVsync.start；
 3. 同线程、同 marker process 的前一完整 doFrame.end。
 第三级不把当前 doFrame.start 用作起点，不跨线程/进程取前驱，不跨未闭合帧猜测。
@@ -1655,7 +1656,7 @@ matching_duration_ns=null、duration_source=unavailable，不把未知时长记�
 最长候选排序使用低于所有已知时长的哨兵，实际帧时长与帧长未知状态保持独立。
 窗口表 FrameDirectory.aosp_windows 复用既有 marker/目录遍历，原生目录行布局与 ABI
 不变，不新增调度扫描。Fence、启动和 Harmony 仍保留自身语义。分析指纹更新为
-aosp_frame_window=counter-on-vsync-previous-end/detection-independent/2。
+aosp_frame_window=counter-marker-render-end-or-on-vsync-previous-end/3。
 
 ## 2026-11-03 AOSP 无计数帧的 onVsync 起点
 
@@ -1663,25 +1664,19 @@ aosp_frame_window=counter-on-vsync-previous-end/detection-independent/2。
 遍历，按同 source/thread、marker process 和帧 ID 关联闭合的
 Choreographer#onVsync <ID>（兼容 Choreographer.onVsync / onVsync）。上一完整
 doFrame 结束后、当前 doFrame 开始前（含当前起点）必须恰有一个对应回调；不按最近
-时间跨 ID、线程或进程猜配。有有效 jank_frames 的帧继续优先计数窗口；其他唯一关联
-的帧以 [onVsync.start,doFrame.end) 作为匹配时长和基线分析/报告范围。frame_duration
-检测也使用该范围，能发现 doFrame 很短但回调后延迟较长的目标帧。
-缺失、晚到或关联歧义保留原始 doFrame 范围，匹配审计 duration_source 分别为
-on_vsync / jank_frames / actual_frame；这表示观测区间，不证明区间内全部工作因该帧产生。
+时间跨 ID、线程或进程猜配。无有效计数时，唯一关联的 onVsync 提供分析起点；无法关联时使用已核实的前一完整 doFrame 结束事件。两者都缺失则保存未知。frame_duration 检测继续使用原始调用时长。
 Fence、启动和 Harmony 原有选帧边界不变；渲染关联仍用原始 doFrame 起止。
 稀疏原生 on_vsync_starts 保存目录行号到时间的关联，不增加调度解码或 Trace 扫描遍数，
 匹配前先规划范围并合并加载事实。原生 ABI 和目录行布局不变，分析指纹新增
-aosp_frame_window=counter-or-exact-on-vsync-to-do-frame-end/1，旧完成结果不跨语义复用。
+aosp_frame_window=counter-marker-render-end-or-on-vsync-previous-end/3，旧完成结果不跨语义复用。
 
 ## 2026-11-03 正常匹配基线帧也使用计数窗口
 
 本条扩展下文“匹配基线丢帧的计数窗口”：有效 AOSP jank_frames 不再要求超过
-丢帧阈值，baseline_normal 和 baseline_jank 均使用
-[doFrame.end - jank_frames × jank_frame_period_ms, doFrame.end) 作为保存和分析范围，
-报告帧时长直接投影同一范围。复用既有计数解析、周期及最小1ns边界处理，
+丢帧阈值。baseline_normal 和 baseline_jank 均使用自身计数 marker 回看 jank_frames × 16.6 ms，直到同帧 RenderThread 闭合结束。报告帧时长投影该范围。
 不增加 Python 算法；丢帧判定仍严格按 count > threshold，原始帧身份与起止保留。
 无有效计数及 Harmony 帧保留原范围，匹配准入、预算和原生 ABI 不变。
-分析指纹 baseline_jank_window 升为 recorded-counter-ending-at-do-frame-end/2，
+分析指纹 baseline_jank_window 升为 counter-marker-to-same-frame-render-end/3，
 旧分析结果不能复用为新窗口；历史报告不改写。
 
 ## 2026-11-03 Fence 前序窗口的帧结束时间准入
@@ -1700,12 +1695,10 @@ aosp_frame_window=counter-or-exact-on-vsync-to-do-frame-end/1，旧完成结果�
 ## 2026-11-03 匹配基线丢帧的计数窗口
 
 匹配状态为 baseline_jank 且存在有效 AOSP jank_event_sync 计数时，C++ 基线参考
-查询及保存范围统一为 [doFrame.end - jank_frames × jank_frame_period_ms, doFrame.end)，
-周期沿用配置，默认16ms。报告帧时长直接投影该范围；双侧状态、函数、差异根因和
-后续完整查询消费同一范围。原始doFrame起止及帧身份独立保留，用于渲染关联与匹配，
+查询及保存范围使用同一半开区间，从该计数 marker 回看 jank_frames × 16.6 ms，到同进程、同帧的 RenderThread 闭合结束。状态、函数和原窗报告使用这一范围。目标和基线分别取证，双帧比较窗独立核定。缺少 marker 或唯一渲染终点时记录 jank_marker_or_unique_same_frame_render_end_unavailable。原始 doFrame 起止及帧身份独立保留；
 不得把扩展窗口当作原始函数切片。窗口加载先规划该范围再加载事实。
-正常基线及没有有效计数的帧保持既有范围；无新增阈值、匹配准入、预算或静默回退。
-分析指纹增加 baseline_jank_window=recorded-counter-ending-at-do-frame-end/1，
+没有有效计数的基线维持无计数规则；无新增阈值、匹配准入、预算或静默回退。
+当前分析指纹为 baseline_jank_window=counter-marker-to-same-frame-render-end/3，
 旧完成帧不跨语义复用，历史报告不改写。此项是有意改变基线取证范围，差异结论可能变化。
 
 ## 2026-11-03 问题清单操作明细展示
@@ -11007,7 +11000,9 @@ JSON。超额度或大小未知的输入沿用映射读取，并保留日志。
 
 ## 工作台单帧／双帧证据交接
 
-`--workbench-frame <请求.json>` 使用 `workbench-frame/1`。工作台一次提交固定分析指令、调查 ID、配置的丢帧周期（毫秒，默认 16）、来源版本、授权搜索范围、裁片覆盖、闭合帧锚点、原分析窗、已保存量测和引用。双帧任务可附带当前目标帧已有候选中具备量测或业务步骤证据的基准帧。Codrax 在同一次调用中读取 Trace 核验并选择帧，只复用属于最终选帧的同口径证据，继续调查缺项。工作台按既有根因结果中的 `workbench_frame.selection` 核实调查身份、最终锚点、等级、原基准线索和授权范围。
+`--workbench-frame <请求.json>` 使用 `workbench-frame/1`。工作台一次提交固定分析指令、调查 ID、参考窗配置周期（毫秒，默认 16.6）、来源版本、授权搜索范围、裁片覆盖、闭合帧锚点、原分析窗、已保存量测和引用。双帧任务可附带当前目标帧已有候选中具备量测或业务步骤证据的基准帧。Codrax 在同一次调用中读取 Trace 核验并选择帧，只复用属于最终选帧的同口径证据，继续调查缺项。工作台按既有根因结果中的 `workbench_frame.selection` 核实调查身份、最终锚点、等级、原基准线索和授权范围。
+
+明确 AOSP 与卓易通客体计数帧的原窗从该帧计数 marker 的 B 事件时间回看 `jank_frames × 16.6 ms`，截止同物理进程、同帧标识的 RenderThread 唯一闭合 DrawFrame / DrawFrames 结束事件。工作台用 `jank_marker_lookback_to_render_end` 传递该窗，闭合 doFrame 单独标识帧。端点缺失时保留帧身份和原因；旧计数窗的状态、函数与差值必须重新测量。双帧的共同对比窗单独核实。
 
 时间范围使用各来源时钟的半开纳秒区间。原分析窗用于目标单帧，双帧在有证据时可使用双方共同规则。`paired_target` 保留独立于目标原窗的配对测量。工作台接收最终选择和已用窗口，保留证据缺项及无法比较的原因。安卓、卓易通以及鸿蒙均在各自的来源、时钟和裁片覆盖内判断。
 

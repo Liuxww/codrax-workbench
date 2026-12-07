@@ -26,6 +26,10 @@ def write_trace(path, frames, calls=()):
             event(left,tid,f'print: B|{tid}|{child}')
             event(min(end-.00001,left+.00005),tid,'print: E')
         event(end,tid,'print: E')
+        if platform=='aosp' and any(child.startswith('jank_event_sync:') for child in markers):
+            render_tid=tid+5000
+            for at,payload in ((end-.000005,f'B|{tid}|DrawFrames {identity}'),(end,'E')):
+                events.append((at,f'RenderThread-{render_tid} ({tid}) [007] .... {at:.9f}: print: {payload}\n'))
     for tid,name,start,end in calls:
         event(start,tid,f'print: B|{tid}|{name}')
         event(end,tid,'print: E')
@@ -107,11 +111,11 @@ def test_equal_behavior_prefers_nearer_radar_reference_and_keeps_duration_featur
          frame(902,1.7,.2,('BusinessPaint','jank_event_sync: jank_frames=2'))],mode='jank_event_sync')
     _,row,reference=match_for(result,41)
     assert reference['frame_identity']==901
-    assert row['frame_duration_features']['target']['matching_duration_ns']==128000000
-    assert row['frame_duration_features']['baseline']['matching_duration_ns']==96000000
+    assert row['frame_duration_features']['target']['matching_duration_ns']==142600000
+    assert row['frame_duration_features']['baseline']['matching_duration_ns']==104400000
     assert row['frame_duration_features']['baseline']['actual_duration_ns']==5000000
     assert row['status']=='baseline_normal'
-    assert reference['end_ns']-reference['start_ns']==96000000
+    assert reference['end_ns']-reference['start_ns']==104400000
     assert row['correspondence_use']=='reference_only'
     position=row['selection_evidence']['position_reference']
     assert position['basis']=='trusted_operation_progress'
@@ -131,12 +135,12 @@ def test_matched_reference_uses_counter_window_end_to_end(tmp_path,windowed,peri
         mode='jank_event_sync',windowed=windowed,period_ms=period_ms,
         target_calls=[(100,'ActivityResume',.9,.901)],
         baseline_calls=[(100,'ActivityResume',.9,.901),(100,'BeforeDoFrameWork',1.48,1.49),
-                        (100,'AcrossWindowStart',1.505-baseline_count*period_ms/1000-.001,
-                         1.505-baseline_count*period_ms/1000+.001),
+                        (100,'AcrossWindowStart',1.5002-baseline_count*.0166-.001,
+                         1.5002-baseline_count*.0166+.001),
                         (100,'OutsideSeverityWindow',1.2,1.3),
                         (100,'AtWindowEnd',1.505,1.506)])
     _,row,reference=match_for(result,41)
-    duration_ns=baseline_count*period_ms*1000000
+    duration_ns=baseline_count*16_600_000+4_800_000
     assert row['status']==('baseline_jank' if baseline_count>6 else 'baseline_normal')
     assert reference['end_ns']==1505000000
     assert reference['start_ns']==1505000000-duration_ns
@@ -154,7 +158,7 @@ def test_matched_reference_uses_counter_window_end_to_end(tmp_path,windowed,peri
         assert investigation['causes']==[]
         assert 'state_deltas_ns' not in investigation
     else:
-        assert investigation['state_deltas_ns']['running']==(9-baseline_count)*period_ms*1000000
+        assert investigation['state_deltas_ns']['running']==(9-baseline_count)*16_600_000+5_000_000
     function_deltas={f['function']:f for f in target['comparison']['function_deltas']}
     assert function_deltas['BeforeDoFrameWork']['baseline_wall_ns']==10000000
     assert function_deltas['AcrossWindowStart']['baseline_wall_ns']==1000000
@@ -162,7 +166,7 @@ def test_matched_reference_uses_counter_window_end_to_end(tmp_path,windowed,peri
     assert 'AtWindowEnd' not in function_deltas
     report=adapt(result['analysis'])
     card=next(f for f in report['frame']['items'] if f.get('baseline'))
-    assert card['baseline']['frame_duration_ms']==baseline_count*period_ms
+    assert card['baseline']['frame_duration_ms']==pytest.approx(duration_ns/1_000_000)
     assert card['baseline']['frame_status']==('jank' if baseline_count>6 else 'normal')
 
 
@@ -236,7 +240,9 @@ def test_batch_jank_references_keep_individual_severity_windows(tmp_path,windowe
                                    baseline_normal=0 if baseline_count>6 else 8,unmatched=0)
     assert len(matching['baseline_references'])==8
     for reference in matching['baseline_references']:
-        assert reference['end_ns']-reference['start_ns']==baseline_count*16000000
+        scope=reference['scope']
+        assert reference['start_ns']==scope['marker_start_ns']-baseline_count*16_600_000
+        assert scope['analysis_end_basis']=='closed_same_process_render_thread_draw_end'
         assert reference['end_ns']==reference['scope']['do_frame_end_ns']
 
 

@@ -41,8 +41,8 @@ def _execute(tmp_path, sources, mode, owned, slots):
 @pytest.mark.parametrize('baseline_count', [2, 9])
 def test_duration_reference_keeps_own_counter_without_operation_scope(tmp_path, owned, slots, baseline_count):
     target, baseline = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
-    _trace(target, [(42, 1., .08, ('jank_event_sync: jank_frames=8',))])
-    original = _trace(baseline, [(142, 1., .08, (f'jank_event_sync: jank_frames={baseline_count}',))])
+    _trace(target, [(42, 1., .08, ('jank_event_sync: jank_frames=8',))], render=True)
+    original = _trace(baseline, [(142, 1., .08, (f'jank_event_sync: jank_frames={baseline_count}',))], render=True)
     analysis = _execute(tmp_path, [_source('target', target), _source('baseline', baseline, side='baseline')],
                         'frame_duration', owned, slots)
     matching = analysis['comparison_contract']['frame_matching']
@@ -53,11 +53,11 @@ def test_duration_reference_keeps_own_counter_without_operation_scope(tmp_path, 
     assert reference['source_id'] == 'baseline'
     assert scope['do_frame_vsync_id'] == 142
     assert scope['declared_jank_frames'] == baseline_count
-    assert scope['jank_frame_period_ms'] == 16
+    assert scope['jank_frame_period_ms'] == 16.6
     assert scope['marker_start_ns'] == marker['start_ns']
     assert scope['marker_end_ns'] == marker['end_ns']
-    assert scope['severity_window_ns'] == baseline_count * 16_000_000
-    assert reference['start_ns'] == min(1_000_000_000, 1_080_000_000 - baseline_count * 16_000_000)
+    assert scope['severity_window_ns'] == baseline_count * 16_600_000
+    assert reference['start_ns'] == marker['start_ns'] - baseline_count * 16_600_000
     assert reference['end_ns'] == 1_080_000_000
 
 

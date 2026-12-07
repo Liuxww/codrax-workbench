@@ -150,6 +150,7 @@ def prepare(outcome,manifest):
                 'application_environment','report_platform','detector','frame_window_status','analysis_window_basis','analysis_start_ns',
                 'analysis_end_ns','analysis_end_basis','do_frame_start_ns','do_frame_end_ns',
                 'on_vsync_start_ns','previous_do_frame_end_ns','frame_window_reason',
+                'marker_start_ns','marker_end_ns','declared_jank_frames','jank_frame_period_ms',
                 'receive_vsync_start_ns','receive_vsync_end_ns','vsync_id')}
         # Keep native units alongside the page so the renderer stays independent of the exchange.
         if page:
