@@ -141,6 +141,10 @@ body:has(#workspace:not([hidden]))>.account-menu .account-actions{bottom:calc(10
 .chat-main .assistant-messages{flex:1 1 0;overflow-y:auto;overflow-x:hidden}
 .chat-main .assistant-messages>*{flex-shrink:0;min-width:0}
 .chat-main .chat-activity{white-space:normal;min-height:0;border:0}
+.chat-progress-steps{margin:0;padding:0;list-style:none;color:#555;font-size:.9em;line-height:1.6}
+.chat-progress-steps li+li{margin-top:.2em}
+.chat-activity>.chat-message-tools,.chat-tool-progress>.chat-message-tools,.chat-inquiry-preview>.chat-message-tools{display:none}
+.chat-activity [hidden]{display:none}
 .chat-directory-loading> :first-child::before{content:"";display:inline-block;width:13px;height:13px;margin-right:9px;vertical-align:-2px;border:2px solid #dedede;border-top-color:#333;border-radius:50%;animation:chat-loading-spin .8s linear infinite}
 @keyframes chat-loading-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.chat-directory-loading> :first-child::before{animation:none}}

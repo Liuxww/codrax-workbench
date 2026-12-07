@@ -1725,9 +1725,9 @@ async function sendInquiry(message, frameContext=null) {
           if(terminal.children.length>201) terminal.children[1].remove();
         }
         if(event.type==='tool_call') toolCalls.set(event.call.id,event.call);
+        if(event.type==='status' && event.phase!=='received') activity.update(event.message,undefined,undefined,event.phase);
         if(!current()) return;
         if(event.type==='tool_call' || (!toolView && toolCalls.size)) updateTools();
-        if(event.type==='status') activity.update(event.message,undefined,undefined,event.phase);
         if(event.type==='text') {
           activity.update('正在生成回答…',undefined,undefined,'generating_answer');
           if(!preview) {
@@ -2115,33 +2115,46 @@ function updateAssistantComposer() {
   $('assistant-status').textContent=busy?'正在处理，可切换页面或新建对话':'报告问答 · 深入调查 · 分析操作';
 }
 function assistantActivity(conversation) {
-  let timer,finished=false,stopped=false,phase='received',phaseStarted=Date.now(),transient=true;
-  const answer=assistantMessage(''),label=node('span','已收到请求'),bar=node('progress'),elapsed=node('small');
+  let timer,finished=false,stopped=false,phase='received',phaseStarted=Date.now();
+  const answer=assistantMessage(''),steps=node('ul',undefined,'chat-progress-steps'),bar=node('progress'),elapsed=node('small');
+  steps.setAttribute('role','list');
+  steps.setAttribute('aria-label','处理过程');
+  let row=node('li','已收到请求'),uploading=false;
+  steps.append(row);
+  const record=(text,transfer=false)=>{
+    if(row.textContent===text) return;
+    const log=$('assistant-messages');
+    const follow=answer.parentNode===log && log.scrollHeight-log.scrollTop-log.clientHeight<48;
+    if(transfer && uploading) row.textContent=text;
+    else {row=node('li',text);steps.append(row);}
+    uploading=transfer;
+    if(follow) log.scrollTop=log.scrollHeight;
+  };
+  bar.hidden=true;
   const cancel=button('停止等待',()=>{
-    stopped=true;transient=false;clearTimeout(timer);
+    stopped=true;clearTimeout(timer);
     conversation.cancelled=true;conversation.controller?.abort();
-    label.textContent='已停止等待；已提交的分析任务不受影响。';
+    record('已停止等待；已提交的分析任务不受影响。');
     cancel.disabled=true;
   });
-  answer.className='assistant-answer chat-activity';answer.append(label,bar,elapsed,cancel);
+  answer.className='assistant-answer chat-activity';answer.append(steps,bar,elapsed,cancel);
   const started=Date.now();
   const tick=()=>{
     if(finished || stopped || !conversation.busy) return;
     elapsed.textContent=`已等待 ${Math.floor((Date.now()-started)/1000)} 秒`;
     if(phase==='waiting_model' && Date.now()-phaseStarted>=15000)
-      label.textContent='模型响应较慢，仍在等待，可随时停止。';
+      elapsed.textContent+=' · 模型响应较慢，可随时停止';
     timer=setTimeout(tick,1000);
   };tick();
   return {element:answer,update:(text,loaded,total,nextPhase)=>{
     if(finished || stopped) return;
     if(nextPhase && nextPhase!==phase) {phase=nextPhase;phaseStarted=Date.now();}
-    label.textContent=text;
-    transient=!!nextPhase || ['正在接入附件…','正在定位数据…','正在处理请求…','正在读取已发布报告…','正在等待模型响应…','正在生成回答…','正在生成回答（待校验）…'].includes(text);
-    if(Number.isFinite(total)&&total>0) {bar.max=total;bar.value=loaded;}else bar.removeAttribute('value');
+    const transfer=Number.isFinite(total) && total>0;
+    record(text,transfer);bar.hidden=!transfer;
+    if(transfer) {bar.max=total;bar.value=loaded;}
   },finish:()=>{
     if(finished) return;
     finished=true;clearTimeout(timer);bar.hidden=true;cancel.disabled=true;cancel.hidden=true;elapsed.hidden=true;
-    if(transient) {label.textContent='请求已处理。';answer.hidden=!answer.querySelector('details');}
   }};
 }
 
