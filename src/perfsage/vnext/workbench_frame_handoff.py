@@ -173,7 +173,9 @@ def _saved_facts(side, row, window):
             conclusion = {key: cause[key] for key in (
                 'root_cause', 'root_cause_id', 'rank', 'status', 'impact_duration_ns', 'impact_admission',
                 'root_cause_scope', 'thread_id', 'thread_role', 'scheduler_state', 'primary_function',
-                'function_detail', 'io_detail', 'wait_detail', 'supply_counterfactual', 'evidence') if key in cause}
+                'function_detail', 'io_detail', 'wait_detail', 'supply_counterfactual', 'evidence',
+                'saved_sleep_dependency', 'saved_sleep_root', 'io_objects', 'measurement_scope', 'measurement_basis',
+                'causal_claim', 'evidence_details', 'investigation_detail') if key in cause}
             conclusion['evidence_ref'] = cause.get('root_cause_ref') or f'{ref}#{section}/{index}'
             facts.setdefault('conclusions', []).append(conclusion)
         if waits := cause.get('buffer_wait_observations'):
@@ -258,6 +260,12 @@ def _attach_frame(side, row, steps):
     else:
         side['window_missing'] = ('legacy_jank_window_requires_remeasurement' if rule in RETIRED_JANK_WINDOWS
                                   else scope.get('frame_window_reason') or 'original_analysis_window_unavailable')
+    saved = _range(row.get('start_ns'), row.get('end_ns'))
+    causes = row.get('conclusions') or row.get('analysis_results')
+    if (causes and 'conclusions' not in side['facts'] and
+            _contains(side['coverage'], saved) and _contains(side['search'], saved)):
+        side['facts']['local_causes_by_window'] = dict(window=saved, frame=anchor,
+            conclusions=causes, evidence_ref=row['observation_id'])
 
 
 
@@ -325,6 +333,44 @@ def prepare_handoff(investigation_id, clips, source_rows, rows, *, period_ms=DEF
                      for item in req[role]['facts'].get('function_candidates', ())}
     req['required_metrics'].extend('function.' + key for key in sorted(function_keys))
     return req
+
+
+def attach_supply_context(request, sources, configuration, execute, cancelled):
+    """Measure the original source, including policy changes preceding the exported slice."""
+    sides = [request['target']]
+    if 'baseline' in request:
+        sides.extend([request['baseline'], *request.get('baseline_alternatives', ())])
+    for side in sides:
+        query = dict(schema='native-summary-frame-scan-request/1', source=sources[side['source_id']],
+            configuration=configuration, thread_id=0, **side['search'],
+            workbench_clip_start_ns=side['coverage']['start_ns'])
+        if frame := side.get('frame'):
+            query.update(workbench_frame=frame, workbench_evidence_ref=
+                f"{side['source_id']}#frame/{frame['tid']}/{frame['frame_id']}/{frame['start_ns']}")
+        measured = execute(query, cancelled=cancelled)
+        if caps := measured.get('clip_frequency_caps'):
+            side['facts']['clip_frequency_caps'] = caps
+        window = measured.get('original')
+        if window and _contains(side['coverage'], window):
+            if 'window' not in side:
+                side['window'] = dict(window, coverage='complete')
+                side.pop('window_missing', None)
+            # The Agent can retain another comparison window. These observations
+            # always identify the original window and their own participants.
+            facts = dict(window=window, observations=measured.get('supply_observations', []))
+            analysis = measured.get('frame_analysis') or {}
+            if supply := analysis.get('supply'):
+                facts['supply'] = supply
+            for participant in analysis.get('participants', ()):
+                frequency = participant.get('frequency_supply') or {}
+                if frequency.get('schema') == 'cpu-frequency-supply/1':
+                    detail = {key: frequency[key] for key in ('domains', 'total_running_ns',
+                        'covered_running_ns', 'active_limit_overlap_ns', 'active_limit_intervals',
+                        'limit_saved_ns', 'limit_intervals', 'ramp_saved_ns', 'ramp_intervals')
+                        if key in frequency}
+                    facts.setdefault('participants', []).append(dict(thread_id=participant['thread_id'],
+                        thread_role=participant.get('thread_role'), frequency=detail))
+            side['facts']['original_frame_supply'] = facts
 
 
 def _check_selection(request, receipt):

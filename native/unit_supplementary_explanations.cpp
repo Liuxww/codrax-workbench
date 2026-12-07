@@ -1183,7 +1183,7 @@ A affinity_capacity_causes(const V &finding, const V &policy) {
             {"trace_markers",std::move(marks)}}};
 }
 
-A higher_capacity_causes(const V &finding, const V &policy) {
+A higher_capacity_causes(const V &finding, const V &policy, bool local_observations=false) {
   const auto &context = f(facts(finding), "resource_context");
   const auto &observations = f(context, "constraint_higher_capacity");
   if (observations.null())
@@ -1200,7 +1200,7 @@ A higher_capacity_causes(const V &finding, const V &policy) {
       continue;
     const auto spans = intervals(f(observation, "intervals"));
     const I observed = duration(spans);
-    if (observed < threshold(finding, policy))
+    if (observed <= 0 || (!local_observations && observed < threshold(finding, policy)))
       continue;
     A marks;
     for (const auto &[start, end] : spans) {
@@ -4564,6 +4564,10 @@ void supplementary_frame_explanations_to(const FindingRowReader& findings,const 
     emit(row->first,std::move(row->second));
   }
 }
+Value frame_supply_observations(const Value& finding,const Value& policy) {
+  return higher_capacity_causes(finding,policy,true);
+}
+
 Value supplementary_frame_explanations(const Value &findings,const Value &policy,
                                        const ControlView &control) {
   O output;

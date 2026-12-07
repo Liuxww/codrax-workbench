@@ -159,6 +159,8 @@ def test_framewise_dispatches_one_structured_input(tmp_path, monkeypatch, paired
                    start_ns=alternative['scope']['do_frame_start_ns'], end_ns=alternative['end_ns'])
         plan.saved_operation_references['f0'] = [ref, alternative, plan.rows['f0']]
     stub_codrax(monkeypatch)
+    monkeypatch.setattr('perfsage.native_unit.execute', lambda query, **kw: dict(
+        clip_frequency_caps=dict(at_ns=query['workbench_clip_start_ns'], policies=[])))
     calls = []
     def invoke(endpoint, directory, packet, timeout, cancelled, *, argument_builder, **options):
         args = argument_builder(endpoint, packet, directory/'report.html', directory/'report.md', directory/'request.json')
@@ -306,3 +308,41 @@ def test_report_uses_handoff_wide_window_and_missing_base_reason(selection):
     assert example['baseline_reason'] == 'capture_event_unavailable'
     workbench['comparison_status'] = 'incomparable'
     assert rank_investigations([frame], compare=True) == []
+
+def test_supply_context_uses_clip_boundary_and_keeps_original_participant_scope():
+    from perfsage.vnext.workbench_frame_handoff import attach_supply_context
+    source = dict(source_id='capture')
+    side = dict(source_id='capture', coverage=dict(start_ns=10, end_ns=90),
+        search=dict(start_ns=20, end_ns=80), facts={},
+        frame=dict(frame_id=2, tid=3, start_ns=40, end_ns=50))
+    request = dict(target=side)
+    window = dict(start_ns=30, end_ns=50, rule='closed_frame')
+    caps = dict(at_ns=10, policies=[dict(policy_cpu=4, frequency_cap=1800000, effective_from_ns=5)])
+    placement = dict(root_cause_id='cpu_higher_capacity_occupied', causal_claim=False,
+        investigation_detail=dict(placements=[dict(occupied_cpus=[dict(cpu=7, thread_id=42)])]))
+    frequency = dict(schema='cpu-frequency-supply/1', limit_saved_ns=9,
+        limit_intervals=[dict(limit_origin='ipa')], ramp_saved_ns=0)
+    def query(payload, *, cancelled):
+        assert payload['source'] is source and payload['workbench_clip_start_ns'] == 10
+        assert payload['workbench_frame'] == side['frame']
+        return dict(original=window, clip_frequency_caps=caps, supply_observations=[placement],
+            frame_analysis=dict(participants=[dict(thread_id=3, frequency_supply=frequency)]))
+    attach_supply_context(request, {'capture':source}, {}, query, lambda:False)
+    assert side['facts']['clip_frequency_caps'] == caps
+    scoped = side['facts']['original_frame_supply']
+    assert scoped['window'] == window and scoped['observations'] == [placement]
+    assert scoped['participants'][0]['frequency']['limit_intervals'] == [dict(limit_origin='ipa')]
+    assert scoped['participants'][0]['frequency']['ramp_saved_ns'] == 0
+
+def test_saved_local_cause_retains_its_older_measurement_window():
+    from perfsage.vnext.workbench_frame_handoff import _attach_frame
+    saved = dict(start_ns=20, end_ns=70)
+    cause = dict(root_cause_id='function_load', function='measure', impact_duration_ns=18)
+    row = dict(source_id='s', observation_id='saved', thread_id=3, vsync_id=2, **saved,
+        scope=dict(do_frame_start_ns=40, do_frame_end_ns=70), conclusions=[cause])
+    side = dict(source_id='s', coverage=dict(start_ns=10, end_ns=100),
+        search=dict(start_ns=10, end_ns=90), facts={}, metrics={})
+    _attach_frame(side, row, {})
+    evidence = side['facts']['local_causes_by_window']
+    assert evidence['window'] == saved and evidence['frame'] == side['frame']
+    assert evidence['conclusions'] == [cause] and not side['metrics']

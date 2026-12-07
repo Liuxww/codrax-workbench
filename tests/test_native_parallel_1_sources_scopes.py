@@ -146,6 +146,16 @@ def test_thermal_limits_require_matching_cap_and_keep_temperature_as_context(tmp
     limits = supply['active_limit_intervals']
     assert [row.get('limit_origin') for row in limits] == ['thermal', 'ipa', None]
     assert [row.get('limit_origin_source_line') for row in limits] == [3, 9, None]
+    for stamp, origin, cap in [(1000000000, None, None), (1005000000, 'thermal', 1000),
+            (1012002000, 'ipa', 800), (1023000000, None, 750)]:
+        query = dict(schema='native-summary-frame-scan-request/1', source=source,
+            configuration=_config(), thread_id=0, start_ns=stamp, end_ns=1032000000,
+            workbench_clip_start_ns=stamp)
+        snapshot = native_unit.execute(query, cancelled=lambda:False)['clip_frequency_caps']
+        assert snapshot['at_ns'] == stamp
+        assert [(p['policy_cpu'], p['frequency_cap'], p.get('limit_origin')) for p in snapshot['policies']] == (
+            [] if cap is None else [(4, cap, origin)])
+
     assert supply['limit_context'] == {
         'temperatures': [dict(name='shell_frame_temp', raw_value=38693, timestamp_ns=1003000000, source_line=6)],
         'requests': [

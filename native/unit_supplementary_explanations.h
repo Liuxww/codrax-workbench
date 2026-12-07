@@ -24,6 +24,7 @@ Value merge_frame_explanations(const Value &existing, const Value &causes,
 // A proven single-call CustomNode build may also be emitted by the OH CPU
 // producer. Keep the specific explanation only when exact evidence agrees.
 void coalesce_oh_build_explanations(Value&,const Value& finding,const ControlView&);
+Value frame_supply_observations(const Value&,const Value& policy);
 Value supplementary_frame_explanations(const Value &findings,
                                        const Value &policy,
                                        const ControlView &);

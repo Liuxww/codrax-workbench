@@ -221,23 +221,43 @@ Value CpuFrequencyDomains::supply(I tid,const std::vector<std::pair<I,I>>& range
 Value CpuFrequencyDomains::equivalent_running(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled)const {
     return integrate(tid,ranges,cancelled,false);
 }
+static void stamp_limit_origin(Value& record,const Point& cap,const facts::Store& store) {
+    const auto& limit_origins=store.point_rows("cpu_frequency_limit_origins",0);
+    if(limit_origins.empty())return;
+    auto source=std::lower_bound(limit_origins.begin(),limit_origins.end(),cap.stamp,
+        [](const auto& row,I time){return row.stamp<time;});
+    const Point* matched=nullptr;
+    for(;source!=limit_origins.end()&&source->stamp==cap.stamp;++source)if(source->a==cap.line) {
+        if(!matched||source->kind==ipa_limit_origin)matched=&*source;
+    }
+    if(matched) {
+        record["limit_origin"]=matched->kind==ipa_limit_origin?"ipa":"thermal";
+        record["limit_origin_source_line"]=matched->line;
+    }
+}
+
+Value frequency_caps_at(const facts::Store& store,I stamp) {
+    Array caps;
+    const auto family=store.timelines.find("cpu_frequency_limits");
+    if(family!=store.timelines.end())for(const auto& [cpu,rows]:family->second) {
+        const auto next=std::upper_bound(rows.begin(),rows.end(),stamp,
+            [](I time,const Point& p){return time<p.stamp;});
+        if(next==rows.begin())continue;
+        const auto& cap=*std::prev(next);
+        if(cap.b<=0)continue;
+        Value row=Object{{"policy_cpu",cpu},{"frequency_cap",cap.b},{"effective_from_ns",cap.stamp},
+            {"limit_source_line",cap.line}};
+        if(next!=rows.end())row["effective_until_ns"]=next->stamp;
+        stamp_limit_origin(row,cap,store);
+        caps.push_back(std::move(row));
+    }
+    return Object{{"at_ns",stamp},{"policies",std::move(caps)}};
+}
+
 Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled,bool detailed)const {
     poll(cancelled);
     const auto& d=*data_;Array intervals,limited,ramp,active_limits;I total=0,covered=0,limit_overlap=0;double saved=0,cap_saved=0,ramp_saved=0,compute_saved=0;
-    const auto& limit_origins=d.store.point_rows("cpu_frequency_limit_origins",0);
-    const auto stamp_limit_origin=[&](Value& record,const Point& cap) {
-        if(limit_origins.empty())return;
-        auto source=std::lower_bound(limit_origins.begin(),limit_origins.end(),cap.stamp,
-            [](const auto& row,I time){return row.stamp<time;});
-        const Point* matched=nullptr;
-        for(;source!=limit_origins.end()&&source->stamp==cap.stamp;++source)if(source->a==cap.line) {
-            if(!matched||source->kind==ipa_limit_origin)matched=&*source;
-        }
-        if(matched) {
-            record["limit_origin"]=matched->kind==ipa_limit_origin?"ipa":"thermal";
-            record["limit_origin_source_line"]=matched->line;
-        }
-    };
+
     I previous_end=-1;std::size_t visited=0;
     for(std::size_t range_index=0;range_index<ranges.size();++range_index) {
         auto range=ranges[range_index];
@@ -280,7 +300,7 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
                     {"domain_id",domain.id},{"frequency_cap",observation->b},
                     {"reference_frequency",domain.reference},{"reference_kind",domain.reference_kind},
                     {"limit_source_line",observation->line}});
-                stamp_limit_origin(active_limits.back(),*observation);
+                stamp_limit_origin(active_limits.back(),*observation,d.store);
             }
             auto point=std::upper_bound(points.begin(),points.end(),a,[](I t,const auto& row){return t<row.stamp;});
             if(point!=points.begin())--point;
@@ -315,7 +335,7 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
                     intervals.push_back(record);
                     const bool capped=active&&active->b>0&&active->b<domain.reference;
                     if(capped&&point->a>=double(active->b)*.98&&point->a<=double(active->b)*1.02&&loss>0) {
-                        stamp_limit_origin(record,*active);
+                        stamp_limit_origin(record,*active,d.store);
                         cap_saved+=loss;limited.push_back(record);
                     } else {
                         const auto index=std::size_t(point-points.begin());const auto& rises=d.next_rise.at(frequency_cpu);

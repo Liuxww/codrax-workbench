@@ -1,4 +1,6 @@
 #include "unit_summary_scan.h"
+#include "cpu_frequency_domains.h"
+#include "unit_supplementary_explanations.h"
 #include "unit_frame_experience.h"
 #include "unit_frame_matching.h"
 #include "unit_harmony_startup_phases.h"
@@ -1388,7 +1390,8 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const auto check=[&](){if(control.cancelled&&*control.cancelled)throw std::runtime_error("summary frame scan cancelled");};
     check();
     const auto& source=request.at("source");
-    const bool frame_handoff=!request.at("workbench_frame").null();
+    const bool supply_context=!request.at("workbench_clip_start_ns").null();
+    const bool frame_handoff=supply_context||!request.at("workbench_frame").null();
     const auto& replay=request.at("frame_issue_replay");
     const auto& sample=request.at("frame_issue_sample");
     const auto format=source.at("format").text();
@@ -1645,6 +1648,11 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     if(!sample.null())return sample_frame_callback(source_view.store,source,sample,control);
     if(binder)
         return operation_dependency_wait::query_binder_downstream(*source_view.store,binder_requests.items(),policy,control);
+    Value clip_caps;
+    if(supply_context) {
+        clip_caps=analysis::frequency_caps_at(*source_view.store,integer("workbench_clip_start_ns"));
+        if(request.at("workbench_frame").null())return Object{{"clip_frequency_caps",clip_caps}};
+    }
     if(const auto& selected=request.at("workbench_frame");!selected.null()) {
         const auto tid=selected.at("tid").integer(-1),id=selected.at("frame_id").integer(-1);
         const auto first=selected.at("start_ns").integer(-1),last=selected.at("end_ns").integer(-1);
@@ -1667,6 +1675,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
             } else if(marker->end>=start&&marker->end<=first&&marker->start<first&&
                       (!previous||previous->end<marker->end))previous=marker;
         }
+        if(supply_context)out["clip_frequency_caps"]=clip_caps;
         if(!frame){out["reason"]="closed_anchor_not_found";return out;}
         const auto original=plan.frames->aosp_windows.find(index);
         const auto common_end=original==plan.frames->aosp_windows.end()?last:std::max(last,original->second.common_end_ns);
@@ -1691,7 +1700,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         // AOSP-shaped frame markers can use this alternate window.
         if(frame->frame_platform==1&&previous&&previous->end<first&&common_end<=end)
             out["common"]=window(previous->end,common_end,"previous_do_frame_end_to_do_frame_end");
-        const auto& requested=request.at("workbench_window");
+        const auto& requested=supply_context?out.at("original"):request.at("workbench_window");
         if(requested.null())return out;
         const auto a=requested.at("start_ns").integer(-1),b=requested.at("end_ns").integer(-1);
         if(requested.json()!=out.at("original").json()&&requested.json()!=out.at("common").json())
@@ -1716,6 +1725,17 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         const auto result=investigate_scopes(sources,plan,evidence,ComparisonPlan{},*queries,policy,budget,control);
         if(!result.findings.items().empty()) {
             const auto& finding=result.findings.items().front();
+            if(supply_context) {
+                Array observations;
+                const auto append=[&](const Value& participant) {
+                    auto rows=frame_supply_observations(participant,policy);
+                    observations.insert(observations.end(),rows.items().begin(),rows.items().end());
+                };
+                append(finding);
+                if(const auto* parts=std::get_if<Array>(&finding.at("frame_components").data))
+                    for(const auto& part:*parts)append(part.at("finding"));
+                out["supply_observations"]=std::move(observations);
+            }
             for(const auto* key:{"frame_analysis","frame_responsibility","scheduler_accounting","primary_conclusion",
                                 "native_frame_explanations","presentation_validation"})
                 if(!finding.at(key).null())out[key]=finding.at(key);

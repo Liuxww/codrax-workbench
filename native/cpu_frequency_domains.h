@@ -24,6 +24,7 @@ private:
     struct Data;
     std::unique_ptr<Data> data_;
 };
+facts::Value frequency_caps_at(const facts::Store&,std::int64_t stamp);
 // Values combine domain frequency ratios and inferred perf MCP cluster scales.
 // Saved intervals without compute_ratio keep their explicit legacy meaning.
 // The existing numeric Running ABI still uses reference=1.

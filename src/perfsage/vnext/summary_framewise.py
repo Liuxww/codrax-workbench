@@ -460,6 +460,7 @@ class FramewisePlan:
         self._operation_catalogues={}
         self._operation_catalogues_lock=Lock()
         self.source_inputs=None
+        self.configuration=manifest.get('config') or {}
         self.operation_configuration=None
         self.endpoints=[dict(e,runtime_args=e['runtime_args'] if 'runtime_args' in e else standard_runtime_arguments(e)) for e in endpoints]
         self.executable_identity=[dict(path=e['path'],size=Path(e['path']).stat().st_size,
@@ -817,6 +818,12 @@ class FramewisePlan:
                     period_ms=self.jank_frame_period_ms, business_steps=getattr(self, 'workbench_business_steps', None),
                     alternatives=saved_baseline_candidates(references, self.workbench_saved_frames))
             if handoff:
+                from .workbench_frame_handoff import attach_supply_context
+                inputs = self.source_inputs
+                borrowed = inputs.borrow(attachment_source_ids, check) if inputs else nullcontext(self.sources)
+                with borrowed as full_sources:
+                    attach_supply_context(handoff, full_sources, self.configuration,
+                        inputs.execute if inputs else native_unit.execute, check)
                 handoff['request'] = _interval_prompt(group,prompt)
                 handoff_path = directory / 'workbench-frame.json'
                 atomic_json(handoff_path, handoff, ensure_ascii=False, allow_nan=False)
