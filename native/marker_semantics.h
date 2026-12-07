@@ -19,6 +19,11 @@ inline bool art_jit_execution(std::string_view text) {
     return location!=std::string_view::npos&&location>kind+7&&location+7<text.size();
 }
 
+inline bool ark_jit_execution(std::string_view text) {
+    // Jit::Compile can post or wait for a task. The task bodies identify execution.
+    return text=="JIT::Compiler frontend"||text=="JIT::Compiler backend";
+}
+
 inline bool non_stack_marker(const std::string& name,bool asynchronous){
     if(asynchronous)return true;
     // These patterns are anchored. Reject ordinary function names before

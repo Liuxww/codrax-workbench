@@ -1396,6 +1396,40 @@ Value ContentPathIndex::fence_wait_pairs(I start,I end,std::size_t limit,const C
     return Object{{"status",pairs.empty()?"unavailable":"observed"},
         {"rows",std::move(pairs)},{"truncated",truncated}};
 }
+Value ContentPathIndex::rs_shader_cache_work(const facts::Array& transactions,const ControlView& control) const {
+    const auto& d=*data_;
+    Array work;
+    std::set<std::tuple<I,I,I>> seen;
+    for(const auto& transaction:transactions) {
+        check(control);
+        if(field(transaction,"selection_status").text()!="ordered_selection_observed")continue;
+        const I tid=field(transaction,"rs_thread_id").integer(-1);
+        const I start=field(transaction,"rs_command_start_ns").integer(-1);
+        const I end=field(transaction,"rs_command_end_ns").integer(-1);
+        const I pid=d.pid(tid);
+        if(pid<=0||start<0||end<=start)continue;
+        const auto* main=d.enclosing(d.rs_mains,tid,start,true);
+        if(!main||end>main->end)continue;
+        const I vsync=capture(main->name,R"(vsyncId:\s*([0-9]+))");
+        const auto renders=d.rs_render_ids.find({pid,vsync});
+        if(renders==d.rs_render_ids.end()||renders->second.size()!=1)continue;
+        const auto* render=renders->second.front();
+        if(render->start<end||!seen.emplace(render->tid,render->start,render->end).second)continue;
+        const auto& functions=d.store->function_rows(render->tid);
+        for(auto call=std::lower_bound(functions.begin(),functions.end(),render->start,
+                [](const Function& f,I stamp){return f.start<stamp;});
+                call!=functions.end()&&call->start<render->end;++call) {
+            if(!usable(*call)||call->end>render->end)continue;
+            const auto name=perfsage::hitrace_name(call->name);
+            if(name=="shader_cache: load/compile shaders, use_cache:0"||
+               name=="shader_cache: load/compile shaders, use_cache:1")
+                work.emplace_back(Object{{"thread_id",call->tid},{"start_ns",call->start},{"end_ns",call->end},
+                    {"source_line",call->line},{"rs_vsync_id",vsync}});
+        }
+    }
+    return work;
+}
+
 Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control,I presentation_end) const {
     check(control);Array paths;const auto& d=*data_;std::set<std::tuple<I,I,I,std::string>> seen;
     const I horizon=presentation_end>=end?presentation_end:end;

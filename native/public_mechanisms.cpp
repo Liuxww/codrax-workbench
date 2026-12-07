@@ -34,13 +34,9 @@ bool ffrt_executor(std::string_view text) {
     return perfsage::ffrt_marker(text,gid)==perfsage::FfrtMarker::execution;
 }
 using perfsage::art_jit_execution;
+using perfsage::ark_jit_execution;
 bool art_app_image_update(std::string_view text) {
     return text=="AppImage:Updating";
-}
-bool ark_jit_execution(std::string_view text) {
-    // Jit::Compile also posts tasks and can wait. Only these reviewed task
-    // bodies are execution scopes; a similarly named wrapper is not an alias.
-    return text=="JIT::Compiler frontend"||text=="JIT::Compiler backend";
 }
 }
 PERFSAGE_KERNEL int perfsage_public_mechanisms_abi() {return 2;}

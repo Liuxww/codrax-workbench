@@ -55,14 +55,8 @@ I code(std::vector<std::string>& names,const std::string& name) {
     if(found!=names.end())return found-names.begin();names.push_back(name);return I(names.size()-1);
 }
 int gc_kind(const std::string& name) {
-    // Reviewed Ark execution scopes, not a wildcard for every GC-looking name.
-    // Child helpers remain independent work unless they have their own GC point.
     const auto semantic=perfsage::hitrace_name(name);
-    static const std::regex ark_execution(
-        R"(^(?:PartialGC::(?:RunPhases[01](?:;.*)?|Initialize|Mark|Sweep|Evacuate|Finish)|FullGC::(?:RunPhases(?:;.*)?|Initialize|Mark|Sweep|Finish)|GC::(?:MarkOldToNew|MarkRoots|ProcessOldToNew|ProcessNativeDelete|MarkJitCodeMap))$)");
-    if((semantic.compare(0,11,"PartialGC::")==0||semantic.compare(0,8,"FullGC::")==0||
-            semantic.compare(0,4,"GC::")==0)&&
-            std::regex_match(semantic.begin(),semantic.end(),ark_execution))return 1;
+    if(ark_gc_execution(semantic))return 1;
     static const std::array<std::regex,3> patterns{{
         std::regex(R"(^(?:GC:\s*Wait For Completion(?:\s+\w+)*|(?:art::gc::Heap::)?WaitForGcToComplete(?:Locked)?|WaitForGC)(?:$|[ (]))",std::regex::icase),
         std::regex(R"(^(?:(?:Alloc|Background|Explicit|NativeAlloc|CollectorTransition)\s+)?(?:young\s+)?(?:concurrent copying|concurrent mark sweep|mark sweep|semi-space|mark compact)\s+GC$)",std::regex::icase),
@@ -123,6 +117,15 @@ Value trace_marker(const std::string& reference_prefix,I tid,const std::string& 
     return Object{{"name",name},{"start_ns",start},{"end_ns",end},
         {"thread_id",tid},{"source_call_id",source_call},{"evidence_refs",std::move(references)}};
 }
+}
+
+bool ark_gc_execution(std::string_view semantic) {
+    // Child helpers need their own reviewed GC execution point.
+    if(semantic.substr(0,11)!="PartialGC::"&&semantic.substr(0,8)!="FullGC::"&&
+       semantic.substr(0,4)!="GC::")return false;
+    static const std::regex execution(
+        R"(^(?:PartialGC::(?:RunPhases[01](?:;.*)?|Initialize|Mark|Sweep|Evacuate|Finish)|FullGC::(?:RunPhases(?:;.*)?|Initialize|Mark|Sweep|Finish)|GC::(?:MarkOldToNew|MarkRoots|ProcessOldToNew|ProcessNativeDelete|MarkJitCodeMap))$)");
+    return std::regex_match(semantic.begin(),semantic.end(),execution);
 }
 
 int gc_marker_kind(const std::string& name) {return gc_kind(name);}

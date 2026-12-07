@@ -25,6 +25,13 @@ def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed
         201: ('binder:200_1', 200, 2),
         300: ('bisheng_cakend_compilation', 300, 2),
     }
+    if scenario.startswith('harmony_'):
+        threads[200] = ('accessibility', 200, 2)
+        threads[201] = ('OS_IPC_1_201', 200, 2)
+    if scenario.startswith('rs_shader'):
+        threads[300] = ('render_service', 300, 2)
+        threads[301] = ('RSUniRenderThre', 300, 2)
+        threads[302] = ('RSUniRenderThre', 300, 3)
     if scenario == 'accessibility_process_only':
         threads[100] = ('com.example.accessibility', 100, 0)
     if scenario == 'dumper_thread':
@@ -154,6 +161,31 @@ def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed
         switch(4, 101, 0, 101)
         span(10, 80, 101, GC)
         switch(95, 101, 101, 0)
+    if scenario in ('harmony_runtime', 'harmony_report'):
+        span(7, 9, 100, 'H:glCompileShader|I38')
+        span(9, 11, 100, 'H:[616e656c75646f6,1a7434,6]#FullGC::RunPhases;GCReason2;Sensitive0|M47')
+        span(30, 60, 101, 'H:JIT::Compiler frontend|D47')
+        span(50, 70, 103, 'H:JIT::Compiler backend|D47')
+    if scenario.startswith('rs_shader'):
+        if scenario != 'rs_shader_unlinked':
+            span(50, 51, 100, 'H:MarshRSTransactionData cmdCount:1, transactionFlag:[100,7] timestamp:1000000000')
+        span(110, 118, 300, 'H:ReceiveVsync name:rs now:1110000000 vsyncId:99')
+        span(111, 114, 300, 'H:RSMainThread::ProcessCommandUni [100,7]')
+        vsync = 98 if scenario == 'rs_shader_wrong_vsync' else 99
+        span(120, 140, 301, f'H:Render vsyncId:{vsync}|M0538')
+        if scenario == 'rs_shader_ambiguous':
+            span(121, 139, 302, 'H:Render vsyncId:99|M0538')
+        span(122, 126, 301, 'H:shader_cache: load/compile shaders, use_cache:1|I38')
+        span(145, 149, 301, 'H:shader_cache: load/compile shaders, use_cache:1|I38')
+        emit(151, 300, 'print: C|300|tail|1')
+    if scenario == 'harmony_exclusions':
+        span(4, 5, 100, 'H:ssm:NotifyAllAccessibilityInfo|I48')
+        span(5, 6, 100, 'H:DDGR CreateShaderModules pipelineKey = 15161147685179328723|I38')
+        span(8, 10, 101, 'H:PartialGC::RunPhases0;GCReason12|M47')
+        span(10, 11, 100, 'H:JIT::Compile')
+        span(40, 50, 300, 'H:JIT::Compiler frontend')
+        span(100, 105, 101, 'H:JIT::Compiler backend')
+        span(-20, -18, 201, 'binder reply')
     if scenario == 'render_shader':
         switch(79, 102, 0, 102)
         span(80, 120, 102, 'DrawFrames 42')
@@ -162,19 +194,24 @@ def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed
     if scenario.startswith('reply'):
         span(-78, -77, 200, 'ServiceWork')
         span(-76, -73 if scenario == 'reply_outside' else -67, 201, 'binder reply')
-    if scenario == 'gc_wait':
-        span(10, 90, 100, 'GC: Wait For Completion Alloc')
+    if scenario in ('gc_wait', 'harmony_gc_wait'):
+        marker = 'H:SuspendTime::WaitGCFinished|M47' if scenario == 'harmony_gc_wait' else 'GC: Wait For Completion Alloc'
+        span(10, 90, 100, marker)
         switch(20, 100, 100, 0)
         emit(88, 101, 'sched_wakeup: comm=com.example.app pid=100 prio=120 target_cpu=0')
         switch(90, 100, 0, 100)
-    if scenario in ('accessibility_wake', 'compiler_dependency', 'gc_dependency', 'dumper_thread', 'dumper_dependency'):
-        blocker = 300 if scenario == 'compiler_dependency' else 201 if scenario == 'accessibility_wake' else 101
+    if scenario in ('accessibility_wake', 'harmony_accessibility_wake', 'compiler_dependency',
+                    'gc_dependency', 'harmony_gc_dependency', 'dumper_thread', 'dumper_dependency'):
+        blocker = 300 if scenario == 'compiler_dependency' else (
+            201 if scenario in ('accessibility_wake', 'harmony_accessibility_wake') else 101)
         if blocker == 201:
             span(5, 6, 200, 'ServiceWork')
         switch(12, blocker, 0, blocker)
         switch(20, 100, 100, 0)
         if scenario == 'gc_dependency':
             span(21, 89, blocker, GC)
+        if scenario == 'harmony_gc_dependency':
+            span(21, 89, blocker, 'H:PartialGC::RunPhases0;GCReason12|M47')
         if scenario == 'dumper_dependency':
             span(21, 30, blocker, 'prepare hIdUmPeR details')
         emit(88, blocker, 'sched_wakeup: comm=com.example.app pid=100 prio=120 target_cpu=0')
@@ -189,16 +226,17 @@ def tagged_frame(tmp_path, platform, scenario, *, context_enabled=True, windowed
     config['frame_platform'] = platform
     config.setdefault('analysis_policy', {})['frame_context_tags'] = context_enabled
     manifest = dict(run_id='tags', config=config, sources=[source], metrics=[], local_scopes=[])
+    full_report = scenario in ('report', 'harmony_report')
     request = _request(manifest, 'tags', 'tags', native_unit.implementation_identity(),
-                       output_profile=None if scenario == 'report' else 'report')
+                       output_profile=None if full_report else 'report')
     request['input_assets'] = [dict(source, cache_directory=str(tmp_path / 'facts'))]
-    if scenario != 'report':
+    if not full_report:
         request.update(final_frame_results=True, frame_cards_only=True)
     if windowed:
         request['frame_fact_window_ms'] = 200
     analysis = native_unit.execute(request)['analysis']
     frame, = (row for row in analysis['findings'] if row['metric_kind'] == 'jank')
-    if scenario == 'report':
+    if full_report:
         from perfsage.vnext.legacy_report_adapter import adapt
         from perfsage.vnext.native_result_projection import trace_result
         report = adapt(trace_result(analysis, manifest))
@@ -212,6 +250,49 @@ def test_frame_tags_are_independent_of_root_thresholds(tmp_path, platform):
     assert tags(frame) == dict(accessibility_wakeup='frame_interface', shader_compile='frame_shader',
                                jit_compile='process_overlap', gc_activity='frame_gc')
     assert all(row['root_cause_id'] not in tags(frame) for row in frame['native_frame_explanations'])
+
+
+@pytest.mark.parametrize('scenario', ['harmony_runtime', 'harmony_report'])
+def test_harmony_runtime_tags_and_report_projection(tmp_path, scenario):
+    frame = tagged_frame(tmp_path, 'harmony', scenario, context_enabled=False)
+    assert tags(frame) == dict(shader_compile='frame_shader', jit_compile='process_overlap', gc_activity='frame_gc')
+    assert {tag['id']: tag['duration_ns'] for tag in frame['special_frame_tags']} == {
+        'shader_compile': 2 * MS, 'jit_compile': 40 * MS, 'gc_activity': 2 * MS,
+    }
+
+
+@pytest.mark.parametrize('scenario,expected', [
+    ('harmony_accessibility_wake', {'accessibility_wakeup': 'wakeup_chain'}),
+    ('harmony_gc_dependency', {'gc_activity': 'gc_dependency'}),
+    ('harmony_gc_wait', {'gc_activity': 'gc_wait'}),
+    ('compiler_dependency', {'shader_compile': 'compilation_dependency'}),
+    ('harmony_exclusions', {}),
+])
+def test_harmony_runtime_requires_frame_evidence(tmp_path, scenario, expected):
+    assert tags(tagged_frame(tmp_path, 'harmony', scenario)) == expected
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+def test_ark_jit_markers_do_not_tag_android_frames(tmp_path, platform):
+    frame = tagged_frame(tmp_path, platform, 'harmony_runtime')
+    assert 'jit_compile' not in tags(frame)
+
+
+@pytest.mark.parametrize('platform,scenario,radar,expected', [
+    ('harmony', 'rs_shader', False, {'shader_compile': 'rs_shader_cache'}),
+    ('harmony', 'rs_shader', True, {'shader_compile': 'rs_shader_cache'}),
+    ('harmony', 'rs_shader_unlinked', False, {}),
+    ('harmony', 'rs_shader_wrong_vsync', False, {}),
+    ('harmony', 'rs_shader_ambiguous', False, {}),
+    ('aosp', 'rs_shader', False, {}),
+    ('guest', 'rs_shader', False, {}),
+])
+def test_rs_shader_cache_requires_the_render_cycle_that_consumed_the_frame(tmp_path, platform, scenario, radar, expected):
+    frame = tagged_frame(tmp_path, platform, scenario, windowed=True, radar=radar)
+    assert tags(frame) == expected
+    if expected:
+        tag, = frame['special_frame_tags']
+        assert tag['duration_ns'] == 4 * MS
 
 
 @pytest.mark.parametrize('platform', ['aosp', 'guest'])
@@ -259,7 +340,7 @@ def test_radar_source_submission_uses_linked_callback(tmp_path, platform, scenar
 
 
 @pytest.mark.parametrize(('platform', 'scenario', 'expected'), [
-    ('harmony', 'markers', {}),
+    ('harmony', 'markers', {'shader_compile': 'frame_shader'}),
     ('guest', 'overlap_exclusions', {}),
     ('aosp', 'accessibility_process_only', {}),
     ('aosp', 'accessibility_wake', {'accessibility_wakeup': 'wakeup_chain'}),

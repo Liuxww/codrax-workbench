@@ -1615,6 +1615,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       ['wakeup_chain','唤醒链包含无障碍进程'], ['frame_interface','帧内无障碍接口点位'],
       ['binder_reply_70ms','无障碍 Binder reply 结束到帧开始的间隔（70 ms 内，时间推断）'],
       ['frame_shader','帧线程内的编译点位'], ['compilation_dependency','帧依赖毕昇编译线程'],
+      ['rs_shader_cache','含已关联 RS 渲染阶段的 Shader 加载或编译，时长为已关联 Shader 区间的并集'],
       ['process_overlap','同进程 JIT 编译与帧时间重叠'], ['frame_gc','帧线程执行 GC'],
       ['gc_wait','帧线程等待 GC'], ['gc_dependency','帧依赖正在执行 GC 的线程'],
       ['first_draw_marker','同一帧的明确首绘点位'],
@@ -1629,7 +1630,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       ['hidumper_dependency_call','依赖线程在关联区间内的函数包含 hidumper']
     ]);
     return (frame?.special_frame_tags || []).map(tag => {
-      const label = frameMechanismLabel(tag.id);
+      const label = tag.evidence==='rs_shader_cache'?'Shader 加载或编译':frameMechanismLabel(tag.id);
       if(!label)return '';
       const ns=tag.duration_ns;
       const time=Number.isFinite(ns)&&ns>=0
@@ -2015,7 +2016,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         frame.frame_display_name,frame.function_name,frame.vsync_id,
         ...(frame.special_frame_tags||[]).flatMap(tag=>{
           const label=frameMechanismLabel(tag.id);
-          return label ? [label,label.replace(/\s+/g,'')] : [];
+          return label ? [label,label.replace(/\s+/g,''),tag.evidence==='rs_shader_cache'?'Shader 加载或编译':''] : [];
         })
       ]),
       item?.app_name,

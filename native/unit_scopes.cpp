@@ -1440,7 +1440,7 @@ HarmonyPresentationResult harmony_first_application_presentation(const Store& st
 
 std::map<std::pair<I,std::size_t>,HarmonyFrameDetails> harmony_frame_details(
     const Store& store,const std::vector<FrameRef>& frames,I minimum_duration_ns,
-    const perfsage::unit::ControlView& control,bool include_scopes=false) {
+    const perfsage::unit::ControlView& control) {
     if(std::none_of(frames.begin(),frames.end(),[&](const auto& frame){
         return frame.platform=="harmony"&&frame.end-frame.start>minimum_duration_ns;}))return {};
     const auto& app_frame=perfsage::unit::harmony_frame_timestamp();
@@ -1553,7 +1553,7 @@ std::map<std::pair<I,std::size_t>,HarmonyFrameDetails> harmony_frame_details(
                     {"node_binding_status","unresolved"},{"required_evidence","transaction_to_node_identity"}};
                 if(command) {
                     association["rs_command_start_ns"]=command->row->start;association["rs_thread_id"]=command->tid;
-                    if(include_scopes)association["rs_command_end_ns"]=command->row->end;
+                    association["rs_command_end_ns"]=command->row->end;
                     if(first) {
                         details.rs_command_start_ns=command->row->start;
                         const auto compositions_for_thread=compositions.find(command->tid);
@@ -2347,7 +2347,7 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
         if(harmony&&harmony_indices&&!frames.empty()) {
             auto cached=harmony_indices->find(*source);
             if(cached==harmony_indices->end())cached=harmony_indices->emplace(*source,
-                harmony_frame_details(store,frame_refs[*source],0,control,true)).first;
+                harmony_frame_details(store,frame_refs[*source],0,control)).first;
             for(const auto& frame:frame_refs[*source]) {
                 if(!selected.count({frame.tid,frame.start,frame.end}))continue;
                 const auto detail=cached->second.find({frame.tid,std::size_t(frame.source_call)});
@@ -5034,7 +5034,7 @@ Value operation_harmony_render_receipts(const Store& store,const std::vector<con
     for(const auto* frame:rows)refs.push_back(FrameRef{0,frame->tid,frame->frame_identity,
         frame->start_ns,frame->end_ns,frame->source_call,-1,"","harmony"});
     Value result=Object{};
-    for(const auto& [identity,detail]:harmony_frame_details(store,refs,0,control,true))
+    for(const auto& [identity,detail]:harmony_frame_details(store,refs,0,control))
         if(!detail.transaction_associations.empty())
             result[std::to_string(identity.first)+":"+std::to_string(identity.second)]=detail.transaction_associations;
     return result;
@@ -5500,6 +5500,35 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             scope.observation["content_path_validation"]=validation;
             scope.observation["content_submission_summaries"]=validation.at("submission_summaries");
         }
+    }
+    // The app callback and the RS callback have independent VSync identities.
+    // Look up the application's exact transaction in the owning RS cycle.
+    for(const auto& association:plan.metric_associations.items()) {
+        const auto* ordinal=integer(association.at("scope_ordinal"));
+        const auto* index=integer(association.at("frame_index"));
+        if(!ordinal||!index||*ordinal<0||*index<0||std::uint64_t(*ordinal)>=plan.scopes.size()||
+           std::uint64_t(*index)>=directory->rows.size())continue;
+        auto& scope=plan.scopes[std::size_t(*ordinal)];
+        const auto& frame=directory->rows[std::size_t(*index)];
+        if(scope.purpose!="jank"||frame.frame_platform!=2)continue;
+        const auto source=sources.acquire(scope.source_index);
+        if(!source.store)continue;
+        const auto& metadata=scope.observation.at("metric").at("scope");
+        const auto* transactions=array(metadata.at("transaction_associations"));
+        if(!transactions&&metadata.at("detector").text()!="frame_duration") {
+            // Radar selects a callback before projecting transaction details.
+            auto found=harmony_indices.find(scope.source_index);
+            if(found==harmony_indices.end())found=harmony_indices.emplace(scope.source_index,
+                harmony_frame_details(*source.store,frame_refs[scope.source_index],0,control)).first;
+            const auto detail=found->second.find({frame.tid,std::size_t(frame.source_call)});
+            if(detail!=found->second.end())transactions=&detail->second.transaction_associations;
+        }
+        if(!transactions||transactions->empty())continue;
+        auto& paths=content_indices[scope.source_index];
+        if(!paths)paths=std::make_shared<perfsage::unit::ContentPathIndex>(*source.store,control);
+        auto work=paths->rs_shader_cache_work(*transactions,control);
+        if(!work.items().empty())scope.observation["rs_shader_cache"]=Object{
+            {"thread_id",frame.tid},{"start_ns",frame.start_ns},{"end_ns",frame.end_ns},{"work",std::move(work)}};
     }
     std::map<std::size_t,std::shared_ptr<perfsage::unit::FramePresentationIndex>> presentation_indices;
     auto presentation_residency=sources.residency?sources.residency->observe(&presentation_indices,

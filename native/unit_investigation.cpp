@@ -557,7 +557,8 @@ public:
         context_tags_enabled_=frame_context_tags_enabled(policy);
         frame_context_=member(policy,"_native_frame_context");
         const auto platform=member(policy,"frame_platform").text();
-        index_android_runtime_=platform!="harmony"&&platform!="openharmony"&&platform!="ohos";
+        index_android_runtime_=!harmony_frame_platform(platform);
+        index_harmony_runtime_=!android_frame_platform(platform);
         if(explanation_policy_.null())explanation_policy_=Object{};
         const auto wait_budget=resolved_query_budget(explanation_policy_);
         minimum_lock_wait_ns_=wait_budget.minimum_sleep_ns;
@@ -613,9 +614,9 @@ public:
     Value frame_mechanism_tags(const ScopeDescriptor& scope,const SourceEntry& source,const Value& finding) {
         const auto platform=mechanism_frame_platform(scope,source.descriptor);
         const bool android_runtime=android_frame_platform(platform);
-        const bool context_tags=context_tags_enabled_&&context_tag_frame(scope)&&
-            (android_runtime||platform=="harmony"||platform=="openharmony"||platform=="ohos");
-        if(!android_runtime&&!context_tags)return Array{};
+        const bool harmony_runtime=harmony_frame_platform(platform);
+        if(!android_runtime&&!harmony_runtime)return Array{};
+        const bool context_tags=context_tags_enabled_&&context_tag_frame(scope);
         const auto index=scope.source_index;
         const auto& store=*source.store;
         const FrameMechanismIndex* mechanisms;
@@ -623,7 +624,7 @@ public:
             std::lock_guard<std::mutex> lock(*cache_mutexes_.at(index));
             auto& cached=frame_mechanisms_.at(index);
             if(!cached)cached=std::make_unique<FrameMechanismIndex>(store,control_.cancelled,
-                android_runtime||index_android_runtime_,context_tags_enabled_);
+                android_runtime||index_android_runtime_,harmony_runtime||index_harmony_runtime_,context_tags_enabled_);
             mechanisms=cached.get();
         }
         auto tags=mechanisms->tags(store,scope,finding,android_runtime,context_tags);
@@ -704,7 +705,7 @@ private:
     std::vector<std::unique_ptr<SourceQueryGeneration>> generations_;
     std::vector<std::unique_ptr<FrameMechanismIndex>> frame_mechanisms_;
     Value frame_context_;
-    bool context_tags_enabled_=true,index_android_runtime_=true;
+    bool context_tags_enabled_=true,index_android_runtime_=true,index_harmony_runtime_=true;
     std::vector<std::unique_ptr<perfsage::analysis::DependencySource>> dependencies_;
     std::vector<std::unique_ptr<BufferDependencyIndex>> buffer_dependencies_;
     std::vector<std::unique_ptr<std::mutex>> cache_mutexes_;

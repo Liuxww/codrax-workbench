@@ -690,6 +690,7 @@
         "ContentPathIndex(Store, control, application_pid=-1): positive PID indexes application submissions only; no RS/Fence indices or downstream batch association",
         "observe(pid, start, end): ContentPathValidation; non-Fence AOSP/guest jank keeps producer/task evidence; Fence and OH native retain the full pipeline",
         "observe_presented(pid, start, end, control): demand-only bounded RS/Fence views after independent producer observation; at most 8 cached windows; shared lazy Binder services",
+        "rs_shader_cache_work: exact app transaction consumption and unique same-process RS VSync render; collect complete Shader cache scopes within that render",
         "presentation evidence: queue generation + consumed node + commit cycle/layer + exact flush timestamp + recorded present timestamp inside selected Fence wait",
         "layer summaries: same source/process/queue/node/display merge across producers; separate layers append separate non-causal hints; original primary statistics preserved",
         "rebind_content_references: source-owned original line/thread/bounds identity across selected-window Stores; no name or nearest-time match",
@@ -1934,8 +1935,8 @@
       "members": [
         "Collect source-wide Activity callbacks during the native catalogue scan and attach corroborating resume evidence to confirmed background frames",
         "UnitQueryPort owns one lazy index per source",
-        "query frame participants, process-owned JIT, existing wakeup and blocker evidence",
-        "find the preceding accessibility Binder reply using a sorted timestamp axis",
+        "query platform-specific runtime evidence for frame participants, process-owned JIT, existing wakeup and blocker evidence",
+        "find the preceding accessibility Binder reply on Android and guest frames using a sorted timestamp axis",
         "index HiDumper functions and points by source and query existing frame participants and dependency spans",
         "confirm Harmony first draw from explicit ArkUI identity",
         "read context bound during scope planning from the first directory frame after same-thread Android ActivityResume and from Ability or window visibility",

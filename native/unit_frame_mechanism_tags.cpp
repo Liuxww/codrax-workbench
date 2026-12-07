@@ -242,6 +242,10 @@ bool android_frame_platform(std::string_view platform) {
     return platform=="aosp"||platform=="android"||platform=="guest";
 }
 
+bool harmony_frame_platform(std::string_view platform) {
+    return platform=="harmony"||platform=="openharmony"||platform=="ohos";
+}
+
 std::string mechanism_frame_platform(const ScopeDescriptor& scope,const Value& source) {
     auto platform=member(member(metric_of(scope),"scope"),"platform").text();
     if(platform.empty()||platform=="all")platform=member(source,"frame_platform").text();
@@ -529,9 +533,11 @@ bool explicitly_dropped_frame(const facts::Store& store,const ScopeDescriptor& s
 }
 
 FrameMechanismIndex::FrameMechanismIndex(const facts::Store& store,const std::uint32_t* cancelled,
-        bool android_runtime,bool context_tags) {
+        bool android_runtime,bool harmony_runtime,bool context_tags) {
     for(const auto& [tid,name]:store.thread_names()) {
-        if(android_runtime&&uses_accessibility(lower(name)))accessibility_processes_.insert(tid);
+        if(android_runtime&&uses_accessibility(lower(name)))android_.accessibility_processes.insert(tid);
+        if(harmony_runtime&&name=="accessibility"&&process_of(store,tid)==tid)
+            harmony_.accessibility_processes.insert(tid);
         if(context_tags&&contains_folded(name,"hidumper"))test_threads_.insert(tid);
     }
     static const std::regex shader_pattern(shader_compile_pattern,std::regex::icase);
@@ -540,7 +546,7 @@ FrameMechanismIndex::FrameMechanismIndex(const facts::Store& store,const std::ui
     for(const auto& [tid,functions]:store.function_threads()) {
         const I pid=process_of(store,tid);
         const auto* name=store.thread_name(tid);
-        const bool accessibility_binder=accessibility_processes_.count(pid)&&name&&
+        const bool accessibility_binder=android_.accessibility_processes.count(pid)&&name&&
             lower(*name).find("binder")!=std::string::npos;
         for(const auto& row:functions) {
             if((visited++&4095u)==0&&cancelled&&*cancelled)
@@ -553,8 +559,17 @@ FrameMechanismIndex::FrameMechanismIndex(const facts::Store& store,const std::ui
                 if(!row.asynchronous&&row.end>row.start)test_calls_[tid].emplace_back(row.start,row.end);
                 else test_points_[tid].push_back(row.start);
             }
-            if(!android_runtime||row.asynchronous||!row.closed)continue;
+            if(row.asynchronous||!row.closed)continue;
             const auto semantic=hitrace_name(row.name);
+            if(harmony_runtime&&row.end>row.start) {
+                const Span span{row.start,row.end};
+                if(pid>0&&ark_jit_execution(semantic))harmony_.jit_by_process[pid].push_back(span);
+                if(analysis::ark_gc_execution(semantic))harmony_.gc[tid].push_back(span);
+                if(semantic=="SuspendTime::WaitGCFinished")harmony_.gc_wait[tid].push_back(span);
+                if(aosp::label(semantic,"glCompileShader"))
+                    harmony_.shader[tid].push_back(span);
+            }
+            if(!android_runtime)continue;
             if(accessibility_binder&&std::regex_search(semantic.begin(),semantic.end(),reply_pattern))
                 reply_ends_.push_back(row.end);
             if(accessibility_interface(semantic)) {
@@ -563,20 +578,23 @@ FrameMechanismIndex::FrameMechanismIndex(const facts::Store& store,const std::ui
             }
             if(row.end<=row.start)continue;
             const Span span{row.start,row.end};
-            if(pid>0&&art_jit_execution(semantic))jit_by_process_[pid].push_back(span);
+            if(pid>0&&art_jit_execution(semantic))android_.jit_by_process[pid].push_back(span);
             if((contains_folded(semantic,"compile")||contains_folded(semantic,"pipeline")||
                     contains_folded(semantic,"creategpuprogram"))&&
                     std::regex_search(semantic.begin(),semantic.end(),shader_pattern))
-                shader_[tid].push_back(span);
+                android_.shader[tid].push_back(span);
             // The reviewed execution/wait point names all carry a GC identifier.
             if(contains_folded(semantic,"gc")) {
                 const auto kind=analysis::gc_marker_kind(row.name);
-                if(kind==1)gc_[tid].push_back(span);
-                if(kind==0)gc_wait_[tid].push_back(span);
+                if(kind==1)android_.gc[tid].push_back(span);
+                if(kind==0)android_.gc_wait[tid].push_back(span);
             }
         }
     }
-    for(auto* index:{&jit_by_process_,&shader_,&gc_,&gc_wait_,&accessibility_calls_,&test_calls_})
+    for(auto* runtime:{&android_,&harmony_})
+        for(auto* index:{&runtime->jit_by_process,&runtime->shader,&runtime->gc,&runtime->gc_wait})
+            for(auto& entry:*index)entry.second=interval_union(std::move(entry.second));
+    for(auto* index:{&accessibility_calls_,&test_calls_})
         for(auto& entry:*index)entry.second=interval_union(std::move(entry.second));
     if(context_tags)if(const auto* points=store.metadata_family("frame_context_points"))
         for(const auto& point:rows(*points)) {
@@ -593,7 +611,11 @@ FrameMechanismIndex::FrameMechanismIndex(const facts::Store& store,const std::ui
 
 Value FrameMechanismIndex::tags(const facts::Store& store,const ScopeDescriptor& scope,
         const Value& finding,bool android_runtime,bool context_tags) const {
+    const auto& runtime=android_runtime?android_:harmony_;
     const Span frame=span_of(finding);
+    const auto* harmony_frame=android_runtime?nullptr:application_frame(scope);
+    const Span runtime_frame=android_runtime?frame:harmony_frame?
+        intersection(frame,{harmony_frame->start_ns,harmony_frame->end_ns}):Span{0,0};
     const I tid=member(finding,"thread_id").integer(-1);
     Spans shader,gc_execution,gc_wait,gc_blocker,shader_blocker,interface,wakeup_times,jit;
     bool interface_point=false,wakeup=false;
@@ -616,12 +638,13 @@ Value FrameMechanismIndex::tags(const facts::Store& store,const ScopeDescriptor&
     };
     const auto inspect=[&](I thread,Span window,const Value& part) {
         if(context_tags)collect_test(thread,window,direct_test);
+        const auto runtime_window=intersection(window,runtime_frame);
+        collect_overlaps(runtime.shader,thread,runtime_window,shader);
+        visit_overlaps(runtime.gc,thread,runtime_window,[&](Span span){collect_scheduled(store,thread,span,false,gc_execution);});
+        visit_overlaps(runtime.gc_wait,thread,runtime_window,[&](Span span){collect_scheduled(store,thread,span,true,gc_wait);});
         if(android_runtime) {
-            collect_overlaps(shader_,thread,window,shader);
             collect_overlaps(accessibility_calls_,thread,window,interface);
             interface_point|=has_point(accessibility_points_,thread,window);
-            visit_overlaps(gc_,thread,window,[&](Span span){collect_scheduled(store,thread,span,false,gc_execution);});
-            visit_overlaps(gc_wait_,thread,window,[&](Span span){collect_scheduled(store,thread,span,true,gc_wait);});
         }
         const auto& sleep=member(part,"sleep_investigation");
         const auto inspect_edges=[&](const Value& graph) {
@@ -629,9 +652,11 @@ Value FrameMechanismIndex::tags(const facts::Store& store,const ScopeDescriptor&
                 const auto waker=member(edge,"waker_tid").integer(-1);
                 const auto span=intersection(window,span_of(edge));
                 if(context_tags)dependency(waker,span);
-                if(android_runtime&&accessibility_processes_.count(process_of(store,waker))) {
+                const auto wake_span=intersection(span,runtime_window);
+                if(runtime.accessibility_processes.count(process_of(store,waker))&&
+                   (android_runtime||wake_span.first<wake_span.second)) {
                     wakeup=true;
-                    if(span.first<span.second)wakeup_times.push_back(span);
+                    if(wake_span.first<wake_span.second)wakeup_times.push_back(wake_span);
                 }
             }
         };
@@ -646,10 +671,10 @@ Value FrameMechanismIndex::tags(const facts::Store& store,const ScopeDescriptor&
                 const auto blocked=intersection(window,span_of(range));
                 if(blocked.first>=blocked.second)continue;
                 if(context_tags)dependency(worker,blocked);
-                if(android_runtime) {
-                    if(name&&compiler_worker(*name))shader_blocker.push_back(blocked);
-                    visit_overlaps(gc_,worker,blocked,[&](Span span){collect_scheduled(store,worker,span,false,gc_blocker);});
-                }
+                const auto runtime_blocked=intersection(blocked,runtime_window);
+                if(runtime_blocked.first>=runtime_blocked.second)continue;
+                if(name&&compiler_worker(*name))shader_blocker.push_back(runtime_blocked);
+                visit_overlaps(runtime.gc,worker,runtime_blocked,[&](Span span){collect_scheduled(store,worker,span,false,gc_blocker);});
             }
         }
         if(context_tags) {
@@ -673,7 +698,8 @@ Value FrameMechanismIndex::tags(const facts::Store& store,const ScopeDescriptor&
         if(measured_ns>=0)tag["duration_ns"]=measured_ns;
         result.emplace_back(std::move(tag));
     };
-    if(context_tags&&!android_runtime)if(const auto* app=application_frame(scope)) {
+    if(context_tags&&harmony_frame) {
+        const auto* app=harmony_frame;
         const auto thread=first_draw_points_.find(app->tid);
         if(thread!=first_draw_points_.end()) {
             const auto& points=thread->second;
@@ -689,19 +715,22 @@ Value FrameMechanismIndex::tags(const facts::Store& store,const ScopeDescriptor&
         add("test_influenced_frame",direct_test?"hidumper_frame_call":
             dependent_name?"hidumper_dependency_thread":"hidumper_dependency_call",
             test_time.empty()?-1:duration(std::move(test_time)));
-    if(!android_runtime)return result;
     if(wakeup)add("accessibility_wakeup","wakeup_chain",wakeup_times.empty()?-1:duration(std::move(wakeup_times)));
     else if(interface_point||!interface.empty())
         add("accessibility_wakeup","frame_interface",interface.empty()?-1:duration(std::move(interface)));
     else if(const auto next=std::upper_bound(reply_ends_.begin(),reply_ends_.end(),frame.first);
-            next!=reply_ends_.begin()&&frame.first-*std::prev(next)<=70'000'000)
+            android_runtime&&next!=reply_ends_.begin()&&frame.first-*std::prev(next)<=70'000'000)
         add("accessibility_wakeup","binder_reply_70ms",frame.first-*std::prev(next));
+    const auto& rs_cache=member(scope.observation,"rs_shader_cache");
+    const bool rs_shader=harmony_frame&&member(rs_cache,"thread_id").integer(-1)==harmony_frame->tid&&
+        span_of(rs_cache)==Span{harmony_frame->start_ns,harmony_frame->end_ns};
+    if(rs_shader)for(const auto& work:rows(member(rs_cache,"work")))shader.push_back(span_of(work));
     if(!shader.empty()||!shader_blocker.empty()) {
-        const auto* evidence=shader.empty()?"compilation_dependency":"frame_shader";
+        const auto* evidence=rs_shader?"rs_shader_cache":shader.empty()?"compilation_dependency":"frame_shader";
         shader.insert(shader.end(),shader_blocker.begin(),shader_blocker.end());
         add("shader_compile",evidence,duration(std::move(shader)));
     }
-    collect_overlaps(jit_by_process_,process_of(store,tid),frame,jit);
+    collect_overlaps(runtime.jit_by_process,process_of(store,tid),runtime_frame,jit);
     if(!jit.empty())add("jit_compile","process_overlap",duration(std::move(jit)));
     if(!gc_execution.empty()||!gc_wait.empty()||!gc_blocker.empty()) {
         const auto* evidence=!gc_execution.empty()?"frame_gc":!gc_wait.empty()?"gc_wait":"gc_dependency";

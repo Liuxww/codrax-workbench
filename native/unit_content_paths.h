@@ -28,6 +28,9 @@ public:
     // Ordinary application frames request host evidence only after observing
     // independent submissions. Bounded host indices and Binder facts are reused.
     Value observe_presented(I pid,I start_ns,I end_ns,const ControlView&) const;
+    // Complete Shader cache work inside the RS render cycle that consumed an
+    // application frame's exact transaction.
+    Value rs_shader_cache_work(const facts::Array& transaction_associations,const ControlView&) const;
     // Exact selected PresentFence batch, independent of application Buffer
     // linkage. RS tasks require the same process and unique vsync cycle.
     Value fence_stages(I start_ns,I end_ns,I lookback_ns,bool harmony,const ControlView&) const;
