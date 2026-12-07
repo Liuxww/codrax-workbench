@@ -300,6 +300,30 @@ def test_export_failure_never_launches_agent(investigation, monkeypatch):
     assert not list((investigation['store'].root / 'tmp').glob('codrax-inquiry-*'))
 
 
+def test_reuses_published_exact_frame_diagnosis_before_export(investigation):
+    from perfsage.vnext.result_store import ResultReader
+    from perfsage.workbench.codrax_inquiry import _published_diagnosis
+    case=investigation
+    path=case['analysis']
+    saved=ResultReader(path).read()
+    frame={k:saved['findings'][0][k] for k in ('observation_id','side','thread_id','start_ns','end_ns')}
+    record=dict(status='succeeded',target_observation_id=frame['observation_id'],target_frame=frame,
+                investigation_target_ids=[frame['observation_id']],answer_markdown='已查明该帧原因。')
+    saved['overview']=dict(trace_frame_analysis=dict(groups=[dict(agent_analysis=dict(frame_comparisons=[record]))]))
+    write_result(path,saved)
+    with case['store'].db(write=True) as db:
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+                   (hashlib.sha256(path.read_bytes()).hexdigest(),case['job']))
+    backfill(case['store'],case['job'])
+    assert _published_diagnosis(case['store'],dict(id=case['job']),frame,lambda:False)=='已查明该帧原因。'
+    assert not _published_diagnosis(case['store'],dict(id=case['job']),dict(frame,observation_id='other'),lambda:False)
+    assert not _published_diagnosis(case['store'],dict(id=case['job']),dict(frame,end_ns=frame['end_ns']+1),lambda:False)
+    response=invoke(case, "为什么 VSync 500 这一帧卡顿？")
+    assert response.status_code == 200, response.text
+    assert response.json()["reply"] == "已查明该帧原因。"
+    assert not case['record'].exists()
+
+
 def test_followup_reuses_verified_scope_but_explicit_frame_overrides(investigation):
     case = investigation
     first = invoke(case).json()

@@ -92,7 +92,35 @@ def _endpoints(store, job, *, generic=False, replay=False):
     return entries
 
 
-def _prepare(store, authorize, job, message, history, context, cancelled, *, selected_frame=None, replay=None):
+def _published_diagnosis(store, job, frame, cancelled):
+    from .artifact_reads import verified_file
+    from ..vnext.result_store import ResultReader
+    with store.db() as db:
+        artifact=db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='analysis.json' AND state='published'",
+                            (job['id'],)).fetchone()
+    if artifact is None:return None
+    path,stamp=verified_file(store,artifact)
+    fields=('observation_id','side','thread_id','start_ns','end_ns')
+    def find():
+        overview=ResultReader(path).read(keys=('overview',)).get('overview') or {}
+        from itertools import chain
+        for operation in chain((overview.get('operation_comparison') or {}).get('rows',()),
+                               (overview.get('trace_frame_analysis') or {}).get('groups',())):
+            for record in (operation.get('agent_analysis') or {}).get('frame_comparisons',()):
+                if cancelled():raise asyncio.CancelledError()
+                target=record.get('target_frame') or {}
+                if (record.get('status')=='succeeded' and
+                        record.get('investigation_target_ids',[record.get('target_observation_id')])==[frame['observation_id']] and
+                        all(target.get(key)==frame.get(key) for key in fields) and
+                        (answer:=record.get('answer_markdown'))):
+                    from perfsage.startup_report_projection import without_request_markdown
+                    return without_request_markdown(answer)
+        return None
+    return store.artifact_reads.get(('published-frame-diagnosis',*stamp,*(frame.get(key) for key in fields)),find)
+
+
+def _prepare(store, authorize, job, message, history, context, cancelled, *, selected_frame=None, replay=None,
+             reuse_diagnosis=False):
     from .agent_frame_scope import frame_filters, requested_vsync, resolve_frame, clarification, selection_notice, VSYNC_REQUEST, POINTED_FRAME_REQUEST
     from .agent_trace_sources import trace_grants
     from .report_query_session import ReportQuerySession
@@ -203,6 +231,8 @@ def _prepare(store, authorize, job, message, history, context, cancelled, *, sel
     if selection['status'] != 'unique':
         return dict(clarification=clarification(selection, report))
     frame = selection['frame']
+    if reuse_diagnosis and (answer:=_published_diagnosis(store,job,frame,cancelled)):
+        return dict(published_diagnosis=answer, observation_id=frame['observation_id'])
     identity = frame.get('source_identity')
     if not identity and frame.get('source_sha256'):
         identity = dict(kind='content_sha256', key=frame['source_sha256'])
@@ -761,8 +791,11 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
         authorize(job['project_id'], 'report.read')
         configuration_job = job
     native_lock=bool(selected_frame and not method and decision and decision.mechanism_check=='lock_wait')
+    reuse_diagnosis=bool(not generic and not replay and not method and not native_lock and
+        (not decision or not decision.mechanism_check) and re.search(r'(丢帧原因|卡顿原因|根因|为什么.*(?:丢帧|卡顿))',focus) and
+        not re.search(r'重新|重跑|再查|再分析|验证|核实',focus))
     endpoints = None if replay or native_lock else _endpoints(store, configuration_job, generic=generic)
-    if endpoints is None and not replay and not native_lock:
+    if endpoints is None and not replay and not native_lock and not reuse_diagnosis:
         if selected_frame or decision or generic or replay or re.search(r'codrax\s+agent', message, re.I):
             raise WorkbenchError('codrax_unavailable', 503, message='所选配置未启用 codrax agent；本轮未创建分析任务。')
         return None
@@ -794,7 +827,8 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
                 lambda: performance_inquiry.prepare(store, authorize, selection, focus, cancelled.is_set,
                     **({'application_name':decision.application_name} if decision and decision.application_name is not None else {})) if generic
                     else _prepare(store, authorize, job, focus, history, value.get('inquiry_context'), cancelled.is_set,
-                                  **({'selected_frame':selected_frame} if selected_frame else {}),**({'replay':replay} if replay else {})),
+                                  **({'selected_frame':selected_frame} if selected_frame else {}),**({'replay':replay} if replay else {}),
+                                  **({'reuse_diagnosis':True} if reuse_diagnosis else {})),
                 deadline, check_session, cancelled.is_set))
             try:
                 while not preparation.done():
@@ -813,6 +847,12 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
             if 'clarification' in prepared:
                 yield dict(type='result', result=dict(provider='codrax', reply=prepared['clarification']))
                 return
+            if 'published_diagnosis' in prepared:
+                yield dict(type='result',result=dict(provider='codrax',job_id=job['id'],
+                    observation_id=prepared['observation_id'], reused=True, reply=prepared['published_diagnosis']))
+                return
+            if reuse_diagnosis and endpoints is None:
+                raise WorkbenchError('codrax_unavailable',503,message='该帧缺少已发布的完整诊断，当前任务未配置单帧调查实例。')
             if replay:
                 from .frame_issue_replay import (seed_request, saved_receipt, finish_scan, bind_previous,
                     report_seed_receipt, check_replay_access, replay_reply, needs_candidate_clip, clip_bounds)
