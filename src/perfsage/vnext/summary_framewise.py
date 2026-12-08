@@ -276,25 +276,29 @@ def _saved_interval_output(attempt,clips,report=None,*,frame_scope=None,selectio
     if handoff:
         from .workbench_frame_handoff import bind_final_output
         try:
-            bind_final_output(output, handoff, observation_id)
-        except (AttributeError, KeyError, TypeError, ValueError) as error:
-            # Keep the original report available to the writer even if its frame evidence cannot be bound.
-            output['investigation_json']=dict(status='invalid',reason_code='frame_binding_failed',
-                roots=[],comparisons=[])
+            bind_final_output(output, handoff, observation_id, allow_partial=True)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+            # Independently validated findings remain available as investigation evidence.
+            output['investigation_json'].update(comparisons=[], comparison_status='unavailable',
+                                                frame_binding_status='invalid')
             output['frame_binding_error']=f'{type(error).__name__}: {error}'
     return output
 
 
 def _workbench_conclusion_available(output):
     investigation = output.get('investigation_json') or {}
-    if output.get('frame_binding_error'):
-        return bool(output.get('report'))
     if 'workbench_frame' not in investigation:
-        return True
+        if not output.get('frame_binding_error'):
+            return True
     report = output.get('report') or {}
+    workbench = investigation.get('workbench_frame') or {}
     return bool((output.get('answer_markdown') or '').strip() or (output.get('answer_html') or '').strip()
                 or report.get('markdown_path') or report.get('html_path')
-                or investigation.get('roots') or investigation.get('comparisons') or investigation.get('lock_work'))
+                or investigation.get('roots') or investigation.get('comparisons') or investigation.get('lock_work')
+                or any(any(metric.get('value_ns') is not None and metric.get('producer') != 'workbench_frame'
+                           for metric in metrics.values())
+                       for metrics in workbench.get('metrics', {}).values())
+                or (workbench.get('replay') or {}).get('status') in ('confirmed', 'excluded'))
 
 
 def project_saved_report(saved, documents):
@@ -931,7 +935,9 @@ class FramewisePlan:
                     attempts[-1]['frame_binding_error']=binding_error
                 atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
                 if output and not stalled and _workbench_conclusion_available(output):
-                    result=self._interval_record(group,'partial' if binding_error else 'succeeded',attempts=attempts,clips=clips)
+                    degraded = (binding_error or structured.get('frame_evidence_gaps')
+                                or structured.get('rejected_roots') or structured.get('rejected_comparisons'))
+                    result=self._interval_record(group,'partial' if degraded else 'succeeded',attempts=attempts,clips=clips)
                     result.update(output)
                     break
                 if output:
@@ -1221,7 +1227,10 @@ class FramewisePlan:
             if handoff and not _workbench_conclusion_available(output):continue
             directory=request.parent.parent
             attempts=directory/'attempts.json'
-            saved=self._interval_record(group,'partial' if binding_error else 'succeeded',clips=clips,request_mode=packet['request_mode'],
+            structured=output['investigation_json']
+            degraded=(binding_error or structured.get('frame_evidence_gaps')
+                      or structured.get('rejected_roots') or structured.get('rejected_comparisons'))
+            saved=self._interval_record(group,'partial' if degraded else 'succeeded',clips=clips,request_mode=packet['request_mode'],
                 prompt_version=packet['prompt_version'],recovered_from=str(request.parent),
                 attempts=json.loads(attempts.read_text('utf8')) if attempts.is_file() else [])
             saved.update(output)
@@ -2145,9 +2154,10 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
             items=[f'{row["layer"]}/{row["category"]} {row["count"]} 次（{row["coverage"]}）'
                    for row in measured.get('observations',())]
             lines.append(label+'：'+('，'.join(items) if items else '缺少可用的分类覆盖记录'))
-        reports=[frame for frame in frames if frame['status']=='succeeded']
+        reports=[frame for frame in frames if frame.get('report')]
         note=f'{status}。候选 {len(frames)} 帧，已交付单帧报告 {len(reports)} 帧，取得批查回执 {len(lines)} 帧。'
-        unavailable=sum((frame.get('investigation_json') or {}).get('status')=='unavailable' for frame in reports)
+        unavailable=sum((frame.get('investigation_json') or {}).get('status') in ('unavailable','invalid')
+                        for frame in reports)
         if unavailable:
             note+=f'其中 {unavailable} 份单帧报告缺少可用的结构化诊断回执。'
         if gaps:=planning.get('preanalysis_groups_without_diagnosis'):

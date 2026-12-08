@@ -11,20 +11,29 @@ def operation_key(row):
 
 
 def operation_comparison(records, target_total, baseline_total, *, complete=True, threshold_counts=()):
-    groups={};identities={};encoded=[]
+    groups={};identities={};encoded=[];excluded={}
     unavailable=dict(status='unavailable',rows=[],count_comparison_available=False)
     for row in records:
         side=row.get('side')
         if row.get('metric_kind')!='jank' or side not in ('target','baseline'):continue
         count=row.get('count',1)
         identity=row.get('observation_id')
-        if not identity or type(count) is not int or count<0:return unavailable
+        if not identity or type(count) is not int or count<0:
+            excluded[operation_key(row)]='invalid_observation_count'
+            continue
         if not count:continue
         key=operation_key(row)
         group=groups.setdefault(key,len(groups))
         event=identities.setdefault((side,row.get('source_id'),identity),len(identities))
         encoded.append((group,event,count if side=='target' else 0,
                         count if side=='baseline' else 0,count if side=='target' else -count))
+    gaps=[dict(app_name=key[0],test_scene_name=key[1],atom_scene_operation=key[2],reason=reason)
+          for key,reason in excluded.items()]
+    if gaps:
+        excluded_groups={groups[key] for key in excluded if key in groups}
+        encoded=[item for item in encoded if item[0] not in excluded_groups]
+    if not encoded and gaps:
+        return dict(unavailable,count_exclusions=gaps)
     if not encoded:
         return dict(status='available',rows=[],count_comparison_available=complete and target_total==baseline_total==0)
     values=project_counts(encoded,len(groups),1)
@@ -40,10 +49,12 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
     totals=project_counts([(0,i,r['target_count'],r['baseline_count'],r['frame_count_delta'])
                            for i,r in enumerate(rows)],1,0)
     if totals is None:return unavailable
-    available=complete and int(totals[0])==target_total and int(totals[1])==baseline_total
+    available=complete and not gaps and int(totals[0])==target_total and int(totals[1])==baseline_total
     _attach_threshold_counts(rows, threshold_counts)
     rows.sort(key=lambda r:(-r['frame_count_delta'],r['baseline_count'],r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
-    return dict(status='available',rows=rows,count_comparison_available=bool(available))
+    result=dict(status='available',rows=rows,count_comparison_available=bool(available))
+    if gaps:result['count_exclusions']=gaps
+    return result
 
 
 def _attach_threshold_counts(rows, counts):

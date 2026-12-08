@@ -92,11 +92,28 @@ def test_binds_final_selection_to_request(selection, tmp_path):
     assert output['frame_selections']['target']['baseline']['vsync_id'] == 4201
     assert output['frame_selections']['target']['baseline_clue']['frame_id'] == 3503
     assert output['investigation_json']['workbench_frame']['windows']['baseline'] is None
+    evaluation = output['investigation_json']['contract_evaluation']
+    assert evaluation['receipt_id'] == receipt['receipt_id']
+    assert evaluation['assistance'] == 'workbench_handoff'
+    assert evaluation['measured_paired_deltas'] == {}
     stale = copy.deepcopy(final)
     stale['baseline']['frame'] = CLUE
     path.write_text(json.dumps(dict(workbench_frame=stale)), encoding='utf8')
     with pytest.raises(ValueError, match='changed frame identity'):
         bind_final_output(output, request, 'target')
+    partial = dict(investigation_json_path=str(path), investigation_json={})
+    bind_final_output(partial, request, 'target', allow_partial=True)
+    receipt_projection = partial['investigation_json']
+    assert receipt_projection['frame_evidence_gaps']['comparison']
+    assert receipt_projection['workbench_frame']['metrics']['target']['main.io']['value_ns'] == 20_566_000
+    assert receipt_projection['workbench_frame']['deltas'] == {}
+    assert 'frame_selections' not in partial
+    conflict = copy.deepcopy(final)
+    conflict['target']['metrics']['main.io']['value_ns'] += 1000
+    path.write_text(json.dumps(dict(workbench_frame=conflict)), encoding='utf8')
+    bind_final_output(partial, request, 'target', allow_partial=True)
+    assert receipt_projection['frame_evidence_gaps']['target.main.io']['reason'] == 'measurement_disagrees'
+    assert receipt_projection['workbench_frame']['metrics']['target']['main.io']['value_ns'] == 20_566_000
     receipt['baseline']['search'] = dict(start_ns=0, end_ns=10**13)
     path.write_text(json.dumps(dict(workbench_frame=final)), encoding='utf8')
     with pytest.raises(ValueError, match='authorized search'):

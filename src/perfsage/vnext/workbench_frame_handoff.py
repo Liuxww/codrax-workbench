@@ -408,18 +408,35 @@ def _check_selection(request, receipt):
             raise ValueError('Codrax matched receipt lacks unique business steps on both selected frames')
 
 
-def bind_final_output(output, handoff, observation_id):
+def bind_final_output(output, handoff, observation_id, *, allow_partial=False):
     artifact = output.get('investigation_json_path')
     payload = json.loads(Path(artifact).read_text('utf-8-sig')) if artifact else {}
     final = payload.get('workbench_frame')
     if not isinstance(final, dict):
         raise ValueError('Codrax final artifact is missing the Workbench frame result')
     selection = final.get('selection')
-    _check_selection(handoff, selection)
-    if handoff.get('selection') and handoff['selection'] != selection:
-        raise ValueError('Codrax final artifact changed the saved selection')
+    gaps = {}
+    try:
+        _check_selection(handoff, selection)
+        if handoff.get('selection') and handoff['selection'] != selection:
+            raise ValueError('Codrax final artifact changed the saved selection')
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        if not allow_partial or 'baseline' not in handoff or not isinstance(selection, dict):
+            raise
+        # A pair can fail independently of the target receipt. Verify that
+        # same receipt against the target-only subset of the actual request.
+        target_request = {key: value for key, value in handoff.items() if key != 'baseline'}
+        target_receipt = {key: value for key, value in selection.items() if key != 'baseline'}
+        target_receipt['selection_grade'] = 'unverified'
+        _check_selection(target_request, target_receipt)
+        if handoff.get('selection') and handoff['selection']['target'] != target_receipt['target']:
+            raise ValueError('Codrax final artifact changed the saved target selection') from error
+        selection = target_receipt
+        gaps['comparison'] = str(error)
     windows = {}
     for role in ('target', 'paired_target', 'baseline'):
+        if 'comparison' in gaps and role != 'target':
+            continue
         actual = final.get(role)
         expected = handoff.get('target' if role == 'paired_target' else role)
         if actual is None and (expected is None or role == 'paired_target'):
@@ -427,38 +444,114 @@ def bind_final_output(output, handoff, observation_id):
         if (not isinstance(actual, dict) or expected is None
                 or any(actual.get(key) != expected.get(key) for key in ('source_id', 'source_version', 'platform', 'search', 'coverage'))
                 or actual.get('frame') != selection['target' if role == 'paired_target' else role].get('frame')):
-            raise ValueError('Codrax final artifact changed frame identity or authorized range')
+            reason = 'Codrax final artifact changed frame identity or authorized range'
+            if allow_partial and role != 'target':
+                gaps['comparison'] = reason
+                continue
+            raise ValueError(reason)
         window = actual.get('window')
         if window and (not actual.get('frame') or not _contains(expected['search'], window)
                 or not _frame_window_matches(window.get('rule'), window, actual['frame'])
                 or (window.get('coverage') == 'complete' and not _contains(expected['coverage'], window))):
-            raise ValueError('Codrax final artifact contains an unauthorized measurement range')
+            reason = 'Codrax final artifact contains an unauthorized measurement range'
+            if allow_partial and role != 'target':
+                gaps['comparison'] = reason
+                continue
+            raise ValueError(reason)
         if (window and role != 'paired_target' and expected.get('frame')
                 and expected.get('window_missing') in ('legacy_jank_window_requires_remeasurement',
                     'jank_marker_or_unique_same_frame_render_end_unavailable')
                 and all(actual['frame'].get(key) == expected['frame'][key] for key in ('frame_id','tid','start_ns','end_ns'))
                 and window.get('rule') != JANK_MARKER_WINDOW):
-            raise ValueError('Codrax final artifact substituted a reference window for the original counter window')
+            reason = 'Codrax final artifact substituted a reference window for the original counter window'
+            if allow_partial and role != 'target':
+                gaps['comparison'] = reason
+                continue
+            raise ValueError(reason)
         if role == 'target' and (expected.get('window') or {}).get('coverage') == 'complete' and window != expected['window']:
             raise ValueError('Codrax final artifact changed original target measurement range')
         windows[role] = window
     projected = output['investigation_json']
-    projected['workbench_frame'] = {key: value for key, value in final.items() if key in (
+    workbench = {key: value for key, value in final.items() if key in (
         'selection', 'comparison_status', 'comparison_reason', 'impact_threshold_ns',
         'deltas', 'missing', 'candidates', 'primary')}
-    projected['workbench_frame']['windows'] = windows
+    if 'comparison' in gaps:
+        windows = {'target': windows['target']}
+        selection = {key: value for key, value in selection.items() if key != 'baseline'}
+        selection['selection_grade'] = 'unverified'
+        workbench.update(selection=selection, deltas={}, comparison_status='incomparable',
+                         comparison_reason='frame_binding_failed')
+    workbench['windows'] = windows
     if final.get('replay') is not None:
         from .frame_issue_receipt import validate_receipt
-        projected['workbench_frame']['replay'] = validate_receipt(final['replay'], handoff)
-        if final['replay']['status']!='insufficient' and not selection['target'].get('verified'):
-            raise ValueError('Codrax replay measurement requires a verified target callback')
-    projected['workbench_frame']['metrics'] = {
-        role: {name: dict(metric, producer=metric.get('producer') or 'workbench_frame')
-               if metric.get('value_ns') is not None else metric
-               for name, metric in (final[role].get('metrics') or {}).items()}
-        for role in windows}
-    projected['workbench_frame']['facts'] = {role: final[role].get('facts') or {} for role in windows}
+        try:
+            replay = validate_receipt(final['replay'], handoff)
+            if replay['status']!='insufficient' and not selection['target'].get('verified'):
+                raise ValueError('Codrax replay measurement requires a verified target callback')
+            workbench['replay'] = replay
+        except (KeyError, TypeError, ValueError) as error:
+            if not allow_partial:
+                raise
+            gaps['replay'] = str(error)
+    workbench['metrics'] = {}
+    conflicting_metrics = set()
+    for role in windows:
+        expected = handoff['target' if role == 'paired_target' else role]
+        saved = (expected.get('metrics') or {}) if windows[role] == expected.get('window') else {}
+        received = final[role].get('metrics') or {}
+        metrics = dict(saved) if allow_partial else {}
+        if allow_partial and not isinstance(received, dict):
+            gaps[f'{role}.metrics'] = 'invalid_metrics'
+            conflicting_metrics.update((final.get('deltas') or {}).keys() if isinstance(final.get('deltas'), dict) else ())
+            received = {}
+        for name, metric in received.items():
+            original = saved.get(name) or {}
+            if allow_partial and (not isinstance(metric, dict) or (
+                    metric.get('value_ns') is not None
+                    and (type(metric['value_ns']) is not int or metric['value_ns'] < 0))):
+                gaps[f'{role}.{name}'] = 'invalid_metric'
+                conflicting_metrics.add(name)
+                if original:
+                    metrics[name] = original
+                continue
+            if (allow_partial and original.get('coverage') == metric.get('coverage') == 'complete'
+                    and original.get('caliber') == metric.get('caliber')
+                    and original.get('value_ns') != metric.get('value_ns')):
+                gaps[f'{role}.{name}'] = dict(reason='measurement_disagrees',
+                                             workbench_ns=original.get('value_ns'), agent_ns=metric.get('value_ns'))
+                conflicting_metrics.add(name)
+                metric = original
+            metrics[name] = (dict(metric, producer=metric.get('producer') or 'workbench_frame')
+                             if metric.get('value_ns') is not None else metric)
+        workbench['metrics'][role] = metrics
+    if allow_partial and workbench.get('deltas') and not isinstance(workbench['deltas'], dict):
+        gaps['deltas'] = 'invalid_deltas'
+        workbench['deltas'] = {}
+    if allow_partial and workbench.get('deltas'):
+        deltas = {}
+        for name, delta in workbench['deltas'].items():
+            if name in conflicting_metrics:
+                continue
+            fields = ('target_ns', 'baseline_ns', 'delta_ns')
+            if (not isinstance(delta, dict) or not all(type(delta.get(key)) is int for key in fields)
+                    or delta['target_ns'] < 0 or delta['baseline_ns'] < 0
+                    or delta['delta_ns'] != delta['target_ns'] - delta['baseline_ns']
+                    or delta.get('baseline_status') not in ('measured', 'measured_zero', 'assumed_zero')
+                    or delta.get('baseline_status') in ('measured_zero', 'assumed_zero') and delta['baseline_ns'] != 0):
+                gaps[f'delta.{name}'] = 'invalid_delta'
+                continue
+            deltas[name] = delta
+        workbench['deltas'] = deltas
+    workbench['facts'] = {role: final[role].get('facts') or {} for role in windows}
+    projected['workbench_frame'] = workbench
+    if gaps:
+        projected['frame_evidence_gaps'] = gaps
     projected['selection_grade'] = selection['selection_grade']
+    from .contract_evaluation import measured_paired_deltas
+    projected['contract_evaluation'] = dict(
+        schema='workbench-frame-evaluation/1', assistance='workbench_handoff',
+        investigation_id=handoff['investigation_id'], observation_id=observation_id,
+        receipt_id=selection['receipt_id'], measured_paired_deltas=measured_paired_deltas(projected['workbench_frame']))
     verified = {}
     for role in ('target', 'baseline'):
         identity = selection.get(role)

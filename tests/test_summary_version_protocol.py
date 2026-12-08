@@ -167,7 +167,7 @@ def test_version_real_graph_wire_reads_all_then_isolates_json_finalization(tmp_p
 
 @pytest.mark.parametrize('field,value',[('side','baseline'),('source_id','wrong'),('thread_id',999),('start_ns',-1),
     ('end_ns',0),('operation_id','other'),('observation_id','unknown')])
-def test_operation_result_receipt_rejects_scope_mismatch_atomically(tmp_path,field,value):
+def test_operation_result_receipt_excludes_only_mismatched_evidence(tmp_path,field,value):
     rows,packet=facts(tmp_path)
     frame={k:rows[0][k] for k in ('observation_id','source_id','side','thread_id','start_ns','end_ns')}
     frame['operation_id']='op'
@@ -178,11 +178,11 @@ def test_operation_result_receipt_rejects_scope_mismatch_atomically(tmp_path,fie
     bad=dict(frame,**{field:value})
     evidence=SummaryEvidence(path,packet,lambda:None)
     try:
-        with pytest.raises(ValueError,match='saved operation result'):
-            evidence.reuse_operation_result(dict(status='succeeded',operation_id='op',frame_results=[
-                dict(status='succeeded',answer_markdown='saved Codrax answer',target_frame=frame,baseline_frames=[]),
-                dict(status='succeeded',answer_markdown='saved Codrax answer',target_frame=bad,baseline_frames=[])]))
-        assert not evidence.known
+        gaps=evidence.reuse_operation_result(dict(status='partial',operation_id='op',frame_results=[
+            dict(status='partial',answer_markdown='saved Codrax answer',target_frame=frame,baseline_frames=[]),
+            dict(status='succeeded',answer_markdown='saved Codrax answer',target_frame=bad,baseline_frames=[])]))
+        assert set(evidence.known)=={'f0'}
+        assert len(gaps)==1 and gaps[0]['reason'] in ('observation_unavailable','frame_scope_mismatch')
         evidence.read_core('f0');prior=dict(evidence.known['f0'])
         evidence.reuse_operation_result(dict(status='succeeded',operation_id='op',frame_results=[
             dict(status='succeeded',answer_markdown='saved Codrax answer',target_frame=frame,baseline_frames=[])]))

@@ -80,34 +80,43 @@ def read_investigation(path, clips, *, frame_scope=None):
 
     sides = {clip['side']: clip for clip in clips}
     labels = {Path(clip['path']).name: clip for clip in clips}
+    rejected = []
     try:
-        normalized = _normalize_result(payload)
+        normalized = _normalize_result(payload, on_rejection=lambda index, reason: rejected.append(
+            dict(rank=index+1, reason=reason)))
         roots = []
         for root in normalized['conclusions']:
             label, scope = root['artifact_label'], root['window_scope']
             clip = labels.get(label) if isinstance(label, str) and label else clips[0] if not label and len(clips) == 1 else None
             if clip is None:
+                rejected.append(dict(rank=root['rank'], reason='trace_identity_unverified'))
                 continue
             if scope is not None and not isinstance(scope, dict):
+                rejected.append(dict(rank=root['rank'], reason='invalid_query_window'))
                 continue
             if scope and scope.get('role') != 'unknown_query_window':
                 left, right = scope.get('query_window_start_ts', 0), scope.get('query_window_end_ts')
                 if (not all(type(value) in (int, float) and math.isfinite(value) for value in (left, right))
                         or not clip['export_start_ns'] <= round(left*1e9) < round(right*1e9) <= clip['export_end_ns']):
+                    rejected.append(dict(rank=root['rank'], reason='invalid_query_window'))
                     continue
                 root = dict(root, window_scope=dict(scope, query_window_start_ts=left))
             subject = root.get('query_subject_scope')
             if subject is not None and (not isinstance(subject, dict) or
                     not isinstance(subject.get('query_target'), dict)):
+                rejected.append(dict(rank=root['rank'], reason='invalid_query_subject'))
                 continue
             roots.append(dict(root, source_id=clip['source_id'], side=clip['side']))
         root_status = payload.get('status')
         reason = normalized.get('reason_code')
+        if rejected:
+            root_status, reason = ('partial' if roots else 'invalid'), 'root_records_rejected'
     except (TypeError, ValueError) as error:
         roots, root_status, reason = [], 'invalid', str(error)
 
     comparison = payload.get('comparison_report')
     comparisons = []
+    comparison_rejections = 0
     anchors = None
     if len(sides) == 2 and isinstance(comparison, dict) and comparison.get('schema_version') == 1:
         if frame_scope is not None:
@@ -117,6 +126,7 @@ def read_investigation(path, clips, *, frame_scope=None):
             for record in records:
                 if not isinstance(record, dict) or record.get('status') != 'available':
                     continue
+                comparison_rejections += 1
                 if (record.get('quantity_kind'), record.get('operation'), record.get('unit')) != (
                         'measured_duration', 'current_minus_baseline', 'ns'):
                     continue
@@ -148,11 +158,20 @@ def read_investigation(path, clips, *, frame_scope=None):
                         or delta != current['value'] - baseline['value']):
                     continue
                 comparisons.append(dict(record, baseline=baseline, current=current))
+                comparison_rejections -= 1
     comparison_status = comparison.get('status') if isinstance(comparison, dict) else None
     if frame_scope is not None and not comparisons and comparison_status in ('available', 'partial'):
         comparison_status = 'unavailable'
+    elif comparison_rejections:
+        comparison_status = 'partial' if comparisons else 'unavailable'
     result = dict(status=root_status, reason_code=reason, roots=roots, comparisons=comparisons,
                   comparison_status=comparison_status)
+    if 'assessment_status' in payload:
+        result['assessment_status'] = payload['assessment_status']
+    if rejected:
+        result['rejected_roots'] = rejected
+    if comparison_rejections:
+        result['rejected_comparisons'] = comparison_rejections
     if anchors:
         verified = comparison.get('verified_evidence')
         result.update(frame_pair=anchors,
@@ -199,7 +218,9 @@ def _comparison_anchors(comparison, sides, requested):
 def root_proves_frame_cause(frame_record, root):
     scope = root.get('window_scope') or {}
     subject = root.get('query_subject_scope') or {}
-    if (frame_record.get('context_basis') in ('operation_reference', 'original_traces') or root['side'] != 'target'
+    if (frame_record.get('frame_binding_error')
+            or (frame_record.get('investigation_json') or {}).get('frame_binding_status') == 'invalid'
+            or frame_record.get('context_basis') in ('operation_reference', 'original_traces') or root['side'] != 'target'
             or root['causal_qualifier'] != 'proven' or scope.get('role') != 'requested_scope_principal'
             or len(frame_record.get('investigation_target_ids') or ()) != 1):
         return False

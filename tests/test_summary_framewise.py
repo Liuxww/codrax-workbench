@@ -51,7 +51,8 @@ def test_structured_interval_requests_json_and_saves_it_alongside_the_report(tmp
                   impact_seconds=.003,impact_caliber='effective_attribution',causal_qualifier='frame_unproven',
                   summary='布局耗时',evidence=['布局区间内工作'])
         artifact.write_text(json.dumps(dict(artifact_schema_version=1,status='available',
-                            trace_root_causes=dict(schema_version=2,root_causes=[root]))),encoding='utf8')
+                            trace_root_causes=dict(schema_version=2,root_causes=[
+                                root,dict(root,rank=2,impact_seconds=-1)]))),encoding='utf8')
         html.write_text('<p>final</p>',encoding='utf8');md.write_bytes('# 回答\n\n文字展示'.encode('utf8'))
         return dict(markdown_path=str(md),html_path=str(html),
                     markdown_sha256=module.digest(md),html_sha256=module.digest(html))
@@ -59,6 +60,8 @@ def test_structured_interval_requests_json_and_saves_it_alongside_the_report(tmp
     monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',invoke)
     frames=owner.run(None,lambda:False)
     assert all(frame['investigation_json']['roots'][0]['impact_ms']==3 for frame in frames)
+    assert all(frame['status']=='partial' for frame in frames)
+    assert all(frame['investigation_json']['rejected_roots'][0]['rank']==2 for frame in frames)
     assert all(frame['answer_markdown']=='# 回答\n\n文字展示' for frame in frames)
 
 

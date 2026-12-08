@@ -182,18 +182,26 @@ class SummaryEvidence:
 
     def reuse_operation_result(self,summary):
         """Admit delivered Codrax results, without claiming full native facts were read."""
-        if summary.get('status')!='succeeded':return
+        if summary.get('status') not in ('succeeded','partial'):return []
         admitted={}
+        gaps=[]
         for result in summary.get('frame_results') or []:
             self.check()
-            if result.get('status')!='succeeded' or not isinstance(result.get('answer_markdown'),str) or not result['answer_markdown'].strip():
+            if (result.get('status') not in ('succeeded','partial') or result.get('frame_binding_error')
+                    or not isinstance(result.get('answer_markdown'),str) or not result['answer_markdown'].strip()):
                 continue
-            frames=[('target',result.get('target_frame')),*[('baseline',frame) for frame in result.get('baseline_frames') or []]]
+            frame_gaps=(result.get('investigation_json') or {}).get('frame_evidence_gaps') or {}
+            baselines=() if 'comparison' in frame_gaps else result.get('baseline_frames') or ()
+            frames=[('target',result.get('target_frame')),*[('baseline',frame) for frame in baselines]]
             for side,frame in frames:
-                if not isinstance(frame,dict):raise ValueError('saved operation result lacks frame identity')
+                if not isinstance(frame,dict):
+                    gaps.append(dict(side=side,reason='frame_identity_missing'))
+                    continue
                 identity=frame.get('observation_id')
                 location=self.db.execute('SELECT position,size FROM facts WHERE id=?',(identity,)).fetchone()
-                if not location:raise ValueError('saved operation result observation unavailable')
+                if not location:
+                    gaps.append(dict(side=side,observation_id=identity,reason='observation_unavailable'))
+                    continue
                 with self.path.open('rb') as stream:
                     stream.seek(location[0]);saved=json.loads(stream.read(location[1]))
                 fields=('source_id','side','thread_id','start_ns','end_ns','operation_id')
@@ -201,7 +209,8 @@ class SummaryEvidence:
                         or frame['operation_id']!=summary.get('operation_id')
                         or type(frame['start_ns']) is not int or type(frame['end_ns']) is not int
                         or frame['start_ns']>=frame['end_ns']):
-                    raise ValueError('saved operation result frame scope does not match frozen facts')
+                    gaps.append(dict(side=side,observation_id=identity,reason='frame_scope_mismatch'))
+                    continue
                 admitted[identity]=dict(evidence_scope(saved),**{key:saved[key] for key in fields},
                     fact_view='saved_operation_result')
         for finding in summary.get('operation_findings') or ():
@@ -217,9 +226,9 @@ class SummaryEvidence:
                 fields=('source_id','side','thread_id','start_ns','end_ns','operation_id')
                 admitted[identity]=dict(evidence_scope(saved),**{key:saved[key] for key in fields},
                                         fact_view='saved_operation_result')
-        # Validate the whole handoff before admitting any identity. A prior full
-        # read or explicit core view retains its stronger delivery receipt.
+        # A prior full read or explicit core view retains its stronger receipt.
         for identity,scope in admitted.items():self.known.setdefault(identity,scope)
+        return gaps
 
     def read_memberships(self):
         """Project saved membership of already fully read frames for final review."""

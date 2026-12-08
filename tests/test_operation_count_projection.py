@@ -31,6 +31,16 @@ def test_incomplete_counts_keep_observed_delta_without_claiming_version_coverage
     assert [r['frame_count_delta'] for r in result['rows']]==[1]
 
 
+def test_invalid_observation_excludes_only_its_operation_count():
+    result=projection.operation_comparison([
+        row('a','target','Open',2),row('b','baseline','Open'),
+        row('c','target','Scroll',4),row('d','baseline','Scroll',-1)],6,2)
+    assert result['status']=='available' and not result['count_comparison_available']
+    assert [(r['atom_scene_operation'],r['frame_count_delta']) for r in result['rows']]==[('Open',1)]
+    assert result['count_exclusions']==[dict(app_name='App',test_scene_name='Case',
+                                             atom_scene_operation='Scroll',reason='invalid_observation_count')]
+
+
 def test_missing_kernel_has_no_python_statistical_fallback(monkeypatch):
     monkeypatch.setattr(projection,'project_counts',lambda *args:None)
     assert projection.operation_comparison([row('a','target','Open')],1,0)['status']=='unavailable'

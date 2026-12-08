@@ -110,7 +110,7 @@ def _published_diagnosis(store, job, frame, cancelled):
             for record in (operation.get('agent_analysis') or {}).get('frame_comparisons',()):
                 if cancelled():raise asyncio.CancelledError()
                 target=record.get('target_frame') or {}
-                if (record.get('status')=='succeeded' and
+                if (record.get('status') in ('succeeded','partial') and not record.get('frame_binding_error') and
                         record.get('investigation_target_ids',[record.get('target_observation_id')])==[frame['observation_id']] and
                         all(target.get(key)==frame.get(key) for key in fields) and
                         (answer:=record.get('answer_markdown'))):

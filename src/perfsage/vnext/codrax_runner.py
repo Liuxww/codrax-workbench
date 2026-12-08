@@ -228,7 +228,7 @@ def validate_candidate_facts(value):
     return value
 
 
-def _normalize_result(payload,request=None):
+def _normalize_result(payload,request=None,*,on_rejection=None):
     if not isinstance(payload,dict):raise ValueError('Codrax result must be a JSON object')
     # Codrax's normal on-disk *.root-causes.json is the v2 report itself;
     # --root-causes-out may additionally wrap that same report in an envelope.
@@ -255,82 +255,87 @@ def _normalize_result(payload,request=None):
     if not isinstance(root_causes,list):raise ValueError('Codrax trace_root_causes.root_causes must be an array')
     rows=[];identities=set()
     for index,item in enumerate(root_causes):
-        if not isinstance(item,dict):raise ValueError('Codrax root_causes entries must be objects')
-        if not isinstance(item.get('summary'),str) or not item['summary'].strip():
-            raise ValueError('Codrax root cause summary is required')
-        cause=str(item.get('description') or item.get('summary') or '').strip()
-        if not cause:raise ValueError('Codrax root cause requires description or summary')
-        if len(str(item.get('description') or '').strip())>320:
-            raise ValueError('Codrax root cause description exceeds 320 characters')
-        if item.get('rank')!=index+1:raise ValueError('Codrax root_causes ranks must be contiguous and one-based')
-        if request is not None:
-            expected=Path(request['trace']['path']).name
-            if direct_v2 and (not item.get('artifact_label') or not item.get('window_scope')):
-                raise ValueError('Codrax direct result requires Trace label and query window for frame validation')
-            if item.get('artifact_label') is not None and item['artifact_label']!=expected:
-                raise ValueError('Codrax root cause artifact_label differs from requested Trace')
-            window=item.get('window_scope') or {}
-            left=window.get('query_window_start_ts');right=window.get('query_window_end_ts')
-            start=request['frame']['start_time_us']/1_000_000
-            end=request['frame']['end_time_us']/1_000_000
-            if window and (not isinstance(left,(int,float)) or not isinstance(right,(int,float)) or
-                    not math.isfinite(left) or not math.isfinite(right) or right<=left or
-                    left>end or right<start or right-left>max(0.5,3*(end-start))):
-                raise ValueError('Codrax root cause query window does not match requested frame')
-        category=item.get('category')
-        if category not in CODRAX_ROOT_CAUSE_CATEGORIES:raise ValueError('Codrax root cause category is invalid')
-        thread_name=item.get('thread_name');resource_name=item.get('resource_name');phase_name=item.get('phase_name')
-        if category in CODRAX_THREAD_CATEGORIES and (not isinstance(thread_name,str) or not thread_name.strip()):
-            raise ValueError('Codrax root cause thread_name is required for '+category)
-        if category=='lock_contention' and (not isinstance(resource_name,str) or not resource_name.strip()):
-            raise ValueError('Codrax root cause resource_name is required for lock_contention')
-        if category=='phase_high_load' and (not isinstance(phase_name,str) or not phase_name.strip()):
-            raise ValueError('Codrax root cause phase_name is required for phase_high_load')
-        qualifier=item.get('causal_qualifier')
-        if qualifier not in CODRAX_CAUSAL_QUALIFIERS:raise ValueError('Codrax root cause causal_qualifier is invalid')
-        caliber=item.get('impact_caliber')
-        if caliber not in CODRAX_IMPACT_CALIBERS:raise ValueError('Codrax root cause impact_caliber is invalid')
-        mechanism_qualifier=item.get('mechanism_qualifier') or ''
-        if mechanism_qualifier not in ('','lower_priority_dependency_candidate','same_cpu_runnable_overlap_candidate'):
-            raise ValueError('Codrax root cause mechanism_qualifier is invalid')
-        impact=item.get('impact_seconds')
-        if isinstance(impact,bool) or not isinstance(impact,(int,float)) or not math.isfinite(impact) or impact<=0:
-            raise ValueError('Codrax root cause impact_seconds must be finite and positive')
-        if request is not None and item.get('window_scope') and \
-                impact>(request['frame']['end_time_us']-request['frame']['start_time_us'])/1_000_000+0.001:
-            raise ValueError('Codrax root cause impact exceeds requested frame window')
-        impact_breakdown=item.get('impact_breakdown')
-        if impact_breakdown is not None:
-            if not isinstance(impact_breakdown,dict):raise ValueError('Codrax root cause impact_breakdown must be an object')
-            runnable=impact_breakdown.get('runnable_seconds');deficit=impact_breakdown.get('running_deficit_seconds')
-            if any(isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value<0
-                   for value in (runnable,deficit)):
-                raise ValueError('Codrax root cause impact_breakdown components must be finite and non-negative')
-            if caliber!='effective_attribution' or abs(float(runnable)+float(deficit)-float(impact))>1.001e-6:
-                raise ValueError('Codrax root cause impact_breakdown must compose effective attribution')
-            if impact_breakdown.get('capability_source','') not in ('','default_table','evidence_table','freq_only'):
-                raise ValueError('Codrax root cause impact_breakdown capability_source is invalid')
-        evidence=item.get('evidence')
-        if (not isinstance(evidence,list) or not 1<=len(evidence)<=4 or
-                any(not isinstance(value,str) or not value.strip() or len(value.strip())>240 for value in evidence)):
-            raise ValueError('Codrax root cause evidence must contain 1 to 4 non-empty entries of at most 240 characters')
-        identity=(category,str(thread_name or '').strip(),str(resource_name or '').strip(),
-                  str(phase_name or '').strip(),str(item.get('artifact_label') or '').strip(),
-                  cause,tuple(value.strip() for value in evidence),qualifier,caliber,
-                  mechanism_qualifier,float(impact),json.dumps(item.get('window_scope') or {},sort_keys=True))
-        # Public v2 does not export the agent's internal selection ID. Several
-        # distinct waits can have the same typed subject; reject repeated
-        # records, rather than discarding the complete reply for that reason.
-        if identity in identities:raise ValueError('Codrax root causes contain duplicate typed identity')
-        identities.add(identity)
-        rows.append(dict(cause=cause,mechanism=category,function=resource_name or phase_name,
-            thread_name=thread_name,resource_name=resource_name,phase_name=phase_name,
-            artifact_label=item.get('artifact_label'),window_scope=item.get('window_scope'),
-            query_subject_scope=item.get('query_subject_scope'),
-            evidence=[value.strip() for value in evidence],impact_ms=float(impact)*1000,
-            impact_caliber=caliber,impact_breakdown=impact_breakdown,
-            mechanism_qualifier=mechanism_qualifier or None,causal_qualifier=qualifier,
-            rank=item.get('rank'),summary=item.get('summary')))
+        try:
+            if not isinstance(item,dict):raise ValueError('Codrax root_causes entries must be objects')
+            if not isinstance(item.get('summary'),str) or not item['summary'].strip():
+                raise ValueError('Codrax root cause summary is required')
+            cause=str(item.get('description') or item.get('summary') or '').strip()
+            if not cause:raise ValueError('Codrax root cause requires description or summary')
+            if len(str(item.get('description') or '').strip())>320:
+                raise ValueError('Codrax root cause description exceeds 320 characters')
+            if item.get('rank')!=index+1:raise ValueError('Codrax root_causes ranks must be contiguous and one-based')
+            if request is not None:
+                expected=Path(request['trace']['path']).name
+                if direct_v2 and (not item.get('artifact_label') or not item.get('window_scope')):
+                    raise ValueError('Codrax direct result requires Trace label and query window for frame validation')
+                if item.get('artifact_label') is not None and item['artifact_label']!=expected:
+                    raise ValueError('Codrax root cause artifact_label differs from requested Trace')
+                window=item.get('window_scope') or {}
+                left=window.get('query_window_start_ts');right=window.get('query_window_end_ts')
+                start=request['frame']['start_time_us']/1_000_000
+                end=request['frame']['end_time_us']/1_000_000
+                if window and (not isinstance(left,(int,float)) or not isinstance(right,(int,float)) or
+                        not math.isfinite(left) or not math.isfinite(right) or right<=left or
+                        left>end or right<start or right-left>max(0.5,3*(end-start))):
+                    raise ValueError('Codrax root cause query window does not match requested frame')
+            category=item.get('category')
+            if category not in CODRAX_ROOT_CAUSE_CATEGORIES:raise ValueError('Codrax root cause category is invalid')
+            thread_name=item.get('thread_name');resource_name=item.get('resource_name');phase_name=item.get('phase_name')
+            if category in CODRAX_THREAD_CATEGORIES and (not isinstance(thread_name,str) or not thread_name.strip()):
+                raise ValueError('Codrax root cause thread_name is required for '+category)
+            if category=='lock_contention' and (not isinstance(resource_name,str) or not resource_name.strip()):
+                raise ValueError('Codrax root cause resource_name is required for lock_contention')
+            if category=='phase_high_load' and (not isinstance(phase_name,str) or not phase_name.strip()):
+                raise ValueError('Codrax root cause phase_name is required for phase_high_load')
+            qualifier=item.get('causal_qualifier')
+            if qualifier not in CODRAX_CAUSAL_QUALIFIERS:raise ValueError('Codrax root cause causal_qualifier is invalid')
+            caliber=item.get('impact_caliber')
+            if caliber not in CODRAX_IMPACT_CALIBERS:raise ValueError('Codrax root cause impact_caliber is invalid')
+            mechanism_qualifier=item.get('mechanism_qualifier') or ''
+            if mechanism_qualifier not in ('','lower_priority_dependency_candidate','same_cpu_runnable_overlap_candidate'):
+                raise ValueError('Codrax root cause mechanism_qualifier is invalid')
+            impact=item.get('impact_seconds')
+            if isinstance(impact,bool) or not isinstance(impact,(int,float)) or not math.isfinite(impact) or impact<=0:
+                raise ValueError('Codrax root cause impact_seconds must be finite and positive')
+            if request is not None and item.get('window_scope') and \
+                    impact>(request['frame']['end_time_us']-request['frame']['start_time_us'])/1_000_000+0.001:
+                raise ValueError('Codrax root cause impact exceeds requested frame window')
+            impact_breakdown=item.get('impact_breakdown')
+            if impact_breakdown is not None:
+                if not isinstance(impact_breakdown,dict):raise ValueError('Codrax root cause impact_breakdown must be an object')
+                runnable=impact_breakdown.get('runnable_seconds');deficit=impact_breakdown.get('running_deficit_seconds')
+                if any(isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value<0
+                       for value in (runnable,deficit)):
+                    raise ValueError('Codrax root cause impact_breakdown components must be finite and non-negative')
+                if caliber!='effective_attribution' or abs(float(runnable)+float(deficit)-float(impact))>1.001e-6:
+                    raise ValueError('Codrax root cause impact_breakdown must compose effective attribution')
+                if impact_breakdown.get('capability_source','') not in ('','default_table','evidence_table','freq_only'):
+                    raise ValueError('Codrax root cause impact_breakdown capability_source is invalid')
+            evidence=item.get('evidence')
+            if (not isinstance(evidence,list) or not 1<=len(evidence)<=4 or
+                    any(not isinstance(value,str) or not value.strip() or len(value.strip())>240 for value in evidence)):
+                raise ValueError('Codrax root cause evidence must contain 1 to 4 non-empty entries of at most 240 characters')
+            identity=(category,str(thread_name or '').strip(),str(resource_name or '').strip(),
+                      str(phase_name or '').strip(),str(item.get('artifact_label') or '').strip(),
+                      cause,tuple(value.strip() for value in evidence),qualifier,caliber,
+                      mechanism_qualifier,float(impact),json.dumps(item.get('window_scope') or {},sort_keys=True))
+            # Public v2 does not export the agent's internal selection ID. Several
+            # distinct waits can have the same typed subject; reject repeated
+            # records, rather than discarding the complete reply for that reason.
+            if identity in identities:raise ValueError('Codrax root causes contain duplicate typed identity')
+            identities.add(identity)
+            rows.append(dict(cause=cause,mechanism=category,function=resource_name or phase_name,
+                thread_name=thread_name,resource_name=resource_name,phase_name=phase_name,
+                artifact_label=item.get('artifact_label'),window_scope=item.get('window_scope'),
+                query_subject_scope=item.get('query_subject_scope'),
+                evidence=[value.strip() for value in evidence],impact_ms=float(impact)*1000,
+                impact_caliber=caliber,impact_breakdown=impact_breakdown,
+                mechanism_qualifier=mechanism_qualifier or None,causal_qualifier=qualifier,
+                rank=item.get('rank'),summary=item.get('summary')))
+        except (AttributeError, TypeError, ValueError) as error:
+            if on_rejection is None:
+                raise
+            on_rejection(index, str(error))
     return dict(schema=RESULT_SCHEMA,status='explained' if rows else 'unknown',conclusions=rows,
                 summary=None,raw_schema='codrax-trace-root-causes/2')
 
@@ -604,22 +609,31 @@ def _execute_owned(endpoint,task_dir,request,timeout,cancel_check=None):
     elapsed=(perf_counter()-started)*1000
     (directory/'agent.stdout.log').write_bytes(stdout)
     (directory/'agent.stderr.log').write_bytes(stderr)
-    if process.returncode:
+    answer = None
+    if public_answer and answer_path.is_file() and 0 < answer_path.stat().st_size <= 32*1024*1024:
+        from perfsage.startup_report_projection import without_request_markdown
+        answer = without_request_markdown(answer_path.read_text(encoding='utf-8-sig', errors='replace')).strip()
+    if process.returncode and not answer and not output_path.is_file():
         detail=stderr.decode('utf-8','replace')[-2000:]
         raise RuntimeError('Codrax exited with code %d: %s' % (process.returncode,detail))
-    if not output_path.is_file():raise RuntimeError('Codrax did not create '+str(output_path))
-    raw=output_path.read_bytes()
-    try:payload=json.loads(raw.decode('utf-8-sig'))
-    except (UnicodeDecodeError,json.JSONDecodeError) as exc:raise ValueError('Codrax output is not valid UTF-8 JSON') from exc
-    result=_normalize_result(payload,request)
-    if public_answer:
-        from perfsage.startup_report_projection import without_request_markdown
-        if not answer_path.is_file() or not 0<answer_path.stat().st_size<=32*1024*1024:
-            raise ValueError('Codrax public answer missing, empty or oversized: %s; result_reason=%s; process logs=%s' % (
-                answer_path,payload.get('reason_code') or 'none',directory))
-        answer=without_request_markdown(answer_path.read_text(encoding='utf-8-sig')).strip()
-        if not answer:raise ValueError('Codrax public answer is empty after request removal: '+str(answer_path))
+    rejected = []
+    try:
+        payload=json.loads(output_path.read_text(encoding='utf-8-sig'))
+        result=_normalize_result(payload,request,on_rejection=lambda index, reason: rejected.append(
+            dict(rank=index+1, reason=reason)))
+    except (OSError, ValueError) as error:
+        if not answer:
+            raise
+        result=dict(schema=RESULT_SCHEMA,status='unknown',conclusions=[],summary=None,
+                    reason_code='structured_result_unavailable',structured_error=str(error))
+    if rejected:
+        result['rejected_roots']=rejected
+    if answer:
         result['answer_markdown']=answer
+    elif public_answer:
+        result['report_status']='unavailable'
+    if process.returncode:
+        result['agent_exit_code']=process.returncode
     return dict(result=result,endpoint_id=endpoint['id'],elapsed_ms=round(elapsed,3))
 
 
@@ -749,12 +763,14 @@ def delegate(run_dir,findings,sources,config,cancel_check=None,total_target_jank
     # failed or half-written tasks are never cached.
     if cancelled is not None:
         for finding,request,row in executed:
-            if row['status']=='succeeded' and row['result']['status']=='explained':
+            if (row['status']=='succeeded' and row['result']['status']=='explained'
+                    and not any(key in row['result'] for key in ('rejected_roots','report_status','agent_exit_code'))):
                 value={key:row[key] for key in ('result','endpoint_id','elapsed_ms')}
                 cache.run('codrax_frame',version,request,lambda value=value:value)
         raise cancelled
     for finding,request,row in executed:
-        if row['status']=='succeeded' and row['result']['status']=='explained':
+        if (row['status']=='succeeded' and row['result']['status']=='explained'
+                and not any(key in row['result'] for key in ('rejected_roots','report_status','agent_exit_code'))):
             value={key:row[key] for key in ('result','endpoint_id','elapsed_ms')}
             cache.run('codrax_frame',version,request,lambda value=value:value)
         summary['results'].append(row)

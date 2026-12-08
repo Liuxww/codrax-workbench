@@ -706,11 +706,12 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
             seen=summary_parts.setdefault(operation_id,set());seen.add(part)
             if len(seen)==len(fragments) and row.get('status')=='succeeded' and row.get('synthesis'):
                 evidence.reuse_summary(row['synthesis'])
+            gaps=[]
             if len(seen)==len(fragments) and packet.get('summary_from_operations_only') and (
                     not row.get('synthesis') or packet.get('version_two_step')):
-                evidence.reuse_operation_result(row)
+                gaps=evidence.reuse_operation_result(row)
             return dict(summary=fragments[part],next_part=part+1 if part+1<len(fragments) else None,
-                scope=_SUMMARY_PAGE_SCOPE)
+                scope=_SUMMARY_PAGE_SCOPE,**({'evidence_gaps':gaps} if gaps else {}))
         tools.append(tool('read_operation_summary', '读取指定操作总结、已校验证据引用及失败状态；优先复用，仅对具体证据缺口补查。', operation_summary,
             {'type':'object','properties':{'operation_id':{'type':'string'},'part':{'type':'integer','default':0}},
                 'required':['operation_id'],'additionalProperties':False}))
