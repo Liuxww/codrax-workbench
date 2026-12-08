@@ -101,7 +101,9 @@ def supplement(context, operation, evidence, settings, source_inputs, check):
 
     ledger = dict(ledger,radar_before_frame=radar)
     summary = refresh_wait_findings(evidence['summary_html'],ledger)
-    path=summary_directory(context)/'operation-summaries'/f'{operation["operation_id"]}-followup.json'
+    from .operation_artifact_names import operation_artifact_name
+    name=operation_artifact_name(operation,operation['operation_id'])
+    path=summary_directory(context)/'operation-summaries'/f'{name}-followup.json'
     with context.publication_guard():
         check()
         atomic_json(path,ledger,ensure_ascii=False,allow_nan=False)

@@ -5,7 +5,7 @@ from contextlib import nullcontext
 from copy import copy
 from hashlib import sha256
 from html import escape
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from queue import Empty, SimpleQueue
 from threading import Lock
 from time import monotonic
@@ -726,7 +726,32 @@ class FramewisePlan:
         if os.environ.get('CODRAX_OMIT_TRACE_ATTACHMENT_PREVIEW') == '1':
             request_context += '-local-preview-1'
         identity=stable_id('trace-request',(group['id'],FRAME_PROMPT_VERSION,request_mode,prompt_sha256,request_context))
-        directory=Path(_native_path(self.directory/'intervals'/identity))
+        root=Path(_native_path(self.directory/'intervals'))
+        directory=root/identity
+        if not directory.is_dir():
+            labels=[]
+            for window in windows:
+                source=self.sources[window['source_id']]
+                name=source.get('capture_name') or source.get('trace_name') or source.get('path') or window['source_id']
+                filename=PureWindowsPath(name).name
+                label=re.sub(r'[<>:"/\\|?*\x00-\x1f]+','_',filename).strip('. ')
+                # Preserve timestamps and sequence numbers at the end of long capture names.
+                encoded=label.encode('utf8')
+                if len(encoded)>84:
+                    label=encoded[:40].decode('utf8','ignore')+'…'+encoded[-40:].decode('utf8','ignore')
+                labels.append(window['side']+'-'+label)
+            directory=root/'-'.join(['trace-request',*labels,identity.rsplit('-',1)[1]])
+            if not directory.is_dir():
+                frames=[self.frame(key) for key in group['frame_ids']]
+                labels=[]
+                for window in windows:
+                    numbers=[str(frame['vsync_id']) if frame['vsync_id'] is not None else '未记录'
+                             for frame in frames if frame['source_id']==window['source_id'] and frame['side']==window['side']]
+                    label='、'.join(dict.fromkeys(numbers)) or '未记录'
+                    label=re.sub(r'[<>:"/\\|?*\x00-\x1f]+','_',label)
+                    side='目标' if window['side']=='target' else '基线'
+                    labels.append(side+'VSync-'+label)
+                directory=root/'-'.join(['trace-request',*labels,identity.rsplit('-',1)[1]])
         attachment_source_ids=[window['source_id'] for window in windows]
         source_ids=list(dict.fromkeys(attachment_source_ids+[window['source_id'] for window in group.get('operation_windows',[])]))
         cache_identity=dict(facts=self.input_sha256,jank_frame_period_ms=self.jank_frame_period_ms,reviews=[self.reviews[i] for i in targets],

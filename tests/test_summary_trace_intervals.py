@@ -59,6 +59,27 @@ def groups(plan):
     return plan_interval_groups(plan,plan.targets)
 
 
+@pytest.mark.parametrize('paired',[False,True])
+def test_trace_request_directory_names_report_frames_and_reuses_legacy(tmp_path,paired):
+    plan=owner(tmp_path,paired=paired,count=1)
+    plan.sources['s']['capture_name']=r'uploads\冷启动01.htrace'
+    selected,errors=groups(plan)
+    assert not errors
+    directory,*materials=plan._interval_materials(selected[0])
+    suffix=directory.name.rsplit('-',1)[1]
+    expected='trace-request-目标VSync-800'
+    if paired:expected+='-基线VSync-700'
+    assert directory.name==expected+'-'+suffix
+    capture_name='trace-request-target-冷启动01.htrace'+('-baseline-b.ftrace' if paired else '')
+    capture=directory.with_name(capture_name+'-'+suffix)
+    capture.mkdir(parents=True)
+    assert plan._interval_materials(selected[0])[0]==capture
+    legacy=directory.with_name('trace-request-'+suffix)
+    legacy.mkdir(parents=True)
+    resumed,*old_materials=plan._interval_materials(selected[0])
+    assert resumed==legacy and old_materials==materials
+
+
 def test_aligned_interval_precedes_larger_operation_fallback_for_each_frame(tmp_path):
     plan=owner(tmp_path)
     selected,errors=groups(plan)
@@ -107,6 +128,9 @@ def test_behavior_gap_keeps_same_operation_search_without_confirming_frame(tmp_p
     assert not group.get('comparable_stage')
     assert group['frame_ids']==['f0']
     expected=[('target',SECOND,1_320_000_000)]
+    request_dir=scoped._interval_materials(group)[0]
+    expected_frames='目标VSync-800'+('-基线VSync-未记录' if baseline_available else '')
+    assert request_dir.name.startswith('trace-request-'+expected_frames+'-')
     if baseline_available:
         expected.append(('baseline',3*SECOND,3_320_000_000))
     assert [(w['side'],w['export_start_ns'],w['export_end_ns']) for w in group['windows']]==expected

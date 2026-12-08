@@ -23,6 +23,7 @@ from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import digest
 from .operation_count_projection import operation_key
+from .operation_artifact_names import operation_artifact_directory, operation_artifact_name
 
 SCHEMA='operation-agent-summary/21-strict-correspondence'
 LOG=logging.getLogger(__name__)
@@ -146,7 +147,7 @@ def _prepare(context,result,selected,check,*,include_version=False,root=None,pai
         for source in result.get('sources',context.manifest.get('sources',[])) if source.get('source_id')}
     with ExitStack() as stack:
         scratch=Path(stack.enter_context(tempfile.TemporaryDirectory(dir=root)))
-        paths={row['operation_id']:root/('input-'+row['operation_id']+'.jsonl') for row in selected}
+        paths={row['operation_id']:root/('input-'+operation_artifact_name(row,row['operation_id'])+'.jsonl') for row in selected}
         opened=OrderedDict()
         def close_streams():
             while opened:opened.popitem(last=False)[1].close()
@@ -314,7 +315,7 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
         policy=policy_identity(comparison=has_baseline and not framewise),
         **(dict(strategy=strategy) if strategy else {}),
         investigation=investigations.identity() if investigations is not None else None))
-    directory=path.parent/identity;directory.mkdir(parents=True,exist_ok=True)
+    directory=operation_artifact_directory(path.parent,operation,identity);directory.mkdir(parents=True,exist_ok=True)
     marker=directory/'completed.json';frozen=directory/'input.jsonl'
     if frozen.exists() and digest(frozen)!=checksum:raise ValueError('operation frozen input changed')
     os.replace(str(path),str(frozen))
@@ -518,7 +519,7 @@ def attach_single_version_statistics(context,result,check):
     for row,operation in zip(comparison['rows'],operations):
         check()
         path,_=paths[operation['operation_id']]
-        directory=path.parent/('statistics-'+operation['operation_id'])
+        directory=operation_artifact_directory(path.parent,operation,'statistics-'+operation['operation_id'])
         plan=FramewisePlan(directory,context.manifest,operation,path,[])
         plan.investigation_scope='statistics_only'
         rows.append(dict(row,operation_statistics=render_operation_statistics(plan,single_version_sections=True)))
@@ -695,7 +696,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                       (flow is not None and not flow['windows'] and not (investigate and has_reference_windows(flow)))):
             return None
         try:
-            directory=path.parent/('statistics-'+identity)
+            directory=operation_artifact_directory(path.parent,operation,'statistics-'+identity)
             plan=FramewisePlan(directory,context.manifest,operation,path,[]);plan.investigation_scope='statistics_only'
             if operation.get('has_baseline',True) and not behavior_only:
                 plan.use_native_matching(persist=False)

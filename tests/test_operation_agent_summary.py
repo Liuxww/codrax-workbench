@@ -884,6 +884,8 @@ def test_prepare_publishes_operation_and_version_inputs_in_original_order(tmp_pa
         records=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
         assert count==len(records)==3
         assert records[0]['operation']['operation_id']==identity
+        operation=records[0]['operation']
+        assert path.name==f"input-operation-App-Case-{operation['atom_scene_operation']}-{identity.split('-')[-1]}.jsonl"
         assert records[1:]==[row for row in version_records[1:] if row['operation_id']==identity]
 
 
@@ -1087,7 +1089,9 @@ def test_tampered_saved_operation_is_rejected_without_extra_call(tmp_path,monkey
 
 def test_old_completed_operation_response_is_reused_without_model_call(tmp_path,monkeypatch):
     context,result=setup(tmp_path,[3]);calls,_=transport(monkeypatch)
-    ops.add_summaries(context,result)
+    with monkeypatch.context() as old_writer:
+        old_writer.setattr(ops,'operation_artifact_directory',lambda root,operation,identity:root/identity)
+        ops.add_summaries(context,result)
     marker=next(path for path in (context.run/'operation-summaries').rglob('completed.json') if 'analysis' in json.loads(path.read_text('utf-8')))
     saved=json.loads(marker.read_text('utf-8'));issues=saved['analysis'].pop('issues')
     report_path=Path(saved['report']['html_path'])

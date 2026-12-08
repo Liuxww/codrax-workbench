@@ -118,11 +118,13 @@ def test_model_followup_reuses_verified_worker_window_and_never_rewrites_old_rec
     (tmp_path/'operation-summaries').mkdir()
     context=SimpleNamespace(run=tmp_path,publication_guard=nullcontext,
         manifest=dict(sources=[dict(source_id='s')],config={}))
-    out=operation_summary_followup.supplement(context,dict(operation_id='operation-x'),evidence,{},None,lambda:None)
+    operation=dict(operation_id='operation-x',app_name='微信',test_scene_name='聊天/列表',atom_scene_operation='打开:会话')
+    out=operation_summary_followup.supplement(context,operation,evidence,{},None,lambda:None)
     assert out['followup_receipt']==dict(status='verified',requested=1,verified=1)
     assert 'worker' in out['summary_html'] and '12.000' in out['summary_html']
     assert out['summary_html'].startswith('<p>17 vs 10</p>')
     assert 'downstream_wait' not in old['focal']['wakeups'][0]
+    assert out['comparison_ledger_path']=='operation-summaries/operation-微信-聊天_列表-打开_会话-x-followup.json'
     assert (tmp_path/out['comparison_ledger_path']).is_file()
 
 
