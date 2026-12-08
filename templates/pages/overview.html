@@ -97,18 +97,20 @@
   </section>
 
 
+  {% set sort_distribution_by_delta = layout.has_baseline and layout.report_kind | default('') != 'fence_window' %}
+  {% set distribution_order_note = '按目标与基线的差值降序，' if sort_distribution_by_delta else '' %}
   <section class="distribution-grid">
     {% if layout.show_application_distribution | default(true) %}<article class="panel chart-panel">
       <div class="panel-header">
-        {% if report_data.overview.problem_aggregation_basis | default("") == "frame_primary_conclusion" %}<div><h2>主要影响问题分布</h2><p>主要影响问题，展示前5项及其他，图例附基线数量</p></div>{% else %}<div><h2>根因分布</h2><p>目标版本问题根因占比，展示前5项及其他，图例附基线数量</p></div>{% endif %}
+        {% if report_data.overview.problem_aggregation_basis | default("") == "frame_primary_conclusion" %}<div><h2>主要影响问题分布</h2><p>主要影响问题，{{ distribution_order_note }}展示前5项及其他，图例附基线数量</p></div>{% else %}<div><h2>根因分布</h2><p>目标版本问题根因占比，{{ distribution_order_note }}展示前5项及其他，图例附基线数量</p></div>{% endif %}
       </div>
-      <div id="rootCauseChart" class="distribution-donut"></div>
+      <div id="rootCauseChart" class="distribution-donut"{% if sort_distribution_by_delta %} data-sort-by-delta="true"{% endif %}></div>
     </article>
     <article class="panel chart-panel">
       <div class="panel-header">
-        <div><h2>应用分布</h2><p>目标版本丢帧构成，展示前5项及其他，图例附基线数量</p></div>
+        <div><h2>应用分布</h2><p>目标版本丢帧构成，{{ distribution_order_note }}展示前5项及其他，图例附基线数量</p></div>
       </div>
-      <div id="applicationChart" class="distribution-donut"></div>
+      <div id="applicationChart" class="distribution-donut"{% if sort_distribution_by_delta %} data-sort-by-delta="true"{% endif %}></div>
     </article>{% endif %}
   </section>
 

@@ -2,12 +2,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../static/report.js'), 'utf8');
-const chart = {innerHTML: ''};
+const chart = {innerHTML: '', dataset: {}};
+const applicationChart = {innerHTML: '', dataset: {}};
+const charts = {rootCauseChart: chart, applicationChart};
 const rows = Array.from({length: 8}, (_, i) => ({root_cause: `cause ${i}`, affected_frames: 8-i, baseline_count: i+1}));
-const context = {document: {getElementById: id => id === 'rootCauseChart' ? chart : null},
+const context = {document: {getElementById: id => charts[id]},
   REPORT_DATA: {overview: {root_cause_distribution: rows}}, esc: value => String(value)};
 vm.createContext(context);
-vm.runInContext(source.match(/  function renderDonutChart\([\s\S]*?(?=  function renderApplicationDonutChart)/)[0], context);
+vm.runInContext(source.match(/  function renderDonutChart\([\s\S]*?(?=  if\(document.readyState)/)[0], context);
 vm.runInContext('renderSingleRootCauseChart()', context);
 assert.match(chart.innerHTML, /基线 1 帧/);
 assert.match(chart.innerHTML, /基线 21 帧/); // Other: 6 + 7 + 8.
@@ -33,4 +35,31 @@ context.REPORT_DATA.overview.root_cause_distribution = rows.concat([
 vm.runInContext('renderSingleRootCauseChart()', context);
 assert.equal(baselineTotal(), 136);
 assert.match(chart.innerHTML, /基线 121 帧/); // Other also retains baseline-only roots.
-console.log('Root distribution baseline and Other counts passed');
+
+const comparisonRows = [
+  ['large decrease', 30, 50],
+  ['small decrease', 6, 8],
+  ['new', 4, 0],
+  ['steady', 10, 10],
+  ['increase', 20, 12],
+  ['baseline only', 0, 1],
+  ['tied increase', 8, 4]
+];
+context.REPORT_DATA.overview.root_cause_distribution = comparisonRows.map(([root_cause, affected_frames, baseline_count]) =>
+  ({root_cause, affected_frames, baseline_count}));
+context.REPORT_DATA.overview.application_distribution = comparisonRows.map(([app_name, target_count, baseline_count]) =>
+  ({app_name, target_count, baseline_count}));
+const renderBoth = () => vm.runInContext('renderSingleRootCauseChart();renderApplicationDonutChart()', context);
+const labels = el => [...el.innerHTML.matchAll(/<span title="([^"]+)">/g)].map(match => match[1]);
+renderBoth();
+for (const el of Object.values(charts)) {
+  assert.deepEqual(labels(el), ['large decrease', 'increase', 'steady', 'tied increase', 'small decrease', '其他']);
+  el.dataset.sortByDelta = 'true';
+}
+renderBoth();
+for (const el of Object.values(charts)) {
+  assert.deepEqual(labels(el), ['increase', 'tied increase', 'new', 'steady', 'baseline only', '其他']);
+  assert.match(el.innerHTML, /<strong>78<\/strong>/);
+  assert.match(el.innerHTML, /其他<\/span><strong>36 帧<\/strong>.*基线 58 帧/);
+}
+console.log('Distribution ordering and totals passed');
