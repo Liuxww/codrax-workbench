@@ -19,7 +19,22 @@ function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[
    REPORT_DATA:{report_layout:{has_baseline:hasBaseline},frame:{items:frameCards??rows.flatMap(row=>(row.agent_analysis?.frame_comparisons||[]).map(result=>({...row,frame_key:result.target_frame.observation_id}))),baseline_items:baselineCards}},ov:{operation_comparison:{rows,count_comparison_available:available},trace_frame_analysis:{groups},operation_summary_completed_stages:stages},
    document:{getElementById(id){return {operationComparisonRows:body,operationComparisonPager:pager,operationAnalysisDialog:dialog,operationAnalysisAnswer:answer,operationAnalysisTitle:title,operationAnalysisClose:close,frameReturnToOperationSummary:returnButton}[id]||null;}}};
  vm.createContext(context);vm.runInContext(helpers+showPageCode+functionCode+'initOperationComparison();',context);
- return {body,pager,dialog,answer,title,close,returnButton,restoreMessages,focused,focusedCards,focusedSides,showPage:context.showPage,message(data,source=answer.contentWindow){messages.message({data,source});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
+ function clickFrameLink(attributes){
+  const capture=[],bubble=[],sent=[];
+  const iframe={document:{addEventListener(type,fn,useCapture){if(type==='click')(useCapture?capture:bubble).push(fn);}},
+    window:{addEventListener(){}},parent:{postMessage(data){sent.push(data);messages.message({data,source:answer.contentWindow});}}};
+  for(const [,script] of answer.srcdoc.matchAll(/<script>([\s\S]*?)<\/script>/g))vm.runInNewContext(script,iframe);
+  const dataset=Object.fromEntries(Object.entries(attributes).map(([key,value])=>[
+    key.replace(/-([a-z])/g,(_,letter)=>letter.toUpperCase()),value]));
+  for(const click of [...capture,...bubble]){
+   let stopped=false;
+   click({target:{closest(selector){return selector.split(',').some(attr=>Object.hasOwn(attributes,attr.slice(6,-1)))?{dataset}:null;}},
+    stopImmediatePropagation(){stopped=true;}});
+   if(stopped)break;
+  }
+  return sent;
+ }
+ return {body,pager,dialog,answer,title,close,returnButton,restoreMessages,focused,focusedCards,focusedSides,clickFrameLink,showPage:context.showPage,message(data,source=answer.contentWindow){messages.message({data,source});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
 }
 const rows=Array.from({length:12},(_,i)=>({app_name:'App',test_scene_name:'Case',atom_scene_operation:i===0?'<img src=x>':'Op'+i,target_count:20-i,baseline_count:8,frame_count_delta:12-i}));
 const f=fixture(rows);
@@ -476,7 +491,7 @@ assert(suspendedAnswer.includes('codrax-restore-frame-link'));
 linked.message({type:'codrax-focus-frame',comparison_id:'selected'},{});
 linked.message({type:'codrax-focus-frame',comparison_id:'other'});
 assert(linked.dialog.open&&linked.focused.length===0);
-linked.message({type:'codrax-focus-frame',comparison_id:'selected'});
+assert.equal(linked.clickFrameLink({'codrax-frame':'selected'}).length,1);
 assert(!linked.dialog.open);assert.deepEqual(linked.focused,['exact-target']);
 assert(!linked.returnButton.hidden);
 assert.equal(linked.answer.srcdoc,suspendedAnswer);
@@ -503,7 +518,7 @@ assert(rootStats.answer.srcdoc.includes('codrax-restore-frame-link'));
 rootStats.message({type:'codrax-focus-frame',observation_id:'saved-frame'},{});
 rootStats.message({type:'codrax-focus-frame',observation_id:'123'});
 assert(rootStats.dialog.open&&rootStats.focused.length===0);
-rootStats.message({type:'codrax-focus-frame',observation_id:'saved-frame'});
+rootStats.clickFrameLink({'codrax-observation':'saved-frame'});
 assert.deepEqual(rootStats.focusedCards,[exactCard]);
 assert(!rootStats.dialog.open&&!rootStats.returnButton.hidden);
 rootStats.returnButton.click();
@@ -511,9 +526,11 @@ assert(rootStats.dialog.open);
 assert.equal(rootStats.restoreMessages[0].observation_id,'saved-frame');
 
 const baselineCard={...exactCard,side:'baseline'};
-const baselineStats=fixture([rootStatsRow],true,true,[exactCard],[baselineCard]);
+const legacyStatsRow={...rootStatsRow,operation_statistics:{html:rootStatsRow.operation_statistics.html+
+ '<script>document.addEventListener("click",()=>parent.postMessage({type:"legacy-handler"},"*"));</script>'}};
+const baselineStats=fixture([legacyStatsRow],true,true,[exactCard],[baselineCard]);
 baselineStats.open(0);
-baselineStats.message({type:'codrax-focus-frame',observation_id:'saved-frame',side:'baseline'});
+assert.equal(baselineStats.clickFrameLink({'codrax-observation':'saved-frame','codrax-side':'baseline'}).length,1);
 assert.deepEqual(baselineStats.focusedCards,[baselineCard]);
 assert.deepEqual(baselineStats.focusedSides,['baseline']);
 baselineStats.returnButton.click();

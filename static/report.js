@@ -479,16 +479,31 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         activeReports=originalReports;
         title.textContent=label;
         // The iframe has an opaque origin. Restore focus inside it by message.
-        const frameNavigation=`<script>document.addEventListener('toggle',function(event){
+        const frameNavigation=`<script>let clickedFrameLink;
+        document.addEventListener('toggle',function(event){
           if(!event.target.open)return;
           const placeholder=event.target.querySelector(':scope > [data-codrax-report-index]');
           if(!placeholder||placeholder.dataset.requested)return;
           placeholder.dataset.requested='true';
           parent.postMessage({type:'codrax-load-operation-report',index:Number(placeholder.dataset.codraxReportIndex)},'*');
         },true);document.addEventListener('click',function(event){
-          const button=event.target.closest('[data-codrax-investigation-frame]');
-          if(button)parent.postMessage({type:'codrax-focus-frame',observation_id:button.dataset.codraxInvestigationFrame},'*');
-        });window.addEventListener('message',function(event){
+          const collapse=event.target.closest('[data-codrax-collapse-frames]');
+          if(collapse){
+            event.stopImmediatePropagation();
+            const details=collapse.closest('details');
+            details.open=false;
+            details.querySelector('summary').focus();
+            return;
+          }
+          const button=event.target.closest('[data-codrax-frame],[data-codrax-observation],[data-codrax-investigation-frame]');
+          if(!button)return;
+          // Saved HTML may still include its original bubble-phase handler.
+          event.stopImmediatePropagation();
+          clickedFrameLink=button;
+          parent.postMessage({type:'codrax-focus-frame',comparison_id:button.dataset.codraxFrame,
+            observation_id:button.dataset.codraxObservation||button.dataset.codraxInvestigationFrame,
+            side:button.dataset.codraxSide},'*');
+        },true);window.addEventListener('message',function(event){
           if(event.source!==parent)return;
           if(event.data?.type==='codrax-operation-report-document'){
             const placeholder=document.querySelector('[data-codrax-report-index="'+event.data.index+'"]');
@@ -513,7 +528,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           if(event.data?.type!=='codrax-restore-frame-link')return;
           const {comparison_id,observation_id,side}=event.data;
           const selector=comparison_id?'[data-codrax-frame]':'[data-codrax-investigation-frame],[data-codrax-observation]';
-          const button=Array.from(document.querySelectorAll(selector))
+          const button=clickedFrameLink||Array.from(document.querySelectorAll(selector))
             .find(link=>comparison_id?link.dataset.codraxFrame===comparison_id:
               (link.dataset.codraxInvestigationFrame||link.dataset.codraxObservation)===observation_id&&(link.dataset.codraxSide||'target')===side);
           if(button){
@@ -524,7 +539,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         });<\/script>`;
         const summaryStyles=document.getElementById('summaryProblemStyles')?.innerHTML||'';
         const hasFrameLinks=html?.includes('data-codrax-frame=')||html?.includes('data-codrax-observation=')||
-          html?.includes('data-codrax-investigation-frame=');
+          html?.includes('data-codrax-investigation-frame=')||html?.includes('data-codrax-collapse-frames');
         answer.srcdoc=(html||'')+summaryStyles+(hasFrameLinks||originalReports.length?frameNavigation:'');
         dialog.showModal();
       }
