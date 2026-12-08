@@ -1189,8 +1189,11 @@ A higher_capacity_causes(const V &finding, const V &policy, bool local_observati
   if (observations.null())
     return {};
   const auto &captured = f(context, "cpu_capacity_topology");
-  const auto &topology = captured.null()
+  const auto &estimated = f(context, "constraint_estimated_capacity_topology");
+  const auto &topology = !estimated.null() ? estimated : captured.null()
       ? f(f(context, "frequency_supply"), "cpu_capacity_topology") : captured;
+  const char *topology_basis = !estimated.null() ? "trace_observed_frequency_estimate" :
+      captured.null() ? "source_approved_cpu_index_order" : "captured_cpu_capacity";
   const I tid = integer(finding, "thread_id");
   A out;
   for (bool idle : {true, false}) {
@@ -1253,10 +1256,10 @@ A higher_capacity_causes(const V &finding, const V &policy, bool local_observati
         {"scheduler_state","running"},{"impact_is_additive",false},
         {"measurement_basis",idle?"running_with_allowed_higher_capacity_idle":"running_with_all_allowed_higher_capacity_occupied"},
         {"evidence",std::string(evidence)+"实测重叠 "+fixed(double(observed)/1e6)+" ms。"},
-        {"evidence_details",std::move(details)},
+        {"evidence_details",estimated.null()?std::move(details):"核算力排序按本 Trace 观测频率估算。\n"+details},
         {"investigation_detail",O{{"intervals",f(observation,"intervals")},{"placements",witnesses},
             {"placements_truncated",f(observation,"witnesses_truncated")},{"cpu_capacity_topology",topology},
-            {"topology_basis",captured.null()?"source_approved_cpu_index_order":"captured_cpu_capacity"},
+            {"topology_basis",topology_basis},
             {"causal_limit",idle?"记录证明高算力核处于 idle，迁核决策及其收益仍未知。":
                 "记录证明同时占用，是否能抢占以及迁核收益仍未知。"}}},
         {"trace_markers",std::move(marks)}});
@@ -1276,10 +1279,14 @@ A affinity_causes(const V &finding, const V &policy) {
   const auto &running = rows(f(context, "constraint_cpu_running"));
   const auto &idle = rows(f(context, "constraint_cpu_idle"));
   std::set<I> cpus;
-  for (const auto &row : running)
-    cpus.insert(integer(row, "cpu"));
-  for (const auto &row : idle)
-    cpus.insert(integer(row, "cpu"));
+  for (const auto &cpu : rows(f(context, "constraint_observed_cpus")))
+    cpus.insert(cpu.integer());
+  if (cpus.empty()) {
+    for (const auto &row : running)
+      cpus.insert(integer(row, "cpu"));
+    for (const auto &row : idle)
+      cpus.insert(integer(row, "cpu"));
+  }
   std::vector<Span> spans;
   A evidence;
   for (const auto &epoch : epochs) {
@@ -1408,6 +1415,7 @@ A affinity_causes(const V &finding, const V &policy) {
         {"investigation_detail",
          O{{"epochs", evidence},
            {"epochs_truncated", truncated},
+           {"observed_cpus", A(cpus.begin(), cpus.end())},
            {"competing_threads", competitors},
            {"intervals", span_rows(spans)},
            {"causal_limit", "未证明放开亲和后可消除全部等待"}}},

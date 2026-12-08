@@ -10559,9 +10559,15 @@ Android/AOSP 及卓易通客体的首帧是同一应用线程完成 `activityRes
 候选中至少一核有闭合的 `sched_switch` idle 线程证据，记为 `cpu_not_migrated_to_higher_capacity`。
 候选全部有其他线程同时 Running 的证据，记为 `cpu_higher_capacity_occupied`。没有占用记录的
 空白区间不作为 idle 或占用证据。两条补充解释分别应用现有影响门槛并保留有界的证据样例。
+无实采容量或来源确认的核排序时，这两条 Running 观察复用同源 CPU 供给模型已按观测频率排序的簇。
+详情标记 `trace_observed_frequency_estimate`，保留参与排序的逐核观测频率范围。缺少候选核频率覆盖时不补猜，
+估算等级不用于证明亲和掩码排除了更高算力核。
 时长是对应 Running 区间的并集，不参与 CPU 供给估算或可节省时长的加总。
 帧卡详情展示 `next_info` 允许的 CPU、实际运行 CPU 和高算力候选 CPU，以及已观测的 idle 核或逐核占用线程。
 占用线程始终引用调度记录的 TID，有同源线程名时同时展示。
+
+`cpu_affinity_wait` 以原生调度视图中观测到 Running 或明确 idle 的 CPU 集合作为掩码比较范围，
+在详情保留 `observed_cpus`。允许核同时忙、至少一个掩码外核同期明确 idle 的证据条件保持不变。
 
 ### 操作双版本劣化证据
 

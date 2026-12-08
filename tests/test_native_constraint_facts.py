@@ -84,6 +84,35 @@ def test_affinity_wait_uses_seven_fields_and_closed_scheduler_idle_interval(
     assert (idle['cpu'],idle['relation_kind'])==(1,'sched_switch_idle_task')
 
 
+@pytest.mark.parametrize('platform,mask,expected',[
+    ('harmony','7ff',True),('guest','7ff',True),('harmony','fff',False),('aosp','7ff',False),
+])
+def test_affinity_wait_uses_observed_cpu_ids_above_seven(tmp_path,platform,mask,expected):
+    def switch(time,cpu,previous,following,state='R',info=''):
+        return (f'thread-{previous} ({previous}) [{cpu:03}] .... {time}: sched_switch: '
+                f'prev_pid={previous} prev_state={state} ==> next_pid={following}{info}')
+
+    info=f' next_info={mask},100,1,0,0,0,0'
+    lines=[switch('0.990000000',0,0,10,info=info)]
+    lines.extend(switch('0.995000000',cpu,0,20+cpu) for cpu in range(1,12))
+    lines.extend([switch('1.010000000',11,31,0),switch('1.020000000',0,10,20),
+                  switch('1.075000000',11,0,31),switch('1.080000000',0,20,10,info=info)])
+    lines.extend(switch('1.130000000',cpu,20+cpu,0) for cpu in range(1,12))
+    lines.append(switch('1.135000000',0,10,0,'S'))
+    analysis=execute(tmp_path,text='\n'.join(lines)+'\n',metrics=[affinity_metric()],
+        configure=lambda config:config.update(frame_platform=platform))['analysis']
+    finding=next(row for row in analysis['findings'] if row['metric_id']=='snapshot')
+    causes=[row for row in finding['native_frame_explanations'] if row['root_cause_id']=='cpu_affinity_wait']
+    if not expected:
+        assert not causes
+        return
+    cause,=causes
+    assert cause['impact_duration_ms']==55
+    detail=cause['investigation_detail']
+    assert detail['observed_cpus']==list(range(12))
+    assert detail['epochs'][0]['excluded_idle_cpus']==[11]
+
+
 def test_export_native_sys_supplement_preserves_scheduler_constraints(tmp_path):
     database,raw=tmp_path/'export.db',tmp_path/'original.sys'
     _make_official_export(database)
@@ -238,3 +267,24 @@ def test_running_capacity_orders_observed_clusters_without_fixed_count(tmp_path,
         for cpu in cluster:
             row=detail['cpu_capacity_topology'][str(cpu)]
             assert row['cluster_cpus']==cluster and row['capacity_rank']==group+1
+
+
+@pytest.mark.parametrize('platform,expected',[
+    ('harmony',{'未迁大核':9,'高算力核被占用':51}),
+    ('guest',{'未迁大核':9,'高算力核被占用':51}),('aosp',{}),
+])
+def test_higher_capacity_reuses_observed_frequency_order(tmp_path,platform,expected):
+    frequencies=[f'idle-0 (0) [{cpu:03}] .... 0.950000000: cpu_frequency: state={freq} cpu_id={cpu}'
+                 for cpu,freq in enumerate((600000,1200000))]
+    text='\n'.join(frequencies+running_capacity_trace('3,100,1,0,0,0,0'))+'\n'
+    analysis=execute(tmp_path,text=text,metrics=[affinity_metric()],
+        configure=lambda config:config.update(frame_platform=platform))['analysis']
+    finding=next(row for row in analysis['findings'] if row['metric_id']=='snapshot')
+    ids={'cpu_not_migrated_to_higher_capacity','cpu_higher_capacity_occupied'}
+    causes=[row for row in finding['native_frame_explanations'] if row['root_cause_id'] in ids]
+    assert {row['root_cause']:row['impact_duration_ms'] for row in causes}==expected
+    for cause in causes:
+        detail=cause['investigation_detail']
+        assert detail['topology_basis']=='trace_observed_frequency_estimate'
+        assert detail['cpu_capacity_topology']['1']['observed_max_frequency']==1200000
+        assert '按本 Trace 观测频率估算' in cause['evidence_details']

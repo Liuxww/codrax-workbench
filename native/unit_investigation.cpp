@@ -997,7 +997,7 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         if(platform!="aosp"&&platform!="android"&&next_info&&!value_array(member(*next_info,thread_key.c_str())).empty()){
             if(!generation.constraint_facts)generation.constraint_facts=std::make_unique<ConstraintFactsSource>(store,control_);
             metadata["constraint_context"]=generation.constraint_facts->query(
-                tid,ranges,metadata.at("frequency_supply").at("cpu_capacity_topology"),control_);
+                tid,ranges,metadata.at("frequency_supply"),control_);
         }
     }
     evidence->scope.ordinal=0;evidence->scope.source_index=source_index;evidence->scope.tid=tid;

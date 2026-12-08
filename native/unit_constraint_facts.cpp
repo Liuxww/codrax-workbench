@@ -1,6 +1,7 @@
 #include "unit_constraint_facts.h"
 #include <algorithm>
 #include <regex>
+#include <set>
 #include <stdexcept>
 
 namespace perfsage::unit {
@@ -68,13 +69,26 @@ Value ConstraintFactsSource::bracketed_cpu_mask(I tid,I start,I end) const {
 }
 
 Value ConstraintFactsSource::query(I tid,const std::vector<ThreadRange>& spans,
-                                 const Value& ranked_topology,const ControlView& control) const{
+                                 const Value& frequency_supply,const ControlView& control) const{
     const auto* family=store_->metadata_family("next_info");if(!family)return Object{};
     const auto& points=rows(field(*family,std::to_string(tid)));if(points.empty())return Object{};
     const bool from_raw_supplement=store_->metadata_family("raw_metadata_supplement")!=nullptr;
     const auto* topology=store_->metadata_family("cpu_capacity_topology");
-    const bool ordered_clusters=store_->metadata.at("cpu_capacity_cluster_order").text()=="ascending_cpu_id";
-    const auto& capacity_topology=topology?*topology:ranked_topology;
+    const auto& ranked_topology=field(frequency_supply,"cpu_capacity_topology");
+    Object estimated_topology;
+    if(!topology&&ranked_topology.null()) {
+        I rank=0;
+        // The existing supply model orders these clusters by observed max, then min.
+        for(const auto& cluster:rows(field(frequency_supply,"compute_clusters"))) {
+            ++rank;
+            for(const auto& cpu:rows(field(cluster,"cpus")))
+                estimated_topology.emplace(std::to_string(cpu.integer()),Object{{"cpu",cpu},{"capacity_rank",rank},
+                    {"observed_min_frequency",field(cluster,"observed_min_frequency")},
+                    {"observed_max_frequency",field(cluster,"observed_max_frequency")}});
+        }
+    }
+    const Value estimated=estimated_topology.empty()?Value():Value(std::move(estimated_topology));
+    const auto& capacity_topology=topology?*topology:ranked_topology.null()?estimated:ranked_topology;
     const auto* capacity_field=topology?"capacity":"capacity_rank";
     const auto reference_kind=store_->metadata.at("source_ref_kind").text();
     Array epochs,occupancy,waits,idles,placements;
@@ -92,7 +106,7 @@ Value ConstraintFactsSource::query(I tid,const std::vector<ThreadRange>& spans,
     };
     const auto stamp=[](const Value& point){return rows(point).empty()?I(-1):rows(point)[0].integer(-1);};
     const auto by_stamp=[&](const auto& point,I time){return stamp(point)<time;};
-    if(topology||ordered_clusters) {
+    if(!capacity_topology.null()) {
         const auto& states=store_->state_rows(tid);
         for(const auto& span:spans) {
             std::map<I,CpuCursor> cursors;
@@ -220,7 +234,7 @@ Value ConstraintFactsSource::query(I tid,const std::vector<ThreadRange>& spans,
         }
     }
     Object context;
-    if(!epochs.empty()&&!topology&&!ordered_clusters)
+    if(!epochs.empty()&&capacity_topology.null())
         context["running_capacity_evidence_status"]="cpu_capacity_topology_not_recorded";
     if(!placements.empty()) {
         if(topology)context["cpu_capacity_topology"]=*topology;
@@ -235,8 +249,17 @@ Value ConstraintFactsSource::query(I tid,const std::vector<ThreadRange>& spans,
         higher_capacity[kind]=Object{{"intervals",std::move(intervals)},
             {"witnesses",std::move(observation->witnesses)},{"witnesses_truncated",observation->truncated}};
     }
-    if(!higher_capacity.empty())context["constraint_higher_capacity"]=std::move(higher_capacity);
+    if(!higher_capacity.empty()) {
+        context["constraint_higher_capacity"]=std::move(higher_capacity);
+        if(!estimated.null())context["constraint_estimated_capacity_topology"]=estimated;
+    }
     if(epochs.empty())return context;
+    std::set<I> observed;
+    for(const auto& entry:running_)observed.insert(entry.first);
+    for(const auto& entry:idle_)if(entry.first.first>=0)observed.insert(entry.first.first);
+    Array observed_cpus;
+    for(I cpu:observed)observed_cpus.emplace_back(cpu);
+    context["constraint_observed_cpus"]=std::move(observed_cpus);
     for(const auto& span:spans){poll(control);
         for(const auto& cpu:running_){const auto& states=cpu.second;
             auto first=std::upper_bound(states.begin(),states.end(),span.start_ns,[](I t,const auto& row){return t<row.state->start;});if(first!=states.begin())--first;
