@@ -94,6 +94,29 @@ async function main() {
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
   checkReportPlatform();
+  if(process.argv[3]==='--dataset-picker') {
+    const page=(start,ready)=>Array.from({length:20},(_,i)=>({
+      id:'data-'+(start+i),created:100-start-i,status:i<ready?'ready':'preparing',
+      assets:[{name:start===40?'older.trace':'recent.trace'}]
+    }));
+    route=async path=>({body:path.includes('cursor=b')?{items:page(40,12)}:
+      path.includes('cursor=a')?{items:page(20,0),next_cursor:'b'}:{items:page(0,2),next_cursor:'a'}});
+    await run('loadDatasets()');
+    const visible=()=>get('dataset-selection').children.filter(row=>row.tag==='label' && !row.hidden);
+    assert.equal(visible().length,2);
+    get('new-analysis').listeners.click();
+    await run('state.datasetTailLoad');
+    assert.equal(visible().length,10);
+    visible()[0].children[0].checked=true;
+    get('analysis-dataset-filter').value='OLDER.trace';
+    await get('analysis-dataset-filter').listeners.input();
+    assert.equal(visible().length,10);
+    const pager=get('dataset-selection').children.at(-1);
+    await pager.children.at(-1).listeners.click();
+    assert.equal(visible().length,2);
+    assert.deepEqual(get('dataset-selection').querySelectorAll('input:checked').map(item=>item.value),['data-0']);
+    return;
+  }
   if(process.argv[3]==='--report-platform') return;
   if(process.argv[3]==='--analysis-draft') {
     run("Object.assign(state,{user:{id:'u'},csrf:'csrf',project:{id:'p',allowed_actions:['analyze']},assistantConversation:'first',profiles:[{id:'profile'}],datasets:[{id:'data',status:'ready',assets:[],project_id:'p'}]});assistantConversations.push({id:'first',messages:[]},{id:'second',messages:[]})");
@@ -323,7 +346,7 @@ async function main() {
   const previousDatasetRoute=route;
   const newestDatasets=Array.from({length:20},(_,i)=>({id:'recent-'+i,project_id:'p',status:'ready',created:100+i,name:'Recent '+i}));
   run("state.datasets=[{id:'older-version',project_id:'p',source_type:'version',status:'ready',auxiliary_preparation_required:true,download_on_analysis:true,created:1,name:'Prepared version'}];state.datasetPage=0");
-  route=async()=>({body:{items:newestDatasets,next_cursor:'older'}});
+  route=async path=>({body:path.includes('cursor=older')?{items:[]}:{items:newestDatasets,next_cursor:'older'}});
   await run('loadDatasets()');
   assert.equal(run("state.datasets.some(data=>data.id==='older-version')"),true);
   assert(get('dataset-selection').querySelectorAll('input').some(input=>input.value==='older-version'));
