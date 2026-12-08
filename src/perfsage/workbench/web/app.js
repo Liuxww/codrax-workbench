@@ -469,6 +469,7 @@ function tab(name,userInitiated=false) {
   $('new-analysis').hidden = ['analysis','assistant','customize'].includes(name);
     for (const item of ['datasets','analysis','jobs','cluster','assistant','customize']) $('tab-' + item).hidden = item !== name;
   if(name==='cluster') {loadClusterNodes();loadClusterPerformance();loadCodraxSlots();}
+  if(name==='analysis' && state.datasetCursor) guarded(completeDatasetPages);
 }
 function merge(old, incoming) {const seen = new Set(); return [...incoming,...old].filter(x => {if(seen.has(x.id)) return false; seen.add(x.id); return true;}).sort((a,b) => b.created-a.created || b.id.localeCompare(a.id));}
 function replaceListHead(previous,items,head,hasMore) {
@@ -497,7 +498,7 @@ async function selectProject(id) {
   const generation = ++state.generation;
   if(state.project?.id !== id) {state.pending = null; state.reruns.clear();}
   state.project = state.projects.find(x => x.id === id); state.datasets = []; state.jobs = []; state.selectedJob = null;
-  state.listPages=new Map();state.datasetCursor=null;state.jobCursor=null;
+  state.listPages=new Map();state.datasetCursor=null;state.datasetTailLoad=null;state.jobCursor=null;
   state.datasetHead=null;state.jobHead=null;state.jobSearch=null;
   state.datasetRoles={};state.datasetPage=0;
   renderDatasets();renderJobs();$('jobs-more').hidden=true;
@@ -616,9 +617,29 @@ async function loadDatasets(more = false, generation = state.generation, poll = 
   // A tab refresh must not discard older datasets already loaded by pagination.
   // Incoming records own current status, including completed version preparation.
   state.datasets=more?merge(state.datasets,items):replaceListHead(state.datasets,items,state.datasetHead,result.next_cursor);
+  const overlapsHead=!more && items.some(item=>state.datasetHead?.has(item.id));
   if(!more) state.datasetHead=new Set(items.map(item=>item.id));
-  if (!poll || !state.datasetCursor) state.datasetCursor = result.next_cursor || null;
+  if(more || !poll || !overlapsHead || !result.next_cursor) state.datasetCursor=result.next_cursor || null;
   renderDatasets();
+  if(!more && state.activeTab==='analysis' && state.datasetCursor) await completeDatasetPages();
+}
+async function completeDatasetPages() {
+  if(state.datasetTailLoad) return state.datasetTailLoad;
+  const generation=state.generation;
+  const load=(async()=>{
+    while(state.datasetCursor && generation===state.generation) {
+      const cursor=state.datasetCursor;
+      const result=await request('/datasets?limit=100&cursor='+encodeURIComponent(cursor));
+      if(generation!==state.generation) return;
+      if(cursor!==state.datasetCursor) continue;
+      const items=rows(result,'datasets').filter(item=>!state.deletedDatasetIds?.has(item.id));
+      state.datasets=merge(state.datasets,items);
+      state.datasetCursor=result.next_cursor || null;
+    }
+    renderDatasets();
+  })();
+  state.datasetTailLoad=load;
+  try {await load;} finally {if(state.datasetTailLoad===load) state.datasetTailLoad=null;}
 }
 Object.assign(labels,{deleting:'正在删除',deletion_failed:'删除未完成',deleted:'已删除'});
 Object.assign(errors,{dataset_in_use:'数据正在准备或分析，请先停止相关任务再删除。',dataset_deleted:'数据已删除，请重新接入后创建分析任务。',dataset_deletion_failed:'本地文件清理失败，请检查服务目录权限后重试删除。'});
@@ -802,19 +823,19 @@ function renderDatasetManager() {
     role.value=state.datasetRoles[data.id] || 'target';role.addEventListener('change',()=>{state.datasetRoles[data.id]=role.value;updateTestCases();});
       label.append(input,node('span',datasetName(data)+' · '+datasetDescription(data)+(state.recentDatasetIds?.has(data.id)?' · 本次接入':'')),role); $('dataset-selection').append(label);
   }
-    if (!ready.length) $('dataset-selection').append(node('p','尚无可分析的数据，请先上传 Trace 或创建版本数据。'));
-    else if (!matching.length) $('dataset-selection').append(node('p','已加载的数据中没有匹配项。'));
+    if (!matching.length && state.datasetCursor) $('dataset-selection').append(node('p','正在读取更多已准备数据…'));
+    else if (!ready.length) $('dataset-selection').append(node('p','尚无可分析的数据，请先上传 Trace 或创建版本数据。'));
+    else if (!matching.length) $('dataset-selection').append(node('p','没有匹配的已准备数据。'));
   const pager=node('div',undefined,'row');
   const previous=button('上一页',()=>{state.datasetPage--;renderDatasets();});previous.disabled=!state.datasetPage;
   const next=button('下一页',async()=>{
     const nextPage=state.datasetPage+1;
-    if(nextPage*pageSize>=matching.length && state.datasetCursor) await loadDatasets(true);
+    if(state.datasetCursor) await completeDatasetPages();
     if($('analysis-dataset-filter').value.trim().toLowerCase()!==filter) return;
     if(nextPage*pageSize<state.datasets.filter(data=>datasetCanAnalyze(data) && matchesFilter(data)).length) state.datasetPage=nextPage;
     renderDatasets();
   });next.disabled=(state.datasetPage+1)*pageSize>=matching.length && !state.datasetCursor;
-  if(filter && (state.datasetPage+1)*pageSize>=matching.length && state.datasetCursor) next.textContent='加载更早的数据';
-  const count=filter?`匹配 ${matching.length} / 已加载 ${ready.length} 份`:`第 ${state.datasetPage+1} 页 · 已加载 ${ready.length} 份数据`;
+  const count=state.datasetCursor?'正在读取更多已准备数据…':`第 ${state.datasetPage+1} / ${Math.max(1,Math.ceil(matching.length/pageSize))} 页 · ${filter?'匹配':'共'} ${matching.length} 份`;
   pager.append(previous,node('span',hiddenSelected?`${count} · 筛选外仍选中 ${hiddenSelected} 份`:count),next);$('dataset-selection').append(pager);
   updateTestCases();
   updateProfiles();
@@ -3020,6 +3041,7 @@ let analysisDialogContext=null;
 function openAnalysisDialog(generation,investigationQuestion) {
   if($('analysis-form').dataset.busy) throw new Error('分析正在提交，请等待结果。');
   analysisDialogContext={generation,conversation:state.assistantConversation,investigationQuestion};
+  if(state.datasetCursor) guarded(completeDatasetPages);
   $('analysis-dialog-error').textContent='';$('analysis-dialog-body').append($('analysis-form'));
   $('analysis-submit').textContent='确认提交分析';updateAnalysisRanges();$('analysis-dialog').showModal();
 }
