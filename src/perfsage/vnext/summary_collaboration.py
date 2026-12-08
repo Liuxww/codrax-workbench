@@ -867,9 +867,8 @@ async def langchain_phase(phase, settings, evidence, context, directory):
             if output:return dict(jump_to='end')
         middleware=[Guard(),finish_validated] if reviewing and phase=='synthesis' else [Guard()]
         agent = create_agent(model, tools, system_prompt=guide, middleware=middleware)
-        from perfsage.codrax_capacity import endpoint_slot
-        with endpoint_slot(dict(capacity_key='llm:'+endpoint['url']+'|'+endpoint['model']), 5,
-                           lambda: (budget.check() or False)), tracing_context(enabled=False):
+        budget.check()
+        with tracing_context(enabled=False):
             result = await asyncio.wait_for(agent.ainvoke({'messages':[HumanMessage(content=encoded(initial))]},
                                        config={'recursion_limit':40}), timeout)
     atomic_json(Path(directory)/(phase+'-messages.json'),

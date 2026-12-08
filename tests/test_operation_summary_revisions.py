@@ -490,7 +490,8 @@ def test_first_summary_can_distinguish_observed_duration_from_review_threshold(m
         'operation_summary']['last_attempt']['status'] == 'succeeded'
 
 
-def test_version_summary_uses_accepted_measurements_from_both_operations(monkeypatch):
+@pytest.mark.parametrize('unsupported',[False, True])
+def test_version_summary_uses_accepted_measurements_from_both_operations(monkeypatch,caplog,unsupported):
     rows = []
     for i, delta in enumerate((2, 3)):
         sample = dict(metric='measure', delta=delta * 10**6,
@@ -504,7 +505,9 @@ def test_version_summary_uses_accepted_measurements_from_both_operations(monkeyp
                                                                         items=[]))))
     rows[1]['operation_evidence']['operation_summary']['validation_warning'] = 'draft fixture'
 
-    async def request(settings, prompt, evidence, check, *, validate, **kwargs):
+    calls=[]
+    async def request(settings, prompt, evidence, check, **kwargs):
+        calls.append(1)
         assert evidence['scope'] == 'version'
         facts = evidence['facts']
         assert [fact['metric'] for fact in facts.values()] == ['measure', 'measure']
@@ -512,15 +515,23 @@ def test_version_summary_uses_accepted_measurements_from_both_operations(monkeyp
         assert [entry['operation'] for entry in evidence['prior']] == ['启动0']
         assert evidence['shared_measurements'] == [dict(metric='measure', caliber='closed_sync_span',
             scope='comparable_stage', direction='slower', operation_refs={'启动0': ['F1'], '启动1': ['F2']})]
-        with pytest.raises(ValueError, match='at least two operations'):
-            validate(dict(overview='两项操作有共同差异。', overview_refs=['F1'], items=[]))
-        return validate(dict(overview='两个启动样本都在 measure 阶段更慢。',
+        if unsupported:
+            return dict(overview='目标样本多 987 ms。',overview_refs=['F1'],items=[
+                dict(text='观察到差异。',claim='measurement',refs=['missing'])])
+        return dict(overview='两个启动样本都在 measure 阶段更慢。',
                              overview_refs=['F1', 'F2'], items=[
                                  dict(text='measure 在两项样本中分别多 2 ms 和 3 ms。', claim='measurement', refs=['F1', 'F2']),
-                             ]))
+                             ])
 
-    monkeypatch.setattr(summary_agent, 'request_report_json', request)
-    assert '两个启动样本都在 measure 阶段更慢。' in compose_version_findings(rows, SETTINGS, lambda: None)
+    monkeypatch.setattr(summary_agent, 'request_operation_json', request)
+    html,warning=compose_version_findings(rows, SETTINGS, lambda: None)
+    assert len(calls)==1
+    if unsupported:
+        assert '目标样本多 987 ms。' in html and '观察到差异。' in html
+        assert all(reason in warning for reason in ('unbound quantity','at least two operations',"claim 'measurement'"))
+        assert 'published_with_warning' in caplog.text and 'summary_model_retry' not in caplog.text
+    else:
+        assert '两个启动样本都在 measure 阶段更慢。' in html and warning is None
 
 
 def test_planner_skips_do_not_count_as_investigation_intervals():

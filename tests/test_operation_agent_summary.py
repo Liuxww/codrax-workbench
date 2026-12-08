@@ -913,6 +913,27 @@ def test_operation_summaries_use_configured_codrax_pool_capacity(tmp_path,monkey
     assert [assignment['Op'+str(i)] for i in range(count)]==['fixture']*count
 
 
+def test_framewise_summary_admits_six_operations_in_both_stages(tmp_path,monkeypatch):
+    context,result=setup(tmp_path,[1]*6,1)
+    config=context.manifest['config']
+    config.update(summary_architecture='langchain-framewise-codrax/1',analysis_intensity='high')
+    config.pop('report_summary_scope')
+    prose,investigation=Barrier(6),Barrier(6)
+    def compose(row,*args,**kwargs):
+        if 'investigation' not in kwargs:
+            prose.wait(5)
+            return dict(row,operation_evidence=dict(execution_flow=dict(windows=[{}])))
+        return row
+    def investigate(*args,**kwargs):
+        investigation.wait(5)
+        return dict(status='succeeded')
+    monkeypatch.setattr('perfsage.vnext.operation_summary.compose_operation_summary',compose)
+    monkeypatch.setattr(ops,'_run',investigate)
+    output=ops.add_summaries(context,result)
+    rows=output['overview']['operation_comparison']['rows']
+    assert [row['agent_analysis']['status'] for row in rows]==['succeeded']*6
+
+
 def test_operation_summary_concurrency_deduplicates_program_aliases(tmp_path,monkeypatch):
     context,result=setup(tmp_path,[1]*6,1)
     entry=context.manifest['config']['codrax']['executables'][0]

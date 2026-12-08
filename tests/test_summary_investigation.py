@@ -63,6 +63,29 @@ def test_operation_json_request_hard_deadline_cancels_inflight_response(monkeypa
     assert cancelled==[True]
 
 
+def test_six_summary_requests_can_reach_the_same_model(tmp_path,monkeypatch):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from types import SimpleNamespace
+    import langchain_openai
+
+    entered=Barrier(6,timeout=15)
+    class Model:
+        def bind(self,**kwargs):return self
+        async def ainvoke(self,messages):
+            entered.wait()
+            return SimpleNamespace(content='{}')
+
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path))
+    monkeypatch.setattr(langchain_openai,'ChatOpenAI',lambda **kwargs:Model())
+    settings=dict(endpoints=[dict(url='https://invalid.test/v1/chat/completions',api_key='fake',model='fake')])
+    def request(_):
+        return asyncio.run(agent.request_report_json(settings,'test',{},lambda:None,max_tokens=8))
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        assert list(pool.map(request,range(6)))==[{}]*6
+
+
 def facts(tmp_path, *, large=False):
     rows=[]
     for i, name in enumerate(('布局高负载', '布局高负载', 'GC执行')):

@@ -682,7 +682,8 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         operations=summaries,overview=global_overview,has_baseline=has_baseline,
         model=model_identity(settings) if settings else None,policy=summary_agent.policy_identity(version=True),
         **(dict(saved_projection=(TWO_STEP_POLICY,summary_editor.POLICY)) if unified else {}),
-        **({'operation_summary_policy': operation_summary_policy} if operation_summary_policy else {}),
+        **(dict(operation_summary_policy=operation_summary_policy,version_evidence_validation='warn/1')
+           if operation_summary_policy else {}),
         **(dict(rollup_guide_sha256=digest(Path(__file__).with_name('guides')/'version-operation-summary.md')) if summary_only else {}),
         **(dict(version_guides=_version_guides()) if two_step else {}),
         investigation=investigations.identity() if investigations is not None else None))
@@ -712,10 +713,12 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
             html=''
             if operation_summary_policy:
                 from .operation_summary import compose_version_findings
-                html=compose_version_findings(operation_rows,settings,lambda:check_cancelled(cancelled))
+                html,warning=compose_version_findings(operation_rows,settings,lambda:check_cancelled(cancelled))
             if html:
-                summary=dict(summary,html=html,generation_mode='langchain_verified_operations',
-                    editor_receipt=dict(status='langchain_verified'),
+                receipt=(dict(status='published_with_warning',validation_warning=warning)
+                         if warning else dict(status='langchain_verified'))
+                summary=dict(summary,html=html,generation_mode='langchain_operations_with_warning' if warning else 'langchain_verified_operations',
+                    editor_receipt=receipt,
                     investigated_operation_count=sum(bool(
                         ((row.get('operation_evidence') or {}).get('operation_summary') or {})
                         .get('last_attempt',{}).get('investigation',{}).get('with_structured_evidence'))

@@ -26,7 +26,6 @@ from .operation_count_projection import operation_key
 
 SCHEMA='operation-agent-summary/21-strict-correspondence'
 LOG=logging.getLogger(__name__)
-_OPERATION_CONCURRENCY=5
 COMPARISON_SUMMARY_STAGES = [1, 2, 6]
 
 
@@ -1159,7 +1158,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             if differences:
                 row=dict(row,operation_evidence=dict(evidence,preanalysis_pair_differences=differences))
             return compose_operation_summary(row,config,check,has_baseline=True)
-        with ThreadPoolExecutor(max_workers=_OPERATION_CONCURRENCY,thread_name_prefix='operation-prose') as pool:
+        with ThreadPoolExecutor(max_workers=max(1,len(identities)),thread_name_prefix='operation-prose') as pool:
             rows=list(pool.map(edit_selected,comparison.get('rows',())))
         overview=dict(overview,operation_comparison=dict(comparison,rows=rows))
         if version_requested and not saved_quick_summary:
@@ -1253,7 +1252,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         # Keep configuration failures inside the existing per-operation result
         # path so saved statistics and the version report can still publish.
         slots=0
-    concurrency=max(1,min(len(selected),_OPERATION_CONCURRENCY if framewise else slots))
+    concurrency=max(1,len(selected) if framewise else min(len(selected),slots))
     LOG.info('stage=operation_summary_admission operations=%d codrax_slots=%d concurrency=%d',
         len(selected),slots,concurrency)
     pool=ThreadPoolExecutor(max_workers=concurrency,thread_name_prefix='report-summary')

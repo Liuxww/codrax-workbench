@@ -268,6 +268,12 @@ def _validate(answer, facts, *, version=False):
     if not isinstance(answer, dict) or set(answer) != {'overview', 'overview_refs', 'items'}:
         raise ValueError('invalid operation summary fields')
 
+    warnings = []
+    def evidence_issue(message):
+        if not version:
+            raise ValueError(message)
+        warnings.append(message)
+
     def entry(text, refs, limit):
         text = summary_wording(text.strip()) if isinstance(text, str) else ''
         if not text or len(text) > limit:
@@ -275,12 +281,13 @@ def _validate(answer, facts, *, version=False):
         if (not isinstance(refs, list) or not refs or
                 any(not isinstance(ref, str) or ref not in facts for ref in refs) or
                 len(set(refs)) != len(refs)):
-            raise ValueError('invalid operation summary evidence reference')
+            evidence_issue('invalid operation summary evidence reference')
+            refs = list(dict.fromkeys(ref for ref in refs if isinstance(ref, str) and ref in facts)) if isinstance(refs, list) else []
         bound = [facts[ref] for ref in refs]
         quantitative = [fact for fact in bound if fact.get('kind') != 'investigation_excerpt']
         if missing := _quantities(text) - _quantities(json.dumps(quantitative, ensure_ascii=False)):
             quantities = ', '.join(f'{amount} {unit}' for amount,unit in sorted(missing))
-            raise ValueError(f'operation summary contains an unbound quantity ({quantities}) in refs {refs}. '
+            evidence_issue(f'operation summary contains an unbound quantity ({quantities}) in refs {refs}. '
                              'Use exact evidence values, add the reference containing the value, or omit it.')
         finding = dict(text=text, refs=refs)
         if any('frame_cause_confirmed' in fact for fact in bound):
@@ -293,12 +300,12 @@ def _validate(answer, facts, *, version=False):
     overview_kinds = {facts[ref].get('kind') for ref in overview['refs']}
     if ('execution_coverage' in kinds and kinds & {'application_behavior', 'startup_state'}
             and not ('execution_coverage' in overview_kinds and overview_kinds & {'application_behavior', 'startup_state'})):
-        raise ValueError('overview must cite both execution and application behavior evidence')
+        evidence_issue('overview must cite both execution and application behavior evidence')
     if 'startup_frame_evidence' in kinds and 'startup_frame_evidence' not in overview_kinds:
-        raise ValueError('overview must cite frame-prefix startup evidence for both available sides')
+        evidence_issue('overview must cite frame-prefix startup evidence for both available sides')
     if version and len({fact['operation'] for fact in facts.values()}) > 1:
         if len({facts[ref]['operation'] for ref in overview['refs']}) < 2:
-            raise ValueError('version overview must cite evidence from at least two operations')
+            evidence_issue('version overview must cite evidence from at least two operations')
     if not isinstance(answer['items'], list) or (version and len(answer['items']) > 3):
         raise ValueError('invalid operation summary item count')
     items, topics = [], set()
@@ -308,20 +315,20 @@ def _validate(answer, facts, *, version=False):
                              'first_summary.items contains input prose, not the output format.')
         finding = entry(item['text'], item['refs'], 190)
         if len(finding['refs']) > 5:
-            raise ValueError('keep each item focused: cite one primary evidence and at most four supporting facts')
-        primary = facts[finding['refs'][0]]
+            evidence_issue('keep each item focused: cite one primary evidence and at most four supporting facts')
+        primary = facts[finding['refs'][0]] if finding['refs'] and finding['refs'][0] == item['refs'][0] else {}
         if not version and (primary.get('kind')=='investigation_excerpt' or
                             re.match(r'^(?:[Cc]odrax\s*(?:agent\s*)?)?调查(?:报告)?记录\s*[:：]',finding['text'])):
             raise ValueError('Integrate the observation into the related finding using its primary evidence; '
                              'cite the excerpt as support. An excerpt alone may qualify the overview.')
         if primary.get('kind') == 'frame_context':
-            raise ValueError('operation summary uses top-level frame timing as a finding')
+            evidence_issue('operation summary uses top-level frame timing as a finding')
         if not _claim_supported(item['claim'], primary):
-            raise ValueError(f"claim {item['claim']!r} is not supported by its first ref of kind {primary.get('kind')!r}. "
+            evidence_issue(f"claim {item['claim']!r} is not supported by its first ref of kind {primary.get('kind')!r}. "
                              "Use measurement for a measurement, mechanism for root or preanalysis_root, "
                              "frame_cause for a confirmed root, behavior for a verified behavior difference, "
                              "or cite a report excerpt as supporting evidence.")
-        if primary['kind']=='preanalysis_root' and primary.get('category') and primary.get('name'):
+        if primary.get('kind')=='preanalysis_root' and primary.get('category') and primary.get('name'):
             finding['preanalysis_root']={'category':primary['category'],'name':primary['name']}
         if not version and (group:=primary.get('root_group_ref')):
             for ref in finding['refs'][1:]:
@@ -331,7 +338,7 @@ def _validate(answer, facts, *, version=False):
                         not any(group in groups for groups in membership.values())):
                     raise ValueError('the excerpt and its preanalysis finding must share a target observation')
         if item['claim'] == 'measurement' and (metric := primary.get('metric')) and metric.casefold() not in finding['text'].casefold():
-            raise ValueError(f'a measurement finding must name its measured metric (metric), not its caliber. '
+            evidence_issue(f'a measurement finding must name its measured metric (metric), not its caliber. '
                              f'Include {metric!r} verbatim for {finding["refs"][0]}.')
         if topic := primary.get('topic'):
             if topic in topics:
@@ -341,7 +348,7 @@ def _validate(answer, facts, *, version=False):
         if primary.get('kind') == 'paired_lock':
             if any(facts[ref].get('kind') == 'paired_lock' and facts[ref]['topic'] != primary['topic']
                    for ref in finding['refs'][1:]):
-                raise ValueError('a paired lock finding must cite only one lock mechanism group')
+                evidence_issue('a paired lock finding must cite only one lock mechanism group')
             finding['paired_lock'] = True
         affected = set()
         for ref in finding['refs']:
@@ -351,7 +358,7 @@ def _validate(answer, facts, *, version=False):
                     affected.update(value for value, unit in _quantities(record.get('affected', '')) if unit == '帧')
         stated = {int(value) for value in re.findall(r'影响\s*(\d+)\s*帧', finding['text'])}
         if not stated <= affected:
-            raise ValueError('operation summary reports affected frames without an affected-frame statistic')
+            evidence_issue('operation summary reports affected frames without an affected-frame statistic')
         if finding['text'] in {previous['text'] for previous in items}:
             raise ValueError('operation summary repeats a finding')
         items.append(finding)
@@ -371,6 +378,10 @@ def _validate(answer, facts, *, version=False):
     for item in items:
         if version and item['claim'] == 'investigation_observation' and not item['text'].startswith('调查记录：'):
             item['text'] = '调查记录：' + item['text']
+    if warnings:
+        warning = ' | '.join(dict.fromkeys(warnings))
+        LOG.warning('stage=version_summary_composition status=published_with_warning reason=%s', warning)
+        return dict(overview=overview, items=items, validation_warning=warning)
     return dict(overview=overview, items=items)
 
 
@@ -659,7 +670,7 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
 def compose_version_findings(rows, settings, check):
     """Synthesize shared slow points from the same accepted operation evidence."""
     if not settings:
-        return ''
+        return '', None
     saved, prior = [], []
     for row in rows:
         check()
@@ -679,7 +690,7 @@ def compose_version_findings(rows, settings, check):
                                   findings=[item['text'] for item in revision['items']]))
     facts = {f'F{i}': fact for i, fact in enumerate(_bounded_facts(saved, INPUT_BYTES//2), 1)}
     if not facts:
-        return ''
+        return '', None
     try:
         summary = asyncio.run(request_version_findings(settings, facts, prior, check))
     except native_unit.NativeUnitCancelled:
@@ -687,12 +698,13 @@ def compose_version_findings(rows, settings, check):
     except Exception as error:
         check()
         LOG.warning('stage=version_summary_composition status=unavailable error_type=%s', type(error).__name__)
-        return ''
+        return '', None
     if not summary:
-        return ''
+        return '', None
     items = ''.join(f'<li>{escape(item["text"])}</li>' for item in summary['items'])
-    return '<section lang="zh-CN"><p>'+escape(summary['overview']['text'])+'</p>'+(
+    html = '<section lang="zh-CN"><p>'+escape(summary['overview']['text'])+'</p>'+(
         '<ol>'+items+'</ol>' if items else '')+'</section>'
+    return html, summary.get('validation_warning')
 
 
 async def request_version_findings(settings, facts, prior, check):

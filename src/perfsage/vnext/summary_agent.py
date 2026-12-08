@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import re
+from contextlib import nullcontext
 from itertools import islice
 from pathlib import Path
 from time import monotonic
@@ -374,7 +375,7 @@ async def infer_operation_application(settings, evidence, check):
     return await request_report_json(settings, prompt, names, check, max_tokens=512)
 
 
-async def request_operation_json(settings, prompt, evidence, check, *, max_tokens, capacity=5, temperature=None,
+async def request_operation_json(settings, prompt, evidence, check, *, max_tokens, capacity=None, temperature=None,
                                  request_seconds=MODEL_REQUEST_SECONDS,evidence_tools=()):
     """Use the configured summary endpoint for a bounded JSON decision."""
     endpoint = settings['endpoints'][0]
@@ -394,7 +395,9 @@ async def request_operation_json(settings, prompt, evidence, check, *, max_token
     extra_body = {'max_tokens': max_tokens} if endpoint['model'].startswith('deepseek-') else {}
     if endpoint.get('thinking'):
         extra_body['thinking'] = {'type': endpoint['thinking']}
-    with endpoint_slot(dict(capacity_key='llm:'+url+'|'+endpoint['model']), capacity, check):
+    check()
+    with (endpoint_slot(dict(capacity_key='llm:'+url+'|'+endpoint['model']), capacity, check)
+          if capacity is not None else nullcontext()):
         async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(request_seconds)) as client:
             model = ChatOpenAI(model=endpoint['model'], base_url=url[:-len('/chat/completions')],
                 api_key=key, timeout=request_seconds, max_retries=0, max_tokens=max_tokens, temperature=temperature,
@@ -454,7 +457,7 @@ async def request_operation_json(settings, prompt, evidence, check, *, max_token
                 return response
 
 
-async def request_report_json(settings, prompt, evidence, check, *, max_tokens, capacity=5, temperature=None,
+async def request_report_json(settings, prompt, evidence, check, *, max_tokens, capacity=None, temperature=None,
                               validate=None, repair_validation=False, max_tokens_after_truncation=None,evidence_tools=()):
     from openai import LengthFinishReasonError
 
@@ -1114,10 +1117,9 @@ def invoke_summary(settings, directory, packet, timeout, cancelled, *, task_name
                 if not task.done():
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-        from perfsage.codrax_capacity import endpoint_slot
         try:
-            with endpoint_slot(dict(capacity_key='llm:'+settings['endpoints'][0]['url']+'|'+settings['endpoints'][0]['model']), 5, check):
-                answer, receipt = asyncio.run(investigate())
+            check()
+            answer, receipt = asyncio.run(investigate())
         except Exception as error:
             if not isinstance(error,TimeoutError) and not transient_model_error(error):
                 raise
