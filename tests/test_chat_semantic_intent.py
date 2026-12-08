@@ -296,6 +296,52 @@ def test_semantic_creation_does_not_need_creation_keywords(investigation, monkey
     assert not case['record'].exists()
 
 
+def test_unprefixed_historical_report_and_its_next_followup(service):
+    from perfsage.workbench.assistant_actions import resource_context
+    app,_,_,project,_ = service
+    store = app.state.store
+    jobs = ['job-20261208_120000_'+f'{i:012x}' for i in range(22)]
+    with store.db(write=True) as db:
+        db.executemany("INSERT INTO jobs(id,project_id,kind,request_key,request_digest,request,status,created,updated) VALUES(?,?,'analysis',?,'x','{}','completed',?,?)",
+                       [(job,project['id'],job,i,i) for i,job in enumerate(jobs)])
+    old,current = jobs[0],jobs[-1]
+    for message,selected in [(f'换到 {old[4:]} 这个任务',current),('继续解释',old)]:
+        context = resource_context(store,selected,message=message,report_only=True)
+        assert old in {row['id'] for row in context['jobs']}
+        request = chat_intent.packet(message,[],context)
+        assert old in request['allowed_job_ids']
+
+
+@pytest.mark.parametrize('handle_kind',['full','number','suffix'])
+def test_report_switch_with_previous_task_selected(service, monkeypatch, handle_kind):
+    from test_report_followups import publish
+    app,browser,headers,project = client(service)
+    first,_ = publish(app.state.store,project,'a','<p>第一份报告</p>')
+    second,_ = publish(app.state.store,project,'b','<p>第二份报告</p>')
+    handle = {'full':second,'number':second[4:],'suffix':second[-8:]}[handle_kind]
+    message = f'换到 {handle} 这个任务，解释报告细节'
+    async def classify(model,current,history,context):
+        request = chat_intent.packet(current,history,context)
+        assert second in request['allowed_job_ids']
+        with pytest.raises(ValueError):
+            chat_intent.validate(response('report',current,first),request)
+        return chat_intent.validate(response('report',current,second),request)
+    async def report(config,model,current,history,mode,handlers,check,**kwargs):
+        resources = await handlers['list_resources']()
+        assert [row['id'] for row in resources['jobs']] == [second]
+        assert 'inquiry_context' not in resources
+        assert (await handlers['read_report'](first,'报告'))['status']=='clarification_required'
+        saved = await handlers['read_report'](second,'报告')
+        assert saved['status']=='ready' and saved['job_id']==second
+        yield dict(type='result',result=dict(provider='langchain',reply='第二份报告'))
+    monkeypatch.setattr(chat_intent,'classify',classify)
+    monkeypatch.setattr('perfsage.workbench.agent_chat.reply',report)
+    result = browser.post('/api/workbench/v1/chat?stream=false', headers=headers,json=dict(
+        message=message,selected_job_id=first,inquiry_context=dict(job_ids=[first],question='解释第一份报告')))
+    assert result.status_code==200,result.text
+    assert result.json()['reply']=='第二份报告'
+
+
 def test_semantic_report_pair_preserves_only_explicit_read_targets(service, monkeypatch):
     from test_report_followups import publish
     app, browser, headers, project = client(service)

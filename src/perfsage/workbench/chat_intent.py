@@ -1,5 +1,5 @@
 """Model-owned language interpretation; server-owned scope and execution gates."""
-from .identifiers import JOB_ID
+from .identifiers import JOB_ID, job_handles
 from dataclasses import dataclass
 import asyncio
 import json
@@ -55,6 +55,7 @@ focus 必须是本轮 message 中连续、逐字相同的有效请求片段，�
 被否定的对象、范围、时间基准也不是有效参数，不能带入 focus。不要把排除条件与实际选择混合。
 保留有效请求的字面对象、应用、时间范围；若这些约束分布在整句中，使用整句，不能丢失。
 target_job_id 只能来自 allowed_job_ids；只在当前请求实际指向该报告/任务时选择，否则 null。
+本轮点名的任务优先于历史选中项。任务可用完整 ID、去掉 job- 的编号或唯一八位尾号指明；尾号有多个匹配时澄清。
 report 可以比较两份明确 ID 的已发布报告，此时 target_job_id=null，focus 保留两个实际目标 ID；一次超过两份则澄清。
 新建任务、查询任务列表不要因为打开过旧任务而选它；只有历史指代而无法确定唯一目标时澄清。
 clarification 只在 clarify 时填写一句简短问题，其余情况为空字符串。clarify 时 focus 为空。
@@ -86,6 +87,10 @@ def packet(message, history, context):
     from .dialogue_disclosure import public_history, require_public
     selected = context.get('selected_job_id')
     explicit = set(re.findall(rf'{JOB_ID}(?![a-f0-9])', message))
+    from .agent_frame_scope import without_vsync_ids
+    handles = job_handles(without_vsync_ids(message))
+    explicit.update(row['id'] for row in context.get('jobs', [])
+                    if row['id'] in handles or row['id'][-8:] in handles)
     from .assistant_actions import resolve_job
     resolved = resolve_job('', message, context)
     # Resource metadata has already been authorized at the composition entry.
@@ -111,6 +116,14 @@ def validate(value, request):
     if target is not None and target not in request['allowed_job_ids']:
         raise ValueError('ungrounded intent target')
     literal_targets=set(re.findall(rf'{JOB_ID}(?![a-f0-9])',focus))
+    if intent == 'report':
+        from .agent_frame_scope import without_vsync_ids
+        handles = job_handles(without_vsync_ids(focus))
+        for handle in handles:
+            matches = [job for job in request['allowed_job_ids'] if job == handle or job[-8:] == handle]
+            if len(matches)>1 and target:
+                raise ValueError('ambiguous report target')
+            literal_targets.update(matches)
     if target and len(literal_targets)==1 and target not in literal_targets:
         raise ValueError('intent target contradicts literal focus')
     if value['create_analysis'] and (intent != 'operation' or target is not None):

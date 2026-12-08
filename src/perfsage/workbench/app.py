@@ -658,6 +658,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if decision.intent in ('performance','mcp') and not source_target and not attachments:
                 source_target=value.get('selected_job_id')
             value=dict(value,selected_job_id=source_target)
+            if (decision.intent=='report' and source_target and value.get('inquiry_context')
+                    and source_target not in value['inquiry_context']['job_ids']):
+                value.pop('inquiry_context')
             context=dict(context,selected_job_id=source_target)
             if decision.target_job_id and decision.intent in ('performance','mcp'):
                 attachments=[]

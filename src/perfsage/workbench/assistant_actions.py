@@ -1,5 +1,5 @@
 """Action contracts and bounded resource grounding for the assistant."""
-from .identifiers import JOB_ID, DATASET_ID
+from .identifiers import JOB_ID, DATASET_ID, job_handles
 import json
 import re
 from .contracts import WorkbenchError, TASK_KINDS, MODES
@@ -61,7 +61,10 @@ def resource_context(store, selected_job_id=None, attachment_ids=None, message='
         jobs = [dict(row) for row in db.execute('SELECT id,kind,status,created,dataset_id,request FROM jobs ORDER BY created DESC,id DESC LIMIT 20')]
         # Explicit task identities must resolve across history, not only the recent page.
         identities=set(re.findall(rf'(?<![a-f0-9])(?:{JOB_ID}|{DATASET_ID}|[a-f0-9]{{8}})(?![a-f0-9])',message))
-        for identity in identities:
+        job_identities = identities | job_handles(message)
+        if selected_job_id:
+            job_identities.add(selected_job_id)
+        for identity in job_identities:
             historical=db.execute('SELECT id,kind,status,created,dataset_id,request FROM jobs WHERE id=? OR substr(id,-8)=? LIMIT 3',
                                   (identity,identity)).fetchall()
             jobs.extend(dict(row) for row in historical if not any(job['id']==row['id'] for job in jobs))
@@ -70,7 +73,7 @@ def resource_context(store, selected_job_id=None, attachment_ids=None, message='
         for job in jobs:
             job['trace_names']=_job_trace_names(db,job)
             job.pop('dataset_id',None);job.pop('request',None)
-        if selected_job_id and not db.execute('SELECT 1 FROM jobs WHERE id=?', (selected_job_id,)).fetchone():
+        if selected_job_id and not any(job['id']==selected_job_id for job in jobs):
             raise WorkbenchError('not_found', 404)
         if report_only:
             return dict(jobs=jobs,datasets=[],attachments=[],profiles=[],roots=[],accounts=[],
