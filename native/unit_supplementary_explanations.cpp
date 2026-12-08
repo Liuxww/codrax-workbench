@@ -4561,6 +4561,36 @@ void supplementary_frame_explanations_to(const FindingRowReader& findings,const 
           causes, scheduler_causes(finding, local_policy), finding, control);
       causes = merge_frame_explanations(
           causes, participant_verdict_causes(finding, local_policy, control), finding, control);
+      std::vector<const V*> owners{&finding};
+      for(const auto& component:rows(f(finding,"frame_components")))
+        owners.push_back(&f(component,"finding"));
+      for(const auto* owner:owners) {
+        const auto& investigation=f(*owner,"d_wakeup_investigation");
+        const auto& top=f(investigation,"top_blocker");
+        for(const auto& blocker:rows(f(investigation,"blocker_ranking"))) {
+          const I tid=integer(blocker,"thread_id",-1);
+          const auto& worker=tid==integer(top,"thread_id",-2)?f(top,"result"):f(blocker,"result");
+          const auto& selected=f(worker,"dependency_conclusion");
+          const auto& root=selected.null()?f(worker,"primary_conclusion"):selected;
+          if(text(root,"status")!="supported" || excluded(finding,text(root,"mechanism")))continue;
+          const I impact=std::min(integer(blocker,"contribution_ns"),
+              integer(root,"impact_duration_ns",wait_impact(root)));
+          if(impact<=0 || impact<threshold(finding,local_policy))continue;
+          auto name=text(blocker,"thread_name");
+          if(name.empty())name="线程"+std::to_string(tid);
+          const auto waiter=integer(*owner,"thread_id");
+          causes.push(O{{"root_cause_id","d_wakeup_dependency_"+std::to_string(waiter)+"_"+std::to_string(tid)},
+              {"root_cause","D 等待唤醒链："+name+"，"+hypothesis_title(root)},
+              {"source","deterministic_explanation"},{"supplementary",true},{"scheduler_state","d"},
+              {"thread_id",tid},{"waiting_thread_id",waiter},{"impact_is_additive",false},
+              {"impact_duration_ns",impact},{"impact_duration_ms",double(impact)/1e6},
+              {"evidence","等待线程 TID "+std::to_string(waiter)+"；唤醒链贡献线程 "+name+
+                "（TID "+std::to_string(tid)+"）；"+wait_evidence(root)},
+              {"investigation_detail",O{{"intervals",f(blocker,"intervals")},{"depth",f(blocker,"depth")},
+                {"contribution_ns",f(blocker,"contribution_ns")},{"worker_root_cause",root}}},
+              {"investigation_parent",O{{"family","d_wakeup_dependency"},{"worker_tid",tid}}}});
+        }
+      }
     }
     for (std::size_t i = 0; i < causes.items().size(); ++i)
       causes.items()[i]["rank"] = I(i + 2);

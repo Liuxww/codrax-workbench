@@ -634,7 +634,7 @@ static int sleep_source_plan_impl(const void* handle,int64_t tid,int64_t start,i
         const int64_t* scopes,size_t count,const int64_t* ancestry,size_t ancestors,
         int64_t depth,int64_t budget,int64_t minimum,int64_t graph_depth,int64_t graph_nodes,
         const PerfsageWaitGraphState* graph_states,size_t graph_state_count,
-        int64_t* additional_graph_nodes,void** output) try {
+        int64_t* additional_graph_nodes,void** output,const perfsage::DWaitRoot* d_root=nullptr) try {
     if (!output) return 2;*output=nullptr;
     if (!handle || start<0 || end<=start || end>limit || depth<0 || graph_depth<0 || graph_nodes<0 ||
             minimum<-limit || minimum>limit || (count&&!scopes) || (ancestors&&!ancestry) || count>SIZE_MAX/2) return 2;
@@ -671,7 +671,9 @@ static int sleep_source_plan_impl(const void* handle,int64_t tid,int64_t start,i
         std::vector<int64_t> bounds,aggregate_ranks,aggregate_spans;
         const auto found=source.episodes.find(tid);
         std::vector<const std::array<int64_t,3>*> episodes;
-        if (found!=source.episodes.end()) {
+        if (d_root && parent<0) {
+            for(const auto& episode:d_root->episodes)episodes.push_back(&episode);
+        } else if (found!=source.episodes.end()) {
             const auto& index=found->second;
             const auto stop=std::lower_bound(index.rows.begin(),index.rows.end(),end,
                 [](const auto& row,int64_t value){return row[1]<value;});
@@ -720,7 +722,9 @@ static int sleep_source_plan_impl(const void* handle,int64_t tid,int64_t start,i
                 for (size_t j=0;j<graph->columns[1].size();j+=6) {
                     const auto* edge=graph->columns[1].data()+j;
                     if (edge[0]<0 || static_cast<size_t>(edge[0])>=source.flags.size()) return 2;
-                    edges.insert(edges.end(),{edge[2],edge[1],edge[3],edge[4],edge[5],source.flags[static_cast<size_t>(edge[0])]});
+                    const auto event=static_cast<size_t>(edge[0]);
+                    edges.insert(edges.end(),{edge[2],edge[1],edge[3],edge[4],edge[5],
+                        source.flags[event] || (d_root && d_root->d_wakes[event])});
                 }
                 std::unique_ptr<Result> rank;
                 if(can_reuse_rank&&saved) {
@@ -837,7 +841,7 @@ PERFSAGE_KERNEL int perfsage_sleep_continuation_abi() {return 1;}
 
 static int sleep_source_execute_impl(const PerfsageSleepExecution* input,
         const PerfsageWaitGraphState* graph_states,size_t graph_state_count,
-        int64_t additional_graph_nodes,void** output) try {
+        int64_t additional_graph_nodes,void** output,const perfsage::DWaitRoot* d_root=nullptr) try {
     if (!output) return 2;
     *output=nullptr;
     if (!input || !input->source_session) return 2;
@@ -848,18 +852,11 @@ static int sleep_source_execute_impl(const PerfsageSleepExecution* input,
     const auto& source=*registered.sleep;
     const auto& threads=registered.threads;
     void* handle=nullptr;
-    int code=0;
-    if(additional_graph_nodes>=0) {
-        auto remaining=additional_graph_nodes;
-        code=sleep_source_plan_impl(registered.sleep,input->tid,input->start,input->end,
-            input->scopes,input->scope_count,input->ancestry,input->ancestry_count,
-            input->depth,input->budget,input->minimum,input->graph_depth,input->graph_nodes,
-            graph_states,graph_state_count,&remaining,&handle);
-    } else {
-        code=perfsage_sleep_source_plan(registered.sleep,input->tid,input->start,input->end,
-            input->scopes,input->scope_count,input->ancestry,input->ancestry_count,
-            input->depth,input->budget,input->minimum,input->graph_depth,input->graph_nodes,&handle);
-    }
+    auto remaining=additional_graph_nodes;
+    int code=sleep_source_plan_impl(registered.sleep,input->tid,input->start,input->end,
+        input->scopes,input->scope_count,input->ancestry,input->ancestry_count,
+        input->depth,input->budget,input->minimum,input->graph_depth,input->graph_nodes,
+        graph_states,graph_state_count,remaining>=0?&remaining:nullptr,&handle,d_root);
     if (code) return code;
     auto plan=std::unique_ptr<SleepPlan>(static_cast<SleepPlan*>(handle));
     std::unordered_map<int64_t,size_t> groups;
@@ -899,6 +896,10 @@ static int sleep_source_execute_impl(const PerfsageSleepExecution* input,
     *output=plan.release();return 0;
 } catch (...) {return 4;}
 
+int perfsage::execute_d_wait(const PerfsageSleepExecution* input,const DWaitRoot& root,
+        const PerfsageWaitGraphState* saved,size_t count,int64_t additional,void** output) {
+    return sleep_source_execute_impl(input,saved,count,additional,output,&root);
+}
 PERFSAGE_KERNEL int perfsage_sleep_source_execute(const PerfsageSleepExecution* input,void** output) {
     return sleep_source_execute_impl(input,nullptr,0,-1,output);
 }

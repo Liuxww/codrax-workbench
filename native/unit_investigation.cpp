@@ -3698,7 +3698,12 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         const auto scope_profile=effective_profile.empty()?
             value_text(measured->metadata.at("profile")):effective_profile;
         const bool dependency_profile=scope_profile=="all"||scope_profile=="deep"||scope_profile=="sleep";
-        if(wait_evidence.states_ns[2]>0&&!node.guard&&query_budget.complete&&dependency_profile) {
+        // First retain the normal verdict. The D investigation only supplies
+        // additional worker evidence and spends the remaining node budget.
+        for(bool d_wait:{false,true}) {
+        if(d_wait && (wait_evidence.states_ns[3]<=0 || node.guard || !query_budget.complete ||
+                !(scope_profile=="all" || scope_profile=="deep" || scope_profile=="d")))break;
+        if(d_wait || (wait_evidence.states_ns[2]>0&&!node.guard&&query_budget.complete&&dependency_profile)) {
             struct ChildRuntime {
                 ScopeDescriptor scope;
                 std::shared_ptr<const ScopeEvidence> evidence;
@@ -3982,12 +3987,32 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             const auto& execution=analysis_policy.at("_native_execution");
             auto& dependency_index=unit_query->dependency_source(scope.source_index);
             type_stage="dependency_execute_or_bind";
+            std::array<I,24> d_plans{};std::array<I,2> d_wait_plan{};
+            if(d_wait) {
+                dependency_request.d_wait_root=true;
+                observation_id+=":d-wakeup";
+                query_identity["observation_id"]=observation_id;
+                dependency_budget.max_nodes=value_int(projected.finding.at("dependency_remaining_nodes"),max_nodes);
+                dependency_budget.graph_nodes=dependency_budget.max_nodes;
+                root.node={};root.node.abi_version=1;root.node.states=state_columns.data();
+                root.node.state_count=5;root.node.child=-1;
+                root.node.excluded_mechanisms=node.excluded_mechanisms;
+                root.output={};root.output.plans=d_plans.data();root.output.wait_plan=d_wait_plan.data();
+                root.bind_blocker={};root.project={};
+            }
             auto dependency_execution=execute_dependency_investigation(dependency_index,
                 dependency_request,dependency_budget,std::move(root),build_blocker,
                 query_identity,execution,budget_state);
             auto& dependency_result=dependency_execution.result;
             if(dependency_result.status==perfsage::analysis::DependencyStatus::cancelled)
                 throw std::runtime_error("native dependency investigation cancelled");
+            if(d_wait) {
+                projected.finding["d_wakeup_investigation"]=std::move(dependency_result.investigation);
+                projected.finding["dependency_remaining_nodes"]=dependency_result.remaining_nodes;
+                if(!dependency_execution.continuation.null())
+                    dependency_queries[observation_id]=std::move(dependency_execution.continuation);
+                continue;
+            }
             if(difference_witness&&member(root_projection.finding,"scope_identity").null()) {
                 // The authorized dependency query may already be completed in
                 // this unit's budget receipt. Reuse its raw wait proof instead
@@ -4130,6 +4155,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 if(dependency_mechanism(projected.finding.at("primary_conclusion")))
                     suppress_dependency_claim(projected.finding["primary_conclusion"]);
             }
+        }
         }
         type_stage="frame_responsibility_and_contributions";
         if(difference_witness) {
@@ -4398,7 +4424,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         }
         append_buffer_dependencies(frame_work,scope,*measured,projected.finding.at("sleep_investigation"),
             query,analysis_policy,control);
-        for(const auto* key:{"sleep_investigation","thread_identity","android_frame_scope","frame_components","states_ns","unknown_ns"})
+        for(const auto* key:{"sleep_investigation","d_wakeup_investigation","thread_identity","android_frame_scope","frame_components","states_ns","unknown_ns"})
             if(!projected.finding.at(key).null())frame_work[key]=projected.finding.at(key);
         if(const auto* name=store->thread_name(scope.tid))frame_work["thread_name"]=*name;
         if(const auto* pid=store->process_id(scope.tid))if(const auto* name=store->thread_name(*pid))frame_work["process_name"]=*name;
@@ -5211,7 +5237,7 @@ static InvestigationResults investigate_requested_scopes_serial(const SourceSet&
                     {"end_time_us",scope.end_ns/1000},{"frame_start_ns",scope.start_ns},
                     {"frame_end_ns",scope.end_ns},{"analysis_depth",exact_depth}};
                 for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
-                        "sleep_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
+                        "sleep_investigation","d_wakeup_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
                         "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
                         "android_frame_scope","frame_analysis","analysis_states_ns","frame_display_states_ns","frame_display_unknown_ns",
                         "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
@@ -5379,7 +5405,7 @@ static InvestigationResults investigate_requested_scopes_serial(const SourceSet&
                 {"end_time_us",scope.end_ns/1000},{"frame_start_ns",scope.start_ns},
                 {"frame_end_ns",scope.end_ns}};
             for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
-                    "sleep_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
+                    "sleep_investigation","d_wakeup_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
                     "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
                     "android_frame_scope","frame_analysis","analysis_states_ns","frame_display_states_ns","frame_display_unknown_ns",
                     "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",

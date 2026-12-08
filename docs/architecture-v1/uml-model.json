@@ -1613,6 +1613,7 @@
         "borrow immutable wake rows; release synchronous graph/Sleep staging inputs before querying",
         "query-generation packed state handoff: constructor staging only; StateAxes owns registered columns",
         "analyze(request, budget, packet_builder): exact disjoint blocker scopes",
+        "d_wait_root: reuse wait graph and worker verdicts for scoped D episodes; publish d_wakeup_investigation after the original frame decision",
         "borrowed source lifetime; no Python fact callbacks"
       ]
     },

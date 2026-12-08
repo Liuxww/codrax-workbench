@@ -180,6 +180,7 @@ struct NativeWorld {
     Owned query{perfsage_query_session_free};
     Owned investigation{perfsage_investigation_source_free};
     std::vector<WakeSourceRow> wakes;
+    std::vector<unsigned char> d_wakes;
     const void* state_handle=nullptr;
     const void* running_handle=nullptr;
     std::map<I,I> query_positions,state_positions;
@@ -233,6 +234,7 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
     for(std::size_t i=0;i<world.wakes.size();++i) {
         const auto& entry=world.wakes[i];const auto& wake=*entry.wake;
         packed.insert(packed.end(),{entry.tid,wake.wait_start,wake.stamp,wake.waker,wake.line,I(i)});
+        world.d_wakes.push_back(wake.state==4);
         flags.insert(flags.end(),{I(i),I(wake.state==3)});
     }
     require(perfsage_wait_graph_from_source(world.state_handle,packed.data(),world.wakes.size(),
@@ -599,7 +601,17 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
                     state.contribution_spans.data(),state.contribution_spans.size()/3,state.truncated});
             }
         }
-        const int execution_code=resume_graphs?
+        int execution_code;
+        if(request.d_wait_root) {
+            perfsage::DWaitRoot d_root{{},world.d_wakes};
+            const auto& states=store.state_rows(request.thread_id);
+            auto it=std::lower_bound(states.begin(),states.end(),request.start_ns,
+                [](const auto& state,I start){return state.end<=start;});
+            for(;it!=states.end()&&it->start<request.end_ns;++it)
+                if(it->kind==4)d_root.episodes.push_back({I(it-states.begin()),it->start,it->end});
+            execution_code=perfsage::execute_d_wait(&execution,d_root,native_resume.data(),native_resume.size(),
+                resume_graphs?additional_graph_nodes:-1,&plan.value);
+        } else execution_code=resume_graphs?
             perfsage_sleep_source_continue(&execution,native_resume.data(),native_resume.size(),
                 additional_graph_nodes,&plan.value):
             perfsage_sleep_source_execute(&execution,&plan.value);

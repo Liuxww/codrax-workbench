@@ -68,7 +68,7 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
             copy_present(finding,observation,key);copy_present(result,observation,key);
         }
         for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
-                "sleep_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
+                "sleep_investigation","d_wakeup_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
                 "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
                 "android_frame_scope","frame_display_states_ns","frame_display_unknown_ns",
                 "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wakeup_source_graph","dependency_continuation",

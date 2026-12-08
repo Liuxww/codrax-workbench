@@ -85,6 +85,7 @@ struct DependencyRequest {
     const std::int64_t* ancestry=nullptr;std::size_t ancestry_count=0;
     std::uint32_t* cancelled=nullptr;
     bool joint_frame_scope=false;
+    bool d_wait_root=false;
     std::int64_t wait_admission_minimum_ns=-1; // Final scope floor; independent of candidate measurement.
 };
 
