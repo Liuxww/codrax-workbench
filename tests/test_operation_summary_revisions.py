@@ -76,6 +76,13 @@ def test_summary_rejects_repeating_a_measurement_from_the_overview():
     assert _validate(dict(overview='目标慢在测量阶段。', overview_refs=['F1'], items=items), facts)['items']
 
 
+def test_operation_overview_keeps_judgment_and_qualitative_context():
+    from perfsage.vnext.operation_summary_evidence import operation_overview_wording
+
+    overview = '主要慢点在渲染遍历。两个共同阶段未见行为差异。采集只覆盖了前台阶段。'
+    assert operation_overview_wording(overview) == '主要慢点在渲染遍历。采集只覆盖了前台阶段。'
+
+
 def test_langchain_operation_summary_can_fetch_one_work_metric(monkeypatch,tmp_path):
     import json
     import httpx
@@ -424,6 +431,69 @@ def test_report_json_repair_reuses_the_retry_budget_with_validation_feedback(mon
         SETTINGS, 'prompt', {}, lambda: None, max_tokens=100, validate=validate, repair_validation=True))
     assert attempts[0] == 'prompt'
     assert 'first reference cannot support this claim' in attempts[1]
+
+
+def test_report_json_retries_invalid_tool_response_with_saved_evidence(monkeypatch):
+    import asyncio
+    import json
+
+    attempts = []
+    evidence = {'facts': {'F1': 'saved'}}
+
+    async def request(settings, prompt, supplied, check, **kwargs):
+        attempts.append(kwargs.get('evidence_tools', ()))
+        if len(attempts) == 1:
+            supplied['facts']['T1'] = 'read during the first attempt'
+            raise json.JSONDecodeError('Expecting value', '', 0)
+        assert supplied['facts'] == {'F1': 'saved', 'T1': 'read during the first attempt'}
+        return {'overview': 'reviewed'}
+
+    monkeypatch.setattr(summary_agent, 'request_operation_json', request)
+    assert asyncio.run(summary_agent.request_report_json(
+        SETTINGS, 'prompt', evidence, lambda: None, max_tokens=100, evidence_tools=(len,))) == {'overview': 'reviewed'}
+    assert attempts == [(len,), ()]
+
+
+def test_paired_window_states_replace_unstructured_wait_claim_for_operation_only(monkeypatch):
+    report = """主线程单侧有一段 19 ms 连续睡眠。
+
+| 对比项 | 基线 doFrame | 目标 doFrame | 差值 |
+|---|---|---|---|
+| 主线程 sleep 整窗 | 10 ms | 20 ms | 推算 +10 ms |
+| 主线程 runnable 整窗 | 3 ms | 4 ms | +2 ms |
+| 遍历内 sleep | 8 ms | 22 ms | +14 ms |
+"""
+    comparison = dict(metric='layout', baseline=dict(value=30_000_000, coverage='complete'),
+                      current=dict(value=45_000_000, coverage='complete', caliber='closed_sync_span'),
+                      delta=15_000_000)
+    frame = dict(status='succeeded', investigation_id='window', context_basis='comparable_stage',
+                 target_frame=dict(observation_id='f1'), answer_markdown=report,
+                 investigation_json=dict(comparisons=[comparison]))
+    facts, _ = _investigation_facts(dict(frame_comparisons=[frame]), lambda: None,
+                                   include_report_text=True, review_comparison=True)
+    assert [fact['metric'] for fact in facts] == ['主线程整窗 sleep', 'layout']
+    assert (facts[0]['baseline'], facts[0]['target'], facts[0]['difference']) == ('10 ms', '20 ms', '+10 ms')
+    assert not facts[0]['frame_cause_confirmed']
+    original, _ = _investigation_facts(dict(frame_comparisons=[frame]), lambda: None, include_report_text=True)
+    assert original[-1]['kind'] == 'investigation_excerpt'
+    assert '19 ms 连续睡眠' in original[-1]['observation']
+
+    async def request(settings, prompt, evidence, check, **kwargs):
+        assert any(fact.get('metric') == '主线程整窗 sleep' for fact in evidence['facts'].values())
+        assert not any(fact.get('category') == 'sleep_dependency' for fact in evidence['facts'].values())
+        assert evidence['first_summary'] == dict(overview='', items=['布局阶段变慢。'])
+
+    monkeypatch.setattr(summary_agent, 'request_report_json', request)
+    first = dict(phase='first', overview=dict(text='观察到单侧等待 19 ms。'),
+                 items=[dict(text='等待为 19 ms。'), dict(text='布局阶段变慢。')])
+    row = dict(operation_statistics=dict(retained_statistics=[dict(
+        title='单侧等待', root_cause_id='sleep_dependency', statistics=dict(target_frames=1, target_ns=19_000_000))]),
+        operation_evidence=dict(operation_summary=first))
+    revised = compose_operation_summary(row, SETTINGS, lambda: None, has_baseline=True,
+                                        investigation=dict(frame_comparisons=[frame]))
+    retained = revised['operation_evidence']['operation_summary']
+    assert retained['overview'] == first['overview']
+    assert retained['items'] == first['items']
 
 
 def test_comparison_summary_passes_each_side_startup_evidence(monkeypatch):

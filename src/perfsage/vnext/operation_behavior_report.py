@@ -135,6 +135,35 @@ def concentrated_jank_stage(stages):
     return dict(stage,label=label)
 
 
+def jank_stage_distribution(executions):
+    """Count recorded jank inside and outside verified stages of the same paired executions."""
+    inside = dict(target=0, baseline=0)
+    outside = dict(target=0, baseline=0)
+    pairs = 0
+    stage_names = set()
+    stage_deltas = []
+    for execution in executions:
+        comparable = execution.get('comparable_counts')
+        observed = execution.get('counts')
+        if comparable is None or observed is None:
+            continue
+        pairs += 1
+        stages = execution.get('stages') or ()
+        stage_names.add(stage_interval_label(stages[0], compact=True) if len(stages) == 1 else None)
+        if len(stages) == 1 and (delta := stages[0].get('delta_ns')) is not None:
+            stage_deltas.append(delta)
+        for side in inside:
+            inside[side] += comparable[side]
+            outside[side] += observed[side] - comparable[side]
+    if any(outside.values()):
+        common_stage = next(iter(stage_names)) if len(stage_names) == 1 else None
+        result = dict(execution_pairs=pairs, inside=inside, outside=outside, common_stage=common_stage)
+        if common_stage and len(stage_deltas) == pairs:
+            result['stage_duration_delta_ns'] = min(stage_deltas), max(stage_deltas)
+        return result
+    return None
+
+
 def frame_scope_label(scope, points=None):
     if scope.startswith('dependency-worker:'):
         _, phase, role = scope.split(':',2)

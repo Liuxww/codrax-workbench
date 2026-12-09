@@ -41,6 +41,38 @@ _CODRAX_RUNTIME_MARKDOWN=re.compile(
 _APPLICATION_REVIEW_FACT = re.compile(
     r'<(li|div)\b[^>]*\bdata-conclusion-kind="application-mismatch"[^>]*>.*?</\1>'
     r'|<li>执行 <code>[^<]*</code>，从名称推断的待测应用为 [^<]*<strong>(?:目标|基线)疑似跑错应用</strong>。</li>', re.S)
+_LEGACY_OUTSIDE_STAGE_NOTE = re.compile(r'有目标丢帧落在已核实可比阶段之外的执行 ID：[^<。]*。')
+
+
+def _project_operation_jank_distribution(evidence):
+    from .vnext.operation_behavior_report import jank_stage_distribution
+
+    executions = (evidence.get('execution_flow') or {}).get('executions', ())
+    if not (distribution := jank_stage_distribution(executions)):
+        return evidence
+    pairs = distribution['execution_pairs']
+    inside, outside = distribution['inside'], distribution['outside']
+    stage = distribution['common_stage']
+    scope = f'已核实的共同阶段（{stage}）' if stage else '已核实的共同阶段'
+    timing = ''
+    if duration := distribution.get('stage_duration_delta_ns'):
+        lo, hi = duration
+        if lo > 0 or hi < 0:
+            start, end = sorted(abs(ns) for ns in duration)
+            length = f'{start/1e6:.3f}' if start == end else f'{start/1e6:.3f} 至 {end/1e6:.3f}'
+            timing = f'该阶段目标用时均比基线{"长" if lo > 0 else "短"} {length} ms。'
+    delta = outside['target'] - outside['baseline']
+    change = (f'目标多 {delta} 帧' if delta > 0 else f'目标少 {-delta} 帧' if delta < 0 else '两侧帧数相同')
+    note = ('<p data-operation-jank-distribution><strong>应用行为与丢帧分布</strong>。'
+            f'{pairs} 组同次操作中，{scope}内目标 {inside["target"]} 帧、基线 {inside["baseline"]} 帧。{timing}'
+            f'其余已录区间内目标 {outside["target"]} 帧、基线 {outside["baseline"]} 帧，{change}。'
+            '阶段外的丢帧计数只用于描述分布，具体应用行为和丢帧原因需结合相应区间的证据判断。</p>')
+    summary = _LEGACY_OUTSIDE_STAGE_NOTE.sub('', evidence.get('summary_html') or '')
+    revision = evidence.get('operation_summary') or {}
+    if revision.get('overview'):
+        return dict(evidence, summary_html=summary, operation_summary=dict(revision, jank_distribution_html=note))
+    body, end, tail = summary.partition('</section>')
+    return dict(evidence, summary_html=body + note + end + tail)
 
 
 def _without_codrax_appendices(document):
@@ -93,11 +125,17 @@ def _project_codrax_reports(overview, has_baseline, pack_answer):
             evidence=original_evidence
             if has_baseline and group=='operation_comparison' and evidence:
                 evidence=_project_operation_review(evidence)
+                evidence=_project_operation_jank_distribution(evidence)
+                if statistics := row.get('operation_statistics'):
+                    html = statistics.get('html', '')
+                    clean = _LEGACY_OUTSIDE_STAGE_NOTE.sub('', html)
+                    if clean != html:
+                        row = dict(row, operation_statistics=dict(statistics, html=clean))
             revision=evidence.get('operation_summary') or {}
             if published:=revision.get('overview'):
-                from .vnext.operation_summary_evidence import summary_wording
+                from .vnext.operation_summary_evidence import operation_overview_wording, summary_wording
 
-                revision=dict(revision,overview=dict(published,text=summary_wording(published['text'])),
+                revision=dict(revision,overview=dict(published,text=operation_overview_wording(published['text'])),
                               items=[dict(item,text=summary_wording(item['text'])) for item in revision['items']])
                 evidence=dict(evidence,operation_summary=revision)
             if evidence is not original_evidence:

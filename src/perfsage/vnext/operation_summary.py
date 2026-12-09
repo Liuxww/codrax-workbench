@@ -16,7 +16,7 @@ from .summary_llm import INPUT_BYTES, model_identity
 from .summary_lock_work import group_lock_work, lock_group_facts
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/28'
+POLICY = 'operation-summary-revisions/33'
 OPERATION_OUTPUT_TOKENS = 8192
 OPERATION_REPAIR_OUTPUT_TOKENS = 16384
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
@@ -39,6 +39,8 @@ _PROMPT = """用已核实的证据写一份面向性能工程师的操作结论�
 没有共同阶段且没有完整应用行为对照时，写行为差异未能核对。双侧覆盖已核对且整段用时接近时，
 直接肯定两侧操作执行用时接近，具备对照参考价值。省略这类执行的时长差、方向及复核阈值。
 只有时长差触发复核时才交代执行侧差异的方向和范围，再说应用行为。
+应用行为证据中的 jank_stage_distribution 可用于判断丢帧差异出现在哪些区间。正文已展示对应计数，
+成文时可说明证据支持的应用行为和对照范围，避免复述计数或由分布推断阶段外的应用行为或丢帧原因。
 随后正文直接讲主要慢点。数值和例帧写在对应条目，按影响和证据强度排序，
 同一发现和同一组数字只写一次。单版本或版本汇总只用一句话点出主要慢点或共同趋势。
 为每条发现补一个有区分度的证据细节，优先选变慢的阶段或函数、等待关系、线程状态或代表帧的双侧量测。
@@ -112,6 +114,35 @@ caliber 只说明怎么量，不能用“完整同步区间”等口径描述替
 items 的每个元素只允许 text、claim、refs 三个字段。first_summary.items 是输入中的旧版文字，输出仍使用上述对象格式。
 总述和每条正文都必须引用实际用到的证据。证据 id 仅放在引用数组，正文不显示 id。"""
 
+_OPERATION_SYNTHESIS = """
+总述第一句直接给最关键的性能判断，指出本次操作慢在哪个阶段或线程、表现为何种耗时增加。
+开头不写可比性、执行对账、采集条件或启动背景。只在背景会改变主要判断时另用一句点明。
+整个 overview 只写定性判断，耗时、差值、比例、次数、帧数和样本编号全部放在对应 items。
+比较结论用有引用的双侧实测支撑，同一组数字只出现一次。
+由你决定哪些独立发现值得写及先后顺序，并通过 items 的顺序交付判断。
+综合衡量解释范围、受影响帧数、耗时量级和证据强度。输入排列、证据编号和单项最大值都不能代替这个判断。
+每条先给判断，再把预分析和深查中能支撑同一慢点的关键证据合在一起解释。数字只保留解释该判断需要的量测。
+没有明显差异的环节只在它能排除一个主要解释时才写。未配对时按各侧实际观测写。
+声称某个现象只在一侧出现前，必须核对全部已给出的对应侧证据。单个根因组的基线计数为零，
+不能推出基线没有同名现象。不同组缺少同口径对应时，分别陈述观测范围。
+证据边界单独成句，让已经成立的性能判断读起来完整。
+开头示例（只学习表达方式）：这次快速切页的卡顿主要出现在新页面首帧准备布局时。
+同一渲染阶段的配对帧显示，增加的时间集中在视图树遍历。
+"""
+
+_OPERATION_EDITORIAL_REVIEW = """
+提交 JSON 前逐项复核下面的成文规则。这些规则优先于调查报告原文的表述和首版的写法。
+总述直接以主要性能判断起句，最多两句。总述不含数字、编号或证据对账。
+双版本小结每次谈到等待变化，都要能从同一条已保存的双侧量测记录读到等价线程角色、相同状态、
+相同窗口口径的目标值和基线值。正文把这两个原值与差值写在一起，标明量测范围。区间耗时差单独写，
+整窗等待差不能用来判断某个阶段内的等待变化，不推定等待解释了多少增量。
+结构化双侧量测优先。若使用调查摘录，核对原始表格里的双侧列值与差值。不要直接采用调查叙述中对
+等待贡献、最大阻塞源或因果的概括。若阶段内等待值和同线程整窗值存在包含关系却不一致，
+只使用口径明确、两侧与差值可以对账的整窗等待记录。无法核对双侧等待原值时，只写已核实的阶段变化。
+单侧睡眠片段、唤醒边和候选阻塞记录留在深入调查明细，双版本小结正文不引用它们来写等待。
+双侧同机制涉及帧数和估算影响可如实报告，计数或估算不作为配对状态量测。
+"""
+
 _STYLE_EXAMPLES = """
 成文示例（只学习表达方式，禁止使用示例的事实）
 - 不同口径：共同阶段的缓冲区提交在目标多耗时。另有目标侧工作线程出现就绪等待，现有证据尚未把等待与提交增量连起来。
@@ -136,7 +167,36 @@ def _saved_facts(html):
     ]
 
 
-def _investigation_facts(analysis, check, *, lock_groups=None, include_report_text=False):
+def _reported_window_thread_states(markdown, common):
+    """Project explicit paired table rows, keeping the original reporting scope."""
+    columns = {}
+    for line in markdown.splitlines():
+        row = [cell.strip() for cell in line.strip().strip('|').split('|')]
+        if not line.lstrip().startswith('|') or len(row) != 4:
+            columns = {}
+            continue
+        if row[0] in ('对比项', '指标') and row[3] == '差值':
+            columns = {cell[:2]: i for i, cell in enumerate(row[1:3], 1)}
+            continue
+        if columns.keys() != {'目标', '基线'}:
+            continue
+        if not (state := re.fullmatch(r'主线程\s+(sleep|running|runnable)\s+整窗', row[0])):
+            continue
+        sides = [re.fullmatch(r'(\d+(?:\.\d+)?)\s*ms', row[columns[side]]) for side in ('目标', '基线')]
+        difference = re.fullmatch(r'(?:推算\s*)?([+-]?\d+(?:\.\d+)?)\s*ms', row[3])
+        if not all(sides) or not difference:
+            continue
+        target, baseline = (Decimal(side[1]) for side in sides)
+        delta = Decimal(difference[1])
+        if target - baseline == delta:
+            metric = '主线程整窗 ' + state[1]
+            yield dict(common, kind='measurement', source='investigation_window_state_table',
+                       metric=metric, topic='window_state:'+state[1], caliber='双侧调查报告整窗状态',
+                       target=f'{target} ms', baseline=f'{baseline} ms', difference=f'{delta:+} ms',
+                       frame_cause_confirmed=False)
+
+
+def _investigation_facts(analysis, check, *, lock_groups=None, include_report_text=False, review_comparison=False):
     from .summary_answer import answer_html, answer_markdown
     from .summary_investigation_json import root_proves_frame_cause
 
@@ -199,11 +259,16 @@ def _investigation_facts(analysis, check, *, lock_groups=None, include_report_te
                 excerpt = '\n'.join(_saved_facts(answer_html(html)))
             if excerpt:
                 coverage['with_investigation_text'] += 1
-                if not include_report_text:
-                    excerpt = _QUANTITY.sub('（数值未核验）', excerpt)
-                limit = 4000 if include_report_text else 800
-                excerpts.append(dict(common, kind='investigation_excerpt', observation=excerpt[:limit],
-                                     excerpt_truncated=len(excerpt)>limit))
+                states = (list(_reported_window_thread_states(excerpt, common))
+                          if review_comparison and common['scope'] in ('paired_frame', 'comparable_stage') and comparisons else [])
+                if states:
+                    facts.extend(states)
+                else:
+                    if not include_report_text:
+                        excerpt = _QUANTITY.sub('（数值未核验）', excerpt)
+                    limit = 4000 if include_report_text else 800
+                    excerpts.append(dict(common, kind='investigation_excerpt', observation=excerpt[:limit],
+                                         excerpt_truncated=len(excerpt)>limit))
         for root in roots:
             confirmed = root_proves_frame_cause(record, root)
             fact = dict(common, kind='root', side=root['side'], mechanism=root['mechanism'],
@@ -452,7 +517,7 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         return row
 
     from .operation_execution_flow import operation_trace_comparable
-    from .operation_behavior_report import render_behavior, stage_interval_label
+    from .operation_behavior_report import jank_stage_distribution, render_behavior, stage_interval_label
 
     roots = list(_preanalysis_roots(row))
     executions = (evidence.get('execution_flow') or {}).get('executions') or ()
@@ -490,6 +555,8 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         saved[:0] = [execution_fact, dict(kind='application_behavior', step=2, common_stages=list(stages),
             differences=_saved_facts(''.join(behavior)),
             complete_executions=sum(bool(execution.get('event_scope_complete')) for execution in executions))]
+        if has_baseline and (distribution := jank_stage_distribution(executions)):
+            saved[1]['jank_stage_distribution'] = distribution
     if frame_startup := evidence.get('startup_frame_evidence'):
         sides = ('target', 'baseline') if has_baseline else ('target',)
         saved.insert(0, dict(kind='startup_frame_evidence', step=2,
@@ -519,11 +586,24 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
             '单帧根因的适用范围以原帧证据为准。')))
         if gaps:=planning.get('preanalysis_groups_without_diagnosis'):
             saved.append(dict(kind='preanalysis',observation='以下预分析分组缺少已诊断代表，原因有待核实。',groups=gaps))
+    lock_groups = group_lock_work((investigation or {}).get('frame_comparisons') or ())
+    deep, coverage = (_investigation_facts(investigation, check, lock_groups=lock_groups, include_report_text=True,
+                                           review_comparison=has_baseline)
+                      if investigation is not None else ([], {}))
+    single_side_wait_quantities = set()
+    if any(fact.get('source') == 'investigation_window_state_table' and fact['topic'] == 'window_state:sleep'
+           for fact in deep):
+        comparison_roots = []
+        for root in roots:
+            target = root.get('target', {}).get('recorded_impact')
+            baseline = root.get('baseline', {}).get('recorded_impact')
+            if root.get('category') == 'sleep_dependency' and bool(target) != bool(baseline):
+                single_side_wait_quantities.update(_quantities(target or baseline))
+            else:
+                comparison_roots.append(root)
+        roots = comparison_roots
     saved.extend(roots)
     if planning:saved.extend(_planning_measurements(planning))
-    lock_groups = group_lock_work((investigation or {}).get('frame_comparisons') or ())
-    deep, coverage = (_investigation_facts(investigation, check, lock_groups=lock_groups, include_report_text=True)
-                      if investigation is not None else ([], {}))
     groups_by_frame={(frame.get('target_frame') or {}).get('observation_id') or frame.get('target_observation_id'):groups
                      for frame in (investigation or {}).get('frame_comparisons',()) if (groups:=frame.get('preanalysis_root_groups'))}
     for fact in deep:
@@ -573,7 +653,16 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
             first_summary = dict(overview=existing['overview']['text'],
                                  items=[item['text'] for item in existing['items']])
         if first_summary:
-            payload['first_summary'] = first_summary
+            if single_side_wait_quantities:
+                # Keep the published first draft intact. Exclude its one-sided wait
+                # figures from the context used to draft the paired comparison.
+                overview = first_summary['overview']
+                payload['first_summary'] = dict(
+                    overview='' if _quantities(overview) & single_side_wait_quantities else overview,
+                    items=[text for text in first_summary['items']
+                           if not _quantities(text) & single_side_wait_quantities])
+            else:
+                payload['first_summary'] = first_summary
     identity = stable_id('operation-summary', (POLICY, model_identity(settings) if settings else None, payload))
     if existing.get('input_id') == identity:
         return row
@@ -621,10 +710,10 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         attempt['reason_code'] = 'summary_model_unavailable'
     else:
         try:
-            prompt=_PROMPT+EVIDENCE_GUIDE+_STYLE_EXAMPLES+(_EVIDENCE_LOOKUP_PROMPT if tools else '')
+            prompt=_PROMPT+_OPERATION_SYNTHESIS+EVIDENCE_GUIDE+_STYLE_EXAMPLES+(_EVIDENCE_LOOKUP_PROMPT if tools else '')
             prompt += ('\n操作总结只写证据直接支持的观测和结论，省略推测、待复核、待确认和其他不确定表述。'
                 '总述只引用实际使用的证据。可以用 investigation_excerpt 陈述报告记载的观察和原有数值，'
-                '只在直接证据成立时写因果。')
+                '只在直接证据成立时写因果。') + _OPERATION_EDITORIAL_REVIEW
             summary = asyncio.run(request_report_json(settings, prompt,
                                                       payload, check, max_tokens=OPERATION_OUTPUT_TOKENS, repair_validation=True,
                                                       max_tokens_after_truncation=OPERATION_REPAIR_OUTPUT_TOKENS,

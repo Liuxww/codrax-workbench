@@ -440,7 +440,7 @@ def _deterministic_version_summary(account, operations, summaries, *, behavior_o
             'measured-'+topic,highest['target_frames']))
     investigated=sum(bool(item['operation_findings']) for item in summaries)
     body=(summary_editor.section_html('version',findings) if findings else
-          '<p>测试执行、采集覆盖和应用行为差异见操作总结。</p>' if behavior_only else
+          '<p>测试执行、采集覆盖和应用行为差异见操作小结。</p>' if behavior_only else
           '<p>已保存的操作结果中，缺少可确认的版本级根因或 CPU 差异。</p>')
     html=f'<section lang="zh-CN">{headline}{body}</section>'
     return dict(status='succeeded',schema=SCHEMA,transport='saved-operation-findings/1',
@@ -578,7 +578,7 @@ def saved_operation_rollup(result,error):
     if not available:
         return dict(status='failed',schema=SCHEMA,error='version_summary_investigation_failed',
             synthesis_status='unavailable',operation_coverage=coverage,error_type=type(error).__name__)
-    notice='跨操作综合生成失败。以下仅汇集已保存的操作结论，未形成新的版本级根因判断；缺失项已标明。'
+    notice='跨操作综合生成失败。以下仅汇集已保存的操作小结，未形成新的版本级根因判断；缺失项已标明。'
     return dict(status='succeeded',schema=SCHEMA,synthesis_status='partial',
         generation_mode='saved_operation_rollup',input_coverage='available_saved_operation_summaries',
         operation_coverage=coverage,available_operations=available,unavailable_operations=len(coverage)-available,

@@ -45,12 +45,21 @@ _TRAILING_REMINDER = re.compile(
     r'[，；]\s*(?:该量不是整帧耗时|但仍属已保存帧根因统计|'
     r'(?:这反映该根因在目标侧覆盖更广，)?但不能把记录影响相加为整帧耗时或直接解释整段操作差|'
     r'但不能据此推定整段启动条件一致)[。]?$')
+_OVERVIEW_COUNT = re.compile(
+    r'(?:\d+(?:\.\d+)?|[一二三四五六七八九十百千万两]+)\s*'
+    r'(?:毫秒|秒|ms|帧|次|%|[个组](?:共同阶段|执行|样本|配对|窗口))')
 
 
 def summary_wording(text):
     return (_TRAILING_REMINDER.sub('。',text).replace('原生根因统计', '根因统计').replace('原生统计', '统计')
                 .replace('记录影响', '影响')
                 .replace('Codrax 调查报告记录：', '调查记录：'))
+
+
+def operation_overview_wording(text):
+    """Keep the lead judgment and omit quantitative background sentences."""
+    lead, *background = re.split(r'(?<=[。！？])', summary_wording(text))
+    return lead + ''.join(sentence for sentence in background if not _OVERVIEW_COUNT.search(sentence))
 
 
 def investigation_scope(record):

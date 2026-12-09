@@ -375,20 +375,18 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     function comparisonFallback(html){
       if(!hasBaseline||!html.includes('class="summary-problems"')&&!html.includes('<h3>主要问题</h3>'))return html;
       let coverage='';
-      const content=html.replace('<h3>主要问题</h3>','<h3 data-operation-findings>结论</h3>')
+      const content=html.replace('<h3>主要问题</h3>','<h3 data-operation-findings>预分析发现</h3>')
         .replace(/<li data-conclusion-kind="unresolved"><strong>原因待确认<\/strong>。([^<]*)<\/li>/g,(_,note)=>{
           coverage+='<p>'+note+'</p>';
           return '';
         });
-      return '<style>[data-operation-fallback] ol.summary-problems>li::marker,'+
-        '[data-operation-fallback] [data-operation-findings]+ol>li::marker{content:"P" counter(list-item) " ";font-weight:bold}</style>'+
-        '<div data-operation-fallback>'+content+(coverage?'<details><summary>Trace 证据覆盖</summary>'+coverage+'</details>':'')+'</div>';
+      return '<div data-operation-fallback>'+content+(coverage?'<details><summary>Trace 证据覆盖</summary>'+coverage+'</details>':'')+'</div>';
     }
     function renderOperationSummary(revision,fallback,totals){
       if(totals)fallback=fallback.replace(countsSlot,'')
         .replace(/(<p data-operation-jank-overview>)[^<]*?(?=逐帧核实)/,'$1');
       const overview=revision?.overview?'<p data-operation-overview>'+esc(revision.overview.text)+'</p>'
-        :comparisonFallback(fallback.replace(/^<section>\s*<h2>操作总结<\/h2>([\s\S]*)<\/section>\s*$/,'$1'));
+        :comparisonFallback(fallback.replace(/^<section>\s*<h2>操作(?:总结|结论|小结)<\/h2>([\s\S]*)<\/section>\s*$/,'$1'));
       const thresholdNotes=revision?.overview?(fallback.match(/<p class="operation-(?:threshold-note|radar-threshold)">[^<]*<\/p>/g)||[]).join(''):'';
       const items=(revision?.items||[]).map((item,index)=>{
         const table=item.evidence_table;
@@ -401,8 +399,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         return '<li data-operation-priority="P'+(index+1)+'"><p><strong>P'+(index+1)+'</strong> <span data-operation-finding>'+
           esc(item.text)+'</span></p>'+evidenceTable+detail+'</li>';
       });
-      return '<section><h2>总结</h2>'+totals+(revision?.application_review_html||'')+overview+thresholdNotes+
-        (items.length?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+'</section>';
+      return '<section><h2>操作小结</h2>'+totals+(revision?.application_review_html||'')+overview+
+        (items.length?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+
+        (revision?.jank_distribution_html||'')+thresholdNotes+'</section>';
     }
     function withOperationEvidence(html,evidence,includeSummary=true){
       let summary=includeSummary?(evidence?.summary_html||evidence?.html||''):'';
@@ -540,7 +539,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const summaryStyles=document.getElementById('summaryProblemStyles')?.innerHTML||'';
         const hasFrameLinks=html?.includes('data-codrax-frame=')||html?.includes('data-codrax-observation=')||
           html?.includes('data-codrax-investigation-frame=')||html?.includes('data-codrax-collapse-frames');
-        answer.srcdoc=(html||'')+summaryStyles+(hasFrameLinks||originalReports.length?frameNavigation:'');
+        answer.srcdoc=(html||'').replace(/<h2>操作(?:总结|结论)<\/h2>/,'<h2>操作小结</h2>')+summaryStyles+(hasFrameLinks||originalReports.length?frameNavigation:'');
         dialog.showModal();
       }
       globalThis.addEventListener('message',event=>{

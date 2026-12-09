@@ -83,6 +83,7 @@ const nativeEvidence=fixture([{...rows[0],operation_evidence:{html:'<section>操
 nativeEvidence.open(0);
 assert(nativeEvidence.answer.srcdoc.includes('<body><section>操作劣化证据</section><p>原分析</p>'));
 const summaryList='<section><h2>操作总结</h2><ol><li>甲</li><li>乙</li><li>丙</li><li>丁</li></ol></section>';
+const displayedSummaryList=summaryList.replace('<h2>操作总结</h2>','<h2>操作小结</h2>');
 const comparisonRows=[
  {...rows[0],atom_scene_operation:'容器重启',
   operation_evidence:{summary_html:summaryList,operation_summary:{overview:{text:'容器重启结论'}}},
@@ -110,7 +111,8 @@ test('two operations in one comparison retain priority formatting with a saved f
  report.open(1);
  assert.doesNotMatch(report.answer.srcdoc,/data-operation-summary-review/);
  assert.doesNotMatch(report.answer.srcdoc,/主要问题/);
- assert.match(report.answer.srcdoc,/content:\s*"P" counter\(list-item\)/);
+ assert.match(report.answer.srcdoc,/<h3 data-operation-findings>预分析发现<\/h3>/);
+ assert.doesNotMatch(report.answer.srcdoc,/data-operation-priority|content:\s*"P" counter\(list-item\)/);
  assert.match(report.answer.srcdoc,/<li>等待增加<\/li><li>绘制变慢<\/li>/);
  assert.doesNotMatch(report.answer.srcdoc,/原因待确认/);
  assert.match(report.answer.srcdoc,/<details><summary>Trace 证据覆盖<\/summary><p>Trace 信息不足。<\/p>/);
@@ -119,9 +121,9 @@ assert.equal((sameFormat.body.innerHTML.match(/data-operation-analysis=/g)||[]).
 for(const [index,ownText,otherText] of [[0,'容器重启结论','后台销毁少 1 帧'],[1,'后台销毁少 1 帧','容器重启结论']]){
  sameFormat.open(index);
  const html=sameFormat.answer.srcdoc;
- assert.equal((html.match(/<h2>总结<\/h2>/g)||[]).length,1);
+ assert.equal((html.match(/<h2>操作小结<\/h2>/g)||[]).length,1);
  assert(!html.includes('<h2>操作总结</h2>'));
- assert(html.indexOf('<h2>总结</h2>')<html.indexOf(ownText));
+ assert(html.indexOf('<h2>操作小结</h2>')<html.indexOf(ownText));
  assert(html.indexOf(ownText)<html.indexOf('<h2>辅助统计与快速分析</h2>'));
  assert(!html.includes(otherText));
 }
@@ -180,7 +182,7 @@ const singleDrawer=fixture([{...rows[0],
  operation_evidence:{schema:'single-version-summary/1',summary_html:summaryList,
   investigation_html:'<p>单侧结构化结论</p>'}}],true,false);
 singleDrawer.open(0);
-assert(singleDrawer.answer.srcdoc.includes(summaryList));
+assert(singleDrawer.answer.srcdoc.includes(displayedSummaryList));
 assert(!singleDrawer.answer.srcdoc.includes('旧版模型总结'));
 assert(!singleDrawer.body.innerHTML.includes('结论生成中'));
 assert(singleDrawer.answer.srcdoc.indexOf('辅助统计与快速分析')<singleDrawer.answer.srcdoc.indexOf('执行覆盖'));
@@ -243,11 +245,11 @@ for(const revised of [false,true]){
    {status:'failed',investigation_id:'f',target_frame:{observation_id:'f'}}]}};
  const drawer=fixture([row]);drawer.open(0);
  const html=drawer.answer.srcdoc;
- assert(html.indexOf('<h2>总结</h2>')<html.indexOf('<h2>辅助统计与快速分析</h2>'));
+ assert(html.indexOf('<h2>操作小结</h2>')<html.indexOf('<h2>辅助统计与快速分析</h2>'));
  assert(html.indexOf('原有执行对照')<html.indexOf('<h2>Codrax Agent 深入调查</h2>'));
  assert(html.includes(revised?'二版结论':'首版结论'));
  assert(!html.includes(revised?'首版结论':'二版结论'));
- assert.equal((html.match(/<h2>总结<\/h2>/g)||[]).length,1);
+ assert.equal((html.match(/<h2>操作小结<\/h2>/g)||[]).length,1);
  assert(html.includes('<strong>P1</strong> <span data-operation-finding>类校验 &lt;原证据&gt;</span>'));
  assert(html.indexOf('data-operation-lock-conclusion')>html.indexOf('<h2>Codrax Agent 深入调查</h2>'));
  assert(!html.includes('帧级因果未证实')&&!html.includes('本轮深查证据不全'));
@@ -361,7 +363,7 @@ for(const closing of ['</details><!-- operation-difference-details -->','<!-- op
  const drawer=fixture([{...rows[0],operation_statistics:{html:oldAnalysis},
   operation_evidence:{summary_html:summaryList,details_html:extraEvidence}}]);
  drawer.open(0);
- assert(drawer.answer.srcdoc.includes('<body>'+summaryList+'<h2>辅助统计与快速分析</h2>'));
+ assert(drawer.answer.srcdoc.includes('<body>'+displayedSummaryList+'<h2>辅助统计与快速分析</h2>'));
  assert(drawer.answer.srcdoc.includes('</summary></details></details>'+extraEvidence+'<p>其他统计</p>'));
  assert.equal(drawer.answer.srcdoc.split('traversal').length,2);
 }
@@ -370,16 +372,23 @@ const countSlot='<!-- operation-summary-totals:start --><p>丢帧比基线多 7 
 const countDrawer=fixture([{...rows[0],operation_statistics:{html:'<body><h2>辅助统计与快速分析</h2>'+countLine+'</body>'},
  operation_evidence:{summary_html:summaryList.replace('</h2>','</h2>'+countSlot)}}]);
 countDrawer.open(0);
-assert(countDrawer.answer.srcdoc.includes('<h2>操作总结</h2>'+countLine+'<ol>'));
+assert(countDrawer.answer.srcdoc.includes('<h2>操作小结</h2>'+countLine+'<ol>'));
 assert.equal(countDrawer.answer.srcdoc.split(countLine).length,2);
 assert(!countDrawer.answer.srcdoc.includes('丢帧比基线多 7 帧'));
-for(const revision of [undefined,{overview:{text:'模型总结'}}]){
+for(const revision of [undefined,{overview:{text:'模型总结'},items:[{text:'最能解释退化'},{text:'另一项独立发现'}],
+ jank_distribution_html:'<p data-operation-jank-distribution>应用行为与丢帧分布</p>'}]){
  const drawer=fixture([{...rows[0],
   operation_statistics:{html:'<body><h2>辅助统计与快速分析</h2>'+countLine+'</body>'},
   operation_evidence:{summary_html:summaryList.replace('</h2>','</h2>'+countSlot),operation_summary:revision}
  }],true,true,undefined,[],[],[1,2,6]);
  drawer.open(0);
- assert(drawer.answer.srcdoc.includes('<h2>总结</h2>'+countLine));
+ const html=drawer.answer.srcdoc;
+ assert(html.includes('<h2>操作小结</h2>'+countLine));
+ if(revision){
+  assert(html.includes(countLine+'<p data-operation-overview>模型总结</p>'));
+  assert.match(html,/data-operation-priority="P1"[^]*最能解释退化[^]*data-operation-priority="P2"[^]*另一项独立发现/);
+  assert(html.indexOf('另一项独立发现')<html.indexOf(revision.jank_distribution_html));
+ }
  assert.equal(drawer.answer.srcdoc.split(countLine).length,2);
  assert(!drawer.answer.srcdoc.includes('丢帧比基线多 7 帧'));
 }
@@ -391,7 +400,7 @@ const rankedDrawer=fixture([{...rows[0],operation_statistics:{html:'<html><body>
  details_html:rankedSupplement,comparison_ledger:{findings:[]}}}]);
 rankedDrawer.open(0);
 const rankedHtml=rankedDrawer.answer.srcdoc;
-assert(rankedHtml.includes('<h2>操作总结</h2>'+countLine+'<ol>'));
+assert(rankedHtml.includes('<h2>操作小结</h2>'+countLine+'<ol>'));
 assert(rankedHtml.endsWith('</ol></section></body></html>'));
 assert(!rankedHtml.includes('查看对照明细')&&!rankedHtml.includes(rankedSupplement));
 assert(!rankedHtml.includes('逐帧分析'));
@@ -480,7 +489,7 @@ singleAnalyzed.close.click();assert(!singleAnalyzed.dialog.open&&!singleAnalyzed
 assert(single.body.innerHTML.includes('未生成分析'));
 const singleSummary=fixture([{...rows[0],operation_evidence:{summary_html:summaryList}}],true,false);
 singleSummary.open(0);
-assert(singleSummary.answer.srcdoc.includes('<h2>操作总结</h2>'));
+assert(singleSummary.answer.srcdoc.includes('<h2>操作小结</h2>'));
 
 const linked=fixture([{...rows[0],agent_analysis:{status:'succeeded',html:'<button data-codrax-frame="selected">原文</button>',frame_comparisons:[{comparison_id:'selected',target_frame:{observation_id:'exact-target'}}]}}]);
 linked.showPage('frame');

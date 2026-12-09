@@ -463,13 +463,19 @@ async def request_report_json(settings, prompt, evidence, check, *, max_tokens, 
 
     feedback = ''
     output_tokens = max_tokens
+    available_tools = evidence_tools
 
     async def request():
-        nonlocal feedback, output_tokens
+        nonlocal feedback, output_tokens, available_tools
         try:
             response = await request_operation_json(settings, prompt + feedback, evidence, check, max_tokens=output_tokens,
                 capacity=capacity, temperature=temperature, request_seconds=MODEL_REQUEST_SECONDS,
-                **({'evidence_tools':evidence_tools} if evidence_tools else {}))
+                **({'evidence_tools':available_tools} if available_tools else {}))
+        except json.JSONDecodeError:
+            if available_tools:
+                available_tools = ()
+                feedback = '\n用已提供的证据完成成文，只返回最终 JSON。'
+            raise
         except LengthFinishReasonError as error:
             if not repair_validation:
                 raise

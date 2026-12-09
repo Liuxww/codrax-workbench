@@ -1458,22 +1458,16 @@ def case_operation_coverage_notes(coverage, format_id=str):
 
 
 def operation_phase_coverage_notes(flow):
-    outside, unmatched = {}, {}
+    unmatched = {}
     for row in (flow or {}).get('executions', ()):
         observed = (row.get('counts') or {}).get('target', 0)
         comparable = row.get('comparable_counts')
-        if comparable is not None and observed > comparable['target']:
-            outside[row['execution_id']] = None
-        elif comparable is None and observed:
+        if comparable is None and observed:
             unmatched[row['execution_id']] = None
-    notes = []
-    for executions, text in (
-            (outside, '有目标丢帧落在已核实可比阶段之外的执行 ID'),
-            (unmatched, '有目标丢帧且缺少已核实可比阶段的执行 ID')):
-        if executions:
-            labels = '、'.join(str(identity) if identity is not None else '身份未保存' for identity in executions)
-            notes.append(f'{text}：{labels}。')
-    return notes
+    if not unmatched:
+        return []
+    labels = '、'.join(str(identity) if identity is not None else '身份未保存' for identity in unmatched)
+    return [f'有目标丢帧且缺少已核实可比阶段的执行 ID：{labels}。']
 
 
 def comparison_coverage(plan,*,single_version_view=False,include_markdown=True,include_html=True):

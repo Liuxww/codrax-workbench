@@ -813,6 +813,7 @@ def test_execution_coverage_lists_runs_without_current_operation_or_frames(tmp_p
 
 @pytest.mark.parametrize('platform',['harmony','guest','aosp'])
 def test_operation_report_keeps_jank_outside_verified_stages(tmp_path,platform):
+    from perfsage.reporting import _project_codrax_reports
     from perfsage.vnext.operation_execution_flow import limit_to_comparable_flow
 
     _,_,owner=plan(tmp_path,baseline=True)
@@ -842,8 +843,22 @@ def test_operation_report_keeps_jank_outside_verified_stages(tmp_path,platform):
     assert '原始差值 +3' in html
     assert 'data-codrax-observation="f0"' in html
     assert '已核实可比阶段内，目标 0 帧，基线 1 帧。' in markdown
-    assert '有目标丢帧落在已核实可比阶段之外的执行 ID：7.2.1.72。' in html
+    outside_notice = '有目标丢帧落在已核实可比阶段之外的执行 ID：7.2.1.72。'
+    assert outside_notice not in html and outside_notice not in markdown
     assert '有目标丢帧且缺少已核实可比阶段的执行 ID：7.2.1.73。' in html
+    saved_summary = f'<section><h2>操作总结</h2><p>{outside_notice}</p></section>'
+    row = dict(operation_evidence=dict(summary_html=saved_summary, execution_flow=flow,
+                                      operation_summary=dict(overview=dict(text='总述'), items=[])),
+               operation_statistics=dict(html=html + outside_notice))
+    projected = _project_codrax_reports(dict(operation_comparison=dict(rows=[row])), True, None)
+    projected_row, = projected['operation_comparison']['rows']
+    evidence = projected_row['operation_evidence']
+    distribution = evidence['operation_summary']['jank_distribution_html']
+    assert '1 组同次操作' in distribution
+    assert '阶段内目标 0 帧、基线 1 帧' in distribution
+    assert '其余已录区间内目标 4 帧、基线 1 帧' in distribution
+    assert outside_notice not in evidence['summary_html']
+    assert outside_notice not in projected_row['operation_statistics']['html']
 
 
 def test_single_version_retains_execution_coverage_and_duration(tmp_path):
