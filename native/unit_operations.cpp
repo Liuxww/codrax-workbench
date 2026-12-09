@@ -11,7 +11,8 @@
 
 namespace perfsage::unit::operation_analysis {
 V operation_threshold_counts(const SourceSet& sources,const ScopePlan& plan,
-        const V& input,const V& detection,const ControlView& control) {
+        const V& input,const V& detection,const ControlView& control,
+        std::optional<OperationBindings>* single_version_bindings) {
     A result,interval_operations;
     if(!plan.frames)return O{{"counts",A{}},{"interval_operations",A{}}};
     const auto mode=str(detection,"mode");
@@ -53,17 +54,34 @@ V operation_threshold_counts(const SourceSet& sources,const ScopePlan& plan,
         const I distance=value>=threshold?value-threshold:threshold-value;
         if(distance<=margin)++counts[frame.detection_state?1:2];
     };
+    if(single_version_bindings) {
+        // A detected jank needs an operation even without a threshold sample.
+        auto frames=counted;
+        for(std::size_t index=0;index<plan.frames->rows.size();++index) {
+            if((index&4095u)==0)check_cancelled(control);
+            if(plan.frames->rows[index].detection_state>0&&
+               !std::binary_search(counted.begin(),counted.end(),index))frames.push_back(index);
+        }
+        single_version_bindings->emplace(bind_jank_operations(sources,plan,input,control,true,&frames));
+    }
     if(!counted.empty()) {
-        const auto bindings=bind_jank_operations(sources,plan,input,control,true,&counted);
+        auto sample_bindings=single_version_bindings?OperationBindings{}:
+            bind_jank_operations(sources,plan,input,control,true,&counted);
+        auto& bindings=single_version_bindings?single_version_bindings->value():sample_bindings;
         visited=0;
-        for(const auto& [index,operation_index]:bindings.frame_operation_keys) {
+        for(const auto index:counted) {
             if((visited++&4095u)==0)check_cancelled(control);
+            const auto binding=bindings.frame_operation_keys.find(index);
+            if(binding==bindings.frame_operation_keys.end())continue;
+            const auto operation_index=binding->second;
             const auto& frame=plan.frames->rows[index];
             if(plan.frame_duration_threshold_ns)
                 add(bindings.operations[operation_index],frame,"frame_duration",
                     frame.end_ns-frame.start_ns,*plan.frame_duration_threshold_ns);
             else add(bindings.operations[operation_index],frame,"radar_count",
                     plan.frames->aosp_windows.at(index).jank_frames,radar_threshold);
+            if(single_version_bindings&&frame.detection_state<=0)
+                bindings.frame_operation_keys.erase(binding);
         }
     }
     if(!plan.threshold_samples.empty()) {

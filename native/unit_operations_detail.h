@@ -30,7 +30,7 @@ OperationBindings bind_jank_operations(const SourceSet&,const ScopePlan&,
     const std::vector<std::size_t>* frame_subset=nullptr,
     const std::vector<FrameThresholdSample>* threshold_samples=nullptr);
 V operation_threshold_counts(const SourceSet&,const ScopePlan&,const V& input,
-    const V& detection,const ControlView&);
+    const V& detection,const ControlView&,std::optional<OperationBindings>* single_version_bindings);
 V operation_startup_states(const SourceSet&,const ScopePlan&,const V&,const ControlView&);
 V compare_operation_startup_states(const V&,const ControlView&);
 void apply_frame_detail_demand(ScopePlan&,const SourceSet&,const V& comparison_input,const ControlView&);

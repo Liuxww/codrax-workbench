@@ -4,7 +4,7 @@ import pytest
 from test_native_cleanup_matching_sync import execute, frame, match_for
 
 
-def _saved_operation(tmp_path,result):
+def _saved_operations(tmp_path,result):
     from contextlib import nullcontext
     from perfsage import native_unit
     from perfsage.vnext import completed_frames
@@ -20,10 +20,29 @@ def _saved_operation(tmp_path,result):
     ref=completed_frames.save(tmp_path,request,prepare(result,manifest),nullcontext,lambda:False)
     report=compose(manifest,[ref],fingerprint,implementation,cancelled=lambda:False)
     try:
-        return next(row for row in report['overview']['operation_comparison']['rows']
-                    if row['atom_scene_operation']=='open')
+        return report['overview']['operation_comparison']['rows']
     finally:
         report['findings'].close()
+
+
+def _saved_operation(tmp_path,result):
+    return next(row for row in _saved_operations(tmp_path,result) if row['atom_scene_operation']=='open')
+
+
+@pytest.mark.parametrize('platform,windowed',[('aosp',False),('aosp',True),('guest',True)])
+def test_single_version_binds_radar_jank_without_render_end(tmp_path,platform,windowed):
+    result=execute(tmp_path,[
+        frame(41,1.1,.15,('jank_event_sync: jank_frames=7',)),
+        # The first counter stays in the window catalogue. The second
+        # marker qualifies the frame as jank without supplying a sample.
+        frame(42,1.4,.15,('jank_event_sync: jank_frames=6','jank_event_sync: jank_frames=7')),
+    ],None,mode='jank_event_sync',windowed=windowed,selected_platform=platform,frame_cards=True,
+        missing_render=(42,),operation_windows=[(1,1_050_000,1_500_000)])
+
+    rows=_saved_operations(tmp_path,result)
+    assert [(row['atom_scene_operation'],row['target_count']) for row in rows]==[('open',2)]
+    count,=result['analysis']['operation_threshold_counts']
+    assert (count['sample_count'],count['near_jank_count'],count['near_normal_count'])==(1,1,0)
 
 
 @pytest.mark.parametrize('platform,windowed',[('aosp',False),('aosp',True),('guest',True)])

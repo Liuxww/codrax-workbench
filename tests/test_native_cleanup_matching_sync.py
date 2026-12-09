@@ -7,7 +7,7 @@ from perfsage.vnext.native_execution import _request
 from test_native_parallel_1_sources_scopes import _config, _source
 
 
-def write_trace(path, frames, calls=()):
+def write_trace(path, frames, calls=(), *, missing_render=()):
     path.parent.mkdir(parents=True, exist_ok=True)
     threads={tid:name for tid,name,identity,start,duration,markers,platform in frames}
     events=[]
@@ -26,7 +26,7 @@ def write_trace(path, frames, calls=()):
             event(left,tid,f'print: B|{tid}|{child}')
             event(min(end-.00001,left+.00005),tid,'print: E')
         event(end,tid,'print: E')
-        if platform=='aosp' and any(child.startswith('jank_event_sync:') for child in markers):
+        if platform=='aosp' and identity not in missing_render and any(child.startswith('jank_event_sync:') for child in markers):
             render_tid=tid+5000
             for at,payload in ((end-.000005,f'B|{tid}|DrawFrames {identity}'),(end,'E')):
                 events.append((at,f'RenderThread-{render_tid} ({tid}) [007] .... {at:.9f}: print: {payload}\n'))
@@ -45,11 +45,14 @@ def frame(identity,start,duration,markers=('BusinessPaint',),*,tid=100,name='com
 
 def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,baseline_operation='open',period_ms=16,
             baseline_calls=(),target_calls=(),frame_cards=False,selected_platform='all',operation_window_basis=None,
-            application_name='shared.app', operation_windows=None, interval_threshold_ms=None, requested_application=None):
+            application_name='shared.app', operation_windows=None, interval_threshold_ms=None, requested_application=None,
+            missing_render=()):
     sources=[];operations=[]
     for side,frames in [('target',target),('baseline',baseline)]:
+        if frames is None:
+            continue
         path=tmp_path/side/'case_A/hitrace'/f'{side}.ftrace'
-        write_trace(path,frames,baseline_calls if side=='baseline' else target_calls)
+        write_trace(path,frames,baseline_calls if side=='baseline' else target_calls,missing_render=missing_render)
         source=_source(side,path,side=side,platform='all',test_case_name='case',test_case_execution_id='A')
         source.update(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),data_directory=str(path.parent.parent))
         sources.append(source)

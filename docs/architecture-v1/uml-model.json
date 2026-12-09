@@ -2514,6 +2514,7 @@
         "problem_overview.with_baseline_counts: project all saved baseline jank observation weights through existing native project_counts; align visible first-cause title identities with target root distribution; expose baseline_count to the shared donut legend, including Other; no pairing requirement or Trace queries",
         "operation_count_projection: saved observations -> existing native perfsage_project_counts; union sides, validate census coverage, stable delta order; no Python count fallback",
         "native operation_threshold_counts: reuse detected callback durations, submitted intervals and native radar measurements; bind samples to operations and checkpoint source-side detector/threshold buckets for the raw overview delta and operation summary",
+        "single-version OperationBindings: bind detected janks and directory threshold samples by frame start; plan_comparisons consumes the bindings, and threshold buckets count only eligible samples",
         "no global native report reduction, population regrouping, history consumption or temporary result JSON",
         "backend frame-matching view: authorized published analysis.json -> bounded matching JSON / static summary HTML; preserve saved strict/reference-only flags and frame_page_overview, version/operation counts; no Trace queries or recounting"
       ]

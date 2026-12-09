@@ -615,12 +615,16 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     Value startup_states=Value::array();
     Value threshold_projection=Object{{"counts",Array{}},{"interval_operations",Array{}}};
     std::optional<operation_analysis::FrameMatchPlan> catalogue_matches;
+    std::optional<operation_analysis::OperationBindings> single_version_bindings;
     std::vector<WindowSourceIndex> mapped_indexes;
     if(request.at("kind").text()=="trace" && config.at("frame_platform").text()=="auto" &&
        config.at("frame_platform_by_side").null())config["_auto_frame_groups"]=I(1);
     const bool operation_thresholds=request.at("kind").text()=="trace"&&
         !manifest.at("local_scopes").items().empty();
     const auto threshold_mode=config.at("jank_detection").at("mode").text();
+    const auto& input_sources=manifest.at("sources").items();
+    const bool has_baseline=std::any_of(input_sources.begin(),input_sources.end(),
+        [](const Value& row){return row.at("side").text()=="baseline";});
     if(operation_thresholds&&(threshold_mode=="frame_interval"||threshold_mode=="jank_event_sync"))
         config["jank_detection"]["_operation_threshold_counts"]=I(1);
     Value load_policy=config;
@@ -649,7 +653,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             if(operation_thresholds) {
                 subtiming.next("operation_threshold_counts");
                 threshold_projection=operation_analysis::operation_threshold_counts(
-                    sources,plan,range_input,config.at("jank_detection"),control);
+                    sources,plan,range_input,config.at("jank_detection"),control,
+                    has_baseline?nullptr:&single_version_bindings);
                 std::vector<FrameThresholdSample>().swap(plan.threshold_samples);
             }
             subtiming.next("apply_frame_detail_demand");
@@ -660,8 +665,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             }
         }
         std::vector<ScopeRequest> catalogue_requests;
-        if(std::any_of(manifest.at("sources").items().begin(),manifest.at("sources").items().end(),
-                [](const Value& row){return row.at("side").text()=="baseline";})) {
+        if(has_baseline) {
             enter("frame_catalogue_matching");
             Value discovery_budget=budget;
             EvidenceSet discovery_evidence;discovery_evidence.scopes.resize(plan.scopes.size());
@@ -760,7 +764,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         startup_states=operation_analysis::operation_startup_states(sources,plan,range_input,control);
         if(operation_thresholds) {
             threshold_projection=operation_analysis::operation_threshold_counts(
-                sources,plan,range_input,config.at("jank_detection"),control);
+                sources,plan,range_input,config.at("jank_detection"),control,
+                has_baseline?nullptr:&single_version_bindings);
             std::vector<FrameThresholdSample>().swap(plan.threshold_samples);
         }
     }
@@ -792,7 +797,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     if(evidence.scopes.size()!=plan.scopes.size())throw std::runtime_error("native measurement order/coverage mismatch");
     enter("plan_comparisons");
     auto comparisons=operation_analysis::plan_comparisons(sources,plan,evidence,range_input,config,budget,control,
-        windowed?&catalogue_matches:nullptr);check(control);
+        windowed?&catalogue_matches:nullptr,single_version_bindings?&*single_version_bindings:nullptr);check(control);
+    single_version_bindings.reset();
     // Fixed identity field is covered by the producer's prepaid audit header.
     const bool independent_windows=request.at("kind").text()=="fence-gap";
     if(!independent_windows)if(auto* audit=std::get_if<Object>(&comparisons.contract["frame_matching"]["matching_audit"].data)) {
