@@ -723,3 +723,22 @@ API 前缀为 `/api/workbench/v1/jobs/{job_id}`。
 - `GET /operation-summary-replays/{id}` 查询状态，`GET /operation-summary-replays/{id}/preview`
   读取生成成功后的单操作报告预览。预览使用正式报告渲染器。回放提交沿用任务权限和会话防伪校验，
   读取沿用报告及原始证据权限，并限定在回放发起者。
+
+## 版本总结、帧对照和单帧调查调试
+
+下面的接口使用同一个任务 API 前缀。
+
+- `POST /version-summary-replays` 接受 `mode=inspect|generate` 和可选的 `platform`。
+  已完成的小结也可以回放。服务核对已发布版本的证据包指纹及其中的操作结果引用；
+  `inspect` 返回保存的请求包，`generate` 在独立目录复用版本成文。使用
+  `GET /version-summary-replays/{id}` 和 `GET /version-summary-replays/{id}/preview` 取得回执和报告。
+- `GET /frame-matching?observation_id=…` 只读取这一条已保存的目标帧对照。
+  `format=html` 使用现有帧匹配预览，匹配类别沿用发布结果。
+- `GET /frame-evidence?observation_id=…` 从报告索引读取该帧证据及该用户已保存的专项回放。
+  传入 `runnable_threshold_ns` 时，按已有 Runnable 专项选样规则返回保存数据能支持的选样结果。
+- `POST /codrax-frame-investigation` 接受 `observation_id`、上一步返回的 `report_sha256` 和可选的
+  `question`。使用任务配置中支持单帧调查的 Codrax agent，按已授权帧范围导出必要上下文并单独执行。
+  返回 JSON，或使用 `?stream=true` 读取 NDJSON 进度。报告指纹变化时先重新读取帧证据。
+
+前两类回放和帧证据读取沿用保存结果。只有显式提交单帧调查才会准备 Trace 上下文并调用 Codrax。
+这些调试入口不重启原分析任务，也不改写原报告。

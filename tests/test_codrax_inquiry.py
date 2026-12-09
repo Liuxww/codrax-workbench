@@ -108,6 +108,34 @@ def invoke(case, message='为什么供给不足？', **extra):
         json=dict(message=message, selected_job_id=case['job'], **extra))
 
 
+def test_standalone_saved_frame_evidence_and_codrax_route(investigation, monkeypatch):
+    case=investigation
+    client,headers=case['client'],case['headers']
+    base='/api/workbench/v1/jobs/'+case['job']
+    original=case['analysis'].read_bytes()
+    monkeypatch.setattr('perfsage.workbench.worker.execute_job',
+                        lambda *args,**kwargs:pytest.fail('independent investigation started an analysis job'))
+    params={'observation_id':'observation-500','runnable_threshold_ns':4_000_000}
+    evidence=client.get(base+'/frame-evidence',params=params)
+    assert evidence.status_code==200,evidence.text
+    saved=evidence.json()
+    assert saved['frame']['observation_id']=='observation-500'
+    assert 'runnable_selection' in saved and not case['record'].exists()
+
+    target=dict(observation_id='observation-500',report_sha256=saved['report_sha256'],
+                question='只核对该帧的供给不足。')
+    endpoint=base+'/codrax-frame-investigation'
+    rejected=client.post(endpoint,json=dict(target,report_sha256='0'*64),headers=headers)
+    assert rejected.status_code==409,rejected.text
+    assert not case['record'].exists()
+    answer=client.post(endpoint,json=target,headers=headers)
+    assert answer.status_code==200,answer.text
+    assert answer.json()['observation_id']=='observation-500'
+    calls=[json.loads(line) for line in case['record'].read_text('utf8').splitlines()]
+    assert len(calls)==1 and 'frame_start' in calls[0]['trace_text']
+    assert case['analysis'].read_bytes()==original
+
+
 def behavior(case, name, timeout=5):
     with case['store'].db(write=True) as db:
         row = db.execute('SELECT config FROM profiles WHERE id=?', (case['profile'],)).fetchone()

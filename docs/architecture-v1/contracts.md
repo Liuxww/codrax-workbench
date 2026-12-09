@@ -10618,6 +10618,7 @@ Android/AOSP 及卓易通客体的首帧是同一应用线程完成 `activityRes
 
 操作总结的目标顺序与实现状态见[双版本操作总结设计](operation-summary-design.md#双版本操作总结设计)。
 单操作调试 API 的任务选择、异步回执和预览约定见[保存结果的单操作回放](operation-summary-design.md#保存结果的单操作回放)。
+版本和单帧调试入口见[版本总结、帧对照和单帧调查调试](operation-summary-design.md#版本总结帧对照和单帧调查调试)。
 第二步的产物是可比段，[第三步](migration.md#operation-comparable-frames-design)的产物是可比帧。
 中强度双版本中，LangChain 操作总结（含应用身份复核）与 codrax agent 深入调查共用入选操作。
 执行与采集覆盖及已保存的统计继续供版本对账使用。阶段资源与帧级取证使用同一操作预算，净差为零的操作以确定性取证结果决定是否入选。

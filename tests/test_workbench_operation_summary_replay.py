@@ -88,3 +88,69 @@ def test_single_operation_replay_inspects_generates_and_publishes_separate_previ
         assert preview.status_code==200
         assert '操作小结回放' in preview.text and 'postAndWait 多 6 ms。' in preview.text
     assert analysis.read_bytes()==original
+
+
+def test_version_replay_uses_verified_packet_from_a_completed_summary(tmp_path, monkeypatch):
+    from perfsage.vnext import version_summary
+    from perfsage.vnext.result_store import write_result
+    from perfsage.workbench.worker import execution_run
+    from test_summary_publication import _version_retry_fixture
+
+    app=create_app(tmp_path,hosts=('testserver',),origins=('http://testserver',),
+                   assistant_model=dict(enabled=True,endpoints=[dict(id='fixture',url='https://offline.invalid',
+                                                                     model='fixture',api_key='fixture')]))
+    auth,store=app.state.auth,app.state.store
+    password='synthetic-password-1234'
+    actor=auth.create_user('analyst',password,admin=True)
+    project=auth.create_project(actor,'saved version replay',actor['id'])
+    job=dict(id='version-job',project_id=project['id'],engine_run_id='run',request='{}',projection=None)
+    destination=execution_run(store,job)
+    destination.parent.mkdir(parents=True)
+    version_dir,saved,_=_version_retry_fixture(destination.parent)
+    assert version_dir==destination
+    saved['overview']['agent_version_summary']=dict(status='succeeded',html='<p>生产版本总结</p>')
+    saved['overview']['version_comparison']['frame_count_delta_ratio']=100.0
+    analysis=destination/'analysis.json'
+    write_result(analysis,saved)
+    original=analysis.read_bytes()
+    with store.db(write=True) as db:
+        db.execute('INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,engine_run_id,created,updated) '
+                   'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                   (job['id'],project['id'],actor['id'],'analysis','test','input','{}','completed','run',time(),time()))
+        db.execute('INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',
+                   ('version-analysis',job['id'],project['id'],'analysis.json',str(analysis),'application/json','internal','saved-hash'))
+    calls=[]
+
+    def compose(context,result,facts,settings,*,cancelled,allow_trace_supplement):
+        assert not allow_trace_supplement and context.run.is_relative_to(tmp_path/'version-summary-replays')
+        assert facts[0].read_bytes()==(destination/'operation-summaries/version-investigation-old/input.jsonl').read_bytes()
+        calls.append(facts)
+        return dict(result,overview=dict(result['overview'],agent_version_summary=dict(status='succeeded',html='<p>回放版本总结</p>')))
+
+    monkeypatch.setattr(version_summary,'add_investigation',compose)
+    endpoint='/api/workbench/v1/jobs/'+job['id']+'/version-summary-replays'
+    with TestClient(app) as client:
+        login=client.post('/api/workbench/v1/login',json=dict(username='analyst',password=password),
+                          headers={'Origin':'http://testserver'})
+        headers={'Origin':'http://testserver','X-CSRF-Token':login.json()['csrf']}
+
+        def replay(mode):
+            accepted=client.post(endpoint,json={'mode':mode},headers=headers)
+            assert accepted.status_code==202,accepted.text
+            deadline=monotonic()+10
+            while monotonic()<deadline:
+                answer=client.get(endpoint+'/'+accepted.json()['id']).json()
+                if answer['status'] not in ('queued','running'):
+                    assert answer['status']=='succeeded',answer
+                    return answer
+                sleep(.01)
+            raise AssertionError('version replay did not finish')
+
+        inspected=replay('inspect')
+        assert not calls and inspected['request']['input_record_count']==1
+        generated=replay('generate')
+        assert len(calls)==1 and generated['source_input_sha256']==inspected['source_input_sha256']
+        assert '生产版本总结' in generated['original_summary']['html']
+        preview=client.get(generated['preview_url'])
+        assert preview.status_code==200 and '回放版本总结' in preview.text
+    assert analysis.read_bytes()==original

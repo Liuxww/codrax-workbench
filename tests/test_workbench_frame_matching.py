@@ -86,6 +86,10 @@ def test_backend_submit_query_summary_integrity_and_auth(service,indexed,monkeyp
     second=client.get(job['result_url'],params={'limit':2,'cursor':2}).json()
     assert [row['target_observation_id'] for row in second['items']]==['frame-2','frame-3']
     assert second['next_cursor'] is None
+    exact=client.get(job['result_url'],params={'observation_id':'frame-2'})
+    assert exact.status_code==200,exact.text
+    assert [row['target_observation_id'] for row in exact.json()['items']]==['frame-2']
+    assert client.get(job['result_url'],params={'observation_id':'baseline'}).status_code==404
     def unexpected_read(*args):
         pytest.fail('the HTML representation must reuse the matching projection')
     monkeypatch.setattr(frame_matching, '_read_page', unexpected_read)

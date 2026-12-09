@@ -96,7 +96,7 @@ def summary_run_pending(run,*,capture_case_receipt=False,preview=False):
     except (OSError,ValueError,TypeError,KeyError,AttributeError,JSONError):return False
 
 
-def version_summary_retryable(manifest,result):
+def version_summary_retryable(manifest,result,*,replay=False):
     """Explicit retry of failed synthesis or a superseded operation-rollup policy."""
     from .frame_card_records import SCHEMA
     from .version_summary import TWO_STEP_POLICY,_eligible,_two_step_enabled,_version_scope
@@ -112,7 +112,7 @@ def version_summary_retryable(manifest,result):
     superseded=(version.get('status')=='succeeded'
         and version.get('input_coverage')=='saved_operation_statistics_and_codrax_results'
         and version.get('operation_rollup_policy')!=policy)
-    if not retry_pending and not superseded and version.get('synthesis_status') not in ('partial','unavailable') and version.get('status')!='failed':return False
+    if not replay and not retry_pending and not superseded and version.get('synthesis_status') not in ('partial','unavailable') and version.get('status')!='failed':return False
     analyses=[row.get('agent_analysis') for row in (overview.get('operation_comparison') or {}).get('rows') or []
         if row.get('agent_analysis')]
     if analyses:return True
@@ -169,7 +169,7 @@ def version_summary_retry_candidate(run):
     except (OSError,ValueError,TypeError,KeyError,AttributeError):return False
 
 
-def version_summary_retry_input(run,result=None):
+def version_summary_retry_input(run,result=None,*,replay=False):
     """Verify a saved version packet and return its bounded facts receipt."""
     from ijson.common import JSONError
     run=Path(run)
@@ -186,24 +186,24 @@ def version_summary_retry_input(run,result=None):
                 proofs={}
                 for platform,scoped in reports.items():
                     directories=sorted((run/'platforms'/platform/'operation-summaries').rglob('version-investigation-*'),reverse=True)
-                    proof=_version_summary_retry_receipt(run,manifest,{**result,**scoped},directories)
+                    proof=_version_summary_retry_receipt(run,manifest,{**result,**scoped},directories,replay=replay)
                     if proof:proofs[platform]=proof
                 return {'platform_proofs':proofs} if proofs else None
         directories=sorted((run/'operation-summaries').rglob('version-investigation-*'),reverse=True)
         if not directories:return None
-        return _version_summary_retry_receipt(run,manifest,result,directories)
+        return _version_summary_retry_receipt(run,manifest,result,directories,replay=replay)
     except (OSError,ValueError,TypeError,KeyError,AttributeError,JSONError):pass
     return None
 
 
-def _version_summary_retry_receipt(run,manifest,result,directories):
+def _version_summary_retry_receipt(run,manifest,result,directories,*,replay=False):
     from .run_store import read_json
     from .importer import digest
     if result is None:
         reader=_version_retry_reader(run)
         if reader is None:return None
         result=reader.read(('kind','frame_card_schema','overview','run_id','status','analysis_fingerprint'))
-    if result.get('run_id')!=run.name or not version_summary_retryable(manifest,result):return None
+    if result.get('run_id')!=run.name or not version_summary_retryable(manifest,result,replay=replay):return None
     from .contracts import stable_id
     from .summary_investigation_json import rank_investigations
     from .version_summary import _operation_frame_handoff,_saved_findings
@@ -244,7 +244,9 @@ def _version_summary_retry_receipt(run,manifest,result,directories):
             if not valid:continue
             if (request.get('run_id')==run.name and request.get('analysis_task')=='version_investigation_summary'
                     and request.get('input_sha256')==digest(facts)):
-                return dict(path=facts,count=request['input_record_count'],input_sha256=request['input_sha256'])
+                proof=dict(path=facts,count=request['input_record_count'],input_sha256=request['input_sha256'])
+                if replay:proof['request']=request
+                return proof
         except (OSError,ValueError,TypeError,KeyError,AttributeError):continue
     return None
 
@@ -258,6 +260,8 @@ def _retry_saved_summary(context,result,proof,cancelled,on_pending):
     check_cancelled(cancelled)
     directory=Path(mkdtemp(prefix='version-retry-',dir=summary_directory(context)/'operation-summaries'))
     path=directory/'version-input.jsonl';shutil.copyfile(proof['path'],path)
+    from .importer import digest
+    if digest(path)!=proof['input_sha256']:raise ValueError('saved version replay facts changed')
     from .summary_framewise import reproject_saved_operation
     overview=result['overview'];comparison=overview['operation_comparison'];operations=[]
     for position,row in enumerate(comparison.get('rows') or []):

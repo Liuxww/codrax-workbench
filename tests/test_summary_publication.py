@@ -76,6 +76,7 @@ def test_version_retry_requires_saved_failure_and_unchanged_material(tmp_path,da
     if damage=='stats':saved['overview']['operation_comparison']['rows'][0]['agent_analysis']['retained_statistics'][0]['count']=99
     write_result(run/'analysis.json',saved)
     assert bool(version_summary_retry_input(run)) is (damage=='none')
+    assert bool(version_summary_retry_input(run,replay=True)) is (damage in ('none','complete'))
 
 
 def test_version_retry_skips_incomplete_new_receipt_and_ignores_only_execution_label(tmp_path):

@@ -12,7 +12,7 @@ from .contracts import API_PREFIX, WorkbenchError
 
 
 def validate_query(params):
-    if set(params)-{'limit','cursor','format'}:
+    if set(params)-{'limit','cursor','format','observation_id'}:
         raise WorkbenchError('invalid_frame_matching_query')
     try:
         limit=int(params.get('limit','100'));cursor=int(params.get('cursor','0'))
@@ -21,7 +21,10 @@ def validate_query(params):
         raise WorkbenchError('invalid_frame_matching_query') from None
     format=params.get('format','json')
     if format not in ('json','html'):raise WorkbenchError('invalid_frame_matching_query')
-    return dict(limit=limit,cursor=cursor,format=format)
+    observation_id=params.get('observation_id')
+    if observation_id is not None and (not 1<=len(observation_id)<=256 or 'cursor' in params):
+        raise WorkbenchError('invalid_frame_matching_query')
+    return dict(limit=limit,cursor=cursor,format=format,observation_id=observation_id)
 
 
 def _frame(value):
@@ -31,7 +34,7 @@ def _frame(value):
         'correspondence_use','reference_scope') if key in value}
 
 
-def published_matching(store,job,*,limit=100,cursor=0):
+def published_matching(store,job,*,limit=100,cursor=0,observation_id=None):
     if job['kind']!='analysis' or json.loads(job['request']).get('kind','trace')!='trace':
         raise WorkbenchError('frame_matching_not_applicable',409)
     with store.db() as db:
@@ -42,8 +45,8 @@ def published_matching(store,job,*,limit=100,cursor=0):
             '匹配结果需要已发布的本地分析结果；请等待任务完成，归档结果请先加载。')
     try:
         path, stamp = verified_file(store, artifact)
-        key = ('frame-matching', *stamp, limit, cursor)
-        result = store.artifact_reads.get(key, lambda: _read_page(path, limit, cursor))
+        key = ('frame-matching', *stamp, limit, cursor, observation_id)
+        result = store.artifact_reads.get(key, lambda: _read_page(path, limit, cursor, observation_id))
     except FileNotFoundError as exc:
         raise WorkbenchError('frame_matching_unavailable',409,'本地结果文件不可用；归档结果请先加载。') from exc
     except WorkbenchError as exc:
@@ -53,7 +56,7 @@ def published_matching(store,job,*,limit=100,cursor=0):
     return dict(result, job_id=job['id'], job_status=job['status'], result_sha256=artifact['sha256'])
 
 
-def _read_page(path, limit, cursor):
+def _read_page(path, limit, cursor, observation_id=None):
     from ..vnext.result_store import ResultReader
     reader=ResultReader(path)
     metadata=reader.read(keys=('frame_card_schema','status','frame_page_overview','overview'))
@@ -62,7 +65,8 @@ def _read_page(path, limit, cursor):
         raise WorkbenchError('frame_matching_schema_unsupported',409,
             '该历史结果没有已保存的帧匹配投影，请使用当前版本重新分析。')
     items=[];position=0;next_cursor=None
-    for finding in reader.iter_findings(result_fields=()):
+    for finding in reader.iter_findings(observation_ids=[observation_id] if observation_id is not None else None,
+                                        result_fields=()):
         card=finding.get('frame_card')
         if finding.get('side')!='target' or not isinstance(card,dict):continue
         if position<cursor:
@@ -79,6 +83,8 @@ def _read_page(path, limit, cursor):
                               'target_thread_identity','baseline_thread_identity')}))
         position+=1
     overview=metadata.get('overview') or {}
+    if observation_id is not None and not items:
+        raise WorkbenchError('frame_observation_not_found',404)
     return dict(schema='codrax-frame-matching/1',
         result_status=metadata.get('status'),summary=metadata['frame_page_overview'],
         version_comparison=overview.get('version_comparison') or {},

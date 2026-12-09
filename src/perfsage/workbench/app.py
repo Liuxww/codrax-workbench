@@ -95,7 +95,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         from .assistant import validate_model_settings
         assistant_model=validate_model_settings(assistant_model)
     from .operation_summary_replay import OperationSummaryReplays, saved_operations
+    from .version_summary_replay import VersionSummaryReplays, saved_version
     operation_replays = OperationSummaryReplays(store, assistant_model)
+    version_replays = VersionSummaryReplays(store, assistant_model)
 
     @app.middleware('http')
     async def boundary(request,call_next):
@@ -1236,13 +1238,50 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         query=validate_query(dict(request.query_params))
         if not assistant_capacity.acquire(blocking=False):raise WorkbenchError('assistant_busy',429)
         try:
-            result=await run_in_threadpool(published_matching,store,job,limit=query['limit'],cursor=query['cursor'])
+            result=await run_in_threadpool(published_matching,store,job,limit=query['limit'],cursor=query['cursor'],
+                                           observation_id=query['observation_id'])
             if query['format']=='json':return result
             content=await run_in_threadpool(render_summary,result)
             return HTMLResponse(content,headers={
                 'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'self'",
                 'X-Content-Type-Options':'nosniff'})
         finally:assistant_capacity.release()
+
+    @app.get(API+'/jobs/{job_id}/frame-evidence')
+    def frame_debug_evidence(job_id:str, observation_id:str, request:Request, runnable_threshold_ns:int=None):
+        from .frame_debug import observation, read_evidence
+        actor,job=resource(request,'jobs',job_id,'report.read')
+        def authorize(project,capability):return auth.authorize(actor,project,capability)
+        authorize(job['project_id'],'raw_trace.read')
+        return read_evidence(store,job,actor,authorize,observation(observation_id),runnable_threshold_ns)
+
+    @app.post(API+'/jobs/{job_id}/codrax-frame-investigation')
+    async def investigate_saved_frame(job_id:str, request:Request, stream:bool=False):
+        from . import codrax_inquiry
+        from .chat_intent import Decision
+        from .frame_debug import observation
+
+        actor,job=resource(request,'jobs',job_id,'task.submit',True)
+        auth.authorize(actor,job['project_id'],'report.read')
+        auth.authorize(actor,job['project_id'],'raw_trace.read')
+        value=await body(request,('observation_id','report_sha256','question'),('observation_id','report_sha256'))
+        identity=observation(value['observation_id'])
+        stamp=value['report_sha256']
+        question=value.get('question','请检查这一帧具体慢在哪个阶段或依赖。')
+        if not isinstance(stamp,str) or not re.fullmatch(r'[0-9a-f]{64}',stamp):
+            raise WorkbenchError('invalid_report_sha256')
+        if not isinstance(question,str) or not 1<=len(question.strip())<=2000:
+            raise WorkbenchError('invalid_agent_query')
+        def check_session():return user(request,True)
+        def authorize(project,capability):return auth.authorize(check_session(),project,capability)
+        question='重新调查指定帧。'+question.strip()
+        result=await codrax_inquiry.response(store,authorize,check_session,
+            dict(message=question,selected_job_id=job_id),stream,codrax_dispatch,
+            decision=Decision('saved_trace',question,target_job_id=job_id),
+            selected_frame=dict(observation_id=identity,report_sha256=stamp,question=question,reason='用户指定单帧'))
+        if result is None:
+            raise WorkbenchError('codrax_unavailable',503)
+        return dict(result,job_id=job_id,observation_id=identity,report_sha256=stamp) if isinstance(result,dict) else result
 
     @app.get(API+'/admin/resources')
     def resources(request:Request):
@@ -1921,6 +1960,44 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         return result
 
     replay_path = API+'/jobs/{job_id}/operation-summary-replays'
+    version_replay_path = API+'/jobs/{job_id}/version-summary-replays'
+
+    def read_summary_replay(replays, endpoint, job_id, replay_id, request, *, preview=False):
+        actor,job=resource(request,'jobs',job_id,'report.read')
+        auth.authorize(actor,job['project_id'],'raw_trace.read')
+        record=replays.read(job_id,replay_id,actor['id'])
+        if preview:
+            if not record.get('preview_available'):
+                raise WorkbenchError(replays.error_prefix+'_preview_unavailable',409)
+            from .artifacts import ONLINE_REPORT_HEADERS
+            return FileResponse(replays.directory(job_id,replay_id)/'preview.html',
+                                media_type='text/html',headers=ONLINE_REPORT_HEADERS)
+        if record.get('preview_available'):
+            record['preview_url']=endpoint.format(job_id=job_id)+'/'+replay_id+'/preview'
+        return record
+
+    @app.post(version_replay_path,status_code=202)
+    async def create_version_summary_replay(job_id:str, request:Request):
+        actor,job=resource(request,'jobs',job_id,'task.submit',True)
+        auth.authorize(actor,job['project_id'],'report.read')
+        auth.authorize(actor,job['project_id'],'raw_trace.read')
+        value=await body(request,('mode','platform'),('mode',))
+        platform=value.get('platform')
+        if value['mode'] not in ('inspect','generate') or (platform is not None and not isinstance(platform,str)):
+            raise WorkbenchError('invalid_version_replay')
+        selection=await run_in_threadpool(saved_version,store,job,platform)
+        record=await run_in_threadpool(version_replays.begin_record,job,actor,value['mode'],
+                                      source_revision=selection[3],platform=selection[4])
+        request.app.state.background_tasks.start_soon(run_in_threadpool,version_replays.run,record,selection)
+        return {'id':record['id'],'status':'queued'}
+
+    @app.get(version_replay_path+'/{replay_id}')
+    def version_summary_replay(job_id:str, replay_id:str, request:Request):
+        return read_summary_replay(version_replays,version_replay_path,job_id,replay_id,request)
+
+    @app.get(version_replay_path+'/{replay_id}/preview')
+    def version_summary_replay_preview(job_id:str, replay_id:str, request:Request):
+        return read_summary_replay(version_replays,version_replay_path,job_id,replay_id,request,preview=True)
 
     @app.get(API+'/jobs/{job_id}/operation-summary-inputs')
     def operation_summary_inputs(job_id:str, request:Request):
@@ -1950,23 +2027,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.get(replay_path+'/{replay_id}')
     def operation_summary_replay(job_id:str, replay_id:str, request:Request):
-        actor,job=resource(request,'jobs',job_id,'report.read')
-        auth.authorize(actor,job['project_id'],'raw_trace.read')
-        record=operation_replays.read(job_id,replay_id,actor['id'])
-        if record.get('preview_available'):
-            record['preview_url']=replay_path.format(job_id=job_id)+'/'+replay_id+'/preview'
-        return record
+        return read_summary_replay(operation_replays,replay_path,job_id,replay_id,request)
 
     @app.get(replay_path+'/{replay_id}/preview')
     def operation_summary_replay_preview(job_id:str, replay_id:str, request:Request):
-        actor,job=resource(request,'jobs',job_id,'report.read')
-        auth.authorize(actor,job['project_id'],'raw_trace.read')
-        record=operation_replays.read(job_id,replay_id,actor['id'])
-        if not record.get('preview_available'):
-            raise WorkbenchError('operation_replay_preview_unavailable',409)
-        from .artifacts import ONLINE_REPORT_HEADERS
-        path=operation_replays.directory(job_id,replay_id)/'preview.html'
-        return FileResponse(path,media_type='text/html',headers=ONLINE_REPORT_HEADERS)
+        return read_summary_replay(operation_replays,replay_path,job_id,replay_id,request,preview=True)
 
     @app.post(API+'/jobs/{job_id}/{action}',status_code=202)
     async def job_action(job_id:str,action:str,request:Request):
