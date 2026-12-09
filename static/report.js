@@ -391,13 +391,14 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       const items=(revision?.items||[]).map((item,index)=>{
         const table=item.evidence_table;
         const detail=!table&&item.evidence_detail?'<details><summary>证据明细</summary><p>'+esc(item.evidence_detail)+'</p></details>':'';
+        const sample=(item.sample_observations||[]).map(text=>'<p data-operation-sample-observation>'+esc(text)+'</p>').join('');
         const evidenceTable=table?'<div style="overflow-x:auto"><table data-operation-evidence-table>'+
           (table.unit_note?'<caption>'+esc(table.unit_note)+'</caption>':'')+'<thead><tr>'+
           table.columns.map(column=>'<th scope="col">'+esc(column)+'</th>').join('')+'</tr></thead><tbody>'+
           table.rows.map(row=>'<tr>'+row.map(cell=>'<td>'+esc(cell)+'</td>').join('')+'</tr>').join('')+
           '</tbody></table></div>':'';
         return '<li data-operation-priority="P'+(index+1)+'"><p><strong>P'+(index+1)+'</strong> <span data-operation-finding>'+
-          esc(item.text)+'</span></p>'+evidenceTable+detail+'</li>';
+          esc(item.text)+'</span></p>'+sample+evidenceTable+detail+'</li>';
       });
       return '<section><h2>操作小结</h2>'+totals+(revision?.application_review_html||'')+overview+
         (items.length?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+

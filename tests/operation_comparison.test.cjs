@@ -375,7 +375,8 @@ countDrawer.open(0);
 assert(countDrawer.answer.srcdoc.includes('<h2>操作小结</h2>'+countLine+'<ol>'));
 assert.equal(countDrawer.answer.srcdoc.split(countLine).length,2);
 assert(!countDrawer.answer.srcdoc.includes('丢帧比基线多 7 帧'));
-for(const revision of [undefined,{overview:{text:'模型总结'},items:[{text:'最能解释退化'},{text:'另一项独立发现'}],
+for(const revision of [undefined,{overview:{text:'模型总结'},items:[
+ {text:'最能解释退化',sample_observations:['同帧 draw-VRI <细节>','同帧 postAndWait']},{text:'另一项独立发现'}],
  jank_distribution_html:'<p data-operation-jank-distribution>应用行为与丢帧分布</p>'}]){
  const drawer=fixture([{...rows[0],
   operation_statistics:{html:'<body><h2>辅助统计与快速分析</h2>'+countLine+'</body>'},
@@ -387,6 +388,8 @@ for(const revision of [undefined,{overview:{text:'模型总结'},items:[{text:'�
  if(revision){
   assert(html.includes(countLine+'<p data-operation-overview>模型总结</p>'));
   assert.match(html,/data-operation-priority="P1"[^]*最能解释退化[^]*data-operation-priority="P2"[^]*另一项独立发现/);
+  assert.match(html,/data-operation-priority="P1"[^]*<p data-operation-sample-observation>同帧 draw-VRI &lt;细节&gt;<\/p>[^]*同帧 postAndWait[^]*<\/li>/);
+  assert.doesNotMatch(html,/data-operation-priority="P3"/);
   assert(html.indexOf('另一项独立发现')<html.indexOf(revision.jank_distribution_html));
  }
  assert.equal(drawer.answer.srcdoc.split(countLine).length,2);

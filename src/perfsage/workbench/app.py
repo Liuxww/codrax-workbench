@@ -53,6 +53,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     async def lifespan(app):
         try:
             async with anyio.create_task_group() as tasks:
+                app.state.background_tasks = tasks
                 tasks.start_soon(analysis_requests.run, store, submit_analysis_value)
                 try:yield
                 finally:tasks.cancel_scope.cancel()
@@ -93,6 +94,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     if assistant_model is not None:
         from .assistant import validate_model_settings
         assistant_model=validate_model_settings(assistant_model)
+    from .operation_summary_replay import OperationSummaryReplays, saved_operations
+    operation_replays = OperationSummaryReplays(store, assistant_model)
 
     @app.middleware('http')
     async def boundary(request,call_next):
@@ -1916,6 +1919,54 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         result['attempts']=[dict(item) for item in attempts[:20]]
         result['attempts_truncated']=len(attempts)>20
         return result
+
+    replay_path = API+'/jobs/{job_id}/operation-summary-replays'
+
+    @app.get(API+'/jobs/{job_id}/operation-summary-inputs')
+    def operation_summary_inputs(job_id:str, request:Request):
+        _,job=resource(request,'jobs',job_id,'report.read')
+        revision,operations=saved_operations(store,job)
+        return {'source_revision':revision,'items':[item[0] for item in operations]}
+
+    @app.post(replay_path,status_code=202)
+    async def create_operation_summary_replay(job_id:str, request:Request):
+        actor,job=resource(request,'jobs',job_id,'task.submit',True)
+        auth.authorize(actor,job['project_id'],'report.read')
+        auth.authorize(actor,job['project_id'],'raw_trace.read')
+        value=await body(request,('operation_id','mode','platform','phase'),('operation_id','mode'))
+        phase=value.get('phase','revised')
+        if value['mode'] not in ('inspect','generate') or phase not in ('first','revised'):
+            raise WorkbenchError('invalid_operation_replay')
+        revision,operations=await run_in_threadpool(saved_operations,store,job)
+        matches=[item for item in operations if item[0]['operation_id']==value['operation_id']
+                 and ('platform' not in value or item[0]['platform']==value['platform'])]
+        if not matches:
+            raise WorkbenchError('operation_not_found',404)
+        if len(matches)!=1:
+            raise WorkbenchError('operation_platform_required',409)
+        record=await run_in_threadpool(operation_replays.begin,job,actor,matches[0],revision,value['mode'],phase)
+        request.app.state.background_tasks.start_soon(run_in_threadpool,operation_replays.run,record,matches[0])
+        return {'id':record['id'],'status':'queued'}
+
+    @app.get(replay_path+'/{replay_id}')
+    def operation_summary_replay(job_id:str, replay_id:str, request:Request):
+        actor,job=resource(request,'jobs',job_id,'report.read')
+        auth.authorize(actor,job['project_id'],'raw_trace.read')
+        record=operation_replays.read(job_id,replay_id,actor['id'])
+        if record.get('preview_available'):
+            record['preview_url']=replay_path.format(job_id=job_id)+'/'+replay_id+'/preview'
+        return record
+
+    @app.get(replay_path+'/{replay_id}/preview')
+    def operation_summary_replay_preview(job_id:str, replay_id:str, request:Request):
+        actor,job=resource(request,'jobs',job_id,'report.read')
+        auth.authorize(actor,job['project_id'],'raw_trace.read')
+        record=operation_replays.read(job_id,replay_id,actor['id'])
+        if not record.get('preview_available'):
+            raise WorkbenchError('operation_replay_preview_unavailable',409)
+        from .artifacts import ONLINE_REPORT_HEADERS
+        path=operation_replays.directory(job_id,replay_id)/'preview.html'
+        return FileResponse(path,media_type='text/html',headers=ONLINE_REPORT_HEADERS)
 
     @app.post(API+'/jobs/{job_id}/{action}',status_code=202)
     async def job_action(job_id:str,action:str,request:Request):

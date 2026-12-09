@@ -222,6 +222,40 @@ def test_measured_stage_must_be_named_and_merged_with_same_topic_statistics():
         validate([combined, dict(text='布局高负载影响 2 帧。',claim='mechanism',refs=['F2'])])
 
 
+@pytest.mark.parametrize('evidence_warning', [False, True])
+def test_revised_summary_merges_single_frame_measurements(evidence_warning, monkeypatch):
+    metrics = ['traversal', 'draw-VRI', 'postAndWait', 'measure', 'Binder']
+
+    def frame(identity, names):
+        comparisons = [dict(metric=name, baseline=dict(value=2_000_000, coverage='complete'),
+                            current=dict(value=8_000_000, coverage='complete', caliber='closed_sync_span'),
+                            delta=6_000_000) for name in names]
+        return dict(status='succeeded', investigation_id=identity, context_basis='comparable_stage',
+                    target_frame=dict(observation_id=identity), investigation_json=dict(comparisons=comparisons))
+
+    async def request(settings, prompt, evidence, check, *, validate, **kwargs):
+        findings = [dict(text=f'{fact["metric"]} 多 6 ms。', claim='measurement', refs=[ref])
+                    for ref, fact in evidence['facts'].items() if fact['kind'] == 'measurement']
+        overview = '布局遍历变慢。'
+        if evidence_warning:
+            overview = '布局遍历多 9 ms。'
+        return validate(dict(overview=overview, overview_refs=findings[0]['refs'], items=findings))
+
+    monkeypatch.setattr(summary_agent, 'request_report_json', request)
+    row = dict(operation_evidence=dict(summary_html='<p>预分析记录了布局负载。</p>'))
+    analysis = dict(status='succeeded', frame_comparisons=[frame('same-sample', metrics),
+                                                           frame('other-sample', ['ComposeLayers'])])
+    revised = compose_operation_summary(row, SETTINGS, lambda: None, has_baseline=True, investigation=analysis)
+    summary = revised['operation_evidence']['operation_summary']
+    main, independent = summary['items']
+    assert main['text'] == 'traversal 多 6 ms。'
+    assert main['sample_observations'] == [f'{metric} 多 6 ms。' for metric in metrics[1:]]
+    assert len(main['refs']) == 5
+    assert independent['text'] == 'ComposeLayers 多 6 ms。'
+    assert 'sample_observations' not in independent
+    assert ('validation_warning' in summary) == evidence_warning
+
+
 @pytest.mark.parametrize('available', [True, False])
 @pytest.mark.parametrize('reject_revision', [True, False])
 def test_operation_summary_revises_saved_facts_after_incomplete_investigation(monkeypatch, available, reject_revision):

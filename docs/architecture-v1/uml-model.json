@@ -2885,6 +2885,7 @@
         "configured codrax agent investigates selected operations with operation-level coverage, verified stages or saved reference windows after the 1, 2, 6 publication; original responses appear in the operation drawer",
         "operation prose starts with 8192 output tokens and uses 16384 after truncation within the existing JSON retry allowance; may cite attributed bounded investigation excerpts when typed roots are unavailable",
         "operation_summary.compose_operation_summary publishes the first LangChain summary from saved facts and revises it after investigation completion using validated JSON and coverage; retains the last valid revision on failure",
+        "OperationSummaryReplays binds one operation in a published analysis artifact; inspect captures prepared inputs and generate reuses the composer and report renderer with independent replay receipts and preview",
         "ReportRenderer projects saved application mismatch scope and the paired-investigation exclusion into the visible operation summary for both model revisions and the deterministic fallback",
         "operation and version summary composition share codrax-summary-evidence/1 with explicit evidence scopes, measurement and causal semantics, and validate each structured finding against its primary evidence",
         "target six-step flow: execution differences -> application behavior and comparable stages -> comparable frames -> frame work and dependencies -> targeted resource evidence plus stage background -> ranked operation conclusions and reconciliation",

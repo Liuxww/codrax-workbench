@@ -16,7 +16,7 @@ from .summary_llm import INPUT_BYTES, model_identity
 from .summary_lock_work import group_lock_work, lock_group_facts
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/33'
+POLICY = 'operation-summary-revisions/34'
 OPERATION_OUTPUT_TOKENS = 8192
 OPERATION_REPAIR_OUTPUT_TOKENS = 16384
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
@@ -103,7 +103,10 @@ paired_state_deltas 是目标减基线的调度状态耗时差，正值表示目
 caliber 只说明怎么量，不能用“完整同步区间”等口径描述替代具体指标。不要在正文显示内部 ID、字段名或布尔值。
 调查结束后，综合 first_summary、预分析和深入调查，重新撰写完整的操作总述和排序后的发现。
 调查证据的 preanalysis_groups_by_frame 按目标 observation_id 列出该帧已有的 root_group_ref，与预分析根因对应；
-同帧且同一问题的观测写入同一条，引用双方，说明调查怎样解释、收窄或纠正原判断。同一帧的不同现象仍需分别判断。
+同帧且同一问题的观测写入同一条，引用双方，说明调查怎样解释、收窄或纠正原判断。
+同一调查、同一代表帧的多个阶段耗时、线程状态或同步调用若只是在描述这个样本，合成一条发现。
+先给这个样本说明的差异，再写有区分度的细节。已经证实的独立原因或有其他样本支持的问题可单列。
+只有证据显示调用包含关系时才写阶段归属，重叠耗时不相加。
 调查正文摘录可用于描述原报告中的观察。把可归属的观测写入对应发现，证据等级沿用原调查。
 正文直接写调查后的判断，不另列“调查记录”或按来源追加条目。新证据支持独立问题时可单列该问题。
 保留首版仍被证据支持的独立发现，深查未覆盖的发现继续按原口径说明；合并同一问题的新增证据，
@@ -450,6 +453,31 @@ def _validate(answer, facts, *, version=False):
     return dict(overview=overview, items=items)
 
 
+def _merge_sample_findings(items, facts):
+    """Keep observations confined to one investigated frame under one finding."""
+    merged = []
+    samples = {}
+    for item in items:
+        evidence = [facts[ref] for ref in item['refs']]
+        sample_keys = {
+            (fact.get('investigation_id'), tuple(fact.get('frames', ()))) for fact in evidence
+        }
+        if len(sample_keys) == 1 and all(
+                fact['kind'] in ('measurement', 'root', 'investigation_excerpt', 'frame_context')
+                and not fact.get('frame_cause_confirmed') for fact in evidence):
+            key, = sample_keys
+            if key[0] and len(key[1]) == 1:
+                if first := samples.get(key):
+                    details = first.setdefault('sample_observations', [])
+                    if item['text'] != first['text'] and item['text'] not in details:
+                        details.append(item['text'])
+                    first['refs'] = list(dict.fromkeys(first['refs'] + item['refs']))
+                    continue
+                samples[key] = item
+        merged.append(item)
+    return merged
+
+
 def _preanalysis_roots(row):
     operation_statistics = row.get('operation_statistics') or {}
     evidence = row.get('operation_evidence') or {}
@@ -504,17 +532,14 @@ def _planning_measurements(planning):
     return batch_facts
 
 
-def compose_operation_summary(row, settings, check, *, has_baseline, investigation=None, source_inputs=None):
-    from .summary_agent import request_report_json
-    from .summary_llm import InvalidSummaryResponse
-
+def _prepare_operation_summary(row, settings, check, *, has_baseline, investigation, source_inputs, diagnostics=False):
     evidence = row.get('operation_evidence') or {}
     if not has_baseline and not evidence.get('summary_html') and investigation is None:
-        return row
+        return None
     existing = evidence.get('operation_summary') or {}
     phase = 'first' if investigation is None else 'revised'
     if phase == 'first' and existing.get('phase') == 'revised':
-        return row
+        return None
 
     from .operation_execution_flow import operation_trace_comparable
     from .operation_behavior_report import jank_stage_distribution, render_behavior, stage_interval_label
@@ -663,12 +688,56 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
                            if not _quantities(text) & single_side_wait_quantities])
             else:
                 payload['first_summary'] = first_summary
-    identity = stable_id('operation-summary', (POLICY, model_identity(settings) if settings else None, payload))
-    if existing.get('input_id') == identity:
+    model = model_identity(settings) if settings else None
+    identity = stable_id('operation-summary', (POLICY, model, payload))
+    prompt = _PROMPT+_OPERATION_SYNTHESIS+EVIDENCE_GUIDE+_STYLE_EXAMPLES+(_EVIDENCE_LOOKUP_PROMPT if tools else '')
+    prompt += ('\n操作总结只写证据直接支持的观测和结论，省略推测、待复核、待确认和其他不确定表述。'
+        '总述只引用实际使用的证据。可以用 investigation_excerpt 陈述报告记载的观察和原有数值，'
+        '只在直接证据成立时写因果。') + _OPERATION_EDITORIAL_REVIEW
+    prepared = dict(payload=payload, prompt=prompt, input_id=identity, tools=tools, first_summary=first_summary,
+                    lock_groups=lock_groups, excerpts=excerpts, model=model)
+    if diagnostics:
+        included = {id(fact) for fact in (*saved_facts, *deep_facts)}
+        prepared['omissions'] = [
+            {key:fact[key] for key in ('kind','topic','metric','investigation_id','frames') if key in fact}
+            for fact in (*saved, *paired_facts, *deep) if id(fact) not in included]
+    return prepared
+
+
+def inspect_operation_summary(row, settings, check, *, has_baseline, investigation):
+    prepared = _prepare_operation_summary(row, settings, check, has_baseline=has_baseline,
+                                          investigation=investigation, source_inputs=None, diagnostics=True)
+    if prepared:
+        return {key:prepared[key] for key in ('payload', 'prompt', 'input_id', 'omissions', 'model')}
+    return None
+
+
+def compose_operation_summary(row, settings, check, *, has_baseline, investigation=None, source_inputs=None,
+                              force=False, request_observer=None):
+    from .summary_agent import request_report_json
+    from .summary_llm import InvalidSummaryResponse
+
+    prepared = _prepare_operation_summary(row, settings, check, has_baseline=has_baseline,
+                                          investigation=investigation, source_inputs=source_inputs,
+                                          diagnostics=request_observer is not None)
+    if prepared is None:
         return row
+    evidence = row.get('operation_evidence') or {}
+    existing = evidence.get('operation_summary') or {}
+    identity = prepared['input_id']
+    if not force and existing.get('input_id') == identity:
+        return row
+    payload = prepared['payload']
+    facts, phase, coverage = (payload[key] for key in ('facts', 'phase', 'investigation'))
+    first_summary = prepared['first_summary']
+    excerpts = prepared['excerpts']
+    tools = prepared['tools']
+    prompt = prepared['prompt']
+    if request_observer is not None:
+        request_observer({key:prepared[key] for key in ('payload', 'prompt', 'input_id', 'omissions', 'model')})
 
     if investigation is not None:
-        evidence = dict(evidence, codrax_lock_groups=lock_groups)
+        evidence = dict(evidence, codrax_lock_groups=prepared['lock_groups'])
     attempt = dict(phase=phase, status='unavailable', investigation=coverage)
     summary = None
 
@@ -710,10 +779,6 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         attempt['reason_code'] = 'summary_model_unavailable'
     else:
         try:
-            prompt=_PROMPT+_OPERATION_SYNTHESIS+EVIDENCE_GUIDE+_STYLE_EXAMPLES+(_EVIDENCE_LOOKUP_PROMPT if tools else '')
-            prompt += ('\n操作总结只写证据直接支持的观测和结论，省略推测、待复核、待确认和其他不确定表述。'
-                '总述只引用实际使用的证据。可以用 investigation_excerpt 陈述报告记载的观察和原有数值，'
-                '只在直接证据成立时写因果。') + _OPERATION_EDITORIAL_REVIEW
             summary = asyncio.run(request_report_json(settings, prompt,
                                                       payload, check, max_tokens=OPERATION_OUTPUT_TOKENS, repair_validation=True,
                                                       max_tokens_after_truncation=OPERATION_REPAIR_OUTPUT_TOKENS,
@@ -743,7 +808,7 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     for finding in (summary['overview'], *summary['items']):
         finding['text'] = ''.join(sentence for sentence in re.split(r'(?<=[。！？；!?;])|\n', finding['text'])
                                   if sentence.strip() and not uncertainty.search(sentence)).strip()
-    summary['items'] = [item for item in summary['items'] if item['text']]
+    summary['items'] = _merge_sample_findings([item for item in summary['items'] if item['text']], facts)
     if not summary['overview']['text']:
         summary['overview'] = (summary['items'].pop(0) if summary['items'] else
                                dict(text='本次操作的统计见下方。', refs=[]))
