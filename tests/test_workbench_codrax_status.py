@@ -36,6 +36,16 @@ def test_no_configuration_and_idle(tmp_path):
     assert str(tmp_path) not in json.dumps(result)
 
 
+def test_old_invalid_job_does_not_mark_current_configuration_incomplete(tmp_path):
+    store=Store(tmp_path).initialize()
+    setup(store,{'id':'slot-1','path':sys.executable,'args':[]})
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET status='completed',engine_run_id=?,request=?",(
+            'a'*32,encode({'configuration':{'codrax':{'enabled':True}}})))
+    result=snapshot(store)
+    assert result['configuration_complete'] is True and result['items'][0]['status']=='idle'
+
+
 def test_monitor_counts_multiple_calls_for_one_job(tmp_path):
     store=Store(tmp_path).initialize();path=tmp_path/'codrax';path.write_text('synthetic')
     setup(store,{'id':'slot-1','path':str(path),'args':[]})
@@ -227,6 +237,54 @@ def test_identical_executables_use_actual_invocation_binding(tmp_path):
         assert all(row['status']=='idle' for row in snapshot(store)['items'])
     finally:
         if child.poll() is None:child.terminate();child.wait(timeout=5)
+
+
+def test_dated_run_uses_frozen_results_root_for_invocation_bindings(tmp_path):
+    from perfsage.codrax_runtime import running
+    from perfsage.workbench.worker import execution_run
+
+    store=Store(tmp_path/'service').initialize()
+    config=setup(store,{'id':'first','path':sys.executable,'args':[]})
+    second=dict(config['codrax']['executables'][0],id='second')
+    config['codrax']['executables'].append(second)
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET request=?,projection=?,engine_run_id=?',(
+            encode({'configuration':config}),encode({'runtime_storage':{'results':str(tmp_path/'results')}}),
+            'run-20261209_120000_123456abcdef'))
+        job=dict(db.execute('SELECT * FROM jobs').fetchone())
+    directory=execution_run(store,job)/'codrax'/'observation'
+    directory.mkdir(parents=True)
+    with running(directory,second,os.getpid()):
+        processes=[dict(pid=os.getpid(),start_identity=process_identity(os.getpid()),arguments=[])]
+        slots={row['name']:row for row in snapshot(store,lambda job:(processes,True))['items']}
+        assert slots['second']['status']=='busy' and slots['second']['job_ids']==['job']
+        assert slots['first']['status']=='idle'
+
+
+def test_attempt_receipt_identifies_live_child_outside_engine_results(tmp_path,monkeypatch):
+    from perfsage.codrax_runtime import running
+    from perfsage.workbench.job_progress import progress_directory
+
+    store=Store(tmp_path/'service').initialize()
+    config=setup(store,{'id':'first','path':sys.executable,'args':[]})
+    second=dict(config['codrax']['executables'][0],id='second')
+    config['codrax']['executables'].append(second)
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET request=?,attempt=2,pid=?,start_identity=?',(
+            encode({'configuration':config}),os.getpid(),process_identity(os.getpid())))
+    control=progress_directory(store.root,'job',2)/'codrax'
+    monkeypatch.setenv('PERFSAGE_CODRAX_INVOCATIONS_DIR',str(control))
+    child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'])
+    try:
+        with running(tmp_path/'external-results'/'startup-followup'/'retry',second,child.pid):
+            slots={row['name']:row for row in snapshot(store)['items']}
+            assert slots['second']['status']=='busy' and slots['second']['job_ids']==['job']
+            assert slots['first']['status']!='busy'
+        assert list(control.iterdir())==[]
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+    assert all(row['status']=='idle' for row in snapshot(store)['items'])
 
 
 def test_telemetry_is_cleaned_on_error_and_cannot_change_analysis(tmp_path,monkeypatch):

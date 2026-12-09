@@ -5,8 +5,9 @@ class Element {
   setAttribute(){} addEventListener(name,callback){this.handlers[name]=callback;}
 }
 const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
-let response={configured:false,items:[]};const paths=[];
+let response={configured:false,items:[]};const paths=[],opened=[];
 const context=vm.createContext({console,Date,Number,Map,Set,Math,encodeURIComponent,state:{generation:0},stageLabels:{},$,
+  openAssistantJob:id=>opened.push(id),
   node:(tag,text,cls)=>Object.assign(new Element(tag),{textContent:text,className:cls}),
   button:(text,action)=>Object.assign(new Element('button'),{textContent:text,action}),
   request:async (path,options)=>{
@@ -38,18 +39,27 @@ vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf
     cluster:{workers_reserved:8,stages:[{stage:'trace-analysis',per_minute:.4}]}};
   await vm.runInContext('loadClusterPerformance()',context);
   const performance=texts($('cluster-performance')).join(' ');
-  assert.match(performance,/3 任务\/h/);assert.match(performance,/0.40 单元\/分钟/);assert.match(performance,/未采集/);
+  assert.match(performance,/3 任务\/h/);assert.match(performance,/0.40 单元\/分钟/);assert.match(performance,/近一小时平均执行耗时 120.0 秒/);
+  assert.match($('cluster-performance-status').textContent,/Trace 处理速度未采集/);
+  response={console:{running:2,waiting:0,jobs_per_hour:0,average_execution_seconds:null,
+    last_completed_execution:{finished_at:100,execution_seconds:85},partial:0,failed:0,cancelled:0},cluster:null,cluster_available:false};
+  await vm.runInContext('loadClusterPerformance()',context);
+  const quiet=texts($('cluster-performance')).join(' ');
+  assert.match(quiet,/等待中分析 0.*近一小时完成 0 任务\/h.*最近完成任务耗时 85.0 秒/);
+  assert.match($('cluster-performance-status').textContent,/近一小时暂无执行耗时样本/);
   const html=fs.readFileSync('src/perfsage/workbench/web/index.html','utf8');
   assert.equal((html.match(/data-tab="cluster"/g)||[]).length,1);assert.doesNotMatch(html,/data-tab="codrax"/);
   assert.match(html.slice(html.indexOf('id="tab-cluster"'),html.indexOf('id="tab-datasets"')),/id="codrax-slots"/);
   response={configuration_complete:true,checked_at:100,items:[
-    {id:'slot 1',name:'codrax 1',status:'busy',running_calls:1,concurrency_per_run:1,dispatch_enabled:true},
+    {id:'slot 1',name:'codrax 1',status:'busy',running_calls:1,concurrency_per_run:1,dispatch_enabled:true,job_ids:['job-20261209_120000_123456abcdef']},
     {id:'slot 2',name:'codrax 2',status:'idle',running_calls:0,dispatch_enabled:false},
     {id:'discovered',name:'discovered',status:'discovered'}]};
   const slotRows=()=> $('codrax-slots').children;
   const dispatchButton=()=>slotRows()[0].children.find(child=>child.tag==='button');
   await vm.runInContext('loadCodraxSlots()',context);
   assert.equal(dispatchButton().textContent,'关闭');
+  slotRows()[0].children.find(child=>child.textContent==='查看任务 56abcdef').action();
+  assert.deepEqual(opened,['job-20261209_120000_123456abcdef']);
   assert.match(texts(slotRows()[0]).join(' '),/运行调用 1 · 逐帧深查并发 1/);
   assert.equal(slotRows()[1].className,'slot-item slot-closed slot-dispatch-paused');
   assert.match(texts(slotRows()[1]).join(' '),/已关闭.*打开/);

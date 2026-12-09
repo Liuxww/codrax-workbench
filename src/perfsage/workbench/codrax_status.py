@@ -6,16 +6,22 @@ from pathlib import Path
 import shutil
 import time
 import math
+import re
+from itertools import islice
 
 from ..codrax_capacity import SUMMARY_ENDPOINT_CONCURRENCY,endpoint_key,endpoint_dispatch_paused,set_endpoint_dispatch
 from .contracts import WorkbenchError
+from .identifiers import DATED_ID
+from .job_progress import progress_directory
+
+
+_ENGINE_RUN_ID=re.compile(rf'(?:[a-f0-9]{{32}}|run-{DATED_ID})')
 
 
 def endpoint_progress(store, job, endpoint_id, now):
     """Read small records owned by this live worker; never infer from caches."""
     run=job.get('engine_run_id')
-    if not isinstance(run,str) or len(run)!=32 or any(c not in '0123456789abcdef' for c in run):return None
-    from .worker import execution_workspace
+    if not isinstance(run,str) or not _ENGINE_RUN_ID.fullmatch(run):return None
     from ..codrax_runtime import progress_path,retained_progress_path
     from .worker import execution_run
     directory=execution_run(store,job)/'codrax'
@@ -103,16 +109,20 @@ def observe_installed(path):
     return 'running' if running else 'idle' if complete else 'unknown'
 
 
-def invocation_bindings(store,job):
-    """Only read telemetry inside this task's registered engine run."""
+def invocation_bindings(store,job,processes):
+    """Read receipts for this attempt, with compatibility for engine-run receipts."""
+    directory=progress_directory(store.root,job['id'],job['attempt'])/'codrax'
     run=job.get('engine_run_id')
-    if not isinstance(run,str) or len(run)!=32 or any(char not in '0123456789abcdef' for char in run):return {}
-    from .worker import execution_workspace
-    from .worker import execution_run
-    directory=execution_run(store,job)/'codrax'
+    if directory.is_dir():
+        paths=(directory/f'{process["pid"]}.json' for process in processes if 'pid' in process)
+    elif isinstance(run,str) and _ENGINE_RUN_ID.fullmatch(run):
+        from .worker import execution_run
+        directory=execution_run(store,job)/'codrax'
+        paths=islice(directory.glob('*/codrax-runtime.json'),1000)
+    else:
+        return {}
     bindings={}
-    for index,path in enumerate(directory.glob('*/codrax-runtime.json')):
-        if index>=1000:break
+    for path in paths:
         try:
             path.resolve().relative_to(directory.resolve())
             if path.stat().st_size>4096:continue
@@ -126,8 +136,8 @@ def invocation_bindings(store,job):
 def _configured_slots(store, *, include_recent=False):
     with store.db() as db:
         profiles=db.execute('SELECT id,config FROM profiles ORDER BY id').fetchall()
-        jobs=[dict(row) for row in db.execute("SELECT id,project_id,engine_run_id,request,status,pid,start_identity,cancel_requested FROM jobs WHERE kind='analysis' AND status IN ('running','stopping','recovery_required') ORDER BY created,id")]
-        recent_jobs=[dict(row) for row in db.execute("SELECT id,project_id,engine_run_id,request,status,pid,start_identity,updated FROM jobs WHERE kind='analysis' AND status IN ('completed','partial','failed','cancelled') AND engine_run_id IS NOT NULL ORDER BY updated DESC,id LIMIT 100")] if include_recent else []
+        jobs=[dict(row) for row in db.execute("SELECT id,project_id,engine_run_id,request,projection,attempt,status,pid,start_identity FROM jobs WHERE kind='analysis' AND status IN ('running','stopping','recovery_required') ORDER BY created,id")]
+        recent_jobs=[dict(row) for row in db.execute("SELECT id,project_id,engine_run_id,request,projection,status,pid,start_identity,updated FROM jobs WHERE kind='analysis' AND status IN ('completed','partial','failed','cancelled') AND engine_run_id IS NOT NULL ORDER BY updated DESC,id LIMIT 100")] if include_recent else []
     slots={};job_slots={};configuration_complete=True
 
     def register(raw, source, existing_only=False):
@@ -161,7 +171,8 @@ def _configured_slots(store, *, include_recent=False):
                 if enabled:keys.append(key)
             return keys
         except (ValueError,TypeError,KeyError,AttributeError):
-            configuration_complete=False;return []
+            if not existing_only:configuration_complete=False
+            return []
 
     for profile in profiles:register(profile['config'],profile['id'])
     for job in jobs:job_slots[job['id']]=register(job['request'],None)
@@ -188,7 +199,7 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
             for key in keys:slots[key]['uncertain']=True
             continue
         processes,complete=observed
-        bindings=invocation_bindings(store,job)
+        bindings=invocation_bindings(store,job,processes)
         for key in keys:
             if not complete:slots[key]['uncertain']=True
         for process in processes:

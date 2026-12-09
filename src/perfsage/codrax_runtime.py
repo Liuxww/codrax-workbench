@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 import hashlib
+from pathlib import Path
 import time
 from collections import deque
 from threading import Lock
@@ -100,12 +101,15 @@ def running(directory, endpoint, pid):
     if not isinstance(pid,int) or isinstance(pid,bool) or pid<=0:
         yield
         return
-    target=directory/'codrax-runtime.json';temporary=directory/'codrax-runtime.tmp'
+    monitor_directory=os.environ.get('PERFSAGE_CODRAX_INVOCATIONS_DIR')
+    target=(Path(monitor_directory)/f'{pid}.json' if monitor_directory else directory/'codrax-runtime.json')
+    temporary=target.with_suffix('.tmp')
     written=False
     try:
         try:
             import psutil
             identity=format(psutil.Process(pid).create_time(),'.6f')
+            if monitor_directory:target.parent.mkdir(parents=True,exist_ok=True)
             temporary.write_text(json.dumps(dict(schema=1,endpoint_id=endpoint['id'],pid=pid,start_identity=identity)),encoding='utf-8')
             os.replace(str(temporary),str(target));written=True
         except (ImportError,OSError,KeyError):pass

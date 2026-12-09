@@ -681,6 +681,9 @@ def main():
     gate=json.loads(sys.stdin.readline())
     if gate.get('gate')!=token:raise SystemExit('invalid worker launch gate')
     store=Store(workspace)
+    from .job_progress import progress_directory
+    attempt=int(number)
+    os.environ['PERFSAGE_CODRAX_INVOCATIONS_DIR']=str(progress_directory(store.root,job_id,attempt)/'codrax')
     with store.db() as db:
         job=db.execute('SELECT projection FROM jobs WHERE id=?',(job_id,)).fetchone()
     projection=json.loads(job['projection'] or '{}') if job else {}
@@ -694,7 +697,7 @@ def main():
         from .compute_pool import ComputeClient
         address,capacity=gate['compute_pool']
         options['compute_admission']=ComputeClient(address,token,capacity)
-    execute_job(store,job_id,int(number),summary_model=gate.get('summary_model'),**options)
+    execute_job(store,job_id,attempt,summary_model=gate.get('summary_model'),**options)
 
 
 if __name__=='__main__':main()

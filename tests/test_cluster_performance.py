@@ -43,3 +43,7 @@ def test_console_efficiency_counts_final_attempt_once_and_includes_retry_time(tm
     result=snapshot(store,now=1000)
     assert result['completed']==1 and result['failed']==1 and result['jobs_per_hour']==1
     assert result['average_execution_seconds']==80 and result['trace_per_hour'] is None
+    assert result['last_completed_execution'] is None
+    quiet=snapshot(store,now=5000)
+    assert quiet['jobs_per_hour']==0 and quiet['average_execution_seconds'] is None
+    assert quiet['last_completed_execution']=={'finished_at':960,'execution_seconds':80}
