@@ -204,6 +204,46 @@ def test_one_model_correction_repairs_negated_scope_without_rule_rewriting(monke
 
 
 @pytest.mark.parametrize('stream', [False, True])
+def test_report_lists_regressed_operations_from_published_counts(service, monkeypatch, stream):
+    import hashlib
+    from test_report_followups import publish
+
+    app, browser, headers, project = client(service)
+    job, report = publish(app.state.store, project, 'b', '<h2>操作丢帧数量对比</h2>')
+    def row(name, baseline, target, **extra):
+        return dict(app_name='测试应用', test_scene_name='测试用例', atom_scene_operation=name,
+                    baseline_count=baseline, target_count=target, frame_count_delta=target-baseline, **extra)
+    comparison = dict(status='available', count_comparison_available=True, rows=[
+        row('下拉刷新', 1, 4), row('返回首页', 7, 2),
+        row('打开详情', 5, 19, operation_statistics=dict(comparison_coverage=dict(
+            common_executions=3, comparable_frame_count_delta=10, excluded_test_execution_frames=4))),
+    ])
+    path = report.with_name('analysis.json')
+    path.write_text(json.dumps(dict(report_layout=dict(has_baseline=True),
+        overview=dict(operation_comparison=comparison))), encoding='utf-8')
+    with app.state.store.db(write=True) as db:
+        db.execute('INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',
+                   ('saved-counts',job,project['id'],'analysis.json',str(path),'application/json','report',
+                    hashlib.sha256(path.read_bytes()).hexdigest()))
+    message = '主要劣化的操作有哪些'
+    async def classify(*args):
+        return Decision('report', message, job)
+    def forbidden(*args, **kwargs):
+        pytest.fail('saved comparison counts should answer this question directly')
+    monkeypatch.setattr(chat_intent, 'classify', classify)
+    monkeypatch.setattr('perfsage.workbench.agent_chat.reply', forbidden)
+    response = browser.post('/api/workbench/v1/chat?stream='+str(stream).lower(), headers=headers,
+                            json=dict(message=message, selected_job_id=job))
+    assert response.status_code == 200, response.text
+    result = json.loads(response.text.splitlines()[-1])['result'] if stream else response.json()
+    answer = result['plan']['reply']
+    assert result['plan']['report_job_id'] == job
+    assert answer.index('打开详情') < answer.index('下拉刷新')
+    assert all(text in answer for text in ('基线 5 帧', '目标 19 帧', '+14 帧', '可比执行 +10 帧', '+3 帧'))
+    assert '返回首页' not in answer
+
+
+@pytest.mark.parametrize('stream', [False, True])
 def test_report_intent_cannot_be_overridden_by_trace_keywords(service, monkeypatch, stream):
     from test_report_followups import publish
     app, browser, headers, project = client(service)

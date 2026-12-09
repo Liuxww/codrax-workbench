@@ -674,6 +674,18 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             raise WorkbenchError('skill_scope_required',message='请选定已有报告，并说明需要按 Skill 调查的问题。')
         target='inquiry' if decision and decision.intent in ('report','performance','saved_trace','select_frame','verify_mechanism','mcp') else 'platform'
         if target=='inquiry':
+            if decision.intent=='report' and decision.target_job_id and not report_pair and skill is None:
+                from .report_operation_answers import asks_for_regressed_operations, published_regressed_operations
+                if asks_for_regressed_operations(decision.focus):
+                    _,job=resource(request,'jobs',decision.target_job_id,'report.read')
+                    reply=await run_in_threadpool(published_regressed_operations,store,job)
+                    if reply is not None:
+                        result=dict(source='builtin',plan=dict(action='chat',reply=reply,report_job_id=job['id']),execution='review')
+                        if not stream:
+                            return result
+                        async def operation_answer_events():
+                            yield json.dumps(dict(type='result',result=result),ensure_ascii=False)+'\n'
+                        return StreamingResponse(operation_answer_events(),media_type='application/x-ndjson')
             request.state.agent_value=dict(value,message=message,history=history,mode='inquiry')
             request.state.codrax_attachment_ids=attachments
             if decision.intent=='report':
