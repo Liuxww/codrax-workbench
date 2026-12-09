@@ -15,6 +15,41 @@ from test_workbench_app import service
 from test_agent_chat import fake_model, inline_graph_for_unit_tests, MODEL
 
 
+def test_main_problem_reads_saved_overview_after_large_frame_payload(reports,monkeypatch):
+    app,_,_,project,_,_,_=reports
+    layout=dict(root_cause='布局高负载',affected_frames=71,evidence_summary='UI Running 23.34 ms')
+    frame=dict(items=[dict(detail='x'*11000) for _ in range(394)])
+    payload=json.dumps(dict(frame=frame,overview=dict(core_issues=[layout])),ensure_ascii=False,sort_keys=True)
+    assert payload.index('"overview"')>4*1024*1024
+    body='<article class="metric-card">可展示 UI 目标帧 394</article><script>const REPORT_DATA = '+payload+';</script>'
+    job,path=publish(app.state.store,project,'d',body)
+    backfill(app.state.store,job)
+    question='这个任务的主要性能问题是什么'
+    query=ReportQuerySession(app.state.store,lambda *args:None,job)
+    try:
+        main=query.read(job,question)['excerpts'][0]
+        assert '布局高负载' in main['text'] and '71' in main['text'] and '23.34 ms' in main['text']
+        assert query.bytes_read==0
+    finally:query.close()
+
+    import perfsage.workbench.report_index as index
+    sealed=index.query_published
+    def legacy(*args):
+        result=sealed(*args)
+        result['overview_index_legacy']=True
+        result['excerpts']=[row for row in result['excerpts'] if ':-' not in row['excerpt_id']]
+        return result
+    monkeypatch.setattr(index,'query_published',legacy)
+    query=ReportQuerySession(app.state.store,lambda *args:None,job)
+    try:
+        recovered=query.read(job,question)['excerpts'][0]
+        assert recovered['text']==main['text']
+        assert query.read(job,question,recovered['excerpt_id'])['excerpts']==[recovered]
+        assert query.bytes_read==path.stat().st_size
+        assert path.read_text(encoding='utf-8')==body
+    finally:query.close()
+
+
 def test_legacy_main_application_projection_reads_only_bounded_saved_overview(reports,monkeypatch):
     import perfsage.workbench.report_index as index
     app,_,_,project,_,_,_=reports

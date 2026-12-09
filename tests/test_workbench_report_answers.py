@@ -74,6 +74,19 @@ def test_summary_reads_dynamic_overview_without_executing_scripts():
     assert 'root_cause' not in joined  # User-readable facts, not internal JSON.
 
 
+def test_summary_preserves_platforms_in_shared_report():
+    import json
+    parser=ReportExcerpts('主要性能问题是什么')
+    for platform,cause in [('harmony','鸿蒙绘制'),('guest','客体布局')]:
+        payload=json.dumps(dict(overview=dict(core_issues=[dict(root_cause=cause,affected_frames=12)])))
+        html=(f'<template data-platform-report="{platform}"><template><p>概要</p></template>'
+              f'<script type="application/json" data-platform-payload>{payload}</script></template>')
+        for start in range(0,len(html),7):parser.feed(html[start:start+7])
+    rows=parser.excerpts()
+    assert '鸿蒙绘制' in rows[0]['text'] and rows[0]['text'].endswith('报告平台：鸿蒙')
+    assert '客体布局' in rows[1]['text'] and rows[1]['text'].endswith('报告平台：卓易通')
+
+
 def test_report_questions_use_citations_and_never_dispatch_mutations():
     config={'llm':{'enabled':True,'endpoints':[{'id':'test','url':'https://example.invalid/chat','model':'test','api_key':''}]}}
     context={'report':{'status':'ready','excerpts':[{'reference':1,'text':'measure高负载，Running 138.04ms。'}]}}
@@ -153,13 +166,14 @@ def test_report_file_integrity_and_archive_state(tmp_path):
     @contextmanager
     def db():yield DB()
     store=SimpleNamespace(db=db,root=tmp_path)
-    from unittest.mock import patch
-    with patch('perfsage.workbench.artifacts._controlled',return_value=path):
-        assert report_context(store,{'id':'j','project_id':'p','status':'completed'},'measure')['status']=='ready'
-        path.write_text('changed',encoding='utf-8')
-        with pytest.raises(WorkbenchError):report_context(store,{'id':'j','project_id':'p','status':'completed'},'measure')
+    def read():
+        return report_context(store,{'id':'j','project_id':'p','status':'completed'},'measure',
+                              resolve_path=lambda _:path)
+    assert read()['status']=='ready'
+    path.write_text('changed',encoding='utf-8')
+    with pytest.raises(WorkbenchError):
+        read()
     row['state']='archived'
-    assert report_context(store,{'id':'j','status':'completed'},'measure')['status']=='archived'
+    assert read()['status']=='archived'
     row['state']='published';path.unlink()
-    with patch('perfsage.workbench.artifacts._controlled',return_value=path):
-        assert report_context(store,{'id':'j','project_id':'p','status':'completed'},'measure')['status']=='missing'
+    assert read()['status']=='missing'

@@ -6,7 +6,7 @@ import threading
 
 from .agent_queries import MAX_REPORT_BYTES
 from .contracts import WorkbenchError
-from .report_answers import ReportExcerpts, report_context, report_followup_query
+from .report_answers import ReportExcerpts, is_summary_question, report_context, report_followup_query
 
 
 def tokens(text):
@@ -105,6 +105,31 @@ class ReportQuerySession:
         if indexed is not None:
             state=self.reports.setdefault(job_id,dict(identity=identity))
             state['truncated']=indexed.get('truncated',False)
+            legacy=indexed.pop('overview_index_legacy',False)
+            saved_reference=excerpt_id and int(excerpt_id.split(':')[1])<0 and not indexed['excerpts']
+            if legacy and not filters and (saved_reference or (
+                    not excerpt_id and is_summary_question(query)
+                    and not any(row['excerpt_id'].split(':')[1].startswith('-') for row in indexed['excerpts']))):
+                if 'legacy_overview' not in state and stat.st_size<=MAX_REPORT_BYTES-self.bytes_read:
+                    self._charge_result(stat.st_size)
+                    overview=[]
+                    def collect(ordinal,text,anchor):
+                        if ordinal<0:
+                            overview.append(dict(text=text,anchor=anchor,
+                                excerpt_id=artifact['sha256']+':'+str(ordinal)))
+                    report_context(self.store,dict(job),query,max_read_bytes=stat.st_size,collector=collect,
+                                   artifact_row=artifact,check=self._check,resolve_path=resolve_path)
+                    after=path.stat()
+                    if (after.st_size,after.st_mtime_ns,after.st_ctime_ns)!=(stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns):
+                        raise WorkbenchError('artifact_changed',409)
+                    state['legacy_overview']=overview
+                if 'legacy_overview' in state:
+                    overview=state['legacy_overview']
+                    rows=([row for row in overview if row['excerpt_id']==excerpt_id] if saved_reference
+                          else overview[:12]+indexed['excerpts'])
+                    indexed['excerpts']=[dict(row,reference=i) for i,row in enumerate(rows[:24],1)]
+                else:
+                    indexed['message']='旧报告索引缺少任务总览，报告超过本轮读取预算，可离线补建报告索引以查询总结。'
             cores=[row for row in indexed.get('excerpts',[]) if row['text'].startswith('概览核心问题：')]
             for row in cores:
                 row['text']=row['text'].replace('；应用：','；主要应用：',1)
@@ -160,7 +185,7 @@ class ReportQuerySession:
         if match:
             rows=self.db.execute('SELECT ordinal,text,anchor FROM excerpts WHERE excerpts MATCH ? AND job=? ORDER BY bm25(excerpts),rowid LIMIT 24',(match,job_id)).fetchall()
         overview=self.db.execute('SELECT ordinal,text,anchor FROM excerpts WHERE job=? AND ordinal<0 ORDER BY ordinal DESC LIMIT 12',(job_id,)).fetchall()
-        if any(word in query for word in ('核心','主要','总结','概览','总览','性能问题')):rows=overview+rows
+        if is_summary_question(query):rows=overview+rows
         elif not rows:rows=overview
         if excerpt_id:
             rows=self.db.execute('SELECT ordinal,text,anchor FROM excerpts WHERE job=? AND ordinal=?',(job_id,int(excerpt_id.split(':')[1]))).fetchall()

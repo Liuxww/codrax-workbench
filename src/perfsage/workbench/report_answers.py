@@ -5,6 +5,7 @@ import json
 import re
 from decimal import Decimal, ROUND_HALF_UP
 from html.parser import HTMLParser
+from itertools import zip_longest
 from .contracts import WorkbenchError
 
 
@@ -63,6 +64,45 @@ def report_followup_query(message,history=()):
     return previous[-1024:]+'\n'+message if previous else message
 
 
+def is_summary_question(question):
+    return any(word in question for word in ('核心','主要','总结','概览','总览','性能问题'))
+
+
+def _overview_stream(emit):
+    import ijson
+    from ijson.common import ObjectBuilder
+
+    fields = {'application_checks', 'version_comparison', 'core_issues', 'issue_list',
+              'root_cause_distribution', 'application_distribution'}
+
+    @ijson.coroutine
+    def collect():
+        overview = {}
+        field = ''
+        builder = None
+        remaining = 0
+        while True:
+            path, event, value = yield
+            if path == 'overview' and event == 'end_map':
+                emit(overview)
+            if event == 'map_key' and path == 'overview':
+                field, builder = ('overview.' + value, ObjectBuilder()) if value in fields else ('', None)
+                remaining = 4 * 1024 * 1024
+                continue
+            if builder is None or not (path == field or path.startswith(field + '.')):
+                continue
+            remaining -= 64 + (len(value) if isinstance(value, str) else 0)
+            if remaining < 0:
+                builder = None
+                continue
+            builder.event(event, float(value) if event == 'number' and type(value) is not int else value)
+            if path == field and event not in ('start_map', 'start_array', 'map_key'):
+                overview[field.removeprefix('overview.')] = builder.value
+                builder = None
+
+    return ijson.parse_coro(collect())
+
+
 def overview_excerpts(script, *, explain_ratios=False):
     """Read the renderer's JSON overview without executing JavaScript or loading frame graphs."""
     prefix=re.match(r'\s*const\s+REPORT_DATA\s*=\s*\{',script)
@@ -92,6 +132,10 @@ def overview_excerpts(script, *, explain_ratios=False):
         elif char in '}]':depth-=1
         index+=1
     if not isinstance(overview,dict):return []
+    return _format_overview(overview, explain_ratios=explain_ratios)
+
+
+def _format_overview(overview, *, explain_ratios=False):
     texts=[];comparison=overview.get('version_comparison') or {}
     for check in overview.get('application_checks',[]):
         if isinstance(check,dict) and isinstance(check.get('message'),str):
@@ -150,7 +194,8 @@ class ReportExcerpts(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.collector=collector;self.heading_anchor='';self.block_anchor=''
         self.skip=0;self.block=None;self.parts=[];self.length=0;self.heading='';self.serial=0;self.candidates=[];self.metric_depth=0
-        self.in_script=False;self.script_parts=[];self.script_size=0;self.overview=[];self.summary=any(word in question for word in ('核心','主要','总结','概览','总览','性能问题'))
+        self.script_prefix=None;self.overview_parser=None;self.platform=None;self.platform_payload=False
+        self.overview=[];self.summary=is_summary_question(question)
         self.terms=set(re.findall(r'[a-zA-Z0-9_#]{2,}',question.lower()))
         for word in re.findall(r'[\u4e00-\u9fff]+',question):
             self.terms.update(word[i:i+2] for i in range(len(word)-1) if word[i:i+2] not in {'为什么','为什','什么','这个','报告','分析','结果','问题','原因'})
@@ -174,7 +219,11 @@ class ReportExcerpts(HTMLParser):
     def handle_starttag(self,tag,attrs):
         anchor=dict(attrs).get('id','')
         if tag in ('h1','h2','h3','h4'):self.heading_anchor=anchor
-        if tag=='script':self.in_script=True;self.script_parts=[];self.script_size=0
+        if tag=='template' and 'data-platform-report' in dict(attrs):
+            self.platform=dict(attrs)['data-platform-report']
+        if tag=='script':
+            self.platform_payload='data-platform-payload' in dict(attrs)
+            self.script_prefix='const REPORT_DATA =' if self.platform_payload else ''
         if tag in self.SKIP:self.skip+=1
         if self.skip:return
         if self.metric_depth:
@@ -188,8 +237,8 @@ class ReportExcerpts(HTMLParser):
 
     def handle_endtag(self,tag):
         if tag=='script':
-            if not self.overview:self.overview=overview_excerpts(''.join(self.script_parts))
-            self.in_script=False;self.script_parts=[];self.script_size=0
+            self.script_prefix=None;self.overview_parser=None
+            if self.platform_payload:self.platform=None
         if tag in self.SKIP:self.skip=max(0,self.skip-1);return
         if not self.skip and self.metric_depth:
             if tag=='article':
@@ -199,8 +248,20 @@ class ReportExcerpts(HTMLParser):
         if not self.skip and tag==self.block:self.flush()
 
     def handle_data(self,data):
-        if self.in_script and not self.overview and self.script_size<4*1024*1024:
-            fragment=data[:4*1024*1024-self.script_size];self.script_parts.append(fragment);self.script_size+=len(fragment)
+        if self.script_prefix is not None:
+            data=self.script_prefix+data
+            self.script_prefix=None
+            prefix=re.match(r'\s*const\s+REPORT_DATA\s*=\s*(?=\{)',data)
+            if prefix:
+                self.overview_parser=_overview_stream(self._add_overview)
+                data=data[prefix.end():]
+            elif len(data)<64 and ('const REPORT_DATA ='.startswith(data.lstrip()) or
+                                    re.fullmatch(r'\s*const\s+REPORT_DATA\s*=\s*',data)):
+                self.script_prefix=data
+        if self.overview_parser is not None:
+            import ijson
+            try:self.overview_parser.send(data.encode('utf-8'))
+            except ijson.JSONError:self.overview_parser=None
         if not self.skip and self.block and self.length<1200:
             fragment=data[:1200-self.length];self.parts.append(fragment);self.length+=len(fragment)
 
@@ -218,6 +279,16 @@ class ReportExcerpts(HTMLParser):
         item=(score,-self.serial,content)
         if len(self.candidates)<24:heapq.heappush(self.candidates,item)
         elif item>self.candidates[0]:heapq.heapreplace(self.candidates,item)
+
+    def _add_overview(self, overview):
+        rows=_format_overview(overview)
+        platform={'harmony':'鸿蒙','guest':'卓易通'}.get(self.platform)
+        if platform:
+            rows=[row+'；报告平台：'+platform for row in rows]
+            self.overview=[row for pair in zip_longest(self.overview,rows) for row in pair if row is not None]
+        else:
+            self.overview=rows
+        self.overview_parser=None
 
     def excerpts(self):
         self.close()

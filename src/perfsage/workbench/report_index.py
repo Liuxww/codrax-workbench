@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from .contracts import WorkbenchError
-from .report_answers import ReportExcerpts
+from .report_answers import ReportExcerpts, is_summary_question
 
 NAME = 'report-query.sqlite3'
 SCHEMA = 'codrax-report-query/1'
@@ -149,6 +149,7 @@ def build(paths, hashes, *, check=lambda: None,destination=None):
         db.execute('INSERT INTO metadata VALUES(?,?)',('frame_card_identity',FRAME_CARD_IDENTITY))
         db.execute('INSERT INTO metadata VALUES(?,?)',('cause_selection',causes.CAPABILITY))
         db.execute('INSERT INTO metadata VALUES(?,?)',('cause_bindings',causes.BINDING_CAPABILITY))
+        db.execute('INSERT INTO metadata VALUES(?,?)',('streamed_overview','1'))
         db.commit(); db.close(); db = None
         if seal(paths) != before: raise WorkbenchError('artifact_changed', 409)
         check(); os.replace(temporary, target)
@@ -376,7 +377,7 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
             found=db.execute('SELECT '+columns+' FROM search JOIN entries e ON e.ordinal=search.rowid '
                 'WHERE search MATCH ? ORDER BY rank LIMIT 25',(match,)).fetchall() if match else []
             overview=db.execute('SELECT '+columns+' FROM entries e WHERE ordinal<0 ORDER BY ordinal DESC LIMIT 12').fetchall()
-            if any(word in question for word in ('核心','主要','总结','概览','总览','性能问题')):found=overview+found
+            if is_summary_question(question):found=overview+found
             elif not found:found=overview
         else:
             found=db.execute('SELECT '+columns+' FROM entries e WHERE '+' AND '.join(clauses)+' ORDER BY e.ordinal LIMIT 25',arguments).fetchall()
@@ -457,6 +458,7 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
                  if row['name'] in paths]
     if current!=rows or seal(paths)!=identities:raise WorkbenchError('artifact_changed',409)
     return dict(status='ready',job_id=job['id'],sha256=report['sha256'],excerpts=excerpts,question=question[-2048:],
+        **({'overview_index_legacy':True} if metadata.get('streamed_overview')!='1' else {}),
         **({'observations':observations} if include_observations else {}),
         **({'replay_selection':replay_selection} if replay_selection is not None else {}),
         **({'frame_selection':cause_selection} if cause_selection else {}),
