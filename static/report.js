@@ -1070,7 +1070,7 @@ function durationRange(bounds){
     return low===high ? low : low+"–"+high;
   }
 
-function versionPanel(kind,data,title,showAnalysisFields){
+function versionPanel(kind,data,title,showAnalysisFields,operationTraces=[]){
     const supplemental=frameInformation(data?.frame_information);
     const baselineStatus = kind === "baseline" ? (data?.frame_status || "") : "";
     let statusBadge = "";
@@ -1086,7 +1086,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
       <div class="version-panel-header">
         <div class="version-title-wrap"><strong>${esc(title)}</strong>${statusBadge}</div>
         <div class="version-panel-trace-action">
-          ${traceOpenButton(data)}
+          ${operationTraces.length?baselineTraceButtons(data,operationTraces):traceOpenButton(data)}
         </div>
       </div>
       <div class="version-panel-content">
@@ -1112,11 +1112,12 @@ function versionPanel(kind,data,title,showAnalysisFields){
       </div>
       </article>`;
   }
-  function unmatchedPanel(match){
+  function unmatchedPanel(match,operationTraces=[]){
     return `<article class="version-panel baseline">
       <div class="version-panel-header">
         <strong>基线版本</strong>
         <span>未匹配</span>
+        ${operationTraces.length?`<div class="version-panel-trace-action">${baselineTraceButtons(null,operationTraces)}</div>`:''}
       </div>
       <div class="unmatched-box">
         <div class="unmatched-icon">!</div>
@@ -1353,6 +1354,14 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
 
+  function baselineTraceButtons(frameData,traces){
+    const urls=[...new Set([frameData?.trace_url,...traces.map(trace=>trace.trace_url)].filter(Boolean))];
+    if(!urls.length)return frameData?traceOpenButton(frameData):'';
+    // The online report sandbox permits navigating itself but blocks popups.
+    const target=globalThis.location?.pathname?.endsWith('/online')?'_self':'_blank';
+    return urls.map((url,index)=>`<a class="trace-open-btn" href="${esc(url)}" target="${target}" rel="noopener noreferrer">打开 Trace${urls.length>1?' '+(index+1):''}</a>`).join(' ');
+  }
+
   function traceOpenButton(frameData){
     const traceUrl = frameData?.trace_url || "";
     if(!traceUrl) return '<button type="button" class="trace-open-btn" disabled title="未提供该帧原始 Trace 链接">打开 Trace（未提供）</button>';
@@ -1371,7 +1380,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
 
   function bindTraceOpenButtons(scope=document){
-    scope.querySelectorAll(".trace-open-btn").forEach(btn=>{
+    scope.querySelectorAll("button.trace-open-btn").forEach(btn=>{
       if(btn.dataset.bound==="1") return;
       btn.dataset.bound="1";
       btn.addEventListener("click",()=>{
@@ -1446,7 +1455,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
   function candidateTabs(item,index,options){
     const selected=candidateIndex(item),option=options[selected];
-    const panel=versionPanel("baseline",option.detail.baseline,option.title,false);
+    const panel=versionPanel("baseline",option.detail.baseline,option.title,false,item.baseline_traces);
     if(options.length===1)return panel;
     return `<div class="baseline-candidate-pane">
       <div class="baseline-candidate-panel">${panel}</div>
@@ -1459,7 +1468,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     </div>`;
   }
   function frameCard(i,idx,index,side){
-    const singleDataset=Boolean(i?.baseline_match?.not_applicable);
+    const singleDataset=Boolean(i?.baseline_match?.not_applicable&&!i.baseline_traces?.some(trace=>trace.trace_url));
     const matched=Boolean(i?.baseline_match?.matched||i?.baseline_match?.reference_only);
     const score=i?.baseline_match?.score;
 
@@ -1485,13 +1494,14 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const baselinePanel=singleDataset?"" :options.length
       ? candidateTabs(i,index,options)
       : groupPanel
-      ? versionPanel("baseline",groupPanel,"基线版本",false)
+      ? versionPanel("baseline",groupPanel,"基线版本",false,i.baseline_traces)
       : candidatePanel
       ? `<section class="version-panel"><h3>${candidates.length>1?'基线候选帧组':'基线匹配帧'}</h3>
+          ${i.baseline_traces?.length?baselineTraceButtons(null,i.baseline_traces):''}
           <ul>${candidates.map(candidate=>`<li>帧 ID ${esc(candidate.frame_id)} · ${({normal:'正常',jank:'丢帧'})[candidate.status]||'状态待核实'}</li>`).join('')}</ul></section>`
       : matched && i.baseline
-      ? versionPanel("baseline",i.baseline,"基线版本",false)
-      : unmatchedPanel(i.baseline_match);
+      ? versionPanel("baseline",i.baseline,"基线版本",false,i.baseline_traces)
+      : unmatchedPanel(i.baseline_match,i.baseline_traces);
 
     return `<article class="frame-card">
       <div class="frame-header">
@@ -1586,7 +1596,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const option=baselineOptions(item,codraxBaseline(item,frSide?.value||'target'))[position];
       const detail=option.detail;
       const panel=card.querySelector('.baseline-candidate-panel');
-      panel.innerHTML=versionPanel("baseline",detail.baseline,option.title,false);
+      panel.innerHTML=versionPanel("baseline",detail.baseline,option.title,false,item.baseline_traces);
       bindTraceOpenButtons(panel);
       for(const button of tab.parentElement.querySelectorAll('button')){
         button.setAttribute('aria-pressed',String(button===tab));

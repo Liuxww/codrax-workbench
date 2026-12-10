@@ -46,10 +46,11 @@ class PlatformFindings:
 
 class SavedFrameCards(JsonRows):
     """The existing renderer's read-only row protocol, backed by final output."""
-    def __init__(self,reader,projection=None,*,positions):
+    def __init__(self,reader,projection=None,*,positions,baseline_links=None):
         self.reader=reader
         self.projection=projection
         self.positions=positions
+        self.baseline_links=baseline_links
         self._summary=None
     def __len__(self):return len(self.positions)
     def __iter__(self):
@@ -57,7 +58,10 @@ class SavedFrameCards(JsonRows):
     def __getitem__(self,index):
         if isinstance(index,slice):return [self[i] for i in range(*index.indices(len(self)))]
         row=self.reader.finding_at(self.positions[index])
-        return self._project(dict(row['frame_card'],frame_count=row.get('count',1)))
+        card=dict(row['frame_card'],frame_count=row.get('count',1))
+        if self.baseline_links:
+            card=self.baseline_links.project(card,row)
+        return self._project(card)
     def _project(self,card):
         from .report_conclusions import project_saved_conclusions
         card=project_saved_conclusions(card)
@@ -303,6 +307,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         comparison=by_operation.get((row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
                         if comparison:row['startup_state_comparison']=comparison
                 return data
+            from .baseline_trace_links import save_source_operations
+            save_source_operations(sources,manifest)
             data=assemble(by_id,summaries,counts,applications)
             platform_reports={}
             for platform in ('harmony','guest'):
@@ -334,6 +340,8 @@ class FrameReportScan:
         self.platforms={platform:FrameReportScan({**result,**scoped,'platform_reports':{}})
             for platform,scoped in (result.get('platform_reports') or {}).items()}
         self.evidence_details=PreanalysisDetails(result['overview'])
+        from .baseline_trace_links import BaselineTraceLinks
+        self.baseline_links=BaselineTraceLinks(result)
         self.positions={'target':[],'baseline':[]}
         self.baseline_summaries={}
         from .summary_frame_review import candidate_frame_key, review_index
@@ -366,6 +374,8 @@ class FrameReportScan:
             return
         self.evidence_details.add(row)
         side=row.get('side')
+        if side=='baseline':
+            self.baseline_links.add(self.baseline_links.key(row),row.get('source_id'))
         # Pair references may have count=1 for an already detected baseline
         # jank. Only the detected inventory belongs in the baseline list.
         card=row.get('frame_card')
@@ -426,12 +436,19 @@ class FrameReportScan:
         return details
 
 
-def render_chunks(path,transform=None,projection=None,*,gap_collection_status=None,frame_scan=None):
+def render_chunks(path,transform=None,projection=None,*,gap_collection_status=None,frame_scan=None,run_dir=None):
     from .result_store import ResultReader
     reader=ResultReader(path)
     meta=reader.read(('report_layout','overview','frame_page_overview','baseline_frame_cards_available',
                       'status','sources','platform_reports'))
     if frame_scan is None:
+        sources=meta.get('sources') or []
+        if meta['report_layout'].get('has_baseline') and not any('report_operations' in s for s in sources):
+            manifest=(run_dir or reader.path.parent)/'import.json'
+            if manifest.is_file():
+                from .baseline_trace_links import save_source_operations
+                from .run_store import read_json
+                save_source_operations(sources,read_json(manifest))
         frame_scan=FrameReportScan(meta)
         for index,row in enumerate(reader.iter_findings()):
             frame_scan.add(index,row)
@@ -449,7 +466,7 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
 def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_status,platform_view):
     from .report import _render_projected
     positions=frame_scan.positions
-    frames=SavedFrameCards(reader,projection,positions=positions['target'])
+    frames=SavedFrameCards(reader,projection,positions=positions['target'],baseline_links=frame_scan.baseline_links)
     data=dict(report_layout=meta['report_layout'],overview=meta['overview'],
         frame=dict(overview=meta['frame_page_overview'],items=[]))
     if data['report_layout'].get('has_baseline') and meta.get('baseline_frame_cards_available'):

@@ -40,6 +40,11 @@ def project_report(path,*,frame_rows=None,verified_source_sha256=None):
         summary={key:value for key,value in row.items() if key!='native_optimization_proposals'}
         summaries.append(project_io_files(dict(summary,result=small,scope=display['display_scopes'][position]),row))
     result['findings']=summaries
+    from .baseline_trace_links import BaselineTraceLinks
+    baseline_links=BaselineTraceLinks(result)
+    for row in summaries:
+        if row.get('side')=='baseline':
+            baseline_links.add(baseline_links.key(row),row.get('source_id'))
     positions={row['observation_id']:position for position,row in enumerate(summaries)}
     from .paired_frame_report import baseline_jank_index,saved_baseline_jank
     baseline_janks=baseline_jank_index(summaries)
@@ -101,7 +106,7 @@ def project_report(path,*,frame_rows=None,verified_source_sha256=None):
                         cached=name_cache.setdefault(path,{})
                         for tid,_ in refs:cached.setdefault(tid,display_thread_name(None,tid))
                 resolve_frame_trace_names([item],by_id,result.get('sources') or [],name_cache=name_cache,allow_recovery=False)
-                frames.append_row(item)
+                frames.append_row(baseline_links.project(item,by_id[item['frame_key']]))
             return frames
         data=adapt(result,frame_projector=project)
         yield data,result

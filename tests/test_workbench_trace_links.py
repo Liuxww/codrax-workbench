@@ -197,7 +197,8 @@ def test_online_and_download_html_share_the_link_projection(service,monkeypatch)
     monkeypatch.setattr(frame_explanation_assets,'prepare',lambda source,**kwargs:None)
     observed=[]
     def render(source,*,projection,**kwargs):
-        data=projection(dict(trace_url='https://files.example/excel.sys?a=1&b=2',local_trace='F:/private/file.sys'))
+        data=projection(dict(trace_url='https://files.example/excel.sys?a=1&b=2',local_trace='F:/private/file.sys',
+                             baseline_traces=[dict(trace_url='https://files.example/'+name) for name in ('one','two')]))
         observed.append(data)
         yield '<html>'+data['trace_url']+'</html>'
     monkeypatch.setattr(report,'render_saved_chunks',render)
@@ -213,7 +214,9 @@ def test_online_and_download_html_share_the_link_projection(service,monkeypatch)
     assert 'attachment' in download.headers['content-disposition']
     assert 'sandbox allow-scripts' in online.headers['content-security-policy']
     assert all(row['local_trace']=='' for row in observed)
-    assert len(observed)==2 # Once at publication, once for online reading.
+    assert len(observed)==1  # The online response reuses the sealed projection.
+    assert [item['trace_url'] for item in observed[0]['baseline_traces']]==[
+        PREFIX+'https://files.example/'+name for name in ('one','two')]
     from pathlib import Path
     assert Path(result['artifacts']['report.html']).read_text(encoding='utf-8')==download.text
     from perfsage.workbench import trace_links,report_index

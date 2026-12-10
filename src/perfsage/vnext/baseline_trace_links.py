@@ -1,0 +1,83 @@
+"""Trace navigation from saved operation membership, independent of frame matching."""
+from collections import defaultdict
+
+from .case_identity import from_source
+from .legacy_report_adapter import _trace_url
+from .local_tools import _index_scope_records
+from .summary_trace_intervals import _source_bounds
+
+
+def save_source_operations(sources, manifest):
+    """Persist compact catalogue membership even for captures with no frame findings."""
+    descriptors = {s['source_id']: s for s in manifest.get('sources', ())}
+    baseline = {sid: s for sid, s in descriptors.items() if s.get('side') == 'baseline'}
+    if not baseline:
+        return
+    identities = {}
+    for sid, source in baseline.items():
+        identity = from_source(source)
+        if not identity and source.get('test_case_name') and source.get('test_case_execution_id'):
+            identity = dict(test_case_name=source['test_case_name'],
+                            test_case_execution_id=str(source['test_case_execution_id']))
+        identities[sid] = identity
+    scopes, _ = _index_scope_records(baseline, manifest.get('local_scopes', ()), identities=identities)
+    for source in sources:
+        descriptor = descriptors.get(source['source_id'], {})
+        for field in ('test_case_name', 'test_case_execution_id'):
+            if descriptor.get(field):
+                source.setdefault(field, descriptor[field])
+        names = set()
+        for scope in scopes.get(source['source_id'], ()):
+            if not all(scope.get(k) for k in ('test_case_name','test_case_execution_id','operation_name')):
+                continue
+            if not scope.get('source_id'):
+                # A case-wide catalogue also lists operations in other segmented captures.
+                try:
+                    first, last = _source_bounds(source)
+                except ValueError:
+                    continue
+                clock = source.get('clock_alignment') or {}
+                offset = 0
+                if scope.get('time_domain') == 'unix':
+                    if clock.get('status') != 'aligned':
+                        continue
+                    offset = clock['offset_ns']
+                if scope['end_us'] * 1000 <= first + offset or scope['start_us'] * 1000 >= last + offset:
+                    continue
+            names.add((scope['test_case_name'], str(scope['test_case_execution_id']), scope['operation_name']))
+        if names:
+            source['report_operations'] = sorted(names)
+
+
+class BaselineTraceLinks:
+    def __init__(self, result):
+        self.sources = {s['source_id']: s for s in result.get('sources', ())}
+        self.source_urls = {sid: _trace_url(dict(evidence_refs=[s['path']])) for sid, s in self.sources.items()
+                            if s.get('side') == 'baseline' and s.get('path')}
+        self.urls = defaultdict(dict)
+        for sid, source in self.sources.items():
+            for key in source.get('report_operations', ()):
+                self.add(tuple(key), sid)
+        for operation in (result.get('overview', {}).get('operation_comparison') or {}).get('rows', ()):
+            flow = (operation.get('operation_evidence') or {}).get('execution_flow') or {}
+            for execution in flow.get('executions', ()):
+                for sid in execution.get('observed_windows', {}):
+                    self.add((operation['test_scene_name'], str(execution['execution_id']),
+                              operation['atom_scene_operation']), sid)
+
+    def key(self, row):
+        scope = row.get('scope') or {}
+        source = self.sources.get(row.get('source_id'), {})
+        execution = scope.get('test_case_execution_id') or source.get('test_case_execution_id')
+        return (scope.get('test_case_name') or source.get('test_case_name'), str(execution or ''),
+                scope.get('operation_name'))
+
+    def add(self, key, sid):
+        if all(key) and (url := self.source_urls.get(sid)):
+            self.urls[key][url] = None
+
+    def project(self, card, row):
+        urls = self.urls.get(self.key(row))
+        if urls:
+            return dict(card, baseline_traces=[dict(trace_url=url) for url in urls])
+        return card

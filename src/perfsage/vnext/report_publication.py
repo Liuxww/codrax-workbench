@@ -13,7 +13,7 @@ def render_trace_report(run, result, *, output=None,analysis_path=None,frame_sca
         invalid=result.get('coverage',{}).get('invalid_traces',0)
         save_notice(output,invalid)
         return write_report(output/'report.html',lambda:(annotate_report(chunk,invalid)
-            for chunk in render_chunks(analysis_path,frame_scan=frame_scan)),write_text_chunks)
+            for chunk in render_chunks(analysis_path,frame_scan=frame_scan,run_dir=run)),write_text_chunks)
     from .frame_explanation_assets import prepare
     from ..output_branding import write_report
     from ..trace_validity import annotate_report,save_notice

@@ -252,7 +252,7 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   assert.equal(traceReads,0,'rendering, paging and filtering leave compressed Trace unread');
   const attrs={'aria-controls':'frame-thumbnail-0','aria-expanded':'false'};
   const button={dataset:{frameThumbnail:'0'},getAttribute:key=>attrs[key],setAttribute:(key,value)=>attrs[key]=value};
-  const thumbnailClick={target:{closest:()=>button}};
+  const thumbnailClick={target:{closest:selector=>selector==='[data-frame-thumbnail]'?button:null}};
   await nodes.get('frameList').listeners.click(thumbnailClick);
   assert.equal(traceReads,1);
   assert.equal(attrs['aria-expanded'],'true');

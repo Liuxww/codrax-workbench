@@ -54,6 +54,8 @@ def trace_result(calculation, manifest):
     workflow_findings=(result['findings'].workflow_rows() if isinstance(result['findings'],PreviewRows)
                        else result['findings'])
     result['sources']=source_collection_advice(result['sources'])
+    from .baseline_trace_links import save_source_operations
+    save_source_operations(result['sources'],manifest)
     result['limitations']=native_limitations(result,config,findings=workflow_findings)
     # Pure workflow presentation: build consumes already-computed decisions,
     # groups and coverage. It cannot open facts or produce a new root cause.

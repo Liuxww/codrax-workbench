@@ -362,9 +362,10 @@ def _source_matches(record, source, *, identity=_UNSET_IDENTITY, root=None):
                        Path(source.get('path', '')).name)
 
 
-def _index_scope_records(by_id, records):
+def _index_scope_records(by_id, records, *, identities=None):
     """Narrow source candidates once; retain the shared identity decision/order."""
-    identities={key:from_source(source) for key,source in by_id.items()}
+    if identities is None:
+        identities={key:from_source(source) for key,source in by_id.items()}
     by_case={};by_directory={};by_locator={};roots={}
     ordinal={key:index for index,key in enumerate(by_id)}
     for key,source in by_id.items():

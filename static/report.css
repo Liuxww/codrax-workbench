@@ -1132,6 +1132,9 @@ button,input,select{font:inherit}
 .version-panel-trace-action{
   display:flex;
   justify-content:flex-end;
+  flex-wrap:wrap;
+  gap:4px;
+  flex-shrink:1;
 }
 
 

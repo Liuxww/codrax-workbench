@@ -393,7 +393,9 @@ def artifact_response(store,row,operation,load_id=None):
 
 def _online_projection_identity(request,link_inputs,gap_status):
     kind=request.get('kind','trace')
-    version=2 if kind=='trace' and request.get('frame_platform')=='auto' else 1
+    version=1
+    if kind=='trace':
+        version=4 if request.get('frame_platform')=='auto' else 3
     return request_digest((f'workbench-online-report/{version}',kind,link_inputs,gap_status))
 
 

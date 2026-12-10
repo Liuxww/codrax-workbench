@@ -3,6 +3,8 @@ const source=fs.readFileSync('static/report.js','utf8');
 const context={
   cpuStageContext:()=>'',esc:v=>String(v??'').replaceAll('<','&lt;').replaceAll('>','&gt;'),
   frameDisplayName:i=>i.target.frame_display_name,
+  frameMechanismBadges:()=>'',frameComparisonButton:()=>'',codraxBaseline:()=>null,
+  baselineOptions:()=>[],candidateIndex:()=>0,
   versionPanel:(side,target,label)=>`<div>${label} ${target.frame_duration_ms} ms</div>`,
   targetFrameAnalysis:target=>(target.analysis_results||[]).map(r=>r.root_cause).join(' '),
   ohFrameDiagnosis:()=>'',
@@ -10,7 +12,7 @@ const context={
   PerfSageFrameTraceEvidence:{render:()=>''}
 };
 vm.createContext(context);
-vm.runInContext(source.slice(source.indexOf('  function frameCard('),source.indexOf('  function renderFrames(')),context);
+vm.runInContext(source.slice(source.indexOf('  function frameCard('),source.indexOf('  async function renderFrameThumbnail(')),context);
 for(const matched of [false,true]){
   const item={app_name:'app<1>',target:{frame_display_name:'41',frame_duration_ms:40,
     analysis_results:[{root_cause:'应用帧根因'}]},baseline:{frame_duration_ms:35},
