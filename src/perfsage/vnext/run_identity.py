@@ -33,7 +33,7 @@ def _analysis_fingerprint(manifest,backend):
             baseline_jank_analysis='shared-single-frame-supplements-and-card/1',
             function_load_grouping='ignore-numeric-values/1',
             frame_detail_demand='target-frame-demand/2',
-            operation_binding='comparison-frame-bindings/5-start-contained',
+            operation_binding='comparison-frame-bindings/6-containing-radar-frame',
             baseline_jank_window='counter-marker-to-same-frame-render-end/3',
             aosp_frame_window='counter-marker-render-end-or-on-vsync-previous-end/3',
             report_consumers='overview-frame-startup/1',

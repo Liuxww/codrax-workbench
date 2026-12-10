@@ -62,6 +62,7 @@ def test_unmatched_operation_is_explained_and_does_not_erase_known_case(tmp_path
     expected='clock_anchor_unavailable' if mutation=='clock' else \
              'ambiguous_operation' if mutation=='ambiguous' else 'operation_source_mismatch'
     assert finding['operation_alignment']['reason']==expected
+    assert finding['scope']['operation_binding_reason']==expected
 
 
 @pytest.mark.parametrize('side',['target','baseline'])

@@ -30,6 +30,45 @@ def _saved_operation(tmp_path,result):
 
 
 @pytest.mark.parametrize('platform,windowed',[('aosp',False),('aosp',True),('guest',True)])
+def test_radar_operation_uses_containing_frame_with_main_comm(tmp_path,platform,windowed):
+    frames=[frame(identity,start,.05,('jank_event_sync: jank_frames=9',),name='main')
+            for identity,start in [(41,1.1),(42,1.4)]]
+    result=execute(tmp_path,frames,None,mode='jank_event_sync',windowed=windowed,
+        selected_platform=platform,frame_cards=True,application_name='',
+        missing_render=(41,42),operation_windows=[(1,1_100_000,1_400_000)])
+    findings=sorted(result['analysis']['findings'],key=lambda row:row['start_ns'])
+    bound,outside=[row['scope'] for row in findings]
+    assert (bound['operation_name'],bound['operation_start_us'],bound['operation_end_us'])==(
+        'open',1_100_000,1_400_000)
+    assert bound['frame_window_status']=='unavailable'
+    assert not outside.get('operation_name')
+    assert outside['operation_binding_reason']=='frame_outside_operation_intervals'
+    from perfsage.vnext.frame_card_records import prepare
+    manifest=dict(run_id=result['receipt']['run_id'],config=result['receipt']['configuration'],
+                  sources=result['analysis']['sources'])
+    saved=prepare(result,manifest)['analysis']['findings']
+    assert next(row for row in saved if row['start_ns']==findings[1]['start_ns'])[
+        'scope']['operation_binding_reason']=='frame_outside_operation_intervals'
+    assert not result['analysis'].get('operation_threshold_counts')
+    rows=_saved_operations(tmp_path,result)
+    assert {row['atom_scene_operation']:row['target_count'] for row in rows}=={
+        'open':1,'未提供操作':1}
+
+
+def test_radar_metric_carries_exact_operation_occurrence(tmp_path):
+    result=execute(tmp_path,[
+        frame(41,1.1,.05,('jank_event_sync: jank_frames=9',)),
+        frame(42,1.4,.05,('jank_event_sync: jank_frames=9',)),
+    ],None,mode='jank_event_sync',selected_platform='aosp',missing_render=(42,),
+        operation_windows=[(1,1_000_000,1_200_000),(1,1_300_000,1_500_000)])
+    for collection in ('metrics','findings'):
+        scopes=sorted((row['scope'] for row in result['analysis'][collection]),
+                      key=lambda scope:scope['do_frame_vsync_id'])
+        assert [(s['operation_name'],s['operation_start_us'],s['operation_end_us']) for s in scopes]==[
+            ('open',1_000_000,1_200_000),('open',1_300_000,1_500_000)]
+
+
+@pytest.mark.parametrize('platform,windowed',[('aosp',False),('aosp',True),('guest',True)])
 def test_single_version_binds_radar_jank_without_render_end(tmp_path,platform,windowed):
     result=execute(tmp_path,[
         frame(41,1.1,.15,('jank_event_sync: jank_frames=7',)),

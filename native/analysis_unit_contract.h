@@ -151,6 +151,10 @@ struct FrozenPlannedDecision {
     FrozenPlannedDecision(Value decision,std::string ref)
         :full(std::move(decision)),reference(std::move(ref)) {}
 };
+struct RadarOperationFrame {
+    I start_ns;
+    std::optional<std::size_t> directory_row;
+};
 struct ScopeDescriptor {
     std::size_t ordinal=0,source_index=0;
     I tid=0,start_ns=0,end_ns=0; // Actual evidence bounds; half-open ns.
@@ -162,6 +166,7 @@ struct ScopeDescriptor {
     // and clones. The compact reference is cached once; never accepted as a
     // native owner from external JSON. Canonical window results keep full facts.
     std::shared_ptr<const FrozenPlannedDecision> frame_decision_identity;
+    std::optional<RadarOperationFrame> radar_operation_frame;
 };
 struct FrameDirectoryRow {
     std::size_t source_index=0;

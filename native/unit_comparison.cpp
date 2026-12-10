@@ -593,8 +593,18 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     for(const auto& operation:operations.operations)
         operation_scopes.emplace(std::make_pair(operation.source_index,operation.identity),operation.scope);
     std::vector<std::string> scope_operations(scopes.scopes.size());
+    std::vector<const OperationRecord*> radar_operations(scopes.scopes.size());
     for(std::size_t index=0;index<scopes.scopes.size();++index) {
         const auto& selected=scopes.scopes[index];std::set<std::string> keys;
+        if(const auto& frame=selected.radar_operation_frame) {
+            const auto& assignments=frame->directory_row?operations.frame_operation_keys:operations.radar_scope_operations;
+            const auto found=assignments.find(frame->directory_row.value_or(index));
+            if(found!=assignments.end()) {
+                radar_operations[index]=&operations.operations.at(found->second);
+                scope_operations[index]=radar_operations[index]->identity;
+            }
+            continue;
+        }
         for(const auto& link:selected.frame_links) {
             const auto found=frame_operations.find({selected.source_index,link.tid,link.start_ns,link.end_ns});
             if(found!=frame_operations.end())keys.insert(found->second.begin(),found->second.end());
@@ -622,7 +632,11 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         // second timestamp/overlap matcher for problem findings.
         std::set<std::string> assigned_operations;
         std::set<std::string> alignment_reasons;
-        for(const auto& link:descriptor.frame_links) {
+        if(const auto& frame=descriptor.radar_operation_frame) {
+            const auto& reasons=frame->directory_row?operations.frame_reasons:operations.radar_scope_reasons;
+            const auto reason=reasons.find(frame->directory_row.value_or(index));
+            if(reason!=reasons.end())alignment_reasons.insert(reason->second);
+        } else for(const auto& link:descriptor.frame_links) {
             const auto found=frame_operations.find({descriptor.source_index,link.tid,link.start_ns,link.end_ns});
             if(found!=frame_operations.end())assigned_operations.insert(found->second.begin(),found->second.end());
             const auto status=frame_alignment.find({descriptor.source_index,link.tid,link.start_ns,link.end_ns});
@@ -632,8 +646,9 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         if(descriptor.source_index<sources.entries.size())for(const auto* field:{"test_case_name","test_case_execution_id"})
             if(has(sources.entries.at(descriptor.source_index).descriptor,field))
                 business_scope[field]=copy(get(sources.entries.at(descriptor.source_index).descriptor,field));
-        if(!business_scope.empty())binding["scope"]=std::move(business_scope);
-        if(assigned_operations.size()==1) {
+        if(const auto* record=radar_operations[index]) {
+            binding["scope"]=record->scope;binding["operation_identity"]=record->identity;
+        } else if(assigned_operations.size()==1) {
             const auto found=operation_scopes.find({descriptor.source_index,*assigned_operations.begin()});
             if(found!=operation_scopes.end()) {
                 binding["scope"]=found->second;binding["operation_identity"]=*assigned_operations.begin();
@@ -645,6 +660,9 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         binding["operation_alignment"]=O{{"status",matched?"matched":"unmatched"},{"reason",reason}};
         const auto op_identity=operation_identity(*scope_of(observation),"");
         if(!op_identity.empty()&&!binding.count("operation_identity"))binding["operation_identity"]=op_identity;
+        if(!binding.count("operation_identity")&&scope_kind(descriptor)=="jank")
+            business_scope["operation_binding_reason"]=reason;
+        if(!binding.count("scope")&&!business_scope.empty())binding["scope"]=std::move(business_scope);
         bindings.emplace_back(std::move(binding));
         if(side!="target")continue;
 

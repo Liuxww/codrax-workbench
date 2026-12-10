@@ -11,6 +11,9 @@ struct OperationRecord {
     std::string status;
 };
 struct OperationBindings {
+    // Uncatalogued containing frames have no directory index or threshold sample.
+    std::map<std::size_t,std::size_t> radar_scope_operations;
+    std::map<std::size_t,std::string> radar_scope_reasons;
     std::map<std::size_t,std::string> frame_reasons;
     std::string operation_key(std::size_t frame) const {
         const auto found=frame_operation_keys.find(frame);

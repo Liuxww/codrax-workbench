@@ -604,7 +604,17 @@ void select_requested_application(perfsage::unit::ScopePlan& plan,const SourceSe
         if(mapped<directory.rows.size())row["frame_index"]=static_cast<I>(mapped);
         else std::get<Object>(row.data).erase("frame_index");
     };
-    for(auto& scope:plan.scopes)remap_frame_index(scope.observation);
+    for(auto& scope:plan.scopes) {
+        remap_frame_index(scope.observation);
+        if(scope.radar_operation_frame)
+            scope.observation["metric_index"]=metric_indices.at(scope.observation.at("metric_index").integer());
+        if(scope.radar_operation_frame&&scope.radar_operation_frame->directory_row) {
+            auto& row=scope.radar_operation_frame->directory_row;
+            const auto mapped=remap[*row];
+            if(mapped<directory.rows.size())row=mapped;
+            else row.reset();
+        }
+    }
     for(auto& row:associations)remap_frame_index(row);
     for(auto& row:plan.external_frame_resolution.items())remap_frame_index(row);
     plan.frame_inventory["application_checks"]=std::move(checks);
@@ -1081,7 +1091,8 @@ std::optional<ContainingFrame> containing_frame(const std::vector<Function>& row
 
 void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDirectory& directory,const SourceSet& sources,
     const Value& metric,std::size_t metric_index,const std::vector<std::vector<FrameRef>>& frame_refs,
-    const perfsage::unit::ControlView& control) {
+    const perfsage::unit::ControlView& control,
+    std::optional<perfsage::unit::RadarOperationFrame> radar_frame=std::nullopt) {
     check_cancelled(control);
     if(!object(metric)) {
         plan.metric_associations.push(Object{{"metric_index",std::int64_t(metric_index)},
@@ -1231,10 +1242,10 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
         const bool harmony_delay=text(metadata.at("analysis_window_basis"))=="skipped_time_or_actual_start_to_receive_end";
         const bool marker_window=text(metadata.at("analysis_window_basis"))=="jank_marker_lookback_to_render_end";
         I frame_start=start,frame_end=end;
-        if(marker_window) {
+        if(radar_frame||marker_window) {
             frame_start=metadata.at("do_frame_start_ns").integer();
             frame_end=metadata.at("do_frame_end_ns").integer();
-            matched=exact_frame(candidates,tid,-1,frame_start,frame_end);
+            if(!radar_frame)matched=exact_frame(candidates,tid,-1,frame_start,frame_end);
         } else if(harmony_delay) {
             frame_start=metadata.at("receive_vsync_start_ns").integer();
             frame_end=metadata.at("receive_vsync_end_ns").integer();
@@ -1246,19 +1257,22 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
         }
         const auto begin=plan.scopes.size();
         add_scope(plan,*source,tid,start,end,Value(std::move(observation)),purpose,candidates);
+        plan.scopes.back().radar_operation_frame=radar_frame;
         if(harmony_delay||marker_window) {
-            const auto* vsync=integer(metadata.at(marker_window?"do_frame_vsync_id":"vsync_id"));
+            const auto* vsync=integer(metadata.at(harmony_delay?"vsync_id":"do_frame_vsync_id"));
             plan.scopes.back().frame_links={{tid,vsync?*vsync:-1,frame_start,frame_end,"main"}};
         }
+        const auto row=radar_frame?radar_frame->directory_row:
+            matched?std::optional<std::size_t>{candidates[*matched].row}:std::nullopt;
         Value association=Object{{"metric_index",std::int64_t(metric_index)},
             {"location_index",std::int64_t(location_index)},
             {"scope_ordinal",std::int64_t(begin)},
-            {"status",matched?"exact_identity_or_exact_interval":"scope_only_unassociated"}};
-        if(matched) {
-            auto& frame_row=directory.rows[candidates[*matched].row];
+            {"status",row?"exact_identity_or_exact_interval":"scope_only_unassociated"}};
+        if(row) {
+            auto& frame_row=directory.rows[*row];
             if(detector=="jank")frame_row.detection_state=1;
-            association["frame_index"]=std::int64_t(candidates[*matched].row);
-            association["frame_identity"]=candidates[*matched].identity;
+            association["frame_index"]=std::int64_t(*row);
+            association["frame_identity"]=frame_row.frame_identity;
         }
         plan.metric_associations.push(std::move(association));
     }
@@ -1269,6 +1283,7 @@ struct DetectedMetric {
     Value association;
     struct Interval {std::size_t source;I tid,start,end;};
     std::optional<Interval> interval;
+    std::optional<perfsage::unit::RadarOperationFrame> radar_operation_frame;
     std::string fence_association;
     bool after_sources=false;
     explicit DetectedMetric(Value value):metric(std::move(value)){}
@@ -1279,7 +1294,8 @@ void emit_detected_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
     const perfsage::unit::ControlView& control,DetectedMetric candidate,std::vector<DetectedMetric>* pending) {
     if(pending) {pending->push_back(std::move(candidate));return;}
     const auto metric_index=plan.metrics.items().size(),before=plan.scopes.size();
-    add_external_metric(plan,directory,sources,candidate.metric,metric_index,frame_refs,control);
+    add_external_metric(plan,directory,sources,candidate.metric,metric_index,frame_refs,control,
+        candidate.radar_operation_frame);
     if(!candidate.association.null()) {
         candidate.association["metric_index"]=static_cast<I>(metric_index);
         plan.metric_associations.push(std::move(candidate.association));
@@ -3213,7 +3229,8 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     auto found=std::lower_bound(catalogue.begin(),catalogue.end(),frame.start,[](const FrameRef& row,I stamp){return row.start<stamp;});
                     while(found!=catalogue.end()&&found->start==frame.start&&
                             (found->tid!=thread.first||found->source_call!=static_cast<I>(selected->index)))++found;
-                    const auto wide=(found!=catalogue.end()&&found->start==frame.start)?
+                    const bool catalogued=found!=catalogue.end()&&found->start==frame.start;
+                    const auto wide=catalogued?
                         directory.aosp_windows.find(found->row):directory.aosp_windows.end();
                     const bool measured=wide!=directory.aosp_windows.end()&&wide->second.start_ns>=0;
                     FrameRef frame_ref{0,thread.first,vsync,frame.start,frame.end,
@@ -3242,7 +3259,10 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     scope["marker_end_ns"]=function.end;
                     auto& record=std::get<Object>(metric.data);record["duration_ns"]=severity;
                     record["authority"]="trace_marker";record["definition_revision"]=event_revision;
-                    emit_detected_metric(plan,directory,sources,frame_refs,control,DetectedMetric(std::move(metric)),pending);
+                    DetectedMetric candidate(std::move(metric));
+                    candidate.radar_operation_frame=perfsage::unit::RadarOperationFrame{frame.start,
+                        catalogued?std::optional<std::size_t>{found->row}:std::nullopt};
+                    emit_detected_metric(plan,directory,sources,frame_refs,control,std::move(candidate),pending);
                     ++std::get<I>(counters["qualifying_markers"].data);
                     continue;
                 }

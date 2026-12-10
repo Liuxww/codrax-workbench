@@ -146,7 +146,7 @@ def prepare(outcome,manifest):
             'metric_kind','count','analysis_depth','frame_result_complete','completion_source_sha256','completion_analysis_fingerprint') if key in row}
         record['scope']={key:value for key,value in (row.get('scope') or {}).items()
             if key in ('application','test_case_name','test_case_execution_id','operation_name','operation_index',
-                'operation_type','operation_start_us','operation_end_us','frame_type','frame_types','page_name','platform',
+                'operation_type','operation_start_us','operation_end_us','operation_binding_reason','frame_type','frame_types','page_name','platform',
                 'application_environment','report_platform','detector','frame_window_status','analysis_window_basis','analysis_start_ns',
                 'analysis_end_ns','analysis_end_basis','do_frame_start_ns','do_frame_end_ns',
                 'on_vsync_start_ns','previous_do_frame_end_ns','frame_window_reason',

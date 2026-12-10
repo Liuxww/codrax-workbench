@@ -799,6 +799,20 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     auto comparisons=operation_analysis::plan_comparisons(sources,plan,evidence,range_input,config,budget,control,
         windowed?&catalogue_matches:nullptr,single_version_bindings?&*single_version_bindings:nullptr);check(control);
     single_version_bindings.reset();
+    // Metric and observation IDs are already frozen. Publish the same operation
+    // coordinates on the detector metric and its observation as on the finding.
+    for(const auto& binding:comparisons.operation_bindings.items()) {
+        auto& selected=plan.scopes.at(binding.at("scope_index").integer());
+        if(!selected.radar_operation_frame)continue;
+        const auto& business=binding.at("scope");
+        auto& metric=selected.observation["metric"];
+        auto& published=plan.metrics.items().at(selected.observation.at("metric_index").integer());
+        for(const auto* field:{"operation_name","operation_start_us","operation_end_us","operation_binding_reason"})
+            if(!business.at(field).null()) {
+                metric["scope"][field]=business.at(field);
+                published["scope"][field]=business.at(field);
+            }
+    }
     // Fixed identity field is covered by the producer's prepaid audit header.
     const bool independent_windows=request.at("kind").text()=="fence-gap";
     if(!independent_windows)if(auto* audit=std::get_if<Object>(&comparisons.contract["frame_matching"]["matching_audit"].data)) {
@@ -883,6 +897,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             const auto interval=interval_operations.find({source_index,finding.at("thread_id").integer(),
                 finding.at("start_ns").integer(),finding.at("end_ns").integer()});
             if(interval!=interval_operations.end()) {
+                std::get<Object>(finding["scope"].data).erase("operation_binding_reason");
                 for(const auto& field:std::get<Object>(interval->second->data))finding["scope"][field.first]=field.second;
                 finding["operation_alignment"]=Object{{"status","matched"},
                     {"reason","whole_submitted_interval_in_operation"}};

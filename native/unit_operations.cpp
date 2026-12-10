@@ -623,9 +623,22 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
     if(frame_subset)frame_order=*frame_subset;
     else for(std::size_t i=0;i<frame_count;++i)
         if(threshold_samples||comparison||frame_at(i).detection_state>0)frame_order.push_back(i);
+    std::vector<std::pair<std::size_t,FrameDirectoryRow>> radar_scopes;
+    if(!threshold_samples)for(std::size_t i=0;i<plan.scopes.size();++i) {
+        const auto& scope=plan.scopes[i];
+        if(!scope.radar_operation_frame||scope.radar_operation_frame->directory_row)continue;
+        FrameDirectoryRow frame;
+        frame.source_index=scope.source_index;frame.tid=scope.tid;
+        frame.start_ns=scope.radar_operation_frame->start_ns;frame.detection_state=1;
+        frame_order.push_back(frame_count+radar_scopes.size());
+        radar_scopes.emplace_back(i,frame);
+    }
+    const auto binding_frame=[&](std::size_t i)->const FrameDirectoryRow& {
+        return i<frame_count?frame_at(i):radar_scopes[i-frame_count].second;
+    };
     const auto selected_frame_count=frame_order.size();
     std::stable_sort(frame_order.begin(),frame_order.end(),[&](auto left,auto right) {
-        const auto& a=frame_at(left);const auto& b=frame_at(right);
+        const auto& a=binding_frame(left);const auto& b=binding_frame(right);
         return std::tie(a.source_index,a.start_ns,a.end_ns,a.tid,a.frame_identity)<
                std::tie(b.source_index,b.start_ns,b.end_ns,b.tid,b.frame_identity);
     });
@@ -643,9 +656,8 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
         return std::tie(*a.start_ns,*a.end_ns,a.identity)<std::tie(*b.start_ns,*b.end_ns,b.identity);
     });
     progress.advance(result.operations.size());
-    progress.reset("frame_operation_binding","frames",frame_count);
+    progress.reset("frame_operation_binding","frames",selected_frame_count);
     std::vector<std::size_t> active;
-    auto& frame_reasons=result.frame_reasons;
     std::string candidate_reason;
     std::size_t current_source=std::numeric_limits<std::size_t>::max(),next_operation=0;
     for(std::size_t order_index=0;order_index<selected_frame_count;++order_index) {
@@ -653,9 +665,12 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
         if((order_index&511u)==0)progress.advance(order_index);
         if((order_index&511u)==0)check_cancelled(control);
         const auto frame_index=frame_order[order_index];
-        const auto& frame=frame_at(frame_index);
+        const auto& frame=binding_frame(frame_index);
+        const bool synthetic=frame_index>=frame_count;
+        const auto index=synthetic?radar_scopes[frame_index-frame_count].first:frame_index;
         // Normal matching candidates need only an operation index, not result rows.
-        auto& reason=frame.detection_state>0?frame_reasons[frame_index]:candidate_reason;
+        auto& reasons=synthetic?result.radar_scope_reasons:result.frame_reasons;
+        auto& reason=frame.detection_state>0?reasons[index]:candidate_reason;
         reason="no_unique_operation_scope";
         if(frame.source_index!=current_source) {
             current_source=frame.source_index;next_operation=0;active.clear();
@@ -688,10 +703,10 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
         if(ambiguous)reason="ambiguous_operation";
         if(best_index==std::numeric_limits<std::size_t>::max()||ambiguous)continue;
         reason="matched";
-        result.frame_operation_keys[frame_index]=best_index;
+        (synthetic?result.radar_scope_operations:result.frame_operation_keys)[index]=best_index;
     }
 
-    progress.advance(frame_count);
+    progress.advance(selected_frame_count);
     return result;
 }
 
