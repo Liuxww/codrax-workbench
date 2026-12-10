@@ -27,7 +27,7 @@ from .workbench_frame_handoff import JANK_MARKER_WINDOW, RETIRED_JANK_WINDOWS
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='trace-interval-standard-request/20'
+FRAME_PROMPT_VERSION='trace-interval-standard-request/21'
 
 ROOT_STATISTIC_SECTIONS={
     '函数负载':('function_load','thread_high_load','image_decode','image_encode','shader_compile','jit_compile','harmony_text_measure','harmony_animation'),
@@ -878,8 +878,18 @@ class FramewisePlan:
             atomic_text(readable,preanalysis_text)
             preanalysis=dict(path=str(readable.resolve()),sha256=digest(readable),source_facts_sha256=self.input_sha256,
                 observation_ids=ids,content='saved native measurements, root results and frame correspondence reference')
+            dispatch_rows=preanalysis_rows
+            if len(targets)==1 and len(preanalysis_rows)==1 and len(clips)==2:
+                population=getattr(self,'report_population',None) or self
+                original=population.rows[targets[0]]
+                match=original.get('comparison') or {}
+                ref=original.get('baseline') or {}
+                if (match.get('reference_only') and match.get('reference_scope')!='cross_execution'
+                        and ref.get('source_id')==clips[1]['source_id']):
+                    reference=population.rows.get(ref.get('observation_id'),ref)
+                    dispatch_rows=[*preanalysis_rows,reference]
             frame_scope=_interval_frame_scope(group,clips,preanalysis_rows)
-            question=_interval_question(self,group,clips,prompt,preanalysis_rows,frame_scope=frame_scope)
+            question=_interval_question(self,group,clips,prompt,dispatch_rows,frame_scope=frame_scope)
             packet=dict(analysis_task='trace_difference_analysis' if len(windows)>1 else 'single_trace_interval_analysis',
                 request_mode=request_mode,prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256,
                 operation=self.operation,frame=targets[0],frames=targets,investigation_id=group['id'],
@@ -888,7 +898,7 @@ class FramewisePlan:
             handoff = None
             if len(targets) == 1:
                 references = self.saved_operation_references.get(targets[0], ())
-                handoff = prepare_handoff(group['id'], clips, self.sources, preanalysis_rows,
+                handoff = prepare_handoff(group['id'], clips, self.sources, dispatch_rows,
                     period_ms=self.jank_frame_period_ms, business_steps=getattr(self, 'workbench_business_steps', None),
                     alternatives=saved_baseline_candidates(references, self.workbench_saved_frames))
             if handoff:
@@ -899,6 +909,11 @@ class FramewisePlan:
                     attach_supply_context(handoff, full_sources, self.configuration,
                         inputs.execute if inputs else native_unit.execute, check)
                 handoff['request'] = _interval_prompt(group,prompt,self.operation)
+                if 'baseline' in handoff and 'frame' not in handoff['baseline']:
+                    for ref in dispatch_rows[1:]:
+                        number=(ref.get('frame_metrics') or {}).get('vsync_id',ref.get('vsync_id'))
+                        if ref['source_id']==handoff['baseline']['source_id'] and number is not None:
+                            handoff['request']+=f'\n预分析基线参考帧 VSync {number}（线程 {ref["thread_id"]}），仅供定位，请在基线搜索窗口内核验。'
                 handoff_path = directory / 'workbench-frame.json'
                 atomic_json(handoff_path, handoff, ensure_ascii=False, allow_nan=False)
                 packet['workbench_frame'] = dict(path=str(handoff_path), sha256=digest(handoff_path))
@@ -1985,7 +2000,8 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
         projected.append(frame)
         target=frame['target_frame']
         source_sha=(plan.sources.get(target['source_id']) or {}).get('sha256')
-        baselines=frame.get('baseline_frames') or []
+        selection=frame.get('codrax_frame_selection') or {}
+        baselines=[selection['baseline']] if selection.get('baseline') else frame.get('baseline_frames') or []
         same_source=bool(source_sha and baselines and all((plan.sources.get(value['source_id']) or {}).get('sha256')==source_sha for value in baselines))
         source_note='保存清单中目标与基线原 Trace 的 SHA256 相同，本对不构成独立版本样本，不能据此推断版本劣化。' if same_source else ''
         if source_note:frame['source_identity_note']=source_note
@@ -1993,8 +2009,8 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
             identity=value.get('vsync_id')
             return str(identity) if identity is not None else '未记录'
         label='目标 VSync '+vsync(target)
-        if frame.get('baseline_frames'):
-            label+=' · 基线 VSync '+', '.join(vsync(value) for value in frame['baseline_frames'])
+        if baselines:
+            label+=' · 基线 VSync '+', '.join(vsync(value) for value in baselines)
         label+=' · 线程 %s · %.9f–%.9f s'%(target['thread_id'],target['start_ns']/1e9,target['end_ns']/1e9)
         generation=generation_state(frame['status'],bool(frame.get('answer_html') or frame['answer_markdown']),frame.get('in_progress'))
         text=frame['answer_markdown'] or ('结论生成中。' if generation['in_progress'] else frame.get('error') or '未取得有效分析结论。')

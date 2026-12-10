@@ -299,6 +299,8 @@ def prepare_handoff(investigation_id, clips, source_rows, rows, *, period_ms=DEF
                     search=search, coverage=coverage, facts={}, metrics={})
         req[role] = side
         if role == 'baseline':
+            selected_anchor = _anchor(row) if row else None
+            catalogue_clue = None
             seen = set()
             for candidate in (*rows[1:], *alternatives):
                 if candidate.get('source_id') != sid:
@@ -318,7 +320,12 @@ def prepare_handoff(investigation_id, clips, source_rows, rows, *, period_ms=DEF
                         alternative['frame'] = anchor
                         _attach_business_step(alternative, anchor, steps)
                 anchor = alternative.get('frame')
-                if (not anchor or anchor == (_anchor(row) if row else None)
+                if (anchor and row and selected_anchor is None and anchor['tid'] == row['thread_id']
+                        and anchor['frame_id'] == (row.get('frame_metrics') or {}).get('vsync_id', row.get('vsync_id'))
+                        and row['start_ns'] <= anchor['start_ns'] < anchor['end_ns'] <= row['end_ns']):
+                    catalogue_clue = alternative
+                    continue
+                if (not anchor or anchor == selected_anchor
                         or not (alternative.get('business_step') or alternative['metrics'] or alternative.get('candidates')
                                 or len(alternative['facts']) > 1)):
                     continue
@@ -326,6 +333,8 @@ def prepare_handoff(investigation_id, clips, source_rows, rows, *, period_ms=DEF
                 if key not in seen:
                     seen.add(key)
                     req.setdefault('baseline_alternatives', []).append(alternative)
+            if catalogue_clue:
+                side.update(catalogue_clue)
         if row:
             _attach_frame(side, row, steps)
         if role == 'target' and 'frame' not in side:

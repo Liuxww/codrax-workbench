@@ -195,6 +195,7 @@ def test_framewise_dispatches_one_structured_input(tmp_path, monkeypatch, paired
             assert '操作「点击推荐入口」' in request['request']
             assert request['target']['metrics']['main.running']['value_ns'] == 20_000_000
             if paired:
+                assert request['baseline']['frame']['frame_id'] == 700
                 assert [c['frame']['frame_id'] for c in request['baseline_alternatives']] == [908]
             selection = dict(schema=request['schema'], investigation_id=request['investigation_id'],
                              receipt_id='final-receipt', reason='fixture frame selection',
@@ -210,6 +211,7 @@ def test_framewise_dispatches_one_structured_input(tmp_path, monkeypatch, paired
                 status='unavailable', workbench_frame=final)), encoding='utf8')
         else:
             assert '--request' in args and '--workbench-frame' not in args
+            assert '基线参考帧（仅供定位） doFrame 700' in args[args.index('--request') + 1]
         if not report:
             raise RuntimeError('no report.html produced')
         md = directory/'report.md'
@@ -217,6 +219,10 @@ def test_framewise_dispatches_one_structured_input(tmp_path, monkeypatch, paired
         return dict(markdown_path=str(md))
     monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report', invoke)
     selected, _ = groups(plan)
+    if paired and report:
+        # A stage can retain both Trace windows and omit the baseline observation.
+        plan.rows['f0']['comparison'].update(matched=False, reference_only=True)
+        selected[0].update(frame_ids=['f0'], confirmed_pair=False)
     result = plan.investigate_group(selected[0], None, lambda: False)
     if not report:
         assert result['status'] == 'failed' and len(calls) == 2

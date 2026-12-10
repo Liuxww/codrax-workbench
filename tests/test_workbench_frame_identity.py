@@ -59,6 +59,25 @@ def test_unique_business_step_follows_final_candidate_without_saved_measurements
         _check_selection(packet, receipt)
 
 
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+def test_reference_frame_uses_its_own_catalogue_callback(platform):
+    clips = [dict(side=role, source_id=role, path=role, start_ns=0, end_ns=100,
+                  export_start_ns=0, export_end_ns=100, export_receipt=dict(complete=True, start_ns=0, end_ns=100))
+             for role in ('target', 'baseline')]
+    sources = {clip['side']: dict(sha256=clip['side'], platform=platform) for clip in clips}
+    callback = 'receive_vsync' if platform == 'harmony' else 'do_frame'
+    scope = dict(platform=platform, **{callback+'_start_ns': 10, callback+'_end_ns': 20})
+    target = dict(source_id='target', observation_id='t', thread_id=1, vsync_id=148288,
+                  start_ns=10, end_ns=20, scope=scope)
+    reference = dict(source_id='baseline', observation_id='b', thread_id=2, vsync_id=72982,
+                     start_ns=30, end_ns=60)
+    candidate = dict(source_id='baseline', frame_id=72982, thread_id=2, start_ns=40, end_ns=50)
+    packet = prepare_handoff('job', clips, sources, [target, reference], alternatives=[
+        dict(candidate, thread_id=3), candidate, dict(candidate, start_ns=70, end_ns=80)])
+    assert packet['baseline']['frame'] == dict(frame_id=72982, tid=2, start_ns=40, end_ns=50)
+    assert 'selection' not in packet
+
+
 def test_duplicate_named_action_counts_entire_capture_before_callback_filter():
     flow = native_flow()
     cap = flow['executions'][0]['behavior']['captures'][1]

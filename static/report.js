@@ -172,15 +172,14 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       selected.end_ns===original.end_ns&&selected.start_ns>=original.start_ns;
     return same?null:selected;
   }
-  function investigationPairLabel(record,hasBaseline,uniformComparison=false){
+  function investigationPairLabel(record,hasBaseline){
     const target='目标 VSync '+(record.target_frame.vsync_id??'未记录');
-    const selected=changedCodraxBaseline(record);
+    const selected=record.codrax_frame_selection?.baseline;
     const baselines=selected?[selected]:record.baseline_frames||[];
     const ids=baselines.map(frame=>frame.vsync_id??'未记录').join('、');
-    if(uniformComparison)return target+' 对比基线 VSync '+(ids||'未记录');
-    if(!baselines.length)return hasBaseline?target+'（基线帧未记录）':target;
+    if(!baselines.length)return hasBaseline?target+'（基线帧未记录）'+(record.context_basis==='operation_reference'?' · 参考窗口':''):target;
     if((record.codrax_frame_selection?.status??record.matching_review?.decision)==='reference_only')
-      return target+' 对照基线 VSync '+ids+'（仅供参考）';
+      return target+' 对照基线 VSync '+ids;
     return target+' 对比基线 VSync '+ids;
   }
   tabs.forEach(t => t.addEventListener("click", () => showPage(t.dataset.pageTarget)));
@@ -283,7 +282,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const generation=hostGeneration(status,hasAnswer,result.in_progress);
         const pairs=members.map(member=>{
           const target=member.target_frame;
-          const label=esc(investigationPairLabel(member,!single,!single));
+          const label=esc(investigationPairLabel(member,!single));
           const key=findReportFrame(target.report_frame_keys||[target.observation_id],'target',operation)?.frame_key;
           const link=key?`<button type="button" data-codrax-investigation-frame="${esc(key)}">查看${label}</button>`
             :`${label}（报告未保存目标帧卡）`;
