@@ -55,7 +55,8 @@ def register_formats(library,handle,formats):
             (4 if '__data_loc' in f.type_name else 0) |
             (8 if f.name in ('caller','ip','parent_ip') or '*' in f.type_name else 0)) for f in event.fields))
         mode=(int(event.name in MARKERS) | (2 if event.name in SCHEDULERS else 0) |
-              (4 if event.name=='mm_filemap_add_to_page_cache' else 0))
+              (4 if event.name=='mm_filemap_add_to_page_cache' else 0) |
+              (8 if event.name=='sched_switch' else 0))
         if library.perfsage_sys_format(handle,event.event_id,fields,len(fields),mode):
             raise SysTraceError('native HiTrace format allocation failed')
 

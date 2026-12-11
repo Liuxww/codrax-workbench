@@ -126,6 +126,15 @@ def _field_value(data,field):
     return str(value)
 
 
+def _read_switch_ninfo(data,field,compact):
+    packed=_integer(data,field)
+    info=packed>>32
+    parts=[format(packed&0xffffffff,'x'),(info&1023)<<1,(info>>10)&3,(info>>12)&1,(info>>13)&7]
+    if not compact:
+        parts.extend(((info>>16)&31,(info>>21)&127))
+    return ','.join(map(str,parts))
+
+
 def _compile_field_value(field):
     """Resolve format-dependent dispatch once, retaining record validation."""
     kind=field.type_name
@@ -188,7 +197,8 @@ def _semantic_scheduler(event_name,values):
         try:return dict(prev_pid=int(values['prev_pid']),next_pid=int(values['next_pid']),
             prev_prio=int(values['prev_prio']) if 'prev_prio' in values else None,
             next_prio=int(values['next_prio']) if 'next_prio' in values else None,
-            prev_state=values['prev_state'])
+            prev_state=values['prev_state'],
+            **({'next_info':values['next_info']} if 'next_info' in values else {}))
         except ValueError:return None
     if event_name in ('sched_wakeup','sched_wakeup_new','sched_waking') and 'pid' in values:
         try:return dict(pid=int(values['pid']),
@@ -262,8 +272,15 @@ def _compile_event_decoder(event):
             return unpack(data,offset)[0]
     else:
         def read_pid(data):return _integer(data,pid_field)
-    readers=tuple((field.name,_compile_field_value(field)) for field in event.fields
-                  if not field.name.startswith('common_'))
+    readers=[]
+    compact='cg' in fields
+    for field in event.fields:
+        if field.name.startswith('common_'):continue
+        if (event.name=='sched_switch' and field.name=='ninfo' and field.size==8
+                and '__data_loc' not in field.type_name and 'next_info' not in fields):
+            readers.append(('next_info',lambda data,f=field:_read_switch_ninfo(data,f,compact)))
+        else:
+            readers.append((field.name,_compile_field_value(field)))
     is_marker=event.name in ('tracing_mark_write','trace_marker','print',
                              'tracing_mark_write_xacct','xacct_tracing_mark_write')
     is_scheduler=event.name in ('sched_switch','sched_wakeup','sched_wakeup_new','sched_waking')

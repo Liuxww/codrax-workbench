@@ -71,9 +71,28 @@ std::uint64_t sys_container_offset(const unsigned char* data,std::uint64_t size,
     }
     throw std::runtime_error("invalid HiTrace file header or unsupported annotation prefix");
 }
-struct Field { std::string name; std::int64_t offset,size; std::uint32_t flags; };
+enum class NinfoLayout { none, compact, extended };
+struct Field {
+    std::string name; std::int64_t offset,size; std::uint32_t flags;
+    NinfoLayout ninfo=NinfoLayout::none;
+    const std::string& output_name() const {
+        static const std::string canonical="next_info";
+        return ninfo==NinfoLayout::none ? name : canonical;
+    }
+};
 struct EventFieldDecodeError:std::runtime_error {using std::runtime_error::runtime_error;};
 struct Format { std::vector<Field> fields; bool marker,scheduler,filemap; };
+void configure_switch_fields(Format& format) {
+    auto has=[&](const char* name){
+        return std::any_of(format.fields.begin(),format.fields.end(),
+            [&](const Field& field){return field.name==name;});
+    };
+    if(has("next_info"))return;
+    for(auto& field:format.fields) {
+        if(field.name=="ninfo" && field.size==8 && !(field.flags&4))
+            field.ninfo=has("cg") ? NinfoLayout::compact : NinfoLayout::extended;
+    }
+}
 struct HeaderField {const Field* field=nullptr;bool identity=false,body=false;};
 struct EventDecodePlan {
     bool payload=false,supplement=false,present=false,text_body=false;
@@ -167,6 +186,16 @@ struct Reader {
         return std::size_t(result.ptr-buffer);
     }
     std::string field(std::uint64_t record,std::uint64_t length,const Field& f) {
+        if(f.ninfo!=NinfoLayout::none) {
+            const auto packed=integer(record,length,f);
+            const auto info=packed>>32;
+            std::ostringstream out;
+            out<<std::hex<<std::uint32_t(packed)<<std::dec<<','<<((info&1023)<<1)
+               <<','<<((info>>10)&3)<<','<<((info>>12)&1)<<','<<((info>>13)&7);
+            if(f.ninfo==NinfoLayout::extended)
+                out<<','<<((info>>16)&31)<<','<<((info>>21)&127);
+            return out.str();
+        }
         if(f.flags&2)return std::string(string_field(record,length,f));
         auto value=integer(record,length,f);
         if(f.flags&8) {
@@ -187,8 +216,9 @@ struct Reader {
         for(const auto& f:format.fields) {
             if(f.name.compare(0,7,"common_")==0) continue;
             auto value=field(record,length,f);
-            auto old=std::find_if(values.begin(),values.end(),[&](const auto& v){return v.first==f.name;});
-            if(old==values.end()) values.emplace_back(f.name,std::move(value));else old->second=std::move(value);
+            const auto& key=f.output_name();
+            auto old=std::find_if(values.begin(),values.end(),[&](const auto& v){return v.first==key;});
+            if(old==values.end()) values.emplace_back(key,std::move(value));else old->second=std::move(value);
         }
         if(format.scheduler) for(const auto& v:values) {
             scheduler_values+=v.first;scheduler_values+='\0';scheduler_values+=v.second;scheduler_values+='\0';
@@ -251,6 +281,7 @@ SYS_API void* perfsage_sys_open(const unsigned char* data,std::uint64_t size,con
 SYS_API int perfsage_sys_format(void* context,std::uint32_t id,const SysField* fields,std::uint64_t count,int marker) noexcept {
     try {auto& r=*static_cast<Reader*>(context);Format f;f.marker=(marker&1)!=0;f.scheduler=(marker&2)!=0;f.filemap=(marker&4)!=0;
         for(std::uint64_t i=0;i<count;++i) f.fields.push_back({fields[i].name,fields[i].offset,fields[i].size,fields[i].flags});
+        if(marker&8)configure_switch_fields(f);
         r.formats[id]=std::move(f);return 0;
     } catch(...) {return -1;}
 }
@@ -323,6 +354,7 @@ void sys_formats(Reader& reader,const std::string& data,std::unordered_map<std::
                     const auto event_id=std::uint32_t(id);
                     format.marker=(perfsage::facts::event_uses(name)&perfsage::facts::marker_payload)!=0;
                     format.scheduler=name=="sched_switch"||name=="sched_wakeup"||name=="sched_wakeup_new"||name=="sched_waking";
+                    if(name=="sched_switch")configure_switch_fields(format);
                     reader.formats[event_id]=std::move(format);names[event_id]=name;}}
             format=Format{};name.clear();id=-1;have_name=false;have_id=false;
         }
@@ -744,10 +776,11 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 for(const auto& field:format.fields){
                     if(field.name=="common_pid")e.tid=reader.signed_integer(record,length,field);
                     if(field.name.rfind("common_",0)==0)continue;
-                    auto value=reader.field(record,length,field);e.fields[field.name]=value;
+                    const auto& key=field.output_name();
+                    auto value=reader.field(record,length,field);e.fields[key]=value;
                     if(decode_plan.text_body&&!format.marker) {
-                        const auto previous=std::find_if(values.begin(),values.end(),[&](const auto& v){return v.first==field.name;});
-                        if(previous==values.end())values.emplace_back(field.name,std::move(value));else previous->second=std::move(value);
+                        const auto previous=std::find_if(values.begin(),values.end(),[&](const auto& v){return v.first==key;});
+                        if(previous==values.end())values.emplace_back(key,std::move(value));else previous->second=std::move(value);
                     }
                 }
             }catch(const std::overflow_error&){throw;}

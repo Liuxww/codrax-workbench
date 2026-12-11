@@ -215,3 +215,28 @@ def test_unmatched_baseline_keeps_its_own_analysis_and_overview_counts(tmp_path)
         finally:report['findings'].close()
     assert reports[0]==reports[1]
     assert baseline_roots[0]==baseline_roots[1]
+
+
+@pytest.mark.parametrize('layout,expected', [
+    ('extended','100,258,2,1,2,9,35'),
+    ('compact','100,258,2,1,2'),
+    ('explicit','ff,512,1,0,1'),
+])
+def test_sys_switch_ninfo_reaches_incoming_thread_facts(tmp_path,layout,expected):
+    from perfsage.sys_trace import iter_event_records
+
+    # Two little-endian words. The first byte is NUL, so string decoding loses the mask.
+    fields=dict(prev_tid=1,next_tid=2,pprio=20,nprio=21,pstate=1)
+    fields['ninfo[8]']=0x0469588100000100
+    if layout=='compact':
+        fields['cg']='foreground'
+    if layout=='explicit':
+        fields['next_info']=expected
+    path=capture(tmp_path/'switch.sys',[(10,'sched_switch',1,fields)])
+    path.write_bytes(path.read_bytes().replace(b'long ninfo[8]',b'char ninfo[8]'))
+    for backend in ('python','cpp'):
+        [(line,record)]=iter_event_records(path,backend=backend)
+        assert record[6]['next_info']==expected
+        assert 'next_info='+expected in record[5].split()
+    facts,_=strict_store(path,[(1_000_000_000,1_000_000_020)])
+    assert facts['next_info']=={'2':[[1_000_000_010,expected,line]]}
