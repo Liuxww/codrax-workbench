@@ -18,6 +18,7 @@ from .result_artifact_names import RESULT_NAMES,INTERNAL_NAMES,FRAME_EXPLANATION
 from .report_snapshots import create_revision,pin,read_guard
 
 ONLINE_REPORT_KEY='online-report-projection:'
+TRACE_LINK_ENCODING='obs-query-v2:'
 ONLINE_REPORT_HEADERS={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'}
 
 
@@ -359,22 +360,29 @@ def artifact_response(store,row,operation,load_id=None):
         if not row or not job or not public_artifact(job,row):raise WorkbenchError('not_found',404)
         pin(row['path'])
         source_row=receipt=None
-        if operation=='online' and row['media_type']=='text/html':
-            source_row=db.execute("SELECT * FROM artifacts WHERE job_id=? AND state='published' "
-                                  "AND name IN ('analysis.json','result.json') ORDER BY name LIMIT 1",(row['job_id'],)).fetchone()
-            receipt=db.execute('SELECT value FROM settings WHERE key=?',(ONLINE_REPORT_KEY+row['job_id'],)).fetchone()
-            if source_row:pin(source_row['path'])
+        if row['media_type']=='text/html':
+            saved=db.execute('SELECT value FROM settings WHERE key=?',(ONLINE_REPORT_KEY+row['job_id'],)).fetchone()
+            receipt=json.loads(saved[0]) if saved else None
+            if operation=='online' or not receipt or not receipt[0].startswith(TRACE_LINK_ENCODING):
+                source_row=db.execute("SELECT * FROM artifacts WHERE job_id=? AND state='published' "
+                                      "AND name IN ('analysis.json','result.json') ORDER BY name LIMIT 1",(row['job_id'],)).fetchone()
+                if source_row:pin(source_row['path'])
     path,report_stamp=verified_file(store,row)
+    download=None
     if operation=='download' and row['media_type']!='application/json':
         from ..output_branding import public_output_name
-        return FileResponse(str(path),media_type=row['media_type'],filename=public_output_name(row['name']),content_disposition_type='attachment')
-    from .trace_links import report_projection
+        download=FileResponse(path,media_type=row['media_type'],filename=public_output_name(row['name']))
+        if not source_row:return download
+    from .trace_links import needs_obs_query_refresh,report_projection
     link_inputs=[]
     _,link_projection=report_projection(store,row['job_id'],link_inputs)
     def projection(value):return _project(link_projection(value))
-    if operation=='download':
+    if operation=='download' and row['media_type']=='application/json':
         from ..vnext.result_store import read_result
         return JSONResponse(projection(read_result(path)),headers={'Content-Disposition':'attachment; filename="'+row['name']+'"'})
+    # Only upgrade old downloads with affected locators and a retained source.
+    if download and (not needs_obs_query_refresh(link_inputs) or not Path(source_row['path']).is_file()):
+        return download
     if row['media_type']!='text/html':raise WorkbenchError('online_report_required')
     if not source_row:raise WorkbenchError('report_projection_unavailable',409)
     source,source_stamp=verified_file(store,source_row)
@@ -382,13 +390,14 @@ def artifact_response(store,row,operation,load_id=None):
     kind=request.get('kind','trace')
     gap_status=_online_gap_status(store,row['job_id']) if kind=='trace' else None
     projection_id=_online_projection_identity(request,link_inputs,gap_status)
-    if receipt is not None and json.loads(receipt[0])==[projection_id,row['sha256'],source_row['sha256']]:
+    if receipt==[projection_id,row['sha256'],source_row['sha256']]:
         return FileResponse(path,media_type='text/html',headers=ONLINE_REPORT_HEADERS)
     report=store.online_report_reads.get((report_stamp,source_stamp,projection_id),lambda:OnlineReport(
         store.root/'tmp',_report_chunks(path,source,kind,projection,gap_status,
                                         verified_source_sha256=source_row['sha256'])))
+    headers={'Content-Disposition':download.headers['content-disposition']} if download else ONLINE_REPORT_HEADERS
     return StreamingResponse(report.chunks(),media_type='text/html',
-                             headers=dict(ONLINE_REPORT_HEADERS,**{'Content-Length':str(report.size)}))
+                             headers=dict(headers,**{'Content-Length':str(report.size)}))
 
 
 def _online_projection_identity(request,link_inputs,gap_status):
@@ -396,7 +405,7 @@ def _online_projection_identity(request,link_inputs,gap_status):
     version=1
     if kind=='trace':
         version=4 if request.get('frame_platform')=='auto' else 3
-    return request_digest((f'workbench-online-report/{version}',kind,link_inputs,gap_status))
+    return TRACE_LINK_ENCODING+request_digest((f'workbench-online-report/{version}',kind,link_inputs,gap_status))
 
 
 def _online_gap_status(store,job_id):
@@ -409,7 +418,7 @@ def _online_gap_status(store,job_id):
 
 
 def _report_chunks(path,source,kind,projection,gap_collection_status,*,verified_source_sha256=None):
-    """Shared publication/online projection; downloads only serve sealed files."""
+    """Shared projection for publication, online viewing and legacy OBS downloads."""
     if kind=='trace':
         from ..vnext.frame_explanation_assets import prepare
         from ..vnext.report import render_saved_chunks

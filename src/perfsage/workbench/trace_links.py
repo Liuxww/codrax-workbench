@@ -1,6 +1,7 @@
 """Original source locators and viewer links for report publication only."""
 import hashlib
 import json
+from itertools import chain
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -91,6 +92,20 @@ def save_download_links(store,job,request,entries,planned_sources=None):
         db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',('trace-download-links:'+job['id'],encode(links)))
 
 
+def _viewer_query_value(prefix):
+    # A hash router (including ?mode=1#!/?url=) receives the fragment intact.
+    return '#' not in prefix and '=' in urlsplit(prefix).query.rsplit('&',1)[-1]
+
+
+def needs_obs_query_refresh(cache_inputs):
+    """Check legacy downloads against the same saved and recovered locators."""
+    if not cache_inputs:return False
+    prefix,_,links,originals,_=cache_inputs
+    return _viewer_query_value(prefix) and any(
+        isinstance(path,str) and not path.isascii() and path.lower().startswith('obs://')
+        for path in chain(links.values(),originals.values()))
+
+
 def report_projection(store,job_id,cache_inputs=None):
     with store.db() as db:
         prefix=db.execute("SELECT value FROM settings WHERE key='trace-open-url-prefix'").fetchone()
@@ -143,6 +158,7 @@ def report_projection(store,job_id,cache_inputs=None):
                                    (dataset_id,job['project_id'])).fetchone()
                 if dataset:originals.update(_version_links(json.loads(dataset[0]),direct)[2])
     fence_windows=request.get('kind')=='fence-gap'
+    query_value=_viewer_query_value(prefix)
     if cache_inputs is not None:
         cache_inputs.extend((prefix,shared_prefixes,links,originals,fence_windows))
     def project(value):
@@ -165,8 +181,10 @@ def report_projection(store,job_id,cache_inputs=None):
                     result[key]=shared_prefix+quote(locator['selected_path'],safe='/')
             elif prefix and (locator or http):
                 locator=originals.get(locator or original,locator or original)
-                # Keep the OBS URI readable while escaping its parameter delimiters.
-                if locator.lower().startswith('obs://'):locator=quote(locator,safe=':/%')
+                if locator.lower().startswith('obs://'):
+                    # The viewer decodes a query parameter once before opening the OBS URI.
+                    escaped=quote(locator,safe=':/%')
+                    locator=quote(escaped,safe=':/') if query_value and not locator.isascii() else escaped
                 result[key]=prefix+locator
         return result
     return True,project

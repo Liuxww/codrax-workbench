@@ -2,6 +2,7 @@ import hashlib
 import json
 import time
 from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 
@@ -18,6 +19,77 @@ from perfsage.workbench.version_path_downloads import path_download_url
 
 
 PREFIX='https://viewer.example/#!/?url='
+
+
+def test_obs_encoding_depends_on_where_the_viewer_reads_the_locator(service):
+    store,_=registered(service)
+    locator='obs://traces/数据/操作 1%20a#b&+.sys'
+    escaped=quote(locator,safe=':/%')
+    ascii_obs='obs://traces/case 1%20a#b&+.sys'
+    links={'local':locator,'ascii':ascii_obs,'other':'https://files.example/数据.sys'}
+    payload=dict(trace_url='local',baseline_trace_url='local',base_trace_url='local')
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO settings VALUES('trace-download-links:job',?)",(encode(links),))
+    for prefix,query in [('https://viewer.example/open?url=',True),
+                         ('https://viewer.example/?mode=1&url=',True),
+                         (PREFIX,False),('https://viewer.example/?mode=1#!/?url=',False),
+                         ('https://viewer.example/open/',False)]:
+        with store.db(write=True) as db:
+            db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(encode(prefix),))
+        _,project=report_projection(store,'job')
+        urls=set(project(payload).values())
+        if query:
+            assert len(urls)==1
+            assert parse_qs(urlsplit(urls.pop()).query)['url']==[escaped]
+        else:
+            assert urls=={prefix+escaped}
+        assert project({'trace_url':'ascii'})['trace_url']==prefix+quote(ascii_obs,safe=':/%')
+        assert project({'trace_url':'other'})['trace_url']==prefix+links['other']
+
+
+def test_legacy_obs_report_refreshes_download_and_online_once(service,monkeypatch):
+    from perfsage.workbench import artifacts
+    from perfsage.workbench.contracts import request_digest
+    from perfsage.vnext.window_report import render_fence_window_report
+    store,result=registered(service)
+    prefix='https://viewer.example/open?url='
+    local='file:///cache/trace.sys'
+    locator='obs://traces/数据/操作.sys'
+    links={local:locator}
+    window=dict(row=2,local_trace='',trace_url=local,application_name='demo',
+                start_ms=1,end_ms=30,test_case_name='',operation_name='')
+    payload=dict(kind='fence-gap',trace_count=1,windows=[dict(window=window,status='analyzed',
+        frame_count=2,frame_ids=['17','18'],frame_decision=dict(representative=None),details=[])])
+    Path(result['artifacts']['analysis.json']).write_text(encode(payload),encoding='utf-8')
+    sealed=Path(result['artifacts']['report.html'])
+    window['trace_url']=prefix+quote(locator,safe=':/%')
+    sealed.write_text(render_fence_window_report(payload),encoding='utf-8')
+    original=sealed.read_bytes()
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET request=? WHERE id='job'",(encode(dict(kind='fence-gap')),))
+    assert publish_job(store,'job',result,attempt=1)
+    # Reproduce the exact pre-upgrade receipt, with unchanged viewer settings and source.
+    old_id=request_digest(('workbench-online-report/1','fence-gap',[prefix,{},links,{},True],None))
+    with store.db(write=True) as db:
+        rows={r['name']:r for r in db.execute("SELECT * FROM artifacts WHERE job_id='job'")}
+        receipt=[old_id,rows['report.html']['sha256'],rows['analysis.json']['sha256']]
+        db.executemany("INSERT OR REPLACE INTO settings VALUES(?,?)",[
+            ('trace-open-url-prefix',encode(prefix)),('trace-download-links:job',encode(links)),
+            (artifacts.ONLINE_REPORT_KEY+'job',encode(receipt))])
+    route='/api/workbench/v1/artifacts/'+rows['report.html']['id']
+    download=service[1].get(route+'/download')
+    assert download.status_code==200
+    assert 'attachment; filename="codrax-report.html"' in download.headers['content-disposition']
+    assert int(download.headers['content-length'])==len(download.content)
+    assert prefix+quote(quote(locator,safe=':/%'),safe=':/') in download.text
+    def unexpected(*args,**kwargs):raise AssertionError('projection should have been cached')
+    monkeypatch.setattr(artifacts,'_report_chunks',unexpected)
+    online=service[1].get(route+'/online')
+    assert online.status_code==200 and online.content==download.content
+    assert 'sandbox allow-scripts' in online.headers['content-security-policy']
+    assert sealed.read_bytes()==original
+    Path(result['artifacts']['analysis.json']).unlink()
+    assert service[1].get(route+'/download').content==original
 
 
 @pytest.mark.parametrize('kind',['fence-gap','startup','trace'])
