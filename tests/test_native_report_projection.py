@@ -144,6 +144,14 @@ def test_production_marker_profiles_keep_each_original_batch_boundary(tmp_path, 
     assert left.snapshot_for_matching() == right.snapshot_for_matching()
 
 
+def test_empty_paired_causes_skip_native_merge(monkeypatch):
+    from perfsage.vnext.paired_frame_report import project_causes
+    monkeypatch.setattr(report_kernel, 'merge_conclusions', lambda *a: pytest.fail('empty merge'))
+    assert project_causes({}, {}) == []
+    target = dict(comparison=dict(investigation=dict(causes=[cause()])))
+    assert project_causes(target, {}, []) == []
+
+
 def test_production_report_imports_bypass_compatibility_rules(monkeypatch):
     from perfsage.vnext import paired_frame_report, native_supplementary_projection
     import perfsage.analysis.conclusion_merge as compatibility

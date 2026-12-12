@@ -77,10 +77,11 @@ def _native_difference_row(cause):
 
 def project_causes(target, charts, causes=None):
     """Project the upstream joint investigation; never decide causes in HTML."""
-    if causes is None:
-        investigation = (target.get('comparison') or {}).get('investigation') or {}
-        causes = investigation.get('causes') or []
     investigation = (target.get('comparison') or {}).get('investigation') or {}
+    if causes is None:
+        causes = investigation.get('causes')
+    if not causes:
+        return []
     if investigation.get('schema') == 'native-frame-difference/1':
         causes = [_native_difference_row(cause) for cause in causes]
     from ..analysis.report_kernel import merge_conclusions

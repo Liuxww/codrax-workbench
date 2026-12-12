@@ -43,6 +43,22 @@ def test_non_supported_verdict_does_not_become_confirmed(status):
     assert append_native_supplementary([first],raw)==[first]
 
 
+def test_supplementary_identities_use_one_native_batch(monkeypatch):
+    from perfsage.analysis import report_kernel
+    identify=report_kernel.identify_conclusions
+    sizes=[]
+    def record(rows,context):
+        sizes.append(len(rows))
+        return identify(rows,context)
+    monkeypatch.setattr(report_kernel,'identify_conclusions',record)
+    raw=finding()
+    raw['hypotheses'].append(deepcopy(raw['hypotheses'][1]))
+    rows=append_native_supplementary([primary()],raw)
+    assert sizes==[4]
+    assert [r['rank'] for r in rows]==[1,2,3]
+    assert [r['root_cause_id'] for r in rows]==['cpu_supply','json_parse','gc_execution']
+
+
 def test_public_registry_labels_duplicates_and_llm_candidates():
     raw=finding()
     raw['hypotheses']+=[deepcopy(raw['hypotheses'][1]),

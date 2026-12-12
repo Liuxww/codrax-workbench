@@ -72,7 +72,10 @@ def prepare(outcome,manifest):
         raise NativeUnitRejected('native library lacks final frame-page output; rebuild the paired library')
     if analysis.get('frame_cards_prepared'):return outcome
     raw=[display_row(row) if 'completed_result_payload' in row else row for row in analysis['findings']]
-    rows=recover_application_labels(project_previews(raw),analysis.get('sources') or [],allow_recovery=False)
+    # Frame pages read previews from result. Leave the outer native mirrors untouched.
+    projected=[dict(row,result=project_previews(row['result'])) if 'result' in row else project_previews(row)
+               for row in raw]
+    rows=recover_application_labels(projected,analysis.get('sources') or [],allow_recovery=False)
     by_id={row['observation_id']:row for row in rows}
     profile=_report_profile(dict(analysis,metrics=[]),rows)
     members,display=_frame_members(rows,analysis.get('groups',[]))

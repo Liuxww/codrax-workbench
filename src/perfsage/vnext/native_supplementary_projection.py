@@ -52,11 +52,7 @@ def append_native_supplementary(existing,finding):
     candidates=[row for index,row in enumerate(finding.get('hypotheses') or [])
                 if (index>0 or row.get('supplementary')) and row.get('status')=='supported'
                 and not is_llm_candidate(row)]
-    if not candidates:return _project_saved_lock_aliases(_append_agent_investigation_details(output,finding),finding)
-    def key(row):
-        normalized=identify_conclusions([row],finding)[0]
-        return (normalized.get('root_cause_id'),normalized.get('root_cause_scope'))
-    seen={key(row) for row in existing}
+    pending=[]
     for verdict in candidates:
         mechanism=verdict.get('mechanism') or verdict.get('root_cause_id')
         if not mechanism or mechanism in ('unknown','excluded_by_constraint'):continue
@@ -85,10 +81,16 @@ def append_native_supplementary(existing,finding):
                       'impact_threshold_ns','impact_ratio','impact_admission','supply_output_rule',
                       'supply_counterfactual','impact_group','impact_is_additive','impact_caliber','causal_qualifier'):
             if verdict.get(field) is not None:row[field]=verdict[field]
-        identity=key(row)
-        if identity in seen:continue
-        seen.add(identity)
-        output.append(dict(row,rank=len(output)+1))
+        pending.append(row)
+    if pending:
+        normalized=identify_conclusions(output+pending,finding)
+        keys=[(row.get('root_cause_id'),row.get('root_cause_scope')) for row in normalized]
+        seen=set(keys[:len(output)])
+        for index,row in enumerate(pending,start=len(output)):
+            identity=keys[index]
+            if identity in seen:continue
+            seen.add(identity)
+            output.append(dict(row,rank=len(output)+1))
     return _project_saved_lock_aliases(_append_agent_investigation_details(output,finding),finding)
 
 

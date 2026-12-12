@@ -45,7 +45,8 @@ def test_prepared_transport_preserves_analysis_and_batches(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize('owned', [False, True])
-def test_private_card_projection_preserves_cards_and_learning(tmp_path, owned):
+def test_private_card_projection_preserves_cards_and_learning(tmp_path, owned, monkeypatch):
+    from perfsage.vnext import native_preview_projection as previews
     from perfsage.vnext.frame_card_records import prepare, resume_row
     request=case(tmp_path/'case','projection')
     request.update(final_frame_results=True,frame_cards_only=True)
@@ -62,9 +63,18 @@ def test_private_card_projection_preserves_cards_and_learning(tmp_path, owned):
     assert 'marker_profiles' not in projected['analysis']['comparison_contract']['frame_matching']
     assert '_native_subtree_aliases' not in projected
     rows=projected['analysis']['findings']
-    assert any(row.get('frame_trace_window') and row['frame_trace_window'] is row['result']['frame_trace_window']
-               for row in rows)
-    assert stable(prepare(projected,manifest))==stable(expected)
+    preview=previews.preview_window
+    mirrored=next(row['frame_trace_window'] for row in rows if row.get('frame_trace_window')
+                  and row['frame_trace_window'] is row['result']['frame_trace_window'])
+    calls=0
+    def track(window):
+        nonlocal calls
+        if window is mirrored:calls+=1
+        return preview(window)
+    with monkeypatch.context() as patch:
+        patch.setattr(previews,'preview_window',track)
+        assert stable(prepare(projected,manifest))==stable(expected)
+    assert calls==1
     tokens=[resume_row(row,manifest) for row in expected['analysis']['findings']
             if row['side']=='baseline' and row['frame_result_complete']]
     assert tokens
