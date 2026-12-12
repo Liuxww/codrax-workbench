@@ -5409,6 +5409,11 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     }
 
     timing.next("scope_finalize");
+    std::optional<SubstageTimings> detail;
+    if(performance_diagnostics_enabled()) {
+        detail.emplace(control.execution_progress,"scope_finalize");
+        detail->next("inventory_and_identity");
+    }
     bind_window_desktop_associations(plan,sources,discovered_startups,range_policy,control,window_indices);
     // Preserve observed milestone boundaries on all startup platforms.
     for(auto& scope:plan.scopes)if(scope.purpose=="startup") {
@@ -5502,6 +5507,25 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         business_scope["application"]=*name;
         business_scope["application_identity_source"]="trace_main_thread_name";
     }
+    // A residency callback can evict an index when its lease ends. Only
+    // prebuild for fixed stores, where cache entries live through the join.
+    const bool prebuild=control.workers>1&&!sources.residency&&sources.entries.size()>1;
+    using IndexPtr=ContentPathIndexCache::mapped_type;
+    std::map<std::size_t,std::map<I,IndexPtr*>> missing;
+    struct ContentCheck {ScopeDescriptor* scope;const IndexPtr* index;I pid;bool application_only;};
+    std::vector<ContentCheck> checks;
+    const auto validate_content=[&](const ContentCheck& item) {
+        auto& scope=*item.scope;
+        const auto& index=*item.index;
+        auto validation=item.application_only?
+            index->observe_presented(item.pid,scope.start_ns,scope.end_ns,control):
+            index->observe(item.pid,scope.start_ns,scope.end_ns,control);
+        if(!validation.at("paths").items().empty()) {
+            scope.observation["content_submission_summaries"]=validation.at("submission_summaries");
+            scope.observation["content_path_validation"]=std::move(validation);
+        }
+    };
+    if(detail)detail->next("content_validation");
     for(auto& scope:plan.scopes) {
         if(scope.purpose!="jank"||scope.source_index>=sources.entries.size())continue;
         const auto& wrapped=scope.observation.at("metric");
@@ -5512,15 +5536,35 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             normalize_platform(source.descriptor,wrapped.at("scope"))=="aosp";
         if(application_only&&(!pid||*pid<=0))continue;
         auto& index=application_only?application_content_indices[scope.source_index][*pid]:content_indices[scope.source_index];
-        if(!index)index=std::make_shared<perfsage::unit::ContentPathIndex>(*source.store,control,application_only?*pid:-1);
-        const auto validation=application_only?
-            index->observe_presented(*pid,scope.start_ns,scope.end_ns,control):
-            index->observe(pid?*pid:-1,scope.start_ns,scope.end_ns,control);
-        if(!validation.at("paths").items().empty()) {
-            scope.observation["content_path_validation"]=validation;
-            scope.observation["content_submission_summaries"]=validation.at("submission_summaries");
+        const ContentCheck item{&scope,&index,pid?*pid:-1,application_only};
+        if(prebuild) {
+            if(!index)missing[scope.source_index][application_only?*pid:-1]=&index;
+            checks.push_back(item);
+            continue;
         }
+        if(!index) {
+            if(detail)detail->next("content_index");
+            index=std::make_shared<perfsage::unit::ContentPathIndex>(*source.store,control,application_only?*pid:-1);
+            if(detail)detail->next("content_validation");
+        }
+        validate_content(item);
     }
+    if(!missing.empty()) {
+        if(detail)detail->next("content_index");
+        std::vector<decltype(missing)::const_iterator> lanes;
+        for(auto it=missing.cbegin();it!=missing.cend();++it)lanes.push_back(it);
+        plan_source_lanes(lanes.size(),control,[&](std::size_t lane) {
+            const auto& [source,indices]=*lanes[lane];
+            const auto lease=sources.acquire(source);
+            auto worker=control;worker.execution_progress=nullptr;
+            for(const auto& [pid,slot]:indices)
+                *slot=std::make_shared<ContentPathIndex>(*lease.store,worker,pid);
+            return true;
+        },[](std::size_t,bool){});
+        if(detail)detail->next("content_validation");
+    }
+    for(const auto& item:checks)validate_content(item);
+    if(detail)detail->next("shader_work");
     // The app callback and the RS callback have independent VSync identities.
     // Look up the application's exact transaction in the owning RS cycle.
     for(const auto& association:plan.metric_associations.items()) {
@@ -5551,6 +5595,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             {"thread_id",frame.tid},{"start_ns",frame.start_ns},{"end_ns",frame.end_ns},{"work",std::move(work)}};
     }
     std::map<std::size_t,std::shared_ptr<perfsage::unit::FramePresentationIndex>> presentation_indices;
+    if(detail)detail->next("presentation_and_finish");
     auto presentation_residency=sources.residency?sources.residency->observe(&presentation_indices,
         [&](std::size_t index){presentation_indices.erase(index);}):std::shared_ptr<void>();
     for(auto& scope:plan.scopes) {

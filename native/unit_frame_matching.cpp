@@ -1,4 +1,9 @@
 #include "unit_frame_matching.h"
+#include "unit_finding_source_lanes.h"
+#include "unit_execution_progress.h"
+#ifdef near
+#undef near // Legacy Windows macro from the diagnostic clock headers.
+#endif
 #include "frame_embedding.h"
 #include "unit_trace_context.h"
 #include "ordered_pairs.h"
@@ -2232,18 +2237,37 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
         const auto start=operations.operations.at(operation).start_ns;
         if(start)operation_starts.emplace(&result[index],*start);
     }
-    for(auto& group:threads) {
+    std::optional<SubstageTimings> timing;
+    if(performance_diagnostics_enabled()) {
+        timing.emplace(control.execution_progress,"matching_features");
+        timing->next("thread_features");
+    }
+    // Each frame belongs to one (source, tid). Keep the source pinned while
+    // indexing its calls, and join before collecting cross-frame render links.
+    std::vector<decltype(threads)::iterator> groups;
+    for(auto it=threads.begin();it!=threads.end();++it)groups.push_back(it);
+    auto worker_control=control;
+    worker_control.execution_progress=nullptr;
+    const auto prepare_group=[&](std::size_t i) {
         check_cancelled(control);
+        auto& group=*groups[i];
         const auto& source=sources.acquire(group.first.first);
-        if(!source.store)continue;
+        if(!source.store)return;
         const auto thread=index_thread(*source.store,group.first.second);
-        enrich(group.second,thread,control,&previous_gap_starts);
-        if(!operation_starts.empty())attach_preceding_bursts(group.second,thread,operation_starts,control);
+        enrich(group.second,thread,worker_control,&previous_gap_starts);
+        if(!operation_starts.empty())attach_preceding_bursts(group.second,thread,operation_starts,worker_control);
         A templates;std::set<std::string> entries;
         for(const auto* frame:group.second)entries.insert(str(*frame,"_frame_entry_template"));
         for(const auto& name:entries)templates.emplace_back(name);
         for(auto* frame:group.second)(*frame)["_frame_entry_templates"]=templates;
+    };
+    if(sources.residency||control.workers==1) {
+        for(std::size_t i=0;i<groups.size();++i)prepare_group(i);
+    } else {
+        for_finding_sources(groups.size(),control,
+            [&](std::size_t i){return std::to_string(groups[i]->first.first);},prepare_group);
     }
+    if(timing)timing->next("render_links");
     static const std::regex draw("(?:^|[#.: ])(?:syncAndDrawFrame|drawFrames?)\\s+([0-9]+)\\b",std::regex::icase);
     std::map<std::pair<std::size_t,std::int64_t>,std::vector<std::pair<std::int64_t,const Function*>>> draws;
     std::deque<Function> owned_draws;

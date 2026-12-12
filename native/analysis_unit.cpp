@@ -1272,6 +1272,11 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         // The final explanation projection owns the optimization portfolio.
     }
     projecting("completed_frame_metadata");
+    std::optional<SubstageTimings> assembly;
+    if(performance_diagnostics_enabled()) {
+        assembly.emplace(control.execution_progress,"result_assembly");
+        assembly->next("frame_metadata");
+    }
     text(field(analysis,"status"),"analysis.status");
     const auto* completed_mode=std::get_if<bool>(&request.at("final_frame_results").data);
     if(trace_mode&&request.at("output_profile").text()=="report"&&completed_mode&&*completed_mode) {
@@ -1305,12 +1310,15 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     }
 
     projecting("result_receipt");
+    if(assembly)assembly->next("receipt");
     Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},
         {"unit_identity",request.at("unit_identity")},{"analysis_fingerprint",request.at("analysis_fingerprint")},
         {"analysis_unit_identity",analysis_owner.null()?request.at("unit_identity"):analysis_owner},
         {"kind",request.at("kind")},{"source_identities",source_identities(manifest)},
-        {"run_id",manifest.at("run_id")},{"configuration",manifest.at("config")},
-        {"budget_receipt",budget}};
+        {"run_id",manifest.at("run_id")}};
+    receipt["configuration"]=manifest.at("config");
+    // Both owners need the budget. Avoid extra copies through const initializer lists.
+    receipt["budget_receipt"]=budget;
     receipt["payload"]=std::move(population.receipt);
     if(trace_mode){
         auto& payload=receipt["payload"];
@@ -1324,13 +1332,15 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             add_projection("candidate_facts",std::move(investigation.model_candidates));
     }
     projecting("recovery_assets");
+    if(assembly)assembly->next("recovery_assets");
     Array recovery_assets,source_diagnostics;
-    for(const auto& source:sources.entries){
-        if(!object(source.recovery_asset,"source recovery asset").empty())recovery_assets.push_back(source.recovery_asset);
-        source_diagnostics.push_back(Object{{"source_id",source.descriptor.at("source_id")},
-            {"diagnostics",source.diagnostics}});
+    for(auto& source:sources.entries){
+        if(!object(source.recovery_asset,"source recovery asset").empty())recovery_assets.push_back(std::move(source.recovery_asset));
+        source_diagnostics.emplace_back(Object{{"source_id",source.descriptor.at("source_id")}});
+        source_diagnostics.back()["diagnostics"]=std::move(source.diagnostics);
     }
-    Value continuation=Object{{"budget_receipt",budget}};
+    Value continuation=Object{};
+    continuation["budget_receipt"]=std::move(budget);
     continuation["investigation"]=std::move(investigation.continuation);
     continuation["population"]=std::move(population.continuation);
     continuation["assets"]=std::move(recovery_assets);
@@ -1343,16 +1353,20 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         count=count.null()?I(1):count.integer()+1;
     }
     projecting("result_envelope");
+    if(assembly)assembly->next("envelope");
     Value output=Object{{"schema","native-analysis-unit-result/1"},{"unit_identity",request.at("unit_identity")},
         {"analysis_fingerprint",request.at("analysis_fingerprint")},{"attempt",request.at("attempt")}};
     output["analysis"]=std::move(analysis);
     output["receipt"]=std::move(receipt);
     output["continuation"]=std::move(continuation);
     output["diagnostics"]=Object{{"elapsed_ms",elapsed},{"sources",I(sources.entries.size())},
-            {"source_diagnostics",std::move(source_diagnostics)},
-            {"additional_scope_request_counts",std::move(additional_request_counts)},
-            {"scope_plan",plan.diagnostics},{"measurements",evidence.diagnostics},
-            {"scopes",I(plan.scopes.size())},{"investigation",std::move(investigation.diagnostics)}};
+            {"scopes",I(plan.scopes.size())}};
+    auto& diagnostics=output["diagnostics"];
+    diagnostics["source_diagnostics"]=std::move(source_diagnostics);
+    diagnostics["additional_scope_request_counts"]=std::move(additional_request_counts);
+    diagnostics["scope_plan"]=std::move(plan.diagnostics);
+    diagnostics["measurements"]=std::move(evidence.diagnostics);
+    diagnostics["investigation"]=std::move(investigation.diagnostics);
     memory.mark("result_composed");
     return output;
     }catch(const Cancelled&){

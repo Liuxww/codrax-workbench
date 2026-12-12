@@ -99,6 +99,23 @@ def test_twenty_source_comparison_and_failed_source_preserve_order(tmp_path, mod
     assert not list(tmp_path.rglob('*.psfacts'))
 
 
+def test_comparison_features_and_deferred_frames_match_serial(tmp_path, monkeypatch, capfd):
+    value = planning_request(tmp_path, 'jank_event_sync', count=4, comparison=True)
+    value.update(output_profile='report', final_frame_results=True, frame_cards_only=True,
+                 defer_frame_explanations=True)
+    results = []
+    for slots in (1, 4):
+        monkeypatch.setenv('PERFSAGE_PERFORMANCE_DIAGNOSTICS', str(int(slots > 1)))
+        with native_unit.execute_owned(dict(value, execution_slots=slots)) as owner:
+            result = owner.finalize_frames(value['manifest'], lambda: False, execution_slots=slots)
+            results.append(result['analysis'])
+        log = capfd.readouterr().err
+        for group in ('matching_features', 'scope_finalize', 'result_assembly'):
+            assert (f'group={group} ' in log) == (slots > 1)
+    assert results[0]['findings']
+    assert_same_result(results[1], results[0])
+
+
 def test_source_planning_invalid_detector_keeps_original_failure(tmp_path):
     value = planning_request(tmp_path, 'trace_marker')
     value['manifest']['config']['jank_detection']['marker']['rule'] = 'invalid'
