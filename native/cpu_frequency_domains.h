@@ -3,6 +3,9 @@
 #include <memory>
 
 namespace perfsage::analysis {
+// Relative compute at equal normalized frequency, referenced to a faster cluster.
+double cluster_compute_scale(std::size_t levels_below);
+
 // Source-lifetime immutable index. Borrows numeric timelines; never owns a Trace
 // copy. CPU topology and frequency policy domains are distinct identities.
 class CpuFrequencyDomains {

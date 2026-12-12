@@ -7,6 +7,10 @@
 #include <tuple>
 
 namespace perfsage::analysis {
+double cluster_compute_scale(std::size_t levels_below) {
+    return std::round(std::pow(2./3.,double(levels_below))*10000.)/10000.;
+}
+
 namespace {
 using I=std::int64_t;
 using facts::Value;using facts::Object;using facts::Array;using facts::Point;
@@ -184,7 +188,7 @@ CpuFrequencyDomains::CpuFrequencyDomains(const facts::Store& store,const std::ui
     });
     for(std::size_t i=0;i<d.compute_clusters.size();++i) {
         auto& cluster=d.compute_clusters[i];
-        cluster.scale=std::round(std::pow(2./3.,double(d.compute_clusters.size()-1-i))*10000.)/10000.;
+        cluster.scale=cluster_compute_scale(d.compute_clusters.size()-1-i);
         for(I cpu:cluster.cpus)d.compute_membership.emplace(cpu,i);
     }
     for(auto& group:capacity_groups)std::sort(group.first.begin(),group.first.end());

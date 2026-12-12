@@ -2673,10 +2673,11 @@
       "kind": "cpp",
       "implementation": "native/unit_constraint_facts.h/.cpp",
       "members": [
-        "query(tid, ranges, frequency_supply, control): Runnable mask epochs, observed CPU IDs and occupied/idle intervals",
+        "query(tid, ranges, frame_start_ns, frequency_supply, control): Runnable mask epochs, observed CPU IDs and occupied/idle intervals",
         "query: same-source exact Running and next_info switch-in matches with captured capacities or source-approved cluster ranks",
         "query: reuse observed-frequency cluster order as an estimated fallback for allowed higher-capacity Running observations",
         "query: per-CPU cursors prove allowed higher-capacity idle or simultaneous full occupancy during Running",
+        "idle.estimated_saved_ns: integrate the best allowed idle CPU after frame start + 20 ms using captured capacity ratios or cluster_compute_scale, before sampling witnesses",
         "native supplementary analysis consumes bounded facts for affinity limits, idle migration opportunities and higher-capacity occupancy"
       ]
     },

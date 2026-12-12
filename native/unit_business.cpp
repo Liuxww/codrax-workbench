@@ -321,7 +321,10 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
             else if(const auto* value=std::get_if<double>(&nanoseconds.data))measured=*value;
             else if(const auto* value=std::get_if<double>(&milliseconds.data))measured=std::round(*value*1e6);
             else if(const auto* value=std::get_if<I>(&milliseconds.data))measured=double(*value)*1e6;
-            if(f(cause,"impact_kind").text()=="estimated"||f(cause,"impact_kind").text()=="upper_bound")measured=-1;
+            const auto kind=f(cause,"impact_kind").text();
+            // Migration is admitted against modeled CPU time saved, never the full idle overlap.
+            if(kind=="upper_bound"||(kind=="estimated"&&
+                    f(cause,"measurement_basis").text()!="estimated_migration_saved_running"))measured=-1;
             cause["impact_threshold_ns"]=frequency_source?f(f(cause,"investigation_detail"),"minimum_impact_ns"):V(minimum);
             if(!frequency_source&&(!std::isfinite(measured)||measured<minimum)) {
                 cause["impact_admission"]=measured>=0?"below_threshold":"not_quantified";

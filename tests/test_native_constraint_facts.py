@@ -139,20 +139,23 @@ def test_export_native_sys_supplement_preserves_scheduler_constraints(tmp_path):
     assert {row['cpu']:row['capacity'] for row in facts['cpu_capacity_topology'].values()}=={0:384,1:1024}
 
 
+def capacity_switch(time,cpu,prev,next_tid,info=None):
+    suffix=f' next_info={info}' if info else ''
+    return (f'thread-{prev} ({prev}) [{cpu:03}] .... {time}: sched_switch: '
+            f'prev_pid={prev} prev_prio=120 prev_state=R ==> next_comm=thread-{next_tid} '
+            f'next_pid={next_tid} next_prio=120{suffix}')
+
+
 def running_capacity_trace(raw):
-    def switch(time,cpu,prev,next_tid,info=None):
-        suffix=f' next_info={info}' if info else ''
-        return (f'thread-{prev} ({prev}) [{cpu:03}] .... {time}: sched_switch: '
-                f'prev_pid={prev} prev_prio=120 prev_state=R ==> next_comm=thread-{next_tid} '
-                f'next_pid={next_tid} next_prio=120{suffix}')
+    switch=capacity_switch
     return [
         switch('0.990000000',0,0,10,raw),
         switch('0.995000000',1,0,30),
         'com.demo.app-10 (10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42',
         switch('1.012000000',1,30,0),
         switch('1.021000000',0,10,20),
-        switch('1.071000000',1,0,30),
         switch('1.081000000',0,20,10,raw),
+        switch('1.105000000',1,0,30),
         'com.demo.app-10 (10) [000] .... 1.121000000: print: E',
         switch('1.130000000',0,10,0),
         switch('1.150000000',1,30,0),
@@ -200,10 +203,10 @@ def test_running_capacity_requires_exact_switch_in_mask_and_captured_topology(
 
 
 @pytest.mark.parametrize('platform,info,expected',[
-    ('all','3,100,1,0,0',{'未迁大核':9,'高算力核被占用':51}),
-    ('guest','3,100,1,0,0,0',{'未迁大核':9,'高算力核被占用':51}),
-    ('all','3,100,1,0,0,0,0',{'未迁大核':9,'高算力核被占用':51}),
-    ('all','7,100,1,0,0,0,0',{'未迁大核':9}),
+    ('all','3,100,1,0,0',{'未迁大核':12,'高算力核被占用':27}),
+    ('guest','3,100,1,0,0,0',{'未迁大核':12,'高算力核被占用':27}),
+    ('all','3,100,1,0,0,0,0',{'未迁大核':12,'高算力核被占用':27}),
+    ('all','7,100,1,0,0,0,0',{'未迁大核':12}),
     ('all','1,100,1,0,0,0,0',{}),
     ('aosp','3,100,1,0,0,0,0',{}),
 ])
@@ -228,6 +231,10 @@ def test_higher_capacity_running_explanations_require_observed_occupancy(tmp_pat
         allowed='CPU 0、1、2' if info.startswith('7,') else 'CPU 0、1'
         assert f'next_info 允许 {allowed}，实际运行在 CPU 0' in cause['evidence_details']
         if cause['root_cause']=='未迁大核':
+            assert cause['impact_kind']=='estimated'
+            assert cause['investigation_detail']['observed_running_ns']==24_000_000
+            assert witness['start_ns']==1_081_000_000
+            assert witness['relative_compute']==0.5
             assert witness['idle_cpu']['cpu']==1
             assert witness['idle_cpu']['relation_kind']=='sched_switch_idle_task'
             assert 'CPU 1 处于 idle' in cause['evidence_details']
@@ -236,6 +243,101 @@ def test_higher_capacity_running_explanations_require_observed_occupancy(tmp_pat
             assert (occupied['cpu'],occupied['thread_id'])==(1,30)
             assert occupied['thread_name']=='thread-30'
             assert 'CPU 1 由 TID 30 占用（Trace 线程名 thread-30）' in cause['evidence_details']
+
+
+@pytest.mark.parametrize('platform,low_ms,expected_ns',[
+    ('harmony',20,None),('harmony',29,None),('harmony',30,6_250_000),
+    ('guest',36,10_000_000),('aosp',36,None),
+])
+def test_migration_skips_frame_warmup_and_thresholds_only_saved_work(tmp_path,platform,low_ms,expected_ns):
+    # At 30 ms, the thread already spends 75% on the big CPU. Only 10 ms are eligible.
+    switch=capacity_switch
+    topology=[f'# /sys/devices/system/cpu/cpu{cpu}/cpu_capacity: {capacity}'
+              for cpu,capacity in enumerate((384,1024))]
+    text='\n'.join(topology+[
+        switch('0.990000000',0,0,10,'3,100,1,0,0,0,0'),
+        switch('0.995000000',1,0,30),
+        'com.demo.app-10 (10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42',
+        switch('1.007000000',1,30,0),
+        switch(f'1.{1+low_ms:03}000000',0,10,20),
+        switch(f'1.{1+low_ms:03}000000',1,0,10),
+        'com.demo.app-10 (10) [001] .... 1.121000000: print: E',
+        switch('1.130000000',1,10,0),
+        switch('1.150000000',0,20,0),
+    ])+'\n'
+    analysis=execute(tmp_path,text=text,metrics=[affinity_metric()],
+        configure=lambda config:config.update(frame_platform=platform))['analysis']
+    finding=next(row for row in analysis['findings'] if row['metric_id']=='snapshot')
+    assert finding['states_ns']['running']==120_000_000
+    causes={row['root_cause_id']:row for row in finding['native_frame_explanations']}
+    migration=causes.get('cpu_not_migrated_to_higher_capacity')
+    if platform!='aosp':
+        assert causes['cpu_higher_capacity_occupied']['impact_duration_ms']==6
+    if expected_ns is None:
+        assert migration is None
+        return
+    assert migration['impact_duration_ns']==expected_ns
+    assert migration['impact_duration_ms']==expected_ns/1e6
+    assert '预计可节省' in migration['evidence']
+    assert migration['trace_markers'][0]['start_ns']==1_021_000_000
+    detail=migration['investigation_detail']
+    assert detail['observed_running_ns']==(low_ms-20)*1_000_000
+    assert detail['intervals']==[dict(start_ns=1_021_000_000,end_ns=1_001_000_000+low_ms*1_000_000)]
+    assert detail['placements'][0]['start_ns']==detail['migration_start_ns']==1_021_000_000
+
+
+def test_migration_render_component_shares_main_frame_warmup(tmp_path):
+    from test_native_frame_report_parity import joint_trace
+    from test_native_frame_render_scope import execute as execute_joint
+    path=joint_trace(tmp_path/'joint.ftrace',previous_frame=True)
+    text=path.read_text(encoding='utf8')
+    text=text.replace('next_pid=101 next_prio=120','next_pid=101 next_prio=120 next_info=3,100,1,0,0')
+    text='\n'.join([
+        '# /sys/devices/system/cpu/cpu0/cpu_capacity: 512',
+        '# /sys/devices/system/cpu/cpu1/cpu_capacity: 1024',
+        capacity_switch('0.980000000',1,0,30),
+        capacity_switch('0.985000000',1,30,0),
+        text.rstrip(),
+        capacity_switch('1.120000000',1,0,30),
+    ])+'\n'
+    path.write_text(text,encoding='utf8')
+    analysis=execute_joint(tmp_path,[_source('joint',path,platform='all')],'guest')
+    part=next(p['finding'] for f in analysis['findings'] if f['start_ns']==1_000_000_000
+              for p in f.get('frame_components',[]) if p['finding']['thread_id']==101)
+    idle=part['native_frame_work_facts']['resource_context']['constraint_higher_capacity']['idle']
+    assert idle['migration_start_ns']==1_020_000_000
+    assert idle['intervals'][0]['start_ns']==1_020_000_000
+    assert idle['estimated_saved_ns']==(idle['intervals'][0]['end_ns']-1_020_000_000)//2
+
+
+def test_migration_counts_best_idle_cpu_once_including_unsampled_segments(tmp_path):
+    switch=capacity_switch
+    lines=[f'# /sys/devices/system/cpu/cpu{cpu}/cpu_capacity: {capacity}'
+           for cpu,capacity in enumerate((384,768,1024))]
+    lines.extend([
+        switch('0.990000000',0,0,10,'7,100,1,0,0,0,0'),
+        switch('0.995000000',1,0,30),
+        switch('0.996000000',2,0,40),
+        'com.demo.app-10 (10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42',
+        switch('1.010000000',1,30,0),
+    ])
+    for ms in range(21,121,5):
+        lines.extend([switch(f'1.{ms:03}000000',2,40,0),switch(f'1.{ms+2:03}000000',2,0,40)])
+    lines.extend([
+        'com.demo.app-10 (10) [000] .... 1.121000000: print: E',
+        switch('1.125000000',1,0,30),
+        switch('1.130000000',0,10,0),
+        switch('1.140000000',2,40,0),
+    ])
+    analysis=execute(tmp_path,text='\n'.join(lines)+'\n',metrics=[affinity_metric()])['analysis']
+    finding=next(row for row in analysis['findings'] if row['metric_id']=='snapshot')
+    cause,=[row for row in finding['native_frame_explanations']
+            if row['root_cause_id']=='cpu_not_migrated_to_higher_capacity']
+    detail=cause['investigation_detail']
+    assert detail['placements_truncated'] and len(detail['placements'])==16
+    assert [row['idle_cpu']['cpu'] for row in detail['placements'][:2]]==[2,1]
+    assert detail['observed_running_ns']==100_000_000
+    assert cause['impact_duration_ms']==40*(1-384/1024)+60*(1-384/768)
 
 
 @pytest.mark.parametrize('cluster_count,approved',[(1,True),(4,True),(5,True),(4,False)])
@@ -270,8 +372,8 @@ def test_running_capacity_orders_observed_clusters_without_fixed_count(tmp_path,
 
 
 @pytest.mark.parametrize('platform,expected',[
-    ('harmony',{'未迁大核':9,'高算力核被占用':51}),
-    ('guest',{'未迁大核':9,'高算力核被占用':51}),('aosp',{}),
+    ('harmony',{'未迁大核':7.9992,'高算力核被占用':27}),
+    ('guest',{'未迁大核':7.9992,'高算力核被占用':27}),('aosp',{}),
 ])
 def test_higher_capacity_reuses_observed_frequency_order(tmp_path,platform,expected):
     frequencies=[f'idle-0 (0) [{cpu:03}] .... 0.950000000: cpu_frequency: state={freq} cpu_id={cpu}'

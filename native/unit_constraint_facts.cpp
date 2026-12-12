@@ -1,5 +1,7 @@
 #include "unit_constraint_facts.h"
+#include "cpu_frequency_domains.h"
 #include <algorithm>
+#include <cmath>
 #include <regex>
 #include <set>
 #include <stdexcept>
@@ -68,7 +70,7 @@ Value ConstraintFactsSource::bracketed_cpu_mask(I tid,I start,I end) const {
     return initial;
 }
 
-Value ConstraintFactsSource::query(I tid,const std::vector<ThreadRange>& spans,
+Value ConstraintFactsSource::query(I tid,const std::vector<ThreadRange>& spans,I frame_start_ns,
                                  const Value& frequency_supply,const ControlView& control) const{
     const auto* family=store_->metadata_family("next_info");if(!family)return Object{};
     const auto& points=rows(field(*family,std::to_string(tid)));if(points.empty())return Object{};
@@ -98,6 +100,8 @@ Value ConstraintFactsSource::query(I tid,const std::vector<ThreadRange>& spans,
         bool truncated=false;
     };
     Observation idle_higher,busy_higher;
+    const I migration_start=frame_start_ns+20'000'000;
+    double migration_saved_ns=0;
     struct CpuCursor {
         using RunningIterator=std::vector<Running>::const_iterator;
         using IdleIterator=std::vector<facts::MetadataRow>::const_iterator;
@@ -147,54 +151,69 @@ Value ConstraintFactsSource::query(I tid,const std::vector<ThreadRange>& spans,
                 const I capacity=field(field(capacity_topology,std::to_string(state->cpu)),capacity_field).integer();
                 if(capacity<=0)continue;
                 bool actual_allowed=false,complete=true;
-                std::vector<std::pair<I,CpuCursor*>> candidates;
+                struct Candidate { I cpu,capacity; CpuCursor* cursor; };
+                std::vector<Candidate> candidates;
                 for(const auto& id:rows(mask.at("allowed_cpus"))) {
                     const I cpu=id.integer();
                     const I candidate_capacity=field(field(capacity_topology,std::to_string(cpu)),capacity_field).integer();
                     if(candidate_capacity<=0){complete=false;break;}
                     if(cpu==state->cpu)actual_allowed=true;
-                    if(candidate_capacity>capacity)candidates.emplace_back(cpu,&cpu_cursor(cpu,start));
+                    if(candidate_capacity>capacity)candidates.push_back({cpu,candidate_capacity,&cpu_cursor(cpu,start)});
                 }
                 if(!complete||!actual_allowed||candidates.empty())continue;
 
                 Array allowed_higher;
-                for(const auto& [cpu,cursor]:candidates)allowed_higher.emplace_back(cpu);
+                for(const auto& candidate:candidates)allowed_higher.emplace_back(candidate.cpu);
                 for(I left=start;left<end;) {
                     if((scanned++&4095u)==0u)poll(control);
                     I right=end;
                     bool all_busy=true;
                     const facts::MetadataRow* idle_witness=nullptr;
-                    for(const auto& [cpu,cursor]:candidates) {
-                        auto& [r,rend,i,iend]=*cursor;
+                    I idle_capacity=0;
+                    for(const auto& candidate:candidates) {
+                        auto& [r,rend,i,iend]=*candidate.cursor;
                         while(r!=rend&&r->state->end<=left)++r;
                         while(i!=iend&&i->at("end_ns").integer()<=left)++i;
                         const bool running=r!=rend&&r->state->start<=left;
                         const bool idle=i!=iend&&i->at("start_ns").integer()<=left;
                         if(r!=rend)right=std::min(right,running?r->state->end:r->state->start);
                         if(i!=iend)right=std::min(right,i->at(idle?"end_ns":"start_ns").integer());
-                        if(idle&&!running&&!idle_witness)idle_witness=&*i;
+                        if(idle&&!running&&candidate.capacity>idle_capacity) {
+                            idle_witness=&*i;
+                            idle_capacity=candidate.capacity;
+                        }
                         all_busy=all_busy&&running&&!idle&&r->tid>0&&r->tid!=tid;
                     }
-                    if(idle_witness||all_busy) {
+                    // Only the migration opportunity has a frame warm-up. Occupancy is measured independently.
+                    const I begin=idle_witness?std::max(left,migration_start):left;
+                    if((idle_witness||all_busy)&&begin<right) {
+                        // Integrate every disjoint segment once, before limiting the displayed witnesses.
+                        double ratio=1.;
+                        if(idle_witness) {
+                            ratio=topology?double(capacity)/idle_capacity:
+                                analysis::cluster_compute_scale(idle_capacity-capacity);
+                            migration_saved_ns+=double(right-begin)*(1.-ratio);
+                        }
                         auto& observation=idle_witness?idle_higher:busy_higher;
                         auto& intervals=observation.intervals;
-                        if(!intervals.empty()&&intervals.back().second>=left)
+                        if(!intervals.empty()&&intervals.back().second>=begin)
                             intervals.back().second=std::max(intervals.back().second,right);
-                        else intervals.emplace_back(left,right);
+                        else intervals.emplace_back(begin,right);
                         if(observation.witnesses.size()<16) {
                             Value witness=placements.back();
-                            witness["start_ns"]=left;
+                            witness["start_ns"]=begin;
                             witness["end_ns"]=right;
                             witness["allowed_higher_capacity_cpus"]=allowed_higher;
                             if(idle_witness) {
+                                witness["relative_compute"]=ratio;
                                 auto idle=idle_witness->project();
                                 idle["source_ref_kind"]=from_raw_supplement?"source_line":reference_kind;
                                 witness["idle_cpu"]=std::move(idle);
                             } else {
                                 Array occupied;
-                                for(const auto& [cpu,cursor]:candidates) {
-                                    const auto& running=*cursor->running;
-                                    Object occupant{{"cpu",cpu},{"thread_id",running.tid},
+                                for(const auto& candidate:candidates) {
+                                    const auto& running=*candidate.cursor->running;
+                                    Object occupant{{"cpu",candidate.cpu},{"thread_id",running.tid},
                                         {"start_ns",running.state->start},{"end_ns",running.state->end},
                                         {"scheduler_reference",running.state->line},{"scheduler_reference_kind",reference_kind}};
                                     if(const auto* name=store_->thread_name(running.tid))
@@ -248,6 +267,10 @@ Value ConstraintFactsSource::query(I tid,const std::vector<ThreadRange>& spans,
             intervals.emplace_back(Object{{"start_ns",start},{"end_ns",end}});
         higher_capacity[kind]=Object{{"intervals",std::move(intervals)},
             {"witnesses",std::move(observation->witnesses)},{"witnesses_truncated",observation->truncated}};
+        if(observation==&idle_higher) {
+            higher_capacity[kind]["estimated_saved_ns"]=I(std::llround(migration_saved_ns));
+            higher_capacity[kind]["migration_start_ns"]=migration_start;
+        }
     }
     if(!higher_capacity.empty()) {
         context["constraint_higher_capacity"]=std::move(higher_capacity);

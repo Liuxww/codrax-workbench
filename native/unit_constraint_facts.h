@@ -8,7 +8,7 @@ class ConstraintFactsSource {
 public:
     struct Running {const facts::State* state;I tid;};
     ConstraintFactsSource(const facts::Store&,const ControlView&);
-    Value query(I tid,const std::vector<ThreadRange>&,const Value& frequency_supply,const ControlView&) const;
+    Value query(I tid,const std::vector<ThreadRange>&,I frame_start_ns,const Value& frequency_supply,const ControlView&) const;
     const std::vector<Running>& running_on(I cpu) const;
     const std::vector<facts::MetadataRow>& scheduler_idle_on(I cpu) const;
     Value bracketed_cpu_mask(I tid,I start,I end) const;

@@ -997,7 +997,8 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         if(platform!="aosp"&&platform!="android"&&next_info&&!value_array(member(*next_info,thread_key.c_str())).empty()){
             if(!generation.constraint_facts)generation.constraint_facts=std::make_unique<ConstraintFactsSource>(store,control_);
             metadata["constraint_context"]=generation.constraint_facts->query(
-                tid,ranges,metadata.at("frequency_supply"),control_);
+                tid,ranges,value_int(member(identity,"frame_start_ns"),ranges.front().start_ns),
+                metadata.at("frequency_supply"),control_);
         }
     }
     evidence->scope.ordinal=0;evidence->scope.source_index=source_index;evidence->scope.tid=tid;
@@ -1212,7 +1213,7 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
         }
         render_request.ranges=std::move(disjoint);
         render_request.profile=query_profile;render_request.identity=Object{{"scope_ordinal",I(scope.ordinal)},
-            {"thread_role","render"},{"purpose","post_and_wait_responsibility"}};
+            {"thread_role","render"},{"purpose","post_and_wait_responsibility"},{"frame_start_ns",scope.start_ns}};
         auto render=query.query(render_request);if(!render)return fail("joint_render_query_unavailable");
         const auto& coverage=render->metadata.at("coverage");I requested=0;
         for(const auto& range:render_request.ranges)add_checked(requested,range.end_ns-range.start_ns,"render query duration");
@@ -1244,7 +1245,8 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
     if(delegated_sleep_ns>0) {
         ScopeRequest main_request;main_request.source_index=scope.source_index;
         main_request.tid=scope.tid;main_request.profile=query_profile;
-        main_request.identity=Object{{"purpose","nondelegated_main_work"},{"scope_ordinal",I(scope.ordinal)}};
+        main_request.identity=Object{{"purpose","nondelegated_main_work"},{"scope_ordinal",I(scope.ordinal)},
+            {"frame_start_ns",scope.start_ns}};
         for(const auto& span:exact_ranges(original,scope)) {
             I cursor=span.first;
             for(const auto& row:delegated_sleep) {
@@ -1316,7 +1318,7 @@ std::vector<JointFrameEvidence::Component> query_aosp_frame_context(
         ScopeRequest request;request.source_index=scope.source_index;request.tid=tid;
         request.ranges={{tid,start,end}};request.profile=profile;
         request.identity=Object{{"scope_ordinal",I(scope.ordinal)},
-            {"purpose","aosp_frame_context"},{"thread_role",role},{"frame_identity",identity}};
+            {"purpose","aosp_frame_context"},{"thread_role",role},{"frame_identity",identity},{"frame_start_ns",scope.start_ns}};
         const auto evidence=query.query(request);
         if(!evidence){gaps.emplace_back(Object{{"reason","aosp_context_query_unavailable"},
             {"thread_id",tid},{"start_ns",start},{"end_ns",end}});return;}
