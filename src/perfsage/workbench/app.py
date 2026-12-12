@@ -22,7 +22,7 @@ from .auth import Auth
 from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job as base_public_job, request_digest, runtime_limits
 from .storage import Store, audit, encode, identity, is_write_admission_timeout
 from .frame_issue_replay import has_replay_history
-from .job_names import display_name, catalog_version_name
+from .job_names import artifact_name, display_name, catalog_version_name
 from .report_snapshots import revision_directory
 from . import analysis_requests
 
@@ -2109,10 +2109,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     def artifacts(job_id:str,request:Request):
         actor,row=resource(request,'jobs',job_id,'report.read')
         member=auth.authorize(actor,row['project_id'],'read')
-        with store.db() as db:rows=db.execute("SELECT id,name,media_type,access,sha256 FROM artifacts WHERE job_id=? AND state='published'",(job_id,)).fetchall()
         from .artifacts import public_artifact
-        from ..output_branding import public_output_name
-        return {'items':[dict(r,name=public_output_name(r['name']),allowed_actions=['download']+(['online'] if r['media_type']=='text/html' else [])) for r in rows if public_artifact(row,r) and (r['access']!='raw' or member['raw_read'])],'next_cursor':None}
+        with store.db() as db:
+            rows=db.execute("SELECT id,name,media_type,access,sha256 FROM artifacts WHERE job_id=? AND state='published'",(job_id,))
+            items=[dict(r,name=artifact_name(db,row,r['name']),
+                        allowed_actions=['download']+(['online'] if r['media_type']=='text/html' else []))
+                   for r in rows if public_artifact(row,r) and (r['access']!='raw' or member['raw_read'])]
+        return {'items':items,'next_cursor':None}
 
     @app.get(API+'/artifacts/{artifact_id}/{operation}')
     def artifact_get(artifact_id:str,operation:str,request:Request):

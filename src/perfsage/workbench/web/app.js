@@ -2337,7 +2337,7 @@ async function appendReportCard(answer,jobId,generation=state.generation) {
   try {
     const [detail,artifacts]=await Promise.all([request(`/jobs/${encodeURIComponent(jobId)}`),request(`/jobs/${encodeURIComponent(jobId)}/artifacts`)]);
     if(generation!==state.generation) return;
-    const job=detail.job || detail,report=rows(artifacts,'artifacts').find(x=>['codrax-report.html','report.html'].includes(x.name) && x.media_type==='text/html');
+    const job=detail.job || detail,report=rows(artifacts,'artifacts').find(x=>x.media_type==='text/html');
     if(!report) {card.append(node('p','报告暂不可用，请查看任务状态。'));return;}
     card.append(node('p',jobTitle(job)));
     const actions=node('div',undefined,'chat-report-actions'),allowed=report.allowed_actions || [];

@@ -2,8 +2,7 @@
 import json
 import pytest
 from test_workbench_inputs import environment
-from perfsage.workbench.job_names import display_name
-from perfsage.workbench.job_names import report_version_names
+from perfsage.workbench.job_names import artifact_name, display_name, report_version_names
 from perfsage.workbench.storage import encode
 
 
@@ -38,6 +37,27 @@ def test_version_roles_legacy_fallback_and_frozen_name(environment):
         db.execute('UPDATE datasets SET request=?',('{}',))
         assert display_name(db,dict(job,projection=encode({'display_name':name})))==name
         assert display_name(db,dict(job,project_id='other'),['fallback.sys'])=='fallback.sys'
+
+
+def test_report_filename_requires_complete_version_labels(environment):
+    store,_=environment
+    with store.db(write=True) as db:
+        dataset(db,'both',{'version_selection':[dict(side='baseline',version_id='100'),
+                                                 dict(side='target',version_id='105')]})
+        dataset(db,'shared',{'sources':[dict(root_id='root',relative_path='batch/106')]})
+        job=dict(project_id='project',request=dict(kind='trace',dataset_ids=['both']))
+        assert artifact_name(db,job,'report.html')=='105vs100.html'
+        assert artifact_name(db,job,'result.json')=='result.json'
+        job['request'].update(dataset_ids=['shared'])
+        assert artifact_name(db,job,'report.html')=='codrax-report.html'
+        job['request'].update(test_case_names=['music'])
+        assert artifact_name(db,job,'report.html')=='106.html'
+        for path in ('batch/target','batch/100版本_001.ftrace'):
+            db.execute("UPDATE datasets SET request=? WHERE id='shared'",
+                       (encode(dict(sources=[dict(root_id='root',relative_path=path)])),))
+            assert artifact_name(db,job,'report.html')=='codrax-report.html'
+        job['request'].update(dataset_ids=['both','missing'],dataset_roles={'missing':'baseline'})
+        assert artifact_name(db,job,'report.html')=='codrax-report.html'
 
 
 def test_excel_and_original_upload_names(environment):

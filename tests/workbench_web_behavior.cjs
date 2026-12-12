@@ -789,7 +789,7 @@ async function main() {
   assert.equal(descendants(get('assistant-messages').children.at(-1)).find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/published/download');
   assert.equal(get('report-frame').src,undefined);
   // Report answers end with authorized links, without auto-opening or changing pages.
-  route=async path=>({body:path==='/jobs/report-job'?{id:'report-job',project_id:'p',status:'completed',allowed_actions:[]}:path.endsWith('/artifacts')?{items:[{id:'summary-report',name:'report.html',media_type:'text/html',allowed_actions:['download','online']},{id:'private',name:'analysis.json',allowed_actions:['download']}]}:{items:[]}});
+  route=async path=>({body:path==='/jobs/report-job'?{id:'report-job',project_id:'p',status:'completed',allowed_actions:[]}:path.endsWith('/artifacts')?{items:[{id:'summary-report',name:'105vs100.html',media_type:'text/html',allowed_actions:['download','online']},{id:'private',name:'analysis.json',allowed_actions:['download']}]}:{items:[]}});
   await run("applyAssistantPlan({action:'chat',reply:'动画回调影响103帧，占92.8%。',report_job_id:'report-job'},state.generation)");
   const reportAnswer=get('assistant-messages').children.at(-1),reportCard=reportAnswer.children.find(x=>x.className==='chat-report-card');
   assert(reportCard);assert.equal(reportAnswer.reportRef,'report-job');

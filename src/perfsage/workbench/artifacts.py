@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from .artifact_reads import file_stamp, record_stamp, verified_file
 from .contracts import WorkbenchError, request_digest
+from .job_names import artifact_name
 from .storage import identity, encode
 from .result_artifact_names import RESULT_NAMES,INTERNAL_NAMES,FRAME_EXPLANATIONS
 from .report_snapshots import create_revision,pin,read_guard
@@ -376,25 +377,26 @@ def public_artifact(job,row):
 def artifact_response(store,row,operation,load_id=None):
     if row['state']!='published' or operation not in ('online','download'):raise WorkbenchError('not_found',404)
     # Select and pin the same publication before the collector can detach it.
-    with read_guard,store.db() as db:
-        db.execute('BEGIN')
-        job=db.execute('SELECT request FROM jobs WHERE id=?',(row['job_id'],)).fetchone()
-        row=db.execute("SELECT * FROM artifacts WHERE id=? AND state='published'",(row['id'],)).fetchone()
-        if not row or not job or not public_artifact(job,row):raise WorkbenchError('not_found',404)
-        pin(row['path'])
-        source_row=receipt=None
-        if row['media_type']=='text/html':
-            saved=db.execute('SELECT value FROM settings WHERE key=?',(ONLINE_REPORT_KEY+row['job_id'],)).fetchone()
-            receipt=json.loads(saved[0]) if saved else None
-            if operation=='online' or not receipt or not receipt[0].startswith(TRACE_LINK_ENCODING):
-                source_row=db.execute("SELECT * FROM artifacts WHERE job_id=? AND state='published' "
-                                      "AND name IN ('analysis.json','result.json') ORDER BY name LIMIT 1",(row['job_id'],)).fetchone()
-                if source_row:pin(source_row['path'])
+    with store.db() as db:
+        with read_guard:
+            db.execute('BEGIN')
+            job=db.execute('SELECT project_id,request FROM jobs WHERE id=?',(row['job_id'],)).fetchone()
+            row=db.execute("SELECT * FROM artifacts WHERE id=? AND state='published'",(row['id'],)).fetchone()
+            if not row or not job or not public_artifact(job,row):raise WorkbenchError('not_found',404)
+            pin(row['path'])
+            source_row=receipt=None
+            if row['media_type']=='text/html':
+                saved=db.execute('SELECT value FROM settings WHERE key=?',(ONLINE_REPORT_KEY+row['job_id'],)).fetchone()
+                receipt=json.loads(saved[0]) if saved else None
+                if operation=='online' or not receipt or not receipt[0].startswith(TRACE_LINK_ENCODING):
+                    source_row=db.execute("SELECT * FROM artifacts WHERE job_id=? AND state='published' "
+                                          "AND name IN ('analysis.json','result.json') ORDER BY name LIMIT 1",(row['job_id'],)).fetchone()
+                    if source_row:pin(source_row['path'])
+        if operation=='download':filename=artifact_name(db,job,row['name'])
     path,report_stamp=verified_file(store,row)
     download=None
     if operation=='download' and row['media_type']!='application/json':
-        from ..output_branding import public_output_name
-        download=FileResponse(path,media_type=row['media_type'],filename=public_output_name(row['name']))
+        download=FileResponse(path,media_type=row['media_type'],filename=filename)
         if not source_row:return download
     from .trace_links import needs_obs_query_refresh,report_projection
     link_inputs=[]

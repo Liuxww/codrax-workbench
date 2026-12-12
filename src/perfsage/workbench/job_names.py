@@ -1,5 +1,9 @@
 """Human task names from registered metadata; no filesystem or provider IO."""
 import json
+import re
+
+from ..output_branding import public_output_name
+from .input_inventory import input_kind
 
 
 def _object(value):
@@ -45,17 +49,44 @@ def _selection_labels(db,project,data,override=None):
     return labels
 
 
-def report_version_names(db,project,request):
+def report_version_names(db,project,request,*,for_filename=False):
     """Selected version/directory labels with task-local roles, in selection order."""
     labels=[]
     roles=request.get('dataset_roles') or {}
+    version_scope=request.get('test_case_names') or request.get('test_case_name')
     for identity in dict.fromkeys(request.get('dataset_ids') or []):
         row=db.execute('SELECT request FROM datasets WHERE id=? AND project_id=?',
                        (identity,project)).fetchone()
-        if row:labels.extend((side or 'target',name) for side,name in
-            _selection_labels(db,project,_object(row['request']),roles.get(identity)))
+        data=_object(row['request']) if row else {}
+        selected=_selection_labels(db,project,data,roles.get(identity))
+        if for_filename and not selected:return {}
+        if for_filename and not (data.get('version_groups') or data.get('version_selection')):
+            # Shared version directories may carry a build number. Individual
+            # Trace paths and generic side labels are not version numbers.
+            if not version_scope or any(input_kind(name) or not re.search(r'\d',name) for _,name in selected):
+                return {}
+        labels.extend((side or 'target',name) for side,name in selected)
     return {side:'、'.join(dict.fromkeys(name for role,name in labels if role==side))
             for side in ('target','baseline') if any(role==side for role,_ in labels)}
+
+
+def artifact_name(db,job,name):
+    """Use the overview's version labels without changing stored artifact keys."""
+    default=public_output_name(name)
+    if name!='report.html':return default
+    request=_object(job['request'])
+    if request.get('kind','trace')!='trace':return default
+    versions=report_version_names(db,job['project_id'],request,for_filename=True)
+    if 'target' not in versions:return default
+    parts=[]
+    for side in ('target','baseline'):
+        if side not in versions:continue
+        label=versions[side]
+        part=re.sub(r'[<>:"/\\|?*\x00-\x1f]+','_',label).strip(' .')
+        if not part:return default
+        # Leave room for both labels, "vs" and ".html" within 255 bytes.
+        parts.append(part.encode('utf-8')[:120].decode('utf-8','ignore'))
+    return 'vs'.join(parts)+'.html'
 
 
 def display_name(db,job,trace_names=()):

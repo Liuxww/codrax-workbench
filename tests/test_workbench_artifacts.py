@@ -86,6 +86,37 @@ def registered(service):
     return store,result
 
 
+@pytest.mark.parametrize('platform,baseline,expected',[
+    ('harmony',None,'6.0.0.105.html'),
+    ('guest','6.0.0.100','6.0.0.105vs6.0.0.100.html'),
+    ('aosp','中文/100:正式','6.0.0.105vs中文_100_正式.html'),
+])
+def test_version_html_name_follows_task_roles_in_listing_and_download(service,platform,baseline,expected):
+    from email.message import Message
+    from pathlib import Path
+    _,client,_,project,_=service
+    store,result=registered(service)
+    roles={'old':'baseline','new':'target'} if baseline else {'new':'target'}
+    request=dict(kind='trace',frame_platform=platform,dataset_ids=list(roles),dataset_roles=roles)
+    with store.db(write=True) as db:
+        for identity in roles:
+            group=(dict(side='baseline',version_name='6.0.0.105',version_id='opaque')
+                   if identity=='new' else dict(side='target',version_id=baseline))
+            db.execute("""INSERT INTO datasets(id,project_id,creator,status,request,created)
+                          SELECT ?,?,creator,'ready',?,0 FROM jobs WHERE id='job'""",
+                       (identity,project['id'],encode(dict(version_groups=[group]))))
+        db.execute("UPDATE jobs SET request=? WHERE id='job'",(encode(request),))
+    assert publish_job(store,'job',result,attempt=1)
+    report,=client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']
+    assert report['name']==expected
+    response=client.get('/api/workbench/v1/artifacts/'+report['id']+'/download')
+    assert response.status_code==200
+    headers=Message()
+    headers['Content-Disposition']=response.headers['content-disposition']
+    assert headers.get_filename()==expected
+    assert response.content==Path(result['artifacts']['report.html']).read_bytes()
+
+
 def test_only_confirmed_current_authorized_attempt_publishes(service):
     store,result=registered(service)
     publish_job(store,'job',dict(result,status='running'),attempt=1)
