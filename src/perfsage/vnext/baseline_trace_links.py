@@ -74,10 +74,10 @@ class BaselineTraceLinks:
 
     def add(self, key, sid):
         if all(key) and (url := self.source_urls.get(sid)):
-            self.urls[key][url] = None
+            self.urls[key][sid] = url
 
     def project(self, card, row):
         urls = self.urls.get(self.key(row))
         if urls:
-            return dict(card, baseline_traces=[dict(trace_url=url) for url in urls])
+            return dict(card, baseline_traces=[dict(source_id=sid, trace_url=url) for sid, url in urls.items()])
         return card

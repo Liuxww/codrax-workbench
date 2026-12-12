@@ -1070,7 +1070,7 @@ function durationRange(bounds){
     return low===high ? low : low+"–"+high;
   }
 
-function versionPanel(kind,data,title,showAnalysisFields,operationTraces=[]){
+function versionPanel(kind,data,title,showAnalysisFields){
     const supplemental=frameInformation(data?.frame_information);
     const baselineStatus = kind === "baseline" ? (data?.frame_status || "") : "";
     let statusBadge = "";
@@ -1086,7 +1086,7 @@ function versionPanel(kind,data,title,showAnalysisFields,operationTraces=[]){
       <div class="version-panel-header">
         <div class="version-title-wrap"><strong>${esc(title)}</strong>${statusBadge}</div>
         <div class="version-panel-trace-action">
-          ${operationTraces.length?baselineTraceButtons(data,operationTraces):traceOpenButton(data)}
+          ${kind==="baseline"&&data?.trace_url?baselineTraceButtons([data]):traceOpenButton(data)}
         </div>
       </div>
       <div class="version-panel-content">
@@ -1117,7 +1117,7 @@ function versionPanel(kind,data,title,showAnalysisFields,operationTraces=[]){
       <div class="version-panel-header">
         <strong>基线版本</strong>
         <span>未匹配</span>
-        ${operationTraces.length?`<div class="version-panel-trace-action">${baselineTraceButtons(null,operationTraces)}</div>`:''}
+        ${operationTraces.length?`<div class="version-panel-trace-action">${baselineTraceButtons(operationTraces)}</div>`:''}
       </div>
       <div class="unmatched-box">
         <div class="unmatched-icon">!</div>
@@ -1404,9 +1404,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
 
-  function baselineTraceButtons(frameData,traces){
-    const urls=[...new Set([frameData?.trace_url,...traces.map(trace=>trace.trace_url)].filter(Boolean))];
-    if(!urls.length)return frameData?traceOpenButton(frameData):'';
+  function baselineTraceButtons(traces){
+    const urls=[...new Set(traces.map(trace=>trace.trace_url).filter(Boolean))];
     // The online report sandbox permits navigating itself but blocks popups.
     const target=globalThis.location?.pathname?.endsWith('/online')?'_self':'_blank';
     return urls.map((url,index)=>`<a class="trace-open-btn" href="${esc(url)}" target="${target}" rel="noopener noreferrer">打开 Trace${urls.length>1?' '+(index+1):''}</a>`).join(' ');
@@ -1476,6 +1475,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   function candidateDetails(item,candidate=item.operation_frame_match.candidates[candidateIndex(item)]){
     return frame.candidate_details?.[candidate?.detail_key]||{
       baseline:{vsync_id:candidate?.frame_id,frame_status:candidate?.status,
+        trace_url:candidate?.source_id&&item.baseline_traces?.find(t=>t.source_id===candidate.source_id)?.trace_url,
         frame_duration_ms:candidate?.end_ns>candidate?.start_ns?
           (candidate.end_ns-candidate.start_ns)/1e6:null}};
   }
@@ -1505,7 +1505,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
   function candidateTabs(item,index,options){
     const selected=candidateIndex(item),option=options[selected];
-    const panel=versionPanel("baseline",option.detail.baseline,option.title,false,item.baseline_traces);
+    const panel=versionPanel("baseline",option.detail.baseline,option.title,false);
     if(options.length===1)return panel;
     return `<div class="baseline-candidate-pane">
       <div class="baseline-candidate-panel">${panel}</div>
@@ -1544,13 +1544,13 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const baselinePanel=singleDataset?"" :options.length
       ? candidateTabs(i,index,options)
       : groupPanel
-      ? versionPanel("baseline",groupPanel,"基线版本",false,i.baseline_traces)
+      ? versionPanel("baseline",groupPanel,"基线版本",false)
       : candidatePanel
       ? `<section class="version-panel"><h3>${candidates.length>1?'基线候选帧组':'基线匹配帧'}</h3>
-          ${i.baseline_traces?.length?baselineTraceButtons(null,i.baseline_traces):''}
+          ${baselineTraceButtons([candidateDetails(i).baseline])}
           <ul>${candidates.map(candidate=>`<li>帧 ID ${esc(candidate.frame_id)} · ${({normal:'正常',jank:'丢帧'})[candidate.status]||'状态待核实'}</li>`).join('')}</ul></section>`
       : matched && i.baseline
-      ? versionPanel("baseline",i.baseline,"基线版本",false,i.baseline_traces)
+      ? versionPanel("baseline",i.baseline,"基线版本",false)
       : unmatchedPanel(i.baseline_match,i.baseline_traces);
 
     return `<article class="frame-card">
@@ -1646,7 +1646,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const option=baselineOptions(item,codraxBaseline(item,frSide?.value||'target'))[position];
       const detail=option.detail;
       const panel=card.querySelector('.baseline-candidate-panel');
-      panel.innerHTML=versionPanel("baseline",detail.baseline,option.title,false,item.baseline_traces);
+      panel.innerHTML=versionPanel("baseline",detail.baseline,option.title,false);
       bindTraceOpenButtons(panel);
       for(const button of tab.parentElement.querySelectorAll('button')){
         button.setAttribute('aria-pressed',String(button===tab));

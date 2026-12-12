@@ -21,6 +21,7 @@ def test_unmatched_frame_links_each_capture_of_same_execution_and_operation(plat
     card = dict(baseline=None, baseline_match=dict(matched=False))
     links.add(links.key(row), 'one')
     projected = links.project(card, row)
+    assert [item['source_id'] for item in projected['baseline_traces']] == ['one', 'two']
     assert [item['trace_url'].rsplit('/', 1)[1] for item in projected['baseline_traces']] == ['one.sys', 'two.sys']
     assert projected['baseline'] is None and not projected['baseline_match']['matched']
     assert links.project(card, dict(scope=dict(row['scope'], test_case_execution_id=''))) == card
