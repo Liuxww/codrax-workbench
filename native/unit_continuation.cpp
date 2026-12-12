@@ -123,9 +123,15 @@ Value serialize_result(const analysis::DependencyResult& result) {
     const char* status=result.status==analysis::DependencyStatus::ready?"ready":
         result.status==analysis::DependencyStatus::cancelled?"cancelled":"unresolved";
     A gaps;for(const auto& gap:result.quality_gaps)gaps.push_back(gap);
-    return O{{"status",status},{"remaining_nodes",result.remaining_nodes},
-        {"investigated_nodes",result.investigated_nodes},{"primary_conclusion",result.primary_conclusion},
-        {"investigation",result.investigation},{"detail",result.detail},{"quality_gaps",std::move(gaps)}};
+    // Map initializer lists copy their const elements, including the entire
+    // blocker tree. Copy once into the independently owned saved result.
+    V saved=V::object();
+    saved["status"]=status;saved["remaining_nodes"]=result.remaining_nodes;
+    saved["investigated_nodes"]=result.investigated_nodes;
+    saved["primary_conclusion"]=result.primary_conclusion;
+    saved["investigation"]=result.investigation;
+    saved["detail"]=result.detail;saved["quality_gaps"]=std::move(gaps);
+    return saved;
 }
 analysis::DependencyResult deserialize_result(const V& value) {
     if(!object(value))throw std::invalid_argument("saved dependency result must be an object");
@@ -246,22 +252,21 @@ std::string analysis_fingerprint(const V& identity,const V& unit_identity,
     return short_hash(signature.json());
 }
 
-std::string receipt_fingerprint(const V& identity,const std::string& query_json,
-        const std::string& analysis_hash,I generation,const V& graphs,const V& completed,const V& gaps,
-        const V& effective_budget,const V& visited,const V& frontier) {
+V receipt_signature(const V& identity,const std::string& query_json,
+        const std::string& analysis_hash,I generation,V graphs,V completed,V gaps,
+        V effective_budget,V visited,V frontier) {
     V signature=V::object();
     signature["identity"]=identity;signature["query_json"]=query_json;
     signature["analysis_fingerprint"]=analysis_hash;signature["generation"]=generation;
-    signature["wait_graphs"]=graphs;signature["completed"]=completed;signature["quality_gaps"]=gaps;
-    signature["effective_budget"]=effective_budget;signature["visited"]=visited;signature["frontier"]=frontier;
-    return short_hash(signature.json());
+    signature["wait_graphs"]=std::move(graphs);signature["completed"]=std::move(completed);
+    signature["quality_gaps"]=std::move(gaps);signature["effective_budget"]=std::move(effective_budget);
+    signature["visited"]=std::move(visited);signature["frontier"]=std::move(frontier);
+    return signature;
 }
 
 Value make_receipt(const V& identity,const std::string& query_json,const std::string& analysis_hash,I generation,
         I effective_limit,I graph_allowance,const analysis::DependencyResult& result) {
     auto state=serialize_continuation_state(result.wait_graph_states);
-    const auto& graphs=get(state,"graph_states");
-    const auto& visited=get(state,"visited");
     const auto& frontier=get(state,"frontier");
     bool resumable=false;for(const auto& row:frontier.items())if(!get(row,"nodes").items().empty())resumable=true;
     A gaps;for(const auto& gap:result.quality_gaps)gaps.push_back(gap);
@@ -272,17 +277,19 @@ Value make_receipt(const V& identity,const std::string& query_json,const std::st
         {"remaining_dependency_nodes",result.remaining_nodes},
         {"investigated_dependency_nodes",result.investigated_nodes},
         {"graph_node_allowance",graph_allowance}};
-    V saved_gaps(std::move(gaps));
-    const auto integrity=receipt_fingerprint(identity,query_json,analysis_hash,generation,
-        graphs,completed,saved_gaps,effective_budget,visited,frontier);
+    // The signature already owns all graph and evidence fields needed by the
+    // receipt. Hash its original representation before changing the envelope.
+    auto receipt=receipt_signature(identity,query_json,analysis_hash,generation,
+        std::move(state["graph_states"]),std::move(completed),std::move(gaps),
+        std::move(effective_budget),std::move(state["visited"]),std::move(state["frontier"]));
+    const auto integrity=short_hash(receipt.json());
     const V token=resumable?V("native-dependency/1/"+integrity):V();
-    V receipt=V::object();receipt["schema"]="native-dependency-continuation/1";
-    receipt["query_identity"]=identity;receipt["query_fingerprint"]=short_hash(query_json);
-    receipt["generation"]=generation;receipt["analysis_fingerprint"]=analysis_hash;
-    receipt["receipt_fingerprint"]=integrity;receipt["effective_budget"]=std::move(effective_budget);
-    receipt["wait_graphs"]=std::move(state["graph_states"]);
-    receipt["visited"]=std::move(state["visited"]);receipt["frontier"]=std::move(state["frontier"]);
-    receipt["completed"]=std::move(completed);receipt["quality_gaps"]=std::move(saved_gaps);
+    receipt["query_identity"]=std::move(receipt["identity"]);
+    auto& fields=std::get<O>(receipt.data);
+    fields.erase("identity");fields.erase("query_json");
+    receipt["schema"]="native-dependency-continuation/1";
+    receipt["query_fingerprint"]=short_hash(query_json);
+    receipt["receipt_fingerprint"]=integrity;
     receipt["status"]=status;receipt["continuation_token"]=token;
     receipt["eligible_observation_ids"]=resumable?A{get(identity,"observation_id")}:A{};
     return receipt;
@@ -320,9 +327,9 @@ DependencyExecutionResult execute_dependency_investigation(analysis::DependencyS
                 get(*prior,"query_identity").json()!=query_json||
                 text(get(*prior,"analysis_fingerprint"))!=analysis_hash)
             throw std::invalid_argument("dependency continuation rejected because query identity changed");
-        const auto expected=receipt_fingerprint(get(*prior,"query_identity"),query_json,analysis_hash,
+        const auto expected=short_hash(receipt_signature(get(*prior,"query_identity"),query_json,analysis_hash,
             get(*prior,"generation").integer(),get(*prior,"wait_graphs"),get(*prior,"completed"),
-            get(*prior,"quality_gaps"),get(*prior,"effective_budget"),get(*prior,"visited"),get(*prior,"frontier"));
+            get(*prior,"quality_gaps"),get(*prior,"effective_budget"),get(*prior,"visited"),get(*prior,"frontier")).json());
         if(text(get(*prior,"receipt_fingerprint"))!=expected)
             throw std::invalid_argument("dependency continuation receipt integrity check failed");
         const auto token=text(get(*prior,"continuation_token"));

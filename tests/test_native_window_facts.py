@@ -165,6 +165,17 @@ def test_strict_decoder_skips_outside_payload_and_separates_windows(tmp_path):
     assert facts['states']['1']==[[1_110_000_000,1_190_000_000,'running',2,5,0]]
 
 
+@pytest.mark.parametrize('aliases', [('str','buffer','buf'),('buf','buffer','str'),('str','buffer'),('str',)])
+def test_sys_marker_body_preserves_alias_priority(tmp_path,aliases):
+    winner=next(key for key in ('buf','buffer','str') if key in aliases)
+    path=capture(tmp_path/'aliases.sys',[
+        (10,'print',1,{key:'B|1|'+key for key in aliases}),
+        (20,'print',1,{key:'E' for key in aliases}),
+    ])
+    facts,_=strict_store(path,[(1_000_000_000,1_000_000_030)])
+    assert [row['name'] for row in facts['functions']['1']]==[winner]
+
+
 def test_strict_skip_still_honors_cancellation(tmp_path):
     path=capture(tmp_path/'cancel.sys',[(0,'print',1,dict(buf='B|1|outside'))])
     with pytest.raises(RuntimeError,match='cancelled'):strict_store(path,[],cancelled=1)

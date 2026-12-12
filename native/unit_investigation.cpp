@@ -4095,7 +4095,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 auto found=dependency_queries.find(observation_id);
                 if(found!=dependency_queries.end()&&found->second.at("query_identity").json()!=query_identity.json())
                     throw std::runtime_error("duplicate observation id has different dependency query identities");
-                dependency_queries[observation_id]=dependency_execution.continuation;
+                dependency_queries[observation_id]=std::move(dependency_execution.continuation);
             }
             if(!dependency_result.detail.empty()) {
                 projected.finding["dependency_diagnostic"]=dependency_result.detail;
@@ -4800,8 +4800,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         if(!has_frontier(item.second))continue;
         if(eligible_ids.insert(item.first).second)eligible_observations.emplace_back(item.first);
     }
-    result.continuation=Object{{"dependency_queries",std::move(dependency_queries)},
-        {"eligible_observation_ids",std::move(eligible_observations)}};
+    result.continuation=Value::object();
+    result.continuation["dependency_queries"]=std::move(dependency_queries);
+    result.continuation["eligible_observation_ids"]=std::move(eligible_observations);
     result.diagnostics=Object{{"status",diagnostics.empty()?"complete":"partial"},
         {"completed_frames_reused",completed_count},
         {"items",std::move(diagnostics)},
@@ -5438,11 +5439,11 @@ static InvestigationResults investigate_requested_scopes_serial(const SourceSet&
         if(purpose!="normal_control"&&purpose!="history_review")
             for(auto& optimization:investigated.optimizations.items())optimizations.push_back(std::move(optimization));
         type_stage="continuation_projection";
-        for(const auto& item:std::get<Object>(investigated.continuation.at("dependency_queries").data)) {
+        for(auto& item:std::get<Object>(investigated.continuation["dependency_queries"].data)) {
             const auto found=dependency_queries.find(item.first);
             if(found!=dependency_queries.end()&&found->second.json()!=item.second.json())
                 throw std::runtime_error("incremental dependency continuation identity conflict");
-            dependency_queries[item.first]=item.second;
+            dependency_queries[item.first]=std::move(item.second);
         }
         for(const auto& id:value_array(investigated.continuation.at("eligible_observation_ids")))
             if(eligible_ids.insert(value_text(id)).second)eligible.push_back(id);
@@ -5451,8 +5452,9 @@ static InvestigationResults investigate_requested_scopes_serial(const SourceSet&
     type_stage="result_projection";
     result.findings=std::move(findings);result.decisions=std::move(decisions);
     result.optimizations=std::move(optimizations);result.explanation_receipts=std::move(receipts);
-    result.continuation=Object{{"dependency_queries",std::move(dependency_queries)},
-        {"eligible_observation_ids",std::move(eligible)}};
+    result.continuation=Value::object();
+    result.continuation["dependency_queries"]=std::move(dependency_queries);
+    result.continuation["eligible_observation_ids"]=std::move(eligible);
     result.diagnostics=Object{{"status",diagnostics.empty()?"complete":"partial"},
         {"items",std::move(diagnostics)}};
     if(!indices)result.model_candidates=build_candidate_facts(result.findings.items(),resolved_policy);
@@ -5545,8 +5547,9 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
     }
     result.findings=std::move(findings);result.decisions=std::move(decisions);
     result.optimizations=std::move(optimizations);result.explanation_receipts=std::move(receipts);
-    result.continuation=Object{{"dependency_queries",std::move(dependency_queries)},
-        {"eligible_observation_ids",std::move(eligible)}};
+    result.continuation=Value::object();
+    result.continuation["dependency_queries"]=std::move(dependency_queries);
+    result.continuation["eligible_observation_ids"]=std::move(eligible);
     result.diagnostics=Object{{"status",diagnostics.empty()?"complete":"partial"},{"items",std::move(diagnostics)}};
     result.model_candidates=build_candidate_facts(result.findings.items(),resolved_policy);
     return result;

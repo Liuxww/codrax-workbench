@@ -416,6 +416,9 @@ void Builder::scheduler_damage(std::int64_t line,const std::string& reason,const
     scheduler_idle.erase(cpu);
     issue(line,reason);if(tids.empty())active.clear();else for(auto tid:tids)active.erase(tid);running_cpu.erase(cpu);
 }
+// The common authority exceeds the short-string buffer. Reuse it on every
+// observation, including the overwhelmingly common already-live thread.
+static const std::string first_observed="first_observed_event";
 void Builder::observe(std::int64_t tid,std::int64_t stamp,std::int64_t line,const std::string& authority){
     if(!tid||live.count(tid))return;
     auto& rows=lives[tid];live[tid]=rows.size();
@@ -491,8 +494,9 @@ void Builder::consume(Event e){
     }
     ++store.event_count;store.line_count=std::uint64_t(e.line);
     store.first=store.first<0?e.stamp:std::min(store.first,e.stamp);store.last=std::max(store.last,e.stamp);
-    if(last_cpu.count(e.cpu)&&e.stamp<last_cpu[e.cpu])throw std::runtime_error("CPU clock regression at line "+std::to_string(e.line));
-    last_cpu[e.cpu]=e.stamp;observe(e.tid,e.stamp,e.line);
+    auto& last=last_cpu[e.cpu];
+    if(e.stamp<last)throw std::runtime_error("CPU clock regression at line "+std::to_string(e.line));
+    last=e.stamp;observe(e.tid,e.stamp,e.line,first_observed);
     // A shortened ftrace emitter must not erase a name already recorded in
     // metadata or scheduler comms. This is identity recovery, not app guessing.
     // Text headers take priority only while no kernel scheduler comm was seen
@@ -500,7 +504,7 @@ void Builder::consume(Event e){
     if(!e.name.empty()&&e.name!="<...>") {
         if(!scheduler_comm_priority||!scheduler_named.count(e.tid))store.names[e.tid]=e.name;
     }
-    else store.names.emplace(e.tid,e.name);
+    else store.names.try_emplace(e.tid,e.name);
     const bool marker=e.kind=="print"||e.kind=="trace_marker"||e.kind=="tracing_mark_write"||
         e.kind=="tracing_mark_write_xacct"||e.kind=="xacct_tracing_mark_write";
     if(catalogue_only&&!marker&&e.kind!="trace_event_clock_sync"&&e.kind!="sched_process_fork"&&e.kind!="sched_process_exit"&&e.kind!="sched_process_free"&&e.kind!="task_newtask"&&
@@ -572,7 +576,7 @@ void Builder::event(Event& e){
             record_switch_constraints(e,prev,nxt);
             return;
         }
-        observe(prev,t,l);observe(nxt,t,l);
+        observe(prev,t,l,first_observed);observe(nxt,t,l,first_observed);
         for(const auto& entry:{std::pair<std::int64_t,const char*>{prev,"prev_comm"},{nxt,"next_comm"}}) {
             const auto recorded=field(f,entry.second).text();
             if(entry.first>0&&!recorded.empty()&&recorded!="<...>") {
@@ -604,7 +608,7 @@ void Builder::event(Event& e){
         if(active.count(nxt)&&(active[nxt].state==3||active[nxt].state==4)){issue(l,"missing_wakeup_before_switch_in");active.erase(nxt);}
         change(nxt,t,1,l,cpu);
     }else if(k=="sched_wakeup"||k=="sched_wakeup_new"||k=="sched_waking"){
-        const auto target=number(f,"pid",true).integer();observe(target,t,l);const auto success=number(f,"success");
+        const auto target=number(f,"pid",true).integer();observe(target,t,l,first_observed);const auto success=number(f,"success");
         if(!success.null()&&success.integer()!=1){if(success.integer()==0)return;throw std::runtime_error("invalid wakeup success");}
         if(scheduler_comm_priority) {
             const auto recorded=field(f,"comm").text();

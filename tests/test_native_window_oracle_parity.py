@@ -191,6 +191,37 @@ def _continue_request(request, result, additional_nodes=4):
     return request
 
 
+def test_sys_dependency_receipt_authenticates_completed_result(tmp_path):
+    from test_sys_native_facts import capture,sw
+
+    # Use a 40 ms Sleep so the one-node budget leaves a real worker frontier.
+    path=capture(tmp_path/'dependency.sys',[
+        (0,'sched_switch',20,sw(20,10)),
+        (1_000_000,'print',10,dict(buffer='B|100|Choreographer#doFrame 42')),
+        (10_000_000,'sched_switch',10,sw(10,20,'S')),
+        (50_000_000,'sched_wakeup',20,dict(pid=10,success=1)),
+        (60_000_000,'sched_switch',20,sw(20,10)),
+        (95_000_000,'print',10,dict(buffer='E')),
+        (100_000_000,'sched_switch',10,sw(10,20)),
+    ],names={10:'com.example.app',20:'worker'},processes={10:100,20:100})
+    source=dict(_source_for(path),format='openharmony_sys')
+    config=_config()
+    config['budgets']['max_investigation_nodes']=1
+    config['thresholds']['sleep_wakeup_min_duration_us']=0
+    manifest=dict(run_id='sys-resume',config=config,sources=[source],metrics=[],local_scopes=[],comparison_context={})
+    request=_request(manifest,'sys-resume','sys-resume',native_unit.implementation_identity(),
+                     kind='fence-gap',rows=[_row(start_ms=1001,end_ms=1095,thread_id=10)])
+    request['input_assets']=[dict(source,cache_directory=str(tmp_path/'facts'))]
+    resumed=_continue_request(request,native_unit.execute(request))
+    reply=native_unit.execute(resumed)
+    queries=reply['continuation']['investigation']['dependency_queries']
+    assert next(iter(queries.values()))['generation']==2
+    saved=next(iter(resumed['continuation']['previous']['investigation']['dependency_queries'].values()))
+    saved['completed']['detail']='changed after signing'
+    with pytest.raises(native_unit.NativeUnitRejected,match='integrity'):
+        native_unit.execute(resumed)
+
+
 def test_native_continuation_restores_graph_facts_and_preserves_one_grant_per_generation(tmp_path):
     request = _bounded_dependency_request(tmp_path)
     first = native_unit.execute(request)

@@ -96,6 +96,8 @@ void configure_switch_fields(Format& format) {
 struct HeaderField {const Field* field=nullptr;bool identity=false,body=false;};
 struct EventDecodePlan {
     bool payload=false,supplement=false,present=false,text_body=false;
+    bool catalogue=false;
+    const Field* marker_body=nullptr;
     std::vector<HeaderField> header_fields;
 };
 static std::int64_t signed_bits(std::uint64_t value) {
@@ -189,12 +191,16 @@ struct Reader {
         if(f.ninfo!=NinfoLayout::none) {
             const auto packed=integer(record,length,f);
             const auto info=packed>>32;
-            std::ostringstream out;
-            out<<std::hex<<std::uint32_t(packed)<<std::dec<<','<<((info&1023)<<1)
-               <<','<<((info>>10)&3)<<','<<((info>>12)&1)<<','<<((info>>13)&7);
-            if(f.ninfo==NinfoLayout::extended)
-                out<<','<<((info>>16)&31)<<','<<((info>>21)&127);
-            return out.str();
+            // At most eight hex digits and six comma-separated decimal fields.
+            char buffer[32];
+            auto end=std::to_chars(buffer,buffer+sizeof(buffer),std::uint32_t(packed),16).ptr;
+            const auto append=[&](unsigned value) {
+                *end++=',';
+                end=std::to_chars(end,buffer+sizeof(buffer),value).ptr;
+            };
+            append((info&1023)<<1);append((info>>10)&3);append((info>>12)&1);append((info>>13)&7);
+            if(f.ninfo==NinfoLayout::extended){append((info>>16)&31);append((info>>21)&127);}
+            return std::string(buffer,end);
         }
         if(f.flags&2)return std::string(string_field(record,length,f));
         auto value=integer(record,length,f);
@@ -629,6 +635,12 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                     if(!value)throw std::runtime_error("invalid present adapter");return name==value;});
             }
             EventDecodePlan plan;plan.present=present;plan.payload=(uses&perfsage::facts::analysis_payload)||present;
+            plan.catalogue=item.second.marker||item.second.scheduler||present||name=="trace_event_clock_sync"||
+                name=="sched_process_fork"||name=="sched_process_exit"||name=="sched_process_free"||name=="task_newtask";
+            // Non-adapter markers consume only the preferred body. Decode all
+            // fields for validation, preserving alias priority and last value.
+            if(item.second.marker&&!present)for(const auto* key:{"str","buffer","buf"})
+                for(const auto& field:item.second.fields)if(field.name==key)plan.marker_body=&field;
             plan.text_body=item.second.marker||(uses&perfsage::facts::text_body_payload);
             plan.supplement=(uses&perfsage::facts::export_supplement)||present||perfsage::facts::supplemental_header(name);
             if(name=="sched_switch")plan.supplement=std::any_of(item.second.fields.begin(),item.second.fields.end(),
@@ -712,8 +724,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 if(!decode_plan.supplement&&!format.marker)continue; // identity markers remain compact source facts
             }
             // Catalogue-mode Builder uses scheduler records for thread identity and skips their timelines.
-            if(metadata_only==2&&!format.marker&&!format.scheduler&&event_names.at(id)!="trace_event_clock_sync"&&event_names.at(id)!="sched_process_fork"&&event_names.at(id)!="sched_process_exit"&&event_names.at(id)!="sched_process_free"&&event_names.at(id)!="task_newtask"&&
-                    std::find(builder.present_names.begin(),builder.present_names.end(),event_names.at(id))==builder.present_names.end()) {
+            if(metadata_only==2&&!decode_plan.catalogue) {
                 if(first_observed<0)first_observed=static_cast<std::int64_t>(timestamp);
                 last_observed=static_cast<std::int64_t>(timestamp);continue;
             }
@@ -776,12 +787,18 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 for(const auto& field:format.fields){
                     if(field.name=="common_pid")e.tid=reader.signed_integer(record,length,field);
                     if(field.name.rfind("common_",0)==0)continue;
+                    if(decode_plan.marker_body) {
+                        auto value=reader.field(record,length,field);
+                        if(&field==decode_plan.marker_body)e.body=std::move(value);
+                        continue;
+                    }
                     const auto& key=field.output_name();
-                    auto value=reader.field(record,length,field);e.fields[key]=value;
+                    auto value=reader.field(record,length,field);
                     if(decode_plan.text_body&&!format.marker) {
+                        e.fields[key]=value;
                         const auto previous=std::find_if(values.begin(),values.end(),[&](const auto& v){return v.first==key;});
                         if(previous==values.end())values.emplace_back(key,std::move(value));else previous->second=std::move(value);
-                    }
+                    }else e.fields[key]=std::move(value);
                 }
             }catch(const std::overflow_error&){throw;}
              catch(const std::runtime_error&){
@@ -791,7 +808,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 builder.note_quality(std::int64_t(reader.line),"malformed_hitrace_event_payload_skipped");
                 continue;
              }
-            if(format.marker){for(const auto* key:{"buf","buffer","str"})if(e.fields.count(key)){e.body=e.fields.at(key);break;}}
+            if(format.marker){if(!decode_plan.marker_body)for(const auto* key:{"buf","buffer","str"})if(e.fields.count(key)){e.body=e.fields.at(key);break;}}
             else if(decode_plan.text_body)for(const auto& v:values){if(!e.body.empty())e.body+=' ';e.body+=v.first;e.body+='=';e.body+=v.second;}
             // The fact builder consumes typed fields for scheduler/resource
             // events. Keep the original decoded-text budget without allocating
