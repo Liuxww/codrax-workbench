@@ -49,8 +49,8 @@ def test_adapter_merges_issue_cards_without_merging_analysis_groups(monkeypatch)
         for key in ('a','b')}
     groups=[dict(id=key,members=[key],affected_metric_count=1) for key in findings]
     before=deepcopy((groups,findings))
-    output=adapter._project_group_cases(groups,findings,set(),{}, {},10,{})
+    output=adapter._project_group_cases(groups,findings,{},10)
     assert len(output.issues)==1 and output.issues[0]['affected_frames']==2
     assert output.issues[0]['evidence_summary']=='evidence-a\nevidence-b'
-    assert len(output.progressive)==2
+    assert output.applications['app'][0]==2
     assert (groups,findings)==before

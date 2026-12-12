@@ -21,7 +21,7 @@ def render_saved_chunks(path,transform=None,projection=None,*,frame_rows=None,ga
                 for row in data.get('frame',{}).get('items') or []:frames.append_row(projection(row))
                 shell=dict(data,frame=dict(data['frame'],items=[]))
                 clean=projection(shell);clean['frame']['items']=frames
-                yield from _render_projected(clean,projection(result),transform,scratch_dir=Path(path).parent,gap_collection_status=gap_collection_status)
+                yield from _render_projected(clean,result,transform,scratch_dir=Path(path).parent,gap_collection_status=gap_collection_status)
 
 
 def _render_projected(data,result,transform,scratch_dir=None,gap_collection_status=None,platform_view=None):

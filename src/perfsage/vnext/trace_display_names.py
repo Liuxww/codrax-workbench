@@ -71,8 +71,8 @@ def pending_name_refs(frames,findings,sources):
     return pending
 
 
-def resolve_frame_trace_names(frames, findings, sources, name_cache=None,*,allow_recovery=True):
-    pending=pending_name_refs(frames,findings,sources)
+def resolve_frame_trace_names(frames, findings, sources, name_cache=None,*,allow_recovery=True,pending=None):
+    if pending is None:pending=pending_name_refs(frames,findings,sources)
     # One source scan for all missing labels, including repeated frame tracks.
     for path, tracks in pending.items():
         requested={tid for tid,_ in tracks}

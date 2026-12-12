@@ -5,6 +5,29 @@ from perfsage.trace_thread_names import recover_thread_names
 from perfsage.vnext.trace_display_names import resolve_frame_trace_names
 
 
+@pytest.mark.parametrize('missing',[False,True])
+def test_frame_card_resolves_both_sides_with_one_scan(monkeypatch,missing):
+    from perfsage.vnext import trace_display_names as names
+    from perfsage.vnext.frame_card_records import _finish_names
+    from perfsage.trace_thread_names import display_thread_name
+    calls=[]
+    scan=names.pending_name_refs
+    def counted(*args):
+        calls.append(1)
+        return scan(*args)
+    monkeypatch.setattr(names,'pending_name_refs',counted)
+    pages=[dict(frame_key='t',trace_evidence={
+        side:dict(tracks=[dict(thread_key=tid,thread_name='<...>' if missing else side)])
+        for side,tid in [('target',7),('baseline',8)]})]
+    by_id={'t':dict(source_id='a',comparison=dict(baseline_observation_id='b')),
+           'b':dict(source_id='b')}
+    _finish_names(pages,by_id,[dict(source_id=k,path=k) for k in ('a','b')])
+    assert calls==[1]
+    for side,tid in [('target',7),('baseline',8)]:
+        track=pages[0]['trace_evidence'][side]['tracks'][0]
+        assert track['thread_name']==(display_thread_name(None,tid) if missing else side)
+
+
 @pytest.mark.parametrize('block_bytes',[1,7,31,1024])
 def test_batch_name_recovery_preserves_latest_valid_side_and_line_boundaries(tmp_path,monkeypatch,block_bytes):
     from perfsage import trace_thread_names as module

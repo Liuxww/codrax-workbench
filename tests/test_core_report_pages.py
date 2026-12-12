@@ -7,6 +7,24 @@ import pytest
 from perfsage.vnext.report import _render_projected
 
 
+def test_saved_report_projects_only_visible_rows_and_shell(tmp_path,monkeypatch):
+    from contextlib import nullcontext
+    from perfsage.vnext import external_report,report
+    raw={'findings':[{'private':'unused'}]}
+    data={'frame':{'items':[{'frame_key':'a'}]}}
+    (tmp_path/'saved.json').write_text('{}',encoding='utf8')
+    monkeypatch.setattr(external_report,'project_report',lambda *args,**kwargs:nullcontext((data,raw)))
+    def project(row):
+        assert row is not raw
+        return dict(row,projected=True)
+    def render(page,*args,**kwargs):
+        assert page['projected']
+        assert list(page['frame']['items'])==[dict(frame_key='a',projected=True)]
+        yield 'rendered'
+    monkeypatch.setattr(report,'_render_projected',render)
+    assert list(report.render_saved_chunks(tmp_path/'saved.json',projection=project))==['rendered']
+
+
 PAGE_FIELDS = (
     'root_cause_evidence', 'root_version_comparison', 'saved_core_evidence',
     'unified_scope_previews', 'progressive_diagnosis', 'cross_scope_mining',

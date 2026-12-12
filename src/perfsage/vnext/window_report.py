@@ -466,7 +466,6 @@ def build_fence_window_payload(result, *, align_issue_list=True):
     # generation must not send native result packets back to legacy analysis.
     saved_explanations=(lambda findings,**kwargs:{}) if result.get('schema')=='native-analysis-unit-analysis/1' else None
     payload=adapt(native,explanation_source=saved_explanations,align_issue_list=align_issue_list)
-    chain_mode=any('reverse_chains' in (row.get('frame_decision') or {}) for row in result['windows'])
     # The window entry is explicit: case/operation fields remain contextual
     # facts on each item, not separate window-analysis pages.
     payload['report_layout'].update(target_metric_label='观测区间',impact_unit='个区间',

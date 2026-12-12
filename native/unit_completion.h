@@ -7,7 +7,7 @@ namespace perfsage::unit {
 // This is the pre-migration _assess_run_status contract; an unexplained frame
 // does not itself mean execution failed. Optional IO names keep their own
 // conversion quality summary without downgrading task completion.
-inline void assess_run_completion(facts::Value& analysis) {
+inline const char* run_completion_status(const facts::Value& analysis,facts::Value* acceptance=nullptr) {
     using facts::Value;using facts::Array;using facts::Object;
     static const Array empty;
     const auto rows=[&](const char* key)->const Array& {
@@ -31,14 +31,19 @@ inline void assess_run_completion(facts::Value& analysis) {
     for(const auto& row:rows("metric_associations"))
         unresolved_metrics+=localized.count(row.at("status").text())==0;
     for(const auto& row:rows("present_fence_quality"))unresolved_fences+=row.at("status").text()!="observed";
-    analysis["status"]=active&&observed==0?"failed":input_gap||unresolved_metrics||unresolved_fences?"partial":"succeeded";
+    const auto status=active&&observed==0?"failed":input_gap||unresolved_metrics||unresolved_fences?"partial":"succeeded";
+    if(!acceptance)return status;
     const auto& contract=analysis.at("comparison_contract");
     const std::set<std::string> comparable{"single_dataset","paired","stratified_normalized","raw_counts_only"};
     bool compatible=comparable.count(contract.at("method").text())>0;
     if(const auto* kinds=std::get_if<Object>(&contract.at("by_metric_kind").data))
         for(const auto& row:*kinds)compatible&=row.second.at("method").text()!="not_comparable";
-    analysis["acceptance_status"]=!rows("metrics").empty()&&!unresolved_metrics&&compatible?"analysis_reconciled":
+    *acceptance=!rows("metrics").empty()&&!unresolved_metrics&&compatible?"analysis_reconciled":
         !rows("sources").empty()&&observed==rows("sources").size()?"probe_passed":
         rows("sources").empty()?"synthetic_only":"unverified_input";
+    return status;
+}
+inline void assess_run_completion(facts::Value& analysis) {
+    analysis["status"]=run_completion_status(analysis,&analysis["acceptance_status"]);
 }
 }

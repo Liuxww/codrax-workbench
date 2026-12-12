@@ -54,9 +54,10 @@ def _baseline_page(row,profile,mechanisms,audit):
 def _finish_names(pages,by_id,sources):
     from .trace_display_names import pending_name_refs,resolve_frame_trace_names
     from ..trace_thread_names import display_thread_name
+    pending=pending_name_refs(pages,by_id,sources)
     cache={path:{tid:display_thread_name(None,tid) for tid,_ in refs}
-        for path,refs in pending_name_refs(pages,by_id,sources).items()}
-    resolve_frame_trace_names(pages,by_id,sources,name_cache=cache,allow_recovery=False)
+        for path,refs in pending.items()}
+    resolve_frame_trace_names(pages,by_id,sources,name_cache=cache,allow_recovery=False,pending=pending)
 
 
 def prepare(outcome,manifest):
@@ -101,9 +102,11 @@ def prepare(outcome,manifest):
             page['preanalysis_candidates']=candidates
         if row.get('side')=='baseline' and 'frame_card' not in row:
             page=_baseline_page(row,profile,mechanisms,audit)
-        if page and row.get('side')=='target':
+        if page:
             baseline_id=frame_comparison(row.get('comparison')).get('baseline_observation_id')
             cached=by_id.get(baseline_id,{})
+            paired_findings=(('target',row),('baseline',cached))
+        if page and row.get('side')=='target':
             if cached.get('frame_card'):
                 from copy import deepcopy
                 stored=cached['frame_card']
@@ -121,8 +124,7 @@ def prepare(outcome,manifest):
             _finish_names([page],by_id,analysis.get('sources') or [])
         if page:
             from ..analysis.model_candidates import llm_candidates
-            baseline_id=frame_comparison(row.get('comparison')).get('baseline_observation_id')
-            for name,finding in (('target',row),('baseline',by_id.get(baseline_id,{}))):
+            for name,finding in paired_findings:
                 if not isinstance(page.get(name),dict):continue
                 # Renderer fallback may borrow a cached physical frame view.
                 # Context belongs only to this exact observation's saved facts.
@@ -154,8 +156,7 @@ def prepare(outcome,manifest):
                 'receive_vsync_start_ns','receive_vsync_end_ns','vsync_id')}
         # Keep native units alongside the page so the renderer stays independent of the exchange.
         if page:
-            baseline_id = frame_comparison(row.get('comparison')).get('baseline_observation_id')
-            for role, finding in (('target', row), ('baseline', by_id.get(baseline_id, {}))):
+            for role, finding in paired_findings:
                 raw = finding.get('result') or finding
                 if 'frame_display_states_ns' in raw and 'frame_display_unknown_ns' in raw:
                     measured = dict(main_states_ns=raw['frame_display_states_ns'], main_unknown_ns=raw['frame_display_unknown_ns'])

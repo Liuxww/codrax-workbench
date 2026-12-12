@@ -97,8 +97,8 @@ def _report_profile(result, findings):
     """Describe report semantics without changing the established UI style."""
     from .paired_frame_report import project_comparison_measurements, index_work_comparisons
     work_measurements = project_comparison_measurements(result)
-    extras = ({'_saved_work_comparison_lookup': index_work_comparisons(work_measurements),
-               '_saved_work_measurements': work_measurements} if work_measurements is not None else {})
+    extras = ({'_saved_work_comparison_lookup': index_work_comparisons(work_measurements)}
+              if work_measurements is not None else {})
     # Prepared frames and direct publication must share the saved overview
     # contract before projecting each frame's compact problem measurements.
     extras['overview_conclusion_basis']=result.get('overview_conclusion_basis')
@@ -1277,7 +1277,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
     return frames
 
 
-def _project_group_cases(groups, by_id, formal_ids, ledgers, impact_total, comparison_summary):
+def _project_group_cases(groups, by_id, ledgers, impact_total):
     """Project saved validation groups without the paused advice payload."""
     issues = []
     issue_entries = []
@@ -1428,8 +1428,8 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
         frame_count_delta=delta,
         frame_count_delta_ratio=round(delta / max(1, totals.baseline) * 100, 1) if delta is not None else None)
     return dict(
-        report_layout={key:value for key,value in profile.items() if key not in
-            ('_saved_work_comparison_lookup','_saved_work_measurements')}, comparison_audit=comparison_summary,
+        report_layout={key:value for key,value in profile.items() if key!='_saved_work_comparison_lookup'},
+        comparison_audit=comparison_summary,
         overview=dict(version_comparison=version_comparison, core_issues=roots.core,
                       root_cause_distribution=roots.distribution,
                       application_distribution=accounting.application_distribution,
@@ -1504,11 +1504,9 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     findings = recover_application_labels(findings,result.get('sources') or [],allow_recovery=False)
     by_id = {row['observation_id']: row for row in findings}
     profile = _report_profile(result, findings)
-    work_measurements = profile.get('_saved_work_measurements')
     formal_groups = result.get('formal_groups') or []
     groups = formal_groups or [group for group in result.get('groups', [])
                                if group.get('status') == 'supported' and group.get('members')]
-    formal_ids = {group.get('id') for group in formal_groups}
     target_total, baseline_total = _overall(result, profile['metric_kind'])
     if profile['metric_kind'] != 'startup':
         target_total = int(round(target_total))
@@ -1543,7 +1541,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     else:
         frames=frame_projector(findings,by_id,display_members,profile,unmatched_frame_reasons,kwargs.get('marker_history'))
     group_cases = _project_group_cases(
-        groups, by_id, formal_ids, result.get('ledgers', {}), impact_total, comparison_summary)
+        groups, by_id, result.get('ledgers', {}), impact_total)
     roots = _aggregate_frame_causes(frames, by_id, target_total, eligible_ids=frame_members)
     roots.core.sort(key=lambda row: (-_number(row.get('affected_frames')),
                                      row.get('root_cause', '')))

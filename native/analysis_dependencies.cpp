@@ -304,7 +304,6 @@ Value project_graph(const facts::Store& store,const NativeWorld& world,const voi
         throw NativeFailure("invalid wait graph result shape");
     Array output_nodes,output_edges,output_frontier;
     for(std::size_t i=0;i<nodes.size();i+=9) {
-        Array amounts;for(std::size_t s=0;s<5;++s)amounts.emplace_back(nodes[i+4+s]);
         output_nodes.emplace_back(Object{{"thread_id",nodes[i]},{"thread_name",name_at(store,nodes[i])},
             {"start_ns",nodes[i+1]},{"end_ns",nodes[i+2]},{"depth",nodes[i+3]},
             {"states_ns",states_value({nodes[i+4],nodes[i+5],nodes[i+6],nodes[i+7],nodes[i+8]})}});

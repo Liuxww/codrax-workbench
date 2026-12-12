@@ -83,10 +83,11 @@ def project_report(path,*,frame_rows=None,verified_source_sha256=None):
                     for item in prepared:raw_frames.append_row(item)
                     continue
                 from .paired_frame_report import frame_comparison
-                baseline_id=frame_comparison(summary.get('comparison')).get('baseline_observation_id')
+                comparison=frame_comparison(summary.get('comparison'))
+                baseline_id=comparison.get('baseline_observation_id')
                 target=separate_llm_candidates(reader.finding_at(position));pair={identity:target}
                 if baseline_id in positions:pair[baseline_id]=separate_llm_candidates(reader.finding_at(positions[baseline_id]))
-                if frame_comparison(summary.get('comparison')).get('frame_match_status')=='baseline_jank':
+                if comparison.get('frame_match_status')=='baseline_jank':
                     detected=saved_baseline_jank(pair.get(baseline_id),baseline_janks)
                     if detected and detected['observation_id'] not in pair:
                         detected_id=detected['observation_id']
@@ -97,15 +98,17 @@ def project_report(path,*,frame_rows=None,verified_source_sha256=None):
             if batch:flush()
             name_cache={path:{int(tid):name for tid,name in names} for path,names in display['thread_names']}
             for item in raw_frames:
+                pending=None
                 if item.get('frame_key') not in asset_positions:
                     # Names absent from an older display asset remain explicit
                     # unknowns; report rendering must not reparse a large Trace.
                     from .trace_display_names import pending_name_refs
                     from ..trace_thread_names import display_thread_name
-                    for path,refs in pending_name_refs([item],by_id,result.get('sources') or []).items():
+                    pending=pending_name_refs([item],by_id,result.get('sources') or [])
+                    for path,refs in pending.items():
                         cached=name_cache.setdefault(path,{})
                         for tid,_ in refs:cached.setdefault(tid,display_thread_name(None,tid))
-                resolve_frame_trace_names([item],by_id,result.get('sources') or [],name_cache=name_cache,allow_recovery=False)
+                resolve_frame_trace_names([item],by_id,result.get('sources') or [],name_cache=name_cache,allow_recovery=False,pending=pending)
                 frames.append_row(baseline_links.project(item,by_id[item['frame_key']]))
             return frames
         data=adapt(result,frame_projector=project)

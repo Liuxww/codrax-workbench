@@ -466,31 +466,40 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
     substage="compose_receipt";
     Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},{"kind","trace"},
         {"unit_identity",outcome.at("unit_identity")},{"analysis_fingerprint",outcome.at("analysis_fingerprint")},
-        {"run_id",manifest.at("run_id")},{"configuration",manifest.at("config")},
-        {"source_identities",source_identities(manifest)},{"payload",analysis.at("completed_population_summary")}};
-    Value frozen=Object{{"manifest",manifest},{"kind","trace"},{"analysis_fingerprint",outcome.at("analysis_fingerprint")},
-        {"output_profile","report"}};
-    substage="summarize_completed_population";
-    auto summary=cards_only?Value(Object{}):summarize_completed_population(Array{receipt},frozen,control);
-    substage="merge_summary";
-    for(const auto* key:{"population_discovery","representative_plan","deep_investigation_plan","hypothesis_validation",
-            "impact_attribution","pattern_impact_attribution","groups","formal_groups","coverage","grouping_coverage",
-            "cross_frame_patterns","history_reviews"})
-        if(!summary.at(key).null())analysis[key]=std::move(summary[key]);
-    substage="complete_single_cohort_report";
-    if(!cards_only)complete_single_cohort_report(analysis,manifest,control);
+        {"run_id",manifest.at("run_id")}};
+    receipt["configuration"]=manifest.at("config");
+    receipt["source_identities"]=source_identities(manifest);
+    if(!cards_only) {
+        receipt["payload"]=analysis.at("completed_population_summary");
+        Value frozen=Object{{"kind","trace"},{"analysis_fingerprint",outcome.at("analysis_fingerprint")},
+            {"output_profile","report"}};
+        frozen["manifest"]=manifest;
+        substage="summarize_completed_population";
+        auto summary=summarize_completed_population(Array{receipt},frozen,control);
+        substage="merge_summary";
+        for(const auto* key:{"population_discovery","representative_plan","deep_investigation_plan","hypothesis_validation",
+                "impact_attribution","pattern_impact_attribution","groups","formal_groups","coverage","grouping_coverage",
+                "cross_frame_patterns","history_reviews"})
+            if(!summary.at(key).null())analysis[key]=std::move(summary[key]);
+        substage="complete_single_cohort_report";
+        complete_single_cohort_report(analysis,manifest,control);
+    }
     substage="complete_findings";
     analysis["schema"]="perfsage-vnext-analysis/1";analysis["frame_result_schema"]="completed-frame-results/1";
-    analysis["unit_count"]=I(1);analysis["units"]=Array{Object{{"unit_identity",outcome.at("unit_identity")},
-        {"analysis_fingerprint",outcome.at("analysis_fingerprint")}}};
-    analysis["source_identities"]=source_identities(manifest);
+    if(!cards_only) {
+        analysis["unit_count"]=I(1);analysis["units"]=Array{Object{{"unit_identity",outcome.at("unit_identity")},
+            {"analysis_fingerprint",outcome.at("analysis_fingerprint")}}};
+        analysis["source_identities"]=receipt.at("source_identities");
+        analysis["case_comparison_contracts"]=Array{analysis.at("comparison_contract")};
+    }
     I targets=0,baselines=0;
     for(const auto& source:manifest.at("sources").items()) {
         targets+=source.at("side").text()=="target";baselines+=source.at("side").text()=="baseline";
     }
-    analysis["target_source_count"]=targets;analysis["baseline_source_count"]=baselines;
+    if(!cards_only) {
+        analysis["target_source_count"]=targets;analysis["baseline_source_count"]=baselines;
+    }
     analysis["analysis_mode"]=baselines?"comparison":"single_dataset";
-    analysis["case_comparison_contracts"]=Array{analysis.at("comparison_contract")};
     ArrayFindingEditor(analysis["findings"]).transform_sources(control,[&](Value& row) {
         if(const auto* done=std::get_if<bool>(&row.at("frame_result_complete").data);done&&*done)return;
         if(!cards_only&&row.at("side").text()=="baseline")row["completed_comparison_facts"]=completed_comparison_facts(row);
@@ -1052,6 +1061,9 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     if(independent_windows)std::get<Object>(investigation.analysis_fields.data).erase("window_pre_frame_analyses");
     merge_unique(analysis,std::move(investigation.analysis_fields));
     const bool trace_mode=request.at("kind").text()=="trace";
+    const auto* defer_final=std::get_if<bool>(&request.at("defer_frame_explanations").data);
+    // Only immediate cards have no intermediate consumer of validation previews.
+    const bool direct_cards=!analysis.at("frame_card_schema").null()&&!(defer_final&&*defer_final);
     const auto finding_scope_key=[](const Value& identity){
         return Value(Array{identity.at("source_index"),identity.at("thread_id"),identity.at("start_ns"),
             identity.at("end_ns"),identity.at("observation").at("observation_id")}).json();
@@ -1082,7 +1094,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             // Value's map move can throw on Windows. Without prepaid capacity,
             // vector growth copies the already transferred findings again.
             business_findings.reserve(investigation.findings.items().size());
-            validation_findings.reserve(investigation.findings.items().size());
+            if(!direct_cards)validation_findings.reserve(investigation.findings.items().size());
         }
         for(auto& finding:investigation.findings.items()) {
             projection_source=finding.at("source_id").text();
@@ -1092,8 +1104,9 @@ Value execute_unit(const Value& request,const ControlView& input_control){
                 finding.at("side").text()=="baseline"&&finding.at("metric_kind").text()=="jank_reference";
             const bool control_finding=normal_controls.count(finding.at("observation_id").text())&&
                 finding.at("side").text()=="target"&&finding.at("metric_kind").text()=="jank_control";
-            auto& output=original_scopes.count(finding_scope_key(identity))||reference||control_finding?
-                business_findings:validation_findings;
+            const bool business=original_scopes.count(finding_scope_key(identity))||reference||control_finding;
+            if(!business&&direct_cards)continue;
+            auto& output=business?business_findings:validation_findings;
             if(consume)output.push_back(std::move(finding));
             else output.push_back(finding);
         }
@@ -1123,12 +1136,15 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             }
             public_resolutions=std::move(rows);
         } else public_resolutions=plan.external_frame_resolution;
-        Value fixed=Object{{"sources",Array{}},{"metrics",plan.metrics},
-            {"metric_associations",plan.metric_associations},{"present_fence_quality",plan.fence_quality},
-            {"decisions",investigation.decisions},
-            {"external_frame_resolution",std::move(public_resolutions)},{"fragment_inventory",plan.fragment_inventory},
-            {"frame_inventory",plan.frame_inventory},
-            {"comparison_contract",comparisons.contract}};
+        Value fixed=Object{{"sources",Array{}}};
+        fixed["metrics"]=plan.metrics;
+        fixed["metric_associations"]=plan.metric_associations;
+        fixed["present_fence_quality"]=plan.fence_quality;
+        fixed["decisions"]=investigation.decisions;
+        fixed["external_frame_resolution"]=std::move(public_resolutions);
+        fixed["fragment_inventory"]=plan.fragment_inventory;
+        fixed["frame_inventory"]=plan.frame_inventory;
+        fixed["comparison_contract"]=comparisons.contract;
         if(!trace_mode) {
             fixed["scope_findings"]=std::move(business_findings);
             fixed["validation_findings"]=std::move(validation_findings);
@@ -1166,11 +1182,8 @@ Value execute_unit(const Value& request,const ControlView& input_control){
                 config.at("jank_detection").at("mode").text(),std::move(descriptor)));
         }
         projecting("run_completion");
-        Value execution=Object{{"sources",fixed.at("sources")},{"metrics",plan.metrics},
-            {"metric_associations",plan.metric_associations},{"present_fence_quality",plan.fence_quality},
-            {"comparison_contract",comparisons.contract}};
-        assess_run_completion(execution);
-        fixed["execution_status"]=execution.at("status");
+        // Preserve the pre-projection status before business associations can change.
+        fixed["execution_status"]=run_completion_status(fixed);
         merge_unique(analysis,std::move(fixed));
         identity(analysis,"run_id",manifest.at("run_id"));
         identity(analysis,"analysis_fingerprint",request.at("analysis_fingerprint"));
@@ -1211,13 +1224,13 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         project_business_result(analysis,manifest);
         memory.mark("trace_business_projected");
         projecting("trace_frame_explanations");
-        if(const auto* deferred=std::get_if<bool>(&request.at("defer_frame_explanations").data);!deferred||!*deferred)
+        if(!defer_final||!*defer_final)
             project_native_frame_explanations(analysis,manifest,control,{},optimization_output_requested(request));
         memory.mark("trace_frame_explanations_complete");
         projecting("trace_previews");
         refresh_published_previews(sources,analysis["findings"],control);
         projecting("validation_previews");
-        refresh_published_previews(sources,analysis["validation_findings"],control);
+        if(!direct_cards)refresh_published_previews(sources,analysis["validation_findings"],control);
         memory.mark("trace_previews_complete");
         // Summary context is factual output, including shallow/unknown frames
         // that never produced work facts. Extract once before Store release.
@@ -1278,7 +1291,6 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             row["completed_investigation_pending"]=pending;
         }
     }
-    const auto* defer_final=std::get_if<bool>(&request.at("defer_frame_explanations").data);
     if(const auto* direct=std::get_if<bool>(&request.at("final_frame_results").data);direct&&*direct&&!(defer_final&&*defer_final)) {
         if(!trace_mode)throw std::invalid_argument("final frame results require a Trace unit");
         enter("complete_frame_results");
