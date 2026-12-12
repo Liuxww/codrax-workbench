@@ -114,8 +114,8 @@ def decode(outcome,*,resume_only=False,cancelled=lambda:False):
     return restored
 
 
-def _restore_subtrees(outcome,aliases,cancelled):
-    """Copy only changed ancestors; each restored mirror owns mutable data."""
+def _restore_subtrees(outcome,aliases,cancelled,*,read_only=False):
+    """Only the private frame projection borrows mirrors. Checkpoints own their copies."""
     if not isinstance(aliases,list) or not aliases:
         raise native_unit.NativeUnitRejected('native checkpoint shared-field subtree table is invalid')
     restored=dict(outcome);owned={id(restored)};seen=set()
@@ -143,7 +143,7 @@ def _restore_subtrees(outcome,aliases,cancelled):
         if not local or tuple(target) in seen:reject()
         seen.add(tuple(target));parent=resolve(target[:-1],True);value=resolve(source)
         if not isinstance(parent,dict) or type(target[-1]) is not str or target[-1] in parent or not isinstance(value,(dict,list)):reject()
-        parent[target[-1]]=copy.deepcopy(value)
+        parent[target[-1]]=value if read_only else copy.deepcopy(value)
         # Native objects use ordered string maps; retain that order on restoration.
         ordered=sorted(parent.items());parent.clear();parent.update(ordered)
     return restored

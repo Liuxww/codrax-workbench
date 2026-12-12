@@ -598,7 +598,6 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             }
     }
     config["_native_execution"]=Object{{"kind",request.at("kind")},{"continuation",investigation_continuation},
-        {"completed_frame_results",request.at("completed_frame_results")},
         {"continuation_request",request.at("continuation_request")},{"unit_identity",request.at("unit_identity")},
         {"analysis_fingerprint",request.at("analysis_fingerprint")},
         {"preparation_identity",request.at("preparation_identity")}};
@@ -863,6 +862,25 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     // same dependency-node budget again and could degrade an earlier verdict.
     enter("investigation_policy");
     auto root_policy=investigation_policy(config,request.at("kind").text());
+    // The request owns the opaque saved cards. Investigation needs only the
+    // token identity, not a copy of each chart in every policy and round.
+    std::map<std::string,const Value*> saved_cards;
+    if(!request.at("completed_frame_results").null()) {
+        Array tokens;
+        for(const auto& saved:request.at("completed_frame_results").items()) {
+            if(saved.at("schema").text()!="completed-frame-token/1") {
+                tokens.push_back(saved);
+                continue;
+            }
+            Object token;
+            for(const auto& [key,value]:object(saved,"completed frame token")) {
+                if(key=="completed_result_payload")saved_cards.emplace(saved.at("observation_id").text(),&value);
+                else token.emplace(key,value);
+            }
+            tokens.emplace_back(std::move(token));
+        }
+        root_policy["_native_execution"]["completed_frame_results"]=std::move(tokens);
+    }
     if(const auto* cards=std::get_if<bool>(&request.at("frame_cards_only").data);cards&&*cards) {
         bool enabled=false;
         if(const auto* model=std::get_if<Object>(&root_policy.at("_model_candidate_policy").data))
@@ -958,17 +976,22 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         refresh_published_previews(sources,scoped["findings"],control);
         investigation.findings=std::move(scoped["findings"]);
     };
+    const auto* defer_final=std::get_if<bool>(&request.at("defer_frame_explanations").data);
+    const auto* cards=std::get_if<bool>(&request.at("frame_cards_only").data);
+    // Tool passes may still read the intermediate receipt before finalization.
+    const bool direct_cards=cards&&*cards&&!(defer_final&&*defer_final);
     PopulationOutput population;
     Array population_rounds;
     for(I round=0;round<rounds;++round){
         check(control);
         Value validation_policy=config;
+        validation_policy["_native_execution"]["direct_cards"]=direct_cards;
         validation_policy["_native_execution"]["round"]=round;
         validation_policy["_native_execution"]["last_round"]=round+1==rounds;
         prepare_scoped_explanations();
         enter("validate_population");
         population=validate_population(plan,evidence,comparisons,investigation,*queries,validation_policy,budget,control);check(control);
-        if(!independent_windows)if(const auto* recorded=std::get_if<Array>(&population.analysis_fields.at("deep_investigation_plan").at("rounds").data))
+        if(!independent_windows&&!direct_cards)if(const auto* recorded=std::get_if<Array>(&population.analysis_fields.at("deep_investigation_plan").at("rounds").data))
             for(const auto& row:*recorded)population_rounds.push_back(row);
         if(population.complete)break;
         if(population.next_requests.empty())throw std::runtime_error("native population did not return a terminal coverage receipt");
@@ -994,7 +1017,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     if(request.at("kind").text()=="trace")investigate_differences();
     // Keep only rounds actually executed by this controller, including a final
     // no-request round. Neither the reducer nor publication invents iterations.
-    if(!independent_windows) {
+    if(!independent_windows&&!direct_cards) {
         population.analysis_fields["deep_investigation_plan"]["rounds"]=population_rounds;
         population.receipt["deep_investigation_plan"]["rounds"]=std::move(population_rounds);
     }
@@ -1056,14 +1079,11 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         analysis["frame_count_summary"]=std::move(summary);
     }
     projecting("merge_investigation_fields");
-    if(const auto* cards=std::get_if<bool>(&request.at("frame_cards_only").data);cards&&*cards)
+    if(cards&&*cards)
         analysis["frame_card_schema"]="frame-card-checkpoint/1";
     if(independent_windows)std::get<Object>(investigation.analysis_fields.data).erase("window_pre_frame_analyses");
     merge_unique(analysis,std::move(investigation.analysis_fields));
     const bool trace_mode=request.at("kind").text()=="trace";
-    const auto* defer_final=std::get_if<bool>(&request.at("defer_frame_explanations").data);
-    // Only immediate cards have no intermediate consumer of validation previews.
-    const bool direct_cards=!analysis.at("frame_card_schema").null()&&!(defer_final&&*defer_final);
     const auto finding_scope_key=[](const Value& identity){
         return Value(Array{identity.at("source_index"),identity.at("thread_id"),identity.at("start_ns"),
             identity.at("end_ns"),identity.at("observation").at("observation_id")}).json();
@@ -1106,6 +1126,10 @@ Value execute_unit(const Value& request,const ControlView& input_control){
                 finding.at("side").text()=="target"&&finding.at("metric_kind").text()=="jank_control";
             const bool business=original_scopes.count(finding_scope_key(identity))||reference||control_finding;
             if(!business&&direct_cards)continue;
+            if(!saved_cards.empty()&&finding.at("schema").text()=="completed-frame-token/1") {
+                const auto saved=saved_cards.find(projection_observation);
+                if(saved!=saved_cards.end())finding["completed_result_payload"]=*saved->second;
+            }
             auto& output=business?business_findings:validation_findings;
             if(consume)output.push_back(std::move(finding));
             else output.push_back(finding);
@@ -1208,11 +1232,12 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             analysis["startup_calculations"]["startup_evidence_summary"]["harmony_process"]=harmony_process.summary;
         mirror_startup_observations(analysis.at("startup_calculations"),population.receipt["startup_calculations"],control);
     }
-    // Both original U02 documents are fixed; no collector/projector replay.
-    projecting("completed_render_ui_rt");
-    append_completed_render_ui_rt(investigation.findings,request.at("unit_identity"),
-        &completed_optional_reservation,
-        analysis,population.receipt,control);
+    // Only full and intermediate documents consume this separate UI/RT ledger.
+    if(!direct_cards) {
+        projecting("completed_render_ui_rt");
+        append_completed_render_ui_rt(investigation.findings,request.at("unit_identity"),
+            &completed_optional_reservation,analysis,population.receipt,control);
+    }
     if(trace_mode) {
         // Frame/startup consumers have completed every synchronous use of the original
         // findings. Their borrowed pointers are not read after this transfer.
@@ -1286,14 +1311,21 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             if(!object(investigation.model_candidates,"model candidate facts").empty())
                 analysis["completed_population_summary"]["candidate_facts"]=investigation.model_candidates;
         }
+        std::map<std::string,std::vector<const Value*>> checks;
+        for(const auto& check:investigation.explanation_receipts.items())
+            checks[check.at("observation_id").text()].push_back(&check);
+        std::set<std::string> pending;
+        for(const auto& id:investigation.continuation.at("eligible_observation_ids").items())pending.insert(id.text());
         for(auto& row:analysis["findings"].items()) {
             if(const auto* done=std::get_if<bool>(&row.at("frame_result_complete").data);done&&*done)continue;
-            row["completed_evidence_checks"]=Array{};
-            for(const auto& check:investigation.explanation_receipts.items())
-                if(check.at("observation_id").text()==row.at("observation_id").text())row["completed_evidence_checks"].push(check);
-            bool pending=false;
-            for(const auto& id:investigation.continuation.at("eligible_observation_ids").items())pending=pending||id.text()==row.at("observation_id").text();
-            row["completed_investigation_pending"]=pending;
+            const auto id=row.at("observation_id").text();
+            Array receipts;
+            if(const auto found=checks.find(id);found!=checks.end()) {
+                receipts.reserve(found->second.size());
+                for(const auto* check:found->second)receipts.push_back(*check);
+            }
+            row["completed_evidence_checks"]=std::move(receipts);
+            row["completed_investigation_pending"]=pending.count(id)!=0;
         }
     }
     if(const auto* direct=std::get_if<bool>(&request.at("final_frame_results").data);direct&&*direct&&!(defer_final&&*defer_final)) {
@@ -1464,7 +1496,8 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
     if(!result)return 2;*result={nullptr,0,nullptr};
     if(retained)*retained=nullptr;
     MemoryObservation memory(reduce?"reduce_boundary":"execute_boundary","request_and_locals_released");
-    bool shared_transport=false,checkpoint_storage=false,marker_learning_transport=false;std::string result_subtree_codec;
+    bool shared_transport=false,checkpoint_storage=false,marker_learning_transport=false,card_projection=false;
+    std::string result_subtree_codec;
     const auto publish=[&](Value value,bool observe_cancellation=true,const ReductionFindings* finding_rows=nullptr){
         auto owner=std::make_unique<Output>();
         const auto* stop=observe_cancellation?cancelled:nullptr;
@@ -1476,7 +1509,15 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             const auto& profiles=field(field(field(analysis,"comparison_contract"),"frame_matching"),"marker_profiles");
             auto batches=prepare_frame_marker_profiles(profiles,ControlView{stop});
             const auto count=batches.items().size();
-            value["_native_marker_learning"]=Object{{"schema","native-marker-learning-batches/1"},{"batches",std::move(batches)}};
+            value["_native_marker_learning"]=Object{{"schema","native-marker-learning-batches/1"}};
+            value["_native_marker_learning"]["batches"]=std::move(batches);
+            if(card_projection) {
+                if(!profiles.null())
+                    std::get<Object>(value["analysis"]["comparison_contract"]["frame_matching"].data).erase("marker_profiles");
+                auto& rows=value["analysis"]["findings"];
+                auto aliases=compact_checkpoint_subtrees(rows,ControlView{stop},{"analysis","findings"});
+                if(!aliases.items().empty())value["_native_subtree_aliases"]=std::move(aliases);
+            }
             std::fprintf(stderr,"stage=native_marker_learning batches=%zu elapsed_us=%lld\n",count,
                 static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count()));
         }
@@ -1542,7 +1583,8 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         }
         const auto& marker_transport=request.at("marker_learning_transport");
         if(!marker_transport.null()) {
-            if(marker_transport.text()!="native-marker-learning-batches/1")throw std::invalid_argument("unsupported marker learning transport");
+            card_projection=marker_transport.text()=="native-frame-card-projection/1";
+            if(!card_projection&&marker_transport.text()!="native-marker-learning-batches/1")throw std::invalid_argument("unsupported marker learning transport");
             marker_learning_transport=true;
         }
         const auto codec=field(request,"transport_codec").text();

@@ -9,6 +9,7 @@ from perfsage.vnext.history_snapshots import prepare_marker_profiles
 from test_completed_batch_reports import case
 
 TRANSPORT = 'native-marker-learning-batches/1'
+PROJECTION = 'native-frame-card-projection/1'
 
 
 def stable(value, parent=''):
@@ -41,6 +42,34 @@ def test_prepared_transport_preserves_analysis_and_batches(tmp_path, monkeypatch
     sidecar = actual.pop('_native_marker_learning')
     monkeypatch.setattr(native_marker_statistics, 'prepare_profiles', lambda *a: pytest.fail('profile round trip used'))
     assert prepare_marker_profiles(dict(actual['analysis'], _native_marker_learning=sidecar)) == expected
+
+
+@pytest.mark.parametrize('owned', [False, True])
+def test_private_card_projection_preserves_cards_and_learning(tmp_path, owned):
+    from perfsage.vnext.frame_card_records import prepare, resume_row
+    request=case(tmp_path/'case','projection')
+    request.update(final_frame_results=True,frame_cards_only=True)
+    manifest=request['manifest']
+    full=native_unit.execute(dict(request,marker_learning_transport=TRANSPORT))
+    expected=prepare(full,manifest)
+    def project(value):
+        if owned:
+            with native_unit.execute_owned(dict(value,defer_frame_explanations=True)) as owner:
+                return owner.finalize_frames(manifest,lambda:False,card_projection=True)
+        return native_unit.execute(dict(value,marker_learning_transport=PROJECTION))
+    projected=project(request)
+    assert projected['_native_marker_learning']==full['_native_marker_learning']
+    assert 'marker_profiles' not in projected['analysis']['comparison_contract']['frame_matching']
+    assert '_native_subtree_aliases' not in projected
+    rows=projected['analysis']['findings']
+    assert any(row.get('frame_trace_window') and row['frame_trace_window'] is row['result']['frame_trace_window']
+               for row in rows)
+    assert stable(prepare(projected,manifest))==stable(expected)
+    tokens=[resume_row(row,manifest) for row in expected['analysis']['findings']
+            if row['side']=='baseline' and row['frame_result_complete']]
+    assert tokens
+    resumed=project(dict(request,completed_frame_results=tokens))
+    assert stable(prepare(resumed,manifest))==stable(expected)
 
 
 def test_completion_writer_uses_native_batches_without_reencoding_profiles(tmp_path, monkeypatch):

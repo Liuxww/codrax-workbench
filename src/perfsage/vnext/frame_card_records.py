@@ -47,7 +47,6 @@ def visible_card(page):
 
 def _baseline_page(row,profile,mechanisms,audit):
     from .legacy_report_adapter import independent_frame_page
-    # Keep the complete common projection, including conclusions and chart marks.
     return independent_frame_page(row,profile,mechanisms,audit)
 
 
@@ -87,7 +86,8 @@ def prepare(outcome,manifest):
         if row.get('target_observation_id')}
     unmatched={identity:row.get('reason') for identity,row in matches.items() if row.get('status')=='unmatched'}
     fresh=[row for row in rows if 'frame_card' not in row]
-    pages=_project_frames(fresh,by_id,display,profile,unmatched,mechanisms,audit)
+    baseline_pages={}
+    pages=_project_frames(fresh,by_id,display,profile,unmatched,mechanisms,audit,baseline_pages=baseline_pages)
     indexed={page['frame_key']:page for page in pages}
     from .paired_frame_report import frame_comparison
     records=[]
@@ -101,7 +101,8 @@ def prepare(outcome,manifest):
         if page and candidates:
             page['preanalysis_candidates']=candidates
         if row.get('side')=='baseline' and 'frame_card' not in row:
-            page=_baseline_page(row,profile,mechanisms,audit)
+            page=(baseline_pages.pop(identity) if identity in baseline_pages else
+                  _baseline_page(row,profile,mechanisms,audit))
         if page:
             baseline_id=frame_comparison(row.get('comparison')).get('baseline_observation_id')
             cached=by_id.get(baseline_id,{})

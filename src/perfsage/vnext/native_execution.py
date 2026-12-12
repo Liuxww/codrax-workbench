@@ -189,7 +189,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         request=dict(request,input_assets=assets)
         if direct and request.get('frame_cards_only'):
             native_unit.require_marker_learning_transport()
-            request['marker_learning_transport']='native-marker-learning-batches/1'
+            request['marker_learning_transport']='native-frame-card-projection/1'
         if config.get('frame_fact_window_ms') is not None and _supports_frame_fact_windows(request,assets):
             request['frame_fact_window_ms']=config['frame_fact_window_ms']
         LOG.warning('stage=frame_fact_route unit=%s kind=%s mode=%s window_ms=%s assets=%d local_copy_assets=%d formats=%s',
@@ -265,7 +265,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             with reacquire() if reacquire is not None else nullcontext(min(completion_workers,completion_limit)) as local_slots:
                 with compute(local_slots) as final_slots, timing.phase('finalize_frame_results',request['unit_identity'],final_slots,len(request['manifest']['sources'])):
                     outcome=outcome.finalize_frames(request['manifest'],stopped,
-                        marker_learning=bool(request.get('frame_cards_only')),execution_slots=final_slots)
+                        card_projection=bool(request.get('frame_cards_only')),execution_slots=final_slots)
         if (direct and shared_prefetch is not None and shared_prefetch.contains_job(job)
                 and not saved and not deferred_io and _supports_frame_fact_windows(request,assets)
                 and all(asset.get('local_copy_identity') for asset in assets)

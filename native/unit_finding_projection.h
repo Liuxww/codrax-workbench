@@ -24,6 +24,13 @@ inline void copy_present(Value& target,const Value& source,const char* key) {
 inline void project_finding_envelopes(InvestigationResults& investigation,
         const ScopePlan& plan,const SourceSet& sources,const ComparisonPlan& comparisons) {
     using namespace finding_projection;
+    // Promotions can project a single row against the original plan.
+    std::vector<const Value*> paired;
+    if(investigation.findings.items().size()>1&&!comparisons.items.empty()) {
+        paired.resize(plan.scopes.size());
+        for(const auto& item:comparisons.items)
+            if(!paired.at(item.target_scope))paired[item.target_scope]=&item.comparison;
+    }
     for(auto& finding:investigation.findings.items()) {
         if(const auto* done=std::get_if<bool>(&member(finding,"frame_result_complete").data);done&&*done)continue;
         const auto& identity=member(finding,"scope_identity");
@@ -78,7 +85,9 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
             copy_present(result,finding,key);
         finding["result"]=std::move(result);
         finding["comparison_contract_id"]=member(comparisons.contract,"id");
-        for(const auto& item:comparisons.items)if(item.target_scope==std::size_t(*ordinal)) {
+        if(!paired.empty()) {
+            if(const auto* comparison=paired[std::size_t(*ordinal)])finding["comparison"]=*comparison;
+        } else for(const auto& item:comparisons.items)if(item.target_scope==std::size_t(*ordinal)) {
             finding["comparison"]=item.comparison;break;
         }
         // Never sort the hypotheses here: their first element is the original

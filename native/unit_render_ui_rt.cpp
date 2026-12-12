@@ -175,7 +175,6 @@ RenderUiRtProjection project_render_ui_rt_evidence(const Value& findings,
         output.reservation.string_bytes+=record_strings;
         const auto& finding=(*input)[ordinal];
         const I start=get(finding,"start_ns").integer(-1),end=get(finding,"end_ns").integer(-1);
-        const auto minimum=perfsage::unit::scoped_impact_threshold(finding);(void)minimum;
         Array measurements;
         for(const auto& stage:stages)measurements.push_back(stage_record(stage,finding,start,end,control));
         // No flattening or summing of child threads. Each RT component keeps

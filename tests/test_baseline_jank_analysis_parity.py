@@ -63,6 +63,29 @@ def test_native_radar_supplements_and_standalone_root_use_shared_logic(tmp_path)
     assert not investigation['causes']
 
 
+def test_baseline_projection_reused_without_sharing_mutable_causes(monkeypatch):
+    from perfsage.vnext import legacy_report_adapter as adapter
+    from test_report_io_projection import finding
+    baseline=dict(finding('/data/base.db'),observation_id='base',side='baseline',count=1)
+    targets=[dict(finding(),observation_id=name,comparison=dict(
+        baseline_observation_id='base',frame_match_status='baseline_jank')) for name in ('a','b')]
+    by_id={row['observation_id']:row for row in [*targets,baseline]}
+    calls=[]
+    original=adapter.independent_frame_page
+    def counted(row,*args):
+        calls.append(row['observation_id'])
+        return original(row,*args)
+    monkeypatch.setattr(adapter,'independent_frame_page',counted)
+    pages={}
+    pairs=adapter._project_frames(targets,by_id,{'a','b'},dict(has_baseline=True),{},{},{},baseline_pages=pages)
+    assert calls==['base']
+    causes=pages['base']['target']['analysis_results']
+    assert pairs[0]['baseline']['analysis_results']==pairs[1]['baseline']['analysis_results']==causes
+    pairs[0]['baseline']['analysis_results'][0]['evidence']='pair edit'
+    assert pairs[1]['baseline']['analysis_results']==causes
+    assert causes[0]['evidence']!='pair edit'
+
+
 def test_paired_and_independent_baseline_keep_io_and_same_evidence(tmp_path):
     from perfsage.vnext.frame_card_records import _baseline_page
     from perfsage.vnext.legacy_report_adapter import _project_frames

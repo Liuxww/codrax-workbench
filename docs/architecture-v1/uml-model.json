@@ -2490,6 +2490,8 @@
       "implementation": "src/perfsage/vnext/frame_card_records.py",
       "members": [
         "prepare: reuse existing final frame formatter once before checkpointing",
+        "native-frame-card-projection/1: consume native learning batches and read-only finding aliases for direct and owned finalize; reuse baseline by observation within one case and isolate pair edits",
+        "direct cards omit population receipt and optional UI/RT ledger after validation; tool intermediates retain both; request owns opaque replay cards until finding assembly",
         "retain exact native-selected external jank scopes without doFrame/vsync markers; verify full scope identity; no frame inference from CPU occupancy",
         "optional frame_count_summary: forward native catalogue source/side/application counts; no baseline root or fact payload for counting",
         "keep visible card fields and final chart data; remove investigation graphs, unused measurements and retired frame comparison_measurements summaries; no observational delta calculation or dedicated chart marks",

@@ -10147,9 +10147,23 @@ Store 前沿和路径/字节准入不变。规划工作不持发布锁、不写�
 不共享修改进度对象。失败停止派发并收拢借用资源，保持原输入序错误优先级。
 匹配、详细事实加载、根因调查、恢复账本和持久化协议均保持原边界；本段不改变 C ABI。
 
+## 2026-12-12 帧卡投影专用传输
+
+鸿蒙、卓易通和 Android 的帧卡完成路径在普通执行与 owned finalize 时使用
+`marker_learning_transport=native-frame-card-projection/1`。原生端先完成标记学习批次，
+保留 `_native_marker_learning`，随后移除已消费的 `frame_matching.marker_profiles`。
+对 findings 内完全相等的大型镜像字段复用现有子树路径表 `_native_subtree_aliases`。
+Python 按既有路径规则校验并恢复只读引用。配对页与独立页分别持有可修改的图表和标签。
+旧的学习批次接口、可变检查点及其独立副本语义保持不变。新传输不进入恢复身份。
+
+直接帧卡保留调查决策、追加请求和原始预算，省去总体回执和独立 UI/RT 汇总。
+仍需工具处理的中间结果保留两者。恢复令牌在原生调查中只携带身份、范围和校验信息，
+原请求持有完整页面，按通过校验的观测身份在结果组装时归还。三平台沿用各自的事件、
+线程身份及主客体归属，不跨来源合并基线帧。
+
 ## 2026-11-14 帧标记学习的原生结果传输
 
-生产帧卡请求使用内部 `marker_learning_transport=native-marker-learning-batches/1`，
+需要保留原始 profile 的调用使用 `marker_learning_transport=native-marker-learning-batches/1`，
 要求 `perfsage_marker_learning_transport_abi()==1`。C++ 在仍持有原始 profile Value 时
 调用共用聚合器；普通执行及 owned finalize 均随最终结果附带
 `_native_marker_learning={schema,batches}`，不重新发送 profile 入参、不重新解析事实。

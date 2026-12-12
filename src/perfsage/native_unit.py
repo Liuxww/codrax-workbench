@@ -271,6 +271,9 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
                                    document['streamed_bytes']!=streamed_bytes):
             raise NativeUnitRejected('native stream length does not match receipt: received=%s receipt=%r' %
                                      (streamed_bytes,document.get('streamed_bytes')))
+        if request_metadata.get('marker_learning_transport')=='native-frame-card-projection/1' and '_native_subtree_aliases' in document:
+            from .vnext.checkpoint_codec import _restore_subtrees
+            document=_restore_subtrees(document,document.pop('_native_subtree_aliases'),cancelled,read_only=True)
         if 'checkpoint_codec' in document:
             from .vnext.checkpoint_codec import decode
             document=decode(document)
@@ -401,11 +404,11 @@ class NativeOwnedOutcome:
         require_io_mapping()
         return _invoke(dict(schema='native-analysis-tools-request/1',action='io_plan'),
             'perfsage_execute_analysis_unit',cancelled,owned=self)
-    def finalize_frames(self,manifest,cancelled,*,marker_learning=False,execution_slots=1):
+    def finalize_frames(self,manifest,cancelled,*,marker_learning=False,execution_slots=1,card_projection=False):
         extra={}
-        if marker_learning:
+        if marker_learning or card_projection:
             require_marker_learning_transport()
-            extra['marker_learning_transport']='native-marker-learning-batches/1'
+            extra['marker_learning_transport']=('native-frame-card-projection/1' if card_projection else 'native-marker-learning-batches/1')
         return _invoke(dict(schema='native-analysis-tools-request/1',action='finalize_frames',manifest=manifest,
                             execution_slots=execution_slots,**extra),
             'perfsage_execute_analysis_unit',cancelled,owned=self)

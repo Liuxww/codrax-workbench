@@ -3013,10 +3013,12 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         explained.insert(str(row,"observation_id"));
     A candidate_unexplained;
     for(const auto& id:target_ids)if(!candidate_explained.count(id))candidate_unexplained.emplace_back(id);
+    const bool direct_cards=truthy(execution?get(*execution,"direct_cards"):nullptr);
     A target_ids_value,unexplained_ids,representatives_value,target_durations;
     for(const auto& id:target_ids) {
-        target_ids_value.emplace_back(id);
         if(!explained.count(id))unexplained_ids.emplace_back(id);
+        if(direct_cards)continue;
+        target_ids_value.emplace_back(id);
         const auto found=index_by_id.find(id);
         if(found!=index_by_id.end()) {
             const auto& scope=scopes.scopes[found->second];
@@ -3775,14 +3777,15 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         {"accounting_complete",grouping_accounted}});
     A request_ledger;std::set<std::string> materialized_deep_ids;
     for(const auto& item:evidence.additional) {
-        A ranges;for(const auto& range:item.request.ranges)
-            ranges.emplace_back(O{{"thread_id",range.tid},{"start_ns",range.start_ns},{"end_ns",range.end_ns}});
         const auto id=str(item.request.identity,"observation_id");
         if(item.evidence&&!id.empty()&&str(item.request.identity,"purpose")!="history_review") {
             const auto finding=requested_findings.find(canonical_request_identity(item.request.identity).json());
             if(finding!=requested_findings.end()&&str(*finding->second,"analysis_depth")=="deep")
                 materialized_deep_ids.insert(id);
         }
+        if(direct_cards)continue;
+        A ranges;for(const auto& range:item.request.ranges)
+            ranges.emplace_back(O{{"thread_id",range.tid},{"start_ns",range.start_ns},{"end_ns",range.end_ns}});
         request_ledger.emplace_back(O{{"observation_id",id.empty()?V():V(id)},
             {"source_index",static_cast<std::int64_t>(item.request.source_index)},
             {"thread_id",item.request.tid},{"profile",item.request.profile},
@@ -3852,6 +3855,7 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         project_window_execution(analysis);
     }
     output.analysis_fields=std::move(analysis);
+    if(direct_cards)return output; // Investigation decisions and next_requests are already complete.
     output.continuation=V(O{{"round",round+1},{"terminal",terminal},
         {"requested_observation_ids",V(requested_value)},
         {"unexplained_target_observation_ids",copy(get(validation,"unexplained_target_observation_ids"))}});

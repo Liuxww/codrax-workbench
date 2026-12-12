@@ -953,7 +953,8 @@ def _saved_frame_conclusions(finding, explanations=()):
         impact_order=finding.get('conclusion_order')=='impact_descending')[0]
 
 
-def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons, mechanism_results, explanation_audit):
+def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons, mechanism_results, explanation_audit,
+                    *, baseline_pages=None):
     """Project eligible target frames, their comparisons and supplied explanations."""
     frames = []
     from .paired_frame_report import baseline_jank_index,saved_baseline_jank
@@ -1166,57 +1167,64 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if profile.get('overview_conclusion_basis')=='displayed_first_conclusion':
             from .problem_overview import displayed_problem
             target['displayed_primary_problem']=displayed_problem(target)
-        baseline_data = None
+        baseline_data = baseline_page = None
         if baseline:
-            baseline_result = baseline.get('result') or {}
-            baseline_states = baseline_result.get('frame_display_states_ns', baseline_result.get('states_ns', {})) or {}
             match_status = comparison.get('frame_match_status')
             match_reasons = comparison.get('frame_match_reasons') or []
             from ..frame_match_reason import match_reason
             short_reason = match_reason(dict(reason_summary=comparison.get('frame_match_reason_summary'),
                                             reasons=match_reasons))
-            baseline_data = dict(vsync_id=_frame_vsync(baseline),
-                                 frame_display_name=_frame_display_name(baseline),
-                                 function_name=baseline.get('top_function') or (
-                                     'thread '+str(baseline.get('thread_id') or 'unknown')),
-                                 frame_duration_ms=(baseline.get('end_ns', 0) -
-                                                    baseline.get('start_ns', 0))/1e6,
-                                 frame_status=('jank' if match_status == 'baseline_jank' else 'normal'
-                                               if match_status == 'baseline_normal' else
-                                               'jank' if _number(baseline.get('count')) > 0 else 'normal'),
-                                 match_reason=short_reason,
-                                 matching_route=comparison.get('frame_matching_route'),
-                                 correspondence_use=comparison.get('frame_correspondence_use'),
-                                 reference_scope=comparison.get('frame_reference_scope'),
-                                 trace_url=_trace_url(baseline),
-                                 metrics=[dict(name=name, value=value/1e6, unit=' ms')
-                                          for name, value in baseline_states.items()],
-                                 scheduler_states=[dict(name=name, duration_ms=value/1e6) for name, value in baseline_states.items()])
-            if (baseline.get('result') or {}).get('android_frame_scope'):
-                baseline_data['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in baseline_result
-                                                       else 'joint_thread_time')
-                baseline_data['scheduler_threads']=_scheduler_threads(baseline)
-            baseline_frame_analysis=baseline.get('frame_analysis') or baseline_result.get('frame_analysis')
-            if baseline_frame_analysis:baseline_data['frame_analysis']=baseline_frame_analysis
-            if (baseline.get('scope') or {}).get('frame_window_status')=='unavailable':
-                baseline_data['frame_duration_ms']=None
-                baseline_data['frame_window_status']='unavailable'
-            if (baseline.get('scope') or {}).get('platform'):
-                baseline_data['platform']=(baseline.get('scope') or {})['platform']
-        baseline_page=None
-        if baseline_data is not None and baseline_data['frame_status']=='jank':
-            baseline_page=independent_frame_page(baseline,profile,mechanism_results,explanation_audit)
+            frame_status=('jank' if match_status == 'baseline_jank' else 'normal'
+                          if match_status == 'baseline_normal' else
+                          'jank' if _number(baseline.get('count')) > 0 else 'normal')
+            if frame_status=='jank':
+                if baseline_pages is None or baseline.get('frame_card') is not None:
+                    baseline_page=independent_frame_page(baseline,profile,mechanism_results,explanation_audit)
+                else:
+                    # Pair-specific chart marks and labels must not mutate the standalone card.
+                    key=baseline['observation_id']
+                    if key not in baseline_pages:
+                        baseline_pages[key]=independent_frame_page(baseline,profile,mechanism_results,explanation_audit)
+                    baseline_page=deepcopy(baseline_pages[key])
             if baseline_page:
-                baseline_data=dict(baseline_page['target'],frame_status=baseline_data['frame_status'],
-                                   match_reason=baseline_data['match_reason'])
-        if baseline_data is not None:
+                baseline_data=dict(baseline_page['target'],frame_status=frame_status,match_reason=short_reason)
+            else:
+                baseline_result = baseline.get('result') or {}
+                baseline_states = baseline_result.get('frame_display_states_ns', baseline_result.get('states_ns', {})) or {}
+                baseline_data = dict(vsync_id=_frame_vsync(baseline),
+                                     frame_display_name=_frame_display_name(baseline),
+                                     function_name=baseline.get('top_function') or (
+                                         'thread '+str(baseline.get('thread_id') or 'unknown')),
+                                     frame_duration_ms=(baseline.get('end_ns', 0) -
+                                                        baseline.get('start_ns', 0))/1e6,
+                                     frame_status=frame_status,
+                                     match_reason=short_reason,
+                                     matching_route=comparison.get('frame_matching_route'),
+                                     correspondence_use=comparison.get('frame_correspondence_use'),
+                                     reference_scope=comparison.get('frame_reference_scope'),
+                                     trace_url=_trace_url(baseline),
+                                     metrics=[dict(name=name, value=value/1e6, unit=' ms')
+                                              for name, value in baseline_states.items()],
+                                     scheduler_states=[dict(name=name, duration_ms=value/1e6) for name, value in baseline_states.items()])
+                if (baseline.get('result') or {}).get('android_frame_scope'):
+                    baseline_data['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in baseline_result
+                                                           else 'joint_thread_time')
+                    baseline_data['scheduler_threads']=_scheduler_threads(baseline)
+                baseline_frame_analysis=baseline.get('frame_analysis') or baseline_result.get('frame_analysis')
+                if baseline_frame_analysis:baseline_data['frame_analysis']=baseline_frame_analysis
+                if (baseline.get('scope') or {}).get('frame_window_status')=='unavailable':
+                    baseline_data['frame_duration_ms']=None
+                    baseline_data['frame_window_status']='unavailable'
+                if (baseline.get('scope') or {}).get('platform'):
+                    baseline_data['platform']=(baseline.get('scope') or {})['platform']
             baseline_data.update({key:baseline[key] for key in ('observation_id','source_id','thread_id','start_ns','end_ns','count') if key in baseline})
             if baseline.get('special_frame_tags'):
                 baseline_data['special_frame_tags']=baseline['special_frame_tags']
-        trace_evidence = _project_frame_trace(finding, hypothesis, target, baseline, interval, primary_rank)
-        if baseline_page and (baseline_page.get('trace_evidence') or {}).get('target'):
-            trace_evidence=dict(trace_evidence or {},
-                baseline=baseline_page['trace_evidence']['target'])
+        baseline_chart=(baseline_page.get('trace_evidence') or {}).get('target') if baseline_page else None
+        trace_evidence = _project_frame_trace(finding, hypothesis, target, None if baseline_chart else baseline,
+                                              interval, primary_rank)
+        if baseline_chart:
+            trace_evidence=dict(trace_evidence or {},baseline=baseline_chart)
         if trace_evidence:
             from .supply_preview_projection import project_supply_bands
             trace_evidence=dict(trace_evidence,target=project_supply_bands(
