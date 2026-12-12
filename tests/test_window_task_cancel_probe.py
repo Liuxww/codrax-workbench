@@ -105,6 +105,46 @@ def test_execute_large_payload_live_probe_and_publication_fence(tmp_path,monkeyp
     assert after==(payload,0)
 
 
+def test_frame_save_reuses_live_reader_only_until_exit(tmp_path,monkeypatch):
+    from perfsage.vnext import completed_frames,mode_execution
+    from perfsage.native_unit import NativeUnitCancelled
+    from test_completed_frames import request,outcome
+    workspace,run_id,database,_=submitted(tmp_path)
+    connect=sqlite3.connect
+    readers=[];queries=[];verified=[]
+    def track(path,*args,**kwargs):
+        db=connect(path,*args,**kwargs)
+        if str(path).endswith('window-tasks.sqlite?mode=ro'):
+            readers.append(db)
+            db.set_trace_callback(queries.append)
+        return db
+    def working(rows,run,*,cancelled,publication_guard,**kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3,'connect',track)
+            completed_frames.save(run,request(),outcome(),publication_guard,cancelled)
+            assert len(readers)==1
+            assert sum(q.startswith('SELECT cancel_requested,owner') for q in queries)==12
+            with pytest.raises(sqlite3.ProgrammingError):readers[0].execute('SELECT 1')
+            checks=0
+            def cancel_mid_insert():
+                nonlocal checks
+                checks+=1
+                if checks==8:
+                    write(database,'UPDATE window_task SET cancel_requested=1',connect=connect)
+                return cancelled()
+            partial=tmp_path/'partial'
+            with pytest.raises(NativeUnitCancelled):
+                completed_frames.save(partial,request(),outcome(),publication_guard,cancel_mid_insert)
+            assert checks==8 and len(readers)==2
+            with pytest.raises(sqlite3.ProgrammingError):readers[1].execute('SELECT 1')
+            assert completed_frames.load(partial,request())==(None,[])
+            verified.append(True)
+        return dict(status='cancelled')
+    monkeypatch.setattr(mode_execution,'run_rows',working)
+    assert tasks.execute_window_task(workspace,run_id,defer_retention=True)['status']=='cancelled'
+    assert verified
+
+
 def test_full_task_download_chunk_cancellation_uses_same_live_probe(tmp_path,monkeypatch):
     from perfsage.vnext import mode_execution,window_inputs
     workspace,run_id,database,payload=submitted(tmp_path)

@@ -2473,6 +2473,7 @@
         "no raw work facts, investigation graphs, population summaries, groups or continuation",
         "codrax-completed-frames/1: one verified CAS object; no model/candidate sidecars",
         "IO stage: shared device writer quota outside per-unit gate; row SHA/identity/batched WAL NORMAL unchanged; final header fence only",
+        "optional publication_guard.lease_reads(): task-owned read-only connection scoped to one save and thread; fresh queries and final fenced authorization",
         "save reuses its single request identity and header encoding/SHA for the reference; independent reference and legacy path read remain; no global cache, checksum/format/transaction changes"
       ]
     },
@@ -2637,6 +2638,7 @@
       "implementation": "workbench/codrax_dispatch.py",
       "members": [
         "app-owned bounded foreground queue: 32 waiting total, 2 per authenticated user; FIFO/user round robin; one running per user",
+        "overlapping waiters on the same event loop join one shielded queue scan; each observes its own grant, session and deadline",
         "optional deadline: foreground uses None across queue/preparation; cancellation, session validation and bounded admission remain active",
         "compatible configured endpoints: least occupied live OS slots first; rotation breaks ties; nonblocking admission; same capacity_key shares existing quota",
         "queue timeout/revocation/disconnect: join probes before release; no replay, task records, new background process or preemption",
@@ -2861,6 +2863,7 @@
         "selected version operations may widen to verified whole-operation windows and add compact native frame/event observations plus source-local startup evidence",
         "publish saved paired thread-state evidence with native statistics and attach compact timing observations before Codrax completes",
         "one deep OS slot per executable; shared recent timeout rate, other failure rate and success P95 precede occupied slots; timeout cooldown excludes unhealthy executables",
+        "only program execution and stall timeouts affect cooldown; local timeouts do not update health; parser and endpoint slots share publication lock contention classification",
         "deep CLI progress watchdog terminates the owned process tree after 12 minutes without advancing milestones; retry a timeout once on a different executable within the existing deadline",
         "one original Codrax HTML/Markdown answer per target investigation; single-frame receipts restored without redispatch; version rollup preserves historical shared answers"
       ]

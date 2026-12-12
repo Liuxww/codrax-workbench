@@ -130,6 +130,7 @@ def test_summary_shares_first_slot_with_foreground(tmp_path,monkeypatch):
 
 def test_deep_pool_prefers_lower_p95_and_penalizes_recent_timeout(tmp_path,monkeypatch):
     from perfsage import codrax_capacity as capacity
+    from perfsage.vnext.agent_report import CodraxExecutionTimeout
     a,b=programs(tmp_path)[:2]
     now=100_000
     monkeypatch.setattr(capacity.time,'time',lambda:now)
@@ -140,9 +141,27 @@ def test_deep_pool_prefers_lower_p95_and_penalizes_recent_timeout(tmp_path,monke
         assert chosen==b
     with pytest.raises(TimeoutError):
         with endpoint_pool_slot([b],directory=tmp_path,deep=True):
-            raise TimeoutError
+            raise CodraxExecutionTimeout
     with endpoint_pool_slot([b,a],directory=tmp_path,deep=True) as chosen:
         assert chosen==a
+
+
+@pytest.mark.parametrize('local_write',[True,False])
+def test_prelaunch_timeout_does_not_affect_deep_health(tmp_path,monkeypatch,local_write):
+    from perfsage.vnext import agent_report
+    from perfsage.workbench import processes
+    endpoint=programs(tmp_path)[0]
+    def fail_write(*args,**kwargs):raise TimeoutError('local write')
+    if local_write:monkeypatch.setattr(agent_report,'atomic_json',fail_write)
+    monkeypatch.setattr(processes,'ProcessTree',lambda *a,**kw:pytest.fail('unexpected launch'))
+    for _ in range(3):
+        with pytest.raises(TimeoutError,match='local write' if local_write else 'before launch'):
+            with endpoint_pool_slot([endpoint],directory=tmp_path,deep=True) as chosen:
+                agent_report.invoke_report(chosen,tmp_path,{},60 if local_write else 0,lambda:False,
+                    argument_builder=lambda *a:[],task_name='test',endpoint_admitted=True)
+    assert not list(tmp_path.glob('*.deep-health.json'))
+    with endpoint_pool_slot([endpoint],directory=tmp_path,deep=True) as chosen:
+        assert chosen is endpoint
 
 
 def test_deep_timeout_circuit_skips_program_and_allows_recovery(tmp_path,monkeypatch):

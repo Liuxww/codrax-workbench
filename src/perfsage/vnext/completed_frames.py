@@ -5,7 +5,7 @@ import sqlite3
 import logging
 from pathlib import Path
 from urllib.parse import quote
-from contextlib import closing
+from contextlib import closing, nullcontext
 from time import perf_counter, thread_time
 from typing import Literal
 
@@ -137,7 +137,9 @@ def save(run,request,outcome,guard,cancelled):
     started=perf_counter()
     with unit_gate.hold():
         acquired=perf_counter()
-        try:return _save_database(run,request,outcome,unit_gate.hold,guard,cancelled)
+        try:
+            with getattr(guard,'lease_reads',nullcontext)():
+                return _save_database(run,request,outcome,unit_gate.hold,guard,cancelled)
         finally:
             LOG.warning('stage=completed_frames_unit_writer unit=%s lock_wait_s=%.6f lock_hold_s=%.6f',
                         request['unit_identity'],acquired-started,perf_counter()-acquired)

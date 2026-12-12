@@ -17,7 +17,9 @@ from test_remaining_input_reuse import converter
 
 
 @pytest.mark.parametrize('code',[errno.EIO,errno.EBADF])
-def test_lock_permanent_error_is_not_contention(tmp_path,monkeypatch,code):
+@pytest.mark.parametrize('kind',['publication','pool','parser'])
+def test_lock_permanent_error_is_not_contention(tmp_path,monkeypatch,code,kind):
+    from perfsage import codrax_capacity,parse_admission
     if os.name=='nt':
         import msvcrt as lock
         operation='locking'
@@ -30,9 +32,30 @@ def test_lock_permanent_error_is_not_contention(tmp_path,monkeypatch,code):
         raise OSError(code,'injected lock error')
     monkeypatch.setattr(lock,operation,fail)
     monkeypatch.setattr(publication,'sleep',lambda _:pytest.fail('unexpected retry'))
+    monkeypatch.setattr(parse_admission.time,'sleep',lambda _:pytest.fail('unexpected retry'))
+    if kind=='pool':
+        gate=codrax_capacity.endpoint_pool_slot([dict(path='test')],directory=tmp_path,deep=True)
+    elif kind=='parser':
+        gate=parse_admission.admit(__file__,dict(directory=tmp_path,slots=1))
+    else:
+        gate=publication.PublicationGate(tmp_path,'unit').hold()
     with pytest.raises(OSError) as error:
-        with publication.PublicationGate(tmp_path,'unit').hold():pytest.fail('unexpected grant')
+        with gate:pytest.fail('unexpected grant')
     assert error.value.errno==code and len(calls)==1
+
+
+def test_parser_later_lock_error_releases_earlier_slot(tmp_path,monkeypatch):
+    from perfsage import parse_admission
+    slots=[]
+    def probe(path):
+        if path.name=='1.lock':raise OSError(errno.EIO,'slot device error')
+        slots.append(publication.open_slot(path))
+        return slots[-1]
+    monkeypatch.setattr(parse_admission,'open_slot',probe)
+    with pytest.raises(OSError,match='slot device error'):
+        with parse_admission.admit(__file__,dict(directory=tmp_path,slots=2)):
+            pytest.fail('unexpected grant')
+    assert len(slots)==2 and all(slot.closed for slot in slots)
 
 
 def test_lock_process_contention_and_release(tmp_path):

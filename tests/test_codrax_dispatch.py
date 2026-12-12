@@ -130,6 +130,65 @@ def test_timeout_and_revocation_release_waiter_without_starting(tmp_path, revoke
     assert not pool._active and not pool._waiting
 
 
+def test_busy_waiters_share_one_sweep(tmp_path,monkeypatch):
+    from perfsage import codrax_capacity as capacity
+    pool=CodraxDispatch(tmp_path/'slots')
+    program=endpoint(tmp_path,'program')
+    original=capacity._open_slot
+    probes=[]
+    def observe(directory,key,index):
+        if directory==pool.directory:probes.append(index)
+        return original(directory,key,index)
+    class EndRound(Exception):pass
+    async def wait_once(i):
+        turn=pool.admit(str(i))
+        checks=0
+        def check():
+            nonlocal checks
+            checks+=1
+            if checks==2:raise EndRound
+        try:
+            with pytest.raises(EndRound):
+                await pool.wait(turn,[program],None,check)
+        finally:pool.release(turn)
+    async def run():
+        await asyncio.gather(*(wait_once(i) for i in range(16)))
+    with endpoint_slot(program,directory=pool.directory),endpoint_slot(program,directory=pool.directory):
+        monkeypatch.setattr(capacity,'_open_slot',observe)
+        asyncio.run(run())
+    assert probes==[0,1]*16
+    assert not pool._waiting and not pool._active
+
+
+def test_cancel_one_waiter_keeps_other_grant(tmp_path,monkeypatch):
+    pool=CodraxDispatch(tmp_path/'slots')
+    a,b=endpoint(tmp_path,'a'),endpoint(tmp_path,'b')
+    first,second=pool.admit('alice'),pool.admit('bob')
+    entered,finish=Event(),Event()
+    original=pool._poll
+    scans=[]
+    def slow(turn):
+        scans.append(turn)
+        entered.set()
+        assert finish.wait(10)
+        return original(turn)
+    monkeypatch.setattr(pool,'_poll',slow)
+    async def run():
+        one=asyncio.create_task(pool.wait(first,[a],None,lambda:None))
+        two=asyncio.create_task(pool.wait(second,[b],None,lambda:None))
+        assert await asyncio.to_thread(entered.wait,10)
+        one.cancel()
+        finish.set()
+        try:
+            with pytest.raises(asyncio.CancelledError):await one
+            assert await two is b
+        finally:
+            pool.release(first)
+            pool.release(second)
+    asyncio.run(run())
+    assert len(scans)==1 and not pool._waiting and not pool._active
+
+
 def test_cancel_joins_inflight_probe_before_releasing_acquired_slot(tmp_path, monkeypatch):
     a = endpoint(tmp_path, 'a')
     pool = CodraxDispatch(tmp_path / 'slots')

@@ -10,6 +10,7 @@ import tempfile
 import time
 
 from .codrax_runtime import ENDPOINT_CONCURRENCY
+from .vnext.task_publication import open_slot
 
 
 SUMMARY_ENDPOINT_CONCURRENCY=1
@@ -166,16 +167,20 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
         else:
             from subprocess import TimeoutExpired
             from .native_unit import NativeUnitCancelled
+            from .vnext.agent_report import CodraxExecutionTimeout
             from .vnext.codrax_runner import CodraxCancelled
             path=root/(key+'.deep-health.json')
             started=time.monotonic()
             try:
                 yield chosen
-            except (NativeUnitCancelled,CodraxCancelled):
+            except (CodraxExecutionTimeout,TimeoutExpired):
+                _record_outcome(path,'timeout',time.monotonic()-started)
                 raise
-            except Exception as error:
-                outcome='timeout' if isinstance(error,(TimeoutError,TimeoutExpired)) else 'failed'
-                _record_outcome(path,outcome,time.monotonic()-started)
+            except (NativeUnitCancelled,CodraxCancelled,TimeoutError):
+                # Local IO and caller deadlines say nothing about the program.
+                raise
+            except Exception:
+                _record_outcome(path,'failed',time.monotonic()-started)
                 raise
             else:
                 _record_outcome(path,'succeeded',time.monotonic()-started)
@@ -210,15 +215,7 @@ def set_endpoint_dispatch(directory,key,enabled):
 
 
 def _open_slot(directory,key,index):
-    stream=(directory/(key+'-'+str(index)+'.lock')).open('a+b')
-    try:
-        if not _try_lock(stream):stream.close();return None
-        # Initialize only after locking; never write another owner's byte.
-        if stream.seek(0,2)==0:stream.write(b'0');stream.flush()
-        return stream
-    except BaseException:
-        stream.close()
-        raise
+    return open_slot(directory/(key+'-'+str(index)+'.lock'))
 
 
 def _release_slot(stream):
@@ -227,18 +224,6 @@ def _release_slot(stream):
             import msvcrt
             stream.seek(0);msvcrt.locking(stream.fileno(),msvcrt.LK_UNLCK,1)
     finally:stream.close()
-
-
-def _try_lock(stream):
-    try:
-        if os.name=='nt':
-            import msvcrt
-            stream.seek(0);msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
-        else:
-            import fcntl
-            fcntl.flock(stream.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
-        return True
-    except OSError:return False
 
 
 @contextmanager

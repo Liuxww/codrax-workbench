@@ -39,6 +39,7 @@ class CodraxDispatch:
         self._waiting = OrderedDict()
         self._active = {}
         self._cursor = 0
+        self._probe = None
         self._readers = BoundedSemaphore(2)
 
     async def prepare(self, callback, deadline, check_session, cancelled):
@@ -132,16 +133,22 @@ class CodraxDispatch:
             check_session()
             if deadline is not None and time.monotonic() >= deadline:
                 raise WorkbenchError('codrax_timeout', 504, message='等待调查执行资源超时；未启动调查或重跑原任务。')
-            # Shield the small lock probe: cancellation must join it before release,
-            # otherwise a late probe could acquire a slot after its owner vanished.
-            probe = asyncio.create_task(asyncio.to_thread(self._poll, turn))
+            # One scan fills every ready turn. Each waiter joins the same scan
+            # before release, including when its own request is cancelled.
+            probe = self._probe
+            if probe is None or probe.done() or probe.get_loop() is not asyncio.get_running_loop():
+                probe = asyncio.create_task(asyncio.to_thread(self._poll, turn))
+                self._probe = probe
             try:
-                endpoint = await asyncio.shield(probe)
+                await asyncio.shield(probe)
             finally:
                 with anyio.CancelScope(shield=True):
                     await asyncio.gather(probe, return_exceptions=True)
+                if self._probe is probe:
+                    self._probe = None
             if turn.error:
                 raise turn.error
+            endpoint = turn.endpoint
             if endpoint is not None:
                 check_session()
                 if deadline is not None and time.monotonic() >= deadline:

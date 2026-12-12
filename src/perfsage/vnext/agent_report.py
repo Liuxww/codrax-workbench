@@ -17,7 +17,11 @@ DEEP_STALL_TIMEOUT_SECONDS=12*60
 _PROGRESS_POLL_SECONDS=1
 
 
-class CodraxStalledError(TimeoutError):
+class CodraxExecutionTimeout(TimeoutError):
+    """The launched program exceeded its execution budget."""
+
+
+class CodraxStalledError(CodraxExecutionTimeout):
     """A deep investigation stopped making observable progress."""
 
 
@@ -103,7 +107,7 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
                 next_progress_check=started
                 while True:
                     check();now=time.monotonic();remaining=deadline-now
-                    if remaining<=0:raise TimeoutError('%s agent exceeded %.1f seconds'%(task_name,timeout))
+                    if remaining<=0:raise CodraxExecutionTimeout('%s agent exceeded %.1f seconds'%(task_name,timeout))
                     if progress is not None and (now>=next_progress_check or now-last_progress>=DEEP_STALL_TIMEOUT_SECONDS):
                         next_progress_check=now+_PROGRESS_POLL_SECONDS
                         for counters in progress.read(final=False,max_bytes=1024*1024):

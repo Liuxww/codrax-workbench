@@ -6,25 +6,9 @@ import os
 from pathlib import Path
 import time
 import psutil
+from .vnext.task_publication import open_slot
 
 LOG=logging.getLogger('perfsage.pipeline')
-
-
-def _lock(path):
-    stream=path.open('a+b')
-    if path.stat().st_size==0:stream.write(b'0');stream.flush()
-    stream.seek(0)
-    try:
-        if os.name=='nt':
-            import msvcrt
-            msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
-        else:
-            import fcntl
-            fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        return stream
-    except (OSError,IOError):
-        stream.close()
-        return None
 
 
 def memory_sample(root_pid=None):
@@ -71,19 +55,19 @@ def admit(source,policy,*,sample=memory_sample,check=lambda:None):
             check()
             if policy.get('cancel_path') and Path(policy['cancel_path']).exists():
                 raise RuntimeError('parse admission cancelled')
-            coordinator=_lock(directory/'coordinator.lock')
+            coordinator=open_slot(directory/'coordinator.lock')
             if coordinator is not None:
                 try:
                     active=0;free=None
-                    for index in range(slots):
-                        path=directory/('%d.lock'%index)
-                        candidate=_lock(path)
-                        if candidate is not None:
-                            if free is None:free=candidate
-                            else:candidate.close()
-                        else:
-                            active+=1
                     try:
+                        for index in range(slots):
+                            path=directory/('%d.lock'%index)
+                            candidate=open_slot(path)
+                            if candidate is not None:
+                                if free is None:free=candidate
+                                else:candidate.close()
+                            else:
+                                active+=1
                         complete=True
                         if sample is memory_sample:
                             observed=memory_observation(policy.get('root_pid'))

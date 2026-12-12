@@ -4,7 +4,7 @@ Window and Trace tasks delegate to their existing execution engines.
 """
 from pathlib import Path
 from functools import lru_cache
-from threading import Event
+from threading import Event, local
 from contextlib import closing, contextmanager, ExitStack
 from time import time
 from uuid import uuid4
@@ -495,9 +495,21 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             error=heartbeat_state['error']
             raise RuntimeError('task heartbeat failed before publication: %s: %s' %
                                (type(error).__name__,error)) from error
+    readers=local()
+    @contextmanager
+    def lease_reads():
+        # One save on this worker. No BEGIN: every SELECT sees new commits.
+        with ExitStack() as scope:
+            readers.scope=scope
+            readers.db=None
+            try:yield
+            finally:del readers.db,readers.scope
     def lease_control():
         check_heartbeat()
         try:
+            if hasattr(readers,'scope'):
+                if readers.db is None:readers.db=readers.scope.enter_context(catalog.db(write=False))
+                return _task_lease_control(readers.db,run_id)
             with catalog.db(write=False) as db:return _task_lease_control(db,run_id)
         except sqlite3.Error:
             # A killed WAL renewer can race a read before its observer thread
@@ -535,6 +547,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             # Claim/cancel/terminal owner transitions share this gate. Each
             # small file checkpoint needs fencing reads, not a workspace writer.
             yield
+    publication_guard.lease_reads=lease_reads
     from .catalog import LOCK_WAIT_SECONDS
     failure=None
     try:

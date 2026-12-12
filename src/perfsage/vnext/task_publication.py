@@ -7,6 +7,41 @@ import errno
 import os
 from ..stage_cache_vnext import _native_path
 
+if os.name=='nt':
+    import msvcrt
+    _BUSY=errno.EACCES
+else:
+    import fcntl
+    _BUSY=errno.EWOULDBLOCK
+
+
+def _lock_conflict(stream):
+    """Take the lock or return the OS contention error for the caller's wait policy."""
+    stream.seek(0)
+    try:
+        if os.name=='nt':msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
+        else:fcntl.flock(stream.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno!=_BUSY:raise
+        return exc
+
+
+def open_slot(path):
+    """Return an owned slot, or None only if another process holds it."""
+    stream=path.open('a+b')
+    try:
+        if _lock_conflict(stream) is not None:
+            stream.close()
+            return None
+        # Initialize only after locking. The parser writes its PID after byte 0.
+        if stream.seek(0,2)==0:
+            stream.write(b'0')
+            stream.flush()
+        return stream
+    except BaseException:
+        stream.close()
+        raise
+
 
 class PublicationGate:
     def __init__(self,workspace,run_id,*,filename='publication.lock'):
@@ -28,29 +63,13 @@ class PublicationGate:
                 # file. Initializing a sentinel races with a concurrent lock
                 # owner and can itself fail with EACCES on Windows.
                 deadline=monotonic()+timeout_seconds
-                stream.seek(0)
-                if os.name=='nt':
-                    import msvcrt
-                    # The Windows CRT reports LK_NBLCK contention as EACCES.
-                    busy=errno.EACCES
-                else:
-                    import fcntl
-                    busy=errno.EWOULDBLOCK
-                while True:
-                    try:
-                        if os.name=='nt':
-                            msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
-                        else:
-                            fcntl.flock(stream.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
-                        break
-                    except OSError as exc:
-                        if exc.errno!=busy:raise
-                        if monotonic()>=deadline:
-                            raise TimeoutError(
-                                f'task publication lock timed out: path={self.path} '
-                                f'timeout_seconds={timeout_seconds}'
-                            ) from exc
-                        sleep(.02)
+                while (conflict:=_lock_conflict(stream)) is not None:
+                    if monotonic()>=deadline:
+                        raise TimeoutError(
+                            f'task publication lock timed out: path={self.path} '
+                            f'timeout_seconds={timeout_seconds}'
+                        ) from conflict
+                    sleep(.02)
                 self.state.active=True
                 try:yield
                 finally:
