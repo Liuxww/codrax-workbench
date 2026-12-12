@@ -86,7 +86,7 @@ def test_excel_dataset_cannot_silently_apply_radar_override(service):
         assert db.execute("SELECT COUNT(*) FROM jobs WHERE kind='analysis'").fetchone()[0]==0
 
 
-@pytest.mark.parametrize('threshold',[None,0,2])
+@pytest.mark.parametrize('threshold',[None,0,2,6])
 def test_worker_translates_only_explicit_override_without_mutating_profile(tmp_path,monkeypatch,threshold):
     from perfsage.workbench import worker
     from perfsage.workbench.storage import Store
@@ -98,9 +98,10 @@ def test_worker_translates_only_explicit_override_without_mutating_profile(tmp_p
     monkeypatch.setattr(worker.tasks,'submit_trace_task',lambda *args,**kwargs:kwargs['configuration'])
     profile={'jank_detection':{'mode':'frame_duration','jank_frames_gt':8},'workers':2}
     original=deepcopy(profile)
-    request=dict(dataset_ids=[],configuration=profile,kind='trace',mode='jank_event_sync')
+    request=dict(dataset_ids=[],configuration=profile,kind='trace',mode='jank_event_sync',frame_platform='auto')
     if threshold is not None:request['radar_frames_gt']=threshold
-    config=worker.submit_analysis(store,{'id':'radar-job','attempt':1,'engine_request_id':'radar','projection':'{}'},request)
+    config=worker.submit_analysis(store,{'id':'radar-job','project_id':'project','attempt':1,'engine_request_id':'radar','projection':'{}'},request)
+    assert config['frame_platform']=='auto'
     assert profile==original
     if threshold is None:
         assert 'radar_frames_gt' not in config['jank_detection']
@@ -121,7 +122,7 @@ def test_worker_does_not_leak_profile_radar_override_to_another_detector(tmp_pat
     monkeypatch.setattr(worker.tasks,'submit_trace_task',lambda *args,**kwargs:kwargs['configuration'])
     profile={'jank_detection':{'mode':'jank_event_sync','jank_frames_gt':8,'radar_frames_gt':0},'workers':2}
     original=deepcopy(profile)
-    config=worker.submit_analysis(store,{'id':'other-detector','attempt':1,'engine_request_id':'other','projection':'{}'},
+    config=worker.submit_analysis(store,{'id':'other-detector','project_id':'project','attempt':1,'engine_request_id':'other','projection':'{}'},
         dict(dataset_ids=[],configuration=profile,kind='trace',mode='frame_duration'))
     assert profile==original
     assert 'radar_frames_gt' not in config['jank_detection']

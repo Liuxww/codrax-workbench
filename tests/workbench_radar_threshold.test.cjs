@@ -24,7 +24,7 @@ async function main(){
       const $=id=>document.getElementById(id);
       const state={datasets:[{id:'data',assets:[{id:'asset',kind:'trace',name:'controlled.ftrace'}]}],
         profiles:[{id:'profile',radar_frames_gt_default:6}],datasetRoles:{data:'target'},historySelected:new Map(),generation:1,user:{id:'operator'},jobs:[]};
-      const capability=()=>true,submissionProject=()=>'project',notice=()=>{},tab=()=>{},randomId=()=>'request-key';
+      const capability=()=>true,submissionProject=()=>'project',notice=()=>{},tab=()=>{},randomId=()=>'request-key',requiresTestCaseSelection=()=>false;
       const loadJobs=async()=>{},loadAssistantDatasets=async()=>{},updateProfiles=()=>{},updateTestCases=()=>{},renderHistoryChoices=()=>{};
       const requests=[];const request=async(path,options)=>{requests.push({path,...options});return {id:'job',status:'queued'};};
       ${production('node')}
@@ -49,9 +49,16 @@ async function main(){
       window.radarTest={state,requests,$,updateAnalysisRanges,analysisDraft,submitAnalysis,fillAssistantAnalysis,assistantAnalysisSummary};
     `});
     const call=code=>page.evaluate(code);
+    assert.match(await page.locator('#radar-threshold-help').textContent(),/鸿蒙.*100 ms/);
     assert.deepStrictEqual(await call(`({hidden:radarTest.$('radar-threshold-field').hidden,disabled:radarTest.$('radar-frames-threshold-number').disabled,value:radarTest.$('radar-frames-threshold-number').value})`),{hidden:false,disabled:false,value:''});
     await call('radarTest.submitAnalysis()');
     assert(!('radar_frames_gt' in (await call('radarTest.requests.at(-1).body'))));
+    await call(`radarTest.$('platform-select').value='auto';radarTest.$('radar-frames-threshold-number').value='6';radarTest.submitAnalysis()`);
+    const auto=await call('radarTest.requests.at(-1).body');
+    assert.strictEqual(auto.frame_platform,'auto');
+    assert.strictEqual(auto.radar_frames_gt,6);
+    assert.match(await call('radarTest.assistantAnalysisSummary(radarTest.analysisDraft())'),/鸿蒙.*100 ms/);
+    await call(`radarTest.$('platform-select').value='aosp'`);
     await call(`radarTest.$('radar-frames-threshold-number').value='0';radarTest.submitAnalysis()`);
     assert.strictEqual(await call('radarTest.requests.at(-1).body.radar_frames_gt'),0);
     assert.match(await call('radarTest.assistantAnalysisSummary(radarTest.analysisDraft())'),/0/);
@@ -78,7 +85,7 @@ async function main(){
       radarTest.$('kind-select').value='trace';radarTest.$('mode-select').value='jank_event_sync';
       radarTest.fillAssistantAnalysis({dataset_ids:['data'],mode:'jank_event_sync',radar_frames_gt:0},1)`);
     assert.strictEqual(await page.locator('#radar-frames-threshold-number').inputValue(),'0');
-    await call(`radarTest.fillAssistantAnalysis({dataset_ids:['data']},1)`);
+    await call(`radarTest.fillAssistantAnalysis({dataset_ids:['data']})`);
     assert.strictEqual(await page.locator('#mode-select').inputValue(),'jank_event_sync');
     assert.strictEqual(await page.locator('#radar-frames-threshold-number').inputValue(),'');
     await call(`radarTest.state.profiles[0].radar_frames_gt_default=9;updateRadarThresholdHelp()`);

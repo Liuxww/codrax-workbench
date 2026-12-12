@@ -547,7 +547,8 @@ function updateRadarThresholdHelp() {
   const threshold=profile?.radar_frames_gt_default;
   const known=Number.isSafeInteger(threshold) && threshold>=0;
   $('radar-frames-threshold-number').placeholder=known ? String(threshold) : '6';
-  $('radar-threshold-help').textContent=known ? `配置帧数阈值：${threshold} 帧；留空沿用配置。填写后仅按雷达点位记录的丢帧数严格大于该值判定，0 也有效。` : '留空沿用所选分析配置；填写后仅按雷达点位记录的丢帧数严格大于该值判定。';
+  $('radar-threshold-help').textContent=(known ? `配置帧数阈值：${threshold} 帧。` : '') +
+    '留空沿用配置，填写 0 也有效。自动识别时，安卓和卓易通按记录的丢帧数判断，鸿蒙按跳过时长严格大于 100 ms 判断。';
 }
 function updateAnalysisRanges() {
   const selected=new Set([...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value));
@@ -1598,6 +1599,7 @@ function assistantAnalysisSummary(draft) {
   if(draft.kind==='trace' && draft.mode==='jank_event_sync') {
     const profile=state.profiles.find(item=>item.id===draft.profile_id);
     const threshold=draft.radar_frames_gt ?? profile?.radar_frames_gt_default;
+    if(draft.frame_platform==='auto') lines.push('鸿蒙雷达按跳过时长严格大于 100 ms 判断，帧数阈值只适用于安卓和卓易通。');
     lines.push(`雷达丢帧阈值：${draft.radar_frames_gt!==undefined ? `点位记录的丢帧数严格大于 ${threshold} 帧` : `沿用所选分析配置${threshold!==undefined && threshold!==null ? `（配置帧数阈值 ${threshold} 帧）` : ''}`}`);
   }
   if(draft.frame_interval_threshold_ms)lines.push(`帧间隔阈值：${draft.frame_interval_threshold_ms} ms`);

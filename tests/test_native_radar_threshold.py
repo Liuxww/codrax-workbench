@@ -5,7 +5,7 @@ import pytest
 
 from perfsage import native_unit
 from perfsage.vnext.native_execution import _request
-from test_native_parallel_1_sources_scopes import _config,_source
+from test_native_parallel_1_sources_scopes import FACT_TRACE,_config,_source
 
 
 def request(tmp_path,platform,value,threshold=None,refresh=60,legacy=None,frame_name=None):
@@ -61,6 +61,29 @@ def test_oh_duration_only_cannot_satisfy_explicit_frame_count(tmp_path,value):
     diagnostics=result['diagnostics']['scope_plan']['jank_detection']['sources'][0]
     assert diagnostics['harmony_matched_markers']==1
     assert diagnostics['harmony_count_missing']==1
+
+
+@pytest.mark.parametrize('value,expected',[(100,0),(100.001,1),(150,1)])
+def test_auto_oh_radar_keeps_duration_threshold_with_frame_override(tmp_path,value,expected):
+    data=request(tmp_path,'harmony',value,threshold=6,refresh=120)
+    data['manifest']['config']['frame_platform']='auto'
+    result=native_unit.execute(data)
+    source=result['diagnostics']['scope_plan']['jank_detection']['sources'][0]
+    assert source['harmony_matched_markers']==1
+    assert len(result['analysis']['metrics'])==expected,source
+    assert not source.get('harmony_count_missing')
+
+
+@pytest.mark.parametrize('threshold,expected',[(6,['aosp','openharmony']),(8,['openharmony'])])
+def test_auto_mixed_radar_threshold_only_filters_declared_counts(tmp_path,threshold,expected):
+    data=request(tmp_path,'harmony',150,threshold=threshold)
+    data['manifest']['config']['frame_platform']='auto'
+    # This fixture's receiver is owned by com.harmony.app, not RenderService.
+    trace=FACT_TRACE.read_bytes().replace(b'ReceiveVsync name:rs ',b'ReceiveVsync name:WM_200 ')
+    (tmp_path/'controlled.ftrace').write_bytes(trace)
+    data['manifest']['sources'][0]['sha256']=data['input_assets'][0]['sha256']=hashlib.sha256(trace).hexdigest()
+    result=native_unit.execute(data)
+    assert sorted(row['scope']['platform'] for row in result['analysis']['metrics'])==expected
 
 
 def test_legacy_aosp_threshold_does_not_override_oh_100ms_without_public_field(tmp_path):
@@ -125,11 +148,13 @@ def test_oh_radar_does_not_attach_unparented_marker_to_nearby_frame(tmp_path):
     assert result['diagnostics']['scope_plan']['jank_detection']['sources'][0]['harmony_unassociated_markers']==1
 
 
-def test_oh_radar_missing_vsync_identity_reaches_html_report(tmp_path):
+@pytest.mark.parametrize('auto',[False,True])
+def test_oh_radar_missing_vsync_identity_reaches_html_report(tmp_path,auto):
     from perfsage.vnext.native_result_projection import trace_result
     from perfsage.vnext.legacy_report_adapter import adapt
     from perfsage.reporting import ReportRenderer
-    data=request(tmp_path,'harmony',150)
+    data=request(tmp_path,'harmony',150,threshold=6 if auto else None)
+    if auto:data['manifest']['config']['frame_platform']='auto'
     outcome=native_unit.execute(data)
     report=adapt(trace_result(outcome['analysis'],data['manifest']))
     assert len(report['frame']['items'])==1

@@ -777,7 +777,7 @@
         "application_platform(config, source side): selected frame directory and radar admission",
         "auto application platform: consume native source runtime/host evidence; resolve mixed Fence intervals from owned frames; project application_environment separately from frame runtime",
         "admit_fence_composition(parent, stage walls): selected long parent only; strict dominance over app and linked render/rs_render; preserve preview facts",
-        "radar_frames_gt(optional explicit count): compare declared count only; countless OH markers diagnosed; absent keeps legacy defaults",
+        "radar_frames_gt: auto keeps OH filterType=0 and skipped time >100ms alongside AOSP/guest counts; explicit count outside auto excludes duration-only markers",
         "Harmony radar evidence: [min(ReceiveVsync.start, ReceiveVsync.end-max(skipppedFrameTime)), ReceiveVsync.end); callback identity and raw bounds stay separate; one frame count; shared native queries and report window",
         "joint(main, render, composition, preframe): JointScope",
         "aosp_frame_context(unique task tail, completed predecessor): supplemental ranges; original responsibility unchanged",

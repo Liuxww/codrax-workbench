@@ -3137,7 +3137,9 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             detector_diagnostics.emplace_back(Value(std::move(counters)));continue;
         }
         counters["status"]="observed";
-        if(radar_override)counters["harmony_count_missing"]=0;
+        // Auto detection keeps the native unit of each radar marker, even in mixed traces.
+        const bool count_only=radar_override&&sources.entries[source].descriptor.at("application_platform_detection").null();
+        if(count_only)counters["harmony_count_missing"]=0;
         const auto selected_platform=normalize_platform(sources.entries.at(source).descriptor,Value::object());
         const bool by_frame=sources.entries[source].descriptor.at("auto_frame_groups").integer()!=0;
         std::set<std::string> seen_jank,seen_markers;
@@ -3269,7 +3271,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 if(!radar_prefix||!std::regex_match(function.name,radar_event))continue;
                 if(!harmony_platform(selected_platform))continue;
                 ++std::get<I>(counters["harmony_matched_markers"].data);
-                if(radar_override) {
+                if(count_only) {
                     ++std::get<I>(counters["harmony_count_missing"].data);continue;
                 }
                 const auto filter=harmony_field_value(function.name,"filterType");
