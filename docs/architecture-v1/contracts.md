@@ -1,5 +1,24 @@
 # codrax 接口契约与验收 V1
 
+## 2026-12-12 帧生产线程的应用归属
+
+普通丢帧分析保留真实线程名和进程名。Android 与卓易通客体有明确 TGID 的进程主线程，
+在原有系统线程排除规则下可凭有效帧事件进入目录。鸿蒙继续要求进程归属及有效回调。
+应用侧输入在已有函数遍历中记录，按来源、实际帧类型和线程隔离。只使用操作半开区间内
+同线程的输入或已关联的渲染证据。宿主事件不补客体证据。
+
+业务分组仍用 scope.application。存在归属疑问时，scope.frame_application 独立记录
+status、application、recorded_name，操作覆盖完整时附 thread_frames、operation_frames、
+input 和 linked_render。只有唯一绑定操作内一个主线程至少占同类应用主线程帧数的三分之二，
+且独占输入或在没有输入证据时有渲染关联，才允许用测试应用作 inferred 候选。
+其他线程已明确记录期望名称时不转借该身份。unknown 不计入已知应用。
+同批、同侧、同用例、同操作及同平台其他执行的名称支持数 other_named_executions
+只作旁证，按执行去重，不参与帧对应确认。
+
+推断对应只作 reference_only，保留原始帧号、调查与统计分母。报告的应用分布和帧卡标明
+推断或未识别。分析指纹更新至 exact-operation-thread-event-routing/20-operation-frame-owner，
+不更改 Trace 解析版本，历史报告保持原样。
+
 ## 新分析产物与恢复（2026-12-12）
 
 鸿蒙、卓易通和安卓共用 Python 结果发布层。原生取证、帧身份、时间范围、宿主和客体归属、

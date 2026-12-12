@@ -1563,7 +1563,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
               ${frameMechanismBadges(i.baseline, '基线 · ')}
           </div>
           <div class="context-line">
-            ${esc(i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}
+            ${esc(i.frame_application_label||i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}
           </div>
         </div>
         ${frameComparisonButton(i)}

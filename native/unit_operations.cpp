@@ -1,4 +1,5 @@
 #include "unit_operations_detail.h"
+#include "package_identity.h"
 #include "unit_execution_progress.h"
 #include "unit_frame_matching.h"
 #include "unit_harmony_startup_phases.h"
@@ -624,6 +625,28 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
     else for(std::size_t i=0;i<frame_count;++i)
         if(threshold_samples||comparison||frame_at(i).detection_state>0)frame_order.push_back(i);
     std::vector<std::pair<std::size_t,FrameDirectoryRow>> radar_scopes;
+    // The single-version threshold subset can omit normal frames. Count them
+    // only for sources with suspect producers, without requesting details.
+    const auto selected_count=frame_order.size();
+    std::vector<bool> count_only;
+    if(has_operation&&!comparison&&!threshold_samples&&selected_count<frame_count) {
+        std::set<std::size_t> affected;
+        for(const auto index:frame_order) {
+            const auto& frame=frame_at(index);
+            if(frame.detection_state>0&&frame.application_main&&frame.application_code>=0&&
+               (!facts::package_label(plan.frames->applications[frame.application_code])||
+                plan.frames->input_times[frame.source_index].count({frame.frame_platform,frame.tid})))
+                affected.insert(frame.source_index);
+        }
+        if(!affected.empty()) {
+            count_only.assign(frame_count,true);
+            for(const auto index:frame_order)count_only[index]=false;
+            for(std::size_t i=0;i<frame_count;++i) {
+                if((i&4095u)==0)check_cancelled(control);
+                if(count_only[i]&&affected.count(frame_at(i).source_index))frame_order.push_back(i);
+            }
+        }
+    }
     if(!threshold_samples)for(std::size_t i=0;i<plan.scopes.size();++i) {
         const auto& scope=plan.scopes[i];
         if(!scope.radar_operation_frame||scope.radar_operation_frame->directory_row)continue;
@@ -660,6 +683,10 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
     std::vector<std::size_t> active;
     std::string candidate_reason;
     std::size_t current_source=std::numeric_limits<std::size_t>::max(),next_operation=0;
+    struct Producer {I frames=0;bool render=false;const FrameDirectoryRow* first=nullptr;};
+    struct Population {I total=0;std::map<I,Producer> producers;};
+    using Family=std::pair<std::size_t,std::uint8_t>;
+    std::map<Family,Population> populations;
     for(std::size_t order_index=0;order_index<selected_frame_count;++order_index) {
         // Batch scalar updates on this hot loop; no Trace data is copied.
         if((order_index&511u)==0)progress.advance(order_index);
@@ -702,10 +729,69 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
         }
         if(ambiguous)reason="ambiguous_operation";
         if(best_index==std::numeric_limits<std::size_t>::max()||ambiguous)continue;
+        if(!synthetic&&!threshold_samples&&frame.frame_platform&&frame.application_main&&(!frame_subset||!comparison)) {
+            auto& population=populations[{best_index,frame.frame_platform}];
+            auto& producer=population.producers[frame.tid];
+            ++population.total;++producer.frames;
+            producer.render|=frame.linked_render;
+            if(!producer.first)producer.first=&frame;
+        }
+        if(!synthetic&&!count_only.empty()&&count_only[index])continue;
         reason="matched";
         (synthetic?result.radar_scope_operations:result.frame_operation_keys)[index]=best_index;
     }
 
+    // Other executions are corroboration only. Split captures from one run
+    // cannot supply multiple votes or lend a frame to a different execution.
+    using Series=std::tuple<std::string,std::string,std::string,std::string,std::string,std::uint8_t>;
+    const auto series=[](const OperationRecord& op,std::uint8_t platform) {
+        return Series{op.side,str(op.scope,"test_case_name"),str(op.scope,"operation_name"),
+            scalar_key(get(op.scope,"operation_index")),str(op.scope,"application"),platform};
+    };
+    std::map<Series,std::set<std::string>> named_runs;
+    for(const auto& [family,population]:populations) {
+        check_cancelled(control);
+        auto& operation=result.operations[family.first];
+        const auto expected=first_string(operation.scope,{"application","application_name","app_name"});
+        const auto& inputs=plan.frames->input_times.at(operation.source_index);
+        const auto received=[&,platform=family.second](I tid) {
+            const auto found=inputs.find({platform,tid});
+            if(found==inputs.end())return false;
+            const auto event=std::lower_bound(found->second.begin(),found->second.end(),*operation.start_ns);
+            return event!=found->second.end()&&*event<*operation.end_ns;
+        };
+        std::size_t recipients=0;
+        bool named_peer=false;
+        for(const auto& [tid,producer]:population.producers) {
+            if(received(tid))++recipients;
+            const auto code=producer.first->application_code;
+            if(code>=0&&!expected.empty()&&plan.frames->applications[code]==expected) {
+                named_peer=true;
+                if(producer.frames>=2*(population.total-producer.frames)&&facts::package_label(expected))
+                    named_runs[series(operation,family.second)].insert(scalar_key(get(operation.scope,"test_case_execution_id")));
+            }
+        }
+        for(const auto& [tid,producer]:population.producers) {
+            const auto code=producer.first->application_code;
+            const auto name=code>=0?plan.frames->applications[code]:std::string();
+            const bool input=received(tid);
+            if(facts::package_label(name)&&(!input||name==expected||expected.empty()))continue;
+            const bool supported=input?recipients==1:!recipients&&producer.render;
+            const bool inferred=!expected.empty()&&expected!="<...>"&&!named_peer&&supported&&
+                producer.frames>=2*(population.total-producer.frames);
+            operation.frame_owners[{family.second,tid}]=O{
+                {"status",inferred?"inferred":"unknown"},{"application",inferred?V(expected):V()},
+                {"thread_frames",producer.frames},{"operation_frames",population.total},
+                {"input",input},{"linked_render",producer.render},{"recorded_name",name}};
+        }
+    }
+    if(!named_runs.empty())for(auto& op:result.operations)for(auto& [key,owner]:op.frame_owners) {
+        const auto peers=named_runs.find(series(op,key.first));
+        if(peers==named_runs.end())continue;
+        const auto self=scalar_key(get(op.scope,"test_case_execution_id"));
+        const auto others=peers->second.size()-peers->second.count(self);
+        if(others)owner["other_named_executions"]=I(others);
+    }
     progress.advance(selected_frame_count);
     return result;
 }

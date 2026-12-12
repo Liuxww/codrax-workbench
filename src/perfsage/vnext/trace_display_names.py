@@ -13,7 +13,7 @@ def recover_application_labels(findings,sources,*,allow_recovery=True):
     def valid(value):return str(value or '').strip() not in ('','<...>')
     for row in findings:
         scope=row.get('scope') or {}
-        if any(valid(scope.get(key)) for key in ('application','app','app_name')):continue
+        if scope.get('frame_application') or any(valid(scope.get(key)) for key in ('application','app','app_name')):continue
         facts=row.get('result') or {};tid=row.get('thread_id');source=row.get('source_id')
         name=next((str(value) for value in (scope.get('application_name'),scope.get('process_name'),
                                           facts.get('process_name'),facts.get('thread_name')) if valid(value)),None)
@@ -32,7 +32,7 @@ def recover_application_labels(findings,sources,*,allow_recovery=True):
         scope=row.get('scope') or {}
         if any(valid(scope.get(key)) for key in ('application','app','app_name')):
             output.append(row);continue
-        name=resolved.get((row.get('source_id'),row.get('thread_id')))
+        name=None if scope.get('frame_application') else resolved.get((row.get('source_id'),row.get('thread_id')))
         if not name:name='应用未识别（线程 TID %s）'%row.get('thread_id','未知')
         scope=dict(scope)
         for key in ('application','app','app_name'):

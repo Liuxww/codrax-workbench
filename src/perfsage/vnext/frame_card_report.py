@@ -5,7 +5,7 @@ from concurrent.futures import Future,ThreadPoolExecutor,wait
 from contextlib import contextmanager
 from threading import Event,Lock,local
 from .frame_card_records import SCHEMA
-from .platform_scope import application_display_name
+from .platform_scope import application_display_name, frame_application_label
 from .completed_reports import CompletedReportSource
 from .external_rows import JsonRows
 from perfsage.native_unit import NativeUnitRejected
@@ -200,6 +200,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             def count_jank(side,count,application,scope):
                 column=0 if side=='target' else 1
                 counts[side]+=count
+                application=frame_application_label(scope,application)
                 name=application_display_name(application,scope.get('application_environment'))
                 applications[name][column]+=count
                 if platform:=scope.get('report_platform'):

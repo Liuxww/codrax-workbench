@@ -967,6 +967,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         finding = project_io_files(finding, finding)
         hypothesis = _display_hypothesis(finding)
         scope = _scope(finding)
+        if (finding.get('scope') or {}).get('frame_application'):
+            from .platform_scope import frame_application_label
+            scope['frame_application_label']=frame_application_label(finding['scope'],scope['app_name'])
         from .paired_frame_report import frame_comparison
         comparison = frame_comparison(finding.get('comparison'))
         baseline = by_id.get(comparison.get('baseline_observation_id'))
@@ -1371,18 +1374,18 @@ def _aggregate_frame_causes(frames, by_id, target_total, eligible_ids=None):
 
 def _aggregate_applications(metrics, findings, metric_kind, applications):
     """Aggregate metric counts, retaining the legacy finding fallback."""
-    from .platform_scope import application_display_name
+    from .platform_scope import application_display_name, frame_application_label
     application_metrics = defaultdict(lambda: [0, 0])
     inferred_metric_apps = {}
     for finding in findings:
-        if finding.get('metric_id') and _scope(finding)['app_name']:
+        if finding.get('metric_id') and (_scope(finding)['app_name'] or (finding.get('scope') or {}).get('frame_application')):
             inferred_metric_apps.setdefault(finding['metric_id'], (
-                _scope(finding)['app_name'], (finding.get('scope') or {}).get('application_environment')))
+                _scope(finding)['app_name'], finding.get('scope') or {}))
     for metric in metrics:
         scope = _scope(dict(scope=metric.get('scope', {})))
-        inferred_name, inferred_environment = inferred_metric_apps.get(metric.get('metric_id'), ('', None))
-        app_name = application_display_name(scope['app_name'] or inferred_name,
-            (metric.get('scope') or {}).get('application_environment', inferred_environment))
+        inferred_name, producer = inferred_metric_apps.get(metric.get('metric_id'), ('', {}))
+        app_name = application_display_name(frame_application_label(producer,scope['app_name'] or inferred_name),
+            (metric.get('scope') or {}).get('application_environment', producer.get('application_environment')))
         if not app_name:
             continue
         if metric.get('metric_kind') != metric_kind:
@@ -1394,7 +1397,7 @@ def _aggregate_applications(metrics, findings, metric_kind, applications):
         for finding in findings:
             if finding.get('metric_kind') != metric_kind:
                 continue
-            app_name = application_display_name(_scope(finding)['app_name'],
+            app_name = application_display_name(frame_application_label(finding.get('scope') or {},_scope(finding)['app_name']),
                 (finding.get('scope') or {}).get('application_environment'))
             identity = finding.get('metric_id') or finding.get('observation_id')
             key = (finding.get('side'), app_name, identity)

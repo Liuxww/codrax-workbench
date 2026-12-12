@@ -175,6 +175,7 @@ struct FrameDirectoryRow {
     I application_code=-1;
     I detection_state=-1; // -1 unmeasured/unknown, 0 normal, 1 observed anomaly.
     std::uint8_t frame_platform=0; // Actual directory row: 0 unknown, 1 AOSP, 2 Harmony.
+    bool application_main=false,linked_render=false;
 };
 struct FrameThresholdSample {
     FrameDirectoryRow frame;
@@ -191,6 +192,9 @@ struct FrameDirectory {
     std::vector<FrameDirectoryRow> rows; // All required frames, not just problem operations.
     // Raw directory bounds stay unchanged; sparse exact AOSP callback links.
     std::map<std::size_t,AospFrameWindow> aosp_windows;
+    // Sparse application-side input receipts, separated by source, frame family and TID.
+    using InputTimes=std::map<std::pair<std::uint8_t,I>,std::vector<I>>;
+    std::vector<InputTimes> input_times;
     std::vector<std::string> applications;
     Value diagnostics=Value::object();
 };

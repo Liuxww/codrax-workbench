@@ -9,6 +9,8 @@ struct OperationRecord {
     V scope=V::object();
     std::optional<std::int64_t> start_ns,end_ns;
     std::string status;
+    // Only uncertain producers need an override. Business identity remains unchanged.
+    std::map<std::pair<std::uint8_t,I>,V> frame_owners{};
 };
 struct OperationBindings {
     // Uncatalogued containing frames have no directory index or threshold sample.

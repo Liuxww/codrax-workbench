@@ -4,6 +4,16 @@ from ..startup_identity import is_container_infrastructure
 PLATFORMS = ('all', 'aosp', 'harmony', 'guest', 'auto')
 
 
+def frame_application_label(scope, application):
+    """Keep operation keys stable while labelling the observed frame producer."""
+    owner = scope.get('frame_application')
+    if not owner:
+        return application
+    if owner['status'] == 'inferred':
+        return f"{owner['application']}（推断）"
+    return '应用未识别'
+
+
 def application_display_name(name, environment):
     platform = {'harmony': '鸿蒙应用', 'guest': '卓易通应用', 'aosp': '安卓应用',
                 'unknown': '平台待核实'}.get(environment)

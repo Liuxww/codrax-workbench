@@ -1,5 +1,7 @@
 #include "unit_scope_identity.h"
 #include "package_identity.h"
+#include "aosp_markers.h"
+#include "oh_frame_events.h"
 #include "frame_marker_prefix.h"
 #include "harmony_frame_marker.h"
 #include "unit_execution_progress.h"
@@ -182,7 +184,11 @@ bool app_thread(const Store& store,I tid) {
 }
 bool application_frame_thread(const Store& store,I tid) {
     const auto* name=store.thread_name(tid);
-    return perfsage::unit::render_service_name(name)||app_thread(store,tid);
+    if(perfsage::unit::render_service_name(name))return true;
+    if(app_thread(store,tid))return true;
+    if(name&&system_application_name(*name))return false;
+    const auto* pid=store.process_id(tid);
+    return pid&&*pid==tid&&tid>0&&!splashscreen_thread(store,tid);
 }
 
 bool parse_decimal(const std::string& input,I& output) {
@@ -644,7 +650,8 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     std::vector<FrameDirectoryRow>& output,std::map<std::size_t,perfsage::unit::AospFrameWindow>& windows,
     FrameScanStats& timing,
     const perfsage::unit::ControlView& control,
-    const std::string& requested,Value* completeness,const std::string& kind) {
+    const std::string& requested,Value* completeness,const std::string& kind,
+    perfsage::unit::FrameDirectory::InputTimes& input_times) {
     const bool fence=kind=="fence-gap"||kind=="fence-window";
     std::vector<FrameRef> found;
     const auto& source=sources.acquire(source_index);if(!source.store)return found;
@@ -741,6 +748,8 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         const bool aosp_candidate=application_frame_thread(store,thread.first)||(fence&&fence_application_thread(store,thread.first,false))||(!requested.empty()&&pid&&*pid==thread.first&&
             requested_application_thread(store,thread.first,requested));
         const auto* thread_name=store.thread_name(thread.first);
+        const bool application_main=pid&&*pid==thread.first&&*pid>0&&
+            !perfsage::unit::render_service_name(thread_name)&&!excluded_auto_frame_owner(store,thread.first,false);
         const std::string app=thread_name?*thread_name:std::string();
         if(std::find(applications.begin(),applications.end(),app)==applications.end())applications.push_back(app);
         const auto app_code=static_cast<I>(std::find(applications.begin(),applications.end(),app)-applications.begin());
@@ -765,6 +774,14 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                      (maybe_frame_marker(fn.name,"onvsyncevent")&&matches(harmony_frame,perfsage::hitrace_name(fn.name))));
                 if(aosp_marker||oh_marker)(*completeness)["incomplete_threads"][std::to_string(thread.first)]=true;
                 continue;
+            }
+            if(application_main&&!fn.name.empty()) {
+                if(fn.name.front()=='d'&&perfsage::aosp::input_delivery(fn.name))
+                    input_times[{1,thread.first}].push_back(fn.start);
+                else if((fn.name.front()=='H'||fn.name.front()=='D')&&
+                        fn.name.find("DispatchTouchEvent")!=std::string::npos&&
+                        perfsage::oh_frame_events::parse(fn.name).touch!=perfsage::oh_frame_events::Touch::none)
+                    input_times[{2,thread.first}].push_back(fn.start);
             }
             I identity=-1;std::string kind;
             if(aosp_candidate&&aosp_platform(platform)&&maybe_aosp_frame(fn.name)) {
@@ -793,6 +810,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
             }
             if(completeness&&identity<0)(*completeness)["incomplete_threads"][std::to_string(thread.first)]=true;
             const auto row_index=output.size();
+            bool linked_render=false;
             if(kind=="aosp") {
                 using Basis=perfsage::unit::AospFrameWindowBasis;
                 std::optional<I> callback_start;
@@ -828,7 +846,8 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                             const I end=render_end;
                             render=perfsage::analysis::find_render_thread(store,thread.first,identity,fn.start,end,renders->second);
                         }
-                        if(render.status=="linked")window->second.common_end_ns=std::max(fn.end,render.task_end_ns);
+                        linked_render=render.status=="linked";
+                        if(linked_render)window->second.common_end_ns=std::max(fn.end,render.task_end_ns);
                     }
                     if(!positive)window->second.end_ns=window->second.common_end_ns;
                     else if(count->second.start>=0&&pid) {
@@ -847,6 +866,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                         }
                         const I start=count->second.start-jank_severity_ns(count->second.count,marker_period_ms);
                         if(draw&&start>=0&&draw->end>start) {
+                            linked_render=true;
                             window->second.start_ns=start;
                             window->second.end_ns=draw->end;
                         }
@@ -855,7 +875,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
             }
             if(kind=="aosp"){previous_frame_end=fn.end;previous_process=fn.pid;}
             output.push_back({source_index,thread.first,identity,std::int64_t(index),fn.start,fn.end,app_code,-1,
-                std::uint8_t(kind=="aosp"?1:2)});
+                std::uint8_t(kind=="aosp"?1:2),application_main,linked_render});
             found.push_back({row_index,thread.first,identity,fn.start,fn.end,std::int64_t(index),pid?*pid:-1,fn.name,kind});
         }
     }
@@ -5162,7 +5182,9 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     std::vector<std::vector<FrameRef>> frame_refs(sources.entries.size());
     std::vector<std::size_t> function_counts(sources.entries.size(),0),frame_counts(sources.entries.size(),0);
     std::vector<bool> has_frame_timeline(sources.entries.size(),false);
+    directory->input_times.resize(sources.entries.size());
     struct SourceFrames {
+        FrameDirectory::InputTimes input_times;
         std::vector<std::string> applications;
         std::vector<FrameDirectoryRow> rows;
         std::map<std::size_t,AospFrameWindow> windows;
@@ -5179,13 +5201,14 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             result.refs=collect_frames(sources,source,normalize_platform(entry.descriptor,range_policy),
                 result.applications,result.rows,result.windows,result.stats,worker_control,
                 text(range_policy.at("application_name")),&result.completeness,
-                text(range_input.at("kind")));
+                text(range_input.at("kind")),result.input_times);
             result.completeness["scan_complete"]=true;
         }
         return result;
     },[&](std::size_t source,SourceFrames result) {
         check_cancelled(control);
         const auto offset=directory->rows.size();
+        directory->input_times[source]=std::move(result.input_times);
         std::vector<I> applications;
         for(auto& app:result.applications) {
             auto found=std::find(directory->applications.begin(),directory->applications.end(),app);
@@ -5506,6 +5529,11 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         if(!object(metric->at("scope")))(*metric)["scope"]=Object{};
         auto& business_scope=(*metric)["scope"];
         if(valid(business_scope.at("application"))||valid(business_scope.at("app"))||valid(business_scope.at("app_name")))continue;
+        if(kind=="trace"&&scope.purpose=="jank"&&!facts::package_label(*name)&&
+           !render_service_name(name)&&!sceneboard_name(name)) {
+            business_scope["frame_application"]=Object{{"status","unknown"},{"recorded_name",*name}};
+            continue;
+        }
         business_scope["application"]=*name;
         business_scope["application_identity_source"]="trace_main_thread_name";
     }

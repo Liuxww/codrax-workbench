@@ -151,7 +151,7 @@ def prepare(outcome,manifest):
         record={key:row[key] for key in ('observation_id','source_id','trace_id','metric_id','side','thread_id','start_ns','end_ns',
             'metric_kind','count','analysis_depth','frame_result_complete','completion_source_sha256','completion_analysis_fingerprint') if key in row}
         record['scope']={key:value for key,value in (row.get('scope') or {}).items()
-            if key in ('application','test_case_name','test_case_execution_id','operation_name','operation_index',
+            if key in ('application','frame_application','test_case_name','test_case_execution_id','operation_name','operation_index',
                 'operation_type','operation_start_us','operation_end_us','operation_binding_reason','frame_type','frame_types','page_name','platform',
                 'application_environment','report_platform','detector','frame_window_status','analysis_window_basis','analysis_start_ns',
                 'analysis_end_ns','analysis_end_basis','do_frame_start_ns','do_frame_end_ns',

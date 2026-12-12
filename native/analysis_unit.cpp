@@ -1046,7 +1046,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         analysis["operation_threshold_counts"]=std::move(threshold_projection["counts"]);
     if(windowed) {
         projecting("window_frame_count_summary");
-        std::map<std::tuple<std::string,std::string,std::string,std::string,std::string>,I> counts;
+        std::map<std::tuple<std::string,std::string,std::string,std::string,std::string,std::string>,I> counts;
         std::set<std::string> counted;
         for(const auto& scope:plan.scopes) {
             const auto& metric=operation_analysis::metric_payload(scope.observation);
@@ -1063,15 +1063,25 @@ Value execute_unit(const Value& request,const ControlView& input_control){
             };
             auto application=application_in(metric);
             if(application.empty())application=application_in(scope.observation);
+            std::string owner_status;
+            const auto assigned=operation_bindings.find(scope.observation.at("observation_id").json());
+            if(assigned!=operation_bindings.end()) {
+                const auto& business=assigned->second->at("scope");
+                if(const auto* owner=operation_analysis::get(business,"frame_application")) {
+                    owner_status=owner->at("status").text();
+                    application=owner->at("application").text();
+                }
+            }
             const auto* labels=operation_analysis::get(metric,"scope");
             const auto* environment=labels?operation_analysis::get(*labels,"application_environment"):nullptr;
             const auto* group=labels?operation_analysis::get(*labels,"report_platform"):nullptr;
             counts[{source.at("source_id").text(),source.at("side").text(),application,
-                environment?environment->text():std::string{},group?group->text():std::string{}}]+=metric.at("count").integer(1);
+                environment?environment->text():std::string{},group?group->text():std::string{},owner_status}]+=metric.at("count").integer(1);
         }
         Array summary;for(const auto& row:counts) {
-            const auto& [source,side,application,environment,group]=row.first;
+            const auto& [source,side,application,environment,group,owner_status]=row.first;
             Object item{{"source_id",source},{"side",side},{"application",application},{"count",row.second}};
+            if(!owner_status.empty())item.emplace("frame_application",Object{{"status",owner_status},{"application",application}});
             if(!group.empty())item.emplace("report_platform",group);
             if(!environment.empty())item.emplace("application_environment",environment);
             summary.emplace_back(std::move(item));

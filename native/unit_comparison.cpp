@@ -582,11 +582,17 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     using FrameOperationKey=std::tuple<std::size_t,std::int64_t,std::int64_t,std::int64_t>;
     std::map<FrameOperationKey,std::set<std::string>> frame_operations;
     std::map<FrameOperationKey,V> frame_alignment;
+    std::map<FrameOperationKey,const V*> frame_owners;
     std::map<std::pair<std::size_t,std::string>,V> operation_scopes;
     for(const auto& item:operations.frame_reasons) {
         const auto& frame=scopes.frames->rows.at(item.first);
         const auto operation=operations.operation_key(item.first);
         const FrameOperationKey key{frame.source_index,frame.tid,frame.start_ns,frame.end_ns};
+        if(const auto assigned=operations.frame_operation_keys.find(item.first);assigned!=operations.frame_operation_keys.end()) {
+            const auto& owners=operations.operations[assigned->second].frame_owners;
+            const auto owner=owners.find({frame.frame_platform,frame.tid});
+            if(owner!=owners.end())frame_owners.emplace(key,&owner->second);
+        }
         frame_alignment.emplace(key,O{{"status",operation.empty()?"unmatched":"matched"},{"reason",item.second}});
         if(!operation.empty())frame_operations[key].insert(operation);
     }
@@ -655,6 +661,14 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
             }
         }
         const auto matched=binding.count("operation_identity")!=0;
+        if(matched&&!frame_owners.empty())for(const auto& link:descriptor.frame_links) {
+            if(link.tid!=descriptor.tid)continue;
+            const auto owner=frame_owners.find({descriptor.source_index,link.tid,link.start_ns,link.end_ns});
+            if(owner!=frame_owners.end()) {
+                binding["scope"]["frame_application"]=*owner->second;
+                binding["scope"]["application_identity_source"]="operation_catalog";
+            }
+        }
         const auto reason=matched?"matched":assigned_operations.size()>1?"multiple_operation_scopes":
             alignment_reasons.size()==1?*alignment_reasons.begin():"frame_scope_unavailable";
         binding["operation_alignment"]=O{{"status",matched?"matched":"unmatched"},{"reason",reason}};
