@@ -64,6 +64,10 @@ const V &facts(const V &finding) {
   const auto &raw = f(finding, "native_frame_work_facts");
   return std::holds_alternative<O>(raw.data) ? raw : f(finding, "result");
 }
+const V &sleep_facts(const V &finding) {
+  const auto &raw = facts(finding);
+  return f(f(raw, "_sleep_from_finding").null() ? raw : finding, "sleep_investigation");
+}
 V worker_context(const V& finding) {
   const auto* fields=std::get_if<O>(&finding.data);
   if(!fields)return finding;
@@ -4417,12 +4421,89 @@ void project_lock_conclusions(Value& finding,const ControlView& control) {
   }
   if(!decisions.empty())finding["lock_conclusion_projection"]=O{{"schema","native-lock-conclusion-projection/1"},{"decisions",std::move(decisions)}};
 }
+// The main Sleep verdict binds only the highest ranked blocker. If its work
+// is already represented by this frame's renderer, use the remaining measured
+// dependencies without changing the primary verdict or charging that work twice.
+static void append_external_sleep_cause(V& causes,const V& finding,const ControlView& control) {
+  const auto& frame=f(finding,"frame_analysis");
+  const auto& audit=rows(f(frame,"candidate_audit"));
+  if(std::none_of(audit.begin(),audit.end(),[](const V& row){
+       return text(row,"thread_role")=="main"&&text(row,"impact_admission")=="internal_frame_dependency";
+     })||!allowed(finding)||excluded(finding,"sleep_dependency"))return;
+  const auto& sleep=sleep_facts(finding);
+  const auto& participants=rows(f(frame,"participants"));
+  const auto internal=[&](I tid) {
+    return std::any_of(participants.begin(),participants.end(),[&](const V& p){return integer(p,"thread_id")==tid;});
+  };
+  const I minimum=scoped_impact_threshold(finding);
+  const auto& permitted=f(f(finding,"constraints"),"allowed_thread_ids");
+  for(const auto& blocker:rows(f(sleep,"blocker_ranking"))) {
+    operation_analysis::check_cancelled(control);
+    const I tid=integer(blocker,"thread_id");
+    if(internal(tid)||integer(blocker,"contribution_ns")<minimum)continue;
+    if(!permitted.null()&&std::none_of(rows(permitted).begin(),rows(permitted).end(),
+        [&](const V& id){return id.integer()==tid;}))continue;
+    const auto& worker=f(blocker,"result");
+    const auto& chosen=f(worker,"dependency_conclusion");
+    const auto& root=chosen.null()?f(worker,"primary_conclusion"):chosen;
+    const auto mechanism=text(root,"mechanism");
+    if(text(root,"status")!="supported"||excluded(finding,mechanism)||text(root,"impact_kind")=="upper_bound")continue;
+    const auto title=hypothesis_title(root);
+    if(title.empty()||title=="原因待确认")continue;
+    // A worker can also appear downstream of the renderer in a different segment.
+    std::vector<Span> waits;
+    std::string via;
+    I largest=0;
+    for(const auto& segment:rows(f(sleep,"segments"))) {
+      const auto& chain=rows(f(segment,"blocker_ranking"));
+      const auto direct=std::find_if(chain.begin(),chain.end(),[](const V& row){return truth(f(row,"direct"));});
+      if(direct==chain.end()||internal(integer(*direct,"thread_id")))continue;
+      for(const auto& link:chain)if(integer(link,"thread_id")==tid) {
+        waits.emplace_back(integer(segment,"start_ns"),integer(segment,"end_ns"));
+        if(integer(link,"contribution_ns")>largest) {
+          largest=integer(link,"contribution_ns");
+          via=text(*direct,"thread_name");
+        }
+      }
+    }
+    const auto spans=intersect(intervals(f(blocker,"intervals")),waits);
+    const I contribution=duration(spans);
+    I impact=std::min(contribution,integer(root,"impact_duration_ns",wait_impact(root)));
+    if(impact<minimum)continue;
+    if(contribution<integer(blocker,"contribution_ns")) {
+      // Only the Runnable witness can be split exactly using the stored state triples.
+      if(mechanism!="cpu_scheduling_delay")continue;
+      const auto& states=rows(f(worker,"target_state_intervals_ns"));
+      std::vector<Span> ready;
+      for(std::size_t i=0;i+2<states.size();i+=3)
+        if(states[i+2].integer()==1)ready.emplace_back(states[i].integer(),states[i+1].integer());
+      impact=std::min(impact,duration(intersect(spans,ready)));
+      if(impact<minimum)continue;
+    }
+    const auto name=text(blocker,"thread_name");
+    const auto label=via.empty()||via==name?"主线程等待"+name+"，"+title:
+        "主线程等待"+via+"，"+name+" "+title;
+    causes.push(O{{"root_cause_id","sleep_dependency"},{"root_cause",label},
+      {"source","deterministic_explanation"},{"status","supported"},{"supplementary",true},
+      {"scheduler_state","sleep"},{"thread_id",tid},{"waiting_thread_id",f(finding,"thread_id")},
+      {"impact_is_additive",false},{"impact_duration_ns",impact},{"impact_duration_ms",double(impact)/1e6},
+      {"evidence","主线程 Sleep "+fixed(double(duration(waits))/1e6)+" ms，唤醒链中 "+name+
+          "（TID "+std::to_string(tid)+"）贡献 "+fixed(double(contribution)/1e6)+" ms，其中"+
+          title+"影响 "+fixed(double(impact)/1e6)+" ms"},
+      {"investigation_detail",O{{"intervals",span_rows(spans)},{"wait_intervals",span_rows(waits)},
+          {"depth",f(blocker,"depth")},{"contribution_ns",contribution},{"worker_root_cause",root}}},
+      {"investigation_parent",O{{"family","sleep_wakeup_dependency"},{"worker_tid",tid}}}});
+    return;
+  }
+}
+
 void project_blocking_evidence(Value& causes,Value& finding,const ControlView& control) {
   for(auto& cause:causes.items()) {
     operation_analysis::check_cancelled(control);
     blocking_evidence(cause,finding);
   }
   merge_gc_wait_workers(causes,finding,control);
+  append_external_sleep_cause(causes,finding,control);
   // Dependency frequency sources explain the existing wait, not a second root.
   A sources, retained;
   for(auto cause:causes.items()) {

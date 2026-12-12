@@ -12,7 +12,7 @@ PROBLEM_FIELDS=frozenset(('label','key','mechanism','impact_ns'))
 # report.js: conclusion identity/rank, text/search, lock groups, worker evidence,
 # merged-source context, source links, competitors and saved IO traversal.
 CAUSE_FIELDS=frozenset(('root_cause','root_cause_id','rank','lock_group',
-    'root_cause_thread_id','thread_id','evidence','evidence_details','lock_events',
+    'root_cause_thread_id','thread_id','evidence','evidence_details','lock_events','state_supplement',
     'waiting_thread_id','investigation_detail','code_guidance','priority_competitors',
     'root_cause_scope','analysis_context','impact_duration_ms',
     'io_detail','io_objects','io_files','state_hypothesis','sleep_detail','merged_explanations','report_rank'))
@@ -78,6 +78,71 @@ def _cause(value,seen=None,*,state=False):
     return result
 
 
+def _frame_cause_rows(frame, causes):
+    """Fill only missing state explanations in the display copy, after root ranking."""
+    displayed=[_cause(row) for row in causes]
+    if not frame.get('dominant_states'):
+        return displayed
+    local=frame.get('frame_local_observation') or {}
+    local_only=local.get('domain')=='frame_local_absolute'
+    covered={'running'} if local_only else set()
+    titles=set()
+    for cause in (() if local_only else causes):
+        for row in (cause, *(cause.get('merged_explanations') or [])):
+            if (row.get('root_cause_id')=='unknown' or row.get('causal_claim') is False
+                    or row.get('status') in ('insufficient','candidate','unavailable')
+                    or row.get('analysis_context')=='pre_frame'):
+                continue
+            titles.add(row.get('root_cause'))
+            hypothesis=row.get('state_hypothesis') or {}
+            state=row.get('scheduler_state') or hypothesis.get('scheduler_state') or hypothesis.get('state')
+            if state:
+                covered.add(state)
+            elif (row.get('original_root_cause_id')=='sleep_dependency'
+                  or row.get('root_cause_id') in ('sleep_dependency','synchronous_wait')
+                  or row.get('sleep_detail')):
+                covered.add('sleep')
+    for observation in frame['dominant_states']:
+        state=observation['state']
+        if observation['thread_role'] not in ('main','thread','work') or state in covered:
+            continue
+        title=observation.get('title')
+        if title and title in titles:
+            continue
+        name={'sleep':'Sleep','d':'D','io':'IO','running':'Running','runnable':'Runnable'}[state]
+        thread,scope={'work':('主线程与渲染线程合计','去重后累计线程时间'),
+                      'main':('主线程','帧时长'),'thread':('帧线程','帧时长')}[observation['thread_role']]
+        duration=observation['duration_ns']
+        details=[f"{thread} {name} {duration/1e6:.2f} ms，占{scope} {duration/observation['scope_ns']:.2%}"]
+        reason=observation['reason']
+        if reason=='delegated':
+            continue
+        if reason=='supported':
+            title=title or f'{name} 耗时'
+            impact='估算影响' if observation.get('mechanism')=='cpu_supply' else '影响'
+            details.append(f"{impact} {observation['impact_ns']/1e6:.2f} ms")
+        else:
+            title=f'{name} 耗时，原因待确认'
+            if reason=='below_threshold':
+                label={'sleep_dependency':'依赖线程阻塞','lock_contention':'锁等待','function_load':'函数执行',
+                       'cpu_supply':'供给不足','io_blocking':'IO 阻塞','cpu_scheduling_delay':'调度延迟',
+                       'priority_insufficiency':'优先级不足','interrupt_pressure':'中断影响'}.get(observation['mechanism'],'相关机制')
+                details.append(f"发现{label}线索，候选影响 {observation['impact_ns']/1e6:.2f} ms，低于根因门槛 {observation['threshold_ns']/1e6:.2f} ms")
+            elif reason=='trace_loss':
+                details.append('Trace 存在丢失，无法可靠归因')
+            else:
+                details.append({'sleep':'锁和唤醒链证据不足，无法确认等待原因','d':'尚未确认不可中断等待的阻塞来源',
+                                'running':'函数、供给和中断证据不足，无法确认执行开销来源',
+                                'runnable':'尚未确认就绪后等待调度的原因','io':'尚未确认 IO 等待来源'}[state])
+        supplement=dict(root_cause=title,root_cause_id='unknown',state_supplement=True,
+                        scheduler_state=state,causal_claim=False,evidence='；'.join(details))
+        if len(displayed)==1 and displayed[0].get('root_cause_id')=='unknown' and not displayed[0].get('state_supplement'):
+            displayed[0]=dict(displayed[0],**supplement)
+        else:
+            displayed.append(supplement)
+    return displayed
+
+
 def project_frame_fields(item):
     """Project one card for HTML, after conclusion formatting is complete."""
     if not isinstance(item,dict):return item
@@ -87,7 +152,7 @@ def project_frame_fields(item):
     for side in ('target','baseline'):
         value=item.get(side)
         if not isinstance(value,dict):continue
-        projected={key:entry for key,entry in value.items() if key not in ('frame_analysis','summary_context')}
+        projected={key:entry for key,entry in value.items() if key not in ('frame_analysis','summary_context','dominant_states')}
         if isinstance(value.get('problem_causes'),list):
             projected['problem_causes']=[{key:entry for key,entry in row.items() if key in PROBLEM_FIELDS}
                 if isinstance(row,dict) else row for row in value['problem_causes']]
@@ -107,8 +172,8 @@ def project_frame_fields(item):
                 if windows is evidence:
                     windows = dict(evidence)
                 windows[side] = compact
-        if isinstance(causes, list):
-            projected['analysis_results']=[_cause(row) for row in causes]
+        if isinstance(causes, list) or value.get('dominant_states'):
+            projected['analysis_results']=_frame_cause_rows(value,causes or [])
         result[side]=projected
     if isinstance(item.get('difference_results'),list):
         result['difference_results']=[_cause(row) for row in item['difference_results']]

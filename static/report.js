@@ -1356,13 +1356,13 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       if(seen.has(key))return false;
       seen.add(key);
       return true;
-    }).slice(0,5):[];
+    }).filter((row,index)=>index<5||row.state_supplement):[];
     if(!rows.length)return "";
     const facts=Array.isArray(evidenceFacts)?evidenceFacts:[];
     return `<div class="analysis-result-group">
       <div class="analysis-result-group-title">${esc(title)}</div>
       <div class="analysis-result-list">
-        ${rows.map((r,idx)=>{const fact=facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id)||facts.find(f=>Number(f.rank)===Number(r.rank??results.indexOf(r)+1));return `<article class="analysis-result-item">
+        ${rows.map((r,idx)=>{const fact=r.state_supplement?null:facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id)||facts.find(f=>Number(f.rank)===Number(r.rank??results.indexOf(r)+1));return `<article class="analysis-result-item">
           <div class="analysis-result-index">${esc(r.report_rank??idx+1)}</div>
           <div class="analysis-result-body">
             <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(causeTitle(r.root_cause||"待确认"))}</div>
@@ -1459,7 +1459,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   function targetFrameAnalysis(target, title, evidence){
     const local=target?.frame_local_observation;
     return local?.domain==='frame_local_absolute'
-      ? analysisResultList([local],"帧内执行观测（不表示版本劣化）",[],false)
+      ? analysisResultList([local,...(target.analysis_results||[]).filter(row=>row.state_supplement)],"帧内执行观测（不表示版本劣化）",[],false)
       : analysisResultList(target?.analysis_results||[],title,evidence||[],false);
   }
   function pairedFrameAnalysis(item){

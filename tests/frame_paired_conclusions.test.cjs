@@ -13,6 +13,18 @@ const item={baseline_match:{matched:true},conclusion_mode:'target',difference_re
   target:{analysis_results:[{root_cause:'target cause',evidence:'target evidence'}]},
   baseline:{analysis_results:[{root_cause:'baseline cause',evidence:'<baseline evidence>'}]}};
 const before=JSON.stringify(item),html=ctx.frameCard(item,0);
+const sleep={root_cause:'被 PartnerBystande 阻塞，优先级反转',root_cause_id:'sleep_dependency',evidence:'影响 103.45 ms'};
+const measured={...item,target:{analysis_results:[...item.target.analysis_results,sleep]}};
+const original=JSON.stringify(measured);
+const measuredHtml=ctx.frameCard(measured,0);
+assert.equal(measuredHtml.match(/PartnerBystande/g).length,2); // title attribute and text
+assert(!measuredHtml.includes('主要耗时'));
+assert.equal(JSON.stringify(measured),original);
+const pending={root_cause:'Sleep 耗时，原因待确认',state_supplement:true,evidence:'主线程 Sleep 558.00 ms'};
+const onlyLoad=ctx.targetFrameAnalysis({analysis_results:[...item.target.analysis_results,pending]},'目标帧根因',[]);
+assert.equal(onlyLoad.match(/class="analysis-result-group"/g).length,1);
+assert.equal(onlyLoad.match(/class="analysis-result-item"/g).length,2);
+assert(onlyLoad.includes('主线程 Sleep 558.00 ms')&&!onlyLoad.includes('主要耗时'));
 const tagged=ctx.frameCard({
   ...item,
   target:{...item.target,special_frame_tags:[

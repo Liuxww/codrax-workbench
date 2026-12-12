@@ -116,7 +116,7 @@ def prepare(outcome,manifest):
                 stored=cached['frame_card']
                 baseline={key:deepcopy(value if key in ('frame_status','match_reason') else stored['target'].get(key,value))
                     for key,value in (page.get('baseline') or {}).items()}
-                for key in ('scheduler_threads','scheduler_accounting','frame_analysis','frame_information'):
+                for key in ('scheduler_threads','scheduler_accounting','frame_analysis','frame_information','dominant_states'):
                     if key in stored['target']:baseline[key]=deepcopy(stored['target'][key])
                 if page.get('conclusion_mode')=='difference':
                     chart=(page.get('trace_evidence') or {}).get('baseline') or {}

@@ -114,11 +114,13 @@ FrameWorkAnalysis analyze_frame_work(const ScopeDescriptor& scope,
     std::array<I,5> work{};I unknown=0,requested=0;bool complete=true,supply_complete=true,supply_allowed=true;
     std::set<I> tids;std::set<std::string> identities;Array measurements,thread_ids,candidates;
     std::vector<perfsage::FrameSupplyMeasurement> supply_parts;
+    const Value* main_wait=nullptr;
     for(const auto& part:participants) {
         if(control.cancelled&&*control.cancelled)throw std::runtime_error("frame analysis cancelled");
         if(part.tid<=0||!tids.insert(part.tid).second||!part.evidence||!part.measurement)
             throw std::invalid_argument("frame participant must have unique thread identity and measured evidence");
         const auto& evidence=*part.evidence;const auto& finding=*part.measurement;
+        if(part.role=="main")main_wait=&member(finding,"main_wait");
         for(std::size_t i=0;i<5;++i)add(work[i],evidence.states_ns[i]);
         add(unknown,evidence.unknown_ns);
         const auto& coverage=member(evidence.metadata,"coverage");add(requested,member(coverage,"requested_ns").integer());
@@ -244,14 +246,22 @@ FrameWorkAnalysis analyze_frame_work(const ScopeDescriptor& scope,
         for(I index=0;index<count;++index)selected_states.insert(state_names[fallback[std::size_t(index)]]);
     }
     Array selected_rows;for(const auto& name:selected_states)selected_rows.emplace_back(name);
-    // Main and the matched renderer are participants of one frame. When the
-    // renderer's measured function already explains their internal wait, admit
-    // the function itself, rather than a second Sleep wrapper for that work.
-    const auto internal_function_wait=[&](const Value& candidate) {
-        if(member(candidate,"mechanism").text()!="sleep_dependency")return false;
+    // The same renderer can still be finishing a different frame. Match the
+    // measured main wait to this frame's render work, independent of its cause.
+    const auto internal_wait=[&](const Value& candidate) {
+        const auto mechanism=member(candidate,"mechanism").text();
+        if(mechanism!="sleep_dependency"&&mechanism!="synchronous_wait")return false;
         const auto& detail=member(candidate,"sleep_detail");
         const I blocker=member(detail,"blocker_thread_id").integer();
         if(!tids.count(blocker)||blocker==member(candidate,"thread_id").integer())return false;
+        if(member(candidate,"thread_role").text()=="main") {
+            for(const auto& part:participants)if(part.role=="render"&&part.tid==blocker)
+                for(const auto& range:value_array(member(part.evidence->metadata,"ranges")))
+                    if(member(*main_wait,"start_ns").integer()<member(range,"end_ns").integer()&&
+                       member(range,"start_ns").integer()<member(*main_wait,"end_ns").integer())return true;
+            return false;
+        }
+        if(mechanism!="sleep_dependency")return false;
         const auto& root=member(detail,"root_cause");
         if(member(root,"mechanism").text()!="function_load"||member(root,"status").text()!="supported")return false;
         auto name=member(root,"function").text();
@@ -272,14 +282,15 @@ FrameWorkAnalysis analyze_frame_work(const ScopeDescriptor& scope,
         const bool witnessed=member(candidate,"status").text()=="supported";
         const bool state_selected=member(candidate,"mechanism").text()=="cpu_supply"||
             yes(member(candidate,"supplementary"))||selected_states.count(member(candidate,"scheduler_state").text());
-        const bool internal=internal_function_wait(candidate);
+        const bool internal=internal_wait(candidate);
         const bool admitted=witnessed&&amount>=required&&!internal;
         candidate["state_selected"]=state_selected;
         candidate["impact_threshold_ns"]=required;
         candidate["impact_admission"]=internal?"internal_frame_dependency":admitted?"frame_work_threshold":witnessed?"below_frame_threshold":"insufficient_witness";
         candidate["decision_scope"]="frame";candidate["frame_scope_identity"]=make_scope_identity(scope);
         candidate["status"]=admitted?"supported":"insufficient";
-        if(internal)candidate["reason"]="same_frame_function_already_measured_on_participant";
+        if(internal)candidate["reason"]=member(candidate,"thread_role").text()=="main"?
+            "main_wait_overlaps_same_frame_render_work":"same_frame_function_already_measured_on_participant";
         else if(witnessed&&!admitted)candidate["reason"]="measured_impact_below_frame_threshold";
         Value receipt=Object{{"id",receipt_identity(scope,candidate)},{"mechanism",member(candidate,"mechanism")},{"status",member(candidate,"status")},
             {"thread_id",member(candidate,"thread_id")},{"scope",make_scope_identity(scope)},

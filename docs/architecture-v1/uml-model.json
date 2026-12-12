@@ -1687,6 +1687,7 @@
         "saved worker preview: admitted dependency tracks + exact state refs; typed IPC request endpoint relation, never an inferred wake",
         "Published preview: resolve saved source/TID/call refs; retain cited calls before bounded context; include saved lock Sleep descendants and proven paths",
         "project_blocking_evidence(merged causes, mutable finding): dependency frequency sources become dependency_supply_evidence on matching wait conclusions; saved thread intervals only, no independent root or new query",
+        "append_external_sleep_cause: after internal frame dependency deduplication, append the first eligible external Sleep chain from measured blocker results, excluding matched renderer waits and preserving primary order",
         "admit(shared scoped_impact_threshold): frame 5%, startup policy; retain unknown duration facts",
         "GC execution, network callbacks and mixed CPU mechanisms use function self-Running; linked CPU stage elapsed is context_only and excluded before root admission and sorting"
       ]
@@ -2493,6 +2494,7 @@
       "implementation": "src/perfsage/vnext/frame_card_records.py",
       "members": [
         "prepare: reuse existing final frame formatter once before checkpointing",
+        "forward native dominant_states to HTML projection for each side; fill only missing frame states in the root list without repeating partial explanations or changing counts",
         "native-frame-card-projection/1: consume native learning batches and read-only finding aliases for direct and owned finalize; reuse baseline by observation within one case and isolate pair edits",
         "direct cards omit population receipt and optional UI/RT ledger after validation; tool intermediates retain both; request owns opaque replay cards until finding assembly",
         "retain exact native-selected external jank scopes without doFrame/vsync markers; verify full scope identity; no frame inference from CPU occupancy",
@@ -2655,6 +2657,8 @@
         "borrow participant ScopeEvidence and raw mechanism measurements; unique source/thread/call identity",
         "observed scheduler facts only: Unknown remains card accounting; no analysis/comparison/estimate/advice gate; marker closure remains independent",
         "exclude only proven delegated main Sleep; full same-frame renderer",
+        "analyze_frame_work: audit main Sleep or synchronous wait on a matched renderer as internal_frame_dependency when the representative wait overlaps its frame ranges, independent of nested mechanism",
+        "unit_business.cpp project_dominant_states: preserve tied largest positive states once per frame, exclude internal main Sleep overlapping direct matched renderer work after handoff, bind evidence without promotion",
         "state selection is diagnostic order only; every supported mechanism uses the frame impact threshold and stable root decision",
         "shared supply source decomposition; cumulative CPU work is not wall-clock benefit",
         "persist frame-work-analysis/1 and candidate audit; shared exclusive Running coverage; retain work_observation with per-thread ranges; final root admission authorizes fallback; Python formats only"

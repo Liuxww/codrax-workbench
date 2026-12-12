@@ -59,11 +59,12 @@ def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_firs
     if details_only:rows=[row for row in rows if row is not unresolved]
     # Placement overlap is observed scheduler time. Keep the existing causes'
     # order before appending placement observations to the display list.
-    d_dependencies=[row for row in rows
-                    if (row.get('investigation_parent') or {}).get('family')=='d_wakeup_dependency']
-    if d_dependencies:
+    wake_families=('d_wakeup_dependency','sleep_wakeup_dependency')
+    dependencies=[row for row in rows
+                  if (row.get('investigation_parent') or {}).get('family') in wake_families]
+    if dependencies:
         rows=[row for row in rows
-              if (row.get('investigation_parent') or {}).get('family')!='d_wakeup_dependency']
+              if (row.get('investigation_parent') or {}).get('family') not in wake_families]
     placement=[row for row in rows if row.get('root_cause_id') in HIGHER_CAPACITY_OBSERVATIONS]
     if placement:
         rows=[row for row in rows if row.get('root_cause_id') not in HIGHER_CAPACITY_OBSERVATIONS]
@@ -73,7 +74,7 @@ def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_firs
         rows=primary+(measured_impact_order(secondary) if impact_order else secondary)
     elif impact_order:rows=measured_impact_order(rows)
     rows.extend(placement)
-    rows.extend(d_dependencies)
+    rows.extend(dependencies)
     omitted=max(0,len(rows)-MAX_FRAME_CONCLUSIONS)
     kept=rows[:MAX_FRAME_CONCLUSIONS]
     # The native deadline rule explicitly requires this supply cause to be

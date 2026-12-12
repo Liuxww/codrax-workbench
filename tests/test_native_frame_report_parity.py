@@ -118,10 +118,110 @@ def test_joint_thread_facts_and_trace_preview_reach_actual_html(tmp_path,post_wa
     payload=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S).group(1))
     actual=next(item for item in payload['frame']['items'] if item['frame_key']==frame['frame_key'])
     assert 'frame_analysis' not in actual['target']
+    assert 'dominant_states' not in actual['target']
+    [work]=frame['target']['dominant_states']
+    assert work['thread_role']=='work' and work['state']=='running'
+    assert work['duration_ns']==whole['work_states_ns']['running']
+    assert work['scope_ns']==whole['work_coverage']['requested_ns']-(0 if post_wait else 73_000_000)
+    assert work['causal_claim'] is False
+    assert not any(c.get('state_supplement') for c in actual['target']['analysis_results'])
     assert frame['target']['frame_analysis']==whole
     assert actual['trace_evidence']['target']['tracks']
     assert next(row for row in actual['target']['scheduler_threads'] if row['role']=='render')['available']
     assert json.dumps(analysis,sort_keys=True)==before
+
+
+@pytest.mark.parametrize('identity',[
+    dict(root_cause_id='sleep_dependency',scheduler_state='sleep'),
+    dict(root_cause_id='priority_inversion',original_root_cause_id='sleep_dependency'),
+    dict(root_cause_id='lock_contention',state_hypothesis={'state':'sleep'}),
+    dict(root_cause_id='function_load',merged_explanations=[dict(scheduler_state='sleep')]),
+])
+def test_partial_sleep_explanation_is_already_covered_in_final_roots(identity):
+    from perfsage.report_html_projection import project_frame_fields
+    wait=dict(thread_role='main',state='sleep',reason='supported',duration_ns=417121000,
+              scope_ns=662275000,impact_ns=103448000,partial=True)
+    render=dict(thread_role='render',state='running',reason='insufficient',duration_ns=93299000,scope_ns=104873000)
+    causes=[dict(root_cause='测量高负载',root_cause_id='function_load',scheduler_state='running'),
+            dict(root_cause='被 PartnerBystande 阻塞，优先级反转',**identity)]
+    frame=dict(analysis_results=causes,dominant_states=[wait,render])
+    baseline=dict(analysis_results=causes[:1],dominant_states=[
+        dict(wait,reason='below_threshold',mechanism='lock_contention',impact_ns=29962000,threshold_ns=33591950)])
+    result=project_frame_fields(dict(target=frame,baseline=baseline))
+    assert [row['root_cause'] for row in result['target']['analysis_results']]==[row['root_cause'] for row in causes]
+    assert 'dominant_states' not in result['target']
+    [load,pending]=result['baseline']['analysis_results']
+    assert load['root_cause']=='测量高负载'
+    assert pending['root_cause']=='Sleep 耗时，原因待确认'
+    assert '29.96 ms' in pending['evidence'] and '33.59 ms' in pending['evidence']
+    assert pending['causal_claim'] is False
+    assert len(baseline['analysis_results'])==1
+
+
+@pytest.mark.parametrize('state',['running','runnable','sleep','d','io'])
+def test_dominant_state_is_independent_of_confirmed_causes(tmp_path,state):
+    path=joint_trace(tmp_path/'single.ftrace',post_wait=False,render_identity=99,previous_frame=True)
+    text=path.read_text(encoding='utf8')
+    if state=='running':
+        text=''.join(line for line in text.splitlines(keepends=True) if 'RenderThread' not in line)
+    elif state=='runnable':
+        text=text.replace('prev_pid=100 prev_prio=120 prev_state=S','prev_pid=100 prev_prio=120 prev_state=R')
+        text=''.join(line for line in text.splitlines(keepends=True) if 'sched_wakeup' not in line)
+    elif state in ('d','io'):
+        text=text.replace('prev_state=S ==> next_comm=RenderThread','prev_state=D ==> next_comm=RenderThread')
+        if state=='io':
+            text=text.replace('1.012000000: print:', '1.011001000: sched_blocked_reason: pid=100 iowait=1 caller=io_schedule\nRenderThread-101 (100) [000] .... 1.012000000: print:')
+    path.write_text(text,encoding='utf8')
+    analysis=execute(tmp_path,[_source('single',path,platform='all')],'aosp')
+    frame=next(row for row in analysis['findings'] if row['metric_kind']=='jank' and row['thread_id']==100)
+    [detail]=frame['dominant_states']
+    assert detail['state']==state
+    assert detail['duration_ns']==frame['states_ns'][state]>0
+    assert detail['scope_ns']==frame['end_ns']-frame['start_ns']
+    assert detail['causal_claim'] is False
+    assert detail['reason']==('insufficient' if state in ('running','d') else 'supported')
+    assert 'dominant_states' not in frame['primary_conclusion']
+
+
+def test_dominant_running_does_not_promote_cpu_placement_overlap(tmp_path):
+    from test_native_constraint_facts import affinity_metric, running_capacity_trace, execute as run
+    topology=[f'# /sys/devices/system/cpu/cpu{cpu}/cpu_capacity: {capacity}'
+              for cpu,capacity in enumerate([384,1024])]
+    text='\n'.join(topology+running_capacity_trace('3,100,1,0,0,0,0'))+'\n'
+    analysis=run(tmp_path,text=text,metrics=[affinity_metric()],
+                 configure=lambda config:config.update(frame_platform='harmony'))['analysis']
+    frame=next(f for f in analysis['findings'] if f['metric_id']=='snapshot')
+    assert any(r['root_cause_id']=='cpu_higher_capacity_occupied' for r in frame['native_frame_explanations'])
+    detail=next(d for d in frame['dominant_states'] if d['state']=='running')
+    assert detail['reason']=='insufficient'
+    assert detail.get('mechanism') not in ('cpu_higher_capacity_occupied','cpu_not_migrated_to_higher_capacity')
+
+
+def test_tied_states_keep_both_observations(tmp_path):
+    path=joint_trace(tmp_path/'tied.ftrace',post_wait=False,render_identity=99,previous_frame=True)
+    text=path.read_text(encoding='utf8').replace('1.090000000:', '1.061000000:').replace('1.091000000:', '1.061000000:')
+    lines=sorted(text.splitlines(),key=lambda line:line.split('.... ')[1].split(':')[0])
+    path.write_text('\n'.join(lines)+'\n',encoding='utf8')
+    analysis=execute(tmp_path,[_source('tied',path,platform='all')],'aosp')
+    frame=next(row for row in analysis['findings'] if row['metric_kind']=='jank')
+    assert {row['state']:row['duration_ns'] for row in frame['dominant_states']}==dict(running=50_000_000,sleep=50_000_000)
+
+
+def test_harmony_sleep_without_worker_evidence_keeps_state_and_original_verdict(tmp_path):
+    path=tmp_path/'harmony.ftrace'
+    lines=FACT_TRACE.read_text(encoding='utf8').splitlines()
+    lines.extend([
+        'idle-0 (0) [000] .... 1.399000000: sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=200 next_prio=120',
+        'com.harmony.app-200 (200) [000] .... 1.406000000: sched_switch: prev_pid=200 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120',
+        'idle-0 (0) [000] .... 1.428000000: sched_wakeup: comm=com.harmony.app pid=200 prio=120 success=1 target_cpu=0',
+        'idle-0 (0) [000] .... 1.429000000: sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=200 next_prio=120',
+        'com.harmony.app-200 (200) [000] .... 1.431000000: sched_switch: prev_pid=200 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120'])
+    path.write_text('\n'.join(sorted(lines,key=lambda line:line.split('.... ')[1]))+'\n',encoding='utf8')
+    analysis=execute(tmp_path,[_source('oh',path,platform='all')],'harmony','jank_event_sync')
+    frame=next(f for f in analysis['findings'] if f['metric_kind']=='jank')
+    [detail]=frame['dominant_states']
+    assert detail['state']=='sleep' and detail['reason']=='insufficient'
+    assert not any(h.get('scheduler_state')=='sleep' and h['status']=='supported' for h in frame['hypotheses'])
 
 
 @pytest.mark.parametrize('pid,frame',[(999,42),(100,43)])

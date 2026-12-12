@@ -53,12 +53,59 @@ def execute(tmp_path, path, *, baseline=False, final=False, window=None):
     request=_request(manifest,'joint-frame','joint-frame',native_unit.implementation_identity())
     request['input_assets']=[dict(s,cache_directory=str(tmp_path/'facts'/s['source_id'])) for s in sources]
     if window is not None:request['frame_fact_window_ms']=window
-    if final:request.update(final_frame_results=True,output_profile='report')
-    return project_previews(native_unit.execute(request)['analysis']),manifest,request
+    if final:request.update(final_frame_results=True,frame_cards_only=True,output_profile='report')
+    outcome=native_unit.execute(request)
+    if final:return outcome,manifest,request
+    return project_previews(outcome['analysis']),manifest,request
 
 
 def selected(analysis):
     return next(f for f in analysis['findings'] if f.get('frame_analysis') and f.get('side')=='target')
+
+
+@pytest.mark.parametrize('short_wait',[False,True])
+def test_final_card_keeps_dominant_sleep_alongside_load_and_supply(tmp_path,short_wait):
+    from perfsage.vnext.frame_card_records import prepare
+    path=joint_supply_trace(tmp_path/'sleep.ftrace',short_wait=short_wait)
+    outcome,manifest,_=execute(tmp_path,path,final=True)
+    frame=selected(outcome['analysis'])
+    causes=[h['mechanism'] for h in frame['hypotheses']]
+    assert causes==['function_load','cpu_supply']
+    [work]=frame['dominant_states']
+    # 73 ms of renderer work overlaps Sleep, including 65 ms after a short postAndWait.
+    assert frame['frame_display_states_ns']['sleep']==558_000_000
+    assert work['thread_role']=='work' and work['state']=='sleep' and work['duration_ns']==485_000_000
+    assert work['scope_ns']==600_000_000 and work['causal_claim'] is False
+    assert work['reason']=='insufficient'
+    identity=frame['observation_id']
+    result=prepare(outcome,manifest)['analysis']
+    target=next(r['frame_card']['target'] for r in result['findings'] if r['observation_id']==identity)
+    assert work in target['dominant_states']
+    expected=(['function_load'] if short_wait else [])+['shader_compile','cpu_supply']
+    assert [c['root_cause_id'] for c in target['analysis_results']]==expected
+    from perfsage.report_html_projection import project_frame_fields
+    displayed=project_frame_fields(dict(target=target))['target']['analysis_results']
+    assert [c['root_cause_id'] for c in displayed]==expected+['unknown']
+    assert displayed[-1]['state_supplement'] and 'Sleep 485.00 ms' in displayed[-1]['evidence']
+    assert '去重后累计线程时间 80.83%' in displayed[-1]['evidence']
+    assert len(target['analysis_results'])==len(expected)
+
+
+def test_small_sleep_lock_is_visible_but_not_promoted(tmp_path):
+    from test_native_small_lock_wait import wait_trace
+    path=wait_trace(tmp_path,'text_ftrace',3)
+    # Keep the wait, without a worker whose Runnable time would explain it.
+    text=path.read_text(encoding='utf8').replace(
+        'worker-200 (100) [001] .... 1.090000000: sched_wakeup',
+        'idle-0 (0) [000] .... 1.090000000: sched_wakeup')
+    path.write_text(text,encoding='utf8')
+    outcome,_,_=execute(tmp_path,path,final=True)
+    frame=selected(outcome['analysis'])
+    [work]=frame['dominant_states']
+    assert work['state']=='sleep' and work['duration_ns']==75_000_000
+    assert work['reason']=='below_threshold' and work['mechanism']=='lock_contention'
+    assert work['impact_ns']==3_000_000 and work['threshold_ns']==5_000_000
+    assert frame['primary_conclusion']['mechanism']=='unknown'
 
 
 @pytest.mark.parametrize('short_wait',[False,True])

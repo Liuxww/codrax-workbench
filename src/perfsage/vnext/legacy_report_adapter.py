@@ -1017,6 +1017,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             if field in hypothesis:target['analysis_results'][0][field]=hypothesis[field]
         if frame_analysis:
             target['frame_analysis']=frame_analysis
+        if finding.get('dominant_states'):
+            target['dominant_states']=finding['dominant_states']
         if result.get('android_frame_scope') or result.get('joint_frame_scope'):
             target['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in result
                                             else 'joint_thread_time')
@@ -1215,6 +1217,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                     baseline_data['scheduler_threads']=_scheduler_threads(baseline)
                 baseline_frame_analysis=baseline.get('frame_analysis') or baseline_result.get('frame_analysis')
                 if baseline_frame_analysis:baseline_data['frame_analysis']=baseline_frame_analysis
+                if baseline.get('dominant_states'):
+                    baseline_data['dominant_states']=baseline['dominant_states']
                 if (baseline.get('scope') or {}).get('frame_window_status')=='unavailable':
                     baseline_data['frame_duration_ms']=None
                     baseline_data['frame_window_status']='unavailable'
@@ -1453,8 +1457,14 @@ def _saved_frame_explanations(findings,*,eligible_ids,audit_out,native_required=
     causes={}
     for row in findings:
         identity=row['observation_id']
-        if identity not in eligible_ids:continue
         saved=row.get('native_frame_explanations')
+        if identity not in eligible_ids:
+            # An ungrouped frame still displays its admitted external Sleep chain.
+            # Leave all other population-level supplements under the existing gate.
+            chain=[cause for cause in saved or [] if cause.get('impact_admission')=='admitted'
+                   and (cause.get('investigation_parent') or {}).get('family')=='sleep_wakeup_dependency']
+            if chain:causes[identity]=chain
+            continue
         if not isinstance(saved,list):
             if native_required:raise ValueError('native result omitted saved frame explanations: '+identity)
             causes[identity]=[]

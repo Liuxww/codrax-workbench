@@ -124,9 +124,103 @@ V compact_count(double value){
     if(std::trunc(value)==value&&std::abs(value)<=9007199254740991.0)return I(value);return value;
 }
 
+// This is an observation alongside the verdicts. Never feed it back into
+// hypothesis selection, ranking, impact accounting or population statistics.
+void project_dominant_states(V& finding) {
+    if(f(finding,"metric_kind").text()!="jank")return;
+    const auto& frame=f(finding,"frame_analysis");
+    const auto& participants=rows(f(frame,"participants"));
+    const auto& integrity=f(finding,"trace_integrity");
+    const auto main_tid=f(finding,"thread_id").integer();
+    A explanations;
+    const auto explain=[&](const V& states,I duration,I tid,const std::string& role) {
+        static constexpr const char* names[]={"running","runnable","sleep","d","io"};
+        I longest=0;
+        for(const auto* key:names)longest=std::max(longest,f(states,key).integer());
+        if(longest<=0||duration<=0)return;
+        for(const std::string state:names) {
+            if(f(states,state).integer()!=longest)continue;
+            V row=O{{"state",state},{"duration_ns",longest},{"scope_ns",duration},
+                {"thread_role",role},{"thread_id",tid?V(tid):V()},{"causal_claim",false}};
+            const V* best=nullptr;
+            I impact=0;
+            const auto consider=[&](const A& causes,bool audit) {
+                for(const auto& cause:causes) {
+                    if(f(cause,"scheduler_state").text()!=state)continue;
+                    // Placement overlap and other observations do not establish a cause.
+                    if(const auto* claim=std::get_if<bool>(&f(cause,"causal_claim").data);claim&&!*claim)continue;
+                    if(tid&&(f(cause,"thread_id").integer(main_tid)!=tid||f(cause,"thread_role").text()=="frame"))continue;
+                    const auto admission=f(cause,"impact_admission").text();
+                    if(audit) {
+                        if(admission!="below_frame_threshold"&&admission!="below_threshold")continue;
+                    } else if(f(cause,"status").text()!="supported"&&
+                            !(f(cause,"status").null()&&admission=="admitted"))continue;
+                    const auto amount=f(cause,"impact_duration_ns").integer(f(cause,"impact_ns").integer(
+                        I(std::round(number(f(cause,"impact_duration_ms")).value_or(0)*1e6))));
+                    if(amount>impact){best=&cause;impact=amount;}
+                }
+            };
+            if(f(integrity,"status").text()=="loss_observed")row["reason"]="trace_loss";
+            else {
+                consider(rows(f(finding,"hypotheses")),false);
+                consider(rows(f(finding,"native_frame_explanations")),false);
+                const bool confirmed=best!=nullptr;
+                if(!best) {
+                    consider(rows(f(frame,"candidate_audit")),true);
+                    if(participants.empty())consider(rows(f(f(finding,"native_scheduler_selection"),"branches")),true);
+                }
+                if(best) {
+                    row["reason"]=confirmed?"supported":"below_threshold";
+                    row["mechanism"]=f(*best,"mechanism").null()?f(*best,"root_cause_id"):f(*best,"mechanism");
+                    row["title"]=f(f(*best,"root_cause_display"),"title");
+                    if(confirmed&&state=="sleep"&&f(*best,"thread_role").text()=="main") {
+                        const auto& top=f(f(finding,"sleep_investigation"),"top_blocker");
+                        const auto& end=f(f(top,"representative_segment"),"end_ns");
+                        const I blocker=f(f(*best,"sleep_detail"),"blocker_thread_id").integer();
+                        for(const auto& part:participants)
+                            if(f(part,"thread_role").text()=="render"&&f(part,"thread_id").integer()==blocker&&
+                               blocker==f(top,"thread_id").integer()&&!end.null()&&end.integer()<=f(part,"start_ns").integer())
+                                row["title"]="本帧渲染开始前，"+row["title"].text();
+                    }
+                    row["impact_ns"]=impact;
+                    if(confirmed)row["partial"]=impact<longest;
+                    if(!confirmed)row["threshold_ns"]=f(*best,"impact_threshold_ns");
+                } else row["reason"]="insufficient";
+            }
+            explanations.push_back(std::move(row));
+        }
+    };
+    if(participants.empty()) {
+        const auto& display=f(finding,"frame_display_states_ns");
+        explain(display.null()?f(finding,"states_ns"):display,
+            f(finding,"end_ns").integer()-f(finding,"start_ns").integer(),main_tid,"thread");
+    } else {
+        // Both the joint work and the main dependency query already exclude
+        // delegated postAndWait Sleep. A second wait can follow postAndWait.
+        // Only its intersection with the direct blocker's matched frame counts twice.
+        I internal=0;
+        for(const auto& segment:rows(f(f(finding,"sleep_investigation"),"segments"))) {
+            const auto& blocker=f(segment,"top_blocker");
+            if(!truth(f(blocker,"direct")))continue;
+            for(const auto& part:participants) {
+                if(f(part,"thread_role").text()!="render"||
+                   f(part,"thread_id").integer()!=f(blocker,"thread_id").integer())continue;
+                for(const auto& range:rows(f(part,"ranges"))) {
+                    const I start=std::max(f(segment,"start_ns").integer(),f(range,"start_ns").integer());
+                    const I end=std::min(f(segment,"end_ns").integer(),f(range,"end_ns").integer());
+                    if(start<end)internal+=end-start;
+                }
+            }
+        }
+        V work=f(frame,"work_states_ns");
+        work["sleep"]=f(work,"sleep").integer()-internal;
+        explain(work,f(f(frame,"work_coverage"),"requested_ns").integer()-internal,0,"work");
+    }
+    if(!explanations.empty())finding["dominant_states"]=std::move(explanations);
+}
+
 // The application lens is an aggregate of extracted facts, not a second root
 // decision. Keep its availability counts distinct from explanation coverage.
-
 } // namespace
 
 std::string physical_execution_identity(const Value& source,const Value& scope) {
@@ -357,6 +451,8 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         project_lock_conclusions(finding,control);
         substage="project_conclusion_display";
         grouping::project_conclusion_display(finding);
+        substage="project_dominant_states";
+        project_dominant_states(finding);
         substage="remove_optimization_advice";
         if(!optimization_advice){
             auto& fields=std::get<O>(finding.data);

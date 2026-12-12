@@ -4230,6 +4230,10 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             frame_measurements.emplace_back(Object{{"frame_work_measurements",member(finding,"frame_work_measurements")},
                 {"frame_work_supply",member(finding,"frame_work_supply")},
                 {"frame_work_supply_allowed",member(finding,"frame_work_supply_allowed")}});
+            if(tid==scope.tid) {
+                const auto& blocker=member(member(finding,"sleep_investigation"),"top_blocker");
+                frame_measurements.back()["main_wait"]=member(blocker,"representative_segment");
+            }
             frame_participants.push_back({tid,role,facts,&frame_measurements.back()});
         };
         if(unified_frame)retain_measurement(scope.tid,"main",measured.get(),
