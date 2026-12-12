@@ -124,6 +124,23 @@ def test_report_exports_saved_application_mismatch_in_visible_summary(tmp_path, 
         assert data == before
 
 
+def test_operation_html_keeps_findings_and_sections_without_raw_resource_copies():
+    from copy import deepcopy
+    from perfsage.reporting import _project_codrax_reports
+
+    gaps=dict(targeted_resources={'w':{'layer':'guest_unknown'}},missing_sources=['source'])
+    ledger=dict(findings=[{'name':'Runnable'}],gaps=gaps)
+    evidence=dict(resources={'stages':[1]},comparison_ledger=ledger,
+                  summary_html='<p>摘要</p>',details_html='<p>缺口和实测明细</p>')
+    original=deepcopy(evidence)
+    overview=dict(operation_comparison=dict(rows=[dict(operation_evidence=evidence)]))
+    projected=_project_codrax_reports(overview,True,None)
+    published=projected['operation_comparison']['rows'][0]['operation_evidence']
+    assert published==dict(summary_html=evidence['summary_html'],details_html=evidence['details_html'],
+        comparison_ledger=dict(findings=ledger['findings'],gaps=dict(missing_sources=['source'])))
+    assert evidence==original
+
+
 def test_legacy_name_review_does_not_claim_a_saved_pair_was_excluded():
     from perfsage.reporting import _project_codrax_reports
 

@@ -1111,7 +1111,9 @@ def invoke_summary(settings, directory, packet, timeout, cancelled, *, task_name
     check()
     evidence = SummaryEvidence(packet['evidence_path'], packet, check,scans=scans)
     try:
-        atomic_json(directory / 'request.json', dict(packet, transport=SCHEMA), ensure_ascii=False)
+        saved_request=dict(packet,transport=SCHEMA)
+        saved_request.pop('operation_resources',None)
+        atomic_json(directory / 'request.json',saved_request,ensure_ascii=False)
         async def investigate():
             task = asyncio.create_task(run_agent(settings, evidence, packet, check, deadline, directory, investigations))
             try:

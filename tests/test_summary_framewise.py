@@ -411,6 +411,48 @@ def test_quick_analysis_failure_still_runs_unconfirmed_targets_and_assembles(tmp
     assert '分析失败' in Path(result['html_path']).read_text('utf8')
 
 
+def test_operation_receipt_reuses_checked_html_and_frozen_frames(tmp_path,monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from perfsage.vnext import codrax_runner,operation_agent_summary as operations
+    _,packet,owner=plan(tmp_path)
+    manifest=dict(sources=list(owner.sources.values()),run_id='saved',config=dict(summary_architecture=module.ARCHITECTURE))
+    context=SimpleNamespace(run=tmp_path,manifest=manifest,publication_guard=nullcontext)
+    monkeypatch.setattr(codrax_runner,'validate_config',lambda conf:dict(executables=[]))
+    calls=[]
+    def invoke(settings,directory,request,*args,investigations,**kwargs):
+        calls.append(request['operation_resources'])
+        investigations.finish_unconfirmed('saved scope')
+        frame=investigations.record('f0','succeeded')
+        frame['answer_markdown']='saved cause'
+        return module.assemble_framewise(directory,{}, {},[frame],investigations,True,None,'','')
+    monkeypatch.setattr(operations,'invoke_summary',invoke)
+    original=Path(packet['evidence_path']).read_bytes()
+    operation=dict(packet['operation'],operation_resource_facts={'coverage':'saved'})
+    def run():
+        path=tmp_path/'frozen-input.jsonl'
+        path.write_bytes(original)
+        return operations._run(context,operation,path,packet['input_record_count'],None,lambda:False)
+    first=run()
+    [marker]=tmp_path.glob('*/completed.json')
+    saved=json.loads(marker.read_bytes())
+    assert 'html' not in saved['analysis'] and 'frame_comparisons' not in saved['report']
+    assert first['html'] and saved['analysis']['frame_comparisons']==first['frame_comparisons']
+    assert run()==first and calls==[operation['operation_resource_facts']]
+    Path(saved['report']['html_path']).write_text('changed',encoding='utf8')
+    with pytest.raises(ValueError,match='saved report changed'):run()
+
+
+def test_preview_preserves_newlines_in_embedded_reports(tmp_path,monkeypatch):
+    _,_,owner=plan(tmp_path)
+    owner.finish_unconfirmed('saved scope')
+    monkeypatch.setattr(module,'_render_framewise',
+        lambda *args,**kwargs:('<p>first\r\nsecond\nthird\rlast</p>','',[],{},[],False))
+    preview=module.assemble_framewise(tmp_path,{}, {},[],owner,True,None,'','',preview=True)
+    report=module.assemble_framewise(tmp_path,{}, {},[],owner,True,None,'','')
+    assert preview['progress_html']==Path(report['html_path']).read_text('utf-8-sig')
+
+
 def test_original_answers_use_vsync_labels_and_exact_navigation(tmp_path):
     _,_,owner=plan(tmp_path)
     owner.finish_unconfirmed('saved scope')
@@ -418,8 +460,13 @@ def test_original_answers_use_vsync_labels_and_exact_navigation(tmp_path):
     frame['answer_markdown']='unchanged original'
     frame['target_frame']['vsync_id']=907
     frame['baseline_frames']=[dict(vsync_id=906)]
-    result=module.assemble_framewise(tmp_path,dict(answer={},display_answer={}),{},[frame],owner,True,None,'<body>auxiliary</body>','auxiliary')
+    args=(tmp_path,dict(answer={},display_answer={}),{},[frame],owner,True,None,'<body>auxiliary</body>','auxiliary')
+    preview=module.assemble_framewise(*args,preview=True)
+    assert not any((tmp_path/name).exists() for name in ('response.json','report.html','report.md'))
+    result=module.assemble_framewise(*args)
     html=Path(result['html_path']).read_text('utf8')
+    assert preview['progress_html']==html
+    assert result['frame_comparisons'] and 'frame_comparisons' not in json.loads((tmp_path/'response.json').read_bytes())
     assert '目标 VSync 907 · 基线 VSync 906' in html and '帧 1' not in html
     assert 'data-codrax-frame="'+frame['comparison_id']+'"' in html and '查看帧分析' in html
     assert 'codrax-focus-frame' in html and 'unchanged original' in html
@@ -1002,11 +1049,18 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
     saved['basis']='paired_key_events'
     saved['baseline']=dict(saved['target'],source_id='bs')
     mock_exports(monkeypatch)
+    rendered={}
+    original=module._native_preanalysis_markdown
+    def render(rows,sources):
+        rendered[rows[0]['observation_id']]=rows
+        return original(rows,sources)
+    monkeypatch.setattr(module,'_native_preanalysis_markdown',render)
     def invoke(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**kwargs):
         calls.append(packet)
         material=Path(packet['preanalysis']['path']);text=material.read_text('utf8')
-        facts=[json.loads(line) for line in (material.parent/'selected-facts.jsonl').read_text('utf8').splitlines()]
+        assert not (material.parent/'selected-facts.jsonl').exists()
         assert packet['preanalysis']['sha256']==module.digest(packet['preanalysis']['path'])
+        facts=rendered[packet['frame']]
         assert all('agent_investigation' not in row for row in facts)
         assert facts[0]['conclusions']==owner.rows[packet['frame']]['conclusions']
         assert material.name=='preanalysis.md' and '布局高负载' in text

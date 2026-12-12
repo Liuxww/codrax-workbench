@@ -132,8 +132,8 @@ def _stage_source(run_root, root, batch_id, source, validate, cancelled):
             temporary_io.unlink()
 
 
-def remove_owned(run, target):
-    """Validate the complete subtree before unlinking; never traverse symlinks."""
+def remove_owned(run, target, *, keep_file=None):
+    """Validate the complete subtree before unlinking. Keep referenced files and their parents."""
     root = Path(run).resolve()
     target = Path(target).absolute()
     target_io=Path(_native_path(target))
@@ -142,8 +142,9 @@ def remove_owned(run, target):
     paths = _owned_files(Path(_native_path(root)), target_io)
     for path in sorted(paths, key=lambda item: len(item.parts), reverse=True):
         if path.is_dir():
+            if keep_file is not None and any(path.iterdir()):continue
             path.rmdir()
-        else:
+        elif keep_file is None or not keep_file(path):
             path.unlink()
 
 

@@ -48,6 +48,42 @@ def _evidence_pool(directory):
     finally:resources.close()
 
 
+def _pack_operation_gaps(overview):
+    """Dictionary encode repeated, flat gap reasons, preserving window order."""
+    if not isinstance(overview,dict):return overview
+    comparison=overview.get('operation_comparison') or {}
+    rows=comparison.get('rows') or ()
+    packed=None
+    for position,row in enumerate(rows):
+        evidence=row.get('operation_evidence') or {}
+        ledger=evidence.get('comparison_ledger') or {}
+        gaps=ledger.get('gaps') or {}
+        windows=gaps.get('targeted_resources')
+        if not windows:continue
+        codes={};patterns=[];references={}
+        for identity,reasons in windows.items():
+            key=tuple(reasons.items())
+            if key not in codes:
+                codes[key]=len(patterns)
+                patterns.append(reasons)
+            references[identity]=codes[key]
+        if len(patterns)==len(windows):continue
+        if packed is None:packed=list(rows)
+        stored=dict(gaps,targeted_resources=['operation-gaps/1',patterns,references])
+        packed[position]=dict(row,operation_evidence=dict(evidence,comparison_ledger=dict(ledger,gaps=stored)))
+    if packed is None:return overview
+    return dict(overview,operation_comparison=dict(comparison,rows=packed))
+
+
+def _pack_metadata(key,value):
+    if key=='overview':
+        return _pack_operation_gaps(value)
+    if key=='platform_reports' and value:
+        return {platform:dict(report,overview=_pack_operation_gaps(report['overview']))
+                if 'overview' in report else report for platform,report in value.items()}
+    return value
+
+
 def write_indexed(path,value):
     from .result_store import SCHEMA,STORAGE,POOL,INDEX,RESERVED,ENCODER
     if not isinstance(value,dict) or RESERVED.intersection(value):
@@ -98,7 +134,8 @@ def write_indexed(path,value):
                             emit(row,[key,position])
                             findings.append([row.get('observation_id'),start,stream.tell()-start])
                         stream.write(b']')
-                    else:emit(item,[key])
+                    else:
+                        emit(_pack_metadata(key,item),[key])
                     fields[key]=[field_start,stream.tell()-field_start]
                 stream.write(b',"_codrax_pool":[');pool_start=stream.tell()
                 for position,(blob,) in enumerate(payloads()):
@@ -147,7 +184,7 @@ def update_fields(path,updates, *, destination=None):
             dest.write(b'{');emit(STORAGE);dest.write(b':');emit(dict(schema=SCHEMA,paths=[]))
             for key in list(index['fields'])+[key for key in updates if key not in index['fields']]:
                 dest.write(b',');emit(key);dest.write(b':');start=dest.tell()
-                if key in updates:emit(updates[key])
+                if key in updates:emit(_pack_metadata(key,updates[key]))
                 else:copy(*index['fields'][key])
                 fields[key]=[start,dest.tell()-start]
             dest.write(b',"_codrax_pool":[');pool_start=dest.tell()

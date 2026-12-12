@@ -411,7 +411,8 @@ def test_operation_ledger_is_gated_to_investigating_summary(tmp_path, monkeypatc
     evidence = enriched['overview']['operation_comparison']['rows'][0]['operation_evidence']
     assert calls == [True]
     assert resource_calls == [flow['stages']] and '系统资源与运行背景' in evidence['details_html']
-    assert (tmp_path/evidence['resource_ledger']['path']).is_file()
+    assert evidence['resources'] and 'resource_ledger' not in evidence
+    assert not list(tmp_path.rglob('operation-resource-evidence.json'))
     assert evidence['status']=='available' and 'html' not in evidence
     assert '查看双侧对照' not in evidence['details_html']
     assert inputs[-1] == paths[operation['operation_id']][0]

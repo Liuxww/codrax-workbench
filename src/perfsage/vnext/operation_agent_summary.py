@@ -100,8 +100,9 @@ def _attach(result,selected,analyses,*,revise=False,keep_statistics=False):
         evidence=clean.get('operation_evidence')
         if revision:=analysis.pop('operation_evidence_revision',None):
             evidence=dict(evidence or {},**revision)
-            if 'comparison_ledger' in revision and 'targeted_resources_path' not in revision:
-                evidence.pop('targeted_resources_path',None)
+            if 'comparison_ledger' in revision:
+                for field in ('targeted_resources_path','comparison_ledger_path','frame_work_path'):
+                    if field not in revision:evidence.pop(field,None)
             if 'summary_html' in revision and (review:=evidence.get('application_name_inference')):
                 from .operation_behavior_report import append_application_review
                 evidence['summary_html']=append_application_review(evidence['summary_html'],review)
@@ -234,7 +235,7 @@ def _analysis(report,directory):
             generation_mode=report.get('generation_mode'),comparison_scope=report.get('comparison_scope'),
             frame_comparisons=report.get('frame_comparisons') or [],
             frame_comparison_diagnostics=report.get('frame_comparison_diagnostics') or [])
-    html=Path(report['html_path']).read_text(encoding='utf-8-sig')
+    html=report['progress_html'] if 'progress_html' in report else Path(report['html_path']).read_text(encoding='utf-8-sig')
     framewise=report.get('summary_architecture')=='langchain-framewise-codrax/1'
     if not framewise:
         from perfsage.startup_report_projection import without_request_html
@@ -327,6 +328,8 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             raise ValueError('operation saved report changed')
         analysis=saved['analysis']
         if report and 'issues' not in analysis:analysis=dict(analysis,**_analysis(report,directory))
+        if report and analysis.get('summary_architecture')==ARCHITECTURE and 'html' not in analysis:
+            analysis['html']=Path(report['html_path']).read_text(encoding='utf-8-sig')
         html=analysis.get('html') or ''
         # Publish older direct summaries with the current table style, keeping the saved receipt intact.
         if '<table><thead><tr><th>问题</th>' in html and ISSUE_IMPACT_TABLE_STYLE not in html:
@@ -390,7 +393,7 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             packet['summary_architecture']=ARCHITECTURE
             if on_progress is not None:
                 def observe(report):
-                    partial=dict(_analysis(report,Path(report['html_path']).parent),transport=report['transport'],
+                    partial=dict(_analysis(report,directory/'partial-report'),transport=report['transport'],
                         synthesis={},synthesis_status='partial',codrax_investigations=report['codrax_investigations'])
                     on_progress(partial)
                 investigations.report_observer=observe
@@ -446,7 +449,13 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             analysis=dict(saved_investigation,investigation_resume_error=error)
         LOG.warning('operation summary failed: %s',exc)
     with context.publication_guard():
-        check();atomic_json(marker,dict(identity=identity,report=report,analysis=analysis,error=error),ensure_ascii=False,allow_nan=False)
+        # Keep one structured investigation and reference the checked render.
+        saved_report=report
+        saved_analysis=analysis
+        if report and analysis.get('summary_architecture')==ARCHITECTURE:
+            saved_report={key:report[key] for key in ('html_path','html_sha256','markdown_path','markdown_sha256')}
+            saved_analysis={key:value for key,value in analysis.items() if key!='html'}
+        check();atomic_json(marker,dict(identity=identity,report=saved_report,analysis=saved_analysis,error=error),ensure_ascii=False,allow_nan=False)
         if (analysis.get('operation_planning') or {}).get('decisions'):
             (directory/'planning-progress.json').unlink(missing_ok=True)
     return analysis
@@ -617,19 +626,15 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
         measurements['reference_windows'].update(result.get('reference_windows', {}))
         for sid, scan in result.get('stage_scan',{}).items():
             stage_scan.setdefault(sid,{}).update(scan)
-    directory=plan.directory
-    work_path=directory/'operation-frame-work.json'
-    atomic_json(work_path,work,ensure_ascii=False,allow_nan=False)
-    saved=dict(frame_work_path=work_path.relative_to(run).as_posix(),frame_review_snapshot=review)
+    # The live comparison consumes the full work set. Only the evidence used
+    # by the report and by subsequent queries crosses the publication boundary.
+    saved=dict(frame_review_snapshot=review)
     targeted=None
     if measured:
         try:
             targeted=(operation_resources.compare_targeted(inputs,plan,work,measurements,check) if queried_targeted
                       else operation_resources.collect_targeted(inputs,plan,flow,work,check,background=resources,on_demand=True))
-            path=directory/'operation-targeted-resources.json'
-            atomic_json(path,operation_resources.targeted_resource_artifact(targeted),ensure_ascii=False,allow_nan=False)
-            saved.update(targeted_resources_path=path.relative_to(run).as_posix(),
-                         file_io_html=operation_resources.render_file_io(targeted),
+            saved.update(file_io_html=operation_resources.render_file_io(targeted),
                          runnable_html=operation_resources.render_runnable(targeted),
                          resource_assessments_html=operation_resources.render_resource_assessments(targeted))
         except native_unit.NativeUnitCancelled:
@@ -651,9 +656,7 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
     ledger['radar_before_frame']=radar
     if targeted:
         operation_ledger.attach_dependency_resources(ledger,targeted)
-    path=directory/'operation-comparison-ledger.json'
-    atomic_json(path,ledger,ensure_ascii=False,allow_nan=False)
-    return dict(saved,comparison_ledger=ledger,comparison_ledger_path=path.relative_to(run).as_posix())
+    return dict(saved,comparison_ledger=ledger)
 
 
 def _attach_statistics(context,result,operations,paths,check,*,investigate=False,allow_trace=True,source_inputs=None,
@@ -901,11 +904,8 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                 resources = operation_resources.collect(sources,unscoped_plan,scoped_flow,check,
                     include_frame_evidence=False,**(dict(stage_scan=stage_scan) if stage_scan else {}))
                 if resources is not None:
-                    resource_path = directory/'operation-resource-evidence.json'
                     check()
-                    atomic_json(resource_path,resources,ensure_ascii=False,allow_nan=False)
-                    evidence[identity].update(resources=resources, resource_ledger=dict(
-                        path=resource_path.relative_to(context.run).as_posix(),schema=resources.get('schema')))
+                    evidence[identity]['resources']=resources
                 return resources
             except native_unit.NativeUnitCancelled:
                 raise

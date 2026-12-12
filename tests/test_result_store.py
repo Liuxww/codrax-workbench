@@ -12,6 +12,34 @@ def fixture():
             'states':[[0,200,'running']]}) for i in range(5)])
 
 
+def test_operation_gap_codes_round_trip_all_windows_and_metadata_rewrites(tmp_path):
+    from perfsage.vnext.result_writer import update_fields
+    def windows(result):
+        return result['overview']['operation_comparison']['rows'][0]['operation_evidence']['comparison_ledger']['gaps']['targeted_resources']
+    reasons={str(i):dict(scheduler='unknown',file_io='unbound',capture_layer='host_guest_unverified') for i in range(500)}
+    reasons['3']={'display':'missing'}
+    data=fixture()
+    data['overview']=dict(operation_comparison=dict(rows=[
+        dict(operation_evidence=dict(comparison_ledger=dict(gaps=dict(targeted_resources=reasons))))]))
+    data['platform_reports']={'guest':dict(overview=deepcopy(data['overview']))}
+    original=deepcopy(data)
+    path=tmp_path/'analysis.json'
+    write_result(path,data)
+    assert data==original and path.read_bytes().count(b'host_guest_unverified')==2
+    assert read_result(path)==original
+    reader=ResultReader(path)
+    projection=reader.read_metadata()
+    assert windows(projection)==reasons and list(windows(projection))==list(reasons)
+    windows(projection)['0']['file_io']='changed'
+    assert windows(projection)['1']['file_io']=='unbound'
+    assert windows(reader.read(('overview',)))==reasons
+    update_fields(path,{'status':'completed'})
+    assert read_result(path)==dict(original,status='completed')
+    update_fields(path,{'overview':original['overview']})
+    assert windows(read_result(path))==reasons
+    assert path.read_bytes().count(b'host_guest_unverified')==2
+
+
 def test_plain_result_preserves_uint64_and_float_types(tmp_path):
     # Native source fingerprints can exceed the signed 64-bit range. They may
     # precede even unselected fields in legacy/non-indexed result JSON.

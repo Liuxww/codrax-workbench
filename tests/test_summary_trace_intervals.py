@@ -571,6 +571,64 @@ def stub_codrax(monkeypatch,*,missing=0,fail_export=False,answers=()):
     return exports,calls,commands
 
 
+def test_successful_interval_commits_before_cache_release_and_can_resume(tmp_path,monkeypatch):
+    from perfsage.vnext import agent_report
+    plan=owner(tmp_path,paired=False,count=1)
+    exports,calls,_=stub_codrax(monkeypatch)
+    invoke=agent_report.invoke_report
+    def with_scratch(endpoint,directory,*args,**kwargs):
+        for name in ('blob/session','logs','output'):
+            scratch=directory/'.codrax'/name
+            scratch.mkdir(parents=True)
+            (scratch/'detail.json').write_text('{}')
+        return invoke(endpoint,directory,*args,**kwargs)
+    monkeypatch.setattr(agent_report,'invoke_report',with_scratch)
+    first=plan.run(None,lambda:False)
+    [receipt]=(plan.directory/'intervals').glob('*/completed.json')
+    assert first[0]['status']=='succeeded' and receipt.is_file()
+    assert not list(receipt.parent.rglob('detail.json'))
+    assert 'frames' not in json.loads((plan.directory/'frame-progress.json').read_bytes())
+    calls.clear()
+    exports.clear()
+    resumed=owner(tmp_path,paired=False,count=1)
+    resumed.resume_investigation=True
+    resumed.restore_frame_reports({},cancelled=lambda:False)
+    results=resumed.run(None,lambda:False)
+    assert not calls and not exports
+    assert results[0]['answer_markdown']==first[0]['answer_markdown']
+
+
+def test_invocation_preserves_cited_exports_and_raw_selection_receipts(tmp_path):
+    scratch=tmp_path/'.codrax'
+    blob=scratch/'blob'/'session'
+    blob.mkdir(parents=True)
+    names=['query-html.json','query-md.json','query-root.json','trace-frame-selection-receipt.json']
+    for name in [*names,'unused.json']:(blob/name).write_text('original')
+    for document,name in zip(('report.html','report.md','root-causes.json'),names):
+        (tmp_path/document).write_text(str(blob/name),encoding='utf8')
+    module._release_invocation_cache(scratch)
+    assert not (blob/'unused.json').exists()
+    assert all((blob/name).read_text()=='original' for name in names)
+
+
+def test_failed_attempt_cache_stays_available_when_retry_succeeds(tmp_path,monkeypatch):
+    from perfsage.vnext import agent_report
+    plan=owner(tmp_path,paired=False,count=1)
+    stub_codrax(monkeypatch,missing=1)
+    invoke=agent_report.invoke_report
+    logs=[]
+    def with_log(endpoint,directory,*args,**kwargs):
+        log=directory/'.codrax'/'logs'/'tool.log'
+        log.parent.mkdir(parents=True)
+        log.write_text(directory.name)
+        logs.append(log)
+        return invoke(endpoint,directory,*args,**kwargs)
+    monkeypatch.setattr(agent_report,'invoke_report',with_log)
+    [result]=plan.run(None,lambda:False)
+    assert result['status']=='succeeded'
+    assert logs[0].read_text()=='attempt-1' and not logs[1].exists()
+
+
 def test_sys_window_with_an_undecodable_event_reaches_interval_agent(tmp_path,monkeypatch):
     from test_sys_native_facts import capture
     from perfsage.native_trace_text import export_window

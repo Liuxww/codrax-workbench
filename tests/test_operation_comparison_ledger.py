@@ -318,6 +318,7 @@ def test_revised_comparison_replaces_first_summary_without_exposing_transport_fi
     identity=stable_id('operation',('App','Case','Op'))
     row=dict(app_name='App',test_scene_name='Case',atom_scene_operation='Op',
              operation_evidence=dict(summary_html='first',resources={'stage':1},
+                                     frame_work_path='old-work.json',comparison_ledger_path='old-ledger.json',
                                      targeted_resources_path='old-targeted.json'))
     result=dict(overview=dict(operation_comparison=dict(rows=[row])))
     selected=[dict(operation_id=identity,rank=1)]

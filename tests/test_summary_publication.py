@@ -8,6 +8,25 @@ from perfsage.vnext.summary_publication import SummaryPublication
 from perfsage.vnext.tasks import task_progress
 
 
+def test_startup_names_share_one_serialization_on_filesystems_without_links(tmp_path,monkeypatch):
+    from contextlib import nullcontext
+    from perfsage.vnext import run_publication
+    writes=[]
+    save=run_publication.atomic_json
+    def record(path,*args,**kwargs):
+        writes.append(path.name)
+        save(path,*args,**kwargs)
+    def unsupported(*args):
+        raise OSError('hard links unavailable')
+    monkeypatch.setattr(run_publication,'atomic_json',record)
+    monkeypatch.setattr(run_publication.os,'link',unsupported)
+    monkeypatch.setattr(run_publication,'render_mode_report',lambda root,*args:(root/'report.html').write_text('ready'))
+    run_publication.publish_mode_result(tmp_path,dict(status='succeeded'),'startup',nullcontext,
+        lambda:False,result_names=('analysis.json','result.json'))
+    assert writes==['analysis.json']
+    assert (tmp_path/'analysis.json').read_bytes()==(tmp_path/'result.json').read_bytes()
+
+
 def _version_retry_fixture(tmp_path):
     from perfsage.vnext.contracts import stable_id
     from perfsage.vnext.importer import digest

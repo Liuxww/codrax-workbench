@@ -169,6 +169,26 @@ def write_result(path,value):
     from .result_writer import write_indexed
     return write_indexed(path,value)
 
+def _expand_operation_gaps(result):
+    for report in (result.get('platform_reports') or {}).values():
+        _expand_operation_gaps(report)
+    overview=result.get('overview')
+    if not isinstance(overview,dict):return result
+    for row in (overview.get('operation_comparison') or {}).get('rows') or ():
+        ledger=(row.get('operation_evidence') or {}).get('comparison_ledger') or {}
+        gaps=ledger.get('gaps') or {}
+        stored=gaps.get('targeted_resources')
+        if isinstance(stored,list) and stored[:1]==['operation-gaps/1']:
+            _,patterns,references=stored
+            windows={}
+            for identity,code in references.items():
+                if type(code) is not int or not 0<=code<len(patterns):
+                    raise ValueError('invalid operation gap reference')
+                windows[identity]=dict(patterns[code])
+            gaps['targeted_resources']=windows
+    return result
+
+
 class ResultReadBudgetExceeded(ValueError):
     """A bounded read stopped before opening the next saved record."""
 
@@ -456,7 +476,7 @@ class ResultReader:
                     else:raise ValueError('invalid result evidence reference')
                 target[location[-1]]=rows
             for key in RESERVED:result.pop(key,None)
-            return result
+            return _expand_operation_gaps(result)
         if self.index_start is not None and 'fields' in self._record_index():
             index=self._record_index();result={}
             with self._open() as stream:
@@ -465,7 +485,7 @@ class ResultReader:
                         result[key]=self._read_span(stream,index['fields'][key])
             paths=[path for path in index['paths'] if path and path[0] in result]
             if paths:self._hydrate(result,paths)
-            return result
+            return _expand_operation_gaps(result)
         result=self._skeleton(keys);metadata=result.pop(STORAGE,None)
         if metadata is not None:
             if metadata.get('schema')!=SCHEMA:raise ValueError('unsupported result evidence schema')

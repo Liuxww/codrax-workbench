@@ -342,9 +342,19 @@ def publish_mode_result(run, result, kind, guard, cancelled, *, result_names):
     """Preserve each established artifact order under the owning publication gate."""
     from .io_writers import disk_writer
     with disk_writer(run,run,cancelled),prepared_publication(run) as (staging,publish):
-        for name in result_names:
+        for index,name in enumerate(result_names):
             check_cancelled(cancelled)
-            atomic_json(staging/name,result,ensure_ascii=False,allow_nan=False)
+            if index:
+                # Startup registers two names for one immutable result. Each
+                # publication replaces both directory entries under the gate.
+                try:
+                    os.link(staging/result_names[0],staging/name)
+                except OSError:
+                    # Network shares may not support hard links.
+                    from shutil import copyfile
+                    copyfile(staging/result_names[0],staging/name)
+            else:
+                atomic_json(staging/name,result,ensure_ascii=False,allow_nan=False)
         with PhaseProgress('report_generation',heartbeat_seconds=None,stage_index=3,stage_total=3,run_id=run.name):
             render_mode_report(staging,result,kind)
         publish.prepare()

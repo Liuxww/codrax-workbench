@@ -15,7 +15,9 @@ def test_cleanup_alias_accepts_reviewed_bytes_and_rejects_unknown_code(monkeypat
     path=root/relative
     policy=json.loads(Path(tasks.__file__).with_name('resume_compatibility.json').read_text('utf8'))
     digest=tasks.digest
-    group=next(group for group in policy['sources'][relative] if digest(path) in group)
+    actual=digest(path)
+    reviewed=policy.get('canonical_sources',{}).get(relative,{}).get(actual,actual)
+    group=next(group for group in policy['sources'][relative] if reviewed in group)
     assert len(group)>=2
     accepted=set(tasks._engine_revisions())
     monkeypatch.setattr(tasks,'digest',lambda candidate:group[0] if candidate==path else digest(candidate))

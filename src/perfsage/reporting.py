@@ -138,6 +138,17 @@ def _project_codrax_reports(overview, has_baseline, pack_answer):
                 revision=dict(revision,overview=dict(published,text=operation_overview_wording(published['text'])),
                               items=[dict(item,text=summary_wording(item['text'])) for item in revision['items']])
                 evidence=dict(evidence,operation_summary=revision)
+            # Both raw collections are owned by analysis.json. The offline
+            # viewer uses the rendered sections and ranked findings.
+            if group=='operation_comparison' and evidence:
+                ledger=evidence.get('comparison_ledger') or {}
+                gaps=ledger.get('gaps') or {}
+                if 'resources' in evidence or 'targeted_resources' in gaps:
+                    evidence=dict(evidence)
+                    evidence.pop('resources',None)
+                    if 'targeted_resources' in gaps:
+                        visible={k:v for k,v in gaps.items() if k!='targeted_resources'}
+                        evidence['comparison_ledger']=dict(ledger,gaps=visible)
             if evidence is not original_evidence:
                 row=dict(row,operation_evidence=evidence)
             if analysis:=row.get('agent_analysis'):

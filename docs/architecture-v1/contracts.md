@@ -1,5 +1,27 @@
 # codrax 接口契约与验收 V1
 
+## 新分析产物与恢复（2026-12-12）
+
+鸿蒙、卓易通和安卓共用 Python 结果发布层。原生取证、帧身份、时间范围、宿主和客体归属、
+资源覆盖、缺口和调查预算保持不变。操作帧工作及逐窗口资源观测在内存中完成对照与渲染。
+operation_evidence 中的 resources、comparison_ledger、复核快照及各段 HTML 继续服务报告和追问。
+新任务不再单独写帧工作、全量定向资源、背景资源及对照台账四份 JSON。显式追问追加的台账独立保留。
+离线 HTML 在生成各展示段落后，不再重复嵌入 resources 和 comparison_ledger.gaps.targeted_resources。
+这两项的完整结构仍能从 analysis.json 读取，展示使用的明细、判定、汇总与追问证据保持不变。
+
+索引结果在 overview 及 platform_reports 各操作内，可将 gaps.targeted_resources 编码为
+`["operation-gaps/1", patterns, references]`。每个窗口 ID 映射到从零开始的原因表索引，
+ResultReader 对每个窗口恢复独立字典，兼容旧的完整字典。启动的 analysis.json 和 result.json
+在同一发布闸门内替换，文件系统允许时共享一个不可变文件，其他情况复制同一份字节。
+
+逐帧预览从内存交给发布端。最终操作 completed.json 保留结构化分析和 HTML、Markdown 的路径
+及校验值，恢复时从校验过的 HTML 还原正文。区间 completed.json 是逐帧恢复依据，
+frame-progress.json 只保存批次进度，仍可读取旧版
+frames。模型请求在发送时保留全部资源，磁盘请求副本省去已在操作证据中保存的资源。只有本次
+新建的成功调用在区间凭证提交后释放 CLI 日志、输出及临时 blob。保留选择回执以及原始 HTML、
+Markdown 和结构化调查结果按文件名引用的文件，同时保留这些文件的父目录。
+失败、取消、原有调用目录及历史任务不作批量清理。
+
 ## 版本对比的阶段报告与耗时（2026-12-12）
 
 鸿蒙、卓易通和安卓的版本对比共用 SummaryPublication.operation_progress。每个平台首次有可读
@@ -10920,7 +10942,7 @@ Ability 生命周期和应用侧输入。卓易通宿主与客体各按其采集
 资源指标。来源层未绑定的卓易通事实继续作为单侧观测。原生调度、频点与上限、壳温测点、
 已关联设备 I/O、中断、Binder 送达和已观测送显信号先作为运行背景。缺乏关键线程或
 生产路径证据时，指标不换算为丢帧贡献。送显信号仅作为雷达模式的参考。
-正式操作侧车 `operation-resource-evidence.json` 保存原始区间及来源引用。
+正式操作的 `operation_evidence.resources` 保存原始区间及来源引用。
 
 第五步的可比帧文件 I/O 只通过操作总结请求的 `file_storage` 取证。复用原生文件页事件、
 设备请求完成和调度唤醒，按单侧 dev/inode 保留页数、4 KiB 折算量及原始行。线程在同一文件
@@ -10932,7 +10954,7 @@ Ability 生命周期和应用侧输入。卓易通宿主与客体各按其采集
 安卓、鸿蒙及卓易通来源只提供单侧可核实的量或等待。块间隔和线程 I/O 等待各自计量。
 `operation_file_io_pairs` 在原生比较量增加及同量等待变长，时长增量以候选组最大值为对照，
 第六步按帧身份去重。只有文件 I/O 差异时发布涉及帧及额外等待，新增丢帧贡献还需独立判定证据。
-逐帧观测、对照与缺口保存在 `operation-targeted-resources.json`。普通预分析不发起该请求。
+逐帧观测在内存中用于对照，报告保留判定、明细和缺口。普通预分析不发起该请求。
 
 `runnable_detail` 仅由操作总结资源查询启用。帧内相交的单段 Runnable 达到 2 ms 时取竞争证据，
 短段只累计次数和时长。文本和 SYS 由该子查询保留原始 R+ 切换，按同一切换行确认接替线程及

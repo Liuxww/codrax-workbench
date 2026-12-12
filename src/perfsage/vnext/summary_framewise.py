@@ -254,6 +254,26 @@ def _matching_reference_markdown(plan,group):
     return '\n'.join(lines)+'\n'
 
 
+def _release_invocation_cache(scratch):
+    """Only a new, successful attempt owns its transient CLI material."""
+    from .case_working_set import remove_owned
+    import logging
+    try:
+        if not scratch.is_dir():return
+        # Original answers may cite query exports even when their structured
+        # conclusions don't. Check both renderings and the raw evidence.
+        documents=[path.read_bytes() for name in ('report.html','report.md','root-causes.json')
+                   if (path:=scratch.parent/name).is_file()]
+        def referenced(path):
+            if path.match('trace-frame-selection-*.json'):return True
+            filename=path.name.encode('utf8')
+            return any(filename in doc for doc in documents)
+        for name in ('logs','output','blob'):
+            remove_owned(scratch.parent,scratch/name,keep_file=referenced)
+    except (OSError,ValueError):
+        logging.getLogger(__name__).warning('stage=interval_cache_release path=%s',scratch,exc_info=True)
+
+
 def _saved_interval_output(attempt,clips,report=None,*,frame_scope=None,selection_targets=(),handoff=None,observation_id=None):
     from .summary_investigation_json import read_frame_selections, read_investigation
     if report is None:
@@ -792,6 +812,7 @@ class FramewisePlan:
                 return old
         operation_observation=None
         attempts=[]
+        scratch=None
         try:
             check()
             clips=[]
@@ -860,7 +881,7 @@ class FramewisePlan:
                 operation_observation=dict(sides=observations,comparable_stage=comparable_stage)
                 operation_observation_id=group['operation_observation_id']
                 self._operation_observation_queue.put((operation_observation_id,operation_observation))
-            selected=directory/'selected-facts.jsonl';preanalysis_rows=[]
+            preanalysis_rows=[]
             for item in ids:
                 value=dict(self.rows[item])
                 for field in ('agent_investigation','agent_candidates','baseline','comparison','matching_review','baseline_operation_alignment'):
@@ -870,7 +891,6 @@ class FramewisePlan:
                 if item in self.reviews and self.reviews[item]['decision']!='retain':
                     for field in ('difference_results','difference_investigation'):value.pop(field,None)
                 preanalysis_rows.append(value)
-            atomic_text(selected,''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in preanalysis_rows))
             readable=directory/'preanalysis.md'
             preanalysis_text=(_native_preanalysis_markdown(preanalysis_rows,self.sources)+
                 _matching_reference_markdown(self,group)+_startup_evidence_markdown(self.operation,attachment_source_ids))
@@ -948,6 +968,8 @@ class FramewisePlan:
             endpoints=self.endpoints
             for number in (1,2):
                 check();attempt=directory/('attempt-%d'%number);attempt.mkdir(exist_ok=True)
+                scratch=attempt/'.codrax'
+                if scratch.exists() or scratch.is_symlink():scratch=None
                 json_path=attempt/'root-causes.json';json_path.unlink(missing_ok=True)
                 command_timing={};failure=None
                 endpoint=None
@@ -1012,7 +1034,10 @@ class FramewisePlan:
             interval_wall_seconds=monotonic()-tick,request_mode=request_mode,
             prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256)
         if operation_observation:result.update(operation_observation=operation_observation,operation_observation_id=operation_observation_id)
-        atomic_json(marker,result,ensure_ascii=False);return result
+        atomic_json(marker,result,ensure_ascii=False)
+        if result['status']=='succeeded' and scratch is not None:
+            _release_invocation_cache(scratch)
+        return result
 
     def _submit_clip_batches(self,pool,groups,deadline,cancelled):
         def check():
@@ -1095,15 +1120,16 @@ class FramewisePlan:
         refresh_pending=False
         def publish(*,force=False):
             nonlocal next_refresh,refresh_pending
-            progress=dict(completed=len(results),total=len(targets),frames=[results[i] for i in targets if i in results],
+            progress=dict(completed=len(results),total=len(targets),
                 investigation_count=investigation_count,scope='aligned_trace_intervals')
             try:
-                atomic_json(self.directory/'frame-progress.json',progress,ensure_ascii=False)
+                # Interval receipts commit before their futures resolve.
+                if force:atomic_json(self.directory/'frame-progress.json',progress,ensure_ascii=False)
                 if self.frame_observer is not None:
                     refresh_pending=True
                     if force or monotonic()>=next_refresh:
                         next_refresh=monotonic()+5
-                        self.frame_observer(progress['frames'])
+                        self.frame_observer([results[i] for i in targets if i in results])
                         refresh_pending=False
             except native_unit.NativeUnitCancelled:raise
             except Exception:
@@ -1190,7 +1216,7 @@ class FramewisePlan:
             return bool(receipt.get('roots') or receipt.get('comparisons') or receipt.get('lock_work') or
                 receipt.get('workbench_frame'))
         candidates=[[published[i] for i in self.dispatch_targets if i in published]]
-        if progress.is_file():candidates.append(json.loads(progress.read_text('utf8'))['frames'])
+        if progress.is_file():candidates.append(json.loads(progress.read_text('utf8')).get('frames',()))
         for frame in (frame for batch in candidates for frame in batch):
             check_cancelled(cancelled)
             identity=frame['target_observation_id']
@@ -1281,9 +1307,8 @@ class FramewisePlan:
 
 def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_name,scans,plan):
     from .summary_agent import invoke_summary
-    from .summary_llm import render_saved_summary
     directory=Path(directory);deadline=float('inf') if timeout is None else monotonic()+timeout
-    atomic_json(directory/'request.json',packet,ensure_ascii=False)
+    atomic_json(directory/'request.json',{k:v for k,v in packet.items() if k!='operation_resources'},ensure_ascii=False)
     pre=directory/'preanalysis';pre.mkdir(parents=True,exist_ok=True)
     quick_packet=dict(packet,summary_architecture='langchain-codrax-cooperation/1')
     error=None;report=None;receipt={};refined_frame_review=None
@@ -1358,8 +1383,8 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
         def observe_frames(completed):
             by_id={frame['target_observation_id']:frame for frame in completed}
             frames=[by_id.get(i) or plan.record(i,'pending',error='调查尚未完成。') for i in plan.dispatch_targets]
-            partial=directory/'partial-report';partial.mkdir(exist_ok=True)
-            projected=assemble_framewise(partial,report or dict(answer={},display_answer={}),receipt,frames,plan,matching_complete,error,'','')
+            projected=assemble_framewise(directory,report or dict(answer={},display_answer={}),receipt,
+                                         frames,plan,matching_complete,error,'','',preview=True)
             plan.report_observer(projected)
         plan.frame_observer=observe_frames
     investigation_deadline=float('inf') if timeout is None else monotonic()+timeout
@@ -1391,18 +1416,9 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
         except Exception as exc:
             check_cancelled(cancelled)
             receipt['candidate_refinement_error']=dict(error_type=type(exc).__name__,error=str(exc))
-    if report is None:
-        summary=('候选帧核验和逐帧调查状态见下文。' if plan.candidate_review_enabled else
-                 '已跳过模型匹配复核，沿用内核匹配；逐帧调查状态见下文。' if not plan.matching_review_enabled else
-                 '操作级快速总结未完成；逐帧调查状态见下文。')
-        display=dict(presentation='compact/1',has_baseline=plan.operation.get('has_baseline',True),
-            summary=summary,highlights=[],issues=[],other_issues='',
-            limitations='未完成的匹配复核、调查或总结不构成原因结论。')
-        report=render_saved_summary(directory,display,{},operation=True)
-        report.update(answer={},display_answer=display)
-    # Preserve the quick summary, then append original responses in saved order.
-    html=Path(report['html_path']).read_text('utf8');markdown=Path(report['markdown_path']).read_text('utf8')
-    assembled=assemble_framewise(directory,report,receipt,frames,plan,matching_complete,error,html,markdown)
+    # The frame renderer owns both documents. A preliminary render here would
+    # be overwritten before publication and is never part of the response.
+    assembled=assemble_framewise(directory,report or {},receipt,frames,plan,matching_complete,error,'','')
     if refined_frame_review is not None:
         assembled['refined_frame_review']=refined_frame_review
     return assembled
@@ -2167,7 +2183,7 @@ def render_operation_statistics(plan,*,single_version_sections=False,include_htm
     return result
 
 
-def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,error,html,markdown,*,single_version_sections=False):
+def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,error,html,markdown,*,single_version_sections=False,preview=False):
     """Publish the saved-result projection, including its immutable progress snapshots."""
     directory=Path(directory)
     html,markdown,statistics,coverage,projected,generation_in_progress=_render_framewise(
@@ -2202,9 +2218,15 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
                 ''.join('<li>'+escape(line)+'</li>' for line in lines)+'</ul></details>') if lines else ''
         html=html.removesuffix('</body></html>')+'<p>'+escape(note)+'</p>'+detail+'</body></html>'
         markdown+='\n\n'+note+''.join('\n\n'+line for line in lines)
-    paths=dict(html_path=str(directory/'report.html'),markdown_path=str(directory/'report.md'))
-    atomic_text(paths['html_path'],html);atomic_text(paths['markdown_path'],markdown)
-    paths.update(html_sha256=digest(paths['html_path']),markdown_sha256=digest(paths['markdown_path']))
+    if preview:
+        # Match atomic_text followed by read_text, including embedded Windows
+        # reports whose original CRLF is translated on write as well as read.
+        if os.linesep=='\n':html=html.replace('\r\n','\n')
+        paths=dict(progress_html=html.replace('\r','\n'))
+    else:
+        paths=dict(html_path=str(directory/'report.html'),markdown_path=str(directory/'report.md'))
+        atomic_text(paths['html_path'],html);atomic_text(paths['markdown_path'],markdown)
+        paths.update(html_sha256=digest(paths['html_path']),markdown_sha256=digest(paths['markdown_path']))
     planned_finish=planning and planning['status']=='planner_finished'
     complete=matching_complete and all(f['status']=='succeeded' or
         (planned_finish and f['status']=='not_investigated') for f in frames)
@@ -2229,6 +2251,8 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
         generation_in_progress=generation_in_progress,
         synthesis_status='complete' if complete else 'partial',preanalysis_error=error)
     response.update(answer={},display_answer={})
-    atomic_json(directory/'response.json',response,ensure_ascii=False)
+    # Full frames are committed in the operation receipt.
+    if not preview:
+        atomic_json(directory/'response.json',{k:v for k,v in response.items() if k!='frame_comparisons'},ensure_ascii=False)
     return dict(report,**paths,**{k:v for k,v in response.items() if k not in ('answer','display_answer')},
         answer=response['answer'],display_answer=response['display_answer'])
