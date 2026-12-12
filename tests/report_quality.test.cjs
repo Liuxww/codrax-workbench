@@ -20,4 +20,39 @@ assert(html.includes('dev 8:0 ino 0xffffffffffffffff'));
 assert(html.includes('/data/config.db')&&html.includes('8.00 ms'));
 assert(html.includes('&lt;worker&gt;（TID 20）')&&!html.includes('<worker>'));
 assert.equal(JSON.stringify(io),before);
+const placement={cpu:5,next_info:{allowed_cpus:[0,1,2,3,4,5,6,7]},allowed_higher_capacity_cpus:[6,7],
+  occupied_cpus:[{cpu:6,thread_id:90,thread_name:'<render>'},{cpu:7,thread_id:91}]};
+const busy={root_cause:'高算力核被占用',root_cause_id:'cpu_higher_capacity_occupied',
+  evidence:'实测重叠 4.73 ms。',evidence_details:'原始记录 <raw>',
+  investigation_detail:{placements:[placement,placement,
+    {...placement,occupied_cpus:[placement.occupied_cpus[0],{cpu:7,thread_id:92,thread_name:'<render>'}]},
+    {...placement,cpu:4,next_info:{allowed_cpus:[0,1,2,4,6,7]}}],
+    placements_truncated:true,topology_basis:'trace_observed_frequency_estimate'}};
+const render=cause=>context.analysisResultList([cause],'单帧分析',[],false);
+const saved=JSON.stringify(busy),schedule=render(busy);
+assert.equal(JSON.stringify(busy),saved);
+assert.match(schedule,/实测重叠 4.73 ms。/);
+assert.match(schedule,/部分调度样例.*实际运行 CPU 4、5/);
+assert.match(schedule,/按本 Trace 观测频率估算/);
+assert.match(schedule,/全部已确认区间/);
+const table=schedule.match(/<tbody>(.*?)<\/tbody>/s)[1];
+const groups=table.match(/<tr>.*?<\/tr>/gs);
+assert.equal(groups.length,2);
+assert.match(groups[0],/CPU 5.*CPU 0–7.*CPU 6、7/s);
+assert.equal(groups[0].match(/TID 90/g).length,1);
+assert.match(groups[0],/CPU 6.*&lt;render&gt;.*TID 90.*CPU 7.*TID 91.*&lt;render&gt;.*TID 92/s);
+assert.match(groups[1],/CPU 4.*CPU 0–2、4、6、7/s);
+assert.doesNotMatch(groups[1],/TID 92/);
+assert.doesNotMatch(schedule,/<render>|<raw>/);
+assert.match(schedule,/<\/table>.*<summary>完整调查记录<\/summary>.*原始记录 &lt;raw&gt;/s);
+const idle={root_cause:'未迁大核',root_cause_id:'cpu_not_migrated_to_higher_capacity',
+  investigation_detail:{placements:[{...placement,occupied_cpus:undefined,idle_cpu:{cpu:7}}]}};
+const idleHtml=render(idle);
+assert.match(idleHtml,/实际运行 CPU 5.*CPU 7 空闲/);
+assert.match(idleHtml,/高算力候选.*空闲核.*CPU 6、7.*CPU 7/s);
+assert.doesNotMatch(idleHtml,/TID|CPU 6 空闲|部分调度样例|完整调查记录/);
+for(const old of [{...busy,investigation_detail:undefined},{...busy,root_cause_id:'other'}]){
+  assert.match(render(old),/<summary>完整调查记录<\/summary>/);
+  assert.doesNotMatch(render(old),/调度样例/);
+}
 console.log('Five-item cap, folded evidence, nested IO identities and escaping: passed');

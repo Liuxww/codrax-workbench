@@ -1282,6 +1282,56 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function analysisResultList(results, title, evidenceFacts, matched){
+    function investigationDetails(cause){
+      const original=cause.evidence_details?`<details class="analysis-result-evidence"><summary>完整调查记录</summary><p>${esc(cause.evidence_details)}</p></details>`:'';
+      const idle=cause.root_cause_id==='cpu_not_migrated_to_higher_capacity';
+      const detail=cause.investigation_detail;
+      if((!idle&&cause.root_cause_id!=='cpu_higher_capacity_occupied')||!detail?.placements?.length)return original;
+
+      function cpuList(values){
+        const ids=[...new Set(values)].sort((a,b)=>a-b),parts=[];
+        for(let i=0;i<ids.length;i++){
+          const first=ids[i];
+          while(ids[i+1]===ids[i]+1)i++;
+          parts.push(first===ids[i]?first:`${first}${ids[i]===first+1?'、':'–'}${ids[i]}`);
+        }
+        return 'CPU '+esc(parts.join('、'));
+      }
+
+      // Keep each switch-in context separate. Samples may be truncated, so never sum their durations.
+      const groups=new Map(),observed=new Set();
+      for(const sample of detail.placements){
+        const allowed=sample.next_info?.allowed_cpus,higher=sample.allowed_higher_capacity_cpus;
+        if(!allowed?.length||!higher?.length||sample.cpu==null||
+            (idle?sample.idle_cpu?.cpu==null:!sample.occupied_cpus?.length))return original;
+        const key=JSON.stringify([sample.cpu,allowed,higher]);
+        if(!groups.has(key))groups.set(key,{cpu:sample.cpu,allowed,higher,cores:new Map()});
+        const {cores}=groups.get(key);
+        for(const core of idle?[sample.idle_cpu]:sample.occupied_cpus){
+          observed.add(core.cpu);
+          if(!cores.has(core.cpu))cores.set(core.cpu,new Set());
+          if(!idle)cores.get(core.cpu).add(core.thread_name?`${core.thread_name}（TID ${core.thread_id}）`:`TID ${core.thread_id}`);
+        }
+      }
+      const rows=[...groups.values()];
+      const summary=[detail.placements_truncated?'部分调度样例':'调度样例',
+        '实际运行 '+cpuList(rows.map(row=>row.cpu)),cpuList(observed)+(idle?' 空闲':' 被占用')];
+      const body=rows.map(({cpu,allowed,higher,cores})=>{
+        const state=idle?cpuList(cores.keys()):[...cores].map(([id,names])=>
+          `<div><strong>CPU ${esc(id)}</strong> ${[...names].map(esc).join('、')}</div>`).join('');
+        return `<tr><th scope="row">CPU ${esc(cpu)}</th><td>${cpuList(allowed)}</td><td>${cpuList(higher)}</td><td>${state}</td></tr>`;
+      }).join('');
+      const notes=[
+        detail.topology_basis==='trace_observed_frequency_estimate'?'核算力排序按本 Trace 观测频率估算。':'',
+        detail.placements_truncated?'实测重叠时长按全部已确认区间计算。':'',
+        esc(detail.causal_limit||'')
+      ].join('');
+      return `<details class="analysis-result-evidence placement-samples"><summary>${summary.join(' · ')}</summary>
+        <div class="frame-scheduler-table-wrap"><table class="frame-scheduler-table">
+          <thead><tr><th scope="col">实际运行</th><th scope="col">next_info 允许</th><th scope="col">高算力候选</th><th scope="col">${idle?'空闲核':'各核出现过的占用线程'}</th></tr></thead>
+          <tbody>${body}</tbody></table></div>
+        ${notes?`<div class="muted">${notes}</div>`:''}${original}</details>`;
+    }
     function frequencyCapEvidence(cause){
       if(cause.root_cause_id!=='resource_frequency_cap')return '';
       const detail=cause.investigation_detail||{},groups=new Map();
@@ -1318,7 +1368,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
             <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(causeTitle(r.root_cause||"待确认"))}</div>
               ${frequencyCapEvidence(r)}
               ${r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
-              ${r.evidence_details?`<details class="analysis-result-evidence"><summary>完整调查记录</summary><p>${esc(r.evidence_details)}</p></details>`:""}
+              ${investigationDetails(r)}
             ${workerEvidence(r)}
             ${mergedConclusionDetails(r)}
             ${sourceCodeGuidance(r)}
