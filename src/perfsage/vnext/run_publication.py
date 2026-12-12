@@ -13,6 +13,9 @@ from perfsage.report_recovery import atomic_json
 from contextlib import contextmanager,nullcontext
 from tempfile import TemporaryDirectory
 import os
+import logging
+
+LOG=logging.getLogger(__name__)
 
 
 @contextmanager
@@ -56,6 +59,9 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
     stopped=lambda:cancelled() or cancellation_requested(run)
     with disk_writer(run,run,stopped),prepared_publication(run) as (staging,publish):
         check_cancelled(stopped)
+        writing=perf_counter()
+        read_s=scan_s=0.
+        count=0
         frame_scan=None
         if finding_reader is None:write_json(staging/'analysis.json',result)
         else:
@@ -64,15 +70,30 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
                 from .frame_card_report import FrameReportScan
                 frame_scan=FrameReportScan(result)
             def checked_findings():
+                nonlocal read_s,scan_s,count
+                before=perf_counter()
                 for position,row in enumerate(finding_reader()):
+                    fetched=perf_counter()
+                    read_s+=fetched-before
                     check_cancelled(stopped)
                     if frame_scan is not None:frame_scan.add(position,row)
+                    scan_s+=perf_counter()-fetched
+                    count+=1
                     yield row
+                    before=perf_counter()
             write_result(staging/'analysis.json',dict(result,findings=checked_findings()))
         check_cancelled(stopped)
+        elapsed=perf_counter()-writing
+        saved=(staging/'analysis.json').stat()
+        LOG.warning('stage=analysis_persistence run_id=%s terminal=%s findings=%d bytes=%d device=%s '
+                    'read_s=%.6f scan_check_s=%.6f encode_write_s=%.6f total_s=%.6f',
+                    run.name,terminal,count,saved.st_size,saved.st_dev,
+                    read_s,scan_s,elapsed-read_s-scan_s,elapsed)
         started=perf_counter()
         with PhaseProgress('report_generation',heartbeat_seconds=None,run_id=run.name):
             report=render_trace_report(run,result,output=staging,frame_scan=frame_scan)
+        LOG.warning('stage=analysis_render run_id=%s terminal=%s elapsed_s=%.6f',
+                    run.name,terminal,perf_counter()-started)
         publish.prepare()
         with context.publication_guard():
             check_cancelled(stopped)
@@ -161,7 +182,10 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
             del scoped['platform_reports']
             def refresh(current,**progress):
                 reports[key]={**meta,'overview':current['overview']}
-                return publication.refresh(dict(result,platform_reports=dict(reports)),finished=index)
+                snapshot=dict(result,platform_reports=dict(reports))
+                if not ordinary and not single:
+                    return publication.operation_progress(snapshot,platform=key,platform_index=index,**progress)
+                return publication.refresh(snapshot,finished=index)
             ordinary=ordinary_trace(context.manifest,scoped)
             single=single_version(context.manifest,scoped)
             scoped=add_summaries(selected_context,scoped,cancelled=cancelled,statistics_only=ordinary,
@@ -178,6 +202,7 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
                     if single and (scoped['overview'].get('agent_version_summary') or {}).get('html'):
                         scoped=refresh_investigation_summaries(selected_context,scoped,lambda:check_cancelled(cancelled))
             reports[key]={**meta,'overview':scoped['overview']}
+            publication.state.pop('platform_progress',None)
         result=persist_analysis(context,ValidatedAnalysis(result=dict(result,platform_reports=reports),groups=[]),
             finding_reader=lambda:iter(rows),cancelled=cancelled)
         publication.state.update(finished=len(reports),report_available=True)
@@ -205,7 +230,7 @@ def resume_frame_investigation(context,result,rows,*,cancelled):
     if not aligned:publication.state['unit']='frames'
     with publication:
         if aligned:
-            result=add_summaries(context,result,cancelled=cancelled,on_progress=publication.refresh,resume_investigation=True)
+            result=add_summaries(context,result,cancelled=cancelled,on_progress=publication.operation_progress,resume_investigation=True)
         else:
             result=_investigate_published_frames(context,result,groups,publication,cancelled)
         result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
@@ -274,7 +299,7 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                     with SummaryPublication(context,result,rows,cancelled,total=total) as summaries:
                         if not framewise:
                             summaries.refresh(result,finished=0)
-                        result=add_summaries(context,result,cancelled=cancelled,on_progress=summaries.refresh)
+                        result=add_summaries(context,result,cancelled=cancelled,on_progress=summaries.operation_progress)
                         result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
                         summaries.published()
                         return result

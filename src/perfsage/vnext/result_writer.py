@@ -1,7 +1,9 @@
 """Stream findings through a private memory-first SQLite evidence pool."""
 import json
 import hashlib
+import logging
 import os
+from time import perf_counter
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -73,8 +75,18 @@ def write_indexed(path,value):
                         tags.append([1,intern(blob,digest)])
                     target[location[-1]]=tags;paths.append(prefix+list(location))
                 return root
+            evidence_s=write_s=0.
             with temporary.open('wb',buffering=65536) as stream:
-                def emit(item):stream.writelines(utf8_chunks(item,ENCODER))
+                def emit(item,prefix=None):
+                    nonlocal write_s,evidence_s
+                    if prefix is not None:
+                        before=perf_counter()
+                        item=encoded(item,prefix)
+                        evidence_s+=perf_counter()-before
+                    for chunk in utf8_chunks(item,ENCODER):
+                        before=perf_counter()
+                        stream.write(chunk)
+                        write_s+=perf_counter()-before
                 stream.write(b'{');emit(STORAGE);stream.write(b':');emit(dict(schema=SCHEMA,paths=[]))
                 for key,item in value.items():
                     stream.write(b',');emit(key);stream.write(b':');field_start=stream.tell()
@@ -82,19 +94,31 @@ def write_indexed(path,value):
                         stream.write(b'[')
                         for position,row in enumerate(item):
                             if position:stream.write(b',')
-                            start=stream.tell();emit(encoded(row,[key,position]))
+                            start=stream.tell()
+                            emit(row,[key,position])
                             findings.append([row.get('observation_id'),start,stream.tell()-start])
                         stream.write(b']')
-                    else:emit(encoded(item,[key]))
+                    else:emit(item,[key])
                     fields[key]=[field_start,stream.tell()-field_start]
                 stream.write(b',"_codrax_pool":[');pool_start=stream.tell()
                 for position,(blob,) in enumerate(payloads()):
                     if position:stream.write(b',')
-                    start=stream.tell();stream.write(blob);offsets.append([start,len(blob)])
+                    start=stream.tell()
+                    before=perf_counter()
+                    stream.write(blob)
+                    write_s+=perf_counter()-before
+                    offsets.append([start,len(blob)])
                 stream.write(b'],"_codrax_index":');index_start=stream.tell()
                 emit(dict(schema=SCHEMA,pool_start=pool_start,records=offsets,fields=fields,findings=findings,paths=paths))
                 stream.write((',"_codrax_index_start":"%020d"}\n'%index_start).encode('ascii'))
+                before=perf_counter()
+                stream.flush()
+                write_s+=perf_counter()-before
         os.replace(str(temporary),str(path))
+        if path.parent.name.startswith('.publication-'):
+            logging.getLogger(__name__).warning(
+                'stage=result_encoding run_id=%s evidence_pack_s=%.6f payload_write_s=%.6f pool_records=%d',
+                path.parent.parent.name,evidence_s,write_s,len(offsets))
     finally:
         if temporary.exists():temporary.unlink()
 

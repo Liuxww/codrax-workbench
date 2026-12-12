@@ -345,6 +345,23 @@ class SummaryPublication:
         # Frame completions can arrive from different operation workers.
         with self.lock:return self._refresh(result,finished=finished,total=total)
 
+    def operation_progress(self,result,*,finished,total=None,platform=None,platform_index=None):
+        """Publish the first readable comparison per platform. Operation and
+        frame checkpoints own recovery until the final consolidated report."""
+        with self.lock:
+            check_cancelled(self.cancelled)
+            first=not self.state['report_available']
+            if platform is not None:
+                first=first or self.state.get('platform_progress',{}).get('platform')!=platform
+                self.state['platform_progress']=dict(platform=platform,finished=finished,total=total)
+                finished,total=platform_index,None
+            if first or 'refresh_error' in self.state:
+                return self._refresh(result,finished=finished,total=total)
+            self.state['finished']=finished
+            if total is not None:self.state['total']=total
+            self._notify()
+            return True
+
     def _refresh(self,result,*,finished,total=None):
         check_cancelled(self.cancelled)
         self.state.update(finished=finished,**({'total':total} if total is not None else {}))

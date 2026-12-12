@@ -2,11 +2,16 @@ import importlib.util
 from pathlib import Path
 
 
-def test_overlapping_work_is_not_reported_as_wall_time():
+def timing_module():
     path = Path(__file__).resolve().parents[1] / 'scripts/summarize_comparison_timing.py'
     spec = importlib.util.spec_from_file_location('comparison_timing', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def test_overlapping_work_is_not_reported_as_wall_time():
+    module = timing_module()
     result = module.summarize([
         '[native_phase] unit="a" phase=plan_comparisons status=completed elapsed_ms=2000\n',
         '[native_phase] unit="b" phase=plan_comparisons status=failed elapsed_ms=3000\n',
@@ -23,3 +28,36 @@ def test_overlapping_work_is_not_reported_as_wall_time():
     assert result['admission_wait_seconds'] == {'memory_headroom': 1.5}
     assert result['native_phase_logs_present']
     assert not module.summarize([])['native_phase_logs_present']
+
+
+def test_publication_and_summary_timings_are_separate_and_legacy_hits_have_no_assumed_latency():
+    result=timing_module().summarize([
+        'stage=analysis_persistence terminal=False bytes=100 device=12 findings=2 read_s=1 encode_write_s=3 total_s=4',
+        'stage=analysis_persistence terminal=True bytes=120 findings=2 total_s=5',
+        'stage=result_encoding evidence_pack_s=1 payload_write_s=0.5 pool_records=10',
+        'stage=analysis_render terminal=True elapsed_s=1',
+        'stage=artifact_publication terminal=True copy_s=2 index_s=3 total_s=6',
+        'stage=result_writer device=12 unit=None wait_s=1 write_s=7',
+        'stage=result_writer device=12 unit=a wait_s=2 write_s=4',
+        '[native_summary_shared_store_build] source=A wall_ms=2000 thread_cpu_ms=900',
+        '[native_summary_shared_store_build] source=A wall_ms=1000 thread_cpu_ms=-1',
+        '[native_summary_preanalysis_facts] source=B wall_ms=250',
+        '[native_summary_fact_cache] status=resident source=A bytes=34 total_bytes=48',
+        '[native_summary_fact_cache] status=saved source=A bytes=21 wall_ms=500',
+        '[native_summary_fact_cache] status=hit source=A',
+        '[native_summary_fact_cache] status=hit source=A storage=disk wall_ms=20',
+        'stage=summary_native_query source=A permit_wait_s=0.2 execute_s=3.6'])
+    assert result['publication']['analysis_persistence.intermediate']['bytes']==100
+    assert result['publication']['analysis_persistence.terminal']['total_s']==5
+    assert result['publication']['artifact_publication.terminal']['index_s']==3
+    assert result['publication']['analysis_persistence.intermediate']['bytes_by_device']=={'12':100}
+    assert result['writers_by_device']['12.unscoped']['write_s']==7
+    assert result['writers_by_device']['12.unit']['wait_s']==2
+    assert result['shared_store_sources']==dict(distinct=1,repeated=1,additional_builds=1)
+    summary=result['summary']
+    assert summary['shared_store_build']==dict(calls=2,work_seconds=3,thread_cpu_seconds=.9)
+    assert summary['cache_hit_unspecified']==dict(calls=1)
+    assert summary['cache_hit_disk']['work_seconds']==.02
+    assert summary['cache_resident']['peak_resident_bytes']==48
+    assert summary['cache_saved']['bytes']==21
+    assert summary['summary_native_query']['permit_wait_s']==.2

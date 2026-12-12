@@ -32,6 +32,20 @@ def test_saved_native_boundaries_are_visible_without_mutating_answers():
     assert collector.project(result)==result
 
 
+def test_legacy_baseline_reference_without_vsync_keeps_saved_evidence():
+    overview,row=fixture()
+    answer=overview['operation_comparison']['rows'][0]['agent_analysis']['frame_comparisons'][0]
+    ref=dict(source_id='b',side='baseline',thread_id=17,start_ns=100,end_ns=200)
+    answer['baseline_frames']=[ref]
+    before=deepcopy(overview)
+    collector=PreanalysisDetails(overview)
+    collector.add(row)
+    collector.add(dict(ref,frame_card=row['frame_card']))
+    html=collector.project(overview)['operation_comparison']['rows'][0]['agent_analysis']['html']
+    assert '目标 VSync 802' in html and '基线 VSync 未提供 · TID 17' in html
+    assert overview==before
+
+
 def test_wrong_source_or_window_cannot_supply_another_frames_evidence():
     overview,row=fixture()
     for wrong in (dict(row,source_id='other'),dict(row,end_ns=21),dict(row,side='baseline'),dict(row,thread_id=10)):

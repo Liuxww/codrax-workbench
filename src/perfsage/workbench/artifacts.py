@@ -1,5 +1,6 @@
 """Publish confirmed artifacts and serve a sandboxed report projection."""
 import hashlib
+import logging
 import json
 import re
 import sqlite3
@@ -17,6 +18,7 @@ from .storage import identity, encode
 from .result_artifact_names import RESULT_NAMES,INTERNAL_NAMES,FRAME_EXPLANATIONS
 from .report_snapshots import create_revision,pin,read_guard
 
+LOG=logging.getLogger(__name__)
 ONLINE_REPORT_KEY='online-report-projection:'
 TRACE_LINK_ENCODING='obs-query-v2:'
 ONLINE_REPORT_HEADERS={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'}
@@ -142,6 +144,10 @@ def uses_summary_publication(request):
 
 def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_progress,cleanup,progressive=False):
     from .worker import authorized
+    started=time.monotonic()
+    copy_s=hash_s=index_s=projection_s=0.
+    copied_bytes=0
+    copy_device=None
     if engine_status.get('status') not in ('completed','partial','failed') or engine_status.get('cancel_requested'):return
     with store.db() as db:
         job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
@@ -172,7 +178,14 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         for name,path in engine_status.get('artifacts',{}).items():
             if name=='report.html' or (progressive and name in ('analysis.json','result.json')):
                 source=_controlled(store,job['project_id'],path)
-                destination=revision/source.name;shutil.copy2(source,destination);paths[name]=str(destination)
+                destination=revision/source.name
+                before=time.monotonic()
+                shutil.copy2(source,destination)
+                copy_s+=time.monotonic()-before
+                copied=destination.stat()
+                copied_bytes+=copied.st_size
+                copy_device=copied.st_dev
+                paths[name]=str(destination)
             else:paths[name]=path
         engine_status=dict(engine_status,artifacts=paths)
     prepared=[]
@@ -197,13 +210,17 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                 cleanup.callback(content.unlink,missing_ok=True)
                 kind=request.get('kind','trace')
                 gap_status=_online_gap_status(store,job_id) if kind=='trace' else None
+                before=time.monotonic()
                 with os.fdopen(fd,'w',encoding='utf-8',newline='') as stream:
                     for chunk in _report_chunks(candidate,source,kind,projection,gap_status):stream.write(chunk)
                     stream.flush();os.fsync(stream.fileno())
+                projection_s+=time.monotonic()-before
                 replacements[name]=(content,candidate)
                 if name=='report.html':online_identity=_online_projection_identity(request,link_inputs,gap_status)
         stamp=file_stamp(content)
+        before=time.monotonic()
         digest=_digest(content)
+        hash_s+=time.monotonic()-before
         if file_stamp(content)!=stamp:raise WorkbenchError('artifact_changed',409)
         stamps[name]=stamp
         prepared.append((name,str(candidate),'text/html' if name.endswith('.html') else 'application/json',digest))
@@ -232,6 +249,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                 if (not active or active['cancel_requested'] or not authorized(db,active)
                         or active['attempt']!=attempt or active['status']!='running'):
                     raise WorkbenchError('publication_cancelled',409)
+        before=time.monotonic()
         try:
             _,index_digest,index_identities=build_query_index(
                 {name:item[0] for name,item in source_rows.items()},
@@ -239,6 +257,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         except WorkbenchError as error:
             if error.code=='publication_cancelled':return
             raise
+        index_s=time.monotonic()-before
         prepared.append((INDEX_NAME,str(index_path),'application/vnd.sqlite3',index_digest))
     entries=[entry for entry in entries if entry.get('kind')=='trace']
     scopes_by_path={}
@@ -311,6 +330,10 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             from .evolution_collection import enqueue_publication
             enqueue_publication(db,current,prepared)
     if progressive or reused_report:sealed[0]=True
+    LOG.warning('stage=artifact_publication job_id=%s run_id=%s terminal=%s copy_s=%.6f bytes=%d device=%s '
+                'projection_s=%.6f hash_s=%.6f index_s=%.6f total_s=%.6f',
+                job_id,engine_status['run_id'],outcome_status is not None,copy_s,copied_bytes,copy_device,projection_s,
+                hash_s,index_s,time.monotonic()-started)
     return True
 
 

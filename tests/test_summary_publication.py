@@ -242,6 +242,76 @@ def test_version_retry_cancel_or_final_failure_keeps_saved_conclusions(tmp_path,
     assert not marker.get('terminal_published') and not marker.get('summary_complete')
 
 
+@pytest.mark.parametrize('platforms',[('android',),('harmony','guest')])
+def test_comparison_publishes_once_per_platform_then_final(tmp_path,monkeypatch,platforms,caplog):
+    from perfsage.vnext import operation_agent_summary,run_publication,report_publication
+    from perfsage.vnext.run_pipeline import AnalysisContext
+    from perfsage.vnext.result_store import read_result
+    run,saved=_saved_summary_fixture(tmp_path)
+    manifest=json.loads((run/'import.json').read_text('utf8'))
+    events=[];renders=[];stages=[]
+    context=AnalysisContext(run,manifest,manifest['config'],1,'native','frozen',
+        SimpleNamespace(stage=lambda *args,**kw:stages.append(args[1])),0,summary_observer=events.append)
+    class Rows(list):
+        def close(self):pass
+    data=dict(saved,findings=Rows(saved['findings']))
+    if len(platforms)>1:
+        data['platform_reports']={key:dict(overview=saved['overview']) for key in platforms}
+    def render(run,result,*,output,frame_scan):
+        renders.append(read_result(output/'analysis.json'))
+        path=output/'report.html'
+        path.write_text('revision '+str(len(renders)),encoding='utf8')
+        return path
+    def summarize(selected,result,*,on_progress,**kwargs):
+        total=12//len(platforms)
+        for i in [0,0,*range(1,total+1)]:
+            updated=dict(result,overview=dict(result['overview'],done=i))
+            on_progress(updated,finished=i,total=total)
+            assert events[-1]['revision']==len(renders)
+            if selected.report_platform:
+                assert task_progress(tmp_path,'run')['platform_progress']==dict(
+                    platform=selected.report_platform,finished=i,total=total)
+            else:assert events[-1]['finished']==i
+        return dict(updated,overview=dict(updated['overview'],final=True))
+    monkeypatch.setattr(operation_agent_summary,'add_summaries',summarize)
+    monkeypatch.setattr(report_publication,'render_trace_report',render)
+    run_publication.publish_trace(context,data,[])
+    assert len(renders)==len(platforms)+1
+    assert stages.count('complete')==1 and events[-1]['terminal_published']
+    assert all(row['findings']==saved['findings'] for row in renders)
+    assert 'platform_progress' not in events[-1]
+    final=read_result(run/'analysis.json')
+    assert final==renders[-1]
+    scoped=final.get('platform_reports') or {'android':final}
+    assert all(row['overview']['final'] and row['overview']['done']==12//len(platforms) for row in scoped.values())
+    if len(platforms)>1:
+        assert renders[1]['platform_reports']['harmony']['overview']['final']
+        assert renders[1]['platform_reports']['guest']['overview']['done']==0
+    for stage in ('analysis_persistence','result_encoding','analysis_render'):
+        assert caplog.text.count('stage='+stage+' ')==len(renders)
+
+
+def test_operation_progress_retries_missing_first_report_and_checks_cancellation(tmp_path,monkeypatch):
+    from perfsage.vnext import run_publication
+    attempts=[];stop=False
+    def persist(*args,**kwargs):
+        attempts.append(kwargs['terminal'])
+        if len(attempts)==1:raise OSError('unavailable')
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+    context=SimpleNamespace(run=tmp_path,manifest=dict(run_id='run'))
+    with SummaryPublication(context,{},[],lambda:stop,total=4) as publication:
+        assert not publication.operation_progress({},finished=0)
+        assert publication.operation_progress({},finished=1)
+        assert publication.operation_progress({},finished=2)
+        stop=True
+        with pytest.raises(native_unit.NativeUnitCancelled):
+            publication.operation_progress({},finished=3)
+        stop=False
+    assert attempts==[False,False]
+    assert publication.state['revision']==1 and publication.state['finished']==2
+    assert not publication.state.get('terminal_published')
+
+
 def test_intermediate_refresh_failure_keeps_analysis_and_previous_report(tmp_path,monkeypatch):
     events=[];calls=[];run=tmp_path/'run';run.mkdir()
     context=SimpleNamespace(run=run,manifest=dict(run_id='run'),summary_observer=events.append)

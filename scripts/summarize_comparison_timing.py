@@ -4,19 +4,71 @@ Durations from concurrent units are accumulated work, not end-to-end wall time.
 Run with the service's combined stdout/stderr log to include native phases.
 """
 import argparse
+from collections import Counter
 import json
 import re
 
 
 FIELDS = re.compile(r'\b([a-z_]+)=([^\s]+)')
+SUMMARY_LOAD = re.compile(r'\[native_summary_(shared_store_build|preanalysis_facts|behavior_catalogue|profile_catalogue|profile_windows)\]')
 
 
 def summarize(lines):
     phases = {}
     windows = []
     waits = {}
+    builds = Counter()
+    summary = {}
+    publication = {}
+    writers = {}
     for line in lines:
         values = dict(FIELDS.findall(line))
+        stage = values.get('stage')
+        load = SUMMARY_LOAD.search(line)
+        if load and 'wall_ms' in values:
+            kind = load[1]
+            if kind == 'shared_store_build' and 'source' in values:
+                builds[values['source']] += 1
+            row = summary.setdefault(kind, dict(calls=0, work_seconds=0.))
+            row['calls'] += 1
+            row['work_seconds'] += float(values['wall_ms']) / 1000
+            if float(values.get('thread_cpu_ms', -1)) >= 0:
+                row['thread_cpu_seconds'] = row.get('thread_cpu_seconds', 0.) + float(values['thread_cpu_ms']) / 1000
+        elif '[native_summary_fact_cache]' in line and 'status' in values:
+            kind = 'cache_' + values['status']
+            if kind == 'cache_hit':
+                kind += '_' + values.get('storage', 'unspecified')
+            row = summary.setdefault(kind, dict(calls=0))
+            row['calls'] += 1
+            if kind == 'cache_resident' and 'total_bytes' in values:
+                row['peak_resident_bytes'] = max(row.get('peak_resident_bytes', 0), int(values['total_bytes']))
+            elif 'bytes' in values:
+                row['bytes'] = row.get('bytes', 0) + int(values['bytes'])
+            if 'wall_ms' in values:
+                row['work_seconds'] = row.get('work_seconds', 0.) + float(values['wall_ms']) / 1000
+        elif stage in ('analysis_persistence','result_encoding','analysis_render','artifact_publication',
+                       'summary_native_query','summary_source_lock','result_writer'):
+            if stage == 'result_writer':
+                role = 'unscoped' if values.get('unit') == 'None' else 'unit'
+                key = values['device'] + '.' + role
+                row = writers.setdefault(key, dict(calls=0))
+            elif stage.startswith('summary_'):
+                row = summary.setdefault(stage, dict(calls=0))
+            else:
+                key = stage
+                if 'terminal' in values:
+                    key += '.terminal' if values['terminal'] == 'True' else '.intermediate'
+                row = publication.setdefault(key, dict(calls=0))
+                if 'bytes' in values and values.get('device') not in (None, 'None'):
+                    device = values['device']
+                    sizes = row.setdefault('bytes_by_device', {})
+                    sizes[device] = sizes.get(device, 0) + int(values['bytes'])
+            row['calls'] += 1
+            for field, value in values.items():
+                if field.endswith('_s'):
+                    row[field] = row.get(field, 0.) + float(value)
+                elif field in ('bytes','findings','pool_records'):
+                    row[field] = row.get(field, 0) + int(value)
         group = None
         if '[native_phase]' in line and values.get('status') in ('completed', 'failed'):
             group = 'native'
@@ -43,6 +95,11 @@ def summarize(lines):
                 row['source_visits'] = row.get('source_visits', 0) + int(values['sources'])
     return dict(schema='comparison-timing-summary/1',
                 duration_semantics='summed_work_overlapping_units_not_wall_time; native phases nested in unit.native_execute',
+                publication=publication, writers_by_device=writers, summary=summary,
+                shared_store_sources=dict(distinct=len(builds), repeated=sum(n>1 for n in builds.values()),
+                                          additional_builds=sum(builds.values())-len(builds)),
+                timing_notes='result_encoding is part of analysis_persistence; writer holds include rendering; '
+                             'native queries include loads and cache IO; repeated source IDs alone do not prove redundant builds',
                 execution_windows_seconds=windows,
                 admission_wait_seconds=waits,
                 phases=dict(sorted(phases.items(), key=lambda item: -item[1]['work_seconds'])),

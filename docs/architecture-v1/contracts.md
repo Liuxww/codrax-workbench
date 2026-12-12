@@ -1,5 +1,26 @@
 # codrax 接口契约与验收 V1
 
+## 版本对比的阶段报告与耗时（2026-12-12）
+
+鸿蒙、卓易通和安卓的版本对比共用 SummaryPublication.operation_progress。每个平台首次有可读
+总结时提交一份完整阶段报告，后续操作或帧回调只更新 summary-progress.json 与任务进度。
+多平台的 finished / total 仍按平台计数，platform_progress 携带当前平台 platform、操作
+finished / total。只有完整阶段报告成功才增加 revision，workbench 据此复制、校验并构建查询索引。
+首次刷新失败时保留上一份可下载报告，下次有结果再尝试。普通 Trace 逐帧刷新、单版本帧调查、
+显式版本重试继续使用原 refresh 入口。重试、取消、所有权及原有调查凭证的约束不变。
+
+操作结果和区间结果沿用各自的 completed.json，帧进度沿用 frame-progress.json。旧报告的基线
+引用没有 VSync 时保留原有时间边界与证据，按未提供展示。最终合并
+全部结果后提交一次完整 analysis.json 与 HTML，只有终态成功才写 terminal_published。
+首次报告之后的下载显示最近一次成功提交的内容，调查中的个别操作变化在下一份阶段报告或终态可见。
+
+使用 scripts/summarize_comparison_timing.py 逐个任务读取合并日志。analysis_persistence.total_s
+包含取帧、扫描及检查、编码和写入。result_encoding 的证据去重编码和缓冲区载荷写入均嵌在
+encode_write_s 中，写入时间含 flush，不代表物理设备忙时。analysis_render 单列。
+artifact_publication 分开记录版本复制、在线投影、哈希和查询索引构建。两处 bytes 按设备
+分别统计引擎 JSON 与复制文件的逻辑字节。result_writer 的 write_s 覆盖持有写许可的整个区间。
+原生构建、缓存读写和锁等待分别统计。并发调用耗时按工作量汇总，不能与外层耗时相加。
+
 ## 恢复预取与文件错误分类（2026-12-12）
 
 普通 Trace 的 direct 恢复在本次执行锁内复用已逐行核验的单元引用。预取调用

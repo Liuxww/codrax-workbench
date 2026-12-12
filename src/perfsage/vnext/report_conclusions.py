@@ -426,7 +426,9 @@ def _summary_baseline(record,candidates,saved):
     reference_only = (selection['selection_grade'] != 'matched' if workbench else
         bool(selected and (record.get('codrax_frame_selection') or {}).get('status')=='reference_only') or
         (record.get('matching_review') or {}).get('decision')=='reference_only')
-    context=dict(vsync_id=ref['vsync_id'],reference_only=reference_only)
+    # Earlier saved operation references carry time bounds without a VSync.
+    context=dict(reference_only=reference_only)
+    if ref.get('vsync_id') is not None:context['vsync_id']=ref['vsync_id']
     if participants and all(value is not None for value in scope):
         context.update(frame=dict(ref,start_ns=scope[0],end_ns=scope[1]),participants=participants)
     return context

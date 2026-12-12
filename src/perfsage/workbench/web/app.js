@@ -959,7 +959,12 @@ function progressNode(job) {
   const box=node('div',undefined,'task-progress');
   const terminal=terminalJobStatuses.includes(job.status);
   if(!terminal&&['summarizing','summary_finalization'].includes(stage)) {
-    box.append(node('span',job.report_artifact_id?'报告已可下载，结论持续更新':'正在准备阶段报告，结论将持续更新','summary-report-notice'));
+    box.append(node('span',job.report_artifact_id?'阶段报告已可下载，最终结论将在总结完成后发布':'正在准备阶段报告，结论将持续更新','summary-report-notice'));
+    const detail=execution.platform_progress;
+    if(detail) {
+      const platform=({harmony:'鸿蒙',guest:'卓易通',android:'安卓'})[detail.platform] || detail.platform;
+      box.append(node('span',`${platform} · 已完成 ${detail.finished}${Number.isFinite(detail.total)?'/'+detail.total:''} 个操作`,'task-step'));
+    }
     if(execution.refresh_error)box.append(node('span','本次报告刷新暂未成功，分析继续；可下载上一份已发布报告。','muted'));
   }
   if(steps) box.append(node('span',`步骤 ${steps.step_index}/${steps.step_total}${steps.step_label ? ' · '+steps.step_label : ''}`,'task-step'));

@@ -2611,6 +2611,8 @@
     "VersionAgentSummary": {
       "kind": "orchestrator",
       "members": [
+        "SummaryPublication.operation_progress: publish first comparison snapshot per platform, keep operation progress and recovery receipts current, persist one combined terminal report",
+        "summary-progress.json: platform_progress carries platform and operation counts, revision advances only on a successful snapshot, terminal_published seals final publication",
         "add_summaries/add_investigation: operation /16 evidence investigation then version evidence-summary-agent/1 cross-operation synthesis over all saved frames; Fence direct path unchanged; explicit version scope required for cross-operation synthesis/retry; ordinary comparison/single Trace retain framewise Codrax investigation and progressive receipts without version facts/summary; startup excluded",
         "single-version positive target count TOP5; comparison positive delta at least TOP5, extend until cumulative positive increments exceed total regression or candidates exhaust; root-group issue tables retain native counts and names while multiple evidence-backed situations remain patterns; version can inspect nonselected operations, complete baseline causes and saved difference roots; single-version omits baseline/delta claims",
         "operation and Fence checkpoints retain hash integrity and cancellation; old completed operation response.json reprojects issues without model requests; deployment secrets only in AnalysisContext.summary_model, not NativeRun",
