@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock, local
 from time import monotonic, sleep
+import errno
 import os
 from ..stage_cache_vnext import _native_path
 
@@ -27,17 +28,23 @@ class PublicationGate:
                 # file. Initializing a sentinel races with a concurrent lock
                 # owner and can itself fail with EACCES on Windows.
                 deadline=monotonic()+timeout_seconds
+                stream.seek(0)
+                if os.name=='nt':
+                    import msvcrt
+                    # The Windows CRT reports LK_NBLCK contention as EACCES.
+                    busy=errno.EACCES
+                else:
+                    import fcntl
+                    busy=errno.EWOULDBLOCK
                 while True:
                     try:
-                        stream.seek(0)
                         if os.name=='nt':
-                            import msvcrt
                             msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
                         else:
-                            import fcntl
                             fcntl.flock(stream.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
                         break
                     except OSError as exc:
+                        if exc.errno!=busy:raise
                         if monotonic()>=deadline:
                             raise TimeoutError(
                                 f'task publication lock timed out: path={self.path} '

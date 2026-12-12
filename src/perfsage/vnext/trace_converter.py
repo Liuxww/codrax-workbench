@@ -15,6 +15,7 @@ import subprocess
 
 from perfsage.trace_adapters import FTRACE_TOKENS
 from perfsage.report_recovery import atomic_json
+from perfsage.stage_cache_vnext import _native_path
 from .fact_model import load_facts
 
 
@@ -102,6 +103,10 @@ def identity(config):
     return hashlib.sha256(value.encode('utf-8')).hexdigest()[:16]
 
 
+class _InvalidArtifact(ValueError):
+    """A conversion output with invalid content can be regenerated."""
+
+
 def convert(input_path,source_sha256,config,output_root,max_bytes):
     """Run the converter once and return a validated, persistent artifact."""
     config=validate_config(config)
@@ -111,30 +116,29 @@ def convert(input_path,source_sha256,config,output_root,max_bytes):
     root=Path(output_root);root.mkdir(parents=True,exist_ok=True)
     suffix='.json' if config['output_format']=='normalized_facts_json' else '.trace'
     output=root/('%s-%s%s' % (source_sha256,identity(config),suffix))
-    receipt=output.with_name(output.name+'.metadata.json')
-    if output.is_file():
-        register=False
-        try:
-            try:
-                saved=json.loads(receipt.read_text(encoding='utf-8'))
-                if (saved['path']!=str(output) or saved['output_format']!=config['output_format']
-                        or saved['semantic_version']!=config['semantic_version']
-                        or not isinstance(saved['sha256'],str) or len(saved['sha256'])!=64
-                        or any(c not in '0123456789abcdef' for c in saved['sha256'])):
-                    raise ValueError('invalid trace conversion receipt')
-            except (OSError,ValueError,KeyError,TypeError):
-                # Older caches have no saved digest. Register it once.
-                saved=_validated(output,max_bytes,config,cache_hit=True,elapsed_ms=0)
-                register=True
-            size=output.stat().st_size
-            if size<=0 or size>int(max_bytes):raise ValueError('converted trace exceeds byte budget or is empty')
+    # Atomic publication adds a random suffix beyond the artifact's path.
+    receipt=Path(_native_path(output.with_name(output.name+'.metadata.json')))
+    try:size=output.stat().st_size
+    except FileNotFoundError:size=0
+    if size>int(max_bytes):raise ValueError('converted trace exceeds max_trace_bytes: '+str(output))
+    if size:
+        try:saved=json.loads(receipt.read_text(encoding='utf-8'))
+        except (FileNotFoundError,UnicodeDecodeError,json.JSONDecodeError):saved=None
+        if (isinstance(saved,dict) and saved.get('path')==str(output)
+                and saved.get('output_format')==config['output_format']
+                and saved.get('semantic_version')==config['semantic_version']
+                and isinstance(saved.get('sha256'),str) and len(saved['sha256'])==64
+                and all(c in '0123456789abcdef' for c in saved['sha256'])):
             with output.open('rb'):pass
-            cached=dict(saved,cache_hit=True,elapsed_ms=0,size_bytes=size)
-        except Exception:
-            output.unlink()
+            return dict(saved,cache_hit=True,elapsed_ms=0,size_bytes=size)
+        # Legacy artifacts without a valid receipt are verified once.
+        try:
+            saved=_validated(output,max_bytes,config,cache_hit=True,elapsed_ms=0)
+        except _InvalidArtifact:
+            pass
         else:
-            if register:atomic_json(receipt,saved)
-            return cached
+            atomic_json(receipt,saved)
+            return saved
     temporary=output.with_suffix(output.suffix+'.tmp')
     if temporary.exists():temporary.unlink()
     values=dict(input_path=str(Path(input_path).resolve()),output_path=str(temporary.resolve()))
@@ -155,30 +159,32 @@ def convert(input_path,source_sha256,config,output_root,max_bytes):
     try:
         result=_validated(temporary,max_bytes,config,cache_hit=False,
                           elapsed_ms=round((perf_counter()-started)*1000,3))
-    except Exception:
-        if temporary.exists():temporary.unlink()
-        raise
-    os.replace(str(temporary),str(output));result['path']=str(output)
+        # Never pair replacement bytes with a previous conversion's digest.
+        receipt.unlink(missing_ok=True)
+        os.replace(str(temporary),str(output))
+    finally:
+        temporary.unlink(missing_ok=True)
+    result['path']=str(output)
     atomic_json(receipt,result)
     return result
 
 
 def _validated(path,max_bytes,config,cache_hit,elapsed_ms):
     path=Path(path);size=path.stat().st_size
-    if size<=0:raise ValueError('trace converter created an empty artifact')
+    if size<=0:raise _InvalidArtifact('trace converter created an empty artifact')
     if size>int(max_bytes):raise ValueError('converted trace exceeds max_trace_bytes')
     if config['output_format']=='normalized_facts_json':
         # Parse now so malformed converter output never reaches the success
         # cache.  The engine loads the same immutable artifact after rename.
-        load_facts(path,max_bytes)
-        sample=b''
+        try:load_facts(path,max_bytes)
+        except ValueError as exc:raise _InvalidArtifact(str(exc)) from exc
     else:
         with path.open('rb') as stream:sample=stream.read(min(size,1024*1024))
-        if b'\x00' in sample:raise ValueError('trace converter output is still binary')
+        if b'\x00' in sample:raise _InvalidArtifact('trace converter output is still binary')
         try:sample.decode('utf-8')
-        except UnicodeDecodeError as exc:raise ValueError('trace converter output is not UTF-8 text') from exc
+        except UnicodeDecodeError as exc:raise _InvalidArtifact('trace converter output is not UTF-8 text') from exc
         if not any(token in sample for token in FTRACE_TOKENS):
-            raise ValueError('trace converter output contains no supported ftrace events')
+            raise _InvalidArtifact('trace converter output contains no supported ftrace events')
     digest=hashlib.sha256()
     with path.open('rb') as stream:
         for chunk in iter(lambda:stream.read(1024*1024),b''):digest.update(chunk)

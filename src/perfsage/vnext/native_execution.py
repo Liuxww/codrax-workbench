@@ -107,21 +107,32 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         lease=prepared.pop('window_lease',None)
         if lease is not None:lease.close()
 
+    # Only small references survive prefetch planning, never the frame payloads.
+    verified_replays={}
     def prepare_input_state(job):
         started=perf_counter()
         check();request=job['request']
         cached_outcome=None;completed_frames=[]
+        saved=verified_replays.pop(id(job),None)
         if direct and resume:
             from . import completed_frames as frame_store
-            cached_outcome,completed_frames=frame_store.load(run,request)
-        # Probe under the execution lock: another process may have committed
-        # while this caller waited for the gate.
-        saved=(frame_store.reference(run,request,cached_outcome) if cached_outcome is not None else None) if direct else _saved(root,request,resume=resume)
+            if saved is not None:
+                # A committed header alone cannot prove that all frames completed.
+                # Use it only to confirm the already verified unit under the run lock.
+                current=frame_store.committed_reference(run,request)
+                if current is None or any(current[k]!=saved[k] for k in ('request_identity','path','header_sha256')):
+                    saved=None
+            if saved is None:
+                cached_outcome,completed_frames=frame_store.load(run,request,tokens='partial')
+                if cached_outcome is not None:saved=frame_store.reference(run,request,cached_outcome)
+        elif not direct:
+            saved=_saved(root,request,resume=resume)
         if (saved or completed_frames) and any(_source_snapshot_error(row) for row in request['manifest']['sources']):
             saved=None;completed_frames=[];cached_outcome=None
         working=dict(unit_id=request['unit_identity'],manifest=request['manifest'],sources=[],committed=False)
         if saved and saved.get('reusable'):
-            return dict(started=started,request=request,working=working,saved=saved,cached=cached_outcome)
+            return dict(started=started,request=request,working=working,saved=saved,
+                        cached=cached_outcome if on_unit is not None else None)
         if direct and completed_frames:request=dict(request,completed_frame_results=completed_frames)
         if saved: request=dict(request,continuation=_resume_state(saved))
         previous=request['continuation'].get('previous') or {}
@@ -388,8 +399,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         request=job['request']
         if direct and resume:
             from . import completed_frames as frame_store
-            completed,_=frame_store.load(run,request)
+            completed,_=frame_store.load(run,request,tokens='none')
             if completed is not None and not any(_source_snapshot_error(row) for row in request['manifest']['sources']):
+                if on_unit is None:
+                    verified_replays[id(job)]=frame_store.reference(run,request,completed)
                 return False
         saved=None if direct else _saved(root,request,resume=resume)
         if saved and not any(_source_snapshot_error(row) for row in request['manifest']['sources']):

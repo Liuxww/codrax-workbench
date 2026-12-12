@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import quote
 from contextlib import closing
 from time import perf_counter, thread_time
+from typing import Literal
 
 from perfsage.native_unit import NativeUnitRejected
 from perfsage.stage_cache_vnext import _native_path
@@ -76,7 +77,8 @@ def _read_path(run,request):
     return legacy if not Path(_native_path(path)).is_file() and Path(_native_path(legacy)).is_file() else path
 
 
-def load(run,request):
+def load(run,request,*,tokens:Literal['all','partial','none']='all'):
+    """Verify all rows. Only materialize skip tokens when the caller needs them."""
     path=_read_path(run,request)
     if not Path(_native_path(path)).is_file():return None,[]
     identity=_request_identity(request)
@@ -94,6 +96,7 @@ def load(run,request):
             if row['frame_result_complete']:records[observation]=row
         unit=db.execute('SELECT data,digest FROM completed_unit WHERE identity=?',(identity,)).fetchone()
         def reusable_rows():
+            if tokens=='none':return []
             if request.get('frame_cards_only'):
                 from .frame_card_records import resume_row
                 return [resume_row(row,request['manifest']) for row in records.values()]
@@ -106,7 +109,7 @@ def load(run,request):
             return None,reusable_rows()
         if any(observation not in records for observation in order):return None,reusable_rows()
         saved['analysis']['findings']=[records[observation] for observation in order]
-        return saved,reusable_rows()
+        return saved,reusable_rows() if tokens=='all' else []
 
 
 def reference(run,request,outcome):
