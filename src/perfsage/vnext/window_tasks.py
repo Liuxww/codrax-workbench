@@ -573,6 +573,7 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 options=dict(source_lifecycle=source_lifecycle) if request.get('planned_sources') else {}
                 if execution_workers is not None:options['workers']=execution_workers
                 if capture_case_receipt:options['capture_case_receipt']=True
+                if defer_retention:options['defer_retention']=True
                 if summary_model is not None:options['summary_model']=summary_model
                 if summary_observer is not None:options['summary_observer']=summary_observer
                 if resume_stage is not None:options['resume_stage']=resume_stage

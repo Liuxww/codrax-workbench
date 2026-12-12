@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import logging
+from time import perf_counter
 from os import environ
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,7 +35,33 @@ def uncached_summary_executor(inputs):
 
 def map_summary_queries(inputs, query, items):
     pool = getattr(inputs, 'query_pool', None)
-    yield from (map(query, items) if pool is None else pool.map(query, items))
+    started=perf_counter()
+    count=0
+    for count,result in enumerate(map(query, items) if pool is None else pool.map(query, items),1):
+        yield result
+    LOG.info('stage=summary_query_batch query=%s items=%d parallel=%s elapsed_s=%.6f',
+             getattr(query,'__qualname__',type(query).__name__),count,pool is not None,perf_counter()-started)
+
+
+def load_frame_catalogues(inputs, application, ranges, catalogues, check):
+    """Fill the caller's per-application cache in first-request order."""
+    from .platform_scope import source_platform
+
+    def scan(bounds):
+        sid, lo, hi = bounds
+        check()
+        with inputs.borrow([sid], check) as sources:
+            source = sources[sid]
+            if source_platform(inputs.configuration, source) == 'guest':
+                source = dict(source, platform='guest')
+            catalogue = inputs.execute_catalogue(dict(schema='native-summary-frame-scan-request/1',
+                source=source, configuration=inputs.configuration, catalogue_application=application,
+                start_ns=lo, end_ns=hi, thread_id=0), cancelled=lambda: (check() or False))
+        return bounds, catalogue
+
+    missing = dict.fromkeys(bounds for bounds in ranges if bounds not in catalogues)
+    if missing:
+        catalogues.update(map_summary_queries(inputs, scan, missing))
 
 
 class SummarySourceInputs:
@@ -57,13 +84,17 @@ class SummarySourceInputs:
 
     @contextmanager
     def cached(self, *, workers=None):
+        from ..runtime_storage import run_storage
         with ExitStack() as stack:
             if environ.get('PERFSAGE_SUMMARY_FACT_REUSE') != '0':
                 directory = stack.enter_context(TemporaryDirectory(prefix='summary-facts-', dir=self.run))
                 self._query = stack.enter_context(native_unit.summary_fact_cache(directory))
             # Each native query obtains its own permit from the shared pool.
+            limit=run_storage(self.run).get('summary_source_workers')
             if workers is None:
-                workers = self.compute_admission.capacity if self.compute_admission is not None else 2
+                workers = self.compute_admission.capacity if self.compute_admission is not None else (limit or 2)
+            if limit is not None:workers=min(workers,limit)
+            LOG.info('stage=summary_query_pool workers=%d',workers)
             self.query_pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='summary-trace')
             try:
                 yield self
@@ -111,8 +142,12 @@ class SummarySourceInputs:
                 if facts.is_file():
                     prepared['_summary_full_fact_path']=str(facts)
             request=dict(request,input_assets=[prepared]) if assets else dict(request,source=prepared)
+        waiting=perf_counter()
         with permit:
+            acquired=perf_counter()
             receipt = self._query(request, cancelled=cancelled)
+        LOG.info('stage=summary_native_query source=%s permit_wait_s=%.6f execute_s=%.6f',
+                 (source or {}).get('source_id'),acquired-waiting,perf_counter()-acquired)
         cacheable = receipt_kind and (frame_profile or receipt.get('status') != 'unavailable')
         if receipt_kind == 'workbench_frame':
             cacheable = receipt.get('schema') == 'native-workbench-frame/1' and not receipt.get('reason')
@@ -163,6 +198,7 @@ class SummarySourceInputs:
         planned = [self.sources[identity] for identity in identities]
         with ExitStack() as guards:
             locks = [self._source_locks[key] for key in sorted({self._source_keys[identity] for identity in identities})]
+            waiting=perf_counter()
             for lock in locks:
                 while True:
                     check()
@@ -170,6 +206,7 @@ class SummarySourceInputs:
                         guards.callback(lock.release)
                         break
             check()
+            LOG.info('stage=summary_source_lock sources=%d wait_s=%.6f',len(identities),perf_counter()-waiting)
             working = self.run / 'summary-inputs' / uuid4().hex
             unit = 'summary-export'
             configuration = self.configuration

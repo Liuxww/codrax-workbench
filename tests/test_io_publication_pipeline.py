@@ -179,9 +179,13 @@ def test_invalid_storage_is_rejected(value):
     with pytest.raises(ValueError):validate_storage(value)
 
 
-def test_real_trace_task_uses_external_results_and_keeps_control_local(tmp_path):
+@pytest.mark.parametrize('sharded',[False,True])
+def test_real_trace_task_uses_external_results_and_keeps_control_local(tmp_path,sharded):
     workspace=tmp_path/'home';trace=tmp_path/'input.ftrace';trace.write_bytes(FACT_TRACE.read_bytes())
     storage=dict(results=str(tmp_path/'results'),checkpoints=str(tmp_path/'checkpoints'),control=str(workspace),writers_per_disk=1)
+    if sharded:
+        storage.update(completed_frames_roots=[str(tmp_path/'db1'),str(tmp_path/'db2')],
+                       shared_traces_roots=[str(tmp_path/'raw1'),str(tmp_path/'raw2')])
     task=window_tasks.submit_trace_task(workspace,'external', [str(trace)],configuration=_config(),storage=storage)
     result=window_tasks.execute_window_task(workspace,task['run_id'],defer_retention=True)
     assert result['status']=='completed'
@@ -189,7 +193,14 @@ def test_real_trace_task_uses_external_results_and_keeps_control_local(tmp_path)
     assert Path(result['artifacts']['analysis.json'])==run/'analysis.json'
     assert (workspace/'window-tasks.sqlite').is_file()
     assert not (workspace/'e'/task['run_id']).exists()
-    assert list((run/'completed-frames').glob('*.sqlite'))
+    from perfsage.runtime_storage import artifact_directories
+    from perfsage.result_retention import clean_completed_run
+    databases=[p for root in artifact_directories(run,'completed-frames') for p in root.glob('*.sqlite')]
+    assert databases
+    if sharded:assert all(run not in path.parents for path in databases)
+    clean_completed_run(run,'completed')
+    assert not any(p.exists() for p in databases)
+    assert trace.is_file() and (run/'analysis.json').is_file()
     assert not list(run.glob('.publication-*'))
     assert not list(run.rglob('*.tmp'))
     assert artifact_directory(run,'native-unit-checkpoints').is_relative_to(tmp_path/'checkpoints')

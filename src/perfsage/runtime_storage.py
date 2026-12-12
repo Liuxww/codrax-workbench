@@ -5,6 +5,8 @@ from pathlib import Path
 from functools import lru_cache
 
 ROOTS=('traces','shared_traces','checkpoints','results')
+SHARDS={'case-inputs':'shared_traces_roots','completed-frames':'completed_frames_roots'}
+TUNING=('queue_units','queue_bytes','copy_workers_per_server','summary_source_workers','window_input_mode')
 
 
 def analysis_manifest(manifest):
@@ -19,10 +21,23 @@ def analysis_manifest(manifest):
 
 def validate_storage(value, *, internal=False):
     if not isinstance(value,dict):raise ValueError('storage must be an object')
-    allowed=set(ROOTS)|{'writers_per_disk','queue_units','queue_bytes'}
+    allowed=set(ROOTS)|set(SHARDS.values())|set(TUNING)|{'writers_per_disk'}
     if internal:allowed.update(('control','unit_prepare_workers'))
     if set(value)-allowed:raise ValueError('unknown storage option')
     result=dict(value)
+    for key in SHARDS.values():
+        if key not in result:continue
+        roots=result[key]
+        if not isinstance(roots,list) or not roots or any(not isinstance(p,str) or not Path(p).is_absolute() for p in roots):
+            raise ValueError('storage '+key+' requires a nonempty list of absolute paths')
+        paths=[Path(p).resolve() for p in roots]
+        if len(set(paths))!=len(paths):raise ValueError('duplicate storage root in '+key)
+        result[key]=list(map(str,paths))
+    for key in ('copy_workers_per_server','summary_source_workers'):
+        if key in result and (type(result[key]) is not int or not 1<=result[key]<=64):
+            raise ValueError('storage '+key+' must be between 1 and 64')
+    if result.get('window_input_mode','buffered') not in ('buffered','mapped'):
+        raise ValueError('invalid storage window_input_mode')
     for key in ROOTS+(('control',) if internal else ()):
         if key in result:
             path=result[key]
@@ -56,22 +71,35 @@ def run_storage(run):
         path=run/name
         if path.is_file():
             stamp=path.stat()
-            return dict(_read_storage(str(path),stamp.st_mtime_ns,stamp.st_size))
+            return {k:list(v) if k in SHARDS.values() else v for k,v in
+                    _read_storage(str(path),stamp.st_mtime_ns,stamp.st_size)}
     return {}
 
 
 @lru_cache(maxsize=64)
 def _read_storage(path,mtime_ns,size):
-    # Only immutable validated layout scalars are cached, never Trace/results.
+    # Root lists are copied on read so callers cannot mutate a frozen layout.
     value=json.loads(Path(path).read_text(encoding='utf8'))
     return tuple(validate_storage(value.get('_runtime_storage',value.get('manifest',{}).get('_runtime_storage',{})),internal=True).items())
 
 
-def artifact_directory(run,name,*,storage=None):
+def artifact_directories(run,name,*,storage=None):
     run=Path(run);storage=run_storage(run) if storage is None else storage
     roles={'native-unit-checkpoints':'checkpoints','native-planning-results':'checkpoints',
            'case-inputs':'shared_traces','completed-frames':None}
     if name not in roles:raise ValueError('unsupported storage artifact')
+    roots=storage.get(SHARDS.get(name))
+    if roots:
+        scope=namespace(run)
+        return tuple(Path(root)/scope/name for root in roots)
     role=roles[name]
     root=storage.get(role) if role else None
-    return Path(root)/namespace(run)/name if root else run/name
+    return (Path(root)/namespace(run)/name if root else run/name,)
+
+
+def artifact_directory(run,name,*,storage=None,unit=None):
+    directories=artifact_directories(run,name,storage=storage)
+    if len(directories)==1:return directories[0]
+    if unit is None:raise ValueError('sharded artifact requires unit identity')
+    key=(Path(run).name+'\0'+unit).encode('utf8')
+    return directories[int.from_bytes(hashlib.sha256(key).digest(),'big')%len(directories)]

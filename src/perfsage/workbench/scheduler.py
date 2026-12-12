@@ -281,13 +281,13 @@ class Scheduler:
                 from .worker import execution_run
                 roots=[workspace/run,execution_run(self.store,job)] if run else []
                 if run:
-                    from ..runtime_storage import artifact_directory
+                    from ..runtime_storage import artifact_directories
                     from .report_snapshots import snapshot_roots
                     execution=roots[1]
                     roots.extend(root/job_id for root in snapshot_roots(self.store,job['project_id'],self.store.runtime_storage()))
                     for name in ('completed-frames','native-unit-checkpoints','native-planning-results','case-inputs'):
-                        path=artifact_directory(execution,name)
-                        if not any(root==path or root in path.parents for root in roots):roots.append(path)
+                        for path in artifact_directories(execution,name):
+                            if not any(root==path or root in path.parents for root in roots):roots.append(path)
                     roots=list(dict.fromkeys(roots))
                 observed=self.output_sampler.sample((job_id,job['attempt']),roots)
                 if observed is not None:item['output_bytes']=observed

@@ -159,7 +159,7 @@ class Store:
         return json.loads(row[0]) if row else {}
 
     def configure_storage(self,value):
-        from ..runtime_storage import validate_storage
+        from ..runtime_storage import validate_storage, TUNING, SHARDS
         if value is None:return
         value=validate_storage(value or {})
         with self.db(write=True) as db:
@@ -169,12 +169,16 @@ class Store:
             # Queue tuning applies only to subsequently frozen jobs. Paths and
             # process-shared writer permits still require explicit migration.
             def layout(settings):
-                return {key:item for key,item in settings.items() if key not in ('queue_units','queue_bytes')}
+                return {key:item for key,item in settings.items() if key not in TUNING}
             previous=json.loads(prior[0]) if prior else {}
             expected=layout(value)
             # An initial opt-in affects new tasks only. Existing runs retain
             # their frozen paths and do not need their working data moved.
             if 'shared_traces' not in previous:expected.pop('shared_traces',None)
+            for key in SHARDS.values():
+                if key not in previous:expected.pop(key,None)
+            if 'shared_traces_roots' in value and 'shared_traces_roots' not in previous and 'shared_traces' not in value and 'shared_traces' in previous:
+                expected['shared_traces']=previous['shared_traces']
             if prior and layout(previous)!=expected:
                 raise ValueError('storage layout changed; migrate the workspace explicitly')
             if prior and previous!=value:

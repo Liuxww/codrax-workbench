@@ -80,10 +80,12 @@ def test_failed_tool_sync_keeps_previous_reservation_and_releases_fence(tmp_path
 
 
 def test_slow_tool_sync_allows_real_heartbeat_cancel_and_owner_cleanup(tmp_path,monkeypatch):
-    from release_probe_service import synthetic_agent
+    import sys
     trace=tmp_path/'input.ftrace';trace.write_bytes(FACT_TRACE.read_bytes())
-    config=_config();config['analysis_intensity']='medium';config['codrax'],_=synthetic_agent(tmp_path)
-    monkeypatch.setattr('perfsage.vnext.codrax_runner._execute',lambda *a,**k:dict(result=dict(status='unknown',conclusions=[])))
+    # Trace admission disables the startup agent. Batch IO still enters the
+    # real tool fence, where this test cancels before any converter dispatch.
+    config=_config()
+    config['io_conversion']=dict(enabled=True,mode='batch_requests',semantic_version='test/1',executable=sys.executable)
     monkeypatch.setattr(window_tasks,'HEARTBEAT_INTERVAL_SECONDS',.1)
     monkeypatch.setattr(window_tasks,'TASK_LEASE_SECONDS',10)
     workspace=tmp_path/'control'

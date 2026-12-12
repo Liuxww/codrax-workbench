@@ -55,7 +55,7 @@ def test_registered_trace_submission_reuses_paths_and_auxiliary_digest(tmp_path,
     known={trace:'a'*64,aux:'b'*64}
     captured={}
     monkeypatch.setattr(window_tasks,'_engine_revision',lambda:'test')
-    monkeypatch.setattr(window_tasks,'_submit',lambda workspace,key,request,storage:captured.update(request) or request)
+    monkeypatch.setattr(window_tasks,'_submit',lambda workspace,key,request,storage,*,run_id:captured.update(request) or request)
     # One parallel file-type observation remains for callers outside workbench.
     monkeypatch.setattr(Path,'is_file',lambda path:str(path)==trace)
     forbid_remote_metadata(monkeypatch,remote)

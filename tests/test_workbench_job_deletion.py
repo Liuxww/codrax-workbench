@@ -126,19 +126,26 @@ def test_failed_cleanup_retains_retry_plan_and_no_resumable_task(service,monkeyp
     assert not directory.exists() and not asset.exists()
 
 
-def test_external_trace_copy_deletion_can_retry_after_run_is_removed(service,tmp_path,monkeypatch):
-    from perfsage.runtime_storage import artifact_directory
+@pytest.mark.parametrize('shards',[False,True])
+def test_external_trace_copy_deletion_can_retry_after_run_is_removed(service,tmp_path,monkeypatch,shards):
+    from perfsage.runtime_storage import artifact_directories
     import perfsage.workbench.job_deletion as deletion
 
     app,client,headers,_,_=service
     job,_,_,directory=task(service)
     storage={'shared_traces':str(tmp_path/'trace-disk')}
+    if shards:
+        storage=dict(shared_traces_roots=[str(tmp_path/'a'),str(tmp_path/'b')],
+                     completed_frames_roots=[str(tmp_path/'c'),str(tmp_path/'d')])
     projection=dict(json.loads(job['projection'] or '{}'),runtime_storage=storage)
     with app.state.store.db(write=True) as db:
         db.execute('UPDATE jobs SET projection=? WHERE id=?',(encode(projection),job['id']))
     (directory/'import.json').write_text(encode({'_runtime_storage':storage}))
-    copies=artifact_directory(directory,'case-inputs');copies.mkdir(parents=True)
-    (copies/'retained.ftrace').write_bytes(CONTENT)
+    targets=list(artifact_directories(directory,'case-inputs'))
+    if shards:targets.extend(artifact_directories(directory,'completed-frames'))
+    for copies in targets:
+        copies.mkdir(parents=True)
+        (copies/'retained.ftrace').write_bytes(CONTENT)
     original=deletion.shutil.rmtree
     def locked_copy(path):
         if Path(path)==copies:raise PermissionError('synthetic locked copy')
@@ -150,7 +157,7 @@ def test_external_trace_copy_deletion_can_retry_after_run_is_removed(service,tmp
     monkeypatch.setattr(deletion.shutil,'rmtree',original)
     response=client.delete(route,headers=headers)
     assert response.status_code==200,response.text
-    assert not copies.exists()
+    assert not any(path.exists() for path in targets)
 
 
 def test_archive_copy_is_deleted_with_task(service,tmp_path):

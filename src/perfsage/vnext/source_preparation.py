@@ -175,7 +175,9 @@ def read_window_inputs(sources, assets, *, reservation, max_trace_bytes, cancell
             with open(_native_path(asset['path']), 'rb', buffering=0) as stream:
                 size=fstat(stream.fileno()).st_size
                 if not size or size>min(reservation,max_trace_bytes):continue
+                started=perf_counter()
                 buffer=(c_ubyte*size)()
+                allocated=perf_counter()
                 view=memoryview(buffer).cast('B')
                 offset=0
                 while offset<size:
@@ -183,6 +185,8 @@ def read_window_inputs(sources, assets, *, reservation, max_trace_bytes, cancell
                     length=stream.readinto(view[offset:offset+8*1024*1024])
                     if not length:raise OSError('short staged Trace read')
                     offset+=length
+                LOG.info('stage=window_source_read source=%s bytes=%d allocate_s=%.6f read_s=%.6f',
+                    source['source_id'],size,allocated-started,perf_counter()-allocated)
                 inputs[-1]=buffer
                 reservation-=size
         except OSError as error:

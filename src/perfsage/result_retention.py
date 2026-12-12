@@ -142,9 +142,13 @@ def existing_working_targets(root):
         if os.path.normcase('case-receipts.json') not in entries:
             targets.extend(root/name for name in COMPLETED_FRAME_WORK if os.path.normcase(name) in entries)
         targets.extend(_operation_summary_targets(root))
-    from .runtime_storage import artifact_directory
-    copies=artifact_directory(root,'case-inputs')
-    if copies!=root/'case-inputs' and (copies.exists() or copies.is_symlink()):targets.append(copies)
+    from .runtime_storage import artifact_directories
+    external=['case-inputs']
+    if analysis is not None and analysis.is_file() and os.path.normcase('case-receipts.json') not in entries:
+        external.append('completed-frames')
+    for name in external:
+        for directory in artifact_directories(root,name):
+            if directory!=root/name and (directory.exists() or directory.is_symlink()):targets.append(directory)
     return targets
 
 
@@ -229,7 +233,7 @@ def _clean_completed_run(run, status, *, protected_paths=()):
                 else:
                     size=path.stat().st_size
                     path.unlink();removed_bytes+=size
-            removed.append(str(target.relative_to(root)).replace('\\','/') if owner==root else 'external-case-inputs')
+            removed.append(str(target.relative_to(root)).replace('\\','/') if owner==root else 'external-'+target.name)
         except (OSError,ValueError) as exc:
             errors.append(dict(name=target.name,error_type=type(exc).__name__))
             LOG.warning('stage=result_retention status=cleanup_pending path=%s error=%s',target,exc)

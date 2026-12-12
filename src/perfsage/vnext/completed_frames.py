@@ -59,7 +59,7 @@ def _digest(value):
 def database_path(run,request):
     """Stable unit ownership without treating an external identity as a path."""
     from ..runtime_storage import artifact_directory
-    return artifact_directory(run,'completed-frames')/(_digest(request['unit_identity'])+'.sqlite')
+    return artifact_directory(run,'completed-frames',unit=request['unit_identity'])/(_digest(request['unit_identity'])+'.sqlite')
 
 
 def _read_uri(path):
@@ -144,25 +144,32 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
     started=perf_counter();cpu_started=thread_time()
     encode_s=sqlite_s=row_cancel_s=batch_cancel_s=batch_insert_s=batch_commit_s=0.;encoded_bytes=0
     identity=_request_identity(request)
+    identity_done=perf_counter()
     path=database_path(run,request)
     analysis=outcome['analysis'];rows=analysis['findings'];order=[];seen=set()
     if analysis.get('frame_result_schema')!='completed-frame-results/1':
         raise NativeUnitRejected('native unit omitted completed frame results')
     check_cancelled(cancelled)
+    opening=perf_counter()
     with closing(sqlite3.connect(_native_path(path),timeout=30)) as db:
+        connected=perf_counter()
         # Initialization and row commits share this unit's writer gate.
         with guard():
             check_cancelled(cancelled)
+            pragma=perf_counter()
             db.execute('PRAGMA journal_mode=WAL')
+            wal_done=perf_counter()
             # Results can be recomputed. WAL/NORMAL retains transactional
             # consistency without a durability sync on every frame batch.
             db.execute('PRAGMA synchronous=NORMAL')
+            sync_done=perf_counter()
             db.execute('CREATE TABLE IF NOT EXISTS frame_result ('
                 'identity TEXT NOT NULL,observation TEXT NOT NULL,ordinal INTEGER NOT NULL,'
                 'data TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(identity,observation))')
             db.execute('CREATE TABLE IF NOT EXISTS completed_unit ('
                 'identity TEXT PRIMARY KEY,data TEXT NOT NULL,digest TEXT NOT NULL)')
             db.commit()
+        initialized=perf_counter()
         batch=[];batch_bytes=0;commits=0;max_wait=0.;max_hold=0.
         def flush():
             nonlocal batch_bytes,commits,max_wait,max_hold,sqlite_s,batch_cancel_s,batch_insert_s,batch_commit_s
@@ -194,8 +201,10 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
             order.append(observation)
             if len(batch)>=_BATCH_ROWS or batch_bytes>=_BATCH_BYTES:flush()
         flush()
+        encoding_header=perf_counter()
         saved=dict(outcome,analysis={key:value for key,value in analysis.items() if key!='findings'},frame_order=order)
         data=_encode(saved);digest=_digest(data)
+        header_encoded=perf_counter()
         # Row batches use SQLite's standard auto-checkpoint. Keep the final
         # header's checkpoint/connection close outside the task's fence.
         db.execute('PRAGMA wal_autocheckpoint=0')
@@ -225,6 +234,11 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
                     header_prepared-header_started,commit_started-publication_acquired,
                     committed-commit_started,publication_released-committed,thread_time()-publication_cpu)
         closing_started=perf_counter()
+    closed=perf_counter()
+    LOG.warning('stage=completed_frames_init unit=%s identity_s=%.6f connect_s=%.6f guard_check_s=%.6f '
+                'wal_s=%.6f synchronous_s=%.6f schema_commit_s=%.6f header_encode_s=%.6f header_chars=%d',
+                request['unit_identity'],identity_done-started,connected-opening,pragma-connected,
+                wal_done-pragma,sync_done-wal_done,initialized-sync_done,header_encoded-encoding_header,len(data))
     LOG.warning('stage=completed_frames_io unit=%s rows=%d encoded_bytes=%d encode_s=%.6f '
                 'row_cancel_checks=%d row_cancel_check_s=%.6f batch_cancel_checks=%d batch_cancel_check_s=%.6f '
                 'cancel_check_s=%.6f batch_insert_s=%.6f batch_commit_s=%.6f '
@@ -232,7 +246,7 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
                 request['unit_identity'],len(order),encoded_bytes,encode_s,
                 len(order),row_cancel_s,len(order)+2*commits,batch_cancel_s,
                 row_cancel_s+batch_cancel_s,batch_insert_s,batch_commit_s,sqlite_s,
-                perf_counter()-closing_started,perf_counter()-started,thread_time()-cpu_started)
+                closed-closing_started,closed-started,thread_time()-cpu_started)
     return _reference(request,outcome,path,identity,digest)
 
 

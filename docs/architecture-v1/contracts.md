@@ -1,5 +1,44 @@
 # codrax 接口契约与验收 V1
 
+## 运行存储与 Trace 调度（2026-12-12）
+
+部署配置的 `storage` 支持以下可选字段。示例挂载点需替换为现场实际路径。
+
+```json
+{
+  "storage": {
+    "shared_traces_roots": ["/data1/shared", "/data2/shared"],
+    "completed_frames_roots": ["/data3/frames", "/data4/frames"],
+    "copy_workers_per_server": 8,
+    "writers_per_disk": 2,
+    "window_input_mode": "buffered",
+    "summary_source_workers": 8
+  }
+}
+```
+
+两个列表分别管理 case-inputs 和 completed-frames，须非空、绝对路径且无重复。
+前者优先于 shared_traces，后者缺省仍在 run 下。任务冻结列表及顺序。执行目录名、
+零字节和 unit_identity 拼接后计算 SHA-256，按大端整数对根数量取模。路径不进入原生请求身份。
+新任务可首次启用分片，已有任务沿用冻结配置。修改已启用的根列表仍需显式迁移。
+副本按设备共享空间上限，完成帧按实际设备共用写许可。同一设备下的多个目录不会增加许可。
+报告、运行元数据和其他缓存沿用原位置。外部存储需单独备份。
+任务设置 defer_retention 时，分析入口保留完成帧库，由任务所有者在发布后检查受保护引用并统一回收。
+
+共享目录默认每个可识别的 CIFS 服务器 8 个复制线程，单任务合计最多 64。
+直接完成帧路径在原生分析、工具及帧后处理成功后可归还共享副本和额度。
+延迟 IO、恢复依赖及失败路径保留原释放规则。共享源文件保留。
+摘要 source 并发上限缺省沿用现有计算配额和调用方设置，每次查询仍申请计算许可。
+两个并发选项均接受 1 到 64 的整数。窗口输入默认 buffered，可选 mapped 复用原生文件映射。
+仅覆盖原有 SYS 或文本窗口解析路径。鸿蒙、卓易通宿主和客体、安卓分别使用自身数据源及平台范围。
+同源同范围的帧序列目录查询可复用，证据按原顺序发布。
+
+按 unit 关联 completed_frames_init、completed_frames_io、completed_frames_commit、
+completed_frames_unit_writer 和 result_writer。设备排队发生在 completed_frames_write 之外。
+source_prefetch 的 resumed 记录本轮等待总时长和起始原因。resident_units 表示驻留 unit 达到上限。
+INFO 级别提供 window_source_read、shared_copy_device、summary_query_pool、summary_query_batch、
+summary_source_lock 和 summary_native_query。批次耗时包含调用方消费结果的时间。
+
 帧预分析在同一来源、同一线程的 D 等待区间上追加唤醒依赖调查。可选字段
 `d_wakeup_investigation` 保存逐段图、贡献区间和工作线程判定。原帧结论先生成，
 再使用剩余节点预算和既有最短等待、深度及影响门槛。已确认的工作线程根因作为补充项，

@@ -415,6 +415,7 @@ def test_summary_frame_comparison_uses_available_compute(tmp_path,monkeypatch):
     pool.register('summary',(2,'summary'))
     inputs=Inputs(tmp_path,dict(sources=list(sources.values()),config={}),compute_admission=ComputeClient(pool.address,'summary',1))
     plan=SimpleNamespace(source_inputs=inputs,sources=sources,operation_configuration={},
+        frame=lambda identity:dict(vsync_id=1),candidates={},
         rows={'frame':dict(metric_kind='jank',source_id='target',side='target',thread_id=1,start_ns=1,end_ns=2)},
         application_review_threads={'base':2},admitted_stages=[dict(windows={'target':(0,10),'base':(0,10)},execution_id='e')])
     try:

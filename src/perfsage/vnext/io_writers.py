@@ -17,11 +17,11 @@ LOG=logging.getLogger('perfsage.vnext')
 
 
 @contextmanager
-def disk_writer(run,target,cancelled=lambda:False):
+def disk_writer(run,target,cancelled=lambda:False,unit=None):
     settings=run_storage(run)
     root=Path(settings.get('control',Path(run).parent))/'io-capacity'
     path=Path(target).resolve()
-    while not path.exists():path=path.parent
+    while not path.exists() and path.parent!=path:path=path.parent
     device=os.stat(path).st_dev
     count=settings.get('writers_per_disk',2)
     started=monotonic();held=None
@@ -42,8 +42,8 @@ def disk_writer(run,target,cancelled=lambda:False):
         yield
     finally:
         held.__exit__(*sys.exc_info())
-        LOG.warning('stage=result_writer device=%s wait_s=%.6f write_s=%.6f slots=%d',
-                    device,acquired-started,monotonic()-acquired,count)
+        LOG.warning('stage=result_writer device=%s wait_s=%.6f write_s=%.6f slots=%d unit=%s',
+                    device,acquired-started,monotonic()-acquired,count,unit)
 
 
 def resident_size(value,limit):
@@ -62,6 +62,14 @@ class CompletionWriters:
     def __init__(self,run,cancelled):
         self.run=run;self.cancelled=cancelled;self.guard=Condition()
         settings=run_storage(run);workers=settings.get('writers_per_disk',2)
+        roots=settings.get('completed_frames_roots',())
+        if len(roots)>1:
+            devices=set()
+            for root in roots:
+                path=Path(root)
+                while not path.exists() and path.parent!=path:path=path.parent
+                devices.add(path.stat().st_dev)
+            workers*=len(devices)
         # Queue ownership and disk throughput are different budgets. New
         # workbench runs can buffer a preparation wave without adding writers.
         self.units=settings.get('queue_units',max(2*workers,settings.get('unit_prepare_workers',1)))

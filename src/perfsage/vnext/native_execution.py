@@ -266,6 +266,13 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 with compute(local_slots) as final_slots, timing.phase('finalize_frame_results',request['unit_identity'],final_slots,len(request['manifest']['sources'])):
                     outcome=outcome.finalize_frames(request['manifest'],stopped,
                         marker_learning=bool(request.get('frame_cards_only')),execution_slots=final_slots)
+        if (direct and shared_prefetch is not None and shared_prefetch.contains_job(job)
+                and not saved and not deferred_io and _supports_frame_fact_windows(request,assets)
+                and all(asset.get('local_copy_identity') for asset in assets)
+                and str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass')):
+            check()
+            with timing.phase('shared_copy_release',request['unit_identity'],0,len(assets)):
+                shared_prefetch.release_copy(job)
         diagnostics=outcome.get('diagnostics') if isinstance(outcome,(dict,native_unit.NativeOwnedOutcome)) else None
         source_diagnostics=diagnostics.get('source_diagnostics',[]) if isinstance(diagnostics,dict) else []
         for row in source_diagnostics if isinstance(source_diagnostics,list) else []:
@@ -281,13 +288,13 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             nonlocal outcome,pending_io
             try:
                 from .io_writers import disk_writer
-                target=run if direct else root
+                target=artifact_directory(run,'completed-frames',unit=request['unit_identity']) if direct else root
                 if direct and request.get('frame_cards_only'):
                     from .frame_card_records import prepare
                     if '_native_marker_learning' not in outcome:
                         raise native_unit.NativeUnitRejected('native marker learning transport missing from completed unit')
                     prepared=outcome.pop('_native_marker_learning')
-                    with disk_writer(run,target,stopped):
+                    with disk_writer(run,run,stopped):
                         (marker_profiles or record_marker_profiles)(dict(outcome['analysis'],_native_marker_learning=prepared))
                     reacquire=getattr(complete_compute,'reacquire',None)
                     # Python projection is serial. It must neither hold a disk
@@ -295,7 +302,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     with reacquire(maximum=1) if reacquire is not None else nullcontext(1) as projection_slots:
                         with compute(projection_slots), timing.phase('frame_card_projection',request['unit_identity'],projection_slots,len(request['manifest']['sources'])):
                             outcome=prepare(outcome,request['manifest'])
-                with disk_writer(run,target,stopped):
+                with disk_writer(run,target,stopped,request['unit_identity']):
                     if direct:
                         from . import completed_frames as frame_store
                         if pending_io:
@@ -422,7 +429,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 run,jobs,workers if parallel else 1,check,needs_shared_copy,
                 ordered=not parallel or workers==1 or ordered_followup))
             window_jobs=[job for job in jobs if job['request'].get('frame_fact_window_ms') and shared_prefetch.contains_job(job)]
-            if window_jobs:
+            if window_jobs and run_storage(run).get('window_input_mode')=='mapped':
+                LOG.warning('stage=window_input_admission mode=mapped buffered_units=0 mapped_units=%d',len(window_jobs))
+            elif window_jobs:
                 observed=admission_memory_status(run,workers)
                 available=observed['available_bytes']
                 if observed['budget_bytes'] is not None and observed['memory_sample_complete']:
@@ -441,7 +450,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     and (shared_prefetch is None or shared_prefetch.ready(job)))
         def retire_sources(job):
             if prefetch is not None:prefetch.release(job)
-            if shared_prefetch is not None:shared_prefetch.release(job)
+            if shared_prefetch is not None and shared_prefetch.contains_job(job):shared_prefetch.release(job)
         # Spend a bulk lease on independent units before nested source loading.
         # Most unit stages run on the calling thread; reserving four workers
         # throughout execute limited a 32-worker batch to eight such stages.

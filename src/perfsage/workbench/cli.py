@@ -50,7 +50,7 @@ def main(argv=None):
         if not store.path.is_file():parser.error('须指定已有服务工作目录。')
         from .job_progress import progress_directory
         from .worker import execution_run
-        from ..runtime_storage import artifact_directory
+        from ..runtime_storage import artifact_directories
 
         with store.db() as db:
             matches=db.execute('SELECT * FROM jobs WHERE id=? OR id=? OR substr(id,-8)=? LIMIT 2',
@@ -72,8 +72,8 @@ def main(argv=None):
             process['run']=str(run)
             storage=json.loads(job['projection'] or '{}').get('runtime_storage')
             for name in ('native-unit-checkpoints','native-planning-results','case-inputs','completed-frames'):
-                path=artifact_directory(run,name,storage=storage if name=='case-inputs' else None)
-                if path.is_dir():process[name]=str(path)
+                paths=[str(p) for p in artifact_directories(run,name,storage=storage) if p.is_dir()]
+                if paths:process[name]=paths[0] if len(paths)==1 else paths
         print(json.dumps(dict(job_id=job_id,run_id=job['engine_run_id'],attempts=locations,
                               artifacts=artifacts,process=process),ensure_ascii=False,indent=2))
         return

@@ -2539,10 +2539,11 @@
       "kind": "service",
       "members": [
         "SourcePrefetch specialization: shared version-pipeline admission, ready, retire and cancellation; file copying remains adapter-owned",
-        "ThreadPoolExecutor: Linux CIFS/SMB3 server address or discovery st_dev, up to 8 copies per pool and 64 threads per run; legacy anchor fallback; existing 8 MiB copy / identity / rename protocol",
+        "ThreadPoolExecutor: Linux CIFS/SMB3 endpoint or discovery st_dev, copy_workers_per_server defaults to 8 with 64 threads per run maximum",
         "weight reuses size_bytes including zero, then discovery fingerprint size; stat only legacy sources without either; source pool shutdown hook drains every mount before cleanup",
         "ready(job) / acquired_job(job) / contains_job(job) / release(job): case admission hooks; ordered descriptors, no parsed facts; source-list APIs inherited unchanged",
-        "lookahead: at most one unit per compute worker, bounded by initial free local bytes",
+        "lookahead: at most one unit per compute worker, initial free bytes accounted per device across aliases",
+        "release_copy(job): retire consumed shared inputs after successful direct raw analysis and tools, before persistence, excluding deferred IO and recovery",
         "drain before unconsumed cleanup; successful committed working copies released; claimed failures retain recovery bytes",
         "prepare_sources(staged_sources?): consume validated copy; windowed raw bytes may be read into bounded input buffers before compute",
         "acquisition-only round-robin by first source mount; ordered tools/callbacks keep original acquisition order; caller jobs, source lists and final references keep their order"
@@ -2824,6 +2825,10 @@
       "implementation": "runtime_storage.py",
       "members": [
         "operator traces/shared_traces/checkpoints/results roots; service workspace retains service DB and task lease catalog",
+        "artifact_directories(run,name): enumerate frozen shared_traces_roots or completed_frames_roots for lifecycle management",
+        "artifact_directory(run,name,unit): deterministic SHA-256 placement per run and unit, single root compatible, writer permits per device",
+        "window_input_mode: buffered or native mapped, summary_source_workers bounds ordered queries within compute admission",
+        "analyze_run(defer_retention=True): task owner controls cleanup after publication across all frozen roots",
         "freeze layout in task payload and existing import/mode metadata; legacy tasks retain original locations",
         "same-filesystem staging and rename, no cross-device fallback copy",
         "read, publish, output sampling, deletion and archive restoration use owned namespaces; topology change requires explicit migration"

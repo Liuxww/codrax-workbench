@@ -202,7 +202,7 @@ def _has_single_case_receipt(run,fingerprint):
     return False
 
 
-def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None,resume_stage=None,compute_admission=None):
+def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None,resume_stage=None,compute_admission=None,defer_retention=False):
     """Run analysis and durably record terminal failures without caching them."""
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
     catalog=Catalog(run.parent/'catalog.sqlite')
@@ -211,7 +211,7 @@ def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gua
     try:
         result=_analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard,source_lifecycle=source_lifecycle,
             capture_case_receipt=capture_case_receipt,cancelled=cancelled,summary_model=summary_model,summary_observer=summary_observer,resume_stage=resume_stage,compute_admission=compute_admission)
-        clean_completed_run(run,result['status'])
+        if not defer_retention:clean_completed_run(run,result['status'])
         return result
     except AnalysisCancelled as exc:
         with publication_guard():

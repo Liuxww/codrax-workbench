@@ -5,7 +5,7 @@ import logging
 
 from perfsage.source_identity import immutable_identity, fingerprint, KIND, LOCAL_KIND
 from perfsage.result_retention import _owned_files
-from perfsage.runtime_storage import artifact_directory
+from perfsage.runtime_storage import artifact_directory,run_storage
 from perfsage.stage_cache_vnext import _native_path
 from .source_prefetch import SourcePrefetch
 from .source_snapshot import _source_location_error
@@ -66,7 +66,7 @@ def _stage_root(directory, batch_id):
 
 
 def stage_sources(run, batch_id, sources, validate, cancelled):
-    run_root, root = _stage_root(artifact_directory(Path(run).resolve(),'case-inputs'), batch_id)
+    run_root, root = _stage_root(artifact_directory(Path(run).resolve(),'case-inputs',unit=batch_id), batch_id)
     return [_stage_source(run_root, root, batch_id, source, validate, cancelled) for source in sources]
 
 
@@ -151,19 +151,28 @@ class WorkingSetPrefetch(SourcePrefetch):
     """Shared-file acquisition using the version pipeline's bounded prefetch."""
     def __init__(self,run,jobs,lanes,check,needed,*,ordered=False):
         import shutil
-        self.directory=artifact_directory(Path(run).resolve(),'case-inputs')
+        run=Path(run).resolve()
+        storage=run_storage(run)
+        self.copy_workers=storage.get('copy_workers_per_server',8)
         self.states={}
         self.servers = _cifs_servers()
         planned = [job for job in jobs if needed(job)]
         if not ordered:
             planned = _interleave_mounts(planned, self.servers)
         self.eligible={id(job) for job in planned}
-        capacity=0
-        if planned:
-            if self.directory.resolve()!=self.directory:
-                raise ValueError('working data contains an external link')
-            self.directory.mkdir(parents=True,exist_ok=True)
-            capacity=shutil.disk_usage(self.directory).free
+        self.directories={}
+        self.devices={}
+        self.free={}
+        for job in planned:
+            directory=artifact_directory(run,'case-inputs',storage=storage,unit=job['request']['unit_identity'])
+            self.directories[id(job)]=directory
+            if directory in self.devices:continue
+            if directory.resolve()!=directory:raise ValueError('working data contains an external link')
+            directory.mkdir(parents=True,exist_ok=True)
+            device=directory.stat().st_dev
+            self.devices[directory]=device
+            if device not in self.free:self.free[device]=shutil.disk_usage(directory).free
+        capacity=sum(self.free.values())
         super().__init__(planned,lanes,capacity,None,check,
                          lambda job:id(job) in self.eligible)
         self.max_pending = lanes
@@ -175,9 +184,9 @@ class WorkingSetPrefetch(SourcePrefetch):
         from concurrent.futures import ThreadPoolExecutor
         mounts=dict.fromkeys(_mount_key(source, self.servers) for job in self.jobs for source in job['batch']['sources'])
         # Separate executors prevent one slow mount from occupying another's
-        # copy turns. At most eight per mount and 64 threads across this run.
+        # copy turns. Default eight per endpoint, at most 64 threads per run.
         count=min(64,max(1,len(mounts)))
-        lanes=min(8,max(1,64//count))
+        lanes=min(self.copy_workers,max(1,64//count))
         pools=[ThreadPoolExecutor(max_workers=lanes,thread_name_prefix='shared-copy') for _ in range(count)]
         self.copy_pools={key:pools[index%count] for index,key in enumerate(mounts)}
         self._copy_executors=pools
@@ -204,15 +213,32 @@ class WorkingSetPrefetch(SourcePrefetch):
             raise SourceCapacityError('shared working set exceeds available local storage')
         return weight
 
+    def _storage_full(self,job,weight):
+        return weight>self.free[self.devices[self.directories[id(job)]]]
+
+    def _adjust_resident(self,job,delta):
+        super()._adjust_resident(job,delta)
+        self.free[self.devices[self.directories[id(job)]]]-=delta
+
+    def release_copy(self,job):
+        directory=self.directories[id(job)]
+        remove_owned(directory.parent,directory/job['request']['unit_identity'])
+        self.release(job)
+        self.eligible.remove(id(job))
+
     def _storage_blocked(self,job):
         from .source_lifecycle import SourceCapacityError
-        if not self.futures:
-            raise SourceCapacityError('shared copy storage retained by failed units; no room for next unit')
+        device=self.devices[self.directories[id(job)]]
+        if not any(self.devices[self.directories[key]]==device for key in self.futures):
+            raise SourceCapacityError(f'shared copy storage retained by failed units or insufficient space on device {device}, available={self.free[device]}')
 
     def _submit(self,job):
         from .source_snapshot import _source_snapshot_error
         sources=job['batch']['sources'];unit=job['request']['unit_identity']
-        root,batch=_stage_root(self.directory,unit)
+        root,batch=_stage_root(self.directories[id(job)],unit)
+        device=self.devices[self.directories[id(job)]]
+        logging.getLogger('perfsage.vnext').info('stage=shared_copy_device unit=%s device=%s remaining_bytes=%d',
+                                                unit,device,self.free[device])
         futures=[];unique={}
         self.states[id(job)]=dict(unit=unit,sources=sources,futures=futures,claimed=False)
         for source in sources:
@@ -238,7 +264,7 @@ class WorkingSetPrefetch(SourcePrefetch):
     def ready(self,job):
         with self.guard:
             if self.contains_job(job) and id(job) not in self.futures and not self.futures:
-                if self.resident+self._weight(job)>self.capacity:self._storage_blocked(job)
+                if self._storage_full(job,self._weight(job)):self._storage_blocked(job)
             return super().ready(job)
 
     def acquired_job(self,job):
@@ -263,16 +289,18 @@ class WorkingSetPrefetch(SourcePrefetch):
                 future.cancel()
             from concurrent.futures import wait
             wait(state['futures'])
-            remove_owned(self.directory.parent,self.directory/state['unit'])
+            directory=self.directories[id(job)]
+            remove_owned(directory.parent,directory/state['unit'])
         self.states.pop(id(job),None)
-        return weight if state and not (self.directory/state['unit']).exists() else 0
+        return weight if state and not (self.directories[id(job)]/state['unit']).exists() else 0
 
     def _close_pending(self):
         from contextlib import ExitStack
         with ExitStack() as cleanup:
-            for state in self.states.values():
+            for key,state in self.states.items():
                 if not state['claimed']:
-                    cleanup.callback(remove_owned,self.directory.parent,self.directory/state['unit'])
+                    directory=self.directories[key]
+                    cleanup.callback(remove_owned,directory.parent,directory/state['unit'])
 
     def __exit__(self,*exc):
         if len(exc)>1 and exc[1] is not None:
@@ -282,7 +310,7 @@ class WorkingSetPrefetch(SourcePrefetch):
 
 
 def release_batch(run, batch_id, sources, manifest):
-    directory=artifact_directory(Path(run).resolve(),'case-inputs')
+    directory=artifact_directory(Path(run).resolve(),'case-inputs',unit=batch_id)
     remove_owned(directory.parent,directory/batch_id)
     # Old manifests may use shared caches. Never remove those.
     if manifest.get('cache_scope') != 'run':

@@ -6,6 +6,7 @@ facts remain owned by the original native analysis units.
 from concurrent.futures import ThreadPoolExecutor
 from threading import Condition,Event,Thread
 import logging
+from time import monotonic
 from .case_scheduler import resident_batch_bytes
 from .execution_control import check_cancelled
 LOG=logging.getLogger('perfsage.vnext')
@@ -59,6 +60,12 @@ class SourcePrefetch:
     def _storage_blocked(self,job):
         pass
 
+    def _storage_full(self,job,weight):
+        return self.capacity is not None and self.resident+weight>self.capacity
+
+    def _adjust_resident(self,job,delta):
+        self.resident+=delta
+
     def _close_pending(self):
         pass
 
@@ -87,7 +94,7 @@ class SourcePrefetch:
             for job in self.jobs:
                 if not self.needed(job):continue
                 sources=job['batch']['sources'];weight=self._weight(job)
-                waiting=False
+                waiting=None
                 while True:
                     # Cancellation can read the control database. Never do it
                     # while holding the prefetch state lock.
@@ -95,10 +102,13 @@ class SourcePrefetch:
                     with self.guard:
                         if self.stop.is_set():return
                         window_full=self._window_full()
-                        full=(window_full or
-                              (self.capacity is not None and self.resident+weight>self.capacity))
+                        storage_full=self._storage_full(job,weight)
+                        full=window_full or storage_full
                         if not full:
-                            self.resident+=weight
+                            if waiting is not None:
+                                LOG.warning('stage=source_prefetch status=resumed unit=%s initial_reason=%s wait_s=%.6f',
+                                            job.get('request',{}).get('unit_identity'),reason,monotonic()-waiting)
+                            self._adjust_resident(job,weight)
                             self.pending_transfers+=sum(bool(row.get('acquisition_ref')) for row in sources)
                             LOG.warning('stage=source_prefetch status=admitted unit=%s sources=%d resident_bytes=%d '
                                 'limit_bytes=%s pending_units=%d pending_sources=%s download_workers=%s',
@@ -111,12 +121,14 @@ class SourcePrefetch:
                                 self.by_source[source['source_id']]=(future,index)
                             self.guard.notify_all()
                             break
-                        if not waiting:
+                        if waiting is None:
+                            reason='download_window' if window_full else 'resident_storage'
+                            if window_full and self.download_workers is None:reason='resident_units'
                             LOG.warning('stage=source_prefetch status=waiting reason=%s unit=%s resident_bytes=%d required_bytes=%d limit_bytes=%s',
-                                'download_window' if window_full else 'resident_storage',
+                                reason,
                                 job.get('request',{}).get('unit_identity'),self.resident,weight,self.capacity)
-                            waiting=True
-                        if self.capacity is not None and self.resident+weight>self.capacity:
+                            waiting=monotonic()
+                        if storage_full:
                             self._storage_blocked(job)
                         self.guard.wait(.1)
         except BaseException as exc:
@@ -148,7 +160,7 @@ class SourcePrefetch:
         # those operations outside the prefetch admission lock.
         retired=self._retire(job,weight)
         with self.guard:
-            self.resident-=retired
+            self._adjust_resident(job,-retired)
             self.weights.pop(id(job),None)
             # Drop descriptors after the adapter retires physical ownership.
             self.futures.pop(id(job),None)
