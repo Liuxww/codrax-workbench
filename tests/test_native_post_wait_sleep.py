@@ -23,6 +23,10 @@ def analyze_wait(tmp_path, wakeup, worker_calls, *, final=False, source_count=1,
             '1.014100000: sched_blocked_reason: pid=101 iowait=0 caller=mutex_lock_slowpath\n'
             'ResourceWorker-202 (100) [000] .... 1.015000000: print: B|100|slowResourceRead')
         if upstream:
+            original = (
+                'com.example.app-100 (100) [000] .... 0.980000000: cpu_frequency: state=1500000 cpu_id=0\n'
+                'com.example.app-100 (100) [000] .... 0.981000000: cpu_frequency_limits: min=300000 max=2000000 cpu_id=0\n'
+                + original)
             original = original.replace('1.070000000: print: E',
                 '1.020000000: sched_switch: prev_pid=202 prev_prio=120 prev_state=D ==> next_pid=303 next_prio=120\n'
                 'Upstream-303 (100) [000] .... 1.021000000: print: B|100|decodeResource\n'
@@ -101,6 +105,10 @@ def test_guest_d_chain_attributes_nested_wait_to_upstream(tmp_path):
     assert record['top_blocker']['thread_id'] == 303
     assert {r['thread_id']: r['contribution_ns'] for r in record['blocker_ranking']} == {
         303: 45_000_000, 202: 12_000_000}
+    worker = next(row for row in record['blocker_ranking'] if row['thread_id'] == 202)
+    context = worker['result']['resource_context']
+    assert context['cpu_frequency_intervals'][0]['frequency'] == 1_500_000
+    assert context['cpu_frequency_limit_intervals'][0]['max_frequency'] == 2_000_000
 
 
 def test_harmony_d_wait_uses_receive_vsync_thread(tmp_path):

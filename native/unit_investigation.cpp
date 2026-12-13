@@ -555,6 +555,7 @@ public:
             const std::vector<std::uint8_t>* count_only_sources=nullptr)
         :sources_(&sources),control_(control),explanation_policy_(member(policy,"analysis_policy")) {
         context_tags_enabled_=frame_context_tags_enabled(policy);
+        frame_cards_only_=value_bool(member(policy,"_frame_cards_only"));
         frame_context_=member(policy,"_native_frame_context");
         const auto platform=member(policy,"frame_platform").text();
         index_android_runtime_=!harmony_frame_platform(platform);
@@ -705,6 +706,7 @@ private:
     std::vector<std::unique_ptr<SourceQueryGeneration>> generations_;
     std::vector<std::unique_ptr<FrameMechanismIndex>> frame_mechanisms_;
     Value frame_context_;
+    bool frame_cards_only_;
     bool context_tags_enabled_=true,index_android_runtime_=true,index_harmony_runtime_=true;
     std::vector<std::unique_ptr<perfsage::analysis::DependencySource>> dependencies_;
     std::vector<std::unique_ptr<BufferDependencyIndex>> buffer_dependencies_;
@@ -998,7 +1000,7 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
             if(!generation.constraint_facts)generation.constraint_facts=std::make_unique<ConstraintFactsSource>(store,control_);
             metadata["constraint_context"]=generation.constraint_facts->query(
                 tid,ranges,value_int(member(identity,"frame_start_ns"),ranges.front().start_ns),
-                metadata.at("frequency_supply"),control_);
+                metadata.at("frequency_supply"),control_,frame_cards_only_);
         }
     }
     evidence->scope.ordinal=0;evidence->scope.source_index=source_index;evidence->scope.tid=tid;
@@ -3128,7 +3130,7 @@ static Value unavailable_frame_finding(const SourceEntry& source,const ScopeDesc
 // counter. Give each source only its existing ledger rows; never duplicate a
 // grant or share a mutable Value between workers. Unknown rows stay untouched.
 bool source_budgets(const SourceSet& sources,const ScopePlan& plan,
-        const std::vector<ScopeLane>& lanes,const Value& budget,std::vector<Value>& output) {
+        const std::vector<ScopeLane>& lanes,Value& budget,std::vector<Value>& output,bool transfer=false) {
     if(!std::holds_alternative<Object>(budget.data))return false;
     const auto& ledger=member(budget,"native_dependency_continuation");
     const auto& queries=member(ledger,"queries");
@@ -3155,19 +3157,26 @@ bool source_budgets(const SourceSet& sources,const ScopePlan& plan,
         }
     }
     output.assign(lanes.size(),Value(base));
-    if(const auto* rows=std::get_if<Object>(&queries.data))for(const auto& row:*rows) {
+    const auto* rows=std::get_if<Object>(&queries.data);
+    if(!rows)return true;
+    // Finish validation before transferring any rows: the serial path must
+    // still see the entire ledger if a supplied identity fails validation.
+    for(const auto& row:*rows) {
         // An unrecognized/corrupt ledger must take the original validation
         // path, never lose its cached policy/grant checks through sharding.
         const auto& identity=member(row.second,"query_identity");
         if(!std::holds_alternative<Object>(identity.data)||
                 value_text(member(row.second,"query_json"))!=identity.json())return false;
+    }
+    for(auto& row:std::get<Object>(budget["native_dependency_continuation"]["queries"].data)) {
         const auto found=owners.find(member(member(row.second,"query_identity"),"source_snapshot").json());
         if(found!=owners.end()) {
             auto& lane_ledger=output[found->second]["native_dependency_continuation"];
             if(lane_ledger.null())lane_ledger=Object{};
             auto& lane_queries=lane_ledger["queries"];
             if(lane_queries.null())lane_queries=Object{};
-            lane_queries[row.first]=row.second;
+            if(transfer)lane_queries[row.first]=std::exchange(row.second,Value{});
+            else lane_queries[row.first]=row.second;
         }
     }
     return true;
@@ -3208,6 +3217,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
     InvestigationResults result;Array findings,decisions,receipts,diagnostics;
     facts::reserve_value_append(findings,plan.scopes.size());
     const auto query_budget=resolved_query_budget(analysis_policy);
+    const bool compact_frequencies=value_bool(member(member(analysis_policy,"_native_execution"),"frame_cards_only"));
     Object dependency_queries;
     std::map<std::string,const Value*> completed_frames;
     I completed_count=0;
@@ -3919,7 +3929,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     child->packet->priority_flags[2]=child->packet->priority_flags[3]!=0&&blocker->priority_flags&&
                         blocker->priority_flags[3]==child->packet->priority_flags[3];
                 };
-                prepared.project=[child,analysis_policy,store,control,&query,difference_witness](const perfsage::analysis::DependencyNodeFacts& dependency_facts,
+                // D-wakeup blocker rows remain part of the published investigation.
+                prepared.project=[child,analysis_policy,store,control,&query,difference_witness,
+                        compact=compact_frequencies&&!d_wait](const perfsage::analysis::DependencyNodeFacts& dependency_facts,
                         const PerfsageFrameOutput& output) {
                     const char* child_stage="project_frame";
                     try {
@@ -3928,7 +3940,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     auto result=project_frame(child->scope,*child->evidence,*child->packet,output,
                         child->node,&child->running_result,child->evidence->metadata,analysis_policy,nullptr,difference_witness?1:-1);
                     child_stage="frame_work_facts";
-                    auto facts=frame_work_facts(*store,child->scope,*child->evidence,control);
+                    auto facts=frame_work_facts(*store,child->scope,*child->evidence,control,compact);
                     child_stage="buffer_dependencies";
                     append_buffer_dependencies(facts,child->scope,*child->evidence,dependency_facts.sleep_evidence,
                         query,analysis_policy,control);
@@ -4334,7 +4346,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         projected.finding["functions"]=compact_function_groups(*measured);
         projected.finding["grouping_call_structure"]=grouping_call_structure(*measured);
         type_stage="frame_work_facts";
-        projected.finding["native_frame_work_facts"]=frame_work_facts(*store,scope,*measured,control);
+        projected.finding["native_frame_work_facts"]=frame_work_facts(*store,scope,*measured,control,compact_frequencies);
         projected.finding["scheduler_transitions"]=projected.finding.at("native_frame_work_facts").at("scheduler_transitions");
         auto& frame_work=projected.finding["native_frame_work_facts"];
         if(scope.purpose!="lock_owner_dependency"&&deep_profile&&query_budget.complete) {
@@ -4430,7 +4442,16 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         }
         append_buffer_dependencies(frame_work,scope,*measured,projected.finding.at("sleep_investigation"),
             query,analysis_policy,control);
-        for(const auto* key:{"sleep_investigation","d_wakeup_investigation","thread_identity","android_frame_scope","frame_components","states_ns","unknown_ns"})
+        // Only the root card owns this graph. Nested worker and render scopes
+        // have their own waiters and must never resolve through a parent.
+        if(!projected.finding.at("sleep_investigation").null()) {
+            if(!frame_participant&&!difference_witness&&scope.purpose!="aosp_frame_context"&&
+                    scope.purpose!="lock_owner_dependency"&&
+                    value_bool(member(member(analysis_policy,"_native_execution"),"share_frame_sleep")))
+                frame_work["_sleep_from_finding"]=true;
+            else frame_work["sleep_investigation"]=projected.finding.at("sleep_investigation");
+        }
+        for(const auto* key:{"d_wakeup_investigation","thread_identity","android_frame_scope","frame_components","states_ns","unknown_ns"})
             if(!projected.finding.at(key).null())frame_work[key]=projected.finding.at(key);
         if(const auto* name=store->thread_name(scope.tid))frame_work["thread_name"]=*name;
         if(const auto* pid=store->process_id(scope.tid))if(const auto* name=store->thread_name(*pid))frame_work["process_name"]=*name;
@@ -4803,7 +4824,10 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         return false;
     };
     for(const auto& item:dependency_queries) {
-        if(!has_frontier(item.second))continue;
+        const auto key=value_text(member(item.second,"_initial_query"));
+        const auto& saved=key.empty()?item.second:
+            budget_state.at("native_dependency_continuation").at("queries").at(key).at("initial_continuation");
+        if(!has_frontier(saved))continue;
         if(eligible_ids.insert(item.first).second)eligible_observations.emplace_back(item.first);
     }
     result.continuation=Value::object();
@@ -5411,8 +5435,9 @@ static InvestigationResults investigate_requested_scopes_serial(const SourceSet&
             Value finding_result=Object{{"thread_id",scope.tid},{"start_time_us",scope.start_ns/1000},
                 {"end_time_us",scope.end_ns/1000},{"frame_start_ns",scope.start_ns},
                 {"frame_end_ns",scope.end_ns}};
+            finding_projection::copy_sleep_result(finding_result,finding);
             for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
-                    "sleep_investigation","d_wakeup_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
+                    "d_wakeup_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
                     "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
                     "android_frame_scope","frame_analysis","analysis_states_ns","frame_display_states_ns","frame_display_unknown_ns",
                     "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
@@ -5496,7 +5521,8 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
     }
     const auto lanes=scope_lanes(requests,true);
     std::vector<Value> budgets;
-    if(lanes.size()<2||!source_budgets(sources,requests,lanes,budget_state,budgets))return serial();
+    const bool compact=member(member(resolved_policy,"_native_execution"),"compact_dependency_budget").integer()!=0;
+    if(lanes.size()<2||!source_budgets(sources,requests,lanes,budget_state,budgets,compact))return serial();
     struct LaneResult {
         InvestigationResults value;
         std::exception_ptr error;

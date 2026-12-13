@@ -99,6 +99,41 @@ def test_selected_sys_keeps_frames_and_roots_without_fact_spill(tmp_path,paired,
     assert not list(tmp_path.glob('*-window/facts.psfacts'))
 
 
+@pytest.mark.parametrize('slots',[1,2])
+def test_shared_sys_catalogue_preserves_each_side_and_window_replay(tmp_path,slots):
+    unit=request(tmp_path,True,baseline_duration=80_000_000)
+    unit.update(execution_slots=slots,frame_fact_window_ms=200)
+    original=native_unit.execute(unit)['analysis']['findings']
+    # Only the acquired bytes are shared. Keep each original Trace path and
+    # its derived trace_id in the manifest.
+    unit['input_assets'][1]['path']=unit['input_assets'][0]['path']
+    shared=native_unit.execute(unit)['analysis']['findings']
+    assert {row['side'] for row in shared}=={'target','baseline'}
+    assert len(original)==len(shared)
+    for before,after in zip(original,shared):
+        for key in ('source_id','side','metric_kind','start_ns','end_ns','states_ns','count'):
+            assert before.get(key)==after.get(key),key
+        assert primary_with_verified_source_refs(before)==primary_with_verified_source_refs(after)
+    assert not list(tmp_path.glob('*-facts/facts.psfacts'))
+
+
+@pytest.mark.parametrize('slots',[1,2])
+def test_shared_sys_keeps_different_fact_windows_separate(tmp_path,slots):
+    unit=request(tmp_path,True,baseline_duration=80_000_000)
+    unit.pop('frame_cards_only')
+    unit.pop('final_frame_results')
+    unit.update(execution_slots=slots,frame_fact_window_ms=200)
+    # This trace contains only AOSP frames. The first source selects no window.
+    unit['manifest']['config']['frame_platform_by_side']=dict(target='harmony',baseline='aosp')
+    unit['input_assets'][1]['path']=unit['input_assets'][0]['path']
+    result=native_unit.execute(unit)
+    counts={row['source_id']:row['diagnostics']['event_count']
+            for row in result['diagnostics']['source_diagnostics']}
+    assert counts['target']==0<counts['baseline']
+    assert {row['side'] for row in result['analysis']['findings']}=={'baseline'}
+    assert not list(tmp_path.glob('*-facts/facts.psfacts'))
+
+
 @pytest.mark.parametrize('margin',[0,199,201,501])
 def test_window_requires_supported_margin(tmp_path,margin):
     bounded=request(tmp_path,False);bounded['frame_fact_window_ms']=margin

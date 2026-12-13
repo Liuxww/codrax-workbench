@@ -6,7 +6,7 @@
 #include "interval_sets.h"
 #include "lock_owner_resolution.h"
 #include <algorithm>
-#include <cctype>
+#include <string_view>
 #include <set>
 #include <stdexcept>
 
@@ -81,8 +81,9 @@ LifecycleFactsSource::LifecycleFactsSource(const facts::Store& store,const Value
     for(const auto& thread:store.function_threads())for(const auto& function:thread.second) {
         if((functions.size()&1023u)==0)poll(control);
         const auto& name=function.name;
-        std::string folded=name;std::transform(folded.begin(),folded.end(),folded.begin(),[](unsigned char c){return char(std::tolower(c));});
-        if(folded.find("contention")!=std::string::npos&&function.end>function.start) {
+        constexpr std::string_view marker="contention";
+        if(function.end>function.start&&std::search(name.begin(),name.end(),marker.begin(),marker.end(),
+            [](char actual,char lower){return actual==lower||actual==lower-('a'-'A');})!=name.end()) {
             const I owner=pid(store,thread.first),incarnation=epoch(store,owner,function.start);
             const bool complete=function.closed&&!function.asynchronous&&incarnation>0&&
                 incarnation==epoch(store,owner,function.end-1);

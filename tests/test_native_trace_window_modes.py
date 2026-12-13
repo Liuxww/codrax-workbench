@@ -29,6 +29,9 @@ def trace_request(tmp_path,mode,fmt,*,in_window_scheduler=True):
           (1_000_000_000,'print',1,dict(buf='E')),
           (1_000_000_001,'print',1,dict(buf='B|1|Choreographer#doFrame 42')),
           (1_001_000_000,'print',1,dict(buf='B|1|Work')),
+          (1_002_000_000,'print',1,dict(buf='S|1|animation|7')),
+          (1_003_000_000,'print',1,dict(buf='F|1|animation|7')),
+          (1_004_000_000,'print',1,dict(buf='F|1|animation|8')),
           (1_079_000_000,'print',1,dict(buf='E')),
           (1_080_000_000,'print',1,dict(buf='E')),
           (1_200_000_000,'sched_switch',1,sw(1,0,'S')),
@@ -40,7 +43,11 @@ def trace_request(tmp_path,mode,fmt,*,in_window_scheduler=True):
         rows=[row for row in rows if row[0] not in (150_000_000,650_000_000)]
     rows.sort(key=lambda value:value[0])
     if fmt=='openharmony_sys':
-        path=capture(tmp_path/'capture.sys',rows,names={1:'com.example.app'},processes={1:1})
+        # Store fence signals on a separate CPU page. The catalogue and window
+        # pass must agree on merged order, including the tie at 1_000_000_000.
+        rows.sort(key=lambda row:row[1]=='fence_signal')
+        path=capture(tmp_path/'capture.sys',rows,names={1:'com.example.app'},processes={1:1},
+                     cpus=[int(row[1]=='fence_signal') for row in rows])
     else:
         path=tmp_path/'capture.ftrace'
         path.write_text(''.join('com.example.app-1 (1) [000] .... %.9f: %s: %s\n'%(
@@ -67,7 +74,8 @@ def trace_request(tmp_path,mode,fmt,*,in_window_scheduler=True):
 
 @pytest.mark.parametrize('mode',['frame_interval','trace_marker','present_fence','external'])
 @pytest.mark.parametrize('fmt',['openharmony_sys','text_ftrace'])
-def test_ordinary_detector_window_route_keeps_selected_observations(tmp_path,mode,fmt,capfd):
+def test_ordinary_detector_window_route_keeps_selected_observations(tmp_path,mode,fmt,capfd,monkeypatch):
+    monkeypatch.setenv('PERFSAGE_PERFORMANCE_DIAGNOSTICS','1')
     full=trace_request(tmp_path,mode,fmt)
     assert _supports_frame_fact_windows(full,full['input_assets'])
     expected=native_unit.execute(full)
@@ -82,6 +90,11 @@ def test_ordinary_detector_window_route_keeps_selected_observations(tmp_path,mod
     assert [primary_with_verified_source_refs(row) for row in actual['analysis']['findings']]==[
         primary_with_verified_source_refs(row) for row in expected['analysis']['findings']]
     assert all(row.get('status')=='observed' for row in actual['analysis']['sources'])
+    if mode=='trace_marker':
+        # Coverage includes all three endpoints, even the orphan, and one span.
+        for outcome in (expected,actual):
+            families=outcome['analysis']['sources'][0]['fact_family_coverage']['families']
+            assert families['async_markers']['row_count']==4
     logs=capfd.readouterr().err
     assert 'phase=frame_catalogue_scan' in logs and 'phase=window_fact_load' in logs
     assert '[native_source_load]' in logs and 'thread_cpu_ms=' in logs

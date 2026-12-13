@@ -5,6 +5,7 @@
 #include <iterator>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
 
 extern "C" int perfsage_scheduler_patterns(const std::int64_t*,std::size_t,
@@ -71,8 +72,18 @@ template<class F> void bounded_states(const std::vector<facts::State>& rows,I a,
     }
 }
 void frequencies(Value& context,const facts::Store& store,
-        const std::vector<std::pair<I,I>>& spans,const ControlView& control) {
+        const std::vector<std::pair<I,I>>& spans,const Value& metadata,const ControlView& control,bool compact) {
+    // Completed cards keep frequency_supply. Only a linked frequency cap
+    // needs raw frequency intervals for the supplementary savings estimate.
+    if(compact) {
+        const auto& records=get(get(metadata,"scenario_evidence"),"records");
+        const auto* rows=std::get_if<Array>(&records.data);
+        if(!rows||std::none_of(rows->begin(),rows->end(),[](const Value& row) {
+            return get(row,"family").text()=="resource_limit"&&get(row,"kind").text()=="frequency_cap";
+        }))return;
+    }
     for(const char* family:{"cpu_frequencies","cpu_frequency_limits"}) {
+        if(compact&&std::string_view(family)=="cpu_frequency_limits")continue;
         const auto found=store.point_families().find(family);
         if(found==store.point_families().end())continue;
         Value output=Value::array();
@@ -107,7 +118,7 @@ Value frame_summary_context(const facts::Store& store,const ScopeDescriptor& sco
 }
 
 Value frame_work_facts(const facts::Store& store,const ScopeDescriptor& scope,
-        const ScopeEvidence& evidence,const ControlView& control) {
+        const ScopeEvidence& evidence,const ControlView& control,bool compact_frequencies) {
     poll(control);
     if((evidence.calls.size&&!evidence.calls.data)||
             (evidence.call_states.size&&!evidence.call_states.data)||
@@ -171,7 +182,7 @@ Value frame_work_facts(const facts::Store& store,const ScopeDescriptor& scope,
     if(!get(evidence.metadata,"frequency_supply").null())context["frequency_supply"]=get(evidence.metadata,"frequency_supply");
     if(!get(evidence.metadata,"runnable_running_threads").null())
         context["runnable_running_threads"]=get(evidence.metadata,"runnable_running_threads");
-    frequencies(context,store,spans,control);
+    frequencies(context,store,spans,evidence.metadata,control,compact_frequencies);
     if(const auto* constraints=std::get_if<Object>(&get(evidence.metadata,"constraint_context").data))
         for(const auto& field:*constraints)context[field.first]=field.second;
     std::array<I,28> totals{};Value state_intervals=Value::array();

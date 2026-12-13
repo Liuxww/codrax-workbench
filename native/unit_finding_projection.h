@@ -15,6 +15,10 @@ inline const Value& member(const Value& value,const char* key) {
 inline void copy_present(Value& target,const Value& source,const char* key) {
     if(!member(source,key).null())target[key]=member(source,key);
 }
+inline void copy_sleep_result(Value& result,const Value& finding) {
+    if(member(member(finding,"native_frame_work_facts"),"_sleep_from_finding").null())
+        copy_present(result,finding,"sleep_investigation");
+}
 }
 
 // Publish the identity and already-computed conclusion under the established
@@ -74,8 +78,9 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
         for(const auto* key:{"thread_name","process_name"}) {
             copy_present(finding,observation,key);copy_present(result,observation,key);
         }
+        copy_sleep_result(result,finding);
         for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
-                "sleep_investigation","d_wakeup_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
+                "d_wakeup_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
                 "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
                 "android_frame_scope","frame_display_states_ns","frame_display_unknown_ns",
                 "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wakeup_source_graph","dependency_continuation",

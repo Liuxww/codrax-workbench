@@ -332,6 +332,10 @@ void compact_completed_frame_results(Value& analysis,const ControlView& control)
         } else if(auto* items=std::get_if<A>(&row.data))for(auto& item:*items)self(self,item,sleep_witness);
     };
         if(!row.at("completed_result_payload").null())return;
+        // Explanation producers have finished reading the root investigation.
+        // Its only published owner is now result, and work facts are compacted below.
+        if(!f(f(row,"native_frame_work_facts"),"_sleep_from_finding").null())
+            row["result"]["sleep_investigation"]=std::move(row["sleep_investigation"]);
         for(const auto* key:{"primary_conclusion","hypotheses","native_frame_explanations","frame_components"})collect(collect,f(row,key));
         compact(compact,row,false);
     };

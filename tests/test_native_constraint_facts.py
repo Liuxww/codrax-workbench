@@ -82,6 +82,38 @@ def test_affinity_wait_uses_seven_fields_and_closed_scheduler_idle_interval(
     assert epoch['end_snapshot']['raw']==final_info
     idle,=epoch['excluded_idle_evidence']
     assert (idle['cpu'],idle['relation_kind'])==(1,'sched_switch_idle_task')
+    cards=execute(tmp_path,text=text,metrics=[affinity_metric()],
+        configure=lambda config:config.update(frame_platform=platform),
+        output_profile='report',final_frame_results=True,frame_cards_only=True)['analysis']
+    card=next(row for row in cards['findings'] if row['metric_id']=='snapshot')
+    assert [row for row in card['native_frame_explanations'] if row['root_cause_id']=='cpu_affinity_wait']==causes
+
+
+@pytest.mark.parametrize('mask',['1','3'])
+def test_frame_cards_only_extract_occupancy_needed_during_runnable(tmp_path,mask):
+    def switch(ms,cpu,prev,next_tid):
+        return (f'thread-{prev} ({prev}) [{cpu:03}] .... 1.{ms:03}000000: sched_switch: '
+                f'prev_pid={prev} prev_prio=120 prev_state=R ==> next_pid={next_tid} next_prio=120 '
+                f'next_info={mask},100,1,0,0,0,0')
+    text='\n'.join([
+        switch(0,0,0,10), switch(1,1,0,30),
+        'com.demo.app-10 (10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42',
+        switch(10,1,30,0), switch(20,1,0,30), switch(20,0,10,20),
+        switch(30,1,30,0), switch(40,0,20,10), switch(50,0,10,21),
+        switch(60,0,21,10), switch(70,1,0,30), switch(80,1,30,0),
+        switch(90,1,0,30),'com.demo.app-10 (10) [000] .... 1.121000000: print: E',
+        switch(130,0,10,0),switch(140,1,30,0)])+'\n'
+    analysis=execute(tmp_path,text=text,metrics=[affinity_metric()],output_profile='report',
+        configure=lambda config:config.update(frame_platform='harmony'),
+        final_frame_results=True,frame_cards_only=True,defer_frame_explanations=True)['analysis']
+    finding=next(row for row in analysis['findings'] if row['metric_id']=='snapshot')
+    context=finding['native_frame_work_facts']['resource_context']
+    if mask=='3':
+        assert 'constraint_cpu_running' not in context and 'constraint_cpu_idle' not in context
+        return
+    assert {row['thread_id'] for row in context['constraint_cpu_running']}=={20,21,30}
+    # Only one idle witness overlaps the two waits. Keep its original extent.
+    assert [(row['start_ns'],row['end_ns']) for row in context['constraint_cpu_idle']]==[(1030000000,1070000000)]
 
 
 @pytest.mark.parametrize('platform,mask,expected',[

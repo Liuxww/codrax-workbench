@@ -548,7 +548,7 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
     }
 }
 
-Value execute_unit(const Value& request,const ControlView& input_control){
+static Value execute_unit_impl(const Value& request,const ControlView& input_control,bool owned){
     MemoryObservation memory("execute");
     const char* stage="request_validation";
     const char* projection_substage=nullptr;
@@ -785,6 +785,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     operation_analysis::apply_frame_detail_demand(plan,sources,range_input,control);
     enter("make_scope_queries");
     Value query_configuration=config;
+    query_configuration["_frame_cards_only"]=request.at("frame_cards_only");
     if(!windowed&&frame_context_tags_enabled(config))
         frame_context=frame_context_evidence(plan,sources,control);
     query_configuration["_native_frame_context"]=std::move(frame_context);
@@ -862,6 +863,14 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     // same dependency-node budget again and could degrade an earlier verdict.
     enter("investigation_policy");
     auto root_policy=investigation_policy(config,request.at("kind").text());
+    const auto* cards=std::get_if<bool>(&request.at("frame_cards_only").data);
+    const auto* defer_final=std::get_if<bool>(&request.at("defer_frame_explanations").data);
+    const bool direct_cards=cards&&*cards&&!(defer_final&&*defer_final);
+    // Fresh card runs only need the completed result inside each query receipt.
+    // Externally supplied ledgers retain their original replay/validation path.
+    const bool compact_budget=cards&&*cards&&(direct_cards||owned)&&
+        budget.at("native_dependency_continuation").null();
+    if(compact_budget)root_policy["_native_execution"]["compact_dependency_budget"]=I(1);
     // The request owns the opaque saved cards. Investigation needs only the
     // token identity, not a copy of each chart in every policy and round.
     std::map<std::string,const Value*> saved_cards;
@@ -881,7 +890,9 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         }
         root_policy["_native_execution"]["completed_frame_results"]=std::move(tokens);
     }
-    if(const auto* cards=std::get_if<bool>(&request.at("frame_cards_only").data);cards&&*cards) {
+    if(cards&&*cards) {
+        root_policy["_native_execution"]["frame_cards_only"]=true;
+        root_policy["_native_execution"]["share_frame_sleep"]=direct_cards||owned;
         bool enabled=false;
         if(const auto* model=std::get_if<Object>(&root_policy.at("_model_candidate_policy").data))
             if(const auto found=model->find("enabled");found!=model->end())
@@ -976,10 +987,7 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         refresh_published_previews(sources,scoped["findings"],control);
         investigation.findings=std::move(scoped["findings"]);
     };
-    const auto* defer_final=std::get_if<bool>(&request.at("defer_frame_explanations").data);
-    const auto* cards=std::get_if<bool>(&request.at("frame_cards_only").data);
     // Tool passes may still read the intermediate receipt before finalization.
-    const bool direct_cards=cards&&*cards&&!(defer_final&&*defer_final);
     PopulationOutput population;
     Array population_rounds;
     for(I round=0;round<rounds;++round){
@@ -1359,8 +1367,9 @@ Value execute_unit(const Value& request,const ControlView& input_control){
         {"kind",request.at("kind")},{"source_identities",source_identities(manifest)},
         {"run_id",manifest.at("run_id")}};
     receipt["configuration"]=manifest.at("config");
-    // Both owners need the budget. Avoid extra copies through const initializer lists.
-    receipt["budget_receipt"]=budget;
+    // The owned frame finalizer consumes neither budget mirror. Only checkpoint
+    // export needs to materialize the public receipt from the continuation.
+    if(!compact_budget)receipt["budget_receipt"]=budget;
     receipt["payload"]=std::move(population.receipt);
     if(trace_mode){
         auto& payload=receipt["payload"];
@@ -1424,6 +1433,10 @@ Value execute_unit(const Value& request,const ControlView& input_control){
     }catch(const std::exception& error){
         throw std::runtime_error(std::string("native unit stage=")+error_stage()+": "+error.what());
     }
+}
+
+Value execute_unit(const Value& request,const ControlView& input_control){
+    return execute_unit_impl(request,input_control,false);
 }
 
 namespace {
@@ -1616,6 +1629,38 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             if(request.at("schema").text()=="native-owned-checkpoint-request/1") {
                 if(!writer||!checkpoint_storage)throw std::invalid_argument("owned checkpoint requires a controlled stream");
                 auto current=std::move(borrowed->value);borrowed->value=Value{};
+                // A deferred checkpoint exposes the full, pre-card envelope.
+                // Recreate its mirrors only when this export is actually requested.
+                if(current.at("analysis").at("frame_card_schema").text()=="frame-card-checkpoint/1"&&
+                        !current.at("analysis").at("validation_findings").null()) {
+                    for(const auto* family:{"findings","validation_findings"})for(auto& row:current["analysis"][family].items()) {
+                        if(finding_projection::member(row.at("native_frame_work_facts"),"_sleep_from_finding").null())continue;
+                        check(control);
+                        auto& work=row["native_frame_work_facts"];
+                        std::get<Object>(work.data).erase("_sleep_from_finding");
+                        work["sleep_investigation"]=row.at("sleep_investigation");
+                        row["result"]["sleep_investigation"]=row.at("sleep_investigation");
+                    }
+                }
+                if(current.at("analysis").at("frame_card_schema").text()=="frame-card-checkpoint/1"&&
+                        current.at("receipt").at("budget_receipt").null()) {
+                    auto& budget=current["continuation"]["budget_receipt"];
+                    if(!budget.at("native_dependency_continuation").null()) {
+                        auto& queries=budget["native_dependency_continuation"]["queries"];
+                        auto& observations=current["continuation"]["investigation"]["dependency_queries"];
+                        if(auto* rows=std::get_if<Object>(&observations.data))
+                            for(auto& [id,receipt]:*rows) {
+                                const auto key=receipt.at("_initial_query").text();
+                                if(!key.empty())receipt=queries.at(key).at("initial_continuation");
+                            }
+                        for(auto& [key,row]:std::get<Object>(queries.data)) {
+                            check(control);
+                            if(!row.at("initial_continuation").null())
+                                row["initial_outcome"]=row.at("initial_continuation").at("completed");
+                        }
+                    }
+                    current["receipt"]["budget_receipt"]=budget;
+                }
                 publish(std::move(current));
             } else {
                 if(request.at("schema").text()!="native-analysis-tools-request/1")throw std::invalid_argument("invalid owned tool request");
@@ -1671,7 +1716,7 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             // execute_unit retains the complete kind/rows/evidence validation.
             if(request.at("schema").text()!="native-analysis-unit-request/1"||
                     !request.at("planning_mode").null())throw std::invalid_argument("invalid owned analysis request");
-            auto owned=std::make_unique<OwnedUnitOutcome>();owned->value=execute_unit(request,control);
+            auto owned=std::make_unique<OwnedUnitOutcome>();owned->value=execute_unit_impl(request,control,true);
             publish(checkpoint_header(owned->value));*retained=owned.release();
         }else publish(execute_unit(request,control));
         return 0;

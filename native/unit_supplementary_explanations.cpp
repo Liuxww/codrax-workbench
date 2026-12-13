@@ -72,12 +72,11 @@ V worker_context(const V& finding) {
   const auto* fields=std::get_if<O>(&finding.data);
   if(!fields)return finding;
   O context;
-  // Both recursive worker adapters immediately replace these four fields.
-  // Copy the retained context directly instead of first cloning the parent's
-  // complete nested fact graph and then destroying those copies.
+  // The worker supplies its own facts, including any nested sleep graph.
   for(const auto& field:*fields)
     if(field.first!="thread_id"&&field.first!="native_frame_work_facts"&&
-       field.first!="result"&&field.first!="evidence")context.emplace(field.first,field.second);
+       field.first!="result"&&field.first!="sleep_investigation"&&field.first!="evidence")
+        context.emplace(field.first,field.second);
   return V(std::move(context));
 }
 std::string fixed(double value, int precision = 2) {
@@ -963,7 +962,7 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
     A fallback;
     const V *dependencies = &f(raw, "causal_dependency_functions");
     if (dependencies->null()) {
-      const auto &top = f(f(raw, "sleep_investigation"), "top_blocker");
+      const auto &top = f(sleep_facts(finding), "top_blocker");
       if (!top.null()) {
         auto blocker = top;
         blocker["functions"] = f(f(top, "result"), "functions");
@@ -1473,7 +1472,8 @@ A sparse_causes(const V &finding, const V &policy, const ControlView &control) {
               1, I(real(f(policy, "explanation_min_duration_ms"), 1) * 1e6));
   for (I depth = 0; depth < maximum; ++depth) {
     operation_analysis::check_cancelled(control);
-    const auto &top = f(f(*result, "sleep_investigation"), "top_blocker");
+    const auto &sleep = depth == 0 ? sleep_facts(finding) : f(*result, "sleep_investigation");
+    const auto &top = f(sleep, "top_blocker");
     const auto &child = f(top, "result");
     const I tid = integer(top, "thread_id", -1);
     if (tid < 0 || visited.count(tid) || !std::holds_alternative<O>(child.data))
@@ -1602,7 +1602,7 @@ A sparse_causes(const V &finding, const V &policy, const ControlView &control) {
         if (subject.empty()) subject = text(*result, "thread_name");
         if (subject.empty()) subject = "线程" + std::to_string(integer(*result, "thread_id", integer(finding, "thread_id")));
         A chain;
-        for (const auto &segment : rows(f(f(*result, "sleep_investigation"), "segments"))) {
+        for (const auto &segment : rows(f(sleep, "segments"))) {
           const auto &ranked = rows(f(segment, "blocker_ranking"));
           if (!std::any_of(ranked.begin(), ranked.end(), [&](const V &row) {
                 return integer(row, "thread_id", -1) == tid;
@@ -2404,7 +2404,7 @@ V identify(V cause, const V &context, bool report=false, bool normalize=true, bo
     for (const auto &row : rows(f(raw, key)))
       if (!f(row, "thread_id").null())
         participants.insert(scalar(f(row, "thread_id")));
-  const auto &sleep = f(raw, "sleep_investigation");
+  const auto &sleep = sleep_facts(context);
   for (const auto &row : rows(f(sleep, "blocker_ranking")))
     if (!f(row, "thread_id").null())
       dependencies.insert(scalar(f(row, "thread_id")));
@@ -2903,7 +2903,7 @@ A saved_lock_owners(const V& context,const V& markers) {
     V record=O{{"thread_id",tid},{"marker",f(event.event,"marker")},
       {"start_ns",f(event.event,"start_ns")},{"end_ns",f(event.event,"end_ns")},
       {"activity_status","not_observed"},{"states_ns",O{}}};
-    for(const auto& segment:rows(f(f(facts(context),"sleep_investigation"),"segments"))) {
+    for(const auto& segment:rows(f(sleep_facts(context),"segments"))) {
       if(text(segment,"blocked_function")!=text(event.event,"marker"))continue;
       if(!f(event.event,"start_ns").null()&&!f(event.event,"end_ns").null()&&
          std::min(real(f(event.event,"end_ns")),real(f(segment,"end_ns")))<=
@@ -3999,7 +3999,7 @@ void blocking_evidence(V& cause,const V& finding) {
   const V* owner=&finding;
   for(const auto& component:rows(f(finding,"frame_components")))
     if(integer(component,"thread_id")==tid)owner=&f(component,"finding");
-  const auto& investigation=f(facts(*owner),"sleep_investigation");
+  const auto& investigation=sleep_facts(*owner);
   A chain;std::set<I> seen;
   for(const auto& segment:rows(f(investigation,"segments"))) {
     const bool intersects=std::any_of(marks.begin(),marks.end(),[&](const V& mark) {
@@ -4182,12 +4182,12 @@ A investigated_causes(const V &finding, const V &policy,
   if (depth <
       std::max<I>(
           0, std::min<I>(8, integer(policy, "explanation_max_depth", 3)))) {
-    const auto &blockers =
-        rows(f(f(facts(finding), "sleep_investigation"), "blocker_ranking"));
+    const auto &sleep = sleep_facts(finding);
+    const auto &blockers = rows(f(sleep, "blocker_ranking"));
     for (std::size_t i = 0; i < std::min<std::size_t>(8, blockers.size());
          ++i) {
       const auto &blocker = blockers[i];
-      const auto &top=f(f(facts(finding),"sleep_investigation"),"top_blocker");
+      const auto &top=f(sleep,"top_blocker");
       const auto &worker = f(blocker,"result").null()&&integer(blocker,"thread_id")==integer(top,"thread_id")
           ?f(top,"result"):f(blocker,"result");
       const I contribution = integer(blocker, "contribution_ns");
@@ -4275,7 +4275,7 @@ std::vector<Span> gc_wait_dependency_intervals(const V& wait,I worker,const V& f
   if(!owner)return {};
   const auto waits=intervals(f(f(wait,"investigation_detail"),"intervals"));
   std::vector<Span> result;
-  for(const auto& segment:rows(f(f(facts(*owner),"sleep_investigation"),"segments"))) {
+  for(const auto& segment:rows(f(sleep_facts(*owner),"segments"))) {
     const auto& ranking=rows(f(segment,"blocker_ranking"));
     if(std::none_of(ranking.begin(),ranking.end(),[&](const V& row){
       return integer(row,"thread_id",-2)==worker;

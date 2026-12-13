@@ -16,7 +16,7 @@ idle-0 ( 0) [000] .... 1.200000000: sched_switch: prev_pid=0 prev_prio=120 prev_
 '''
 
 
-def execute(tmp_path,text=TRACE,metrics=None,configure=None):
+def execute(tmp_path,text=TRACE,metrics=None,configure=None,**options):
     trace=tmp_path/'actual.ftrace';trace.write_text(text,encoding='utf-8')
     config=load_configuration();config['jank_detection']['mode']='external' if metrics else 'frame_duration'
     config['trace_streamer']={'enabled':False};config['llm']={'enabled':False};config['codrax']={'enabled':False}
@@ -24,6 +24,7 @@ def execute(tmp_path,text=TRACE,metrics=None,configure=None):
     source=dict(source_id='s',path=str(trace),format='text_ftrace',sha256='frozen',side='target',status='observed')
     manifest=dict(run_id='test',config=config,sources=[source],metrics=metrics or [],local_scopes=[])
     request=_request(manifest,'unit','fp',native_unit.implementation_identity())
+    request.update(options)
     request['input_assets']=[dict(source,cache_directory=str(tmp_path/'native-facts'))]
     return native_unit.execute(request)
 

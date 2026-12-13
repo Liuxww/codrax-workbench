@@ -531,6 +531,7 @@ std::uint64_t family_rows(const Store& store,const std::string& family) {
     if(family=="scheduler")for(const auto& row:store.states)add(row.second.size());
     else if(family=="functions")for(const auto& row:store.functions)add(row.second.size());
     else if(family=="async_markers") {
+        add(store.metadata.at("catalogue_async_endpoint_count").integer());
         if(const auto* rows=store.metadata_family("async_marker_endpoints"))if(const auto* values=std::get_if<Array>(&rows->data))add(values->size());
         for(const auto& thread:store.functions)for(const auto& row:thread.second)if(row.asynchronous)add(1);
     } else if(family=="thread_lifecycle") {
@@ -2496,6 +2497,15 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
     const auto max_bytes=std::uint64_t(parser_limit(parser_policy,"max_bytes","max_trace_bytes",256LL*1024*1024));
     const auto max_events=std::uint64_t(parser_limit(parser_policy,"max_events","max_events_per_trace",1000000));
     const auto max_record=std::uint64_t(parser_limit(parser_policy,"max_record_bytes","max_record_bytes",65536));
+    // Parser policy is fixed for this pass. Only identical mapped SYS inputs,
+    // fence adapters and exact window lists can share the completed store.
+    std::mutex views_mutex;
+    std::map<std::pair<std::string,std::string>,std::shared_ptr<const perfsage::MappedInput>> views;
+    struct SharedSysFacts {
+        std::once_flag built;
+        std::shared_ptr<void> owner,index;
+    };
+    std::map<std::tuple<const perfsage::MappedInput*,std::string,std::string>,SharedSysFacts> sys_facts;
     auto load_one=[&](std::size_t index) -> SourceEntry {
         check_cancelled(control);
         SourceEntry entry;entry.descriptor=(*rows)[index];
@@ -2622,6 +2632,11 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             std::uint64_t event_count=0,quality_count=0;
             Store* mutable_store=nullptr;
             const bool recovered=is_recovery_asset(asset);
+            const auto complete_metadata=[&](Store& store,const std::string& actual_format) {
+                store.metadata["source_format"]=actual_format;
+                if(store.metadata.at("fact_family_coverage").null())
+                    store.metadata["fact_family_coverage"]=fact_family_coverage(store,actual_format,recovered);
+            };
             const auto expected_identity=recovered?asset.value->at("identity"):
                 recovery_identity(entry.descriptor,parser_policy,*asset.value);
             if(recovered)validate_recovery_context(expected_identity,entry.descriptor,parser_policy);
@@ -2665,11 +2680,35 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                     "native_summary_profile_windows":parser_policy.at("_summary_scoped_profile").integer()?
                     "native_summary_profile_catalogue":"native_summary_behavior_catalogue";
                 if(window_index&&!window_index->raw)window_index->text.clear();
-                const auto mapped=window_index&&window_index->raw?window_index->raw:
+                auto mapped=window_index&&window_index->raw?window_index->raw:
                     std::make_shared<const perfsage::MappedInput>(control.summary_facts?
                     control.summary_facts->open_input(path,*asset.value):
                     std::make_shared<perfsage::OpenTraceFile>(path.c_str()),max_bytes);
-                if(system_trace(format,path)) {
+                SharedSysFacts* common=nullptr;
+                if(window_index&&!control.summary_facts) {
+                    const auto checksum=asset.value->at("sha256").text();
+                    if(!checksum.empty()) {
+                        const auto& ranges=parser_policy.at("_frame_fact_ranges");
+                        const auto windows=object(ranges)?ranges.at(entry.descriptor.at("source_id").text()).json():std::string{};
+                        std::lock_guard<std::mutex> guard(views_mutex);
+                        if(!window_index->raw)
+                            mapped=views.try_emplace(std::make_pair(path,checksum),mapped).first->second;
+                        if(system_trace(format,path)&&(parser_policy.at("_frame_catalogue_only").integer()||object(ranges)))
+                            common=&sys_facts[{mapped.get(),entry.descriptor.at("present_fence_adapter").json(),windows}];
+                    }
+                }
+                if(common) {
+                    std::call_once(common->built,[&] {
+                        common->owner=build_system_store(*mapped,entry.descriptor,parser_policy,max_bytes,max_events,max_record,control,false,window_index);
+                        auto& store=perfsage::facts::mutable_view(common->owner.get());
+                        auto source_format=store.metadata.at("source_format").text();
+                        complete_metadata(store,source_format.empty()?"openharmony_sys":source_format);
+                        common->index=window_index->sys;
+                    });
+                    window_index->sys=common->index;
+                    entry.owner=common->owner;
+                    entry.store=&perfsage::facts::view(entry.owner.get());
+                } else if(system_trace(format,path)) {
                     entry.owner=build_system_store(*mapped,entry.descriptor,parser_policy,max_bytes,max_events,max_record,control,false,window_index);
                     mutable_store=&perfsage::facts::mutable_view(entry.owner.get());
                 } else {
@@ -2686,7 +2725,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                     mutable_store=owned.get();entry.owner=std::move(owned);
                 }
                 if(window_index)window_index->raw=mapped;
-                entry.store=mutable_store;
+                if(!common)entry.store=mutable_store;
                 event_count=entry.store->event_count;quality_count=entry.store->quality_count;
             } else if(trace_streamer_db(format,path)) {
                 auto owned=build_trace_streamer_facts(path,max_bytes,max_events,max_record,control);
@@ -2703,11 +2742,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             auto actual_format=entry.store->metadata.at("source_format").text();
             if(actual_format.empty())actual_format=system_trace(format,path)?"openharmony_sys":
                 text_trace(format,path)?"text_ftrace":"native_facts";
-            if(mutable_store) {
-                mutable_store->metadata["source_format"]=actual_format;
-                if(mutable_store->metadata.at("fact_family_coverage").null())
-                    mutable_store->metadata["fact_family_coverage"]=fact_family_coverage(*mutable_store,actual_format,recovered);
-            }
+            if(mutable_store)complete_metadata(*mutable_store,actual_format);
             entry.descriptor["status"]="observed";
             entry.descriptor["error"]=Value();
             // Public source provenance describes the original input, not the
@@ -2765,9 +2800,9 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                 {"event_count",std::int64_t(event_count)},{"quality_count",std::int64_t(quality_count)},
                 {"recovery_status",!has_recovery_asset?
                     (recovery_error.empty()?"unavailable":"failed"):"saved"}};
-            entry.diagnostics["fact_family_coverage"]=mutable_store->metadata.at("fact_family_coverage");
-            entry.diagnostics["trace_integrity"]=mutable_store->metadata.at("trace_integrity");
-            entry.diagnostics["cpu_frequency_metadata_status"]=mutable_store->metadata.at("cpu_frequency_metadata_status");
+            entry.diagnostics["fact_family_coverage"]=entry.store->metadata.at("fact_family_coverage");
+            entry.diagnostics["trace_integrity"]=entry.store->metadata.at("trace_integrity");
+            entry.diagnostics["cpu_frequency_metadata_status"]=entry.store->metadata.at("cpu_frequency_metadata_status");
             entry.diagnostics["clock_alignment"]=entry.descriptor.at("clock_alignment");
             entry.diagnostics["event_decoding"]=entry.store->decode_statistics.at("status").null()?
                 Value(Object{{"status","not_recorded"}}):entry.store->decode_statistics;
@@ -2779,8 +2814,8 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                     static_cast<long long>(stats.at("payload_attempts").integer(-1)),
                     static_cast<long long>(stats.at("skipped_outside_windows").integer(-1)));
             }
-            if(!mutable_store->metadata.at("callstack_parent_diagnostics").null())
-                entry.diagnostics["callstack_parent_diagnostics"]=mutable_store->metadata.at("callstack_parent_diagnostics");
+            if(!entry.store->metadata.at("callstack_parent_diagnostics").null())
+                entry.diagnostics["callstack_parent_diagnostics"]=entry.store->metadata.at("callstack_parent_diagnostics");
             if(!recovery_error.empty())entry.diagnostics["recovery_error"]=recovery_error;
             if(recovered)entry.diagnostics["recovery_status"]="reused";
         } catch(const perfsage::InputSizeLimitExceeded& error) {

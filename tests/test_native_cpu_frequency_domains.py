@@ -1,9 +1,12 @@
 """Production native unit: domain cap mapping and whole-frame counterfactual."""
 import hashlib
+import io
+import json
 
 import pytest
 
 from perfsage import native_unit
+from perfsage.vnext.checkpoint_codec import decode
 from perfsage.vnext.native_execution import _request
 from test_native_parallel_1_sources_scopes import _config, _source
 
@@ -132,6 +135,57 @@ def _source_explanation_finding(tmp_path, monkeypatch, *, rise=False, cap=1_000_
     request = _request(manifest, 'frequency-decomposition', 'frequency-decomposition', native_unit.implementation_identity())
     request['input_assets'] = [dict(source, cache_directory=str(tmp_path / 'facts'))]
     return native_unit.execute(request)['analysis']['findings'][0]
+
+
+def test_card_investigation_retains_supply_and_exports_replayable_budget(tmp_path, monkeypatch):
+    monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS', str(tmp_path / 'markers.sqlite'))
+    path = tmp_path / 'domains.ftrace'
+    _trace(path)
+    source = _source('domain-source', path, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    config = _config('frame_duration')
+    config['frame_platform'] = 'aosp'
+    config['jank_detection']['frame_duration_ms'] = 100
+    manifest = dict(run_id='card-budget', config=config, sources=[source], metrics=[],
+                    local_scopes=[], comparison_context={})
+    request = _request(manifest, 'card-budget', 'card-budget', native_unit.implementation_identity(),
+                       output_profile='report')
+    request.update(input_assets=[dict(source, cache_directory=str(tmp_path / 'facts'))],
+                   final_frame_results=True, frame_cards_only=True, defer_frame_explanations=True)
+    with native_unit.execute_owned(request) as owner:
+        stream = io.BytesIO()
+        owner.write_checkpoint(stream.write, cancelled=lambda: False)
+    saved = decode(json.loads(stream.getvalue()))
+    budget = saved['receipt']['budget_receipt']
+    assert saved['continuation']['budget_receipt'] == budget
+    queries = budget['native_dependency_continuation']['queries']
+    observations = saved['continuation']['investigation']['dependency_queries']
+    assert observations
+    for receipt in observations.values():
+        assert receipt == queries[receipt['query_fingerprint']]['initial_continuation']
+    assert queries
+    for row in queries.values():
+        assert row['initial_outcome'] == row['initial_continuation']['completed']
+    exported = saved['analysis']['findings'][0]
+    work = exported['native_frame_work_facts']
+    sleep = exported['sleep_investigation']
+    assert sleep['blocker_ranking']
+    assert sleep == work['sleep_investigation'] == exported['result']['sleep_investigation']
+    assert b'_sleep_from_finding' not in stream.getvalue()
+    assert work['resource_context']['frequency_supply']
+    assert 'cpu_frequency_limit_intervals' not in work['resource_context']
+    assert not any(r.get('kind') == 'frequency_cap' for r in work['scenario_evidence']['records'])
+    assert 'cpu_frequency_intervals' not in work['resource_context']
+    with native_unit.execute_owned(dict(request, budget_receipt=budget)) as owner:
+        replay = owner.finalize_frames(manifest, lambda: False)
+    direct = native_unit.execute(dict(request, defer_frame_explanations=False))
+    for result in (replay, direct):
+        finding = result['analysis']['findings'][0]
+        assert 'sleep_investigation' not in finding
+        assert '_sleep_from_finding' not in finding['native_frame_work_facts']
+        assert finding['result']['sleep_investigation']['segments'] == sleep['segments']
+        caps = [row for row in finding['native_frame_explanations'] if row['root_cause_id'] == 'resource_frequency_cap']
+        assert len(caps) == 1
+        assert caps[0]['impact_duration_ms'] == pytest.approx(66.666667, abs=.000002)
 
 
 def test_native_cap_release_then_ramp_has_disjoint_reported_benefits(tmp_path, monkeypatch):

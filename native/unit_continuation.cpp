@@ -441,8 +441,10 @@ DependencyExecutionResult execute_dependency_investigation(analysis::DependencyS
     } else if(query_entry!=queries.end()) {
         if(text(get(query_entry->second,"analysis_fingerprint"))!=analysis_hash)
             throw std::invalid_argument("dependency analysis policy changed for an existing query");
-        if(const auto* cached=field(query_entry->second,"initial_outcome")) {
-            const auto& cached_continuation=get(query_entry->second,"initial_continuation");
+        const auto& cached_continuation=get(query_entry->second,"initial_continuation");
+        const auto* cached=get(execution,"compact_dependency_budget").integer()
+            ?field(cached_continuation,"completed"):field(query_entry->second,"initial_outcome");
+        if(cached) {
             I saved_limit=0;
             if(!integer(get(get(cached_continuation,"effective_budget"),"max_dependency_nodes"),saved_limit)||
                     saved_limit!=effective_limit)
@@ -487,8 +489,19 @@ DependencyExecutionResult execute_dependency_investigation(analysis::DependencyS
         grant["effective_limit"]=effective_limit;grant["outcome"]=serialize_result(result);
         grant["continuation"]=receipt;grants[grant_key]=std::move(grant);
     } else {
-        query_row["initial_outcome"]=serialize_result(result);
-        query_row["initial_continuation"]=receipt;
+        if(!get(execution,"compact_dependency_budget").integer()) {
+            query_row["initial_outcome"]=serialize_result(result);
+            query_row["initial_continuation"]=receipt;
+        } else {
+            // Fresh card runs keep the graph once in the ledger. Only the
+            // projection fields are needed before an explicit owned export.
+            auto& saved=query_row["initial_continuation"];
+            saved=std::move(receipt);
+            receipt=V::object();
+            receipt["_initial_query"]=query_key;
+            for(const auto* key:{"query_identity","receipt_fingerprint","frontier","generation",
+                    "continuation_token","effective_budget"})receipt[key]=get(saved,key);
+        }
     }
     commit_query(budget_state,query_key,std::move(staged_query));
     return {std::move(result),std::move(receipt)};

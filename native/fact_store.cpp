@@ -648,8 +648,15 @@ void Builder::event(Event& e){
             // replace this marker-derived state there.
             if(candidates.size()<2&&std::find(candidates.begin(),candidates.end(),pid)==candidates.end())candidates.push_back(pid);
         }
-        if(e.body.rfind("S|",0)==0||e.body.rfind("F|",0)==0)store.metadata["async_marker_endpoints"].push(Object{
-            {"timestamp_ns",t},{"emitter_tid",tid},{"body",e.body},{"source_line",l},{"source_ref_kind","decoded_event_index"}});
+        if(e.body.rfind("S|",0)==0||e.body.rfind("F|",0)==0) {
+            // Catalogue coverage counts even unmatched endpoints. Matching uses
+            // the paired spans below, and investigation loads its own raw rows.
+            if(catalogue_only) {
+                auto& count=store.metadata["catalogue_async_endpoint_count"];
+                count=count.integer()+1;
+            } else store.metadata["async_marker_endpoints"].push(Object{
+                {"timestamp_ns",t},{"emitter_tid",tid},{"body",e.body},{"source_line",l},{"source_ref_kind","decoded_event_index"}});
+        }
         if(action=='B'){
             if(count!=3||!parse_integer(parts[1],pid)||pid<0)throw std::runtime_error("invalid marker begin");
             auto& stack=stacks[tid];if(stack.size()>=128){issue(l,"marker_nesting_budget_reset");stack.clear();}

@@ -71,7 +71,7 @@ Value ConstraintFactsSource::bracketed_cpu_mask(I tid,I start,I end) const {
 }
 
 Value ConstraintFactsSource::query(I tid,const std::vector<ThreadRange>& spans,I frame_start_ns,
-                                 const Value& frequency_supply,const ControlView& control) const{
+                                 const Value& frequency_supply,const ControlView& control,bool frame_cards_only) const{
     const auto* family=store_->metadata_family("next_info");if(!family)return Object{};
     const auto& points=rows(field(*family,std::to_string(tid)));if(points.empty())return Object{};
     const bool from_raw_supplement=store_->metadata_family("raw_metadata_supplement")!=nullptr;
@@ -280,22 +280,42 @@ Value ConstraintFactsSource::query(I tid,const std::vector<ThreadRange>& spans,I
     std::set<I> observed;
     for(const auto& entry:running_)observed.insert(entry.first);
     for(const auto& entry:idle_)if(entry.first.first>=0)observed.insert(entry.first.first);
+    // Frame cards consume these rows only through affinity_causes. Capacity
+    // placement above has its own witnesses, including when every CPU is allowed.
+    if(frame_cards_only&&std::none_of(epochs.begin(),epochs.end(),[&](const Value& epoch){
+        const auto& allowed=rows(epoch.at("allowed_cpus"));
+        return std::any_of(observed.begin(),observed.end(),[&](I cpu){
+            return std::none_of(allowed.begin(),allowed.end(),[&](const Value& id){return id.integer()==cpu;});
+        });
+    }))return context;
     Array observed_cpus;
     for(I cpu:observed)observed_cpus.emplace_back(cpu);
     context["constraint_observed_cpus"]=std::move(observed_cpus);
     for(const auto& span:spans){poll(control);
+        const auto base=waits.size();
+        const auto& target=store_->state_rows(tid);
+        auto state=std::lower_bound(target.begin(),target.end(),span.start_ns,[](const auto& row,I t){return row.end<=t;});
+        for(;state!=target.end()&&state->start<span.end_ns;++state)if(state->kind==2)
+            waits.emplace_back(Object{{"start_ns",std::max(span.start_ns,state->start)},{"end_ns",std::min(span.end_ns,state->end)}});
+        if(frame_cards_only&&waits.size()==base)continue;
+        // Keep the original span-clipped witness once, even if it crosses
+        // several Runnable intervals. Boundary-only contact is not overlap.
+        const auto needed=[&](I start,I end){
+            if(!frame_cards_only)return true;
+            const auto wait=std::lower_bound(waits.begin()+base,waits.end(),start,
+                [](const Value& row,I t){return row.at("end_ns").integer()<=t;});
+            return wait!=waits.end()&&wait->at("start_ns").integer()<end;
+        };
         for(const auto& cpu:running_){const auto& states=cpu.second;
             auto first=std::upper_bound(states.begin(),states.end(),span.start_ns,[](I t,const auto& row){return t<row.state->start;});if(first!=states.begin())--first;
-            for(;first!=states.end()&&first->state->start<span.end_ns;++first)if(first->state->end>span.start_ns)
+            for(;first!=states.end()&&first->state->start<span.end_ns;++first)
+                if(first->state->end>span.start_ns&&(!frame_cards_only||first->tid!=tid)&&needed(first->state->start,first->state->end))
                 occupancy.emplace_back(Object{{"cpu",cpu.first},{"thread_id",first->tid},{"start_ns",std::max(span.start_ns,first->state->start)},{"end_ns",std::min(span.end_ns,first->state->end)}});
         }
-        const auto& states=store_->state_rows(tid);auto first=std::lower_bound(states.begin(),states.end(),span.start_ns,[](const auto& row,I t){return row.end<=t;});
-        for(;first!=states.end()&&first->start<span.end_ns;++first)if(first->kind==2)
-            waits.emplace_back(Object{{"start_ns",std::max(span.start_ns,first->start)},{"end_ns",std::min(span.end_ns,first->end)}});
         for(const auto& cpu:idle_){const auto& idle=cpu.second;
             auto first=std::upper_bound(idle.begin(),idle.end(),span.start_ns,[](I t,const auto& row){return t<row.at("start_ns").integer();});if(first!=idle.begin())--first;
             for(;first!=idle.end();++first){const auto& row=*first;const I start=row.at("start_ns").integer(),end=row.at("end_ns").integer();if(start>=span.end_ns)break;
-                if(end>span.start_ns){auto clipped=row.project();clipped["start_ns"]=std::max(span.start_ns,start);clipped["end_ns"]=std::min(span.end_ns,end);idles.push_back(std::move(clipped));}}}
+                if(end>span.start_ns&&needed(start,end)){auto clipped=row.project();clipped["start_ns"]=std::max(span.start_ns,start);clipped["end_ns"]=std::min(span.end_ns,end);idles.push_back(std::move(clipped));}}}
     }
     context["next_info_epochs"]=std::move(epochs);
     context["constraint_cpu_running"]=std::move(occupancy);

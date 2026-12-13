@@ -122,8 +122,12 @@ struct BehaviorBurst {
     std::vector<std::string> names;
 };
 struct Prepared {
-    explicit Prepared(const V& row):frame(row) {}
-    V frame;std::map<std::string,Vector> vectors;std::vector<Token> sequence,event_sequence;
+    // The caller owns the two immutable frame arrays throughout scoring.
+    explicit Prepared(const V& row):frame(row),shared_anchors(truthy(get(row,"_matching_has_shared_anchors"))) {}
+    const V& frame;
+    bool shared_anchors;
+    double matching_offset=0.;
+    std::map<std::string,Vector> vectors;std::vector<Token> sequence,event_sequence;
     std::vector<BehaviorBurst> preceding_bursts;
     std::vector<std::string> prior_frames;bool truncated=false;double coverage=0.;
 };
@@ -432,8 +436,8 @@ Similarity similarity(const Prepared& a,const Prepared& b,const Weights& weights
     Similarity out;const auto& af=a.frame;const auto& bf=b.frame;
     if(!aligned_operation&&!phase_compatible(af,bf))return out;
     if(!aligned_operation&&drawing(af)&&truthy(get(bf,"_behavior_profile"))&&!drawing(bf))return out;
-    const double delta=std::abs(value(af,"_matching_offset_us",value(af,"_operation_offset_us"))-value(bf,"_matching_offset_us",value(bf,"_operation_offset_us")));
-    if(!aligned_operation&&delta>std::max(300000.,3*sigma)&&!truthy(get(af,"_matching_has_shared_anchors")))return out;
+    const double delta=std::abs(a.matching_offset-b.matching_offset);
+    if(!aligned_operation&&delta>std::max(300000.,3*sigma)&&!a.shared_anchors)return out;
     auto& c=out.components;
     std::map<std::string,double> animation_a,animation_b;
     for(const auto* frames:{&af,&bf})if(const auto* rows=array(get(*frames,"_animation_context")))for(const auto& row:*rows){
@@ -513,7 +517,7 @@ std::map<std::size_t,Proposal> positions(const std::vector<Prepared>& a,const st
         const auto found=coefficients.find(role);
         if(found!=coefficients.end())context_coefficients.insert(*found);
     }
-    const auto context=[&](const Prepared& x,const Prepared& y)->std::optional<double>{if(!semantic_compatible(x.frame,y.frame)||!phase_compatible(x.frame,y.frame)||std::abs(value(x.frame,"_matching_offset_us",value(x.frame,"_operation_offset_us"))-value(y.frame,"_matching_offset_us",value(y.frame,"_operation_offset_us")))>std::max(300000.,3*sigma))return {};Components features;for(const auto* role:{"main","render","main_context","render_context"})if(const auto n=cosine(x.vectors.at(role),y.vectors.at(role)))features[role]=*n;return features.empty()?std::optional<double>():aggregate(features,context_coefficients);};
+    const auto context=[&](const Prepared& x,const Prepared& y)->std::optional<double>{if(!semantic_compatible(x.frame,y.frame)||!phase_compatible(x.frame,y.frame)||std::abs(x.matching_offset-y.matching_offset)>std::max(300000.,3*sigma))return {};Components features;for(const auto* role:{"main","render","main_context","render_context"})if(const auto n=cosine(x.vectors.at(role),y.vectors.at(role)))features[role]=*n;return features.empty()?std::optional<double>():aggregate(features,context_coefficients);};
     std::map<std::size_t,std::optional<std::size_t>> cache;
     const auto anchor=[&](std::size_t index)->std::optional<std::size_t>{if(cache.count(index))return cache.at(index);std::vector<std::pair<double,std::size_t>> ranked;for(std::size_t j=0;j<b.size();++j)if(segments.target[index]==segments.baseline[j])if(const auto s=context(a[index],b[j]))ranked.emplace_back(*s,j);std::sort(ranked.rbegin(),ranked.rend());std::optional<std::size_t> found;if(!ranked.empty()&&ranked[0].first>=.8&&(ranked.size()==1||ranked[0].first-ranked[1].first>=.08))found=ranked[0].second;if(found)for(std::size_t k=0;k<a.size();++k)if(k!=index&&segments.target[k]==segments.baseline[*found])if(const auto s=context(a[k],b[*found]);s&&*s>ranked[0].first-.08){found.reset();break;}cache[index]=found;return found;};
     std::map<std::size_t,Proposal> out;
@@ -890,19 +894,30 @@ static std::vector<std::pair<std::size_t,std::size_t>> select_frame_pairs(
 }
 
 static V match_frame_population_impl(const A& target,const A& baseline,const V& selected,const V& history,const ControlView& control,AuditBudget& audit_budget,bool prefer_longer=false,bool event_priority=false,bool align_operations=false,bool radar_priority=false,const std::set<std::string>* occupied=nullptr,AssignmentScore* assignment_score=nullptr) {
-    std::vector<Prepared> all;const auto* aa=&target;const auto* bb=&baseline;for(const auto& r:*aa)all.emplace_back(r);for(const auto& r:*bb)all.emplace_back(r);const auto weights=prepare(all,history);
-    // Partition the prepared rows by transferring ownership, not by cloning
-    // every frame's marker/context arrays a second time.
-    const auto split=all.begin()+std::ptrdiff_t(aa->size());
-    std::vector<Prepared> a(std::make_move_iterator(all.begin()),std::make_move_iterator(split)),
-        b(std::make_move_iterator(split),std::make_move_iterator(all.end()));
-    const auto order=[](const auto& x,const auto& y){return value(x.frame,"kernel_time")<value(y.frame,"kernel_time");};std::stable_sort(a.begin(),a.end(),order);std::stable_sort(b.begin(),b.end(),order);
+    std::vector<Prepared> all;
+    all.reserve(target.size()+baseline.size());
+    for(const auto& row:target)all.emplace_back(row);
+    for(const auto& row:baseline)all.emplace_back(row);
+    const auto weights=prepare(all,history);
+    // Weighting observes original order. Sort only indices, then transfer
+    // the derived features in stable timestamp order without copying frames.
+    const auto ordered_features=[&](std::size_t first,std::size_t count) {
+        std::vector<std::size_t> order(count);
+        std::iota(order.begin(),order.end(),first);
+        std::stable_sort(order.begin(),order.end(),[&](auto x,auto y) {
+            return value(all[x].frame,"kernel_time")<value(all[y].frame,"kernel_time");
+        });
+        std::vector<Prepared> rows;rows.reserve(count);
+        for(auto i:order)rows.push_back(std::move(all[i]));
+        return rows;
+    };
+    auto a=ordered_features(0,target.size()),b=ordered_features(target.size(),baseline.size());
     radar_priority=radar_priority&&std::all_of(b.begin(),b.end(),[](const auto& row){return str(row.frame,"_frame_platform")=="aosp";});
     const auto sigma=time_scale(a,b,weights),tau=decay(a,b);const auto roots=paired_roots(a,b);const auto partition=segments(a,b,tau/8,roots);event_sequences(a,partition.target,weights);event_sequences(b,partition.baseline,weights);
-    for(const bool left:{true,false}){auto& rows=left?a:b;const auto& locations=left?partition.target:partition.baseline;for(std::size_t i=0;i<rows.size();++i){const auto segment=locations[i];const auto origin=segment?(left?partition.boundaries[segment-1].target:partition.boundaries[segment-1].baseline):0.;rows[i].frame["_matching_offset_us"]=value(rows[i].frame,"_operation_offset_us")-origin;}}
+    for(const bool left:{true,false}){auto& rows=left?a:b;const auto& locations=left?partition.target:partition.baseline;for(std::size_t i=0;i<rows.size();++i){const auto segment=locations[i];const auto origin=segment?(left?partition.boundaries[segment-1].target:partition.boundaries[segment-1].baseline):0.;rows[i].matching_offset=value(rows[i].frame,"_operation_offset_us")-origin;}}
     auto model=fit(a,b,weights,sigma);std::set<std::string> selected_keys;if(const auto* items=array(&selected))for(const auto& r:*items)selected_keys.insert(string(&r));std::set<std::size_t> indices;for(std::size_t i=0;i<a.size();++i)if(selected_keys.count(key(a[i].frame)))indices.insert(i);const auto proposed=positions(a,b,partition,indices,model.coefficients,sigma,tau/8);
     const bool operation=!a.empty()&&!b.empty()&&std::all_of(a.begin(),a.end(),[](const auto& r){return truthy(get(r.frame,"_exact_operation_population"));})&&std::all_of(b.begin(),b.end(),[](const auto& r){return truthy(get(r.frame,"_exact_operation_population"));});const bool aligned_operation=align_operations&&operation;Anchors operation_anchors=roots;for(const auto& boundary:partition.boundaries)operation_anchors[boundary.name]={boundary.target,boundary.baseline};
-    if(operation&&!aligned_operation){const auto input_catalog=[](const auto& rows){std::map<std::string,std::set<double>> out;for(const auto& r:rows)if(const auto* input=get(r.frame,"_interaction_v2"))out[tuple_key(get(*input,"anchor"))].insert(std::nearbyint(value(r.frame,"_operation_offset_us")-value(*input,"offset_us")));return out;};const auto x=input_catalog(a),y=input_catalog(b);for(const auto& p:x){const auto it=y.find(p.first);if(p.second.size()==1&&it!=y.end()&&it->second.size()==1)operation_anchors["input:"+python_tuple(parse_json(p.first))]={*p.second.begin(),*it->second.begin()};}for(auto& r:a)r.frame["_matching_has_shared_anchors"]=!operation_anchors.empty();for(auto& r:b)r.frame["_matching_has_shared_anchors"]=!operation_anchors.empty();}
+    if(operation&&!aligned_operation){const auto input_catalog=[](const auto& rows){std::map<std::string,std::set<double>> out;for(const auto& r:rows)if(const auto* input=get(r.frame,"_interaction_v2"))out[tuple_key(get(*input,"anchor"))].insert(std::nearbyint(value(r.frame,"_operation_offset_us")-value(*input,"offset_us")));return out;};const auto x=input_catalog(a),y=input_catalog(b);for(const auto& p:x){const auto it=y.find(p.first);if(p.second.size()==1&&it!=y.end()&&it->second.size()==1)operation_anchors["input:"+python_tuple(parse_json(p.first))]={*p.second.begin(),*it->second.begin()};}for(auto& r:a)r.shared_anchors=!operation_anchors.empty();for(auto& r:b)r.shared_anchors=!operation_anchors.empty();}
     // Similarity is a preference, never a confidence admission gate. The
     // existing .45 boundary only selects duration fallback when all scores are
     // weak; even a zero-score candidate remains matchable.
@@ -2317,14 +2332,18 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
     threads.clear();for(std::size_t i=0;i<render_frames.size();++i)threads[{plan.frames->rows[owners[i]].source_index,int_at(render_frames[i],"thread_id").value_or(0)}].push_back(&render_frames[i]);for(auto& p:threads)enrich(p.second,index_thread(*sources.acquire(p.first.first).store,p.first.second),control);for(std::size_t i=0;i<render_frames.size();++i)for(const auto* field:{"behavior_profile","behavior_anchors","behavior_anchor_evidence"})result[owners[i]][std::string("_render_")+field]=render_frames[i].at(std::string("_")+field);
     return result;
 }
-void attach_animation(A& frames,const facts::Store& store,const std::string& application) {
+struct AnimationFrame {
+    const V& row;
+    A context;
+};
+void attach_animation(std::vector<AnimationFrame>& frames,const facts::Store& store,const std::string& application) {
     if(frames.empty())return;
     static const std::regex scene("^H:([^,]+),\\s*([^,]+),\\s*([^,]*),\\s*([0-9]+),\\s*(IMPLICIT_ANIMATOR|DISPLAY_ANIMATOR|EXPLICIT_ANIMATOR),\\s*uid\\S+");
     struct Interval {std::int64_t start,end,tid;V identity;};
     std::map<std::string,std::vector<Interval>> groups;
     std::set<std::tuple<std::string,std::int64_t,std::int64_t>> seen;
     std::int64_t lower=std::numeric_limits<std::int64_t>::max(),upper=0;
-    for(const auto& f:frames){lower=std::min(lower,int_at(f,"_vnext_start_ns").value_or(0));upper=std::max(upper,int_at(f,"_vnext_end_ns").value_or(0));}
+    for(const auto& f:frames){lower=std::min(lower,int_at(f.row,"_vnext_start_ns").value_or(0));upper=std::max(upper,int_at(f.row,"_vnext_end_ns").value_or(0));}
     for(const auto& thread:store.function_threads())for(const auto& call:thread.second){
         if(!call.asynchronous||call.end<=call.start||call.start>=upper||call.end<=lower)continue;
         std::smatch match;if(!std::regex_search(call.name,match,scene))continue;
@@ -2335,8 +2354,8 @@ void attach_animation(A& frames,const facts::Store& store,const std::string& app
         groups[identity.json()].push_back({call.start,call.end,thread.first,std::move(identity)});
     }
     for(auto& group:groups){auto& rows=group.second;std::sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return std::tie(a.start,a.end)<std::tie(b.start,b.end);});bool ambiguous=false;for(std::size_t i=1;i<rows.size();++i)if(rows[i-1].end>rows[i].start)ambiguous=true;if(ambiguous)continue;
-        for(auto& f:frames){const auto stamp=int_at(f,"_vnext_start_ns").value_or(0);const auto found=std::upper_bound(rows.begin(),rows.end(),stamp,[](auto t,const auto& r){return t<r.start;});if(found==rows.begin())continue;const auto& r=*(found-1);if(stamp>=r.end)continue;
-            if(!get(f,"_animation_context"))f["_animation_context"]=A{};auto& context=std::get<A>(f["_animation_context"].data);if(context.size()>=8)continue;
+        for(auto& f:frames){const auto stamp=int_at(f.row,"_vnext_start_ns").value_or(0);const auto found=std::upper_bound(rows.begin(),rows.end(),stamp,[](auto t,const auto& r){return t<r.start;});if(found==rows.begin())continue;const auto& r=*(found-1);if(stamp>=r.end)continue;
+            auto& context=f.context;if(context.size()>=8)continue;
             const auto& id=std::get<A>(r.identity.data);context.emplace_back(O{{"identity",r.identity},{"ordinal",std::int64_t(found-rows.begin())},{"start_ns",r.start},{"end_ns",r.end},{"owner_tid",r.tid},{"phase",double(stamp-r.start)/double(r.end-r.start)},{"ownership",string(&id[1])=="com.ohos.sceneboard"?"desktop":"scene_bundle"},{"basis","observed_async_scene_interval"},{"semantic_confirmed",false}});
         }
     }
@@ -3409,7 +3428,22 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     std::map<std::size_t,V> ranked_candidates_by_scope;
     std::set<std::size_t> completed;std::size_t aligned=0;for(const auto& ordered_key:group_order){auto& entry=*groups.find(ordered_key);auto& members=entry.second;if(members.scopes.empty()||members.targets.empty()||members.baselines.empty())continue;A a,b;std::map<std::string,std::size_t> by_key;const auto populate=[&](const auto& indices,A& population){std::map<std::size_t,double> origins,operation_spans;bool aligned_clocks=true;double wall_origin=std::numeric_limits<double>::infinity();for(const auto i:indices){const auto& frame=plan.frames->rows[i];if(!members.operation)continue;const auto found=records.find({frame.source_index,operations.operation_key(i)});if(found==records.end()||!found->second->start_ns)continue;origins[frame.source_index]=double(*found->second->start_ns)/1000.;if(found->second->end_ns&&*found->second->end_ns>*found->second->start_ns)operation_spans[frame.source_index]=double(*found->second->end_ns-*found->second->start_ns)/1000.;const auto& clock=sources.entries.at(frame.source_index).descriptor.at("clock_alignment");aligned_clocks=aligned_clocks&&str(clock,"status")=="aligned"&&int_at(clock,"uncertainty_ns").value_or(-1)==0;wall_origin=std::min(wall_origin,origins[frame.source_index]+value(clock,"offset_ns")/1000.);}if(members.operation&&!aligned_clocks){wall_origin=std::numeric_limits<double>::infinity();for(const auto& o:origins)wall_origin=std::min(wall_origin,o.second);}if(!cleanup_policy)for(auto& o:origins)o.second=wall_origin-(aligned_clocks?value(sources.entries.at(o.first).descriptor.at("clock_alignment"),"offset_ns")/1000.:0.);
         for(const auto i:indices){auto row=prepared[i];if(!run_business_scoped&&target_sources.size()==1&&baseline_sources.size()==1)row["_matching_explicit_source_pair"]=true;if(event_priority)row["_event_priority_matching"]=true;const auto& frame=plan.frames->rows[i];row["app_name"]=std::get<0>(entry.first);if(!cleanup_policy)row["process_name"]=std::get<0>(entry.first);row["_exact_operation_population"]=members.operation;if(members.reference)row["_reference_only_population"]=true;if(members.operation){const auto origin=origins.find(frame.source_index);if(origin==origins.end())continue;row["kernel_time"]=value(row,"kernel_time")-origin->second;row["_operation_offset_us"]=value(row,"kernel_time");row["_matching_operation_time_bound"]=true;if(const auto span=operation_spans.find(frame.source_index);span!=operation_spans.end())row["_matching_operation_duration_us"]=span->second;}by_key[key(row)]=i;population.push_back(std::move(row));}
-        std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return std::make_tuple(value(x,"kernel_time"),str(x,"_vnext_source_id"),int_at(x,"thread_id").value_or(0))<std::make_tuple(value(y,"kernel_time"),str(y,"_vnext_source_id"),int_at(y,"thread_id").value_or(0));});std::map<std::pair<std::size_t,I>,A> per_source;for(const auto& row:population)per_source[{plan.frames->rows[by_key.at(key(row))].source_index,*int_at(row,"thread_id")}].push_back(row);population.clear();for(auto& group:per_source){std::set<std::int64_t> tids;for(const auto& row:group.second)tids.insert(int_at(row,"thread_id").value_or(0));const auto store_lease=sources.acquire(group.first.first);const auto* store=store_lease.store;if(store&&!members.reference){const AnimationCacheKey animation_key{group.first.first,std::get<0>(entry.first),std::vector<std::int64_t>(tids.begin(),tids.end())};auto animation=animation_cache.find(animation_key);if(animation==animation_cache.end()){A full_frames;for(std::size_t f=0;f<prepared.size();++f)if(plan.frames->rows[f].source_index==group.first.first&&tids.count(plan.frames->rows[f].tid))full_frames.push_back(prepared[f]);attach_animation(full_frames,*store,std::get<0>(entry.first));std::map<std::string,V> contexts;for(const auto& f:full_frames)if(has(f,"_animation_context"))contexts[key(f)]=copy(get(f,"_animation_context"));animation=animation_cache.emplace(animation_key,std::move(contexts)).first;}for(auto& f:group.second){const auto context=animation->second.find(key(f));if(context!=animation->second.end())f["_animation_context"]=context->second;}const auto sid=first_string(sources.entries.at(group.first.first).descriptor,{"source_id","id"});const auto operation=records.find({group.first.first,std::get<1>(entry.first)});const V business=operation!=records.end()?operation->second->scope:copy(observation_scope(plan.scopes[members.scopes.front()].observation));const auto events=provider_for(input,sid,first_string(sources.entries.at(group.first.first).descriptor,{"side","role"}),business);annotate_events(group.second,events,*store,std::get<0>(entry.first),tids,members.operation?origins[group.first.first]:value(group.second.front(),"kernel_time")-value(group.second.front(),"_operation_offset_us"),members.operation);}for(auto& row:group.second)population.push_back(std::move(row));}std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return value(x,"kernel_time")<value(y,"kernel_time");});};populate(members.targets,a);populate(members.baselines,b);if(a.empty()||b.empty())continue;A selected;std::map<std::string,std::size_t> scopes_by_key;for(const auto s:members.scopes){const auto i=target_frames.at(s);selected.emplace_back(key(prepared[i]));scopes_by_key[key(prepared[i])]=s;}
+        std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return std::make_tuple(value(x,"kernel_time"),str(x,"_vnext_source_id"),int_at(x,"thread_id").value_or(0))<std::make_tuple(value(y,"kernel_time"),str(y,"_vnext_source_id"),int_at(y,"thread_id").value_or(0));});std::map<std::pair<std::size_t,I>,A> per_source;
+        for(auto& row:population) {
+            const auto source=plan.frames->rows[by_key.at(key(row))].source_index;
+            per_source[{source,*int_at(row,"thread_id")}].push_back(std::move(row));
+        }
+        population.clear();
+        for(auto& group:per_source){std::set<std::int64_t> tids;for(const auto& row:group.second)tids.insert(int_at(row,"thread_id").value_or(0));const auto store_lease=sources.acquire(group.first.first);const auto* store=store_lease.store;if(store&&!members.reference){const AnimationCacheKey animation_key{group.first.first,std::get<0>(entry.first),std::vector<std::int64_t>(tids.begin(),tids.end())};auto animation=animation_cache.find(animation_key);if(animation==animation_cache.end()){
+            std::vector<AnimationFrame> full_frames;
+            for(std::size_t f=0;f<prepared.size();++f)
+                if(plan.frames->rows[f].source_index==group.first.first&&tids.count(plan.frames->rows[f].tid))
+                    full_frames.push_back({prepared[f],{}});
+            attach_animation(full_frames,*store,std::get<0>(entry.first));
+            std::map<std::string,V> contexts;
+            for(auto& f:full_frames)if(!f.context.empty())contexts[key(f.row)]=std::move(f.context);
+            animation=animation_cache.emplace(animation_key,std::move(contexts)).first;
+        }for(auto& f:group.second){const auto context=animation->second.find(key(f));if(context!=animation->second.end())f["_animation_context"]=context->second;}const auto sid=first_string(sources.entries.at(group.first.first).descriptor,{"source_id","id"});const auto operation=records.find({group.first.first,std::get<1>(entry.first)});const V business=operation!=records.end()?operation->second->scope:copy(observation_scope(plan.scopes[members.scopes.front()].observation));const auto events=provider_for(input,sid,first_string(sources.entries.at(group.first.first).descriptor,{"side","role"}),business);annotate_events(group.second,events,*store,std::get<0>(entry.first),tids,members.operation?origins[group.first.first]:value(group.second.front(),"kernel_time")-value(group.second.front(),"_operation_offset_us"),members.operation);}for(auto& row:group.second)population.push_back(std::move(row));}std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return value(x,"kernel_time")<value(y,"kernel_time");});};populate(members.targets,a);populate(members.baselines,b);if(a.empty()||b.empty())continue;A selected;std::map<std::string,std::size_t> scopes_by_key;for(const auto s:members.scopes){const auto i=target_frames.at(s);selected.emplace_back(key(prepared[i]));scopes_by_key[key(prepared[i])]=s;}
         const auto profile_begin=marker_profiles.size();
         for(const auto* population:{&a,&b})for(const auto* role:{"main","render"}){
             const auto* field=std::string(role)=="main"?"_behavior_profile":"_render_behavior_profile";A profile_rows;

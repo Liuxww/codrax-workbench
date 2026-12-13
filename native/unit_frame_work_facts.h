@@ -7,5 +7,5 @@ Value frame_summary_context(const facts::Store&,const ScopeDescriptor&,const Con
 // Bounded raw facts for the shared frame explanation projection. No root-cause
 // choice, source-wide serialization, or independent scheduler measurement.
 Value frame_work_facts(const facts::Store&,const ScopeDescriptor&,
-    const ScopeEvidence&,const ControlView&);
+    const ScopeEvidence&,const ControlView&,bool compact_frequencies=false);
 }
