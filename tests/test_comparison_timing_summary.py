@@ -10,6 +10,33 @@ def timing_module():
     return module
 
 
+def test_scheduling_summary_separates_inventory_and_final_and_keeps_partial_window():
+    module=timing_module()
+    lines=[
+        'stage=analysis_progress status=started run_id=r execution_pass=fragment_inventory total_traces=4',
+        'stage=analysis_progress status=completed run_id=r execution_pass=fragment_inventory',
+        'stage=analysis_progress status=started run_id=r execution_pass=native_unit total_traces=4',
+        'stage=case_admission status=started run_id=r capacity=8 parallel=True jobs=1 main_ceiling=4 unassigned_sources=4',
+        'stage=case_admission_wait status=ended run_id=r reason=memory_headroom elapsed_s=1.25',
+        'stage=unit_phase status=running run_id=r phase=native_execute workers=3',
+        'stage=execution_window run_id=r allocated_workers=6 wall_s=4 cpu_s=6 peak_granted=3 '
+        'granted_slot_s=8 wait_slot_s=2 max_wait_s=1 tail_s=2 tail_slot_s=6 tail_cpu_s=5',
+        'stage=analysis_progress status=completed run_id=r execution_pass=native_unit',
+        'stage=analysis_progress status=started run_id=r execution_pass=native_unit total_traces=3',
+    ]
+    runs=module.summarize(lines)['scheduling']
+    assert module.summarize(iter(lines),scheduling_only=True)==runs
+    inventory,final,partial=runs
+    assert inventory['execution_pass']=='fragment_inventory' and 'mean_granted' not in inventory
+    assert final['before_tail_mean_granted']==1 and final['tail_mean_granted']==3
+    assert final['before_tail_mean_cpu_cores']==.5 and final['tail_mean_cpu_cores']==2.5
+    assert final['mean_cpu_cores']==1.5 and final['mean_granted']==2
+    assert final['capacity']==8 and final['allocated_workers']==6 and final['main_ceiling']==4
+    assert final['admission_wait_seconds']=={'memory_headroom':1.25}
+    assert final['native_grants']=={'3':1} and final['unassigned_sources']==4
+    assert partial['status']=='incomplete' and not partial['native_grants']
+
+
 def test_overlapping_work_is_not_reported_as_wall_time():
     module = timing_module()
     result = module.summarize([

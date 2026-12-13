@@ -11,6 +11,23 @@
 完整的原生子步骤起止。进程内存诊断开关独立于任务的内存准入、资源限制及取消。
 发布默认精简日志需要配套更新 Python 和原生库并重启服务。回退使用上一套配套运行时。
 
+## 预分析调度观测
+
+使用同一任务从分析开始到结束的现有日志。在有脚本的机器上运行以下命令即可打印调度摘要。无需开启性能诊断，无需访问 Trace、数据库或配置。
+
+```sh
+python3 -B scripts/summarize_comparison_timing.py --scheduling-only /path/to/job.log
+```
+
+按 `run_id` 和执行轮次读取，分开看 `fragment_inventory` 清点与 `native_unit` 正式计算。同一任务重跑另列一轮。缺少结束记录时显示 `incomplete`，旧日志没有的观测值不补零。日志轮转时按时间顺序传入多个文件。
+
+1. **先看能否分满。** `allocated_workers` 为传入的 worker 数，`capacity` 为调度器本轮容量。`jobs` 是单元数，`total_traces` 按 source_id 去重，`max_sources` 是最大单元的来源数。`case_groups`、`shared_groups`、`unassigned_groups` 分别统计单一用例身份、跨身份和无归属组。`unassigned_sources` 为无归属组的来源总数。没有归属标签的任务（如逐来源清点）不计入这三类。
+2. **区分上限、预留和获授。** `main_ceiling` 是所有组同时就绪时主计算的理论槽数上限，不含收尾。若容量 48、只有一个无归属组、上限 8，先核对用例与执行身份。`peak_reserved_slots` 来自本地预留，`peak_granted`、`mean_granted` 来自实际计算许可，包含投影、工具和收尾。无共享池时统计本地许可。`native_grants` 按每次主计算实得的槽数统计次数，不含复用结果。不同峰值不一定发生在同一时刻。
+3. **检查阻止补位的条件。** `admission_wait_seconds` 是调度器有待准入任务时记录的等待原因和秒数。`compute_slots` 表示本地计算槽不足，满载时属于正常排队。`prepare_workers` 表示分析执行线程池繁忙，`source_prefetch` 表示原始输入未就绪，`source_prepare` 表示等待输入准备。`resident_storage` 表示输入驻留预算限制，`memory_headroom` 表示内存准入拒绝。`ordered_head`、`completion_priority` 和 `completion_backpressure` 分别指顺序约束、收尾优先和未消费结果反压。
+4. **检查共享池和尾部。** `wait_slot_s` 累加成功申请的请求槽数乘申请耗时，含通信，`max_wait_s` 是其中最长单次等待。多个请求可能重叠，不能直接从墙钟时间扣除。最后一个 unit 开始执行时切分前段和尾段。比较 `before_tail_mean_granted` 与 `tail_mean_granted`，再对照各自的 `mean_cpu_cores`。一组任务可能几乎全程都处于尾段。CPU 来自当前分析进程，包括辅助线程，不含独立子进程。已获授很多槽但进程 CPU 低，只能确认两者有差距，不能据此断定是磁盘、锁还是串行计算。
+
+本轮复用 `case_admission` 和 `execution_window` 行。阶段编号在 `analysis_progress` 的轮次边界输出，墙钟时间在 `execution_window` 输出。未新增逐 Trace 观测数据、采样线程或文件。鸿蒙、卓易通和 Android 共用这条调度路径。上线需更新 Python 包及配套恢复兼容清单，重启对应 worker 后观察新任务。回退使用更新前的配套版本，无需迁移数据。
+
 ## 2026-11-11：单元分析完成后的定位日志
 
 `analysis_progress status=completed` 只表示本轮单元结束。随后新增同步阶段日志：

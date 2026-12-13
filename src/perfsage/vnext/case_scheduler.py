@@ -102,6 +102,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     if minimum_slots is not None and not callable(minimum_slots):
         raise ValueError('minimum_slots must be callable')
     limits={};minimums={}
+    largest=unassigned=unassigned_sources=shared=cases=0
     for job in jobs:
         requested=job_limit if slot_limit is None else slot_limit(job)
         if type(requested) is not int or requested<1:
@@ -110,7 +111,15 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
         minimum=1 if minimum_slots is None else minimum_slots(job)
         if type(minimum) is not int or minimum<1 or minimum>requested:
             raise ValueError('minimum_slots must return a positive integer within slot_limit')
-        minimums[id(job)]=min(limits[id(job)],minimum,max(1,len(job['batch']['sources'])))
+        width=len(job['batch']['sources'])
+        minimums[id(job)]=min(limits[id(job)],minimum,max(1,width))
+        largest=max(largest,width)
+        ownership=job['batch'].get('ownership')
+        if ownership=='unassigned':
+            unassigned+=1
+            unassigned_sources+=width
+        elif ownership=='shared_cases':shared+=1
+        elif ownership=='case':cases+=1
     cleanup_errors=[]
     stop_admission=lambda:None
     def cleanup(phase,action,job=None):
@@ -120,9 +129,12 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
         if not cleanup('release',lambda:release(result),job):stop_admission()
         if not cleanup('retire',lambda:retire(job),job):stop_admission()
         return cleanup_errors[first:]
-    LOG.warning('stage=case_admission status=started run_id=%s capacity=%d parallel=%s max_job_slots=%d jobs=%d resident_limit=%s ready_bypass=%s ordered_followup=%s ready_slots=%s input_workers=%d input_window_units=%d',
-                run_id,capacity,parallel,job_limit,len(jobs),byte_capacity,ready_bypass,ordered_followup,ready_slots,
-                input_workers if input_prepare is not None else 0,2*input_workers if input_prepare is not None else 0)
+    ceiling=min(capacity,sum(limits.values())) if parallel else max(limits.values(),default=0)
+    LOG.warning('stage=case_admission status=started run_id=%s capacity=%d parallel=%s max_job_slots=%d jobs=%d '
+                'resident_limit=%s input_workers=%d max_sources=%d case_groups=%d shared_groups=%d unassigned_groups=%d '
+                'unassigned_sources=%d main_ceiling=%d',
+                run_id,capacity,parallel,job_limit,len(jobs),byte_capacity,
+                input_workers if input_prepare is not None else 0,largest,cases,shared,unassigned,unassigned_sources,ceiling)
     if not parallel or (capacity == 1 and not deferred_completion):
         def serial():
             remaining=list(jobs)
@@ -221,6 +233,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                             lease=active.pop(future);reserved-=lease['held'];lease['held']=0
                             if not ordered and (future.cancelled() or future.exception() is not None):
                                 failed=True
+                    input_budget_blocked=False
                     if input_pool is not None and not failed:
                         for index,(future,_) in inputs.items():
                             if future.done() and (future.cancelled() or future.exception() is not None):
@@ -237,7 +250,9 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                             weight=weight_for(jobs[index])
                             head_weight=(weight_for(jobs[waiting[0]])
                                          if protect_input else 0)
-                            if byte_capacity is not None and resident_bytes+weight+head_weight>byte_capacity:break
+                            if byte_capacity is not None and resident_bytes+weight+head_weight>byte_capacity:
+                                input_budget_blocked=True
+                                break
                             future=input_pool.submit(input_prepare,jobs[index])
                             inputs[index]=(future,weight);input_submitted.add(index)
                             future.add_done_callback(input_completed)
@@ -245,7 +260,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                     while cursor<len(jobs) and reserved<capacity and len(preparing)<capacity and not stopped and not failed:
                         # Completed tool turns re-enter the same CPU budget.
                         # They hold no permits while waiting for ordered tools.
-                        if waiting_completions:break
+                        if waiting_completions:
+                            record_wait('completion_priority');break
                         check()
                         # Ready later units may compute while an earlier raw
                         # transfer is slow. Leave enough room for that earlier
@@ -273,6 +289,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                         if index not in submitted and compute_ready(index)),None)
                                    if ready_bypass else cursor if head_ready else None)
                         if candidate is None:
+                            if input_budget_blocked and not inputs:
+                                record_wait('resident_storage');break
                             record_wait('source_prepare' if input_pool is not None and
                                         any(ready(jobs[i]) for i in range(cursor,len(jobs)) if i not in submitted)
                                         else 'source_prefetch');break
@@ -463,6 +481,6 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
         inputs.clear()
         try:
             LOG.warning('stage=case_admission status=finished run_id=%s capacity=%d parallel=%s admitted=%d peak_units=%d peak_reserved_slots=%d',
-                        run_id,capacity,parallel,cursor,peak_units,peak_slots)
+                        run_id,capacity,parallel,len(submitted),peak_units,peak_slots)
         except Exception:pass
         _raise_cleanup(cleanup_errors,primary)

@@ -11,6 +11,28 @@ def jobs(count=3, size=2):
                                    sources=[{}]*size)) for index in range(count)]
 
 
+def test_unassigned_group_bound_is_logged_before_preparation(caplog):
+    planned=jobs(1,4000)
+    planned[0]['batch']['ownership']='unassigned'
+    with prepared_batches(planned,48,lambda job,n:n,lambda _:None,lambda:None,
+                          max_job_slots=8,ready_slots=True) as results:
+        assert [value for job,value in results]==[8]
+    assert 'max_sources=4000 case_groups=0 shared_groups=0 unassigned_groups=1 unassigned_sources=4000 main_ceiling=8' in caplog.text
+
+
+def test_staged_inputs_report_residency_gate_while_compute_has_room(caplog):
+    from time import sleep
+    def prepare(job,slots,done,value):
+        sleep(.08)
+        done()
+        return value
+    with prepared_batches(jobs(2,1),4,prepare,lambda _:None,lambda:None,
+            ordered=False,input_prepare=lambda job:job['id'],completion_slots=1,
+            byte_capacity=1,prepared_weight=lambda job:1) as results:
+        assert [value for _,value in results]==[0,1]
+    assert 'status=ended reason=resident_storage' in caplog.text
+
+
 def test_slow_memory_sample_allows_compute_release_and_result_consumption():
     sampling=Event();consumed=Event();started=[];checks=0
 
