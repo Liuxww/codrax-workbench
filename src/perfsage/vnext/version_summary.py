@@ -804,6 +804,13 @@ def _summary_causes(causes):
             if scope:value['measurement_scope']=scope
         function=cause.get('function') or cause.get('primary_function') or (cause.get('function_detail') or {}).get('name')
         if function:value['function']=function
+        # A single-thread frame may have no joint frame_analysis.candidate_audit.
+        # Retain the native measurement without copying per-call or sibling trees.
+        if cause.get('root_cause_id')=='function_load' and (detail:=cause.get('function_detail')):
+            value['function_detail']={key:detail[key] for key in ('name','function_key','exclusive_running_ns',
+                'equivalent_exclusive_running_ns','uncovered_exclusive_running_ns','equivalent_exclusive_running_delta_ns',
+                'baseline_equivalent_exclusive_running_ns','baseline_uncovered_exclusive_running_ns',
+                'inclusive_wall_ns','calls') if key in detail}
         sleep=cause.get('sleep_detail') or {}
         root=sleep.get('root_cause') or {}
         if (cause.get('status')=='supported' and sleep.get('status')=='supported'
@@ -914,7 +921,8 @@ def _frame(row):
                     'end_evidence_ref', 'producer_wait_ranges') if key in candidate}
                 if detail := candidate.get('function_detail'):
                     item['function_detail'] = {key: detail[key] for key in ('name', 'function_key',
-                        'exclusive_running_ns', 'inclusive_wall_ns', 'calls') if key in detail}
+                        'exclusive_running_ns', 'equivalent_exclusive_running_ns',
+                        'uncovered_exclusive_running_ns', 'inclusive_wall_ns', 'calls') if key in detail}
                 compact['candidate_audit'].append(item)
             output['frame_analysis'] = compact
         if presentation := source.get('presentation_validation'):

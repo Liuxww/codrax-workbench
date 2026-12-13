@@ -1,5 +1,6 @@
 #include "kernel_api.h"
 #include "analysis_core.h"
+#include "function_compute.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -401,11 +402,11 @@ PERFSAGE_KERNEL int perfsage_project_loads(const int64_t* rows, size_t n, size_t
 int perfsage::project_exclusive_calls(const int64_t* bounds,const int64_t* running,size_t n,
     const int64_t* offsets,const int64_t* children,const int64_t* child_running,
     const int64_t* scheduler,size_t scheduler_count,const int64_t* identities,size_t groups,int64_t* output,
-    int64_t* call_output) try {
+    int64_t* call_output,FunctionCompute* compute) try {
     if ((!identities && n) || (!output && groups)) return 2;
     std::vector<int64_t> storage(call_output?0:n*2), rows(n*7);
     auto* numeric=call_output?call_output:storage.data();
-    const int status=perfsage_exclusive_load(bounds,running,n,offsets,children,child_running,scheduler,scheduler_count,numeric);
+    const int status=exclusive_load(bounds,running,n,offsets,children,child_running,scheduler,scheduler_count,numeric,identities,compute);
     if (status) return status;
     for (size_t i=0;i<n;++i) {
         auto* row=rows.data()+i*7;

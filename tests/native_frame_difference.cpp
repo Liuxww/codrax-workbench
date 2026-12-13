@@ -10,6 +10,7 @@ Value facts(I running=0,I runnable=0,I sleep=0,I d=0,I io=0){
         {"native_scheduler_selection",Object{{"branches",Array{}}}},{"hypotheses",Array{}}};
 }
 Value function(const char* name,I amount){return Object{{"name",name},{"exclusive_running_ns",amount},
+    {"equivalent_exclusive_running_ns",amount},{"uncovered_exclusive_running_ns",amount},
     {"measurement_complete",true},{"eligible_calls",1},{"calls",1}};}
 const Value& first(const Value& v){assert(v.at("causes").items().size()==1);return v.at("causes").items().front();}
 }

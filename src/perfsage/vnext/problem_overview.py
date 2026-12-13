@@ -57,7 +57,8 @@ def cause_summary(finding,target,primary):
         if scope!='unresolved':key=scope+':'+key
         amount=conclusion_impact_ms(cause)
         if amount is None and identity=='function_load':
-            running=(cause.get('function_detail') or {}).get('exclusive_running_ns')
+            detail=cause.get('function_detail') or {}
+            running=detail.get('equivalent_exclusive_running_ns',detail.get('exclusive_running_ns'))
             if isinstance(running,(int,float)) and not isinstance(running,bool) and math.isfinite(running) and running>=0:
                 amount=running/1e6
         # Forecast savings and marker upper bounds are not measured impact.

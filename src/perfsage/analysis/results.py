@@ -1,4 +1,22 @@
 """Shared result labels, evidence and impact projections (no Trace queries)."""
+def function_work_text(detail):
+    """Describe the selected work without re-estimating it from the frame."""
+    raw = detail['exclusive_running_ns'] / 1e6
+    equivalent = detail.get('equivalent_exclusive_running_ns')
+    if equivalent is None:
+        return 'Running %.2f ms' % raw
+    text = '排他 Running %.2f ms，等效大核 %.2f ms' % (raw, equivalent / 1e6)
+    if detail.get('uncovered_exclusive_running_ns'):
+        text += '（其中 %.3f ms 缺频点未折算）' % (detail['uncovered_exclusive_running_ns'] / 1e6)
+    if 'baseline_equivalent_exclusive_running_ns' in detail:
+        text += '，基线等效大核 %.2f ms' % (detail['baseline_equivalent_exclusive_running_ns'] / 1e6)
+        if detail.get('baseline_uncovered_exclusive_running_ns'):
+            text += '（其中 %.3f ms 缺频点未折算）' % (detail['baseline_uncovered_exclusive_running_ns'] / 1e6)
+    if 'equivalent_exclusive_running_delta_ns' in detail:
+        text += '，等效增量 %+.3f ms' % (detail['equivalent_exclusive_running_delta_ns'] / 1e6)
+    return text
+
+
 def frame_supply_amounts(supply):
     """Format native measurements at a common precision for cards and summaries."""
     amounts = {
@@ -179,7 +197,7 @@ def _wait_evidence_text(h):
         return '已观测线程 Running %.3f ms'%(h['observed_work_ns']/1e6)
     f=h.get('function_detail') or {}
     if f:
-        text='%s：Running %.2f ms，调用 %s 次'%(f['name'],f['exclusive_running_ns']/1e6,f['calls'])
+        text='%s：%s，调用 %s 次'%(f['name'],function_work_text(f),f['calls'])
         return text+'；'+f['object_evidence'] if f.get('object_evidence') else text
     lock=h.get('wait_detail') or {}
     if lock:
@@ -212,7 +230,10 @@ def wait_impact_ns(h):
     if sleep:
         return min(int(sleep.get('contribution_ns') or sleep.get('blocking_contribution_ns') or h.get('observed_ns',0)),
                    wait_impact_ns(sleep.get('root_cause') or {}))
-    if h.get('function_detail'):return int(h['function_detail']['exclusive_running_ns'])
+    if h.get('function_detail'):
+        detail=h['function_detail']
+        return int(detail.get('equivalent_exclusive_running_delta_ns',
+                              detail.get('equivalent_exclusive_running_ns',detail['exclusive_running_ns'])))
     for key in ('wait_detail','io_detail','supply_counterfactual'):
         if h.get(key):return int(h[key].get('impact_duration_ns') or 0)
     return int(h.get('candidate_impact_ns') or 0)

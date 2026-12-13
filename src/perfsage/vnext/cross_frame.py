@@ -62,7 +62,8 @@ def _title(hypothesis):
 def _impact_ns(hypothesis):
     root=_nested(hypothesis);mechanism=root.get('mechanism')
     if mechanism=='function_load':
-        return int(((root.get('function_detail') or {}).get('exclusive_running_ns')) or root.get('observed_ns') or 0)
+        detail=root.get('function_detail') or {}
+        return int(detail.get('equivalent_exclusive_running_ns',detail.get('exclusive_running_ns') or root.get('observed_ns') or 0))
     if mechanism=='lock_contention':
         return int(((root.get('wait_detail') or {}).get('impact_duration_ns')) or root.get('observed_ns') or 0)
     if mechanism=='io_blocking':

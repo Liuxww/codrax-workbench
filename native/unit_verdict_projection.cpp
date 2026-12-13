@@ -230,18 +230,28 @@ Value priority_detail(const PerfsageFrameAux& auxiliary,const PerfsageFrameOutpu
         detail["runnable_observations"]=query_metadata.at("runnable_observations");
     return detail;
 }
-Value selected_function_detail(const ScopeEvidence& evidence,const PerfsageRunningResult* running,
-        bool include_others,I work_minimum=-1) {
+struct RawWork {I running=0,uncovered=0;};
+using WorkByName=std::map<std::string,RawWork>;
+Value selected_function_detail(const ScopeEvidence& evidence,const WorkByName& raw,const PerfsageRunningResult* running,
+        bool include_others,const PerfsageFunctionScope& scope,I work_minimum=-1) {
     if(!running||!running->functions||!running->functions->selection||
             !running->functions->groups||!running->functions->order)return Value();
     const auto& function=*running->functions;const auto position=function.selection[0];
     if(position<0||std::size_t(position)>=evidence.names.size)return Value();
     const auto index=function.order[position];
     if(index<0||std::size_t(index)>=evidence.names.size)return Value();
-    const auto* values=function.groups+std::size_t(index)*6;
-    Value detail=Object{{"name",evidence.names.data[index]},{"calls",values[0]},
-        {"exclusive_running_ns",values[1]},{"inclusive_running_ns",values[3]},
-        {"exclusive_wall_ns",values[2]},{"inclusive_wall_ns",values[4]}};
+    const auto work_detail=[&](I name) {
+        const auto* row=function.groups+std::size_t(name)*6;
+        const auto key=perfsage::analysis::function_load_key(evidence.names.data[name]);
+        const auto& totals=raw.at(key);
+        Value work=Object{{"name",key},{"calls",row[0]},
+            {"exclusive_running_ns",totals.running},{"inclusive_running_ns",row[3]},
+            {"equivalent_exclusive_running_ns",row[1]},{"uncovered_exclusive_running_ns",totals.uncovered},
+            {"exclusive_wall_ns",row[2]},{"inclusive_wall_ns",row[4]}};
+        if(scope.paired)work["equivalent_exclusive_running_delta_ns"]=I(scope.deltas[name*2]);
+        return work;
+    };
+    Value detail=work_detail(index);
     const auto key=perfsage::analysis::function_load_key(evidence.names.data[index]);
     if(key!=evidence.names.data[index]) {
         Array raw_names;I count=0;
@@ -261,10 +271,7 @@ Value selected_function_detail(const ScopeEvidence& evidence,const PerfsageRunni
             if(selected<0||std::size_t(selected)>=evidence.names.size)continue;
             const auto name=function.order[selected];
             if(name<0||std::size_t(name)>=evidence.names.size)continue;
-            const auto* row=function.groups+std::size_t(name)*6;
-            others.emplace_back(Object{{"name",perfsage::analysis::function_load_key(evidence.names.data[name])},{"calls",row[0]},
-                {"exclusive_running_ns",row[1]},{"inclusive_running_ns",row[3]},
-                {"exclusive_wall_ns",row[2]},{"inclusive_wall_ns",row[4]}});
+            others.emplace_back(work_detail(name));
         }
         detail["other_function_details"]=std::move(others);
     }
@@ -306,16 +313,15 @@ Value selected_function_detail(const ScopeEvidence& evidence,const PerfsageRunni
                     perfsage::analysis::function_load_key(evidence.names.data[evidence.calls.data[j*9+6]])==
                     perfsage::analysis::function_load_key(evidence.names.data[name])&&evidence.calls.data[j*9+7]==1&&evidence.calls.data[j*9+8])
                     sources.emplace_back(evidence.source_calls.data[j*2+1]);
-            work.emplace_back(Object{{"name",perfsage::analysis::function_load_key(evidence.names.data[name])},{"calls",load[0]},
-                {"exclusive_running_ns",load[1]},{"inclusive_running_ns",load[3]},
-                {"exclusive_wall_ns",load[2]},{"inclusive_wall_ns",load[4]},
-                {"impact_threshold_ns",work_minimum},{"path",std::move(reverse_path)},
-                {"path_complete",path_complete},{"path_basis","representative_recorded_call"},
-                {"work_kind",parents.count(sample->second[3])?"residual_self":"recorded_leaf"},
-                {"source_call_ids",std::move(sources)}});
+            auto item=work_detail(name);
+            item["impact_threshold_ns"]=work_minimum;item["path"]=std::move(reverse_path);
+            item["path_complete"]=path_complete;item["path_basis"]="representative_recorded_call";
+            item["work_kind"]=parents.count(sample->second[3])?"residual_self":"recorded_leaf";
+            item["source_call_ids"]=std::move(sources);
+            work.emplace_back(std::move(item));
         }
         detail["workload_details"]=std::move(work);
-        detail["workload_measurement"]="exclusive_running/1";
+        detail["workload_measurement"]="equivalent_exclusive_running/1";
     }
     const auto objects=oh_function_object_evidence(evidence,detail);
     if(!objects.empty())detail["object_evidence"]=objects;
@@ -342,7 +348,7 @@ Value supply_detail(const PerfsageRunningResult* running,const PerfsageRunningSc
         {"compute_scale_basis",value_field(frequency_supply,"compute_scale_basis")},
         {"reference_policy",value_field(frequency_supply,"compute_policy")}};
 }
-Value running_clue(const ScopeEvidence& evidence,const PerfsageFrameOutput& output,
+Value running_clue(const ScopeEvidence& evidence,const WorkByName& raw,const PerfsageFrameOutput& output,
         const PerfsageRunningResult* running,const PerfsageFrameNode& node,const Value& policy) {
     if(!output.running_clue[0]||!running||!running->functions||!running->functions->selection||
             !running->functions->groups||!running->functions->order)return Value();
@@ -353,20 +359,22 @@ Value running_clue(const ScopeEvidence& evidence,const PerfsageFrameOutput& outp
     const auto index=functions.order[position];if(index<0||std::size_t(index)>=evidence.names.size)return Value();
     const auto* row=functions.groups+std::size_t(index)*6;const auto family=output.running_clue[0];
     if(family<1||family>7)return Value();
+    I covered=0;
+    for(const auto& entry:raw)covered+=entry.second.running;
+    const auto observed=node.running->observed_running;
+    if(covered>observed)return Value();
     return Object{{"family",families[family]},{"label",labels[family]},
         {"marker",evidence.names.data[index]},{"calls",row[0]},
         {"source_ids",source_ids_for_name(evidence,functions.order[std::size_t(position)])},
-        {"marker_running_ns",row[1]},
-        {"covered_running_ns",output.running_clue[1]},
-        {"observed_running_ns",node.running?node.running->observed_running:0},
-        {"unexplained_running_ns",output.running_clue[2]},
-        {"coverage_ratio",node.running&&node.running->observed_running>0?
-            double(output.running_clue[1])/double(node.running->observed_running):0.0},
+        {"marker_running_ns",raw.at(perfsage::analysis::function_load_key(evidence.names.data[index])).running},
+        {"covered_running_ns",covered},{"observed_running_ns",observed},
+        {"unexplained_running_ns",observed-covered},
+        {"coverage_ratio",observed?double(covered)/double(observed):0.0},
         {"status","candidate"},{"causal_claim",false},{"impact_duration_ns",Value()},
         {"catalog_version",2},{"limitation","点位仅提供调用机制线索，不能定量归因未覆盖 Running"},
         {"minimum_impact_ms",value_number(policy.at("explanation_minimum_ms"),1.0)}};
 }
-Value running_mechanism(const ScopeEvidence& evidence,const PerfsageRunningResult* running,
+Value running_mechanism(const ScopeEvidence& evidence,const WorkByName& raw,const PerfsageRunningResult* running,
         const PerfsageFrameNode& node,const Value& policy,
         const std::vector<FunctionDelta>* function_deltas) {
     if(!running||!running->functions||!running->functions->groups||!running->functions->order||
@@ -375,12 +383,12 @@ Value running_mechanism(const ScopeEvidence& evidence,const PerfsageRunningResul
     std::vector<I> amounts(count);std::vector<const char*> names(count);std::vector<std::size_t> sizes(count);
     for(std::size_t i=0;i<count;++i) {
         const auto ordered=functions.order[i];if(ordered<0||std::size_t(ordered)>=count)break;
-        const auto* row=functions.groups+std::size_t(ordered)*6;
-        const auto name=std::size_t(ordered);amounts[i]=row[1];
+        const auto name=std::size_t(ordered);
+        amounts[i]=raw.at(perfsage::analysis::function_load_key(evidence.names.data[name])).running;
         if(function_deltas) {
             const auto found=std::find_if(function_deltas->begin(),function_deltas->end(),[&](const auto& delta){
                 return delta.name==perfsage::analysis::function_load_key(evidence.names.data[name]);});
-            if(found!=function_deltas->end())amounts[i]=found->running_delta_ns;
+            if(found!=function_deltas->end())amounts[i]=found->equivalent_exclusive_running_delta_ns;
         }
         names[i]=node.names[name];sizes[i]=node.name_sizes[name];
     }
@@ -403,11 +411,12 @@ Value running_mechanism(const ScopeEvidence& evidence,const PerfsageRunningResul
         const auto* row=functions.groups+std::size_t(name_index)*6;add_checked(total,amounts[std::size_t(position)],"Running mechanism impact");
         if(members.size()<5) {
             Object member{{"name",evidence.names.data[name_index]},{"calls",row[0]},
-                {"running_ns",row[1]},{"source_ids",source_ids_for_name(evidence,name_index)}};
+                {"running_ns",raw.at(perfsage::analysis::function_load_key(evidence.names.data[name_index])).running},
+                {"source_ids",source_ids_for_name(evidence,name_index)}};
             if(function_deltas) {
                 const auto delta=std::find_if(function_deltas->begin(),function_deltas->end(),[&](const auto& item){
                     return item.name==perfsage::analysis::function_load_key(evidence.names.data[name_index]);});
-                member["running_delta_ns"]=delta==function_deltas->end()?Value(I(0)):Value(delta->running_delta_ns);
+                member["equivalent_exclusive_running_delta_ns"]=delta==function_deltas->end()?Value(I(0)):Value(delta->equivalent_exclusive_running_delta_ns);
                 member["call_delta"]=delta==function_deltas->end()?Value(I(0)):Value(delta->call_delta);
             }
             members.emplace_back(std::move(member));
@@ -437,7 +446,7 @@ Value running_mechanism(const ScopeEvidence& evidence,const PerfsageRunningResul
             {"marker_count",output[2]},{"source_ids",std::move(source_ids)}}},
         {"representative",evidence.names.data[std::size_t(representative_index)]},
         {"members",std::move(members)},
-        {"impact_kind",function_deltas?"running_delta":"exclusive_running"}};
+        {"impact_kind",function_deltas?"equivalent_exclusive_running_delta":"exclusive_running"}};
 }
 }
 
@@ -504,6 +513,14 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     const auto required=impact_minimum==0?I(1):impact_minimum>0?impact_minimum:perfsage::unit::scoped_impact_threshold(scope);
     const bool shared_running=running&&node.running&&output.running_complete&&!node.paired&&!node.guard&&
         root_thread_allowed(policy,scope.tid)&&observed_scheduler_scope(query_metadata.at("coverage"));
+    // CPU coverage and exact-call identity use measured time, independently
+    // of the work estimate used for ranking.
+    WorkByName raw;
+    if(running)for(std::size_t i=0;i<evidence.names.size;++i) {
+        auto& totals=raw[perfsage::analysis::function_load_key(evidence.names.data[i])];
+        totals.running+=evidence.function_loads.data[i*6+3];
+        totals.uncovered+=evidence.uncovered_work.data[i];
+    }
     const auto running_witness=shared_running?
         perfsage::select_running_witness(*node.running,*running,required,node.excluded_mechanisms):perfsage::RunningWitness{};
     auto primary_state=output.plans[0];
@@ -560,12 +577,12 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         {"supply_counterfactual",Value()},{"running_clue",Value()},
         {"running_mechanism",Value()},{"thread_business_context",Value()}};
     if(primary_state==0&&primary_code==0&&running&&running->integers&&(running->integers[0]==1||running->integers[0]==3)) {
-        const auto detail=selected_function_detail(evidence,running,true,
+        const auto detail=selected_function_detail(evidence,raw,running,true,*node.running->functions,
             perfsage::unit::startup_impact(scope)?required:-1);
         if(!detail.null()) {
             primary["function"]=detail.at("name");primary["function_detail"]=detail;
             primary["other_function_details"]=detail.at("other_function_details");
-            if(!primary_supported)primary["candidate_impact_ns"]=detail.at("exclusive_running_ns");
+            if(!primary_supported)primary["candidate_impact_ns"]=detail.at(node.paired?"equivalent_exclusive_running_delta_ns":"equivalent_exclusive_running_ns");
         }
     }
     primary["root_cause_id"]=no_positive_pair||running_function_unconfirmed||!allowed_thread||primary_excluded?"unknown":mechanism(primary_code,primary_state);
@@ -580,8 +597,8 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     } else if(primary_state==0&&running) {
         primary["supply_counterfactual"]=supply_detail(running,node.running,evidence.metadata.at("frequency_supply"));
         if(primary_code==0||running_function_unconfirmed) {
-            primary["running_clue"]=running_clue(evidence,output,running,node,policy);
-            primary["running_mechanism"]=running_mechanism(evidence,running,node,policy,function_deltas);
+            primary["running_clue"]=running_clue(evidence,raw,output,running,node,policy);
+            primary["running_mechanism"]=running_mechanism(evidence,raw,running,node,policy,function_deltas);
             const auto& clue=primary["running_clue"];
             if(primary_status=="insufficient"&&!clue.null()) {
                 primary["reason"]="未满足供给不足判定条件；Running "+
@@ -600,10 +617,12 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
                     const auto name=running->functions->order[position];
                     if(name>=0&&std::size_t(name)<evidence.names.size) {
                         const auto* row=running->functions->groups+std::size_t(name)*6;
-                        const I explanatory=row[1];
+                        const auto& scope_work=*node.running->functions;
+                        const I explanatory=scope_work.paired?I(scope_work.deltas[name*2]):row[1];
                         primary["candidate_impact_ns"]=std::max<I>(0,explanatory);
                         const double share=duration>0?100.0*double(std::max<I>(0,explanatory))/double(duration):0.0;
-                        primary["reason"]="未满足供给不足判定条件；"+value_text(primary.at("function"))+" 的 Running "+
+                        primary["reason"]="未满足供给不足判定条件；"+value_text(primary.at("function"))+
+                            (scope_work.paired?" 的等效大核排他 Running 增量 ":" 的等效大核排他 Running ")+
                             std::to_string(double(std::max<I>(0,explanatory))/1e6)+" ms（"+
                             std::to_string(row[0])+" 次）仅解释主要 Running 的 "+std::to_string(share)+
                             "%，不足以认定为根因";
@@ -705,18 +724,18 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
             row["outcome"]="stop";
         }
     if(state==0&&code==0&&running&&running->integers&&(running->integers[0]==1||running->integers[0]==3)) {
-            const auto detail=selected_function_detail(evidence,running,false,
+            const auto detail=selected_function_detail(evidence,raw,running,false,*node.running->functions,
                 perfsage::unit::startup_impact(scope)?required:-1);
             if(!detail.null()) {
                 row["function"]=detail.at("name");row["function_detail"]=detail;
-                if(!state_supported)row["candidate_impact_ns"]=detail.at("exclusive_running_ns");
+                if(!state_supported)row["candidate_impact_ns"]=detail.at(node.paired?"equivalent_exclusive_running_delta_ns":"equivalent_exclusive_running_ns");
             }
         } else if(state==1&&!state_no_positive)row["priority_detail"]=priority_detail(packet.auxiliary,output,query_metadata);
         else if(state==0&&running) {
             row["supply_counterfactual"]=supply_detail(running,node.running,evidence.metadata.at("frequency_supply"));
             if(code==0||running_unconfirmed) {
-                row["running_clue"]=running_clue(evidence,output,running,node,policy);
-                row["running_mechanism"]=running_mechanism(evidence,running,node,policy,function_deltas);
+                row["running_clue"]=running_clue(evidence,raw,output,running,node,policy);
+                row["running_mechanism"]=running_mechanism(evidence,raw,running,node,policy,function_deltas);
             }
         } else if(state==4&&state_supported) {
             const auto detail=io_detail(evidence_value,scope);
@@ -922,9 +941,9 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         if((running->integers[0]==1||running->integers[0]==3)&&!mechanism_excluded(policy,"function_load")&&
                 running->functions&&running->functions->selection&&running->functions->selection[1]&&
                 std::none_of(decisions.begin(),decisions.end(),[](const Value& row){return value_text(row.at("mechanism"))=="function_load";})) {
-            const auto detail=selected_function_detail(evidence,running,true,
+            const auto detail=selected_function_detail(evidence,raw,running,true,*node.running->functions,
                 perfsage::unit::startup_impact(scope)?required:-1);
-            const auto amount=value_integer(value_field(detail,"exclusive_running_ns"));
+            const auto amount=value_integer(value_field(detail,node.paired?"equivalent_exclusive_running_delta_ns":"equivalent_exclusive_running_ns"));
             if(!detail.null()&&amount>=required) {
                 decisions.emplace_back(Object{
                 {"mechanism","function_load"},{"root_cause_id","function_load"},

@@ -34,6 +34,11 @@ def frame_local_observation(finding):
         evidence_kind=conclusion.get('evidence_kind'), function=conclusion.get('function'),
         source_id=saved['source_id'], observation_id=saved['observation_id'],
         thread_id=saved['thread_id'], start_ns=saved['start_ns'], end_ns=saved['end_ns'])
+    detail = conclusion.get('function_detail') or {}
+    if 'equivalent_exclusive_running_ns' in detail:
+        from ..analysis.results import function_work_text
+        result['function_detail'] = detail
+        result['evidence'] = '帧内' + function_work_text(detail) + '。该时长只描述本帧，不能据此判断相对基线的增量。'
     if conclusion.get('evidence_kind') == 'observed_running_with_insufficient_function_coverage':
         for key in ('covered_running_ns', 'unexplained_running_ns', 'coverage_ratio'):
             result[key] = conclusion[key]

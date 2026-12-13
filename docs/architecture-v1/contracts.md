@@ -1,5 +1,26 @@
 # codrax 接口契约与验收 V1
 
+## 函数高负载计量（2026-12-13）
+
+三平台的 `function_load` 共用 C++ 排他计量。每个线程、每段授权半开窗口内，
+先按原调用树扣除子工作区间并集，再按实际 Running 所在 CPU 和频点分段积分。
+每段权重为 `min(1, 频点 / 所在频率域参考频点) × cluster_compute_scale`。
+核簇系数沿用供给模型的 Trace 推定值。没有有效频点的部分按原时长计入，另列未折算量。
+鸿蒙、安卓和卓易通分别使用所属线程的调度与频率证据，卓易通不跨宿主与客体借用点位。
+
+原始函数事实保留 `exclusive_running_ns`、含子调用 Running、墙钟及次数。
+`ScopeEvidence.decision_loads` 按原始函数名对齐，借用六列 eligible load 布局，
+第 2 列为 `equivalent_exclusive_running_ns`，`uncovered_work` 对应
+`uncovered_exclusive_running_ns`。这些列在原生查询生命周期内有效。
+单侧按等效排他量选函数、过门槛并参与影响排序。覆盖率和同一调用的去重仍使用原始时间。
+没有可定位函数的线程 Running 观察独立保留。
+
+双侧先分别折算并按既有函数键聚合，再计算目标减基线，多基线取各基线聚合值的中位数。
+`FunctionDelta.equivalent_exclusive_running_delta_ns` 和同名输出字段传递这一增量。
+逐帧差异另存 `baseline_equivalent_exclusive_running_ns` 及 `baseline_uncovered_exclusive_running_ns`。
+原始 `running_delta_ns`、`exclusive_running_delta_ns` 仅作对照。正向状态准入、影响上限、
+匹配约束与候选顺序规则不变。历史报告未保存等效字段时按原口径展示。
+
 ## 2026-12-12 帧生产线程的应用归属
 
 普通丢帧分析保留真实线程名和进程名。Android 与卓易通客体有明确 TGID 的进程主线程，

@@ -392,7 +392,7 @@ void assert_absolute_and_relative_results_are_independent() {
         "absolute-target","target");
     auto worse_query=make_scope_queries(sources,Value::object(),budget,control);
     const auto worse_evidence=measure_scopes(plan,*worse_query,control);
-    comparisons.items[0].function_deltas[0].running_delta_ns=-50000000;
+    comparisons.items[0].function_deltas[0].equivalent_exclusive_running_delta_ns=-50000000;
     const auto worse=investigate_scopes(sources,plan,worse_evidence,comparisons,*worse_query,policy(),budget,control);
     const auto& worse_finding=worse.findings.items()[0];
     require(worse_finding.at("primary_conclusion").at("root_cause_id").text()=="unknown","worse baseline does not imply target regression");

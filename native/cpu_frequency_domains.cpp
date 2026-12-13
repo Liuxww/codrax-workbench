@@ -1,4 +1,5 @@
 #include "cpu_frequency_domains.h"
+#include "function_compute.h"
 #include "cpu_frequency_tracepoints.h"
 #include <algorithm>
 #include <cmath>
@@ -276,11 +277,11 @@ Value CpuFrequencyDomains::describe()const {
     }
     return result;
 }
-Value CpuFrequencyDomains::supply(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled)const {
-    return integrate(tid,ranges,cancelled,true);
+Value CpuFrequencyDomains::supply(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled,FunctionCompute* work)const {
+    return integrate(tid,ranges,cancelled,true,work);
 }
-Value CpuFrequencyDomains::equivalent_running(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled)const {
-    return integrate(tid,ranges,cancelled,false);
+Value CpuFrequencyDomains::equivalent_running(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled,FunctionCompute* work)const {
+    return integrate(tid,ranges,cancelled,false,work);
 }
 static void stamp_limit_origin(Value& record,const Point& cap,const facts::Store& store) {
     const auto& limit_origins=store.point_rows("cpu_frequency_limit_origins",0);
@@ -315,7 +316,7 @@ Value frequency_caps_at(const facts::Store& store,I stamp) {
     return Object{{"at_ns",stamp},{"policies",std::move(caps)}};
 }
 
-Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled,bool detailed)const {
+Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled,bool detailed,FunctionCompute* work)const {
     poll(cancelled);
     const auto& d=*data_;Array intervals,limited,active_limits;I total=0,covered=0,limit_overlap=0;double saved=0,cap_saved=0,compute_saved=0;
     FrequencyResponse response;
@@ -385,6 +386,7 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
                     const double scale=compute_member==d.compute_membership.end()?1.:
                         d.compute_clusters[compute_member->second].scale;
                     const double compute_ratio=ratio*scale;
+                    if(work)work->append(left,end,compute_ratio);
                     compute_saved+=double(end-left)*(1-compute_ratio);
                     if(!detailed) {
                         left=end;if(cap!=caps.end()&&cap->stamp<=left)++cap;

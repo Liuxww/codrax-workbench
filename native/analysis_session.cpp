@@ -1,5 +1,6 @@
 #include "analysis_session.h"
 #include "function_load_identity.h"
+#include "function_compute.h"
 #include "trace_source_metadata.h"
 #include "cpu_frequency_domains.h"
 #include "priority_semantics.h"
@@ -133,7 +134,7 @@ struct ScopePacket {
     PerfsageAnalysisWindow window;
     const PerfsageAnalysisPolicy& policy;
     std::vector<std::int64_t> totals,sources,calls,call_states,runs,ranks,scheduler;
-    std::vector<std::int64_t> running,running_cpus,frequency_bounds,frequency_cpus,load_groups,load_order;
+    std::vector<std::int64_t> running,running_cpus,frequency_bounds,frequency_cpus,load_groups,load_order,decision_loads,raw_work,uncovered_work;
     std::vector<std::string> names;
     std::vector<double> deltas,frequency_values;
     std::array<std::int64_t,8> selection{},running_numbers{};
@@ -196,13 +197,25 @@ struct ScopePacket {
         }
     }
     scheduler.clear();for(std::size_t i=0;i<runs.size();i+=3)scheduler.insert(scheduler.end(),{runs[i+1],runs[i+2]});
-    const auto frequency_supply=source.frequency_domains.supply(window.tid,columns.scopes);
+    perfsage::FunctionCompute compute(names.size());
+    const auto frequency_supply=source.frequency_domains.supply(window.tid,columns.scopes,nullptr,&compute);
     perfsage::analysis::normalized_frequency_columns(frequency_supply,frequency_bounds,frequency_cpus,frequency_values);
     const double maximum_frequency=frequency_values.empty()?0.:1.;
     deltas.assign(names.size()*2,0);
     functions_scope={1,calls.data(),calls.size()/9,scheduler.data(),scheduler.size()/2,
         ranks.data(),deltas.data(),names.size(),0,0,policy.function_minimum_ms,policy.function_minimum_ratio,nullptr,nullptr,nullptr};
     function_groups.apply(functions_scope,names);
+    decision_loads.resize(names.size()*6);
+    std::vector<std::int64_t> measurements(names.size()*6);
+    if(!names.empty()&&perfsage::measure_function_calls({&functions_scope,measurements.data(),decision_loads.data()},nullptr,compute))
+        throw std::runtime_error("session function measurement failed");
+    for(std::size_t i=0;i<names.size();++i) {
+        auto& amount=decision_loads[i*6+1];
+        raw_work.push_back(amount);
+        uncovered_work.push_back(std::max<std::int64_t>(0,amount-compute.groups[i].covered));
+        amount=compute.groups[i].equivalent(amount);
+    }
+    functions_scope.abi_version=3;functions_scope.call_count=0;functions_scope.measured_loads=decision_loads.data();
     load_groups.resize(std::max<std::size_t>(1,names.size()*6));
     load_order.resize(std::max<std::size_t>(1,names.size()));
     function_result={load_groups.data(),load_order.data(),selection.data()};
@@ -255,7 +268,10 @@ struct ScopePacket {
     Value conclusion=Object{{"state",state_names[selected]},{"mechanism",mechanism},
         {"status",status},{"candidate_impact_ns",candidate_impact},{"observed_ns",plans[1]}};
     if(!node.guard&&code==0&&running_numbers[0]==3&&selection[0]>=0){const auto name=load_order[std::size_t(selection[0])];
-        if(name<0||std::size_t(name)>=names.size())throw std::runtime_error("invalid native function verdict");conclusion["function"]=names[std::size_t(name)];}
+        if(name<0||std::size_t(name)>=names.size())throw std::runtime_error("invalid native function verdict");conclusion["function"]=names[std::size_t(name)];
+        conclusion["function_detail"]=Object{{"name",names[name]},{"calls",load_groups[name*6]},
+            {"exclusive_running_ns",raw_work[name]},{"equivalent_exclusive_running_ns",load_groups[name*6+1]},
+            {"uncovered_exclusive_running_ns",uncovered_work[name]}};}
     if(code==8&&running_numbers[1]>=0)conclusion["interrupt"]=evidence->interrupt_names.at(std::size_t(running_numbers[1]));
     result["primary_conclusion"]=std::move(conclusion);
     perfsage::facts::gate_trace_finding(result,store.metadata.at("trace_integrity"));

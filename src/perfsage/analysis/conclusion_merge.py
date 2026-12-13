@@ -158,6 +158,10 @@ def _plan(causes):
             (cause.get('measurement_basis')=='exclusive_running' or legacy_stage_cpu) and status=='supported' and
             not cause.get('markers_truncated') and not any(cause.get(key) for key in _CAUSAL))
         amount=cause.get('impact_duration_ns')
+        detail=hypothesis.get('function_detail') or {}
+        if (mechanism=='function_load' and 'equivalent_exclusive_running_ns' in detail
+                and 'equivalent_exclusive_running_delta_ns' not in detail):
+            amount=detail['exclusive_running_ns']
         if amount is None:
             import math
             milliseconds=cause.get('impact_duration_ms')

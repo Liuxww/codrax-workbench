@@ -1,4 +1,5 @@
 #include "unit_frame_explanations.h"
+#include "function_compute.h"
 #include "function_load_identity.h"
 #include "unit_operations.h"
 #include "unit_json.h"
@@ -6,10 +7,6 @@
 #include <regex>
 #include <set>
 #include <numeric>
-
-PERFSAGE_KERNEL int perfsage_exclusive_projection(const std::int64_t*,const std::int64_t*,std::size_t,
-    const std::int64_t*,const std::int64_t*,const std::int64_t*,const std::int64_t*,std::size_t,
-    const std::int64_t*,std::size_t,std::int64_t*);
 
 namespace perfsage::unit {
 namespace {
@@ -86,7 +83,7 @@ std::string frame_marker_template(std::string text) {
     const auto start=result.find_first_not_of(" \r\n\t"),end=result.find_last_not_of(" \r\n\t");return start==std::string::npos?std::string():result.substr(start,end-start+1);
 }
 
-Value exclusive_frame_work(const Value& input,const Value& target_running_intervals,const ControlView& control,bool by_call) {
+Value exclusive_frame_work(const Value& input,const Value& target_running_intervals,const ControlView& control,bool by_call,FunctionCompute* compute) {
     std::map<std::string,A> threads;for(const auto& row:rows(input)) {
         if(!object(&row))throw std::invalid_argument("native frame work needs raw function objects");
         threads[tid_key(row)].push_back(row);
@@ -125,11 +122,17 @@ Value exclusive_frame_work(const Value& input,const Value& target_running_interv
             if(const auto* span=array(&interval);span&&span->size()>=2) {scheduler.push_back(integer_or((*span)[0]));scheduler.push_back(integer_or((*span)[1]));}
             else {scheduler.push_back(integer_or(field(interval,"start_ns")));scheduler.push_back(integer_or(field(interval,"end_ns")));}
         }
-        std::vector<I> output(names.size()*6);if(perfsage_exclusive_projection(bounds.data(),amounts.data(),amounts.size(),offsets.data(),child_bounds.data(),child_running.data(),
-                scheduler.data(),scheduler.size()/2,identities.data(),names.size(),output.data()))
+        if(compute)compute->groups.assign(names.size(),{});
+        std::vector<I> output(names.size()*6);if(perfsage::project_exclusive_calls(bounds.data(),amounts.data(),amounts.size(),offsets.data(),child_bounds.data(),child_running.data(),
+                scheduler.data(),scheduler.size()/2,identities.data(),names.size(),output.data(),nullptr,compute))
             throw std::runtime_error("native exclusive frame-work accounting rejected measured facts");
         for(std::size_t i=0;i<ordered_names.size();++i) {
             auto& result=combined[ordered_names[i]];if(result.null())result=O{{"name",ordered_names[i]},{"calls",0},{"running_ns",0},{"wall_ns",0},{"inclusive_running_ns",0},{"inclusive_wall_ns",0},{"leaf_calls",0},{"complete",true},{"source_ids",A{}}};
+            if(compute) {
+                const auto raw=output[i*6+1];
+                result["equivalent_exclusive_running_ns"]=compute->groups[i].equivalent(raw);
+                result["uncovered_exclusive_running_ns"]=std::max<I>(0,raw-compute->groups[i].covered);
+            }
             if(by_call)for(const char* key:{"id","thread_id","start_ns","end_ns","name"})result[key]=field(*originals.at(ordered_names[i]),key);
             auto identifiers=rows(field(result,"source_ids"));const auto& added=source_ids[ordered_names[i]];identifiers.insert(identifiers.end(),added.begin(),added.end());result["source_ids"]=std::move(identifiers);
             const std::array<const char*,6> fields{{"calls","running_ns","wall_ns","inclusive_running_ns","inclusive_wall_ns","leaf_calls"}};

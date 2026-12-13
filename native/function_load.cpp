@@ -1,4 +1,5 @@
 #include "kernel_api.h"
+#include "function_compute.h"
 #include "interval_sets.h"
 #include <algorithm>
 #include <vector>
@@ -10,11 +11,12 @@ using perfsage::interval_union;
 
 // CSR children preserve Python's resolved identity graph, including incomplete
 // children. Numeric accounting alone belongs here; eligibility and names do not.
-PERFSAGE_KERNEL int perfsage_exclusive_load(
+int perfsage::exclusive_load(
     const std::int64_t* bounds,const std::int64_t* running,std::size_t count,
     const std::int64_t* offsets,const std::int64_t* children,
     const std::int64_t* child_running,const std::int64_t* scheduler,
-    std::size_t scheduler_count,std::int64_t* output) {
+    std::size_t scheduler_count,std::int64_t* output,
+    const std::int64_t* identities,FunctionCompute* compute) {
     try {
         std::vector<Span> sched;
         for (std::size_t i=0;i<scheduler_count;++i)
@@ -40,15 +42,27 @@ PERFSAGE_KERNEL int perfsage_exclusive_load(
                 fallback+=child_running[j];
             }
             const auto merged=interval_union(clipped);
-            std::int64_t wall=0,child_run=0;
+            std::int64_t wall=0,child_run=0,cursor=a;
             for (const auto& span:merged) {
+                if(compute)compute->add(identities[i*2],cursor,span.first);
+                cursor=span.second;
                 wall+=span.second-span.first;
                 if (scheduler_count) child_run+=before(span.second)-before(span.first);
             }
+            if(compute)compute->add(identities[i*2],cursor,b);
             if (!scheduler_count) child_run=std::min(running[i],fallback);
             output[i*2]=std::max<std::int64_t>(0,running[i]-child_run);
             output[i*2+1]=std::max<std::int64_t>(0,std::max<std::int64_t>(0,b-a)-wall);
         }
         return 0;
     } catch (const std::bad_alloc&) { return 4; }
+}
+
+PERFSAGE_KERNEL int perfsage_exclusive_load(
+    const std::int64_t* bounds,const std::int64_t* running,std::size_t count,
+    const std::int64_t* offsets,const std::int64_t* children,
+    const std::int64_t* child_running,const std::int64_t* scheduler,
+    std::size_t scheduler_count,std::int64_t* output) {
+    return perfsage::exclusive_load(bounds,running,count,offsets,children,child_running,
+        scheduler,scheduler_count,output,nullptr,nullptr);
 }

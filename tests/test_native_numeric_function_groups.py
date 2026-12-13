@@ -12,6 +12,8 @@ def test_numeric_instances_accumulate_after_subtracting_children(tmp_path):
     def event(stamp,body):
         events.append((stamp,'com.example.app-100 (100) [000] .... %.9f: %s\n'%(stamp,body)))
     event(.99,'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120')
+    event(.999,'print: B|100|Choreographer#doFrame 0')
+    event(1.,'print: E')
     event(1.,'print: B|100|Choreographer#doFrame 1')
     names=[]
     for i,node in enumerate((164,188,214,240,-1)):
@@ -92,7 +94,7 @@ def test_nested_numeric_instances_do_not_double_count_parent_running(tmp_path,na
     from perfsage.vnext.legacy_report_adapter import _hypothesis_title,_hypothesis_detail
     primary=finding['primary_conclusion']
     assert _hypothesis_title(primary)==group+'高负载'
-    assert _hypothesis_detail(primary)==group+'：Running 45.00 ms，调用 2 次，影响时长 45.00 ms'
+    assert _hypothesis_detail(primary)==group+'：排他 Running 45.00 ms，等效大核 45.00 ms（其中 45.000 ms 缺频点未折算），调用 2 次，影响时长 45.00 ms'
     raw=[row for row in finding['functions'] if row['name'] in names]
     assert {row['name']:row['exclusive_running_ns'] for row in raw}=={
         names[0]:25_000_000,names[1]:20_000_000}

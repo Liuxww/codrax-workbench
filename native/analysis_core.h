@@ -66,10 +66,11 @@ PERFSAGE_KERNEL int perfsage_measure_analysis_scopes(const PerfsageAnalysisMeasu
 namespace perfsage {
 // Internal C++ measurement extensions. Existing C ABI and grouped accounting
 // stay unchanged. Calls are aligned to input rows; {-1,-1} means ineligible.
-int measure_function_calls(const PerfsageFunctionMeasurement&,std::vector<int64_t>&);
+struct FunctionCompute;
+int measure_function_calls(const PerfsageFunctionMeasurement&,std::vector<int64_t>*,FunctionCompute&);
 int project_exclusive_calls(const int64_t*,const int64_t*,size_t,const int64_t*,
     const int64_t*,const int64_t*,const int64_t*,size_t,const int64_t*,size_t,
-    int64_t*,int64_t*);
+    int64_t*,int64_t*,FunctionCompute* = nullptr);
 }
 
 struct PerfsageRunningScope {

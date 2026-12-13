@@ -120,7 +120,12 @@ def test_native_full_frame_uses_domain_reference_and_representative_cap(tmp_path
     primary = finding['primary_conclusion']
     supply_cause=next(h for h in finding['hypotheses'] if h['mechanism']=='cpu_supply')
     assert supply_cause['supply_output_rule']==('threshold_crossing' if supported else 'impact_ranking')
-    assert primary['mechanism']=='function_load'  # Actual work is larger than the supply estimate.
+    assert primary['mechanism']=='cpu_supply'
+    work=next(h for h in finding['hypotheses'] if h['mechanism']=='function_load')
+    assert work['function_detail']['exclusive_running_ns']==99_998_000
+    equivalent=round(99_998_000 * .6667 / 3)
+    assert work['function_detail']['equivalent_exclusive_running_ns']==equivalent
+    assert work['impact_duration_ns']==equivalent < supply_cause['impact_duration_ns']
     assert [h['impact_duration_ns'] for h in finding['hypotheses'] if h['status']=='supported']==sorted(
         [h['impact_duration_ns'] for h in finding['hypotheses'] if h['status']=='supported'],reverse=True)
     counterfactual = primary['supply_counterfactual']
@@ -238,7 +243,7 @@ def test_native_cap_release_then_ramp_has_disjoint_reported_benefits(tmp_path, m
 def test_native_nonbinding_limit_is_observation_without_claimed_savings(tmp_path, monkeypatch):
     finding = _source_explanation_finding(tmp_path, monkeypatch, cap=2_000_000)
     primary = finding['primary_conclusion']
-    assert primary['mechanism'] == 'function_load'
+    assert primary['mechanism'] == 'cpu_supply'
     assert primary['supply_counterfactual']['limit_saved_ns'] == 0
     cap, = [row for row in finding['native_frame_explanations']
             if row['root_cause_id'] == 'resource_frequency_cap' and row['thread_id'] == 100]

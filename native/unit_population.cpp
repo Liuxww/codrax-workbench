@@ -170,6 +170,8 @@ std::optional<std::int64_t> hypothesis_impact(const V& hypothesis) {
     const auto root_mechanism=str(*root,"mechanism");
     if(root_mechanism=="function_load") {
         const auto* detail=get(*root,"function_detail");
+        if(detail)if(const auto value=int_at(*detail,"equivalent_exclusive_running_delta_ns"))return *value;
+        if(detail)if(const auto value=int_at(*detail,"equivalent_exclusive_running_ns"))return *value;
         if(detail)if(const auto value=int_at(*detail,"exclusive_running_ns"))return *value;
         return int_at(*root,"observed_ns");
     }

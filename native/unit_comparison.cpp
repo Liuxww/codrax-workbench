@@ -386,12 +386,14 @@ FunctionComparisons function_differences(const ScopeEvidence& target,
         if(!baseline||!baseline->names.data||!baseline->function_loads.data||
            baseline->function_loads.size%6||baseline->function_loads.size/6!=baseline->names.size)return {};
     }
-    using Measurements=std::array<std::int64_t,6>;
+    using Measurements=std::array<std::int64_t,8>;
     std::map<std::string,Measurements> target_values;
     std::set<std::string> names;
     for(std::size_t i=0;i<target.names.size;++i) {
         const auto name=perfsage::analysis::function_load_key(target.names.data[i]);const auto* values=target.function_loads.data+i*6;
         names.insert(name);auto& total=target_values[name];
+        total[6]+=target.decision_loads.data[i*6+1];
+        total[7]+=target.uncovered_work.data[i];
         for(std::size_t j=0;j<6;++j){if(values[j]<0||values[j]>9007199254740991LL-total[j])throw std::overflow_error("grouped target function load outside exact range");total[j]+=values[j];}
     }
     std::vector<std::map<std::string,Measurements>> baseline_values;
@@ -402,6 +404,8 @@ FunctionComparisons function_differences(const ScopeEvidence& target,
             const auto name=perfsage::analysis::function_load_key(base->names.data[i]);
             const auto* values=base->function_loads.data+i*6;
             const auto [entry,inserted]=values_by_name.emplace(name,Measurements{});
+            entry->second[6]+=base->decision_loads.data[i*6+1];
+            entry->second[7]+=base->uncovered_work.data[i];
             for(std::size_t j=0;j<6;++j){if(values[j]<0||values[j]>9007199254740991LL-entry->second[j])throw std::overflow_error("grouped baseline function load outside exact range");entry->second[j]+=values[j];}
             names.insert(name);
         }
@@ -414,20 +418,21 @@ FunctionComparisons function_differences(const ScopeEvidence& target,
         return low+(static_cast<long double>(*mid)-low)/2;
     };
     for(const auto& name:names) {
-        std::array<std::vector<std::int64_t>,6> measures;
+        std::array<std::vector<std::int64_t>,8> measures;
         for(const auto& values_by_name:baseline_values) {
             const auto found=values_by_name.find(name);
             if(found==values_by_name.end()) {for(auto& column:measures)column.push_back(0);continue;}
-            for(std::size_t column=0;column<6;++column)measures[column].push_back(found->second[column]);
+            for(std::size_t column=0;column<measures.size();++column)measures[column].push_back(found->second[column]);
         }
         // Complete query scopes prove that an omitted symbol contributed no
         // calls; an unavailable/partial scope is rejected by the caller.
         Measurements baseline_median{};
-        for(std::size_t column=0;column<6;++column)baseline_median[column]=median(std::move(measures[column]));
+        for(std::size_t column=0;column<measures.size();++column)baseline_median[column]=median(std::move(measures[column]));
         const auto target=target_values.count(name)?target_values[name]:Measurements{};
         const auto delta_calls=target[0]-baseline_median[0];
         const auto delta_running=target[2]-baseline_median[2];
-        result.decisions.push_back(FunctionDelta{name,delta_running,delta_calls});
+        const auto delta_equivalent=target[6]-baseline_median[6];
+        result.decisions.push_back(FunctionDelta{name,delta_equivalent,delta_calls});
         result.rows.emplace_back(O{{"function",name},
             {"target_calls",target[0]},{"baseline_calls",baseline_median[0]},{"call_delta",delta_calls},
             {"target_wall_ns",target[1]},{"baseline_wall_ns",baseline_median[1]},
@@ -436,6 +441,9 @@ FunctionComparisons function_differences(const ScopeEvidence& target,
             {"running_delta_ns",delta_running},
             {"target_exclusive_running_ns",target[3]},{"baseline_exclusive_running_ns",baseline_median[3]},
             {"exclusive_running_delta_ns",target[3]-baseline_median[3]},
+            {"target_equivalent_exclusive_running_ns",target[6]},{"baseline_equivalent_exclusive_running_ns",baseline_median[6]},
+            {"equivalent_exclusive_running_delta_ns",delta_equivalent},
+            {"target_uncovered_exclusive_running_ns",target[7]},{"baseline_uncovered_exclusive_running_ns",baseline_median[7]},
             {"target_exclusive_wall_ns",target[4]},{"baseline_exclusive_wall_ns",baseline_median[4]},
             {"exclusive_wall_delta_ns",target[4]-baseline_median[4]}});
     }

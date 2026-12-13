@@ -259,6 +259,8 @@ struct ScopeEvidence {
     ColumnView<I> source_calls; // query index, original source-call identity.
     ColumnView<I> running; // query index, start, end.
     ColumnView<I> function_loads; // Six measured columns per name; never a verdict.
+    ColumnView<I> decision_loads; // Eligible groups with equivalent exclusive Running in column 1.
+    ColumnView<I> uncovered_work; // Unscaled exclusive Running per raw name.
     ColumnView<std::string> names;
     // Transient, exact-call object ownership; never projected or serialized.
     std::shared_ptr<const OhObjectBindings> oh_objects;
@@ -289,7 +291,7 @@ struct EvidenceSet {
 
 struct FunctionDelta {
     std::string name;
-    I running_delta_ns=0,call_delta=0;
+    I equivalent_exclusive_running_delta_ns=0,call_delta=0;
 };
 struct ComparisonItem {
     std::size_t target_scope=0;

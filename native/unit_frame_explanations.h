@@ -3,6 +3,7 @@
 #include "unit_supplementary_explanations.h"
 #include <map>
 
+namespace perfsage { struct FunctionCompute; }
 namespace perfsage::unit {
 // Shared marker identity policy. Case/semantic API numbers stay significant.
 std::string frame_marker_template(std::string);
@@ -16,5 +17,5 @@ Value effective_frame_marker_history(Value history,const Value& batches,
 // by_call retains call identity for semantic mechanisms; the default grouped
 // output and its ordering remain unchanged.
 Value exclusive_frame_work(const Value& functions,const Value& target_running_intervals,
-    const ControlView&,bool by_call=false);
+    const ControlView&,bool by_call=false,FunctionCompute* compute=nullptr);
 }

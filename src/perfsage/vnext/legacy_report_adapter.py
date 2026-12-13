@@ -696,11 +696,13 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
                                                      impact_ns/1e6)
     detail=hypothesis.get('function_detail') or {}
     if hypothesis.get('mechanism')=='function_load' and detail:
-        exclusive_ms=_number(detail.get('exclusive_running_ns'))/1e6
-        impact_ms=exclusive_ms if impact_override_ns is None else _number(impact_override_ns)/1e6
-        text=('%s：Running %.2f ms，调用 %d 次，影响时长 %.2f ms' % (
+        from ..analysis.results import function_work_text
+        amount=detail.get('equivalent_exclusive_running_delta_ns',
+                          detail.get('equivalent_exclusive_running_ns',detail.get('exclusive_running_ns')))
+        impact_ms=_number(amount if impact_override_ns is None else impact_override_ns)/1e6
+        text=('%s：%s，调用 %d 次，影响时长 %.2f ms' % (
             detail.get('name') or hypothesis.get('function') or '线程',
-            exclusive_ms,
+            function_work_text(detail),
             int(_number(detail.get('calls'))),impact_ms))
         return text+'；'+detail['object_evidence'] if detail.get('object_evidence') else text
     return duration_text_ms(hypothesis.get('reason')) or '证据不足'
@@ -944,9 +946,10 @@ def _saved_frame_conclusions(finding, explanations=()):
         from ..analysis.evidence_dedup import primary_function_evidence
         row.update(primary_function_evidence(finding,primary))
         rows.append(row)
+    rows = append_native_supplementary(rows, finding, stage='work')
     rows = append_explanations(rows, list(explanations) + list(
         (finding.get('window_evidence') or {}).get('explanations') or []), context=finding)
-    rows = append_native_supplementary(rows, finding)
+    rows = append_native_supplementary(rows, finding, stage='remaining')
     rows = append_content_submission_summaries(rows, finding)
     rows = append_native_investigation_evidence(rows, finding)
     return finalize_conclusions(project_native_cause_titles(rows),
@@ -1121,6 +1124,10 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             target['analysis_results'].append(dict(work, rank=len(target['analysis_results'])+1,
                                                    high_load_threads=[], priority_competitors=[]))
         from ..analysis.report_kernel import append_explanations
+        # Bind function measurements before merging exact-call stage evidence,
+        # including when CPU supply outranks the normalized function.
+        from .native_supplementary_projection import append_native_supplementary,append_content_submission_summaries
+        target['analysis_results']=append_native_supplementary(target['analysis_results'],finding,stage='work')
         target['analysis_results'] = append_explanations(target['analysis_results'],
             project_io_files(list(mechanism_results.get(finding['observation_id'], [])),finding)+list(interval.get('explanations') or []),
             context=dict(finding,hypotheses=[hypothesis]))
@@ -1141,8 +1148,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 normalize_supplementary(target['analysis_results']),target['problem_causes'])
         # Native verdicts are already computed. Project missing supplementary
         # rows after overview accounting, without another causal investigation.
-        from .native_supplementary_projection import append_native_supplementary,append_content_submission_summaries
-        target['analysis_results']=append_native_supplementary(target['analysis_results'],finding)
+        target['analysis_results']=append_native_supplementary(target['analysis_results'],finding,stage='remaining')
         if any(row.get('decision_id')==hypothesis.get('id') for row in
                (finding.get('lock_conclusion_projection') or {}).get('decisions',[])):
             target['root_cause']=target['analysis_results'][0]['root_cause']

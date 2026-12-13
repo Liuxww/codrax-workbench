@@ -39,7 +39,7 @@ def _append_agent_investigation_details(existing,finding):
     return [first]+list(existing[1:])
 
 
-def append_native_supplementary(existing,finding):
+def append_native_supplementary(existing,finding,*,stage='all'):
     """Append saved supported verdicts, preserving every existing display slot.
 
     Primary selection, causal decisions, impact measurement and population
@@ -55,6 +55,10 @@ def append_native_supplementary(existing,finding):
     pending=[]
     for verdict in candidates:
         mechanism=verdict.get('mechanism') or verdict.get('root_cause_id')
+        work=mechanism=='function_load' and 'equivalent_exclusive_running_ns' in (verdict.get('function_detail') or {})
+        # A merge may give the same verdict a more specific mechanism name.
+        # Only submit each verdict once, even if its display identity changes.
+        if stage!='all' and work!=(stage=='work'):continue
         if not mechanism or mechanism in ('unknown','excluded_by_constraint'):continue
         title=_title(verdict)
         if title in ('原因待确认','原因未明确'):continue
@@ -72,10 +76,14 @@ def append_native_supplementary(existing,finding):
             thread_id=verdict.get('thread_id',finding.get('thread_id')),
             trace_markers=markers,state_hypothesis=verdict,
             high_load_threads=[],priority_competitors=[])
+        if work:
+            from ..analysis.evidence_dedup import primary_function_evidence
+            row.update(primary_function_evidence(finding,verdict))
         if isinstance(impact,(int,float)) and not isinstance(impact,bool) and math.isfinite(impact) and impact>=0:
             row['impact_duration_ns']=impact
             row['evidence']+=('；影响时长 %.2f ms' if verdict.get('source')=='codrax_agent' else
-                '；估算影响 %.2f ms' if mechanism=='cpu_supply' else '；实测贡献 %.2f ms')%(impact/1e6)
+                '；估算影响 %.2f ms' if mechanism=='cpu_supply' else
+                '；等效贡献 %.2f ms' if work else '；实测贡献 %.2f ms')%(impact/1e6)
         for field in ('signature_key','thread_role','root_cause_scope','function_detail',
                       'io_detail','wait_detail','network_detail','priority_detail','sleep_detail','scheduler_state',
                       'impact_threshold_ns','impact_ratio','impact_admission','supply_output_rule',
@@ -91,6 +99,7 @@ def append_native_supplementary(existing,finding):
             if identity in seen:continue
             seen.add(identity)
             output.append(dict(row,rank=len(output)+1))
+    if stage=='work':return output
     return _project_saved_lock_aliases(_append_agent_investigation_details(output,finding),finding)
 
 

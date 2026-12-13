@@ -70,7 +70,9 @@ def test_final_card_keeps_dominant_sleep_alongside_load_and_supply(tmp_path,shor
     outcome,manifest,_=execute(tmp_path,path,final=True)
     frame=selected(outcome['analysis'])
     causes=[h['mechanism'] for h in frame['hypotheses']]
-    assert causes==['function_load','cpu_supply']
+    assert causes==['cpu_supply','function_load']
+    load=frame['hypotheses'][1]
+    assert load['impact_duration_ns']==load['function_detail']['equivalent_exclusive_running_ns']
     [work]=frame['dominant_states']
     # 73 ms of renderer work overlaps Sleep, including 65 ms after a short postAndWait.
     assert frame['frame_display_states_ns']['sleep']==558_000_000
@@ -81,7 +83,11 @@ def test_final_card_keeps_dominant_sleep_alongside_load_and_supply(tmp_path,shor
     result=prepare(outcome,manifest)['analysis']
     target=next(r['frame_card']['target'] for r in result['findings'] if r['observation_id']==identity)
     assert work in target['dominant_states']
-    expected=(['function_load'] if short_wait else [])+['shader_compile','cpu_supply']
+    expected=['shader_compile','cpu_supply','function_load'] if short_wait else ['cpu_supply','shader_compile']
+    measured=target['analysis_results'][-1]
+    assert measured['impact_duration_ns']==33_500_000
+    assert '等效大核 33.50 ms' in measured['evidence']
+    assert '实测贡献 33.50 ms' not in measured['evidence']
     assert [c['root_cause_id'] for c in target['analysis_results']]==expected
     from perfsage.report_html_projection import project_frame_fields
     displayed=project_frame_fields(dict(target=target))['target']['analysis_results']

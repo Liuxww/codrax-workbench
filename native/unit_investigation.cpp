@@ -39,6 +39,7 @@
 #include "unit_constraint_facts.h"
 #include "unit_lifecycle_facts.h"
 #include "cpu_frequency_domains.h"
+#include "function_compute.h"
 
 #include <algorithm>
 #include <array>
@@ -545,7 +546,7 @@ struct SourceQueryGeneration {
 };
 
 struct QueryStorage {
-    std::array<std::vector<I>,5> columns;
+    std::array<std::vector<I>,7> columns;
     std::vector<std::string> names;
 };
 
@@ -853,7 +854,17 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
 
     // Raw function measurements are produced by the existing native numeric
     // kernel, per exact range, then accumulated without inventing a verdict.
+    std::vector<std::pair<I,I>> exact_resource_scopes;exact_resource_scopes.reserve(ranges.size());
+    for(const auto& range:ranges)exact_resource_scopes.emplace_back(range.start_ns,range.end_ns);
+    perfsage::FunctionCompute work(storage->names.size());
+    Value frequency_supply;
+    if(profile!="comparison_basic")
+        frequency_supply=generation.frequency_domains->supply(tid,exact_resource_scopes,control_.cancelled,calls_requested?&work:nullptr);
+    else if(!storage->names.empty())
+        generation.frequency_domains->equivalent_running(tid,exact_resource_scopes,control_.cancelled,&work);
     values[4].assign(calls_requested?storage->names.size()*6:0,0);
+    values[5].assign(values[4].size(),0);
+    values[6].resize(storage->names.size());
     std::vector<I> measured_call_work;
     const bool capture_oh=calls_requested&&values[0].size()/9<=OhObjectBindings::max_calls&&
         has_oh_objects({storage->names.data(),storage->names.size()});
@@ -874,22 +885,26 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
             ranks.data(),zero_deltas.data(),storage->names.size(),0,
             ranges[q].end_ns-ranges[q].start_ns,0.0,0.0,nullptr,nullptr,nullptr};
         PerfsageFunctionMeasurement measured{&function_scope,groups.data(),loads.data()};
-        const PerfsageAnalysisMeasurement request{&measured,1,nullptr};
         std::vector<I> call_work;
-        const auto measure_status=capture_oh?perfsage::measure_function_calls(measured,call_work):
-            perfsage_measure_analysis_scopes(&request);
+        const auto measure_status=perfsage::measure_function_calls(measured,capture_oh?&call_work:nullptr,work);
         if(measure_status)throw std::runtime_error("native function measurement failed: "+std::to_string(measure_status));
         if(capture_oh)measured_call_work.insert(measured_call_work.end(),call_work.begin(),call_work.end());
-        for(std::size_t i=0;i<groups.size();++i)add_checked(values[4][i],groups[i],"function measurement");
+        for(std::size_t i=0;i<groups.size();++i) {
+            add_checked(values[4][i],groups[i],"function measurement");
+            add_checked(values[5][i],loads[i],"eligible function measurement");
+        }
+    }
+    for(std::size_t i=0;i<work.groups.size();++i) {
+        auto& amount=values[5][i*6+1];
+        values[6][i]=std::max<I>(0,amount-work.groups[i].covered);
+        amount=work.groups[i].equivalent(amount);
     }
     }
     const auto total_known=std::accumulate(state_totals.begin(),state_totals.end(),I(0));
     const I requested_ns=requested;
     Array range_metadata;range_metadata.reserve(ranges.size());
-    std::vector<std::pair<I,I>> exact_resource_scopes;exact_resource_scopes.reserve(ranges.size());
     for(const auto& range:ranges)range_metadata.emplace_back(Object{{"thread_id",tid},
         {"start_ns",range.start_ns},{"end_ns",range.end_ns}});
-    for(const auto& range:ranges)exact_resource_scopes.emplace_back(range.start_ns,range.end_ns);
     Value resource_summary;
     if(profile!="comparison_basic") {
         if(!generation.resource_index)generation.resource_index=std::make_unique<perfsage::analysis::ResourceMeasurementIndex>(*source_lease.store);
@@ -976,11 +991,7 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
             checked_ns(value_number(explanation_policy_.at("explanation_min_duration_ms"),1.0),"explanation minimum"),
             ordered_competitors,control_);
     }
-    if(profile!="comparison_basic") {
-        std::vector<std::pair<I,I>> frequency_ranges;
-        for(const auto& range:ranges)frequency_ranges.emplace_back(range.start_ns,range.end_ns);
-        metadata["frequency_supply"]=generation.frequency_domains->supply(tid,frequency_ranges,control_.cancelled);
-    }
+    if(profile!="comparison_basic")metadata["frequency_supply"]=std::move(frequency_supply);
     if(profile=="comparison_basic") {
         // Keep the same scheduler/call/function kernels and exact coverage.
         // Comparison foundation work does not request resource/lifecycle facts.
@@ -1012,6 +1023,8 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
     evidence->source_calls={values[2].data(),values[2].size()};
     evidence->running={values[3].data(),values[3].size()};
     evidence->function_loads={values[4].data(),values[4].size()};
+    evidence->decision_loads={values[5].data(),values[5].size()};
+    evidence->uncovered_work={values[6].data(),values[6].size()};
     evidence->names={storage->names.data(),storage->names.size()};
     evidence->metadata=std::move(metadata);
     if(calls_requested)evidence->oh_objects=bind_oh_objects(*call_source.store,*evidence,measured_call_work,control_);
@@ -1408,6 +1421,8 @@ Array compact_function_groups(const ScopeEvidence& evidence) {
         result.emplace_back(Object{{"name",evidence.names.data[group]},{"calls",row[0]},
             {"wall_ns",row[1]},{"running_ns",row[2]},
             {"exclusive_running_ns",row[3]},{"exclusive_wall_ns",row[4]},
+            {"equivalent_exclusive_running_ns",evidence.decision_loads.data[group*6+1]},
+            {"uncovered_exclusive_running_ns",evidence.uncovered_work.data[group]},
             {"inclusive_running_ns",row[2]},{"inclusive_wall_ns",row[1]},
             {"eligible_calls",row[5]},{"measurement_complete",has_calls&&measurement_complete},
             {"source_call_ids",std::move(source_ids)}});
@@ -2157,16 +2172,18 @@ Value frame_local_conclusion(const SourceEntry& source,const ScopeDescriptor& sc
         return reject("running_not_selected_or_below_threshold");
     Value conclusion;
     if(value_text(primary.at("mechanism"))=="function_load"&&value_text(primary.at("status"))=="supported"&&
-            value_int(primary.at("function_detail").at("exclusive_running_ns"),0)>=required) {
+            value_int(primary.at("function_detail").at("equivalent_exclusive_running_ns"),0)>=required) {
         const auto name=value_text(primary.at("function"));
         const auto& detail=primary.at("function_detail");
-        if(name.empty()||value_int(detail.at("exclusive_running_ns"),0)<required)
+        if(name.empty()||value_int(detail.at("equivalent_exclusive_running_ns"),0)<required)
             return reject("absolute_function_not_supported");
         conclusion=Object{{"mechanism","function_load"},{"root_cause_id","function_load"},
             {"status","supported"},{"title",name+"高负载"},{"function",name},
             {"function_detail",Object{{"name",name},{"calls",detail.at("calls")},
-                {"exclusive_running_ns",detail.at("exclusive_running_ns")}}},
-            {"observed_work_ns",detail.at("exclusive_running_ns")},
+                {"exclusive_running_ns",detail.at("exclusive_running_ns")},
+                {"equivalent_exclusive_running_ns",detail.at("equivalent_exclusive_running_ns")},
+                {"uncovered_exclusive_running_ns",detail.at("uncovered_exclusive_running_ns")}}},
+            {"observed_work_ns",detail.at("equivalent_exclusive_running_ns")},
             {"evidence_kind","measured_function_running"}};
     } else {
         // Frame-local unknown execution includes both zero and sparse work calls.
@@ -2333,7 +2350,7 @@ I candidate_hypothesis_impact(const Value& hypothesis) {
     I amount=0;
     const auto root_mechanism=value_text(member(*detail,"mechanism"));
     if(root_mechanism=="function_load") {
-        amount=candidate_integer(member(member(*detail,"function_detail"),"exclusive_running_ns"));
+        amount=candidate_integer(member(member(*detail,"function_detail"),"equivalent_exclusive_running_ns"));
         if(amount<=0)amount=candidate_integer(member(*detail,"observed_ns"));
     } else if(root_mechanism=="lock_contention") {
         amount=candidate_integer(member(member(*detail,"wait_detail"),"impact_duration_ns"));
@@ -2560,7 +2577,8 @@ ComparisonFrameWork query_comparison_frame_work(const SourceEntry& source,const 
     lean.scope.tid=scope.tid;lean.scope.start_ns=scope.start_ns;lean.scope.end_ns=scope.end_ns;
     lean.lifetime=original.lifetime;lean.states_ns=original.states_ns;lean.unknown_ns=original.unknown_ns;
     lean.calls=original.calls;lean.call_states=original.call_states;lean.source_calls=original.source_calls;
-    lean.running=original.running;lean.function_loads=original.function_loads;lean.names=original.names;
+    lean.running=original.running;lean.function_loads=original.function_loads;
+    lean.decision_loads=original.decision_loads;lean.uncovered_work=original.uncovered_work;lean.names=original.names;
     const auto primitive=[](const Value& value)->Value {
         if(std::holds_alternative<I>(value.data)||std::holds_alternative<bool>(value.data))return value;
         return Value();
@@ -2699,7 +2717,7 @@ Value fence_contribution_receipts(const ScopePlan& plan,const InvestigationResul
             const auto& primary=member(*finding,"primary_conclusion");
             const auto mechanism=value_text(member(primary,"mechanism"));
             I impact=std::max<I>(0,value_int(member(primary,"candidate_impact_ns"),0));
-            if(mechanism=="function_load")impact=std::max(impact,value_int(member(member(primary,"function_detail"),"exclusive_running_ns"),0));
+            if(mechanism=="function_load")impact=std::max(impact,value_int(member(member(primary,"function_detail"),"equivalent_exclusive_running_ns"),0));
             if(mechanism=="cpu_supply")impact=std::max(impact,value_int(member(member(primary,"supply_counterfactual"),"impact_duration_ns"),0));
             if(mechanism=="io_blocking")impact=std::max(impact,value_int(member(member(primary,"io_detail"),"impact_duration_ns"),0));
             std::set<I> participants;
@@ -3462,7 +3480,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             std::set<std::string> delta_names;
             for(const auto& delta:item.function_deltas) {
                 if(delta.name.empty()||!facts::valid_utf8(delta.name)||
-                        delta.running_delta_ns<-kMaxExact||delta.running_delta_ns>kMaxExact||
+                        delta.equivalent_exclusive_running_delta_ns<-kMaxExact||delta.equivalent_exclusive_running_delta_ns>kMaxExact||
                         delta.call_delta<-kMaxExact||delta.call_delta>kMaxExact||
                         !delta_names.insert(delta.name).second)function_delta_complete=false;
             }
@@ -3479,7 +3497,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         for(const auto& delta:scope_deltas) {
             const auto found=std::find_if(names.begin(),names.end(),[&](const auto& name){return perfsage::analysis::function_load_key(name)==delta.name;});if(found==names.end())continue;
             const auto index=std::size_t(found-names.begin());
-            deltas[index*2]=double(delta.running_delta_ns);deltas[index*2+1]=double(delta.call_delta);
+            deltas[index*2]=double(delta.equivalent_exclusive_running_delta_ns);deltas[index*2+1]=double(delta.call_delta);
         }
         if(joint.ready&&paired) {
             bool recomputed=false;
@@ -3503,7 +3521,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                             const auto* values=part.function_loads.data+group*6;
                             const auto key=perfsage::analysis::function_load_key(part.names.data[group]);
                             add_checked(totals.calls[key],values[0],"joint paired function calls");
-                            add_checked(totals.running[key],values[2],
+                            add_checked(totals.running[key],part.decision_loads.data[group*6+1],
                                 "joint paired Running");
                         }
                     };
@@ -3569,7 +3587,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     const auto local_position=std::find_if(names.begin(),names.end(),[&](const auto& name){return perfsage::analysis::function_load_key(name)==delta.name;});
                     if(local_position!=names.end()) {
                         const auto position=std::size_t(local_position-names.begin());
-                        deltas[position*2]=double(delta.running_delta_ns);deltas[position*2+1]=double(delta.call_delta);
+                        deltas[position*2]=double(delta.equivalent_exclusive_running_delta_ns);deltas[position*2+1]=double(delta.call_delta);
                     }
                 }
                 paired=true;recomputed=true;break;
@@ -3587,8 +3605,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         std::vector<I> function_groups(std::max<std::size_t>(1,names.size()*6)),
             function_order(std::max<std::size_t>(1,names.size()),-1),function_selection(8,-1);
         PerfsageFunctionResult function_result{function_groups.data(),function_order.data(),function_selection.data()};
-        PerfsageFunctionScope function_scope{1,calls.data(),calls.size()/9,nullptr,0,ranks.data(),deltas.data(),names.size(),
-            I(paired&&!scope_deltas.empty()),scope.end_ns-scope.start_ns,function_minimum,function_ratio,nullptr,nullptr,nullptr};
+        PerfsageFunctionScope function_scope{3,nullptr,0,nullptr,0,ranks.data(),deltas.data(),names.size(),
+            I(paired&&!scope_deltas.empty()),scope.end_ns-scope.start_ns,function_minimum,function_ratio,nullptr,nullptr,measured->decision_loads.data};
         perfsage::analysis::FunctionLoadGroups function_grouping;
         function_grouping.apply(function_scope,names);
         if(perfsage_analyze_function_scope(&function_scope,&function_result))
@@ -3658,7 +3676,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         for(const auto& delta:scope_deltas) {
             const auto found=std::find_if(names.begin(),names.end(),[&](const auto& name){return perfsage::analysis::function_load_key(name)==delta.name;});
             paired_functions.insert(paired_functions.end(),{found==names.end()?-1:I(found-names.begin()),
-                delta.running_delta_ns,0});
+                delta.equivalent_exclusive_running_delta_ns,0});
         }
         node.abi_version=1;node.states=state_columns.data();node.state_count=5;node.delta_count=paired?5:0;
         node.paired=I(paired);node.tid=scope.tid;
@@ -3720,7 +3738,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 ScopeDescriptor scope;
                 std::shared_ptr<const ScopeEvidence> evidence;
                 std::unique_ptr<perfsage::analysis::EvidencePacket> packet;
-                std::vector<I> calls,call_states,ranks,scheduler,running,running_cpus;
+                std::vector<I> calls,call_states,ranks,running,running_cpus;
                 std::vector<I> frequency_bounds,frequency_cpus;
                 std::vector<double> frequency_values,deltas;
                 std::vector<std::string> names;
@@ -3828,7 +3846,6 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                             if(state_row->kind==1) {
                                 const I a=std::max(span.first,state_row->start),b=std::min(span.second,state_row->end);
                                 if(a<b) {
-                                    child->scheduler.insert(child->scheduler.end(),{a,b});
                                     child->running.insert(child->running.end(),{a,b});
                                     child->running_cpus.push_back(state_row->cpu);
                                 }
@@ -3841,10 +3858,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     child->function_selection.resize(8,-1);
                     child->function_result={child->function_groups.data(),child->function_order.data(),
                         child->function_selection.data()};
-                    child->function_scope={1,child->calls.data(),child->calls.size()/9,
-                        child->scheduler.data(),child->scheduler.size()/2,child->ranks.data(),
+                    child->function_scope={3,nullptr,0,nullptr,0,child->ranks.data(),
                         child->deltas.data(),child->names.size(),0,observed,child_minimum,child_ratio,
-                        nullptr,nullptr,nullptr};
+                        nullptr,nullptr,child->evidence->decision_loads.data};
                     child->function_grouping.apply(child->function_scope,child->names);
                     perfsage::analysis::normalized_frequency_columns(child->evidence->metadata.at("frequency_supply"),
                         child->frequency_bounds,child->frequency_cpus,child->frequency_values);
@@ -4477,7 +4493,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             for(const auto& decision:extra.decisions.items()) {
                 I impact=value_int(decision.at("impact_duration_ns"),0);
                 if(impact==0)impact=value_int(decision.at("candidate_impact_ns"),0);
-                if(impact==0)impact=value_int(member(member(decision,"function_detail"),"exclusive_running_ns"),0);
+                if(impact==0)impact=value_int(member(member(decision,"function_detail"),"equivalent_exclusive_running_ns"),0);
                 if(value_text(decision.at("status"))=="supported"&&
                     impact>=perfsage::unit::scoped_impact_threshold(scope)) {
                     append_frame_unique(frame_decisions,decision,part.thread_id,role,"thread_evidence");

@@ -32,6 +32,7 @@ def _analysis_fingerprint(manifest,backend):
             frame_difference_admission='matched-normal-baseline-only/1',
             baseline_jank_analysis='shared-single-frame-supplements-and-card/1',
             function_load_grouping='ignore-numeric-values/1',
+            function_load_measurement='equivalent-exclusive-running/1',
             frame_detail_demand='target-frame-demand/2',
             operation_binding='comparison-frame-bindings/6-containing-radar-frame',
             baseline_jank_window='counter-marker-to-same-frame-render-end/3',

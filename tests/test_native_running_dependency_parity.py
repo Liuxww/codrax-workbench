@@ -52,7 +52,15 @@ def test_blocker_running_choice_matches_parent_wait(tmp_path, format, mode):
     assert 'primary_conclusion' in blocker['result'],blocker['result']
     local=blocker['result']['primary_conclusion'];parent=frame['primary_conclusion']
     assert local['status']=='supported'
-    assert local['mechanism']==('cpu_supply' if mode=='supply' else 'function_load'),local
+    # 60 ms at 80% on the smaller cluster is 32.0016 ms of work, less than
+    # the 32.6648 ms supply loss. 8 ms is below the work gate after scaling.
+    expected={'supply':'cpu_supply', 'function':'cpu_supply',
+              'missing_frequency':'function_load', 'excluded_supply':'thread_high_load'}
+    assert local['mechanism']==expected[mode],local
+    if mode=='function':
+        assert local['impact_duration_ns']==32_664_800
+    if mode=='missing_frequency':
+        assert local['function_detail']['uncovered_exclusive_running_ns']==8_000_000
     assert parent['mechanism']=='sleep_dependency' and parent['status']=='supported'
     assert parent['impact_duration_ns']==min(local['impact_duration_ns'],blocker['contribution_ns'])
     assert parent['sleep_detail']['root_cause']['mechanism']==local['mechanism']

@@ -83,6 +83,7 @@ Array function_work_groups(const Array& functions,bool eligible_only) {
         }
         auto& group=grouped[at->second];
         for(const auto* field:{"calls","eligible_calls","exclusive_running_ns","exclusive_wall_ns",
+                              "equivalent_exclusive_running_ns","uncovered_exclusive_running_ns",
                               "inclusive_running_ns","inclusive_wall_ns","running_ns","wall_ns"}) {
             const I n=number(fn,field),previous=number(group,field);
             if(n<0||previous<0||n>9007199254740991LL-previous)throw std::overflow_error("paired grouped function load outside exact range");
@@ -134,12 +135,21 @@ static Value local_frame_difference(const Value& target,const Value& baseline,co
                 const auto work=function_work_groups(rows(f(target,"functions")),true);
                 const auto reference=function_work_groups(rows(f(baseline,"functions")),false);
                 I base=0,increase=0;
-                const auto* fn=largest_difference(work,reference,"name","exclusive_running_ns",base,increase);
+                const auto* fn=largest_difference(work,reference,"name","equivalent_exclusive_running_ns",base,increase);
                 if(fn){
-                    selected=cause(Value(),state,"function_load",number(*fn,"exclusive_running_ns"),base,delta);
+                    selected=cause(Value(),state,"function_load",number(*fn,"equivalent_exclusive_running_ns"),base,delta);
                     selected["function"]=f(*fn,"name");selected["function_detail"]=*fn;
-                    selected["function_detail"]["baseline_exclusive_running_ns"]=base;
-                    selected["function_detail"]["exclusive_running_delta_ns"]=increase;
+                    auto& detail=selected["function_detail"];
+                    I raw_base=0,uncovered=0;
+                    for(const auto& ref:reference)if(f(ref,"name").text()==f(*fn,"name").text()) {
+                        raw_base=number(ref,"exclusive_running_ns");
+                        uncovered=number(ref,"uncovered_exclusive_running_ns");
+                    }
+                    detail["baseline_exclusive_running_ns"]=raw_base;
+                    detail["exclusive_running_delta_ns"]=number(*fn,"exclusive_running_ns")-raw_base;
+                    detail["baseline_equivalent_exclusive_running_ns"]=base;
+                    detail["baseline_uncovered_exclusive_running_ns"]=uncovered;
+                    detail["equivalent_exclusive_running_delta_ns"]=increase;
                 }
             }
         }else if(index==1){

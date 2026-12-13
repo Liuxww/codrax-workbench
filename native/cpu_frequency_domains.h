@@ -2,6 +2,7 @@
 #include "fact_store.h"
 #include <memory>
 
+namespace perfsage { struct FunctionCompute; }
 namespace perfsage::analysis {
 // Relative compute at equal normalized frequency, referenced to a faster cluster.
 double cluster_compute_scale(std::size_t levels_below);
@@ -17,13 +18,13 @@ public:
     CpuFrequencyDomains& operator=(const CpuFrequencyDomains&)=delete;
     facts::Value describe() const;
     facts::Value supply(I tid,const std::vector<std::pair<I,I>>& ranges,
-                        const std::uint32_t* cancelled=nullptr) const;
+                        const std::uint32_t* cancelled=nullptr,FunctionCompute* work=nullptr) const;
     // Same integration as supply(), without materializing interval receipts.
     facts::Value equivalent_running(I tid,const std::vector<std::pair<I,I>>& ranges,
-                        const std::uint32_t* cancelled=nullptr) const;
+                        const std::uint32_t* cancelled=nullptr,FunctionCompute* work=nullptr) const;
 private:
     facts::Value integrate(I tid,const std::vector<std::pair<I,I>>& ranges,
-                        const std::uint32_t* cancelled,bool detailed) const;
+                        const std::uint32_t* cancelled,bool detailed,FunctionCompute* work) const;
     struct Data;
     std::unique_ptr<Data> data_;
 };

@@ -4,6 +4,7 @@
 #include "analysis_dependencies.h"
 #include "analysis_core.h"
 #include "cpu_frequency_domains.h"
+#include "function_compute.h"
 #include "public_mechanisms.h"
 #include "unit_conclusion_impact.h"
 #include "frequency_conclusion_impact.h"
@@ -268,16 +269,18 @@ V worker_summary(const V& raw,I start,I end,I minimum,const ControlView& control
     bounds.insert(bounds.end(),{a,b});cpus.push_back(integer(row,"cpu",-1));running.emplace_back(O{{"start_ns",a},{"end_ns",b}});
   }
   const I requested=integer(raw,"requested_ns",end-start);
-  const auto measured=exclusive_frame_work(functions,running,control);const auto& loads=rows(measured);
+  std::vector<I> freq_bounds,freq_cpus;std::vector<double> freq_values;
+  perfsage::analysis::normalized_frequency_columns(f(f(raw,"resource_context"),"frequency_supply"),freq_bounds,freq_cpus,freq_values);
+  FunctionCompute compute(0);
+  for(std::size_t i=0;i<freq_values.size();++i)compute.append(freq_bounds[2*i],freq_bounds[2*i+1],freq_values[i]);
+  const auto measured=exclusive_frame_work(functions,running,control,false,&compute);const auto& loads=rows(measured);
   std::vector<I> groups,ranks,output(std::max<std::size_t>(1,loads.size()*6)),order(std::max<std::size_t>(1,loads.size()),-1);
   std::map<std::string,I> names;for(const auto& row:loads)names.emplace(text(row,"name"),0);
   I rank=0;for(auto& name:names)name.second=rank++;
-  for(const auto& row:loads){groups.insert(groups.end(),{integer(row,"calls"),integer(row,"running_ns"),integer(row,"wall_ns"),integer(row,"inclusive_running_ns"),integer(row,"inclusive_wall_ns"),integer(row,"leaf_calls")});ranks.push_back(names.at(text(row,"name")));}
+  for(const auto& row:loads){groups.insert(groups.end(),{integer(row,"calls"),integer(row,"equivalent_exclusive_running_ns"),integer(row,"wall_ns"),integer(row,"inclusive_running_ns"),integer(row,"inclusive_wall_ns"),integer(row,"leaf_calls")});ranks.push_back(names.at(text(row,"name")));}
   std::vector<double> deltas(loads.size()*2);std::array<I,8> selected{},numeric{};std::array<double,2> ratios{};
   PerfsageFunctionScope function{3,nullptr,0,nullptr,0,ranks.data(),deltas.data(),loads.size(),0,end-start,double(minimum)/1e6,0,nullptr,nullptr,groups.data()};
   PerfsageFunctionResult function_result{output.data(),order.data(),selected.data()};
-  std::vector<I> freq_bounds,freq_cpus;std::vector<double> freq_values;
-  perfsage::analysis::normalized_frequency_columns(f(f(raw,"resource_context"),"frequency_supply"),freq_bounds,freq_cpus,freq_values);
   PerfsageRunningScope scope{1,&function,bounds.data(),cpus.data(),cpus.size(),freq_bounds.data(),freq_cpus.data(),freq_values.data(),freq_values.size(),freq_values.empty()?0.:1.,nullptr,0,nullptr,0,requested,states["running"].integer(),0,0,0,0};
   PerfsageRunningResult result{&function_result,numeric.data(),ratios.data()};
   if(perfsage_analyze_running_scope(&scope,&result))throw std::runtime_error("native lifecycle thread analysis rejected measured facts");
@@ -287,6 +290,7 @@ V worker_summary(const V& raw,I start,I end,I minimum,const ControlView& control
   if(witness.supported&&witness.mechanism==0&&selected[0]>=0) {
     const auto index=order.at(std::size_t(selected[0]));conclusion["function"]=f(loads.at(std::size_t(index)),"name");
     conclusion["function_detail"]=loads.at(std::size_t(index));
+    conclusion["function_detail"]["exclusive_running_ns"]=f(loads.at(std::size_t(index)),"running_ns");
   }
   auto fallback=blocking_running_fallback(label,states["running"].integer(),minimum,
       witness.supported&&witness.mechanism<2,!fallback_allowed,!bounds.empty());
@@ -1915,7 +1919,7 @@ I wait_impact(const V &value) {
   }
   const auto &function = f(value, "function_detail");
   if (!function.null())
-    return integer(function, "exclusive_running_ns");
+    return integer(function, "equivalent_exclusive_running_ns",integer(function, "exclusive_running_ns"));
   for (const auto *name : {"wait_detail", "io_detail", "supply_counterfactual"})
     if (!f(value, name).null())
       return integer(f(value, name), "impact_duration_ns");
@@ -1979,6 +1983,13 @@ std::string wait_evidence(const V &value) {
   if(text(value,"mechanism")=="thread_high_load"&&thread_running_evidence(text(value,"evidence_kind")))
     return "已观测线程 Running "+fixed(double(integer(value,"observed_work_ns"))/1e6)+" ms";
   const auto &function = f(value, "function_detail");
+  if (!f(function,"equivalent_exclusive_running_ns").null()) {
+    const I unknown=integer(function,"uncovered_exclusive_running_ns");
+    return text(function,"name")+" 排他 Running "+fixed(double(integer(function,"exclusive_running_ns"))/1e6)+
+        " ms，等效大核 "+fixed(double(integer(function,"equivalent_exclusive_running_ns"))/1e6)+" ms"+
+        (unknown?"（其中 "+fixed(double(unknown)/1e6)+" ms 缺频点未折算）":"")+"，调用 "+
+        std::to_string(integer(function,"calls"))+" 次";
+  }
   if (!function.null())
     return text(function, "name") + "：Running " +
            fixed(double(integer(function, "exclusive_running_ns")) / 1e6) +
@@ -2765,7 +2776,13 @@ A merge_conclusion_rows(const A& input,const ControlView& control,bool report=fa
         !truth(f(cause,"markers_truncated"));
     for(const auto* key:{"network_detail","gc_detail","wait_detail","state_hypothesis","explanation_of_primary","lock_group"})
       if(truth(f(cause,key)))exact_stage=false;
-    const auto measured_ns=report&&std::holds_alternative<I>(f(cause,"impact_duration_ns").data)?
+    // Event identity compares observed CPU time even when the ranking uses
+    // equivalent work. A regression delta never identifies an absolute stage.
+    const auto& detail=f(hypothesis,"function_detail");
+    const bool equivalent=mechanism=="function_load"&&!f(detail,"equivalent_exclusive_running_ns").null()&&
+        f(detail,"equivalent_exclusive_running_delta_ns").null();
+    const auto measured_ns=equivalent?double(integer(detail,"exclusive_running_ns")):
+        report&&std::holds_alternative<I>(f(cause,"impact_duration_ns").data)?
         double(integer(cause,"impact_duration_ns")):impact_ms(cause)*1e6;
     if((truth(f(cause,"primary_function"))||exact_stage)&&std::isfinite(measured_ns)&&
         measured_ns>0&&measured_ns<double(std::numeric_limits<I>::max()))

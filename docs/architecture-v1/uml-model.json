@@ -1927,6 +1927,8 @@
         "per-domain hardware/normal/observed reference provenance; frequency attribution keeps local references",
         "perf MCP compute clusters by observed min/max; descending 2/3 heuristic coefficients, four decimals; distinct from policy membership",
         "compute_ratio combines domain frequency ratio and cluster scale; compute/cluster savings and heuristic provenance projected to Running verdict",
+        "FunctionCompute accumulates covered time and compute loss on disjoint Running intervals for one thread. The exclusive-call kernel subtracts child unions before reading the prefix sums.",
+        "ScopeEvidence.decision_loads and uncovered_work retain equivalent exclusive Running and unscaled duration per function. FunctionDelta.equivalent_exclusive_running_delta_ns compares independently normalized groups.",
         "equivalent_running(tid, half-open ranges): compact shared supply integration; sum Running * compute_ratio, same supply policy for uncovered time; no interval receipt materialization",
         "half-open carried cap states and disjoint cap/ramp/unknown Running savings",
         "FrequencyResponse joins same-CPU Running across <=150 us of covered Runnable only. A rise after >=1 ms of Running uses the observed peak in the witnessing run within the cap. Receipts retain target_frequency, target_basis, response_running_ns and runnable_gap_ns.",

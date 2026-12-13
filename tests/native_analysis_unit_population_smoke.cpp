@@ -199,16 +199,23 @@ int main() {
     std::array<std::string,1> function_names{{"render"}};
     std::array<std::array<I,6>,4> function_loads{{
         {2,40,30,15,20,1},{3,60,50,25,30,1},{1,20,10,5,10,1},{1,30,20,10,15,1}}};
+    std::array<std::array<I,6>,4> decision_loads{{
+        {1,8,20,30,40,1},{1,18,30,50,60,1},{1,5,10,10,20,1},{1,9,15,20,30,1}}};
+    const I uncovered=0;
     for(std::size_t i=0;i<evidence.scopes.size();++i) {
         auto& row=*std::const_pointer_cast<ScopeEvidence>(evidence.scopes[i]);
         row.names={function_names.data(),function_names.size()};
         row.function_loads={function_loads[i].data(),function_loads[i].size()};
+        row.decision_loads={decision_loads[i].data(),decision_loads[i].size()};
+        row.uncovered_work={&uncovered,1};
         row.metadata=Object{{"coverage",Object{{"complete",true}}}};
     }
     comparisons=plan_comparisons(sources,plan,evidence,comparison_input,policy,budget,control);
     assert(comparisons.items[0].comparison.at("measurement_coverage").text()=="complete");
     assert(comparisons.items[0].comparison.at("state_delta_ns").at("running").integer()==90);
     assert(comparisons.items[0].comparison.at("function_deltas").items().front().at("running_delta_ns").integer()==20);
+    assert(comparisons.items[0].function_deltas.front().equivalent_exclusive_running_delta_ns==3);
+    assert(comparisons.items[0].comparison.at("function_deltas").items().front().at("equivalent_exclusive_running_delta_ns").integer()==3);
     assert(comparisons.items[0].comparison.at("function_deltas").items().front().at("call_delta").integer()==1);
     assert(comparisons.items[0].comparison.at("resource_delta_status").text()=="unavailable");
     assert(comparisons.items[0].comparison.at("resource_delta").at("io_duration_delta_ns").null());

@@ -273,8 +273,11 @@ void assert_shared_running_choice() {
     excluded[0]=0;
     excluded[1]=0;ratios[0]=.79;
     require(perfsage::select_running_witness(scope,result,1,excluded.data()).mechanism==0,"missing frequency coverage keeps function");
-    ratios[0]=1.;functions.paired=1;
-    require(perfsage::select_running_witness(scope,result,1,excluded.data()).supply_rule==0,"paired delta scope cannot acquire absolute supply");
+    const std::array<double,2> deltas{{1200000,0}};
+    ratios[0]=1.;functions.paired=1;functions.deltas=deltas.data();
+    chosen=perfsage::select_running_witness(scope,result,1,excluded.data());
+    require(chosen.supply_rule==0,"paired delta scope cannot acquire absolute supply");
+    require(chosen.mechanism==0&&chosen.impact==1200000,"paired function ranks by equivalent Running delta");
 }
 void assert_captured_metadata_and_integrity() {
     using namespace perfsage::facts;
