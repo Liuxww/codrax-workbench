@@ -1,0 +1,202 @@
+"""Raw frame-window inputs are ready before their compute lease."""
+from contextlib import nullcontext
+from pathlib import Path
+
+import pytest
+
+from perfsage import native_unit
+from perfsage.vnext import case_working_set, native_execution, source_preparation
+
+
+@pytest.mark.parametrize('kind',['sys','text'])
+def test_window_uses_local_readonly_input_before_admission(tmp_path,monkeypatch,kind):
+    monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS',str(tmp_path/'markers.sqlite'))
+    if kind=='sys':
+        from test_native_window_facts import request
+        job=request(tmp_path,True)
+    else:
+        from test_native_text_window_facts import request
+        job=request(tmp_path,True,False)
+        def unexpected_exporter(*args):
+            pytest.fail('text inputs must not resolve the SYS exporter')
+        monkeypatch.setattr('perfsage.trace_streamer.executable',unexpected_exporter)
+    sources=job['manifest']['sources']
+    paths=[Path(s['path']) for s in sources]
+    original=[path.read_bytes() for path in paths]
+    config=dict(job['manifest']['config'],frame_fact_window_ms=200,
+                codrax={'enabled':False},io_conversion={'enabled':False},trace_streamer={'enabled':False})
+    results=[];events=[]
+    warm=source_preparation.warm_mapped_inputs
+    execute=native_unit.execute
+    def warming(assets,**kwargs):
+        warm(assets,**kwargs)
+        events.append('read')
+    def admit():
+        events.append('admit')
+        return True
+    def compute(request,**kwargs):
+        assets=request['input_assets']
+        if results:
+            assert [Path(a['path']) for a in assets]==paths
+            assert all('local_copy_identity' not in a for a in assets)
+        else:
+            assert all(a['local_copy_identity'] for a in assets)
+        outcome=execute(request,**kwargs)
+        results.append(outcome['analysis'])
+        return outcome
+    monkeypatch.setattr(source_preparation,'warm_mapped_inputs',warming)
+    monkeypatch.setattr(native_unit,'execute',compute)
+    try:
+        for name in ('private','borrowed'):
+            run=tmp_path/name
+            run.mkdir()
+            if name=='borrowed':
+                for path in paths:path.chmod(0o444)
+            events.clear()
+            refs=native_execution._execute_jobs(run,[dict(request=job,batch=dict(sources=sources))],
+                config,1,nullcontext,lambda:False,resume=False,can_admit=admit)
+            assert len(refs)==1
+            assert events==(['read','admit'] if name=='borrowed' else ['admit'])
+            assert [path.read_bytes() for path in paths]==original
+    finally:
+        for path in paths:path.chmod(0o600)
+    for result in results:
+        assert result['status']=='succeeded'
+        for finding in result['findings']:
+            for record in (finding,finding.get('result',{})):
+                measurements=record.get('resource_context',{}).get('resource_measurements',{})
+                measurements.get('runnable_contention',{}).pop('elapsed_ns',None)
+    assert results[0]==results[1]
+
+
+def test_published_input_keeps_lease_and_release_owner(tmp_path):
+    path=tmp_path/'published.ftrace'
+    path.write_bytes(b'raw')
+    planned=dict(source_id='s',acquisition_ref='receipt',format='unverified_trace',
+                 status='discovered',path=str(path),sha256='a'*64)
+    published=dict(planned,acquired_ref='receipt',format='text_ftrace',status='observed')
+    del published['acquisition_ref']
+    released=[]
+    class Owner:
+        def acquire(self,rows,check):
+            assert rows==[planned]
+            return [published]
+        def release(self,rows):
+            released.extend(rows)
+    owner=Owner()
+    assets,acquired=source_preparation.prepare_sources(tmp_path,'unit',[planned],max_trace_bytes=1024,
+        event_names=[],trace_conversion={},trace_streamer={},cancelled=lambda:False,
+        lifecycle=owner,borrow_local=True)
+    assert assets[0]['path']==str(path) and 'local_copy_identity' not in assets[0]
+    assert not list(tmp_path.rglob('case-inputs/*'))
+    assert not released
+    source_preparation.release_sources(tmp_path,dict(unit_id='unit',manifest={},sources=acquired,
+        committed=True,release_safe=True),owner)
+    assert released==[published] and path.read_bytes()==b'raw'
+
+
+def test_warm_read_is_bounded_deduplicated_and_cancellable(tmp_path,monkeypatch):
+    path=tmp_path/'large.sys'
+    path.write_bytes(b'a'*(3*1024**2+1))
+    asset=dict(path=str(path),status='observed',source_id='target')
+    counts=[]
+    original=open
+    class Reader:
+        def __enter__(self):
+            self.stream=original(path,'rb',buffering=0)
+            return self
+        def __exit__(self,*args):self.stream.close()
+        def fileno(self):return self.stream.fileno()
+        def readinto(self,block):
+            counts.append(len(block))
+            return self.stream.readinto(block)
+    monkeypatch.setattr(source_preparation,'open',lambda *args,**kw:Reader(),raising=False)
+    warm=source_preparation.warm_mapped_inputs
+    warm([asset],max_trace_bytes=1,cancelled=lambda:False)
+    assert not counts
+    warm([asset,dict(asset,source_id='baseline')],max_trace_bytes=4*1024**2,cancelled=lambda:False)
+    assert counts and max(counts)<=1024**2 and len(counts)<=5
+    counts.clear()
+    with pytest.raises(native_unit.NativeUnitCancelled):
+        warm([asset],max_trace_bytes=4*1024**2,cancelled=lambda:len(counts)==1)
+    assert len(counts)==1
+    assert asset['status']=='observed'
+
+
+def test_incomplete_mapped_read_marks_only_the_failed_source(tmp_path,monkeypatch):
+    short=tmp_path/'short.sys'
+    short.write_bytes(b'123')
+    other=tmp_path/'good.sys'
+    other.write_bytes(b'456')
+    assets=[dict(path=str(p),status='observed') for p in (short,other)]
+    def opened(path,*args,**kwargs):
+        stream=open(path,*args,**kwargs)
+        if Path(path).name==short.name:
+            stream.seek(0,2)
+        return stream
+    monkeypatch.setattr(source_preparation,'open',opened,raising=False)
+    source_preparation.warm_mapped_inputs(assets,max_trace_bytes=16,cancelled=lambda:False)
+    assert assets[0]['status']=='failed' and 'short' in assets[0]['error']
+    assert assets[1]['status']=='observed'
+
+
+def test_registered_share_still_has_private_copy(tmp_path):
+    from perfsage.source_identity import immutable_identity, fingerprint
+    path=tmp_path/'shared.sys'
+    path.write_bytes(b'shared')
+    row=dict(source_id='s',path=str(path),status='observed',format='openharmony_sys',
+             file_identity=immutable_identity(path,'shared',fingerprint(path.stat())))
+    path.chmod(0o444)
+    try:
+        asset,=case_working_set.stage_sources(tmp_path,'unit',[row],lambda _:None,lambda:None,
+                                             borrow_local=True)
+        assert Path(asset['path'])!=path
+        case_working_set.release_batch(tmp_path,'unit',[row],{})
+        assert path.read_bytes()==b'shared'
+    finally:path.chmod(0o600)
+
+
+@pytest.mark.parametrize('mode',['mapped','buffered','no_headroom','partial'])
+def test_shared_copy_is_read_once_before_compute(tmp_path,monkeypatch,mode):
+    import json
+    from test_shared_working_prefetch import jobs
+    from test_native_execution_n01 import _outcome
+
+    run=tmp_path/'run'
+    run.mkdir()
+    monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS',str(tmp_path/'markers.sqlite'))
+    planned=jobs(tmp_path/'shared',1,files=2 if mode=='partial' else 1)
+    if mode=='partial':
+        del planned[0]['batch']['sources'][1]['size_bytes']
+    planned[0]['request']['final_frame_results']=True
+    config=dict(budgets=dict(max_trace_bytes=1024**2),frame_fact_window_ms=200)
+    if mode=='mapped':
+        (run/'import.json').write_text(json.dumps(dict(_runtime_storage=dict(window_input_mode=mode))),encoding='utf8')
+    else:
+        available=0 if mode=='no_headroom' else 4*1024**2
+        monkeypatch.setattr(native_execution,'admission_memory_status',
+            lambda *_:dict(available_bytes=available,budget_bytes=None))
+    reads=[]
+    warm=source_preparation.warm_mapped_inputs
+    def warming(assets,**kwargs):
+        reads.extend(Path(asset['path']) for asset in assets)
+        warm(assets,**kwargs)
+    def execute(request,**kwargs):
+        paths=[Path(asset['path']) for asset in request['input_assets']]
+        assert request['input_assets'][0]['local_copy_identity']
+        if mode in ('buffered','partial'):
+            assert kwargs['window_inputs'][0] is not None
+            assert reads==paths[1:]
+            if mode=='partial':assert kwargs['window_inputs'][1] is None
+        else:
+            assert 'window_inputs' not in kwargs and reads==paths
+        outcome=_outcome(request)
+        outcome['analysis'].update(findings=[],frame_result_schema='completed-frame-results/1')
+        return outcome
+    monkeypatch.setattr(source_preparation,'warm_mapped_inputs',warming)
+    monkeypatch.setattr(native_unit,'execute',execute)
+    for resume in (False,True):
+        refs=native_execution._execute_jobs(run,planned,config,1,nullcontext,lambda:False,resume=resume)
+        assert refs[0]['frames']==0
+    assert len(reads)==int(mode!='buffered') and all(not path.exists() for path in reads)
+    assert Path(planned[0]['batch']['sources'][0]['path']).is_file()

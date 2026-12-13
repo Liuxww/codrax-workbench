@@ -45,12 +45,12 @@ def read_text_container(path, source_format, limit, event_names):
     return payload, source_format, None
 
 
-def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trace_conversion, trace_streamer, cancelled, lifecycle=None, staged_sources=None):
+def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trace_conversion, trace_streamer, cancelled, lifecycle=None, staged_sources=None, borrow_local=False):
     timings={};started=perf_counter();status='failed'
     try:
         result=_prepare_sources(run,unit_id,sources,max_trace_bytes=max_trace_bytes,event_names=event_names,
             trace_conversion=trace_conversion,trace_streamer=trace_streamer,cancelled=cancelled,
-            lifecycle=lifecycle,staged_sources=staged_sources,timings=timings)
+            lifecycle=lifecycle,staged_sources=staged_sources,timings=timings,borrow_local=borrow_local)
         status='completed';return result
     except native_unit.NativeUnitCancelled:
         status='cancelled';raise
@@ -62,7 +62,7 @@ def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trac
                 'container_s','materialize_s','conversion_s','official_export_s')))
 
 
-def _prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trace_conversion, trace_streamer, cancelled, lifecycle, staged_sources, timings):
+def _prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trace_conversion, trace_streamer, cancelled, lifecycle, staged_sources, timings, borrow_local):
     from .case_working_set import stage_sources
     _check(cancelled)
     planned=[source if source.get('acquisition_ref') else dict(source) for source in sources]
@@ -79,7 +79,14 @@ def _prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, tra
     def validate(source):
         with _step(timings,'validation_s'):return _source_snapshot_error(source)
     with _step(timings,'staging_s'):
-        staged=(stage_sources(run, unit_id, acquired, validate, lambda: _check(cancelled))
+        options={}
+        if borrow_local:
+            from perfsage.trace_streamer import executable
+            formats={native_raw_format(row) for row in acquired}
+            if (formats <= {'openharmony_sys','text_ftrace'}
+                    and ('openharmony_sys' not in formats or executable(trace_streamer) is None)):
+                options['borrow_local']=True
+        staged=(stage_sources(run, unit_id, acquired, validate, lambda: _check(cancelled), **options)
                 if staged_sources is None else staged_sources)
     assets=[]
     for row in staged:
@@ -156,6 +163,30 @@ def release_sources(run, working, lifecycle):
         release_batch(run, working['unit_id'], working.get('sources', []), working['manifest'])
         if lifecycle is not None: lifecycle.release(working.get('sources', []))
     working['released']=True
+
+
+def warm_mapped_inputs(assets, *, max_trace_bytes, cancelled):
+    """Read cold file pages in the preparation pool without retaining Trace bytes."""
+    from os import fstat
+    from perfsage.stage_cache_vnext import _native_path
+
+    block=memoryview(bytearray(1024*1024))
+    warmed=set()
+    for asset in assets:
+        if asset.get('status') not in ('observed','discovered') or asset['path'] in warmed:continue
+        _check(cancelled)
+        try:
+            with open(_native_path(asset['path']), 'rb', buffering=0) as stream:
+                remaining=fstat(stream.fileno()).st_size
+                if not 0<remaining<=max_trace_bytes:continue
+                while remaining:
+                    length=stream.readinto(block[:remaining])
+                    if not length:raise OSError('short mapped Trace read')
+                    remaining-=length
+                    _check(cancelled)
+                warmed.add(asset['path'])
+        except OSError as error:
+            asset.update(status='failed',error=str(error),snapshot_validation='copy_failed_or_changed')
 
 
 def read_window_inputs(sources, assets, *, reservation, max_trace_bytes, cancelled):

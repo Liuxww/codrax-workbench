@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import logging
+import stat
 
 from perfsage.source_identity import immutable_identity, fingerprint, KIND, LOCAL_KIND
 from perfsage.result_retention import _owned_files
@@ -65,12 +66,13 @@ def _stage_root(directory, batch_id):
     return owner, root
 
 
-def stage_sources(run, batch_id, sources, validate, cancelled):
+def stage_sources(run, batch_id, sources, validate, cancelled, *, borrow_local=False):
     run_root, root = _stage_root(artifact_directory(Path(run).resolve(),'case-inputs',unit=batch_id), batch_id)
-    return [_stage_source(run_root, root, batch_id, source, validate, cancelled) for source in sources]
+    device=Path(run).stat().st_dev if borrow_local else None
+    return [_stage_source(run_root, root, batch_id, source, validate, cancelled, device) for source in sources]
 
 
-def _stage_source(run_root, root, batch_id, source, validate, cancelled):
+def _stage_source(run_root, root, batch_id, source, validate, cancelled, borrow_device=None):
     cancelled()
     if source.get('status') not in ('observed','discovered'):
         return source
@@ -88,6 +90,13 @@ def _stage_source(run_root, root, batch_id, source, validate, cancelled):
                 error=validate(source)
         if error:
             return dict(source, status='failed', error=error)
+        # A published download stays leased through publication. Unmanaged
+        # writable files and registered shares still need an isolated copy.
+        if borrow_device is not None and identity.get('kind')!=KIND:
+            info=original_io.stat()
+            if (info.st_dev==borrow_device and stat.S_ISREG(info.st_mode)
+                    and (received or not info.st_mode & 0o222)):
+                return source
     except OSError as exc:
         return dict(source,status='failed',error=str(exc),snapshot_validation='copy_failed_or_changed')
     # Keep the basename for existing metric locations and converter dispatch.

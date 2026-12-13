@@ -144,8 +144,12 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             assets,acquired=recovered,[]
         else:
             with timing.phase('source_prepare',request['unit_identity'],0,len(request['manifest']['sources'])):
-                staged_options=({'staged_sources':shared_prefetch.acquired_job(job)}
-                                if shared_prefetch is not None and shared_prefetch.contains_job(job) else {})
+                staged_options={}
+                if shared_prefetch is not None and shared_prefetch.contains_job(job):
+                    staged_options['staged_sources']=shared_prefetch.acquired_job(job)
+                elif (direct and request.get('frame_fact_window_ms') and tools is None and not saved
+                      and _supports_frame_fact_windows(request,request['manifest']['sources'])):
+                    staged_options['borrow_local']=True
                 assets,acquired=prepare_sources(run,request['unit_identity'],request['manifest']['sources'],max_trace_bytes=config['budgets']['max_trace_bytes'],event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),cancelled=stopped,lifecycle=lifecycle,**staged_options)
         working['sources']=acquired
         window_inputs=None
@@ -169,6 +173,19 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 else:
                     LOG.info('stage=window_input_read status=mapped_fallback unit=%s reason=shared_input_budget requested_bytes=%d',
                         request['unit_identity'],reservation)
+        if (direct and request.get('frame_fact_window_ms')
+                and _supports_frame_fact_windows(request,assets)):
+            # Freshly written private copies have just passed through the file
+            # cache. Prefetched copies can have waited behind other units.
+            prefetched=shared_prefetch is not None and shared_prefetch.contains_job(job)
+            mapped=[asset for asset in assets if prefetched or not asset.get('local_copy_identity')]
+            if window_inputs is not None:
+                buffered={s['source_id'] for s,buf in zip(request['manifest']['sources'],window_inputs) if buf is not None}
+                mapped=[asset for asset in mapped if asset['source_id'] not in buffered]
+            if mapped:
+                from .source_preparation import warm_mapped_inputs
+                with timing.phase('window_input_read',request['unit_identity'],0,len(mapped)):
+                    warm_mapped_inputs(mapped,max_trace_bytes=config['budgets']['max_trace_bytes'],cancelled=stopped)
         return dict(started=started,request=request,working=working,saved=saved,assets=assets,cached=cached_outcome,
                     window_inputs=window_inputs,window_lease=window_lease)
     def prepare_input(job):
