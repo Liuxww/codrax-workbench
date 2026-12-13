@@ -49,13 +49,79 @@ std::uint64_t signature(const std::vector<Point>& rows) {
     for(const auto& p:rows){h^=std::uint64_t(p.a);h*=1099511628211ULL;}
     return h;
 }
+constexpr I response_delay_ns=1000000;
+constexpr I max_runnable_gap_ns=150000;
+
+// One CPU and stable upper limit. Keep only the current response window
+// and use the already emitted intervals as the source of evidence records.
+struct FrequencyResponse {
+    struct Step {
+        I start,end,hz,gaps,peak;
+        bool binding;
+    };
+    std::vector<Step> steps;
+    std::vector<std::size_t> higher;
+    Array ramps;
+    I cap=0,persistent_running=0;
+    double ceiling=0,ramp_saved=0,persistent_saved=0;
+
+    void finish(Array& intervals,const std::uint32_t* cancelled) {
+        if(steps.empty())return;
+        const auto base=intervals.size()-steps.size(),first_ramp=ramps.size();
+        auto low_start=steps.size();
+        I low_running=0;
+        higher.clear();
+        // A monotone stack gives the first later rise. Bound its target by
+        // the peak in the Running slice that actually witnessed the rise.
+        for(auto i=steps.size();i-- > 0;) {
+            if((i&4095u)==0)poll(cancelled);
+            auto& s=steps[i];
+            const auto* next=i+1<steps.size()?&steps[i+1]:nullptr;
+            if(next&&next->start==s.end)s.peak=std::max(s.hz,next->peak);
+            while(!higher.empty()&&steps[higher.back()].hz<=s.hz)higher.pop_back();
+            if(!s.binding&&!higher.empty()) {
+                const auto& rise=steps[higher.back()];
+                const I gap=rise.gaps-s.gaps,delay=rise.start-s.start-gap;
+                const double target=std::min(ceiling,double(rise.peak));
+                if(delay>=response_delay_ns&&target>s.hz) {
+                    const double amount=double(s.end-s.start)*(1-double(s.hz)/target);
+                    auto record=intervals[base+i];
+                    record["saved_ns"]=rounded(amount);
+                    record["rise_time_ns"]=rise.start;
+                    record["response_running_ns"]=delay;
+                    record["runnable_gap_ns"]=gap;
+                    record["target_frequency"]=target;
+                    record["target_basis"]="observed_running_peak";
+                    ramps.push_back(std::move(record));
+                    ramp_saved+=amount;
+                }
+            }
+            higher.push_back(i);
+            // Only the terminal unbound, non-increasing low-frequency
+            // stretch is persistent. A quick rise does not qualify.
+            if(low_start==i+1&&!s.binding&&s.hz<ceiling&&(!next||s.hz>=next->hz)) {
+                low_start=i;
+                low_running+=s.end-s.start;
+            }
+        }
+        if(low_running>=response_delay_ns) {
+            persistent_running+=low_running;
+            for(auto i=low_start;i<steps.size();++i) {
+                auto& row=intervals[base+i];
+                row["sustained_low"]=true;
+                persistent_saved+=double(steps[i].end-steps[i].start)*(1-real(get(row,"ratio")));
+            }
+        }
+        std::reverse(ramps.begin()+first_ramp,ramps.end());
+        steps.clear();
+    }
+};
 }
 struct CpuFrequencyDomains::Data {
     struct Domain {I id,representative;std::vector<I> cpus;double reference=0;std::string association,reference_kind;};
     const facts::Store& store;
     std::vector<Domain> domains;
     std::map<I,std::size_t> membership;
-    std::map<I,std::vector<std::size_t>> next_rise;
     struct ComputeCluster {I minimum,maximum;double scale;std::vector<I> cpus;};
     std::vector<ComputeCluster> compute_clusters;
     std::map<I,std::size_t> compute_membership;
@@ -162,15 +228,6 @@ CpuFrequencyDomains::CpuFrequencyDomains(const facts::Store& store,const std::ui
     std::sort(d.domains.begin(),d.domains.end(),[](const auto& a,const auto& b){return a.id<b.id;});
     d.membership.clear();
     for(std::size_t i=0;i<d.domains.size();++i)for(I cpu:d.domains[i].cpus)d.membership.emplace(cpu,i);
-    for(I cpu:cpus) {
-        const auto& points=store.point_rows("cpu_frequencies",cpu);
-        auto& next=d.next_rise[cpu];next.assign(points.size(),points.size());std::vector<std::size_t> pending;
-        for(std::size_t i=0;i<points.size();++i) {
-            if((checked++&4095u)==0)poll(cancelled);
-            while(!pending.empty()&&points[i].a>points[pending.back()].a){next[pending.back()]=i;pending.pop_back();}
-            pending.push_back(i);
-        }
-    }
     // This heuristic describes relative compute, never cpufreq membership.
     std::map<std::pair<I,I>,std::vector<I>> clusters;
     for(I cpu:cpus) {
@@ -260,7 +317,8 @@ Value frequency_caps_at(const facts::Store& store,I stamp) {
 
 Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ranges,const std::uint32_t* cancelled,bool detailed)const {
     poll(cancelled);
-    const auto& d=*data_;Array intervals,limited,ramp,active_limits;I total=0,covered=0,limit_overlap=0;double saved=0,cap_saved=0,ramp_saved=0,compute_saved=0;
+    const auto& d=*data_;Array intervals,limited,active_limits;I total=0,covered=0,limit_overlap=0;double saved=0,cap_saved=0,compute_saved=0;
+    FrequencyResponse response;
 
     I previous_end=-1;std::size_t visited=0;
     for(std::size_t range_index=0;range_index<ranges.size();++range_index) {
@@ -291,6 +349,9 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
             if(d.store.point_rows("cpu_frequencies",frequency_cpu).empty()&&domain.association=="explicit_policy_membership")frequency_cpu=domain.representative;
             const auto& points=d.store.point_rows("cpu_frequencies",frequency_cpu);
             const auto& caps=d.store.point_rows("cpu_frequency_limits",domain.representative);
+            const bool resume=detailed&&state-states.begin()>=2&&state[-1].kind==2&&
+                state[-1].end==a&&state[-1].start==state[-2].end&&state[-2].kind==1&&
+                state[-2].cpu==state->cpu&&a-state[-1].start<=max_runnable_gap_ns;
             auto observation=std::upper_bound(caps.begin(),caps.end(),a,[](I t,const auto& row){return t<row.stamp;});
             if(observation!=caps.begin())--observation;
             for(;detailed&&observation!=caps.end()&&observation->stamp<b;++observation) {
@@ -330,32 +391,36 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
                         continue;
                     }
                     const double ceiling=active&&active->b>0?std::min(domain.reference,double(active->b)):domain.reference;
+                    const I upper=active?active->b:0;
+                    if(!response.steps.empty()) {
+                        const auto last=response.steps.back().end;
+                        const bool joined=resume&&left==a&&last==state[-1].start&&point->stamp<last&&
+                            (!active||active->stamp<last);
+                        if(((left==a||left!=last)&&!joined)||response.cap!=upper)response.finish(intervals,cancelled);
+                    }
+                    response.cap=upper;
+                    response.ceiling=ceiling;
+                    const I gaps=response.steps.empty()?0:response.steps.back().gaps+(left-response.steps.back().end);
                     Value record=Object{{"start_ns",left},{"end_ns",end},{"cpu",state->cpu},
                         {"domain_id",domain.id},{"frequency",point->a},{"reference_frequency",domain.reference},
                         {"reference_kind",domain.reference_kind},{"ratio",ratio},{"source_line",point->line},
                         {"compute_scale",scale},{"compute_ratio",compute_ratio},
                         {"frequency_cap",active&&active->b>0?Value(active->b):Value()},
                         {"limit_source_line",active?Value(active->line):Value()},{"saved_ns",rounded(loss)}};
-                    intervals.push_back(record);
                     const bool capped=active&&active->b>0&&active->b<domain.reference;
-                    if(capped&&point->a>=double(active->b)*.98&&point->a<=double(active->b)*1.02&&loss>0) {
-                        stamp_limit_origin(record,*active,d.store);
-                        cap_saved+=loss;limited.push_back(record);
-                    } else {
-                        const auto index=std::size_t(point-points.begin());const auto& rises=d.next_rise.at(frequency_cpu);
-                        const auto rise=rises[index];
-                        // A same-Running-episode subsequent rise confirms delayed
-                        // response. Nothing after that rise is charged to it.
-                        if(rise<points.size()&&points[rise].stamp>left&&points[rise].stamp<b&&
-                           points[rise].stamp-left>=1000000&&ceiling>point->a) {
-                            const double amount=double(end-left)*(1-double(point->a)/ceiling);
-                            if(amount>0){record["saved_ns"]=rounded(amount);record["rise_time_ns"]=points[rise].stamp;ramp.push_back(record);ramp_saved+=amount;}
-                        }
+                    const bool binding=capped&&point->a>=double(active->b)*.98&&point->a<=double(active->b)*1.02&&loss>0;
+                    response.steps.push_back({left,end,point->a,gaps,point->a,binding});
+                    intervals.push_back(std::move(record));
+                    if(binding) {
+                        limited.push_back(intervals.back());
+                        stamp_limit_origin(limited.back(),*active,d.store);
+                        cap_saved+=loss;
                     }
                     left=end;if(cap!=caps.end()&&cap->stamp<=left)++cap;
                 }
             }
         }
+        response.finish(intervals,cancelled);
     }
     if(!detailed)return Object{
         {"equivalent_running_ns",covered||!total?Value(total-rounded(compute_saved)):Value()},
@@ -388,7 +453,7 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
         collect("cpu_limit_requests",cpu_limit_request_names,"requests");
     }
     const I total_saved=rounded(saved),limit_saved=std::min(total_saved,rounded(cap_saved)),
-        rise_saved=std::min(total_saved-limit_saved,rounded(ramp_saved));
+        rise_saved=std::min(total_saved-limit_saved,rounded(response.ramp_saved));
     Array compute_clusters;
     for(const auto& cluster:d.compute_clusters) {
         Array cpus;for(I cpu:cluster.cpus)cpus.emplace_back(cpu);
@@ -403,9 +468,12 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
         {"total_running_ns",total},{"covered_running_ns",covered},{"coverage_ratio",total?double(covered)/total:0.},
         {"saved_ns",total_saved},{"limit_saved_ns",limit_saved},{"ramp_saved_ns",rise_saved},
         {"unexplained_saved_ns",total_saved-limit_saved-rise_saved},{"active_limit_overlap_ns",limit_overlap},
-        {"intervals",std::move(intervals)},{"limit_intervals",std::move(limited)},{"ramp_intervals",std::move(ramp)},
+        {"sustained_low_saved_ns",std::min(total_saved-limit_saved-rise_saved,rounded(response.persistent_saved))},
+        {"sustained_low_running_ns",response.persistent_running},
+        {"intervals",std::move(intervals)},{"limit_intervals",std::move(limited)},{"ramp_intervals",std::move(response.ramps)},
         {"active_limit_intervals",std::move(active_limits)},
-        {"model","linear_frequency_scaling"},{"minimum_response_delay_ns",I(1000000)},
+        {"model","linear_frequency_scaling"},{"minimum_response_delay_ns",response_delay_ns},
+        {"max_runnable_gap_ns",max_runnable_gap_ns},
         {"attribution","disjoint_running_intervals_sources_included_in_total_not_additive"}};
     if(!d.capacity_topology.null())result["cpu_capacity_topology"]=d.capacity_topology;
     if(!limit_context.empty())result["limit_context"]=std::move(limit_context);

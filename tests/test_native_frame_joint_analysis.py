@@ -124,6 +124,8 @@ def test_one_frame_threshold_full_work_and_supply_hierarchy(tmp_path,short_wait)
     supply=whole['supply']
     assert supply['status']=='estimated'
     assert 0<supply['limit_saved_ns']<=supply['frequency_total_saved_ns']<=supply['impact_duration_ns']
+    assert supply['unexplained_saved_ns']==sum(p['frequency_supply']['unexplained_saved_ns'] for p in parts)
+    assert supply['frequency_total_saved_ns']==supply['limit_saved_ns']+supply['ramp_saved_ns']+supply['unexplained_saved_ns']
     assert supply['impact_duration_ns']==sum(p['supply_measurement']['compute_saved_ns'] for p in parts)
     assert supply['wall_clock_benefit_ns'] is None
     assert supply['counterfactual_estimate_ns'] is None
@@ -131,6 +133,29 @@ def test_one_frame_threshold_full_work_and_supply_hierarchy(tmp_path,short_wait)
     assert not any(c['root_cause_id'] in ('resource_frequency_cap','frequency_ramp_delay')
                    for c in frame.get('native_frame_explanations',[]))
     assert all(p['finding']['decision_scope']=='frame_participant_measurement' for p in frame['frame_components'])
+
+
+@pytest.mark.parametrize('window',[None,200])
+def test_frame_supply_without_cap_or_rise_is_unexplained_on_final_card(tmp_path,window):
+    from perfsage.report_html_projection import project_frame_fields
+    from perfsage.vnext.frame_card_records import prepare
+    path=joint_supply_trace(tmp_path/'no-cap.ftrace')
+    path.write_text(''.join(line for line in path.read_text('utf8').splitlines(keepends=True)
+                            if 'cpu_frequency_limits:' not in line),encoding='utf8')
+    outcome,manifest,_=execute(tmp_path,path,final=True,window=window)
+    frame=selected(outcome['analysis'])
+    supply=frame['frame_analysis']['supply']
+    assert supply['frequency_total_saved_ns']==supply['unexplained_saved_ns']>0
+    assert supply['limit_saved_ns']==supply['ramp_saved_ns']==0
+    assert 0<supply['sustained_low_saved_ns']<=supply['unexplained_saved_ns']
+    assert supply['sustained_low_running_ns']==sum(
+        p['frequency_supply']['sustained_low_running_ns'] for p in frame['frame_analysis']['participants'])
+    target=next(f['frame_card']['target'] for f in prepare(outcome,manifest)['analysis']['findings']
+                if f['observation_id']==frame['observation_id'])
+    displayed=project_frame_fields(dict(target=target))['target']
+    [evidence]=[c['evidence'] for c in displayed['analysis_results'] if c['root_cause_id']=='cpu_supply']
+    assert '全部未归因' in evidence and '限频 0.' not in evidence and '提频慢 0.' not in evidence
+    assert '持续低频运行' in evidence and '已计入未归因部分' in evidence
 
 
 def test_local_cap_and_supply_do_not_bypass_frame_threshold(tmp_path):
@@ -149,6 +174,8 @@ def test_missing_thread_frequency_is_partial_not_zero(tmp_path):
     analysis,_,_=execute(tmp_path,path)
     frame=selected(analysis);supply=frame['frame_analysis']['supply']
     assert supply['status']=='partial'
+    assert supply['unexplained_saved_ns'] is None
+    assert supply['sustained_low_saved_ns'] is None
     assert supply['impact_duration_ns'] is None
     assert supply['known_saved_ns']>0
     assert all(h['mechanism']!='cpu_supply' for h in frame['hypotheses'])

@@ -1,4 +1,40 @@
 """Shared result labels, evidence and impact projections (no Trace queries)."""
+def frame_supply_amounts(supply):
+    """Format native measurements at a common precision for cards and summaries."""
+    amounts = {
+        '整帧供给损失': supply.get('impact_duration_ns', supply.get('compute_saved_ns')),
+        '频率损失': supply.get('frequency_total_saved_ns'),
+        '核簇损失': supply.get('cluster_saved_ns'),
+        '限频': supply.get('limit_saved_ns'),
+        '提频慢': supply.get('ramp_saved_ns'),
+        '未归因': supply.get('unexplained_saved_ns'),
+    }
+    # Use more digits only when rounding hides a positive amount or breaks
+    # either displayed sum. Never fill in missing measurements on old cards.
+    for digits in range(3, 7):
+        unit = 10 ** (6 - digits)
+        shown = [round(ns / unit) if ns is not None else None for ns in amounts.values()]
+        total, frequency, cluster, limit, ramp, unknown = shown
+        if any(ns and not value for ns, value in zip(amounts.values(), shown)):
+            continue
+        if None not in shown[:3] and frequency + cluster != total:
+            continue
+        if None in (frequency, limit, ramp, unknown) or limit + ramp + unknown == frequency:
+            break
+    return {name: f'{value / 10**digits:.{digits}f} ms'
+            for name, value in zip(amounts, shown) if value is not None}
+
+
+def sustained_low_evidence(supply):
+    """This observation explains part of the residual without adding a cause."""
+    loss = supply.get('sustained_low_saved_ns')
+    if not loss:
+        return ''
+    running = supply['sustained_low_running_ns']
+    return (f'；持续低频运行累计 {running/1e6:.3f} ms，各段内未见升频，'
+            f'对应损失 {loss/1e6:.{6 if loss < 1000 else 3}f} ms 已计入未归因部分')
+
+
 def frame_supply_evidence(supply):
     """Describe saved native frame work; never infer a wall-clock saving."""
     if supply.get('schema') != 'frame-work-supply/1':
@@ -6,11 +42,21 @@ def frame_supply_evidence(supply):
     amount = supply.get('impact_duration_ns')
     if amount is None:
         return '整帧供给计量不完整；已知累计 CPU 工作损失 %.3f ms，未确认总量' % (supply.get('known_saved_ns', 0)/1e6)
-    return ('整帧累计 CPU 供给损失（估算） %.3f ms；其中频率损失 %.3f ms'
-            '（其中已归因：限频 %.3f ms、提频慢 %.3f ms），核簇供给损失 %.3f ms；不等于帧墙钟收益') % (
-        amount/1e6, supply.get('frequency_total_saved_ns', 0)/1e6,
-        supply.get('limit_saved_ns', 0)/1e6, supply.get('ramp_saved_ns', 0)/1e6,
-        supply.get('cluster_saved_ns', 0)/1e6)
+    fields = frame_supply_amounts(supply)
+    detail = ''
+    if supply.get('frequency_total_saved_ns') and supply.get('limit_saved_ns') == supply.get('ramp_saved_ns') == 0:
+        detail = '（全部未归因，证据不足以确认限频或提频慢）'
+    elif supply.get('frequency_total_saved_ns'):
+        parts = [name + ' ' + fields[name] for name, key in (
+            ('限频','limit_saved_ns'), ('提频慢','ramp_saved_ns'), ('未归因','unexplained_saved_ns'))
+            if supply.get(key)]
+        if parts:
+            prefix = '旧记录仅列已归因部分：' if '未归因' not in fields else ''
+            detail = '（' + prefix + '、'.join(parts) + '）'
+    return (f"整帧累计 CPU 供给损失（估算） {fields['整帧供给损失']}；"
+            f"其中频率损失 {fields.get('频率损失', '未确认')}{detail}，"
+            f"核簇供给损失 {fields.get('核簇损失', '未确认')}{sustained_low_evidence(supply)}"
+            '；不等于帧墙钟收益')
 
 
 from .rules import normalize_thread_name, normalize_caller_symbol
@@ -145,7 +191,9 @@ def _wait_evidence_text(h):
         return 'IO对象：%s；%s；影响时长 %s'%(io_object_label(io) or '未记录文件路径或 dev/ino',
             '%s次'%io['count'] if io.get('count') is not None else '次数未记录',impact_text(io,h))
     supply=h.get('supply_counterfactual') or {}
-    if supply:return frame_supply_evidence(supply) or '供给 %.1f%%，影响时长 %.2f ms'%(supply.get('supply_ratio',0)*100,supply.get('impact_duration_ns',0)/1e6)
+    if supply:
+        return frame_supply_evidence(supply) or '供给 %.1f%%，影响时长 %.2f ms%s'%(
+            supply.get('supply_ratio',0)*100,supply.get('impact_duration_ns',0)/1e6,sustained_low_evidence(supply))
     priority=h.get('priority_detail') or {}
     if priority:
         selected=next((priority[key] for key in ('target_priority','selected_priority','blocker_thread_priority')

@@ -1929,6 +1929,8 @@
         "compute_ratio combines domain frequency ratio and cluster scale; compute/cluster savings and heuristic provenance projected to Running verdict",
         "equivalent_running(tid, half-open ranges): compact shared supply integration; sum Running * compute_ratio, same supply policy for uncovered time; no interval receipt materialization",
         "half-open carried cap states and disjoint cap/ramp/unknown Running savings",
+        "FrequencyResponse joins same-CPU Running across <=150 us of covered Runnable only. A rise after >=1 ms of Running uses the observed peak in the witnessing run within the cap. Receipts retain target_frequency, target_basis, response_running_ns and runnable_gap_ns.",
+        "sustained_low_running_ns and sustained_low_saved_ns describe the final non-increasing unbound low stretch of at least 1 ms. Its loss is a subset of unexplained_saved_ns.",
         "join sparse text IPA evidence by effective cap timestamp and source line; append origin only on matching cap intervals",
         "project text thermal/IPA cap provenance and in-scope temperature/SocPerf request context without changing savings",
         "normalized bounded frequency columns reuse the existing Running numeric ABI"
@@ -2660,7 +2662,8 @@
         "analyze_frame_work: audit main Sleep or synchronous wait on a matched renderer as internal_frame_dependency when the representative wait overlaps its frame ranges, independent of nested mechanism",
         "unit_business.cpp project_dominant_states: preserve tied largest positive states once per frame, exclude internal main Sleep overlapping direct matched renderer work after handoff, bind evidence without promotion",
         "state selection is diagnostic order only; every supported mechanism uses the frame impact threshold and stable root decision",
-        "shared supply source decomposition; cumulative CPU work is not wall-clock benefit",
+        "frame-work-supply/1: frequency_total_saved_ns = limit_saved_ns + ramp_saved_ns + unexplained_saved_ns when estimated, null when partial; cumulative CPU work is not wall-clock benefit",
+        "Aggregate participant sustained_low_running_ns and sustained_low_saved_ns for complete supply only. Never promote the observation or add it again.",
         "persist frame-work-analysis/1 and candidate audit; shared exclusive Running coverage; retain work_observation with per-thread ranges; final root admission authorizes fallback; Python formats only"
       ]
     },

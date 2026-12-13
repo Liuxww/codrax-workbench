@@ -199,7 +199,8 @@ def _frame_analysis(side, analysis, ref):
     metrics, facts = side['metrics'], side['facts']
     supply = analysis.get('supply') or {}
     if supply.get('status') == 'estimated':
-        for name in ('compute_saved_ns', 'frequency_total_saved_ns', 'limit_saved_ns', 'ramp_saved_ns', 'cluster_saved_ns'):
+        for name in ('compute_saved_ns', 'frequency_total_saved_ns', 'limit_saved_ns', 'ramp_saved_ns',
+                     'unexplained_saved_ns', 'sustained_low_saved_ns', 'sustained_low_running_ns', 'cluster_saved_ns'):
             if type(supply.get(name)) is int:
                 metrics['cpu_supply.' + name] = dict(value_ns=supply[name], caliber='workbench_frame_supply',
                     coverage='complete', evidence_ref=ref + '#frame_analysis/supply/' + name)
@@ -376,7 +377,8 @@ def attach_supply_context(request, sources, configuration, execute, cancelled):
                 if frequency.get('schema') == 'cpu-frequency-supply/1':
                     detail = {key: frequency[key] for key in ('domains', 'total_running_ns',
                         'covered_running_ns', 'active_limit_overlap_ns', 'active_limit_intervals',
-                        'limit_saved_ns', 'limit_intervals', 'ramp_saved_ns', 'ramp_intervals')
+                        'limit_saved_ns', 'limit_intervals', 'ramp_saved_ns', 'ramp_intervals',
+                        'unexplained_saved_ns', 'sustained_low_saved_ns', 'sustained_low_running_ns')
                         if key in frequency}
                     facts.setdefault('participants', []).append(dict(thread_id=participant['thread_id'],
                         thread_role=participant.get('thread_role'), frequency=detail))

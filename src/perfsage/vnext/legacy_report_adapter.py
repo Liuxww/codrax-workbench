@@ -683,15 +683,15 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
         return '；'.join(parts) or duration_text_ms(hypothesis.get('reason')) or '已观察到 Runnable 等待调度'
     if hypothesis.get('mechanism')=='cpu_supply':
         supply=hypothesis.get('supply_counterfactual') or {}
-        from ..analysis.results import frame_supply_evidence
+        from ..analysis.results import frame_supply_evidence, sustained_low_evidence
         whole=frame_supply_evidence(supply)
         if whole:return whole
         ratio=supply.get('supply_ratio')
         impact_ns=max(0,_number(supply.get('impact_duration_ns')))
         if ratio is not None:
             if supply.get('compute_scale_basis')=='heuristic_not_measured':
-                return '供给 %.1f%%，影响时长（估算） %.2f ms；核簇算力系数按 Trace 频率范围推定' % (
-                    max(0,min(1,_number(ratio)))*100,impact_ns/1e6)
+                return '供给 %.1f%%，影响时长（估算） %.2f ms；核簇算力系数按 Trace 频率范围推定%s' % (
+                    max(0,min(1,_number(ratio)))*100,impact_ns/1e6,sustained_low_evidence(supply))
             return '供给 %.1f%%，影响时长 %.2f ms' % (max(0,min(1,_number(ratio)))*100,
                                                      impact_ns/1e6)
     detail=hypothesis.get('function_detail') or {}

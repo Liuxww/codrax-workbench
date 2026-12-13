@@ -21,6 +21,38 @@ def test_heuristic_supply_report_labels_estimate_and_preserves_legacy():
     assert '影响时长（估算） 20.00 ms' in detail and '按 Trace 频率范围推定' in detail
 
 
+def test_frame_supply_evidence_distinguishes_unexplained_from_missing_or_zero():
+    from perfsage.analysis.results import frame_supply_evidence
+    from perfsage.vnext.legacy_report_adapter import _hypothesis_detail
+    supply=dict(schema='frame-work-supply/1',impact_duration_ns=7_961_159,
+                frequency_total_saved_ns=3_095_159,limit_saved_ns=946_657,ramp_saved_ns=0,
+                unexplained_saved_ns=2_148_502,cluster_saved_ns=4_866_000)
+    text=frame_supply_evidence(supply)
+    assert '频率损失 3.0952 ms（限频 0.9467 ms、未归因 2.1485 ms）' in text
+    assert text==_hypothesis_detail(dict(mechanism='cpu_supply',status='supported',supply_counterfactual=supply))
+    del supply['unexplained_saved_ns']
+    assert '旧记录仅列已归因部分：限频 0.947 ms' in frame_supply_evidence(supply)
+    supply.update(frequency_total_saved_ns=0,limit_saved_ns=0,cluster_saved_ns=7_961_159)
+    assert '频率损失 0.000 ms，核簇供给损失 7.961 ms' in frame_supply_evidence(supply)
+    supply.update(impact_duration_ns=None,known_saved_ns=2_000_000)
+    assert '未确认总量' in frame_supply_evidence(supply)
+
+
+@pytest.mark.parametrize('limit,ramp,unknown,cluster',[
+    (0,1_000_000,0,0), (316_644,140_075,99_518,0), (500,500,1,999), (1_000_500,500,0,0)])
+def test_frame_supply_display_sums_exactly(limit,ramp,unknown,cluster):
+    from decimal import Decimal
+    import re
+    from perfsage.analysis.results import frame_supply_evidence
+    frequency=limit+ramp+unknown
+    text=frame_supply_evidence(dict(schema='frame-work-supply/1',impact_duration_ns=frequency+cluster,
+        frequency_total_saved_ns=frequency,limit_saved_ns=limit,ramp_saved_ns=ramp,
+        unexplained_saved_ns=unknown,cluster_saved_ns=cluster))
+    total,freq,*parts,placement=map(Decimal,re.findall(r'([\d.]+) ms',text))
+    assert len(parts)==sum(bool(n) for n in (limit,ramp,unknown))
+    assert all(parts) and sum(parts)==freq and freq+placement==total
+
+
 def _trace(path, *, rise=False, cap=1_000_000, work=True, wait=True):
     events = []
 

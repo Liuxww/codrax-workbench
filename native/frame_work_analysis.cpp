@@ -114,6 +114,7 @@ FrameWorkAnalysis analyze_frame_work(const ScopeDescriptor& scope,
     std::array<I,5> work{};I unknown=0,requested=0;bool complete=true,supply_complete=true,supply_allowed=true;
     std::set<I> tids;std::set<std::string> identities;Array measurements,thread_ids,candidates;
     std::vector<perfsage::FrameSupplyMeasurement> supply_parts;
+    I sustained_low=0,sustained_running=0;
     const Value* main_wait=nullptr;
     for(const auto& part:participants) {
         if(control.cancelled&&*control.cancelled)throw std::runtime_error("frame analysis cancelled");
@@ -139,6 +140,8 @@ FrameWorkAnalysis analyze_frame_work(const ScopeDescriptor& scope,
             numeric.frequency=member(supply,"frequency_total_saved_ns").integer();
             numeric.limit=member(supply,"limit_saved_ns").integer();
             numeric.ramp=member(supply,"ramp_saved_ns").integer();
+            add(sustained_low,member(frequency,"sustained_low_saved_ns").integer());
+            add(sustained_running,member(frequency,"sustained_low_running_ns").integer());
             numeric.cluster=member(supply,"cluster_saved_ns").integer();
         }
         supply_parts.push_back(numeric);thread_ids.emplace_back(part.tid);
@@ -190,6 +193,9 @@ FrameWorkAnalysis analyze_frame_work(const ScopeDescriptor& scope,
         {"frequency_total_saved_ns",estimated?Value(totals.frequency):Value()},
         {"limit_saved_ns",estimated?Value(totals.limit):Value()},
         {"ramp_saved_ns",estimated?Value(totals.ramp):Value()},
+        {"unexplained_saved_ns",estimated?Value(totals.frequency-totals.limit-totals.ramp):Value()},
+        {"sustained_low_saved_ns",estimated?Value(sustained_low):Value()},
+        {"sustained_low_running_ns",estimated?Value(sustained_running):Value()},
         {"cluster_saved_ns",estimated?Value(totals.cluster):Value()},
         {"supply_ratio",estimated&&totals.running?Value(1.-double(totals.compute)/double(totals.running)):Value()},
         {"compute_scale_basis","heuristic_not_measured"},

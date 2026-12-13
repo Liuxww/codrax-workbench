@@ -8579,9 +8579,20 @@ Running 内继续优先于中断和高负载。Sleep 依赖保持既有 ratio �
 
 限频存在与限频收益分开：域上限低于域参考且覆盖 Running 即有活动限制；实际频率
 在上限 ±2% 内才归因限频收益。未达绑定条件只展示限制观察、收益 unavailable。
-同一连续 Running 片段内后续实际升频且响应等待 >=1ms，才归因升频前可达有效上限的
-提频慢损失；跨 Sleep、升频后区间及全程低频无后续升频不归入提频慢。收益补充门槛
-默认 1ms。按同一段 Running 互斥分类，来源收益之和不超过总频率收益；与 cpu_supply
+提频慢按同一线程、同 CPU、同一取证范围内首次见到更高频点前的实际 Running 判断。
+允许相邻两段 Running 由不超过 150 µs 的连续 Runnable（共享状态 R/R+）连接。
+期间须保持频点和上限证据连续，间隙中或恢复瞬间更新频点或上限时重新开始。
+切出时长不计入响应或收益。Sleep、D、迁核、无覆盖和范围缺口均中断判断。
+达到 1 ms 实际 Running 才计提频慢。当前三平台均无绑定到目标线程的请求频率字段，
+使用见到升频的那段 Running 在同一上限下随后实际达到的峰值，并受有效上限约束。
+不将通用性能请求解释为目标频率。ramp_intervals 保存 rise_time_ns、response_running_ns、
+runnable_gap_ns、target_frequency 和 target_basis=observed_running_peak。此估算不能证明调频器收到请求的时刻。
+
+末尾连续未升频、低于有效上限且未贴顶的 Running 达 1 ms 时，标记 intervals 中的
+sustained_low，并记录 sustained_low_running_ns 和 sustained_low_saved_ns。后者只解释
+未归因的一部分，不独立计为根因。整帧完整计量按参与线程汇总，partial 时两项为 null。
+鸿蒙、卓易通和安卓只使用各自线程可见的调度与频率证据，卓易通宿主和客体不跨侧推定。
+收益补充门槛默认 1ms。按同一段 Running 互斥分类，来源收益之和不超过总频率收益；与 cpu_supply
 总影响不可相加。依赖/并行线程的汇总继续由既有责任贡献和区间归并处理。
 
 这是用户明确要求的业务修正，可能将原高负载首因修正为已验证的供给不足；不改变其他
@@ -9669,6 +9680,13 @@ candidate_audit（含未准入原因）及 supply。主线程原始显示统计�
 
 supply.schema=frame-work-supply/1；总供给损失、频率损失、限频、提频慢与核簇损失
 来自同一批参与线程计量，并验证限频+提频慢不超过频率损失、频率损失不超过总量。
+整帧 C++ 投影沿用调频域计量的 `unexplained_saved_ns`，表示频率损失中尚不能
+归因于限频或提频慢的部分。完整计量满足
+`frequency_total_saved_ns = limit_saved_ns + ramp_saved_ns + unexplained_saved_ns`。
+部分计量该字段为 null。未归因量不构成新的根因，不含核簇供给损失。
+鸿蒙、卓易通和安卓按各自帧参与线程与可见调频证据使用同一等式，宿主和客体不互补证据。
+帧卡省略为零的频率来源，两项均为零且有频率损失时说明全部未归因。
+旧记录未保存余量时只列已有归因，报告按需增加毫秒显示精度以保持分项与总量一致。
 供给不足按整帧门槛只准入一次；限频、提频慢保留为其来源明细，不再独立以1ms发布。
 已知分量与无法确认的总量分别保存。累计量的 impact_basis=cumulative_cpu_work，
 不同线程并行工作允许累计，但 counterfactual_estimate_ns、wall_clock_benefit_ns
