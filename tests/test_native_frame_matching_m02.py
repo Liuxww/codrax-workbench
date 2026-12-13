@@ -264,6 +264,12 @@ def test_anchor_cap_keeps_real_refs_and_explicit_omission_count(tmp_path):
     assert len(anchors['rows']) == 8 and anchors['omitted'] == 12 and anchors['truncated'] is True
     assert len({row['name'] for row in anchors['rows']}) == 8
     assert all(row['source_id'] == 'target' and row['thread_id'] == 100 for row in anchors['rows'])
+    # The retained proof follows marker order even when the scoring weights tie.
+    for side in ('target', 'baseline'):
+        proof = document['rows'][0]['anchor_evidence'][side]
+        assert [(row['start_ns'], row['end_ns'], row['relation']) for row in proof['rows']] == [
+            (1_000_000_000 + i * 100_000, 1_000_050_000 + i * 100_000, 'in_frame')
+            for i in range(1, 9)]
 
 
 def test_exact_tie_is_reported_without_rejecting_the_pair(tmp_path):

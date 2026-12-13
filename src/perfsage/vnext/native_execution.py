@@ -504,7 +504,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             slot_limit=lambda job:slot_limits[id(job)],
             minimum_slots=lambda job:minimums[id(job)],deferred_completion=True,
             input_prepare=prepare_input,input_workers=input_workers,discard_input=discard_input,
-            ready_slots=parallel,
+            ready_slots=parallel,share_pending=parallel and direct,
             # Computing ready successors does not reorder tool budget grants.
             # Reserve the missing head's permits, prepare thread and raw bytes.
             ready_bypass=parallel and compute_workers>1,

@@ -84,3 +84,68 @@ def test_head_becoming_ready_during_memory_check_keeps_candidate_grant(widths,ca
         assert sorted(value for _,value in results)==[0,1]
     assert granted==expected and sum(granted.values())==capacity
     assert sorted(released)==sorted(retired)==[0,1]
+
+
+@pytest.mark.parametrize('limit, expected', [(8, 4), (2, 2)])
+def test_last_frame_unit_uses_returned_slots_only_on_new_completion_lease(limit, expected):
+    planned = jobs(4, 4)
+    started = Barrier(4, timeout=5)
+    peers_released = Event()
+    retired = []
+
+    def prepare(job, slots, done):
+        assert slots == 1
+        started.wait()
+        if job['id'] == 3:
+            assert peers_released.wait(5)
+            done()
+            with done.reacquire() as final:
+                assert final == expected
+            with done.reacquire(maximum=1) as projection:
+                assert projection == 1
+        else:
+            done()
+        return job['id']
+
+    def release(result):
+        retired.append(result)
+        if len(retired) == 3:
+            peers_released.set()
+
+    with prepared_batches(planned, 4, prepare, release, lambda: None, ordered=False,
+                          ready_slots=True, share_pending=True, completion_slots=1,
+                          deferred_completion=True, completion_slot_limit=limit) as results:
+        assert sorted(value for _, value in results) == list(range(4))
+    assert retired[-1] == 3
+
+
+def test_two_remaining_frame_units_share_returned_slots_on_completion():
+    started = Barrier(4, timeout=5)
+    released = Event()
+    ready = Barrier(2, timeout=5)
+    held = Barrier(2, timeout=5)
+    retired = []
+
+    def prepare(job, slots, done):
+        assert slots == 1
+        started.wait()
+        done()
+        if job['id'] >= 2:
+            assert released.wait(5)
+            ready.wait()
+            with done.reacquire() as final:
+                assert final == 2
+                held.wait()
+            with done.reacquire(maximum=1) as projection:
+                assert projection == 1
+        return job['id']
+
+    def release(result):
+        retired.append(result)
+        if len(retired) == 2:
+            released.set()
+
+    with prepared_batches(jobs(4, 4), 4, prepare, release, lambda: None, ordered=False,
+                          ready_slots=True, share_pending=True, completion_slots=1,
+                          deferred_completion=True, completion_slot_limit=8) as results:
+        assert sorted(value for _, value in results) == list(range(4))

@@ -70,7 +70,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      completion_slots=None,slot_limit=None,memory_status=lambda:{},ordered=True,
                      minimum_slots=None,deferred_completion=False,ordered_followup=False,ready_slots=False,
                      input_prepare=None,input_workers=8,completion_slot_limit=8,
-                     prepared_weight=None, discard_input=None):
+                     prepared_weight=None, discard_input=None, share_pending=False):
     """Bound compute/completion overlap; retain raw bytes until ordered release.
 
     Phased callers receive an idempotent callback after native computation.
@@ -362,7 +362,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                 lease['held']-=returned;reserved-=returned
                                 guard.notify_all()
                         @contextmanager
-                        def completion_compute(lease=lease,maximum=min(slots,completion_slot_limit)):
+                        def completion_compute(lease=lease,maximum=None,initial=slots,
+                                               limit=min(limits[id(job)],completion_slot_limit,max(1,len(job['batch']['sources'])))):
                             nonlocal reserved,waiting_completions,peak_slots
                             granted=0;waiting=True
                             with guard:
@@ -377,7 +378,15 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                             raise RuntimeError('completion compute admission stopped')
                                         room=capacity-reserved
                                         if room:
-                                            granted=min(maximum,8,room)
+                                            # Once all inputs have been admitted, share returned
+                                            # slots on new leases without widening running calls.
+                                            ceiling=initial if maximum is None else maximum
+                                            if maximum is None and share_pending and cursor==len(jobs):
+                                                # consume() can retire a result before the producer
+                                                # removes its completed future from active.
+                                                live=sum(not peer.done() for peer in active)
+                                                ceiling=min(limit,max(initial,capacity//live))
+                                            granted=min(ceiling,completion_slot_limit,8,room)
                                             lease['held']+=granted;reserved+=granted
                                             peak_slots=max(peak_slots,reserved)
                                             waiting_completions-=1;waiting=False
