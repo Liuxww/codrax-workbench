@@ -56,10 +56,22 @@ def test_unavailable_count_projection_keeps_report_and_diagnostic(monkeypatch,ca
     assert 'native_count_projection=unavailable' in caplog.text and 'expected=100' in caplog.text
 
 
+def guard_saved_frame_projection(monkeypatch):
+    """Allow the existing index over saved causes, never Trace analysis or reduction."""
+    from perfsage import native_unit
+    execute=native_unit.execute
+    def index_only(request,**kwargs):
+        assert request['schema']=='native-frame-problem-index-request/1'
+        return execute(request,**kwargs)
+    def forbidden(*args,**kwargs):raise AssertionError('publication must not reanalyse Trace')
+    monkeypatch.setattr(native_unit,'execute',index_only)
+    monkeypatch.setattr(native_unit,'execute_owned',forbidden)
+    monkeypatch.setattr(native_unit,'reduce_streamed',forbidden)
+
+
 def test_hundred_saved_cards_compose_and_render_without_analysis(tmp_path,monkeypatch):
     from contextlib import nullcontext
     import json
-    from perfsage import native_unit
     from perfsage.vnext import completed_frames
     from perfsage.vnext.frame_card_records import SCHEMA
     from perfsage.vnext.frame_card_report import compose,render_chunks
@@ -75,6 +87,10 @@ def test_hundred_saved_cards_compose_and_render_without_analysis(tmp_path,monkey
         by_id[page['frame_key']].update(frame_card=page,frame_result_complete=True)
     sources=[dict(source_id='s',side='target',sha256='frozen',status='observed')]
     baseline_page=deepcopy(frames[0]);baseline_page['frame_key']='baseline-unpaired'
+    frames[0].update(baseline_match=dict(matched=True),conclusion_mode='difference',
+                     difference_results=[dict(root_cause='双帧负载增量',rank=1)])
+    frames[1].update(baseline_match=dict(matched=True),conclusion_mode='target',
+                     difference_investigation=dict(attribution=dict(primary=dict(label='整窗执行增加'))))
     baseline_page['target']['analysis_results']=[dict(root_cause='基线独有结论',root_cause_id='unknown',status='insufficient')]
     baseline=dict(by_id['0'],observation_id='baseline-unpaired',source_id='baseline',side='baseline',
         count=7,frame_card=baseline_page)
@@ -89,9 +105,7 @@ def test_hundred_saved_cards_compose_and_render_without_analysis(tmp_path,monkey
         receipt=dict(source_identities=sources))
     before=deepcopy(outcome)
     ref=completed_frames.save(tmp_path,request,outcome,nullcontext,lambda:False)
-    def forbidden(*a,**kw):raise AssertionError('report statistics must not analyse')
-    monkeypatch.setattr(native_unit,'execute',forbidden)
-    monkeypatch.setattr(native_unit,'reduce_streamed',forbidden)
+    guard_saved_frame_projection(monkeypatch)
     report=compose(manifest,[ref],'fp',{},cancelled=lambda:False)
     try:
         overview=report['overview']
@@ -108,6 +122,9 @@ def test_hundred_saved_cards_compose_and_render_without_analysis(tmp_path,monkey
         assert roots['基线独有结论']['baseline_count']==7
         assert roots['基线独有结论']['affected_frames']==0
         assert roots['可见的具体结论']['baseline_count']==0
+        assert roots['可见的具体结论']['affected_frames']==94
+        assert not {'双帧负载增量','整窗执行增加'} & roots.keys()
+        assert {'双帧负载增量','整窗执行增加'} <= {r['root_cause'] for r in rendered['overview']['core_issues']}
         assert roots['原因待确认']['baseline_count']==0
         assert rendered['overview']['problem_aggregation_basis']=='displayed_first_conclusion'
         assert next(row for row in rendered['overview']['core_issues'] if row['root_cause']=='原因待确认')['affected_frames']==6

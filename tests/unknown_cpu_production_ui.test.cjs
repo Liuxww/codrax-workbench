@@ -26,9 +26,12 @@ if(process.argv.includes('--diagnostic')){
   console.log(JSON.stringify(checks));process.exit(Object.values(checks).every(Boolean)?0:1);
 }
 assert(context.targetFrameAnalysis(frame.target,'目标帧根因',[]).includes(title));
-assert.equal(context.getFrameFirstConclusion(frame),title);
-assert(context.getFrameSearchText(frame).includes(title.toLowerCase()),'visible category must be searchable');
-assert.equal(context.frameCauseUnresolved(frame),false,'classified frames must not be sorted as generic unresolved');
+const attribution=frame.baseline_match?.matched&&frame.difference_investigation?.attribution;
+const activeTitle=attribution&&!attribution.matched_rank?attribution.primary.label:title;
+assert.equal(context.getFrameFirstConclusion(frame),activeTitle);
+assert(context.getFrameSearchText(frame).includes(activeTitle.toLowerCase()),'visible category must be searchable');
+assert.equal(context.frameCauseUnresolved(frame),Boolean(attribution&&!attribution.matched_rank));
+assert(data.overview.root_cause_distribution.some(row=>row.root_cause===title&&row.affected_frames>0));
 if(frame.baseline?.frame_local_observation?.root_cause===title){
   const baseline=context.pairedFrameAnalysis(frame).split('aria-label="基线帧分析"')[1];
   assert(baseline.includes(title),'paired baseline must render its native frame-local category');
@@ -36,7 +39,7 @@ if(frame.baseline?.frame_local_observation?.root_cause===title){
 }
 const unresolved={target:{analysis_results:[{root_cause:'原因待确认'}]}};
 assert.equal(context.frameCauseUnresolved(unresolved),true);
-const difference={...frame,baseline_match:{matched:true},conclusion_mode:'difference',
+const difference={...frame,baseline_match:{matched:true},conclusion_mode:'difference',difference_investigation:{},
   difference_results:[{root_cause:'CPU调度延迟',status:'supported',causal_claim:true}]};
 assert.equal(context.getFrameFirstConclusion(difference),'CPU调度延迟');
 assert.equal(context.frameCauseUnresolved(difference),false);

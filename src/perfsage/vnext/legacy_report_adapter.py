@@ -1589,14 +1589,17 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         displayed_first=True
         core,distribution=aggregate(frames,by_id,target_total,displayed_first=displayed_first,
                                     complete_counts=align_issue_list)
-        baseline_frames=(row.get('frame_card') or dict(frame_key=row['observation_id'],target=dict(analysis_results=
-            _saved_frame_conclusions(row,row.get('native_frame_explanations') or [])))
+        from .frame_local_projection import frame_local_observation
+        baseline_frames=(row.get('frame_card') or dict(frame_key=row['observation_id'],target=dict(
+            frame_local_observation=frame_local_observation(row),
+            analysis_results=_saved_frame_conclusions(row,row.get('native_frame_explanations') or [])))
             for row in by_id.values() if row.get('side')=='baseline' and row.get('metric_kind')=='jank')
         distribution=with_baseline_counts(distribution,by_id,baseline_frames)
         report['overview']['primary_core_issues']=report['overview']['core_issues']
         report['overview']['primary_root_cause_distribution']=report['overview']['root_cause_distribution']
         report['overview']['core_issues']=core
         report['overview']['root_cause_distribution']=distribution
+        if profile['has_baseline']:report['overview']['root_cause_distribution_basis']='single_frame_first_conclusion'
         report['overview']['problem_aggregation_basis']='displayed_first_conclusion' if displayed_first else 'frame_primary_conclusion'
         report['overview']['problem_aggregation_version']='supported-mechanism-overview/1'
         if align_issue_list:

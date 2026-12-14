@@ -127,9 +127,7 @@ def displayed_problem(target):
         source=cause.get('source','deterministic_primary'),source_rank=cause.get('rank'))
 
 
-def displayed_frame_problem(frame):
-    """Use the first conclusion in the frame renderer's active analysis panel."""
-    target=frame.get('target') or {}
+def _difference_problem(frame):
     if (frame.get('baseline_match') or {}).get('matched'):
         from .report_conclusions import admitted_differences
         causes=admitted_differences(frame)
@@ -139,6 +137,11 @@ def displayed_frame_problem(frame):
         if attr:
             label=(attr.get('primary') or {}).get('label','差异原因待确认')
             return displayed_problem(dict(analysis_results=[dict(root_cause=label,root_cause_id='unknown')]))
+
+
+def single_frame_problem(frame):
+    """A baseline inventory card also stores its own analysis under target."""
+    target=frame.get('target') or {}
     local=target.get('frame_local_observation') or {}
     if local.get('domain')=='frame_local_absolute':
         return displayed_problem(dict(analysis_results=[local]))
@@ -150,8 +153,45 @@ def displayed_frame_problem(frame):
     return None
 
 
+def displayed_frame_problem(frame):
+    """Issue lists and drill-down follow the active panel, including differences."""
+    return _difference_problem(frame) or single_frame_problem(frame)
+
+
+def _root_counts(entries,labels):
+    """Project one side's weighted observations, extending the shared title order."""
+    from ..analysis.decision_kernel import project_counts
+    groups={cause_cluster_key(label):index for index,label in enumerate(labels)}
+    observations={};rows=[]
+    for identity,label,weight in entries:
+        key=cause_cluster_key(label)
+        if key not in groups:
+            groups[key]=len(labels)
+            labels.append(label)
+        rows.append((groups[key],observations.setdefault(identity,len(observations)),weight,0,0))
+    if not labels:return []
+    values=project_counts(rows,len(labels),1)
+    if values is None:
+        LOG.warning('stage=report_counts single_frame_root_projection=unavailable')
+        return [None]*len(labels)
+    return [int(values[i*3]) for i in range(len(labels))]
+
+
+def single_frame_distribution(entries,target_total):
+    labels=[]
+    counts=_root_counts(entries,labels)
+    result=[]
+    for label,count in zip(labels,counts):
+        if count:
+            result.append(dict(root_cause=label,affected_frames=count,
+                total_frame_ratio=round(count/max(1,target_total)*100,1),
+                aggregation_basis='single_frame_first_conclusion'))
+    return sorted(result,key=lambda row:-row['affected_frames'])
+
+
 def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=False):
     buckets={};observations={};measurements=[];count_rows=[]
+    single_heads=[];has_difference=False
     iterator=frames.iter_summaries() if hasattr(frames,'iter_summaries') else iter(frames)
     for frame in iterator:
         finding=by_id.get(frame['frame_key'])
@@ -161,7 +201,16 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=
         # Only the frame's leading problem is a batch problem. Secondary
         # mechanisms stay in the frame record and the root-cause page.
         target=frame.get('target') or {}
-        cause=displayed_frame_problem(frame) if displayed_first else primary_problem(target.get('problem_causes') or [])
+        if displayed_first:
+            single=single_frame_problem(frame)
+            difference=_difference_problem(frame)
+            cause=difference or single
+            if difference:has_difference=True
+            if single or difference or complete_counts:
+                single_heads.append((finding['observation_id'],single['label'] if single else '原因待确认',
+                                     finding.get('count',1) if complete_counts else 1))
+        else:
+            cause=primary_problem(target.get('problem_causes') or [])
         if cause is None:
             if not complete_counts:continue
             cause=dict(key=cause_cluster_key('原因待确认') if displayed_first else 'unresolved',label='原因待确认',mechanism='unknown',impact_ns=None,
@@ -230,40 +279,32 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=
             main_test_scene_name=location['test_scene_name'],main_atom_scene_operation=location['atom_scene_operation'],
             main_atom_operations=locations,aggregation_basis=basis))
         dominant_count=count if complete_counts else int(dominant_values[int(position),1])
-        if dominant_count:distribution.append(dict(root_cause=bucket['label'],affected_frames=dominant_count,
+        if dominant_count and not has_difference:distribution.append(dict(root_cause=bucket['label'],affected_frames=dominant_count,
             total_frame_ratio=round(dominant_count/max(1,target_total)*100,1),aggregation_basis=basis if displayed_first or complete_counts else 'largest_measured_mechanism'))
     if complete_counts:
         actual=sum(row['affected_frames'] for row in core)
         if actual!=target_total:LOG.warning('stage=report_counts expected=%s actual=%s delta=%s',target_total,actual,actual-target_total)
+    if has_difference:distribution=single_frame_distribution(single_heads,target_total)
     return core,distribution
 
 
 def with_baseline_counts(distribution,by_id,baseline_frames=None):
-    """Project both versions' visible root identities, including baseline-only."""
-    from ..analysis.decision_kernel import project_counts
+    """Count baseline janks by their own single-frame titles, including unpaired frames."""
     distribution=list(distribution)
-    groups={cause_cluster_key(row['root_cause']):index for index,row in enumerate(distribution)}
+    labels=[row['root_cause'] for row in distribution]
     if baseline_frames is None:
         baseline_frames=(row['frame_card'] for row in by_id.values()
                          if row.get('side')=='baseline' and row.get('frame_card'))
-    observations={};rows=[]
+    entries=[]
     for frame in baseline_frames:
         finding=by_id.get(frame['frame_key']) or {}
         if finding.get('side')!='baseline' or finding.get('metric_kind')!='jank':continue
         if finding.get('count',1)==0:continue
-        cause=displayed_frame_problem(frame)
+        cause=single_frame_problem(frame)
         label=cause['label'] if cause else '原因待确认'
-        key=cause_cluster_key(label)
-        if key not in groups:
-            groups[key]=len(distribution)
-            distribution.append(dict(root_cause=label,affected_frames=0,total_frame_ratio=0,
-                aggregation_basis='displayed_first_conclusion'))
-        identity=finding['observation_id']
-        observation=observations.setdefault(identity,len(observations))
-        rows.append((groups[key],observation,finding.get('count',1),0,0))
-    if not groups:return distribution
-    values=project_counts(rows,len(distribution),1)
-    if values is None:
-        LOG.warning('stage=report_counts baseline_root_projection=unavailable')
-    return [dict(row,baseline_count=int(values[index*3]) if values is not None else None)
-            for index,row in enumerate(distribution)]
+        entries.append((finding['observation_id'],label,finding.get('count',1)))
+    counts=_root_counts(entries,labels)
+    distribution.extend(dict(root_cause=label,affected_frames=0,total_frame_ratio=0,
+                             aggregation_basis='single_frame_first_conclusion')
+                        for label in labels[len(distribution):])
+    return [dict(row,baseline_count=count) for row,count in zip(distribution,counts)]

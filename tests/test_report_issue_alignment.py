@@ -43,7 +43,7 @@ def test_missing_evidence_does_not_borrow_another_cause():
 def test_completed_card_composition_uses_selected_problem_and_renders(tmp_path,monkeypatch,caplog,total):
     from contextlib import nullcontext
     from test_problem_overview import finding,frame
-    from perfsage import native_unit
+    from test_report_count_conservation import guard_saved_frame_projection
     from perfsage.vnext import completed_frames
     from perfsage.vnext.frame_card_records import SCHEMA
     from perfsage.vnext.frame_card_report import compose,render_chunks
@@ -62,9 +62,7 @@ def test_completed_card_composition_uses_selected_problem_and_renders(tmp_path,m
     result['analysis']['frame_count_summary']=[dict(side='target',source_id='trace',application='app',count=total)]
     before=deepcopy(result)
     ref=completed_frames.save(tmp_path,request,result,nullcontext,lambda:False)
-    def forbidden(*a,**kw):raise AssertionError('publication must not analyse')
-    monkeypatch.setattr(native_unit,'execute',forbidden)
-    monkeypatch.setattr(native_unit,'reduce_streamed',forbidden)
+    guard_saved_frame_projection(monkeypatch)
     report=compose(manifest,[ref],'fp',{},cancelled=lambda:False)
     try:
         assert_aligned(report['overview'])

@@ -3,7 +3,7 @@ from perfsage.vnext.problem_overview import aggregate
 from perfsage.vnext.external_report import _frame_summary
 
 
-def test_visible_difference_head_overrides_target_and_stale_summary():
+def test_visible_difference_head_only_overrides_issue_not_single_frame_distribution():
     frame=dict(frame_key='one',baseline_match=dict(matched=True),conclusion_mode='difference',
         difference_results=[dict(root_cause='差异原因待确认',root_cause_id='unknown')],
         target=dict(analysis_results=[dict(root_cause='目标执行负载',root_cause_id='function_load')],
@@ -13,7 +13,7 @@ def test_visible_difference_head_overrides_target_and_stale_summary():
     for page in (frame,_frame_summary(frame)):
         core,distribution=aggregate([page],{'one':finding},3,displayed_first=True,complete_counts=True)
         assert [(row['root_cause'],row['affected_frames']) for row in core]==[('差异原因待确认',3)]
-        assert distribution[0]['root_cause']=='差异原因待确认'
+        assert [(row['root_cause'],row['affected_frames']) for row in distribution]==[('目标执行负载',3)]
 
 
 def test_unsupported_visible_head_is_not_reclassified_as_unresolved():
@@ -68,6 +68,26 @@ def test_sparse_running_observation_does_not_replace_visible_comparison_differen
         target=dict(frame_local_observation=dict(domain='frame_local_absolute',
             root_cause='未知CPU执行耗时(函数覆盖不足)',root_cause_id='unknown_cpu_execution')))
     for row in (frame,_frame_summary(frame)):
-        _,distribution=aggregate([row],{'one':dict(observation_id='one',count=1)},1,
+        core,distribution=aggregate([row],{'one':dict(observation_id='one',count=1)},1,
             displayed_first=True,complete_counts=True)
-        assert distribution[0]['root_cause']=='CPU调度延迟'
+        assert core[0]['root_cause']=='CPU调度延迟'
+        assert distribution[0]['root_cause']=='未知CPU执行耗时(函数覆盖不足)'
+
+
+def test_distribution_uses_each_sides_own_first_cause_even_when_difference_groups_merge():
+    from perfsage.vnext.problem_overview import with_baseline_counts
+    pages=[];findings={}
+    for key,side,label,weight in [('a','target','负载',2),('b','target','调度',3),
+            ('c','target',None,1),('d','baseline','调度',4),('e','baseline','阻塞',2)]:
+        card=dict(frame_key=key,baseline_match=dict(matched=True),conclusion_mode='difference',
+            difference_results=[dict(root_cause='双帧差异',rank=1)],
+            target=dict(analysis_results=[dict(root_cause=label),dict(root_cause='第二条')] if label else []))
+        if key=='c':
+            card['difference_investigation']=dict(attribution=dict(primary=dict(label='差异待确认')))
+        findings[key]=dict(observation_id=key,count=weight,side=side,metric_kind='jank',frame_card=card)
+        if side=='target':pages.append(card)
+    core,distribution=aggregate(pages+[pages[0]],findings,6,displayed_first=True,complete_counts=True)
+    assert {r['root_cause']:r['affected_frames'] for r in core}=={'双帧差异':5,'差异待确认':1}
+    roots=with_baseline_counts(distribution,findings)
+    assert [(r['root_cause'],r['affected_frames'],r['baseline_count'],r['total_frame_ratio']) for r in roots]==[
+        ('调度',3,4,50.0),('负载',2,0,33.3),('原因待确认',1,0,16.7),('阻塞',0,2,0)]

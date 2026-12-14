@@ -10,6 +10,7 @@ const context=Object.fromEntries(['fra','frc','fro','frr','frm','frb','frs','frs
 let buttons=[];
 Object.assign(context,{items:report.frame.items,REPORT_DATA:report,framePage:1,FRAME_PAGE_SIZE:20,
   frMechanism:null,frCodrax:null,focusedReportFrame:null,
+  frDurationMin:null,frDurationMax:null,frDurationMetric:null,frDurationError:null,
     switchFrameSide:side=>{
       assert.equal(side,'target');
       for(const field of ['fra','frc','fro','frr','frm','frb','frs'])context[field].value='';
@@ -26,9 +27,15 @@ for(const name of ['getFrameFirstConclusion','getFrameRootCauses','causeClusterK
   vm.runInContext(source.match(new RegExp('  function '+name+'\\([^]*?\\n  \\}'))[0],context);
 }
 vm.runInContext(source.match(/  \[fra,frc,fro,frr\][^\n]*/)[0],context);
-for(const section of ['core_issues','issue_list','root_cause_distribution']){
+for(const root of report.overview.root_cause_distribution){
+  for(const [field,items] of [['affected_frames',report.frame.items],['baseline_count',report.frame.baseline_items]]){
+    const matches=(items||[]).filter(({target})=>context.causeClusterKey(
+      context.getFrameFirstConclusion({target}))===context.causeClusterKey(root.root_cause));
+    assert.equal(matches.reduce((n,row)=>n+(row.frame_count??1),0),root[field],root.root_cause);
+  }
+}
+for(const section of ['core_issues','issue_list']){
   for(const issue of report.overview[section]){
-    if(section==='root_cause_distribution'&&issue.affected_frames===0)continue;
     context.cascadeFrame();
     assert(context.frr.options.some(o=>o.value===issue.root_cause));
     context.frr.value=issue.root_cause;
@@ -39,4 +46,4 @@ for(const section of ['core_issues','issue_list','root_cause_distribution']){
     assert.equal(Number(context.frcount.textContent),issue.affected_frames,`${section}: drill-down ${issue.root_cause}`);
   }
 }
-console.log('Every rendered overview count matches the real manual filter and drill-down');
+console.log('Single-frame chart counts, issue filters and drill-down passed');

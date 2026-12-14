@@ -317,6 +317,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 data['overview'].update(problem_aggregation_basis='displayed_first_conclusion' if
                     profile['overview_conclusion_basis']=='displayed_first_conclusion' else 'frame_primary_conclusion',
                     problem_aggregation_version='supported-mechanism-overview/1')
+                if has_baseline:data['overview']['root_cause_distribution_basis']='single_frame_first_conclusion'
                 if manifest['config'].get('workbench_agent_policy') or manifest['config'].get('analysis_intent_id'):
                     data['overview']['version_problem_groups']=version_problem_groups(problem_index,by_id)
                 from .page_distribution import page_distribution
@@ -417,6 +418,11 @@ class FrameReportScan:
                         self.candidates.setdefault(key,{}).setdefault(candidate['detail_key'],candidate)
         self.candidate_positions={}
         self.include_baseline=result.get('baseline_frame_cards_available')
+        # Old comparison reports grouped targets by the active difference panel.
+        # Retain only titles and weights during the existing publication scan.
+        self.legacy_heads=[] if (result.get('report_layout') or {}).get('has_baseline') and not overview.get(
+            'root_cause_distribution_basis') else None
+        self.legacy_difference=False
         records=result.get('findings')
         self.case_summaries=records.baseline_summaries if isinstance(records,CardRecords) else {}
 
@@ -440,6 +446,14 @@ class FrameReportScan:
         # jank. Only the detected inventory belongs in the baseline list.
         if card is None or (side!='target' and not _baseline_jank(row)):return
         self.positions[side].append(index)
+        if side=='target' and self.legacy_heads is not None:
+            from .problem_overview import single_frame_problem
+            from .report_conclusions import project_saved_conclusions
+            single=single_frame_problem(project_saved_conclusions(card))
+            self.legacy_heads.append((row['observation_id'],single['label'] if single else '原因待确认',row.get('count',1)))
+            if (card.get('baseline_match') or {}).get('matched') and (
+                    card.get('difference_results') or (card.get('difference_investigation') or {}).get('attribution')):
+                self.legacy_difference=True
         if side=='baseline' and self.include_baseline:
             identity=row['observation_id']
             summary=self.case_summaries.get(identity) if card else None
@@ -467,7 +481,7 @@ class FrameReportScan:
         """Retain no investigation answers or decoded cause graphs between revisions."""
         if self.platforms:
             return {key:scoped.publication_index() for key,scoped in self.platforms.items()}
-        return self.positions,self.baseline_summaries,self.baseline_members,self.frame_offsets
+        return self.positions,self.baseline_summaries,self.baseline_members,self.frame_offsets,self.legacy_heads,self.legacy_difference
 
     def refresh(self,previous,reader,check):
         """Reuse static positions only. New comparisons and operation links belong to this revision."""
@@ -475,7 +489,7 @@ class FrameReportScan:
             for key,scoped in self.platforms.items():
                 scoped.refresh(previous[key],reader,check)
             return
-        self.positions,self.baseline_summaries,self.baseline_members,self.frame_offsets=previous
+        self.positions,self.baseline_summaries,self.baseline_members,self.frame_offsets,self.legacy_heads,self.legacy_difference=previous
         for key,sid in self.baseline_members:
             self.baseline_links.add(key,sid)
         # End time is the common lookup key. _review still verifies the exact
@@ -562,6 +576,11 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
     frames=SavedFrameCards(reader,projection,positions=positions['target'],baseline_links=frame_scan.baseline_links)
     data=dict(report_layout=meta['report_layout'],overview=meta['overview'],
         frame=dict(overview=meta['frame_page_overview'],items=[]))
+    if frame_scan.legacy_difference:
+        from .problem_overview import single_frame_distribution
+        total=data['overview']['version_comparison']['target_frame_count']
+        data['overview']=dict(data['overview'],root_cause_distribution_basis='single_frame_first_conclusion',
+                              root_cause_distribution=single_frame_distribution(frame_scan.legacy_heads,total))
     if data['report_layout'].get('has_baseline') and meta.get('baseline_frame_cards_available'):
         from .problem_overview import with_baseline_counts
         data['overview']=dict(data['overview'],root_cause_distribution=with_baseline_counts(

@@ -110,17 +110,19 @@ def test_single_and_paired_production_publication_and_resume(tmp_path, monkeypat
         else:
             assert data['overview']['version_comparison']['baseline_frame_count'] == 0
         assert sum(r['affected_frames'] for r in roots.values()) == 1
-        assert data['overview']['core_issues'][0]['root_cause'] == TITLE
+        issue = data['overview']['core_issues'][0]['root_cause']
+        if comparison == 'baseline_normal':
+            assert issue == card['difference_investigation']['attribution']['primary']['label']
+            assert issue != TITLE and issue not in roots
+        else:
+            assert issue == TITLE
         ui = subprocess.run(['node', str(Path(__file__).with_name('unknown_cpu_production_ui.test.cjs')),
                              str(ctx.run / 'analysis.html')], capture_output=True, text=True)
         assert ui.returncode == 0, ui.stdout + ui.stderr
     finally:
         result['findings'].close()
-    def no_native(*a, **kw):
-        raise AssertionError('resume must publish the saved final card without native reanalysis')
-    from perfsage import native_unit
-    monkeypatch.setattr(native_unit, 'execute', no_native)
-    monkeypatch.setattr(native_unit, 'execute_owned', no_native)
+    from test_report_count_conservation import guard_saved_frame_projection
+    guard_saved_frame_projection(monkeypatch)
     resumed, replay = publish_html(ctx, resume=True)
     try:
         assert any(r.get('cache_hit') for r in resumed['stage_metrics'])

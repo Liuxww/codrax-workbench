@@ -152,6 +152,33 @@ def test_reopening_saved_report_repairs_incomplete_baseline_root_distribution(tm
     assert source['overview']['root_cause_distribution'][0]['baseline_count']==110
 
 
+@pytest.mark.parametrize('platform',['harmony','guest','aosp'])
+def test_reopening_old_difference_overview_counts_standalone_cards(tmp_path,platform):
+    source=data()
+    source['overview']['root_cause_distribution']=[dict(root_cause='旧差异标题',affected_frames=1,baseline_count=0)]
+    target=card('target')
+    target.update(baseline_match=dict(matched=True),conclusion_mode='difference',
+                  difference_results=[dict(root_cause='旧差异标题',rank=1)])
+    rows=[dict(observation_id=side,side=side,metric_kind='jank',scope=dict(report_platform=platform),
+               count=count,frame_card=page) for side,count,page in (
+                   ('target',1,target),('baseline',3,card('baseline')))]
+    value=dict(frame_card_schema=SCHEMA,report_layout=source['report_layout'],overview=source['overview'],
+        frame_page_overview=source['frame']['overview'],baseline_frame_cards_available=True,findings=rows)
+    if platform in ('harmony','guest'):
+        value['platform_reports']={platform:dict(overview=value['overview'],frame_page_overview=value['frame_page_overview'])}
+    path=tmp_path/'analysis.json';write_result(path,value)
+    html=''.join(render_chunks(path))
+    if platform in ('harmony','guest'):
+        assert f'data-platform-report="{platform}"' in html
+        shown=json.loads(re.search(r'<script type="application/json" data-platform-payload>(.*?)</script>',html,re.S)[1])
+    else:
+        shown=payload(html)
+    assert '各按单帧分析的首条结论统计' in html
+    assert [(r['root_cause'],r['affected_frames'],r['baseline_count'])
+            for r in shown['overview']['root_cause_distribution']]==[('cause target',1,0),('cause baseline',0,3)]
+    assert shown['frame']['items'][0]['difference_results'][0]['root_cause']=='旧差异标题'
+
+
 def test_two_version_evidence_sidecars_do_not_collide(tmp_path):
     value=data()
     for field,identity in [('items','target'),('baseline_items','baseline')]:
