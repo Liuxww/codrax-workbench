@@ -11,6 +11,169 @@ from perfsage.vnext.summary_scan import SummaryFrameScans
 from test_native_parallel_1_sources_scopes import _config
 
 
+def test_summary_light_scan_and_selected_window(tmp_path):
+    from perfsage.vnext.operation_summary_tools import evidence_tools
+
+    trace=tmp_path/'markers.ftrace'
+    trace.write_text('idle-0 (0) [000] .... 0.999: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=12 next_prio=120\n'+
+        ''.join(f'app-12 (12) [000] .... 1.{stamp:06}: tracing_mark_write: {marker}\n'
+        for stamp,marker in [(0,'B|12|callback'),(1000,'B|12|RV CreateView'),(3000,'E|12'),
+                             (4000,'B|12|RV CreateView'),(6000,'E|12'),(8000,'E|12')])+
+        'app-12 (12) [000] .... 1.009: sched_switch: prev_comm=app prev_pid=12 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n',encoding='utf8')
+    @contextmanager
+    def borrow(ids, check):
+        yield {'s':dict(source_id='s',path=str(trace),format='text_ftrace',platform='android')}
+    frames=[dict(identity='frame',side='baseline',jank=1,source_id='s',thread_id=12,frame_id=17,
+                 start_ns=1_002_000_000,end_ns=1_007_000_000)]
+    frames.append(dict(frames[0],identity='unseen',thread_id=13))
+    row=dict(app_name='app',operation_evidence=dict(comparison_ledger=dict(frames=frames)))
+    inputs=SimpleNamespace(configuration=_config(),borrow=borrow)
+    tools,_=evidence_tools(row,{},[],{},lambda:None,inputs)
+    read={tool.__name__:tool for tool in tools}
+    result=read['scan_frame_functions']('baseline',['RV CreateView','RV OnBindView'])
+    assert result['page_scope']['RV CreateView']==dict(observed_frames=1,confirmed_zero_frames=0,
+        incomplete_frames=1,scanned=2,eligible=2,largest_recorded_wall_frame='frame')
+    hit,absent,unknown,_=result['results']
+    assert hit['evidence']['observed_calls']==2
+    assert hit['evidence']['summed_clipped_wall_ns']==3_000_000
+    assert unknown['status']=='coverage_unknown'
+    zero=absent['evidence']
+    assert zero['complete'] and zero['observed_calls']==zero['summed_clipped_wall_ns']==0
+    assert read['scan_frame_states']('target')['saved_frame_count']==0
+    assert read['inspect_frame_window']('outside','storage_io')['status']=='not_admitted'
+    assert read['inspect_frame_window']('frame','frequency_thermal')['results']==[]
+
+    peer=dict(frames[0],vsync=17,jank=0,measurements=[],fallback_match=False)
+    pair_row=dict(row,operation_evidence=dict(comparison_ledger=dict(frames=[
+        dict(frames[0],side='target',identity='selected',frame_id=18)])))
+    paired,_=evidence_tools(pair_row,{},[],{},lambda:None,inputs,saved_frames={
+        'selected':dict(frames[0],side='target',vsync=18,measurements=[]),'selected/baseline':peer},discovery=True)
+    inspect=next(t for t in paired if t.__name__=='inspect_frame_window')
+    states=next(t for t in paired if t.__name__=='scan_frame_states')
+    page=states('target')
+    assert page['page_frame_count']==len(page['results'])==1
+    control=page['results'][0]['paired_baseline']['evidence']
+    assert control['side']=='baseline' and control['vsync']==17 and control['io_wait_ns']==0
+    result=inspect('selected','storage_io')
+    assert result['paired_baseline']['evidence']['vsync']==17
+    assert result['paired_baseline']['evidence']['durations']['io_wait']=='0.000 ms'
+    peer['fallback_match']=True
+    assert 'paired_baseline' not in states('target')['results'][0]
+    assert 'paired_baseline' not in inspect('selected','storage_io')
+
+    frames.append(dict(frames[0],identity='target',side='target',start_ns=1_003_000_000))
+    saved={'target':dict(side='target',vsync=18,causal_functions=['callback'],measurements=[dict(function='callback')]),
+           'frame':dict(side='baseline',vsync=17,measurements=[])}
+    facts={}
+    tools,inventory=evidence_tools(row,{},[],facts,lambda:None,inputs,saved_frames=saved)
+    assert inventory['unscanned_target_points_without_saved_baseline']==['callback']
+    read={tool.__name__:tool for tool in tools}
+    assert read['read_operation_baseline']('callback')['required_scope_scan']=='callback'
+    page=read['scan_difference_scope'](['callback'])
+    for side in ('target','baseline'):
+        scope=page['sides'][side]['page_scope']['callback']
+        assert scope['observed_frames']==1 and facts[scope['ref']]['side']==side
+    assert page['sides']['baseline']['page_scope']['callback']['incomplete_frames']==1
+    assert read['select_scope_frames'](['unseen'],'missing')['status']=='select_from_scanned_frames'
+    assert read['select_scope_frames'](['frame'],'observed')['status']=='select_from_scanned_frames'
+    assert not page['contrast_candidates']
+    frames.pop(1)  # Complete independent baseline; two targets exhibit the same pattern.
+    frames[-1]['start_ns']=1_000_000_000
+    frames.append(dict(frames[-1],identity='shorter',start_ns=1_001_500_000))
+    assert read['scan_frame_functions']('target',['RV CreateView'])['results']==[]
+    frames.append(dict(frames[-1],identity='normal',jank=0))
+    facts={}
+    tools,_=evidence_tools(row,{},[],facts,lambda:None,inputs,saved_frames=saved)
+    read={tool.__name__:tool for tool in tools}
+    page=read['scan_difference_scope'](['callback'])
+    candidate,=page['contrast_candidates']
+    assert (candidate['observation_id'],candidate['load_excess_ns'])==('target',1_000_000)
+    assert candidate['comparison_receipt']['evidence']['nested_changes']==[
+        dict(function='RV CreateView',target_calls=2,baseline_calls=2,extra_load='1.000 ms')]
+    assert page['sides']['target']['saved_frame_count']==2
+    row['near_normal_frames']=[dict(frames[-1],side='baseline',thread_id=13)]
+    _,inventory=evidence_tools(row,{},[],{},lambda:None,inputs,saved_frames=saved)
+    assert inventory['light_scan']['frames_by_side']=={'baseline':2,'target':2}
+    assert read['select_scope_frames'](['shorter'],'same pattern')['status']=='select_from_scanned_frames'
+    assert read['select_scope_frames']([candidate['ref']],'larger excess')['selected'][0]['observation_id']=='target'
+    from perfsage.vnext.operation_summary import _bind_scan_ranges
+    summary={'items':[]}
+    _bind_scan_ranges(summary,facts)
+    item,=summary['items']
+    assert candidate['comparison_receipt']['reference'] in item['refs']
+    assert '同操作独立基线样本' in item['text'] and '该子调用自身负载多 1.000 ms' in item['text']
+
+
+@pytest.mark.parametrize('platform',['android','guest','harmony'])
+def test_light_load_excludes_sleep_and_nested_work(tmp_path,platform):
+    trace=tmp_path/'nested.ftrace'
+    trace.write_text(
+        'idle-0 (0) [000] .... 1.000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=12 next_prio=120\n'
+        'app-12 (12) [000] .... 1.001: tracing_mark_write: B|12|root\n'
+        'app-12 (12) [000] .... 1.002: tracing_mark_write: B|12|child\n'
+        'app-12 (12) [000] .... 1.003: sched_switch: prev_comm=app prev_pid=12 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n'
+        'waker-13 (13) [001] .... 1.006: sched_waking: comm=app pid=12 prio=120 target_cpu=0\n'
+        'idle-0 (0) [000] .... 1.007: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=12 next_prio=120\n'
+        'app-12 (12) [000] .... 1.008: tracing_mark_write: E|12\n'
+        'app-12 (12) [000] .... 1.009: tracing_mark_write: E|12\n'
+        'app-12 (12) [000] .... 1.010: sched_switch: prev_comm=app prev_pid=12 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n',
+        encoding='utf8')
+    bounds=dict(start_ns=1_000_000_000,end_ns=1_010_000_000)
+    result=native_unit.execute(dict(schema='native-summary-frame-scan-request/1',
+        source=dict(source_id='s',path=str(trace),platform=platform,format='text_ftrace'),
+        configuration=_config(),catalogue_application='app',thread_id=0,**bounds,
+        operation_resource_windows=[dict(id='w',evidence_only=1,**bounds,
+            frames=[dict(observation_id='f',thread_id=12,scan_functions=['root'],**bounds)])]))
+    point=result['windows'][0]['frames'][0]['points']['root']
+    assert point['summed_wall_ns']==8_000_000
+    assert point['exclusive_running_ns']==2_000_000
+    assert point['nested_load']=={'child':dict(calls=1,exclusive_running_ns=2_000_000)}
+
+
+def test_scan_occurrence_refs_are_distinct_from_representative_coverage():
+    from perfsage.vnext.operation_summary import _bind_scan_ranges
+    facts={ref:dict(scope='saved_frame_page',function='inflate',page_offset=0,side=side,
+                    scanned=f'{n} 帧',saved_frame_count=n,observed=f'{hits} 帧',incomplete='0 帧')
+           for ref,side,n,hits in [('T5','target',10,4),('T8','baseline',7,0)]}
+    item=dict(text='代表帧中 inflate 调用耗时增加。',refs=['F3'])
+    summary=dict(items=[item])
+    _bind_scan_ranges(summary,facts)
+    assert item['title']=='目标有 4 帧调用了 inflate，7 个基线样本均无该调用'
+    assert item['refs']==['F3','T5','T8']
+
+
+def test_same_pair_io_is_published_once_without_removing_other_frame_problems():
+    from perfsage.vnext.operation_summary import _publish_io_waits
+    sample=dict(vsync=100,observation_id='target',role='main',thread='main',tid=10,site=None,file=None,
+                direction=None,count=None,wait_ns=None,thread_wait_ns=10_000_000)
+    target=dict(family='storage_io',observation_id='target',thread_id=10,side='target',vsync=100,
+                covered_ns=100,window_ns=100,durations={'io_wait':'10.000 ms'})
+    baseline=dict(target,side='baseline',observation_id='base',vsync=200,durations={'io_wait':'0.000 ms'})
+    facts={'I':dict(saved_io_samples=[sample],category='io_blocking'),'T':target,'B':baseline,
+           'L':dict(category='function_load'),'W':dict(target,thread_id=20),
+           'D':dict(target,detail={'thread_io_wait':'interval'})}
+    summary={'items':[dict(refs=['D']),dict(refs=['L']),dict(refs=['W'])]}
+    _publish_io_waits(summary,facts,[dict(refs=['T','B'],windows=dict(target=target,baseline=baseline))])
+    assert [i['refs'] for i in summary['items']]==[['L'],['W'],['I','T','B','D']]
+    assert '配对基线 200' in summary['items'][-1]['text']
+
+
+def test_independent_load_uses_all_control_windows_and_labels_root_subset():
+    from perfsage.vnext.operation_summary import _bind_scan_ranges
+    facts={'F':dict(saved_exclusive_running=[dict(function='work',difference='+5.000 ms',
+                                                 target=dict(frames=1),baseline=dict(frames=1))])}
+    for side,values in [('target',[7]),('baseline',[2,1])]:
+        n=len(values)
+        facts[side]=dict(scope='saved_frame_page',function='work',side=side,page_offset=0,
+                         saved_frame_count=n,scanned=f'{n} 帧',observed=f'{n} 帧',incomplete='0 帧')
+        for i,v in enumerate(values):
+            facts[side+str(i)]=dict(side=side,function='work',complete=True,exclusive_running_ns=v*1_000_000,observed_calls=1)
+    item=dict(title='work 负载增加',text='work 总量',refs=['F'])
+    _bind_scan_ranges(dict(items=[item]),facts)
+    assert '2 次、3.000 ms' in item['text'] and '+4.000 ms' in item['text']
+    assert '已归因为该问题' in item['text'] and '+5.000 ms' in item['text']
+
+
 def test_long_runnable_direct_switch_and_eligible_cpu_coverage(tmp_path):
     trace = tmp_path / 'runnable.ftrace'
     rows = [
@@ -245,6 +408,44 @@ def test_file_request_separates_completion_wakeup_and_running(tmp_path):
         shared = query(dict(request,source=source),cancelled=lambda:False)
         assert shared['windows'] == original['windows']
         assert len(list(cache.glob('summary-*.psfacts'))) == 1
+
+
+@pytest.mark.parametrize('lost', [False, True])
+def test_main_cpu_zero_requires_continuous_scheduler_evidence(tmp_path, lost):
+    trace = tmp_path / 'sleep.ftrace'
+    trace.write_text(('# CPU: 0 [LOST 4 EVENTS]\n' if lost else '') +
+        'idle-0 (0) [000] .... 1.000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=12 next_prio=120\n'
+        'app-12 (12) [000] .... 1.002: sched_switch: prev_comm=app prev_pid=12 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n'
+        'idle-0 (0) [000] .... 1.006: sched_waking: comm=app pid=12 prio=120 target_cpu=000\n'
+        'idle-0 (0) [000] .... 1.008: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=12 next_prio=120\n',
+        encoding='utf8')
+    windows = [dict(id=i, start_ns=a*1_000_000, end_ns=b*1_000_000)
+               for i, (a, b) in enumerate([(1002,1006),(1000,1006),(999,1006),(1008,1009)])]
+    result = native_unit.execute(dict(schema='native-summary-frame-scan-request/1',
+        source=dict(source_id='s', path=str(trace), format='text_ftrace', platform='aosp'),
+        configuration=_config(), catalogue_application='app', thread_id=0,
+        start_ns=999_000_000, end_ns=1_009_000_000, operation_resource_windows=windows))
+    sleep, mixed, partial, outside = result['windows']
+    cpu = [w['families']['application_cpu'] for w in result['windows']]
+    if lost:
+        assert result['trace_integrity']['status']=='loss_observed'
+        assert all(c['main_scheduler_coverage']=='incomplete' for c in cpu)
+        assert not cpu[0]['metrics']
+        return
+    assert [c['main_scheduler_coverage'] for c in cpu]==['complete','complete','incomplete','incomplete']
+    assert {(m['metric'],m['object'],m['value']) for m in cpu[0]['metrics']}=={
+        ('running_ns','main',0), ('runnable_ns','main',0)}
+    assert all(0<=m['first_source_line']<m['last_source_line'] for m in cpu[0]['metrics'])
+    assert not cpu[3]['metrics']
+    pairs = [dict(execution_id='r', index=i, windows={}, compatible_layer=1,
+                  target=w, baseline=sleep) for i,w in enumerate((mixed, partial))]
+    verified, gap = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+        operation_resource_pairs=pairs))['stages']
+    assert {m['metric']:m['delta'] for m in verified['families']['application_cpu']['shared_metrics']}=={
+        'running_ns':2_000_000, 'runnable_ns':0}
+    assert not gap['families']['application_cpu']['shared_metrics']
+    html=operation_resources.render(dict(stages=[gap]))
+    assert '主线程调度记录不完整' in html and '主线程 CPU 运行时间为' not in html
 
 
 @pytest.mark.parametrize('platform,layer', [('aosp', 'native'), ('harmony', 'native'),

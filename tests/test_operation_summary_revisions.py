@@ -1,11 +1,94 @@
 import pytest
 
 from perfsage.vnext import summary_agent
-from perfsage.vnext.operation_summary import _investigation_facts, _validate, compose_operation_summary, compose_version_findings
+from perfsage.vnext.operation_summary import (
+    _investigation_facts, _publish_planned_answer, _validate, compose_operation_summary, compose_version_findings,
+)
 from perfsage.vnext.summary_investigation_json import root_proves_frame_cause
 
 
 SETTINGS = dict(endpoints=[dict(id='test', url='https://offline.invalid', model='fixture')])
+
+
+def test_autonomous_json_repair_keeps_one_session(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    pytest.importorskip('deepagents')
+    from langchain_core.messages import AIMessage, ToolMessage
+    from perfsage.vnext import operation_deep_agent
+
+    sessions = []
+    receipt = ToolMessage(content='saved result', tool_call_id='one')
+
+    def build(*args, **kwargs):
+        sessions.append(kwargs['autonomous'])
+        calls = []
+
+        async def invoke(state):
+            history = state['messages']
+            if calls:
+                assert receipt in history
+            calls.append(history)
+            if len(calls) == 4:
+                assert 'unknown citation' in history[-1].content
+            reply = AIMessage(content='{' if len(calls) < 3 else '{"ok":false}' if len(calls)==3 else '{"ok":true}')
+            return dict(messages=[*history, receipt, reply])
+        return SimpleNamespace(ainvoke=invoke)
+
+    monkeypatch.setattr(operation_deep_agent, 'build_operation_agent', build)
+    settings = dict(operation_harness='deepagents_full', endpoints=[dict(
+        model='fixture', url='https://offline.invalid/chat/completions', api_key='fixture')])
+    def validate(answer):
+        if not answer['ok']:
+            raise ValueError('unknown citation')
+        return answer
+    result = asyncio.run(summary_agent.request_report_json(settings, 'prompt', {}, lambda: None,
+                                                            max_tokens=128, validate=validate))
+    assert sessions == [True] and result == {'ok': True}
+
+
+def test_autonomous_copy_keeps_agent_choices(monkeypatch):
+    from perfsage.vnext import operation_summary as operations
+    row = dict(target_count=4, operation_evidence=dict(summary_html='<p>布局负载。</p>'))
+    calls = []
+    items = [dict(title='布局', text='未确认配对增量。', priority='P2', refs=['T1']),
+             dict(title='等待', text='等待 1.25 ms。', priority='P2', refs=['T2'])]
+
+    async def respond(settings, prompt, evidence, check, **kwargs):
+        calls.append(prompt)
+        evidence['facts'].update(T1=dict(kind='measurement', saved_render_samples=[{}]),
+                                 T2=dict(kind='measurement', duration='1.249 ms'))
+        return kwargs['agent_validator'](dict(overview='布局与等待。', overview_refs=['T1','T2'], items=items))
+
+    monkeypatch.setattr(summary_agent, 'request_operation_json', respond)
+    result = compose_operation_summary(row, dict(SETTINGS, operation_harness='deepagents_full'),
+                                       lambda: None, has_baseline=False)
+    summary = result['operation_evidence']['operation_summary']
+    assert len(calls) == 1 and summary['items'] == items
+    assert set(summary['supplemental_evidence']) == {'T1','T2'}
+    assert 'validation_warning' not in summary
+    with pytest.raises(ValueError, match='invalid evidence refs'):
+        operations._check_agent_copy(dict(overview='布局', overview_refs=['unknown'], items=[]), {}, {}, {})
+
+
+@pytest.mark.parametrize('measured,shown,accepted', [
+    ('55.578 ms', '55.58 ms', True),
+    ('55.578 ms', '55.580 ms', False),
+    ('-1.235 ms', '-1.24 毫秒', True),
+    ('-1.235 ms', '+1.24 ms', False),
+    ('55.578 ms', '0.056 秒', True),
+    ('55.578 ms', '0.1 秒', False),
+    ('55.578 ms', '55.57 ms', False),
+    ('4 帧', '5 帧', False),
+])
+def test_operation_summary_duration_rounding(measured, shown, accepted):
+    facts = {'F1': dict(kind='measurement', target=measured)}
+    answer = dict(overview=shown, overview_refs=['F1'], items=[])
+    if accepted:
+        assert _validate(answer, facts)['overview']['text'] == shown
+    else:
+        with pytest.raises(ValueError, match='unbound quantity'):
+            _validate(answer, facts)
 
 
 @pytest.mark.parametrize('always_truncated',[False,True])
@@ -60,6 +143,38 @@ def test_selected_comparison_keeps_request_failure_receipt_without_summary_html(
     receipt=result['operation_evidence']['operation_summary']['last_attempt']
     assert (receipt['status'],receipt['reason_code'],receipt['error_type'])==(
         'unavailable','summary_request_failed','TimeoutError')
+
+
+def test_revision_failure_records_origin_and_keeps_first(monkeypatch, caplog):
+    async def fail(*args, **kwargs):
+        raise ValueError('invalid frame query')
+    monkeypatch.setattr(summary_agent, 'request_report_json', fail)
+    first = dict(phase='first', overview=dict(text='首版', refs=[]), items=[])
+    row = dict(target_count=1, baseline_count=2, operation_evidence=dict(operation_summary=first))
+    result = compose_operation_summary(row, SETTINGS, lambda:None, has_baseline=True,
+                                       investigation=dict(status='succeeded',frame_comparisons=[]))
+    summary = result['operation_evidence']['operation_summary']
+    assert summary['phase'] == 'first' and summary['overview'] == first['overview']
+    attempt = summary['last_attempt']
+    assert (attempt['phase'],attempt['status']) == ('revised','unavailable')
+    assert 'fail: invalid frame query' in attempt['reason'] and attempt['reason'] in caplog.text
+
+
+def test_default_investigation_recovers_bad_scan_arguments_without_changing_facts():
+    from perfsage.vnext.operation_summary_tools import evidence_tools
+    frames = [dict(identity=side, source_id=side, start_ns=1, end_ns=10, side=side,
+                   thread_id=12, frame_id=17, jank=1) for side in ('target','baseline')]
+    row = dict(app_name='app', operation_evidence=dict(comparison_ledger=dict(frames=frames)))
+    facts = {}
+    tools, _ = evidence_tools(row, {}, [], facts, lambda:None, source_inputs=[])
+    read = {t.__name__:t for t in tools}
+    assert 'system_cpu' in read['inspect_frame_window']('target','scheduler')['supported_families']
+    assert read['scan_frame_functions']('target',[])['status'] == 'invalid_arguments'
+    assert read['scan_frame_states']('both')['status'] == 'invalid_arguments'
+    assert read['scan_difference_scope']([], -1)['status'] == 'invalid_arguments'
+    assert read['scan_difference_scope']([' '])['status'] == 'invalid_arguments'
+    assert read['select_scope_frames']([], '无可选帧')['status'] == 'selected'
+    assert not facts
 
 
 def test_selected_comparison_records_unusable_summary_endpoint():
@@ -377,6 +492,463 @@ def test_operation_summary_omits_unconfirmed_sentences_without_promoting_them(mo
     assert [item['text'] for item in summary['items']] == ['布局线程出现等待。']
 
 
+def test_missing_baseline_counts_do_not_reject_single_version_summary(monkeypatch):
+    from perfsage.vnext.operation_summary import _preanalysis_roots
+
+    statistics = dict(target_frames=2, target_ns=91_200_000, roots=[dict(function='measure')],
+                      baseline_comparison=dict(target_frames=None, target_ns=None, frame_delta=None))
+    row = dict(target_count=2, operation_evidence=dict(summary_html='<p>测量高负载。</p>'),
+               operation_statistics=dict(retained_statistics=[dict(title='测量高负载', root_cause_id='function_load',
+                   root_group_ref='measure', statistics=statistics)]))
+
+    async def request(settings, prompt, evidence, check, *, validate, **kwargs):
+        ref, root = next((key, fact) for key, fact in evidence['facts'].items() if fact['kind']=='preanalysis_root')
+        assert root['target']==dict(affected='2 帧', recorded_impact='91.200 ms')
+        assert 'baseline' not in root and 'recorded_impact_delta' not in root
+        return validate(dict(outline=dict(angle='测量耗时', lead_ref=ref, lead_scope='single_side',
+            findings=[dict(primary_ref=ref, scope='single_side', priority='P1')]),
+            overview='当前版本测量负载较高。', overview_refs=[ref],
+            items=[dict(text='measure 影响 2 帧，累计 91.2 ms。', claim='mechanism', refs=[ref])]))
+
+    monkeypatch.setattr(summary_agent, 'request_report_json', request)
+    for phase, investigation in [('first', None), ('revised', dict(frame_comparisons=[]))]:
+        row = compose_operation_summary(row, SETTINGS, lambda: None, has_baseline=False, investigation=investigation)
+        summary = row['operation_evidence']['operation_summary']
+        assert summary['phase']==phase and summary['last_attempt']['status']=='succeeded'
+        assert 'validation_warning' not in summary['last_attempt']
+        assert summary['items'][0]['text']=='measure 影响 2 帧，累计 91.2 ms。'
+    statistics['baseline_comparison'].update(target_frames=0, target_ns=0)
+    root, = _preanalysis_roots(row)
+    assert root['baseline']==dict(affected='0 帧', recorded_impact='0.000 ms')
+    assert root['recorded_impact_delta']=='91.200 ms'
+
+
+@pytest.mark.parametrize('scope', ['independent', 'paired_frame'])
+def test_planned_summary_keeps_independent_findings_and_their_evidence_boundary(monkeypatch, scope):
+    async def request(settings, prompt, evidence, check, *, validate, **kwargs):
+        assert 'outline' in prompt
+        refs = {fact['mechanism']: ref for ref, fact in evidence['facts'].items() if fact['kind'] == 'root'}
+        io, load = refs['io'], refs['layout']
+        return validate(dict(
+            outline=dict(angle='按一帧上的独立现象组织', lead_ref=io, lead_scope='single_side', findings=[
+                dict(primary_ref=io, scope=scope, priority='P2', boundary='报告未给出 I/O 文件身份。'),
+                dict(primary_ref=load, scope='single_side', priority='P2')]),
+            overview='目标卡帧出现线程 I/O 等待。', overview_refs=[io],
+            items=[dict(text='目标线程 I/O 等待 5 ms。', claim='mechanism', refs=[io]),
+                   dict(text='该帧另有布局负载 2 ms。', claim='mechanism', refs=[load])]))
+
+    monkeypatch.setattr(summary_agent, 'request_report_json', request)
+    row = dict(operation_evidence=dict(summary_html='<p>操作预分析</p>'))
+    roots = [dict(side='target', mechanism=mechanism, summary=mechanism, impact_ms=impact,
+                  impact_caliber='window_projection', causal_qualifier='frame_unproven')
+             for mechanism, impact in [('io', 5), ('layout', 2)]]
+    analysis = dict(status='succeeded', frame_comparisons=[dict(status='succeeded',
+        investigation_id='saved-window', context_basis='operation_reference',
+        target_frame=dict(observation_id='same-frame'), investigation_json=dict(roots=roots))])
+    summary = compose_operation_summary(row, SETTINGS, lambda: None, has_baseline=False,
+                                        investigation=analysis)['operation_evidence']['operation_summary']
+    if scope == 'independent':
+        assert [item['text'] for item in summary['items']] == [
+            '目标线程 I/O 等待 5 ms。报告未给出 I/O 文件身份。', '该帧另有布局负载 2 ms。']
+        assert [item['priority'] for item in summary['items']] == ['P2', 'P2']
+        assert summary['last_attempt']['outline']['lead_ref'] == summary['overview']['refs'][0]
+    else:
+        assert [item['text'] for item in summary['items']] == ['该帧另有布局负载 2 ms。']
+        assert 'strict pair' in summary['validation_warning']
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'openharmony', 'guest'])
+def test_planned_summary_uses_only_cited_measured_pair_amounts(platform):
+    pair = dict(mechanism='function_load', baseline_status='measured', impact_kind='measured_delta',
+                target=dict(platform=platform, identity='layout', amount_ns=27_650_000),
+                baseline=dict(platform=platform, identity='layout', amount_ns=8_650_000),
+                contribution_delta_ns=19_000_000)
+    facts = dict(stage=dict(kind='measurement', scope='comparable_stage', metric='running_ns'),
+                 pair=dict(kind='measurement', scope='paired_frame', metric='main.running', paired_evidence=pair),
+                 excerpt=dict(kind='investigation_excerpt', observation='27.65 ms、8.65 ms、19 ms'))
+    item = dict(title='主线程运行（running_ns）增加', text='代表帧 layout 负载 27.65 ms，基线 8.65 ms，多 19 ms。',
+                claim='measurement', scope='comparable_stage', refs=['stage','pair','excerpt'])
+    answer = dict(overview='布局负载增加。', overview_refs=['stage'], items=[item],
+                  outline=dict(angle='主线程负载', lead_ref='stage', lead_scope='comparable_stage'))
+    result, warning = _publish_planned_answer(answer, facts)
+    assert not warning and item['text'] in result['items'][0]['text']
+    item['refs'].remove('pair')
+    assert 'unbound quantity' in _publish_planned_answer(answer, facts)[1]
+    item['refs'].append('pair')
+    facts['pair']['scope']='reference'
+    assert 'unbound quantity' in _publish_planned_answer(answer, facts)[1]
+    facts['pair']['scope']='paired_frame'
+    for status in ('no_matching_witness', 'not_applicable'):
+        facts['pair']['paired_evidence']=dict(target=pair['target'], baseline_status=status)
+        result, warning = _publish_planned_answer(answer, facts)
+        assert not result['items'] and '8.65 ms' in warning
+
+
+@pytest.mark.parametrize('boundary, error', [
+    ('新增丢帧的原因尚不能确认。', None),
+    ('具体慢点未定位。', None),
+    ('不能据此将新增丢帧归到某个阶段。', None),
+    ('仅凭该打点尚未证明它对目标等待的因果贡献。', None),
+    ('不能据此推断其他帧的受影响比例。', None),
+    ('现有打点尚不能断言为何需要这么多计算。', None),
+    ('不能将两个重叠区间相加。', 'identify an evidence gap'),
+    ('该帧已独立调查并确认了原因。', 'identify an evidence gap'),
+    ('等待增加 15 ms，但不足以确认抢占或依赖。', None),
+    ('等待增加 17 ms，但不足以确认抢占或依赖。', 'unbound quantity (17 ms)'),
+    ('等待增加 15 ms。', 'identify an evidence gap'),
+    ('缺少线程记录。等待原因未确认。', 'one sentence'),
+])
+def test_planned_boundary_has_one_gap_and_uses_its_own_measurements(boundary, error):
+    facts = dict(local=dict(kind='measurement', scope='comparable_stage', metric='runnable_ns', difference='+15 ms'),
+                 other=dict(kind='measurement', difference='+17 ms'),
+                 report=dict(kind='investigation_excerpt', observation='17 ms'))
+    answer = dict(overview='就绪等待增加。', overview_refs=['local','other'],
+                  outline=dict(angle='主线程等待', lead_ref='local', lead_scope='comparable_stage'),
+                  items=[dict(title='就绪等待（runnable_ns）增加', text='主线程多等待 15 ms。',
+                              claim='measurement', refs=['local','report'], scope='comparable_stage', boundary=boundary)])
+    result, warning = _publish_planned_answer(answer, facts)
+    finding, = result['items']
+    if error:
+        assert error in warning and 'local' in warning and 'evidence_boundary' not in finding
+    else:
+        assert not warning and finding['evidence_boundary'] == boundary
+
+
+def test_single_summary_separates_group_check_from_representative_frame_causality():
+    facts = dict(
+        group=dict(kind='preanalysis_root', root_group_ref='layout', category='function_load',
+                   name='测量高负载', target=dict(affected='2 帧', recorded_impact='91.200 ms')),
+        seed=dict(kind='root', point='measure', frame_cause_confirmed=True, measurement='49.600 ms',
+                  frames={'target':201}, preanalysis_groups_by_frame={'target':['layout']}),
+        check=dict(kind='preanalysis', observation='工作台对 1 帧逐帧核验了同一调用路径的函数耗时，未单独派发调查。'
+                   '核验仅说明该函数耗时达到调查阈值，不能据此沿用代表帧的根因。'))
+    item = dict(title='测量高负载涉及 2 帧', text='measure 独占运行累计 91.2 ms，代表帧为 49.6 ms。',
+                claim='mechanism', scope='independent', refs=['group','seed','check'])
+    answer = dict(overview='测量高负载，另一帧只核验了函数耗时。', overview_refs=item['refs'],
+                  outline=dict(angle='测量负载', lead_ref='group', lead_scope='independent'))
+    for boundary in (*facts['check']['observation'].rstrip('。').split('。'), '另一帧仅核验了函数耗时，未独立调查。'):
+        result, warning = _publish_planned_answer(dict(answer, items=[dict(item, boundary=boundary)]), facts)
+        finding, = result['items']
+        assert not warning and finding['evidence_boundary'] == boundary
+        assert finding['claim'] == 'mechanism' and finding['refs'] == item['refs']
+    for boundary, error in [('代表帧已证实测量高负载。', 'identify an evidence gap'),
+                            ('另有 1 帧未独立调查。', 'unbound quantity (1 帧)')]:
+        result, warning = _publish_planned_answer(
+            dict(answer, items=[dict(item, refs=['group','seed'], boundary=boundary)]), facts)
+        assert error in warning and 'evidence_boundary' not in result['items'][0]
+
+
+@pytest.mark.parametrize('text,valid', [
+    ('Trace 1.300 秒至 1.560 秒，运行多 19 ms。', True),
+    ('1.30–1.56 秒的共同阶段，运行多 19 ms。', True),
+    ('Trace 1.30–1.56 s 的共同阶段，运行多 19 ms。', True),
+    ('前一共同阶段（1.08 至 1.30 秒）运行多 19 ms。', True),
+    ('(1.30 秒至 1.56 秒) 的可比阶段，运行多 19 ms。', True),
+    ('在 1.30 秒至 1.56 秒间，运行多 19 ms。', True),
+    ('共同阶段（1.08 至 1.56 秒）运行多 19 ms。', False),
+    ('在 1.30 秒至 1.55 秒间，运行多 19 ms。', False),
+    ('运行耗时在 1.30 秒至 1.56 秒间。', False),
+    ('运行耗时（1.30 秒至 1.56 秒）。', False),
+    ('窗口结束时刻为 1.560 秒。', True),
+    ('窗口结束时刻为 1.080 秒。', False),
+    ('窗口结束时刻为 1.590 秒。', False),
+    ('Trace 1.08–1.56 s 的共同阶段，运行多 19 ms。', False),
+    ('Trace 1.31–1.56 秒的共同阶段，运行多 19 ms。', False),
+    ('Trace 1.30–1.56 秒，运行多 1.560 秒。', False),
+    ('运行耗时 1.300 秒至 1.560 秒。', False),
+    ('主线程运行增加 1560 ms。', False),
+])
+def test_clock_interval_must_bind_one_cited_stage_not_a_duration(text, valid):
+    from perfsage.vnext.operation_summary import unbound_quantities
+    stage = dict(kind='measurement', scope='comparable_stage', metric='running_ns',
+                 stage_index=2, windows={'a':[1300000000,1560000000]}, difference='19 ms')
+    previous = dict(stage, stage_index=1, windows={'a':[1080000000,1300000000]})
+    assert (not unbound_quantities(text, [stage, previous])) == valid
+    assert unbound_quantities('Trace 1.30–1.56 秒', [previous])
+
+
+def test_publish_parenthesized_stage_ranges_still_requires_each_findings_own_window():
+    stage = dict(kind='measurement', scope='comparable_stage', stage_index=2,
+                 windows={'target':[1300000000,1560000000], 'baseline':[1300000000,1560000000]})
+    facts = dict(F7=dict(stage, metric='running_ns', difference='+18 ms'),
+                 F4=dict(stage, metric='runnable_ns', difference='+15 ms'))
+    answer = dict(overview='主线程运行和就绪等待均增加。', overview_refs=['F7','F4'],
+                  outline=dict(angle='主线程状态', lead_ref='F7', lead_scope='comparable_stage'),
+                  items=[dict(title='主线程运行增加', claim='measurement', refs=['F7'], scope='comparable_stage',
+                              text='共同阶段（1.30 秒至 1.56 秒）主线程运行（running_ns）增加 18 ms。'),
+                         dict(title='主线程就绪等待增加', claim='measurement', refs=['F4'], scope='comparable_stage',
+                              text='共同阶段（1.30 秒至 1.56 秒）就绪等待（runnable_ns）增加 15 ms。')])
+    result, warning = _publish_planned_answer(answer, facts)
+    assert not warning and [item['refs'] for item in result['items']] == [['F7'], ['F4']]
+    facts['F4'] = dict(facts['F4'], stage_index=1, windows={'target':[1080000000,1300000000]})
+    result, warning = _publish_planned_answer(answer, facts)
+    assert [item['refs'] for item in result['items']] == [['F7']]
+    assert "unbound quantity (1.30 秒, 1.56 秒) in refs ['F4']" in warning
+
+
+@pytest.mark.parametrize('text,refs,valid', [
+    ('两个共同阶段分别减少 14 ms、34 ms；就绪等待持平。', ['a','b','wait'], True),
+    ('阶段 1、2 分别下降 14 和 34 毫秒。', ['b','a'], True),
+    ('目标比基线少 14 ms。', ['a'], True),
+    ('目标比基线少 14 ms。', ['b'], False),
+    ('基线比目标少 14 ms。', ['a'], False),
+    ('两个共同阶段分别减少 14 ms、34 ms。', ['a','wait'], False),
+    ('主线程运行时间分别增加 14 ms、34 ms。', ['a','b'], False),
+    ('主线程运行时间分别为 14 ms、34 ms。', ['a','b'], False),
+    ('主线程运行时间减少 41.1 ms。', ['a'], False),
+    ('主线程运行时间减少 +14 ms。', ['a'], False),
+    ('主线程就绪等待（runnable_ns）减少 14 ms。', ['a','wait'], False),
+    ('阶段 1 减少 34 ms。', ['a','b'], False),
+    ('阶段 1、2 分别减少 34 ms、14 ms。', ['a','b'], False),
+    ('Trace 1.08 至 1.30 秒的共同阶段减少 34 ms。', ['a','b'], False),
+    ('前一共同阶段（1.08 至 1.30 秒）减少 14 ms；1.30 至 1.56 秒阶段减少 34 ms。', ['a','b'], True),
+])
+def test_directional_stage_difference_uses_only_the_cited_metric_and_stage(text, refs, valid):
+    stage = dict(kind='measurement', scope='comparable_stage', metric='running_ns')
+    facts = dict(a=dict(stage, stage_index=1, windows={'source':[1080000000,1300000000]},
+                        target='41.100 ms', baseline='55.100 ms', difference='-14.000 ms', difference_ns=-14000000),
+                 b=dict(stage, stage_index=2, windows={'source':[1300000000,1560000000]},
+                        target='13.100 ms', baseline='47.100 ms', difference='-34.000 ms', difference_ns=-34000000),
+                 wait=dict(stage, metric='runnable_ns', observation='4 个可比阶段持平。'))
+    answer = dict(overview='主线程运行时间变化。', overview_refs=['a','b','wait'],
+                  outline=dict(angle='主线程', lead_ref='a', lead_scope='comparable_stage'),
+                  items=[dict(title='主线程运行时间（running_ns）变化', text=text,
+                              claim='measurement', refs=refs, scope='comparable_stage')])
+    result, warning = _publish_planned_answer(answer, facts)
+    if valid:
+        assert not warning and text in result['items'][0]['text']
+    else:
+        assert not result['items'] and 'unbound quantity' in warning
+
+
+def test_planned_pair_binds_missing_parent_metric_only_to_named_measured_witness():
+    pair = dict(mechanism='function_load', scheduler_state='running', baseline_status='measured',
+                impact_kind='measured_delta', target=dict(identity='work', amount_ns=27650000),
+                baseline=dict(identity='work', amount_ns=8650000), contribution_delta_ns=19000000)
+    fact = dict(kind='measurement', scope='paired_frame', metric='main.running', paired_evidence=pair,
+                target='29.100 ms', baseline='10.100 ms', difference='+19.000 ms')
+    item = dict(title='函数负载增加', text='work 目标 27.65 ms、基线 8.65 ms。',
+                claim='measurement', refs=['F'], scope='paired_frame')
+    answer = dict(overview='有局部差异。', overview_refs=['F'], items=[item],
+                  outline=dict(angle='函数负载',lead_ref='F',lead_scope='paired_frame'))
+    summary, warning = _publish_planned_answer(answer, {'F':fact})
+    assert not warning and 'main.running' in summary['items'][0]['text']
+    assert '29.100 ms' in summary['items'][0]['text'] and item['text'] in summary['items'][0]['text']
+    for text in ('仅有口径 workbench_main_scheduler。','其他函数 27.65 ms、基线 8.65 ms。',
+                 'otherwork 目标 27.65 ms，基线 8.65 ms。', 'work 目标 27.65 ms。',
+                 'main.sleep 中 work 目标 27.65 ms、基线 8.65 ms。'):
+        bad, warning = _publish_planned_answer(dict(answer, items=[dict(item,text=text)]), {'F':fact})
+        assert not bad['items'] and 'must name its measured metric' in warning
+
+
+def test_planned_summary_accepts_stage_jank_counts_as_a_primary_finding():
+    facts = dict(F1=dict(kind='application_behavior', jank_stage_distribution=dict(
+        inside=dict(target=2, baseline=2), outside=dict(target=4, baseline=1),
+        stage_duration_delta_ns=(99_054_000, 447_072_000))),
+        F2=dict(kind='execution_coverage'), F3=dict(kind='startup_frame_evidence'))
+    answer = dict(overview='额外卡帧集中在共同阶段外。', overview_refs=['F1'], items=[
+        dict(text='共同阶段外目标 4 帧、基线 1 帧，目标多 3 帧。共同阶段目标多耗 99.054 ms 至 447.072 ms。',
+             claim='measurement', refs=['F1'])])
+    assert _validate(answer, facts, planned=True)['items'][0]['refs'] == ['F1']
+    answer['items'][0]['text'] = '共同阶段外目标 40 帧。'
+    with pytest.raises(ValueError, match='unbound quantity'):
+        _validate(answer, facts, planned=True)
+
+
+@pytest.mark.parametrize('has_baseline_impact', [True, False])
+def test_planned_summary_preserves_independent_bilateral_measurement_and_priority(has_baseline_impact):
+    baseline = dict(affected='2 帧')
+    if has_baseline_impact:
+        baseline['recorded_impact'] = '303.406 ms'
+    facts = dict(F1=dict(kind='preanalysis_root', name='测量高负载', points=['measure'],
+                         target=dict(affected='2 帧', recorded_impact='357.143 ms'), baseline=baseline),
+                 F2=dict(kind='preanalysis_root', name='I/O 阻塞',
+                         target=dict(affected='1 帧', recorded_impact='20.109 ms')))
+    summary, warning = _publish_planned_answer(dict(
+        outline=dict(angle='按独立问题组织', lead_ref='F1', lead_scope='independent', findings=[
+            dict(primary_ref='F1', scope='comparable_stage', priority='P1'),
+            dict(primary_ref='F2', scope='single_side', priority='P3')]),
+        overview='目标记录到测量负载。', overview_refs=['F1'], items=[
+            dict(text='measure 共同阶段实测目标 357.143 ms。', claim='mechanism', refs=['F1']),
+            dict(text='目标侧 1 帧出现 I/O 阻塞，记录 20.109 ms。', claim='mechanism', refs=['F2'])]), facts)
+    assert summary['items'][-1]['priority'] == 'P3'
+    if has_baseline_impact:
+        item = summary['items'][0]
+        assert item['text'] == ('测量高负载（measure）按两侧已保存帧分别统计。目标 2 帧，记录时长 357.143 ms。'
+                                '基线 2 帧，记录时长 303.406 ms。')
+        assert item['scope'] == 'independent' and item['priority'] == 'P1'
+        assert 'published using independent root statistics' in warning
+    else:
+        assert len(summary['items']) == 1
+        assert 'common stage requires comparable-stage evidence' in warning
+
+
+@pytest.mark.parametrize('shared', [False, True])
+def test_planned_summary_requires_a_link_to_combine_different_mechanisms(shared):
+    facts = dict(F1=dict(kind='preanalysis_root', name='供给不足', category='cpu_supply', root_group_ref='supply'),
+                 F2=dict(kind='preanalysis_root', name='I/O 阻塞', category='io_blocking', root_group_ref='io'))
+    refs = ['F1', 'F2']
+    if shared:
+        facts['F3'] = dict(kind='root', preanalysis_groups_by_frame={'frame': ['supply', 'io']})
+        refs.append('F3')
+    summary, warning = _publish_planned_answer(dict(
+        outline=dict(angle='按目标帧的现象归纳', lead_ref='F1', lead_scope='single_side',
+                     findings=[dict(primary_ref='F1', scope='single_side')]),
+        overview='目标侧有供给不足。', overview_refs=['F1'],
+        items=[dict(text='该帧出现供给不足和 I/O 阻塞。', claim='mechanism', refs=refs)]), facts)
+    assert bool(summary['items']) is shared
+    assert ('shared frame or dependency' in warning) is not shared
+
+
+def test_saved_frame_evidence_locates_each_frames_own_source_and_keeps_scope(tmp_path):
+    import hashlib
+    import json
+    from perfsage.vnext.operation_summary_saved_frames import saved_frame_evidence
+
+    operation = dict(app_name='app', test_scene_name='case', atom_scene_operation='open')
+    path = tmp_path/'input.jsonl'
+    frames = [dict(observation_id=side, side=side, source_id=side, metric_kind='jank',
+                   start_ns=start, end_ns=end, frame_metrics=dict(vsync_id=vsync),
+                   conclusions=[dict(root_group_ref='saved', evidence='measure 调用 2 次。')])
+              for side, start, end, vsync in [('target', 120, 130, 1), ('baseline', 45, 55, 2)]]
+    payload = '\n'.join(json.dumps(record) for record in [dict(operation=operation), *frames]).encode()
+    path.write_bytes(payload)
+    evidence = dict(saved_input_path=str(path), saved_input_sha256=hashlib.sha256(payload).hexdigest())
+    stage = dict(start={side:dict(kind='bind') for side in ('target', 'baseline')},
+                 end={side:dict(kind='focus_change') for side in ('target', 'baseline')},
+                 windows=dict(target=[100, 120], baseline=[50, 60]))
+    execution = dict(stages=[stage], frame_refs=dict(target=['target'], baseline=['baseline']))
+    row = dict(operation, target_count=1, baseline_count=1,
+               operation_evidence=dict(execution_flow=dict(executions=[execution])))
+    facts, placement = saved_frame_evidence(row, evidence, lambda:None)
+    assert placement['end_anchor'] == '窗口焦点变化回调'
+    assert placement['counts']['after'] == dict(target='1 帧', baseline='0 帧')
+    assert placement['counts']['overlaps_boundary'] == dict(target='0 帧', baseline='1 帧')
+    assert facts[0]['preanalysis_groups_by_frame'] == {'target': ['saved']}
+    assert facts[0]['findings'][0]['saved_observation'] == 'measure 调用 2 次。'
+    assert saved_frame_evidence(dict(row, baseline_count=2), evidence, lambda:None)[1] is None
+    assert saved_frame_evidence(dict(row, atom_scene_operation='close'), evidence, lambda:None) == ([], None)
+
+
+def test_saved_lookup_reads_all_frames_and_only_matched_baselines(tmp_path):
+    import hashlib
+    import json
+    from perfsage.vnext.operation_summary import _prepare_operation_summary
+
+    row = dict(app_name='app', test_scene_name='case', atom_scene_operation='open')
+    path = tmp_path/'input.jsonl'
+    function = dict(name='measure', calls=2, exclusive_running_ns=2350000)
+    frames = [dict(observation_id=str(i), side='target', metric_kind='jank', start_ns=0, end_ns=100,
+                   frame_metrics=dict(vsync_id=i),
+                   comparison=dict(matched=True, reference_only=i!=2),
+                   baseline=dict(vsync_id=42, frame_analysis=dict(candidate_audit=[dict(function_detail=function)])),
+                   conclusions=[dict(root_group_ref='same', root_cause='wait', evidence='worker Runnable 3 ms')])
+              for i in range(3)]
+    payload = '\n'.join(json.dumps(record) for record in [dict(operation=row), *frames]).encode()
+    path.write_bytes(payload)
+    investigation = dict(saved_input_path=str(path), saved_input_sha256=hashlib.sha256(payload).hexdigest())
+    prepared = _prepare_operation_summary(row, SETTINGS, lambda:None, has_baseline=True,
+                                          investigation=investigation, source_inputs=None)
+    catalog = prepared['payload']['evidence_lookup']['saved_frames']
+    assert set(catalog) == {'0','1','2','2/baseline'}
+    assert catalog['2/baseline']['paired_target_id'] == '2'
+    read = next(tool for tool in prepared['tools'] if tool.__name__ == 'read_saved_frame_details')
+    result = read(['2', '2/baseline'])
+    wait, load = [r['evidence'] for r in result['results']]
+    assert wait['evidence'] == 'worker Runnable 3 ms'
+    assert load['exclusive_running'] == '2.35 ms' and load['allowed_claims'] == ['measurement']
+    assert read(['2/baseline'], 'measure') == dict(results=[result['results'][1]], next_offset=None,
+                                                   frames={'2/baseline':dict(matched=1, remaining=0)})
+    assert result['results'][0]['reference'] in prepared['payload']['facts']
+
+
+def test_saved_frame_pagination_preserves_each_requested_frame():
+    from perfsage.vnext.operation_summary_tools import evidence_tools
+
+    frames = {key: dict(side='target', vsync=idx,
+                        measurements=[dict(root_cause=f'cause {n}') for n in range(size)])
+              for idx, (key, size) in enumerate([('first', 7), ('second', 2), ('last', 1)])}
+    tools, _ = evidence_tools({}, {}, [], {}, lambda:None, saved_frames=frames)
+    read, = tools
+    requested = ['first', 'second', 'last', 'absent']
+    first = read(requested)
+    assert [r['evidence']['observation_id'] for r in first['results']][:3] == requested[:3]
+    assert first['frames']['first'] == dict(matched=7, remaining=4)
+    assert first['frames']['absent'] == dict(matched=0, remaining=0)
+    last = read(requested, offset=first['next_offset'])
+    assert last['next_offset'] is None and all(not v['remaining'] for v in last['frames'].values())
+    assert len({r['reference'] for r in first['results'] + last['results']}) == 10
+
+
+def test_folded_details_are_validated_beyond_the_headline():
+    facts = {'F1':dict(kind='root', evidence='等待 83.65 ms')}
+    detail = '本侧的阻塞线程处于就绪状态。' * 15
+    item = dict(claim='mechanism', refs=['F1'], text='一帧等待工作线程。'+detail+'等待 83.65 ms。')
+    answer = dict(overview='操作观测。', overview_refs=['F1'], items=[item])
+    assert len(item['text']) > 190
+    assert _validate(answer, facts, planned=True)['items'][0]['text'] == item['text']
+    item['text'] += '另有 100 ms。'
+    with pytest.raises(ValueError, match='unbound quantity'):
+        _validate(answer, facts, planned=True)
+
+
+def test_operation_problem_brings_multiple_frames_under_one_headline():
+    facts = {f'T{i}': dict(kind='root', vsync=i, evidence=f'列表绑定 {i} ms') for i in range(1,7)}
+    answer = dict(outline=dict(angle='按具体工作', lead_ref='T1', lead_scope='operation'),
+                  overview='多帧列表绑定占用主线程。', overview_refs=['T1'],
+                  items=[dict(title='列表绑定在多个样本重复出现', text='代表帧中绑定耗时 6 ms。',
+                              claim='mechanism', scope='single_side', refs=list(facts), priority='P2')])
+    result, warning = _publish_planned_answer(answer, facts)
+    assert not warning and result['show_operation_overview']
+    issue, = result['items']
+    assert issue['text'].startswith(answer['items'][0]['title']+'。') and issue['refs'] == list(facts)
+
+
+def test_supply_table_keeps_observed_cores_separate_from_next_info():
+    from perfsage.vnext.operation_summary_saved_frames import _cpu_placement
+
+    band = dict(thread_id=10, segments=[dict(cpu=5, min_frequency=807000, max_frequency=1000000),
+                                      dict(cpu=5, min_frequency=965000, max_frequency=1484000)])
+    record = dict(source_id='s', thread_id=10, frame_card=dict(target=dict(analysis_results=[
+        dict(thread_id=10, investigation_detail=dict(epochs=[
+            dict(format='harmony_next_info_7', allowed_cpus=[5, 7])]))]),
+        trace_evidence=dict(target=dict(source_id='s', supply_bands=[band]))))
+    placement = _cpu_placement(record)
+    assert placement[0]['observed_cpus'] == [dict(cpu=5, minimum='807 MHz', maximum='1484 MHz')]
+    assert placement[0]['next_info_allowed_cpus'] == [(5, 7)]
+    missing = dict(placement[0], next_info_allowed_cpus=[])
+    facts = dict(F1=dict(kind='preanalysis_root', name='供给不足', category='cpu_supply', root_group_ref='r'),
+                 F2=dict(kind='saved_frame_observation', side='target', vsync_id=1, cpu_placement=placement,
+                         preanalysis_groups_by_frame={'target': ['r']}),
+                 F3=dict(kind='saved_frame_observation', side='baseline', vsync_id=2, cpu_placement=[missing],
+                         preanalysis_groups_by_frame={'baseline': ['r']}))
+    summary, warning = _publish_planned_answer(dict(
+        outline=dict(angle='按供给问题组织', lead_ref='F1', lead_scope='independent',
+                     findings=[dict(primary_ref='F1', scope='independent')]),
+        overview='目标侧供给不足。', overview_refs=['F1'],
+        items=[dict(text='目标侧供给不足。', claim='mechanism', refs=['F1'])]), facts)
+    assert not warning
+    item, = summary['items']
+    assert item['refs'] == ['F1', 'F2', 'F3']
+    assert [row[-1] for row in item['evidence_table']['rows']] == ['允许 CPU 5、7', '未保存有效 next_info']
+
+
+def test_planned_summary_retains_supported_observation_when_an_extra_clause_fails():
+    facts = dict(F1=dict(kind='preanalysis_root', name='I/O 阻塞', root_group_ref='io',
+                         target=dict(affected='1 帧', recorded_impact='20.109 ms')),
+                 F2=dict(kind='saved_frame_observation', preanalysis_groups_by_frame={'frame': ['io']}))
+    summary, warning = _publish_planned_answer(dict(
+        outline=dict(angle='按观测问题组织', lead_ref='F1', lead_scope='single_side',
+                     findings=[dict(primary_ref='F1', scope='single_side', priority='P3')]),
+        overview='目标出现 I/O 阻塞。', overview_refs=['F1'], items=[
+            dict(text='目标 VSync 4410 出现 I/O 阻塞 20.109 ms；另有 99 ms 等待。',
+                 claim='mechanism', refs=['F1', 'F2'])]), facts)
+    item, = summary['items']
+    assert item['text'] == '目标 VSync 4410 出现 I/O 阻塞 20.109 ms。'
+    assert item['priority'] == 'P3'
+    assert 'unbound quantity' in warning
+
+
 def test_frame_binding_failure_preserves_original_report_for_operation_summary(tmp_path, monkeypatch):
     from perfsage.vnext.summary_framewise import _saved_interval_output
 
@@ -415,7 +987,7 @@ def test_html_investigation_excerpt_cannot_supply_quantities_or_confirm_roots():
             _validate(dict(answer,items=[dict(text='布局线程出现就绪等待。',claim=claim,refs=['F1'])]),facts)
     facts['F2']=dict(kind='preanalysis_root',root_group_ref='layout')
     excerpt['preanalysis_groups_by_frame']={'f1':['io']}
-    with pytest.raises(ValueError,match='share a target observation'):
+    with pytest.raises(ValueError,match='share an observation'):
         _validate(dict(answer,items=[dict(text='布局阶段出现就绪等待。',claim='mechanism',refs=['F2','F1'])]),facts)
 
 

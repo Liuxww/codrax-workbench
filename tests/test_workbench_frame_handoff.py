@@ -372,3 +372,256 @@ def test_saved_local_cause_retains_its_older_measurement_window():
     evidence = side['facts']['local_causes_by_window']
     assert evidence['window'] == saved and evidence['frame'] == side['frame']
     assert evidence['conclusions'] == [cause] and not side['metrics']
+
+
+@pytest.fixture
+def paired_receipt(selection, tmp_path):
+    request, receipt = selection
+    receipt.update(selection_grade='matched', business_step_evidence=['target', 'baseline'])
+    receipt['baseline']['frame'] = CLUE
+    request['baseline']['window'].update(rule='fixture_measured_window', start_ns=CLUE['start_ns'] - 8_000_000)
+    for role in ('target', 'baseline'):
+        request[role]['business_step'] = dict(key='same', matches=1, evidence_ref=role)
+        request[role]['metrics'] = {}
+    priority = dict(mechanism='priority_insufficiency', impact_duration_ns=6_000_000)
+    function = dict(mechanism='function_load', scheduler_state='running', baseline_status='measured',
+                    impact_kind='measured_delta', state_delta_ns=3_000_000,
+                    contribution_delta_ns=4_000_000, impact_duration_ns=3_000_000)
+    final = dict(selection=receipt, comparison_status='attribution_allowed', deltas={},
+                 paired_priority=priority, paired_differences=[function])
+    for state, left, right in (('main.runnable', 9_000_000, 3_000_000), ('main.running', 5_000_000, 2_000_000)):
+        final['deltas'][state] = dict(target_ns=left, baseline_ns=right, delta_ns=left-right,
+                                       caliber='workbench_main_scheduler', baseline_status='measured')
+    for role, value in (('target', 120), ('baseline', 110)):
+        side = final[role] = copy.deepcopy(request[role])
+        for name, delta in final['deltas'].items():
+            side['metrics'][name] = dict(coverage='complete', value_ns=delta[role + '_ns'], caliber=delta['caliber'])
+        bounds = {key:side['window'][key] for key in ('start_ns','end_ns')}
+        priority[role] = dict(tid=side['frame']['tid'], window=bounds, source_path=side['path'], evidence_lines=[7],
+            semantics='linux_sched_lower_number_is_higher', selected_priority=value,
+            selected_priority_runnable_ns=1_000_000, runnable_ns=final['deltas']['main.runnable'][role + '_ns'])
+        function[role] = dict(tid=side['frame']['tid'], identity='layout', window=bounds, source=side['path'],
+                              lines=[14], amount_ns=5_000_000 if role=='target' else 1_000_000)
+
+    def bind(partial=True):
+        path = tmp_path / 'paired.json'
+        path.write_text(json.dumps(dict(workbench_frame=final)), encoding='utf8')
+        output = dict(investigation_json_path=str(path), investigation_json={})
+        bind_final_output(output, request, 'target', allow_partial=partial)
+        return output['investigation_json']
+    return request, final, bind
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'openharmony', 'guest'])
+def test_paired_witnesses_annotate_one_measured_state_each(paired_receipt, platform):
+    from perfsage.vnext.operation_summary import _investigation_facts
+    from perfsage.vnext.summary_investigation_json import rank_investigations, workbench_comparisons
+    from perfsage.vnext.summary_framewise import _workbench_conclusion_available
+    request, final, bind = paired_receipt
+    for role in ('target', 'baseline'):
+        request[role]['platform'] = final[role]['platform'] = platform
+        if platform != 'aosp':
+            final['paired_priority'][role]['semantics'] = 'higher_number_is_higher'
+    data = bind(False)
+    frame = data['workbench_frame']
+    assert _workbench_conclusion_available(dict(investigation_json=data))
+    assert 'frame_evidence_gaps' not in data
+    assert '.ftrace' not in json.dumps(frame)
+    assert frame['paired_priority']['target']['source_version'] == 'fixture-v1'
+    assert frame['paired_differences'][0]['baseline']['lines'] == [14]
+    data['comparisons'] = [dict(list(workbench_comparisons(frame))[0], paired_evidence=None)]
+    record = dict(status='succeeded', investigation_id='i', target_observation_id='o',
+                  context_basis='paired_frame', investigation_json=data)
+    rows = rank_investigations([record], compare=True)
+    assert [item['example']['paired_evidence']['mechanism'] for item in rows] == ['priority_insufficiency','function_load']
+    facts, _ = _investigation_facts(dict(frame_comparisons=[record]), lambda:None, lock_groups=[])
+    assert len(facts) == 2 and all(not item['frame_cause_confirmed'] for item in facts)
+    assert {item['metric']:item['paired_evidence']['impact_duration_ns'] for item in facts} == {
+        'main.runnable':6_000_000, 'main.running':3_000_000}
+
+
+@pytest.mark.parametrize('change', [
+    lambda row: row['target'].update(tid=999),
+    lambda row: row['target'].update(window=ORIGINAL | dict(start_ns=1)),
+    lambda row: row['target'].update(semantics='higher_number_is_higher'),
+    lambda row: row['baseline'].update(source_path='other.ftrace'),
+    lambda row: row['baseline'].update(runnable_ns=30),
+    lambda row: row['baseline'].update(evidence_lines=[]),
+    lambda row: row.update(impact_duration_ns=1),
+])
+def test_partial_invalid_priority_keeps_independent_measured_witness(paired_receipt, change):
+    _, final, bind = paired_receipt
+    change(final['paired_priority'])
+    with pytest.raises(ValueError, match='paired_priority'):
+        bind(False)
+    data = bind()
+    assert 'paired_priority' in data['frame_evidence_gaps']
+    assert 'paired_priority' not in data['workbench_frame'] and len(data['workbench_frame']['paired_differences']) == 1
+
+
+@pytest.mark.parametrize('change', [
+    lambda row: row.update(state_delta_ns=123),
+    lambda row: row.update(impact_duration_ns=4_000_000),
+    lambda row: row['baseline'].update(identity='wrong'),
+    lambda row: row['target'].update(amount_ns=-1),
+    lambda row: row['target'].update(source='other.ftrace'),
+    lambda row: row.update(baseline_status='no_matching_witness'),
+])
+def test_unbound_mechanism_cannot_override_measured_state(paired_receipt, change):
+    _, final, bind = paired_receipt
+    change(final['paired_differences'][0])
+    data = bind()
+    assert 'paired_differences.0' in data['frame_evidence_gaps']
+    assert 'paired_differences' not in data['workbench_frame']
+    assert data['contract_evaluation']['measured_paired_deltas']['main.running']['delta_ns'] == 3_000_000
+
+
+def test_reference_only_does_not_promote_paired_witness(paired_receipt):
+    from perfsage.vnext.operation_summary import _investigation_facts
+    from perfsage.vnext.summary_investigation_json import rank_investigations
+    _, final, bind = paired_receipt
+    final['selection']['selection_grade'] = 'reference_only'
+    data = bind()
+    assert not data['contract_evaluation']['measured_paired_deltas']
+    assert set(data['frame_evidence_gaps']) == {'paired_priority', 'paired_differences.0'}
+    rows = rank_investigations([dict(status='partial', investigation_id='i', investigation_json=data)], compare=True)
+    assert all(row['context_basis']=='operation_reference' and 'paired_evidence' not in row['example'] for row in rows)
+    data['comparisons'] = [dict(rows[0]['example'], paired_evidence=final['paired_priority'])]
+    record = dict(status='partial', investigation_id='i', context_basis='paired_frame', investigation_json=data)
+    facts, _ = _investigation_facts(dict(frame_comparisons=[record]), lambda:None, lock_groups=[])
+    assert facts[0]['scope'] == 'reference' and 'paired_evidence' not in facts[0]
+
+
+def test_independent_comparison_window_does_not_inherit_paired_witness(paired_receipt):
+    from perfsage.vnext.operation_summary import _investigation_facts
+    from perfsage.vnext.summary_investigation_json import workbench_comparisons
+    _, _, bind = paired_receipt
+    data = bind(False)
+    independent = next(workbench_comparisons(data['workbench_frame']))
+    independent['current']['start_ns'] += 1_000
+    data['comparisons'] = [independent]
+    record = dict(status='succeeded', investigation_id='i', context_basis='paired_frame', investigation_json=data)
+    facts, _ = _investigation_facts(dict(frame_comparisons=[record]), lambda:None, lock_groups=[])
+    assert len(facts) == 3 and 'paired_evidence' not in facts[0]
+    assert sum('paired_evidence' in item for item in facts) == 2
+
+
+@pytest.mark.parametrize('mismatch', [None, 'observation_id', 'investigation_id', 'receipt_id'])
+def test_final_pair_lifts_only_its_own_measured_observation(paired_receipt, mismatch):
+    from perfsage.vnext.operation_summary import _investigation_facts
+    from perfsage.vnext.operation_summary_evidence import investigation_scope
+    request, _, bind = paired_receipt
+    data = bind(False)
+    if mismatch:
+        data['contract_evaluation'][mismatch] = 'unrelated'
+    record = dict(status='succeeded', investigation_id=request['investigation_id'],
+                  target_observation_id='target', matching_review=dict(decision='reference_only'),
+                  context_basis='operation_reference', investigation_json=data, answer_markdown='参考帧调查')
+    sibling = dict(record, target_observation_id='other')
+    facts, _ = _investigation_facts(dict(frame_comparisons=[record,sibling]), lambda:None,
+                                     include_report_text=True, lock_groups=[])
+    assert investigation_scope(record) == 'reference'
+    assert facts[-1]['kind'] == 'investigation_excerpt' and facts[-1]['scope'] == 'reference'
+    measurements = [f for f in facts if f.get('paired_evidence')]
+    if mismatch:
+        assert not measurements
+    else:
+        assert len(measurements) == 2
+        for fact in measurements:
+            assert fact['scope'] == 'paired_frame' and fact['context_basis'] == 'operation_reference'
+            assert list(fact['frames']) == ['target'] and not fact['frame_cause_confirmed']
+            assert (fact['target_vsync'], fact['baseline_vsync']) == (TARGET['frame_id'], CLUE['frame_id'])
+
+
+@pytest.mark.parametrize('kind,status', [('measured_delta','no_matching_witness'),('counterfactual_estimate','not_applicable')])
+def test_unmeasured_mechanism_is_labeled_and_never_additive(paired_receipt, kind, status):
+    from perfsage.vnext.summary_investigation_json import workbench_comparisons
+    _, final, bind = paired_receipt
+    row = final['paired_differences'][0]
+    row.update(impact_kind=kind, baseline_status=status, contribution_delta_ns=5_000_000)
+    if status=='not_applicable':
+        row.update(mechanism='cpu_supply')
+    row['baseline'].update(tid=0, amount_ns=0, lines=[])
+    final['paired_differences'].append(row)
+    data = bind()
+    assert data['frame_evidence_gaps'] == {'paired_differences.1':'duplicate paired state'}
+    witness, = data['workbench_frame']['paired_differences']
+    assert witness['baseline_status']==status and witness['impact_kind']==kind
+    projection = next(row['paired_evidence'] for row in workbench_comparisons(data['workbench_frame'])
+                      if row['metric'] == 'main.running')
+    assert projection['baseline_status'] == status
+    assert not {'baseline', 'contribution_delta_ns', 'impact_duration_ns'} & projection.keys()
+
+
+def test_shared_window_and_scheduler_competitor_are_bound_independently(paired_receipt):
+    from perfsage.vnext.summary_investigation_json import workbench_comparisons
+    _, final, bind = paired_receipt
+    selected = final['paired_target'] = copy.deepcopy(final['target'])
+    selected['window'].update(start_ns=ORIGINAL['start_ns'] + 1_000_000)
+    priority = final.pop('paired_priority')
+    priority['target']['window']['start_ns'] = selected['window']['start_ns']
+    # On both sides this witness is a competitor, never the thread being scheduled.
+    def competitor(role, tid, amount):
+        return dict(identity='worker', source=priority[role]['source_path'], window=priority[role]['window'],
+                    tid=tid, amount_ns=amount, lines=[21])
+    final['paired_differences'] = [dict(mechanism='cpu_scheduling_delay', scheduler_state='runnable',
+        baseline_status='measured', impact_kind='measured_delta', state_delta_ns=6_000_000,
+        contribution_delta_ns=5_000_000, impact_duration_ns=5_000_000,
+        target=competitor('target', 12, 6_000_000), baseline=competitor('baseline', 15, 1_000_000))]
+    frame = bind(False)['workbench_frame']
+    item = next(row for row in workbench_comparisons(frame) if row['metric'] == 'main.runnable')
+    assert item['current']['start_ns'] == selected['window']['start_ns']
+    assert item['current']['thread_id'] == TARGET['tid'] and item['paired_evidence']['target']['tid'] == 12
+    final['paired_differences'][0]['target']['tid'] = TARGET['tid']
+    assert 'paired_differences.0' in bind()['frame_evidence_gaps']
+
+
+def test_guest_priority_cannot_use_host_even_with_same_encoding(paired_receipt):
+    request, final, bind = paired_receipt
+    for role, platform in (('target', 'guest'), ('baseline', 'harmony')):
+        request[role]['platform'] = final[role]['platform'] = platform
+        final['paired_priority'][role]['semantics'] = 'higher_number_is_higher'
+    data = bind()
+    assert set(data['frame_evidence_gaps']) == {'paired_priority', 'paired_differences.0'}
+
+
+def test_assumed_zero_does_not_admit_paired_witness(paired_receipt):
+    _, final, bind = paired_receipt
+    final['deltas']['main.runnable'].update(baseline_status='assumed_zero', baseline_ns=0, delta_ns=9_000_000)
+    data = bind()
+    assert 'paired_priority' in data['frame_evidence_gaps']
+    assert 'main.runnable' not in data['contract_evaluation']['measured_paired_deltas']
+
+
+def test_operation_graph_reads_same_paired_evidence_after_replay(paired_receipt):
+    import asyncio
+    from types import SimpleNamespace
+    from langchain_core.messages import AIMessage
+    from perfsage.vnext.operation_summary import inspect_operation_summary
+    from perfsage.vnext.operation_graph import investigate
+
+    _, final, bind = paired_receipt
+    # Go admits an associated priority change in either direction.
+    final['paired_priority']['target']['selected_priority'] = 100
+    record = dict(status='succeeded', investigation_id='i', target_observation_id='o',
+                  target_frame=dict(observation_id='o', vsync_id=TARGET['frame_id'], source_id='target', **ORIGINAL),
+                  context_basis='paired_frame', investigation_json=bind(False))
+    investigation = dict(frame_comparisons=[record])
+    row = dict(app_name='fixture', test_scene_name='case', atom_scene_operation='launch',
+               target_count=2, baseline_count=1)
+    settings = dict(operation_harness='langgraph', endpoints=[dict(id='fixture', model='fixture',url='https://offline.invalid')])
+    received = []
+    async def invoke(bound, turns):
+        received.append(json.loads(turns[1].content))
+        return AIMessage(content='{"items":[]}')
+    model = SimpleNamespace(bind=lambda **kwargs:'writer')
+    for source in (investigation, json.loads(json.dumps(investigation))):
+        prepared = inspect_operation_summary(row, settings, lambda:None, has_baseline=True, investigation=source)
+        requests = len(received)
+        asyncio.run(investigate(model, [], {}, prepared['payload'], invoke, None, lambda:None))
+        evidence = {item['metric']:item['paired_evidence'] for item in received[requests]['facts'].values()
+                    if item.get('paired_evidence')}
+        assert evidence['main.runnable']['target']['selected_priority'] == 100
+        assert evidence['main.running']['target']['identity'] == 'layout'
+        assert '.ftrace' not in json.dumps(evidence)
+        assert received[requests] == received[0]

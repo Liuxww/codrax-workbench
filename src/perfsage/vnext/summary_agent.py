@@ -50,7 +50,7 @@ header_delivery=paged时按具体范围疑问使用read_summary_metadata，不�
 比较数值或调用次数前，核对事实所属的source、thread_id/thread_role、root_cause_thread_id、measurement_scope、measurement_basis与原始机制original_root_cause_id。帧级scheduler_states不等于渲染/依赖线程的状态，frame_thread是根因范围标签，不保证是帧主线程。不同线程、窗口、聚合层级的同名函数计数或耗时不一致不构成数据冲突；口径不足只写不可直接比较，不自行认定矛盾。缺status只是该字段未提供，不表示已保存原生根因未准入、不成立或证据较弱；总结不能重新裁决已有根因。
 同一种根因可能有不同场景，应在该问题的patterns内分别解释。不同根因也可能组成同一业务模式，但不得仅因同帧共现或时间相邻断言因果。应找与当前判断不一致的样本，不强行合并。
 交互判断只用summary_context保存的原始事件、线程、时间关系和明确覆盖信息。before只说明时间先后，不能证明触发；窗口外、其他线程、未读/截断部分不能宣称已查全。input_coverage=unknown时无事件只能写窗口内未观测到交互，不写无操作/空闲/后台。相邻已保存丢帧不是连续绘帧证据。
-版本和操作总结共用三种对比路径：(1)没有匹配帧，比较目标与基线的根因集合及影响统计；(2)comparison.matched=true且baseline.frame_status=jank，双方都已丢帧，优先比较这对帧各自根因，讲目标多出的根因、共有根因与影响变化，不以difference_results为门槛；(3)匹配且基线明确为正常帧，才依据difference_results解释两帧差异，回答目标为什么从正常变成丢帧；差异结论不足的部分保留未知。基线状态未知时不能当正常帧，仍可做集合对比。不能因为没有匹配帧而拒绝根因集合归纳。
+版本和操作总结共用三种对比路径。(1)没有匹配帧，比较目标与基线的根因集合及影响统计。(2)comparison.matched=true且baseline.frame_status=jank，双方都已丢帧，优先比较这对帧各自根因，讲目标多出的根因、共有根因与影响变化，不以difference_results为门槛。(3)匹配且基线明确为正常帧，先按difference_investigation.attribution说明整窗净差、主要阶段、主线程状态及抵消项。只有difference_results可以解释对应机制，缺测、无函数点位和部分解释均须保留，不能用单侧根因补齐。基线状态未知时不能当正常帧，仍可做集合对比。不能因为没有匹配帧而拒绝根因集合归纳。
 集合比较使用完整问题库存的group_statistics（同一原生root_group_ref全部变体的合计），不能把单个root_cause_ref变体当成整个根因组。基线根因覆盖完整、同组基线帧数为0且目标帧数大于0，就按本次对比范围的新增根因归纳，可直接写“目标版本新增X，影响Y帧/Z时长”。两侧同组均存在则比较已有影响统计，解释扩大、减小或场景变化；无需逐帧匹配。覆盖不完整或基线统计未知时才写待确认，不能把缺数据当作0。单版本不讨论基线、增量或匹配。
 “这对丢帧中目标新增的根因”由目标帧与匹配基线丢帧的根因集合比较；“版本新增根因”由整个对比范围库存比较。某根因在匹配基线帧中没有、却在基线其他帧中存在时，可以说本对帧目标新增，但不能说整个版本首次出现。操作总结按本操作完整库存作同样区分。
 优先结合操作净增量与新增根因分布解释目标为什么多丢帧；同一帧出现多个新增根因时说明共现，不能将各根因影响帧数相加。某操作总帧数未增加时，其中新增/消失的根因体现问题构成变化，不能都计为版本净增帧。新增根因与已有根因影响扩大都可作为版本问题变化的解释，不必等到有逐帧差异结论；不据此声称版本代码引入了特定缺陷或推算可回收收益。
@@ -375,8 +375,19 @@ async def infer_operation_application(settings, evidence, check):
     return await request_report_json(settings, prompt, names, check, max_tokens=512)
 
 
+def _operation_harness(settings, evidence):
+    # Lists are bounded selections (names or follow-up requests), with their own validator.
+    if isinstance(evidence, dict) and evidence.get('scope') not in ('version', 'workbench_focus'):
+        return settings.get('operation_harness')
+
+
+class FocusOutputLimit(ValueError):
+    """The decision budget expired before the model returned a complete response."""
+
+
 async def request_operation_json(settings, prompt, evidence, check, *, max_tokens, capacity=None, temperature=None,
-                                 request_seconds=MODEL_REQUEST_SECONDS,evidence_tools=()):
+                                 request_seconds=MODEL_REQUEST_SECONDS,evidence_tools=(),agent_validator=None,
+                                 graph_repair_tokens=None):
     """Use the configured summary endpoint for a bounded JSON decision."""
     endpoint = settings['endpoints'][0]
     url = endpoint['url'].rstrip('/')
@@ -384,30 +395,45 @@ async def request_operation_json(settings, prompt, evidence, check, *, max_token
     if not key or not url.endswith('/chat/completions'):
         return None
     import httpx
-    from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
     from langchain_core.tools import StructuredTool
     from langchain_openai import ChatOpenAI
     from langsmith import tracing_context
     from pydantic import ValidationError
     from perfsage.codrax_capacity import endpoint_slot
 
-    messages = [SystemMessage(content=prompt), HumanMessage(content=_json(evidence))]
+    version_graph = isinstance(evidence,dict) and evidence.get('scope')=='version' and 'catalog' in evidence
+    messages = [] if version_graph else [SystemMessage(content=prompt), HumanMessage(content=_json(evidence))]
     extra_body = {'max_tokens': max_tokens} if endpoint['model'].startswith('deepseek-') else {}
-    if endpoint.get('thinking'):
+    if (endpoint['model']=='deepseek-flash' and isinstance(evidence,dict)
+            and evidence.get('scope')=='workbench_focus' and evidence.get('policy') in ('version-goal/4','version-goal/5','version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11')):
+        # Provider JSON mode retains the LangChain read tools. SDK auto-parsing
+        # requires strict tools and would reject the existing catalogue functions.
+        extra_body['response_format']={'type':'json_object'}
+        extra_body['thinking']={'type':endpoint.get('thinking') or 'disabled'}
+    elif endpoint.get('thinking'):
         extra_body['thinking'] = {'type': endpoint['thinking']}
     check()
+    openai_api=url.startswith('https://api.openai.com/')
+    if openai_api and endpoint['model']=='gpt-6.1-terra':
+        # This model accepts only its default sampling temperature.
+        temperature=None
+    # Unlike report generation, a planning turn has no outer model retry loop.
+    # Retry transient transport failures inside this turn's existing deadline.
+    planning = isinstance(evidence,dict) and evidence.get('scope')=='workbench_focus' and evidence.get('policy') in ('version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11')
     with (endpoint_slot(dict(capacity_key='llm:'+url+'|'+endpoint['model']), capacity, check)
           if capacity is not None else nullcontext()):
-        async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(request_seconds)) as client:
+        async with httpx.AsyncClient(trust_env=openai_api, timeout=httpx.Timeout(request_seconds)) as client:
             model = ChatOpenAI(model=endpoint['model'], base_url=url[:-len('/chat/completions')],
-                api_key=key, timeout=request_seconds, max_retries=0, max_tokens=max_tokens, temperature=temperature,
+                api_key=key, timeout=request_seconds, max_retries=MODEL_RETRIES if planning else 0,
+                max_tokens=max_tokens, temperature=temperature,
                 http_async_client=client,
                 **({'extra_body':extra_body} if extra_body else {}))
             json_model = model.bind(response_format={'type':'json_object'})
             with tracing_context(enabled=False):
                 deadline = monotonic() + request_seconds
-                async def invoke(runnable):
-                    task = asyncio.create_task(runnable.ainvoke(messages))
+                async def invoke(runnable, turn_messages=None):
+                    task = asyncio.create_task(runnable.ainvoke(messages if turn_messages is None else turn_messages))
                     try:
                         while not task.done():
                             check()
@@ -421,37 +447,142 @@ async def request_operation_json(settings, prompt, evidence, check, *, max_token
                         message=task.result()
                         if getattr(message,'response_metadata',{}).get('finish_reason')=='content_filter':
                             raise ValueError('summary model response blocked by content filter')
+                        # Tool-enabled GPT turns can return Responses API content blocks.
+                        # Keep tool calls intact and read only the final textual answer.
+                        if isinstance(message,AIMessage) and isinstance(message.content,list) and not message.tool_calls:
+                            return message.model_copy(update={'content':message.text})
                         return message
                     finally:
                         if not task.done():
                             task.cancel()
                             await asyncio.gather(task, return_exceptions=True)
 
+                scope = evidence.get('scope') if isinstance(evidence, dict) else None
+                if scope=='workbench_focus':
+                    from langchain.agents import create_agent
+                    from ..main_agent import build_agent
+                    agent=build_agent(create_agent,model,prompt,list(evidence_tools),model_limit=5,tool_limit=4)
+                    state=await invoke(agent,{'messages':[messages[1]]})
+                    final=state['messages'][-1]
+                    if final.response_metadata.get('finish_reason')=='length':
+                        raise FocusOutputLimit('workbench focus output limit reached')
+                    return json.loads(final.text if isinstance(final.content,list) else final.content)
+                if version_graph:
+                    from .version_graph import investigate
+                    return await investigate(model,prompt,evidence,invoke,check)
                 tools={function.__name__:StructuredTool.from_function(function) for function in evidence_tools}
+                harness = _operation_harness(settings, evidence)
+                if harness == 'langgraph':
+                    from .operation_graph import investigate
+                    return await investigate(model, messages, tools, evidence, invoke, agent_validator, check,
+                                             graph_repair_tokens)
+                autonomous = harness == 'deepagents_full'
+                if autonomous or (tools and harness=='deepagents'):
+                    from .operation_deep_agent import build_operation_agent
+
+                    agent=build_operation_agent(model,prompt,tools,evidence,check,autonomous=autonomous)
+                    state=await invoke(agent,{'messages':[messages[1]]})
+                    if autonomous:
+                        # Keep format and citation corrections in the original conversation and tool budget.
+                        for correction in range(MODEL_RETRIES + 2):
+                            try:
+                                response=json.loads(state['messages'][-1].content)
+                                if not isinstance(response,dict):
+                                    raise ValueError('expected a JSON object')
+                                return agent_validator(response) if agent_validator else response
+                            except ValueError as error:
+                                if correction == MODEL_RETRIES + 1:
+                                    raise ValueError(f'single agent exhausted corrections: {error}') from error
+                                repair=HumanMessage(content=f'请修正上次交稿问题：{error}。沿用之前的调查和工具回执。'
+                                    '不必重复推理，按需使用剩余额度，直接提交简明完整的 JSON。')
+                                state=await invoke(agent,{'messages':[*state['messages'],repair]})
+                    else:
+                        try:
+                            response=json.loads(state['messages'][-1].content)
+                        except json.JSONDecodeError:
+                            repair=HumanMessage(content='工具取证结束。结合以上工具回执，按题定结构只返回一个完整 JSON 对象。')
+                            message=await invoke(json_model,[messages[0],*state['messages'][:-1],repair])
+                            response=json.loads(message.content)
+                    if not isinstance(response,dict):
+                        raise InvalidSummaryResponse('summary model response is not a JSON object')
+                    return response
                 available=model.bind_tools(list(tools.values())) if tools else json_model
+                scope_tool=tools.get('scan_difference_scope')
+                need_scope=bool(scope_tool and (evidence.get('evidence_lookup') or {}).get(
+                    'unscanned_target_points_without_saved_baseline'))
                 remaining=5 if tools else 0
+                need_selection=False
+                selection_candidates=[]
+                need_window='inspect_pair_window' in tools
                 while True:
-                    message=await invoke(available if remaining else json_model)
+                    if need_window and remaining:
+                        message=await invoke(model.bind_tools([tools['inspect_pair_window']],tool_choice='inspect_pair_window'))
+                    elif need_scope and remaining:
+                        message=await invoke(model.bind_tools([scope_tool],tool_choice='scan_difference_scope'))
+                    elif need_selection and remaining:
+                        selection_messages=[SystemMessage(content='你正在选代表帧。只从实测差异候选中挑能说明主要差异的最少量测引用。'
+                            '先区分具体业务动作和原始函数，再为每个有独立差异的问题选代表帧。不同函数同为多次调用并不重复。仅提交 contrast_refs、reason 和 unresolved。'),
+                            HumanMessage(content=_json(selection_candidates))]
+                        selector=tools['select_scope_frames']
+                        message=await invoke(model.bind_tools([selector],tool_choice='select_scope_frames'),selection_messages)
+                        if not message.tool_calls:
+                            choice=await invoke(json_model,selection_messages+[HumanMessage(content='按上述字段返回一个 JSON 对象。')])
+                            selected=selector.invoke(json.loads(choice.content))
+                            remaining-=1
+                            need_selection=selected.get('status')!='selected'
+                            messages.append(HumanMessage(content='模型选帧的工具回执：'+_json(selected)))
+                            continue
+                    else:
+                        message=await invoke(available if remaining else json_model)
                     calls=getattr(message,'tool_calls',())
                     if not calls:break
                     if not remaining:
                         raise InvalidSummaryResponse('output the final summary JSON')
                     messages.append(message)
+                    scope_just_returned=False
                     for call in calls:
                         tool=tools.get(call['name'])
                         result={'status':'tool_limit' if not remaining else 'unknown_tool'}
-                        if remaining:
+                        if scope_just_returned:
+                            result={'status':'read_scope_before_selecting_frames'}
+                        elif need_window and call['name']!='inspect_pair_window':
+                            result={'status':'inspect_unexplained_pair_first'}
+                        elif need_scope and call['name']!='scan_difference_scope':
+                            result={'status':'scope_scan_required','next_tool':'scan_difference_scope'}
+                        elif need_selection and call['name']!='select_scope_frames':
+                            result={'status':'select_key_frames_first'}
+                        elif remaining:
                             remaining-=1
                             if tool:
                                 check()
                                 try:
                                     result=tool.invoke(call['args'])
+                                    if call['name']=='inspect_pair_window':
+                                        need_window=False
+                                    if call['name']=='scan_difference_scope':
+                                        need_scope=False
+                                        scope_just_returned=True
+                                        need_selection='select_scope_frames' in tools
+                                        if need_selection:
+                                            selection_candidates=result.get('contrast_candidates',[])
+                                            remaining=max(remaining,1)
+                                    elif call['name']=='select_scope_frames':
+                                        need_selection=result.get('status')!='selected'
+                                    if scope_tool and result.get('required_scope_scan'):
+                                        need_scope=True
+                                        remaining=max(remaining,1)
                                 except ValidationError:
                                     result={'status':'invalid_arguments'}
                         messages.append(ToolMessage(content=_json(result),tool_call_id=call['id']))
                 if not isinstance(message.content, str):
                     raise InvalidSummaryResponse('summary model response is not JSON text')
-                response=json.loads(message.content)
+                try:
+                    response=json.loads(message.content)
+                except json.JSONDecodeError:
+                    if not tools:raise
+                    messages.append(HumanMessage(content='工具取证结束。结合以上工具回执，按题定结构只返回一个完整 JSON 对象。'))
+                    message=await invoke(json_model)
+                    response=json.loads(message.content)
                 if not isinstance(response,dict):
                     raise InvalidSummaryResponse('summary model response is not a JSON object')
                 return response
@@ -464,12 +595,17 @@ async def request_report_json(settings, prompt, evidence, check, *, max_tokens, 
     feedback = ''
     output_tokens = max_tokens
     available_tools = evidence_tools
+    harness = _operation_harness(settings, evidence)
+    autonomous = harness in ('deepagents_full', 'langgraph')
 
     async def request():
         nonlocal feedback, output_tokens, available_tools
         try:
             response = await request_operation_json(settings, prompt + feedback, evidence, check, max_tokens=output_tokens,
                 capacity=capacity, temperature=temperature, request_seconds=MODEL_REQUEST_SECONDS,
+                **({'agent_validator':validate} if autonomous else {}),
+                **({'graph_repair_tokens': max_tokens_after_truncation}
+                   if harness == 'langgraph' else {}),
                 **({'evidence_tools':available_tools} if available_tools else {}))
         except json.JSONDecodeError:
             if available_tools:
@@ -483,7 +619,7 @@ async def request_report_json(settings, prompt, evidence, check, *, max_tokens, 
             attempted_tokens = output_tokens
             output_tokens = max_tokens_after_truncation or output_tokens
             raise InvalidSummaryResponse(f'finish_reason=length, requested_max_output_tokens={attempted_tokens}') from error
-        if response is None or validate is None:
+        if autonomous or response is None or validate is None:
             return response
         try:
             return validate(response)
@@ -1056,7 +1192,8 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
         wire_calls.append(dict(tools=[t['function']['name'] for t in payload.get('tools',[])],
             tool_choice=payload.get('tool_choice'),model=payload.get('model')))
         atomic_json(directory/'model-wire.json',wire_calls,ensure_ascii=False)
-    async with httpx.AsyncClient(trust_env=False,timeout=httpx.Timeout(None,connect=20),**(dict(event_hooks=dict(request=[record_wire])) if cooperative else {})) as client:
+    async with httpx.AsyncClient(trust_env=endpoint['url'].startswith('https://api.openai.com/'),
+                                 timeout=httpx.Timeout(None,connect=20),**(dict(event_hooks=dict(request=[record_wire])) if cooperative else {})) as client:
         # assistant_model.timeout_seconds is the interactive chat boundary.
         # Reports retain their existing shared report deadline, including tools.
         request_timeout=deadline-monotonic()

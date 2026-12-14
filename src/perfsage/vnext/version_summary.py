@@ -256,39 +256,302 @@ def _version_conclusions(operations, summaries, totals):
     return top+summary_editor.section_html('version',items)+gap
 
 
-def published_operation_findings_html(operations, counts):
-    """Use accepted operation findings when version synthesis cannot produce usable prose."""
-    from html import escape
-    from .operation_summary_evidence import summary_wording
+def _scope_html(account, counts):
+    target, baseline, delta = (counts.get(key) for key in ('target_frame_count','baseline_frame_count','frame_count_delta'))
+    parts = []
+    if counts.get('count_comparison_available', True) and all(type(n) is int for n in (target, baseline, delta)):
+        change = f'净{"增" if delta > 0 else "减"} {abs(delta)} 帧' if delta else '丢帧数持平'
+        parts.append(f'目标 {target} 帧，基线 {baseline} 帧，{change}。')
+    if account:
+        known = account.get('comparable')
+        unknown = account.get('unverified')
+        if account.get('remaining') is not None and account['remaining'] != account.get('original'):
+            parts.append(f'扣除执行、步骤和采集范围不一致的部分后，差值为 {account["remaining"]:+d} 帧。')
+        if known:
+            parts.append(f'已确认可比范围内，目标 {known["target"]} 帧，基线 {known["baseline"]} 帧。')
+        else:
+            parts.append('尚未确认可比范围。')
+        behavior = account.get('behavior')
+        if behavior and (behavior['target'] or behavior['baseline']):
+            parts.append(f'应用行为不同的范围内，目标 {behavior["target"]} 帧，基线 {behavior["baseline"]} 帧。')
+        if unknown and (unknown['target'] or unknown['baseline']):
+            parts.append(f'可比性未核实范围内，目标 {unknown["target"]} 帧，基线 {unknown["baseline"]} 帧，不能据此判定版本变化。')
+    return '<p>'+''.join(parts)+'</p>' if parts else ''
 
-    ordered=sorted(enumerate(operations),key=lambda item:-(item[1].get('frame_count_delta') or 0))
+
+def render_version_result(body, *, lead='', note=''):
+    """Use one report layout for the current version and comparisons."""
+    header = ''
+    if lead:
+        header = ('<div class="version-lead"><strong>'+lead+'</strong>'+
+                  (f'<p class="scope-note">{note}</p>' if note else '')+'</div>')
+    return '<div class="version-result">'+header+body+'</div>'
+
+
+def _version_result_html(body, account, counts, rows=()):
+    from html import escape
+    from .finding_evidence import operation_key
+
+    scope = _scope_html(account, counts)
+    known = (account or {}).get('comparable')
+    if (not known or not counts.get('count_comparison_available', True)
+            or not all(type(counts.get(k)) is int for k in ('target_frame_count','baseline_frame_count','frame_count_delta'))):
+        return render_version_result(scope+body)
+
+    raw = counts['frame_count_delta']
+    delta = known['target'] - known['baseline']
+    partial = any(known[side]!=counts[side+'_frame_count'] for side in ('target','baseline'))
+    if not delta:
+        lead = '可比范围内丢帧数持平' if known['target'] else '可比范围内未记录丢帧'
+    elif partial:
+        lead = f'可比范围内，目标版本{"多" if delta>0 else "少"} {abs(delta)} 帧'
+    else:
+        lead = f'本版本丢帧净{"增" if delta>0 else "减"} {abs(delta)} 帧'
+
+    cases = account.get('comparable_cases', ())
+    if delta>0 and len(cases)>1 and cases[0]['delta']>cases[1]['delta']:
+        top = cases[0]
+        label = escape((top['case'] or top['app'] or '未命名用例').removesuffix('_DH'))
+        ids = top['operations']
+        if len(ids)==1:
+            index = next(i for i,row in enumerate(rows) if operation_key(row)==ids[0])
+            label = f'<a href="#" data-version-operation-row="{index}">{label}</a>'
+        lead += f'，其中 {top["share_percent"]:g}% 来自{label}' if 'share_percent' in top else (
+            f'，{label}增加最多（+{top["delta"]} 帧）')
+    lead += '。'
+
+    note = ''
+    if partial:
+        unknown = account.get('unverified') or {}
+        behavior = account.get('behavior') or {}
+        if (raw and not delta and unknown and unknown['target']-unknown['baseline']==raw
+                and account.get('remaining')==raw and not (behavior.get('target') or behavior.get('baseline'))):
+            note = (f'原始净{"增" if raw>0 else "减"}的 {abs(raw)} 帧全部来自可比性未核实的范围，'
+                    f'尚不能确认版本{"劣化" if raw>0 else "改善"}。')
+        else:
+            note = f'原始差值为 {raw:+d} 帧，部分样本不在已确认的可比范围内。'
+    details = '<details class="version-scope"><summary>查看丢帧统计范围</summary>'+scope+'</details>'
+    return render_version_result(body+details, lead=lead, note=note)
+
+
+def with_investigation_coverage(summary, rows, check):
+    """Count saved dispatches independently of the number of accepted findings."""
+    from collections import Counter
+    from html import escape
+    from .finding_evidence import operation_key
+
+    totals = Counter()
+    investigated = []
+    for index, row in enumerate(rows):
+        check()
+        intervals = {}
+        for frame in (row.get('agent_analysis') or {}).get('frame_comparisons', ()):
+            identity = frame.get('investigation_id') or frame.get('comparison_id')
+            if identity and frame.get('status') in ('succeeded','partial','failed','timed_out','cancelled'):
+                if identity not in intervals or not intervals[identity].get('investigation_json'):
+                    intervals[identity] = frame
+        if intervals:
+            investigated.append(index)
+        for frame in intervals.values():
+            totals[frame['status']] += 1
+            if frame['status'] not in ('succeeded','partial'):
+                continue
+            result = frame.get('investigation_json') or {}
+            wb = result.get('workbench_frame') or {}
+            if result.get('roots'):
+                totals['with_roots'] += 1
+            if any(m.get('value_ns') is not None for m in (wb.get('metrics') or {}).get('target',{}).values()):
+                totals['with_target_measurement'] += 1
+            if wb.get('comparison_status') == 'descriptive' and wb.get('deltas'):
+                totals['with_descriptive_deltas'] += 1
+            if (result.get('contract_evaluation') or {}).get('measured_paired_deltas'):
+                totals['with_measured_paired_deltas'] += 1
+    bindings = (summary.get('finding_ir') or {}).get('bindings')
+    cited = {binding['operation_id'] for binding in bindings.values()} if bindings is not None else None
+    if summary.get('operation_citations'):
+        cited = {item['operation_id'] for item in summary['operation_citations']}
+    coverage = dict(intervals_by_status={status:totals[status] for status in
+                    ('succeeded','partial','failed','timed_out','cancelled')},
+                    **{key:totals[key] for key in ('with_roots','with_target_measurement',
+                                                  'with_descriptive_deltas','with_measured_paired_deltas')},
+                    cited_operations=len(cited) if cited is not None else None)
+    body = summary['html']
+    if investigated and not summary.get('operation_citations') and not summary.get('version_agent'):
+        indices = [i for i in investigated if cited and operation_key(rows[i]) in cited] or investigated
+        links = '、'.join(f'<a href="#" data-version-operation-row="{i}">{escape(rows[i]["atom_scene_operation"])}</a>'
+                         for i in indices[:3])
+        body += (f'<p>已开展帧调查的操作共 {len(investigated)} 项，成功完成 {totals["succeeded"]} 个调查区间。'
+                 f'查看操作小结：{links}。</p>')
+    return dict(summary, html=body, investigation_coverage=coverage, investigated_operation_count=len(investigated))
+
+
+def _operation_link(row, index):
+    from html import escape
+    name=row['atom_scene_operation']
+    scene=row.get('test_scene_name') or ''
+    if scene and name=='未提供操作':
+        name=scene.removesuffix('_DH')
+    elif scene and name.startswith(scene+'—'):
+        name=scene.removesuffix('_DH')+' · '+name[len(scene)+1:]
+    return f'<a href="#" data-version-operation-row="{index}">{escape(name)}</a>'
+
+
+def _window_evidence(samples):
+    """Describe displayed windows separately. Never infer a frame pair from row order."""
+    from html import escape
+
+    if not samples:
+        return ''
+    function = escape(samples['target'][0]['function'])
+    columns = []
+    values = {side:[float(w['exclusive_cpu'].split()[0]) for w in windows]
+              for side,windows in samples.items()}
+    scale = max(values['target'] + values['baseline']) or 1
+    for side,label in (('target','目标'), ('baseline','基线参考')):
+        windows = samples[side]
+        if not windows:
+            continue
+        rows = ''.join(f'<li>VSync {escape(str(w["vsync_id"]))} '
+                       f'<i aria-hidden="true" style="--value:{value/scale:.3%}"></i>'
+                       f'<b>独占 CPU {w["exclusive_cpu"]}</b></li>'
+                       for w,value in zip(windows,values[side]))
+        columns.append(f'<div><b>{label} · {len(windows)} 个窗口</b><ul>{rows}</ul></div>')
+    target = values['target']
+    baseline = values.get('baseline')
+    if baseline:
+        high = max(baseline)
+        above = sum(value>high for value in target)
+        observation = (f'目标 {len(target)} 个窗口中，{above} 个高于基线参考最高值 {high:.3f} ms。'
+                       if above else f'目标最高 {max(target):.3f} ms，基线参考最高 {high:.3f} ms。')
+    else:
+        observation = f'目标最高 {max(target):.3f} ms，无同口径基线窗口。'
+    return (f'<details class="window-proof"><summary>{observation}<span>查看窗口</span></summary>'
+            f'<div class="window-inspection"><p>{function} 独占 CPU · 每侧按调查顺序最多展示 6 个完整窗口。'
+            '两侧使用相同刻度，窗口独立列出，不按行配对。</p><div class="window-columns">'+
+            ''.join(columns)+'</div></div></details>')
+
+
+def _saved_slow_points(operations, citations, *, supporting=None):
+    """Keep statistics under the findings they support, or rank them when no finding survived."""
+    from html import escape
+    from .finding_evidence import version_source
+    from .operation_summary import _preanalysis_roots, version_slow_points
+
+    candidates = []
+    if supporting is not None:
+        for index, root in supporting:
+            for fact, samples in version_slow_points(operations[index], [root], for_report=True):
+                candidates.append((index, fact, samples))
+    else:
+        for index, row in enumerate(operations):
+            for fact, samples in version_slow_points(row, _preanalysis_roots(row), for_report=True):
+                candidates.append((index, fact, samples))
+        candidates.sort(key=lambda item: -float(item[1]['target']['recorded_impact'].split()[0]))
+    if not candidates:
+        return ''
+    first = candidates[0][1]
+    title = '主要慢点'
+    if not first.get('impact_caliber'):
+        title = '主要慢点 · '+escape(first['name'])
+        delta = first.get('recorded_impact_delta')
+        if delta and float(delta.split()[0])>0 and first['baseline']['affected']!='0 帧':
+            title += '，目标侧累计多 '+delta
+    if supporting is not None:
+        title = '支撑数据 · 两侧独立统计'
+    link = _operation_link(operations[0],0) if len(operations)==1 and supporting is None else ''
+    items = []
+    for index, fact, samples in candidates[:3]:
+        row = operations[index]
+        name = fact['name']
+        if fact.get('category')=='cpu_supply' and 'CPU' not in name:
+            name = 'CPU '+name
+        points = [p for p in fact.get('points', ()) if p.casefold() not in name.casefold()]
+        label = escape(name)
+        if points:
+            label += '<small>'+escape('、'.join(points))+'</small>'
+        if len(operations)>1:
+            label += _operation_link(row,index)
+        target = fact['target']
+        baseline = fact.get('baseline') or {}
+        unit = '估算影响' if fact.get('impact_caliber') else '累计'
+        text = f'目标 {target["affected"]}{unit} {target["recorded_impact"]}'
+        base = '缺少同口径时长'
+        difference = '—'
+        if baseline.get('affected') not in (None, '0 帧') and baseline.get('recorded_impact'):
+            base = f'<b>{baseline["recorded_impact"]}</b><small>{baseline["affected"]}</small>'
+            text += f'，基线 {baseline["affected"]}{unit} {baseline["recorded_impact"]}'
+            delta = fact.get('recorded_impact_delta')
+            if delta and not fact.get('impact_caliber'):
+                difference = ('+' if float(delta.split()[0])>0 else '')+delta
+                if delta!='0.000 ms':
+                    text += f'，目标侧累计{"少" if delta.startswith("-") else "多"} {delta.lstrip("-")}'
+        else:
+            text += '，基线缺少同口径时长'
+        text += '。'
+        source = version_source(row, fact)
+        if samples:
+            example = samples['target'][0]
+            text += (f'目标 VSync {example["vsync_id"]} 的调查窗口内，'
+                     f'{example["function"]} 独占 CPU {example["exclusive_cpu"]}。')
+            source['example'] = version_source(row, example)
+            source['window_sources'] = [version_source(row,w) for side in samples.values() for w in side
+                                        if w is not example]
+        citations.append(dict(source, text=name+'。'+text))
+        proof = _window_evidence(samples) or ('估算影响，非实测等待。' if fact.get('impact_caliber') else '无对应窗口量测。')
+        if fact.get('impact_caliber'):
+            label += '<small>估算影响</small>'
+        items.append(f'<tr><th scope="row">{label}</th>'
+                     f'<td><b>{target["recorded_impact"]}</b><small>{target["affected"]}</small></td>'
+                     f'<td>{base}</td><td><b>{difference}</b></td><td>{proof}</td></tr>')
+    return (f'<section class="slow-points" lang="zh-CN"><div class="slow-title"><strong>{title}</strong>{link}</div>'
+            '<table><thead><tr><th>慢点</th><th>目标 · 累计</th><th>基线 · 累计</th><th>累计差</th>'
+            '<th>函数独占 CPU · 调查窗口</th></tr></thead><tbody>'+''.join(items)+'</tbody></table>'
+            '<p>各项按两侧实际涉及的帧分别统计。累计差受帧数影响，不能当作单帧差值。参考窗口只说明样本表现。</p></section>')
+
+
+def published_operation_findings_html(operations, counts, *, citations=None):
+    """An unranked excerpt of saved judgments for the fallback disclosure."""
+    from html import escape
+    from .operation_summary import _preanalysis_roots, version_operation_findings
+
+    excerpts=[]
+    for index,row in enumerate(operations):
+        roots=list(_preanalysis_roots(row))
+        for source,support in version_operation_findings(row,roots):
+            excerpts.append((index,source,support))
+    if not excerpts:
+        return ''
+    groups={}
+    supporting={}
+    for index,source,support in excerpts:
+        text=escape(source['text'])
+        if source.get('comparison_limit'):
+            text+=f'<span class="comparison-limit">{escape(source["comparison_limit"])}</span>'
+        if source.get('title'):
+            text=f'<strong>{escape(source["title"])}</strong>　'+text
+        groups.setdefault(index,[]).append(text)
+        if citations is not None:
+            citations.append(source)
+        for fact in support:
+            if fact['kind']=='preanalysis_root' and fact.get('root_group_ref'):
+                supporting.setdefault((index,fact['root_group_ref']),(index,fact))
     sections=[]
-    remaining=3
-    for index,row in ordered:
-        summary=(row.get('operation_evidence') or {}).get('operation_summary') or {}
-        if summary.get('validation_warning'):
-            continue
-        findings=[item['text'] for item in summary.get('items',()) if item.get('text')][:remaining]
-        if not findings:
-            continue
-        name=row['atom_scene_operation']
-        scene=row.get('test_scene_name') or ''
-        if scene and name.startswith(scene+'—'):
-            name=scene.removesuffix('_DH')+' · '+name[len(scene)+1:]
-        delta=row.get('frame_count_delta')
-        change=f'（目标{"多" if delta>0 else "少"} {abs(delta)} 帧）' if delta else ''
-        link=f'<a href="#" data-version-operation-row="{index}">{escape(name)}</a>'
-        items=''.join(f'<li>{escape(summary_wording(finding))}</li>' for finding in findings)
-        sections.append(f'<p><strong>{link}{change}</strong></p><ul>{items}</ul>')
-        remaining-=len(findings)
-        if not remaining:
-            break
-    target,baseline,delta=(counts.get(key) for key in ('target_frame_count','baseline_frame_count','frame_count_delta'))
-    headline=''
-    if counts.get('count_comparison_available',True) and all(type(value) is int for value in (target,baseline,delta)):
-        change=f'净{"增" if delta>0 else "减"} {abs(delta)} 帧' if delta else '丢帧数持平'
-        headline=f'<p><strong>目标 {target} 帧，基线 {baseline} 帧，{change}。</strong></p>'
-    return '<section lang="zh-CN">'+headline+''.join(sections)+'</section>' if sections else ''
+    for index,findings in groups.items():
+        link=_operation_link(operations[index],index)
+        details=''.join(f'<li>{text}</li>' for text in findings[1:])
+        sections.append(f'<div class="slow-title"><strong>操作小结</strong>{link}</div><p>{findings[0]}</p>'+
+                        (f'<ul>{details}</ul>' if details else ''))
+    evidence=[]
+    table=_saved_slow_points(operations,evidence,supporting=supporting.values())
+    if citations is not None:
+        for item in evidence:
+            for source in citations:
+                if (source['operation_id']==item['operation_id'] and
+                        (source.get('finding_id') in item.get('finding_ids',()) or
+                         source.get('corroboration',{}).get('evidence_id')==item['evidence_id'])):
+                    source.setdefault('supporting_statistics',[]).append(item)
+    return ('<section lang="zh-CN" class="operation-judgments">'+_scope_html(None, counts)+
+            ''.join(sections)+'</section>'+table)
 
 
 def _deterministic_version_summary(account, operations, summaries, *, behavior_only=False):

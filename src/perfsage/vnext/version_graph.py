@@ -1,0 +1,450 @@
+"""Version investigation over saved operation evidence, within one model admission."""
+import json
+import re
+from typing import TypedDict
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.graph import END, START, StateGraph
+
+from .summary_llm import INPUT_BYTES, InvalidSummaryResponse, transient_model_error
+from .finding_evidence import version_index_entry, version_overview_gap
+from .version_pages import byte_size, decision_pages, decision_scope, planning_pages, scoped_catalog
+
+
+class Review(TypedDict, total=False):
+    groups: list
+    requested: list
+    pending: list
+    inspected: list
+    rounds: list
+    draft: dict
+    answer: dict
+
+
+PLAN = """你负责版本级性能调查。先看执行对账、全部用例的操作判断和量测索引，形成待核验的问题组。
+按共同工作、阻塞对象、业务阶段和相同口径跨用例归并。不同现象可以同因，同名函数也可能不同因。
+不要逐个操作做摘要。局部优先级不代表版本优先级。找出能改变版本判断的反例、相反方向和缺口。
+不同范围的量测分别核验，不能从操作级别的耗时同向变化推断某一阶段的原因。
+从 catalog.execution_account.comparable_cases 找净增集中的用例，按 operation_id 核对 comparable_operations。
+同时查主要候选在其他净增用例中的同口径配对和反例，保留净增持平用例作对照。缺对账时只按量测调查。
+不能只查覆盖最多用例的问题。区分回调前、帧内阶段、线程工作与依赖等待，寻找变化方向相反的样本。
+每个候选需选取能区分解释的原始事实编号，覆盖涉及的不同用例。prior 是操作发现，不是最终答案。
+返回 JSON {"groups":[{"question":"要核实的共同机制或局部风险","refs":["F1","F9"]}]}。
+最多六组，可以只调查一个问题。只列真实存在的 F 编号，不写报告。"""
+
+SINGLE_PLAN = """你负责单版本性能调查。没有基线。检查全部操作判断和量测索引，找出值得优先核验的瓶颈与反例。
+按相同工作、业务阶段或阻塞对象跨操作归并候选。同名函数可能是不同工作，不能仅按名称归因。
+选取能核对代表帧、涉及范围和调查缺口的原始事实。prior 只是线索，重点查可能改变排序的证据。
+返回 JSON {"groups":[{"question":"待核实的瓶颈或局部风险","refs":["F1","F9"]}]}。
+一至六组，只列索引中真实存在的 F 编号，不写报告。"""
+
+SINGLE_PRIORITY = """
+这是单版本，无版本差值。先比较已核实的帧内瓶颈和证据强度，再看同口径复现、影响范围与反例。
+不能按累计时长或出现次数直接排序。跨操作结论逐个引用相应证据；局部问题可独立成项。
+代表帧归因只适用于该帧。逐帧函数核验不能代替完整归因。区分实测、估算、关联观察和未覆盖样本。
+每项 reason 说明为何值得优先排查，limit 说明该判断的实际边界。"""
+
+PAGE_PLAN = """
+这是分批调查。previous 是上一页保留的候选和依据索引。结合本页与 previous，保留最有力的跨页问题、
+{support}与反例，可替换或合并候选。每组最多五个代表编号，问题限六十字。
+本页操作是局部样本，不能当作版本总量。D 编号只表示操作发现，不可当 F 证据引用。"""
+
+PRIORITY = """
+版本排序按以下顺序逐项比较，前一项无法区分才看下一项。只使用本轮 facts 和可比对账。
+一、已核实由该问题造成的新增丢帧影响优先。用例净增、涉及帧数和相关性都不能当作归因。
+二、没有直接归因时，先看主要净增用例中、净增操作上，基线正常变目标丢帧的直接配对支持。
+同一主要操作内比较这类配对的覆盖范围，多对帧一致变慢比仅有一对局部变化支持更强。不能把配对数当作归因帧数。
+三、这类支持相当时，优先在其他净增用例的净增操作也有同口径同向直接配对的问题。
+按应用和用例去重。持平、改善、双版均丢帧的样本只作对照或反例，不能获得同等权重。
+四、再比较证据完整性、反向样本与可比影响幅度。不同阶段墙钟、CPU 和等待的毫秒数不能直接比大小。
+没有净增或对账缺失时跳过依赖净增的步骤，依据实测差异和覆盖范围判断。仅有分页局部目录时不宣称全局最大。
+多项竞争时，每项 reason 说明决定先后的证据差异，点明支持场景或缺口，不复述标题或笼统写证据充分。
+总述先写首要变化。排序依据只写本项引用能支持的事实，跨场景判断要引用相应用例。"""
+
+
+DECISIONS = """
+checklist 每个 D 是一条独立的操作发现，使用相同证据也要分别处置。只能用该项 refs 所指的事实。
+decision_scopes 或本项的 primary 和 sides 给出首证据口径及分侧编号。先核对函数、阶段和两侧记录。
+有两侧观测不等于逐帧配对。若缺配对须指明缺什么，不能写成单侧缺测。不同机制的旁证不能代替该项。
+按最终 items 的位置从 1 开始编号（不是 P 等级）。归入具体版本问题写对应位置，暂缓写 0。
+每条说明具体机制、场景或证据限制。即使正文已引用相关事实也须单独作答。不得按整个操作统一处置。
+decisions 格式为 [["D1",1,"相同阶段的直接证据"],["D2",0,"仅目标侧"]]。每个 D 恰好一次。"""
+
+
+async def investigate(model, prompt, evidence, invoke, check):
+    facts = evidence['facts']
+    writer = model.bind(response_format={'type':'json_object'})
+    context = {k:v for k,v in evidence.items() if k!='facts'}
+    context['index'] = {ref:version_index_entry(f) for ref,f in facts.items()}
+    index=context['index']
+    catalog=evidence.get('catalog',{})
+    single=catalog.get('single_version',False)
+    planning=SINGLE_PLAN if single else PLAN
+    if catalog.get('coverage',{}).get('problem_directory_id'):
+        planning+=' 操作的 problem_groups 是确定性分组样本。用相同 ID 寻找跨操作复现和反例，关注未归组观察。groups 只提出调查问题，不能重定成员。组可重叠，不能相加、推断共同根因或直接作版本差值。'
+        if catalog.get('problem_statistics'):
+            planning+=' problem_statistics 按组列报告分区内各侧的逻辑帧、来源、执行和操作数。补充组的 example_operation 是示例操作 ID。P95 仅统计有量测的帧。用覆盖范围查找代表和反例，不能据此计算发生率或配对增量。'
+    page_prompt=planning+PAGE_PLAN.format(support='代表量测' if single else '直接配对、主要净增场景')
+    priority=SINGLE_PRIORITY if single else PRIORITY
+    decisions_prompt=DECISIONS if not single else """
+checklist 中每条 D 操作发现都要独立处置，只用该条 refs 核对工作、阶段、帧和口径。
+按终稿 items 位置从 1 开始，合并填对应位置，暂缓填 0，理由说明具体证据或缺口。
+decisions 格式为 [["D1",1,"相同工作已核实"],["D2",0,"仅见局部线索"]]。每个 D 恰好一次。"""
+    findings={item['decision_key']:dict(item,operation=group['operation'],**decision_scope(item,facts))
+              for group in evidence['prior'] for item in group['findings']}
+    leads={item['refs'][0] for item in findings.values()}
+    plan_receipts=[]
+    calls=0
+    # Shared metrics are reading hints only. Native membership is never inferred from them.
+    peers={}
+    for measurement in evidence['shared_measurements']:
+        refs=[r for batch in measurement['operation_refs'].values() for r in batch if r in leads]
+        if len(refs)>1:
+            for ref in refs:
+                peers[ref]=refs
+
+    async def ask(instruction, **payload):
+        nonlocal calls
+        check()
+        calls+=1
+        # As in the operation graph, keep index selection short. Reserve the
+        # reasoning budget for review and respect an explicit endpoint policy.
+        runnable = writer
+        if (instruction.startswith(planning) or 'draft' in payload or 'edits' in payload or 'final' in payload) and model.model_name.startswith('deepseek-') and 'thinking' not in model.extra_body:
+            runnable = writer.bind(extra_body=dict(model.extra_body,thinking={'type':'disabled'}))
+        if byte_size(payload)>INPUT_BYTES:
+            raise InvalidSummaryResponse('version model input exceeds page budget')
+        message = await invoke(runnable,[SystemMessage(content=instruction),
+            HumanMessage(content=json.dumps(payload,ensure_ascii=False,separators=(',',':')))])
+        if message.response_metadata.get('finish_reason')=='length':
+            raise InvalidSummaryResponse('version agent output truncated')
+        answer = json.loads(message.content)
+        if not isinstance(answer,dict):
+            raise InvalidSummaryResponse('version agent expected a JSON object')
+        return answer
+
+    def references(refs):
+        if not isinstance(refs,list) or not refs or any(not isinstance(r,str) or r not in facts for r in refs):
+            raise InvalidSummaryResponse('version investigation requested unknown evidence')
+        return list(dict.fromkeys(refs))
+
+    async def plan(state):
+        groups,selected=[],[]
+        for page in planning_pages(context):
+            paged=page is not context
+            if paged:
+                page['previous']=dict(groups=groups,index={r:index[r] for r in selected})
+            groups=(await ask(page_prompt if paged else planning,**page)).get('groups')
+            if not isinstance(groups,list) or not 1<=len(groups)<=6 or not all(
+                    isinstance(g,dict) and isinstance(g.get('question'),str) for g in groups):
+                raise InvalidSummaryResponse('version investigation requires problem groups')
+            visible=set(selected).union(page['index'])
+            # A single large operation may have its findings on a later page.
+            visible.update(r for group in page['prior'] for item in group['findings'] for r in item['refs'])
+            selected=[r for g in groups for r in references(g.get('refs'))]
+            if not visible.issuperset(selected):
+                raise InvalidSummaryResponse('version plan cited evidence outside this page')
+            plan_receipts.append(dict(index=list(page['index']),bytes=byte_size(page),
+                findings=[i['decision_key'] for group in page['prior'] for i in group['findings']],
+                selected=selected.copy()))
+        # Preserve the requested operations across pages, including gains and flat counts.
+        distributions=[r for r,f in facts.items() if f.get('source')=='focus_distribution']
+        if distributions:
+            selected=list(dict.fromkeys([*distributions,*selected]))
+        if len(plan_receipts)>1:
+            # Subsequent turns see the retained cross-page candidates. All D
+            # records are checked independently against the resulting decision.
+            context.clear()
+            context.update(index={r:index[r] for r in selected},
+                           catalog=scoped_catalog(catalog,[facts[r]['operation'] for r in selected]))
+            # Keep the operation's judgement alongside the selected measurements.
+            # Other findings still receive a full, independent decision below.
+            room=INPUT_BYTES//2-byte_size(context)-byte_size(groups)-128
+            candidates=[]
+            for item in findings.values():
+                if not context['index'].keys().isdisjoint(item['refs']):
+                    size=byte_size(item)+1
+                    if size<=room:
+                        candidates.append(item)
+                        room-=size
+            context['selected_findings']=candidates
+        elif paged:
+            context.clear()
+            context.update(index=page['index'],prior=page['prior'],catalog=page['catalog'])
+        selected.extend(peer for r in list(selected) for peer in peers.get(r,()))
+        return dict(groups=groups,requested=list(dict.fromkeys(selected)))
+
+    def select(requested, inspected, budget):
+        refs=[]
+        for ref in dict.fromkeys(requested):
+            if ref in inspected:
+                continue
+            size=len(json.dumps(facts[ref],ensure_ascii=False).encode('utf8'))+16
+            if size<=budget:
+                refs.append(ref)
+                budget-=size
+        return refs
+
+    def read(state):
+        check()
+        room=INPUT_BYTES-byte_size(context)-byte_size(state['groups'])-64
+        budget=min(INPUT_BYTES//2,room)-sum(byte_size(facts[r])+len(r)+5 for r in state['inspected'])
+        refs=select(state['requested'],state['inspected'],budget)
+        inspected=state['inspected']+refs
+        if not inspected:
+            raise InvalidSummaryResponse('version investigation requested no evidence within budget')
+        pending=[r for r in dict.fromkeys(state.get('pending',[])+state['requested']) if r not in inspected]
+        return dict(inspected=inspected,pending=pending,rounds=state['rounds']+[refs])
+
+    async def review(state):
+        more = bool(state['rounds'][-1]) and len(state['rounds'])<3 and bool(context['index'].keys()-set(state['inspected']))
+        instruction = prompt + priority + '\nindex 和 groups 仅用于检索。计划中的编号不一定已读，所有引用须在本轮 facts 中。' + (
+            '\n仍有影响判断的盲点时，自主追加调阅尚未读取的证据，'
+            '仅返回 {"read_refs":["F2"]}。证据充分就直接交稿。' if more else
+            '\n核验结束，按已读事实直接交稿。')
+        result = await ask(instruction,**context,groups=state['groups'],
+                           facts={r:facts[r] for r in state['inspected']})
+        if more and 'read_refs' in result:
+            return dict(requested=references(result['read_refs']))
+        return dict(draft=result)
+
+    async def audit(state):
+        read_refs = state['inspected']
+        # The draft may cite measurements seen only in the index. Use the
+        # space freed by removing it to show their full records to the reviewer.
+        draft=state['draft']
+        citations=[draft.get('overview_refs'),*(i.get('refs') for i in draft.get('items',[]) if isinstance(i,dict))]
+        cited=list(dict.fromkeys(r for refs in citations if isinstance(refs,list)
+                                 for r in refs if isinstance(r,str)))
+        prior_refs=[r for item in findings.values() for r in item['refs']]
+        requested=[r for r in cited if r in facts]
+        if 'prior' in context:
+            requested.extend(item['refs'][0] for item in findings.values())
+            requested.extend(prior_refs)
+        requested.extend(state['pending'])
+        background={k:v for k,v in context.items() if k!='index'}
+        checklist={k:v['refs'] for k,v in findings.items()} if 'prior' in context and len(findings)<=32 else {}
+        scopes={k:dict(primary=findings[k]['primary'],sides=findings[k]['sides'])
+                for k in checklist if 'sides' in findings[k]}
+        room=INPUT_BYTES-byte_size(background)-byte_size(draft)-byte_size(checklist)-byte_size(cited)-128
+        room-=byte_size(scopes)+20
+        room-=sum(byte_size(facts[r])+len(r)+5 for r in read_refs)
+        extra=select(requested,read_refs,min(INPUT_BYTES//2,room))
+        inspected=read_refs+extra
+        unavailable=[r for r in cited if r not in inspected]
+        checklist={k:refs for k,refs in checklist.items() if set(refs).issubset(inspected)}
+        if scopes:
+            background['decision_scopes']={k:v for k,v in scopes.items() if k in checklist}
+        instruction=prompt+priority+("""
+本轮独立复核 draft，重新比较各瓶颈的证据强度、覆盖范围、排序和遗漏。逐项检查所有引用和量值。
+只允许引用本轮 facts。删除无依据的比较、因果和外推。核对反例、代表帧和多帧累计的范围。
+如有 unavailable_refs、重要遗漏、错误或排序调整，revised 写完整修订稿，否则为 null。
+按终稿顺序给出取舍。只返回 {"revised":null,"decisions":[]}。""" if single else """
+本轮为独立遗漏复核。draft 是候选稿，先按净增分布、操作发现和反例自行检查，再决定是否保留。
+逐项核实 draft 的 overview_refs 和每个问题的 refs。只有本轮 facts 中的编号可引用，包括标题、理由和反例里的量值。
+总述有多个用例可核实时，从问题中选取不同用例的引用，按其共同点或差异概括，不能只引一个用例。
+总述只写已核实的问题和涉及场景，缺少配对的特定用例单独在 limit 中点名。不可把局部缺口写成整个阶段都未配对。
+若有 unavailable_refs，必须用 revised 修正。按场景、指标、阶段和样本范围核对，缺少可核实的量测就删去相应断言，禁止只凭数值匹配。
+faster_total 只表示该范围内变快样本的累计差，不能替代整组差值。反例也要引相应事实。
+逐组检查 checklist 的操作证据，尤其是只出现在部分用例、但对应主要净增场景的配对问题。
+同一行是同口径候选。直接配对的同类问题必须核实其他用例，包括净增持平的对照用例。
+优先引用同一机制不同用例的事实，不能在一条问题中嵌入不同阶段独立的量值。
+不要把共同出现写成因果。回调前的墙钟耗时不能表述为等待。重叠结论合并，反例用于限制结论。
+不沿用草稿顺序。对前两项逐级比较，核对各自直接支持来自哪些净增用例，检查排序依据能否区分两项。
+若需重排，同步修改总述、优先级和理由，按终稿位置重新填写 decisions。
+若漏掉重要问题、优先级不合理或无证据，revised 给出修正后的完整版本 JSON，否则为 null。
+只返回 {"revised":null,"decisions":[]}。不得因需要交代处置而把所有发现堆入正文。""")+decisions_prompt
+        if any('resource_context' in op for op in catalog.get('operations',{}).values()):
+            instruction += '\n只把已读事实支持的明显资源瓶颈或局部劣化写入相关问题，解释对操作的影响和反例。resource_context 仅作背景，不能单独归因。不要罗列覆盖率和指标，证据不足时不排除资源问题或宣称优化收益。'
+        if not single and any('criterion' in q for op in catalog.get('operations',{}).values() for q in op.get('focus_questions',())):
+            instruction+=("""
+按 catalog.operations 的 focus_questions 逐项核对 criterion、预期信号与反例。核查总述有无遗漏用户明确要求的改善、持平和反向操作。
+若与操作同范围量测方向相反、遗漏关键反例或把假设当成收益，在 revised 中直接修订相关总述或发现。只引用本轮已读 facts。
+缺触发、归属或体验证据时，在对应结论中说清缺口。补查相邻操作只作线索，不能计入原操作的净变化。""")
+        review=await ask(instruction,**background,draft=draft,checklist=checklist,unavailable_refs=unavailable,
+                         facts={r:facts[r] for r in inspected})
+        result=review.get('revised') or state['draft']
+        if not isinstance(result,dict) or not isinstance(result.get('items'),list):
+            raise InvalidSummaryResponse('version audit requires final issues')
+        decisions={}
+        conflicts=[]
+        def record(reply, batch):
+            # Neither shared evidence nor a citation in the final answer
+            # implies a decision about another finding.
+            seen=set()
+            for row in reply.get('decisions') or []:
+                if not isinstance(row,list) or len(row)!=3:
+                    continue
+                key,issue,reason=row
+                if not isinstance(key,str) or key not in batch:
+                    continue
+                if key in seen:
+                    decisions.pop(key,None)
+                    continue
+                seen.add(key)
+                if (type(issue)!=int or not 0<=issue<=len(result['items']) or
+                        not isinstance(reason,str) or not reason.strip()):
+                    continue
+                item=findings[key]
+                sides=item.get('sides',{})
+                if (('baseline' in sides and re.search(r'(?<!不)(?:仅有?|只有)目标侧',reason)) or
+                        ('target' in sides and re.search(r'(?<!不)(?:仅有?|只有)基线侧',reason))):
+                    conflicts.append(dict(decision_key=key,reason=reason,sides=sides))
+                    continue
+                decisions[key]=dict(decision_key=key,review_id=item['review_id'],refs=item['refs'],
+                                    decision='merged' if issue else 'deferred',issue=issue,reason=reason.strip())
+        record(review,checklist)
+        pending={k:v for k,v in findings.items() if k not in decisions}
+        pages=[]
+        decision_error=None
+        final=dict(overview=result.get('overview'),items=result['items'])
+        for batch,details in decision_pages(pending,facts,INPUT_BYTES-byte_size(final)-128):
+            try:
+                reply=await ask('只核实 checklist 中各项与 final 的关系，不重写版本结论。'
+                                '返回 JSON {"decisions":[]}。'+decisions_prompt,
+                                final=final,checklist=batch,facts=details)
+            except Exception as error:
+                if getattr(error,'status_code',None)!=402:
+                    raise
+                check()
+                decision_error=dict(status_code=402,findings=list(batch))
+                break
+            record(reply,batch)
+            pages.append(dict(findings=list(batch),read=list(details)))
+        unresolved=[k for k in findings if k not in decisions]
+        result['_version_run'] = dict(framework='langgraph',groups=state['groups'],
+            planning_pages=plan_receipts,
+            evidence_reads=[batch for batch in [*state['rounds'],extra] if batch],model_turns=calls,
+            audit=dict(revised=bool(review.get('revised')),leads=list(findings),additional_refs=extra,
+                       draft_order=[dict(priority=i.get('priority'),refs=i.get('refs'))
+                                    for i in draft.get('items',[]) if isinstance(i,dict)],
+                       draft_refs_read=[r for r in cited if r in extra],unavailable_draft_refs=unavailable,
+                       decision_pages=pages,side_conflicts=conflicts,decision_error=decision_error,
+                       unresolved=unresolved,dispositions=list(decisions.values())))
+        return dict(answer=result)
+
+    async def reconcile(state):
+        from .operation_summary import _quantities, unbound_quantities, version_repair_values
+        answer=state['answer']
+        run=answer['_version_run']
+        if run['audit']['decision_error']:
+            return {}
+        seen={r:facts[r] for batch in run['evidence_reads'] for r in batch}
+        operations=evidence.get('catalog',{}).get('operations')
+        pairing_gaps=('未配对','无配对','缺少配对','没有配对')
+        edits={}
+        fields={}
+        for i,item in enumerate([answer,*answer.get('items',[])]):
+            refs=item.get('refs' if i else 'overview_refs')
+            if not isinstance(refs,list) or not refs or not all(isinstance(r,str) and r in seen for r in refs):
+                continue
+            bound=[facts[r] for r in refs]
+            for field in (('title','text','reason','limit') if i else ('overview',)):
+                value=item.get(field)
+                if not isinstance(value,str):
+                    continue
+                context=operations if field in ('title','reason','limit') else None
+                missing=unbound_quantities(value,bound,context,version=True)
+                preserve,incomplete=version_repair_values(value,bound,missing) if field=='text' else ([],False)
+                scope_conflict=(field=='overview' and any(term in value for term in pairing_gaps)
+                    and all(f.get('milestone_scope') in ('target_only_jank','shared_jank') or
+                            f.get('scope')=='paired_frame' or
+                            f.get('mechanism','').startswith('frame-cpu-unique-point:') for f in bound))
+                if missing or scope_conflict or incomplete:
+                    key=f'{i}.{field}'
+                    edits[key]=dict(original=value,unsupported=sorted(missing),refs=refs)
+                    if preserve:
+                        edits[key]['preserve']=preserve
+                    if incomplete:
+                        edits[key]['scope_issue']='同点位 CPU 代表样本只写了一侧，按 example 补齐目标与基线。'
+                    if scope_conflict:
+                        edits[key]['scope_issue']='总述所引均为配对量测。只概括已证实的变化，不推断其他样本的配对情况。'
+                    fields[key]=(item,field,bound,context)
+        # Only the model can change the meaning of the overview and its sources.
+        # Keep the source pool confined to inspected, published issue citations.
+        original=answer.get('overview_refs')
+        cited=[r for r in original if isinstance(r,str) and r in seen] if isinstance(original,list) else []
+        gap=version_overview_gap(seen,cited,operations)
+        if gap:
+            pool={}
+            for issue in answer['items']:
+                if isinstance(issue,dict) and isinstance(issue.get('refs'),list):
+                    for ref in issue['refs']:
+                        if isinstance(ref,str) and ref in seen:
+                            label=seen[ref]['operation']
+                            op=(operations or {}).get(label,{})
+                            pool[ref]=dict(operation=label,app=op.get('app'),case=op.get('case'))
+            if not version_overview_gap(seen,pool,operations):
+                edits['0.overview']=dict(original=answer.get('overview'),refs=list(pool),
+                    candidates=pool,scope_issue=gap)
+                fields['0.overview']=(answer,'overview',[],None)
+        if not edits:
+            return {}
+        # Use only the cited details. A failed edit leaves the original text for
+        # the normal warning path, without restarting the investigation.
+        run['model_turns']+=1
+        receipt=run['audit']['field_review']=dict(requested=list(edits),applied=[])
+        if gap and 'candidates' in edits.get('0.overview',{}):
+            receipt['overview_sources']=dict(before=cited,candidates=list(pool))
+        try:
+            scope_rule=('单版本只写实测瓶颈，区分代表帧和累计值，不推断版本变化。' if single else
+                'observed_frame_series 只能作局部观察，不能拼接成配对差。'
+                '同点位 CPU 优先写 example.baseline_cpu 和 example.target_cpu，两侧同时保留，同一对的差值见 example.difference。'
+                '不新增配对缺口。')
+            patch=await ask('仅修订 edits 中列出的字段。每项只用自己 refs 中的 facts，按 scope_issue 修正范围，删除无引用的数值和依赖它的判断，'
+                'preserve 中的量值必须逐个保留原精度、单位和对应场景。'+scope_rule+
+                '总述用一句简短中文，不列数字或编号。'
+                '保留其他已证实的量值、原意和证据边界。不得替换成其他样本的数字或增加新结论。'
+                '返回原键到修订后完整短句的 JSON 对象，如 {"2.limit":"仅核实了部分样本。"}。'
+                '若 0.overview 有 candidates，该字段必须返回 {"text":"一句总述","refs":["F1","F2"]}。'
+                '只从 candidates 选不同操作、不同用例的直接依据，并依此改写总述。可概括差异，不能强行归因。'
+                '若无法跨用例核实，省略该键，切勿拼凑引用。',
+                edits=edits,facts={r:facts[r] for edit in edits.values() for r in edit['refs']})
+        except Exception as error:
+            if not transient_model_error(error) and getattr(error,'status_code',None)!=402:
+                raise
+            check()
+            receipt['error']=type(error).__name__
+            if status:=getattr(error,'status_code',None):
+                receipt['status_code']=status
+            return dict(answer=answer)
+        for key,(item,field,bound,context) in fields.items():
+            text=patch.get(key)
+            if 'candidates' in edits[key]:
+                if not isinstance(text,dict):
+                    continue
+                refs=text.get('refs')
+                if (not isinstance(refs,list) or not all(isinstance(r,str) and r in pool for r in refs)
+                        or len(set(refs))!=len(refs) or version_overview_gap(seen,refs,operations)):
+                    continue
+                bound=[seen[r] for r in refs]
+                text=text.get('text')
+            if (isinstance(text,str) and text.strip() and len(text)<=(145 if field=='overview' else 190)
+                    and not (field=='overview' and any(term in text for term in pairing_gaps))
+                    and not unbound_quantities(text,bound,context,version=True)):
+                if field=='text':
+                    required=_quantities(' '.join(edits[key].get('preserve',())))
+                    if not required<=_quantities(text) or version_repair_values(text,bound,set())[1]:
+                        receipt.setdefault('rejected',{})[key]='incomplete_measurement'
+                        continue
+                item[field]=text.strip()
+                if 'candidates' in edits[key]:
+                    item['overview_refs']=refs
+                    receipt['overview_sources']['after']=refs
+                receipt['applied'].append(key)
+        return dict(answer=answer)
+
+    graph = StateGraph(Review)
+    graph.add_node('plan',plan)
+    graph.add_node('read',read)
+    graph.add_node('review',review)
+    graph.add_node('audit',audit)
+    graph.add_node('reconcile',reconcile)
+    graph.add_edge(START,'plan')
+    graph.add_edge('plan','read')
+    graph.add_edge('read','review')
+    graph.add_conditional_edges('review',lambda s:'audit' if 'draft' in s else 'read')
+    graph.add_edge('audit','reconcile')
+    graph.add_edge('reconcile',END)
+    state=await graph.compile().ainvoke(dict(inspected=[],rounds=[]))
+    return state['answer']
