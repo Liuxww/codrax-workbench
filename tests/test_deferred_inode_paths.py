@@ -216,9 +216,10 @@ def test_native_batch_checkpoint_resume_and_final_publication(tmp_path,monkeypat
         return saved
     monkeypatch.setattr(frame_card_records,'prepare',with_saved_display_evidence)
     refs=native_execution._execute_jobs(tmp_path,[job],config,1,nullcontext,lambda:False,resume=False)
-    # Recovery must reuse persisted identities without another native execution.
-    monkeypatch.setattr(native_unit,'execute',lambda *a,**k:pytest.fail('native rerun'))
-    restored=native_execution._execute_jobs(tmp_path,[job],config,1,nullcontext,lambda:False,resume=True)
+    # Recovery must reuse persisted identities. Publication still runs native grouping.
+    with monkeypatch.context() as recovery:
+        recovery.setattr(native_unit,'execute',lambda *a,**k:pytest.fail('native rerun'))
+        restored=native_execution._execute_jobs(tmp_path,[job],config,1,nullcontext,lambda:False,resume=True)
     assert refs==restored
     scans=[];entries=inode_paths._entries
     def scan(path,wanted,cancelled,**kwargs):

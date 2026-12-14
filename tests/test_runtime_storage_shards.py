@@ -121,7 +121,12 @@ def test_real_scheduler_retires_raw_copy_before_save_and_reuses_empty_unit(run,t
         return outcome
     save=completed_frames.save
     def persist(*args):
-        assert not calls[-1].exists()
+        if mode=='buffered':
+            assert calls[-1]==Path(planned[0]['batch']['sources'][0]['path'])
+            assert calls[-1].is_file()
+            assert not (artifact_directory(run,'case-inputs',unit='u0')/'u0').exists()
+        else:
+            assert not calls[-1].exists()
         return save(*args)
     monkeypatch.setattr(native_unit,'execute',execute)
     monkeypatch.setattr(completed_frames,'save',persist)

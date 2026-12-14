@@ -149,6 +149,18 @@ class InodePaths:
         """Enrich saved display branches; raw identities and measures stay intact."""
         return self._display_card(row,lambda source,dev,ino:self.names.get(source,{}).get((dev,ino)))
 
+    def project_for_summary(self,row):
+        """Keep blocker IO objects, skipping branches the case summary discards."""
+        card=row.get('frame_card')
+        if not card:return row
+        page=dict(card)
+        page.pop('trace_evidence',None)
+        for side in ('target','baseline'):
+            frame=page.get(side)
+            if isinstance(frame,dict) and 'frame_analysis' in frame:
+                page[side]={k:v for k,v in frame.items() if k!='frame_analysis'}
+        return self.project(dict(row,frame_card=page))
+
     def _display_card(self,row,resolve,*,collect=False):
         card=row.get('frame_card')
         if not card:return row

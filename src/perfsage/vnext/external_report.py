@@ -140,6 +140,8 @@ def _frame_summary(frame):
     summary={key:frame[key] for key in ('frame_key','frame_count','baseline_match','conclusion_mode','app_name','frame_application_label','test_scene_name','operation_ordinal','atom_scene_operation') if key in frame}
     if frame.get('difference_results'):
         summary['difference_results']=[compact(frame['difference_results'][0])]
+    if attr:=(frame.get('difference_investigation') or {}).get('attribution'):
+        summary['difference_investigation']={'attribution':dict(primary=attr.get('primary'),matched_rank=attr.get('matched_rank'))}
     target=frame.get('target') or {}
     summary['target']={'root_cause':target.get('root_cause'),'problem_causes':target.get('problem_causes') or [],
         'analysis_results':[compact(cause) for cause in target.get('analysis_results') or []]}

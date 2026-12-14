@@ -3,16 +3,19 @@ import hashlib
 import json
 import sqlite3
 import logging
+import zlib
 from pathlib import Path
 from urllib.parse import quote
 from contextlib import closing, nullcontext
 from time import perf_counter, thread_time
 from typing import Literal
 
+from perfsage.memory_observation import MemoryObservation
 from perfsage.native_unit import NativeUnitRejected
 from perfsage.stage_cache_vnext import _native_path
 from .native_checkpoints import _request_identity, _execution_status
 from .execution_control import check_cancelled
+from .frame_card_records import SCHEMA
 from .task_publication import PublicationGate
 
 LOG=logging.getLogger('perfsage.vnext')
@@ -36,6 +39,11 @@ def _commit_rows(db,rows,guard,cancelled):
                 yield row
         with db:
             inserting=perf_counter()
+            # A replacement batch may be interrupted before the new header.
+            # Never associate an old derived summary with the replacement.
+            if rows[0][2]==0 and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_summary_v1'").fetchone():
+                db.execute('DELETE FROM case_summary_v1 WHERE identity=?',(rows[0][0],))
             db.executemany('INSERT OR REPLACE INTO frame_result VALUES (?,?,?,?,?)',checked())
             inserted=perf_counter()
             check_cancelled(cancelled)
@@ -146,8 +154,11 @@ def save(run,request,outcome,guard,cancelled):
 
 
 def _save_database(run,request,outcome,guard,publication_guard,cancelled):
+    obs=MemoryObservation('completed_frames_save',request['unit_identity'],full=False,timing=True)
+    obs.mark('start')
     started=perf_counter();cpu_started=thread_time()
     encode_s=sqlite_s=row_cancel_s=batch_cancel_s=batch_insert_s=batch_commit_s=0.;encoded_bytes=0
+    raw_s=raw_cpu=collect_s=collect_cpu=project_s=project_cpu=summary_s=summary_cpu=0.
     identity=_request_identity(request)
     identity_done=perf_counter()
     path=database_path(run,request)
@@ -155,6 +166,17 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
     if analysis.get('frame_result_schema')!='completed-frame-results/1':
         raise NativeUnitRejected('native unit omitted completed frame results')
     check_cancelled(cancelled)
+    summaries=None
+    paths=None
+    has_maps=False
+    if analysis.get('frame_card_schema')==SCHEMA:
+        from .completed_reports import case_summary
+        sources=request['manifest']['sources']
+        if any(s.get('io_map_deferred') or s.get('io_map_prepared') for s in sources):
+            from .inode_paths import InodePaths
+            paths=InodePaths(sources,cancelled)
+            has_maps=any(paths.files.values())
+        summaries=[]
     opening=perf_counter()
     with closing(sqlite3.connect(_native_path(path),timeout=30)) as db:
         connected=perf_counter()
@@ -168,13 +190,17 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
             # consistency without a durability sync on every frame batch.
             db.execute('PRAGMA synchronous=NORMAL')
             sync_done=perf_counter()
+            db.execute('BEGIN')
             db.execute('CREATE TABLE IF NOT EXISTS frame_result ('
                 'identity TEXT NOT NULL,observation TEXT NOT NULL,ordinal INTEGER NOT NULL,'
                 'data TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(identity,observation))')
+            # Stream in publication order without sorting full cards into a temporary B-tree.
+            db.execute('CREATE INDEX IF NOT EXISTS frame_result_order ON frame_result(identity,ordinal)')
             db.execute('CREATE TABLE IF NOT EXISTS completed_unit ('
                 'identity TEXT PRIMARY KEY,data TEXT NOT NULL,digest TEXT NOT NULL)')
             db.commit()
         initialized=perf_counter()
+        obs.mark('schema_ready')
         batch=[];batch_bytes=0;commits=0;max_wait=0.;max_hold=0.
         def flush():
             nonlocal batch_bytes,commits,max_wait,max_hold,sqlite_s,batch_cancel_s,batch_insert_s,batch_commit_s
@@ -196,9 +222,26 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
                 raise NativeUnitRejected('native unit omitted frame completion state')
             if observation in seen:raise NativeUnitRejected('duplicate completed frame identity')
             seen.add(observation)
-            encoding=perf_counter()
+            encoding=perf_counter();cpu=thread_time()
             data=_encode(row);encoded=data.encode('utf8')
             size=len(encoded);checksum=hashlib.sha256(encoded).hexdigest()
+            raw_cpu+=thread_time()-cpu;raw_s+=perf_counter()-encoding
+            # Only a source with a map can require deferred lookup. Collect from
+            # the unabridged card, including chart annotations and both sides.
+            if summaries is not None and has_maps:
+                collecting=perf_counter();cpu=thread_time()
+                paths.collect_row(row)
+                collect_cpu+=thread_time()-cpu;collect_s+=perf_counter()-collecting
+                if paths.wanted:summaries=None
+            if summaries is not None:
+                projected=row
+                if paths is not None:
+                    projecting=perf_counter();cpu=thread_time()
+                    projected=paths.project_for_summary(row)
+                    project_cpu+=thread_time()-cpu;project_s+=perf_counter()-projecting
+                summarizing=perf_counter();cpu=thread_time()
+                summaries.append(case_summary(projected))
+                summary_cpu+=thread_time()-cpu;summary_s+=perf_counter()-summarizing
             encode_s+=perf_counter()-encoding;encoded_bytes+=size
             if batch and batch_bytes+size>_BATCH_BYTES:flush()
             batch.append((identity,observation,ordinal,data,checksum))
@@ -206,10 +249,15 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
             order.append(observation)
             if len(batch)>=_BATCH_ROWS or batch_bytes>=_BATCH_BYTES:flush()
         flush()
+        obs.mark('rows_committed')
         encoding_header=perf_counter()
         saved=dict(outcome,analysis={key:value for key,value in analysis.items() if key!='findings'},frame_order=order)
         data=_encode(saved);digest=_digest(data)
+        packing=perf_counter();cpu=thread_time()
+        compact=zlib.compress(_encode(summaries).encode('utf8'),1) if summaries else None
+        pack_cpu=thread_time()-cpu
         header_encoded=perf_counter()
+        obs.mark('header_encoded')
         # Row batches use SQLite's standard auto-checkpoint. Keep the final
         # header's checkpoint/connection close outside the task's fence.
         db.execute('PRAGMA wal_autocheckpoint=0')
@@ -219,6 +267,11 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
         header_started=perf_counter()
         with db:
             db.execute('INSERT OR REPLACE INTO completed_unit VALUES (?,?,?)',(identity,data,digest))
+            if compact is not None:
+                db.execute('CREATE TABLE IF NOT EXISTS case_summary_v1 (identity TEXT PRIMARY KEY,'
+                           'header TEXT NOT NULL,deferred INTEGER NOT NULL,data BLOB NOT NULL,digest BLOB NOT NULL)')
+                db.execute('INSERT OR REPLACE INTO case_summary_v1 VALUES (?,?,?,?,?)',
+                           (identity,digest,paths is not None,compact,hashlib.sha256(compact).digest()))
             header_prepared=perf_counter()
             publication_cpu=thread_time()
             with publication_guard():
@@ -240,10 +293,18 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
                     committed-commit_started,publication_released-committed,thread_time()-publication_cpu)
         closing_started=perf_counter()
     closed=perf_counter()
+    total_cpu=thread_time()-cpu_started
+    obs.mark('closed')
+    LOG.warning('stage=completed_frames_projection unit=%s rows=%d has_maps=%s '
+                'raw_encode_s=%.6f raw_encode_thread_cpu_s=%.6f '
+                'collect_s=%.6f collect_thread_cpu_s=%.6f project_s=%.6f project_thread_cpu_s=%.6f '
+                'summary_s=%.6f summary_thread_cpu_s=%.6f pack_s=%.6f pack_thread_cpu_s=%.6f',
+                request['unit_identity'],len(order),has_maps,raw_s,raw_cpu,collect_s,collect_cpu,
+                project_s,project_cpu,summary_s,summary_cpu,header_encoded-packing,pack_cpu)
     LOG.warning('stage=completed_frames_init unit=%s identity_s=%.6f connect_s=%.6f guard_check_s=%.6f '
-                'wal_s=%.6f synchronous_s=%.6f schema_commit_s=%.6f header_encode_s=%.6f header_chars=%d',
+                'wal_s=%.6f synchronous_s=%.6f schema_commit_s=%.6f header_encode_s=%.6f header_chars=%d summary_bytes=%d',
                 request['unit_identity'],identity_done-started,connected-opening,pragma-connected,
-                wal_done-pragma,sync_done-wal_done,initialized-sync_done,header_encoded-encoding_header,len(data))
+                wal_done-pragma,sync_done-wal_done,initialized-sync_done,header_encoded-encoding_header,len(data),len(compact or b''))
     LOG.warning('stage=completed_frames_io unit=%s rows=%d encoded_bytes=%d encode_s=%.6f '
                 'row_cancel_checks=%d row_cancel_check_s=%.6f batch_cancel_checks=%d batch_cancel_check_s=%.6f '
                 'cancel_check_s=%.6f batch_insert_s=%.6f batch_commit_s=%.6f '
@@ -251,7 +312,7 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
                 request['unit_identity'],len(order),encoded_bytes,encode_s,
                 len(order),row_cancel_s,len(order)+2*commits,batch_cancel_s,
                 row_cancel_s+batch_cancel_s,batch_insert_s,batch_commit_s,sqlite_s,
-                closed-closing_started,closed-started,thread_time()-cpu_started)
+                closed-closing_started,closed-started,total_cpu)
     return _reference(request,outcome,path,identity,digest)
 
 
