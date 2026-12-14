@@ -12,7 +12,7 @@ from .input_inventory import input_kind
 LOG=logging.getLogger(__name__)
 
 
-def acquire_analysis_inputs(store,job,request,cancelled,progress):
+def acquire_analysis_inputs(store,job,request,cancelled,progress,*,download_admission=None):
     """Materialize registered versions within their owning analysis attempt."""
     for dataset_id in request['dataset_ids']:
         if cancelled():raise WorkbenchError('cancelled',409)
@@ -34,7 +34,7 @@ def acquire_analysis_inputs(store,job,request,cancelled,progress):
                 raise WorkbenchError('cancelled',409)
             db.execute("UPDATE datasets SET status='preparing',error_code=NULL WHERE id=?",(dataset_id,))
         context=dict(job);context['dataset_id']=dataset_id
-        try:prepare_version_dataset(store,context,cancelled,progress)
+        try:prepare_version_dataset(store,context,cancelled,progress,download_admission=download_admission)
         except Exception as error:
             with store.db(write=True) as db:
                 current=db.execute('SELECT attempt FROM jobs WHERE id=?',(job['id'],)).fetchone()
@@ -44,7 +44,7 @@ def acquire_analysis_inputs(store,job,request,cancelled,progress):
             raise
 
 
-def prepare_version_dataset(store,job,cancelled,progress):
+def prepare_version_dataset(store,job,cancelled,progress,*,download_admission=None):
     with store.db() as db:
         dataset=dict(db.execute('SELECT * FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone())
         provider_row=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
@@ -109,7 +109,9 @@ def prepare_version_dataset(store,job,cancelled,progress):
         key=encode([group['selection_id'],item['id']])
         from .version_transfer import acquire_item,source_failure
         try:
-            if key not in unavailable:acquire_item(store,job,dataset,request,provider,group,item,context,admitted_kind,stopped)
+            if key not in unavailable:
+                acquire_item(store,job,dataset,request,provider,group,item,context,admitted_kind,stopped,
+                             download_admission=download_admission)
             if admitted_kind=='operations':
                 LOG.warning('stage=operation_download selection_id=%s status=%s',group['selection_id'],
                             'unavailable_cached' if key in unavailable else 'acquired')
@@ -137,11 +139,13 @@ def prepare_version_dataset(store,job,cancelled,progress):
             else:raise
         with guard:
             done+=1;progress('download',downloaded_files=done,total_files=total,selection_id=group['selection_id'])
-    allocation=json.loads(job['projection'] or '{}').get('allocated_workers')
+    projection=json.loads(job['projection'] or '{}')
+    allocation=projection.get('allocated_workers')
     if allocation is None:
         from .contracts import runtime_limits
         allocation=json.loads(job['request']).get('configuration',{}).get('workers') or request['limits'].get('workers') or runtime_limits()['workers']
-    capacity=min(max(1,int(allocation)),max(1,len(downloads)))
+    width=projection['allocated_download_workers'] if download_admission is not None else allocation
+    capacity=min(max(1,int(width)),max(1,len(downloads)))
     with ThreadPoolExecutor(max_workers=capacity) as pool:
         try:
             for _ in bounded_results(pool,download_one,downloads,capacity):pass

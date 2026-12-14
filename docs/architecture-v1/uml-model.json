@@ -287,7 +287,7 @@
         "Workbench preparation has independent prepare_workers IO budget (default 8); active and live recovery grants reserve only their own kind; common memory and path exclusion gates remain",
         "Workbench stop timer armed before catalog IO; nonblocking tree-exit polling retains worker grants and observed descendants until exit proof",
         "Workbench engine cancellation delivery and queued recovery mapping checks use separate bounded background executors",
-        "Workbench summary calls share compute; version download grant is retained through confirmed process-tree exit",
+        "Workbench summary calls share compute; only unconfirmed transfer grants remain until process-tree exit",
         "Incomplete USS pauses new scheduling/parse admission; no RSS or zero substitution",
         "explicit version input cleanup runs in existing retention worker; dispatcher never waits on its unlink or publication gate"
       ]
@@ -297,10 +297,11 @@
       "members": [
         "register(attempt, submitted_at, task_id): void",
         "acquire(attempt, required): all requested execution_slots once available",
+        "acquire_download(attempt): one independently counted transfer slot; priority by (created, id) among waiting requests, no preemption",
         "release(grant): void",
         "compute release ACK is best effort after successful send; server accounting and subsequent admission remain authoritative",
         "reserve_input(attempt, required_bytes): available raw-input buffer grant or zero",
-        "retire(attempt): return compute and input grants after process-tree exit proof",
+        "retire(attempt): return remaining compute, download and input grants after process-tree exit proof",
         "single local event loop; earliest submitted ready attempt first; no database access"
       ]
     },
@@ -401,8 +402,8 @@
         "release deletes successful committed unit's managed version Trace inputs; preserve failed/cancelled recovery bytes and auxiliary metadata; reuse PublicationGate/remove_owned; no capacity refund",
         "published analysis Trace: reuse completion filename SHA256 via scan(verified_sha256); acquired_ref skips repeated original-content checks and copy hashing; transfer validation and parser failures remain",
         "analysis Trace: .part -> atomic complete file; demo downloads reserve no disk capacity and write no capacity SQL during unit setup, header/body transfer, temporary unlink or task exit; declared size/digest/cancellation/disk errors still checked; UnitCapacity removed",
-        "download_workers: independent allocated_download_workers task projection; Workbench Scheduler counts global download_workers alongside CPU; default max(8,workers); legacy direct callers retain CPU-sized download pool; no additional Trace/fact writes",
-        "prefetch passes the independent download lease; each source completion/failure notifies its captured prefetch session, without provider protocol changes or IO under prefetch state lock."
+        "shared_downloads: allocated_download_workers limits local submission width; each transfer borrows one of limits.download_workers globally; cache hits, retry delays and scanning use none",
+        "prefetch passes the local download width; each source completion/failure notifies its captured prefetch session, without provider protocol changes or IO under prefetch state lock."
       ]
     },
     "PublicationService": {
@@ -3659,6 +3660,12 @@
           "ComputePool",
           "dependency",
           "ready stage borrows slots over local IPC"
+        ],
+        [
+          "VersionSourceLifecycle",
+          "ComputePool",
+          "dependency",
+          "borrow one slot per transfer through injected download admission"
         ],
         [
           "AnalysisWorkflow",

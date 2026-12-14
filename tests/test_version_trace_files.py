@@ -62,6 +62,34 @@ def test_43_downloads_and_reuse_never_open_database_after_admission(environment,
         assert db.execute("SELECT request FROM datasets WHERE id='dataset'").fetchone()[0]==original
 
 
+def test_download_slot_released_before_retry_and_cache_hit_skips_queue(environment,monkeypatch):
+    from perfsage.workbench import version_transfer
+    from perfsage.workbench.compute_pool import ComputeClient,ComputePool
+    store,_=environment
+    job,entries=setup(store)
+    files.admit(store,job,entries)
+    pool=ComputePool(1,download_capacity=1)
+    pool.start()
+    pool.register('worker',(1,'a'))
+    client=ComputeClient(pool.address,'worker',1)
+    events=[]
+    def transfer(*args):
+        events.append(('transfer',pool._call(lambda:pool.downloads.used)))
+        if len(events)==1:raise WorkbenchError('timeout',retryable=True)
+        args[3].write(b'trace-0')
+    def pause(*args):
+        events.append(('retry',pool._call(lambda:pool.downloads.used)))
+    monkeypatch.setattr(version_transfer,'transfer_into',transfer)
+    monkeypatch.setattr(version_transfer,'_retry_pause',pause)
+    try:
+        asset=files.acquire(store,entries[0],provider(),lambda:False,download_admission=client.acquire_download)
+        assert events==[('transfer',1),('retry',0),('transfer',1)]
+        assert pool._call(lambda:pool.downloads.used)==0
+        assert files.acquire(store,entries[0],provider(),lambda:False,
+                             download_admission=lambda check:pytest.fail('cache hit queued'))==asset
+    finally:pool.close()
+
+
 def test_repeated_unit_directory_setup_never_reserves_space(environment):
     store,_=environment;job,entries=setup(store,2)
     files.admit(store,job,entries,unit_id='same')

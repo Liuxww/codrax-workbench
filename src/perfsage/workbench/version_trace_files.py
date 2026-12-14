@@ -116,9 +116,9 @@ class TraceFileSink:
         self.stream.close();self.temporary.unlink(missing_ok=True);self.closed=True
 
 
-def acquire(store,entry,provider,cancelled):
+def acquire(store,entry,provider,cancelled,*,download_admission=None):
     """No database access, per-file publication gate or completion journal."""
-    from .version_transfer import TRANSFER_ATTEMPTS,_retry_pause,source_failure,transfer_into
+    from .version_transfer import TRANSFER_ATTEMPTS,_retry_pause,download_slot,source_failure,transfer_into
     if cancelled():raise WorkbenchError('cancelled',409)
     cached=entry.get('legacy_file') or completed_file(object_directory(store,entry))
     if cached:return cached
@@ -127,7 +127,8 @@ def acquire(store,entry,provider,cancelled):
         if cancelled():raise WorkbenchError('cancelled',409)
         sink=TraceFileSink(object_directory(store,entry),item,entry['request']['limits'])
         try:
-            transfer_into(provider,group,item,sink,cancelled)
+            with download_slot(download_admission,cancelled):
+                transfer_into(provider,group,item,sink,cancelled)
             if cancelled():raise WorkbenchError('cancelled',409)
             return sink.finish()
         except BaseException as error:

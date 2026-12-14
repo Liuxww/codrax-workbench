@@ -1,4 +1,5 @@
 """One version-object transfer with ownership, completion and attempt fencing."""
+from contextlib import nullcontext
 from pathlib import Path
 import json
 import logging
@@ -27,6 +28,13 @@ def _retry_pause(cancelled,attempt):
         time.sleep(min(0.1,remaining))
 
 
+def download_slot(admission,cancelled):
+    if admission is None:return nullcontext()
+    def check():
+        if cancelled():raise WorkbenchError('cancelled',409)
+    return admission(check)
+
+
 def transfer_into(provider,group,item,sink,cancelled):
     """Shared transport selection for registered attachments and Trace files."""
     direct=provider.settings.get('download')
@@ -38,7 +46,7 @@ def transfer_into(provider,group,item,sink,cancelled):
     return provider.transfer(download_request(result,item['id']),sink,cancelled)
 
 
-def acquire_item(store,job,dataset,request,provider,group,item,context,kind,cancelled,*,version_trace=False):
+def acquire_item(store,job,dataset,request,provider,group,item,context,kind,cancelled,*,version_trace=False,download_admission=None):
     key=encode([group['selection_id'],item['id']])
     if version_trace and kind!='trace':raise ValueError('analysis acquisition receipt requires a trace')
     # Analysis already froze the selection once. Read only the indexed completion
@@ -72,7 +80,8 @@ def acquire_item(store,job,dataset,request,provider,group,item,context,kind,canc
         sink.capacity_cancelled=cancelled
         try:
             if item.get('size'):sink.reserve(item['size'])
-            transfer_into(provider,group,item,sink,cancelled)
+            with download_slot(download_admission,cancelled):
+                transfer_into(provider,group,item,sink,cancelled)
             if cancelled():raise WorkbenchError('cancelled',409)
             verification='download_observed_only'
             accepted=sink.finish(version_context=(dataset['id'],job['id'],job['attempt'],key,context,verification),

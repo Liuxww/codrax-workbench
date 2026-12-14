@@ -299,7 +299,7 @@ def test_shared_input_budget_covers_reads_and_native_borrowing(tmp_path,monkeypa
 
     def checked_read(*args,**kwargs):
         assert pool._call(lambda:pool.input_used)==weight
-        assert pool._call(lambda:pool.used)==0
+        assert pool._call(lambda:pool.compute.used)==0
         observed.append('read')
         return read(*args,**kwargs)
 
@@ -353,7 +353,7 @@ def test_direct_shared_snapshot_never_maps_the_original(tmp_path,monkeypatch,mod
     reads=[]
     def checked_read(*args,**kwargs):
         assert pool._call(lambda:pool.input_used)==weight
-        assert pool._call(lambda:pool.used)==0
+        assert pool._call(lambda:pool.compute.used)==0
         reads.append(current_thread().name)
         return read(*args,**kwargs)
 

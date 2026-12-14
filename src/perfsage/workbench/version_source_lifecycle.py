@@ -23,16 +23,16 @@ def owns_versions(store,request):
 
 
 class VersionSourceLifecycle:
-    def __init__(self,store,job,request,cancelled,progress):
+    def __init__(self,store,job,request,cancelled,progress,*,download_admission=None):
         self.store,self.job,self.request=store,job,request
+        self.download_admission=download_admission
         self.cancelled,self.progress=cancelled,progress
         self.cases=selected_cases(request)
         self.stop=Event();self.lock=Lock();self.done=0;self.completed=0
         self.prefetcher=None
         projection=json.loads(job['projection'] or '{}')
         allocation=projection.get('allocated_workers',request['configuration'].get('workers',2))
-        # The dispatcher leases this independent IO dimension with the task.
-        # Legacy/direct callers retain their existing CPU-sized download grant.
+        # Local submission limit. Only active transfers use the shared IO pool.
         self.download_workers=projection.get('allocated_download_workers',max(1,int(allocation)))
         if type(self.download_workers) is not int or self.download_workers<1:
             raise ValueError('version analysis requires a positive download grant')
@@ -43,8 +43,8 @@ class VersionSourceLifecycle:
             self._plan()
             import logging
             logging.getLogger(__name__).warning(
-                'stage=version_case_pipeline trace_workers=%s download_workers=%s resident_bytes=%s sources=%s',
-                allocation,self.download_workers,self.residency_limit,len(self.sources))
+                'stage=version_case_pipeline trace_workers=%s download_workers=%s resident_bytes=%s sources=%s shared_downloads=%s',
+                allocation,self.download_workers,self.residency_limit,len(self.sources),download_admission is not None)
         except BaseException:self.close();raise
 
     def close(self):
@@ -183,7 +183,8 @@ class VersionSourceLifecycle:
         check()
         if self._cancelled():raise WorkbenchError('cancelled',409)
         entry=self.objects[row['acquisition_ref']]
-        asset=version_trace_files.acquire(self.store,entry,provider,self._cancelled)
+        asset=version_trace_files.acquire(self.store,entry,provider,self._cancelled,
+                                          download_admission=self.download_admission)
         check()
         scanned=self._scan(asset['storage_path'],row['side'],verified_sha256=asset['sha256'])
         actual=dict(row,**{key:value for key,value in scanned.items() if key not in ('source_id','side')})

@@ -76,7 +76,8 @@ class Scheduler:
                 from .compute_pool import ComputePool
                 from .memory_budget import available_memory
                 input_capacity=min(self.limits['max_tree_rss_bytes'],available_memory())//2
-                self.compute_pool=ComputePool(self.limits['workers'],input_capacity=input_capacity)
+                self.compute_pool=ComputePool(self.limits['workers'],input_capacity=input_capacity,
+                                              download_capacity=self.limits['download_workers'])
                 self.compute_pool.start()
             except BaseException:self.lock.close();raise
             self.started=True
@@ -219,7 +220,6 @@ class Scheduler:
     def _release_tree_capacity(self,item):
         token=item.pop('compute_token',None)
         if token is not None:self.compute_pool.retire(token)
-        item['download_workers']=0
 
     def _poll(self):
         # Confirm and return all exited owners' grants before unrelated progress
@@ -352,18 +352,6 @@ class Scheduler:
                 self.progress_sampler.discard((job_id,job['attempt']))
                 if item.get('stop_timer'):item['stop_timer'].cancel()
                 tree.close();del self.active[job_id]
-    def _free_download_workers(self,live=None):
-        capacity=self.limits['download_workers']
-        if live is None:
-            with self.store.db() as db:
-                rows=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
-            live=[row for row in rows if process_alive(row['pid'],row['start_identity'])]
-        # An unadopted older owner has no independent IO grant. Reserve the
-        # whole dimension until that process exits; never oversubscribe it.
-        reserved=sum(json.loads(row['projection'] or '{}').get('allocated_download_workers',capacity)
-                     for row in live if row['kind']=='analysis')
-        used=sum(item.get('download_workers',0) for item in self.active.values() if item['kind']=='analysis')
-        return max(0,capacity-reserved-used)
 
     def _queue(self,kind):
         if not self.memory_sample_complete:return []
@@ -381,7 +369,6 @@ class Scheduler:
             running_ids={key for key,item in self.active.items() if item['kind']=='analysis'}
             running_ids.update(row['id'] for row in live if row['kind']=='analysis')
             if len(running_ids)>=max_tasks:return []
-        download_free=self._free_download_workers(live) if kind=='analysis' else 0
         preparation_keys={}
         occupied_preparation=set()
         if kind=='prepare':
@@ -448,8 +435,6 @@ class Scheduler:
                 from .version_registration import is_deferred_version
                 eager=[row for row in datasets if row and (not is_deferred_version(json.loads(row['request'])) or
                        json.loads(row['request']).get('version_auxiliary_prepare'))]
-                if download_free<1 and any(row and json.loads(row['request']).get('version_groups') for row in datasets):
-                    continue
                 if any(not row for row in datasets) or any(row['status'] in ('failed','cancelled') for row in eager):
                     with self.store.db(write=True) as db:reject_queued(db,job['id'],job['attempt'],'failed','dataset_unavailable')
                     continue
@@ -482,7 +467,7 @@ class Scheduler:
     def _launch(self,job,workers=None):
         self.mapping_sampler.discard((job['id'],job['attempt'],job['control_revision']))
         workers=workers if workers is not None else allocated_workers(job,self.limits['workers'])
-        queue_projection={};download_workers=0
+        queue_projection={}
         storage=self.store.runtime_storage()
         frozen_storage=json.loads(job['projection'] or '{}').get('runtime_storage')
         queue_projection['runtime_storage']=(frozen_storage if job['attempt'] and frozen_storage is not None else
@@ -491,12 +476,10 @@ class Scheduler:
         if job['kind']=='analysis':
             if self.compute_pool:queue_projection['shared_compute']=True
             from .version_source_lifecycle import owns_versions
-            if owns_versions(self.store,validate_request(job)):
-                free=self._free_download_workers()
-                if not free:return False
-                share=max(1,self.limits['download_workers']*workers//self.limits['workers'])
-                download_workers=min(free,share)
-            queue_projection['allocated_download_workers']=download_workers
+            version=owns_versions(self.store,validate_request(job))
+            # Local prefetch width only. Actual slots are borrowed per transfer.
+            queue_projection['allocated_download_workers']=self.limits['download_workers'] if version else 0
+            queue_projection['shared_downloads']=version
             queue_projection['input_limits']={key:self.limits[key] for key in ('max_project_bytes','max_upload_bytes','max_files')}
             budget=self.limits['task_timeout_seconds']
             queue_projection['delivery_policy']=None
@@ -534,7 +517,6 @@ class Scheduler:
             with self.guard:
                 if self.stop_event.is_set():raise RuntimeError('dispatcher stopped before worker launch')
                 self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=0 if compute_owner else workers,attempt=attempt,
-                                           download_workers=download_workers,
                                            delivery_policy=queue_projection.get('delivery_policy'))
                 options={}
                 if compute_owner:
@@ -578,8 +560,12 @@ class Scheduler:
             if self.compute_pool:
                 with self.store.db() as db:
                     recovery=db.execute("SELECT * FROM jobs WHERE kind='analysis' AND status='recovery_required' AND pid IS NOT NULL").fetchall()
-                self.compute_pool.update_unowned(sum(unowned_workers(row,capacity) for row in recovery
-                                                    if process_alive(row['pid'],row['start_identity'])))
+                live=[row for row in recovery if process_alive(row['pid'],row['start_identity'])]
+                # A surviving version worker can still hold its entire previous
+                # width. Older workers without a recorded width reserve all IO.
+                downloads=sum(json.loads(row['projection'] or '{}').get(
+                    'allocated_download_workers',self.limits['download_workers']) for row in live)
+                self.compute_pool.update_unowned(sum(unowned_workers(row,capacity) for row in live),downloads)
             # Refresh process memory on the next turn before starting another
             # analysis process. Running processes do not reserve compute here.
             rows=self._queue('analysis')

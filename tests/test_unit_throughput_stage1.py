@@ -23,46 +23,55 @@ def test_download_capacity_requires_positive_integer(bad):
         runtime_limits(dict(download_workers=bad))
 
 
-def test_download_grants_share_global_budget_without_blocking_local_jobs(store,monkeypatch):
-    class Tree:
-        pid=12345;identity='test-owner'
-        def __init__(self,*args,**kwargs):pass
-        def release(self,*args,**kwargs):pass
-        def terminate(self):pass
-        def close(self):pass
-    monkeypatch.setattr('perfsage.workbench.scheduler.ProcessTree',Tree)
-    with store.db(write=True) as db:
-        db.execute("UPDATE datasets SET request=? WHERE id='fixture-p1'",
-                   (json.dumps(dict(version_groups=[dict(items=[])])),))
-    scheduler=Scheduler(store,dict(workers=4,download_workers=2,max_tasks=4))
+def test_two_large_version_jobs_launch_even_when_all_downloads_are_busy(store,monkeypatch):
+    from contextlib import ExitStack
+    from unittest.mock import Mock
+    from perfsage.workbench.compute_pool import ComputeClient
+    tree=Mock(pid=12345,identity='test')
+    tree.process.poll.return_value=None
+    tree.sample.return_value=dict(uss_bytes=1,rss_bytes=1,cpu_seconds=0,elapsed_seconds=0,process_count=1)
+    monkeypatch.setattr('perfsage.workbench.scheduler.ProcessTree',Mock(return_value=tree))
+    for index,project in enumerate(('p1','p2')):
+        groups=[dict(selection_id=project+side,side=side,items=[
+            dict(id=str(i),kind='trace') for i in range(1000)]) for side in ('target','baseline')]
+        with store.db(write=True) as db:
+            db.execute('UPDATE datasets SET request=? WHERE project_id=?',(json.dumps(dict(version_groups=groups)),project))
+        job(store,project,project=project,created=index+1)
+    scheduler=Scheduler(store,dict(workers=48,download_workers=24,max_tasks=2)).start(background=False)
     try:
-        for name in ('a','b','waiting'):
-            job(store,name)
-        for name in ('a','b'):
-            with store.db() as db:row=db.execute('SELECT * FROM jobs WHERE id=?',(name,)).fetchone()
-            scheduler._launch(row,1)
-        assert sum(item['download_workers'] for item in scheduler.active.values())==2
-        with store.db() as db:
-            grants=[json.loads(r[0])['allocated_download_workers'] for r in
-                    db.execute("SELECT projection FROM jobs WHERE id IN ('a','b')")]
-            waiting=db.execute("SELECT * FROM jobs WHERE id='waiting'").fetchone()
-        assert grants==[1,1] and scheduler._launch(waiting,1) is False
-        job(store,'local',project='p2',creator='u2')
-        assert [row['id'] for row in scheduler._queue('analysis')]==['local']
-        scheduler.active.pop('a')
-        assert scheduler._free_download_workers([])==1
+        scheduler.tick()
+        pool=scheduler.compute_pool
+        client=ComputeClient(pool.address,scheduler.active['p1']['compute_token'],48)
+        with ExitStack() as grants:
+            for _ in range(24):grants.enter_context(client.acquire_download(lambda:None))
+            assert pool._call(lambda:pool.downloads.used)==24
+            scheduler.tick()
+            assert list(scheduler.active)==['p1','p2']
+            with store.db() as db:
+                projections=[json.loads(r[0]) for r in db.execute("SELECT projection FROM jobs WHERE status='running'")]
+            assert len(projections)==2
+            assert all(p['shared_downloads'] and p['allocated_workers']==48 and
+                       p['allocated_download_workers']==24 for p in projections)
+        assert pool._call(lambda:pool.downloads.used)==0
     finally:
-        scheduler.output_sampler.close();scheduler.result_cleanup.close();scheduler.gap_collection.close()
+        scheduler.active.clear()
+        scheduler.stop()
 
 
-def test_live_legacy_owner_reserves_unknown_download_grant(store):
-    scheduler=Scheduler(store,dict(workers=4,download_workers=8))
+@pytest.mark.parametrize('projection,reserved',[({},8),({'allocated_download_workers':3},3),
+    ({'allocated_download_workers':0},0),({'allocated_download_workers':8,'shared_downloads':True},8)])
+def test_live_recovery_reserves_previous_download_width(store,monkeypatch,projection,reserved):
+    scheduler=Scheduler(store,dict(workers=4,download_workers=8)).start(background=False)
     try:
-        assert scheduler._free_download_workers([dict(kind='analysis',projection='{}')])==0
-        assert scheduler._free_download_workers([dict(kind='analysis',projection='{"allocated_download_workers":3}')])==5
-        assert scheduler._free_download_workers([dict(kind='prepare',projection='{}')])==8
-    finally:
-        scheduler.output_sampler.close();scheduler.result_cleanup.close();scheduler.gap_collection.close()
+        job(store,'old',status='recovery_required',pid=123,start_identity='owned',projection=json.dumps(projection))
+        job(store,'prepare',kind='prepare',status='recovery_required',pid=123,start_identity='owned')
+        monkeypatch.setattr('perfsage.workbench.scheduler.process_alive',lambda *args:True)
+        scheduler.tick()
+        assert scheduler.compute_pool.downloads.unowned==reserved
+        monkeypatch.setattr('perfsage.workbench.scheduler.process_alive',lambda *args:False)
+        scheduler.tick()
+        assert scheduler.compute_pool.downloads.unowned==0
+    finally:scheduler.stop()
 
 
 @pytest.mark.parametrize('workers',[1,3,8])

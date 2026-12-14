@@ -496,7 +496,7 @@ def test_slow_summaries_release_single_worker_but_keep_lifecycle(store,monkeypat
         job(store,name,status='running',attempt=1,engine_run_id='r-'+name,
             projection=encode(dict(allocated_workers=1,allocated_download_workers=1)))
         tree=Tree();trees.append(tree)
-        scheduler.active[name]=dict(tree=tree,kind='analysis',workers=1,download_workers=1,
+        scheduler.active[name]=dict(tree=tree,kind='analysis',workers=1,
             project='p1',user='u1',attempt=1)
         if progress_source=='worker':
             ProgressWriter(store.root,name,1)('summarizing',execution_progress=dict(summary_unbounded=True))
@@ -505,7 +505,7 @@ def test_slow_summaries_release_single_worker_but_keep_lifecycle(store,monkeypat
     launched=[]
     def launch(row,workers):
         launched.append((row['id'],workers))
-        scheduler.active[row['id']]=dict(kind='analysis',workers=workers,download_workers=1)
+        scheduler.active[row['id']]=dict(kind='analysis',workers=workers)
         with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id=?",(row['id'],))
     monkeypatch.setattr(scheduler,'_launch',launch)
     try:
@@ -516,12 +516,12 @@ def test_slow_summaries_release_single_worker_but_keep_lifecycle(store,monkeypat
         assert launched==[('next',1)]
         assert scheduler.observed_memory==200  # Summary trees still count towards admission memory.
         assert len(scheduler.active)==3
-        assert scheduler._free_download_workers(live=[])==0
         for index in range(2):
             item=scheduler.active['summary-'+str(index)]
-            assert item['workers']==0 and item['download_workers']==1
+            assert item['workers']==0
             assert not trees[index].closed
-            assert json.loads(get_job(store,'summary-'+str(index))['projection'])['allocated_workers']==1
+            projection=json.loads(get_job(store,'summary-'+str(index))['projection'])
+            assert projection['allocated_workers']==projection['allocated_download_workers']==1
         del scheduler.active['next']  # Fake launch has no owned process to poll.
         for index,tree in enumerate(trees):
             name='summary-'+str(index)
@@ -537,7 +537,6 @@ def test_slow_summaries_release_single_worker_but_keep_lifecycle(store,monkeypat
             for tree in trees:tree.terminate()
             scheduler._poll()
         assert not scheduler.active and all(tree.closed for tree in trees)
-        assert scheduler._free_download_workers(live=[])==1
         expected='recovery_required' if exit_status=='worker_lost' else exit_status
         assert all(get_job(store,'summary-'+str(index))['status']==expected for index in range(2))
     finally:

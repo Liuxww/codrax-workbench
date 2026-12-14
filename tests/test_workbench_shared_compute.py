@@ -57,7 +57,7 @@ def test_shared_compute_returns_pending_and_disconnected_permits():
         with create_connection(pool.address, timeout=5) as crashed:
             crashed.sendall(b'["owner-one", 2]\n')
             assert crashed.recv(16) == b'2\n'
-        assert pool._call(lambda: pool.used) == 2
+        assert pool._call(lambda: pool.compute.used) == 2
         pool.retire('owner-one')  # Dispatcher calls this only after the process tree exits.
         with second.acquire(2, lambda: None) as slots:
             assert slots == 2
@@ -79,7 +79,7 @@ def test_shared_compute_grants_oldest_ready_attempt_first():
                 connection.sendall(json.dumps([token, 1]).encode('ascii') + b'\n')
                 sockets.append(connection)
                 deadline = monotonic() + 5
-                while pool._call(lambda: sum(map(len, pool.ready.values()))) != index:
+                while pool._call(lambda: sum(map(len, pool.compute.ready.values()))) != index:
                     assert monotonic() < deadline
                     sleep(.01)
             other_task, head, following = sockets
@@ -96,6 +96,76 @@ def test_shared_compute_grants_oldest_ready_attempt_first():
         pool.close()
 
 
+def test_downloads_prioritize_waiting_older_task_without_preempting_or_holding_compute():
+    pool = ComputePool(1, download_capacity=2)
+    pool.start()
+    pool.register('older', (1, 'a'))
+    pool.register('later', (2, 'b'))
+    later = ComputeClient(pool.address, 'later', 1)
+    try:
+        with ExitStack() as stack:
+            stack.enter_context(later.acquire(1, lambda: None))
+            stack.enter_context(later.acquire_download(lambda: None))
+            with later.acquire_download(lambda: None):
+                waiting = []
+                for token in ('later', 'older'):
+                    conn = stack.enter_context(create_connection(pool.address, timeout=5))
+                    conn.sendall(json.dumps([token, 1, 'download']).encode() + b'\n')
+                    waiting.append(conn)
+                    deadline = monotonic() + 5
+                    while not pool._call(lambda: token in pool.downloads.ready):
+                        assert monotonic() < deadline
+                        sleep(.01)
+                assert not select(waiting, [], [], 0)[0]
+            tail, head = waiting
+            assert head.recv(16) == b'1\n'
+            assert not select([tail], [], [], 0)[0]
+            assert pool._call(lambda: pool.downloads.used) == 2
+            head.sendall(b'\n')
+            assert tail.recv(16) == b'1\n'
+            tail.sendall(b'\n')
+            assert tail.recv(16) == b'\n'
+        assert pool._call(lambda: (pool.compute.used, pool.downloads.used)) == (0, 0)
+    finally:
+        pool.close()
+
+
+def test_waiting_download_cancels_and_disconnected_transfer_waits_for_exit():
+    from perfsage.workbench.version_transfer import download_slot
+    from perfsage.workbench.contracts import WorkbenchError
+    pool = ComputePool(1, download_capacity=1)
+    pool.start()
+    pool.register('owner', (1, 'a'))
+    pool.register('waiting', (2, 'b'))
+    client = ComputeClient(pool.address, 'waiting', 1)
+    stop = Event()
+    def attempt():
+        with download_slot(client.acquire_download, stop.is_set):
+            pytest.fail('cancelled download was granted')
+    try:
+        with create_connection(pool.address, timeout=5) as crashed:
+            crashed.sendall(b'["owner", 1, "download"]\n')
+            assert crashed.recv(16) == b'1\n'
+        with ThreadPoolExecutor(max_workers=1) as threads:
+            future = threads.submit(attempt)
+            try:
+                deadline = monotonic() + 5
+                while not pool._call(lambda: 'waiting' in pool.downloads.ready):
+                    assert monotonic() < deadline
+                    sleep(.01)
+            finally:
+                stop.set()
+            with pytest.raises(WorkbenchError, match='cancelled'):
+                future.result(timeout=5)
+        assert pool._call(lambda: pool.downloads.used) == 1
+        pool.retire('owner')
+        with client.acquire_download(lambda: None) as slots:
+            assert slots == 1
+        assert pool._call(lambda: pool.downloads.used) == 0
+    finally:
+        pool.close()
+
+
 def test_shared_compute_waits_for_full_oldest_request():
     pool = ComputePool(5)
     pool.start()
@@ -106,12 +176,12 @@ def test_shared_compute_waits_for_full_oldest_request():
         with create_connection(pool.address, timeout=5) as older, create_connection(pool.address, timeout=5) as later:
             older.sendall(b'["older", 5]\n')
             deadline = monotonic() + 5
-            while not pool._call(lambda: pool.ready or pool.used):
+            while not pool._call(lambda: pool.compute.ready or pool.compute.used):
                 assert monotonic() < deadline
                 sleep(.01)
-            assert pool._call(lambda: pool.used) == 0
+            assert pool._call(lambda: pool.compute.used) == 0
             later.sendall(b'["later", 1]\n')
-            while not pool._call(lambda: 'later' in pool.ready):
+            while not pool._call(lambda: 'later' in pool.compute.ready):
                 assert monotonic() < deadline
                 sleep(.01)
             pool.update_unowned(2)
@@ -192,7 +262,7 @@ def test_blocked_engine_progress_does_not_hold_exited_grant_or_dispatch(store,mo
             try:
                 assert entered.wait(10)
                 future.result(timeout=10)
-                assert pool._call(lambda:pool.used)==0
+                assert pool._call(lambda:pool.compute.used)==0
                 assert launched==['next']
             finally:
                 unblock.set()
@@ -253,7 +323,7 @@ def test_stopping_tree_and_engine_control_do_not_delay_other_tasks(store,monkeyp
                 assert stopping.wait(5)
                 runner.submit(scheduler.tick).result(timeout=5)
                 assert cancel_entered.wait(5) and mapping_entered.wait(5)
-                assert pool._call(lambda:pool.used)==0
+                assert pool._call(lambda:pool.compute.used)==0
                 assert launched==['next'] and 'stopping' in scheduler.active
             finally:unblock.set()
             stop.result(timeout=5)
@@ -308,7 +378,7 @@ def test_streamed_reduction_returns_compute_while_writing(monkeypatch,caplog,mis
     payload=b'{"status":"succeeded","padding":"' + b'x'*(1024*1024)
     class Stream(io.BytesIO):
         def write(self,data):
-            assert pool._call(lambda:pool.used)==0
+            assert pool._call(lambda:pool.compute.used)==0
             if not writing.is_set():
                 writing.set()
                 assert unblock.wait(10)
@@ -316,7 +386,7 @@ def test_streamed_reduction_returns_compute_while_writing(monkeypatch,caplog,mis
     def invoke(request,*args,stream):
         assert request['execution_slots']==1
         assert stream(payload)==len(payload)
-        assert pool._call(lambda:pool.used)==1
+        assert pool._call(lambda:pool.compute.used)==1
         assert stream(b'"}')==2
         return dict(schema='native-stream-result/1')
     monkeypatch.setattr(tempfile,'TemporaryFile',lambda **_:Stream())
@@ -333,7 +403,7 @@ def test_streamed_reduction_returns_compute_while_writing(monkeypatch,caplog,mis
                     assert not result.done()
                 assert result.result(timeout=5)['status']=='succeeded'
             finally:unblock.set()
-        assert pool._call(lambda:pool.used)==0
+        assert pool._call(lambda:pool.compute.used)==0
         if missing_ack:
             assert 'stage=compute_slot status=release_unconfirmed' in caplog.text
     finally:pool.close()
@@ -383,12 +453,12 @@ def test_summary_trace_queries_use_shared_pool_capacity(tmp_path, monkeypatch):
                         assert monotonic() < deadline
                         sleep(.01)
                     assert sum(event.is_set() for event in entered.values()) == 3
-                    assert pool._call(lambda: pool.used) == 4
+                    assert pool._call(lambda: pool.compute.used) == 4
                 assert all(event.wait(5) for event in entered.values())
             finally:
                 release.set()
             assert result.result(timeout=5) == list(entered)
-            assert pool._call(lambda: pool.used) == 0
+            assert pool._call(lambda: pool.compute.used) == 0
     finally:
         pool.close()
 
@@ -423,7 +493,7 @@ def test_summary_frame_comparison_uses_available_compute(tmp_path,monkeypatch):
             with ComputeClient(pool.address,'active',1).acquire(1,lambda:None):
                 result=runner.submit(lambda:list(review._stage_profiles(plan,lambda:None)))
                 deadline=monotonic()+5
-                while not pool._call(lambda:'summary' in pool.ready) and not result.done():
+                while not pool._call(lambda:'summary' in pool.compute.ready) and not result.done():
                     assert monotonic()<deadline
                     sleep(.01)
                 assert not called.is_set()
@@ -515,6 +585,88 @@ def test_task_facade_uses_shared_compute_for_window_and_startup(tmp_path, kind, 
         assert len(grants)>=2 and set(grants)=={1}  # Main stage and reduction or native export.
     finally:
         pool.close()
+
+
+def test_materialization_borrows_only_for_transfer_and_keeps_prepare_width(tmp_path, internal_tool, monkeypatch):
+    from perfsage.workbench import version_downloads
+    state, config = internal_tool
+    app, client, headers, base = service(tmp_path, config)
+    store = app.state.store
+    version = client.post(base + '/version-import', headers=headers, json=dict(
+        groups=[group(client, headers, base)], request_key='materialize'))
+    assert version.status_code == 202, version.text
+    key = version.json()['id']
+    request = dict(dataset_ids=[key], kind='startup')
+    with store.db() as db:
+        dataset = db.execute('SELECT * FROM datasets WHERE id=?', (key,)).fetchone()
+    job(store, 'materialize', project=dataset['project_id'], creator=dataset['creator'],
+        request=json.dumps(request), attempt=1, status='running',
+        projection=json.dumps(dict(allocated_workers=4, allocated_download_workers=1, shared_downloads=True)))
+    with store.db() as db:
+        row = db.execute("SELECT * FROM jobs WHERE id='materialize'").fetchone()
+    pool = ComputePool(4, download_capacity=1)
+    pool.start()
+    pool.register('worker', (1, 'materialize'))
+    admission = ComputeClient(pool.address, 'worker', 4)
+    observations = []
+    state['on_download'] = lambda: observations.append(('transfer', pool._call(lambda: pool.downloads.used)))
+    prepare = version_downloads.prepare_dataset
+    def observe_prepare(*args, **kwargs):
+        observations.append(('prepare', pool._call(lambda: pool.downloads.used), kwargs['workers']))
+        return prepare(*args, **kwargs)
+    monkeypatch.setattr(version_downloads, 'prepare_dataset', observe_prepare)
+    try:
+        version_downloads.acquire_analysis_inputs(store, row, request, lambda: False,
+            lambda *a, **k: None, download_admission=admission.acquire_download)
+        assert observations == [('transfer', 1), ('prepare', 0, 4)]
+    finally:
+        pool.close()
+
+
+def test_real_version_workers_share_one_download_slot(tmp_path, internal_tool):
+    from test_native_parallel_1_sources_scopes import _config
+    state, config = internal_tool
+    state['same_execution'] = True
+    app, client, headers, base = service(tmp_path / 'workspace', config)
+    store = app.state.store
+    with store.db(write=True) as db:
+        db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',
+                   ('download-test', 'download-test', json.dumps(_config())))
+    ids = []
+    for number in (1, 2):
+        name = 'version-' + str(number)
+        version = client.post(base + '/version-import', headers=headers, json=dict(
+            groups=[group(client, headers, base, number=number)], request_key=name))
+        assert version.status_code == 202, version.text
+        response = client.post(base + '/jobs', headers=headers, json=dict(
+            request_key=name, dataset_ids=[version.json()['id']], profile_id='download-test',
+            kind='trace', analysis_intensity='low', test_case_name='music'))
+        assert response.status_code == 202, response.text
+        ids.append(response.json()['id'])
+    scheduler = Scheduler(store, dict(workers=2, download_workers=1, max_tasks=2)).start(background=False)
+    pool = scheduler.compute_pool
+    pool.register('hold', (0, 'hold'))
+    try:
+        with ComputeClient(pool.address, 'hold', 2).acquire_download(lambda: None):
+            deadline = monotonic() + 90
+            while pool._call(lambda: len(pool.downloads.ready)) < 2:
+                scheduler.tick()
+                assert monotonic() < deadline
+                sleep(.05)
+            assert list(scheduler.active) == ids
+            assert not any(call['action'] == 'download' for call in state['calls'])
+        deadline = monotonic() + 120
+        while scheduler.active:
+            scheduler.tick()
+            assert monotonic() < deadline
+            sleep(.05)
+        with store.db() as db:
+            statuses = [db.execute('SELECT status FROM jobs WHERE id=?', (key,)).fetchone()[0] for key in ids]
+        assert all(s in ('completed', 'partial') for s in statuses), statuses
+        assert [c['version_id'] for c in state['calls'] if c['action'] == 'download'] == ['b1', 'b2']
+        assert pool._call(lambda: pool.downloads.used) == 0
+    finally:
+        scheduler.stop()
 
 
 def test_blocked_shared_input_does_not_delay_version_worker(

@@ -564,7 +564,8 @@ def execute_job(store,job_id,attempt,*,summary_model=None,compute_admission=None
             from .case_selection import has_platform_case_filter
             from .dataset_deletion import require_available
             from ..vnext.summary_publication import PUBLISHED_FRAME_RESUME
-            resume_stage=json.loads(job['projection'] or '{}').get('resume_stage')
+            projection=json.loads(job['projection'] or '{}')
+            resume_stage=projection.get('resume_stage')
             # Permissions may have changed since admission, including mapped runs
             # which bypass submit_analysis and its per-file checks.
             published_only=bool(resume_stage==PUBLISHED_FRAME_RESUME and job['explicit_resume'] and job['engine_run_id'])
@@ -576,10 +577,14 @@ def execute_job(store,job_id,attempt,*,summary_model=None,compute_admission=None
                 if analysis_trace_count(store,unfiltered,only_side='target'):
                     complete('completed');return
             from .version_source_lifecycle import owns_versions,VersionSourceLifecycle
+            download_admission=None
+            if projection.get('shared_downloads'):
+                if compute_admission is None:raise RuntimeError('version download pool missing from worker gate')
+                download_admission=compute_admission.acquire_download
             if request.get('kind','trace')=='trace' and owns_versions(store,request):
                 source_lifecycle=VersionSourceLifecycle(store,job,request,
                     lambda:cancellation_requested(store,job_id,attempt),
-                    progress)
+                    progress,download_admission=download_admission)
             status=reconcile_mapping(store,job)
             if published_only and (not status or status['run_id']!=job['engine_run_id']):
                 raise WorkbenchError('invalid_frozen_request',409)
@@ -613,7 +618,7 @@ def execute_job(store,job_id,attempt,*,summary_model=None,compute_admission=None
                     from .version_downloads import acquire_analysis_inputs
                     acquire_analysis_inputs(store,job,request,
                         lambda:cancellation_requested(store,job_id,attempt),
-                        progress)
+                        progress,download_admission=download_admission)
                     progress.flush()
                     status=submit_analysis(store,job,request)
             if status is None:complete('cancelled');return
