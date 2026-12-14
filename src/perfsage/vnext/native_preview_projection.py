@@ -274,6 +274,7 @@ def _final_relation_selection(view,causes):
         for key in ('native_decision_id','id'):
             if isinstance(row.get(key),str) and row[key]:decision_ids.add(row[key])
         references.extend(row.get('trace_relation_refs') or [])
+        pending.extend(row.get('merged_explanations') or [])
         native=row.get('state_hypothesis')
         if isinstance(native,dict):pending.append(native)
         child=(row.get('sleep_detail') or {}).get('root_cause')
@@ -416,7 +417,8 @@ def _mark_raw_view(view,finding,hypothesis,causes,primary_rank=1,index=None):
         native=cause.get('state_hypothesis') or (hypothesis if rank==primary_rank else {})
         name=cause.get('primary_function') or native.get('function')
         matches=[];ref_ranges={}
-        explicit=cause.get('trace_event_refs') or []
+        aliases=[row for row in cause.get('merged_explanations') or [] if row.get('lock_group')]
+        explicit=[ref for row in (cause,*aliases) for ref in row.get('trace_event_refs') or []]
         saved_refs=any('source_function_ref' in marker for marker in cause.get('trace_markers') or []) or cause.get('schema')=='content-submission-summary/1'
         for ref in explicit:
             if str(ref.get('source_id') or '')!=source:continue
@@ -494,7 +496,9 @@ def _mark_raw_view(view,finding,hypothesis,causes,primary_rank=1,index=None):
             if marker not in view.setdefault('evidence_events',[]):view['evidence_events'].append(marker)
             located=True
         # An existing selected edge is not automatically owned by every cause.
-        references=cause.get('trace_relation_refs') or _saved_root_relations(view,finding,native)
+        references=list(cause.get('trace_relation_refs') or _saved_root_relations(view,finding,native))
+        for row in aliases:
+            references.extend(row.get('trace_relation_refs') or [])
         edges,_=_recorded_relation_matches(view,references)
         for edge in edges:
             marker=dict(id=edge['id'],source_id=source,kind=edge['kind'],

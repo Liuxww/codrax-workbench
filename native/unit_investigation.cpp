@@ -2806,8 +2806,12 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
                 const auto graph=conclusion_preview_graph(result,tid,control);
                 for(const auto& edge:value_array(member(graph,"edges")))proof_edges.push_back(edge);
             }
-        const auto& detail=member(cause,"investigation_detail");const I worker=value_int(member(detail,"worker_tid"),-1);
-        if(worker>0)for(const auto& span:value_array(member(detail,"intervals"))) {
+        const auto& detail=member(cause,"investigation_detail");
+        const auto& parent=member(cause,"investigation_parent");
+        const bool dependency=value_text(member(parent,"family"))=="wakeup_dependency"&&!member(parent,"intervals").null();
+        const auto& participant=dependency?parent:detail;
+        const I worker=value_int(member(participant,"worker_tid"),-1);
+        if(worker>0)for(const auto& span:value_array(member(participant,"intervals"))) {
             const I a=value_int(member(span,"start_ns"),-1),b=value_int(member(span,"end_ns"),-1);if(a>=0&&a<b)requested[worker].emplace_back(a,b);
         }
         for(const auto& owner:value_array(member(cause,"lock_owners")))if(value_text(member(owner,"activity_status"))=="observed") {
@@ -2887,18 +2891,14 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
         if(std::none_of(ids.begin(),ids.end(),[&](const Value& id){return value_text(id)==value_text(member(edge,"id"));}))ids.push_back(member(edge,"id"));
     }
     for(auto& cause:finding["native_frame_explanations"].items()) {
-        for(const auto& owner:value_array(member(cause,"lock_owners"))) {
-            if(value_text(member(owner,"activity_status"))!="observed"||value_text(member(owner,"owner_source"))!="wakeup_edge")continue;
-            const I waiter=value_int(member(owner,"waiting_thread_id"),-1),worker=value_int(member(owner,"thread_id"),-1);
-            const I line=value_int(member(owner,"wake_source_line"),0);if(waiter<=0||worker<=0||line<=0)continue;
-            const auto& wakes=store.wake_rows(waiter);
-            const auto wake=std::find_if(wakes.begin(),wakes.end(),[&](const facts::Wake& row){return row.line==line&&row.waker==worker&&row.kind!=2;});
-            if(wake==wakes.end()||wake->stamp<window.start_ns||wake->stamp>window.end_ns)continue;
+        const auto bind_wake=[&](I waiter,const facts::Wake* wake,const char* label) {
+            if(wake->stamp<window.start_ns||wake->stamp>window.end_ns)return;
+            const I worker=wake->waker,line=wake->line;
             const std::string id="sched_wakeup:"+std::to_string(worker)+":"+std::to_string(waiter)+":"+std::to_string(wake->stamp)+":"+std::to_string(line);
             const std::string wait_state=wake->state==4?"d":wake->state==5?"io":"sleep";
             Value edge=Object{{"id",id},{"kind","wakeup"},{"source_id",source_id},{"source_thread",std::to_string(worker)},
                 {"target_thread",std::to_string(waiter)},{"source_ns",wake->stamp},{"target_ns",wake->stamp},
-                {"wait_state",wait_state},{"source_line",line},{"label","锁等待结束处的实际唤醒；关联阻塞线程由此推导"},
+                {"wait_state",wait_state},{"source_line",line},{"label",label},
                 {"source_anchor_status","unavailable"},{"target_anchor_status","unavailable"}};
             for(const auto& track:value_array(member(preview,"tracks")))if(value_text(member(track,"kind"))=="state") {
                 const I tid=value_int(member(track,"thread_id"),0);
@@ -2917,8 +2917,30 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
             auto& ids=selection["relation_ids"].items();if(std::none_of(ids.begin(),ids.end(),[&](const Value& row){return value_text(row)==id;}))ids.emplace_back(id);
             auto& refs=cause["trace_relation_refs"];if(refs.null())refs=Array{};
             refs.push(Object{{"id",id},{"kind","wakeup"},{"source_id",source_id},{"source_thread",std::to_string(worker)},{"target_thread",std::to_string(waiter)}});
+        };
+        for(const auto& owner:value_array(member(cause,"lock_owners"))) {
+            if(value_text(member(owner,"activity_status"))!="observed"||value_text(member(owner,"owner_source"))!="wakeup_edge")continue;
+            const I waiter=value_int(member(owner,"waiting_thread_id"),-1),worker=value_int(member(owner,"thread_id"),-1);
+            const I line=value_int(member(owner,"wake_source_line"),0);if(waiter<=0||worker<=0||line<=0)continue;
+            const auto& wakes=store.wake_rows(waiter);
+            const auto wake=std::find_if(wakes.begin(),wakes.end(),[&](const facts::Wake& row){return row.line==line&&row.waker==worker&&row.kind!=2;});
+            if(wake!=wakes.end())bind_wake(waiter,&*wake,"锁等待结束处的实际唤醒，不能据此确认持锁者");
         }
-        const auto& detail=member(cause,"investigation_detail");const I worker=value_int(member(detail,"worker_tid"),-1);if(worker<=0)continue;
+        const auto& detail=member(cause,"investigation_detail");
+        const auto& parent=member(cause,"investigation_parent");
+        const bool dependency=value_text(member(parent,"family"))=="wakeup_dependency"&&!member(parent,"intervals").null();
+        const I worker=value_int(member(dependency?parent:detail,"worker_tid"),-1);if(worker<=0)continue;
+        if(dependency) {
+            if(const auto* name=store.thread_name(worker))cause["investigation_parent"]["worker_name"]=*name;
+            const I waiter=value_int(member(parent,"waiting_thread_id"),-1);
+            if(waiter>0)for(const auto& span:value_array(member(parent,"intervals"))) {
+                const I end=value_int(member(span,"end_ns"),-1);
+                const auto& wakes=store.wake_rows(waiter);
+                auto it=std::lower_bound(wakes.begin(),wakes.end(),end,[](const facts::Wake& row,I time){return row.stamp<time;});
+                for(;it!=wakes.end()&&it->stamp==end;++it)
+                    if(it->waker==worker&&it->kind!=2)bind_wake(waiter,&*it,"依赖线程在等待结束处唤醒等待方");
+            }
+        }
         Array refs;
         for(const auto& track:value_array(member(preview,"tracks")))if(value_int(member(track,"thread_id"),0)==worker&&value_text(member(track,"kind"))=="state")
             for(const auto& event:value_array(member(track,"events")))if(value_text(member(event,"name"))==value_text(member(cause,"scheduler_state")))
@@ -2927,7 +2949,6 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
                     if(a<b)refs.emplace_back(Object{{"id",member(event,"id")},{"source_id",source_id},{"thread_id",worker},{"refkind",member(event,"refkind")},{"start_ns",a},{"end_ns",b}});
                 }
         cause["trace_event_refs"]=std::move(refs);
-        const auto& parent=member(cause,"investigation_parent");
         const I sent=value_int(member(detail,"sent_ns"),-1),received=value_int(member(detail,"received_ns"),-1);
         if(value_text(member(parent,"family"))=="ipc"&&sent>=window.start_ns&&received>=sent&&received<window.end_ns) {
             const auto id="ipc-request:"+value_text(member(detail,"id"));const I waiter=value_int(member(cause,"waiting_thread_id"),window.tid);

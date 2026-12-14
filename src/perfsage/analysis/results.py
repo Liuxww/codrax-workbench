@@ -134,9 +134,15 @@ def _hypothesis_title(hypothesis):
 
 def project_native_cause_titles(rows):
     """Final display projection, after merges; never changes cause identity/count."""
-    return [dict(row,root_cause=_hypothesis_title(row))
-            if isinstance(row,dict) and _native_display_title(row) else row
-            for row in rows]
+    result=[]
+    for row in rows:
+        if isinstance(row,dict):
+            if title:=row.get('lock_display_title'):
+                row=dict(row,root_cause=title)
+            elif _native_display_title(row):
+                row=dict(row,root_cause=_hypothesis_title(row))
+        result.append(row)
+    return result
 
 
 def _display_hypothesis(finding):

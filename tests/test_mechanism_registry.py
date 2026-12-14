@@ -40,8 +40,8 @@ SECONDARY_TABLES = [
     ('unit_verdict_projection.cpp', 'values[]={"unknown"', 5, 'fallback'),
     ('analysis_evidence.cpp', 'network_names[]={', 7, 'network'),
     ('analysis_evidence.cpp', 'supplementary_names[]={', 13, 'supplementary'),
-    ('analysis_evidence.cpp', 'names[]={"aosp_render_sync_wait"', 9, 'public'),
-    ('unit_verdict_projection.cpp', 'ids[]={"","media_codec"', 5, 'media'),
+    ('analysis_evidence.cpp', 'names[]={"aosp_render_sync_wait"', 10, 'public'),
+    ('unit_verdict_projection.cpp', 'ids[]={"","media_codec"', 6, 'media'),
 ]
 
 # 允许存在的可观测性缺口个数。只允许减少：每补上一个事件就下调一次。
@@ -103,6 +103,10 @@ def native_ids():
         names = _names(_read(name), anchor)
         assert len(names) == expected, '%s: expected %d ids from %r, got %r' % (
             label, expected, anchor, names)
+        if label == 'public':
+            # ART (rule 7) and Ark (rule 9) publish the same JIT mechanism.
+            assert names[7] == names[9] == 'jit_compile'
+            assert len(set(names)) == 9
         found[(name, anchor)] = names
     return found
 

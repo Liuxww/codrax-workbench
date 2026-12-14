@@ -3,7 +3,7 @@ import pytest
 
 from perfsage.vnext.frame_card_records import prepare
 from perfsage.vnext.native_supplementary_projection import _project_saved_lock_aliases
-from perfsage.analysis.results import _display_hypothesis, _hypothesis_title
+from perfsage.analysis.results import _display_hypothesis, _hypothesis_title, project_native_cause_titles
 from test_native_lock_owner_sleep import execute_case
 
 
@@ -25,10 +25,11 @@ def test_native_lock_title_and_single_public_wait(tmp_path,format,window,mode):
     locks=[c for c in page['target']['analysis_results'] if c.get('lock_group') or c.get('root_cause_id')=='lock_contention']
     assert len(locks)==1
     assert locks[0]['impact_duration_ns']==59_750_000
-    assert locks[0]['root_cause']==_hypothesis_title(_display_hypothesis(frame))
+    assert locks[0]['root_cause']==page['target']['root_cause']==target['root_cause_display']['title']
     assert locks[0]['root_cause_id']==_display_hypothesis(frame)['mechanism']
     detail,=[c for c in locks[0]['merged_explanations'] if c.get('lock_group')==target.get('lock_group')]
     title=detail['root_cause']
+    assert locks[0]['root_cause']==title
     assert title.startswith('ART Test锁竞争，holder线程')
     if mode=='runnable':assert any(v in title for v in ('CPU调度延迟','优先级反转','优先级不足'))
     elif mode=='sleep':assert 'upstream' in title and 'upstreamWork高负载' in title
@@ -57,6 +58,34 @@ def test_old_result_without_native_plan_is_not_guessed():
     assert _project_saved_lock_aliases(rows,{}) is rows
 
 
+@pytest.mark.parametrize('indices,residual,has_title,expected',[
+    ([0],[],True,'ART Test锁竞争，worker线程CPU调度延迟'),
+    ([0],[],False,'Java锁竞争'),
+    ([0],[dict(start_ns=8,end_ns=10)],True,'Java锁竞争'),
+    ([0,1],[],True,'Java锁竞争'),
+])
+def test_primary_display_only_uses_fully_bound_unique_native_lock(indices,residual,has_title,expected):
+    first=dict(native_decision_id='main',root_cause_id='lock_contention',root_cause='Java锁竞争',
+               rank=1,status='supported',impact_duration_ns=10)
+    groups=[dict(root_cause_id='art_runtime_lock',root_cause='ART '+name+'锁竞争',
+                 lock_group=['art_runtime_lock',name],thread_id=1,impact_duration_ns=14)
+            for name in ('Test','Twin')]
+    if has_title:
+        groups[0]['root_cause_display']=dict(schema='native-root-cause-display/1',mechanism='art_runtime_lock',
+                                             title='ART Test锁竞争，worker线程CPU调度延迟')
+    decision=dict(decision_id='main',target_indices=indices,residual_intervals=residual)
+    finding=dict(primary_conclusion=dict(id='main',status='supported'),native_frame_explanations=groups,
+                 lock_conclusion_projection=dict(schema='native-lock-conclusion-projection/1',decisions=[decision]))
+    rows=_project_saved_lock_aliases([first,*(groups[i] for i in indices)],finding)
+    displayed,=project_native_cause_titles(rows)
+    assert rows[0]['root_cause']==first['root_cause']=='Java锁竞争'
+    assert displayed['root_cause']==expected
+    assert displayed['root_cause_id']=='lock_contention' and displayed['native_decision_id']=='main'
+    assert displayed['rank']==1 and displayed['impact_duration_ns']==10
+    assert len(displayed['merged_explanations'])==len(indices)
+    assert project_native_cause_titles([displayed])==[displayed]
+
+
 @pytest.mark.parametrize('format',['text_ftrace','openharmony_sys'])
 def test_same_wait_different_call_ids_do_not_merge_distinct_locks(tmp_path,format):
     frame,result,manifest=execute_case(tmp_path,format,200,'nested')
@@ -66,7 +95,7 @@ def test_same_wait_different_call_ids_do_not_merge_distinct_locks(tmp_path,forma
     assert decision['source_call']['source_call_id'] in [e['source_call_id'] for e in target['lock_event_refs']]
     page=next(f['frame_card'] for f in prepare(result,manifest)['analysis']['findings'] if f['frame_card']['target']['vsync_id']==42)
     roots=page['target']['analysis_results']
-    assert roots[0]['root_cause']==_hypothesis_title(_display_hypothesis(frame))
+    assert roots[0]['root_cause']==target['root_cause_display']['title']
     locks=[c for row in roots for c in [row]+row.get('merged_explanations',[]) if c.get('lock_group')]
     assert {tuple(c['lock_group']) for c in locks}=={('art_runtime_lock','Test lock'),('art_runtime_lock','Twin lock')}
     assert len(locks)==2

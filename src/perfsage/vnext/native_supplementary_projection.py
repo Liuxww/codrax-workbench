@@ -113,7 +113,7 @@ def _project_saved_lock_aliases(existing,finding):
         group=row.get('lock_group')
         return (tuple(group),row.get('thread_id')) if group else None
     target_keys={key(causes[index]) for row in decisions.values() for index in row['target_indices']}
-    from ..analysis.results import _display_hypothesis
+    from ..analysis.results import _display_hypothesis, _native_display_title
     primary=_display_hypothesis(finding)
     if not primary.get('id'):
         primary=finding.get('primary_conclusion') or {}
@@ -130,9 +130,8 @@ def _project_saved_lock_aliases(existing,finding):
             output.append(dict(row))
             continue
         if not output and primary_id and identity==primary_id:
-            # The native alias plan proves shared wait evidence, not a new
-            # primary decision. Keep its title, identity and measurements;
-            # retain specific lock evidence without counting it a second time.
+            # Only an unambiguous, fully covered wait may borrow the native
+            # group title. Keep the primary decision and its own measurement.
             aliases=list(row.get('lock_wait_aliases') or [])
             if decision not in aliases:aliases.append(decision)
             details=list(row.get('merged_explanations') or [])
@@ -140,7 +139,12 @@ def _project_saved_lock_aliases(existing,finding):
                 saved=causes[index];emitted[key(saved)]=len(output)
                 detail=dict(saved,root_cause=_title(saved))
                 if detail not in details:details.append(detail)
-            output.append(dict(row,lock_wait_aliases=aliases,merged_explanations=details))
+            projected=dict(row,lock_wait_aliases=aliases,merged_explanations=details)
+            indices=decision['target_indices']
+            if len(indices)==1 and decision.get('residual_intervals')==[]:
+                if title:=_native_display_title(causes[indices[0]]):
+                    projected['lock_display_title']=title
+            output.append(projected)
             continue
         for index in decision['target_indices']:
             saved=causes[index];group=key(saved)

@@ -65,7 +65,8 @@ def read_lock_work(comparison, clips):
             sides[side] = dict(source_id=clip['source_id'], trace_name=Path(source).name, thread_id=tid,
                                start_ns=lo, end_ns=hi, vsync_id=anchor.get('frame_id'), holder_tid=holder,
                                wait_ns=round(wait * 1e6), lock_interval=interval, lock_lines=lines,
-                               observation_id=value['observation_id'], wakeup_lines=wakeups)
+                               observation_id=value['observation_id'], wakeup_lines=wakeups,
+                               holder_source=value['holder_source'])
         if len(sides) != 2:
             continue
         work = []
@@ -103,7 +104,7 @@ def read_lock_work(comparison, clips):
                             or not isinstance(frequency_lines, list) or not frequency_lines
                             or not all(type(line) is int and line > 0 for line in frequency_lines)):
                         frequency, frequency_lines = None, []
-                    entries.append(dict(lines=lines, elapsed_ns=elapsed, running_ns=running, runnable_ns=runnable,
+                    entries.append(dict(lines=lines, interval_ns=interval, elapsed_ns=elapsed, running_ns=running, runnable_ns=runnable,
                                         scheduler_complete=covered == elapsed, frequency_khz=frequency,
                                         frequency_lines=frequency_lines))
                 if len(entries) != len(rows):
@@ -169,16 +170,24 @@ def lock_group_facts(groups):
         for side in ('target', 'baseline'):
             frame = sample[side]
             evidence[side] = dict(vsync_id=frame['vsync_id'], holder_tid=frame['holder_tid'],
+                                  waiter_tid=frame['thread_id'], holder_source=frame.get('holder_source'),
+                                  source_id=frame['source_id'],lock_interval_ns=frame['lock_interval'],
                                   wait=f"{frame['wait_ns']/1e6:.3f} ms")
         evidence['work'] = [
             dict(name=row['name'], **{side: [
                 dict(elapsed=f"{item['elapsed_ns']/1e6:.3f} ms",
+                     running=f"{item['running_ns']/1e6:.3f} ms", runnable=f"{item['runnable_ns']/1e6:.3f} ms",
+                     scheduler_complete=item['scheduler_complete'], interval_ns=item.get('interval_ns'),
                      frequency_mhz=None if item['frequency_khz'] is None else item['frequency_khz']/1000)
                 for item in row[side]] for side in ('target', 'baseline')})
             for row in sample['work']
         ]
         for measures, raw in zip(evidence['work'], sample['work'], strict=True):
             if all(item['scheduler_complete'] for side in ('target', 'baseline') for item in raw[side]):
-                running = sum(item['running_ns'] for item in raw['target']) - sum(item['running_ns'] for item in raw['baseline'])
-                measures['running_difference'] = f'{running/1e6:+.3f} ms'
+                if any(a['interval_ns'][1]>b['interval_ns'][0] for side in ('target','baseline')
+                       for a,b in zip(raw[side],raw[side][1:]) if a.get('interval_ns') and b.get('interval_ns')):
+                    continue
+                for state in ('running','runnable'):
+                    delta = sum(item[state+'_ns'] for item in raw['target']) - sum(item[state+'_ns'] for item in raw['baseline'])
+                    measures[state+'_difference'] = f'{delta/1e6:+.3f} ms'
         yield evidence

@@ -1,7 +1,7 @@
 {
   "schema": "codrax-mechanism-registry/1",
   "version": "mechanism-registry/1",
-  "scope": "现有 C++ 内核实际可输出的机制标识单一登记表。只描述现状，不引入新机制、不改变任何判定。",
+  "scope": "登记原生主判定、兜底、补充机制、公开机制、媒体机制和窗口呈现中的固定机制标识。帧专项解释及动态生成的结论标识还需核对各自的生产路径。此表只描述现状。",
   "notes": [
     "id 全部来自 native/ 的实测字面量，不是文档推断；由 tests/test_mechanism_registry.py 做双向引用闭合检查。",
     "required_events 必须全部出现在 native/event_decode_registry.h 的 analysis_events 中。",
@@ -602,6 +602,19 @@
       "object_status": "partial",
       "labels": {"zh": "音频处理耗时"},
       "sources": ["native/unit_verdict_projection.cpp:243-244", "native/unit_verdict_projection.cpp:288-289"]
+    },
+    {
+      "id": "texture_upload",
+      "family": "media",
+      "stage": "media",
+      "states": ["running"],
+      "required_events": ["print", "sched_switch"],
+      "required_facts": ["functions", "scheduler"],
+      "specific_object": "upload_call",
+      "object_status": "partial",
+      "boundary": "按上传调用的已观测 Running 计量。调用名不能证明 GPU 执行时间、上传成功或具体纹理身份。",
+      "labels": {"zh": "纹理上传耗时"},
+      "sources": ["native/unit_verdict_projection.cpp:391", "native/unit_supplementary_explanations.cpp:623"]
     },
     {
       "id": "window_presentation",

@@ -4235,12 +4235,24 @@ A investigated_causes(const V &finding, const V &policy,
             std::min(impact_ms(cause), double(contribution) / 1e6);
         if(!f(cause,"impact_duration_ns").null())
           cause["impact_duration_ns"]=std::min(integer(cause,"impact_duration_ns"),contribution);
-        cause["evidence"] = text(cause, "evidence") + "；阻塞贡献 " +
-                            fixed(double(contribution) / 1e6) + " ms；TID " +
-                            std::to_string(integer(blocker, "thread_id"));
         cause["investigation_parent"] =
             O{{"family", "wakeup_dependency"},
               {"worker_tid", f(blocker, "thread_id")}};
+        if (id=="cpu_higher_capacity_occupied" || id=="cpu_not_migrated_to_higher_capacity") {
+          auto &parent=cause["investigation_parent"];
+          parent["waiting_thread_id"]=f(finding,"thread_id");
+          parent["intervals"]=f(blocker,"intervals");
+          parent["contribution_ns"]=contribution;
+          const auto name=text(cause,"thread_name");
+          if(!name.empty())parent["worker_name"]=name;
+          cause["evidence"]="阻塞线程 "+(name.empty()?"":name+" ")+"TID "+std::to_string(integer(blocker,"thread_id"))+
+              "，等待方 TID "+std::to_string(integer(finding,"thread_id"))+
+              "，关联等待 "+fixed(double(contribution)/1e6)+" ms。"+text(cause,"evidence");
+        } else {
+          cause["evidence"] = text(cause, "evidence") + "；阻塞贡献 " +
+                              fixed(double(contribution) / 1e6) + " ms；TID " +
+                              std::to_string(integer(blocker, "thread_id"));
+        }
         out.push_back(std::move(cause));
       }
     }

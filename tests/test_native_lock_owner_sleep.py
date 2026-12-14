@@ -50,7 +50,9 @@ def execute_case(tmp_path,format,window,mode):
         switch(20,200,'S' if mode=='sleep' else 'R')
         if mode=='sleep':emit(65,300,'sched_wakeup: comm=holder pid=200 prio=130 success=1 target_cpu=1')
         emit(65,200,'sched_switch: prev_comm=idle prev_pid=0 prev_prio=130 prev_state=R ==> next_comm=holder next_pid=200 next_prio=130')
-    call(180,181,100,'jank_event_sync: jank_frames=2');events.sort()
+    # Use frame 41's end for this main-thread-only fixture. A positive
+    # jank_event_sync would require a corresponding RenderThread drawFrame.
+    events.sort()
     if format=='text_ftrace':
         path=tmp_path/'lock.ftrace'
         path.write_text(''.join(f'{names.get(tid,"idle")}-{tid} (100) [{cpus.get(tid,0):03}] .... {2+ms/1000:.9f}: {body}\n' for ms,_,tid,body in events),encoding='utf8')

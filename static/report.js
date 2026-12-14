@@ -1214,10 +1214,24 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function mergedConclusionDetails(cause){
-    const records=Array.isArray(cause?.merged_explanations)?cause.merged_explanations:[];
-    if(!records.length)return "";
+    const merged=cause.merged_explanations||[];
+    const locks=merged.filter(row=>row.lock_group);
+    const records=merged.filter(row=>!row.lock_group);
+    const lockEvidence=locks.map(row=>{
+      const details=(row.lock_owners||[]).map(owner=>{
+        const chain=(row.blocking_chain||[]).find(item=>item.relation==='lock_wait_dependency' && item.thread_id===owner.thread_id);
+        const states=chain?.result?.states_ns;
+        const times=[['runnable','就绪等待'],['running','运行'],['sleep','睡眠'],['io','I/O 等待'],['d','不可中断等待']]
+          .filter(([key])=>states?.[key]>0).map(([key,label])=>label+' '+(states[key]/1e6).toFixed(3)+' ms');
+        const identity=owner.owner_tid_raw!=null?'锁记录 ID '+owner.owner_tid_raw+' · ':'';
+        const role=owner.owner_source==='wakeup_edge'?'实际唤醒方（持锁未确认）':owner.activity_status==='observed'?'采样持锁者':'持锁者待确认';
+        return `<div>${esc(identity+role)} ${esc(owner.thread_name||'')} · TID ${esc(owner.thread_id??'未知')} ${esc(times.join(' · '))}</div>`;
+      }).join('');
+      return `<div class="analysis-result-evidence"><strong>${esc(row.lock_group[1]||row.root_cause)}</strong> · 同组等待合计 ${esc(displayNumber(row.impact_duration_ms))} ms（与主结论有重叠，不累加）${details||esc(row.evidence||'')}</div>`;
+    }).join('');
+    if(!records.length)return lockEvidence;
     const roles={frame_thread:'帧内线程',blocking_dependency:'上游阻塞线程',unresolved:'关联待确认'};
-    return `<details class="analysis-result-evidence"><summary>其他来源的证据</summary>${records.map(row=>{
+    return lockEvidence+`<details class="analysis-result-evidence"><summary>其他来源的证据</summary>${records.map(row=>{
       const tid=row.root_cause_thread_id??row.thread_id;
       const context=[roles[row.root_cause_scope]||'',tid!=null?`TID ${tid}`:'',
         row.analysis_context==='pre_frame'?'帧前工作':'',
