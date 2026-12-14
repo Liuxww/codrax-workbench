@@ -101,6 +101,15 @@ def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_firs
     return rows,selected,omitted
 
 
+def admitted_differences(page):
+    """Older phased cards stored every local lead, including unconfirmed ones."""
+    rows=page.get('difference_results') or []
+    attr=(page.get('difference_investigation') or {}).get('attribution')
+    if not attr:return rows
+    rank=attr.get('matched_rank')
+    return [row for row in rows if row.get('rank')==rank] if rank else []
+
+
 def project_saved_conclusions(page):
     """Apply existing placeholder cleanup to saved cards without changing chart ranks."""
     def clean(rows):
@@ -125,7 +134,8 @@ def project_saved_conclusions(page):
             frame['displayed_primary_problem']=displayed_problem(frame)
         result[side]=frame
     if page.get('difference_results'):
-        result['difference_results']=clean(page['difference_results'])
+        result['difference_results']=clean(admitted_differences(page))
+        if not result['difference_results']:result['conclusion_mode']='target'
     return result
 
 

@@ -49,6 +49,13 @@ def _cause(value,seen=None,*,state=False):
     if not isinstance(value,dict):return value
     if seen is None:seen=set()
     result={key:item for key,item in value.items() if key in CAUSE_FIELDS}
+    if value.get('measurement_basis') in ('running_with_all_allowed_higher_capacity_occupied',
+                                          'estimated_migration_saved_running'):
+        result.update({key:value[key] for key in ('measurement_basis','impact_duration_ns','thread_name') if key in value})
+        parent=value.get('investigation_parent')
+        if parent:
+            result['investigation_parent']={key:parent[key] for key in
+                ('family','worker_tid','worker_name','waiting_thread_id','contribution_ns') if key in parent}
     if state and isinstance(result.get('evidence'),dict):
         result['evidence']={key:item for key,item in result['evidence'].items() if key!='io_files'}
     # Match savedIoObjects traversal: detail, other files, objects, state,
@@ -162,6 +169,14 @@ def project_frame_fields(item):
         if info:
             projected['frame_information'] = info
         if isinstance(window, dict):
+            # Lazy trace windows are unavailable when the paired card first renders.
+            scope=value.get('frame_analysis') or {}
+            if (item.get('baseline_match') or {}).get('matched') and 'start_ns' in scope and 'end_ns' in scope:
+                link=next((row for row in window.get('frame_links',()) if row.get('role')=='main'
+                           and row.get('frame_identity')==value.get('vsync_id')),None)
+                if link:
+                    projected['frame_timing']=dict(start_ns=scope['start_ns'],end_ns=scope['end_ns'],
+                        callback_start_ns=link['start_ns'],callback_end_ns=link['end_ns'])
             compact = window
             if isinstance(causes, list) and all(isinstance(row, dict) for row in causes):
                 causes, compact = merge_component_build(causes, window, item.get('key_evidence') or ())

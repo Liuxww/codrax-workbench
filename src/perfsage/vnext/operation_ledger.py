@@ -66,8 +66,9 @@ def verified_saved_differences(row, sources):
 
 
 def _saved_difference_causes(row, baseline):
+    from .report_conclusions import admitted_differences
     results = []
-    for cause in row.get('difference_results', ()):
+    for cause in admitted_differences(row):
         target, prior, delta = (cause.get(key) for key in ('target_contribution_ns',
             'baseline_contribution_ns', 'contribution_delta_ns'))
         if (cause.get('causal_claim') is True and cause.get('impact_admission') == 'admitted'
@@ -84,7 +85,14 @@ def summary_pair_differences(row, sources):
     if not baseline or baseline.get('frame_status') != 'normal':return
     pair = dict(target_frame=row['observation_id'],baseline_frame=baseline['observation_id'],
                 target_vsync=row['frame_metrics'].get('vsync_id'),baseline_vsync=baseline.get('vsync_id'))
-    states = (row.get('difference_investigation') or {}).get('state_deltas_ns')
+    investigation = row.get('difference_investigation') or {}
+    if attr := investigation.get('attribution'):
+        pair.update(attribution_status=investigation['status'], wall_delta_ns=attr['wall_delta_ns'],
+                    primary=attr.get('primary'), target_unknown_ns=attr['target_unknown_ns'],
+                    baseline_unknown_ns=attr['baseline_unknown_ns'])
+        states = attr['main_state_deltas_ns']
+    else:
+        states = investigation.get('state_deltas_ns')
     if states:yield dict(pair,state_deltas_ns=states)
     for cause in _saved_difference_causes(row,baseline):
         yield dict(pair,metric=cause['root_cause'],function=cause.get('function'),state=cause.get('scheduler_state'),
@@ -1784,16 +1792,25 @@ def _frame_cpu_highlights(rows):
         label = {'measure':'视图测量（<code>measure</code>）','layout':'布局（<code>layout</code>）'}.get(
             name,f'<code>{escape(name)}</code>')
         example, strongest = max(pairs,key=lambda item:item[1]['delta_ns'])
+        cpu_example=dict(target_vsync=example['frame_id'],baseline_vsync=example['candidates'][0],
+                         target_cpu=f'{strongest["focal_ns"]/1e6:.3f} ms',
+                         baseline_cpu=f'{strongest["mean_ns"]/1e6:.3f} ms',
+                         difference=f'{strongest["delta_ns"]/1e6:+.3f} ms')
+        # A retained CPU pair already has a target jank frame. Only describe
+        # this representative pair, never infer the whole group's transition.
+        states=example.get('baseline_states')
+        if states in ([0],[1]):
+            cpu_example['frame_scope']=MILESTONE_SCOPE_LABELS['target_only_jank' if states==[0] else 'shared_jank']
         evidence_note = (f'{name} 在 {len(pairs)} 对帧分别增加 '
-                         +'、'.join(f'{point["delta_ns"]/1e6:.3f}' for _,point in pairs)+' ms。'
+                         +'、'.join(f'{point["delta_ns"]/1e6:.3f} ms' for _,point in pairs)+'。'
                          f'增量最大的目标帧 {example["frame_id"]} 对基线帧 {example["candidates"][0]}，'
-                         f'该点位实际占用 CPU {strongest["focal_ns"]/1e6:.3f} 比 {strongest["mean_ns"]/1e6:.3f} ms。')
+                         f'该点位实际占用 CPU 目标 {cpu_example["target_cpu"]}，基线 {cpu_example["baseline_cpu"]}。')
         highlights.append(Candidate(source,len(pairs),None,delta,
             f'<li data-conclusion-kind="{source}"><strong>{label}占用更多主线程 CPU。</strong>'
             f'{len(pairs)} 个一对一可比的目标丢帧样本累计多 {delta/1e6:.3f} ms'
             f'（目标 {target/1e6:.3f} ms，基线 {baseline/1e6:.3f} ms）。</li>',
             frames=frozenset(row['identity'] for row,_ in pairs),
-            label=f'{name} 占用更多主线程 CPU',metric=name,evidence_note=evidence_note))
+            label=f'{name} 占用更多主线程 CPU',metric=name,evidence_note=evidence_note,cpu_example=cpu_example))
     changes = [(name, evidence, [r for r in evidence if r[2]>0]) for name,evidence in shared.items()]
     for name,evidence,slower in sorted((item for item in changes if item[2]),key=lambda item:(
             -len(item[2]),-sum(r[2] for r in item[2]),item[0])):

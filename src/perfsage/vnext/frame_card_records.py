@@ -16,7 +16,7 @@ def visible_card(page):
     if isinstance(page.get('difference_investigation'),dict):
         value=page['difference_investigation']
         page['difference_investigation']={k:v for k,v in value.items()
-            if k in ('status','state_deltas_ns','explained_ns','unexplained_ns','diagnostics')}
+            if k in ('status','attribution','state_deltas_ns','explained_ns','unexplained_ns','diagnostics')}
         if 'diagnostics' in page['difference_investigation']:
             page['difference_investigation']['diagnostics']=[{'reason':row.get('reason')}
                 for row in value['diagnostics'] if isinstance(row,dict)]
@@ -175,7 +175,7 @@ def prepare(outcome,manifest):
         source = {k: v for k, v in raw_source.items() if k in
                   ('source_id', 'side', 'path', 'sha256', 'status', 'error_code', 'error',
                    'target_detection_status', 'skipped_invalid', 'analysis_skipped', 'application_check',
-                   'archive_member', 'clock_alignment', 'trace_integrity',
+                   'archive_member', 'clock_alignment', 'trace_integrity', 'startup_bind_evidence',
                    'platform', 'frame_platform', 'analysis_platform', 'application_platform_detection')}
         try:
             first, last = _source_bounds(raw_source)

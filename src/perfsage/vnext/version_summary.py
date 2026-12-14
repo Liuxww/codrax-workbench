@@ -810,7 +810,8 @@ def _summary_causes(causes):
             value['function_detail']={key:detail[key] for key in ('name','function_key','exclusive_running_ns',
                 'equivalent_exclusive_running_ns','uncovered_exclusive_running_ns','equivalent_exclusive_running_delta_ns',
                 'baseline_equivalent_exclusive_running_ns','baseline_uncovered_exclusive_running_ns',
-                'inclusive_wall_ns','calls') if key in detail}
+                'inclusive_wall_ns','calls','measured_call_path') if key in detail}
+            if 'impact_threshold_ns' in cause:value['impact_threshold_ns']=cause['impact_threshold_ns']
         sleep=cause.get('sleep_detail') or {}
         root=sleep.get('root_cause') or {}
         if (cause.get('status')=='supported' and sleep.get('status')=='supported'
@@ -906,6 +907,9 @@ def _frame(row):
             'observation_id','source_id','thread_id','start_ns','end_ns','count') if key in baseline}
         value['baseline']['summary_context']=baseline.get('summary_context') or dict(status='unavailable',input_coverage='unknown')
         if baseline.get('scope'):value['baseline']['scope']=baseline['scope']
+        # Normal matched baselines can carry their platform only on the card.
+        if baseline.get('platform') and not (baseline.get('scope') or {}).get('platform'):
+            value['baseline']['platform']=baseline['platform']
         value['baseline']['analysis_results']=_summary_causes(baseline.get('analysis_results') or [])
     for role, source, output in (('target', frame, value['frame_metrics']), ('baseline', baseline or {}, value.get('baseline', {}))):
         if measured := (row.get('workbench_main_states') or {}).get(role):
@@ -927,9 +931,17 @@ def _frame(row):
             output['frame_analysis'] = compact
         if presentation := source.get('presentation_validation'):
             output['presentation_validation'] = {key: presentation[key] for key in ('status', 'reason') if key in presentation}
+    from .report_conclusions import admitted_differences
     value['difference_results']=[{key:c[key] for key in cause_keys if key in c}
-        for c in page.get('difference_results') or []]
-    value['difference_investigation']=page.get('difference_investigation')
+        for c in admitted_differences(page)]
+    investigation=page.get('difference_investigation')
+    attr=(investigation or {}).get('attribution')
+    if attr:
+        # Summaries need the signed main clock and the selected phase, not parallel
+        # totals or the full per-thread trace coordinates from the report.
+        investigation=dict(status=investigation['status'],state_deltas_ns=attr['main_state_deltas_ns'],
+            attribution={k:v for k,v in attr.items() if k!='phases'})
+    value['difference_investigation']=investigation
     return value
 
 

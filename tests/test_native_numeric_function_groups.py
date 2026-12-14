@@ -62,7 +62,11 @@ def test_paired_numeric_instances_match_before_computing_work_increase(tmp_path,
                 for i in range(5)]
     _,finding=pair(tmp_path,dict(duration=.04,work=work(164,.004)),
                    dict(duration=.03,work=work(900,.002)))
-    causes=finding['comparison']['investigation']['causes']
+    investigation=finding['comparison']['investigation']
+    # The aggregate across different raw names remains measurable. It cannot
+    # establish a bilateral, same-function attribution by itself.
+    assert not investigation['causes']
+    causes=investigation['local_observations']
     cause=next(row for row in causes if (row.get('function')==prefix[:-1].lower() if prefix else
                                       'AlbumGridItemNewStyle' in row.get('function','')))
     assert cause['impact_duration_ns']==10_000_000

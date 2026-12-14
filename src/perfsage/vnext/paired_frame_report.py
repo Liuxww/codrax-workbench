@@ -69,9 +69,13 @@ def _native_difference_row(cause):
     if 'threshold_ns' in supply and 'counterfactual_estimate_ns' in supply:
         detail += '；满供给整帧估计 %.3f ms，丢帧阈值 %.3f ms' % (
             supply['counterfactual_estimate_ns']/1e6, supply['threshold_ns']/1e6)
-    detail += '；目标贡献 %.3f ms，基线贡献 %.3f ms，差值 %+.3f ms（基线缺失观测按 0）。' % (
+    detail += '；目标贡献 %.3f ms，基线贡献 %.3f ms，差值 %+.3f ms' % (
         cause['target_contribution_ns']/1e6, cause['baseline_contribution_ns']/1e6,
         cause['contribution_delta_ns']/1e6)
+    if cause.get('baseline_absence_policy') == 'bilateral_measurement_required':
+        detail += '（同阶段双侧实测）。'
+    else:
+        detail += '（基线缺失观测按 0）。'
     return dict(cause, root_cause=_hypothesis_title(cause), evidence=detail)
 
 

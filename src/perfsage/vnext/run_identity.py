@@ -30,6 +30,7 @@ def _analysis_fingerprint(manifest,backend):
             clock_alignment=CLOCK_ALIGNMENT_VERSION,
             frame_comparison_scope='exact-operation-thread-event-routing/20-operation-frame-owner',
             frame_difference_admission='matched-normal-baseline-only/1',
+            frame_delta_attribution='frame-delta-attribution/2',
             baseline_jank_analysis='shared-single-frame-supplements-and-card/1',
             function_load_grouping='ignore-numeric-values/1',
             function_load_measurement='equivalent-exclusive-running/1',

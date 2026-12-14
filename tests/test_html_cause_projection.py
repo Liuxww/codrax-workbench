@@ -12,6 +12,24 @@ from perfsage.reporting import ReportRenderer, _compact_frame_item
 from perfsage.report_frame_info import frame_information
 
 
+def test_matched_frame_preserves_callback_boundary_and_blocker_for_lazy_render():
+    cause=dict(root_cause_id='blocker_cpu_higher_capacity_occupied',
+               measurement_basis='estimated_migration_saved_running',impact_duration_ns=36,
+               investigation_parent=dict(family='wakeup_dependency',worker_tid=9,worker_name='worker',
+                                         waiting_thread_id=1,contribution_ns=80,intervals=[{}]))
+    frame=dict(vsync_id=42,frame_analysis=dict(start_ns=10,end_ns=100),analysis_results=[cause])
+    link=dict(role='main',frame_identity=42,thread_id=1,start_ns=75,end_ns=90)
+    item=dict(target=frame,baseline=dict(frame,vsync_id=41),baseline_match=dict(matched=True),
+              trace_evidence={side:dict(frame_links=[link]) for side in ('target','baseline')})
+    projected=_compact_frame_item(item)
+    assert projected['target']['frame_timing']==dict(start_ns=10,end_ns=100,callback_start_ns=75,callback_end_ns=90)
+    assert 'frame_timing' not in projected['baseline']
+    assert 'frame_analysis' not in projected['target']
+    row,=projected['target']['analysis_results']
+    assert row['impact_duration_ns']==36 and row['investigation_parent']['worker_name']=='worker'
+    assert 'intervals' not in row['investigation_parent']
+
+
 def test_frame_information_projects_only_nearby_events_and_measured_cpu_ranges():
     scope = dict(start_ns=100, end_ns=200)
     context = dict(events=[

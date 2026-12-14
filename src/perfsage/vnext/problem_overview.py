@@ -130,8 +130,15 @@ def displayed_problem(target):
 def displayed_frame_problem(frame):
     """Use the first conclusion in the frame renderer's active analysis panel."""
     target=frame.get('target') or {}
-    if (frame.get('baseline_match') or {}).get('matched') and frame.get('conclusion_mode')=='difference' and frame.get('difference_results'):
-        return displayed_problem(dict(analysis_results=frame['difference_results']))
+    if (frame.get('baseline_match') or {}).get('matched'):
+        from .report_conclusions import admitted_differences
+        causes=admitted_differences(frame)
+        if frame.get('conclusion_mode')=='difference' and causes:
+            return displayed_problem(dict(analysis_results=causes))
+        attr=(frame.get('difference_investigation') or {}).get('attribution')
+        if attr:
+            label=(attr.get('primary') or {}).get('label','差异原因待确认')
+            return displayed_problem(dict(analysis_results=[dict(root_cause=label,root_cause_id='unknown')]))
     local=target.get('frame_local_observation') or {}
     if local.get('domain')=='frame_local_absolute':
         return displayed_problem(dict(analysis_results=[local]))

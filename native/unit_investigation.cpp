@@ -1400,18 +1400,23 @@ Array grouping_call_structure(const ScopeEvidence& evidence) {
     return output;
 }
 
-Array compact_function_groups(const ScopeEvidence& evidence) {
+Array compact_function_groups(const ScopeEvidence& evidence,bool with_bounds=false) {
     Array result;
     if(!evidence.function_loads.data||evidence.function_loads.size%6||
             !evidence.names.data||evidence.function_loads.size/6>evidence.names.size)return result;
     for(std::size_t group=0;group<evidence.function_loads.size/6;++group) {
         const auto* row=evidence.function_loads.data+group*6;Array source_ids;std::set<I> unique;
         bool measurement_complete=true,has_calls=false;
+        I first=evidence.scope.end_ns,last=evidence.scope.start_ns;
         if(evidence.calls.data&&evidence.calls.size%9==0&&evidence.source_calls.data&&evidence.source_calls.size%2==0) {
             const auto count=std::min(evidence.calls.size/9,evidence.source_calls.size/2);
             if(evidence.calls.size/9!=evidence.source_calls.size/2)measurement_complete=false;
             for(std::size_t i=0;i<count;++i)if(evidence.calls.data[i*9+6]==I(group)) {
                 has_calls=true;
+                if(with_bounds) {
+                    first=std::min(first,evidence.calls.data[i*9]);
+                    last=std::max(last,evidence.calls.data[i*9+1]);
+                }
                 if(!evidence.call_states.data||evidence.call_states.size<count*6||evidence.call_states.data[i*6+5]!=0)
                     measurement_complete=false;
                 const I source_call=evidence.source_calls.data[i*2+1];
@@ -1426,6 +1431,9 @@ Array compact_function_groups(const ScopeEvidence& evidence) {
             {"inclusive_running_ns",row[2]},{"inclusive_wall_ns",row[1]},
             {"eligible_calls",row[5]},{"measurement_complete",has_calls&&measurement_complete},
             {"source_call_ids",std::move(source_ids)}});
+        if(with_bounds&&has_calls) {
+            result.back()["start_ns"]=first;result.back()["end_ns"]=last;
+        }
     }
     return result;
 }
@@ -4212,7 +4220,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         if(difference_witness) {
             // Call-local raw witnesses, never a published single-frame verdict.
             // No preview, context expansion or optimization pass is needed here.
-            projected.finding["functions"]=compact_function_groups(*measured);
+            if(!scope.frame_links.empty())
+                projected.finding["difference_window"]=measure_difference_window(*store,scope,*display_evidence,control);
+            projected.finding["functions"]=compact_function_groups(*measured,true);
             projected.finding["resource_context"]=Object{{"runnable_running_threads",measured->metadata.at("runnable_running_threads")},
                 {"runnable_observations",measured->metadata.at("runnable_observations")}};
             projected.finding["supply_counterfactual"]=Object{{"branch",running_numbers[0]},
@@ -4233,9 +4243,11 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             }
             Array lock_rows;
             for(auto& entry:locks) {
-                I total=0;for(const auto& span:perfsage::interval_union(std::move(entry.second)))
+                const auto spans=perfsage::interval_union(std::move(entry.second));
+                I total=0;for(const auto& span:spans)
                     add_checked(total,span.second-span.first,"paired Java lock duration");
-                lock_rows.emplace_back(Object{{"caller",entry.first},{"impact_ns",total},{"lock_kind","java_monitor"}});
+                lock_rows.emplace_back(Object{{"caller",entry.first},{"impact_ns",total},{"lock_kind","java_monitor"},
+                    {"start_ns",spans.front().first},{"end_ns",spans.back().second}});
             }
             projected.finding["java_locks"]=std::move(lock_rows);
             auto blockers=member(projected.finding.at("sleep_investigation"),"blocker_ranking");

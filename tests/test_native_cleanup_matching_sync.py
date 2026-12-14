@@ -342,6 +342,32 @@ def test_ranked_candidates_survive_without_operation_catalogue(tmp_path,route):
 
 
 @pytest.mark.parametrize('route',['aosp','guest','harmony'])
+def test_ranked_normal_baseline_survives_frame_card_and_summary(tmp_path,route):
+    platform='harmony' if route=='harmony' else 'aosp'
+    events=('com.example.Profile.open','draw-VRI[Profile]')
+    target=[frame(101,1,.065,events,platform=platform)]
+    baseline=[frame(201,1,.012,events,platform=platform)]
+    result=execute(tmp_path/'default',target,baseline,selected_platform=route,frame_cards=True,
+                     application_name='com.example.app')
+    _,row,_=match_for(result,101)
+    ranked,=row['preanalysis_candidates']
+    assert ranked['rank']==1 and ranked['frame_id']==201 and ranked['state']==0
+    from perfsage.vnext.frame_card_records import prepare
+    from perfsage.vnext.version_summary import _frame
+    records=prepare(result,dict(run_id='matching-sync'))['analysis']['findings']
+    target_record=next(record for record in records if record['observation_id']==row['target_observation_id'])
+    assert target_record['frame_card']['preanalysis_candidates']==[ranked]
+    assert _frame(target_record)['preanalysis_candidates']==[ranked]
+
+
+def test_both_tied_baseline_candidates_are_preserved(tmp_path):
+    result=execute(tmp_path,[frame(101,1.1,.065)],[frame(201,1,.012),frame(202,1.2,.012)],
+                   selected_platform='aosp',application_name='com.example.app',frame_cards=True)
+    _,row,_=match_for(result,101)
+    assert len(row['preanalysis_candidates'])==2
+
+
+@pytest.mark.parametrize('route',['aosp','guest','harmony'])
 def test_fixed_target_centers_contribute_to_normalized_reference_score(tmp_path,route):
     platform='harmony' if route=='harmony' else 'aosp'
     markers=[('measure','draw'),('measure','draw'),('measure','draw'),('layout','draw'),

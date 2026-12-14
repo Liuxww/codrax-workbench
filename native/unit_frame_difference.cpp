@@ -1,4 +1,5 @@
 #include "unit_frame_difference.h"
+#include "interval_sets.h"
 #include "function_load_identity.h"
 #include "unit_grouping.h"
 #include "marker_semantics.h"
@@ -102,6 +103,169 @@ Value sleep_witness(const Value& v){
     for(const auto& row:rows(f(v,"hypotheses")))
         if(number(f(row,"sleep_detail"),"contribution_ns")>0)return row;
     return f(v,"primary_conclusion");
+}
+}
+
+// Measure the main timeline before any Sleep delegation. Parallel render work
+// can explain a wait, but cannot extend the wall clock a second time.
+Value measure_difference_window(const facts::Store& store,const ScopeDescriptor& scope,
+        const ScopeEvidence& evidence,const ControlView& control) {
+    const FrameLink* callback=nullptr;
+    for(const auto& link:scope.frame_links) {
+        if(link.tid!=scope.tid||(link.role!="main"&&link.role!="exact_frame_identity"))continue;
+        if(callback){callback=nullptr;break;}
+        if(scope.start_ns<=link.start_ns&&link.start_ns<link.end_ns&&link.end_ns<=scope.end_ns)
+            callback=&link;
+    }
+    std::vector<perfsage::Span> spans;
+    for(std::size_t i=0;i<evidence.calls.size/9;++i) {
+        if((i&4095u)==0&&control.cancelled&&*control.cancelled)throw std::runtime_error("frame difference cancelled");
+        const auto* call=evidence.calls.data+i*9;
+        if(!call[8]||!call[7])continue;
+        const auto& name=evidence.names.data[call[6]];
+        if(perfsage::frame_envelope_wrapper(name)||name.find("ReceiveVsync")!=std::string::npos)continue;
+        spans.emplace_back(call[0],call[1]);
+    }
+    const auto marked=perfsage::interval_union(std::move(spans));
+    const auto& timeline=store.state_rows(scope.tid);
+    auto it=std::lower_bound(timeline.begin(),timeline.end(),scope.start_ns,
+        [](const facts::State& s,I t){return s.end<=t;});
+    std::size_t marker=0,poll=0;
+    Value result=Object{{"tid",scope.tid},{"phases",Array{}}};
+    const auto measure=[&](I a,I b) {
+        Value phase=Object{{"start_ns",a},{"end_ns",b},{"states_ns",Object{}}};
+        std::array<I,5> elapsed{};I covered=0;
+        while(it!=timeline.end()&&it->start<b) {
+            if((poll++&4095u)==0&&control.cancelled&&*control.cancelled)throw std::runtime_error("frame difference cancelled");
+            const I start=std::max(a,it->start),end=std::min(b,it->end);
+            if(it->kind>=1&&it->kind<=5)elapsed[it->kind-1]+=end-start;
+            if(it->kind==1) {
+                while(marker<marked.size()&&marked[marker].second<=start)++marker;
+                for(auto j=marker;j<marked.size()&&marked[j].first<end;++j)
+                    covered+=std::min(end,marked[j].second)-std::max(start,marked[j].first);
+            }
+            if(it->end>b)break;
+            ++it;
+        }
+        for(std::size_t i=0;i<states.size();++i)phase["states_ns"][states[i]]=elapsed[i];
+        phase["unknown_ns"]=b-a-std::accumulate(elapsed.begin(),elapsed.end(),I(0));
+        phase["unmarked_running_ns"]=elapsed[0]-covered;
+        result["phases"].push(std::move(phase));
+    };
+    if(callback) {
+        measure(scope.start_ns,callback->start_ns);
+        measure(callback->start_ns,callback->end_ns);
+        measure(callback->end_ns,scope.end_ns);
+    } else measure(scope.start_ns,scope.end_ns);
+    return result;
+}
+
+namespace {
+Value whole_window(const Array& parts) {
+    Value total=Object{{"start_ns",f(parts.front(),"start_ns")},{"end_ns",f(parts.back(),"end_ns")},{"states_ns",Object{}}};
+    for(const auto& p:parts) {
+        for(const auto* key:{"unknown_ns","unmarked_running_ns"})total[key]=number(total,key)+number(p,key);
+        for(const auto* state:states)total["states_ns"][state]=number(f(total,"states_ns"),state)+number(f(p,"states_ns"),state);
+    }
+    return total;
+}
+
+void attribute_difference(Value& result,const Value& target,const Value& baseline) {
+    const auto& t=f(target,"difference_window");const auto& b=f(baseline,"difference_window");
+    const auto& left=rows(f(t,"phases"));const auto& right=rows(f(b,"phases"));
+    auto causes=std::move(result["causes"].items());
+    result["causes"]=Array{};
+    result["status"]="unexplained";
+    if(left.empty()||right.empty())return;
+    const Value a=whole_window(left),z=whole_window(right);
+    const auto duration=[](const Value& p){return number(p,"end_ns")-number(p,"start_ns");};
+    const I wall=duration(a)-duration(z);
+    const bool split=left.size()==3&&right.size()==3;
+    Value out=Object{{"schema","frame-delta-attribution/2"},{"wall_delta_ns",wall},
+        {"target_ns",duration(a)},{"baseline_ns",duration(z)},{"target_tid",f(t,"tid")},{"baseline_tid",f(b,"tid")},
+        {"target_unknown_ns",f(a,"unknown_ns")},{"baseline_unknown_ns",f(z,"unknown_ns")},
+        {"phases",Array{}},{"main_state_deltas_ns",Object{}},{"primary",Value()}};
+    for(const auto* state:states)out["main_state_deltas_ns"][state]=number(f(a,"states_ns"),state)-number(f(z,"states_ns"),state);
+    constexpr const char* names[]={"before_callback","callback","after_callback"};
+    I largest=0,positive_cells=0;
+    std::size_t primary_index=0;
+    for(std::size_t i=0;i<(split?3u:1u);++i) {
+        const auto& x=split?left[i]:a;const auto& y=split?right[i]:z;
+        const I delta=duration(x)-duration(y);
+        const char* phase=split?names[i]:"whole_frame";
+        Value part=Object{{"phase",phase},{"target",x},{"baseline",y},{"delta_ns",delta},{"state_deltas_ns",Object{}}};
+        I peak=0;const char* key=nullptr;
+        constexpr const char* labels[]={"CPU 执行增加","调度等待增加","休眠等待增加","不可中断等待增加","IO 等待增加"};
+        std::size_t dominant=0;
+        for(std::size_t j=0;j<states.size();++j) {
+            const auto* state=states[j];
+            const I d=number(f(x,"states_ns"),state)-number(f(y,"states_ns"),state);
+            part["state_deltas_ns"][state]=d;
+            if(d>0)++positive_cells;
+            if(d>peak){peak=d;key=state;dominant=j;}
+        }
+        if(wall>0&&delta>largest) {
+            largest=delta;primary_index=i;
+            Value primary=Object{{"phase",phase},{"phase_delta_ns",delta},{"thread_role","main"},{"causal_claim",false}};
+            if(key&&number(x,"unknown_ns")==0&&number(y,"unknown_ns")==0) {
+                primary["state"]=key;primary["delta_ns"]=peak;
+                primary["target_ns"]=f(f(x,"states_ns"),key);primary["baseline_ns"]=f(f(y,"states_ns"),key);
+                primary["kind"]="state_increase";
+                if(std::string(key)=="running"&&!excluded(target,"unknown_cpu_execution")) {
+                    const I missing=number(x,"unmarked_running_ns")-number(y,"unmarked_running_ns");
+                    primary["unmarked_delta_ns"]=missing;
+                    if(missing>0&&missing>=peak-missing)primary["kind"]="unknown_cpu_execution";
+                }
+            }else primary["kind"]="scheduler_gap";
+            constexpr const char* periods[]={"回调前","回调内","回调后"};
+            primary["label"]=std::string(split?periods[i]:"整窗")+"主线程"+
+                (f(primary,"state").null()?"调度记录不完整":labels[dominant]);
+            out["primary"]=std::move(primary);
+        }
+        out["phases"].push(std::move(part));
+    }
+    // Only admit a bilateral measurement of the dominant main-thread change.
+    // Independent estimates and parallel render work never settle this clock.
+    if(wall<=0)result["status"]="no_regression";
+    else if(number(a,"unknown_ns")||number(z,"unknown_ns"))result["status"]="incomplete";
+    else {
+        const auto& primary=f(out,"primary");
+        const I peak=number(primary,"delta_ns");
+        const auto& part=rows(f(out,"phases"))[primary_index];
+        const auto within=[](const Value& v,const Value& p){
+            return number(v,"start_ns")>=number(p,"start_ns")&&number(v,"end_ns")>number(v,"start_ns")&&
+                number(v,"end_ns")<=number(p,"end_ns");
+        };
+        for(auto& c:causes) {
+            if(f(c,"state").text()!=f(primary,"state").text())continue;
+            const bool cpu=f(c,"mechanism").text()=="function_load";
+            const auto& detail=f(c,cpu?"function_detail":"wait_detail");
+            if(cpu&&(!f(detail,"grouping").null()||f(primary,"kind").text()=="unknown_cpu_execution"))continue;
+            if(!cpu&&f(detail,"lock_kind").text()!="java_monitor")continue;
+            if(!within(detail,f(part,"target")))continue;
+            const char* key=cpu?"name":"caller";
+            const auto& refs=rows(f(baseline,cpu?"functions":"java_locks"));
+            const auto ref=std::find_if(refs.begin(),refs.end(),[&](const Value& row){
+                return f(row,key).text()==f(detail,key).text();
+            });
+            if(ref==refs.end()||!within(*ref,f(part,"baseline"))||(cpu&&!yes(f(*ref,"measurement_complete"))))continue;
+            const char* amount=cpu?"exclusive_running_ns":"impact_ns";
+            const I current=number(detail,amount),base=number(*ref,amount),increase=current-base;
+            // Strict majority at all three levels. A tie is not a dominant explanation.
+            if(increase<=std::max({peak,largest,wall})/2)continue;
+            c["measurement_basis"]=amount;
+            c["target_contribution_ns"]=current;c["baseline_contribution_ns"]=base;
+            c["contribution_delta_ns"]=increase;c["impact_duration_ns"]=std::min(increase,peak);
+            c["baseline_absence_policy"]="bilateral_measurement_required";
+            c["conclusion_impact_policy"]="dominant-main-phase/1";
+            c["impact_threshold_ns"]=std::max({peak,largest,wall})/2+1;
+            c["rank"]=1;out["matched_rank"]=1;
+            result["status"]=positive_cells==1&&increase==peak?"explained":"partial";
+            result["causes"].push(std::move(c));
+            break;
+        }
+    }
+    result["attribution"]=std::move(out);
 }
 }
 
@@ -239,6 +403,7 @@ Value frame_difference(const Value& target,const Value& baseline,const ControlVi
     if(yes(f(target,"guarded"))||yes(f(baseline,"guarded")))return result;
     std::map<std::string,Value> selected;
     for(const auto& row:rows(f(result,"causes")))selected[f(row,"state").text()]=row;
+    attribute_difference(result,target,baseline);
     for(const auto& component:rows(f(target,"components"))) {
         const Value* reference=nullptr;bool ambiguous=false;
         for(const auto& candidate:rows(f(baseline,"components")))
@@ -265,14 +430,23 @@ Value frame_difference(const Value& target,const Value& baseline,const ControlVi
     std::array<I,5> order{{0,1,2,3,4}};
     std::stable_sort(order.begin(),order.end(),[&](I a,I b){return number(result.at("state_deltas_ns"),states[std::size_t(a)])>
         number(result.at("state_deltas_ns"),states[std::size_t(b)]);});
-    result["causes"]=Array{};result["state_order"]=Array{};
+    result["local_observations"]=Array{};result["state_order"]=Array{};
     for(const auto index:order){const auto state=states[std::size_t(index)];
         if(number(result.at("state_deltas_ns"),state)<=0)continue;
         result["state_order"].push(state);
         const auto found=selected.find(state);if(found==selected.end())continue;
-        found->second["rank"]=I(result["causes"].items().size()+1);result["causes"].push(std::move(found->second));
+        auto& row=found->second;
+        if(!rows(f(result,"causes")).empty()&&f(row,"thread_role").text()!="render"&&
+                f(row,"state").text()==f(rows(f(result,"causes")).front(),"state").text())continue;
+        row["status"]="observation";row["causal_claim"]=false;row["impact_admission"]="not_admitted";
+        row["reason"]="局部量测，不作为主要差异归因";
+        result["local_observations"].push(std::move(row));
     }
-    result["status"]=result["causes"].items().empty()?"unexplained":"explained";
+    auto& ordered=result["local_observations"].items();
+    std::stable_sort(ordered.begin(),ordered.end(),[](const Value& a,const Value& b){
+        return number(a,"impact_duration_ns")>number(b,"impact_duration_ns");
+    });
+    for(std::size_t i=0;i<ordered.size();++i)ordered[i]["rank"]=I(i+1);
     return result;
 }
 }

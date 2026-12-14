@@ -387,7 +387,8 @@ def test_initial_measurement_runs_work_and_resources_in_execution_order(tmp_path
 
 def test_formal_statistics_route_runs_steps_in_order_for_an_equal_net_delta(tmp_path, monkeypatch):
     from perfsage.vnext import (operation_agent_summary, operation_evidence, operation_execution_flow, operation_ledger,
-                               operation_frame_review, operation_frame_work, operation_radar_work, operation_resources)
+                               operation_frame_review, operation_frame_work, operation_radar, operation_radar_work,
+                               operation_resources)
     from perfsage.vnext.contracts import stable_id
     import json
 
@@ -407,6 +408,8 @@ def test_formal_statistics_route_runs_steps_in_order_for_an_equal_net_delta(tmp_
         dict(execution_id='e',index=0,windows={side:(0,100) for side in ('target','baseline')})])
     calls=[]
     monkeypatch.setattr(operation_execution_flow,'review_execution_flow',lambda *a,**k:flow)
+    # The synthetic flow has no Trace for the separate startup-frame scan.
+    monkeypatch.setattr(operation_radar,'collect_operation_captures',lambda *a,**k:[])
     monkeypatch.setattr(operation_evidence,'compare',lambda *a,**k:None)
     def background(inputs,plan,local_flow,check,*,include_frame_evidence):
         assert not include_frame_evidence
