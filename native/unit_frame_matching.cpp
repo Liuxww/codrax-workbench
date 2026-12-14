@@ -12,6 +12,8 @@
 #include "unit_json.h"
 #include "oh_frame_events.h"
 #include "package_identity.h"
+#include "aosp_markers.h"
+#include <charconv>
 #include <numeric>
 #include <deque>
 #include <iomanip>
@@ -654,6 +656,7 @@ std::optional<double> event_relative_distance(const V& a,const V& b) {
        interaction_key(*x)!=interaction_key(*y))return {};
     return std::abs(value(*x,"offset_us")-value(*y,"offset_us"));
 }
+constexpr double input_ambiguity_us=16667.;
 struct EventPositionCost {
     double cost=0.,time_weight=0.,residual=0.;std::optional<double> progress,left,right,anchor_distance;
 };
@@ -1236,6 +1239,21 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         std::sort(ranked.begin(),ranked.end(),[&](auto x,auto y){
             return candidate_rank(x)<candidate_rank(y);
         });
+        // A marker may be missing while the callback is still observed.
+        // Retain a reference only inside the same measured interval, without
+        // taking the first frame of a neighboring input.
+        if(aligned_operation)for(const auto j:ranked)
+            if(get(a[i].frame,"_input_sequence_gap")||get(b[j].frame,"_input_sequence_gap")) {
+                const auto position=event_position_cost(a[i].frame,b[j].frame,sigma,tau,true);
+                const auto& other=get(a[i].frame,"_input_sequence_gap")?b[j].frame:a[i].frame;
+                const auto* input=get(other,"_interaction_v2");
+                const auto* bounds=get(other,"_operation_event_position");
+                row[j].valid=position&&position->left&&position->right&&
+                    *position->left<=input_ambiguity_us&&*position->right<=input_ambiguity_us&&
+                    value(*bounds,"before_id")>0&&value(*bounds,"after_id")>0&&
+                    !(input&&int_at(*input,"frame_gap")==0);
+                row[j].components["input_sequence_gap"]=1.;
+            }
         const bool ambiguous=ranked.size()>1&&score_rank(ranked[0])==score_rank(ranked[1]);
         A ranked_rows;for(std::size_t k=0;k<std::min<std::size_t>(5,ranked.size());++k){const auto j=ranked[k];O components;for(const auto& c:row[j].components)components[c.first]=c.second;
             ranked_rows.emplace_back(O{{"baseline_frame_key",key(b[j].frame)},{"score",row[j].score},{"components",std::move(components)}});
@@ -1243,7 +1261,8 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             candidate_cost.add(audit_frame_cost(b[j].frame));candidate_cost.add(audit_string_cost("insufficient_identity_or_position_evidence"));
             if(audit_budget.admit(candidate_cost,4)) {
                 const bool accepted=row[j].valid;
-                ranked_rows.back()["admitted"]=accepted;ranked_rows.back()["sub_reason"]="candidate_admitted";
+                ranked_rows.back()["admitted"]=accepted;
+                ranked_rows.back()["sub_reason"]=accepted?"candidate_admitted":"insufficient_identity_or_position_evidence";
                 ranked_rows.back()["baseline_frame_ref"]=audit_frame_ref(b[j].frame,"baseline");
             }}candidates.emplace_back(O{{"target_frame_key",key(a[i].frame)},{"matching_route",aligned_operation?"aligned":"strict"},{"route_reason",aligned_operation?"operation_sequence_alignment":"legacy_frame_comparison"},{"candidates",std::move(ranked_rows)}});
         if(audit_budget.admit(audit_object_cost({"candidate_count","omitted_candidates","truncated","ambiguous"}),4)){
@@ -1618,7 +1637,8 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 }
                 return truthy(get(*position,"after_ambiguous"));
             };
-            const bool anchor_ambiguous=ambiguous_anchor(a[i].frame)||ambiguous_anchor(b[j].frame);
+            const bool anchor_ambiguous=v.components.count("input_sequence_gap")||
+                ambiguous_anchor(a[i].frame)||ambiguous_anchor(b[j].frame);
             const auto local=v.components.find("local_identity_score");
             const auto local_score=local==v.components.end()?v.score:local->second;
             const bool located_ambiguity=v.components.count("reference_near_behavior_candidates");
@@ -1641,6 +1661,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                     competition_reference?"相对于同一操作的其他目标帧更接近，供参考":
                     svd_reference?"帧前点位和跨帧变化的低维行为模式更接近，仅供参考":
                     episode_reference?"帧前后共同行为组的相对时序更接近，仅供参考":
+                    v.components.count("input_sequence_gap")?"输入事件不齐，同一区间仍有实测帧，仅供参考":
                     anchor_ambiguous?"相邻事件存在多种对齐，仅供参考":
                     v.components.count("reference_location_only")?"同操作位置接近，行为证据不足，仅供参考":
                     "当前帧对证据不足以确认对应，仅供参考";
@@ -1763,19 +1784,28 @@ std::map<ThreadSequence,A> logical_threads(A rows) {
     return result;
 }
 
-struct OperationEvent {std::string kind,meaning;double stamp;I pair=0;bool ambiguous=false;};
+struct OperationEvent {
+    std::string kind,meaning;
+    double stamp;
+    I pair=0;
+    bool ambiguous=false,timing_gap=false,work_aligned=false;
+    const V* first_callback=nullptr; // Borrowed only during pair_operation_events.
+};
 std::string event_kind(std::string kind) {return kind=="swipe"?"gesture":kind;}
 using EventKey=std::pair<std::string,I>;
 std::vector<OperationEvent> light_events(const A& rows) {
     std::map<EventKey,OperationEvent> events;
-    const auto add=[&](std::string kind,double stamp,const std::string& meaning) {
+    const auto add=[&](std::string kind,double stamp,const std::string& meaning)->OperationEvent& {
         kind=event_kind(std::move(kind));const EventKey key{kind,I(std::llround(stamp))};
         auto& event=events[key];event.kind=kind;event.stamp=stamp;if(!meaning.empty())event.meaning=meaning;
+        return event;
     };
     for(const auto& row:rows) {
         const auto stamp=value(row,"_operation_offset_us");
-        if(const auto* input=get(row,"_interaction_v2"))if(const auto* anchor=array(get(*input,"anchor"));anchor&&anchor->size()>=2)
-            add(string(&anchor->front()),stamp-value(*input,"offset_us"),{});
+        if(const auto* input=get(row,"_interaction_v2"))if(const auto* anchor=array(get(*input,"anchor"));anchor&&anchor->size()>=2) {
+            auto& event=add(string(&anchor->front()),stamp-value(*input,"offset_us"),{});
+            if(int_at(*input,"frame_gap")==0)event.first_callback=&row;
+        }
         if(const auto* anchor=array(get(row,"_lifecycle_anchor"));anchor&&!anchor->empty())
             add(string(&anchor->front()),stamp-value(row,"_lifecycle_offset_us"),str(row,"_lifecycle_semantic_identity"));
         if(const auto* positions=array(get(row,"_key_event_positions")))for(const auto& position:*positions) {
@@ -1806,6 +1836,7 @@ void apply_operation_events(A& rows,const std::vector<OperationEvent>& events) {
         if(next!=paired.begin()) {
             const auto* event=*std::prev(next);position["before_id"]=event->pair;position["elapsed_us"]=stamp-event->stamp;
             position["before_meaning"]=event->meaning;
+            if(event->work_aligned)position["before_work_aligned"]=true;
             if(event->ambiguous)position["before_ambiguous"]=true;
         } else if(truthy(get(row,"_matching_operation_time_bound"))&&trusted_bounds&&stamp>=0) {
             position["before_id"]=0;position["elapsed_us"]=stamp;
@@ -1822,6 +1853,9 @@ void apply_operation_events(A& rows,const std::vector<OperationEvent>& events) {
         if(auto* input=get(row,"_interaction_v2"))if(const auto* anchor=array(get(*input,"anchor"));anchor&&!anchor->empty())
             if(const auto* event=find(string(&anchor->front()),stamp-value(*input,"offset_us"))) {
                 (*input)["anchor"]=A{event->kind,event->pair};(*input)["operation_event_paired"]=event->pair>0;
+                if(event->timing_gap&&int_at(*input,"frame_gap")==0&&
+                   (next==paired.begin()||(*(next-1))->stamp<event->stamp))
+                    row["_input_sequence_gap"]=true;
             }
         if(const auto* anchor=array(get(row,"_lifecycle_anchor"));anchor&&!anchor->empty())
             if(const auto* event=find(string(&anchor->front()),stamp-value(row,"_lifecycle_offset_us")))row["_lifecycle_anchor"]=A{event->kind,event->pair};
@@ -1837,12 +1871,167 @@ void apply_operation_events(A& rows,const std::vector<OperationEvent>& events) {
         }
     }
 }
+// Support an edge trim only when distinct first callbacks agree.
+// A stack of nested calls on one input supplies just one observation.
+std::optional<std::size_t> callback_work_shift(const OperationEvent* longer,std::size_t size,
+                                               const OperationEvent* shorter,std::size_t count) {
+    const auto occurrences=[](const OperationEvent* events,std::size_t n) {
+        std::map<std::string,std::pair<std::size_t,std::string>> positions;
+        for(std::size_t i=0;i<n;++i) {
+            const auto* frame=events[i].first_callback;
+            if(!frame)continue;
+            const auto* rows=array(get(*frame,"_behavior_anchor_rows"));
+            if(!rows)continue;
+            const double elapsed=value(*frame,"_operation_offset_us")-events[i].stamp;
+            for(const auto& row:*rows) {
+                const auto& fields=row.items();
+                if(*number(&fields[AnchorDistance])>=elapsed)continue;
+                const auto [it,inserted]=positions.try_emplace(fields[AnchorName].text(),i,fields[AnchorRelation].text());
+                if(!inserted)it->second.first=n;
+            }
+        }
+        return positions;
+    };
+    const auto a=occurrences(longer,size),b=occurrences(shorter,count);
+    std::optional<std::size_t> shift,first;
+    bool distinct=false;
+    for(const auto& [name,at]:a) {
+        const auto it=b.find(name);
+        if(at.first==size||it==b.end()||it->second.first==count)continue;
+        const auto& [j,relation]=it->second;
+        if(at.second!=relation||at.first<j||at.first-j>size-count)return {};
+        if(shift&&*shift!=at.first-j)return {};
+        shift=at.first-j;
+        if(!first)first=j;
+        else if(*first!=j)distinct=true;
+    }
+    return distinct?shift:std::nullopt;
+}
+// A missing input may be at either edge or in the middle. Match successive
+// intervals, so a capture offset or gradual clock drift does not shift the run.
+std::vector<std::size_t> unique_input_timing(const OperationEvent* longer,std::size_t size,
+        const OperationEvent* shorter,std::size_t count,double tolerance,
+        const std::optional<std::pair<double,double>>& boundary_offsets,
+        std::optional<std::size_t>& work_start) {
+    std::vector<std::size_t> path,unique;
+    std::optional<std::size_t> proposed;
+    for(std::size_t start=0;start<=size-count;++start) {
+        path.clear();path.push_back(start);
+        for(std::size_t j=1;j<count;++j) {
+            const auto previous=path.back();
+            const auto expected=longer[previous].stamp+(shorter[j].stamp-shorter[j-1].stamp);
+            const auto end=longer+size-(count-j-1);
+            const auto next=std::lower_bound(longer+previous+1,end,expected-tolerance,
+                [](const OperationEvent& e,double stamp){return e.stamp<stamp;});
+            if(next==end||next->stamp>expected+tolerance)break;
+            if(next+1!=end&&(next+1)->stamp<=expected+tolerance)return {};
+            path.push_back(std::size_t(next-longer));
+        }
+        if(path.size()!=count)continue;
+        if(unique.empty()){unique=path;continue;}
+        if(!proposed) {
+            if(!boundary_offsets||count<4)return {};
+            proposed=callback_work_shift(longer,size,shorter,count);
+            if(!proposed)return {};
+        }
+        if(unique.front()==*proposed)break;
+        if(start==*proposed){unique=path;break;}
+        if(start>*proposed)return {};
+    }
+    if(unique.empty())return {};
+    if(proposed) {
+        if(unique.front()!=*proposed||unique.back()-unique.front()+1!=count)return {};
+        work_start=proposed;
+    }
+    // A gap alone cannot identify periodic repetitions. Require two intact
+    // intervals whose timing bands do not overlap on either side.
+    double low=std::numeric_limits<double>::max(),high=0.;
+    for(std::size_t j=1;j<count;++j)if(unique[j]==unique[j-1]+1) {
+        const double x=longer[unique[j]].stamp-longer[unique[j-1]].stamp;
+        const double y=shorter[j].stamp-shorter[j-1].stamp;
+        low=std::min(low,std::max(x,y));high=std::max(high,std::min(x,y));
+    }
+    if(!work_start&&high-low>2*tolerance)return unique;
+    // Several small interval changes can add up to a distinctive rhythm.
+    // The two endpoints set the clock scale; the interior inputs must verify it.
+    if(!boundary_offsets||count<4)return {};
+    // An edge trim needs an independent position check even for a single
+    // weak path. Prefer both stage offsets, otherwise require callback work.
+    if(!work_start&&unique.back()-unique.front()+1==count&&
+       (std::abs(longer[unique.front()].stamp-shorter[0].stamp-boundary_offsets->first)>tolerance||
+        std::abs(longer[unique.back()].stamp-shorter[count-1].stamp-boundary_offsets->second)>tolerance)) {
+        if(callback_work_shift(longer,size,shorter,count)!=unique.front())return {};
+        work_start=unique.front();
+    }
+    const double start=longer[unique.front()].stamp;
+    const double span=longer[unique.back()].stamp-start;
+    const double other_span=shorter[count-1].stamp-shorter[0].stamp;
+    if(span<=0.||other_span<=0.)return {};
+    double early=0.,late=0.,variation_x=0.,variation_y=0.,error=0.;
+    double previous_x=0.,previous_y=0.;
+    for(std::size_t j=1;j<count;++j) {
+        const double x=longer[unique[j]].stamp-start,y=shorter[j].stamp-shorter[0].stamp;
+        if(std::abs(x/span-y/other_span)*std::max(span,other_span)>tolerance)return {};
+        // Compare against uniform spacing using only the observed longer
+        // sequence, including the positions skipped by this path.
+        const double fraction=double(unique[j]-unique.front())/double(unique.back()-unique.front());
+        const double dx=x-fraction*span,dy=y-fraction*other_span;
+        early=std::min(early,std::max(dx,dy));
+        late=std::max(late,std::min(dx,dy));
+        // Check individual intervals too. Unrelated rhythms can accumulate
+        // similar offsets even when the local changes disagree.
+        const double u=(dx-previous_x)/span,v=(dy-previous_y)/other_span;
+        variation_x+=u*u;variation_y+=v*v;error+=(u-v)*(u-v);
+        previous_x=dx;previous_y=dy;
+    }
+    // On each side the variation explained by the other capture must exceed
+    // the unexplained part, relative to the uniform-interval prediction.
+    if(late-early<=tolerance||2*error>=std::min(variation_x,variation_y))return {};
+    return unique;
+}
+// A full subsequence cannot represent losses on both sides. Within a bounded
+// run, intersect the observed input times relative to BOTH ends. A displaced
+// observation that is too close to be a distinct input invalidates the fit.
+using InputPair=std::pair<std::size_t,std::size_t>;
+std::vector<InputPair> shared_input_timing(const OperationEvent* a,std::size_t n,
+        const OperationEvent* b,std::size_t m,double tolerance) {
+    const double start=a[0].stamp-b[0].stamp,finish=a[n-1].stamp-b[m-1].stamp;
+    if(std::abs(start-finish)>tolerance)return {};
+    double spacing=std::numeric_limits<double>::max();
+    for(std::size_t i=1;i<n;++i)spacing=std::min(spacing,a[i].stamp-a[i-1].stamp);
+    for(std::size_t j=1;j<m;++j)spacing=std::min(spacing,b[j].stamp-b[j-1].stamp);
+    if(spacing<=2*tolerance)return {};
+    std::vector<InputPair> path;
+    bool split=false;
+    std::size_t i=0,j=0;
+    while(i<n&&j<m) {
+        const double offset=a[i].stamp-b[j].stamp;
+        const auto left=std::abs(offset-start),right=std::abs(offset-finish);
+        if(std::max(left,right)<=tolerance) {
+            if(!path.empty()) {
+                const auto [x,y]=path.back();
+                if(std::abs(offset-(a[x].stamp-b[y].stamp))>tolerance)return {};
+                // At least one shared interval must be split by extra observed
+                // input on just one side. Two different pauses do not suffice.
+                if((i==x+1)!=(j==y+1))split=true;
+            }
+            path.emplace_back(i++,j++);
+        } else {
+            if(std::min(left,right)<spacing-tolerance)return {};
+            if(offset<start)++i;else ++j;
+        }
+    }
+    if(!split||path.size()<4||path.size()==std::min(n,m)||
+       path[1]!=InputPair{1,1}||path[path.size()-2]!=InputPair{n-2,m-2})return {};
+    return path;
+}
 void pair_operation_events(std::vector<OperationEvent>& a,std::vector<OperationEvent>& b,const ControlView& control) {
     I pair=0;
     const auto compatible=[](const auto& x,const auto& y){return x.kind==y.kind&&(x.meaning.empty()||y.meaning.empty()||x.meaning==y.meaning);};
     // Small event lists use the existing ordered-pair kernel: maximum count,
     // then minimum operation-relative time error. No per-frame fact queries.
-    if(!a.empty()&&!b.empty()&&a.size()<=16384/b.size()) {
+    const bool compact=!a.empty()&&!b.empty()&&a.size()<=16384/b.size();
+    if(compact) {
         std::vector<double> scores(a.size()*b.size()),distance(scores.size());
         for(std::size_t i=0;i<a.size();++i){check_cancelled(control);for(std::size_t j=0;j<b.size();++j) {
             scores[i*b.size()+j]=compatible(a[i],b[j])?1.:-1.;distance[i*b.size()+j]=-std::abs(a[i].stamp-b[j].stamp);
@@ -1868,17 +2057,111 @@ void pair_operation_events(std::vector<OperationEvent>& a,std::vector<OperationE
         for(std::size_t i=0;i<events.size();++i)if(events[i].pair>0)result.push_back(i);
         return result;
     };
-    const auto ap=paired_indices(a),bp=paired_indices(b);
+    auto ap=paired_indices(a),bp=paired_indices(b);
+    constexpr double ambiguity_us=input_ambiguity_us;
     const auto has_alternative=[&](const auto& events,const auto& indices,std::size_t k,const auto& other) {
         const auto begin=k?indices[k-1]+1:0;
         const auto end=k+1<indices.size()?indices[k+1]:events.size();
         const auto selected_error=std::abs(events[indices[k]].stamp-other.stamp);
-        for(auto j=begin;j<end;++j)if(!events[j].pair&&compatible(events[j],other)&&
-            std::abs(events[j].stamp-other.stamp)<=selected_error+16667.)return true;
+        // A gap identified by the sequence cannot also compete by raw time proximity.
+        for(auto j=begin;j<end;++j)if(!events[j].pair&&!events[j].timing_gap&&compatible(events[j],other)&&
+            std::abs(events[j].stamp-other.stamp)<=selected_error+ambiguity_us)return true;
         return false;
     };
-    for(std::size_t k=0;k<ap.size();++k)
-        a[ap[k]].ambiguous=b[bp[k]].ambiguous=has_alternative(a,ap,k,b[bp[k]])||has_alternative(b,bp,k,a[ap[k]]);
+    // Only consider complete, isolated runs within the existing assignment.
+    const auto repeated_range=[](const auto& events,std::size_t i) {
+        const auto same=[&](const auto& e){return e.kind==events[i].kind&&e.meaning==events[i].meaning;};
+        auto first=i,last=i+1;
+        while(first&&same(events[first-1]))--first;
+        while(last<events.size()&&same(events[last]))++last;
+        return std::pair{first,last};
+    };
+    bool bilateral_gaps=false;
+    for(std::size_t k=0;k<ap.size();) {
+        const auto& event=a[ap[k]];
+        if(event.kind!="gesture"&&event.kind!="click"&&event.kind!="swipe"){++k;continue;}
+        const auto [al,ar]=repeated_range(a,ap[k]);
+        const auto [bl,br]=repeated_range(b,bp[k]);
+        const auto first=k;
+        while(k<ap.size()&&ap[k]<ar&&bp[k]<br)++k;
+        if(k<ap.size()&&(ap[k]<ar||bp[k]<br)) {
+            while(k<ap.size()&&(ap[k]<ar||bp[k]<br))++k;
+            continue;
+        }
+        if(first&&(ap[first-1]>=al||bp[first-1]>=bl))continue;
+        const auto count=k-first;
+        if(count<2||std::min(ar-al,br-bl)!=count)continue;
+        const bool extra_target=ar-al>br-bl;
+        auto* longer=(extra_target?a.data()+al:b.data()+bl);
+        auto* shorter=(extra_target?b.data()+bl:a.data()+al);
+        const auto size=std::max(ar-al,br-bl);
+        const auto paired_boundary=[](const OperationEvent& x,const OperationEvent& y) {
+            return x.pair>0&&x.pair==y.pair&&x.meaning==y.meaning;
+        };
+        const bool bounded=al&&bl&&ar<a.size()&&br<b.size()&&a[al].meaning==b[bl].meaning&&
+            paired_boundary(a[al-1],b[bl-1])&&paired_boundary(a[ar],b[br]);
+        if(compact&&size!=count) {
+            std::optional<std::pair<double,double>> offsets;
+            if(bounded) {
+                const double sign=extra_target?1.:-1.;
+                offsets.emplace(sign*(a[al-1].stamp-b[bl-1].stamp),sign*(a[ar].stamp-b[br].stamp));
+            }
+            std::optional<std::size_t> work_start;
+            const auto timing=unique_input_timing(longer,size,shorter,count,ambiguity_us,offsets,work_start);
+            if(!timing.empty()) {
+                auto& indices=extra_target?ap:bp;
+                for(std::size_t i=0;i<size;++i)longer[i].pair=0;
+                for(std::size_t j=0;j<count;++j) {
+                    longer[timing[j]].pair=shorter[j].pair;
+                    if(work_start)longer[timing[j]].work_aligned=shorter[j].work_aligned=true;
+                    indices[first+j]=(extra_target?al:bl)+timing[j];
+                }
+                for(std::size_t i=0;i<size;++i)longer[i].timing_gap=!longer[i].pair;
+                continue;
+            }
+            // Work alone cannot confirm an alignment on a periodic sequence.
+            // Downgrade only the pairs disputed by a feasible alternative.
+            if(work_start)for(std::size_t j=0;j<count;++j)
+                if(longer[*work_start+j].pair!=shorter[j].pair)
+                    a[ap[first+j]].ambiguous=b[bp[first+j]].ambiguous=true;
+        }
+        if(compact&&count>=5&&bounded) {
+            const auto shared=shared_input_timing(a.data()+al,ar-al,b.data()+bl,br-bl,ambiguity_us);
+            if(!shared.empty()) {
+                for(auto i=al;i<ar;++i)a[i].pair=0;
+                for(auto j=bl;j<br;++j)b[j].pair=0;
+                I id=I(first);
+                for(const auto& [i,j]:shared)a[al+i].pair=b[bl+j].pair=++id;
+                for(auto i=al;i<ar;++i)a[i].timing_gap=!a[i].pair;
+                for(auto j=bl;j<br;++j)b[j].timing_gap=!b[j].pair;
+                bilateral_gaps=true;
+                continue;
+            }
+        }
+        if(size==count)continue;
+        // Without an independently identifiable rhythm, a conflicting gap
+        // can only weaken the original assignment.
+        const auto offset=longer[0].stamp-shorter[0].stamp;
+        if(std::abs(longer[size-1].stamp-shorter[count-1].stamp-offset)>ambiguity_us)continue;
+        // Both endpoints must agree and every intermediate event must have
+        // exactly one distinct witness. Do not extrapolate through a drift.
+        std::vector<std::size_t> conflicts;
+        std::size_t i=0,j=0;
+        for(;j<count;++j) {
+            const auto stamp=shorter[j].stamp+offset;
+            while(i<size&&longer[i].stamp<stamp-ambiguity_us)++i;
+            if(i==size||longer[i].stamp>stamp+ambiguity_us||
+               (i+1<size&&longer[i+1].stamp<=stamp+ambiguity_us)||
+               (i&&longer[i-1].stamp>=stamp-ambiguity_us))break;
+            if(longer[i].pair!=shorter[j].pair)conflicts.push_back(first+j);
+            ++i;
+        }
+        if(j==count)for(auto index:conflicts)
+            a[ap[index]].ambiguous=b[bp[index]].ambiguous=true;
+    }
+    if(bilateral_gaps){ap=paired_indices(a);bp=paired_indices(b);}
+    for(std::size_t k=0;k<ap.size();++k)if(has_alternative(a,ap,k,b[bp[k]])||has_alternative(b,bp,k,a[ap[k]]))
+        a[ap[k]].ambiguous=b[bp[k]].ambiguous=true;
     I missing=0;for(auto& event:a)if(!event.pair)event.pair=--missing;
     for(auto& event:b)if(!event.pair)event.pair=--missing;
 }

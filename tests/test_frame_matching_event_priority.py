@@ -1,5 +1,6 @@
 """A key event's one-second boundary must not abruptly reverse correspondence."""
 import pytest
+from perfsage import native_unit
 from test_native_frame_matching_m02 import actual_m02_candidate,isolated_marker_history
 from test_native_cleanup_matching_sync import execute,frame,match_for
 
@@ -105,3 +106,284 @@ def test_repeated_click_ambiguity_ends_at_next_paired_event(
         assert after_c['selection_evidence'][field]['before_id'] == 3
         assert after_c['selection_evidence'][field]['elapsed_us'] == 20_000
         assert 'before_ambiguous' not in after_c['selection_evidence'][field]
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('distinct_intervals,missing_target,marker_only', [
+    (False, None, False), (True, None, False), (True, 7, False), (True, 7, True),
+])
+def test_missing_swipe_with_start_delay_does_not_confirm_shifted_frames(
+        tmp_path, platform, distinct_intervals, missing_target, marker_only):
+    harmony = platform == 'harmony'
+    lifecycle = ('H:JsUIAbility::OnStart', 'H:JsUIAbility::OnForeground') if harmony else (
+        'ActivityStart', 'ActivityResume')
+    inputs = ('DispatchTouchEvent type:0', 'DispatchTouchEvent type:2', 'DispatchTouchEvent type:1') if harmony else (
+        'ACTION_DOWN', 'ACTION_MOVE', 'ACTION_UP')
+
+    def capture(baseline):
+        domain = 'harmony' if harmony else 'aosp'
+        frames = [frame(701 if baseline else 31, .9, .004, ('Init',), platform=domain)]
+        calls = [(100, lifecycle[0], .856, .857)]
+        for index in range(1, 11):
+            missing = index == (4 if baseline else missing_target)
+            if missing and not marker_only:
+                continue
+            stamp = .84 + index * .22 + (.165 if baseline else 0.)
+            if distinct_intervals and index == 2:
+                stamp -= .055
+            if not missing:
+                for name, offset in zip(inputs, (-.04, -.022, 0.)):
+                    calls.append((100, name, stamp + offset, stamp + offset + .001))
+            frames.append(frame((800 if baseline else 40) + index, stamp + .022,
+                                .006 if baseline else .064, ('ListDraw',), platform=domain))
+        calls.append((100, lifecycle[1], 3.5, 3.501))
+        frames.append(frame(890 if baseline else 90, 3.54, .006 if baseline else .065,
+                            ('ResumeDraw',), platform=domain))
+        return frames, calls
+
+    targets, target_calls = capture(False)
+    baselines, baseline_calls = capture(True)
+    result = execute(tmp_path, targets, baselines, target_calls=target_calls,
+                     baseline_calls=baseline_calls, selected_platform=platform, application_name='com.example.app')
+    if distinct_intervals:
+        for vsync, expected in [(41, 801), (42, 802)]:
+            _, row, reference = match_for(result, vsync)
+            assert row['correspondence_use'] == 'matched'
+            assert reference['frame_identity'] == expected
+        _, row, reference = match_for(result, 44)
+        assert row['preanalysis_candidates']
+        if marker_only:
+            for vsync, expected in [(44, 804), (47, 807)]:
+                _, row, reference = match_for(result, vsync)
+                assert row['correspondence_use'] == 'reference_only'
+                assert reference['frame_identity'] == expected
+        else:
+            assert row['status'] == 'unmatched'
+            assert reference is None
+        if missing_target:
+            # Each side captured nine swipes, but they lost different inputs.
+            # The extra baseline frame cannot displace the next common swipe.
+            for vsync, expected in [(46, 806), (48, 808)]:
+                _, row, reference = match_for(result, vsync)
+                assert row['correspondence_use'] == 'matched'
+                assert reference['frame_identity'] == expected
+    else:
+        for vsync in (42, 43, 44):
+            _, row, _ = match_for(result, vsync)
+            assert row['correspondence_use'] == 'reference_only'
+            assert row['selection_evidence']['target_event_position']['before_ambiguous']
+            assert row['preanalysis_candidates']
+    for vsync, expected in [(45, 805), (50, 810), (90, 890)]:
+        _, row, reference = match_for(result, vsync)
+        assert row['correspondence_use'] == 'matched'
+        assert reference['frame_identity'] == expected
+        assert 'before_ambiguous' not in row['selection_evidence']['target_event_position']
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('work', ['in_frame', 'preceding', 'weak_path', 'periodic', 'one_callback', 'inverted'])
+def test_two_callbacks_can_disambiguate_only_with_shared_rhythm(tmp_path, platform, work):
+    harmony = platform == 'harmony'
+    start, resume = ('H:JsUIAbility::OnStart', 'H:JsUIAbility::OnForeground') if harmony else (
+        'ActivityStart', 'ActivityResume')
+    down, up = ('DispatchTouchEvent type:0', 'DispatchTouchEvent type:1') if harmony else (
+        'ACTION_DOWN', 'ACTION_UP')
+    deviations = (0., .006, .012, .008, 0., -.006, -.012, -.008, 0., .006)
+    if work == 'weak_path':
+        # Only one feasible start, but the stage offsets do not follow the taps.
+        deviations = (0., 0., .012, -.002, -.012, .001, .013, 0., 0., 0.)
+
+    def capture(baseline):
+        domain = 'harmony' if harmony else 'aosp'
+        frames = [frame(701 if baseline else 31, .9, .004, ('Init',), platform=domain)]
+        calls = [(100, start, .856, .857)]
+        for index, deviation in enumerate(deviations, 1):
+            if baseline and index in (1, 10):
+                continue
+            stamp = 1. + index * .2 + (.15 if baseline else 0.)
+            if work != 'periodic':
+                stamp += deviation
+            calls.extend([(100, down, stamp - .04, stamp - .039), (100, up, stamp, stamp + .001)])
+            children = ['ListDraw']
+            if index in (3, 7):
+                name = 'bindHeader' if (index == 3) != (baseline and work == 'inverted') else 'showFooter'
+                if work == 'preceding':
+                    calls.append((100, name, stamp + .01, stamp + .014))
+                elif work == 'one_callback':
+                    if index == 3:
+                        children.extend(['bindHeader', 'showFooter'])
+                else:
+                    children.append(name)
+            frames.append(frame((800 if baseline else 40) + index, stamp + .022,
+                                .006 if baseline else .064, tuple(children), platform=domain))
+        calls.append((100, resume, 3.5, 3.501))
+        frames.append(frame(890 if baseline else 90, 3.54, .006 if baseline else .065,
+                            ('ResumeDraw',), platform=domain))
+        return frames, calls
+
+    targets, target_calls = capture(False)
+    baselines, baseline_calls = capture(True)
+    result = execute(tmp_path, targets, baselines, target_calls=target_calls, baseline_calls=baseline_calls,
+                     selected_platform=platform, application_name='com.example.app')
+    for index in range(1, 11):
+        _, row, reference = match_for(result, 40 + index)
+        if work in ('in_frame', 'preceding', 'weak_path'):
+            if index in (1, 10):
+                assert reference is None
+                assert row['preanalysis_candidates']
+                continue
+            assert row['correspondence_use'] == 'matched'
+            assert reference['frame_identity'] == 800 + index
+            for side in ('target', 'baseline'):
+                assert row['selection_evidence'][f'{side}_event_position']['before_work_aligned']
+        else:
+            position = row.get('selection_evidence', {}).get('target_event_position', {})
+            assert 'before_work_aligned' not in position
+            if work == 'periodic':
+                assert row.get('correspondence_use') != 'matched'
+    _, row, reference = match_for(result, 90)
+    assert row['correspondence_use'] == 'matched'
+    assert reference['frame_identity'] == 890
+    assert 'before_work_aligned' not in row['selection_evidence']['target_event_position']
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_bilateral_gaps_stay_in_their_own_business_interval(reverse):
+    def capture(shift, missing):
+        rows = []
+        for origin, page in [(0, 'feed'), (3000, 'details')]:
+            rows.append(('start', page, origin))
+            rows.extend(('click', '', origin + stamp + shift) for i, stamp in enumerate(
+                (300, 510, 740, 960, 1190, 1400, 1610, 1860, 2120), 1) if i not in missing)
+            rows.append(('resume', page, origin + 2490))
+        return [dict(kind=kind, name=name, timestamp_ns=ms * 1_000_000) for kind, name, ms in rows]
+
+    captures = [capture(0, {3, 4}), capture(65, {7})]
+    if reverse:
+        captures.reverse()
+    result = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+                                      operation_landmarks=captures))
+    pairs = [(m['baseline' if reverse else 'target']['timestamp_ns'] // 1_000_000,
+              m['target' if reverse else 'baseline']['timestamp_ns'] // 1_000_000)
+             for m in result['matched_events']]
+    expected = []
+    for origin in (0, 3000):
+        expected.append((origin, origin))
+        expected.extend((origin + stamp, origin + stamp + 65) for stamp in (300, 510, 1190, 1400, 1860, 2120))
+        expected.append((origin + 2490, origin + 2490))
+    assert pairs == expected
+
+
+def test_temporary_pause_is_not_a_pair_of_missing_clicks():
+    def capture(pause):
+        rows = [('start', 0)] + [('click', i * 210 + (pause if 4 <= i <= 6 else 0))
+                                 for i in range(1, 10)] + [('resume', 2200)]
+        return [dict(kind=kind, name='', timestamp_ns=ms * 1_000_000) for kind, ms in rows]
+
+    result = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+                                      operation_landmarks=[capture(0), capture(75)]))
+    assert len(result['matched_events']) == 11
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_trimmed_clicks_with_gradual_drift_require_a_shared_rhythm(reverse):
+    # The interior intervals vary by only 24 ms. The retained clicks have
+    # an additional 4 ms of drift per input in the second capture.
+    stamps = [172, 400, 588, 778, 988, 1200, 1412, 1622, 1812, 2000, 2228]
+    shorter = [stamp + 150 + 4 * i for i, stamp in enumerate(stamps[1:-1])]
+
+    def capture(times, start=80, end=2700):
+        return [dict(kind=kind, name=name, timestamp_ns=ms * 1_000_000)
+                for kind, name, ms in [('bind', 'app', 0), ('start', 'catalog', start),
+                                       *(('click', '', t) for t in times), ('resume', 'details', end)]]
+
+    # Independent stage boundaries corroborate both the offset and its drift.
+    captures = [capture(stamps), capture(shorter, 230, 2882)]
+    expected = [capture(stamps[1:-1]), captures[1]]
+    if reverse:
+        captures.reverse()
+        expected.reverse()
+    result = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+                                      operation_landmarks=captures))
+    assert [(m['target'], m['baseline']) for m in result['matched_events']] == list(zip(*expected))
+
+
+def test_similar_accumulated_offsets_do_not_override_conflicting_local_intervals():
+    def capture(stamps, shift=0):
+        events = [('bind', 0), ('start', 80 + shift), *(('click', t) for t in stamps), ('resume', 2700 + shift)]
+        return [dict(kind=k, name='', timestamp_ns=t * 1_000_000) for k, t in events]
+
+    # The first two clicks were not observed in the second capture. Shifting
+    # by one click instead gives similar cumulative offsets but poor agreement
+    # between the successive accelerations and slowdowns.
+    stamps = [172, 400, 588, 778, 988, 1200, 1412, 1622, 1812, 2000, 2228]
+    observed = [550, 751, 933, 1146, 1344, 1570, 1765, 1964, 2150]
+    result = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+                                      operation_landmarks=[capture(stamps), capture(observed, 150)]))
+    assert [pair['target'] for pair in result['matched_events']] == capture(stamps[2:])
+
+
+@pytest.mark.parametrize('before,after', [(0, 182), (150, 0), (0, 0)])
+def test_weak_rhythm_needs_both_stage_offsets_for_an_edge_shift(before, after):
+    def capture(stamps, start_offset=0, end_offset=0):
+        events = [('bind', 0), ('start', 80 + start_offset), *(('click', t) for t in stamps),
+                  ('resume', 2700 + end_offset)]
+        return [dict(kind=k, name='', timestamp_ns=t * 1_000_000) for k, t in events]
+
+    stamps = [172, 400, 588, 778, 988, 1200, 1412, 1622, 1812, 2000, 2228]
+    observed = [t + 150 + i * 4 for i, t in enumerate(stamps[1:-1])]
+    result = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+                                      operation_landmarks=[capture(stamps), capture(observed, before, after)]))
+    assert [pair['target'] for pair in result['matched_events']] == capture(stamps[2:])
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_repeated_tap_gap_is_local_and_independent_of_missing_side(reverse):
+    def events(shift, missing):
+        sequence = [('start', 0)]
+        sequence += [('click', stamp + shift) for i, stamp in enumerate((400, 650, 900, 1150, 1400, 1650))
+                     if i not in missing]
+        sequence += [('resume', 2100)]
+        return [dict(kind=kind, name='', timestamp_ns=ms*1_000_000) for kind,ms in sequence]
+
+    def pairs(shift, missing):
+        captures = [events(0, ()), events(shift, missing)]
+        if reverse:
+            captures.reverse()
+        result = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+                                          operation_landmarks=captures))
+        return [(m['baseline' if reverse else 'target']['timestamp_ns']//1_000_000,
+                 m['target' if reverse else 'baseline']['timestamp_ns']//1_000_000)
+                for m in result['matched_events']]
+
+    assert len(pairs(180, ())) == 8
+    assert len(pairs(0, (2,))) == 7
+    assert pairs(180, (2,)) == [(0, 0), (1150, 1330), (1400, 1580), (1650, 1830), (2100, 2100)]
+    assert pairs(180, (2, 4)) == [(0, 0), (1650, 1830), (2100, 2100)]
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_distinct_click_intervals_identify_an_edge_gap_but_a_repeated_pattern_cannot(reverse):
+    def matched(stamps):
+        def capture(times):
+            return [dict(kind=kind, name='', timestamp_ns=ms * 1_000_000)
+                    for kind, ms in [('start', 0), *(('click', t) for t in times), ('resume', 3000)]]
+
+        # The shorter run starts one click later, with an independent clock offset.
+        captures = [capture(stamps), capture([t - 170 for t in stamps[1:]])]
+        if reverse:
+            captures.reverse()
+        result = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+                                          operation_landmarks=captures))
+        return [(m['baseline' if reverse else 'target']['timestamp_ns'] // 1_000_000,
+                 m['target' if reverse else 'baseline']['timestamp_ns'] // 1_000_000)
+                for m in result['matched_events']]
+
+    clicks = [400, 600, 890, 1050, 1290, 1510]
+    pairs = matched(clicks)
+    assert (400, 430) not in pairs
+    assert (890, 720) in pairs and (1510, 1340) in pairs
+    assert (3000, 3000) in pairs
+    # Two copies of the same rhythm are indistinguishable after trimming either edge.
+    repeated = matched([400, 600, 800, 1000, 1200, 1400])
+    assert (800, 630) not in repeated

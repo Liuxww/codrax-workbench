@@ -247,7 +247,10 @@ static Value operation_match_candidates(const Value& pairs,const ControlView& co
                         if(it->at("frame_id").integer()==row.at("frame_id").integer()&&
                            it->at("end_ns").integer()==row.at("end_ns").integer()&&
                            it->at("thread_id").integer()==row.at("thread_id").integer()) {
-                            supplied.try_emplace(std::size_t(it-begin),row.at("rank").integer());
+                            // An independently selected frame can be absent from the ranked list.
+                            // Verify it, but leave its existing stage-search priority unchanged.
+                            const auto* original=std::get_if<bool>(&row.at("original_selection").data);
+                            supplied.try_emplace(std::size_t(it-begin),original&&*original?INT64_MAX:row.at("rank").integer());
                             break;
                         }
                 }
@@ -329,7 +332,8 @@ static Value operation_match_candidates(const Value& pairs,const ControlView& co
                                 {"counter_evidence",std::move(counter_evidence)},{"local",local},
                                 {"neighbor",neighbor},{"residual_ms",(position-projected)/1e6}};
                             if(saved) {
-                                proposal["preanalysis_rank"]=rank;
+                                if(rank==INT64_MAX)proposal["original_selection"]=true;
+                                else proposal["preanalysis_rank"]=rank;
                                 proposal["progress_measured"]=progress_measured;
                                 auto context=neighborhood(other,j);
                                 const auto& before=focal_neighborhood.at("before_ns");
