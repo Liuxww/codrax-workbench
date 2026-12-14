@@ -44,6 +44,23 @@ def collect(handlers, mode='inquiry', config=None):
     return asyncio.run(run())
 
 
+@pytest.mark.parametrize('base,expected',[
+    ('https://api.openai.com',True), ('http://intranet',False), ('https://api.openai.com.example.org',False)])
+def test_report_chat_uses_summary_client_proxy_scope(monkeypatch,fake_model,base,expected):
+    import httpx
+    install,AI=fake_model
+    install([AI(content='请先选择报告。')])
+    monkeypatch.setitem(MODEL['endpoints'][0],'url',base+'/v1/chat/completions')
+    init=httpx.AsyncClient.__init__
+    flags=[]
+    def observe(client,*args,**kwargs):
+        flags.append(kwargs.pop('trust_env',None))
+        init(client,*args,trust_env=False,**kwargs)
+    monkeypatch.setattr(httpx.AsyncClient,'__init__',observe)
+    collect({})
+    assert flags==[expected]
+
+
 def test_actual_langchain_loop_uses_read_query_and_never_returns_model_action(fake_model):
     install, AI = fake_model
     install([AI(content='', tool_calls=[dict(name='list_resources',args={},id='call1')]),
@@ -60,6 +77,38 @@ def test_actual_langchain_loop_uses_read_query_and_never_returns_model_action(fa
     assert calls == ['read']
     assert events[-1]['result'] == {'provider':'langchain','reply':'{"action":"submit_analysis"}'}
     assert 'plan' not in events[-1]['result']
+
+
+@pytest.mark.parametrize('harness',['langchain','deepagents'])
+def test_report_harness_limits_tools_and_requires_current_evidence(fake_model,harness,monkeypatch):
+    if harness=='deepagents':pytest.importorskip('deepagents')
+    install,AI=fake_model
+    config=dict(enabled=True,report_harness=harness)
+    model=install([AI(content='',tool_calls=[dict(name='regressed_operations',args=dict(job_id='job-a'),id='rank')]),
+                   AI(content='打开操作有劣化[1]。')])
+    bound=[]
+    def bind(self,tools,**kwargs):
+        bound.append({tool.name for tool in tools})
+        return self
+    monkeypatch.setattr(type(model),'bind_tools',bind)
+    async def ranking(job_id):
+        return dict(status='ready',job_id=job_id,excerpts=[dict(text='打开操作增加两帧')])
+    handlers={'regressed_operations':ranking}
+    result=collect(handlers,config=config)[-1]['result']
+    assert result['sources'][0]['text']=='打开操作增加两帧'
+    assert bound and all(names=={'list_resources','read_report','regressed_operations'} for names in bound)
+    install([AI(content='未经查询的结论[1]')])
+    with pytest.raises(WorkbenchError) as error:collect(handlers,config=config)
+    assert error.value.code=='invalid_report_citation'
+
+
+def test_deep_agent_rejects_framework_file_tool(fake_model):
+    pytest.importorskip('deepagents')
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(name='write_file',id='file',args=dict(file_path='/example',content='x'))])])
+    with pytest.raises(WorkbenchError) as error:
+        collect({'regressed_operations':None},config=dict(enabled=True,report_harness='deepagents'))
+    assert error.value.code=='invalid_agent_query'
 
 
 def test_task_mode_reuses_verified_plan_and_forces_confirmation(fake_model):
@@ -158,7 +207,9 @@ def test_actual_loop_stops_repeated_model_calls(fake_model):
 
 
 @pytest.mark.parametrize('batch,expected_calls,expected_rounds',[(7,6,2),(1,3,4)])
-def test_budget_reserves_final_answer_and_blocks_excess_parallel_calls(monkeypatch,batch,expected_calls,expected_rounds):
+@pytest.mark.parametrize('public',[False,True])
+def test_budget_reserves_final_answer_and_blocks_excess_parallel_calls(monkeypatch,batch,expected_calls,expected_rounds,public):
+    if public:monkeypatch.setitem(MODEL['endpoints'][0],'url','https://api.openai.com/v1/chat/completions')
     from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
     from langchain_core.messages import AIMessage
     from langchain_core.outputs import ChatResult,ChatGeneration
@@ -169,7 +220,10 @@ def test_budget_reserves_final_answer_and_blocks_excess_parallel_calls(monkeypat
             active=bool(kwargs.get('tools'));requests.append(active)
             if active:
                 answer=AIMessage(content='',tool_calls=[dict(name='list_resources',args={},id=f'{len(requests)}-{i}') for i in range(batch)])
-            else:answer=AIMessage(content='已完成可用范围内的查询，尚未取得的证据保持未知。')
+            else:
+                if public:assert 'tool_choice' not in kwargs
+                else:assert kwargs['tool_choice']=='none'
+                answer=AIMessage(content='已完成可用范围内的查询，尚未取得的证据保持未知。')
             return ChatResult(generations=[ChatGeneration(message=answer)])
     model=Model(responses=[])
     monkeypatch.setattr('langchain_openai.ChatOpenAI',lambda **kwargs:model)
@@ -189,6 +243,67 @@ def test_error_diagnostics_keep_causes_without_exception_text(caplog):
         failure=asyncio.run(run())
     assert 'error_chain=' in caplog.text and 'ValueError' in caplog.text
     assert secret not in caplog.text and 'never-log-this' not in failure.message
+
+
+@pytest.mark.parametrize('harness',['langchain','deepagents'])
+def test_stop_during_frame_investigation_closes_nested_stream(fake_model,harness):
+    if harness=='deepagents':pytest.importorskip('deepagents')
+    install,AI=fake_model
+    args=dict(observation_id='test-frame',question='核验调度',reason='运行时间最长')
+    install([AI(content='',tool_calls=[dict(name='investigate_frame',args=args,id='frame')])])
+    async def run():
+        closed=asyncio.Event()
+        async def investigate(**kwargs):
+            return stream()
+        async def stream():
+            try:
+                yield dict(type='status',phase='queued',message='等待调查')
+                await asyncio.Event().wait()
+            finally:closed.set()
+        config=dict(enabled=True,mcp_servers={},report_harness=harness)
+        handlers=dict(regressed_operations=None,investigate_frame=investigate)
+        iterator=agent_chat.reply(config,MODEL,'调查',[],'inquiry',handlers,lambda:None)
+        async for event in iterator:
+            if event.get('phase')=='queued':break
+        await iterator.aclose()
+        assert closed.is_set()
+    asyncio.run(asyncio.wait_for(run(),15))
+
+
+@pytest.mark.parametrize('outcome', ['complete','partial','queue_timeout','empty_summary','denied'])
+def test_nested_frame_delivery(fake_model, outcome):
+    import time
+    install, AI = fake_model
+    args = dict(observation_id='selected',question='核验耗时',reason='最长帧')
+    install([AI(content='',tool_calls=[dict(name='investigate_frame',args=args,id='frame')]),
+             AI(content='' if outcome=='empty_summary' else '已有证据不足以确认根因。')])
+    async def stream():
+        if outcome == 'denied':
+            yield dict(type='error',error_code='forbidden',message='授权已失效',status_code=403)
+        elif outcome == 'queue_timeout':
+            yield dict(type='error',error_code='codrax_timeout',message='排队超时',status_code=504)
+        else:
+            yield dict(type='result',result=dict(reply='调度覆盖 18 ms',partial=outcome!='complete'))
+    async def investigate(*,investigation_deadline,**selection):
+        assert selection == args
+        assert 0 < investigation_deadline-time.monotonic() <= agent_chat.TURN_SECONDS-2*agent_chat.MODEL_TIMEOUT_MAX
+        return stream()
+    def run():
+        return collect(dict(regressed_operations=None,investigate_frame=investigate),
+                       config=dict(enabled=True,report_harness='langchain'))
+    if outcome=='denied':
+        with pytest.raises(WorkbenchError) as exc:run()
+        assert exc.value.code=='forbidden'
+        return
+    events=run()
+    reply=events[-1]['result']['reply']
+    calls=[event['call'] for event in events if event['type']=='tool_call']
+    assert calls[-1]['status']==('succeeded' if outcome=='complete' else 'interrupted')
+    assert ('超时' in reply)==(outcome!='complete')
+    if outcome=='empty_summary':
+        assert '调度覆盖 18 ms' in reply
+    else:
+        assert '不足以确认根因' in reply
 
 
 def test_cancelled_query_cancels_tool_and_does_not_complete(fake_model):
@@ -363,6 +478,49 @@ def test_task_drafts_match_original_assistant_without_execution(service,fake_mod
     assert delegated.json()['execution']=='confirm'
     with enabled.state.store.db() as db:
         assert db.execute('SELECT count(*) FROM jobs').fetchone()[0]==0
+
+
+@pytest.mark.parametrize('outcome', ['final', 'timeout', 'revoked'])
+def test_hidden_report_chunks_do_not_query_session_per_token(fake_model,monkeypatch,outcome):
+    from langchain_core.messages import AIMessageChunk
+    fake_model[0]([])
+    checks=[]
+    async def read(job_id,**kwargs):
+        return dict(status='ready',job_id=job_id,excerpts=[
+            dict(text='版本总结｜目标 16 帧',excerpt_id='a')])
+    class Graph:
+        def __init__(self,**kwargs):
+            self.read=next(tool for tool in kwargs['tools'] if tool.name=='read_analysis')
+        async def astream(self,*args,**kwargs):
+            await self.read.ainvoke(dict(job_id='job-a'))
+            start=len(checks)
+            for char in '待校验草稿'*40+'目标 16 帧[1]。':
+                yield AIMessageChunk(content=char),dict(langgraph_step=2)
+            assert len(checks)==start
+            if outcome=='revoked':
+                checks.append('revoked')
+            if outcome!='final':
+                raise asyncio.TimeoutError()
+    monkeypatch.setattr('langchain.agents.create_agent',Graph)
+    def check():
+        if 'revoked' in checks:raise WorkbenchError('unauthenticated',401)
+        checks.append(True)
+    async def run():
+        handlers=dict(regressed_operations=read,read_analysis=read,start_investigation=None)
+        events=[e async for e in agent_chat.reply(dict(enabled=True,report_harness='langchain',mcp_servers={}),
+            MODEL,'查看报告',[],'task',handlers,check,workspace=dict(selected_job_id=None,attachment_count=0,mcp_available=False))]
+        assert not any(e['type']=='text' for e in events)
+        return events[-1]['result']
+    if outcome=='revoked':
+        with pytest.raises(WorkbenchError) as error:asyncio.run(run())
+        assert error.value.code=='unauthenticated'
+        return
+    result=asyncio.run(run())
+    assert '目标 16 帧' in result['reply'] and result['sources'][0]['reference']==1
+    if outcome=='timeout':
+        assert result['partial'] and '本轮超时' in result['reply'] and '待校验草稿' not in result['reply']
+    else:
+        assert 'partial' not in result and result['reply'].endswith('[1]。')
 
 
 def test_session_revocation_stops_next_tool_call(fake_model):

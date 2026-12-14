@@ -133,6 +133,23 @@ def response(intent='report', focus='解释依据', target=None, question=''):
     return dict(intent=intent, focus=focus, target_job_id=target, clarification=question, create_analysis=False,application_name=None)
 
 
+def test_only_autonomous_report_intent_can_request_more_than_one_frame():
+    message='在当前报告选出两帧分别核验'
+    job='job-'+'a'*32
+    context=dict(selected_job_id=job)
+    standard=chat_intent.packet(message,[],context)
+    autonomous=chat_intent.packet(message,[],dict(context,autonomous_report=True))
+    assert 'frame_limit' not in standard['schema']['properties']
+    assert 'frame_limit' in autonomous['schema']['properties']
+    value=response('select_frame',message,job)
+    assert chat_intent.validate(value,autonomous).frame_limit==1
+    assert chat_intent.validate(dict(value,frame_limit=2),autonomous).frame_limit==2
+    with pytest.raises(chat_intent.ValidationError):
+        chat_intent.validate(dict(value,frame_limit=2),standard)
+    with pytest.raises(chat_intent.ValidationError):
+        chat_intent.validate(dict(value,frame_limit=0),autonomous)
+
+
 def install_model(monkeypatch, value, *, status=200, delay=0):
     original = httpx.AsyncClient
     seen = []

@@ -24,6 +24,8 @@ SCHEMA = dict(type='object', additionalProperties=False,
         clarification=dict(type='string', maxLength=240), create_analysis=dict(type='boolean'),
         application_name=dict(anyOf=[dict(type='null'),dict(type='string',minLength=1,maxLength=128)])))
 VALIDATOR = Draft202012Validator(SCHEMA)
+REPORT_SCHEMA = dict(SCHEMA,properties=dict(SCHEMA['properties'],frame_limit=dict(type='integer',minimum=1)))
+REPORT_VALIDATOR = Draft202012Validator(REPORT_SCHEMA)
 PROMPT = '''你是工作台的意图识别器，只输出符合 schema 的 JSON，不执行动作、不回答性能结论。
 理解本轮真实意图，结合必要历史解析指代、否定、转折、引用和多重要求，不按出现的关键词分类。
 intent 的含义：
@@ -81,6 +83,7 @@ class Decision:
     application_name: str = None
     mechanism_check: str = None
     draft_action: str = None
+    frame_limit: int = 1
 
 
 def packet(message, history, context):
@@ -102,7 +105,8 @@ def packet(message, history, context):
                    for row in context.get('attachments', [])]
     value = dict(message=message, history=[dict(row, content=row['content'][-1500:])
                  for row in public_history(history)[-6:]], selected_job_id=selected,
-                 allowed_job_ids=sorted(allowed), jobs=jobs, attachments=attachments, schema=SCHEMA)
+                 allowed_job_ids=sorted(allowed), jobs=jobs, attachments=attachments,
+                 schema=REPORT_SCHEMA if context.get('autonomous_report') else SCHEMA)
     if context.get('selected_skill'):
         value['selected_skill']=context['selected_skill']
     if context.get('has_analysis_draft'):
@@ -112,7 +116,8 @@ def packet(message, history, context):
 
 
 def validate(value, request):
-    VALIDATOR.validate(value)
+    validator=REPORT_VALIDATOR if request.get('schema')==REPORT_SCHEMA else VALIDATOR
+    validator.validate(value)
     intent, focus, target = value['intent'], value['focus'], value['target_job_id']
     if target is not None and target not in request['allowed_job_ids']:
         raise ValueError('ungrounded intent target')
@@ -152,7 +157,8 @@ def validate(value, request):
     if intent=='verify_mechanism' and 'mechanism_check' not in value:
         raise ValueError('missing mechanism check')
     return Decision(intent, focus, target, value['clarification'], value['create_analysis'], application,
-                    value.get('mechanism_check') if intent=='verify_mechanism' else None,draft)
+                    value.get('mechanism_check') if intent=='verify_mechanism' else None,draft,
+                    value.get('frame_limit',1) if intent=='select_frame' else 1)
 
 
 async def classify(model, message, history, context):
@@ -161,8 +167,12 @@ async def classify(model, message, history, context):
     from ..vnext.llm_runner import authorization_headers
     request = packet(message, history, context)
     endpoint = model['endpoints'][0]
+    prompt=PROMPT
+    if context.get('autonomous_report'):
+        prompt+='\nselect_frame 包括先比较操作再选帧深查。仅用户明确要求调查多帧时填写 frame_limit 为本轮授权帧数，未明确时省略，默认只核验一帧。'
+        prompt+='\n按状态、时间等条件查找任务，再读取其统计或报告，属于 operation，target_job_id 留空让工具查找，不默认指向当前所选任务。对明确任务的进度和已发布统计组合查询可选 report。'
     payload = dict(model=endpoint['model'], temperature=0, max_tokens=2048,
-        response_format=dict(type='json_object'), messages=[dict(role='system', content=PROMPT),
+        response_format=dict(type='json_object'), messages=[dict(role='system', content=prompt),
         dict(role='user', content=json.dumps(request, ensure_ascii=False))])
     if 'thinking' in endpoint or endpoint['model'] in ('deepseek-flash', 'deepseek-v4-pro'):
         payload['thinking'] = dict(type=endpoint.get('thinking', 'disabled'))

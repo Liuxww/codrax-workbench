@@ -1,0 +1,434 @@
+"""Production chat graphs with deterministic model calls and published test data."""
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from perfsage.workbench.app import create_app
+from test_agent_chat import MODEL, fake_model
+from test_codrax_inquiry import investigation
+from test_report_followups import reports
+from test_workbench_app import service
+from test_workbench_startup_statistics import publish_startup, saved_startup_result
+
+API='/api/workbench/v1'
+
+
+@pytest.fixture(params=['langchain','deepagents'])
+def client(service,request):
+    if request.param=='deepagents':
+        pytest.importorskip('deepagents')
+    app=create_app(service[0].state.store.root,hosts=('testserver',),origins=('http://testserver',),
+                   assistant_model=MODEL,agent_chat=dict(enabled=True,report_harness=request.param))
+    return TestClient(app,cookies=service[1].cookies,headers=service[2])
+
+
+@pytest.fixture(autouse=True)
+def no_classifier(monkeypatch):
+    async def classify(model,message,history,context):
+        pytest.fail('unified agent must not classify before choosing tools')
+    monkeypatch.setattr('perfsage.workbench.chat_intent.classify',classify)
+
+
+def test_followup_is_bound_to_the_selected_publication_and_requires_confirmation(client,investigation,fake_model,service):
+    import hashlib
+    from test_agent_trace_sources import admitted_trace
+    from perfsage.workbench import worker
+    from perfsage.vnext.result_store import ResultReader,write_result
+    from perfsage.workbench.report_query_session import ReportQuerySession
+    path,job,store=(investigation[k] for k in ('analysis','job','store'))
+    goal=dict(question_id='Q1',topic='预取生效吗',status='partial',gaps=['触发证据不足'])
+    saved=ResultReader(path).read()
+    saved['overview']=dict(analysis_focus=dict(review=dict(continuation=[goal])))
+    write_result(path,saved)
+    _,baseline,_,_=admitted_trace(service,investigation['trace'].read_bytes()+b'\n')
+    with store.db(write=True) as db:
+        request=json.loads(db.execute('SELECT request FROM jobs WHERE id=?',(job,)).fetchone()[0])
+        request['dataset_ids'].append(baseline['id'])
+        request.update(kind='trace',analysis_intent='旧版原话',analysis_intensity='medium',
+                       configuration=json.loads(db.execute('SELECT config FROM profiles WHERE id=?',(request['profile_id'],)).fetchone()[0]),
+                       dataset_roles=dict(zip(request['dataset_ids'],('target','baseline'))))
+        db.execute('UPDATE jobs SET request=? WHERE id=?',(json.dumps(request),job))
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+                   (hashlib.sha256(path.read_bytes()).hexdigest(),job))
+    session=ReportQuerySession(store,lambda *args:None)
+    try:
+        page=session.read(job,'还缺什么',analysis=dict(section='version'))
+        assert any('触发证据不足' in entry['text'] for entry in page['excerpts'])
+    finally:
+        session.close()
+    install,AI=fake_model
+    message='补查预取是否导致后续工作增加并更新报告'
+    install([AI(content='',tool_calls=[dict(id='more',name='prepare_analysis',
+             args=dict(draft_action='continue',analysis_intent=message))])])
+    response=client.post(API+'/chat?stream=false',json=dict(message=message,selected_job_id=job))
+    result=response.json()
+    assert result.get('execution')=='confirm',result
+    plan=result['plan']
+    assert plan['job_id']==job and plan['followup']==message and plan['action']=='rerun'
+    path=API+'/jobs/'+job+'/rerun'
+    data=dict(request_key='revision',**{k:plan[k] for k in ('followup','report_sha256','analysis_sha256')})
+    assert client.post(path,json=dict(data,report_sha256='old')).status_code==409
+    created=client.post(path,json=data)
+    assert created.is_success,created.text
+    new=created.json()['id']
+    assert new!=job and client.post(path,json=data).json()['id']==new
+    with store.db() as db:
+        stored=db.execute('SELECT * FROM jobs WHERE id=?',(new,)).fetchone()
+        child=json.loads(stored['request'])
+        assert json.loads(db.execute('SELECT request FROM jobs WHERE id=?',(job,)).fetchone()[0])==request
+    assert child['analysis_parent']['goals']=={'':[goal]}
+    assert child['analysis_intent']==message and '旧版原话' not in json.dumps(child,ensure_ascii=False)
+    assert child['dataset_roles']==request['dataset_roles']
+    submitted=worker.submit_analysis(store,stored,child)
+    workspace=worker.execution_workspace(store,stored)
+    completed=worker.tasks.execute_task(workspace,submitted['run_id'],defer_retention=True)
+    assert completed['status']=='completed',completed
+    run=worker.tasks.task_execution_directory(workspace,submitted['run_id'])
+    manifest=json.loads((run/'import.json').read_text(encoding='utf8'))
+    assert manifest['config']['analysis_parent']['job_id']==job
+    assert manifest['config']['analysis_intent_id'].startswith('focus/2:')
+    assert message not in json.dumps(manifest,ensure_ascii=False)
+
+
+def test_saved_findings_tool(client,investigation,fake_model):
+    import hashlib
+    from perfsage.vnext.result_store import ResultReader,write_result
+    from perfsage.workbench.report_query_session import ReportQuerySession
+    from perfsage.workbench.report_references import validate_sources
+    path=investigation['analysis']
+    job=investigation['job']
+    store=investigation['store']
+    saved=ResultReader(path).read()
+    saved['overview']=dict(agent_version_summary=dict(html='<p>可比净差为零</p>'),
+        operation_comparison=dict(rows=[dict(atom_scene_operation='启动',target_count=4,baseline_count=2,
+            operation_evidence=dict(summary_html='<p>绘制等待增加</p>'))]))
+    write_result(path,saved)
+    with store.db(write=True) as db:
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+                   (hashlib.sha256(path.read_bytes()).hexdigest(),job))
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(id='overview',name='read_analysis',args=dict(job_id=job))]),
+             AI(content='',tool_calls=[dict(id='specific',name='read_analysis',args=dict(job_id=job,section='operation',operation_index=1))]),
+             AI(content='',tool_calls=[dict(id='unselected',name='read_frame_diagnosis',
+                args=dict(observation_id='observation-500',reason='仅核对已有候选'))]),
+             AI(content='可比净差为零[1]。绘制等待增加[3]。')])
+    response=client.post(API+'/chat',json=dict(message='主要问题是什么？',selected_job_id=job))
+    events=[json.loads(line) for line in response.text.splitlines()]
+    findings=[e for e in events if e.get('phase')=='finding']
+    assert len(findings)==2,findings
+    assert '可比净差为零' in findings[0]['message'] and '绘制等待增加' in findings[1]['message']
+    assert all(job[-8:] in e['title'] for e in findings)
+    assert any(e.get('phase')=='waiting_model' for e in events[events.index(findings[0])+1:events.index(findings[1])])
+    assert events[-1]['type']=='result',events[-1]
+    result=events[-1]['result']
+    assert result.get('reply')=='可比净差为零[1]。绘制等待增加[3]。',result
+    validate_sources(result['sources'])
+    session=ReportQuerySession(store,lambda *args:None)
+    try:
+        for source in result['sources']:
+            reread=session.read(job,'核对原文',source['excerpt_id'])
+            assert reread['excerpts'][0]['text']==source['text']
+    finally:
+        session.close()
+
+
+def test_scope_repair_does_not_fetch_more_evidence(client,investigation,fake_model,monkeypatch):
+    from perfsage.workbench.report_query_session import ReportQuerySession
+    job=investigation['job']
+    def read(self,job_id,question,*args,**kwargs):
+        assert kwargs.get('analysis')
+        return dict(status='ready',job_id=job_id,sha256='b'*64,excerpts=[
+            dict(text='布局影响 2 帧。代表帧 VSync 500',excerpt_id='b'*64+':-2000000000')])
+    monkeypatch.setattr(ReportQuerySession,'read',read)
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(id='results',name='read_analysis',args=dict(job_id=job))]),
+             AI(content='VSync 500 是最重帧[1]。'),
+             AI(content='布局影响 2 帧，代表帧为 VSync 500[1]。')])
+    result=client.post(API+'/chat?stream=false',json=dict(message='有哪些主要问题？',selected_job_id=job)).json()
+    assert result.get('reply')=='布局影响 2 帧，代表帧为 VSync 500[1]。',result
+    assert len(result['tool_calls'])==1
+
+
+
+def test_frame_time_assumptions():
+    from perfsage.workbench.agent_chat import _unqualified_frame_time
+    assert _unqualified_frame_time('丢 4 帧是四次显示机会被错过，按 100 帧算大概 40 毫秒。')
+    assert _unqualified_frame_time('在 60Hz 下，一帧约 16.7ms，3 帧合起来也就 50ms。','丢了3帧，停了多久？')
+    assert _unqualified_frame_time('帧不等于秒：在 60Hz 下，一帧约 16.7ms，3 帧合起来也就 50ms。','丢了3帧，停了多久？')
+    assert not _unqualified_frame_time('3 帧合起来约 50ms。','固定 60Hz，连续丢了3帧，间隔多长？')
+    assert not _unqualified_frame_time('这段视频只有 3 帧，时长 50ms。','这段视频多长？')
+    assert not _unqualified_frame_time('如果连续丢 4 帧，按 100 帧算大概 40 毫秒。')
+    assert not _unqualified_frame_time('丢 4 帧不等于停了 4 秒。')
+    assert not _unqualified_frame_time('丢 4 帧，实测最长停顿为 48 毫秒。')
+
+
+def test_frame_count_is_not_a_duration(client,fake_model):
+    install,AI=fake_model
+    corrected='仅凭丢帧条数不能推出停顿时长。只有连续错过 4 次刷新，在 100 Hz 下才约为 40 毫秒。'
+    install([AI(content='按 100 Hz 算，丢 4 帧大约 40 毫秒。'),AI(content=corrected)])
+    result=client.post(API+'/chat?stream=false',json=dict(message='掉了四帧是停了四秒吗？')).json()
+    assert result['reply']==corrected and not result.get('tool_calls')
+
+
+def test_explicit_length_limit_reuses_correction_budget(client,fake_model):
+    install,AI=fake_model
+    install([AI(content='这段消息有大量没有必要出现的附加说明。'), AI(content='明天下午方便吗？')])
+    response=client.post(API+'/chat?stream=false',json=dict(message='写一条约时间的消息，不超过10个字'))
+    assert response.json()['reply']=='明天下午方便吗？'
+    assert not response.json().get('tool_calls')
+
+
+def test_direct_answer_without_prefetch(client,fake_model):
+    install,AI=fake_model
+    install([AI(content='帧率描述每秒呈现的帧数。')])
+    result=client.post(API+'/chat?stream=false',json=dict(message='帧率指什么？')).json()
+    assert result==dict(provider='langchain',reply='帧率描述每秒呈现的帧数。')
+
+
+@pytest.mark.parametrize('stream',[False,True])
+def test_saved_frame_handoff(client,investigation,monkeypatch,fake_model,stream):
+    from fastapi.responses import StreamingResponse
+    job=investigation['job']
+    async def response(store,authorize,session,value,stream,dispatch,*,decision):
+        assert decision.intent=='saved_trace' and decision.target_job_id==job
+        assert value['selected_job_id']==job
+        result=dict(provider='codrax',reply='已核验指定帧')
+        if not stream:return result
+        async def events():
+            yield json.dumps(dict(type='result',result=result))+'\n'
+        return StreamingResponse(events())
+    monkeypatch.setattr('perfsage.workbench.codrax_inquiry.response',response)
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(id='trace',name='inspect_saved_frame',args={})])])
+    reply=client.post(API+'/chat',params=dict(stream=stream),json=dict(message='回到 Trace 核验帧 500',selected_job_id=job))
+    result=json.loads(reply.text.splitlines()[-1])['result'] if stream else reply.json()
+    assert result==dict(provider='codrax',reply='已核验指定帧')
+
+
+def test_mixed_investigation_must_be_reselected_before_execution(client,investigation,fake_model):
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(id='first',name='verify_mechanism',args={'mechanism_check':'lock_wait'}),
+                                       dict(id='second',name='inspect_saved_frame',args={})]),
+             AI(content='没有执行调查，证据不足。')])
+    result=client.post(API+'/chat?stream=false',json=dict(message='核验锁竞争',selected_job_id=investigation['job'])).json()
+    assert result==dict(provider='langchain',reply='没有执行调查，证据不足。')
+
+
+@pytest.mark.parametrize('bad_reference',[False,True])
+def test_frame_views_reuse_one_scan_without_cli(client,investigation,fake_model,monkeypatch,bad_reference):
+    from perfsage.workbench import codrax_inquiry
+    case=investigation
+    install,AI=fake_model
+    args=dict(observation_id='observation-500',reason='报告显示供给不足')
+    scans=[]
+    original=codrax_inquiry._frame_measurements
+    def measure(prepared,clip,*rest,**kwargs):
+        scans.append(clip)
+        return original(prepared,clip,*rest,**kwargs)
+    monkeypatch.setattr(codrax_inquiry,'_frame_measurements',measure)
+    install([AI(content='',tool_calls=[dict(id='page',name='read_report',
+                args=dict(job_id=case['job'],question='比较候选帧',filters={'after':-1}))]),
+             AI(content='',tool_calls=[dict(id='states',name='trace_scheduler',args=args)]),
+             AI(content='',tool_calls=[dict(id='calls',name='trace_calls',args=dict(args,state='running')),
+                                       dict(id='wake',name='trace_wakeup',args=args)]),
+             AI(content='未经核验的归因[999]。' if bad_reference else '该帧调度证据不足[1]。')])
+    result=client.post(API+'/chat?stream=false',json=dict(message='选择一帧核实原始 Trace',selected_job_id=case['job'])).json()
+    if bad_reference:
+        assert '报告选帧 [1]' in result['reply'] and 'VSync 500' in result['reply']
+        assert '未经核验的归因' not in result['reply']
+    else:
+        assert result.get('reply')=='该帧调度证据不足[1]。',result
+    assert {c['tool'] for c in result['tool_calls']}=={'read_report','trace_scheduler','trace_calls','trace_wakeup'}
+    assert len(scans)==1 and not scans[0].exists() and not case['record'].exists()
+
+
+def test_saved_diagnosis_tool_never_opens_trace(client,investigation,fake_model,monkeypatch):
+    case=investigation
+    install,AI=fake_model
+    seen=[]
+    def saved(store,job,frame,cancelled):
+        seen.append(frame['observation_id'])
+        return '已发布的诊断正文'
+    monkeypatch.setattr('perfsage.workbench.codrax_inquiry._published_diagnosis',saved)
+    monkeypatch.setattr('perfsage.workbench.agent_trace_sources.trace_grants',
+                        lambda *a,**kw:pytest.fail('report-only tool requested raw data'))
+    install([AI(content='',tool_calls=[dict(id='page',name='read_report',
+                args=dict(job_id=case['job'],question='帧',filters={'after':-1}))]),
+             AI(content='',tool_calls=[dict(id='saved',name='read_frame_diagnosis',
+                args=dict(observation_id='observation-500',reason='查看已发布结论'))]),
+             AI(content='读取已发布诊断[1]。')])
+    result=client.post(API+'/chat?stream=false',json=dict(message='只读已发布诊断',selected_job_id=case['job'])).json()
+    assert result.get('reply')=='读取已发布诊断[1]。',result
+    assert seen==['observation-500'] and not case['record'].exists()
+
+
+def test_explicit_report_replaces_previous_context(client,reports,fake_model):
+    _,_,_,_,a,b,_=reports
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(id='report',name='read_report',args=dict(job_id=b,question='绘制'))]),
+             AI(content='ShaderCompile 35ms[1]。')])
+    result=client.post(API+'/chat?stream=false',json=dict(message='改看 '+b+' 的绘制问题',selected_job_id=a,
+                       inquiry_context=dict(job_ids=[a],question='布局'))).json()
+    assert result['inquiry_context']['job_ids']==[b]
+    assert [c['tool'] for c in result['tool_calls']]==['read_report']
+    assert 'ShaderCompile' in result['sources'][0]['text']
+
+
+@pytest.mark.parametrize('action',['prepare','edit'])
+def test_focus_from_original_message_reaches_confirmation_only(client,fake_model,action):
+    install,AI=fake_model
+    focus='核实首次滑动的布局耗时变化'
+    install([AI(content='',tool_calls=[dict(id='draft',name='prepare_analysis',
+             args=dict(draft_action=action,analysis_intent=focus))])])
+    message=('修改当前分析草案，' if action=='edit' else '新建双版本丢帧分析，')+focus
+    response=client.post(API+'/chat?stream=false',json=dict(message=message,has_analysis_draft=action=='edit'))
+    result=response.json()
+    assert result.get('execution')=='confirm',result
+    assert result['plan']['parameters']['analysis_intent']==focus
+
+
+def test_draft_actions_require_existing_form(client,fake_model):
+    install,AI=fake_model
+    for has_draft in (False,True):
+        install([AI(content='',tool_calls=[dict(id='draft',name='prepare_analysis',args=dict(draft_action='submit'))])])
+        result=client.post(API+'/chat?stream=false',json=dict(message='提交当前草案',has_analysis_draft=has_draft)).json()
+        if has_draft:
+            assert result['execution']=='confirm' and result['plan']['operation']=='submit'
+        else:
+            assert result['error_code']=='invalid_agent_query'
+
+
+def test_recent_jobs_progress_and_statistics_share_one_turn(client,investigation,fake_model):
+    job=investigation['job']
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(id='jobs',name='list_jobs',args=dict(status='completed'))]),
+             AI(content='',tool_calls=[dict(id='current',name='get_job',args=dict(job_id=job)),
+                 dict(id='chart',name='query_statistics',args=dict(job_id=job,group='operation'))]),
+             AI(content='任务已完成，目标侧共一条记录[1]。'),
+             AI(content='任务已完成，目标侧共一条记录。')])
+    response=client.post(API+'/chat',json=dict(message='最近完成的任务进度如何？按操作统计丢帧数量。'))
+    events=[json.loads(line) for line in response.text.splitlines()]
+    assert events[-1]['type']=='result',events[-1]
+    result=events[-1]['result']
+    assert result['reply']=='任务已完成，目标侧共一条记录。'
+    assert 'plan' not in result and 'sources' not in result
+    assert result['report_job_id']==job and result['inquiry_context']['job_ids']==[job]
+    assert {c['tool'] for c in result['tool_calls']}=={'list_jobs','get_job','query_statistics'}
+    actual=client.get(f'{API}/jobs/{job}/statistics?group=operation').json()
+    assert result['statistics']==[actual]
+    assert actual['observation_count']==1
+    findings=[e for e in events if e.get('phase')=='finding']
+    assert len(findings)==1 and '目标' in findings[0]['message'] and '1 条' in findings[0]['message']
+
+
+def test_stage_findings_preserve_scope_and_unknowns():
+    from perfsage.workbench.agent_chat import _stage_findings
+    data=dict(query=dict(metric='impact_ms'),group_label='主要根因',metric_label='影响时长',unit='ms',
+              rows=[dict(side='target',name='绘制',count=3,impact_known_count=2,impact_ms=10),
+                    dict(side='baseline',name='绘制',count=1,impact_known_count=0,impact_ms=0)])
+    [(_,text,ref)]=list(_stage_findings('query_statistics',data))
+    assert ref is None
+    assert text=='目标 · 绘制 10 ms（已量化 2/3 条），基线 · 绘制 未量化'
+    assert not list(_stage_findings('read_analysis',dict(status='unavailable')))
+    assert not list(_stage_findings('read_frame_diagnosis',dict(answer='未选帧')))
+    assert not list(_stage_findings('list_resources',[]))
+    assert list(_stage_findings('trace_scheduler',dict(report_frame_reference=1,scheduler='VSync 99 调度覆盖不足')))==[
+        ('Trace 调度实测','VSync 99 调度覆盖不足',None)]
+
+
+def test_operation_ranking_citations_survive_followup(client,investigation,fake_model):
+    from perfsage.workbench.report_references import validate_context,validate_sources
+    job=investigation['job']
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(id='rank',name='regressed_operations',args=dict(job_id=job))]),
+             AI(content='未提供操作对比[1]。')])
+    response=client.post(API+'/chat?stream=false',json=dict(message='劣化操作有哪些？',selected_job_id=job)).json()
+    source,=validate_sources(response['sources'])
+    context=validate_context(response['inquiry_context'])
+    assert '未提供' in source['text']
+    install([AI(content='',tool_calls=[dict(id='again',name='read_report',
+                args=dict(job_id=job,question='原文',excerpt_id=source['excerpt_id']))]),
+             AI(content='未提供目标与基线的操作对比[1]。')])
+    follow=client.post(API+'/chat?stream=false',json=dict(message='再看一下[1]',selected_job_id=job,inquiry_context=context))
+    assert follow.json()['sources']==[source],follow.text
+
+
+@pytest.mark.parametrize('case',['rewrite','shortened','customer','stale','different','off_topic'])
+def test_rewrite_rechecks_only_selected_citations(client,reports,fake_model,monkeypatch,case):
+    from perfsage.workbench.report_query_session import ReportQuerySession
+    _,_,_,_,a,b,_=reports
+    seen=[]
+    def read(self,job_id,question,excerpt_id='',filters=None,**kwargs):
+        seen.append((job_id,excerpt_id))
+        if case=='stale':return dict(status='stale_reference',job_id=job_id,excerpts=[])
+        return dict(status='ready',job_id=job_id,sha256='a'*64,
+                    excerpts=[dict(text='布局影响 16 帧',excerpt_id=excerpt_id)])
+    monkeypatch.setattr(ReportQuerySession,'read',read)
+    install,AI=fake_model
+    context=dict(job_ids=[a],question='看一下报告',references=[
+        dict(reference=n,job_id=a,excerpt_id='a'*64+':'+str(n)) for n in (2,7)])
+    rewrite='先查布局，影响 16 帧[7]。'
+    if case=='customer':
+        rewrite='有些画面显示得慢了些，建议先排查页面显示过程[7]。'
+        install([AI(content='UI组件构建耗时上升，建议研发排查[7]。'),AI(content=rewrite)])
+    elif case=='shortened':
+        install([AI(content='本次建议首先排查布局，此外还有很多不必要的说明。'),AI(content=rewrite)])
+    else:
+        install([AI(content='三点半，糖分补给站' if case=='off_topic' else rewrite),
+                 AI(content='目前无法确认，需要核对原报告。')])
+    body=dict(message='给我取个群名' if case=='off_topic' else '改成一句话',
+              history=[dict(role='user',content='看一下报告'),dict(role='assistant',content='布局 16 帧[7]，绘制 2 帧[2]。')],
+              selected_job_id=b if case=='different' else a,inquiry_context=context)
+    if case=='shortened':body['message']='改成一句话，最多20个字'
+    if case=='customer':body['message']='写一条给客户的话，最多40字'
+    result=client.post(API+'/chat?stream=false',json=body).json()
+    if case=='different':
+        assert not seen and not result.get('sources')
+        return
+    assert seen==([] if case=='off_topic' else [(a,'a'*64+':7')])
+    if case in ('rewrite','shortened','customer'):
+        assert result['reply']==rewrite and result['sources'][0]['reference']==7
+        assert result['inquiry_context']['references']==context['references'][1:]
+        assert [c['tool'] for c in result['tool_calls']]==['read_report']
+    elif case=='stale':
+        assert not result.get('sources') and '无法确认' in result['reply']
+    else:
+        assert result['reply']=='三点半，糖分补给站' and not result.get('sources')
+
+
+def test_statistics_stay_in_selected_report(client,investigation,fake_model):
+    job=investigation['job']
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(id='wrong',name='query_statistics',
+        args=dict(job_id='job-'+'a'*32,group='cause'))])])
+    result=client.post(API+'/chat?stream=false',json=dict(message='仅统计当前报告',selected_job_id=job))
+    assert result.json()['error_code']=='invalid_agent_query',result.text
+
+
+def test_startup_saved_medians_and_missing_data(client,service,fake_model):
+    job=publish_startup(service,saved_startup_result(),indexed=True)[0]['id']
+    install,AI=fake_model
+    query=dict(group='startup_cohort',metric='complete_ms',side='all')
+    install([AI(content='',tool_calls=[dict(id='chart',name='query_statistics',args=dict(job_id=job,**query))]),
+             AI(content='目标侧未观测，基线中位数 200ms。')])
+    result=client.post(API+'/chat?stream=false',json=dict(message='统计启动完成耗时',selected_job_id=job)).json()
+    chart,=result['statistics']
+    assert chart==client.get(f'{API}/jobs/{job}/statistics',params=query).json()
+    assert chart['total'] is None
+    assert {row['side']:row['complete_ms'] for row in chart['rows']}=={'target':None,'baseline':200}
+
+
+@pytest.mark.parametrize('verb,action',[('重新分析','rerun'),('取消','cancel')])
+def test_job_mutation_is_only_a_confirmable_plan(client,investigation,fake_model,verb,action):
+    job=investigation['job']
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(id='prepare',name='prepare_task',args={})])])
+    def jobs():
+        with investigation['store'].db() as db:
+            return [tuple(row) for row in db.execute('SELECT id,status,cancel_requested FROM jobs ORDER BY id')]
+    before=jobs()
+    result=client.post(API+'/chat?stream=false',json=dict(message=verb+'任务 '+job,selected_job_id=job)).json()
+    assert result['execution']=='confirm',result
+    assert result['plan']['action']==action and result['plan']['job_id']==job
+    assert jobs()==before
