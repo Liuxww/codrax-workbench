@@ -4,13 +4,15 @@ const body=source.match(/function renderFrames\(reset=true\)\{([\s\S]*?)\n  \}/)
 const pager={innerHTML:'',querySelector:()=>null};
 const control=()=>({value:''});let painted=[];
 const context={items:Array.from({length:51},(_,index)=>({index})),framePage:1,FRAME_PAGE_SIZE:20,
-  fra:control(),frc:control(),fro:control(),frr:control(),frm:control(),frb:control(),frs:control(),
+  fra:control(),frc:control(),fro:control(),frr:control(),frm:control(),frb:control(),frs:control(),frMechanism:control(),
+  frDurationMin:null,frDurationMax:null,frDurationMetric:null,frDurationError:null,frCodrax:null,focusedReportFrame:null,
   frsort:control(),frEvidence:{checked:false},frlist:{innerHTML:''},frcount:{textContent:''},
   compareReportFrames:(a,b)=>a.index-b.index,frameCard:(item,index)=>{painted.push(index);return String(index);},
   getFrameSearchText:i=>String(i.index),getFrameRootCauses:()=>[],causeClusterKey:x=>x,
   bindTraceOpenButtons:()=>{},document:{getElementById:()=>pager},
   PerfSageFrameTraceEvidence:{beginFramePage:()=>{painted=[];}}};
-vm.createContext(context);vm.runInContext('function renderFrames(reset=true){'+body+'}',context);
+const selection=source.slice(source.indexOf('  function selectedFrameValues('),source.indexOf('  function setFrameSelection('));
+vm.createContext(context);vm.runInContext(selection+'function renderFrames(reset=true){'+body+'}',context);
 context.renderFrames();assert.equal(context.frcount.textContent,51);
 assert.deepEqual(painted,Array.from({length:20},(_,i)=>i));assert(pager.innerHTML.includes('1 / 3'));
 context.framePage=3;context.renderFrames(false);assert.deepEqual(painted,Array.from({length:11},(_,i)=>40+i));

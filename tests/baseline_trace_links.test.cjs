@@ -14,7 +14,7 @@ Object.assign(context, {frameDisplayName:()=>'81', frameComparisonButton:()=>'',
   frameInformation:()=>'', schedulerMetrics:()=>'', kv:()=>'', frameIdentityLabel:()=>81,
   frame:{candidate_details:{}}, pairedFrameAnalysis:()=>'', analysisResultList:()=>'', targetFrameAnalysis:()=>'', cpuStageContext:()=>''});
 vm.runInContext(between('function versionPanel(', '  function unmatchedPanel('), context);
-vm.runInContext(between('  const candidateSelections=', '  function frameCard('), context);
+vm.runInContext(between('  function frameDifferenceAnalysis(', '  function frameCard('), context);
 vm.runInContext(between('  function frameCard(', '  async function renderFrameThumbnail('), context);
 const card = context.frameCard({target:{}, baseline:null, baseline_match:{matched:false, reason:'没有对应帧'},
   baseline_traces:traces}, 0);

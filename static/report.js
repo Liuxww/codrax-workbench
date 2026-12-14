@@ -959,6 +959,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       ? (Math.round(current*1e6)-Math.round(baseline*1e6))/1e6 : null;
   }
   function frameCauseUnresolved(item){
+    if(item.baseline_match?.matched&&item.difference_investigation?.attribution)
+      return !item.difference_investigation.attribution.matched_rank;
     const placeholders=new Set(['原因未明确','原因未明','根因未明确','原因待确认','长帧原因待确认','帧间隔原因待确认','Fence关联帧原因待确认']);
     if(!(item.conclusion_mode==='difference'&&item.difference_results?.length)&&
        item.target?.frame_local_observation?.domain==='frame_local_absolute'){
@@ -1295,12 +1297,22 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }).join('')}${Array.isArray(detail.evidence_refs)&&detail.evidence_refs.length?`<details><summary>原始证据引用</summary>${esc(detail.evidence_refs.join('；'))}</details>`:''}</details>`;
   }
 
-  function analysisResultList(results, title, evidenceFacts, matched){
+  function analysisResultList(results, title, evidenceFacts, matched, summary=''){
     function investigationDetails(cause){
       const original=cause.evidence_details?`<details class="analysis-result-evidence"><summary>完整调查记录</summary><p>${esc(cause.evidence_details)}</p></details>`:'';
-      const idle=cause.root_cause_id==='cpu_not_migrated_to_higher_capacity';
+      const mechanism=cause.root_cause_id?.replace(/^blocker_/,'');
+      const idle=mechanism==='cpu_not_migrated_to_higher_capacity';
       const detail=cause.investigation_detail;
-      if((!idle&&cause.root_cause_id!=='cpu_higher_capacity_occupied')||!detail?.placements?.length)return original;
+      if((!idle&&mechanism!=='cpu_higher_capacity_occupied')||!detail?.placements?.length)return original;
+      const parent=cause.investigation_parent;
+      const dependency=parent?.family==='wakeup_dependency' && !cause.thread_name && (idle || !parent.contribution_ns)?
+        `<div class="analysis-result-evidence">依赖线程 ${esc(parent.worker_name||'')} TID ${esc(parent.worker_tid)}${parent.waiting_thread_id!=null?' · 等待方 TID '+esc(parent.waiting_thread_id):''}</div>`:'';
+      const ranking=idle?'':detail.top_occupants_by_cpu?.length?
+        `<div class="frame-scheduler-table-wrap"><table class="frame-scheduler-table">
+          <thead><tr><th>候选核</th><th>占用时长前三名（仅计实测重叠区间）</th></tr></thead>
+          <tbody>${detail.top_occupants_by_cpu.map(core=>`<tr><th scope="row">CPU ${esc(core.cpu)}</th><td>${core.threads.map(t=>
+            `${esc(t.thread_name||'')}（TID ${esc(t.thread_id)}） ${(t.occupied_ns/1e6).toFixed(3)} ms`).join('、')}</td></tr>`).join('')}</tbody></table></div>`:
+        '<div class="muted">未记录完整占用时长，无法排名。</div>';
 
       function cpuList(values){
         const ids=[...new Set(values)].sort((a,b)=>a-b),parts=[];
@@ -1367,25 +1379,32 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       seen.add(key);
       return true;
     }).filter((row,index)=>index<5||row.state_supplement):[];
-    if(!rows.length)return "";
+    if(!rows.length&&!summary)return "";
     const facts=Array.isArray(evidenceFacts)?evidenceFacts:[];
+    const resultItem=(index,body)=>`<article class="analysis-result-item">
+      <div class="analysis-result-index">${esc(index)}</div>
+      <div class="analysis-result-body">${body}</div>
+    </article>`;
     return `<div class="analysis-result-group">
       <div class="analysis-result-group-title">${esc(title)}</div>
       <div class="analysis-result-list">
-        ${rows.map((r,idx)=>{const fact=r.state_supplement?null:facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id)||facts.find(f=>Number(f.rank)===Number(r.rank??results.indexOf(r)+1));return `<article class="analysis-result-item">
-          <div class="analysis-result-index">${esc(r.report_rank??idx+1)}</div>
-          <div class="analysis-result-body">
-            <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(causeTitle(r.root_cause||"待确认"))}</div>
+        ${summary?resultItem(rows.length?'Δ':1,summary):''}
+        ${rows.map((r,idx)=>{
+          const fact=r.state_supplement?null:facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id)||facts.find(f=>Number(f.rank)===Number(r.rank??results.indexOf(r)+1));
+          return resultItem(r.report_rank??idx+1,`
+            <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${r.root_cause_id?.endsWith('cpu_higher_capacity_occupied')?'调度现场 · ':''}${esc(causeTitle(r.root_cause||"待确认"))}</div>
               ${frequencyCapEvidence(r)}
-              ${r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
+              ${r.investigation_parent?.family==='wakeup_dependency' && r.investigation_parent.contribution_ns && r.measurement_basis==='running_with_all_allowed_higher_capacity_occupied'?
+                `<div class="analysis-result-evidence">等待方 TID ${esc(r.investigation_parent.waiting_thread_id)} 与依赖线程 ${esc(r.investigation_parent.worker_name||'')} TID ${esc(r.investigation_parent.worker_tid)} 关联的等待共 ${displayNumber(r.investigation_parent.contribution_ns/1e6)} ms。其中 ${displayNumber(r.impact_duration_ns/1e6)} ms 内，依赖线程运行在低算力核，允许切入的高算力核均忙。重叠时长不代表可节省时间。</div>`:
+                r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
               ${investigationDetails(r)}
             ${workerEvidence(r)}
             ${mergedConclusionDetails(r)}
             ${sourceCodeGuidance(r)}
             ${Array.isArray(r.priority_competitors)&&r.priority_competitors.length?`<div class="table-wrap"><table><thead><tr><th>Runnable 期间占用 CPU 的线程</th><th>线程 ID</th><th>占用时长</th></tr></thead><tbody>${r.priority_competitors.slice(0,5).map(row=>`<tr><td>${esc(row.thread_name||'未知线程')}</td><td>${esc(row.thread_id??'-')}</td><td>${esc(displayNumber(Number(row.running_ns||0)/1e6))} ms</td></tr>`).join('')}</tbody></table></div>`:""}
             ${compactCauseEvidence(fact,matched,r)}
-          </div>
-        </article>`}).join("")}
+          `);
+        }).join("")}
       </div>
     </div>`;
   }
@@ -1478,9 +1497,108 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
   function pairedFrameAnalysis(item){
     return `<div class="frame-analysis-columns">
-      <section class="frame-analysis-column" aria-label="目标帧分析">${targetFrameAnalysis(item.target,"目标帧根因",item.key_evidence)}</section>
+      <section class="frame-analysis-column" aria-label="目标帧分析">${targetFrameAnalysis(item.target,"目标帧根因",item.key_evidence)||'<div class="analysis-result-group"><div class="analysis-result-group-title">目标帧根因</div><p class="muted">未提供该目标帧的分析结论。</p></div>'}</section>
       <section class="frame-analysis-column" aria-label="基线帧分析">${targetFrameAnalysis(item.baseline,"基线帧根因",[])||'<div class="analysis-result-group"><div class="analysis-result-group-title">基线帧根因</div><p class="muted">未提供该基线帧的分析结论。</p></div>'}</section>
     </div>`;
+  }
+  function frameDifferenceAnalysis(i){
+    const investigation=i.difference_investigation||{};
+    const {status,explained_ns,unexplained_ns}=investigation;
+    if(status==='baseline_jank_not_compared'||status==='reference_only'||!i.baseline_match?.matched||
+       i.baseline?.correspondence_use==='reference_only')return '';
+    const results=i.conclusion_mode==='difference'?i.difference_results:[];
+    const current=i.target?.frame_duration_ms,base=i.baseline?.frame_duration_ms;
+    const signed=ms=>(ms>0?'+':'')+ms.toFixed(3)+' ms';
+    const attr=investigation.attribution;
+    if(attr?.schema==='frame-delta-attribution/2'||attr?.schema==='frame-delta-attribution/1'){
+      const phase={before_callback:'回调前',callback:'回调内',after_callback:'回调后',whole_frame:'整个窗口'};
+      const state={running:'Running',runnable:'Runnable',sleep:'Sleep',d:'D',io:'IO'};
+      const ms=ns=>(ns/1e6).toFixed(3)+' ms',change=ns=>signed(ns/1e6);
+      const describe=rows=>rows.map(([key,value])=>state[key]+' '+change(value)).join(' · ');
+      const p=attr.primary;
+      const lines=['分析窗口 '+change(attr.wall_delta_ns)+'（目标 '+ms(attr.target_ns)+'，基线 '+ms(attr.baseline_ns)+'）'];
+      let lead='分析窗口耗时变化';
+      const cause=attr.matched_rank&&results?.find(row=>row.rank===attr.matched_rank);
+      if(p?.state){
+        lead=cause?cause.root_cause:(p.label||phase[p.phase]+'主线程 '+state[p.state]+' 耗时增加').replace(/主线程(?=CPU|IO)/,'主线程 ');
+        if(p.phase!=='whole_frame')lines[0]+='，其中'+phase[p.phase]+' '+change(p.phase_delta_ns);
+        lines[0]+='。'+phase[p.phase]+'主线程 '+state[p.state]+' '+change(p.delta_ns)+'（从 '+ms(p.baseline_ns)+' 增至 '+ms(p.target_ns)+'）';
+        if(p.kind==='unknown_cpu_execution'){
+          lines.push('该阶段无具体函数点位覆盖的 Running '+change(p.unmarked_delta_ns)+'，尚不能定位到具体函数。');
+        }else if(p.state==='sleep'&&!cause){
+          lines.push('等待变长，尚不能将全部增量归到具体依赖线程或锁。');
+        }
+      }else if(p?.kind==='scheduler_gap'){
+        lead=p.label||'主线程调度记录不完整';
+        if(p.phase!=='whole_frame'){
+          lines[0]+='，其中'+phase[p.phase]+' '+change(p.phase_delta_ns);
+          const observed=attr.phases.find(r=>r.phase===p.phase).state_deltas_ns;
+          const measured=describe(Object.entries(observed).filter(([,n])=>Math.abs(n)>=500).sort((a,b)=>b[1]-a[1]));
+          if(measured)lines.push('该阶段主线程已记录的变化　'+measured);
+        }
+      }else if(status==='no_regression')lead='未观察到帧时长劣化';
+      if(status==='incomplete')lines.push('调度记录缺失（目标 '+ms(attr.target_unknown_ns)+'，基线 '+ms(attr.baseline_unknown_ns)+'），无法完整归因。');
+      if(attr.phases.length!==3)lines.push('两侧回调边界未能同时确认，仅比较整个窗口。');
+      const changes=Object.entries(attr.main_state_deltas_ns).sort((a,b)=>b[1]-a[1]);
+      const increases=describe(changes.filter(([,n])=>n>=500)),offsets=describe(changes.filter(([,n])=>n<=-500).reverse());
+      if(offsets)lines.push('耗时减少的部分（已计入净差）　'+offsets);
+      if(cause){
+        lines.push('同阶段实测贡献从 '+ms(cause.baseline_contribution_ns)+' 增至 '+
+          ms(cause.target_contribution_ns)+'（'+change(cause.contribution_delta_ns)+'）。'+
+          (status==='partial'?'该机制只能解释部分变化。':''));
+      }else if(p?.kind==='state_increase'&&p.state!=='sleep'){
+        lines.push('已定位时间变化，具体原因尚未确认。');
+      }
+      const headline='<div class="analysis-result-root">'+esc(lead)+'</div>';
+      const evidence=line=>'<div class="analysis-result-evidence">'+esc(line)+'</div>';
+      lines[0]+='。';
+      const summary=headline+lines.map(evidence).join('');
+      const totals=increases?evidence('整窗主线程 '+increases):'';
+      const breakdown=attr.phases.every(r=>r.state_deltas_ns)?`<details class="analysis-result-evidence frame-delta-details"><summary>主线程分段核对</summary>
+        ${totals}
+        <div class="analysis-result-evidence">目标 TID ${esc(attr.target_tid)}，基线 TID ${esc(attr.baseline_tid)}。调度状态按目标减基线计算，并行渲染耗时不叠加。</div>
+        <div class="frame-scheduler-table-wrap"><table class="frame-scheduler-table">
+        <thead><tr><th>阶段</th><th>目标</th><th>基线</th><th>净差</th>${Object.values(state).map(s=>'<th>'+s+'</th>').join('')}<th>缺测差</th></tr></thead>
+        <tbody>${attr.phases.map(r=>`<tr><th>${phase[r.phase]}</th><td>${ms(r.target.end_ns-r.target.start_ns)}</td>
+          <td>${ms(r.baseline.end_ns-r.baseline.start_ns)}</td><td>${change(r.delta_ns)}</td>
+          ${Object.keys(state).map(k=>'<td>'+change(r.state_deltas_ns[k])+'</td>').join('')}
+          <td>${change(r.target.unknown_ns-r.baseline.unknown_ns)}</td></tr>`).join('')}</tbody></table></div></details>`:totals;
+      return analysisResultList([],"差异分析",[],true,summary+breakdown);
+    }
+    const parts=[];
+    if(Number.isFinite(current)&&Number.isFinite(base)){
+      parts.push(`<strong>分析窗口 ${signed(current-base)}</strong>（目标 ${current.toFixed(3)} ms，基线 ${base.toFixed(3)} ms）`);
+      const windows=['target','baseline'].map(side=>{
+        const {start_ns:start,end_ns:end,callback_start_ns:a,callback_end_ns:b}=i[side].frame_timing||{};
+        if(!(start<=a&&a<b&&b<=end))return null;
+        return [a-start,b-a,end-b];
+      });
+      if(windows.every(Boolean)){
+        const [target,baseline]=windows;
+        parts.push(['回调前','回调内','回调后'].map((name,n)=>
+          name+' '+signed((target[n]-baseline[n])/1e6)).join(' · '));
+      }
+      if(i.target.scheduler_accounting==='main_thread_time'&&i.baseline.scheduler_accounting==='main_thread_time'){
+        const deltas=[];
+        for(const [key,label] of Object.entries({running:'Running',runnable:'Runnable',sleep:'Sleep',d:'D',io:'IO'})){
+          const value=frame=>frame.scheduler_states?.find(row=>row.name===key)?.duration_ms;
+          const a=value(i.target),b=value(i.baseline);
+          if(Number.isFinite(a)&&Number.isFinite(b)&&a!==b)deltas.push(label+' '+signed(a-b));
+        }
+        if(deltas.length)parts.push('主线程 '+deltas.join(' · '));
+      }
+    }
+    if(status==='partial'&&Number.isFinite(explained_ns)&&Number.isFinite(unexplained_ns)){
+      parts.push(`已解释 ${(explained_ns/1e6).toFixed(3)} ms，剩余 ${(unexplained_ns/1e6).toFixed(3)} ms 尚未解释。`);
+    }else if(!results?.length){
+      parts.push(status==='no_regression'?'目标帧时长不高于基线，未观察到帧时长劣化。':
+        status==='no_material_regression'?'两帧时长增量很小。':
+        status==='not_investigated'?'两帧已配对，但目标或基线尚未完成深度取证，本次未完成双帧差异调查。':
+        investigation.diagnostics?.some(d=>d.reason==='incomplete_scheduler_coverage')?'两帧的调度状态覆盖不完整，暂不能可靠归因执行增量。':'现有证据尚不能解释差异。');
+    }
+    if(results?.length)parts.push('以下是已定位的局部差异，不能相加作为整帧差额。');
+    const summary=parts.map(line=>`<div class="analysis-result-evidence">${line}</div>`).join('');
+    return analysisResultList(results,"差异分析",[],true,summary);
   }
   const candidateSelections=new WeakMap();
   function candidateIndex(item){
@@ -1640,25 +1758,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
               <section class="frame-analysis-column baseline-candidate-analysis" aria-label="基线帧分析">${candidateAnalysis(activeBaseline)}</section>
             </div>`
           : matched&&!candidatePanel
-          ? (i.conclusion_mode==='difference' && (i.difference_results||[]).length
-            ? analysisResultList(i.difference_results,"差异分析",[],true)
-              +(i.difference_investigation?.status==='partial'?`<p class="muted">已解释两帧差异中的 ${(i.difference_investigation.explained_ns/1e6).toFixed(2)} ms；剩余 ${(i.difference_investigation.unexplained_ns/1e6).toFixed(2)} ms 尚未解释。</p>`:'')
-              +(i.baseline?.frame_status==='normal'?targetFrameAnalysis(i.baseline,"基线帧根因",[]):'')
-            : (!referenceOnly && i.difference_investigation?.status!=='baseline_jank_not_compared'
-              ? '<p class="muted">'+(i.difference_investigation?.status==='no_regression'
-                ? '目标帧时长不高于基线，未观察到帧时长劣化；以下分别展示两帧自身的分析结论。'
-                : i.difference_investigation?.status==='no_material_regression'
-                  ? '两帧时长增量很小，以下分别展示两帧自身的分析结论。'
-                  : i.difference_investigation?.status==='not_investigated'
-                    ? '两帧已配对，但目标或基线尚未完成深度取证，本次未完成双帧差异调查；以下分别展示两帧已保存的分析结论。'
-                    : (i.difference_investigation?.diagnostics||[]).some(d=>d.reason==='incomplete_scheduler_coverage')
-                      ? '两帧的调度状态覆盖不完整，暂不能可靠归因执行增量；以下分别展示两帧自身的分析结论。'
-                      : '已比较两帧原始事实，但现有证据尚不能解释差异，以下分别展示两帧自身的分析结论。')+'</p>'
-              : '')+pairedFrameAnalysis(i))
+          ? pairedFrameAnalysis(i)+(referenceOnly?'':frameDifferenceAnalysis(i))
           : targetFrameAnalysis(i.target,side==='baseline'?"基线帧根因":i.interval_label?"分析结论":"单帧分析",i.key_evidence)}
-          ${selectedBaseline&&activeBaseline&&i.conclusion_mode==='difference'&&i.difference_results?.length?
+          ${selectedBaseline&&activeBaseline&&(i.difference_investigation?.attribution||i.conclusion_mode==='difference'&&i.difference_results?.length)?
             `<details class="analysis-result-group"><summary>预分析差异${i.baseline?.vsync_id!=null?' · 基线 VSync '+esc(i.baseline.vsync_id):''}</summary>
-              ${analysisResultList(i.difference_results,"差异分析",[],true)}</details>`:''}
+              ${frameDifferenceAnalysis(i)}</details>`:''}
           ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}
           ${[['target',side==='baseline'?'基线帧':'目标帧'],['baseline','基线帧']].map(([side,label])=>{const frame=i[side],agent=frame?.agent_investigation;return (agent?`<p class="muted">${label} codrax agent：${esc(agent.status==='succeeded'?(agent.reason_code==='valid_model_root_cause_selection_unavailable'?'已完成调查，但未提交结构化根因':agent.reason_code?'已完成调查，结构化结果不可用':agent.result_status==='unknown'?'已完成调查，未确认目标帧根因':'已完成调查'):agent.status==='failed'?'调查失败':'状态未确认')}${agent.error?'；'+esc(agent.error):''}</p>${agent.answer_markdown?`<details class="analysis-result-group"><summary>${label} codrax agent 分析结果</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(agent.answer_markdown)}</pre></details>`:''}`:'')+(frame?.llm_candidates?.length?`<details class="analysis-result-group"><summary>${label}模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${frame.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:'');}).join('')}
           ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}
@@ -2043,12 +2147,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   function getFrameRootCauses(item){
     const problems=(item?.target?.problem_causes||[]).map(x=>x.label).filter(Boolean);
     if(item?.baseline_match?.matched){
+      if(item.difference_investigation?.attribution)return [getFrameFirstConclusion(item)];
       return [...new Set([...(item.difference_results||[]).slice(0,3).map(x=>x.root_cause).filter(Boolean),...problems])];
     }
     return [...new Set([...(item?.target?.analysis_results||[]).slice(0,3).map(x=>x.root_cause).filter(Boolean),...problems])];
   }
 
   function getFrameFirstConclusion(item){
+    const attr=item.baseline_match?.matched&&item.difference_investigation?.attribution;
+    if(attr&&!attr.matched_rank)return attr.primary?.label||'差异原因待确认';
     if(item.baseline_match?.matched&&item.conclusion_mode==='difference'&&item.difference_results?.length){
       return item.difference_results[0].root_cause||'原因待确认';
     }
@@ -2128,6 +2235,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
   function getFrameSearchText(item,firstCauseOnly=false){
     if(firstCauseOnly){
+      if(item?.baseline_match?.matched&&item.difference_investigation?.attribution&&!item.difference_investigation.attribution.matched_rank)
+        return getFrameFirstConclusion(item).toLowerCase();
       const target=item?.target||{};
       const first=item?.baseline_match?.matched&&item?.conclusion_mode==='difference'&&item?.difference_results?.length
         ? item.difference_results[0]

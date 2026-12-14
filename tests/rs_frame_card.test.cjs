@@ -9,6 +9,7 @@ const context={
   targetFrameAnalysis:target=>(target.analysis_results||[]).map(r=>r.root_cause).join(' '),
   ohFrameDiagnosis:()=>'',
   pairedFrameAnalysis:()=>'<p>双侧根因</p>',
+  frameDifferenceAnalysis:()=>'',
   PerfSageFrameTraceEvidence:{render:()=>''}
 };
 vm.createContext(context);

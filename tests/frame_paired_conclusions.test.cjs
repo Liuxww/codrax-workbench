@@ -43,6 +43,7 @@ assert.equal(JSON.stringify(item),before);
 const baselineJank=ctx.frameCard({...item,difference_investigation:{status:'baseline_jank_not_compared'}},0);
 for(const text of ['target cause','baseline cause'])assert(baselineJank.includes(text));
 assert(!baselineJank.includes('以下分别展示两帧自身的分析结论'));
+assert(!baselineJank.includes('差异分析'));
 const diagnosed=ctx.frameCard({...item,oh_frame_diagnosis:{stages:[{
   title:'<OH stage>',exclusive_states_ns:{running:1000000}}]}},0);
 for(const text of ['target cause','baseline cause'])assert(diagnosed.includes(text));
@@ -61,7 +62,49 @@ const difference=ctx.frameCard(differenceCard,0);
 assert(difference.includes('difference cause')&&difference.includes('基线帧根因'));
 assert(difference.includes('baseline cause')&&difference.includes('&lt;baseline evidence&gt;'));
 const oldDifference=ctx.frameCard({...differenceCard,baseline:{frame_status:'normal'}},0);
-assert(oldDifference.includes('difference cause')&&!oldDifference.includes('基线帧根因'));
+assert(oldDifference.includes('difference cause')&&oldDifference.includes('未提供该基线帧的分析结论'));
+const scope=(id,duration,running)=>({vsync_id:id,frame_duration_ms:duration,
+  frame_analysis:{start_ns:0,end_ns:Math.round(duration*1e6)},scheduler_accounting:'main_thread_time',
+  scheduler_states:[{name:'running',duration_ms:running}]});
+const timing=(start,end,finish)=>({start_ns:0,callback_start_ns:start,callback_end_ns:end,end_ns:finish});
+const longFrame={...differenceCard,
+  difference_investigation:{status:'explained',state_deltas_ns:{running:236747000}},
+  target:{...item.target,...scope(4206,256.14,243.856),frame_timing:timing(243984000,249162000,256140000)},
+  baseline:{...item.baseline,...scope(4308,7.859,6.893),frame_timing:timing(6106000,7859000,7859000)}};
+const comparison=ctx.frameCard(longFrame,0);
+for(const text of ['目标帧根因','基线帧根因','目标 256.140 ms','基线 7.859 ms',
+  '分析窗口 +248.281 ms','回调前 +237.878 ms','回调内 +3.425 ms','回调后 +6.978 ms',
+  '主线程 Running +236.963 ms','不能相加作为整帧差额'])assert(comparison.includes(text),text);
+assert(comparison.indexOf('baseline cause')<comparison.indexOf('差异分析'));
+assert(comparison.indexOf('分析窗口 +248.281 ms')<comparison.indexOf('difference cause'));
+assert(!comparison.includes('236.747'));
+const attribution={schema:'frame-delta-attribution/2',wall_delta_ns:248281000,target_ns:256140000,baseline_ns:7859000,
+  primary:{phase:'before_callback',kind:'unknown_cpu_execution',state:'running',delta_ns:228570000,
+    phase_delta_ns:237878000,target_ns:234250000,baseline_ns:5680000,unmarked_delta_ns:227705000},
+  phases:[{phase:'before_callback',delta_ns:237878000},{phase:'callback',delta_ns:3425000},{phase:'after_callback',delta_ns:6978000}],
+  main_state_deltas_ns:{running:236963000,sleep:-2000000,io:13318000}};
+const deltaCard=ctx.frameCard({...longFrame,difference_investigation:{status:'unexplained',attribution}},0);
+const deltaPanel=deltaCard.slice(deltaCard.indexOf('差异分析'));
+assert.match(deltaPanel,/analysis-result-list">\s*<article class="analysis-result-item">\s*<div class="analysis-result-index">1<\/div>\s*<div class="analysis-result-body"><div class="analysis-result-root">回调前主线程 Running 耗时增加<\/div>/);
+assert(!deltaPanel.includes('NaN'));
+for(const token of ['回调前主线程 Running +228.570 ms','无具体函数点位覆盖的 Running +227.705 ms','回调前 +237.878 ms',
+   '整窗主线程 Running +236.963 ms','Sleep -2.000 ms'])assert(deltaCard.includes(token),token);
+for(const token of ['局部差异与证据','局部机制','difference cause'])assert(!deltaCard.includes(token),token);
+const dominant=ctx.frameCard({...longFrame,difference_results:[{rank:1,root_cause:'布局高负载',
+  target_contribution_ns:201000000,baseline_contribution_ns:1000000,contribution_delta_ns:200000000}],
+  difference_investigation:{status:'partial',attribution:{...attribution,matched_rank:1,
+    primary:{...attribution.primary,kind:'state_increase',unmarked_delta_ns:0}}}},0);
+assert(dominant.includes('class="analysis-result-root">布局高负载</div>'));
+assert(dominant.includes('同阶段实测贡献从 1.000 ms 增至 201.000 ms'));
+assert(!dominant.includes('局部差异与证据')&&dominant.includes('只能解释部分变化'));
+const incomplete=ctx.frameCard({...item,difference_investigation:{status:'incomplete',attribution:{
+  ...attribution,primary:{kind:'scheduler_gap',phase:'before_callback',phase_delta_ns:237878000},
+  phases:[{...attribution.phases[0],state_deltas_ns:{running:37878000}},...attribution.phases.slice(1)],
+  target_unknown_ns:200000000,baseline_unknown_ns:0}}},0);
+assert(incomplete.includes('该阶段主线程已记录的变化　Running +37.878 ms'));
+assert(incomplete.includes('调度记录缺失')&&!incomplete.includes('无具体函数点位覆盖'));
+assert(!ctx.frameCard({...longFrame,baseline:{...longFrame.baseline,frame_timing:null}},0).includes('回调前'));
+assert(!ctx.frameCard({...longFrame,baseline_match:{reference_only:true}},0).includes('差异分析'));
 const observations=ctx.frameCard({...item,difference_results:[{root_cause:'observed duration delta',causal_claim:false}]},0);
 assert(observations.includes('frame-analysis-columns')&&observations.includes('baseline cause'));
 assert(!observations.includes('observed duration delta'));

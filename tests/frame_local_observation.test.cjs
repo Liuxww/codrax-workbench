@@ -15,5 +15,5 @@ target.frame_local_observation={domain:'frame_local_absolute',root_cause:'未知
   evidence:'函数覆盖 2.50%；未解释 39.00 ms',impact_duration_ns:null,causal_claim:false};
 assert.match(context.targetFrameAnalysis(target,'目标帧根因',[]),/未知CPU执行耗时\(函数覆盖不足\)/);
 assert(!context.targetFrameAnalysis(target,'目标帧根因',[]).includes('原因待确认'));
-assert(source.includes('analysisResultList(i.difference_results,"差异分析",[],true)'));
+assert(source.includes('analysisResultList(results,"差异分析",[],true,summary)'));
 console.log('Explicit native frame-local observation displayed separately; original roots and relative differences preserved: passed');

@@ -1241,6 +1241,10 @@ button,input,select{font:inherit}
 .frame-info-grid>details>summary>span{float:inline-end;color:var(--text-muted);font-weight:400}
 .frame-info-grid ul{margin:4px 0;padding-inline-start:18px}
 .frame-scheduler-table-wrap{overflow-x:auto}
+.frame-delta-details{white-space:normal}
+.frame-delta-details>summary{cursor:pointer;color:var(--primary);width:fit-content}
+.frame-delta-details .frame-scheduler-table-wrap{margin-top:6px}
+.frame-delta-details th{white-space:nowrap}
 .frame-scheduler-table{width:100%;border-collapse:collapse}
 .frame-scheduler-table th,.frame-scheduler-table td{padding:5px 8px;text-align:right;border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}
 .frame-scheduler-table th:first-child{text-align:left}
