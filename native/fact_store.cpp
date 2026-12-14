@@ -444,6 +444,7 @@ bool source_resource_event(std::string_view kind) noexcept {
 }
 void Builder::record_switch_constraints(const Event& e,std::int64_t prev,std::int64_t next) {
     if(prev<0||next<0)throw std::runtime_error("negative sched_switch TID");
+    if(startup_catalogue)return;
     const auto info=e.fields.find("next_info");
     auto& snapshots=std::get<Object>(store.metadata["next_info"].data);
     const auto old=snapshots.find(std::to_string(next));
@@ -464,7 +465,7 @@ void Builder::record_switch_constraints(const Event& e,std::int64_t prev,std::in
     }
     if(prev>0&&next==0)scheduler_idle.emplace(e.cpu,std::make_pair(e.stamp,e.line));
 }
-void Builder::consume(Event e){
+void Builder::consume(Event&& e){
     if(e.stamp<0)throw IntegerRangeError("event timestamp is outside the supported signed 64-bit range");
     if(e.line<=0)throw std::runtime_error("event source line must be positive");
     const auto normalize=[](std::string& value){if(!valid_utf8(value))value=replace_invalid_utf8(value);};
@@ -585,6 +586,10 @@ void Builder::event(Event& e){
             }
         }
         if(catalogue_only)return; // Reuse authoritative names without scheduler facts.
+        if(startup_catalogue&&known_state) {
+            record_switch_constraints(e,prev,nxt);
+            return;
+        }
         if(!pp.null())store.timelines["priorities"][prev].push_back({t,pp.integer(),0,l,0});
         if(!np.null())store.timelines["priorities"][nxt].push_back({t,np.integer(),0,l,0});
         if(flag!="R"&&flag!="R+"&&flag!="S"&&flag!="D") {
@@ -616,7 +621,7 @@ void Builder::event(Event& e){
                 store.names[target]=recorded;scheduler_named.insert(target);
             }
         }
-        if(catalogue_only)return;
+        if(catalogue_only||startup_catalogue)return;
         const auto before=active.find(target);const auto old=before==active.end()?Active{0,0,-1,0}:before->second;
         const bool wait=old.state==3||old.state==4;
         if(retains(t,t+1))store.wakes[target].push_back({t,tid,target,wait?old.start:-1,wait?old.line:-1,l,old.state,
@@ -651,7 +656,7 @@ void Builder::event(Event& e){
         if(e.body.rfind("S|",0)==0||e.body.rfind("F|",0)==0) {
             // Catalogue coverage counts even unmatched endpoints. Matching uses
             // the paired spans below, and investigation loads its own raw rows.
-            if(catalogue_only) {
+            if(catalogue_only||startup_catalogue) {
                 auto& count=store.metadata["catalogue_async_endpoint_count"];
                 count=count.integer()+1;
             } else store.metadata["async_marker_endpoints"].push(Object{

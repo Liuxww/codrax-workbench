@@ -212,12 +212,15 @@ public:
     // Invocation-local acquisition policy. Empty windows keep the full parser
     // contract; selected mode preserves carry-in scheduler state/marker stacks.
     bool catalogue_only=false,selected_windows=false;
+    // Validate all input payloads for startup coverage, without storing the
+    // scheduler timelines that frame/resource investigation requires.
+    bool startup_catalogue=false;
     bool scheduler_constraints_only=false;
     bool operation_preemption=false;
     std::vector<std::pair<std::int64_t,std::int64_t>> windows;
     bool retains(std::int64_t start,std::int64_t end)const noexcept;
     Builder();
-    void consume(Event);
+    void consume(Event&&);
     // Record a skipped/malformed source event without changing scheduler state.
     // Used by binary decoders that must preserve parser behavior while making
     // coverage loss explicit to downstream consumers.

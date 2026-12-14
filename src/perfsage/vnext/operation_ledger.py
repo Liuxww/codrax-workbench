@@ -2174,7 +2174,8 @@ def _reference_review_summary(rows):
 
 def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, coverage=None, saved_frames=(),
                     execution_flow=None, ranked_evidence=None, resources=None, mechanism_frames=(), reference_review=()):
-    from .operation_behavior_report import event_label, execution_stage_labels, frame_scope_label, render_behavior, stage_interval_label
+    from .operation_behavior_report import (event_label, execution_stage_labels, frame_scope_label,
+                                            render_behavior, stage_interval_label, system_startup_notes)
     from .operation_execution_flow import operation_trace_comparable
     from .summary_frame_review import ADMITTED_FRAME_BASES
 
@@ -2580,6 +2581,12 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             unit = '组操作对照' if any('occurrence' in item for item in execution_flow['executions']) else '对执行'
             note = f'未发现明显操作时长差异。已核对 {duration_checked} {unit}。'
             execution_details += f'<details><summary>操作时长核对</summary><p>{note}</p></details>'
+        startup_notes = list(system_startup_notes(execution_flow['executions']))
+        if startup_notes:
+            execution_details += ('<details><summary>系统启动画面阶段对照（仅供参考）</summary>'
+                                  '<p>时长为系统线程 doFrame 区间，不计入应用丢帧或严格帧对。</p><ul>'
+                                  + ''.join(f'<li>{escape(note)}</li>' for note in startup_notes)
+                                  + '</ul></details>')
         if application_checks or comparison_details:
             execution_details += ('<details><summary>应用与操作事件核对</summary><ul>'
                                   + ''.join(application_checks + comparison_details) + '</ul></details>')

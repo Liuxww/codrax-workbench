@@ -51,6 +51,9 @@
 int perfsage_sys_operation_scheduler_build(const unsigned char*,std::uint64_t,std::uint64_t,
     std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
     const char* const*,int,void**,const std::int64_t*,std::size_t)noexcept;
+int perfsage_sys_startup_catalogue_build(const unsigned char*,std::uint64_t,std::uint64_t,
+    std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
+    const char* const*,int,void**)noexcept;
 int perfsage_sys_indexed_facts_build(const unsigned char*,std::uint64_t,std::uint64_t,
     std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
     const char* const*,int,void**,int,const std::int64_t*,std::size_t,std::shared_ptr<void>&)noexcept;
@@ -812,7 +815,8 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
     const auto size=bounded_size(mapped,max_bytes);
     Builder builder;
     builder.operation_preemption=policy.at("_operation_preemption").integer()==1;
-    builder.catalogue_only=policy.at("_frame_catalogue_only").integer()!=0;
+    builder.startup_catalogue=policy.at("_summary_startup_catalogue").integer()!=0;
+    builder.catalogue_only=!builder.startup_catalogue&&policy.at("_frame_catalogue_only").integer()!=0;
     const auto& selected=policy.at("_frame_selected_windows");
     builder.selected_windows=!selected.null();
     if(builder.selected_windows)for(const auto& range:selected.items())
@@ -1097,9 +1101,9 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
         if(!ambiguous_process_tids.count(tid))processes.try_emplace(tid,parent);
     if(!event_count)throw NoUsableEvents("Trace contains no usable events");
     builder.finish(names,processes,ambiguous_process_tids);
-    if(header_only) {
+    if(header_only||builder.startup_catalogue) {
         builder.store.first=first_observed;builder.store.last=last_observed;
-        builder.store.decode_statistics=Object{{"status","measured"},{"mode",builder.catalogue_only?"frame_catalogue":"frame_windows"},
+        builder.store.decode_statistics=Object{{"status","measured"},{"mode",builder.selected_windows?"frame_windows":"frame_catalogue"},
             {"records_scanned",I(event_count)},{"payload_attempts",I(payload_count)},{"skipped_outside_windows",I(skipped_window)}};
     }
     if(builder.selected_windows) {
@@ -2091,6 +2095,7 @@ std::shared_ptr<void> build_system_store(const perfsage::MappedInput& mapped,con
     const Value& policy,std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
     const perfsage::unit::ControlView& control,bool metadata_only,perfsage::unit::WindowSourceIndex* index=nullptr) {
     const auto build=metadata_only?perfsage_sys_metadata_build:
+        policy.at("_summary_startup_catalogue").integer()?perfsage_sys_startup_catalogue_build:
         policy.at("_frame_catalogue_only").integer()?perfsage_sys_catalogue_build:perfsage_sys_facts_build;
     const char* const* names=nullptr;std::size_t name_count=0;const char* fields[6]{};
     std::vector<std::string> owned_names;
@@ -2604,7 +2609,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             Object identity_policy{{"max_bytes",I(max_bytes)},{"max_events",I(max_events)},
                 {"max_record_bytes",I(max_record)},{"workers",I(control.workers)}};
             for(const auto* field:{"present_fence_adapter","_frame_catalogue_only","_frame_fact_ranges",
-                                  "_frame_selected_windows","_operation_preemption"})
+                                  "_frame_selected_windows","_operation_preemption","_summary_startup_catalogue"})
                 if(!parser_policy.at(field).null())identity_policy[field]=parser_policy.at(field);
             summary_key=Value(Array{entry.descriptor,*asset.value,Value(std::move(identity_policy)),I(index)}).json();
             summary_query_lease=control.summary_facts->lock_query(summary_key,control);

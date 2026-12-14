@@ -1,4 +1,5 @@
 #include "unit_summary_scan.h"
+#include "unit_operations.h"
 #include "cpu_frequency_domains.h"
 #include "unit_supplementary_explanations.h"
 #include "unit_frame_experience.h"
@@ -1507,6 +1508,61 @@ static void attach_operation_render_wait(const facts::Store& store,I tid,Value& 
     wake["waker_state_slices"]=std::move(work["operation_state_slices"]);
 }
 
+static Value bind_before_frame(const facts::Store& store,I thread,I stamp,const ControlView& control) {
+    const auto& calls=store.function_rows(thread);
+    auto at=std::lower_bound(calls.begin(),calls.end(),stamp,
+        [](const auto& row,I time){return row.start<time;});
+    while(at!=calls.begin()) {
+        operation_analysis::check_cancelled(control);
+        const auto& call=*--at;
+        if(call.name=="bindApplication"&&!call.asynchronous)
+            return Object{{"state","cold_marker_observed"},{"reason","bind_application_before_frame"},
+                {"basis","trace_header_thread_bind_application"},{"marker_ns",call.start},
+                {"marker_source_line",call.line}};
+    }
+    return {};
+}
+
+std::vector<Array> startup_bind_evidence(const SourceSet& sources,const ScopePlan& plan,
+        const std::vector<ScopeRequest>& references,const ControlView& control) {
+    // Use the same observation start as the summary request, even when the
+    // selected frame's analysis interval starts before or after doFrame.
+    std::map<std::pair<std::size_t,I>,std::set<I>> selected;
+    const auto add=[&](std::size_t index,const Value& row) {
+        if(operation_analysis::observation_scope(row)->at("platform").text()!="aosp")return;
+        const I thread=row.at("thread_id").integer(),stamp=row.at("start_ns").integer();
+        if(thread>0&&stamp>0)selected[{index,thread}].insert(stamp);
+    };
+    for(const auto& scope:plan.scopes)
+        if(operation_analysis::observation_metric_kind(scope.observation)=="jank")
+            add(scope.source_index,scope.observation);
+    for(const auto& request:references)
+        if(request.identity.at("purpose").text()=="baseline_frame_reference"&&
+           request.identity.at("correspondence_use").text()!="reference_only")
+            add(request.source_index,request.identity);
+
+    std::vector<Array> evidence(sources.entries.size());
+    for(const auto& [owner,stamps]:selected) {
+        const auto [index,thread]=owner;
+        const auto lease=sources.acquire(index);
+        if(!lease.store)continue;
+        Value marker;
+        // Descending starts share a lookup until they cross the last bind.
+        for(auto it=stamps.rbegin();it!=stamps.rend();++it) {
+            operation_analysis::check_cancelled(control);
+            if(*it>lease.store->last||*it<lease.store->first)continue;
+            if(marker.null()||marker.at("marker_ns").integer()>=*it) {
+                marker=bind_before_frame(*lease.store,thread,*it,control);
+                if(marker.null())break;
+                marker["thread_id"]=thread;
+            }
+            marker["start_ns"]=*it;
+            evidence[index].push_back(marker);
+        }
+    }
+    return evidence;
+}
+
 Value scan_summary_frames(const Value& request,const ControlView& control) {
     using facts::Object;using facts::Array;
     const auto check=[&](){if(control.cancelled&&*control.cancelled)throw std::runtime_error("summary frame scan cancelled");};
@@ -1556,7 +1612,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const bool behavior=behavior_flag&&*behavior_flag;
     const auto& batch=request.at("operation_behavior_windows");
     const auto* behavior_windows=std::get_if<Array>(&batch.data);
-    bool batch_startup=false;
+    bool startup=!request.at("startup_frames").null();
     if(!batch.null()) {
         if(!behavior||!behavior_windows||behavior_windows->empty()||source.at("source_id").text().empty()||
                 resources||binder||evidence||compact||!request.at("startup_frames").null()||
@@ -1571,7 +1627,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
             if(id.empty()||!ids.insert(id).second||first<start||last>end||first>=last||
                     (!window.at("startup_frames").null()&&!std::get_if<Array>(&window.at("startup_frames").data)))
                 throw std::invalid_argument("invalid operation behavior window");
-            batch_startup|=!window.at("startup_frames").null();
+            startup|=!window.at("startup_frames").null();
         }
     }
     const auto match_tid=request.at("operation_match_thread").integer();
@@ -1581,10 +1637,12 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const auto* landmarks_flag=std::get_if<bool>(&request.at("operation_landmarks_only").data);
     const bool landmarks=behavior||(landmarks_flag&&*landmarks_flag);
     const auto* scoped_flag=std::get_if<bool>(&request.at("operation_scoped_facts").data);
-    // The catalogue contains the whole source's behavior facts. A startup
-    // query also reads earlier callbacks, which require the complete Store.
-    const bool scoped=!database&&(behavior_windows?!batch_startup:
-        scoped_flag&&*scoped_flag&&request.at("startup_frames").null()&&(behavior||match_tid>0));
+    // The whole-source catalogue retains marker stacks and thread lifetimes,
+    // including bindApplication and Harmony lifecycle events before a frame.
+    // A cropped frame Store would lose this prefix. Startup also needs full
+    // payload validation: trace loss can invalidate a hot-start conclusion.
+    const bool scoped=!database&&(behavior_windows||
+        (scoped_flag&&*scoped_flag&&(behavior||(match_tid>0&&!startup))));
     const auto* catalogue_first_flag=std::get_if<bool>(&request.at("operation_match_catalogue_first").data);
     const bool catalogue_first=scoped&&match_tid>0&&catalogue_first_flag&&*catalogue_first_flag;
     if(format!="text_ftrace"&&format!="openharmony_sys"&&
@@ -1601,6 +1659,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         throw std::invalid_argument("frame issue replay window exceeds 30 seconds");
     auto policy=request.at("configuration");
     if(scoped)policy["_summary_scoped_store"]=I(1);
+    if(scoped&&behavior&&startup)policy["_summary_startup_catalogue"]=I(1);
     if(scoped&&match_tid>0)policy["_summary_scoped_profile"]=I(1);
     if(catalogue_first)policy["_frame_catalogue_only"]=I(1);
     if(overview.empty()&&(!behavior_windows||scoped)&&match_tid<=0&&!resources&&!binder&&!evidence&&!exhaustive&&!frame_handoff&&replay.null()&&sample.null()&&!(landmarks&&database))policy["_frame_catalogue_only"]=I(1);
@@ -1953,10 +2012,11 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                     (frame_platform.empty()&&(platform=="harmony"||platform=="openharmony"));
                 Value finding=Object{{"state","unknown"},{"reason","startup_frame_outside_trace"}};
                 if(stamp>=store.first&&stamp<=store.last) {
-                    const auto& calls=store.function_rows(thread);
-                    auto at=std::lower_bound(calls.begin(),calls.end(),stamp,
-                        [](const auto& row,I time){return row.start<time;});
-                    if(frame_platform.empty())for(auto call=at;call!=calls.end()&&call->start==stamp;++call) {
+                    if(frame_platform.empty()) {
+                      const auto& calls=store.function_rows(thread);
+                      auto at=std::lower_bound(calls.begin(),calls.end(),stamp,
+                          [](const auto& row,I time){return row.start<time;});
+                      for(auto call=at;call!=calls.end()&&call->start==stamp;++call) {
                         const std::string_view name=call->name;
                         if(name.rfind("H:ReceiveVsync",0)==0||name.rfind("ReceiveVsync",0)==0||
                            name.rfind("H:OnVsyncEvent",0)==0||name.rfind("OnVsyncEvent",0)==0) {
@@ -1965,22 +2025,14 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                         if(name.rfind("Choreographer#doFrame",0)==0||name.rfind("Choreographer::doFrame",0)==0) {
                             harmony=false;break;
                         }
+                      }
                     }
                     if(harmony) {
                         finding=harmony_operation_startup_state(store,thread,start,stamp,control,true);
                     } else {
-                        finding=Object{{"state","unknown"},{"reason","bind_application_not_observed"},
+                        finding=bind_before_frame(store,thread,stamp,control);
+                        if(finding.null())finding=Object{{"state","unknown"},{"reason","bind_application_not_observed"},
                             {"basis","trace_header_thread_bind_application"}};
-                        while(at!=calls.begin()) {
-                            check();
-                            const auto& call=*--at;
-                            if(call.name!="bindApplication"||call.asynchronous)continue;
-                            finding["state"]="cold_marker_observed";
-                            finding["marker_ns"]=call.start;
-                            finding["marker_source_line"]=call.line;
-                            finding["reason"]="bind_application_before_frame";
-                            break;
-                        }
                     }
                 }
                 finding["observation_id"]=frame.at("observation_id");

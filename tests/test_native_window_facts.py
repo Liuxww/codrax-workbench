@@ -161,16 +161,23 @@ def test_experimental_window_rejects_other_asset_formats(tmp_path):
 def strict_store(path,windows,cancelled=0):
     lib=ctypes.CDLL(os.environ['PERFSAGE_NATIVE_LIBRARY'])
     pointer=ctypes.c_void_p;u64=ctypes.c_uint64;count=ctypes.c_size_t
-    lib.perfsage_sys_window_facts_build.argtypes=[pointer,u64,u64,u64,u64,pointer,pointer,count,pointer,ctypes.c_int,ctypes.POINTER(pointer),pointer,count]
+    args=[pointer,u64,u64,u64,u64,pointer,pointer,count,pointer,ctypes.c_int,ctypes.POINTER(pointer)]
+    lib.perfsage_sys_window_facts_build.argtypes=args+[pointer,count]
+    lib.perfsage_sys_catalogue_build.argtypes=args
     lib.perfsage_sys_facts_error.restype=ctypes.c_char_p
     lib.perfsage_facts_free.argtypes=[pointer]
     for name in ('perfsage_facts_project','perfsage_facts_decode_statistics'):
         getattr(lib,name).restype=ctypes.c_int
     lib.perfsage_facts_project.argtypes=[pointer,pointer,count,ctypes.POINTER(pointer),ctypes.POINTER(count)]
     lib.perfsage_facts_decode_statistics.argtypes=[pointer,ctypes.POINTER(pointer),ctypes.POINTER(count)]
-    raw=path.read_bytes();data=ctypes.create_string_buffer(raw);ranges=(ctypes.c_int64*(2*len(windows)))(*[v for row in windows for v in row])
+    raw=path.read_bytes();data=ctypes.create_string_buffer(raw)
     handle=pointer();cancel=ctypes.c_uint32(cancelled)
-    code=lib.perfsage_sys_window_facts_build(data,len(raw),len(raw),10000,1<<20,ctypes.byref(cancel),None,0,None,0,ctypes.byref(handle),ranges,len(windows))
+    request=(data,len(raw),len(raw),10000,1<<20,ctypes.byref(cancel),None,0,None,0,ctypes.byref(handle))
+    if windows is None:
+        code=lib.perfsage_sys_catalogue_build(*request)
+    else:
+        ranges=(ctypes.c_int64*(2*len(windows)))(*[v for row in windows for v in row])
+        code=lib.perfsage_sys_window_facts_build(*request,ranges,len(windows))
     if code:raise RuntimeError(lib.perfsage_sys_facts_error().decode('utf8'))
     try:
         output=pointer();size=count()
@@ -179,6 +186,19 @@ def strict_store(path,windows,cancelled=0):
         assert lib.perfsage_facts_decode_statistics(handle,ctypes.byref(output),ctypes.byref(size))==0
         return facts,json.loads(ctypes.string_at(output,size.value))
     finally:lib.perfsage_facts_free(handle)
+
+
+@pytest.mark.parametrize('wake',['sched_waking','sched_wakeup','sched_wakeup_new'])
+def test_sys_catalogue_overwrites_scheduler_fields_after_damage(tmp_path,wake):
+    rows=[(0,'sched_switch',1,dict(sw(0,123),prev_comm='',next_comm='process-A')),
+          (10,wake,1,dict(pid=123,success=1)),(20,wake,1,dict(pid=124,success=2)),
+          (30,'sched_switch',1,dict(sw(123,124),prev_comm='renamed',next_comm='process-B')),
+          (40,wake,1,dict(pid=125,success=1)),
+          (50,'sched_switch',1,dict(sw(124,125),prev_comm='',next_comm='process-C'))]
+    facts,_=strict_store(capture(tmp_path/'identity.sys',rows),None)
+    assert [facts['thread_names'][tid] for tid in ('123','124','125')]==['renamed','process-B','process-C']
+    assert facts['quality']==[dict(line=3,reason='invalid wakeup success')]
+    assert facts['trace_integrity']['status']=='loss_observed' and facts['states']=={}
 
 
 def test_strict_decoder_skips_outside_payload_and_separates_windows(tmp_path):

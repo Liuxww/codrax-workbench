@@ -173,7 +173,7 @@ bool system_application_name(std::string name) {
 }
 bool splashscreen_thread(const Store& store,I tid) {
     const auto* name=store.thread_name(tid);
-    return name&&(*name=="ll.splashscreen"||*name=="wmshell.splashscreen");
+    return name&&perfsage::aosp::splashscreen_comm(*name);
 }
 bool app_thread(const Store& store,I tid) {
     const auto* name=store.thread_name(tid);if(!name)return true;
@@ -655,7 +655,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     const bool fence=kind=="fence-gap"||kind=="fence-window";
     std::vector<FrameRef> found;
     const auto& source=sources.acquire(source_index);if(!source.store)return found;
-    static const std::regex do_frame(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\s+([0-9]+)\b)",std::regex::icase);
+    static const std::regex do_frame(perfsage::aosp::do_frame_pattern,std::regex::icase);
     static const std::regex aosp_frame_marker(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\b)",std::regex::icase);
     static const std::regex harmony_frame(R"(^\s*(?:H:)?OnVsyncEvent\b)",std::regex::icase);
     static const std::regex receive_now(R"(\bnow:([0-9]+))",std::regex::icase);
@@ -1089,7 +1089,7 @@ bool excluded_jank_thread(const Store& store,I tid) {
 std::optional<ContainingFrame> containing_frame(const std::vector<Function>& rows,const Function& marker) {
     std::optional<std::size_t> ancestor;
     auto parent=marker.parent;std::set<I> visited;
-    static const std::regex do_frame(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\s+([0-9]+)\b)",std::regex::icase);
+    static const std::regex do_frame(perfsage::aosp::do_frame_pattern,std::regex::icase);
     while(parent>=0&&std::uint64_t(parent)<rows.size()&&visited.insert(parent).second) {
         const auto index=std::size_t(parent);const auto& candidate=rows[index];
         if(candidate.closed&&!candidate.asynchronous&&!perfsage::non_stack_marker(candidate.name,candidate.asynchronous)&&

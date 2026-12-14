@@ -501,7 +501,9 @@ def test_summary_reads_instant_application_events_from_shared_store(tmp_path, ca
     ]
     with inputs.cached():
         batch = inputs.operation_behavior_batch('source', windows, lambda:None)
-        assert capfd.readouterr().err.count('[native_summary_shared_store_build]') == 1
+        log = capfd.readouterr().err
+        assert log.count('[native_summary_behavior_catalogue]') == 1
+        assert '[native_summary_shared_store_build]' not in log
         for window in windows:
             query = dict(request, **{key: value for key,value in window.items() if key != 'id'})
             assert batch[window['id']] == inputs.execute(query, cancelled=lambda:False)
@@ -544,6 +546,75 @@ def test_summary_behavior_catalogue_preserves_native_sys_sources(tmp_path,capfd)
         assert scoped==inputs.execute(request,cancelled=lambda:False)==batch['sys']
     assert [row['kind'] for row in scoped['events']]==['resume','focus_gain']
     assert capfd.readouterr().err.count('[native_summary_behavior_catalogue]')==1
+
+
+@pytest.mark.parametrize('platform', ['guest', 'aosp', 'harmony'])
+def test_startup_prefix_batch_uses_whole_sys_catalogue_and_matches_full_store(tmp_path, capfd, platform):
+    from perfsage.vnext.summary_sources import SummarySourceInputs
+    from test_sys_native_facts import capture, sw
+
+    marker = 'H:JsUIAbility::OnStart()' if platform == 'harmony' else 'bindApplication'
+    path = capture(tmp_path/'prefix.sys', [
+        (1, 'sched_switch', 100, sw(0, 100)),
+        (2, 'print', 100, dict(buf=f'B|100|{marker}')),
+        (3, 'print', 100, dict(buf='E')),
+        (9, 'sched_switch', 100, sw(100, 0)),
+    ], names={100:'com.example.app'}, processes={100:100})
+    source = dict(source_id='trace', side='target', path=str(path), format='openharmony_sys',
+                  status='observed', platform=platform)
+    inputs = SummarySourceInputs(tmp_path, dict(sources=[source], config={}))
+    window = dict(start_ns=1_000_000_004, end_ns=1_000_000_009, startup_frames=[
+        dict(observation_id='frame', thread_id=100, start_ns=1_000_000_007, platform=platform)])
+    request = dict(schema='native-summary-frame-scan-request/1', source=source, configuration={},
+                   thread_id=0, operation_behavior_only=True, **window)
+    with inputs.cached():
+        batch = inputs.operation_behavior_batch('trace', [dict(window, id='prefix')], lambda:None)
+        scoped = inputs.execute(dict(request, operation_scoped_facts=True), cancelled=lambda:False)
+        log = capfd.readouterr().err
+        assert log.count('[native_summary_behavior_catalogue]') == 1
+        assert '[native_summary_shared_store_build]' not in log
+        full = inputs.execute(request, cancelled=lambda:False)
+        assert '[native_summary_shared_store_build]' in capfd.readouterr().err
+        assert batch['prefix'] == scoped == full
+        finding, = scoped['startup_frame_evidence']
+        if platform == 'harmony':
+            assert finding['activation_ns'] == 1_000_000_002
+        else:
+            assert finding['marker_ns'] == 1_000_000_002
+
+
+@pytest.mark.parametrize('loss', [
+    'sched_switch: prev_comm=init prev_pid=9 prev_prio=120 prev_state=bad ==> next_comm=app next_pid=100 next_prio=120',
+    'cpu_frequency: state=invalid cpu_id=0',
+])
+def test_startup_catalogue_checks_payload_loss_even_after_an_ordinary_catalogue(tmp_path, capfd, loss):
+    from perfsage.vnext.summary_sources import SummarySourceInputs
+
+    path = tmp_path/'damaged.ftrace'
+    path.write_text(
+        'init-9 (9) [000] .... 0.010000: sched_process_fork: comm=init pid=9 child_comm=app child_pid=100\n'
+        f'init-9 (9) [000] .... 0.050000: {loss}\n'
+        'app-100 (100) [000] .... 0.300000: print: B|100|H:JsUIAbility::OnForeground\n'
+        'app-100 (100) [000] .... 0.301000: print: E\n'
+        'app-100 (100) [000] .... 0.600000: print: B|100|H:OnVsyncEvent now:600000000 vsyncId:45\n'
+        'app-100 (100) [000] .... 0.601000: print: E\n', encoding='utf-8')
+    source = dict(source_id='trace', side='target', path=str(path), format='text_ftrace',
+                  status='observed', platform='harmony')
+    inputs = SummarySourceInputs(tmp_path, dict(sources=[source], config={}))
+    window = dict(id='a', start_ns=200_000_000, end_ns=700_000_000)
+    frames = [dict(observation_id='f', thread_id=100, start_ns=600_000_000, platform='harmony')]
+    request = dict(schema='native-summary-frame-scan-request/1', source=source, configuration={},
+                   start_ns=window['start_ns'], end_ns=window['end_ns'], thread_id=0,
+                   operation_behavior_only=True, startup_frames=frames)
+    with inputs.cached():
+        inputs.operation_behavior_batch('trace', [window], lambda:None)
+        startup = inputs.operation_behavior_batch('trace', [dict(window, startup_frames=frames)], lambda:None)['a']
+        log = capfd.readouterr().err
+        assert log.count('[native_summary_behavior_catalogue]') == 2
+        assert '[native_summary_shared_store_build]' not in log
+        assert startup == inputs.execute(request, cancelled=lambda:False)
+    assert startup['trace_integrity']['status'] == 'loss_observed'
+    assert startup['startup_frame_evidence'][0]['state'] == 'unknown'
 
 
 @pytest.mark.parametrize(('platform','focus','resume'), [

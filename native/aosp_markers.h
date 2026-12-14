@@ -3,6 +3,10 @@
 #include <string_view>
 
 namespace perfsage::aosp {
+inline constexpr char do_frame_pattern[]=R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\s+([0-9]+)\b)";
+inline bool splashscreen_comm(std::string_view name) {
+    return name=="ll.splashscreen"||name=="wmshell.splashscreen";
+}
 enum class Phase { unknown, traversal, measure, layout, draw, record,
                    compose_recompose, compose_animation, rv_bind, rv_create, inflate };
 inline std::string_view name(std::string_view raw) {

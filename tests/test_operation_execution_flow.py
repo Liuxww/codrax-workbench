@@ -50,6 +50,16 @@ def make_plan():
                            targets=target_ids, candidates=candidates, reviews={})
 
 
+def test_missing_adapter_reports_why_scopes_are_unavailable():
+    plan=make_plan()
+    plan.operation_scopes=[]
+    flow=review_execution_flow(plan,catalog_status=dict(status='not_installed',operation_files=3))
+    assert flow['scope_catalog_status']=='not_installed' and not flow['windows']
+    assert flow['executions'][0]['coverage_gaps']['target']['shared-target']=='operation_window_unavailable'
+    absent=review_execution_flow(plan,catalog_status=dict(status='not_installed',operation_files=0))
+    assert 'scope_catalog_status' not in absent
+
+
 @pytest.mark.parametrize('confirmed', [False, True])
 def test_startup_main_threads_fill_comparable_stages(confirmed):
     plan = make_plan()

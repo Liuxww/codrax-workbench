@@ -368,6 +368,28 @@ def _application_comparisons(executions):
     return scopes.values()
 
 
+def system_startup_notes(executions):
+    """Project native references separately from app stages and paired counts."""
+    labels = {'first_layout': '首次布局', 'visibility_change': '窗口可见性变化'}
+    for execution in executions:
+        for part in (execution, *execution.get('fragment_comparisons', ())):
+            if (execution.get('reason') == 'application_mismatch' or
+                    part.get('reason') in ('application_mismatch', 'actual_application_difference')):
+                continue
+            for ref in (part.get('behavior') or {}).get('system_startup_references', ()):
+                identity = str(part['execution_id'])
+                if part.get('occurrence') is not None:
+                    identity += f" 的第 {part['occurrence']} 次同名操作"
+                frames = []
+                for side, label in _SIDES:
+                    frame = ref[side]
+                    duration = (frame['end_ns'] - frame['start_ns']) / 1e6
+                    frames.append(f"{label}帧 {frame['frame_id']}（{frame['source_id']}，线程 {frame['thread_id']}）"
+                                  f" {duration:.2f} ms")
+                yield (f"执行 {identity}，{ref['application']} 的系统启动画面"
+                       f"{labels[ref['phase']]}，" + '，'.join(frames) + '。')
+
+
 def render_behavior(executions, *, application_checks=None, comparison_details=None):
     executions = list(executions)
     notes = application_mismatch_notes(executions)

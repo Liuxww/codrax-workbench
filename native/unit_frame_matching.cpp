@@ -2876,6 +2876,52 @@ void annotate_events(A& frames,const V& source_events,const facts::Store& store,
 }
 }
 
+// Summary-only. Observe the same operation window while walking behavior markers.
+// Keep these system callbacks out of the application frame directory and alignment.
+struct StartupWindow {
+    const facts::Function* frame=nullptr;
+    const facts::Function* surface=nullptr;
+    std::string package;
+    I frame_id=0;
+    O phases;
+    bool ambiguous=false;
+
+    void observe(const facts::Function& call,I end) {
+        if(!call.closed||call.asynchronous||call.start>=call.end||call.end>end)return;
+        const auto name=aosp::name(call.name);
+        if(name.find("doFrame")!=std::string_view::npos) {
+            static const std::regex marker(aosp::do_frame_pattern,std::regex::icase);
+            std::match_results<std::string_view::const_iterator> match;
+            if(std::regex_search(name.begin(),name.end(),match,marker)) {
+                const auto* first=name.data()+match.position(1);
+                const auto parsed=std::from_chars(first,first+match.length(1),frame_id);
+                frame=parsed.ec==std::errc{}?&call:nullptr;
+                return;
+            }
+        }
+        if(!frame||frame->tid!=call.tid||call.start>=frame->end||call.end>frame->end)return;
+        constexpr std::string_view prefix="DrawFrames setSurfaceName Splash Screen ";
+        if(aosp::prefix(name,prefix)) {
+            const auto app=name.substr(prefix.size());
+            if(!surface){package=app;surface=&call;}
+            else if(package!=app||surface->tid!=call.tid)ambiguous=true;
+            return;
+        }
+        if(!aosp::prefix(name,"VRI["))return;
+        const auto split=name.find("]-relayoutWindow#");
+        if(split==std::string_view::npos||split<=4)return;
+        const bool first=name.find("first=true",split)!=std::string_view::npos;
+        if(!first&&(name.find("first=false",split)==std::string_view::npos||
+                    name.find("vis=true",split)==std::string_view::npos))return;
+        const auto phase=first?"first_layout":"visibility_change";
+        if(phases.count(phase)){ambiguous=true;return;}
+        phases.emplace(phase,O{{"thread_id",call.tid},{"frame_id",frame_id},{"start_ns",frame->start},
+            {"end_ns",frame->end},{"line",frame->line},{"update_line",call.line},
+            {"timestamp_ns",call.start},{"window",std::string(name.substr(4,split-4))},
+            {"trace_point",std::string(name)}});
+    }
+};
+
 V operation_behavior(const facts::Store& store,const std::string& platform,I start,I end,
                      const ControlView& control) {
     const bool guest=platform=="guest";
@@ -3002,13 +3048,17 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
                     parsed.touch==Touch::up?"U":"C",{},false,parsed.pointer);
         }
     };
+    StartupWindow startup;
     for(const auto& [tid,calls]:store.function_threads()) {
         check_cancelled(control);
         const auto* pid=store.process_id(tid);
         const auto owner=owners.find(pid?*pid:tid);
+        const auto* comm=store.thread_name(tid);
+        const bool splash=(guest||platform=="aosp"||platform=="android")&&comm&&aosp::splashscreen_comm(*comm);
         std::size_t visited=0;
         for(auto it=first_in(calls);it!=calls.end()&&it->start<end;++it) {
             if((visited++&4095u)==0)check_cancelled(control);
+            if(splash)startup.observe(*it,end);
             classify(&*it,owner);
         }
     }
@@ -3144,9 +3194,14 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
         coverage.emplace_back(O{{"layer",layer},{"category",category},{"start_ns",start},{"end_ns",end},
             {"status",truncated?"trace_loss":seen_categories.count({layer,category})?"partial":"unknown"},
             {"basis","event_observations"}});
-    return O{{"events",std::move(events)},{"applications",std::move(applications)},{"coverage",std::move(coverage)},
+    O result{{"events",std::move(events)},{"applications",std::move(applications)},{"coverage",std::move(coverage)},
         {"unattributed",std::move(unattributed)},{"start_ns",start},{"end_ns",end},{"platform",platform},
         {"host_guest_association",guest?"unverified":"not_applicable"},{"trace_integrity",integrity}};
+    if(startup.surface&&!startup.package.empty()&&!startup.phases.empty()&&!startup.ambiguous&&!truncated) {
+        result["system_startup"]=O{{"application",startup.package},{"surface",ref(*startup.surface)},
+            {"phases",std::move(startup.phases)}};
+    }
+    return result;
 }
 
 V operation_landmarks(const facts::Store& store,const std::string& app,I start,I end) {
@@ -3584,6 +3639,29 @@ V compare_operation_behavior(A captures,const std::string& application,const Con
         comparison["application_difference"]=different_apps;
         comparison["application_scope"]=std::move(scope);
         context=std::move(comparison);
+    }
+    // The execution pair is bound by the operation caller. The package comes
+    // from the worker's submitted surface, never from a host launch request.
+    const auto& left=captures[0].at("system_startup");
+    const auto& right=captures[1].at("system_startup");
+    if(!left.null()&&!right.null()&&str(captures[0],"platform")==str(captures[1],"platform")&&
+       str(left,"application")==str(right,"application")&&
+       (application.empty()||same_behavior_application(str(left,"application"),application))&&
+       !truthy(get(context,"application_difference"))) {
+        A references;
+        for(const auto* phase:{"first_layout","visibility_change"}) {
+            const auto& t=left.at("phases").at(phase);
+            const auto& b=right.at("phases").at(phase);
+            if(t.null()||b.null()||str(t,"trace_point")!=str(b,"trace_point"))continue;
+            if(int_at(t,"thread_id")!=int_at(left.at("surface"),"thread_id")||
+               int_at(b,"thread_id")!=int_at(right.at("surface"),"thread_id"))continue;
+            V item=O{{"phase",phase},{"application",str(left,"application")},{"status","reference_only"},
+                {"platform",str(captures[0],"platform")},{"target",t},{"baseline",b}};
+            item["target"]["source_id"]=copy(get(captures[0],"source_id"));
+            item["baseline"]["source_id"]=copy(get(captures[1],"source_id"));
+            references.push_back(std::move(item));
+        }
+        if(!references.empty())context["system_startup_references"]=std::move(references);
     }
     context["schema"]="native-operation-behavior-comparison/1";
     context["captures"]=std::move(captures);

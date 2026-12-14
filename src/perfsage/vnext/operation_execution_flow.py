@@ -609,6 +609,8 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         if not (high_level_behavior or multiple):
             windows.update(item.get('windows', {}))
     result = dict(executions=decisions, windows=windows, catalog_coverage=catalog_complete)
+    if not windows and catalog_status and catalog_status.get('operation_files'):
+        result['scope_catalog_status'] = catalog_status['status']
     if all(catalog_complete.values()):
         result['case_operation_coverage'] = {
             side: dict(execution_ids=sorted(case_execution_ids[side]),

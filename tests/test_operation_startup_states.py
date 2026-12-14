@@ -111,6 +111,50 @@ def test_bind_before_200ms_window_is_saved_with_exact_main_thread(tmp_path,platf
     assert row['bind_application_ns']<1_000_000_000+shift-200_000_000
 
 
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('binary', [False, True])
+@pytest.mark.parametrize('normal', [False, True])
+def test_catalogue_saves_only_observed_binds_for_selected_frames(tmp_path, platform, binary, normal):
+    _,target=run_startup(tmp_path,platform=platform,binary=binary)
+    _,baseline=run_startup(tmp_path,platform=platform,binary=binary,side='baseline',
+                           normal=normal,bind_time=.12)
+    manifest=dict(target,sources=target['sources']+baseline['sources'],
+                  local_scopes=target['local_scopes']+baseline['local_scopes'])
+    request=_request(manifest,'startup-pair','startup-pair',native_unit.implementation_identity())
+    request.update(input_assets=manifest['sources'],frame_fact_window_ms=200,
+                   final_frame_results=True,frame_cards_only=True,output_profile='report')
+    analysis=native_unit.execute(request)['analysis']
+    if platform=='harmony':
+        assert all('startup_bind_evidence' not in source for source in analysis['sources'])
+        return
+    if normal:
+        assert any(row['side']=='baseline' and row['count']==0 for row in analysis['findings'])
+    for source,raw in zip(analysis['sources'],manifest['sources']):
+        saved,=source['startup_bind_evidence']
+        stamp=next(row['start_ns'] for row in analysis['findings'] if row['source_id']==source['source_id'])
+        assert saved['start_ns']==stamp
+        receipt=native_unit.execute(dict(schema='native-summary-frame-scan-request/1',source=raw,
+            configuration=manifest['config'],start_ns=stamp,end_ns=stamp+1,thread_id=0,
+            operation_behavior_only=True,startup_frames=[dict(observation_id='f',
+                thread_id=100,start_ns=stamp,platform='aosp')]))
+        assert receipt['startup_frame_evidence']==[dict(saved,observation_id='f')]
+        assert saved['state']=='cold_marker_observed'
+        assert saved['marker_ns']==(1_000_000_000 if binary else 0)+(100_000_000 if raw['side']=='target' else 120_000_000)
+
+
+@pytest.mark.parametrize('bind,stamp',[('worker',.1),('other',.1),('none',.1),('main',1.2)])
+def test_catalogue_never_infers_a_binding_from_another_thread_or_after_the_frame(tmp_path, bind, stamp):
+    _,target=run_startup(tmp_path,bind=bind,bind_time=stamp)
+    _,baseline=run_startup(tmp_path,side='baseline',normal=True)
+    manifest=dict(target,sources=target['sources']+baseline['sources'],
+                  local_scopes=target['local_scopes']+baseline['local_scopes'])
+    request=_request(manifest,'startup-pair','startup-pair',native_unit.implementation_identity())
+    request.update(input_assets=manifest['sources'],frame_fact_window_ms=200)
+    sources=native_unit.execute(request)['analysis']['sources']
+    assert 'startup_bind_evidence' not in sources[0]
+    assert sources[1]['startup_bind_evidence'][0]['state']=='cold_marker_observed'
+
+
 @pytest.mark.parametrize('bind_time,state',[(.05,'cold'),(1.2,'hot')])
 def test_bind_uses_half_open_operation_bounds(tmp_path,bind_time,state):
     result,_=run_startup(tmp_path,bind_time=bind_time)

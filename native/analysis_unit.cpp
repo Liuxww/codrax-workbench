@@ -621,6 +621,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     ScopePlan plan;
     Value frame_context=Value::object();
     Value startup_states=Value::array();
+    std::vector<Array> startup_binds;
     Value threshold_projection=Object{{"counts",Array{}},{"interval_operations",Array{}}};
     std::optional<operation_analysis::FrameMatchPlan> catalogue_matches;
     std::optional<operation_analysis::OperationBindings> single_version_bindings;
@@ -680,6 +681,8 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
             auto discovery_comparisons=operation_analysis::plan_comparisons(sources,plan,discovery_evidence,
                 range_input,config,discovery_budget,control,&catalogue_matches);
             catalogue_requests=std::move(discovery_comparisons.evidence_requests);
+            if(threshold_mode!="external")
+                startup_binds=startup_bind_evidence(sources,plan,catalogue_requests,control);
         }
         std::map<std::size_t,std::vector<std::pair<I,I>>> windows;
         const I margin=window_request.integer()*1000000;
@@ -1196,6 +1199,8 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
             projecting("source_summary");
             auto descriptor=sources.entries.at(index).descriptor;
             projection_source=descriptor.at("source_id").text();
+            if(!startup_binds.empty()&&!startup_binds[index].empty())
+                descriptor["startup_bind_evidence"]=std::move(startup_binds[index]);
             if(trace_mode&&config.at("jank_detection").at("mode").text()!="external"){
                 Value detection=Object{{"mode",config.at("jank_detection").at("mode")},{"detected_frames",I(0)}};
                 const auto& diagnostic=plan.diagnostics.at("jank_detection");

@@ -615,7 +615,8 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
     std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
     const std::uint32_t* cancelled,const char* const* present_names,std::size_t present_count,
     const char* const* present_fields,int present_continuous,void** output,int metadata_only,
-    const std::int64_t* ranges=nullptr,std::size_t range_count=0,std::shared_ptr<void>* shared_index=nullptr)noexcept{
+    const std::int64_t* ranges=nullptr,std::size_t range_count=0,std::shared_ptr<void>* shared_index=nullptr,
+    bool startup_catalogue=false)noexcept{
     if(output)*output=nullptr;sys_facts_error.clear();
     try{
         if(!output||!data)throw std::runtime_error("invalid HiTrace fact build input");
@@ -693,6 +694,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         if(present_fields)for(std::size_t i=0;i<6;++i)builder.present_fields[i]=present_fields[i]?present_fields[i]:"";
         builder.present_continuous=present_continuous!=0;
         builder.catalogue_only=metadata_only==2;builder.selected_windows=metadata_only>=3;
+        builder.startup_catalogue=startup_catalogue;
         builder.operation_preemption=metadata_only==4;
         builder.scheduler_constraints_only=metadata_only==1;
         for(std::size_t i=0;i<range_count;++i)builder.windows.emplace_back(ranges[2*i],ranges[2*i+1]);
@@ -704,6 +706,9 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         std::uint64_t line=0;
         const bool wide=reader.pages.size()>(std::uint64_t{1}<<32)/raw_page_size;
         const auto record_count=wide?wide_records.size():records.size();
+        // Each fixed SYS format overwrites the same fields on every valid
+        // row. Reuse their map nodes locally, never in the shared index.
+        std::unordered_map<std::uint32_t,perfsage::facts::Event> header_events;
         while(indexed?line<record_count:reader.next(cursor)){
             if(indexed) {
                 const auto location=wide?wide_records[line]:records[line];
@@ -774,7 +779,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 // Validate the same record/identity/line-budget contract without
                 // formatting unused values or allocating body/field maps.
                 std::int64_t tid=0;std::uint64_t body_size=0,body_fields=0;
-                perfsage::facts::Fields retained;
+                auto& event=header_events[id];
                 try {
                     for(const auto& planned:decode_plan.header_fields) {
                         const auto& field=*planned.field;
@@ -785,7 +790,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                             if(planned.retain&&planned.body) {
                                 auto value=reader.field(record,length,field);
                                 size_=value.size();
-                                retained.emplace(key,std::move(value));
+                                event.fields[key]=std::move(value);
                             } else if(field.ninfo!=NinfoLayout::none)size_=reader.field(record,length,field).size();
                             else size_=reader.field_size(record,length,field);
                             if(planned.body){body_size+=key.size()+1+size_;++body_fields;}
@@ -798,8 +803,13 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 if(body_fields)body_size+=body_fields-1;
                 if(body_size>max_line)throw FactsBudgetExceeded("decoded event exceeds record budget");
                 const auto name=names.find(tid);
-                builder.consume({std::int64_t(timestamp),tid,std::int64_t(cpu),std::int64_t(line),
-                    event_name,tid==0?"<idle>":name==names.end()?"<...>":name->second,"",std::move(retained)});
+                event.stamp=std::int64_t(timestamp);
+                event.tid=tid;
+                event.cpu=std::int64_t(cpu);
+                event.line=std::int64_t(line);
+                event.kind=event_name;
+                event.name=tid==0?"<idle>":name==names.end()?"<...>":name->second;
+                builder.consume(std::move(event));
                 if(first_observed<0)first_observed=std::int64_t(timestamp);
                 last_observed=std::int64_t(timestamp);continue;
             }
@@ -888,7 +898,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         if(header_offset)builder.store.metadata["sys_annotation_prefix_bytes"]=std::int64_t(header_offset);
         builder.store.decode_statistics=perfsage::facts::Object{
             {"schema",perfsage::facts::event_registry_version},{"status","measured"},
-            {"mode",metadata_only==1?"official_export_supplement":metadata_only==2?"frame_catalogue":builder.selected_windows?"frame_windows":"complete_analysis"},
+            {"mode",metadata_only==1?"official_export_supplement":(metadata_only==2||startup_catalogue)?"frame_catalogue":builder.selected_windows?"frame_windows":"complete_analysis"},
             {"records_scanned",std::int64_t(line)},
             {"payload_attempts",std::int64_t(payload_attempts)},
             {"header_only_attempts",std::int64_t(header_attempts)},
@@ -938,6 +948,13 @@ SYS_API int perfsage_sys_catalogue_build(const unsigned char* data,std::uint64_t
     const std::uint32_t* cancelled,const char* const* names,std::size_t count,
     const char* const* fields,int continuous,void** output)noexcept {
     return sys_facts_build(data,size,max_bytes,max_events,max_line,cancelled,names,count,fields,continuous,output,2);
+}
+int perfsage_sys_startup_catalogue_build(const unsigned char* data,std::uint64_t size,
+    std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
+    const std::uint32_t* cancelled,const char* const* names,std::size_t count,
+    const char* const* fields,int continuous,void** output)noexcept {
+    return sys_facts_build(data,size,max_bytes,max_events,max_line,cancelled,names,count,fields,continuous,
+        output,0,nullptr,0,nullptr,true);
 }
 SYS_API int perfsage_sys_window_facts_build(const unsigned char* data,std::uint64_t size,
     std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
