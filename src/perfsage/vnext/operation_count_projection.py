@@ -59,12 +59,14 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
 
 def _attach_threshold_counts(rows, counts):
     groups={}
+    near_frames={}
     definitions={}
     encoded=[]
     for identity, receipt in enumerate(counts):
         side=receipt['side']
         key=operation_key({'scope':receipt})
         detector=receipt.get('detector','radar_count')
+        near_frames.setdefault(key,[]).extend(dict(frame,side=side) for frame in receipt.get('near_normal_frames',()))
         threshold=receipt['threshold']
         definitions.setdefault(key,{})[detector,threshold]=None
         group=groups.setdefault((key,detector,threshold),len(groups))*3
@@ -79,6 +81,8 @@ def _attach_threshold_counts(rows, counts):
         return
     for row in rows:
         key=(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])
+        if near_frames.get(key):
+            row['near_normal_frames']=near_frames[key]
         bands=[]
         for detector,threshold in definitions.get(key,()):
             start=groups[key,detector,threshold]*9

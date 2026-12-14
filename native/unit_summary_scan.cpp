@@ -1992,7 +1992,8 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         return out;
     }
     if(resources)
-        return operation_resources::measure(*source_view.store,Object{{"application",application}},source,resource_windows,control);
+        return operation_resources::measure(*source_view.store,Object{{"application",application},
+            {"explanation_policy",policy.at("explanation_policy")}},source,resource_windows,control);
     const auto read_landmarks=[&](I start,I end,const Value& startup_frames) {
         const auto& store=*source_view.store;
         auto platform=source.at("analysis_platform").text();

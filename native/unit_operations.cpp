@@ -36,6 +36,7 @@ V operation_threshold_counts(const SourceSet& sources,const ScopePlan& plan,
     }
     using Group=std::tuple<std::string,std::string,std::string,std::string,std::string,std::string,I>;
     std::map<Group,std::array<I,3>> groups;
+    std::map<Group,A> near_normal;
     const auto add=[&](const OperationRecord& operation,const FrameDirectoryRow& frame,
             const char* detector,I value,I threshold) {
         auto application=first_string(operation.scope,{"application","app","app_name","application_name"});
@@ -49,11 +50,15 @@ V operation_threshold_counts(const SourceSet& sources,const ScopePlan& plan,
         if(action.empty())return;
         const auto& descriptor=sources.entries[frame.source_index].descriptor;
         const auto platform=descriptor.at("auto_frame_groups").integer()?(frame.frame_platform==2?"harmony":"guest"):"";
-        auto& counts=groups[{application,test_case,action,operation.side,platform,detector,threshold}];
+        const Group key{application,test_case,action,operation.side,platform,detector,threshold};
+        auto& counts=groups[key];
         const I margin=std::string_view(detector)=="radar_count"?1:threshold/10;
         ++counts[0];
         const I distance=value>=threshold?value-threshold:threshold-value;
         if(distance<=margin)++counts[frame.detection_state?1:2];
+        if(distance<=margin&&!frame.detection_state)
+            near_normal[key].emplace_back(O{{"source_id",descriptor.at("source_id")},{"thread_id",frame.tid},
+                {"start_ns",frame.start_ns},{"end_ns",frame.end_ns},{"frame_id",frame.frame_identity}});
     };
     if(single_version_bindings) {
         // A detected jank needs an operation even without a threshold sample.
@@ -106,7 +111,8 @@ V operation_threshold_counts(const SourceSet& sources,const ScopePlan& plan,
         const auto& [application,test_case,action,side,platform,detector,threshold]=key;
         result.emplace_back(O{{"application",application},{"test_case_name",test_case},
             {"operation_name",action},{"side",side},{"report_platform",platform},{"threshold",threshold},{"detector",detector},
-            {"sample_count",counts[0]},{"near_jank_count",counts[1]},{"near_normal_count",counts[2]}});
+            {"sample_count",counts[0]},{"near_jank_count",counts[1]},{"near_normal_count",counts[2]},
+            {"near_normal_frames",std::move(near_normal[key])}});
     }
     return O{{"counts",std::move(result)},{"interval_operations",std::move(interval_operations)}};
 }

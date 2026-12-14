@@ -151,11 +151,14 @@ def _measure_windows(inputs, application, by_source, check):
     return measured, coverage
 
 
-def collect(inputs, plan, flow, check, *, include_frame_evidence=True, stage_scan=None):
+def collect(inputs, plan, flow, check, *, include_frame_evidence=True, stage_scan=None, application=None):
     """Batch half-open windows per source, with one bounded native load per source."""
     stages = flow.get('stages') or ()
     if not stages:
         return None
+    sources = inputs.sources if plan is None else plan.sources
+    if plan is not None:
+        application = plan.operation['app_name']
     frames_by_source = defaultdict(list)
     for identity, row in (plan.rows.items() if include_frame_evidence else ()):
         if row.get('metric_kind') != 'jank':
@@ -195,21 +198,48 @@ def collect(inputs, plan, flow, check, *, include_frame_evidence=True, stage_sca
         measured[sid] = {window['id']: dict(receipt, id=window['id'])
             for window, key in zip(windows, keys) if (receipt := saved[key][0]) is not None}
     if pending:
-        pending_measured, pending_coverage = _measure_windows(inputs, plan.operation['app_name'], pending, check)
+        pending_measured, pending_coverage = _measure_windows(inputs, application, pending, check)
         measured.update(pending_measured)
         coverage.update(pending_coverage)
     coverage = {sid: coverage[sid] for sid in by_source}
+    # A guest application thread can be identified even when the host resource
+    # layer cannot. Bind the native execution evidence to its own sources only.
+    guest_threads = {}
+    for execution in flow.get('executions', ()):
+        behavior = execution.get('behavior') or {}
+        scope = behavior.get('application_scope') or {}
+        if (execution.get('status') != 'comparable' or scope.get('status') != 'confirmed'
+                or behavior.get('application_difference') or not execution.get('event_scope_complete')):
+            continue
+        threads = {}
+        for capture in behavior['captures']:
+            if capture.get('platform') != 'guest':
+                continue
+            side = capture['side']
+            owner = scope[side]
+            sid = capture['source_id']
+            if (owner['layer'] == 'guest' and owner['status'] == 'confirmed'
+                    and owner['application'] == application
+                    and owner['main_thread']['thread_id'] == coverage.get(sid, {}).get('application_pid')):
+                threads[side, sid] = owner['main_thread']['thread_id']
+        if threads:
+            for stage in execution['stages']:
+                if stage.get('layer') == 'guest':
+                    guest_threads[str(execution['execution_id']), stage['index']] = threads
     pairs = []
     for stage_id, stage in enumerate(stages):
-        by_side = {plan.sources[sid]['side']: sid for sid in stage['windows']}
+        by_side = {sources[sid]['side']: sid for sid in stage['windows']}
         a, b = (by_side[side] for side in ('target', 'baseline'))
-        compatible = (coverage[a].get('layer') == coverage[b].get('layer') == 'native'
+        intact = all((coverage[sid].get('trace_integrity') or {}).get('status') != 'loss_observed'
+                     for sid in (a, b))
+        compatible = (intact and coverage[a].get('layer') == coverage[b].get('layer') == 'native'
                       and coverage[a].get('platform') in ('aosp', 'harmony')
-                      and coverage[a].get('platform') == coverage[b].get('platform')
-                      and all((coverage[sid].get('trace_integrity') or {}).get('status') != 'loss_observed'
-                              for sid in (a, b)))
+                      and coverage[a].get('platform') == coverage[b].get('platform'))
+        owners = guest_threads.get((str(stage['execution_id']), stage['index']), {})
+        guest_main = intact and all(coverage[sid].get('platform') == 'guest' and (side, sid) in owners
+                                    for side, sid in by_side.items())
         pairs.append(dict(execution_id=stage['execution_id'], index=stage['index'],
-            windows=stage['windows'], compatible_layer=int(compatible),
+            windows=stage['windows'], compatible_layer=int(compatible), guest_main_pair=int(guest_main),
             target=measured.get(a, {}).get(stage_id), baseline=measured.get(b, {}).get(stage_id)))
     result = uncached_summary_executor(inputs)(dict(schema='native-operation-evidence-comparison-request/1',
                                      operation_resource_pairs=pairs), cancelled=lambda: (check() or False))
@@ -220,11 +250,15 @@ def collect(inputs, plan, flow, check, *, include_frame_evidence=True, stage_sca
     for stage_id, stage in enumerate(result['stages']):
         stage['frame_refs'] = {sid: [frame['observation_id'] for frame in admitted_frames[sid][stage_id]]
                                for sid in stage['windows']}
-        stage['coverage'] = {plan.sources[sid]['side']: dict(source_id=sid,
+        stage['coverage'] = {sources[sid]['side']: dict(source_id=sid,
             reason=('stage_window_exceeds_native_query_budget' if stage_id in coverage[sid]['outside_budget']
                     else coverage[sid].get('reason')),
             trace_integrity=coverage[sid].get('trace_integrity'),
             layer=coverage[sid].get('layer')) for sid in stage['windows']}
+        if pairs[stage_id]['guest_main_pair']:
+            owners = guest_threads[str(stage['execution_id']), stage['index']]
+            for side, item in stage['coverage'].items():
+                item.update(main_thread_layer='guest', main_thread_id=owners[side, item['source_id']])
         stage['attribution'] = 'frame_evidence_available' if any((stage.get('frames') or {}).values()) else 'stage_background_only'
         observed = stage.get('frames') or {}
         prior = {frame['observation_id']: frame for frame in observed.get('baseline') or ()}
@@ -1237,12 +1271,6 @@ def render_frame_evidence(stage, scope):
             '</tr></thead><tbody>'+''.join(rows)+'</tbody></table></div>')
 
 
-def _main_cpu_values(stage):
-    family = stage['families'].get('application_cpu', {})
-    return [{row['metric']: row['value'] for row in (family.get(side) or {}).get('metrics', ())
-             if row['object'] == 'main'} for side in ('target', 'baseline')]
-
-
 def _stage_labels(execution_flow):
     return {(stage['execution_id'], stage['index']): label
             for stage in (execution_flow or {}).get('stages', ())
@@ -1523,13 +1551,16 @@ def render(packet, *, execution_flow=None):
                 if sid in frame_refs:
                     counts.append(len(frame_refs[sid]))
         notes = []
-        main_metrics = _main_cpu_values(stage)
+        main_metrics = {row['metric']: row for row in stage['families']['application_cpu']['shared_metrics']
+                        if row['object'] == 'main'}
         for metric, label in (('running_ns', '主线程 CPU 运行时间'), ('runnable_ns', '主线程等待 CPU 的时间')):
-            if all(metric in values for values in main_metrics):
-                target, baseline = (values[metric] for values in main_metrics)
+            if metric in main_metrics:
+                target, baseline = main_metrics[metric]['target'], main_metrics[metric]['baseline']
                 notes.append(f'{label}为 {target/1e6:.3f} 比 {baseline/1e6:.3f} ms（目标 / 基线）')
         shared = [item for family in stage['families'].values() for item in family['shared_metrics']]
-        if any(item.get('layer') == 'host_or_guest_unresolved' for item in coverage.values()):
+        if shared and any(item.get('main_thread_layer') == 'guest' for item in coverage.values()):
+            verdict = '仅对照已核实的客体主线程运行和等待时间，宿主资源归属待核实。'
+        elif any(item.get('layer') == 'host_or_guest_unresolved' for item in coverage.values()):
             verdict = '采集所见已列出，宿客归属待核实，资源差异暂无法确认。'
         elif any(item['delta'] for item in shared):
             verdict = '已观测到同口径阶段资源指标的累计值差异。'
@@ -1554,6 +1585,8 @@ def render(packet, *, execution_flow=None):
             for side in ('target', 'baseline'):
                 metrics = (family[side] or {}).get('metrics', ())
                 lines = []
+                if (family[side] or {}).get('main_scheduler_coverage') == 'incomplete':
+                    lines.append('主线程调度记录不完整，运行和就绪等待时间不作阶段对比。')
                 for metric in metrics:
                     title = escape(METRICS[metric['metric']])
                     obj = metric['object']
