@@ -39,7 +39,7 @@ def prepare(db, path, filters, bounds, eligible_sources, first_ordinal, cancelle
             if cancelled():raise WorkbenchError('cancelled',409)
             seen.add(ordinal)
             position=ordinal-first_ordinal
-            if not 0<=position<len(reader._record_index()['findings']):
+            if not 0<=position<len(reader.frame_reader()._record_index()['findings']):
                 raise WorkbenchError('artifact_changed',409)
             try:
                 row=reader.finding_at(position,result_fields=('frame_display_states_ns','frame_display_unknown_ns',

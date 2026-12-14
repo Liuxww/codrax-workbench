@@ -2,6 +2,7 @@
 import re
 
 from ..vnext.result_store import ResultReadBudgetExceeded, ResultReader
+from ..vnext.finding_evidence import operation_counts
 from .agent_queries import MAX_REPORT_BYTES
 from .artifact_reads import verified_file
 
@@ -38,12 +39,11 @@ def _comparison_text(overview):
         line = (f'{number}. {row["atom_scene_operation"]}（{scope}），'
                 f'基线 {row["baseline_count"]} 帧 → 目标 {row["target_count"]} 帧'
                 f'（{row["frame_count_delta"]:+d} 帧）')
-        coverage = ((row.get('agent_analysis') or {}).get('comparison_coverage')
-                    or (row.get('operation_statistics') or {}).get('comparison_coverage') or {})
-        comparable = coverage.get('comparable_frame_count_delta')
-        if coverage.get('common_executions') == 0:
+        counts = operation_counts(row)
+        comparable = counts['comparable_delta']
+        if counts['common_executions'] == 0:
             line += '。无同执行对照'
-        elif type(comparable) is int and coverage.get('excluded_test_execution_frames', 0) > 0:
+        elif comparable is not None and (counts['excluded_frames'] or 0) > 0:
             line += f'，可比执行 {comparable:+d} 帧'
         lines.append(line + '。')
     return '\n'.join(lines)
@@ -63,10 +63,13 @@ def published_regressed_operations(store, job):
     path, stamp = verified_file(store, artifact)
 
     def read():
+        from .report_findings import read_overview
         reader = ResultReader(path, max_indexed_bytes=MAX_REPORT_BYTES)
-        if reader.index_start is None and reader.size > MAX_REPORT_BYTES:
-            raise ResultReadBudgetExceeded('已发布结果超过报告问答读取预算。')
-        saved = reader.read(('report_layout', 'overview', 'platform_reports'))
+        with store.db() as db:
+            report=db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='report.html' AND state='published'",
+                              (job['id'],)).fetchone()
+        if report is None:return None
+        saved = read_overview(store,report,reader)
         overview = saved.get('overview') or {}
         has_baseline = (saved.get('report_layout') or {}).get('has_baseline')
         if has_baseline is None:

@@ -14,6 +14,14 @@ def finding(identity, app='音乐', side='target', duration=30_000_000, impact=1
                     name='measure', exclusive_running_ns=impact, calls=1))])
 
 
+def test_compact_cards_use_visible_head_and_keep_unresolved():
+    card=dict(target=dict(root_cause='原始问题'),baseline_match=dict(matched=True),conclusion_mode='difference',
+              difference_results=[dict(root_cause='绘制变慢'),dict(root_cause='次要等待')])
+    row=dict(finding('one'),frame_card=card)
+    result=aggregate_result(dict(findings=[dict(row,count=0),row,dict(finding('two'),frame_card={'target':{}})]),group='cause')
+    assert {item['name']:item['count'] for item in result['rows']}=={'绘制变慢':1,'原因待确认':1}
+
+
 def test_statistics_share_primary_rule_and_deduplicate_by_side():
     value={'findings':[finding('one'),finding('one'),finding('two'),finding('one',side='baseline'),
                        dict(finding('control'),metric_kind='normal')]}

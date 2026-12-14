@@ -18,6 +18,7 @@ from .job_names import artifact_name
 from .storage import identity, encode
 from .result_artifact_names import RESULT_NAMES,INTERNAL_NAMES,FRAME_EXPLANATIONS
 from .report_snapshots import create_revision,pin,read_guard
+from ..memory_observation import MemoryObservation
 
 LOG=logging.getLogger(__name__)
 ONLINE_REPORT_KEY='online-report-projection:'
@@ -98,6 +99,18 @@ def _digest(path):
     return digest.hexdigest()
 
 
+def _copy_digest(source,destination):
+    """Hash the bytes sent to the new private revision. Indexing verifies the copy."""
+    import shutil
+    digest=hashlib.sha256()
+    with source.open('rb') as src,destination.open('xb') as dst:
+        for block in iter(lambda:src.read(1024*1024),b''):
+            dst.write(block)
+            digest.update(block)
+    shutil.copystat(source,destination)
+    return digest.hexdigest()
+
+
 def _scope_index(value,paths,*,descriptors=False):
     """Visit the result once, preserving per-observation scope order."""
     indexed={path:{} for path in paths}
@@ -146,8 +159,12 @@ def uses_summary_publication(request):
 def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_progress,cleanup,progressive=False):
     from .worker import authorized
     started=time.monotonic()
+    obs=MemoryObservation('artifact_publication',job_id,full=False,timing=True)
+    obs.mark('start')
+    from .report_index import NAME as INDEX_NAME, build as build_query_index,file_identity
     copy_s=hash_s=index_s=projection_s=0.
     copied_bytes=0
+    linked_frame_bytes=0
     copy_device=None
     if engine_status.get('status') not in ('completed','partial','failed') or engine_status.get('cancel_requested'):return
     with store.db() as db:
@@ -166,6 +183,9 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
     link_inputs=[]
     has_link_projection,link_projection=report_projection(store,job_id,link_inputs)
     reused_report=has_link_projection and bool(json.loads(job['projection'] or '{}').get('reused_engine_request_id'))
+    kind=request.get('kind','trace')
+    copied_digests={}
+    obs.mark('authorize_and_resolve')
     # File reads, hashing and result traversal must never hold the catalog writer.
     if progressive or reused_report:
         # Published revisions are immutable: a concurrent download keeps its
@@ -180,15 +200,43 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             if name=='report.html' or (progressive and name in ('analysis.json','result.json')):
                 source=_controlled(store,job['project_id'],path)
                 destination=revision/source.name
+                if name=='report.html' and progressive and has_link_projection and kind=='trace':
+                    # Trace projection reads the copied JSON, never the old HTML.
+                    # Reserve the controlled path for atomic replacement below.
+                    file_stamp(source)
+                    destination.touch(exist_ok=False)
+                    paths[name]=str(destination)
+                    continue
                 before=time.monotonic()
-                shutil.copy2(source,destination)
+                copied_digests[name]=_copy_digest(source,destination)
                 copy_s+=time.monotonic()-before
+                if name=='analysis.json':
+                    from ..vnext.result_store import ResultReader
+                    # The engine can already have replaced its manifest. Bind
+                    # only the sealed frames named by this revision's copy.
+                    published=ResultReader(destination)
+                    payload_name=published.frame_payload_name
+                    if payload_name is not None:
+                        payload=_controlled(store,job['project_id'],source.with_name(payload_name))
+                        attached=revision/payload_name
+                        before=time.monotonic()
+                        try:os.link(payload,attached)
+                        except OSError:
+                            shutil.copy2(payload,attached)
+                            copied_bytes+=attached.stat().st_size
+                        else:linked_frame_bytes=attached.stat().st_size
+                        copy_s+=time.monotonic()-before
+                        before=time.monotonic()
+                        key=('verified-frame-payload',job_id,payload_name,tuple(file_identity(attached,shared=True)))
+                        store.artifact_reads.get(key,published.verify_frame_payload)
+                        hash_s+=time.monotonic()-before
                 copied=destination.stat()
                 copied_bytes+=copied.st_size
                 copy_device=copied.st_dev
                 paths[name]=str(destination)
             else:paths[name]=path
         engine_status=dict(engine_status,artifacts=paths)
+    obs.mark('copy_and_seal_frames')
     prepared=[]
     stamps={}
     replacements={}
@@ -198,6 +246,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
         if name not in RESULT_NAMES:continue
         candidate=_controlled(store,job['project_id'],path)
         content=candidate
+        digest=copied_digests.get(name)
         if name.endswith('.html') and (has_link_projection or request.get('kind')=='startup'):
             with store.db() as db:
                 existing=db.execute('SELECT sha256 FROM artifacts WHERE job_id=? AND name=?',(job_id,name)).fetchone()
@@ -209,27 +258,32 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                 fd,temporary=tempfile.mkstemp(prefix='publication-html-',suffix='.tmp',dir=candidate.parent)
                 content=Path(temporary)
                 cleanup.callback(content.unlink,missing_ok=True)
-                kind=request.get('kind','trace')
                 gap_status=_online_gap_status(store,job_id) if kind=='trace' else None
                 before=time.monotonic()
-                with os.fdopen(fd,'w',encoding='utf-8',newline='') as stream:
-                    for chunk in _report_chunks(candidate,source,kind,projection,gap_status):stream.write(chunk)
+                projected_digest=hashlib.sha256()
+                with os.fdopen(fd,'wb') as stream:
+                    for chunk in _report_chunks(candidate,source,kind,projection,gap_status):
+                        payload=chunk.encode('utf-8')
+                        stream.write(payload)
+                        projected_digest.update(payload)
                     stream.flush();os.fsync(stream.fileno())
+                digest=projected_digest.hexdigest()
                 projection_s+=time.monotonic()-before
                 replacements[name]=(content,candidate)
                 if name=='report.html':online_identity=_online_projection_identity(request,link_inputs,gap_status)
         stamp=file_stamp(content)
-        before=time.monotonic()
-        digest=_digest(content)
-        hash_s+=time.monotonic()-before
-        if file_stamp(content)!=stamp:raise WorkbenchError('artifact_changed',409)
+        if digest is None:
+            before=time.monotonic()
+            digest=_digest(content)
+            hash_s+=time.monotonic()-before
+            if file_stamp(content)!=stamp:raise WorkbenchError('artifact_changed',409)
         stamps[name]=stamp
         prepared.append((name,str(candidate),'text/html' if name.endswith('.html') else 'application/json',digest))
+    obs.mark('project_and_hash')
     if outcome_status is not None:
         names={row[0] for row in prepared}
         if 'report.html' not in names or not names.intersection(('analysis.json','result.json')):
             raise WorkbenchError('publication_incomplete')
-    from .report_index import NAME as INDEX_NAME, build as build_query_index,file_identity
     index_identities=None
     source_rows={name:(replacements[name][0] if name in replacements else Path(path),digest) for name,path,_,digest in prepared
                  if name in ('report.html','analysis.json','result.json')}
@@ -260,6 +314,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             raise
         index_s=time.monotonic()-before
         prepared.append((INDEX_NAME,str(index_path),'application/vnd.sqlite3',index_digest))
+    obs.mark('query_index')
     entries=[entry for entry in entries if entry.get('kind')=='trace']
     scopes_by_path={}
     if entries:
@@ -269,6 +324,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             reader=ResultReader(_controlled(store,job['project_id'],engine_status['artifacts'][name]))
             scopes_by_path=_scope_index(reader.iter_scope_descriptors(),
                                         {entry['path'] for entry in entries},descriptors=True)
+    obs.mark('scope_registry')
     artifact_rows=[(identity('art'),job_id,job['project_id'],name,path,media,
                     'internal' if name in (FRAME_EXPLANATIONS,INDEX_NAME) else 'report',digest)
                    for name,path,media,digest in prepared]
@@ -331,10 +387,11 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             from .evolution_collection import enqueue_publication
             enqueue_publication(db,current,prepared)
     if progressive or reused_report:sealed[0]=True
+    obs.mark('commit')
     LOG.warning('stage=artifact_publication job_id=%s run_id=%s terminal=%s copy_s=%.6f bytes=%d device=%s '
-                'projection_s=%.6f hash_s=%.6f index_s=%.6f total_s=%.6f',
+                'projection_s=%.6f hash_s=%.6f index_s=%.6f total_s=%.6f linked_frame_bytes=%d',
                 job_id,engine_status['run_id'],outcome_status is not None,copy_s,copied_bytes,copy_device,projection_s,
-                hash_s,index_s,time.monotonic()-started)
+                hash_s,index_s,time.monotonic()-started,linked_frame_bytes)
     return True
 
 

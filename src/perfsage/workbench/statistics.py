@@ -56,12 +56,25 @@ def validate_query(group='application', metric='count', side='target', chart='au
     return dict(group=group, metric=metric, side=side, chart='auto')
 
 
+def finding_problem(row):
+    """Use the report's visible first conclusion for compact published frame cards."""
+    if isinstance(row.get('frame_card'),dict):
+        from ..vnext.problem_overview import displayed_frame_problem
+        problem=displayed_frame_problem(row['frame_card'])
+        return (problem['label'],problem['impact_ns']) if problem else ('原因待确认',None)
+    from ..analysis.results import _display_hypothesis, _hypothesis_title, wait_impact_ns
+    hypothesis=_display_hypothesis(row)
+    amount=wait_impact_ns(hypothesis) if hypothesis.get('status')=='supported' else 0
+    return _hypothesis_title(hypothesis),amount if amount>0 else None
+
+
 def aggregate_result(value, *, group='application', metric='count', side='target', chart='auto'):
     """One observation per side; only its shared primary cause is counted."""
     query = validate_query(group, metric, side, chart)
     if group == STARTUP_GROUP:
         raise WorkbenchError('statistics_schema_unsupported', 400, message='启动分组统计需要已保存的原生启动结果。')
-    from ..analysis.results import _display_hypothesis, _hypothesis_title, wait_impact_ns
+    from ..report_cause_identity import cause_cluster_key
+    labels={}
     from ..vnext.legacy_report_adapter import _scope
     buckets = defaultdict(lambda: dict(count=0, duration_ms=0., impact_ms=0., impact_known_count=0))
     seen = set()
@@ -73,22 +86,24 @@ def aggregate_result(value, *, group='application', metric='count', side='target
         identity = (row['side'], row.get('observation_id'))
         if not identity[1] or identity in seen:
             continue
+        card=row.get('frame_card')
+        if card and row.get('count',1)==0:continue
         seen.add(identity)
-        scope = _scope(row)
-        hypothesis = _display_hypothesis(row)
-        name = _hypothesis_title(hypothesis) if group == 'cause' else scope[{
-            'application': 'app_name', 'case': 'test_scene_name', 'operation': 'atom_scene_operation'}[group]]
+        scope = card or _scope(row)
+        cause,impact=finding_problem(row)
+        if card and group=='cause':
+            cause=labels.setdefault(cause_cluster_key(cause),cause)
+        name = cause if group == 'cause' else scope.get({
+            'application': 'app_name', 'case': 'test_scene_name', 'operation': 'atom_scene_operation'}[group])
         name = name or '未提供' + GROUPS[group]
         bucket = buckets[(row['side'], name)]
         bucket['count'] += 1
         start, end = row.get('start_ns'), row.get('end_ns')
         if isinstance(start, (int, float)) and isinstance(end, (int, float)) and end > start:
             bucket['duration_ms'] += (end-start)/1e6
-        if hypothesis.get('status') == 'supported':
-            impact = wait_impact_ns(hypothesis)
-            if impact > 0:
-                bucket['impact_ms'] += impact/1e6
-                bucket['impact_known_count'] += 1
+        if impact is not None:
+            bucket['impact_ms'] += impact/1e6
+            bucket['impact_known_count'] += 1
         if len(buckets) > 1000:
             raise WorkbenchError('statistics_too_many_groups', 413, message='统计分组超过1000项，请选择更小的数据范围。')
     rows = [dict(side=key[0], name=key[1], **{k: round(v, 3) if isinstance(v, float) else v for k, v in bucket.items()})

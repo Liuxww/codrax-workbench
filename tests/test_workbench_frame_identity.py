@@ -223,3 +223,53 @@ def test_legacy_android_callback_domain_on_both_sides_and_candidates(source, env
     packet = prepare_handoff('legacy', clips, sources, rows, alternatives=[alternative], business_steps=steps)
     assert packet['target']['platform'] == packet['baseline']['platform'] == expected
     assert [(v['frame']['frame_id'], v['platform']) for v in packet['baseline_alternatives']] == [(2, expected)]
+
+
+@pytest.mark.parametrize('paired', [False, True])
+def test_analyzed_guest_domain_survives_frozen_inputs_and_resume(tmp_path, paired):
+    from test_operation_agent_summary import setup
+    from perfsage.vnext import operation_agent_summary as ops
+    from perfsage.vnext.summary_framewise import FramewisePlan
+
+    context, result = setup(tmp_path, [1], executables=0)
+    roles = ['target','baseline'] if paired else ['target']
+    imported = [dict(source_id='source-'+side, side=side, sha256=side) for side in roles]
+    context.manifest['sources'] = imported
+    operation, = ops.select(result['overview'])
+    operation['has_baseline'] = paired
+    rows = result['findings'].rows
+    rows[:] = rows[:1]
+    target = rows[0]
+    target['scope'].update(platform='aosp', do_frame_start_ns=10, do_frame_end_ns=50)
+    target['frame_card']['target']['vsync_id'] = 123
+    if paired:
+        target['frame_card']['baseline'] = dict(source_id='source-baseline', observation_id='b', vsync_id=9,
+            start_ns=0, end_ns=500, thread_id=3, scope=dict(target['scope']))
+    clips = [dict(s, path=s['side'], start_ns=0, end_ns=500, export_start_ns=0, export_end_ns=500,
+                  export_receipt=dict(start_ns=0, end_ns=500, complete=True)) for s in imported]
+
+    def prepare(platform):
+        result['sources'] = [dict(s, frame_platform=platform) for s in imported]
+        paths = ops._prepare(context, result, [operation], lambda:None, root=tmp_path/'inputs')
+        plan = FramewisePlan(tmp_path, context.manifest, operation, paths[operation['operation_id']][0], [])
+        packet = prepare_handoff('mock', clips, plan.sources, list(plan.rows.values()))
+        return plan, [packet[role]['platform'] for role in roles]
+
+    legacy, before = prepare('all')
+    assert before == ['aosp']*len(roles)
+    plan, after = prepare('guest')
+    assert after == ['guest']*len(roles)
+    assert legacy.input_sha256 != plan.input_sha256
+    assert 'application_environment' not in target['scope']
+    if paired:
+        assert 'application_environment' not in target['frame_card']['baseline']['scope']
+    identity, = plan.targets
+    plan.investigation_scope='all'
+    group = dict(id='sample', target_ids=[identity], basis='frame', windows=[])
+    saved = dict(target_observation_id=identity, investigation_json=dict(roots=[dict(detail='saved')]))
+    plan.restore_frame_reports({identity:legacy._interval_record(group,'succeeded',**saved)},cancelled=lambda:False)
+    assert not plan.completed_frames
+    plan.restore_frame_reports({identity:plan._interval_record(group,'succeeded',**saved)},cancelled=lambda:False)
+    assert identity in plan.completed_frames
+    target['scope']['application_environment'] = 'unknown'
+    assert prepare('guest')[1][0] == 'aosp'

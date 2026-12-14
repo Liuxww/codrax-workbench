@@ -29,9 +29,12 @@ def saved_vsync(value):
     return value if type(value) is int and 0<=value<2**63 else None
 
 
-def file_identity(path):
+def file_identity(path, *, shared=False):
     stat = Path(path).stat()
-    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+    identity = [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
+    # Adding or pruning a hard link can change ctime on POSIX.
+    if not shared:identity.append(stat.st_ctime_ns)
+    return identity
 
 
 def initialize(db):
@@ -41,16 +44,26 @@ def initialize(db):
 
 
 def seal(paths):
-    return {name: file_identity(path) for name, path in paths.items()}
+    identities={name:file_identity(path) for name,path in paths.items()}
+    if 'analysis.json' in paths:
+        from ..vnext.result_store import ResultReader
+        try:payload=ResultReader(paths['analysis.json']).frame_payload
+        except ValueError as error:raise WorkbenchError('artifact_changed',409) from error
+        if payload is not None:
+            identities[payload.name]=file_identity(payload,shared=True)
+    return identities
 
 
 def build(paths, hashes, *, check=lambda: None,destination=None):
     """Build beside published artifacts, atomically, outside catalog transactions."""
+    from ..memory_observation import MemoryObservation
     from .report_query_session import tokens
     from .artifacts import _digest
     from ..vnext.result_store import ResultReader
     from . import report_cause_index as causes
     started = time.monotonic()
+    obs=MemoryObservation('report_query_index',Path(paths['report.html']).parent.name,full=False,timing=True)
+    obs.mark('start')
     before = seal(paths)
     report=Path(paths['report.html'])
     target = Path(destination) if destination is not None else report.parent/(report.stem+'-query')/NAME
@@ -87,13 +100,23 @@ def build(paths, hashes, *, check=lambda: None,destination=None):
         excerpts.feed(decoder.decode(b'',final=True));excerpts.close();excerpts.flush()
         if digest.hexdigest() != hashes['report.html']: raise WorkbenchError('artifact_changed', 409)
         for ordinal, text in enumerate(excerpts.overview, 1): collect(-ordinal, text, '')
+        obs.mark('schema_and_report_text')
         result_name = next((name for name in ('analysis.json', 'result.json') if name in paths), None)
         if result_name:
             phase='saved_observations'
-            from ..analysis.results import _display_hypothesis, _hypothesis_title
+            from .statistics import finding_problem
             from ..vnext.legacy_report_adapter import _scope, _frame_vsync
             from ..vnext.frame_card_records import display_row
             reader = ResultReader(paths[result_name])
+            from .agent_queries import MAX_REPORT_BYTES
+            if reader.size>MAX_REPORT_BYTES:
+                from .report_findings import compact_overview
+                phase='compact_overview'
+                payload=json.dumps(compact_overview(reader,check),ensure_ascii=False,separators=(',',':'))
+                db.execute('CREATE TABLE report_overview(payload TEXT NOT NULL)')
+                db.execute('INSERT INTO report_overview VALUES(?)',(payload,))
+                db.execute("INSERT INTO metadata VALUES('report_overview','1')")
+                phase='saved_observations'
             for source in reader.iter_source_headers():
                 check()
                 identity=source.get('source_id');digest=source.get('sha256')
@@ -109,7 +132,9 @@ def build(paths, hashes, *, check=lambda: None,destination=None):
                            'SET ambiguous=ambiguous OR sha256 IS NOT excluded.sha256 OR identity_kind IS NOT excluded.identity_kind',
                            (identity,side,digest,name,kind))
             fields=('status','process_name','thread_name','states_ns','unknown_ns')
-            for position, row in enumerate(reader.iter_findings(result_fields=fields)):
+            # Search, cause bindings and replay identities need the saved
+            # conclusions and markers, but never hydrate the timeline charts.
+            for position, row in enumerate(reader.iter_findings(result_fields=fields,include_frame_trace=False)):
                 check()
                 if position >= FINDING_BASE: raise WorkbenchError('report_index_too_large', 413)
                 observation = row.get('observation_id')
@@ -130,14 +155,16 @@ def build(paths, hashes, *, check=lambda: None,destination=None):
                 text = json.dumps(dict(observation_id=observation, source_id=source, thread_id=thread,
                     side=row.get('side'), start_ns=start, end_ns=end, vsync_id=vsync, interval='half_open',
                     metric_kind=row.get('metric_kind'), scope=scope,
-                    primary_cause=_hypothesis_title(_display_hypothesis(row)),
+                    primary_cause=finding_problem(row)[0],
                     saved_thread={key:facts[key] for key in fields if key in facts}), ensure_ascii=False, separators=(',', ':'))
                 # Reuse the same path redaction as published report excerpts.
                 text = re.sub(r'https?://\S+|[A-Za-z]:[\\/]\S+|(?:/[^\s/]+){2,}', '[路径省略]', text)
                 application=re.sub(r'https?://\S+|[A-Za-z]:[\\/]\S+|(?:/[^\s/]+){2,}', '[路径省略]',scope['app_name'])
                 collect(FINDING_BASE + position, text, '', observation, thread, row.get('side'), start, end, source, vsync, application)
                 causes.add(db,FINDING_BASE+position,row,collect)
+            obs.mark('saved_observations')
             if _digest(Path(paths[result_name])) != hashes[result_name]: raise WorkbenchError('artifact_changed', 409)
+            obs.mark('verify_result')
         phase='index_commit'
         db.execute('CREATE INDEX entries_observation ON entries(observation_id,ordinal)')
         db.execute('CREATE INDEX entries_thread ON entries(thread_id,side,start_ns,end_ns,ordinal)')
@@ -149,8 +176,10 @@ def build(paths, hashes, *, check=lambda: None,destination=None):
         db.execute('INSERT INTO metadata VALUES(?,?)',('frame_card_identity',FRAME_CARD_IDENTITY))
         db.execute('INSERT INTO metadata VALUES(?,?)',('cause_selection',causes.CAPABILITY))
         db.execute('INSERT INTO metadata VALUES(?,?)',('cause_bindings',causes.BINDING_CAPABILITY))
+        db.execute('INSERT INTO metadata VALUES(?,?)',('displayed_first','1'))
         db.execute('INSERT INTO metadata VALUES(?,?)',('streamed_overview','1'))
         db.commit(); db.close(); db = None
+        obs.mark('index_commit')
         if seal(paths) != before: raise WorkbenchError('artifact_changed', 409)
         check(); os.replace(temporary, target)
         identities = seal(dict(paths, **{NAME: target}))
@@ -188,6 +217,9 @@ def refresh_restored_seals(store):
         before=seal(paths)
         for row in rows:
             if _digest(paths[row['name']])!=row['sha256']:raise WorkbenchError('artifact_changed',409)
+            if row['name']=='analysis.json':
+                from ..vnext.result_store import ResultReader
+                ResultReader(paths[row['name']]).verify_frame_payload()
         if seal(paths)!=before:raise WorkbenchError('artifact_changed',409)
         with store.db(write=True) as db:
             current=[dict(row) for row in db.execute("SELECT * FROM artifacts WHERE job_id=? ORDER BY name",(job,)) if row['name'] in paths]
@@ -221,6 +253,9 @@ def _backfill(store,job_id,*,check):
     sources = [row for row in rows if row['name'] in ('report.html', 'analysis.json', 'result.json')]
     paths = {row['name']: _controlled(store, row['project_id'], row['path']) for row in sources}
     if 'report.html' not in paths: raise WorkbenchError('artifact_unavailable', 404)
+    if 'analysis.json' in paths:
+        from ..vnext.result_store import ResultReader
+        ResultReader(paths['analysis.json']).verify_frame_payload()
     path, digest, identities = build(paths, {row['name']: row['sha256'] for row in sources}, check=check)
     with store.db(write=True) as db:
         current = [dict(row) for row in db.execute("SELECT * FROM artifacts WHERE job_id=? AND state='published' ORDER BY name", (job_id,))]
@@ -254,11 +289,11 @@ def validate_filters(value):
 
 
 def query_published(store, job, report, question, excerpt_id='', filters=None, cancelled=lambda:False, authorize=None,
-                    resolve_path=None, charge_read=None):
+                    resolve_path=None, charge_read=None, *, compact=False):
     """Use the sealed report index and bounded saved finding offsets for review requests."""
     from .artifacts import artifact_path_resolver
     from . import report_cause_index as causes, report_replay_index as replay
-    from ..vnext.result_store import ResultReadBudgetExceeded
+    from ..vnext.result_store import ResultReadBudgetExceeded, ResultReader
     filters=validate_filters(filters)
     eligible_sources=[]
     with store.db() as catalog:
@@ -300,6 +335,14 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         expected={row['name']:row['sha256'] for row in rows if row['name']!=NAME}
         if metadata.get('schema')!=SCHEMA or json.loads(metadata['hashes'])!=expected:
             raise WorkbenchError('artifact_changed',409)
+        if compact:
+            if metadata.get('report_overview')!='1':return None
+            from .agent_queries import MAX_REPORT_BYTES
+            row=db.execute('SELECT payload FROM report_overview WHERE length(CAST(payload AS BLOB))<=?',
+                           (MAX_REPORT_BYTES,)).fetchone()
+            if seal(paths)!=identities:raise WorkbenchError('artifact_changed',409)
+            if row is None:return None
+            return dict(status='ready',overview_data=json.loads(row[0]))
         frame_identity=metadata.get('frame_identity')==FRAME_IDENTITY
         threshold=(filters or {}).get('replay_threshold_ns')
         bounds=(filters['start_ns'],filters['end_ns']) if threshold and 'start_ns' in filters else ()
@@ -453,6 +496,26 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
     except (sqlite3.DatabaseError,ValueError,KeyError,TypeError) as error:
         raise WorkbenchError('report_index_invalid',503,message='报告索引格式或元数据无效，请离线核验索引产物。') from error
     finally:db.close()
+    # Historical compact cards had a placeholder in their indexed preview.
+    result_path=paths.get('analysis.json') or paths.get('result.json')
+    if result_path and metadata.get('displayed_first')!='1':
+        pending={ordinal:excerpt for (ordinal,text,_),excerpt in zip(citation_rows,excerpts)
+                 if FINDING_BASE<=ordinal<causes.CAUSE_BASE and '"primary_cause":"原因待确认"' in text}
+        if pending:
+            from .statistics import finding_problem
+            from .agent_queries import MAX_REPORT_BYTES
+            try:
+                reader=ResultReader(result_path,max_indexed_bytes=MAX_REPORT_BYTES,charge_read=charge_read)
+                if reader.index_start is not None:
+                    for ordinal,item in pending.items():
+                        if cancelled():raise WorkbenchError('cancelled',409)
+                        row=reader.finding_at(ordinal-FINDING_BASE,result_fields=(),evidence_paths=())
+                        if row.get('frame_card'):
+                            label=re.sub(r'https?://\S+|[A-Za-z]:[\\/]\S+|(?:/[^\s/]+){2,}', '[路径省略]',finding_problem(row)[0])
+                            item['text']=item['text'].replace('"primary_cause":"原因待确认"',
+                                '"primary_cause":'+json.dumps(label,ensure_ascii=False),1)[:1600]
+            except ResultReadBudgetExceeded:
+                return dict(status='budget_exceeded',job_id=job['id'],excerpts=[],message='帧卡读取达到预算，请缩小查询范围。')
     with store.db() as catalog:
         current=[dict(row) for row in catalog.execute("SELECT * FROM artifacts WHERE job_id=? ORDER BY name",(job['id'],))
                  if row['name'] in paths]

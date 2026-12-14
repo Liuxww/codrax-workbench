@@ -23,7 +23,7 @@ def saved_version(store, job, platform=None):
     run = execution_run(store,job)
     try:
         path = _controlled(store,job['project_id'],artifact['path'])
-        result = ResultReader(path).read(('kind','frame_card_schema','report_layout','platform_reports',
+        result = ResultReader(path).read(('kind','frame_card_schema','report_layout','platform_reports','frame_problem_index',
                                           'run_id','status','analysis_fingerprint','overview'))
         proof = version_summary_retry_input(run,result,replay=True)
         manifest = read_json(run/'import.json') if proof else None

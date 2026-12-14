@@ -28,7 +28,7 @@ def publish_startup(service, value, indexed=False):
     dataset=client.post(base+'/uploads',params={'name':'startup.ftrace'},content=b'synthetic',headers=headers).json()
     profile=client.get(base+'/profiles').json()['items'][0]['id']
     response=client.post(base+'/jobs',json=dict(request_key='startup-statistics',dataset_ids=[dataset['id']],
-        profile_id=profile,kind='startup'),headers=headers)
+        profile_id=profile,kind='startup',analysis_intensity='low'),headers=headers)
     assert response.status_code==202,response.text
     job=response.json()
     path=app.state.store.project_dir(project['id'])/'startup-result.json'

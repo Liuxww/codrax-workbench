@@ -44,6 +44,10 @@ def test_online_final_cards_keep_counts_conclusions_and_link_projection(service,
     write_result(source,value)
     from perfsage.vnext.frame_card_report import render_chunks
     Path(status['artifacts']['report.html']).write_text(''.join(render_chunks(source)),encoding='utf8')
+    # Downloads retain publication-time links. Online views use current settings.
+    published_prefix='https://published.example/open?trace=' if prefix else ''
+    with store.db(write=True) as db:
+        db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(json.dumps(published_prefix),))
     publish_job(store,'job',status,attempt=1)
     with store.db(write=True) as db:
         db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(json.dumps(prefix),))
@@ -70,10 +74,11 @@ def test_online_final_cards_keep_counts_conclusions_and_link_projection(service,
         assert baseline['frame_key']=='unpaired-baseline'
         assert baseline['frame_count']==2
         assert shown['target']['analysis_results'][0]['evidence']=='已保存的本帧证据'
-        if operation=='online' or prefix:
-            assert shown['target']['trace_url']==prefix+'https://files.example/trace.sys'
+        expected_prefix=prefix if operation=='online' else published_prefix
+        assert shown['target']['trace_url']==expected_prefix+'https://files.example/trace.sys'
+        assert baseline['target']['trace_url']==expected_prefix+'https://files.example/baseline.sys'
+        if operation=='online' or published_prefix:
             assert shown['local_trace']==''
-            assert baseline['target']['trace_url']==prefix+'https://files.example/baseline.sys'
             assert baseline['local_trace']==''
     assert not frame_explanation_assets.asset_path(source).exists()
 

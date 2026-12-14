@@ -23,6 +23,14 @@ context.data={job_id:'job-test',query:{group:'startup_cohort',metric:'first_fram
     {name:'same-app / case A',side:'baseline',count:2,first_frame_ms:100.25,complete_ms:200},
     {name:'same-app / case B',side:'target',count:1,first_frame_ms:null,complete_ms:null}]};
 context.answer=node('div');vm.runInContext('renderStatistics(answer,data)',context);
+const cards=[];
+context.assistantMessage=label=>{const card=node('div',label);cards.push(card);return card;};
+context.data.metric_label='首帧中位数';
+vm.runInContext('renderAgentStatistics({statistics:[data,{...data,job_id:"job-next"}]})',context);
+assert.equal(cards.length,2);
+assert.match(cards[0].textContent,/job-test.*首帧中位数/);
+assert.equal(cards[1].statisticsRef.job_id,'job-next');
+assert.equal(cards[1].statisticsRef.side,'all');
 const box=context.answer.children[0],controls=box.children[0],caption=box.children[1],plot=box.children[2],table=box.children[3].children[0];
 assert.match(text(caption),/中位数不跨组求和或平均/);
 assert(!text(caption).includes('合计'));

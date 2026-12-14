@@ -19,6 +19,10 @@ def tokens(text):
 class ReportQuerySession:
     """One gateway turn owns one bounded index; never shares authorization or raw Trace."""
     MAX_INDEX_BYTES = 4 * 1024 * 1024
+    # Saved overview ordinals start at -1. Reserve a separate range for the
+    # dynamically rendered operation comparison, bound to the same report hash.
+    RANKING_BASE = -1_000_000_000
+    FINDINGS_BASE = -2_000_000_000
 
     def __init__(self, store, authorize, selected_job_id=None, question=''):
         self.store, self.authorize = store, authorize
@@ -67,10 +71,10 @@ class ReportQuerySession:
             raise ResultReadBudgetExceeded('已达到本轮 64 MiB 的报告读取预算。')
         self.bytes_read+=length
 
-    def read(self, job_id, question, excerpt_id='', filters=None):
-        with self.lock:return self._read(job_id, question, excerpt_id, filters)
+    def read(self, job_id, question, excerpt_id='', filters=None, *, ranking=False, analysis=None):
+        with self.lock:return self._read(job_id, question, excerpt_id, filters, ranking, analysis)
 
-    def _read(self, job_id, question, excerpt_id, filters):
+    def _read(self, job_id, question, excerpt_id, filters, ranking, analysis):
         self._check()
         from .report_index import query_published,validate_filters
         validate_filters(filters)
@@ -97,6 +101,21 @@ class ReportQuerySession:
             raise WorkbenchError('artifact_changed',409)
         if job_id not in self.reports and len(self.reports)>=2:
             return dict(status='budget_exceeded',job_id=job_id,excerpts=[],message='本轮最多查询两份报告，请分轮查询。')
+        if analysis or (excerpt_id and int(excerpt_id.split(':')[1])<=self.FINDINGS_BASE):
+            from .report_findings import published_findings
+            self.reports.setdefault(job_id,dict(identity=identity))
+            return published_findings(self.store,job_id,artifact,analysis or {},excerpt_id,self.FINDINGS_BASE)
+        if ranking or (excerpt_id and int(excerpt_id.split(':')[1])<=self.RANKING_BASE):
+            from .report_operation_answers import published_regressed_operations
+            text=published_regressed_operations(self.store,dict(job))
+            if not text:return dict(status='unavailable',job_id=job_id,excerpts=[])
+            self.reports.setdefault(job_id,dict(identity=identity))
+            excerpts=[]
+            for index,start in enumerate(range(0,len(text),1600)):
+                key=f"{artifact['sha256']}:{self.RANKING_BASE-index}"
+                if not excerpt_id or key==excerpt_id:
+                    excerpts.append(dict(text=text[start:start+1600],excerpt_id=key))
+            return dict(status='ready',job_id=job_id,sha256=artifact['sha256'],excerpts=excerpts,question=question)
         query=question
         if job_id==self.selected_job_id and self.question:
             query=report_followup_query(question,[dict(role='user',content=self.question)])
@@ -147,8 +166,8 @@ class ReportQuerySession:
             return indexed
         if filters:
             return dict(status='index_required',job_id=job_id,excerpts=[],message='旧报告尚无结构化查询索引，请离线补建；未扫描或重新分析Trace。')
-        if job_id not in self.reports:
-            if len(self.reports)>=2 or stat.st_size>MAX_REPORT_BYTES-self.bytes_read:
+        if 'truncated' not in self.reports.get(job_id,{}):
+            if stat.st_size>MAX_REPORT_BYTES-self.bytes_read:
                 return dict(status='budget_exceeded',job_id=job_id,excerpts=[],message='本轮最多两份报告，共用64MiB读取预算；请缩小范围或分轮查询。')
             truncated=False
             def collect(ordinal,text,anchor):
