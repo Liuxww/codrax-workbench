@@ -68,10 +68,16 @@ def match(db,group,selected):
     result=dict(status='not_requested',selected_runs=selected,previous_runs=[],previous_impacts=[],
                 match_version=VERSION,candidates=[])
     if not selected:return result
+    # The frame mechanism directory has a fixed, versioned key. Use the
+    # (run_id, group_id) index instead of scanning every member of every run
+    # for each mechanism. The full signature below still decides the match.
+    fixed = group.get('revision') in ('frame-mechanism/1','frame-call-path/1')
+    condition = 'AND r.group_id=? ' if fixed else ''
+    parameters = [*selected, group['id']] if fixed else selected
     rows=db.execute('SELECT r.revision_id,r.problem_id,r.run_id,r.signature,r.payload FROM problem_revision r '
-                    'WHERE r.run_id IN ('+','.join('?' for _ in selected)+') AND NOT EXISTS '
+                    'WHERE r.run_id IN ('+','.join('?' for _ in selected)+') '+condition+'AND NOT EXISTS '
                     '(SELECT 1 FROM problem_revision n WHERE n.run_id=r.run_id AND n.group_id=r.group_id '
-                    'AND (n.created>r.created OR (n.created=r.created AND n.rowid>r.rowid))) ORDER BY r.created',selected).fetchall()
+                    'AND (n.created>r.created OR (n.created=r.created AND n.rowid>r.rowid))) ORDER BY r.created',parameters).fetchall()
     sig=signature(group);exact={};statuses=[];aliases=active_aliases(db)
     for rid,pid,run,encoded,payload in rows:
         previous=json.loads(encoded)

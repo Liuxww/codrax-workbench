@@ -582,10 +582,62 @@ void display_at(V& cause,std::size_t depth) {
 V concrete_signature(const V& hypothesis) {return signature_at(hypothesis,0);}
 std::string display_title(const V& hypothesis) {return conclusion_display_text(label_at(hypothesis,0,true));}
 void project_cause_display(V& cause) {display_at(cause,0);}
+namespace {
+// Bind the *measured* calls before work facts are released. A function total
+// spanning several paths cannot be assigned to any one of those paths.
+const char* bind_measured_call_path(V& detail,const A& functions,const V& finding,I tid,
+                                    std::map<std::pair<I,I>,const V*>& by_id) {
+    const auto& refs=rows(field(detail,"source_call_refs"));
+    if(refs.empty()||int_at(detail,"calls")!=I(refs.size()))return "incomplete_call_refs";
+    if(by_id.empty())for(const auto& fn:functions) {
+        if(const auto id=int_at(fn,"id"))by_id.emplace(std::make_pair(int_at(fn,"thread_id").value_or(-1),*id),&fn);
+    }
+    static const std::regex frame_marker(R"(^(Choreographer#doFrame|DrawFrames) [0-9]+$)");
+    static const std::regex qualified(R"(^[a-zA-Z_$][a-zA-Z0-9_$]*(?:(?:\.|::)[a-zA-Z_$][a-zA-Z0-9_$]*)+(?:\(\))?$)");
+    A path;
+    for(const auto& ref:refs) {
+        if(str(ref,"source_id")!=str(finding,"source_id")||int_at(ref,"thread_id")!=tid)return "call_owner_mismatch";
+        auto id=int_at(ref,"source_call_id");
+        auto left=int_at(ref,"start_ns"),right=int_at(ref,"end_ns");
+        if(!id||!left||!right||*left>=*right)return "incomplete_call_refs";
+        A chain;bool has_caller=false;
+        for(std::size_t depth=0;id;++depth) {
+            const auto it=by_id.find({tid,*id});
+            if(it==by_id.end()||depth>=functions.size())return "incomplete_chain";
+            const auto& fn=*it->second;
+            const auto start=int_at(fn,"start_ns"),end=int_at(fn,"end_ns");
+            if(!start||!end||*start>*left||*end<*right||!truthy(get(fn,"marker_complete"))||
+               truthy(get(fn,"is_async"))||truthy(get(fn,"async_marker")))return "incomplete_chain";
+            auto name=cause_identity::function_name(str(fn,"name"));
+            if(name.empty())return "incomplete_chain";
+            if(chain.empty()) {
+                if(start!=left||end!=right||perfsage::analysis::function_load_key(str(fn,"name"))!=
+                        perfsage::analysis::function_load_key(str(detail,"name")))return "call_mismatch";
+            } else {
+                if(std::regex_match(name,qualified))has_caller=true;
+                name=std::regex_replace(name,frame_marker,"$1");
+            }
+            // Android resync diagnostics wrap business calls with a changing
+            // frame number and delay. Verify the edge but omit that wrapper.
+            if(chain.empty()||name.rfind("Choreographer#doFrame - resynced to ",0)!=0)
+                chain.emplace_back(std::move(name));
+            left=start;right=end;id=int_at(fn,"parent_id");
+        }
+        if(!has_caller)return "no_qualified_caller";
+        std::reverse(chain.begin(),chain.end());
+        if(path.empty())path=std::move(chain);
+        else if(!std::equal(path.begin(),path.end(),chain.begin(),chain.end(),
+                            [](const V& a,const V& b){return a.text()==b.text();}))return "mixed_paths";
+    }
+    detail["measured_call_path"]=std::move(path);
+    return nullptr;
+}
+}
 void project_conclusion_display(V& finding) {
     // The decision owns a statistical name. Reattach its saved original calls
     // before display; parsing <number> placeholders would lose ArkUI objects.
     const auto& functions=rows(field(field(finding,"native_frame_work_facts"),"functions"));
+    std::map<std::pair<I,I>,const V*> by_id;
     const auto bind=[&](auto&& self,V& cause,I tid,std::size_t depth)->void {
         if(depth>8||!object(&cause))return;
         if(cause_identity::mechanism(cause)=="function_load"&&!model(cause)&&
@@ -610,6 +662,13 @@ void project_conclusion_display(V& finding) {
                 detail["raw_function_names"]=std::move(names);
                 detail["raw_function_name_count"]=I(unique.size());
                 if(calls==I(refs.size())&&field(detail,"source_call_refs").null())detail["source_call_refs"]=std::move(refs);
+                // Legacy decisions receive their frame-thread scope at card
+                // projection. Admission belongs to frame_problem_index.
+                if(depth==0&&field(detail,"measured_call_path").null()) {
+                    const auto gap=calls==int_at(detail,"calls")
+                        ?bind_measured_call_path(detail,functions,finding,tid,by_id):"call_count_mismatch";
+                    if(gap)detail["call_path_gap"]=gap;
+                }
             }
         }
         if(auto* detail=get(cause,"sleep_detail"))if(auto* child=get(*detail,"root_cause"))
@@ -680,4 +739,222 @@ static void project_business_groups_impl(V& analysis,const V& config,const Findi
 }
 void project_business_groups(V& analysis,const V& config){project_business_groups_impl(analysis,config,nullptr);}
 void project_business_groups_projected(V& analysis,const V& config,const FindingRowReader& source){project_business_groups_impl(analysis,config,&source);}
+
+namespace {
+// A mechanism group identifies a repeatable observation, not a common fix.
+// Missing actors must not become a shared "unknown" subject.
+V frame_subject(const V& cause,const std::string& kind) {
+    if(kind=="function_load") {
+        auto name=first_string(cause,{"function","primary_function"});
+        if(name.empty())name=str(field(cause,"function_detail"),"name");
+        name=cause_identity::function_name(name);
+        if(!name.empty())return O{{"function",name}};
+    } else if(kind=="cpu_supply"||kind=="cpu_scheduling_delay"||
+              kind=="priority_insufficiency"||kind=="priority_inversion") {
+        const auto role=str(cause,"thread_role");
+        if(!role.empty())return O{{"thread_role",role}};
+    } else if(kind=="lock_contention"||kind=="java_monitor"||kind=="art_runtime_lock"||
+              kind=="android_monitor_wait"||kind=="mixed_java_locks") {
+        const auto& lock=rows(field(cause,"lock_group"));
+        const auto caller=canonical_caller(str(field(cause,"wait_detail"),"caller"));
+        O subject;
+        if(lock.size()>=2&&!lock[1].text().empty())subject["lock_group"]=field(cause,"lock_group");
+        if(!caller.empty())subject["caller"]=caller;
+        if(!subject.empty())return subject;
+    } else if(kind=="io_blocking") {
+        const auto& io=field(cause,"io_detail");
+        const auto file=str(io,"file"),type=str(io,"file_identity_kind");
+        if(!file.empty()&&!type.empty()&&type!="device_inode"&&type!="unavailable"&&
+           !truthy(get(io,"estimated")))return O{{"file",file},{"file_identity_kind",type}};
+    } else if(kind=="sleep_dependency") {
+        const auto& sleep=field(cause,"sleep_detail");
+        const auto blocker=canonical_thread(str(sleep,"blocker_thread_name"));
+        const auto& root=field(sleep,"root_cause");
+        const auto signature=concrete_signature(root);
+        if(!blocker.empty()&&!signature.null()&&cause_identity::supported_root(root).root)
+            return O{{"blocker",blocker},{"waiting",cause_identity::subject_name(sleep)},{"dependency",signature}};
+    }
+    return V();
+}
+}
+
+V frame_problem_index(const V& request,const ControlView& control) {
+    struct Measurement {
+        I running,threshold;
+        bool sole_main,equivalent;
+        I uncovered=0;
+    };
+    struct Side {
+        std::set<std::string> observations,sources,executions;
+        std::map<std::string,I> peaks;
+        std::map<std::string,std::set<std::string>> path_gaps;
+    };
+    struct Bucket {
+        V signature;
+        Side target,baseline;
+        std::map<std::string,Measurement> measurements;
+        std::string representative;
+        I impact=0;
+    };
+    std::map<std::string,Bucket> groups,issues;
+    std::map<std::string,std::set<std::string>> gaps;
+    std::set<std::string> seen;
+    for(const auto& row:request.at("records").items()) {
+        check_cancelled(control);
+        const auto id=str(row,"observation_id"),source=str(row,"source_id"),side=str(row,"side");
+        if(id.empty()||source.empty()||(side!="target"&&side!="baseline")||!seen.insert(id).second)
+            throw std::invalid_argument("frame problem index requires unique observations with source and side");
+        const auto app=str(row,"application");
+        auto environment=str(row,"application_environment");
+        if(environment.empty())environment=str(field(request,"environments"),source);
+        if(environment=="android")environment="aosp";
+        if(environment=="openharmony")environment="harmony";
+        if(environment!="guest"&&environment!="harmony"&&environment!="host"&&environment!="aosp") {
+            gaps["environment_unknown"].insert(id);continue;
+        }
+        if(app.empty()) {gaps["application_unknown"].insert(id);continue;}
+        const auto vsync=int_at(row,"vsync_id");
+        const auto frame=vsync&&*vsync>=0?V(A{source,environment,app,*vsync}).json():V(A{source,id}).json();
+        const auto execution=str(row,"execution_id");
+        bool assigned=false;
+        for(const auto& cause:rows(field(row,"causes"))) {
+            const auto origin=str(cause,"source");
+            if(model(cause)||origin=="codrax"||origin=="codrax_agent"||origin=="model"||
+               origin.find("llm")!=std::string::npos)continue;
+            const auto status=str(cause,"status");
+            if(status!="supported"&&!(status.empty()&&str(cause,"impact_admission")=="admitted"))continue;
+            if(get(cause,"causal_claim")&&!truthy(get(cause,"causal_claim")))continue;
+            const auto scope=str(cause,"root_cause_scope");
+            if(scope!="frame_thread") {gaps["owner_unresolved"].insert(id);continue;}
+            const auto kind=first_string(cause,{"root_cause_id","mechanism"});
+            const auto subject=frame_subject(cause,kind);
+            if(subject.null()) {gaps["subject_unresolved"].insert(id);continue;}
+            V signature=O{{"environment",environment},{"application",app},{"mechanism",kind},
+                          {"scope",scope},{"subject",subject}};
+            const auto measured=int_at(cause,"impact_duration_ns");
+            const auto impact=measured.value_or(0);
+            const auto add=[&](Bucket& group,const V& key) {
+                if(group.signature.null())group.signature=key;
+                Side& part=side=="target"?group.target:group.baseline;
+                part.observations.insert(id);
+                part.sources.insert(source);
+                part.executions.insert(execution);
+                // Causes on the same logical frame can overlap. Retain one
+                // peak per frame, distinguishing absent evidence from zero.
+                auto& peak=part.peaks.try_emplace(frame,-1).first->second;
+                if(measured&&*measured>peak)peak=*measured;
+                if(kind=="function_load") {
+                    const auto& detail=field(cause,"function_detail");
+                    const auto equivalent=int_at(detail,"equivalent_exclusive_running_ns");
+                    const auto running=equivalent.value_or(int_at(detail,"exclusive_running_ns").value_or(-1));
+                    const auto threshold=int_at(cause,"impact_threshold_ns").value_or(0);
+                    const auto tid=int_at(row,"thread_id").value_or(0);
+                    const auto owner=int_at(cause,"root_cause_thread_id").value_or(int_at(cause,"thread_id").value_or(0));
+                    const bool sole=rows(field(row,"causes")).size()==1&&str(cause,"thread_role")=="main"&&
+                        tid>0&&owner==tid&&impact==running&&threshold>0&&running>=threshold;
+                    auto [entry,unique]=group.measurements.emplace(id,Measurement{running,threshold,sole,equivalent.has_value(),
+                        int_at(detail,"uncovered_exclusive_running_ns").value_or(0)});
+                    // A single observation with two matching causes has no
+                    // unique measurement. Never choose by order or add them.
+                    if(!unique)entry->second=Measurement{-1,0,false,false};
+                }
+                if(side=="target"&&(group.representative.empty()||impact>group.impact||
+                        (impact==group.impact&&id<group.representative))) {
+                    group.impact=impact;group.representative=id;
+                }
+            };
+            auto& mechanism=groups[signature.json()];
+            add(mechanism,signature);
+            assigned=true;
+            // Only the native call-tree binder can identify a measured path.
+            // Do not turn labels, activity overlap or model text into paths.
+            if(kind!="function_load")continue;
+            const auto& detail=field(cause,"function_detail");
+            const auto& path=field(detail,"measured_call_path");
+            const auto role=str(cause,"thread_role");
+            if(!role.empty()&&rows(path).size()>=2) {
+                signature["call_path"]=path;
+                signature["thread_role"]=role;
+                add(issues[signature.json()],signature);
+            } else {
+                auto reason=str(detail,"call_path_gap");
+                if(reason.empty())reason=role.empty()?"thread_role_missing":"unavailable";
+                auto& part=side=="target"?mechanism.target:mechanism.baseline;
+                part.path_gaps[reason].insert(frame);
+            }
+        }
+        if(!assigned)gaps["unassigned"].insert(id);
+    }
+    A representatives,checks;
+    const auto statistics=[&](const Side& part) {
+        std::vector<I> values;
+        values.reserve(part.peaks.size());
+        for(const auto& [frame,peak]:part.peaks)if(peak>=0)values.push_back(peak);
+        std::sort(values.begin(),values.end());
+        // Discrete percentiles select a measured value (nearest rank).
+        const auto ranked=[&](std::size_t percent) {
+            return values.empty()?V():V(values[(values.size()*percent-1)/100]);
+        };
+        O result{{"frames",I(part.peaks.size())},{"sources",I(part.sources.size())},
+                 {"executions",part.executions.count("")?V():V(I(part.executions.size()))},
+                 {"measured_frames",I(values.size())},{"median_impact_ns",ranked(50)},
+                 {"p95_impact_ns",ranked(95)},{"peak_impact_ns",ranked(100)}};
+        if(!part.path_gaps.empty()) {
+            O counts;
+            for(const auto& [reason,frames]:part.path_gaps)counts[reason]=I(frames.size());
+            result["path_gaps"]=std::move(counts);
+        }
+        return result;
+    };
+    const auto project=[&](const auto& buckets,const std::string& family) {
+        A output;
+        const auto revision=family+"/1";
+        for(const auto& [key,group]:buckets) {
+            check_cancelled(control);
+            const auto& signature=group.signature;
+            const auto group_id=stable_integer_identity(family,A{revision,key});
+            output.emplace_back(O{{"id",group_id},{"revision",revision},{"mechanism",field(signature,"mechanism")},
+                {"signature",signature},{"status","candidate"},{"members",strings(group.target.observations)},
+                {"baseline_members",strings(group.baseline.observations)},{"affected_metric_count",I(group.target.peaks.size())},
+                {"baseline_frame_count",I(group.baseline.peaks.size())},
+                {"statistics",O{{"target",statistics(group.target)},{"baseline",statistics(group.baseline)}}},
+                {"history_identity",O{{"platform",field(signature,"environment")},{"application",field(signature,"application")},
+                    {"object",key},{"rule_version",revision},{"metric_definition",O{{"id",family+"-jank"},{"revision","1"}}}}}});
+            if(!group.representative.empty())representatives.emplace_back(O{{"group_id",group_id},
+                {"observation_id",group.representative},{"revision",revision}});
+            if(group.representative.empty()||group.measurements.size()<2)continue;
+            const auto& seed=group.measurements.at(group.representative);
+            const bool usable=seed.threshold>0&&seed.running>=seed.threshold;
+            const bool path=family=="frame-call-path";
+            A members;
+            I met=0,below=0;
+            for(const auto& [id,m]:group.measurements) {
+                check_cancelled(control);
+                const bool target=group.target.observations.count(id);
+                const bool known=usable&&m.running>=0;
+                const bool match=known&&m.running>=seed.threshold;
+                met+=match;below+=known&&!match;
+                members.emplace_back(O{{"observation_id",id},{"side",target?"target":"baseline"},
+                    {"measured_ns",m.running<0?V():V(m.running)},
+                    {"measurement_field",m.running<0?V():V(m.equivalent?"equivalent_exclusive_running_ns":"exclusive_running_ns")},
+                    {"status",!known?"insufficient":match?"met":"below"},
+                    {"eligible",target&&path&&match&&seed.sole_main&&m.sole_main&&id!=group.representative}});
+                if(m.equivalent&&m.uncovered>0)members.back()["uncovered_exclusive_running_ns"]=m.uncovered;
+            }
+            checks.emplace_back(O{{"group_id",group_id},{"revision",revision},{"rule","function-exclusive-running/1"},
+                {"seed",group.representative},{"function",field(field(signature,"subject"),"function")},
+                {"threshold_ns",seed.threshold>0?V(seed.threshold):V()},
+                {"status",!usable?"seed_unverified":below?"counterexample":met<I(members.size())?"partial":"all_met"},
+                {"members",std::move(members)}});
+        }
+        return output;
+    };
+    auto output=project(groups,"frame-mechanism");
+    auto specific=project(issues,"frame-call-path");
+    O missing;
+    for(const auto& [reason,ids]:gaps)missing[reason]=strings(ids);
+    return O{{"schema","frame-problem-index/1"},{"level","mechanism"},{"observations",I(seen.size())},
+             {"groups",std::move(output)},{"gaps",std::move(missing)},{"issues",std::move(specific)},
+             {"representatives",std::move(representatives)},{"member_checks",std::move(checks)}};
+}
 }

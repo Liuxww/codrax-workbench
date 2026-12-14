@@ -8,6 +8,8 @@ std::string canonical_name(const std::string&);
 std::string canonical_caller(const std::string&);
 std::string canonical_thread(const std::string&);
 facts::Value concrete_signature(const facts::Value& hypothesis);
+// Fixed mechanism identities for saved frame cards, independent of adaptive batches.
+facts::Value frame_problem_index(const facts::Value& request,const ControlView& control);
 std::string display_title(const facts::Value& hypothesis);
 void project_cause_display(facts::Value& cause);
 // Saved display metadata only. No verdict, ordering, impact or Trace mutation.
