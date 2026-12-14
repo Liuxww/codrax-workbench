@@ -1,5 +1,6 @@
 """Exercise production scope measurement and both sides of frame comparison."""
 import hashlib
+import json
 
 import pytest
 
@@ -10,6 +11,32 @@ from test_native_cpu_frequency_domains import _source_explanation_finding
 @pytest.fixture(autouse=True)
 def isolated_markers(tmp_path, monkeypatch):
     monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS', str(tmp_path / 'markers.sqlite'))
+
+
+def test_saved_operation_compares_equivalent_work(tmp_path):
+    from perfsage.vnext.operation_summary_saved_frames import saved_frame_evidence
+
+    operation = dict(app_name='app', test_scene_name='case', atom_scene_operation='open')
+    records = [dict(operation=operation)]
+    for side, raw, equivalent, missing in [('target', 30, 18, 6), ('baseline', 20, 20, 0)]:
+        detail = dict(name='Work', calls=1, exclusive_running_ns=raw*1_000_000,
+                      equivalent_exclusive_running_ns=equivalent*1_000_000,
+                      uncovered_exclusive_running_ns=missing*1_000_000)
+        audit = [dict(thread_id=100, function_detail=detail)]
+        cause = dict(root_group_ref='load', function='Work', thread_role='ui', thread_id=100,
+                     impact_duration_ns=equivalent*1_000_000)
+        records.append(dict(observation_id=side, side=side, metric_kind='jank', start_ns=0, end_ns=40_000_000,
+                            frame_metrics=dict(frame_analysis=dict(candidate_audit=audit)),
+                            conclusions=[cause]))
+    path = tmp_path / 'input.jsonl'
+    path.write_text('\n'.join(map(json.dumps, records)), encoding='utf8')
+    evidence = dict(saved_input_path=str(path), saved_input_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    groups = {}
+    saved_frame_evidence(operation, evidence, lambda: None, load_groups=groups)
+    metric, = groups['load']
+    assert metric['difference'] == '-2.000 ms'
+    assert metric['target']['exclusive_running'] == '30.000 ms'
+    assert metric['target']['uncovered'] == '6.000 ms'
 
 
 def test_frequency_on_child_does_not_discount_parent(tmp_path):
@@ -26,7 +53,9 @@ def test_frequency_on_child_does_not_discount_parent(tmp_path):
     assert deltas['Parent']['running_delta_ns'] == 20_000_000
     assert deltas['Parent']['equivalent_exclusive_running_delta_ns'] == 10_000_000
     assert deltas['Child']['equivalent_exclusive_running_delta_ns'] == 0
-    cause, = finding['comparison']['investigation']['causes']
+    investigation = finding['comparison']['investigation']
+    assert not investigation['causes']
+    cause, = investigation['local_observations']
     assert cause['function'] == 'Parent'
     assert cause['contribution_delta_ns'] == 10_000_000
 
@@ -38,7 +67,9 @@ def test_paired_compares_both_normalized_exclusive_amounts(tmp_path, baseline_ms
              frequency=[(.9, 2000000), (1.015, 1000000), (1.035, 2000000)]),
         dict(duration=.04, work=[(1.005, 1.010 + baseline_ms / 1000, 'Work')],
              frequency=[(.9, 2000000), (1.005, 1000000), (1.015, 2000000)]))
-    causes = [c for c in finding['comparison']['investigation']['causes'] if c['mechanism'] == 'function_load']
+    investigation = finding['comparison']['investigation']
+    assert not investigation['causes']
+    causes = [c for c in investigation['local_observations'] if c['mechanism'] == 'function_load']
     if not expected_ms:
         assert not causes
         return

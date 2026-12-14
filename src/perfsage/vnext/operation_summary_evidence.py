@@ -63,6 +63,13 @@ def operation_overview_wording(text):
 
 
 def investigation_scope(record):
+    result = record.get('investigation_json') or {}
+    workbench = result.get('workbench_frame') or {}
+    grade = (workbench.get('selection') or {}).get('selection_grade') or result.get('selection_grade')
+    if result.get('frame_binding_status') == 'invalid' or grade == 'unverified':
+        return 'single_side'
+    if grade == 'reference_only' or workbench.get('comparison_status') in ('descriptive', 'incomparable'):
+        return 'reference'
     basis = record.get('context_basis')
     if basis in ('operation_reference', 'original_traces'):
         return 'reference'

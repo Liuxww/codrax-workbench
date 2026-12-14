@@ -23,6 +23,7 @@ class Candidate:
     verified_delta: int | None = None
     evidence_note: str = ''
     difference_category: str = ''
+    cpu_example: dict | None = None
 
 
 def _union_ns(intervals):
