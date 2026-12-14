@@ -23,7 +23,7 @@ SERVICE_SCENARIOS=('single_trace','multiple_traces','trace_comparison','marker_a
 def synthetic_agent(scratch):
     """Exercise the configured CLI boundary without production tools or a model."""
     scratch=Path(scratch);script=scratch/'acceptance-agent.py';calls=scratch/'agent-calls.jsonl'
-    script.write_text(r'''import argparse,json
+    script.write_text(r'''import argparse,hashlib,json
 from pathlib import Path
 p=argparse.ArgumentParser()
 p.add_argument('--request');p.add_argument('--request-json')
@@ -41,31 +41,32 @@ if kind in ('frame_difference_analysis','single_frame_analysis','trace_differenc
  assert (len(packet['clips'])==2)==(kind in ('frame_difference_analysis','trace_difference_analysis'))
  facts=Path(packet['preanalysis']['path']);assert facts.is_file()
  assert all(Path(clip['path']).is_file() and clip['start_ns']<clip['end_ns'] for clip in packet['clips'])
- text=facts.read_text('utf-8')
- selected=[json.loads(line) for line in (facts.parent/'selected-facts.jsonl').read_text('utf-8').splitlines()]
+ raw=facts.read_bytes()
+ text=raw.decode('utf-8')
  assert facts.name=='preanalysis.md' and '## 目标帧' in text
- assert ('## 基线帧' in text)==any(row.get('side')=='baseline' for row in selected)
  assert not any(path.endswith('.jsonl') for path in a.log)
  assert '匹配复核' not in packet['question'] and 'reference_only' not in packet['question']
  if interval:
   assert a.root_causes_out and Path(a.root_causes_out)==Path(a.report_md).with_name('root-causes.json')
   assert not a.log, 'Trace interval requests carry the investigation context in the question'
-  assert packet.get('investigation_id') and packet.get('frames')
-  frames={row['observation_id']:row for row in selected}
+  assert packet.get('investigation_id') and packet['frames']==[packet['frame']]
+  assert hashlib.sha256(raw).hexdigest()==packet['preanalysis']['sha256']
+  selected=packet['preanalysis']['observation_ids']
+  assert selected[0]==packet['frame']
+  assert ('## 基线帧' in text)==(len(selected)>1)
+  anchor=packet['frame_scope']['current']
+  target=text.split('## 目标帧',1)[1].split('## 基线帧',1)[0]
+  assert f"线程 ID：{anchor['tid']}。" in target
+  assert f"帧范围：[{anchor['start_ns']}, {anchor['end_ns']}) ns。" in target
   if a.workbench_frame:
    handoff_path=Path(a.workbench_frame)
    assert str(handoff_path)==packet['workbench_frame']['path']
    handoff=json.loads(handoff_path.read_text('utf-8'))
    assert handoff['schema']=='workbench-frame/1' and handoff['investigation_id']==packet['investigation_id']
-   assert handoff['request']==packet['question'] and len(packet['frames'])==1
-  for identity in packet['frames']:
-   frame=frames[identity]
-   if a.workbench_frame:
-    anchor=handoff['target']['frame']
-    assert anchor==packet['frame_scope']['current'] and anchor['tid']==frame['thread_id']
-   else:
-    scope=f"线程号 {frame['thread_id']}，时间范围 [{frame['start_ns']}, {frame['end_ns']}) ns。"
-    assert scope in a.request, scope
+   assert handoff['request']==packet['question'] and handoff['target']['frame']==anchor
+  else:
+   scope=f"线程号 {anchor['tid']}，时间范围 [{anchor['start_ns']}, {anchor['end_ns']}) ns。"
+   assert scope in a.request, scope
   assert '帧匹配预分析参考' in text
   assert len({clip['side'] for clip in packet['clips']})==len(packet['clips'])
   for clip in packet['clips']:
@@ -738,11 +739,13 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     assert evidence['summary_phases']==[
                         'followup','operation-first','operation-first','compose','operation-revised','operation-revised'],evidence
                     assert evidence['summary_tool_calls']==0,evidence
-                    assert evidence['agent_modes']==['frame_standard']*count,evidence
-                    assert evidence['agent_request_kinds']==['single_trace_interval_analysis']*count,evidence
                     groups=analysis['overview']['trace_frame_analysis']['groups']
                     frames=[frame for group in groups for frame in group['agent_analysis']['frame_comparisons']]
-                    assert len(frames)==count and all(frame['status']=='succeeded' for frame in frames),frames
+                    assert len(frames)==count,evidence
+                    for frame in frames:
+                        assert frame['status']=='succeeded',dict(evidence,error=frame.get('error'),attempts=frame.get('attempts'))
+                    assert evidence['agent_modes']==['frame_standard']*count,evidence
+                    assert evidence['agent_request_kinds']==['single_trace_interval_analysis']*count,evidence
                     assert sum(row['action']=='download' for row in calls)-before>=count
                     return dict(evidence,analyzed=count,cases=['music','scroll'],sides=['target'])
                 operations=[row['agent_analysis'] for row in operation_rows if row.get('agent_analysis')]
