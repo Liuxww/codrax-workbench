@@ -353,9 +353,13 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
 }
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control,
         std::string_view workspace,FindingRowEditor& findings,bool optimization_advice){
+    prepare_frame_explanations(manifest,control,workspace,findings);
+    finish_frame_explanations(analysis,manifest,control,workspace,findings,optimization_advice);
+}
+void prepare_frame_explanations(const Value& manifest,const ControlView& control,
+        std::string_view workspace,FindingRowEditor& findings){
     auto row_control=control;
     if(!workspace.empty())row_control.workers=1; // A spill map owns a seekable stream.
-    {
     // Producer populations are temporary. Release them before the final gate
     // and optimization portfolio allocate their own population-wide output.
     Value policy=f(f(manifest,"config"),"analysis_policy");if(!std::holds_alternative<O>(policy.data))policy=O{};
@@ -444,7 +448,11 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
         finding["native_frame_explanation_audit"]=A{};
         }catch(const std::bad_variant_access& error){frame_type_error(substage,finding,error);}
     });
-    }
+}
+void finish_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control,
+        std::string_view workspace,FindingRowEditor& findings,bool optimization_advice){
+    auto row_control=control;
+    if(!workspace.empty())row_control.workers=1;
     findings.transform_sources(row_control,[&](Value& finding){
         const char* substage="gate_trace_finding";
         try {

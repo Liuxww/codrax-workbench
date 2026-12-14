@@ -462,7 +462,12 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
     auto& analysis=outcome["analysis"];
     const bool cards_only=analysis.at("frame_card_schema").text()=="frame-card-checkpoint/1";
     substage="project_frame_explanations";
-    if(!explanations_ready)project_native_frame_explanations(analysis,manifest,control,{},false);
+    if(!explanations_ready) {
+        if(std::get<Object>(analysis.data).erase("_preview_explanations_prepared")) {
+            ArrayFindingEditor findings(analysis["findings"]);
+            finish_frame_explanations(analysis,manifest,control,{},findings,false);
+        } else project_native_frame_explanations(analysis,manifest,control,{},false);
+    }
     substage="compose_receipt";
     Value receipt=Object{{"schema","native-analysis-unit-receipt/1"},{"kind","trace"},
         {"unit_identity",outcome.at("unit_identity")},{"analysis_fingerprint",outcome.at("analysis_fingerprint")},
@@ -1274,6 +1279,12 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
         projecting("trace_frame_explanations");
         if(!defer_final||!*defer_final)
             project_native_frame_explanations(analysis,manifest,control,{},optimization_output_requested(request));
+        else if(const auto* direct=std::get_if<bool>(&request.at("final_frame_results").data);owned&&direct&&*direct) {
+            // Preview tracks need the live Store. Defer the final gate until tool replies arrive.
+            ArrayFindingEditor findings(analysis["findings"]);
+            prepare_frame_explanations(manifest,control,{},findings);
+            analysis["_preview_explanations_prepared"]=true;
+        }
         memory.mark("trace_frame_explanations_complete");
         projecting("trace_previews");
         refresh_published_previews(sources,analysis["findings"],control);

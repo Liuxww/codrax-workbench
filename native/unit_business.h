@@ -34,6 +34,8 @@ Value completed_comparison_facts(const Value&);
 // Consume already measured bounded frame facts; report publication never
 // reruns Python cause decisions. Invoke again over the complete reduced cohort.
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView&);
+void prepare_frame_explanations(const Value& manifest,const ControlView&,std::string_view workspace,FindingRowEditor&);
+void finish_frame_explanations(Value& analysis,const Value& manifest,const ControlView&,std::string_view workspace,FindingRowEditor&,bool optimization_advice);
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView&,
     std::string_view workspace,bool optimization_advice=true);
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView&,
