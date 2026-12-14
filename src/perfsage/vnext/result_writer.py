@@ -84,13 +84,15 @@ def _pack_metadata(key,value):
     return value
 
 
-def write_indexed(path,value):
-    from .result_store import SCHEMA,STORAGE,POOL,INDEX,RESERVED,ENCODER
+def write_indexed(path,value,*,frame_payload=None,seal=False):
+    from .result_store import SCHEMA,PREVIEW,STORAGE,POOL,INDEX,RESERVED,ENCODER
     if not isinstance(value,dict) or RESERVED.intersection(value):
         raise ValueError('result storage requires an expanded result object')
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     temporary=path.with_suffix(path.suffix+'.tmp')
     paths=[];fields={};findings=[];offsets=[]
+    schema=PREVIEW if frame_payload else SCHEMA
+    checksum=hashlib.sha256() if seal else None
     try:
         with _evidence_pool(path.parent) as (intern,payloads):
             def encoded(item,prefix):
@@ -113,6 +115,9 @@ def write_indexed(path,value):
                 return root
             evidence_s=write_s=0.
             with temporary.open('wb',buffering=65536) as stream:
+                def put(data):
+                    if checksum is not None:checksum.update(data)
+                    stream.write(data)
                 def emit(item,prefix=None):
                     nonlocal write_s,evidence_s
                     if prefix is not None:
@@ -121,68 +126,117 @@ def write_indexed(path,value):
                         evidence_s+=perf_counter()-before
                     for chunk in utf8_chunks(item,ENCODER):
                         before=perf_counter()
-                        stream.write(chunk)
+                        put(chunk)
                         write_s+=perf_counter()-before
-                stream.write(b'{');emit(STORAGE);stream.write(b':');emit(dict(schema=SCHEMA,paths=[]))
+                put(b'{');emit(STORAGE);put(b':');emit(dict(schema=schema,paths=[]))
                 for key,item in value.items():
-                    stream.write(b',');emit(key);stream.write(b':');field_start=stream.tell()
+                    put(b',');emit(key);put(b':');field_start=stream.tell()
                     if key=='findings':
-                        stream.write(b'[')
+                        put(b'[')
                         for position,row in enumerate(item):
-                            if position:stream.write(b',')
+                            if position:put(b',')
                             start=stream.tell()
                             emit(row,[key,position])
                             findings.append([row.get('observation_id'),start,stream.tell()-start])
-                        stream.write(b']')
+                        put(b']')
                     else:
                         emit(_pack_metadata(key,item),[key])
                     fields[key]=[field_start,stream.tell()-field_start]
-                stream.write(b',"_codrax_pool":[');pool_start=stream.tell()
+                put(b',"_codrax_pool":[');pool_start=stream.tell()
                 for position,(blob,) in enumerate(payloads()):
-                    if position:stream.write(b',')
+                    if position:put(b',')
                     start=stream.tell()
                     before=perf_counter()
-                    stream.write(blob)
+                    put(blob)
                     write_s+=perf_counter()-before
                     offsets.append([start,len(blob)])
-                stream.write(b'],"_codrax_index":');index_start=stream.tell()
-                emit(dict(schema=SCHEMA,pool_start=pool_start,records=offsets,fields=fields,findings=findings,paths=paths))
-                stream.write((',"_codrax_index_start":"%020d"}\n'%index_start).encode('ascii'))
+                put(b'],"_codrax_index":');index_start=stream.tell()
+                index=dict(schema=schema,pool_start=pool_start,records=offsets,fields=fields,findings=findings,paths=paths)
+                if frame_payload:
+                    index['frame_payload']=frame_payload
+                    index['_codrax_preview']=True
+                emit(index)
+                put((',"_codrax_index_start":"%020d"}\n'%index_start).encode('ascii'))
                 before=perf_counter()
                 stream.flush()
                 write_s+=perf_counter()-before
+        if seal:
+            ref=dict(sha256=checksum.hexdigest(),bytes=temporary.stat().st_size,count=len(findings))
+            path=path.with_name('frame-data-'+ref['sha256']+'.json')
         os.replace(str(temporary),str(path))
         if path.parent.name.startswith('.publication-'):
             logging.getLogger(__name__).warning(
                 'stage=result_encoding run_id=%s evidence_pack_s=%.6f payload_write_s=%.6f pool_records=%d',
                 path.parent.parent.name,evidence_s,write_s,len(offsets))
+        if seal:return ref
     finally:
         if temporary.exists():temporary.unlink()
 
 
+def write_frame_preview(path,value,*,previous=None,check=lambda:None):
+    """Write one immutable frame set. Later previews replace only the metadata."""
+    path=Path(path)
+    check()
+    if previous is None:
+        ref=write_indexed(path.with_name('frame-data.json'),dict(findings=value['findings']),seal=True)
+    else:
+        with previous._open():
+            payload=previous.frame_payload
+            ref=previous._record_index()['frame_payload']
+            if path.parent!=payload.parent:
+                os.link(payload,path.parent/payload.name)
+    check()
+    write_indexed(path,dict(value,findings=[]),frame_payload=ref)
+    return ref
+
+
 def update_fields(path,updates, *, destination=None):
     """Atomic metadata rewrite by byte copying, without decoding evidence."""
-    from .result_store import ResultReader,SCHEMA,STORAGE,RESERVED,ENCODER
+    from .result_store import ResultReader,RESERVED
     if RESERVED.intersection(updates) or 'findings' in updates:
         raise ValueError('metadata update cannot replace the evidence population')
     reader=ResultReader(path)
     path=Path(path) if destination is None else Path(destination)
+    if reader.frame_payload is not None:
+        metadata=reader.read_metadata()
+        metadata.update(updates)
+        if path==reader.path:
+            write_frame_preview(path,metadata,previous=reader)
+        else:
+            path.parent.mkdir(parents=True,exist_ok=True)
+            replace_frame_metadata(reader,path,dict(metadata,findings=None),lambda:None)
+        return
     if reader.index_start is None or 'fields' not in reader._record_index():
         from .artifact_io import write_json
         value=reader.read();value.update(updates);return write_json(path,value)
-    index=reader._record_index();path=Path(path);temporary=path.with_suffix(path.suffix+'.tmp')
-    fields={};paths=[location for location in index['paths'] if location[0] not in updates]
+    fields=reader._record_index()['fields']
+    _rewrite_fields(reader,path,updates,[*fields,*(key for key in updates if key not in fields)])
+
+
+def replace_frame_metadata(reader,path,result,check):
+    """Keep only this publication's fields and the previous snapshot's immutable frame bytes."""
+    from .result_store import RESERVED
+    if RESERVED.intersection(result):raise ValueError('result storage requires an expanded result object')
+    _rewrite_fields(reader.frame_reader(),path,{k:v for k,v in result.items() if k!='findings'},result,check)
+
+
+def _rewrite_fields(reader,path,updates,keys,check=lambda:None):
+    from .result_store import SCHEMA,STORAGE,ENCODER
+    index=reader._record_index();temporary=path.with_suffix(path.suffix+'.tmp')
+    retained=set(keys).difference(updates)
+    fields={};paths=[location for location in index['paths'] if location[0] in retained]
     try:
         with reader._open() as source,temporary.open('wb',buffering=65536) as dest:
             def emit(value):dest.writelines(utf8_chunks(value,ENCODER))
             def copy(start,length):
                 source.seek(start)
                 while length:
+                    check()
                     chunk=source.read(min(length,1024*1024))
                     if not chunk:raise ValueError('truncated result during metadata copy')
                     dest.write(chunk);length-=len(chunk)
             dest.write(b'{');emit(STORAGE);dest.write(b':');emit(dict(schema=SCHEMA,paths=[]))
-            for key in list(index['fields'])+[key for key in updates if key not in index['fields']]:
+            for key in keys:
                 dest.write(b',');emit(key);dest.write(b':');start=dest.tell()
                 if key in updates:emit(_pack_metadata(key,updates[key]))
                 else:copy(*index['fields'][key])

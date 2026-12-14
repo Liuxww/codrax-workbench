@@ -1,9 +1,10 @@
-"""Single-file indexed evidence, independent of analysis and presentation.
+"""Indexed evidence, independent of analysis and presentation.
 
 Only derived evidence lists are pooled. Mutable analysis callers explicitly
 materialize independent records; read-only callers can select top-level fields
 or observations without decoding the whole evidence population. A result file
-is self-contained for archive, copy and restoration.
+is self-contained for archive, copy and restoration. During progressive
+publication only, metadata revisions may share a sealed sibling frame set.
 """
 import json
 import os
@@ -15,6 +16,7 @@ from collections import OrderedDict
 from collections.abc import Sequence
 
 SCHEMA='codrax-result-evidence/1'
+PREVIEW='codrax-frame-preview/1'
 STORAGE='_codrax_storage'
 POOL='_codrax_pool'
 INDEX='_codrax_index'
@@ -40,7 +42,7 @@ class _ResultSpan:
         return value
 
 
-def _scope_projection(stream,*,paths=(),pooled=None,indexed=False,field_value=None):
+def _scope_projection(stream,*,paths=(),pooled=None,indexed=False,field_value=None,frames_root=None):
     """ijson projection only: retain scope fields and their logical DFS order.
 
     Empty unrelated subtrees are discarded immediately. Dictionary child slots
@@ -62,6 +64,8 @@ def _scope_projection(stream,*,paths=(),pooled=None,indexed=False,field_value=No
             parent['count']+=1
 
     def finish(frame):
+        if frame['path']==('findings',) and frames_root is not None:
+            return frames_root()
         if frame['tag']:
             if frame['count']!=2 or type(frame['raw'][0]) is not int:
                 raise ValueError('invalid result evidence reference')
@@ -203,9 +207,12 @@ class ResultReader:
             self.identity=self._identity(os.fstat(stream.fileno()))
             stream.seek(0,2);self.size=stream.tell()
             stream.seek(max(0,self.size-100));self._charge(min(self.size,100));tail=stream.read()
+            self._preview=b'"_codrax_preview":true},"_codrax_index_start":' in tail
         match=re.search(rb',"_codrax_index_start":"([0-9]{20})"}\s*$',tail)
         self.index_start=int(match.group(1)) if match else None
         self._index=None
+        self._frames=None
+        self._frame_identity=None
         self._blobs=OrderedDict();self._blob_bytes=0
         self._finding_positions=None;self._finding_paths=None
         self._position_paths=None
@@ -294,13 +301,75 @@ class ResultReader:
             with self._open() as stream:
                 stream.seek(self.index_start)
                 self._charge(self.size-self.index_start)
-                self._index=json.JSONDecoder().raw_decode(stream.read().decode('utf8'))[0]
-            if (not isinstance(self._index,dict) or not isinstance(self._index.get('records'),list)
-                    or self._index.get('schema',SCHEMA)!=SCHEMA
-                    or type(self._index.get('pool_start')) is not int
-                    or not 0<=self._index['pool_start']<=self.index_start):
+                index=json.JSONDecoder().raw_decode(stream.read().decode('utf8'))[0]
+            if (not isinstance(index,dict) or not isinstance(index.get('records'),list)
+                    or index.get('schema',SCHEMA) not in (SCHEMA,PREVIEW)
+                    or type(index.get('pool_start')) is not int
+                    or not 0<=index['pool_start']<=self.index_start):
                 raise ValueError('invalid result evidence index')
+            if self._preview!=(index.get('schema')==PREVIEW):
+                raise ValueError('invalid frame preview footer')
+            if self._preview:
+                ref=index.get('frame_payload')
+                if (not isinstance(ref,dict) or not isinstance(ref.get('sha256'),str)
+                        or not re.fullmatch('[0-9a-f]{64}',ref['sha256'])
+                        or type(ref.get('bytes')) is not int or ref['bytes']<=0
+                        or type(ref.get('count')) is not int or ref['count']<0
+                        or index.get('findings')!=[] or 'findings' not in index.get('fields',{})):
+                    raise ValueError('invalid frame preview reference')
+            self._index=index
         return self._index
+
+    @property
+    def frame_payload_name(self):
+        if not self._preview:return None
+        return 'frame-data-'+self._record_index()['frame_payload']['sha256']+'.json'
+
+    @property
+    def frame_payload(self):
+        name=self.frame_payload_name
+        if name is None:return None
+        path=self.path.with_name(name)
+        stat=path.stat()
+        if path.is_symlink() or stat.st_size!=self._index['frame_payload']['bytes']:
+            raise ValueError('invalid frame preview payload')
+        identity=self._identity(stat)
+        if self._frame_identity is not None and identity!=self._frame_identity:
+            raise ValueError('result changed during evidence read')
+        self._frame_identity=identity
+        return path
+
+    def release_frame_index(self):
+        """Keep the pinned generation, free the large offset table before rendering."""
+        self._frames=None
+
+    def verify_frame_payload(self,*,check=lambda:None):
+        """Verify transport integrity once at an import or publication boundary."""
+        import hashlib
+        path=self.frame_payload
+        if path is None:return
+        digest=hashlib.sha256()
+        with self.frame_reader()._open() as stream:
+            self._charge(self._index['frame_payload']['bytes'])
+            while chunk:=stream.read(1024*1024):
+                check()
+                digest.update(chunk)
+        if digest.hexdigest()!=self._index['frame_payload']['sha256']:
+            raise ValueError('frame preview payload checksum mismatch')
+
+    def frame_reader(self):
+        """Share the caller's read budget and never follow a chain of references."""
+        if self._frames is not None:return self._frames
+        path=self.frame_payload
+        if path is None:return self
+        charge=self._charge if self._remaining is not None or self._charge_read else None
+        frames=ResultReader(path,charge_read=charge)
+        index=frames._record_index()
+        if (frames.identity!=self._frame_identity or index.get('schema')!=SCHEMA or list(index['fields'])!=['findings']
+                or len(index['findings'])!=self._index['frame_payload']['count']):
+            raise ValueError('invalid frame preview population')
+        self._frames=frames
+        return frames
 
     def _hydrate(self,result,paths):
         index=self._record_index()
@@ -349,6 +418,45 @@ class ResultReader:
         stream.seek(start)
         return json.loads(stream.read(length))
 
+    def read_projection(self,paths,*,check):
+        """Select scalar JSON paths for an offline index, skipping unrelated subtrees."""
+        from ijson.common import ObjectBuilder
+        selected={''}
+        for path in paths:
+            parts=path.split('.')
+            selected.update('.'.join(parts[:i]) for i in range(1,len(parts)+1))
+        builder=ObjectBuilder()
+
+        def collect(source,prefix):
+            for i,(key,event,value) in enumerate(_json_events(source)):
+                if i%8192==0:check()
+                full=prefix+'.'+key if prefix and key else prefix or key
+                if full not in selected:continue
+                if event=='map_key' and (full+'.'+value if full else value) not in selected:continue
+                builder.event(event,value)
+
+        fields=self._record_index().get('fields') if self.index_start is not None else None
+        with self._open() as stream:
+            if fields is None:
+                self._charge(self.size)
+                collect(stream,'')
+            else:
+                builder.event('start_map',None)
+                for key,span in fields.items():
+                    if key in selected:
+                        start,length=self._field_bounds(span)
+                        builder.event('map_key',key)
+                        if key=='findings' and self.frame_reader() is not self:
+                            frames=self._frames
+                            start,length=frames._field_bounds(frames._record_index()['fields'][key])
+                            self._charge(length)
+                            with frames._open() as payload:collect(_ResultSpan(payload,start,length),key)
+                        else:
+                            self._charge(length)
+                            collect(_ResultSpan(stream,start,length),key)
+                builder.event('end_map',None)
+        return builder.value
+
     def iter_source_headers(self, *, include_trace_integrity=False):
         """Stream saved source identity, without retaining source inventories/evidence."""
         import ijson
@@ -394,6 +502,14 @@ class ResultReader:
         Workbench's ijson dependency is required; never silently materialize a
         large result if this narrow publication capability is unavailable.
         """
+        node=self._scope_tree()
+        pending=[node] if node is not None else []
+        while pending:
+            descriptor,children=pending.pop()
+            if descriptor is not None:yield descriptor
+            pending.extend(reversed(children))
+
+    def _scope_tree(self):
         import ijson
         index=self._record_index() if self.index_start is not None else None
         paths=_scope_paths(index['paths']) if index is not None and 'paths' in index else None
@@ -433,24 +549,31 @@ class ResultReader:
                 source=_ResultSpan(stream,0,index['pool_start'],b']}') if index is not None else stream
                 node,_,metadata,present=_scope_projection(source,paths=paths if index is not None else (),
                                                          pooled=pooled,indexed=index is not None,
-                                                         field_value=expanded_field if index is not None else None)
+                                                         field_value=expanded_field if index is not None else None,
+                                                         frames_root=self.frame_reader()._scope_tree if index and index.get('schema')==PREVIEW else None)
         except ijson.JSONError as error:
             raise ValueError('invalid result JSON during scope projection') from error
         if index is not None:
-            if not isinstance(metadata,dict) or metadata.get('schema')!=SCHEMA:
+            if not isinstance(metadata,dict) or metadata.get('schema')!=index.get('schema',SCHEMA):
                 raise ValueError('unsupported result evidence schema')
         elif present:raise ValueError('indexed result is missing its evidence footer')
         # Check again before exposing any projection if an in-place writer or
         # replacement changed the generation during the scan.
         with self._open():pass
-        pending=[node] if node is not None else []
-        while pending:
-            descriptor,children=pending.pop()
-            if descriptor is not None:yield descriptor
-            pending.extend(reversed(children))
+        return node
 
     def read(self,keys=None):
         """Expanded mutable projection, independent of other calls/occurrences."""
+        if self._preview:
+            self._record_index()
+            if keys is None:keys=self._index['fields'].keys()
+            keys=tuple(keys)
+            if 'findings' in keys:
+                result=self.read(k for k in keys if k!='findings')
+                frames=self.frame_reader()
+                frames._charge(frames.size)
+                result['findings']=frames.read()['findings']
+                return {key:result[key] for key in keys if key in result}
         if keys is None:
             with self._open() as stream:
                 encoding=json.detect_encoding(stream.read(4));stream.seek(0)
@@ -495,11 +618,15 @@ class ResultReader:
         for key in RESERVED:result.pop(key,None)
         return result
 
-    def iter_findings(self,observation_ids=None,*,result_fields=None):
-        """Decode only selected observations; output order is the stored order."""
+    def iter_findings(self,observation_ids=None,*,result_fields=None,include_frame_trace=True):
+        """Stream in stored order, optionally omitting card charts before pool reads."""
         selected=None if observation_ids is None else set(observation_ids)
         fields=self._result_fields(result_fields)
         if selected==set():return
+        if self.frame_reader() is not self:
+            with self._open():
+                yield from self._frames.iter_findings(selected,result_fields=fields,include_frame_trace=include_frame_trace)
+            return
         if self.index_start is not None and 'findings' in self._record_index():
             index=self._record_index()
             if self._finding_positions is None:
@@ -515,7 +642,7 @@ class ResultReader:
                 for position in positions:
                     identity,start,length=index['findings'][position]
                     row=self._read_span(stream,(start,length))
-                    paths=self._project_finding(row,self._finding_paths.get(position,[]),fields)
+                    paths=self._project_finding(row,self._finding_paths.get(position,[]),fields,include_frame_trace)
                     if paths:self._hydrate({'finding':row},paths)
                     yield row
                     if selected is not None:
@@ -526,7 +653,7 @@ class ResultReader:
         except ImportError:
             for row in self.read().get('findings',[]):
                 if selected is None or row.get('observation_id') in selected:
-                    self._project_finding(row,[],fields);yield row
+                    self._project_finding(row,[],fields,include_frame_trace);yield row
             return
         metadata=self._skeleton((STORAGE,)).get(STORAGE)
         by_position={}
@@ -546,7 +673,7 @@ class ResultReader:
                     yield item
             for position,row in enumerate(ijson.items(bounded_events(),'findings.item')):
                 if selected is not None and row.get('observation_id') not in selected:continue
-                paths=self._project_finding(row,by_position.get(position,[]),fields)
+                paths=self._project_finding(row,by_position.get(position,[]),fields,include_frame_trace)
                 if paths:self._hydrate({'finding':row},paths)
                 yield row
                 if selected is not None:
@@ -576,13 +703,19 @@ class ResultReader:
         return frozenset(fields)
 
     @staticmethod
-    def _project_finding(row,paths,fields):
+    def _project_finding(row,paths,fields,include_frame_trace=True):
+        if not include_frame_trace and isinstance(row.get('frame_card'),dict):
+            row['frame_card'].pop('trace_evidence',None)
+            paths=[path for path in paths if path[1:3]!=['frame_card','trace_evidence']]
         if fields is None or not isinstance(row.get('result'),dict):return paths
         row['result']={key:value for key,value in row['result'].items() if key in fields}
         return [path for path in paths if not (len(path)>2 and path[1]=='result' and path[2] not in fields)]
 
     def finding_at(self,position,*,result_fields=None,evidence_paths=None):
         """Read a stored position, retaining duplicate-ID semantics explicitly."""
+        if self.frame_reader() is not self:
+            with self._open():
+                return self._frames.finding_at(position,result_fields=result_fields,evidence_paths=evidence_paths)
         index=self._record_index()
         identity,start,length=index['findings'][position]
         with self._open() as stream:row=self._read_span(stream,(start,length))
@@ -615,7 +748,7 @@ class ResultFindings(Sequence):
 
     def __len__(self):
         with self.reader._open():
-            return len(self.reader._record_index()['findings'])
+            return len(self.reader.frame_reader()._record_index()['findings'])
 
     def __iter__(self):
         return self.reader.iter_findings()
@@ -629,3 +762,16 @@ class ResultFindings(Sequence):
     def __eq__(self,other):
         if not isinstance(other,Sequence):return NotImplemented
         return len(self)==len(other) and all(a==b for a,b in zip(self,other))
+
+
+class PreviewRows(ResultFindings):
+    """Resume against the sealed frame file while analysis.json is replaced."""
+    def __init__(self,preview):
+        self.preview=preview
+
+    @property
+    def reader(self):
+        return self.preview.frame_reader()
+
+    def close(self):
+        self.preview.release_frame_index()

@@ -10,6 +10,26 @@ def published(root):
     (root/'result.json').write_text('{}')
 
 
+def test_only_terminal_export_releases_owned_frame_payload(tmp_path):
+    from perfsage.vnext.result_writer import write_frame_preview
+    from perfsage.vnext.result_store import ResultReader,write_result
+    from perfsage.result_retention import working_targets,existing_working_targets
+    run=tmp_path/'run';published(run)
+    path=run/'analysis.json'
+    data=dict(findings=[dict(observation_id='saved')])
+    write_frame_preview(path,data)
+    payload=ResultReader(path).frame_payload
+    other=run/'frame-data-user.json'
+    other.write_text('keep')
+    assert all(payload not in read(run) for read in (working_targets,existing_working_targets))
+    write_result(path,data)
+    assert all(payload in read(run) for read in (working_targets,existing_working_targets))
+    clean_completed_run(run,'completed',protected_paths=[payload])
+    assert payload.exists()
+    clean_completed_run(run,'completed')
+    assert not payload.exists() and other.exists() and ResultReader(path).read()==data
+
+
 def test_cleanup_only_removes_owned_work_and_preserves_results_and_other_tasks(tmp_path):
     run=tmp_path/'run';published(run)
     for name in ('trace-downloads','trace_cache','stage-cache','codrax'):

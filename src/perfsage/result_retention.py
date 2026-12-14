@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 import sqlite3
 from contextlib import closing
 from fnmatch import fnmatch
@@ -110,6 +111,17 @@ def _operation_summary_targets(root):
                 yield child
 
 
+def _retired_frame_files(root,names):
+    # A reader can hold a preview open on Windows during terminal publication.
+    # Retry cleanup only for sealed frame names after an independent export.
+    files=[root/name for name in names if re.fullmatch(r'frame-data-[a-f0-9]{64}\.json',name)]
+    if not files:return []
+    from .vnext.result_store import ResultReader
+    reader=ResultReader(root/'analysis.json')
+    if reader.index_start is None or reader.frame_payload_name is not None:return []
+    return [path for path in files if path.is_file()]
+
+
 def working_targets(root):
     """Recognized regenerable names only; conclusions and identity are not targets."""
     root=Path(root)
@@ -121,6 +133,7 @@ def working_targets(root):
     if (root/'analysis.json').is_file():
         if not (root/'case-receipts.json').is_file():targets.extend(root/name for name in COMPLETED_FRAME_WORK)
         targets.extend(_operation_summary_targets(root))
+        targets.extend(_retired_frame_files(root,(p.name for p in root.glob('frame-data-*.json'))))
     return list(dict.fromkeys(targets))
 
 
@@ -142,6 +155,7 @@ def existing_working_targets(root):
         if os.path.normcase('case-receipts.json') not in entries:
             targets.extend(root/name for name in COMPLETED_FRAME_WORK if os.path.normcase(name) in entries)
         targets.extend(_operation_summary_targets(root))
+        targets.extend(_retired_frame_files(root,(item.name for item in entries.values())))
     from .runtime_storage import artifact_directories
     external=['case-inputs']
     if analysis is not None and analysis.is_file() and os.path.normcase('case-receipts.json') not in entries:

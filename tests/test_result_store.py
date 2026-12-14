@@ -153,6 +153,31 @@ def test_copy_and_invalid_record_bounds(tmp_path):
     with pytest.raises(ValueError,match='bounds'):reader.read(('findings',))
 
 
+def test_republish_frame_metadata_is_cancellable_and_bound_to_published_generation(tmp_path):
+    from perfsage import native_unit
+    from perfsage.vnext.result_writer import replace_frame_metadata
+    path=tmp_path/'analysis.json'
+    destination=tmp_path/'new.json'
+    frames=[dict(observation_id='a',frame_card=dict(events=[dict(name='old')]))]
+    write_result(path,dict(status='first',findings=frames,extra=dict(events=[dict(name='delete')])))
+    reader=ResultReader(path)
+    destination.write_bytes(b'previous revision')
+    current=dict(status='last',overview=dict(events=[dict(name='updated')]),findings=None)
+    def stop():
+        raise native_unit.NativeUnitCancelled('cancel during copy')
+    with pytest.raises(native_unit.NativeUnitCancelled):
+        replace_frame_metadata(reader,destination,current,stop)
+    assert destination.read_bytes()==b'previous revision'
+    assert not destination.with_suffix('.json.tmp').exists()
+    replace_frame_metadata(reader,destination,current,lambda:None)
+    expected=dict(current,findings=frames)
+    assert ResultReader(destination).read()==expected
+    write_result(path,dict(status='new-owner',findings=[dict(observation_id='b')]))
+    with pytest.raises(ValueError,match='changed'):
+        replace_frame_metadata(reader,destination,current,lambda:None)
+    assert ResultReader(destination).read()==expected
+
+
 def test_reader_rejects_replaced_generation(tmp_path):
     path=tmp_path/'analysis.json';write_result(path,fixture());reader=ResultReader(path)
     replacement=fixture();replacement['status']='changed';write_result(path,replacement)
