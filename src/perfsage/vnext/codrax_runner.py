@@ -585,12 +585,12 @@ def _execute_owned(endpoint,task_dir,request,timeout,cancel_check=None):
         raise ValueError('Codrax arguments exceed the Windows command-line limit; complete request.json was retained without truncation')
     trace_path=Path(request['trace']['path']).resolve()
     working_dir=trace_path.parent
-    from ..codrax_runtime import invocation_timeout_seconds
+    from ..codrax_runtime import invocation_environment, invocation_timeout_seconds
     timeout=invocation_timeout_seconds(timeout)
     LOG.info('stage=codrax_call_budget endpoint=%s observation_id=%s timeout_seconds=%s timezone=UTC+08:00',
         endpoint['id'],identity,timeout)
     started=perf_counter();process=subprocess.Popen([endpoint['path']]+arguments,
-        cwd=str(working_dir),stdout=subprocess.PIPE,stderr=subprocess.PIPE,shell=False)
+        cwd=str(working_dir),stdout=subprocess.PIPE,stderr=subprocess.PIPE,shell=False,env=invocation_environment())
     from ..codrax_runtime import running
     with running(directory,endpoint,getattr(process,'pid',None)):
         deadline=started+timeout

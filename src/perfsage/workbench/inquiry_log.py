@@ -37,9 +37,11 @@ def public_progress(raw):
             return '等待模型响应 ' + wait[1]
 
 
-def investigation_progress(raw):
+def investigation_progress(raw,*,include_wait=False):
     """Read comparable progress counters from recognised CLI milestones."""
     line=raw.decode('utf-8','replace').strip()
+    if line.startswith(('↻ 正在重新请求模型 (','↻ retrying model request (')):
+        return (('model retry',int(line.endswith((' · 被临时限流',' · 限流(请求过频)',' · rate limit',' · quota')))),)
     note = re.match(r'^⋯ (探索|Investigate|Explore) · (?:第\s*(\d{1,4})\s*轮|Round\s+(\d{1,4})\b)', line)
     if note:
         return (('exploration round', int(note[2] or note[3])),)
@@ -59,6 +61,8 @@ def investigation_progress(raw):
             trace=re.split(r'等待模型响应|still waiting for the model',line,maxsplit=1)[0]
             return (('first semantic output '+trace,1),)
     label=public_progress(raw)
+    if include_wait and label and label.startswith('等待模型响应 '):
+        return (('model wait',1),)
     if label and (label.startswith(('→ ','✓ ')) or label=='Trace 已准备，开始分析'):
         return ((label,1),)
 

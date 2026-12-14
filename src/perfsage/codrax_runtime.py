@@ -15,6 +15,11 @@ ENDPOINT_CONCURRENCY = 2
 MAX_INVOCATION_TIMEOUT_SECONDS = 4500
 
 
+def invocation_environment():
+    """Workbench uses explicit output paths for all agent replies."""
+    return dict(os.environ,CODRAX_DISABLE_OUTPUT_DUMP='1')
+
+
 def invocation_timeout_seconds(limit=None):
     """Freeze one CLI budget in Beijing time; retain tighter caller deadlines."""
     hour = datetime.now(timezone(timedelta(hours=8))).hour

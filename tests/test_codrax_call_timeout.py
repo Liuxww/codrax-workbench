@@ -81,6 +81,19 @@ def test_unbounded_caller_times_out_reaps_tree_and_allows_next_call(tmp_path,mon
     assert Path(result['markdown_path']).read_text()=='ok'
 
 
+def test_report_invocation_suppresses_duplicate_agent_dump(tmp_path,monkeypatch):
+    monkeypatch.delenv('CODRAX_DISABLE_OUTPUT_DUMP',raising=False)
+
+    def report_args(endpoint,packet,html,markdown,request):
+        return ['-c',"import os; from pathlib import Path; assert os.environ['CODRAX_DISABLE_OUTPUT_DUMP']=='1'; "
+                "Path(%r).write_text('<p>answer</p>'); Path(%r).write_text('answer')"%(str(html),str(markdown))]
+
+    report=invoke_report(dict(id='test',path=sys.executable),tmp_path,{},90,lambda:False,
+                         argument_builder=report_args,task_name='test',endpoint_admitted=True)
+    assert Path(report['markdown_path']).read_text()=='answer'
+    assert Path(report['html_path']).read_text()=='<p>answer</p>'
+
+
 @pytest.mark.parametrize('advances',[False,True])
 def test_watchdog_rearms_only_when_progress_advances(tmp_path,monkeypatch,advances):
     from perfsage.workbench import processes

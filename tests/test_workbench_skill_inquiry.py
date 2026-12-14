@@ -240,10 +240,7 @@ def test_real_process_progress_reaches_stream_before_exit(investigation):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('metric,frame,platform',[('Running','observation-500','aosp'),
-    ('Runnable','observation-501','harmony'),('Running','observation-500','guest')])
-def test_skill_or_prompt_selects_verified_frame_and_dispatches(investigation,fake_model,monkeypatch,metric,frame,platform):
-    case=investigation
+def frame_selection_client(case,monkeypatch,platform,harness=None,frame_limit=1):
     result=read_result(case['analysis'])
     first=result['findings'][0]
     second=copy.deepcopy(first)
@@ -261,11 +258,77 @@ def test_skill_or_prompt_selects_verified_frame_and_dispatches(investigation,fak
                    (hashlib.sha256(case['analysis'].read_bytes()).hexdigest(),case['job']))
     backfill(case['store'],case['job'])
     app=create_app(case['store'].root,hosts=('testserver',),origins=('http://testserver',),
-                   assistant_model=MODEL,agent_chat={'enabled':True})
+                   assistant_model=MODEL,agent_chat={'enabled':True,'report_harness':harness})
     client=TestClient(app,cookies=case['client'].cookies)
     async def classify(model,message,history,context):
-        return Decision('select_frame',message,case['job'])
+        return Decision('select_frame',message,case['job'],frame_limit=frame_limit)
     monkeypatch.setattr('perfsage.workbench.chat_intent.classify',classify)
+    return client
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+@pytest.mark.parametrize('harness',['langchain','deepagents'])
+def test_two_investigations_return_to_same_report_agent(investigation,fake_model,monkeypatch,platform,harness):
+    if harness=='deepagents':
+        pytest.importorskip('deepagents')
+    case=investigation
+    client=frame_selection_client(case,monkeypatch,platform,harness,frame_limit=2)
+    install,AI=fake_model
+    model=install([])
+    from langchain_core.outputs import ChatGeneration,ChatResult
+    value=dict(selected_job_id=case['job'],message='选出两帧分别核验调度问题并比较')
+    def compare(self,messages,stop=None,run_manager=None,**kwargs):
+        results=[json.loads(m.content) for m in messages if m.type=='tool']
+        if not results:
+            call=dict(name='read_report',id='read',args=dict(job_id=case['job'],question='比较帧',filters={'after':-1}))
+        else:
+            candidates=[row['observation_id'] for row in results[0]['frame_candidates']]
+            windows={row['observation_id']:row['window_ms'] for row in results[0]['frame_candidates']}
+            assert windows=={'observation-500':40,'observation-501':20}
+            shares={row['observation_id']:row['percent_of_full_window'] for row in results[0]['frame_candidates']}
+            assert shares=={'observation-500':{'Running':20,'Runnable':2.5},
+                            'observation-501':{'Running':5,'Runnable':45}}
+            for index,data in enumerate(results[1:]):
+                assert data['source']=='工作台单帧核验'
+                assert 'CPU' in data['answer'] and data['observation_id']==candidates[index]
+            if len(results)==3:
+                return ChatResult(generations=[ChatGeneration(message=AI(content='已核验两帧，原因仍未知[1]。'))])
+            target=candidates[len(results)-1]
+            call=dict(name='investigate_frame',id=target,args=dict(observation_id=target,question='核实调度',reason='对比两帧'))
+        return ChatResult(generations=[ChatGeneration(message=AI(content='',tool_calls=[call]))])
+    monkeypatch.setattr(type(model),'_generate',compare)
+    response=client.post(API+'/chat?stream=false',headers=case['headers'],json=value)
+    assert response.status_code==200,response.text
+    answer=response.json()
+    assert answer['reply']=='已核验两帧，原因仍未知[1]。'
+    assert [row['tool'] for row in answer['tool_calls']]==['read_report','investigate_frame','investigate_frame']
+    records=[json.loads(json.loads(line)['prompt'].rsplit('\n',1)[1]) for line in case['record'].read_text('utf-8').splitlines()]
+    assert {r['frame']['observation_id'] for r in records}=={'observation-500','observation-501'}
+    assert all(r['trace']['frame_platform']==platform for r in records)
+
+
+def test_single_frame_request_prevents_second_dispatch(investigation,fake_model,monkeypatch):
+    case=investigation
+    client=frame_selection_client(case,monkeypatch,'aosp','langchain')
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(name='read_report',id='read',
+                args=dict(job_id=case['job'],question='比较帧',filters={'after':-1}))]),
+             *[AI(content='',tool_calls=[dict(name='investigate_frame',id=str(frame),
+                args=dict(observation_id=f'observation-{frame}',question='核实调度',reason='按时长选取'))])
+               for frame in (500,501)]])
+    response=client.post(API+'/chat',headers=case['headers'],
+                         json=dict(selected_job_id=case['job'],message='选择一帧调查调度问题'))
+    events=[json.loads(line) for line in response.text.splitlines()]
+    assert events[-1]['error_code']=='frame_selection_ambiguous',events[-1]
+    assert not any(event['type']=='result' for event in events)
+    assert len(case['record'].read_text('utf-8').splitlines())==1
+
+
+@pytest.mark.parametrize('metric,frame,platform',[('Running','observation-500','aosp'),
+    ('Runnable','observation-501','harmony'),('Running','observation-500','guest')])
+def test_skill_or_prompt_selects_verified_frame_and_dispatches(investigation,fake_model,monkeypatch,metric,frame,platform):
+    case=investigation
+    client=frame_selection_client(case,monkeypatch,platform)
     question='查找 '+metric+' 最长的一帧并调查原因'
     value=dict(selected_job_id=case['job'],message=question)
     if metric=='Runnable':

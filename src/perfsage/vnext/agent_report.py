@@ -25,6 +25,10 @@ class CodraxStalledError(CodraxExecutionTimeout):
     """A deep investigation stopped making observable progress."""
 
 
+class CodraxRateLimited(RuntimeError):
+    """The CLI has exhausted the task's consecutive rate limit allowance."""
+
+
 def _verified_fact_packet(packet,cancelled):
     """Verify the complete saved input before registering it with the CLI."""
     if packet.get('input_delivery')!='attached_log_catalog':return packet
@@ -52,10 +56,11 @@ def _verified_fact_packet(packet,cancelled):
 
 
 def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder,task_name,preserve_original=False,
-                  endpoint_concurrency=None,endpoint_admitted=False,command_timing=None,watch_progress=False):
+                  endpoint_concurrency=None,endpoint_admitted=False,command_timing=None,watch_progress=False,
+                  frame_budget=None):
     from perfsage.workbench.processes import ProcessTree
     from perfsage.codrax_capacity import endpoint_slot
-    from perfsage.codrax_runtime import ENDPOINT_CONCURRENCY,running,invocation_timeout_seconds
+    from perfsage.codrax_runtime import ENDPOINT_CONCURRENCY,running,invocation_environment,invocation_timeout_seconds
     from perfsage.failure_diagnostics import preserve_failure
     request_path=directory/'request.json';html_path=directory/'report.html';md_path=directory/'report.md'
     for path in (html_path,md_path):path.unlink(missing_ok=True)
@@ -93,12 +98,15 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
             progress=None
             if watch_progress:
                 from perfsage.workbench.inquiry_log import InquiryLog,investigation_progress
-                progress=InquiryLog(log_path,project=investigation_progress,
+                from functools import partial
+                progress=InquiryLog(log_path,project=partial(investigation_progress,include_wait=bool(frame_budget)),
                     offset=log_path.stat().st_size if log_path.is_file() else 0)
                 high_water={}
+                limited=0
+                waiting=False
             started=time.monotonic()
             identity.update(timeout_seconds=timeout,timeout_timezone='UTC+08:00')
-            tree=ProcessTree([endpoint['path']]+args,log_path=log_path,cwd=directory)
+            tree=ProcessTree([endpoint['path']]+args,log_path=log_path,cwd=directory,env=invocation_environment())
             log('started')
             tree.process.stdin.close()
             with running(directory,endpoint,tree.pid):
@@ -112,7 +120,23 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
                         next_progress_check=now+_PROGRESS_POLL_SECONDS
                         for counters in progress.read(final=False,max_bytes=1024*1024):
                             for key,counter in counters:
+                                if key=='model wait':
+                                    if not waiting and not limited:frame_budget.notify(0,waiting=True)
+                                    waiting=True
+                                    continue
+                                if key=='model retry':
+                                    if (waiting or limited) and not counter and frame_budget:frame_budget.rate_limit(0)
+                                    waiting=False
+                                    limited=limited+1 if counter else 0
+                                    if frame_budget and limited:
+                                        frame_budget.rate_limit(limited)
+                                        if frame_budget.reason=='rate_limited':
+                                            raise CodraxRateLimited('模型连续限流，已暂停本次逐帧深查')
+                                    continue
                                 if counter>high_water.get(key,-1):
+                                    if (waiting or limited) and frame_budget:frame_budget.rate_limit(0)
+                                    waiting=False
+                                    limited=0
                                     high_water[key]=counter
                                     last_progress=now
                         if now-last_progress>=DEEP_STALL_TIMEOUT_SECONDS and tree.process.poll() is None:

@@ -18,6 +18,25 @@ from test_report_followups import publish
 from test_workbench_app import service
 
 
+@pytest.mark.parametrize('platform', ['aosp','guest','harmony'])
+def test_nested_frame_measures_exclusive_states_not_name_span(monkeypatch,tmp_path,platform):
+    from perfsage import native_unit
+    frame=dict(vsync_id=31,side='target',source_id='src',thread_id=27,start_ns=1,end_ns=40_000_001)
+    def execute(request, *, cancelled):
+        assert request['source']['frame_platform']==platform
+        assert request['thread_id']==27 and request['start_ns']==1 and request['end_ns']==40_000_001
+        assert request['operation_evidence'] and request['operation_context_only']
+        return dict(operation_scheduler=dict(covered_ns=30_000_000,running_ns=25_000_000,
+                    runnable_ns=3_000_000,sleep_ns=2_000_000,blocked_ns=0),
+                    operation_state_slices=[dict(name='monitor contention',start_ns=1,end_ns=32_628_001,
+                    running_ns=110_000,runnable_ns=2_451_000,sleep_ns=216_000,blocked_ns=0)])
+    monkeypatch.setattr(native_unit,'execute',execute)
+    prepared=dict(frame=frame,frame_platform=platform,source=dict(path=str(tmp_path/'original')))
+    answer=inquiry._frame_measurements(prepared,tmp_path/'clip.ftrace',False,lambda:False)
+    assert '32.628' not in answer and '2.451 ms' in answer
+    assert '报告窗口 40 ms' in answer and '调度覆盖 30 ms' in answer and '不完整' in answer
+
+
 @pytest.fixture
 def investigation(service, tmp_path):
     app, client, headers, project, _ = service
@@ -143,6 +162,38 @@ def behavior(case, name, timeout=5):
         config['codrax']['executables'][0]['args'][-1] = name
         config['codrax']['timeout_seconds'] = timeout
         db.execute('UPDATE profiles SET config=? WHERE id=?', (json.dumps(config), case['profile']))
+
+
+def test_dialogue_deadline_returns_measurements_after_tree_cleanup(investigation,monkeypatch):
+    import time
+    from types import SimpleNamespace
+    from perfsage.workbench.report_query_session import ReportQuerySession
+    case=investigation
+    behavior(case,'slow')
+    def authorize(*args):pass
+    query=ReportQuerySession(case['store'],authorize,case['job'])
+    try:
+        report=query.read(case['job'],'核实调度',filters=dict(observation_id='observation-500'))
+    finally:
+        query.close()
+    selected=dict(observation_id='observation-500',question='核实调度',reason='耗时最长',report_sha256=report['sha256'])
+    pool=case['app'].state.codrax_dispatch
+    # Expire only after the fake CLI has created its child and recorded both PIDs.
+    ready=case['record'].with_suffix('.ready')
+    def inquiry_clock():
+        return time.monotonic()+(60 if ready.exists() else 0)
+    monkeypatch.setattr(inquiry,'time',SimpleNamespace(monotonic=inquiry_clock))
+    async def run():
+        return await inquiry.response(case['store'],authorize,lambda:dict(id='dialogue-test'),
+            dict(message='核实调度',selected_job_id=case['job']),False,pool,
+            selected_frame=selected,investigation_deadline=time.monotonic()+30)
+    result=asyncio.run(run())
+    assert result['partial'] and 'VSync 500' in result['reply']
+    row=json.loads(case['record'].read_text('utf8'))
+    assert row['child']
+    assert_exited(row['pid'],row['child'])
+    assert not Path(row['path']).exists()
+    assert not pool._active and not pool._waiting
 
 
 def assert_exited(*pids):
