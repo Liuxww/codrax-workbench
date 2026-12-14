@@ -30,6 +30,14 @@ def test_new_analysis_requires_selection_when_cases_are_available(tmp_path, loca
         assert missing.json()['error_code'] == 'test_case_required'
     selected = client.post(base + '/jobs', headers=headers, json=dict(payload, test_case_names=['music']))
     assert selected.status_code == 202, selected.text
+    if kind=='trace':
+        focused=client.post(base+'/jobs',headers=headers,json=dict(payload,request_key='single-focus',
+            test_case_names=['music'],application_name='微信',analysis_intent='核查调度延迟'))
+        assert focused.status_code==202,focused.text
+        with app.state.store.db() as db:
+            import json
+            request=json.loads(db.execute('SELECT request FROM jobs WHERE id=?',(focused.json()['id'],)).fetchone()[0])
+        assert (request['application_name'],request['analysis_intent'],request['workbench_agent_policy'])==('微信','核查调度延迟','version-goal/7')
 
 
 @pytest.mark.parametrize('kind',['trace','startup'])

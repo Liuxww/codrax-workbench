@@ -127,6 +127,10 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
             from .worker import execution_workspace
             for job in db.execute("SELECT * FROM jobs WHERE project_id=? AND kind='analysis' AND status='completed' AND cancel_requested=0 ORDER BY updated DESC", (project,)):
                 request = json.loads(job['request'])
+                if request.get('workbench_agent_policy') != value.get('workbench_agent_policy'):
+                    continue
+                if request.get('analysis_parent') or request.get('analysis_intent') != value.get('analysis_intent'):
+                    continue
                 if request.get('configuration') != configuration:
                     continue
                 selectors=('kind','application_name','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','radar_frames_gt','frame_platform_by_side')
@@ -212,6 +216,12 @@ def analysis_identity(db, project, request, engine_revision, *, verify_files=Tru
                     frame_platform=request.get('frame_platform', 'all'),
                     history_ids=request.get('history_ids', []), windows=windows,
                     inputs=inputs, engine_revision=engine_revision)
+    if request.get('analysis_intent'):
+        semantic['analysis_intent']=request['analysis_intent']
+    if request.get('analysis_parent'):
+        semantic['analysis_parent']=request['analysis_parent']
+    if request.get('workbench_agent_policy'):
+        semantic['workbench_agent_policy']=request['workbench_agent_policy']
     policy=case_platform_policy(request)
     if policy:semantic['case_platform_policy']=policy
     if selected_cases(request):

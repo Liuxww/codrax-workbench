@@ -36,6 +36,16 @@ def test_completed_resume_requires_explicit_internal_summary_proof(store,allow):
     assert get_job(store,'task')['status']==('queued' if allow else 'completed')
 
 
+@pytest.mark.parametrize('goal_gap,proof,allowed',[(False,True,False),(True,False,False),(True,True,True)])
+def test_partial_summary_retry_requires_receipt_and_proof(store,goal_gap,proof,allowed):
+    running(store)
+    with store.db(write=True) as db:
+        projection='{"goal_outcome":{"status":"open"}}' if goal_gap else '{}'
+        db.execute("UPDATE jobs SET status='partial',projection=? WHERE id='task'",(projection,))
+        resumed=request_resume(db,'task',1,'partial','u1',allow_incomplete_summary=proof,resume_stage='version_summary_only')
+    assert (resumed is not None)==allowed
+
+
 def test_version_only_retry_uses_fenced_queue_and_preserves_frozen_request(store):
     running(store);assert complete(store)
     before=get_job(store,'task')

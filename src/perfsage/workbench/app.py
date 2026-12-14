@@ -31,7 +31,7 @@ ANALYSIS_FIELDS = ('request_key','dataset_ids','dataset_roles','profile_id','kin
                    'history_ids','history_comparison_pairs','application_name','frame_platform',
                    'frame_platform_by_side','scheduled_at','duration_threshold_ms',
                    'frame_interval_threshold_ms','fence_gap_threshold_ms','radar_frames_gt',
-                   'analysis_intensity','test_case_name','test_case_names')
+                   'analysis_intensity','analysis_intent','test_case_name','test_case_names')
 
 
 def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None, result_archive_root=None, cluster_monitor=None, evolution_gap_collection=None, trace_open_url_prefix="", agent_chat=None, storage=None):
@@ -1725,10 +1725,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if row['status'] in ('completed','partial'):
             if catalog_only:return ['rerun']+archive_actions+deletion
             from .analysis_reuse import incomplete_summary
+            engine_complete=row['status']=='completed' or bool(json.loads(row['projection'] or '{}').get('goal_outcome'))
             resume=['resume'] if (published_run or
-                                  row['status']=='completed' and incomplete_summary(store,row,preview=True)) else []
+                                  engine_complete and incomplete_summary(store,row,preview=True)) else []
             from .analysis_reuse import retryable_version_summary
-            retry=['regenerate-version-summary'] if row['status']=='completed' and retryable_version_summary(store,row,preview=True) else []
+            retry=['regenerate-version-summary'] if engine_complete and retryable_version_summary(store,row,preview=True) else []
             return resume+retry+['rerun']+archive_actions+deletion
         return []
 
@@ -1750,6 +1751,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     async def submit_analysis_value(project,actor,value,*,matching=False,analysis_request_id=None):
         if analysis_request_id:auth.authorize(actor,project,'task.submit')
+        if 'analysis_intent' in value:
+            intent=value.pop('analysis_intent')
+            if not isinstance(intent,str) or len(intent)>4096 or '\0' in intent:
+                raise WorkbenchError('invalid_analysis_intent',400,'分析关注点须为不超过 4096 个字符的文本。')
+            if intent.strip():
+                if matching or value.get('kind')!='trace':
+                    raise WorkbenchError('invalid_analysis_intent',400,'分析思路适用于整份 Trace 的丢帧分析。')
+                value['analysis_intent']=intent.strip()
         if matching:
             if value.get('kind','trace')!='trace':raise WorkbenchError('invalid_analysis_kind')
             value['kind']='trace'
@@ -1805,6 +1814,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             # Roles are never defaulted for a comparison: they decide which side
             # each dataset contributes, and the console always states them.
             raise WorkbenchError('dataset_roles_required',400,'多份数据必须各自指定目标或基线角色。')
+        if value.get('analysis_intent') and not cases and 'baseline' not in value.get('dataset_roles',{}).values():
+            raise WorkbenchError('invalid_analysis_intent',400,'定向分析需要选择测试用例或基线数据。')
+        if (not matching and value['kind']=='trace' and value['analysis_intensity']!='low'
+                and (cases or 'baseline' in value.get('dataset_roles',{}).values())):
+            value['workbench_agent_policy']='version-goal/7' if value.get('analysis_intent') else 'version-goal/11'
         if not isinstance(value['profile_id'],str) or not value['profile_id']:raise WorkbenchError('invalid_profile')
         if not isinstance(value.get('history_ids',[]),list) or len(value.get('history_ids',[]))>100:raise WorkbenchError('invalid_history_selection')
         if any(not isinstance(item,str) or not item for item in value.get('history_ids',[])):raise WorkbenchError('invalid_history_selection')
@@ -1841,20 +1855,29 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if deferred_identity:frozen['submission_identity']='background-shared/1'
             frozen['configuration']['workers']=quota['workers']
             old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',(project,actor['id'],key)).fetchone()
-            if old and 'submission_identity' not in json.loads(old['request']):
-                frozen.pop('submission_identity',None)
+            alias_key='analysis-request:'+request_digest([project,actor['id'],key])
+            alias=None if old else db.execute('SELECT value FROM settings WHERE key=?',(alias_key,)).fetchone()
+            previous=old
+            if alias:
+                remembered=json.loads(alias['value'])
+                previous=db.execute('SELECT * FROM jobs WHERE id=? AND project_id=?',(remembered['job'],project)).fetchone()
+            if previous:
+                original=json.loads(previous['request'])
+                if old and 'submission_identity' not in original:
+                    frozen.pop('submission_identity',None)
+                policy=original.get('workbench_agent_policy')
+                if policy:
+                    frozen['workbench_agent_policy']=policy
+                else:
+                    frozen.pop('workbench_agent_policy',None)
             # Replays remain valid after the reservation time has passed.
             scheduled_at=execution_time(schedule_value,replay=bool(old))
             digest=request_digest(dict(frozen,scheduled_at=scheduled_at) if scheduled_at is not None else frozen)
             if old and old['request_digest']==digest:
                 if analysis_request_id:analysis_requests.link_job(db,analysis_request_id,old['id'])
                 return base_public_job(old,job_actions(old,allowed,actor,catalog=db))
-            alias_key='analysis-request:'+request_digest([project,actor['id'],key])
-            alias=db.execute('SELECT value FROM settings WHERE key=?',(alias_key,)).fetchone()
             if alias:
-                remembered=json.loads(alias['value'])
                 if remembered['digest']!=digest:raise WorkbenchError('idempotency_conflict',409)
-                previous=db.execute('SELECT * FROM jobs WHERE id=? AND project_id=?',(remembered['job'],project)).fetchone()
                 if previous:
                     if analysis_request_id:analysis_requests.link_job(db,analysis_request_id,previous['id'])
                     return dict(base_public_job(previous,job_actions(previous,allowed,actor,catalog=db)),reused=True)
@@ -1965,7 +1988,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             workspace=execution_workspace(store,row)
             engine_status=tasks.lookup_task(workspace,row['engine_request_id']) if row['engine_request_id'] else None
             if engine_status:projection.update(analysis_failure_summary(workspace,engine_status))
-        result['progress'].update({k:v for k,v in projection.items() if k in ('checked_at','frozen_entries','input_error_count','input_notice','application_checks')})
+        result['progress'].update({k:v for k,v in projection.items() if k in ('checked_at','frozen_entries','input_error_count','input_notice','application_checks','goal_outcome')})
         resource_fields=('uss_bytes','peak_uss_bytes','global_tree_uss_bytes','memory_metric','memory_sample_complete','unmeasured_processes','process_count','rss_bytes','peak_rss_bytes','cpu_seconds','output_bytes','elapsed_seconds','global_tree_rss_bytes','disk_free_bytes','memory_budget_bytes')
         result['progress']['resources']={key:value for key,value in projection.get('resources',{}).items() if key in resource_fields}
         result['progress']['stage_resources']={phase:{key:value for key,value in values.items() if key in ('peak_uss_bytes','memory_metric','peak_rss_bytes','sampled_seconds','cpu_seconds')} for phase,values in projection.get('stage_resources',{}).items()}
@@ -2062,8 +2085,25 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             await body(request,())
             result_archives.submit(row,action,actor)
             return {'id':job_id,'accepted':True}
-        rerun=await body(request,('request_key',),('request_key',)) if action=='rerun' else None
+        rerun=await body(request,('request_key','followup','report_sha256','analysis_sha256'),('request_key',)) if action=='rerun' else None
         if rerun and (not isinstance(rerun['request_key'],str) or not 1<=len(rerun['request_key'])<=128):raise WorkbenchError('invalid_request_key')
+        if rerun:
+            frozen=json.loads(row['request'])
+            if 'followup' in rerun:
+                auth.authorize(actor,row['project_id'],'report.read')
+                intent=rerun['followup']
+                if not isinstance(intent,str) or not intent.strip() or len(intent)>4096 or '\0' in intent:
+                    raise WorkbenchError('invalid_analysis_intent',400,'请提供不超过 4096 个字符的补查要求。')
+                if (row['kind']!='analysis' or row['status'] not in ('completed','partial') or
+                        frozen.get('kind')!='trace' or 'baseline' not in frozen.get('dataset_roles',{}).values()
+                        or frozen.get('analysis_intensity')=='low'):
+                    raise WorkbenchError('action_unavailable',409,'仅支持已发布的中高强度双版本丢帧分析。')
+                from .report_findings import continuation
+                parent=await run_in_threadpool(continuation,store,row)
+                if any(parent[k]!=rerun.get(k) for k in ('report_sha256','analysis_sha256')):
+                    raise WorkbenchError('artifact_changed',409,'报告已更新，请根据最新报告重新确认补查。')
+                frozen.update(analysis_parent=parent,analysis_intent=intent.strip(),workbench_agent_policy='version-goal/7')
+                frozen.pop('submission_identity',None)
         allow_incomplete_summary=False
         compatible_run=None
         resume_stage=None
@@ -2079,7 +2119,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if compatible_run:=await run_in_threadpool(published_frame_resume_run,store,row):
                 resume_stage=PUBLISHED_FRAME_RESUME
             elif row['status'] in ('completed','partial'):
-                allow_incomplete_summary=row['status']=='completed' and await run_in_threadpool(incomplete_summary,store,row)
+                allow_incomplete_summary=await run_in_threadpool(incomplete_summary,store,row)
                 if not allow_incomplete_summary:raise WorkbenchError('action_unavailable',409)
             elif row['error_code']=='analysis_engine_changed':
                 compatible_run=await run_in_threadpool(compatible_resume_run,store,row)
@@ -2088,7 +2128,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if current['status']!=row['status']:raise WorkbenchError('state_conflict',409)
             if (allow_incomplete_summary or compatible_run) and (current['attempt']!=row['attempt'] or current['engine_run_id']!=row['engine_run_id']):
                 raise WorkbenchError('state_conflict',409)
-            if action=='rerun':result=queued(db,actor,row['project_id'],row['kind'],json.loads(row['request']),rerun['request_key'],row['dataset_id'])
+            if action=='rerun':result=queued(db,actor,row['project_id'],row['kind'],frozen,rerun['request_key'],row['dataset_id'])
             elif action=='cancel':
                 from .job_authority import request_cancel
                 result=request_cancel(db,job_id,expected_attempt=current['attempt'])

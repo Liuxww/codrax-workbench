@@ -30,7 +30,7 @@ def test_api_persists_reservation_replay_conflict_and_cancel(service):
     data=client.post(base+'/uploads',params={'name':'sample.ftrace'},content=b'synthetic',headers=headers).json()
     profile=client.get(base+'/profiles').json()['items'][0]['id']
     stamp=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat()
-    payload=dict(request_key='reserved',dataset_ids=[data['id']],profile_id=profile,kind='startup',scheduled_at=stamp)
+    payload=dict(request_key='reserved',dataset_ids=[data['id']],profile_id=profile,kind='startup',analysis_intensity='low',scheduled_at=stamp)
     response=client.post(base+'/jobs',json=payload,headers=headers)
     assert response.status_code==202,response.text
     result=response.json()
@@ -50,6 +50,7 @@ def test_schema_three_migration_keeps_existing_jobs(store):
     # Simulate the pre-reservation schema without rebuilding a frozen output.
     with store.db(write=True) as db:
         db.execute('ALTER TABLE jobs RENAME COLUMN scheduled_at TO previous_field')
+        db.execute('DROP TABLE dataset_manifest_summaries')
         db.execute('PRAGMA user_version=3')
     Store(store.root).initialize()
     assert get_job(store,'legacy')['scheduled_at'] is None

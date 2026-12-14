@@ -261,6 +261,16 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         config['report_version_names']=report_version_names(db,job['project_id'],request)
     config.pop('report_summary_scope',None)
     if cases and request.get('kind','trace')=='trace':config['report_summary_scope']='version'
+    if policy:=request.get('workbench_agent_policy'):
+        config['workbench_agent_policy']=policy
+        config['report_summary_scope']='version'
+    if intent:=request.get('analysis_intent'):
+        # Bind the run to its task without copying private text into native requests.
+        config['analysis_intent_id']='focus/1:'+hashlib.sha256(intent.encode('utf8')).hexdigest()
+        if parent:=request.get('analysis_parent'):
+            config['analysis_parent']={k:parent[k] for k in ('job_id','report_sha256','analysis_sha256')}
+            config['analysis_intent_id']='focus/2:'+hashlib.sha256((parent['analysis_sha256']+intent).encode('utf8')).hexdigest()
+        config['report_summary_scope']='version'
     projection=json.loads((job['projection'] if 'projection' in job.keys() else '{}') or '{}')
     allocation=projection.get('allocated_workers')
     if allocation is not None:
@@ -470,6 +480,23 @@ def optional_input_summary(store,request):
         return {'input_notice':{'statistics_unavailable':True}}
 
 
+def publication_summary(store,job,request,result):
+    """Use the same terminal receipt for normal publication and dispatcher recovery."""
+    summary=optional_input_summary(store,request)
+    status=result['status']
+    if status not in ('completed','partial'):
+        return status,summary
+    if path:=result.get('artifacts',{}).get('analysis.json'):
+        from .artifacts import _controlled
+        from ..vnext.result_store import read_result
+        receipt=read_result(_controlled(store,job['project_id'],path),('goal_outcome',)).get('goal_outcome')
+        if receipt:
+            summary['goal_outcome']=receipt
+    if summary.get('input_error_count') or summary.get('goal_outcome'):
+        status='partial'
+    return status,summary
+
+
 def application_check_summary(store,job,result):
     """Project the native check saved with this execution's result artifact."""
     from .artifacts import _controlled
@@ -599,10 +626,13 @@ def execute_job(store,job_id,attempt,*,summary_model=None,compute_admission=None
                 tasks.cancel_task(workspace,status['run_id']);complete('cancelled');return
             progress('analysis')
             options=dict(source_lifecycle=source_lifecycle) if source_lifecycle is not None else {}
-            if summary_model is not None:options['summary_model']=summary_model
+            if summary_model is not None:
+                options['summary_model']=(dict(summary_model,analysis_intent=request['analysis_intent'])
+                    if request.get('analysis_intent') else summary_model)
+                if parent:=request.get('analysis_parent'):
+                    options['summary_model']['previous_goals']=parent['goals']
             options['summary_observer']=summary_observer
             if compute_admission is not None:options['compute_admission']=compute_admission
-            resume_stage=json.loads(job['projection'] or '{}').get('resume_stage')
             if resume_stage is not None:options['resume_stage']=resume_stage
             result=tasks.execute_task(workspace,status['run_id'],resume=bool(job['explicit_resume']),defer_retention=True,**options)
             if result['status'] in ('completed','partial','failed'):
@@ -624,11 +654,10 @@ def execute_job(store,job_id,attempt,*,summary_model=None,compute_admission=None
                 from .artifacts import publish_job,uses_summary_publication
                 print('报告发布：正在校验并登记分析报告',flush=True)
                 progress('publication',execution_progress=dict(stage='publication',finished=0,total=1,unit='reports'))
-                summary=optional_input_summary(store,request)
+                status,summary=publication_summary(store,job,request,result)
                 if request.get('application_name'):
                     summary['application_checks']=application_check_summary(store,job,result)
                 progress('publication',**summary)
-                if status in ('completed','partial') and summary.get('input_error_count'):status='partial'
                 progress.flush()
                 from .job_progress import read_progress
                 # Persist completion with artifact registration, without announcing

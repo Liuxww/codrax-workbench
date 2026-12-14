@@ -8,7 +8,7 @@ import time
 from .contracts import runtime_limits,WorkbenchError
 from .storage import encode,identity
 from .processes import DispatcherLock,ProcessTree,worker_command,process_alive
-from .worker import authorized,execution_workspace,reconcile_mapping,save_projection,validate_request,optional_input_summary
+from .worker import authorized,execution_workspace,reconcile_mapping,save_projection,validate_request,publication_summary
 from ..vnext import tasks
 from .worker_capacity import allocated_workers,unowned_workers,worker_demand,preparation_demand
 from .job_authority import (TERMINAL,request_cancel,begin_attempt,bind_process,
@@ -114,9 +114,8 @@ class Scheduler:
                     with self.store.db(write=True) as db:
                         if not prepare_recovery_publication(db,job['id'],job['attempt'],authorized=authorized):continue
                     request=validate_request(job)
-                    summary=optional_input_summary(self.store,request)
+                    state,summary=publication_summary(self.store,job,request,status)
                     save_projection(self.store,job['id'],job['attempt'],'analysis',**summary)
-                    state='partial' if summary.get('input_error_count') else status['status']
                     from .job_progress import read_progress
                     if publish_job(self.store,job['id'],status,attempt=job['attempt'],outcome_status=state,
                         outcome_progress=read_progress(self.store.root,job['id'],job['attempt']),

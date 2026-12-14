@@ -18,7 +18,7 @@ TERMINAL={'completed','partial','failed','cancelled'}
 FIELDS=frozenset(('phase','checked_at','resources','stage_resources','execution_progress',
     'downloaded_files','total_files','current_file','downloaded_bytes','selection_id',
     'prepared_files','prepare_total','released_case_batches','frozen_entries','input_error_count',
-    'input_errors','input_notice','analysis_error_code','analysis_coverage','resource_limit_kind',
+    'input_errors','input_notice','goal_outcome','analysis_error_code','analysis_coverage','resource_limit_kind',
     'memory_budget_bytes','memory_observed_bytes','memory_metric','time_budget_seconds',
     'time_observed_seconds','resource_limit_value','resource_observed_value','application_checks'))
 

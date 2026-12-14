@@ -29,7 +29,7 @@ def begin_attempt(db,job_id,expected_attempt,*,authorized,workers,parse_admissio
     # Failure context belongs to its attempt. Keep frozen inputs, allocations,
     # saved statistics and artifact registrations when a new owner starts.
     for key in ('execution_progress','downloaded_files','total_files','prepared_files','prepare_total',
-                'analysis_error_code','analysis_coverage','resource_limit_kind',
+                'analysis_error_code','analysis_coverage','goal_outcome','resource_limit_kind',
                 'resource_limit_value','resource_observed_value','memory_metric',
                 'memory_budget_bytes','memory_observed_bytes','time_budget_seconds','time_observed_seconds'):
         projection.pop(key,None)
@@ -115,7 +115,8 @@ def request_resume(db,job_id,attempt,expected_status,resume_actor,*,now=None,com
     published=(row and resume_stage==PUBLISHED_FRAME_RESUME and row['kind']=='analysis'
                and compatible_engine_run_id and row['engine_run_id']==compatible_engine_run_id)
     if (not row or row['status']!=expected_status or not (row['status'] in ('failed','cancelled','recovery_required')
-                or row['status']=='completed' and row['kind']=='analysis' and allow_incomplete_summary is True
+                or row['kind']=='analysis' and allow_incomplete_summary is True and (
+                    row['status']=='completed' or row['status']=='partial' and json.loads(row['projection'] or '{}').get('goal_outcome'))
                 or published and row['status'] in ('completed','partial'))
             or resume_stage==PUBLISHED_FRAME_RESUME and not published
             or (row['error_code']=='analysis_engine_changed' and
