@@ -158,9 +158,11 @@ def test_shared_anchor_original_refs_components_method_and_normal_control(tmp_pa
     assert reference['analysis_depth'] == 'shallow'
     finding = next(f for f in analysis['findings'] if f.get('observation_id') == row['target_observation_id'])
     business = finding['comparison']['frame_match']
-    old_fields = {'score', 'quality', 'reasons', 'reason_summary', 'pair_difference', 'match_basis',
-                  'equivalent_baseline_frame_keys', 'target_observation_id', 'baseline_observation_id', 'status'}
-    assert {key:value for key,value in business.items() if key!='codrax_context'} == {key: row[key] for key in old_fields}
+    business_fields = {'score', 'quality', 'reasons', 'reason_summary', 'pair_difference', 'match_basis',
+                       'equivalent_baseline_frame_keys', 'target_observation_id', 'baseline_observation_id',
+                       'status', 'codrax_context', 'preanalysis_candidates'}
+    assert business == {key: row[key] for key in business_fields}
+    assert [c['frame_id'] for c in business['preanalysis_candidates']] == [901]
     assert business['codrax_context'] == row['codrax_context']
     assert business['codrax_context']['schema'] == 'aligned-trace-context/1'
     assert 'anchor_evidence' not in business and 'target_frame_ref' not in business

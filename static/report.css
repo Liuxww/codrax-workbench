@@ -1129,6 +1129,12 @@ button,input,select{font:inherit}
   background:var(--primary-soft);
 }
 
+.version-panel .trace-open-btn.trace-matched{
+  color:var(--success-text);
+  background:var(--success-soft);
+  border-color:currentColor;
+}
+
 .version-panel-trace-action{
   display:flex;
   justify-content:flex-end;
@@ -1141,6 +1147,7 @@ button,input,select{font:inherit}
 /* Trace action is aligned to the right side of the version panel header. */
 .version-panel-header{
   display:flex;
+  flex-wrap:wrap;
   align-items:center;
   justify-content:space-between;
   gap:12px;
@@ -1150,7 +1157,7 @@ button,input,select{font:inherit}
   display:flex;
   align-items:center;
   justify-content:flex-end;
-  flex-shrink:0;
+  margin-left:auto;
 }
 
 .version-panel-trace-action:empty{

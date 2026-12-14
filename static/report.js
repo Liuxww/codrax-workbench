@@ -1070,7 +1070,7 @@ function durationRange(bounds){
     return low===high ? low : low+"–"+high;
   }
 
-function versionPanel(kind,data,title,showAnalysisFields){
+function versionPanel(kind,data,title,showAnalysisFields,traces,matchedFrame){
     const supplemental=frameInformation(data?.frame_information);
     const baselineStatus = kind === "baseline" ? (data?.frame_status || "") : "";
     let statusBadge = "";
@@ -1086,7 +1086,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
       <div class="version-panel-header">
         <div class="version-title-wrap"><strong>${esc(title)}</strong>${statusBadge}</div>
         <div class="version-panel-trace-action">
-          ${kind==="baseline"&&data?.trace_url?baselineTraceButtons([data]):traceOpenButton(data)}
+          ${kind==="baseline"?baselineTraceButtons(traces,data,matchedFrame):traceOpenButton(data)}
         </div>
       </div>
       <div class="version-panel-content">
@@ -1404,11 +1404,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
 
-  function baselineTraceButtons(traces){
-    const urls=[...new Set(traces.map(trace=>trace.trace_url).filter(Boolean))];
+  function baselineTraceButtons(traces=[],current,matchedFrame){
+    const urlFor=frame=>frame?.trace_url||
+      (frame?.source_id&&traces.find(t=>t.source_id===frame.source_id)?.trace_url);
+    const matchedUrl=urlFor(matchedFrame);
+    const urls=[...new Set([...traces.map(t=>t.trace_url),matchedUrl,urlFor(current)].filter(Boolean))];
+    if(!urls.length)return current?traceOpenButton(current):'';
     // The online report sandbox permits navigating itself but blocks popups.
     const target=globalThis.location?.pathname?.endsWith('/online')?'_self':'_blank';
-    return urls.map((url,index)=>`<a class="trace-open-btn" href="${esc(url)}" target="${target}" rel="noopener noreferrer">打开 Trace${urls.length>1?' '+(index+1):''}</a>`).join(' ');
+    return urls.map((url,index)=>`<a class="trace-open-btn${url===matchedUrl?' trace-matched':''}" href="${esc(url)}" target="${target}" rel="noopener noreferrer">打开 Trace${urls.length>1?' '+(index+1):''}${url===matchedUrl?' · 匹配帧':''}</a>`).join(' ');
   }
 
   function traceOpenButton(frameData){
@@ -1475,7 +1479,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   function candidateDetails(item,candidate=item.operation_frame_match.candidates[candidateIndex(item)]){
     return frame.candidate_details?.[candidate?.detail_key]||{
       baseline:{vsync_id:candidate?.frame_id,frame_status:candidate?.status,
-        trace_url:candidate?.source_id&&item.baseline_traces?.find(t=>t.source_id===candidate.source_id)?.trace_url,
+        trace_url:candidate?.source_id&&(item.baseline_traces?.find(t=>t.source_id===candidate.source_id)?.trace_url||
+          (candidate.source_id===item.baseline?.source_id?item.baseline.trace_url:null)),
         frame_duration_ms:candidate?.end_ns>candidate?.start_ns?
           (candidate.end_ns-candidate.start_ns)/1e6:null}};
   }
@@ -1489,23 +1494,59 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
   function baselineOptions(item,selection){
     const candidates=item.operation_frame_match?.candidates||[];
-    const options=candidates.length>1||selection&&candidates.length&&!item.baseline
-      ? candidates.map(candidate=>({label:selection?'预分析 '+candidate.frame_id:candidate.frame_id,
-          title:selection?'预分析基线':'基线版本',detail:candidateDetails(item,candidate)}))
-      : [];
-    if(!selection)return options;
-    if(item.baseline&&!options.length)options.push({label:'预分析 '+(item.baseline.vsync_id??''),
-      title:'预分析基线',detail:{baseline:item.baseline,
-        trace_evidence:item.trace_evidence,key_evidence:[]}});
-    const key=[selection.source_id,selection.thread_id,selection.vsync_id,selection.start_ns,selection.end_ns].join(':');
-    const detail=frame.candidate_details?.[key]||{baseline:{vsync_id:selection.vsync_id,
-      frame_duration_ms:(selection.end_ns-selection.start_ns)/1e6,duration_label:'doFrame 窗口时长',
-      codrax_window:selection,measurement_note:'仅保存复核窗口，暂无该帧的预分析量测。'}};
-    return [{label:'复核 '+selection.vsync_id,title:'复核基线',detail},...options];
+    const independent=item.operation_frame_match?.original_selection;
+    const ranked=item.preanalysis_candidates||[];
+    const identity=c=>[c.source_id,c.thread_id,c.frame_id??c.vsync_id,c.start_ns,c.end_ns].join(':');
+    const saved=independent?[...ranked,independent]:ranked;
+    if(!selection&&!saved.length&&candidates.length<2)return [];
+    const options=[],seen=new Set();
+    if(selection){
+      const key=identity(selection);
+      seen.add(key);
+      const detail=frame.candidate_details?.[key]||{baseline:{vsync_id:selection.vsync_id,
+        frame_duration_ms:(selection.end_ns-selection.start_ns)/1e6,duration_label:'doFrame 窗口时长',
+        codrax_window:selection,measurement_note:'仅保存复核窗口，暂无该帧的预分析量测。'}};
+      options.push({label:'复核 '+selection.vsync_id,title:'复核基线',detail});
+    }
+    const base=item.baseline;
+    if(base){
+      // Either the catalogue or the measured frame may include more pipeline stages.
+      // Fold only a unique nested window on the same capture, thread and VSync.
+      const related=saved.filter(c=>c.source_id===base.source_id&&c.thread_id===base.thread_id&&
+        c.frame_id===base.vsync_id&&((base.start_ns<=c.start_ns&&c.end_ns<=base.end_ns)||
+          (c.start_ns<=base.start_ns&&base.end_ns<=c.end_ns)));
+      const key=identity(related.length===1?related[0]:base);
+      if(!seen.has(key)){
+        seen.add(key);
+        options.push({label:'原选 '+(base.vsync_id??''),title:'预分析基线',original:true,
+          detail:{baseline:base,trace_evidence:item.trace_evidence,key_evidence:[]}});
+      }
+    }
+    for(const c of candidates){
+      const key=identity(c);
+      if(seen.has(key))continue;
+      seen.add(key);
+      options.push({label:c.frame_id,title:'小结对照',detail:candidateDetails(item,c)});
+    }
+    if(!options.length&&saved.length)options.push({label:'匹配结果',unmatched:true});
+    for(const c of saved){
+      const key=identity(c);
+      if(seen.has(key))continue;
+      seen.add(key);
+      const detail=candidateDetails(item,{...c,detail_key:key,status:({0:'normal',1:'jank'})[c.state]});
+      const score=Number.isFinite(c.score)?' · 相似度 '+(c.score*100).toFixed(1)+'%':'';
+      const origin=c.original_selection?'预分析原选，未进入排名':'预分析排名 '+c.rank+score;
+      const note=origin+'。查看候选不会更改配对结论。';
+      options.push({label:(c.original_selection?'原选 ':'候选 ')+c.frame_id,title:'预分析候选',preview:true,detail:{...detail,baseline:{...detail.baseline,
+        duration_label:detail.baseline.duration_label||'候选窗口时长',
+        measurement_note:[note,detail.baseline.measurement_note].filter(Boolean).join(' ')}}});
+    }
+    return options.length===1&&options[0].original?[]:options;
   }
-  function candidateTabs(item,index,options){
+  function candidateTabs(item,index,options,matchedFrame){
     const selected=candidateIndex(item),option=options[selected];
-    const panel=versionPanel("baseline",option.detail.baseline,option.title,false);
+    const panel=option.unmatched?unmatchedPanel(item.baseline_match,item.baseline_traces)
+      :versionPanel("baseline",option.detail.baseline,option.title,false,item.baseline_traces,matchedFrame);
     if(options.length===1)return panel;
     return `<div class="baseline-candidate-pane">
       <div class="baseline-candidate-panel">${panel}</div>
@@ -1527,7 +1568,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const candidatePanel=Boolean(candidates.length&&!i.baseline);
     const selectedBaseline=codraxBaseline(i,side);
     const options=baselineOptions(i,selectedBaseline);
-    const activeBaseline=options[candidateIndex(i)]?.detail;
+    const option=options[candidateIndex(i)];
+    const activeBaseline=option?.original?null:option?.detail;
     let groupPanel=verified?.panel;
     if(groupPanel?.scheduler_ranges_ns){
       const labels={running_ns:'Running',runnable_ns:'Runnable',sleep_ns:'Sleep',blocked_ns:'Blocked'};
@@ -1537,30 +1579,36 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }
     const referenceOnly=i.baseline_match?.reference_only||i?.baseline?.correspondence_use==='reference_only';
     const badge=singleDataset?"":
-      selectedBaseline||referenceOnly?'<span class="status-badge status-unmatched">基线仅供参考</span>':matched
+      selectedBaseline||referenceOnly?'<span class="status-badge status-unmatched">基线仅供参考</span>':
+      verified?.basis==='single_control'?'<span class="status-badge">单样本对照</span>':
+      verified?.basis==='comparable_group'?'<span class="status-badge">可比组 · '+candidates.length+' 帧</span>':matched
       ? `<span class="status-badge status-matched">已匹配${candidates.length>1?' · 一对多':score!=null?` · ${(Number(score)*100).toFixed(1)}%`:""}</span>`
       : `<span class="status-badge status-unmatched">未匹配基线</span>`;
 
+    // Browsing ranked alternatives does not change the verified match.
+    const current=option?.detail?.baseline||groupPanel||(candidatePanel?candidateDetails(i).baseline:i.baseline);
+    const matchedFrame=i.baseline_match?.matched&&!referenceOnly&&!selectedBaseline
+      ? (option?.preview?options[0].detail?.baseline:current) : null;
     const baselinePanel=singleDataset?"" :options.length
-      ? candidateTabs(i,index,options)
+      ? candidateTabs(i,index,options,matchedFrame)
       : groupPanel
-      ? versionPanel("baseline",groupPanel,"基线版本",false)
+      ? versionPanel("baseline",groupPanel,"基线版本",false,i.baseline_traces,matchedFrame)
       : candidatePanel
       ? `<section class="version-panel"><h3>${candidates.length>1?'基线候选帧组':'基线匹配帧'}</h3>
-          ${baselineTraceButtons([candidateDetails(i).baseline])}
+          ${baselineTraceButtons(i.baseline_traces,current,matchedFrame)}
           <ul>${candidates.map(candidate=>`<li>帧 ID ${esc(candidate.frame_id)} · ${({normal:'正常',jank:'丢帧'})[candidate.status]||'状态待核实'}</li>`).join('')}</ul></section>`
       : matched && i.baseline
-      ? versionPanel("baseline",i.baseline,"基线版本",false)
+      ? versionPanel("baseline",i.baseline,"基线版本",false,i.baseline_traces,matchedFrame)
       : unmatchedPanel(i.baseline_match,i.baseline_traces);
 
-    return `<article class="frame-card">
+    return `<article class="frame-card" data-frame-index="${idx}">
       <div class="frame-header">
         <div>
           <div class="frame-title">
             <h2>${i.interval_label?`区间：${esc(i.interval_label)}`:`帧 ID：${esc(frameDisplayName(i,idx))}`}</h2>
               ${badge}
               ${frameMechanismBadges(i.target)}
-              ${frameMechanismBadges(i.baseline, '基线 · ')}
+              ${frameMechanismBadges(activeBaseline?.baseline||i.baseline, '基线 · ')}
           </div>
           <div class="context-line">
             ${esc(i.frame_application_label||i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}
@@ -1598,13 +1646,13 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
                       : '已比较两帧原始事实，但现有证据尚不能解释差异，以下分别展示两帧自身的分析结论。')+'</p>'
               : '')+pairedFrameAnalysis(i))
           : targetFrameAnalysis(i.target,side==='baseline'?"基线帧根因":i.interval_label?"分析结论":"单帧分析",i.key_evidence)}
-          ${selectedBaseline&&i.conclusion_mode==='difference'&&i.difference_results?.length?
+          ${selectedBaseline&&activeBaseline&&i.conclusion_mode==='difference'&&i.difference_results?.length?
             `<details class="analysis-result-group"><summary>预分析差异${i.baseline?.vsync_id!=null?' · 基线 VSync '+esc(i.baseline.vsync_id):''}</summary>
               ${analysisResultList(i.difference_results,"差异分析",[],true)}</details>`:''}
           ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}
           ${[['target',side==='baseline'?'基线帧':'目标帧'],['baseline','基线帧']].map(([side,label])=>{const frame=i[side],agent=frame?.agent_investigation;return (agent?`<p class="muted">${label} codrax agent：${esc(agent.status==='succeeded'?(agent.reason_code==='valid_model_root_cause_selection_unavailable'?'已完成调查，但未提交结构化根因':agent.reason_code?'已完成调查，结构化结果不可用':agent.result_status==='unknown'?'已完成调查，未确认目标帧根因':'已完成调查'):agent.status==='failed'?'调查失败':'状态未确认')}${agent.error?'；'+esc(agent.error):''}</p>${agent.answer_markdown?`<details class="analysis-result-group"><summary>${label} codrax agent 分析结果</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(agent.answer_markdown)}</pre></details>`:''}`:'')+(frame?.llm_candidates?.length?`<details class="analysis-result-group"><summary>${label}模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${frame.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:'');}).join('')}
           ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}
-          ${cpuStageContext(i.target,'目标')}${cpuStageContext(i.baseline,selectedBaseline?'预分析基线':'基线')}
+          ${cpuStageContext(i.target,'目标')}${cpuStageContext(activeBaseline?.baseline||i.baseline,'基线')}
           ${i.trace_evidence||activeBaseline?`<button type="button" class="pager-btn" data-frame-thumbnail="${index}" aria-expanded="false"
             aria-controls="frame-thumbnail-${index}">展开 Trace 缩略图</button>
           <div id="frame-thumbnail-${index}" hidden></div>`:''}
@@ -1643,21 +1691,17 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       if(!item||position===candidateIndex(item))return;
       candidateSelections.set(item,position);
       const card=tab.closest('.frame-card');
-      const option=baselineOptions(item,codraxBaseline(item,frSide?.value||'target'))[position];
-      const detail=option.detail;
-      const panel=card.querySelector('.baseline-candidate-panel');
-      panel.innerHTML=versionPanel("baseline",detail.baseline,option.title,false);
-      bindTraceOpenButtons(panel);
-      for(const button of tab.parentElement.querySelectorAll('button')){
-        button.setAttribute('aria-pressed',String(button===tab));
-      }
-      card.querySelector('.baseline-candidate-analysis').innerHTML=candidateAnalysis(detail);
       const thumbnail=card.querySelector('[data-frame-thumbnail][aria-expanded="true"]');
-      if(thumbnail){
-        const trace=document.getElementById(thumbnail.getAttribute('aria-controls'));
-        globalThis.PerfSageFrameTraceEvidence.release(trace);
-        await renderFrameThumbnail(trace,item);
-      }
+      if(thumbnail)globalThis.PerfSageFrameTraceEvidence.release(document.getElementById(thumbnail.getAttribute('aria-controls')));
+      // Rebuild just this card so pair-dependent conclusions follow the selected frame.
+      const index=Number(tab.dataset.candidateCard);
+      const template=document.createElement('template');
+      template.innerHTML=frameCard(item,Number(card.dataset.frameIndex),index,frSide?.value||'target');
+      const next=template.content.firstElementChild;
+      card.replaceWith(next);
+      bindTraceOpenButtons(next);
+      next.querySelector('[data-candidate-position][aria-pressed="true"]').focus({preventScroll:true});
+      if(thumbnail)next.querySelector('[data-frame-thumbnail]')?.click();
       return;
     }
     const button=event.target.closest('[data-frame-thumbnail]');

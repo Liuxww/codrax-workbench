@@ -12,7 +12,7 @@ const html = context.unmatchedPanel({matched:false, reason:'没有对应帧'}, [
 assert(html.includes('没有对应帧'));
 Object.assign(context, {frameDisplayName:()=>'81', frameComparisonButton:()=>'', frameMechanismBadges:()=>'',
   frameInformation:()=>'', schedulerMetrics:()=>'', kv:()=>'', frameIdentityLabel:()=>81,
-  frame:{candidate_details:{}}, pairedFrameAnalysis:()=>'', targetFrameAnalysis:()=>'', cpuStageContext:()=>''});
+  frame:{candidate_details:{}}, pairedFrameAnalysis:()=>'', analysisResultList:()=>'', targetFrameAnalysis:()=>'', cpuStageContext:()=>''});
 vm.runInContext(between('function versionPanel(', '  function unmatchedPanel('), context);
 vm.runInContext(between('  const candidateSelections=', '  function frameCard('), context);
 vm.runInContext(between('  function frameCard(', '  async function renderFrameThumbnail('), context);
@@ -27,23 +27,63 @@ assert(!context.unmatchedPanel({matched:false}, []).includes('href='));
 
 const matched = {target:{}, baseline:{vsync_id:82,trace_url:urls[1]},
   baseline_match:{matched:true}, baseline_traces:traces};
-function checkFrame(item, expected) {
+function checkFrame(item, marked, expected=urls) {
   const html = context.frameCard(item, 0, 0);
-  assert.deepEqual([...html.matchAll(/href="([^"]+)" target="_self"/g)].map(m=>m[1]), expected);
-  assert(!html.includes('打开 Trace 1'));
+  const anchors = [...html.matchAll(/<a [^>]*href="([^"]+)" target="_self"[^>]*>(.*?)<\/a>/g)];
+  assert.deepEqual(anchors.map(m=>m[1]), expected);
+  assert.deepEqual(anchors.filter(m=>m[2].includes('匹配帧')).map(m=>m[1]), marked?[marked]:[]);
+  anchors.forEach((m,index)=>assert(m[2].startsWith('打开 Trace'+(expected.length>1?' '+(index+1):''))));
 }
-checkFrame(matched, [urls[1]]);
-checkFrame({...matched, baseline_match:{reference_only:true}}, [urls[1]]);
-checkFrame({...matched, baseline:{vsync_id:82}}, []);
+checkFrame(matched, urls[1]);
+checkFrame({...matched, baseline_traces:[...traces,traces[1]]}, urls[1]);
+checkFrame({...matched, baseline_traces:[traces[0]]}, urls[1]);
+checkFrame({...matched, baseline_traces:undefined}, urls[1], [urls[1]]);
+checkFrame({...matched, baseline_match:{reference_only:true}}, null);
+checkFrame({...matched, baseline:{vsync_id:82}}, null);
+checkFrame({...matched, baseline:{vsync_id:82,source_id:'b'}}, urls[1]);
+checkFrame({...matched, baseline:null,baseline_match:{matched:false}}, null);
 const reviewed = {...matched, baseline:null, operation_frame_match:{
   candidates:[{frame_id:83, source_id:'b', detail_key:'second'}]}};
-checkFrame(reviewed, [urls[1]]);
-checkFrame({...reviewed, operation_frame_match:{candidates:[{frame_id:83}]}}, []);
+checkFrame(reviewed, urls[1]);
+checkFrame({...reviewed, operation_frame_match:{candidates:[{frame_id:83}]}}, null);
 context.frame.candidate_details.second = {baseline:{vsync_id:83,trace_url:urls[1]}};
-checkFrame(reviewed, [urls[1]]);
+checkFrame(reviewed, urls[1]);
 context.frame.candidate_details.first = {baseline:{vsync_id:84,trace_url:urls[0]}};
 reviewed.operation_frame_match.candidates.push({frame_id:84,detail_key:'first'});
-checkFrame(reviewed, [urls[1]]);
+checkFrame(reviewed, urls[1]);
 context.reviewed = reviewed;
 vm.runInContext('candidateSelections.set(reviewed,1)',context);
-checkFrame(reviewed, [urls[0]]);
+checkFrame(reviewed, urls[0]);
+
+// A saved ranked clue is visible even if no operation summary ran. A broader
+// measured window aliases one physical frame, not another capture's same ID.
+const clue={source_id:'b',thread_id:5,start_ns:20,end_ns:30,frame_id:82,state:0,rank:1,score:.7};
+const saved={...matched,baseline:{...matched.baseline,source_id:'b',thread_id:5,start_ns:10,end_ns:30},
+  preanalysis_candidates:[clue,{...clue,source_id:'a',rank:2,state:1,score:.65}],
+  conclusion_mode:'difference',difference_results:[{root_cause:'pair only'}]};
+context.displayNumber=String;
+context.analysisResultList=()=>'<p>pair only</p>';
+context.saved=saved;
+const snapshot=JSON.stringify(saved);
+const options=context.baselineOptions(saved,null);
+assert.equal(options.length,2);
+assert(options[0].original);
+const narrower={...saved,baseline:{...saved.baseline,start_ns:21,end_ns:29}};
+assert.equal(context.baselineOptions(narrower,null).length,2);
+const separate={...saved,baseline:{...saved.baseline,start_ns:30,end_ns:40}};
+assert.equal(context.baselineOptions(separate,null).length,3);
+assert(context.frameCard(saved,0,0).includes('pair only'));
+vm.runInContext('candidateSelections.set(saved,1)',context);
+checkFrame(saved,urls[1]);
+const switched=context.frameCard(saved,0,0);
+assert(switched.includes('预分析排名 2')&&switched.includes('65.0%')&&!switched.includes('pair only'));
+assert.equal(JSON.stringify(saved),snapshot);
+const missing={...saved,baseline:null,baseline_match:{matched:false,reason:'采集缺口'}};
+assert(context.frameCard(missing,0,0).includes(context.unmatchedPanel(missing.baseline_match,traces)));
+assert(context.frameCard(missing,0,0).includes('采集缺口'));
+const alternative={...clue,frame_id:91,original_selection:true};
+delete alternative.rank;
+const group={...missing,operation_frame_match:{basis:'single_control',candidates:[clue],original_selection:alternative}};
+assert.equal(context.baselineOptions(group,null).length,3);
+assert(context.frameCard(group,0,0).includes('单样本对照'));
+assert.equal(context.baselineOptions(saved,{...clue,vsync_id:82}).length,2);

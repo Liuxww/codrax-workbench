@@ -97,6 +97,12 @@ def review_index(overview):
                     if len(threads := {c.get('thread_id') for c in candidates})==1:
                         panel['scheduler_range_thread_id'] = next(iter(threads))
             match = dict(basis=basis,candidates=candidates,panel=panel)
+            # A stage review may clear the old pair. Retain only its catalogue
+            # coordinates, never the withdrawn analysis or its comparison tables.
+            original = next((ref for ref in binding.get('saved_operation_references', ())
+                             if ref.get('original_selection')), None)
+            if original:
+                match['original_selection'] = original
             if binding.get('matching_scope') == 'same_operation_stage':
                 match['reason'] = binding['verification_reason']
             if preferred:

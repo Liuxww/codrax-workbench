@@ -3554,7 +3554,8 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         const auto contract=cleanup_policy?
             match_thread_populations(std::move(a),std::move(b),selected,history,control,audit_budget,prefer_longer,event_priority,radar_priority,occupied_baseline):
             match_frame_population_impl(a,b,selected,history,control,audit_budget,prefer_longer,event_priority,false,false,&occupied_baseline);
-        if(members.operation)if(const auto* lists=array(get(contract,"candidates")))for(const auto& list:*lists) {
+        // Explicit Trace pairs and metric groups also produce ranked frames without an operation catalogue.
+        if(const auto* lists=array(get(contract,"candidates")))for(const auto& list:*lists) {
             const auto target=scopes_by_key.find(str(list,"target_frame_key"));
             const auto* ranked=array(get(list,"candidates"));
             if(target==scopes_by_key.end()||!ranked||ranked->empty())continue;

@@ -323,6 +323,25 @@ def test_uncalibrated_batch_obeys_unique_reference_capacity(tmp_path):
 
 
 @pytest.mark.parametrize('route',['aosp','guest','harmony'])
+def test_ranked_candidates_survive_without_operation_catalogue(tmp_path,route):
+    from perfsage.vnext.frame_card_records import prepare
+    platform='harmony' if route=='harmony' else 'aosp'
+    target=[frame(101,1,.065,platform=platform)]
+    baseline=[frame(201,1,.012,platform=platform),frame(202,1.04,.012,platform=platform)]
+    result=execute(tmp_path,target,baseline,selected_platform=route,frame_cards=True,
+                   operation_windows={'target':[],'baseline':[]},application_name='com.example.app')
+    _,row,reference=match_for(result,101)
+    ranked=row['preanalysis_candidates']
+    assert [c['rank'] for c in ranked]==[1,2]
+    assert {c['frame_id'] for c in ranked}=={201,202}
+    assert all(c['source_id']=='baseline' and c['thread_id']==100 for c in ranked)
+    records=prepare(result,dict(run_id='matching-sync'))['analysis']['findings']
+    card=next(r['frame_card'] for r in records if r['side']=='target')
+    assert card['preanalysis_candidates']==ranked
+    assert card['baseline']['vsync_id']==reference['frame_identity']
+
+
+@pytest.mark.parametrize('route',['aosp','guest','harmony'])
 def test_fixed_target_centers_contribute_to_normalized_reference_score(tmp_path,route):
     platform='harmony' if route=='harmony' else 'aosp'
     markers=[('measure','draw'),('measure','draw'),('measure','draw'),('layout','draw'),

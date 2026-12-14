@@ -429,7 +429,7 @@ def _online_projection_identity(request,link_inputs,gap_status):
     kind=request.get('kind','trace')
     version=1
     if kind=='trace':
-        version=6 if request.get('frame_platform')=='auto' else 5
+        version=8 if request.get('frame_platform')=='auto' else 7
     return TRACE_LINK_ENCODING+request_digest((f'workbench-online-report/{version}',kind,link_inputs,gap_status))
 
 
