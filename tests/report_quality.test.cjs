@@ -39,12 +39,18 @@ const table=schedule.match(/<tbody>(.*?)<\/tbody>/s)[1];
 const groups=table.match(/<tr>.*?<\/tr>/gs);
 assert.equal(groups.length,2);
 assert.match(groups[0],/CPU 5.*CPU 0–7.*CPU 6、7/s);
-assert.equal(groups[0].match(/TID 90/g).length,1);
-assert.match(groups[0],/CPU 6.*&lt;render&gt;.*TID 90.*CPU 7.*TID 91.*&lt;render&gt;.*TID 92/s);
+assert.doesNotMatch(schedule,/TID 90|TID 91|TID 92/);
+assert.match(schedule,/未记录完整占用时长/);
+const ranked=render({...busy,investigation_parent:{family:'wakeup_dependency',worker_tid:15,worker_name:'<worker>',waiting_thread_id:18},
+  investigation_detail:{...busy.investigation_detail,top_occupants_by_cpu:[{cpu:6,threads:[
+    {thread_id:99,thread_name:'<late>',occupied_ns:3265000},{thread_id:90,occupied_ns:250000}]}]}});
+assert.match(ranked,/依赖线程 &lt;worker&gt; TID 15.*等待方 TID 18/s);
+assert.match(ranked,/前三名.*CPU 6.*&lt;late&gt;.*TID 99.*3.265 ms.*TID 90.*0.250 ms/s);
+assert.doesNotMatch(ranked,/TID 92|<late>/);
 assert.match(groups[1],/CPU 4.*CPU 0–2、4、6、7/s);
 assert.doesNotMatch(groups[1],/TID 92/);
 assert.doesNotMatch(schedule,/<render>|<raw>/);
-assert.match(schedule,/<\/table>.*<summary>完整调查记录<\/summary>.*原始记录 &lt;raw&gt;/s);
+assert.doesNotMatch(schedule,/原始记录/);
 const idle={root_cause:'未迁大核',root_cause_id:'cpu_not_migrated_to_higher_capacity',
   investigation_detail:{placements:[{...placement,occupied_cpus:undefined,idle_cpu:{cpu:7}}]}};
 const idleHtml=render(idle);

@@ -43,6 +43,27 @@ def _render_projected(data,result,transform,scratch_dir=None,gap_collection_stat
     data['overview'].pop('operation_distribution',None)
     overview=data['overview']
     summary=overview.get('agent_version_summary') or {}
+    if summary.get('version_agent') and 'class="version-counts"' in summary.get('html',''):
+        # Older receipts include rendered statistics. Reproject only their published
+        # findings, using the original evidence and the current operation row order.
+        from .finding_evidence import operation_key, resolve_source
+        from .operation_summary import version_findings_html
+        from .version_summary import _version_result_html
+        rows=overview['operation_comparison']['rows']
+        by_id={operation_key(row):row for row in rows}
+        ir=summary['finding_ir']
+        labels={info['operation_id']:label for label,info in ir.get('operation_context',{}).items()}
+        facts={}
+        for ref,source in ir['bindings'].items():
+            row=by_id.get(source['operation_id'])
+            if row is None or (fact:=resolve_source(row,source)) is None:
+                break
+            facts[ref]=dict(fact,operation=labels.get(source['operation_id'],fact.get('operation') or row['atom_scene_operation']))
+        else:
+            body=version_findings_html(ir,rows,facts,summary['version_agent'].get('audit'),
+                                       overview.get('version_problem_groups'))
+            overview['agent_version_summary']=dict(summary,html=_version_result_html(body,
+                overview.get('version_execution_account'),overview.get('version_comparison') or {},rows))
     if (layout.get('has_baseline') and summary.get('generation_mode')=='deterministic_saved_operations'
             and '<!-- codrax-investigation-summary -->' in summary.get('html','')):
         from .version_summary import published_operation_findings_html

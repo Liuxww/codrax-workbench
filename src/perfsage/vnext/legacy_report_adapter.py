@@ -1246,8 +1246,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         differences = project_causes(finding, trace_evidence,
                                      _ordered_difference_causes(finding, profile)) if baseline else []
         mode = conclusion_mode(differences)
-        if baseline_data is not None and baseline_page is None and (
-                mode != 'difference' or baseline.get('analysis_depth') == 'deep'):
+        if baseline_data is not None and baseline_page is None:
             saved_card = baseline.get('frame_card')
             baseline_data['analysis_results'] = (deepcopy(saved_card['target'].get('analysis_results', []))
                 if saved_card else _saved_frame_conclusions(
@@ -1273,7 +1272,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                            if profile['has_baseline'] else dict(not_applicable=True,
                                                **({'codrax_context':codrax_context} if codrax_context is not None else {}))),
                            difference_results=differences if mode == 'difference' else [],
-                           difference_investigation=(comparison.get('investigation') or {}),
+                           difference_investigation={k:v for k,v in (comparison.get('investigation') or {}).items()
+                                                     if k!='local_observations'},
                            conclusion_mode=mode,
                            key_evidence=([dict(rank=primary_rank, root_cause_id=primary.get('root_cause_id','unknown'),
                                                root_cause_scope=primary.get('root_cause_scope','unresolved'),

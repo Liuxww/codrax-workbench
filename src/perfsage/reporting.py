@@ -45,7 +45,7 @@ _LEGACY_OUTSIDE_STAGE_NOTE = re.compile(r'有目标丢帧落在已核实可比�
 
 
 def _project_operation_jank_distribution(evidence):
-    from .vnext.operation_behavior_report import jank_stage_distribution
+    from .vnext.operation_behavior_report import EVENT_KIND_LABELS, jank_stage_distribution
 
     executions = (evidence.get('execution_flow') or {}).get('executions', ())
     if not (distribution := jank_stage_distribution(executions)):
@@ -70,6 +70,25 @@ def _project_operation_jank_distribution(evidence):
     summary = _LEGACY_OUTSIDE_STAGE_NOTE.sub('', evidence.get('summary_html') or '')
     revision = evidence.get('operation_summary') or {}
     if revision.get('overview'):
+        if any(item.get('overview_evidence') for item in revision.get('items', ())):
+            markers = {}
+            for execution in executions:
+                for interval in execution.get('stages', ()):
+                    for edge in ('start', 'end'):
+                        for event in (interval.get(edge) or {}).values():
+                            if event and (label := EVENT_KIND_LABELS.get(event.get('kind')) or event.get('name')):
+                                markers.setdefault(label, set()).add(event.get('trace_point'))
+            items = []
+            for item in revision['items']:
+                if item.get('overview_evidence'):
+                    text = item['text']
+                    for label, points in markers.items():
+                        if len(points) == 1 and (point := next(iter(points))) and point != label:
+                            text = re.sub(re.escape(label) + r'(?=至|期间|[前后])',
+                                          lambda _: f'{label}（{point}）', text)
+                    item = dict(item, text=text, stage_timing_note=timing)
+                items.append(item)
+            revision = dict(revision, items=items)
         return dict(evidence, summary_html=summary, operation_summary=dict(revision, jank_distribution_html=note))
     body, end, tail = summary.partition('</section>')
     return dict(evidence, summary_html=body + note + end + tail)
@@ -135,7 +154,8 @@ def _project_codrax_reports(overview, has_baseline, pack_answer):
             if published:=revision.get('overview'):
                 from .vnext.operation_summary_evidence import operation_overview_wording, summary_wording
 
-                revision=dict(revision,overview=dict(published,text=operation_overview_wording(published['text'])),
+                wording = summary_wording if revision.get('presentation') == 'evidence_details' else operation_overview_wording
+                revision=dict(revision,overview=dict(published,text=wording(published['text'])),
                               items=[dict(item,text=summary_wording(item['text'])) for item in revision['items']])
                 evidence=dict(evidence,operation_summary=revision)
             # Both raw collections are owned by analysis.json. The offline

@@ -16,7 +16,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const active=['pending','queued','running','not_started','summarizing'].includes(status)||
       (inProgress===true&&!['succeeded','compared','failed','timed_out','cancelled'].includes(status));
     return {active,label:active?(hasAnswer?'部分结论已生成，其他结论生成中':'结论生成中'):
-      ({succeeded:'分析完成',compared:'已完成对比',partial:'部分完成',inconclusive:'证据不足',failed:'分析失败',timed_out:'分析失败（超时）',cancelled:'分析已取消'})[status]||'状态未确认'};
+      ({succeeded:'分析完成',compared:'已完成对比',partial:'部分完成',inconclusive:'证据不足',not_investigated:'仅保留预分析，未单独深查',failed:'分析失败',timed_out:'分析失败（超时）',cancelled:'分析已取消'})[status]||'状态未确认'};
   };
   const codraxReportDocument = html => {
     const policy='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:">';
@@ -289,7 +289,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           return {label,link};
         });
         const title=pairs.map(pair=>pair.label).join(' / ');
-        const statusLabel=esc(generation.label);
+        const statusLabel=result.method==='native_group_check'?'工作台逐帧核验':esc(generation.label);
         const original=hasCodraxDocument(result)
           ?`<p data-codrax-report-index="${originalReports.push(result)-1}" role="status">正在加载原始报告…</p>`
           :result.answer_markdown?`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(codraxReportMarkdown(result.answer_markdown))}</pre>`:'';
@@ -321,13 +321,19 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         }
       }
       const title='<h2>辅助统计与快速分析</h2>';
-      const totals=hasBaseline&&(revision||stagedComparison)?html.match(operationTotals)?.[0]:'';
+      let totals=hasBaseline&&(revision||stagedComparison)?html.match(operationTotals)?.[0]:'';
       if(totals)html=html.replace(totals,'');
+      if(single&&revision&&operation.target_count!=null)
+        totals='<div class="operation-statistics-totals"><strong>本版丢帧 '+esc(operation.target_count)+' 帧</strong></div>';
+      const resources=evidence.resource_review;
+      const background=resources?'<div class="operation-resource-summary"><h3>系统资源与运行背景</h3><p>'+
+        esc(resources.text)+'</p>'+(resources.details.length?'<details><summary>查看资源量测与缺口</summary><ul>'+
+        resources.details.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul></details>':'')+'</div>':'';
       const summaryHtml=revision||stagedComparison
-        ?renderOperationSummary(revision,parts[0],totals||'')
+        ?renderOperationSummary(revision,parts[0],totals||'',background)
         :'';
-      const content=stats=>summaryHtml+'<section>'+title+stats.replace(title,'')+
-        (single&&!revision?parts[0]:'')+'</section>'+deep;
+      const content=stats=>(evidence.focus_html||'')+summaryHtml+'<section>'+title+stats.replace(title,'')+
+        (single&&!revision?parts[0]+background:'')+'</section>'+deep;
       const body=/(<body\b[^>]*>)([\s\S]*?)(<\/body\s*>)/i;
       return body.test(html)?html.replace(body,(_,start,stats,end)=>start+content(stats)+end):content(html);
     }
@@ -381,27 +387,393 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         });
       return '<div data-operation-fallback>'+content+(coverage?'<details><summary>Trace 证据覆盖</summary>'+coverage+'</details>':'')+'</div>';
     }
-    function renderOperationSummary(revision,fallback,totals){
+    function operationIssueChart(revision,item,category,display){
+      const bindings=revision.finding_ir?.bindings;
+      if(!bindings||revision.finding_ir.input_id!==revision.input_id)return '';
+      const facts=(item.refs||[]).map(ref=>{
+        const binding=bindings[ref];
+        return binding?.fact||revision.supplemental_evidence?.[binding?.supplemental_ref];
+      }).filter(Boolean);
+      const ms=v=>v.toFixed(3)+' ms';
+      const framePair=(t,b)=>revision.operation_story?'目标帧 '+t+' / 基线帧 '+b:'目标 '+t+' / 基线 '+b;
+      const panels=[];
+      const comparisons=[];
+      const peer=f=>f.observation_id&&facts.find(b=>b.side==='baseline'&&b.observation_id===f.observation_id+'/baseline');
+      const additions=facts.filter(f=>f.scope==='operation_issue_scan'&&f.category===category&&
+        f.baseline_complete&&f.verdict==='new');
+      if(category==='锁阻塞'&&additions.length){
+        const rows=additions.flatMap(f=>f.examples.map(x=>{
+          const peer=facts.find(b=>b.side==='target'&&b.observation_id===x.observation_id&&
+            b.detail?.lock_group?.[0]===f.metric&&b.detail.lock_group[1]===f.point&&
+            b.detail.thread_id===x.tid&&ms(b.detail.wait_ns/1e6)===x.duration)?.detail;
+          const states=peer?.peer_scheduler;
+          const ready=states?.covered_ns===peer?.wait_ns&&states?.runnable_ns!=null?ms(states.runnable_ns/1e6):'未核实';
+          const source=x.source==='wakeup_edge'?'（唤醒）':x.source==='contention_payload'?'（锁记录）':'';
+          return '<tr><td>'+esc(x.vsync)+'</td><td>'+esc(x.duration)+'</td><td>'+
+            esc((x.peer||'未确认')+source)+'</td><td>'+ready+'</td></tr>';
+        }));
+        return '<div class="op-measures"><table><caption>同操作基线观测区间未见同类锁等待</caption>'+
+          '<thead><tr><th>目标代表帧</th><th>主线程等待</th><th>关联线程</th><th>期间对端等待 CPU</th></tr></thead><tbody>'+
+          rows.join('')+'</tbody></table></div>';
+      }
+      if(category==='负载'){
+        const series=facts.filter(f=>f.scope==='observed_frame_series');
+        for(const t of series.filter(f=>f.side==='target')){
+          const peers=series.filter(b=>b.side==='baseline'&&b.function===t.function&&b.platform===t.platform);
+          if(peers.length!==1||![t,peers[0]].every(f=>f.complete===f.selected&&f.load))continue;
+          const b=peers[0];
+          const hits=t.jank_vsyncs_complete&&b.jank_vsyncs_complete?
+            ' · 涉及丢帧 '+t.saved_jank_hits+' / '+b.saved_jank_hits:'';
+          comparisons.push([t.function+' · 累计负载',parseFloat(t.load),parseFloat(b.load),
+            '独立样本 · 调用 '+t.calls+' / '+b.calls+' 次'+hits]);
+        }
+        if(!series.length){
+          for(const f of facts){
+            if(f.scope==='paired_frame'&&f.comparison==='paired'&&f.target_load&&f.baseline_load)
+              comparisons.push([f.function+' · 配对负载',parseFloat(f.target_load),parseFloat(f.baseline_load),framePair(f.target_vsync,f.baseline_vsync)]);
+            for(const s of f.saved_render_samples||[])
+              comparisons.push([s.point+' · 配对耗时',s.target_ms,s.baseline_ms,framePair(s.vsync,s.baseline_vsync)]);
+          }
+        }
+      }else if(category==='I/O 阻塞'){
+        const observations=new Set(facts.flatMap(f=>f.saved_io_samples||[]).filter(s=>s.role==='main').map(s=>s.observation_id));
+        const ioWait=f=>f.family==='storage_io'&&f.window_ns&&f.covered_ns===f.window_ns
+          ?parseFloat(f.durations.io_wait):f.complete&&f.io_wait_ns!=null?f.io_wait_ns/1e6:NaN;
+        const sameThread=(a,b)=>a.source_id&&a.thread_id&&a.source_id===b?.source_id&&a.thread_id===b.thread_id;
+        const main=facts.filter(f=>f.side==='target'&&f.family==='storage_io'&&observations.has(f.observation_id));
+        for(const t of facts.filter(f=>f.side==='target'&&!f.family&&f.complete&&f.io_wait_ns!=null)){
+          const b=peer(t);
+          if(b?.complete&&b.io_wait_ns!=null&&main.some(m=>sameThread(t,m)&&sameThread(b,peer(m))))
+            observations.add(t.observation_id);
+        }
+        for(const id of observations){
+          const t=facts.find(f=>f.side==='target'&&f.observation_id===id&&Number.isFinite(ioWait(f)));
+          const b=t&&facts.find(f=>f.side==='baseline'&&f.observation_id===id+'/baseline'&&f.family===t.family&&Number.isFinite(ioWait(f)));
+          if(b)comparisons.push(['主线程 I/O 等待',ioWait(t),ioWait(b),framePair(t.vsync,b.vsync)]);
+        }
+        if(display&&comparisons.length===1&&comparisons[0][1]>comparisons[0][2]){
+          display.pair='主线程 I/O 等待比配对基线多 '+ms(comparisons[0][1]-comparisons[0][2]);
+        }
+      }else if(category==='供给'){
+        for(const t of facts.filter(f=>f.side==='target'&&f.root_cause_id==='cpu_supply'&&f.recorded_impact)){
+          const b=peer(t);
+          if(b?.root_cause_id==='cpu_supply'&&b.recorded_impact&&b.vsync===t.matched_baseline_vsync)
+            comparisons.push(['配对供给损失估算',parseFloat(t.recorded_impact),parseFloat(b.recorded_impact),framePair(t.vsync,b.vsync)]);
+          else panels.push('<div class="issue-single">仅目标估算 · '+esc(t.vsync)+'<b>'+ms(parseFloat(t.recorded_impact))+'</b></div>');
+        }
+      }else if(category==='Sleep 阻塞'||category==='锁阻塞'){
+        const waits=facts.filter(f=>f.saved_wait);
+        for(const f of waits.length?waits:facts.filter(f=>f.saved_sleep_dependency)){
+          const w=f.saved_wait||f.saved_sleep_dependency;
+          const duration=w.wait_ns??w.observed_wait_ns;
+          const blocker=w.blocker||w.blocker_name;
+          if(duration==null||!blocker)continue;
+          const cost=w.function&&w.function_ns!=null?esc(w.function)+' · '+ms(w.function_ns/1e6):
+            f.recorded_impact?'关联影响 '+esc(f.recorded_impact):'未记录阻塞方耗时';
+          const tid=w.waiting_tid??w.waiting_thread_id;
+          panels.push('<div class="issue-flow"><div>'+esc(f.thread_role==='main'?'主线程':'等待线程')+' '+esc(tid)+'<b>'+ms(duration/1e6)+'</b></div>'+
+            '<span>等待<br>⟶</span><div>'+esc(blocker)+'<b>'+cost+'</b></div></div>');
+        }
+        const sites=new Set(facts.flatMap(f=>f.saved_lock_samples||[]).filter(s=>s.sites?.length).map(s=>s.vsync));
+        const locks=facts.filter(f=>f.side==='target'&&sites.has(f.vsync)&&f.recorded_impact&&
+          ['lock_contention','art_runtime_lock','lock_worker_runnable'].includes(f.root_cause_id));
+        if(locks.length){
+          const lanes=Array.from(sites,v=>{
+            const entries=locks.filter(f=>f.vsync===v);
+            return entries.length?'<div><span>帧 '+esc(v)+'</span><div>'+entries.map(f=>
+              '<div><span>'+esc(f.root_cause)+'</span><b>'+esc(f.recorded_impact)+'</b></div>').join('')+'</div></div>':'';
+          });
+          panels.push('<div class="issue-locks">'+lanes.join('')+
+            '<small>各处影响时长可能重叠，不能相加</small></div>');
+        }
+        const absentWait=waits.some(w=>facts.some(f=>f.scope==='observed_frame_series'&&f.side==='baseline'&&
+          f.function===w.saved_wait.site&&f.selected===f.complete&&f.selected!=='0 帧'&&f.calls===0));
+        if(panels.length)panels.unshift(additions.length||absentWait?'<strong>同操作基线观测区间未见同类等待</strong>':
+          '<strong>目标侧现场 · 缺少可信对照</strong>');
+      }
+      const rows=comparisons.filter(([,t,b])=>Number.isFinite(t)&&Number.isFinite(b)&&t>b&&b>=0);
+      if(revision.operation_story){
+        if(rows.length===1&&!panels.length&&!facts.some(f=>f.scope==='observed_frame_series')){
+          const [label,t,b,scope]=rows[0];
+          return '<div class="op-values">'+esc(label)+'　目标 '+ms(t)+'，基线 '+ms(b)+'　'+esc(scope)+'</div>';
+        }
+        const table=rows.length?'<div class="op-measures"><table><thead><tr><th>口径</th><th>目标</th><th>基线</th><th>多出</th></tr></thead><tbody>'+
+          rows.map(([label,t,b,scope])=>'<tr><td>'+esc(label)+'<small>'+esc(scope)+'</small></td><td>'+ms(t)+'</td><td>'+ms(b)+'</td><td>+'+
+            ms(t-b)+'</td></tr>').join('')+'</tbody></table></div>':'';
+        return table+(panels.length?'<div class="issue-chart">'+panels.join('')+'</div>':'');
+      }
+      const max=Math.max(0,...rows.map(([,t])=>t));
+      const bar=(label,value)=>'<div class="issue-bar"><span>'+label+'</span><div class="bar-track">'+
+        '<div class="bar" style="width:'+value/max*100+'%"></div></div><span>'+ms(value)+'</span></div>';
+      const bars=rows.map(([label,t,b,scope])=>'<div class="issue-pair"><div><strong>'+esc(label)+'</strong>'+
+        '<b>+'+ms(t-b)+'</b></div>'+bar('目标',t)+bar('基线',b)+'<small>'+esc(scope)+'</small></div>');
+      return bars.length||panels.length?'<figure class="issue-chart" aria-label="'+esc(category)+'量测">'+
+        bars.join('')+panels.join('')+'</figure>':'';
+    }
+    function bindStory(){
+      for(const block of document.querySelectorAll('.op-sequence')){
+        const cards=Array.from(block.querySelectorAll('[data-event-card]'));
+        const buttons=Array.from(block.querySelectorAll('[data-event-index]'));
+        const scroll=block.querySelector('.seq-scroll');
+        const prev=block.querySelector('[data-prev]'),next=block.querySelector('[data-next]');
+        function select(index){
+          cards.forEach((c,i)=>c.hidden=i!==index);
+          for(const b of buttons)b.setAttribute('aria-pressed',Number(b.dataset.eventIndex)===index);
+          prev.disabled=index===0;
+          next.disabled=index===cards.length-1;
+          prev.onclick=()=>select(index-1);
+          next.onclick=()=>select(index+1);
+          const column=scroll.querySelector('[aria-pressed=true]');
+          if(scroll.clientWidth&&scroll.scrollWidth>scroll.clientWidth)
+            scroll.scrollLeft=column.offsetLeft-(scroll.clientWidth+scroll.firstElementChild.offsetWidth-column.offsetWidth)/2;
+        }
+        for(const b of buttons)b.onclick=()=>select(Number(b.dataset.eventIndex));
+        const details=block.closest('details');
+        details.addEventListener('toggle',()=>{
+          if(details.open)select(cards.findIndex(c=>!c.hidden));
+        });
+        select(cards.findIndex(c=>!c.hidden));
+      }
+    }
+    function renderOperationStory(revision,issue,totals=''){
+      const story=revision?.operation_story;
+      if(!story)return '';
+      const core=story.layout==='core';
+      const views=core?story.views.filter(v=>issue?v.kind==='scatter'&&revision.items[v.item]===issue:v.kind==='timeline'):story.views;
+      const intent=story.intent;
+      const cue=intent.description?'<div class="op-script" title="'+esc(intent.raw)+'">'+
+        (intent.script_step||intent.type_hint?'脚本预期':'操作描述')+' · '+esc(intent.description)+
+        '<small> 仅作定位线索，实际行为以 Trace 记录为准</small></div>':'';
+      const pointLabel=(item,point)=>{
+        const title=revision.items[item].title;
+        const prefix=title.split('（'+point+'）');
+        if(prefix.length===1)return point;
+        const action=prefix[0].split(/[）与、，]/).pop().trim();
+        return action? action+'（'+point+'）':point;
+      };
+      const plots=views.map(view=>{
+        if(view.kind==='scatter'){
+          const fact=revision.supplemental_evidence[view.ref];
+          const examples=fact.examples;
+          const calls=Math.max(...examples.map(x=>x.calls)),peak=Math.max(...examples.map(x=>x.load_ns));
+          const points=examples.map(x=>{
+            const cx=58+320*x.calls/calls,cy=146-116*x.load_ns/peak;
+            const title='帧 '+x.vsync+' · '+x.calls+' 次 · '+x.load;
+            return '<g><title>'+esc(title)+'</title>'+(x.saved_jank?
+              '<rect transform="translate('+cx+' '+cy+') rotate(45)" x="-5" y="-5" width="10" height="10" fill="#be472c"/>':
+              '<circle cx="'+cx+'" cy="'+cy+'" r="5" fill="#087b73"/>')+'</g>';
+          }).join('');
+          const high=examples.filter(a=>a.saved_jank&&examples.some(b=>!b.saved_jank&&b.calls>a.calls&&b.load_ns<a.load_ns))
+            .sort((a,b)=>b.load_ns-a.load_ns)[0];
+          const other=examples.filter(b=>!b.saved_jank&&b.calls>high.calls&&b.load_ns<high.load_ns)
+            .sort((a,b)=>b.calls-a.calls)[0];
+          const sample=x=>'帧 '+esc(x.vsync)+' · '+esc(x.calls)+' 次 · '+esc(x.load);
+          return '<figure class="op-pattern"><figcaption>'+esc(pointLabel(view.item,fact.function))+' · 调用较少的帧也可能负载更重</figcaption>'+
+            '<div class="op-samples"><svg viewBox="0 0 415 181" role="img" aria-label="帧内调用次数与负载散点图">'+
+            '<path d="M58 30H388 M58 88H388 M58 146H388 M58 30V146" stroke="#cddae5" fill="none"/>'+
+            '<g fill="#43576a" font-size="12"><text x="3" y="14">负载 / ms</text><text x="50" y="34" text-anchor="end">'+
+            (peak/1e6).toFixed(3)+'</text><text x="48" y="162">0</text><text x="374" y="162">'+calls+
+            '</text><text x="180" y="175">帧内调用次数</text></g>'+points+'</svg><div>'+
+            '<div><b class="seq-slow">◆ 丢帧</b>　'+sample(high)+'</div><div><b class="seq-task">● 未列为丢帧</b>　'+sample(other)+'</div>'+
+            '<small>仅展示已保存的 '+examples.length+' 个高负载样本。该反例说明次数不能单独解释丢帧，不能据此推算发生率。</small></div></div></figure>';
+        }
+        const columns=view.columns,tracks=view.tracks;
+        const start=Math.max(0,columns.findIndex(c=>c.status==='normal'));
+        const status={normal:'正常',jank:'同丢',weak:'弱配对',unmatched:'未匹配',missing:'未覆盖',unknown:'未知'};
+        const name=t=>{
+          const item=revision.items[t.item];
+          if(t.point)return pointLabel(t.item,t.point);
+          const site=item.title.split('（')[0];
+          if(!hasBaseline&&site.length>18&&item.trace_points?.length===1)return item.trace_points[0];
+          return site.length<=18?site:item.difference_category||site;
+        };
+        const last=Math.max(...columns.map(c=>c.offset_ms+c.window_ms));
+        const time=c=>(c.offset_ms/1000).toFixed(3)+' s';
+        const label=c=>'帧 '+esc(c.vsync)+' · '+time(c);
+        const pin=columns.map((c,i)=>'<button type="button" title="'+label(c)+'" aria-label="'+label(c)+
+          '" data-event-index="'+i+'" style="left:'+c.offset_ms/last*100+'%;width:'+c.window_ms/last*100+'%"></button>').join('');
+        const head=['距首个丢帧',...(hasBaseline?['配对基线']:[]),...tracks.map(name)].map(x=>'<span title="'+esc(x)+'">'+esc(x)+'</span>').join('');
+        const cells=columns.map((c,i)=>'<button type="button" data-event-index="'+i+'" title="'+label(c)+'"><span>'+time(c)+
+          '</span>'+(hasBaseline?'<span class="seq-'+c.status+'">'+status[c.status]+'</span>':'')+tracks.map(t=>'<span class="'+(t.point?'seq-task':'seq-slow')+'">'+
+          (t.hits.includes(c.vsync)?(t.point?'●':'◆'):'')+'</span>').join('')+'</button>').join('');
+        const cards=columns.map((c,i)=>{
+          const marks=tracks.filter(t=>t.hits.includes(c.vsync)).map(t=>{
+            const sample=t.ref&&revision.supplemental_evidence[t.ref]?.examples?.find(x=>x.vsync===c.vsync);
+            return sample?name(t)+'（'+sample.calls+' 次，负载 '+sample.load+'）':name(t);
+          });
+          return '<div data-event-card'+(i===start?'':' hidden')+'><b>'+(hasBaseline?'目标帧 ':'帧 ')+esc(c.vsync)+'</b>　'+time(c)+
+            (hasBaseline?'　'+(c.baseline?'基线帧 '+esc(c.baseline)+' · ':'')+status[c.status]:'')+
+            (c.stage?'<div>所在区间 · '+esc(c.stage)+'</div>':'')+'<div>'+esc(marks.join('、')||'未标注所选问题')+'</div></div>';
+        }).join('');
+        const platform={aosp:'Android',harmony:'OpenHarmony',guest:'卓易通客体',host:'卓易通宿主'}[view.platform]||view.platform;
+        return '<figure class="op-pattern op-sequence"><figcaption>丢帧回放 · '+esc(platform)+
+          '　执行 '+esc(view.execution)+'　'+columns.length+(hasBaseline?' 个目标丢帧':' 个丢帧')+'</figcaption>'+
+          '<div class="seq-ruler">'+pin+'</div><small>上方按真实时间排列，零点为本组首个丢帧起点。下方等距展开，点击任一列查看。</small>'+
+          '<div class="seq-scroll"><div>'+head+'</div>'+cells+'</div>'+
+          '<small><b class="seq-task">●</b> 点位出现　<b class="seq-slow">◆</b> 问题现场　同列仅表示共现，空白表示未标注。</small>'+
+          '<div class="seq-detail"><div aria-live="polite">'+cards+'</div><nav><button type="button" data-prev>← 上一处</button> '+
+          '<button type="button" data-next>下一处 →</button></nav></div></figure>';
+      });
+      if(core&&issue)return plots.join('');
+      const timeline=views.some(v=>v.kind==='timeline');
+      const script=timeline?'<script>('+bindStory.toString()+')();<\/script>':'';
+      if(core){
+        const heading='<h2>操作小结</h2>';
+        if(!timeline)return '<div class="op-core-heading">'+heading+totals+'</div>'+(intent.script_step||intent.type_hint?cue:'');
+        return '<details class="op-timeline"><summary class="op-core-heading">'+heading+
+          '<div class="op-counts">'+totals+'<span>丢帧分布</span></div></summary>'+cue+plots.join('')+'</details>'+script;
+      }
+      if(!plots.length)return intent.script_step||intent.type_hint?cue:'';
+      const label=[timeline?'丢帧时序':'',story.views.some(v=>v.kind==='scatter')?'跨帧样本':''].filter(Boolean).join('和');
+      return '<details class="op-support"><summary>查看'+label+'</summary>'+cue+plots.join('')+'</details>'+script;
+    }
+    function renderOperationSummary(revision,fallback,totals,background=''){
+      const story=revision?.operation_story;
+      // A published evidence-only revision can use the same layout, without inventing a core selection.
+      const core=story?story.layout==='core':revision?.presentation==='evidence_details'&&Boolean(revision.finding_ir);
       if(totals)fallback=fallback.replace(countsSlot,'')
         .replace(/(<p data-operation-jank-overview>)[^<]*?(?=逐帧核实)/,'$1');
-      const overview=revision?.overview?'<p data-operation-overview>'+esc(revision.overview.text)+'</p>'
+      let overviewText=revision?.overview?.text;
+      if(revision?.operation_story&&totals&&overviewText){
+        const counts=totals.replace(/<[^>]+>|\s/g,'').match(/^目标(\d+)帧·基线(\d+)帧·差值\+(\d+)$/);
+        if(counts){
+          const prefix='目标'+counts[1]+'帧、基线'+counts[2]+'帧，净增'+counts[3]+'帧';
+          if(overviewText.startsWith(prefix+'。')||(core&&overviewText.startsWith(prefix+'；')))
+            overviewText=overviewText.slice(prefix.length+1);
+        }
+      }
+      const overview=revision?.overview?'<p data-operation-overview>'+esc(overviewText)+'</p>'
         :comparisonFallback(fallback.replace(/^<section>\s*<h2>操作(?:总结|结论|小结)<\/h2>([\s\S]*)<\/section>\s*$/,'$1'));
       const thresholdNotes=revision?.overview?(fallback.match(/<p class="operation-(?:threshold-note|radar-threshold)">[^<]*<\/p>/g)||[]).join(''):'';
-      const items=(revision?.items||[]).map((item,index)=>{
+      const priorities=['P1','P2','P3'];
+      const rank=item=>priorities.includes(item.priority)?priorities.indexOf(item.priority):priorities.length;
+      const secondary=new Set((revision?.operation_story?.support_indices||[]).map(i=>revision.items[i]));
+      const otherIssues=[],observations=[];
+      const terms={'RV CreateView':'列表项创建','RV OnBindView':'绑定',measure:'测量',
+        layout:'布局',doDecode:'图片解码',initShaderDiskCache:'Shader 缓存处理',
+        'AssetManager.java:639':'AssetManager.java锁竞争'};
+      const firstRank=core?Math.min(...revision.items.filter(item=>!secondary.has(item)).map(rank)):-1;
+      const items=[...(revision?.items||[])].sort((a,b)=>rank(a)-rank(b)).map(item=>{
         const table=item.evidence_table;
-        const detail=!table&&item.evidence_detail?'<details><summary>证据明细</summary><p>'+esc(item.evidence_detail)+'</p></details>':'';
+        const priority=priorities.includes(item.priority)?item.priority:'';
+        const detail=!table&&item.evidence_detail?'<p>'+esc(item.evidence_detail)+'</p>':'';
         const sample=(item.sample_observations||[]).map(text=>'<p data-operation-sample-observation>'+esc(text)+'</p>').join('');
         const evidenceTable=table?'<div style="overflow-x:auto"><table data-operation-evidence-table>'+
           (table.unit_note?'<caption>'+esc(table.unit_note)+'</caption>':'')+'<thead><tr>'+
           table.columns.map(column=>'<th scope="col">'+esc(column)+'</th>').join('')+'</tr></thead><tbody>'+
           table.rows.map(row=>'<tr>'+row.map(cell=>'<td>'+esc(cell)+'</td>').join('')+'</tr>').join('')+
           '</tbody></table></div>':'';
-        return '<li data-operation-priority="P'+(index+1)+'"><p><strong>P'+(index+1)+'</strong> <span data-operation-finding>'+
+        if(revision.presentation==='evidence_details'||(item.title&&(revision.operation_story||item.owner_domain))){
+          const category=item.difference_category?.replace(/类$/,'');
+          const display={};
+          const chart=hasBaseline&&category?operationIssueChart(revision,item,category,display):'';
+          const explanation=chart&&item.chart_explanation;
+          const headline=item.title||item.text.match(/^[^。！？\n]+[。！？]?/)?.[0]||item.text;
+          const rows=item.comparison_rows||[];
+          const columns=['侧别','影响帧数','记录影响时长','代表帧'];
+          const measures=rows.length?'<table data-operation-evidence-table><thead><tr>'+
+            columns.slice(hasBaseline?0:1).map(s=>'<th scope="col">'+s+'</th>').join('')+
+            '</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.slice(hasBaseline?0:1).map(cell=>'<td>'+esc(cell)+'</td>').join('')+'</tr>').join('')+'</tbody></table>':'';
+          const stageText=item.overview_evidence?item.text.replace(
+            /目标 (\d+) 帧、基线 \1 帧(?=[，。]|$)/g,'目标 $1 帧、基线 $1 帧（丢帧数无差异）'):'';
+          const text=item.overview_evidence?stageText+(item.stage_timing_note||''):
+            (explanation||(item.title?item.text:item.text.slice(headline.length).trim()));
+          const evidence=measures+sample+evidenceTable+detail;
+          const body=(text?text.split('\n').map(line=>'<p>'+esc(line).replace(/^(配对差异|单侧估算)　/,'<strong>$1</strong>　')+'</p>').join(''):'')+(core?'':evidence);
+          const counts=rows.filter(row=>row[1]).map(row=>row[0]+' '+row[1]).join('、');
+          const equalCounts=rows.length===2&&rows[0][1]===rows[1][1]&&/^\d+ 帧$/.test(rows[0][1]);
+          const stageTitle=stageText&&stageText.split(/[，。]/).find(part=>part.includes('（目标多 '));
+          const title=item.overview_evidence?(stageTitle||stageText.split('。')[0]).replace(/后目标 (?=\d+ 帧)/,'之后发生的丢帧：目标 '):
+            headline.replace(/[。！？]$/,'')+(!core&&counts?' · 影响帧数：'+counts+(equalCounts?'（影响帧数无差异）':''):'');
+          // Older summaries saved the original point separately from the translated term.
+          let annotated=title;
+          for(const point of item.trace_points||[]){
+            const term=terms[point];
+            if(term&&!annotated.includes(point))annotated=annotated.replace(term,term+'（'+point+'）');
+          }
+          const badge=priority?'<strong>'+priority+'</strong> ':'';
+          const label=category?'<span class="operation-kind">'+badge+esc(category)+'类</span><span>'+esc(annotated)+'</span>':badge+esc(annotated);
+          const basis=item.owner_basis?.replace(/(?:候选|责任)领域/g,'问题领域')||'';
+          const domain=item.owner_domain?'<div data-operation-owner><strong>问题领域</strong> · '+esc(item.owner_domain)+
+            (explanation?(item.owner_level==='候选领域'?'（归属未确定）':''):(basis?' · '+esc(basis):''))+
+            (item.source_module?'<div>源码入口 · '+esc(item.source_module)+' <small>'+esc(item.owner_source)+'</small></div>':'')+'</div>':'';
+          if(core){
+            let contrast='';
+            if(hasBaseline&&story&&!secondary.has(item)&&rank(item)===firstRank){
+              const index=revision.items.indexOf(item);
+              const frames=new Map();
+              for(const view of revision.operation_story.views){
+                if(view.kind!=='timeline')continue;
+                const hits=new Set(view.tracks.filter(t=>t.item===index).flatMap(t=>t.hits));
+                for(const c of view.columns)if(c.ref&&hits.has(c.vsync))frames.set(c.ref,c.status);
+              }
+              if(frames.size){
+                const states=[...frames.values()];
+                const normal=states.filter(s=>s==='normal').length;
+                const both=states.filter(s=>s==='jank').length;
+                const rest=states.length-normal-both;
+                const groups=[normal&&normal+' 帧对应的基线正常',both&&both+' 帧两侧都丢帧',
+                  rest&&rest+' 帧缺少可靠配对'].filter(Boolean);
+                contrast='<p><strong>丢帧对照</strong>　'+groups.join('，')+'。</p>';
+              }
+            }
+            const parts=annotated.match(/^(.+?)[，,]\s*(涉及.*丢帧.*)$/);
+            const split=annotated.match(/^(.+?)(涉及 \d+ 个目标丢帧)，(其中 .+?)(（配对样本中基线 .+）)?$/);
+            const scope=split?split[2]+(split[4]||''):parts?.[2]||
+              (counts&&!/(?:涉及|影响)\s*\d+\s*(?:个)?(?:丢)?帧/.test(headline)?(hasBaseline?counts:'涉及 '+rows[0][1]):'');
+            const meta=[category,scope].filter(Boolean).join('　·　');
+            const heading=split?split[1]+'，'+split[3].replace(/^其中 /,''):parts?.[1]||annotated;
+            const proof=(explanation&&item.text!==explanation?'<p>'+esc(item.text)+'</p>':'')+evidence+chart+renderOperationStory(revision,item)+domain;
+            const shared=(story?.repeated_locks||[]).filter(group=>revision.items[group.issues[0]]===item).map(group=>{
+              const names=group.issues.map(i=>revision.items[i].title.split('（')[0]).join('和');
+              const span=group.span_ms>=1?'约 '+Math.round(group.span_ms)+' ms':group.span_ms+' ms';
+              return '<p data-operation-lock-repeat>'+esc('同一次执行中，'+group.targets.length+' 个丢帧都出现了'+names+
+                '，首尾帧起点相隔'+span+'。'+(hasBaseline&&group.uncovered?'基线未覆盖该时段，无法比较同期等待。':''))+'</p>';
+            }).join('');
+            if(secondary.has(item)){
+              otherIssues.push(shared+'<details data-operation-support><summary><span class="op-issue-type">'+badge+esc(category||'')+'</span>'+
+                '<span>'+esc(display.pair||heading)+'</span><span class="op-impact">'+esc(display.pair?'1 对帧':scope||'')+'</span></summary>'+
+                '<div class="op-reading">'+body+proof+'</div></details>');
+              return '';
+            }
+            return '<li data-operation-priority="'+priority+'"><div class="op-core-heading"><h3>'+badge+
+              '<span>'+esc(heading)+'</span></h3>'+(meta?'<span>'+esc(meta)+'</span>':'')+'</div>'+
+              '<div class="op-reading">'+shared+contrast+body+'</div>'+(proof?'<details class="op-support"><summary>查看量测依据'+
+                (item.owner_domain&&item.owner_domain!=='待确认'?' · '+esc(item.owner_domain):'')+
+                '</summary><div class="op-reading">'+proof+'</div></details>':'')+'</li>';
+          }
+          const content=revision.operation_story?'<div class="op-reading">'+body+chart+'</div>'+domain:
+            chart?'<div class="issue-evidence">'+chart+'<div>'+body+'</div></div>'+domain:domain+body;
+          return '<li'+(priority?' data-operation-priority="'+priority+'"':'')+'><h3'+(category?' class="operation-issue-title"':'')+'>'+label+'</h3>'+content+'</li>';
+        }
+        return '<li'+(priority?' data-operation-priority="'+priority+'"':'')+'><p>'+
+          (priority?'<strong>'+priority+'</strong> ':'')+'<span data-operation-finding>'+
           esc(item.text)+'</span></p>'+sample+evidenceTable+detail+'</li>';
       });
-      return '<section><h2>操作小结</h2>'+totals+(revision?.application_review_html||'')+overview+
-        (items.length?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+
-        (revision?.jank_distribution_html||'')+thresholdNotes+'</section>';
+      const hasDetails=revision?.presentation==='evidence_details';
+      for(const row of revision?.operation_story?.load_observations||[]){
+        const t=row.target,b=row.baseline;
+        const frames=parseInt(t.observed,10)-parseInt(b.observed,10);
+        const repeat=t.calls-b.calls-frames;
+        const change=n=>n>0?'多 '+n:n<0?'少 '+(-n):'相同';
+        const point=terms[row.point]?terms[row.point]+'（'+row.point+'）':row.point;
+        const detail=f=>esc(f.selected)+'中有 '+esc(f.observed)+'执行，调用 '+f.calls+' 次，累计负载 '+esc(f.load);
+        observations.push('<details data-operation-distribution><summary>跨帧量测 · '+esc(point)+
+          '累计负载多 '+row.delta_ms.toFixed(3)+' ms，涉及目标 '+t.jank_vsyncs.length+' 个丢帧、基线 '+b.jank_vsyncs.length+
+          ' 个丢帧</summary><div class="op-reading"><p>目标执行该点位的帧数'+change(frames)+(frames?' 帧':'')+
+          '，同一帧内首次以外的调用次数'+change(repeat)+(repeat?' 次':'')+'。两侧独立统计，累计差不能说明单次调用变慢。</p>'+
+          '<p>目标 '+detail(t)+'。基线 '+detail(b)+'。</p></div></details>');
+      }
+      if(core)return '<section class="op-summary op-core">'+(story?renderOperationStory(revision,null,totals):
+        '<div class="op-core-heading"><h2>操作小结</h2>'+totals+'</div>')+
+        (revision.application_review_html||'')+(!story&&items.length&&!revision.show_operation_overview?'':overview)+thresholdNotes+
+        (items.some(Boolean)?'<ol>'+items.join('')+'</ol>':'')+
+        (otherIssues.length?'<div class="op-secondary"><h3>'+(items.some(Boolean)?'其他问题':'问题明细')+'</h3>'+otherIssues.join('')+'</div>':'')+
+        (observations.length?'<div class="op-secondary"><h3>补充量测</h3>'+observations.join('')+'</div>':'')+
+        background+(revision.jank_distribution_html||'')+'</section>';
+      return (revision?.operation_story?'<section class="op-summary">':'<section>')+'<h2>操作小结</h2>'+totals+(revision?.application_review_html||'')+(hasDetails&&items.length&&!revision.show_operation_overview?'':overview)+
+        renderOperationStory(revision)+(items.length?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+
+        background+(revision?.items?.some(item=>item.overview_evidence)?'':revision?.jank_distribution_html||'')+thresholdNotes+'</section>';
     }
     function withOperationEvidence(html,evidence,includeSummary=true){
       let summary=includeSummary?(evidence?.summary_html||evidence?.html||''):'';
@@ -612,7 +984,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const group=single&&(ov.trace_frame_analysis?.groups||[]).find(item=>
           item.app_name===row.app_name&&item.test_scene_name===row.test_scene_name&&item.atom_scene_operation===row.atom_scene_operation);
         const originalReports=[];
-        const html=single||stagedComparison||evidence?.operation_summary?operationWithInvestigation(documentHtml,evidence,
+        const html=single||stagedComparison||evidence?.operation_summary||evidence?.focus_html?operationWithInvestigation(documentHtml,evidence,
           group?.agent_analysis?.frame_comparisons||row.agent_analysis?.frame_comparisons||[],single,originalReports,row,stagedComparison):withOperationEvidence(documentHtml,evidence);
         openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`,html,originalReports);
       };
@@ -650,7 +1022,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           (page-1)*pageSize+index>=5?'未纳入总结范围':'未生成分析';
         const analysisAvailable=agent?.status==='succeeded'||Boolean(row.operation_statistics?.html||
           row.operation_statistics?.retained_statistics||
-          row.operation_evidence?.summary_html||row.operation_evidence?.details_html||row.operation_evidence?.html);
+          row.operation_evidence?.focus_html||row.operation_evidence?.summary_html||row.operation_evidence?.details_html||row.operation_evidence?.html);
         const analysisStatus=agent?.status==='succeeded'
           ? (operationGenerating?'结论生成中':agent.synthesis_status==='partial'?'部分完成':agent.synthesis_status==='unavailable'?'未形成可靠归纳':'')
           : agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:analysisAvailable?'':missingAnalysis;

@@ -50,6 +50,238 @@ const partial=fixture(rows,false);assert(partial.body.innerHTML.includes('+12'))
 const empty=fixture([]);assert(empty.pager.innerHTML.includes('0 项')&&empty.body.innerHTML.includes('暂无操作记录'));
 console.log('operation comparison pagination, escaping, bounds and unavailable deltas passed');
 
+test('the operation drawer keeps the measured difference and frame evidence visible together',()=>{
+ const revision={presentation:'evidence_details',overview:{text:'布局负载增加。'},items:[{
+  text:'目标布局负载更高。两侧独立统计。',priority:'P2',
+  comparison_rows:[['目标','2 帧','35 ms','VSync 9'],['基线','1 帧','10 ms','VSync 7']]
+ }]};
+ const drawer=fixture([{...rows[0],operation_statistics:{html:'<body><h2>辅助统计与快速分析</h2></body>'},
+  operation_evidence:{summary_html:summaryList,operation_summary:revision}}],true,true,[],[],[],[1,2,6]);
+ drawer.open(0);
+ assert(!drawer.answer.srcdoc.includes('<p data-operation-overview>布局负载增加。</p>'));
+ assert(drawer.answer.srcdoc.includes('<h3><strong>P2</strong> 目标布局负载更高 · 影响帧数：目标 2 帧、基线 1 帧</h3><p>两侧独立统计。</p>'));
+ assert.match(drawer.answer.srcdoc,/data-operation-evidence-table[^]*VSync 9[^]*VSync 7[^]*<\/table>/);
+ assert.doesNotMatch(drawer.answer.srcdoc,/data-operation-folded-findings|<details>/);
+ revision.show_operation_overview=true;
+ const grouped=fixture([{...rows[0],operation_evidence:{summary_html:summaryList,operation_summary:revision}}],
+   true,true,[],[],[],[1,2,6]);
+ grouped.open(0);
+ assert.match(grouped.answer.srcdoc,/<p data-operation-overview>布局负载增加。<\/p>[^]*目标布局负载更高/);
+});
+
+function issuePreview(category,facts,chart_explanation,operation_story,totals='',text='总述'){
+ const bindings={},supplemental_evidence={};
+ for(const [ref,fact] of Object.entries(facts)){
+   if(ref.startsWith('T')){
+     bindings[ref]={supplemental_ref:ref};
+     supplemental_evidence[ref]=fact;
+   }else bindings[ref]={fact};
+ }
+ const operation_summary={operation_story,input_id:'op',overview:{text},finding_ir:{input_id:'op',bindings},supplemental_evidence,
+   items:[{priority:'P2',difference_category:category,owner_domain:'待确认',title:'业务变化',text:'完整量测',refs:Object.keys(facts),chart_explanation}]};
+ const report=fixture([{...rows[0],operation_statistics:{html:'<body>'+totals+'</body>'},
+   operation_evidence:{summary_html:summaryList,operation_summary}}],true,true,[],[],[],[1,2,6]);
+ report.open(0);
+ return report.answer.srcdoc;
+}
+test('core operation keeps the conclusion above optional evidence and the impact on the same heading',()=>{
+ const operation_summary={operation_story:{layout:'core',intent:{},views:[]},overview:{text:'新增绑定负载。'},
+   items:[{priority:'P2',difference_category:'负载',owner_domain:'三方应用',title:'列表项绑定新增，涉及 2 个丢帧，基线 0 个丢帧',
+     text:'主线程重复绑定。',refs:[]}]};
+ const report=fixture([{...rows[0],operation_statistics:{html:'<body></body>'},
+   operation_evidence:{summary_html:summaryList,operation_summary}}],true,true,[],[],[],[1,2,6]);
+ report.open(0);
+ const html=report.answer.srcdoc;
+ assert.match(html,/op-summary op-core[^]*新增绑定负载。[^]*<strong>P2<\/strong>[^]*列表项绑定新增<\/span><\/h3><span>负载　·　涉及 2 个丢帧，基线 0 个丢帧/);
+ assert.match(html,/主线程重复绑定。[^]*<details class="op-support"><summary>查看量测依据 · 三方应用/);
+ assert.equal(html.match(/主线程重复绑定。/g).length,1);
+});
+test('single core uses the comparison layout without inventing a second side',()=>{
+ const operation_summary={presentation:'evidence_details',overview:{text:'界面测量是主要热点。'},
+   operation_story:{layout:'core',mode:'single',intent:{},support_indices:[1],views:[
+    {kind:'timeline',platform:'aosp',execution:1,columns:[{vsync:201,offset_ms:0,window_ms:49,ref:'F1'}],
+     tracks:[{item:0,hits:[201]}]}]},
+   items:[{title:'界面测量负载，影响 2 帧',priority:'P1',text:'代表帧耗时 49.6 ms。另一帧未独立调查。',
+     comparison_rows:[['目标','2 帧','91.2 ms','VSync 201']],refs:['F1']},
+    {title:'等待 <资源>',priority:'P2',text:'等待对象待核实。',refs:['F2']}]};
+ const drawer=fixture([{...rows[0],target_count:2,operation_statistics:{html:'<body>执行覆盖</body>'},
+   operation_evidence:{schema:'single-version-summary/1',summary_html:summaryList,operation_summary}}],true,false);
+ drawer.open(0);
+ const html=drawer.answer.srcdoc;
+ assert.match(html,/op-summary op-core[^]*本版丢帧 2 帧[^]*界面测量是主要热点。[^]*<strong>P1<\/strong>[^]*界面测量负载/);
+ assert.match(html,/另一帧未独立调查。[^]*查看量测依据[^]*91.2 ms[^]*VSync 201[^]*其他问题[^]*等待 &lt;资源&gt;[^]*执行覆盖/);
+ assert.doesNotMatch(html,/配对基线|缺少可靠配对|丢帧对照|基线帧|<th scope="col">侧别|<td>目标<\/td>|涉及 2 帧|undefined/);
+});
+
+test('saved revisions share the core layout without changing their published order or classification',()=>{
+ for(const hasBaseline of [false,true]){
+  const operation_summary={presentation:'evidence_details',finding_ir:{bindings:{}},show_operation_overview:true,
+    overview:{text:'主线程测量占用较高。'},items:[{text:'测量开销。已核实。',priority:'P1'},
+      {text:'调度等待。尚无归因。',priority:'P2'}]};
+  const report=fixture([{...rows[0],operation_statistics:{html:'<body>原统计</body>'},operation_evidence:{
+    schema:hasBaseline?'operation-evidence-ledger/1':'single-version-summary/1',summary_html:summaryList,operation_summary}}],
+    true,hasBaseline);
+  report.open(0);
+  assert.match(report.answer.srcdoc,/op-summary op-core[^]*主线程测量占用较高。[^]*测量开销[^]*已核实。[^]*调度等待[^]*尚无归因。[^]*原统计/);
+  assert.doesNotMatch(report.answer.srcdoc,/其他问题|undefined/);
+ }
+});
+
+test('published operation keeps its scoped resource evidence in both layouts',()=>{
+ for(const hasBaseline of [false,true]){
+  const resource_review={text:'主线程调度覆盖不完整。',details:['CPU <0> 忙碌时间 10 ms','未采集内存。']};
+  const operation_summary={presentation:'evidence_details',finding_ir:{bindings:{}},items:[],overview:{text:'核对布局。'}};
+  const report=fixture([{...rows[0],operation_statistics:{html:'<body>原统计</body>'},operation_evidence:{
+    schema:hasBaseline?'operation-evidence-ledger/1':'single-version-summary/1',summary_html:summaryList,operation_summary,resource_review}}],
+    true,hasBaseline);
+  report.open(0);
+  assert.match(report.answer.srcdoc,/核对布局。[^]*系统资源与运行背景[^]*主线程调度覆盖不完整。[^]*CPU &lt;0&gt; 忙碌时间 10 ms[^]*未采集内存。[^]*原统计/);
+  assert.equal(report.answer.srcdoc.match(/系统资源与运行背景/g).length,1);
+ }
+});
+
+test('other issues keep their category and priority independent of the main cause',()=>{
+ const operation_summary={operation_story:{layout:'core',intent:{},views:[],support_indices:[0]},overview:{text:'列表负载增加。'},
+   items:[{priority:'P1',difference_category:'I/O 阻塞',title:'主线程 I/O 等待增加，涉及 1 个丢帧',text:'未记录文件。',refs:[]},
+     {priority:'P1',title:'跨帧列表负载增加',text:'覆盖更多帧。',refs:[]}]};
+ const report=fixture([{...rows[0],operation_statistics:{html:'<body></body>'},
+   operation_evidence:{summary_html:summaryList,operation_summary}}],true,true,[],[],[],[1,2,6]);
+ report.open(0);
+ const html=report.answer.srcdoc;
+ assert.equal(html.match(/<li data-operation-priority=/g).length,1);
+ assert.match(html,/跨帧列表负载增加[^]*其他问题[^]*<details data-operation-support><summary>[^]*<strong>P1<\/strong> I\/O 阻塞[^]*主线程 I\/O 等待增加[^]*涉及 1 个丢帧[^]*未记录文件。/);
+ assert.doesNotMatch(html,/支撑证据/);
+});
+test('repeated locks show one joint observation without conflating the two owners',()=>{
+ const operation_summary={operation_story:{layout:'core',intent:{},views:[],support_indices:[0,1],
+   repeated_locks:[{issues:[0,1],targets:[10,20],span_ms:69.675,uncovered:true}]},overview:{text:'绘制耗时增加。'},
+   items:[{priority:'P2',difference_category:'锁阻塞',title:'资源锁等待（资源）新增，涉及 2 个丢帧',text:'未确认持锁者。',refs:[]},
+     {priority:'P2',difference_category:'锁阻塞',title:'运行时锁等待（表锁）新增，涉及 2 个丢帧',text:'持锁方等待调度。',refs:[]}]};
+ const report=fixture([{...rows[0],operation_statistics:{html:'<body></body>'},
+   operation_evidence:{summary_html:summaryList,operation_summary}}],true,true,[],[],[],[1,2,6]);
+ report.open(0);
+ const html=report.answer.srcdoc;
+ assert.equal(html.match(/data-operation-lock-repeat/g).length,1);
+ assert.match(html,/2 个丢帧都出现了资源锁等待和运行时锁等待，首尾帧起点相隔约 70 ms。基线未覆盖该时段/);
+ assert.match(html,/未确认持锁者。[^]*持锁方等待调度。/);
+});
+test('the timeline belongs to operation totals and scatter samples to their original issue after sorting',()=>{
+ const views=[{kind:'timeline',platform:'aosp',execution:1,tracks:[],columns:[{ref:'a',vsync:22,offset_ms:0,window_ms:20,status:'normal'}]},
+   {kind:'scatter',item:0,ref:'T1'}];
+ const operation_summary={operation_story:{layout:'core',intent:{},views,support_indices:[0]},overview:{text:'列表负载增加。'},
+   supplemental_evidence:{T1:{function:'draw',examples:[{vsync:22,calls:1,load_ns:9000000,load:'9 ms',saved_jank:true},
+     {vsync:33,calls:3,load_ns:4000000,load:'4 ms',saved_jank:false}]}},
+   items:[{priority:'P2',title:'绘制（draw）负载增加',text:'绘制信息',refs:[]},{priority:'P1',title:'列表负载',text:'列表信息',refs:[]}]};
+ const report=fixture([{...rows[0],operation_statistics:{html:'<body></body>'},
+   operation_evidence:{summary_html:summaryList,operation_summary}}],true,true,[],[],[],[1,2,6]);
+ report.open(0);
+ const html=report.answer.srcdoc;
+ assert.match(html,/op-timeline[^]*丢帧分布[^]*丢帧回放[^]*列表信息[^]*其他问题[^]*绘制信息[^]*op-samples/);
+ assert.equal(html.match(/class="op-samples"/g).length,1);
+ assert.doesNotMatch(html,/查看丢帧时序|查看跨帧样本/);
+});
+test('independent distributions are labeled separately without an extra ranked issue',()=>{
+ const sample=(n,calls,hits)=>({selected:'20 帧',observed:n+' 帧',calls,jank_vsyncs:hits,load:'5 ms'});
+ const track={point:'draw',delta_ms:1,target:sample(8,10,[1,2]),baseline:sample(5,6,[3])};
+ const html=issuePreview('负载',{},'',{layout:'core',intent:{},views:[],load_observations:[track]});
+ assert.match(html,/跨帧量测 · draw累计负载多 1.000 ms[^]*帧数多 3 帧[^]*调用次数多 1 次/);
+ assert.equal(html.match(/<li data-operation-priority=/g).length,1);
+});
+test('a matched I/O window can show zero only with complete coverage',()=>{
+ const make=(side,id,vsync,wait)=>({side,observation_id:id,vsync,family:'storage_io',covered_ns:100,window_ns:100,durations:{io_wait:wait}});
+ const facts={F:{saved_io_samples:[{role:'main',observation_id:'f'}]},T1:make('target','f',12,'7.500 ms'),
+   T2:make('baseline','f/baseline',8,'0.000 ms')};
+ const show=()=>issuePreview('I/O 阻塞',facts,'无文件信息',{layout:'core',intent:{},views:[]});
+ assert.match(show(),/目标 7.500 ms，基线 0.000 ms　目标帧 12 \/ 基线帧 8/);
+ for(const [i,side] of [[1,'target'],[2,'baseline']]){
+   Object.assign(facts['T'+i],{source_id:side,thread_id:i});
+   facts['S'+i]={source_id:side,side,thread_id:i,observation_id:i===1?'s':'s/baseline',
+     complete:true,io_wait_ns:i===1?983000:286000,vsync:20+i};
+ }
+ assert.match(show(),/目标帧 21 \/ 基线帧 22.*0\.983 ms.*0\.286 ms.*\+0\.697 ms/);
+ facts.S2.thread_id=3;
+ assert.doesNotMatch(show(),/0.983 ms/);
+ facts.T2.covered_ns=99;
+ assert.doesNotMatch(show(),/基线 0.000 ms/);
+});
+test('an operation story keeps the agent headline when ownership is unknown',()=>{
+ const operation_summary={operation_story:{intent:{},views:[]},overview:{text:'单侧观察'},
+   items:[{priority:'P1',title:'主线程等待',text:'等待 12 ms。'}]};
+ const report=fixture([{...rows[0],operation_statistics:{html:'<body></body>'},
+   operation_evidence:{summary_html:summaryList,operation_summary}}],true,true,[],[],[],[1,2,6]);
+ report.open(0);
+ assert.match(report.answer.srcdoc,/<h3><strong>P1<\/strong> 主线程等待<\/h3>[^]*等待 12 ms。/);
+ assert.doesNotMatch(report.answer.srcdoc,/data-operation-owner/);
+});
+test('only remove identical plain counts already displayed above the overview',()=>{
+ const summary='目标7帧、基线5帧，净增2帧。列表绑定变重。';
+ const preview=delta=>issuePreview('负载',{},'',{intent:{},views:[]},
+   '<div class="operation-statistics-totals"><strong>目标 7 帧</strong> · 基线 5 帧 · 差值 '+delta+'</div>',summary);
+ assert.match(preview('+2'),/<p data-operation-overview>列表绑定变重。/);
+ assert.ok(preview('+1（排除执行差异）').includes(summary));
+ assert.ok(preview('+3').includes(summary));
+ const core=issuePreview('负载',{},'',{layout:'core',intent:{},views:[{kind:'timeline',execution:1,platform:'aosp',
+   columns:['normal','jank','weak','missing','unmatched'].map((status,i)=>({ref:'r'+i,status,vsync:i+1,window_ms:10,offset_ms:i*10})),
+   tracks:[{item:0,hits:[1,2,3,4]},{item:0,hits:[1,2,3,4,5]}]}]},
+   '<div class="operation-statistics-totals"><strong>目标 7 帧</strong> · 基线 5 帧 · 差值 +2</div>',summary.replace('。','；'));
+ assert.match(core,/<p data-operation-overview>列表绑定变重。/);
+ assert.match(core,/1 帧对应的基线正常，1 帧两侧都丢帧，3 帧缺少可靠配对/);
+});
+test('story keeps the conclusion visible with a one-line comparison and optional timeline',()=>{
+ const T1={scope:'paired_frame',comparison:'paired',target_vsync:10,baseline_vsync:20,
+   function:'draw',target_load:'8 ms',baseline_load:'4 ms'};
+ const columns=[{vsync:12,offset_ms:0,window_ms:20,status:'missing'},
+   {vsync:10,offset_ms:80,window_ms:20,status:'normal',baseline:20,stage:'<click>'}];
+ const html=issuePreview('负载',{T1},'绘制负载增加',{intent:{raw:'<script>',description:'<script>'},
+   views:[{kind:'timeline',platform:'aosp',execution:1,columns,tracks:[{item:0,hits:[10]}]}]});
+ assert.match(html,/丢帧回放 · Android[^]*left:80%;width:20%/);
+ assert.match(html,/data-event-card hidden[^]*目标帧 12[^]*未覆盖[^]*data-event-card>[^]*目标帧 10[^]*基线帧 20[^]*正常/);
+ assert.match(html,/&lt;script&gt;[^]*&lt;click&gt;[^]*data-prev[^]*data-next/);
+ assert.match(html,/<details class="op-support"><summary>查看丢帧时序<\/summary>[^]*<\/details>[^]*绘制负载增加[^]*op-values[^]*目标 8\.000 ms，基线 4\.000 ms/);
+ assert.doesNotMatch(html,/issue-bar|完整量测/);
+});
+test('scatter shows a measured counterexample with actual frame identifiers',()=>{
+ const T1={function:'<draw>',examples:[
+   {vsync:33,calls:1,load:'9 ms',load_ns:9000000,saved_jank:true},
+   {vsync:37,calls:4,load:'2 ms',load_ns:2000000,saved_jank:false}]};
+ const html=issuePreview('负载',{T1},'解释',{intent:{},views:[{kind:'scatter',item:0,ref:'T1'}]});
+ assert.match(html,/<details class="op-support"><summary>查看跨帧样本<\/summary>[^]*&lt;draw&gt;[^]*<svg[^]*帧 33 · 1 次 · 9 ms[^]*帧 37 · 4 次 · 2 ms/);
+ assert.doesNotMatch(html,/NaN|<draw>|data-event-card/);
+});
+test('chart explanation replaces the measurement paragraph only when a chart is drawn',()=>{
+ const T1={scope:'paired_frame',comparison:'paired',target_vsync:10,baseline_vsync:20,
+   function:'draw',target_load:'8 ms',baseline_load:'4 ms'};
+ const text='开销集中在 <draw> 内部。';
+ const html=issuePreview('负载',{T1},text);
+ assert.match(html,/issue-chart[^]*开销集中在 &lt;draw&gt; 内部。/);
+ assert.doesNotMatch(html,/完整量测/);
+ assert.match(issuePreview('负载',{T1}),/完整量测/);
+ assert.match(issuePreview('负载',{},text),/完整量测/);
+});
+test('the same load measure is charted only with complete coverage on the same platform',()=>{
+ for(const platform of ['aosp','harmony','guest','host']){
+   const T1={platform,function:'<draw>',side:'target',scope:'observed_frame_series',complete:'4 帧',selected:'4 帧',load:'12 ms',calls:4};
+   const T2={...T1,side:'baseline',load:'0 ms',calls:0};
+   const html=issuePreview('负载',{T1,T2});
+   assert.match(html,/issue-chart[^]*&lt;draw&gt;[^]*\+12\.000 ms[^]*width:0%/);
+   assert.doesNotMatch(issuePreview('负载',{T1,T2:{...T2,complete:'2 帧'}}),/issue-chart/);
+   assert.doesNotMatch(issuePreview('负载',{T1,T2:{...T2,platform:platform==='guest'?'host':'guest'}}),/issue-chart/);
+ }
+});
+test('paired and one-sided supply losses have separate labels and scales',()=>{
+ const T1={root_cause_id:'cpu_supply',side:'target',recorded_impact:'8.471 ms',observation_id:'x',vsync:11,matched_baseline_vsync:33};
+ const T2={...T1,side:'baseline',observation_id:'x/baseline',vsync:33,recorded_impact:'3.402 ms'};
+ const T3={...T1,observation_id:'y',vsync:22,recorded_impact:'23.175 ms'};
+ const html=issuePreview('供给',{T1,T2,T3});
+ assert.match(html,/\+5\.069 ms[^]*width:100%[^]*仅目标估算 · 22[^]*23\.175 ms/);
+ assert.doesNotMatch(issuePreview('供给',{T1,T2:{...T2,vsync:34}}),/issue-pair/);
+});
+test('waiting for another thread never implies a zero baseline or a confirmed owner',()=>{
+ const F1={saved_wait:{waiting_tid:12,blocker:'worker<script>',wait_ns:6000000,function:'work',function_ns:4000000}};
+ const html=issuePreview('Sleep 阻塞',{F1});
+ assert.match(html,/issue-flow[^]*6\.000 ms[^]*worker&lt;script&gt;[^]*work · 4\.000 ms/);
+ assert.doesNotMatch(html,/issue-bar|持锁/);
+});
 test('the threshold fluctuation estimate appears below the delta and the summary keeps its threshold notes',()=>{
  const notes=['<p class="operation-threshold-note">基线有 5 帧贴近时长阈值。</p>',
   '<p class="operation-radar-threshold">基线有 6 帧贴近雷达阈值。</p>'];
@@ -66,6 +298,21 @@ test('the threshold fluctuation estimate appears below the delta and the summary
  for(const note of notes)assert.equal(report.answer.srcdoc.split(note).length,2);
  assert.doesNotMatch(fixture([{...row,threshold_sensitivity:{near_jank_delta:3,possible_fluctuation_frames:0}}]).body.innerHTML,
   /可能受阈值波动影响/);
+});
+
+test('the operation drawer keeps its scoped answer above saved statistics',()=>{
+ const drawer=fixture([{...rows[0],operation_evidence:{focus_html:'<section>首页布局减少</section>'},
+   operation_statistics:{retained_statistics:[{title:'布局',statistics:{target_frames:1}}]}}]);
+ drawer.open(0);
+ assert.match(drawer.answer.srcdoc,/首页布局减少[\s\S]+辅助统计与快速分析/);
+});
+
+test('a gain with only a focus answer can open its original operation drawer',()=>{
+ const drawer=fixture([{...rows[0],target_count:0,baseline_count:2,frame_count_delta:-2,
+   operation_evidence:{focus_html:'<section>执行 334 阶段 1，差值 -14 ms</section>'}}]);
+ assert.match(drawer.body.innerHTML,/查看分析/);
+ drawer.open(0);
+ assert.match(drawer.answer.srcdoc,/执行 334 阶段 1，差值 -14 ms/);
 });
 
 test('an unselected operation opens statistics from saved counts',()=>{
@@ -95,7 +342,7 @@ const comparisonRows=[
   operation_statistics:{html:'<body><p>后台统计</p></body>'}}
 ];
 const sameFormat=fixture(comparisonRows,true,true,undefined,[],[],[1,2,6]);
-test('two operations in one comparison retain priority formatting with a saved fallback',()=>{
+test('two operations in one comparison do not invent priorities for saved summaries',()=>{
  const report=fixture([{
   ...comparisonRows[0],operation_evidence:{operation_summary:{overview:{text:'首项结论'},items:[{text:'首项发现',evidence_detail:'持锁方身份待确认。'}],
    validation_warning:'unbound quantity'},summary_html:summaryList}
@@ -103,9 +350,9 @@ test('two operations in one comparison retain priority formatting with a saved f
   ...comparisonRows[1],operation_evidence:{summary_html:'<section><h2>操作总结</h2><h3>主要问题</h3><ol class="summary-problems"><li>等待增加</li><li>绘制变慢</li><li data-conclusion-kind="unresolved"><strong>原因待确认</strong>。Trace 信息不足。</li></ol></section>'}
  }],true,true,undefined,[],[],[1,2,6]);
  report.open(0);
- assert.match(report.answer.srcdoc,/data-operation-priority="P1"/);
+ assert.doesNotMatch(report.answer.srcdoc,/data-operation-priority/);
  assert.match(report.answer.srcdoc,/首项结论/);
- assert.match(report.answer.srcdoc,/<span data-operation-finding>首项发现<\/span><\/p><details><summary>证据明细<\/summary><p>持锁方身份待确认。<\/p>/);
+ assert.match(report.answer.srcdoc,/<span data-operation-finding>首项发现<\/span><\/p><p>持锁方身份待确认。<\/p>/);
  assert.doesNotMatch(report.answer.srcdoc,/待复核|data-operation-summary-review/);
  assert.doesNotMatch(report.answer.srcdoc,/暂无调查回执|深入调查/);
  report.open(1);
@@ -152,7 +399,7 @@ const samples=fixture([{...comparisonRows[0],operation_evidence:{summary_html:su
    rows:[[33,'1 ms'],[34,'2 ms'],[35,'<3 ms>']]}}
  ]}}}]);
 samples.open(0);
-assert(samples.answer.srcdoc.includes('<span data-operation-finding>目标侧等待更长。</span></p><details><summary>证据明细</summary><p>其中 VSync 23 等待 10 ms。</p></details></li>'));
+assert(samples.answer.srcdoc.includes('<span data-operation-finding>目标侧等待更长。</span></p><p>其中 VSync 23 等待 10 ms。</p></li>'));
 assert(samples.answer.srcdoc.includes('<table data-operation-evidence-table>'));
 assert(samples.answer.srcdoc.includes('<th scope="col">频率损失估算</th>'));
 assert(samples.answer.srcdoc.includes('<td>35</td><td>&lt;3 ms&gt;</td>'));
@@ -188,6 +435,22 @@ assert(!singleDrawer.body.innerHTML.includes('结论生成中'));
 assert(singleDrawer.answer.srcdoc.indexOf('辅助统计与快速分析')<singleDrawer.answer.srcdoc.indexOf('执行覆盖'));
 assert(singleDrawer.answer.srcdoc.indexOf('执行覆盖')<singleDrawer.answer.srcdoc.indexOf('codrax agent 深入调查'));
 assert(singleDrawer.answer.srcdoc.includes('<p>单侧结构化结论</p>'));
+
+test('single version presents native measurements separately from Agent receipts',()=>{
+ const drawer=fixture([{...rows[0],operation_statistics:{html:'<body>执行覆盖</body>'},
+  operation_evidence:{schema:'single-version-summary/1',summary_html:summaryList},
+  agent_analysis:{status:'succeeded',frame_comparisons:[
+   {status:'succeeded',investigation_id:'seed',target_frame:{observation_id:'f0',vsync_id:23},answer_markdown:'代表帧调查'},
+   {status:'succeeded',comparison_id:'verified',method:'native_group_check',
+    target_frame:{observation_id:'f1',vsync_id:24},answer_markdown:'本帧独占运行时间为 7.000 ms'}
+  ]}}],true,false);
+ drawer.open(0);
+ const html=drawer.answer.srcdoc;
+ assert.match(html,/24[^<]* · 工作台逐帧核验<\/summary>/);
+ assert(html.includes('data-codrax-investigation-frame="f1"'));
+ assert(html.includes('本帧独占运行时间为 7.000 ms'));
+ assert.equal(html.split('代表帧调查').length,2);
+});
 
 const revisedSingle=fixture([{...rows[0],
  operation_statistics:{html:'<body><section><h2>辅助统计与快速分析</h2><h3>预分析根因统计</h3></section></body>'},
@@ -250,7 +513,7 @@ for(const revised of [false,true]){
  assert(html.includes(revised?'二版结论':'首版结论'));
  assert(!html.includes(revised?'首版结论':'二版结论'));
  assert.equal((html.match(/<h2>操作小结<\/h2>/g)||[]).length,1);
- assert(html.includes('<strong>P1</strong> <span data-operation-finding>类校验 &lt;原证据&gt;</span>'));
+ assert(html.includes('<span data-operation-finding>类校验 &lt;原证据&gt;</span>'));
  assert(html.indexOf('data-operation-lock-conclusion')>html.indexOf('<h2>Codrax Agent 深入调查</h2>'));
  assert(!html.includes('帧级因果未证实')&&!html.includes('本轮深查证据不全'));
  assert(!html.includes('总结生成状态')&&!html.includes('保留已发布总结'));
@@ -371,7 +634,9 @@ assert(countDrawer.answer.srcdoc.includes('<h2>操作小结</h2>'+countLine+'<ol
 assert.equal(countDrawer.answer.srcdoc.split(countLine).length,2);
 assert(!countDrawer.answer.srcdoc.includes('丢帧比基线多 7 帧'));
 for(const revision of [undefined,{overview:{text:'模型总结'},items:[
- {text:'最能解释退化',sample_observations:['同帧 draw-VRI <细节>','同帧 postAndWait']},{text:'另一项独立发现'}],
+ {text:'最能解释退化，目标 20.109 ms。',priority:'P2',preanalysis_root:{name:'布局 <高负载>'},
+  sample_observations:['同帧 draw-VRI <细节>','同帧 postAndWait']},
+ {text:'另一项独立发现',priority:'P2'},{text:'未评级的观测'}],
  jank_distribution_html:'<p data-operation-jank-distribution>应用行为与丢帧分布</p>'}]){
  const drawer=fixture([{...rows[0],
   operation_statistics:{html:'<body><h2>辅助统计与快速分析</h2>'+countLine+'</body>'},
@@ -382,9 +647,11 @@ for(const revision of [undefined,{overview:{text:'模型总结'},items:[
  assert(html.includes('<h2>操作小结</h2>'+countLine));
  if(revision){
   assert(html.includes(countLine+'<p data-operation-overview>模型总结</p>'));
-  assert.match(html,/data-operation-priority="P1"[^]*最能解释退化[^]*data-operation-priority="P2"[^]*另一项独立发现/);
-  assert.match(html,/data-operation-priority="P1"[^]*<p data-operation-sample-observation>同帧 draw-VRI &lt;细节&gt;<\/p>[^]*同帧 postAndWait[^]*<\/li>/);
-  assert.doesNotMatch(html,/data-operation-priority="P3"/);
+  assert.match(html,/data-operation-priority="P2"[^]*最能解释退化[^]*data-operation-priority="P2"[^]*另一项独立发现/);
+  assert.match(html,/<ol style="list-style:none;padding:0"><li data-operation-priority="P2"><p><strong>P2<\/strong> <span data-operation-finding>最能解释退化，目标 20\.109 ms。<\/span>/);
+  assert.match(html,/data-operation-priority="P2"[^]*<p data-operation-sample-observation>同帧 draw-VRI &lt;细节&gt;<\/p>[^]*同帧 postAndWait[^]*<\/li>/);
+  assert.match(html,/<li><p><span data-operation-finding>未评级的观测<\/span>/);
+  assert.doesNotMatch(html,/data-operation-priority="P[13]"/);
   assert(html.indexOf('另一项独立发现')<html.indexOf(revision.jank_distribution_html));
  }
  assert.equal(drawer.answer.srcdoc.split(countLine).length,2);
