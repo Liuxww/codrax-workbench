@@ -29,6 +29,7 @@ SKILL_CREATOR = (
 
 
 async def generate_draft(model, description, existing=None):
+    import asyncio
     import httpx
     from ..vnext.llm_runner import authorization_headers
 
@@ -37,24 +38,27 @@ async def generate_draft(model, description, existing=None):
         description = json.dumps(dict(request=description,draft=skill_draft(existing)),ensure_ascii=False)
     if not model or not model.get('enabled'):
         raise WorkbenchError('skill_draft_unavailable', 503, message='对话模型未启用，可先使用内置模板。')
-    endpoint = model['endpoints'][0]
-    payload = dict(model=endpoint['model'], max_tokens=2048,
-        response_format=dict(type='json_object'), messages=[
-            dict(role='system', content=SKILL_CREATOR),
-            dict(role='user', content=description)])
-    if 'thinking' in endpoint:
-        payload['thinking'] = dict(type=endpoint['thinking'])
-    try:
+    from ..model_pool import dispatch
+    async def create(endpoint):
+        payload = dict(model=endpoint['model'], max_tokens=2048,
+            response_format=dict(type='json_object'), messages=[
+                dict(role='system', content=SKILL_CREATOR),
+                dict(role='user', content=description)])
+        if 'thinking' in endpoint:
+            payload['thinking'] = dict(type=endpoint['thinking'])
         async with httpx.AsyncClient(timeout=model['timeout_seconds'], trust_env=False) as client:
             response = await client.post(endpoint['url'], json=payload, headers=authorization_headers(endpoint))
             response.raise_for_status()
+        return response
+    try:
+        response = await asyncio.wait_for(dispatch(model, create, failover=True), model['timeout_seconds'])
         draft = json.loads(response.json()['choices'][0]['message']['content'])
         if isinstance(draft,dict) and set(draft)=={'question'}:
             question,_=validate_message(dict(message=draft['question']))
             if len(question)>240:raise ValueError('skill clarification exceeds limit')
             return dict(question=question)
         return skill_draft(draft)
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, WorkbenchError) as error:
+    except (httpx.HTTPError, asyncio.TimeoutError, KeyError, IndexError, TypeError, ValueError, WorkbenchError) as error:
         raise WorkbenchError('skill_draft_unavailable', 503, message='本次未能生成 Skill 草稿，可以重试或使用模板。') from error
 
 

@@ -94,14 +94,15 @@ saved_fact_fragment是同一条保存记录的无损分片，不是新帧或新�
 def model_settings(context):
     """Runtime-only deployment capability; never consult an analysis profile."""
     settings=getattr(context,'summary_model',None)
-    if not settings or not settings.get('enabled') or len(settings.get('endpoints',[]))!=1:
-        raise ValueError('report summary requires deployment.assistant_model enabled with one endpoint')
+    if not settings or not settings.get('enabled') or not settings.get('endpoints'):
+        raise ValueError('report summary requires deployment.assistant_model enabled with model endpoints')
     return settings
 
 
 def model_identity(settings):
-    endpoint=settings['endpoints'][0]
-    return {key:endpoint[key] for key in ('id','url','model','thinking') if key in endpoint}
+    identities=[{key:item[key] for key in ('id','url','model','thinking') if key in item}
+                for item in settings['endpoints']]
+    return identities[0] if len(identities)==1 else dict(endpoints=identities)
 
 
 def operation_prompt(*,has_baseline=True):
@@ -209,12 +210,18 @@ def _group_issues(issues,statistics):
     return sorted(grouped.values(),key=lambda issue:priority[issue['priority']])
 
 
-async def _request(endpoint,messages,deadline,cancelled):
+async def _request(endpoint,messages,deadline,cancelled,*,pool=None):
     """Stream one direct summary with the shared model request policy."""
     import httpx
     def check():
         check_cancelled(cancelled)
     async def receive():
+        if pool is None:
+            return await send(endpoint)
+        from ..model_pool import dispatch
+        return await dispatch(pool,send,check)
+
+    async def send(endpoint):
         body=dict(model=endpoint['model'],messages=messages,stream=True,response_format={'type':'json_object'})
         if 'thinking' in endpoint:body['thinking']={'type':endpoint['thinking']}
         parts=[];size=0;reason=None;usage={}
@@ -249,6 +256,8 @@ async def _request(endpoint,messages,deadline,cancelled):
             raise RetryableSummaryError('summary model returned malformed answer JSON at character %d (content_bytes=%d)'%(error.pos,size)) from error
         if not isinstance(value,dict):
             raise InvalidSummaryResponse('summary model response is not a JSON object')
+        if pool is not None:
+            usage=dict(usage,endpoint_id=endpoint['id'],model=endpoint['model'])
         return value,usage
     task=asyncio.create_task(retry_model_call(receive,check,deadline,{}))
     try:
@@ -442,7 +451,8 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
     if statistics is not None:
         for ref,scope in statistics.known.items():known.setdefault(ref,{}).update(scope)
     atomic_json(directory/'request.json',dict(packet,input_delivery='inline_jsonl',transport=SCHEMA),ensure_ascii=False)
-    endpoint=settings['endpoints'][0];header={};usages=[];calls=[0]
+    endpoint=settings['endpoints'][0] if len(settings['endpoints'])==1 else dict(id='pool',model='pool')
+    header={};usages=[];calls=[0]
     from threading import Lock
     receipt_lock=Lock()
     if statistics is not None:
@@ -492,10 +502,14 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
             check_cancelled(cancelled)
             if monotonic()>=deadline:raise TimeoutError('summary exceeded report deadline while waiting for endpoint capacity')
             return False
-        try:
+        def send(messages):
+            if len(settings['endpoints'])>1:
+                return asyncio.run(_request(None,messages,deadline,cancelled,pool=settings))
             from perfsage.codrax_capacity import endpoint_slot
             with endpoint_slot(dict(capacity_key='llm:'+endpoint['url']+'|'+endpoint['model']),2,check):
-                value,usage=asyncio.run(_request(endpoint,[dict(role='system',content=prompt),dict(role='user',content=_json(payload))],deadline,cancelled))
+                return asyncio.run(_request(endpoint,messages,deadline,cancelled))
+        try:
+            value,usage=send([dict(role='system',content=prompt),dict(role='user',content=_json(payload))])
         except (NativeUnitCancelled,TimeoutError,ValueError,RetryableSummaryError):raise
         except Exception as exc:
             LOG.warning('stage=direct_summary task=%s endpoint=%s phase=%s error_type=%s elapsed_s=%.3f',
@@ -508,10 +522,9 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
             atomic_json(directory/('rejected-'+identity[:16]+'.json'),dict(answer=value,error=str(error),
                 allowed_evidence_refs=list(allowed)),ensure_ascii=False)
             correction='引用校验失败：'+str(error)+'。仅修正引用交接：evidence_refs 只能使用 allowed_evidence_refs 中与问题确实对应的帧；不要改绑。缺少可引用证据的问题应明确为未知，不作为 issues 中的确认问题。返回完整JSON。'
-            with endpoint_slot(dict(capacity_key='llm:'+endpoint['url']+'|'+endpoint['model']),2,check):
-                value,usage=asyncio.run(_request(endpoint,[dict(role='system',content=prompt),
-                    dict(role='user',content=_json(payload)),dict(role='assistant',content=_json(value)),
-                    dict(role='user',content=correction)],deadline,cancelled))
+            value,usage=send([dict(role='system',content=prompt),
+                dict(role='user',content=_json(payload)),dict(role='assistant',content=_json(value)),
+                dict(role='user',content=correction)])
             with receipt_lock:calls[0]+=1;usages.append(usage)
             value=validate(value,'citation_correction')
         atomic_json(receipt,dict(identity=identity,answer=value,usage=usage,
@@ -577,7 +590,9 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
     atomic_json(directory/'response.json',dict(answer=answer,usage=usages,model_calls=calls[0]),ensure_ascii=False)
     LOG.warning('stage=direct_summary task=%s status=succeeded elapsed_s=%.3f model_calls=%d records=%d',
         task_name,monotonic()-started,calls[0],count)
-    return dict(report,endpoint_id=endpoint['id'],model=endpoint['model'],transport='direct_llm',answer=answer,display_answer=display)
+    last=usages[-1] if usages else {}
+    return dict(report,endpoint_id=last.get('endpoint_id',endpoint['id']),model=last.get('model',endpoint['model']),
+                transport='direct_llm',answer=answer,display_answer=display)
 
 
 def render_saved_summary(directory,display,evidence,*,operation=True):

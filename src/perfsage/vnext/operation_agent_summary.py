@@ -425,7 +425,8 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
                     on_progress(partial)
                 investigations.report_observer=observe
         from .phase_progress import PhaseProgress
-        with PhaseProgress('operation_agent_summary',heartbeat_seconds=None,operation_id=operation['operation_id'],endpoint=config['endpoints'][0]['id'] if config else 'codrax'):
+        endpoint = ('pool' if len(config['endpoints'])>1 else config['endpoints'][0]['id']) if config else 'codrax'
+        with PhaseProgress('operation_agent_summary',heartbeat_seconds=None,operation_id=operation['operation_id'],endpoint=endpoint):
             report=invoke_summary(config,directory,packet,REPORT_TIMEOUT_SECONDS,stopped,task_name='operation comparison' if has_baseline else 'operation summary',scans=scans,
                 **({'investigations':investigations} if investigations is not None else {}))
         if digest(frozen)!=checksum:raise ValueError('operation input changed during agent execution')

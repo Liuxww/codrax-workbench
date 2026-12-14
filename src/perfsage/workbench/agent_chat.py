@@ -737,13 +737,16 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
         async with httpx.AsyncClient(trust_env=openai_api) as http_client:
             request_timeout = min(model_settings.get('timeout_seconds', MODEL_TIMEOUT_MAX), MODEL_TIMEOUT_MAX)
             logging.getLogger(__name__).info('agent_model_wait timeout_seconds=%s turn_seconds=%s', request_timeout, TURN_SECONDS)
-            model = ChatOpenAI(model=endpoint['model'], base_url=endpoint['url'].rstrip('/')[:-len(suffix)],
-                api_key=key, timeout=request_timeout, max_retries=0,
-                http_async_client=http_client, max_tokens=2048,
-                # The selection tools consume complete arguments. Streaming their JSON adds a
-                # session DB check per token without providing any displayable Trace evidence.
-                **({'disable_streaming':True} if mechanism_sample else {}),
-                **({'extra_body': {'thinking': {'type': endpoint['thinking']}}} if endpoint.get('thinking') else {}))
+            def chat_model(item, client):
+                return ChatOpenAI(model=item['model'], base_url=item['url'].rstrip('/')[:-len(suffix)],
+                    api_key=item.get('api_key') or os.environ.get(item.get('api_key_env', ''), ''),
+                    timeout=request_timeout, max_retries=0,
+                    http_async_client=client, max_tokens=2048,
+                    # The selection tools consume complete arguments. Streaming their JSON adds a
+                    # session DB check per token without providing any displayable Trace evidence.
+                    **({'disable_streaming':True} if mechanism_sample else {}),
+                    **({'extra_body': {'thinking': {'type': item['thinking']}}} if item.get('thinking') else {}))
+            model = chat_model(endpoint, http_client)
             length_limit = re.search(r'(?:不超过|最多|控制在|限)\s*(\d{1,5})\s*个?字(?!节)', message) if workspace else None
             customer_copy = (workspace and re.search(r'(?:发给|写给|面向|转给|回复|告诉|给)(?:普通|非技术)?(?:客户|用户|顾客)',message)
                              and not re.search(r'技术细节|保留.*(?:数据|原文|术语|指标)|逐字',message))
@@ -758,6 +761,16 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                         check_session()
                     await events.put(dict(type='status', phase='waiting_model', message='正在等待模型响应…'))
                 async def awrap_model_call(self, request, handler):
+                    from ..model_pool import dispatch
+                    async def call(item):
+                        public = item['url'].startswith('https://api.openai.com/')
+                        if item is endpoint:
+                            return await self.run_turn(request, handler, public)
+                        async with httpx.AsyncClient(trust_env=public) as client:
+                            return await self.run_turn(request.override(model=chat_model(item, client)), handler, public)
+                    return await dispatch(model_settings, call, check_session, failover=True)
+
+                async def run_turn(self, request, handler, openai_api):
                     if harness=='deepagents':
                         request=request.override(tools=tools)
                     if workspace and references.findings and not citation_repair:

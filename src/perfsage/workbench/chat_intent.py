@@ -166,22 +166,23 @@ async def classify(model, message, history, context):
         raise WorkbenchError('intent_unavailable', 503, message='意图识别模型未就绪；本轮未启动调查或创建任务。')
     from ..vnext.llm_runner import authorization_headers
     request = packet(message, history, context)
-    endpoint = model['endpoints'][0]
+    from ..model_pool import dispatch
     prompt=PROMPT
     if context.get('autonomous_report'):
         prompt+='\nselect_frame 包括先比较操作再选帧深查。仅用户明确要求调查多帧时填写 frame_limit 为本轮授权帧数，未明确时省略，默认只核验一帧。'
         prompt+='\n按状态、时间等条件查找任务，再读取其统计或报告，属于 operation，target_job_id 留空让工具查找，不默认指向当前所选任务。对明确任务的进度和已发布统计组合查询可选 report。'
-    payload = dict(model=endpoint['model'], temperature=0, max_tokens=2048,
+    payload = dict(temperature=0, max_tokens=2048,
         response_format=dict(type='json_object'), messages=[dict(role='system', content=prompt),
         dict(role='user', content=json.dumps(request, ensure_ascii=False))])
-    if 'thinking' in endpoint or endpoint['model'] in ('deepseek-flash', 'deepseek-v4-pro'):
-        payload['thinking'] = dict(type=endpoint.get('thinking', 'disabled'))
     started = time.monotonic()
     deadline = started + model['timeout_seconds']
     decision = Decision('clarify', '', clarification='请明确本轮是创建或操作任务、解释已有报告，还是重新调查原始 Trace？')
-    async def complete():
+    async def complete(endpoint):
+        body = dict(payload, model=endpoint['model'])
+        if 'thinking' in endpoint or endpoint['model'] in ('deepseek-flash', 'deepseek-v4-pro'):
+            body['thinking'] = dict(type=endpoint.get('thinking', 'disabled'))
         async with httpx.AsyncClient(timeout=model['timeout_seconds'], trust_env=False) as client:
-            async with client.stream('POST', endpoint['url'], json=payload,
+            async with client.stream('POST', endpoint['url'], json=body,
                     headers=authorization_headers(endpoint)) as response:
                 response.raise_for_status()
                 data = bytearray()
@@ -192,7 +193,7 @@ async def classify(model, message, history, context):
         return json.loads(data)['choices'][0]
     try:
         for attempt in range(2):
-            choice = await asyncio.wait_for(complete(), timeout=max(.001,deadline-time.monotonic()))
+            choice = await asyncio.wait_for(dispatch(model, complete, failover=True), timeout=max(.001,deadline-time.monotonic()))
             try:
                 if choice.get('finish_reason') == 'length':raise ValueError('truncated intent')
                 decision = validate(json.loads(choice['message']['content']), request)

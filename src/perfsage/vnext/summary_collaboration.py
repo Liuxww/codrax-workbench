@@ -458,7 +458,13 @@ def validate_result(value, phase, evidence):
 
 
 async def langchain_phase(phase, settings, evidence, context, directory):
-    """Reuse LangChain agent/tool middleware; each phase has one explicit terminal tool."""
+    """A phase retains the same model for its tool calls and terminal submission."""
+    from ..model_pool import dispatch
+    return await dispatch(settings, lambda endpoint: _langchain_phase(
+        phase, endpoint, evidence, context, directory), evidence.budget.check)
+
+
+async def _langchain_phase(phase, endpoint, evidence, context, directory):
     import httpx
     from langchain.agents import create_agent
     from langchain.agents.middleware import AgentMiddleware,before_model
@@ -506,9 +512,6 @@ async def langchain_phase(phase, settings, evidence, context, directory):
                 schema['properties'].pop('operation_context')
                 schema['required'].remove('operation_context')
         return schema
-    if not settings.get('enabled') or len(settings.get('endpoints', [])) != 1:
-        raise ValueError('collaboration requires one enabled configured model endpoint')
-    endpoint = settings['endpoints'][0]
     suffix = '/chat/completions'
     if not endpoint['url'].rstrip('/').endswith(suffix):
         raise ValueError('collaboration needs configured chat/completions endpoint')

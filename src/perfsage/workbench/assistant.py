@@ -27,22 +27,27 @@ def validate_model_settings(value):
     from ..vnext.llm_runner import validate_config
     try:
         endpoints = value.get('endpoints')
-        if not isinstance(endpoints, list) or len(endpoints) != 1:
-            raise ValueError('one dialogue endpoint required')
-        if set(endpoints[0]) - {'id', 'url', 'model', 'api_key', 'api_key_env', 'thinking'}:
-            raise ValueError('unsupported endpoint fields')
-        if 'thinking' in endpoints[0] and endpoints[0]['thinking'] not in ('enabled', 'disabled'):
-            raise ValueError('invalid thinking mode')
-        if any(not isinstance(endpoints[0].get(key), str) or not endpoints[0][key].strip()
-               for key in ('id', 'url', 'model')):
-            raise ValueError('invalid endpoint fields')
+        if not isinstance(endpoints, list) or not endpoints:
+            raise ValueError('model endpoints required')
+        for endpoint in endpoints:
+            if not isinstance(endpoint, dict):
+                raise ValueError('invalid endpoint')
+            if set(endpoint) - {'id', 'url', 'model', 'api_key', 'api_key_env', 'thinking'}:
+                raise ValueError('unsupported endpoint fields')
+            if 'thinking' in endpoint and endpoint['thinking'] not in ('enabled', 'disabled'):
+                raise ValueError('invalid thinking mode')
+            if any(not isinstance(endpoint.get(key), str) or not endpoint[key].strip()
+                   for key in ('id', 'url', 'model')):
+                raise ValueError('invalid endpoint fields')
+            if len(endpoints) > 1 and not endpoint['url'].rstrip('/').endswith('/chat/completions'):
+                raise ValueError('model pools require chat/completions URLs')
         timeout = value.get('timeout_seconds', 20)
         if type(timeout) not in (int, float) or not 0 < timeout <= 120:
             raise ValueError('timeout must be within budget')
         result = validate_config(dict(value, timeout_seconds=timeout))
-        return {'enabled': True, 'timeout_seconds': timeout, 'endpoints': [dict(result['endpoints'][0])]}
+        return {'enabled': True, 'timeout_seconds': timeout, 'endpoints': [dict(item) for item in result['endpoints']]}
     except Exception:
-        raise WorkbenchError('invalid_assistant_config', message='assistant_model 需要一个 HTTP 或 HTTPS 模型端点、模型名称、api_key 字符串及 0 至 120 秒的超时。') from None
+        raise WorkbenchError('invalid_assistant_config', message='assistant_model 需要至少一个 HTTP 或 HTTPS 端点，多端点请使用 /chat/completions 地址，各项须有唯一 id、模型名称和凭据，超时须大于 0 且不超过 120 秒。') from None
 
 
 def common_plan(message, context=None):
@@ -564,10 +569,12 @@ def _plan(config, message, call=ask_action, context=None, history=None, emit=Non
                 return dict(source='builtin',plan=dict(action='chat',reply='报告问答服务暂不可用，请联系管理员检查服务配置；原分析结果不会改变。'))
             return dict(source='builtin', plan=common_plan(message, context), message='')
         timeout = min(120, float(llm['timeout_seconds']))
-        if emit and call is ask_action:
-            value=call(llm['endpoints'][0],message.strip(),timeout,context,emit=emit)
-        else:
-            value = call(llm['endpoints'][0], message.strip(), timeout, context) if context is not None else call(llm['endpoints'][0], message.strip(), timeout)
+        from ..model_pool import reserve
+        with reserve(llm) as endpoint:
+            if emit and call is ask_action:
+                value=call(endpoint,message.strip(),timeout,context,emit=emit)
+            else:
+                value = call(endpoint, message.strip(), timeout, context) if context is not None else call(endpoint, message.strip(), timeout)
         if report:
             if not isinstance(value,dict) or value.get('action','chat')!='chat':
                 raise ValueError('report questions are read-only')
@@ -584,7 +591,7 @@ def _plan(config, message, call=ask_action, context=None, history=None, emit=Non
             if is_mechanism_question(message,conversation) and (not isinstance(value,dict) or value.get('action')!='chat'):
                 return dict(source='builtin',plan=common_plan(message,context))
             result = validate_plan(value, message, context)
-        feedback = '当前助手模型：' + llm['endpoints'][0]['model'] if result['action'] == 'model_info' else ''
+        feedback = '当前助手模型：' + endpoint['model'] if result['action'] == 'model_info' else ''
         return dict(source='model', plan=result, message=feedback)
     except WorkbenchError:
         raise

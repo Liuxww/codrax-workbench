@@ -1,5 +1,23 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 工作台多 API 部署与回退（2026-12-14）
+
+先更新工作台和分析任务的 Python 包，保留单端点启动检查，再将独立端点逐项写入
+`deployment.json` 的 `assistant_model.endpoints`。所有环境变量要对服务与任务进程可见。
+校验通过后空闲重启，使用 `stage=model_queue`、`stage=model_cooldown` 核对分配与等待。
+单任务可用并发受独立操作与阶段依赖限制。配置样例仅示意列表内容，按需继续追加。
+
+```json
+[
+  {"id":"api-01","url":"https://model.example/v1/chat/completions","model":"model-name","api_key_env":"WORKBENCH_KEY_01"},
+  {"id":"api-02","url":"https://model.example/v1/chat/completions","model":"model-name","api_key_env":"WORKBENCH_KEY_02"}
+]
+```
+
+`tests/test_model_pool.py` 覆盖共享地址独立凭据、跨进程占用、满载取消、限流切换、
+授权范围、流式总结和对话。真实吞吐按同输入、同策略和独立额度另验。回退旧包前
+先恢复原单端点配置。此变更不改变深查时限和 codrax agent 的 providers 配置。
+
 ## 统一结果存储联调
 
 1. 同批输入先保存改造前结果。对照完成头、可复用范围、正文、聚类成员与统计，

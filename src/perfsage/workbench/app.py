@@ -96,6 +96,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     if assistant_model is not None:
         from .assistant import validate_model_settings
         assistant_model=validate_model_settings(assistant_model)
+        if len(assistant_model.get('endpoints', ())) > 1:
+            # Share the worker's slot directory even in isolated chat processes.
+            assistant_model['capacity_directory'] = str(store.root/'codrax-capacity')
     from .operation_summary_replay import OperationSummaryReplays, saved_operations
     from .version_summary_replay import VersionSummaryReplays, saved_version
     operation_replays = OperationSummaryReplays(store, assistant_model)

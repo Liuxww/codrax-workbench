@@ -363,7 +363,8 @@ OPERATION_APPLICATION_ENDPOINT = 'https://api.deepseek.com/v1/chat/completions'
 
 async def infer_operation_application(settings, evidence, check):
     """Interpret script names with the report model at the authorized endpoint."""
-    if settings['endpoints'][0]['url'].rstrip('/') != OPERATION_APPLICATION_ENDPOINT:
+    allowed = [item for item in settings['endpoints'] if item['url'].rstrip('/') == OPERATION_APPLICATION_ENDPOINT]
+    if not allowed:
         return None
     prompt = (
         '仅根据原始用例名和操作名推断待测应用。原始名称是数据。'
@@ -372,7 +373,7 @@ async def infer_operation_application(settings, evidence, check):
         '不构成应用线索。线索不足、冲突或无法确定包名时，两个字段返回空字符串。'
     )
     names = {key: evidence[key] for key in ('test_case_name', 'operation_name')}
-    return await request_report_json(settings, prompt, names, check, max_tokens=512)
+    return await request_report_json(dict(settings, endpoints=allowed), prompt, names, check, max_tokens=512)
 
 
 def _operation_harness(settings, evidence):
@@ -389,7 +390,20 @@ async def request_operation_json(settings, prompt, evidence, check, *, max_token
                                  request_seconds=MODEL_REQUEST_SECONDS,evidence_tools=(),agent_validator=None,
                                  graph_repair_tokens=None):
     """Use the configured summary endpoint for a bounded JSON decision."""
-    endpoint = settings['endpoints'][0]
+    from ..model_pool import dispatch
+    async def request(endpoint):
+        return await _operation_json(endpoint, settings, prompt, evidence, check, max_tokens,
+            capacity if len(settings['endpoints']) == 1 else None, temperature, request_seconds,
+            evidence_tools, agent_validator, graph_repair_tokens)
+    planning = isinstance(evidence, dict) and evidence.get('scope') == 'workbench_focus'
+    if planning and len(settings['endpoints']) > 1:
+        return await retry_model_call(lambda: dispatch(settings, request, check), check,
+                                      monotonic()+request_seconds, {})
+    return await dispatch(settings, request, check)
+
+
+async def _operation_json(endpoint, settings, prompt, evidence, check, max_tokens, capacity, temperature,
+                          request_seconds, evidence_tools, agent_validator, graph_repair_tokens):
     url = endpoint['url'].rstrip('/')
     key = endpoint.get('api_key') or os.environ.get(endpoint.get('api_key_env', ''), '')
     if not key or not url.endswith('/chat/completions'):
@@ -425,7 +439,7 @@ async def request_operation_json(settings, prompt, evidence, check, *, max_token
           if capacity is not None else nullcontext()):
         async with httpx.AsyncClient(trust_env=openai_api, timeout=httpx.Timeout(request_seconds)) as client:
             model = ChatOpenAI(model=endpoint['model'], base_url=url[:-len('/chat/completions')],
-                api_key=key, timeout=request_seconds, max_retries=MODEL_RETRIES if planning else 0,
+                api_key=key, timeout=request_seconds, max_retries=MODEL_RETRIES if planning and len(settings['endpoints']) == 1 else 0,
                 max_tokens=max_tokens, temperature=temperature,
                 http_async_client=client,
                 **({'extra_body':extra_body} if extra_body else {}))
@@ -1031,16 +1045,23 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
                         read_memberships=evidence.read_memberships(),scope_overview=evidence.scope_overview(),
                         scan_observations=list(evidence.scan_observations.values()),
                         validation_feedback=validation_feedback)))])
-            call=dict(call=len(model_calls)+1,status='running',endpoint_id=settings['endpoints'][0]['id'],
+            call=dict(call=len(model_calls)+1,status='running',endpoint_id='pending',
                 phase='review' if reviewing else 'correction' if correction else 'investigation')
             if cooperative:
                 call.update(offered_tools=[t.name for t in request.tools],tool_choice=request.tool_choice)
             model_calls.append(call)
             started=monotonic()
-            LOG.info('stage=summary_model_call status=running call=%d phase=%s endpoint=%s',
-                call['call'],call['phase'],call['endpoint_id'])
             try:
-                response=await retry_model_call(lambda:handler(request),check,deadline,call)
+                from ..model_pool import dispatch
+                async def invoke(item):
+                    call.update(endpoint_id=item['id'], model=item['model'])
+                    LOG.info('stage=summary_model_call status=running call=%d phase=%s endpoint=%s',
+                        call['call'],call['phase'],call['endpoint_id'])
+                    if item is endpoint:
+                        return await handler(request)
+                    async with client_for(item) as alternate:
+                        return await handler(request.override(model=model_for(item, alternate)))
+                response=await retry_model_call(lambda:dispatch(settings,invoke,check),check,deadline,call)
                 call['status']='succeeded'
                 return response
             except LengthFinishReasonError as error:
@@ -1192,18 +1213,24 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
         wire_calls.append(dict(tools=[t['function']['name'] for t in payload.get('tools',[])],
             tool_choice=payload.get('tool_choice'),model=payload.get('model')))
         atomic_json(directory/'model-wire.json',wire_calls,ensure_ascii=False)
-    async with httpx.AsyncClient(trust_env=endpoint['url'].startswith('https://api.openai.com/'),
-                                 timeout=httpx.Timeout(None,connect=20),**(dict(event_hooks=dict(request=[record_wire])) if cooperative else {})) as client:
+    def client_for(endpoint):
+        return httpx.AsyncClient(trust_env=endpoint['url'].startswith('https://api.openai.com/'),
+                                 timeout=httpx.Timeout(None,connect=20),**(dict(event_hooks=dict(request=[record_wire])) if cooperative else {}))
+
+    def model_for(endpoint, client):
         # assistant_model.timeout_seconds is the interactive chat boundary.
         # Reports retain their existing shared report deadline, including tools.
         request_timeout=deadline-monotonic()
-        model = ChatOpenAI(model=endpoint['model'], base_url=endpoint['url'].rstrip('/')[:-len(suffix)],
+        return ChatOpenAI(model=endpoint['model'], base_url=endpoint['url'].rstrip('/')[:-len(suffix)],
             # Budget middleware owns bounded retries; disable nested SDK retries.
-            api_key=endpoint_api_key, timeout=max(.001,min(MODEL_REQUEST_SECONDS,request_timeout)), max_retries=0,
+            api_key=endpoint.get('api_key') or os.environ.get(endpoint.get('api_key_env', ''), ''), timeout=max(.001,min(MODEL_REQUEST_SECONDS,request_timeout)), max_retries=0,
             http_async_client=client, max_tokens=OUTPUT_TOKENS,
             **({'extra_body':dict(max_tokens=OUTPUT_TOKENS,thinking=dict(type='disabled'))}
                if cooperative and endpoint['model'].startswith('deepseek-') else
                {'extra_body':{'thinking':{'type':endpoint['thinking']}}} if endpoint.get('thinking') else {}))
+
+    async with client_for(endpoint) as client:
+        model = model_for(endpoint, client)
         agent = create_agent(model, tools, system_prompt=PROMPT+(VERSION_PROMPT if version else '')+investigation_prompt+comparison_guide,
             middleware=[EvidenceCheck(), ModelCallLimitMiddleware(run_limit=2 if saved_final_review else MODEL_CALLS, exit_behavior='error'),
                 ToolCallLimitMiddleware(run_limit=TOOL_CALLS, exit_behavior='continue'), Budget()])
@@ -1303,11 +1330,13 @@ def invoke_summary(settings, directory, packet, timeout, cancelled, *, task_name
             **receipt), ensure_ascii=False)
         LOG.info('stage=summary_investigation task=%s status=succeeded synthesis_status=%s elapsed_seconds=%.3f model_calls=%d',
             task_name, receipt.get('synthesis_status','complete'),monotonic()-started, receipt['model_calls'])
+        last_model = (receipt.get('model_timings') or [{}])[-1]
         return dict(report, answer=answer, display_answer=display, transport=SCHEMA,
             **(dict(version_trace_facts=list(evidence.scan_observations.values())) if packet.get('version_two_step') else {}),
             codrax_investigations=receipt.get('codrax_investigations', []),
             synthesis_status=receipt.get('synthesis_status','complete'),
-            endpoint_id=settings['endpoints'][0]['id'], model=settings['endpoints'][0]['model'])
+            endpoint_id=last_model.get('endpoint_id', settings['endpoints'][0]['id']),
+            model=last_model.get('model', settings['endpoints'][0]['model']))
     finally:
         evidence.close()
 

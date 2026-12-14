@@ -2656,6 +2656,14 @@
       ],
       "implementation": "src/perfsage/vnext/summary_statistics.py"
     },
+    "AssistantModelPool": {
+      "kind": "adapter",
+      "members": [
+        "reserve(settings) and dispatch(settings, invoke, check) share cross-process slots by independent API id",
+        "Single-endpoint behavior preserved. Multi-endpoint selection uses occupancy, last dispatch and cooldown. Credentials are runtime only."
+      ],
+      "implementation": "src/perfsage/model_pool.py"
+    },
     "DirectReportSummaryTransport": {
       "kind": "adapter",
       "members": [
@@ -5134,12 +5142,25 @@
         "NativeSummaryFrameScan",
         "OperationEvidence",
         "NativeSummaryContext",
+        "AssistantModelPool",
         "DirectReportSummaryTransport",
         "SavedStatistics",
         "ConfiguredAgentReportTransport",
         "StartupAgentHandoff"
       ],
       "edges": [
+        [
+          "SummaryInvestigation",
+          "AssistantModelPool",
+          "dependency",
+          "admit workbench planning, operation and version model requests"
+        ],
+        [
+          "DirectReportSummaryTransport",
+          "AssistantModelPool",
+          "dependency",
+          "select a configured endpoint per direct summary request"
+        ],
         [
           "DirectReportSummaryTransport",
           "SavedStatistics",
