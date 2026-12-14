@@ -165,6 +165,7 @@ class WorkingSetPrefetch(SourcePrefetch):
         storage=run_storage(run)
         self.copy_workers=storage.get('copy_workers_per_server',8)
         self.states={}
+        self.buffer_candidates=set()
         self.servers = _cifs_servers()
         planned = [job for job in jobs if needed(job)]
         if not ordered:
@@ -231,8 +232,9 @@ class WorkingSetPrefetch(SourcePrefetch):
         self.free[self.devices[self.directories[id(job)]]]-=delta
 
     def release_copy(self,job):
-        directory=self.directories[id(job)]
-        remove_owned(directory.parent,directory/job['request']['unit_identity'])
+        if id(job) in self.states:
+            directory=self.directories[id(job)]
+            remove_owned(directory.parent,directory/job['request']['unit_identity'])
         self.release(job)
         self.eligible.remove(id(job))
 
@@ -242,7 +244,40 @@ class WorkingSetPrefetch(SourcePrefetch):
         if not any(self.devices[self.directories[key]]==device for key in self.futures):
             raise SourceCapacityError(f'shared copy storage retained by failed units or insufficient space on device {device}, available={self.free[device]}')
 
+    def prefer_buffer(self,job):
+        """Local raw sources can use their private window buffers as the working copy."""
+        device=self.devices[self.directories[id(job)]]
+        for source in job['batch']['sources']:
+            identity=source.get('file_identity') or {}
+            if identity.get('kind')!=KIND or _mount_key(source,self.servers)!=('device',device):
+                return
+        self.buffer_candidates.add(id(job))
+
+    def read_buffers(self,job,*,reservation,max_trace_bytes,cancelled):
+        from .source_snapshot import _validated_source
+        from .source_preparation import read_window_inputs
+        sources=job['request']['manifest']['sources']
+        def read():
+            rows=[dict(_validated_source(source)) for source in sources]
+            buffers=read_window_inputs(sources,rows,reservation=reservation,
+                max_trace_bytes=max_trace_bytes,cancelled=cancelled)
+            # A changed size may no longer fit the lease. Never pass a live
+            # shared file to the native mapped-input path in that case.
+            if any(buf is None and row.get('status') in ('observed','discovered')
+                   for row,buf in zip(rows,buffers)):
+                return None,None
+            return rows,buffers
+        pool=self.copy_pools[_mount_key(sources[0],self.servers)]
+        return pool.submit(read).result()
+
     def _submit(self,job):
+        if id(job) in self.buffer_candidates:
+            # Keep the usual frontier and disk reservation for a possible
+            # fallback. The input worker owns the global buffer lease.
+            return []
+        return self._submit_copies(job)
+
+    def _submit_copies(self,job):
         from .source_snapshot import _source_snapshot_error
         sources=job['batch']['sources'];unit=job['request']['unit_identity']
         root,batch=_stage_root(self.directories[id(job)],unit)
@@ -281,6 +316,8 @@ class WorkingSetPrefetch(SourcePrefetch):
         from .source_snapshot import _source_snapshot_error
         with self.guard:
             if self.error is not None:raise self.error
+            if id(job) in self.buffer_candidates:
+                self._submit_copies(job)
             state=self.states[id(job)];state['claimed']=True
         rows=[]
         for source,future in zip(state['sources'],state['futures']):
@@ -292,7 +329,8 @@ class WorkingSetPrefetch(SourcePrefetch):
 
     def _retire(self,job,weight):
         state=self.states.get(id(job))
-        if state and not state['claimed']:
+        if state is None:return weight  # No disk copy was submitted.
+        if not state['claimed']:
             # A reusable checkpoint may retire an unconsumed prefetch. Drain
             # its writers before deleting their directories.
             for future in state['futures']:
@@ -302,7 +340,7 @@ class WorkingSetPrefetch(SourcePrefetch):
             directory=self.directories[id(job)]
             remove_owned(directory.parent,directory/state['unit'])
         self.states.pop(id(job),None)
-        return weight if state and not (self.directories[id(job)]/state['unit']).exists() else 0
+        return weight if not (self.directories[id(job)]/state['unit']).exists() else 0
 
     def _close_pending(self):
         from contextlib import ExitStack

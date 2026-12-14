@@ -23,7 +23,7 @@ def jobs(root,count=4,files=1):
             identity=immutable_identity(path,'shared',fingerprint(path.stat()))
             sources.append(dict(source_id=f's{unit}-{i}',path=str(path),size_bytes=path.stat().st_size,
                 format='text_ftrace',sha256=identity['key'],file_identity=identity,side='target',status='observed'))
-        manifest=dict(run_id='run',config={},sources=sources)
+        manifest=dict(run_id='run',config={},sources=sources,metrics=[],local_scopes=[])
         request=execution._request(manifest,f'u{unit}','fp',dict(abi=1,artifact_sha256='a'*64))
         result.append(dict(batch=dict(sources=sources),request=request))
     return result
@@ -327,6 +327,179 @@ def test_shared_input_budget_covers_reads_and_native_borrowing(tmp_path,monkeypa
         assert pool._call(lambda:pool.input_used)==0
     finally:
         pool.close()
+
+
+@pytest.mark.parametrize('mode',['same_device','other_device','budget_denied','outgrown'])
+def test_direct_shared_snapshot_never_maps_the_original(tmp_path,monkeypatch,mode):
+    from perfsage import native_unit
+    from perfsage.workbench.compute_pool import ComputeClient, ComputePool
+    from threading import current_thread
+    from perfsage.vnext import source_preparation
+
+    planned=jobs(tmp_path/'shared',1,2)
+    job=planned[0];sources=job['batch']['sources']
+    job['request'].update(final_frame_results=True)
+    if mode=='other_device':
+        sources[0]['file_identity']['fingerprint'][0]+=1
+    if mode=='outgrown':
+        with Path(sources[-1]['path']).open('ab') as f:f.write(b'additional bytes')
+    run=tmp_path/'run';run.mkdir()
+    weight=sum(s['size_bytes'] for s in sources)
+    pool=ComputePool(1,input_capacity=0 if mode=='budget_denied' else weight)
+    pool.start()
+    pool.register('analysis',(1,'analysis'))
+    analysis=ComputeClient(pool.address,'analysis',1)
+    read=source_preparation.read_window_inputs
+    reads=[]
+    def checked_read(*args,**kwargs):
+        assert pool._call(lambda:pool.input_used)==weight
+        assert pool._call(lambda:pool.used)==0
+        reads.append(current_thread().name)
+        return read(*args,**kwargs)
+
+    def kernel(request,*,cancelled,window_inputs=None):
+        assets=request['input_assets']
+        if mode=='same_device':
+            assert all(bytes(b)==Path(s['path']).read_bytes() for s,b in zip(sources,window_inputs))
+            assert pool._call(lambda:pool.input_used)==weight
+            assert not (run/'case-inputs/u0').exists()
+        else:
+            assert all(run/'case-inputs/u0' in Path(a['path']).parents for a in assets)
+            assert all(a.get('local_copy_identity') for a in assets)
+            if mode!='other_device':assert window_inputs is None
+        result=_outcome(request)
+        result['analysis'].update(findings=[],frame_result_schema='completed-frame-results/1')
+        return result
+
+    monkeypatch.setattr(source_preparation,'read_window_inputs',checked_read)
+    monkeypatch.setattr(native_unit,'execute',kernel)
+    try:
+        config=dict(budgets=dict(max_trace_bytes=1024*1024),frame_fact_window_ms=200)
+        refs=execution._execute_jobs(run,planned,config,1,nullcontext,lambda:False,
+            resume=False,compute_admission=analysis)
+        assert refs[0]['frames']==0
+        assert pool._call(lambda:pool.input_used)==0
+        if mode=='budget_denied':assert not reads
+        if mode in ('same_device','outgrown'):assert len(reads)==1 and reads[0].startswith('shared-copy')
+        assert all(Path(s['path']).is_file() for s in sources)
+    finally:
+        pool.close()
+
+
+def test_direct_shared_buffer_refills_before_prior_frame_persistence(tmp_path,monkeypatch):
+    from perfsage import native_unit
+    from perfsage.vnext import completed_frames, source_preparation
+    from perfsage.workbench.compute_pool import ComputeClient, ComputePool
+
+    planned=jobs(tmp_path/'shared',3)
+    for job in planned:job['request']['final_frame_results']=True
+    run=tmp_path/'run';run.mkdir()
+    weight=planned[0]['batch']['sources'][0]['size_bytes']
+    pool=ComputePool(2,input_capacity=2*weight)
+    pool.start();pool.register('analysis',(1,'analysis'))
+    compute=ComputeClient(pool.address,'analysis',2)
+    returned=Event();successor=Event()
+    read=source_preparation.read_window_inputs
+    save=completed_frames.save
+
+    def snapshot(sources,*args,**kwargs):
+        if sources[0]['source_id']=='s2-0':
+            assert returned.is_set()
+            successor.set()
+        return read(sources,*args,**kwargs)
+    def kernel(request,*,cancelled,window_inputs):
+        assert window_inputs[0] is not None
+        result=_outcome(request)
+        result['analysis'].update(findings=[],frame_result_schema='completed-frame-results/1')
+        returned.set()
+        return result
+    def slow_save(*args):
+        assert successor.wait(8),'copy frontier waited for the completed-frame writer'
+        return save(*args)
+    monkeypatch.setattr(source_preparation,'read_window_inputs',snapshot)
+    monkeypatch.setattr(native_unit,'execute',kernel)
+    monkeypatch.setattr(completed_frames,'save',slow_save)
+    try:
+        refs=execution._execute_jobs(run,planned,dict(budgets=dict(max_trace_bytes=1024*1024),
+            frame_fact_window_ms=200),2,nullcontext,lambda:False,resume=False,compute_admission=compute)
+        assert [r['unit_identity'] for r in refs]==['u0','u1','u2']
+        assert pool._call(lambda:pool.input_used)==0
+    finally:
+        pool.close()
+
+
+def test_direct_shared_snapshot_cancel_releases_input_lease_and_retries(tmp_path,monkeypatch):
+    from perfsage import native_unit
+    from perfsage.vnext import source_preparation
+    from perfsage.workbench.compute_pool import ComputeClient, ComputePool
+
+    planned=jobs(tmp_path/'shared',1)
+    planned[0]['request']['final_frame_results']=True
+    source=planned[0]['batch']['sources'][0]
+    run=tmp_path/'run';run.mkdir()
+    pool=ComputePool(1,input_capacity=source['size_bytes'])
+    pool.start();pool.register('analysis',(1,'analysis'))
+    compute=ComputeClient(pool.address,'analysis',1)
+    stop=Event()
+    read=source_preparation.read_window_inputs
+    def cancel(*args,**kwargs):
+        stop.set()
+        return read(*args,**kwargs)
+    def kernel(request,*,cancelled,window_inputs):
+        assert bytes(window_inputs[0])==Path(source['path']).read_bytes()
+        result=_outcome(request)
+        result['analysis'].update(findings=[],frame_result_schema='completed-frame-results/1')
+        return result
+    config=dict(budgets=dict(max_trace_bytes=1024*1024),frame_fact_window_ms=200)
+    monkeypatch.setattr(native_unit,'execute',kernel)
+    try:
+        monkeypatch.setattr(source_preparation,'read_window_inputs',cancel)
+        with pytest.raises(native_unit.NativeUnitCancelled):
+            execution._execute_jobs(run,planned,config,1,nullcontext,stop.is_set,
+                resume=False,compute_admission=compute)
+        assert pool._call(lambda:pool.input_used)==0
+        assert not (run/'case-inputs/u0').exists()
+        stop.clear()
+        monkeypatch.setattr(source_preparation,'read_window_inputs',read)
+        refs=execution._execute_jobs(run,planned,config,1,nullcontext,stop.is_set,
+            resume=True,compute_admission=compute)
+        assert refs[0]['frames']==0
+    finally:
+        pool.close()
+
+
+@pytest.mark.parametrize('format',['text_ftrace','openharmony_sys'])
+def test_direct_shared_raw_native_window_survives_original_removal(tmp_path,monkeypatch,format):
+    from perfsage import native_unit
+    if format=='text_ftrace':
+        from test_native_text_window_facts import request
+        data=request(tmp_path,True,False)
+    else:
+        from test_native_window_facts import request
+        data=request(tmp_path,True)
+    sources=data['manifest']['sources']
+    for source in sources:
+        path=Path(source['path'])
+        identity=immutable_identity(path,'shared',fingerprint(path.stat()))
+        source.update(file_identity=identity,size_bytes=path.stat().st_size,sha256=identity['key'])
+    data.pop('input_assets')
+    config=data['manifest']['config']
+    config['frame_fact_window_ms']=200
+    run=tmp_path/'run';run.mkdir()
+    original=native_unit.execute
+    observed=[]
+    def checked(request,*,cancelled,window_inputs):
+        assert all(b is not None for b in window_inputs)
+        assert not any(a.get('local_copy_identity') for a in request['input_assets'])
+        for source in sources:Path(source['path']).unlink()
+        outcome=original(request,cancelled=cancelled,window_inputs=window_inputs)
+        assert outcome['analysis']['status']=='succeeded'
+        observed.extend(outcome['analysis']['findings'])
+        return outcome
+    monkeypatch.setattr(native_unit,'execute',checked)
+    refs=execution._execute_jobs(run,[dict(request=data,batch=dict(sources=sources))],
+        config,1,nullcontext,lambda:False,resume=False)
+    assert observed and refs[0]['frames']>0
 
 
 @pytest.mark.parametrize('separate_disk',[False,True])

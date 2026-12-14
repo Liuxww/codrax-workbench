@@ -183,7 +183,14 @@ def test_shared_copy_is_read_once_before_compute(tmp_path,monkeypatch,mode):
         warm(assets,**kwargs)
     def execute(request,**kwargs):
         paths=[Path(asset['path']) for asset in request['input_assets']]
-        assert request['input_assets'][0]['local_copy_identity']
+        if mode=='buffered':
+            # A fully admitted same-device shared input is privately buffered
+            # without materialising an intermediate file.
+            source=Path(planned[0]['batch']['sources'][0]['path'])
+            assert paths==[source] and not request['input_assets'][0].get('local_copy_identity')
+            assert bytes(kwargs['window_inputs'][0])==source.read_bytes()
+        else:
+            assert request['input_assets'][0]['local_copy_identity']
         if mode in ('buffered','partial'):
             assert kwargs['window_inputs'][0] is not None
             assert reads==paths[1:]

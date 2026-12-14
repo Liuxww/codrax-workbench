@@ -110,7 +110,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
 
     # Only small references survive prefetch planning, never the frame payloads.
     verified_replays={}
-    def prepare_input_state(job):
+    def prepare_input_state(job,input_resources):
         started=perf_counter()
         check();request=job['request']
         cached_outcome=None;completed_frames=[]
@@ -140,39 +140,49 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         if previous.get('budget_receipt'):request=dict(request,budget_receipt=previous['budget_receipt'])
         recovered=previous.get('assets') or []
         needed={row['source_id'] for row in request['manifest']['sources']}
+        window_inputs=buffered_sources=None
+        reservation=window_reservations.get(id(job),0)
+        def reserve_input():
+            if compute_admission is None:return reservation
+            granted=input_resources.enter_context(compute_admission.reserve_input(reservation,check))
+            if not granted:
+                LOG.info('stage=window_input_read status=mapped_fallback unit=%s reason=shared_input_budget requested_bytes=%d',
+                    request['unit_identity'],reservation)
+            return granted
         if recovered and {row.get('source_id') for row in recovered}==needed and all(Path(row['path']).is_file() for row in recovered):
             assets,acquired=recovered,[]
         else:
+            if shared_prefetch is not None and id(job) in shared_prefetch.buffer_candidates:
+                if reserve_input():
+                    with timing.phase('window_input_read',request['unit_identity'],0,len(needed)):
+                        buffered_sources,window_inputs=shared_prefetch.read_buffers(job,reservation=reservation,
+                            max_trace_bytes=config['budgets']['max_trace_bytes'],cancelled=stopped)
+                    if buffered_sources is None:input_resources.close()
+                reservation=0  # On refusal or overflow use the isolated mapped copy.
             with timing.phase('source_prepare',request['unit_identity'],0,len(request['manifest']['sources'])):
                 staged_options={}
-                if shared_prefetch is not None and shared_prefetch.contains_job(job):
+                if buffered_sources is not None:
+                    staged_options['staged_sources']=buffered_sources
+                elif shared_prefetch is not None and shared_prefetch.contains_job(job):
                     staged_options['staged_sources']=shared_prefetch.acquired_job(job)
                 elif (direct and request.get('frame_fact_window_ms') and tools is None and not saved
                       and _supports_frame_fact_windows(request,request['manifest']['sources'])):
                     staged_options['borrow_local']=True
                 assets,acquired=prepare_sources(run,request['unit_identity'],request['manifest']['sources'],max_trace_bytes=config['budgets']['max_trace_bytes'],event_names=(config.get('present_fence',{}).get('adapter') or {}).get('event_names',[]),trace_conversion=config.get('trace_conversion'),trace_streamer=config.get('trace_streamer'),cancelled=stopped,lifecycle=lifecycle,**staged_options)
         working['sources']=acquired
-        window_inputs=None
-        window_lease=None
-        reservation=window_reservations.get(id(job),0)
         if reservation and _supports_frame_fact_windows(request,assets):
             from .source_preparation import read_window_inputs
-            with ExitStack() as input_resources:
-                admitted=(input_resources.enter_context(compute_admission.reserve_input(reservation,check))
-                          if compute_admission is not None else reservation)
-                if admitted:
-                    with timing.phase('window_input_read',request['unit_identity'],0,len(assets)):
-                        buffers=read_window_inputs(request['manifest']['sources'],assets,reservation=reservation,
-                            max_trace_bytes=config['budgets']['max_trace_bytes'],cancelled=stopped)
-                    if any(buffer is not None for buffer in buffers):
-                        window_inputs=buffers
-                        window_lease=input_resources.pop_all()
-                    LOG.warning('stage=window_input_read unit=%s resident_sources=%d source_count=%d resident_bytes=%d',
-                        request['unit_identity'],sum(buffer is not None for buffer in buffers),len(assets),
-                        sum(len(buffer) for buffer in buffers if buffer is not None))
-                else:
-                    LOG.info('stage=window_input_read status=mapped_fallback unit=%s reason=shared_input_budget requested_bytes=%d',
-                        request['unit_identity'],reservation)
+            if reserve_input():
+                with timing.phase('window_input_read',request['unit_identity'],0,len(assets)):
+                    buffers=read_window_inputs(request['manifest']['sources'],assets,reservation=reservation,
+                        max_trace_bytes=config['budgets']['max_trace_bytes'],cancelled=stopped)
+                if any(buffer is not None for buffer in buffers):
+                    window_inputs=buffers
+        if window_inputs is not None:
+            LOG.warning('stage=window_input_read unit=%s resident_sources=%d source_count=%d resident_bytes=%d shared_buffer=%s',
+                request['unit_identity'],sum(buffer is not None for buffer in window_inputs),len(assets),
+                sum(len(buffer) for buffer in window_inputs if buffer is not None),
+                buffered_sources is not None)
         if (direct and request.get('frame_fact_window_ms')
                 and _supports_frame_fact_windows(request,assets)):
             # Freshly written private copies have just passed through the file
@@ -187,9 +197,12 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 with timing.phase('window_input_read',request['unit_identity'],0,len(mapped)):
                     warm_mapped_inputs(mapped,max_trace_bytes=config['budgets']['max_trace_bytes'],cancelled=stopped)
         return dict(started=started,request=request,working=working,saved=saved,assets=assets,cached=cached_outcome,
-                    window_inputs=window_inputs,window_lease=window_lease)
+                    shared_buffer=buffered_sources is not None,window_inputs=window_inputs,
+                    window_lease=input_resources.pop_all() if window_inputs is not None else None)
     def prepare_input(job):
-        try:return prepare_input_state(job)
+        try:
+            with ExitStack() as resources:
+                return prepare_input_state(job,resources)
         except BaseException:
             timing.start_unit(job);timing.finish_unit(job,failed=True)
             raise
@@ -258,6 +271,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             native_options.clear();window_inputs=None
             discard_input(prepared)
         complete_compute()
+        if prepared['shared_buffer']:
+            # The native call consumed the private bytes. Later IO and frame
+            # writers use only the outcome, so refill the copy frontier now.
+            shared_prefetch.release_copy(job)
         io_plan=None;io_replies=None;pending_io=[]
         if deferred_io and request['kind']=='trace' and not request.get('planning_mode'):
             from .native_tools import _native
@@ -456,9 +473,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 return (not any(row.get('acquisition_ref') for row in sources)
                     and any((row.get('file_identity') or {}).get('kind')=='immutable_shared/1' for row in sources)
                     and needs_preparation(job))
-            shared_prefetch=stack.enter_context(WorkingSetPrefetch(
+            shared_prefetch=WorkingSetPrefetch(
                 run,jobs,workers if parallel else 1,check,needs_shared_copy,
-                ordered=not parallel or workers==1 or ordered_followup))
+                ordered=not parallel or workers==1 or ordered_followup)
             window_jobs=[job for job in jobs if job['request'].get('frame_fact_window_ms') and shared_prefetch.contains_job(job)]
             if window_jobs and run_storage(run).get('window_input_mode')=='mapped':
                 LOG.warning('stage=window_input_admission mode=mapped buffered_units=0 mapped_units=%d',len(window_jobs))
@@ -470,12 +487,21 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 # Reserve half the observed headroom for indexes, facts and computation.
                 window_capacity=max(0,available//2)
                 maximum=config['budgets']['max_trace_bytes']
+                from perfsage.trace_streamer import executable
                 for job in window_jobs:
-                    sizes=[row.get('size_bytes') for row in job['batch']['sources']]
+                    sources=job['batch']['sources']
+                    sizes=[row.get('size_bytes') for row in sources]
                     weight=sum(size for size in sizes if size is not None and 0<size<=maximum)
-                    if 0<weight<=window_capacity:window_reservations[id(job)]=weight
+                    if 0<weight<=window_capacity:
+                        window_reservations[id(job)]=weight
+                        if (direct and tools is None and all(size and 0<size<=maximum for size in sizes)
+                                and _supports_frame_fact_windows(job['request'],sources)
+                                and (not any(row.get('format')=='openharmony_sys' for row in sources)
+                                     or executable(config.get('trace_streamer')) is None)):
+                            shared_prefetch.prefer_buffer(job)
                 LOG.warning('stage=window_input_admission capacity_bytes=%d buffered_units=%d mapped_units=%d',
                     window_capacity,len(window_reservations),len(window_jobs)-len(window_reservations))
+            stack.enter_context(shared_prefetch)
         def sources_ready(job):
             return ((prefetch is None or prefetch.ready(job))
                     and (shared_prefetch is None or shared_prefetch.ready(job)))
@@ -684,7 +710,12 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                 request['frame_cards_only']=True
                 assets=[planning_assets[source['source_id']] for source in batch['sources']
                         if source['source_id'] in planning_assets]
-                if len(assets)==len(batch['sources']):request['continuation']=dict(previous=dict(assets=assets))
+                # Inventory can return native_facts. A frame-window job requires
+                # the original SYS/text sources for its native catalogue scan.
+                windowed=(context.config.get('frame_fact_window_ms') is not None
+                          and _supports_frame_fact_windows(request,batch['sources']))
+                if len(assets)==len(batch['sources']) and (not windowed or _supports_frame_fact_windows(request,assets)):
+                    request['continuation']=dict(previous=dict(assets=assets))
                 jobs.append(dict(batch=batch,request=request))
 
             stage_metrics=list(planning_metrics)
