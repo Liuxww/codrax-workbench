@@ -15,10 +15,12 @@ struct WindowRawInput {
 
 struct WindowTextLine {
     std::uint64_t end;
-    std::int64_t timestamp,tid,cpu;
-    std::array<std::uint64_t,6> spans;
-    bool reported,valid;
+    std::int64_t timestamp;
+    std::uint32_t tid,cpu;
+    std::array<std::uint16_t,6> spans;
+    bool reported,valid,reparse;
 };
+static_assert(sizeof(WindowTextLine)==40);
 
 struct WindowSourceIndex {
     std::shared_ptr<const MappedInput> raw;

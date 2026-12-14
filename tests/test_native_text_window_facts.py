@@ -158,6 +158,24 @@ def test_text_window_preserves_roots_matches_and_kernel_names(tmp_path,paired,co
     assert any(row['application']=='com.example.app' for row in actual['analysis']['frame_count_summary'])
 
 
+@pytest.mark.parametrize('header',[(' ' * 65536)+'[000]', '[4294967297]'],ids=['wide-line','wide-cpu'])
+def test_window_text_index_preserves_wide_headers(tmp_path,header):
+    full=request(tmp_path,False,False)
+    path=tmp_path/'target.ftrace'
+    text=path.read_text('utf8').replace('[000]',header)
+    path.write_bytes(text.replace('\n','\r\n').rstrip().encode())
+    full['manifest']['config']['budgets']['max_record_bytes']=131072
+    digest=hashlib.sha256(path.read_bytes()).hexdigest()
+    full['manifest']['sources'][0]['sha256']=full['input_assets'][0]['sha256']=digest
+    expected=native_unit.execute(full)['analysis']['findings']
+    full['frame_fact_window_ms']=200
+    full['input_assets'][0]['cache_directory']+='-window'
+    actual=native_unit.execute(full)['analysis']['findings']
+    assert len(expected)==len(actual)==1
+    for key in ('start_ns','end_ns','states_ns','primary_conclusion','frame_trace_window'):
+        assert semantic(actual[0][key])==semantic(expected[0][key]),key
+
+
 def test_text_no_frames_keeps_empty_window_valid(tmp_path):
     bounded=request(tmp_path,False,False);bounded['frame_fact_window_ms']=500
     path=tmp_path/'target.ftrace';text=path.read_text('utf8').replace('Choreographer#doFrame','ordinary')

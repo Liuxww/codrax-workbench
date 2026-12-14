@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <exception>
@@ -864,7 +865,10 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
         else if constexpr(Indexed) {
             saved=indexed->next();
             line_end=std::size_t(saved.next_offset)-(mapped.data[saved.next_offset-1]=='\n');
-        } else while(line_end<size&&mapped.data[line_end]!='\n')++line_end;
+        } else {
+            const auto* newline=static_cast<const unsigned char*>(std::memchr(mapped.data+line_start,'\n',size-line_start));
+            line_end=newline?std::size_t(newline-mapped.data):size;
+        }
         auto content_end=line_end;if(content_end>line_start&&mapped.data[content_end-1]=='\r')--content_end;
         const auto line_size=content_end-line_start;
         if(line_size>max_line)throw ParseBudgetExceeded("text trace line exceeds record budget");
@@ -874,11 +878,11 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
         // existing malformed-line integrity gate, including these same texts.
         const bool atrace_preamble=event_count==0&&
             (raw_line=="capturing trace... done"||raw_line=="TRACE:");
-        if(record_lines)record_lines->push_back({line_end,0,0,0,{},false,false});
+        if(record_lines)record_lines->push_back({line_end,0,0,0,{},false,false,false});
         if(line_size&&!atrace_preamble) {
             NativeTraceLine row{};std::size_t required=0;
             int rc=0;
-            if(saved_line) {
+            if(saved_line&&!saved_line->reparse) {
                 required=saved_line->reported;row.valid=saved_line->valid;
                 row.timestamp_ns=saved_line->timestamp;row.tid=saved_line->tid;row.cpu=saved_line->cpu;
                 std::tie(row.name_start,row.name_length,row.kind_start,row.kind_length,row.body_start,row.body_length)=
@@ -897,9 +901,18 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                 if(rc==5)throw std::runtime_error("text trace is not valid UTF-8 or contains NUL bytes");
                 throw std::runtime_error("native text trace lexing failed with status "+std::to_string(rc));
             }
-            if(record_lines)record_lines->back()={line_end,row.timestamp_ns,row.tid,row.cpu,
-                {row.name_start,row.name_length,row.kind_start,row.kind_length,row.body_start,row.body_length},
-                required!=0,row.valid!=0};
+            if(record_lines) {
+                // Offsets are relative to this line. Keep wide headers valid by
+                // using the same lexer on just those lines in the window pass.
+                auto& dest=record_lines->back();
+                if(line_size>UINT16_MAX||std::uint64_t(row.tid)>UINT32_MAX||std::uint64_t(row.cpu)>UINT32_MAX)
+                    dest.reparse=true;
+                else dest={line_end,row.timestamp_ns,std::uint32_t(row.tid),std::uint32_t(row.cpu),
+                    {std::uint16_t(row.name_start),std::uint16_t(row.name_length),
+                     std::uint16_t(row.kind_start),std::uint16_t(row.kind_length),
+                     std::uint16_t(row.body_start),std::uint16_t(row.body_length)},
+                    required!=0,row.valid!=0,false};
+            }
             if(!required) {
                 perfsage::facts::source_metadata_line(builder.store,raw_line,std::int64_t(physical_line));
             } else {
