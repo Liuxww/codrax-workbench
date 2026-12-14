@@ -17,7 +17,9 @@ const context={$:()=>({}),Date:{now:()=>now},Number,Math,
 vm.createContext(context);vm.runInContext(source.slice(source.indexOf('function assistantActivity(conversation) {'),source.indexOf('function assistantJobProgress(job)')),context);
 function advance(ms) {const until=now+ms;while(true){const next=[...timers].sort((a,b)=>a[1].due-b[1].due)[0];if(!next || next[1].due>until)break;now=next[1].due;timers.delete(next[0]);next[1].fn();}now=until;}
 const conversation={busy:true,controller:{abort:()=>{conversation.aborted=true;}}};
-const activity=context.assistantActivity(conversation);const answer=messages.at(-1),[steps,bar,elapsed,cancel]=answer.children;
+const part=(answer,tag)=>answer.children.find(item=>item.tag===tag);
+const activity=context.assistantActivity(conversation);const answer=messages.at(-1);
+const [steps,bar,elapsed,cancel]=['ul','progress','small','button'].map(tag=>part(answer,tag));
 assert.equal(steps.children[0].textContent,'已收到请求');assert.equal(elapsed.textContent,'已等待 0 秒');
 activity.update('正在定位数据…',undefined,undefined,'locating_data');advance(5000);
 activity.update('正在等待模型响应…',undefined,undefined,'waiting_model');advance(14000);
@@ -31,12 +33,12 @@ activity.finish();assert.equal(timers.size,0);assert.equal(answer.hidden,false);
 activity.update('late response');assert.deepEqual(steps.children.map(x=>x.textContent),['已收到请求','正在定位数据…','正在等待模型响应…','正在生成回答（待校验）…']);
 activity.finish();assert.equal(timers.size,0);
 const failed=context.assistantActivity({busy:true});failed.update('模型超时，请重试。');failed.finish();
-assert.equal(messages.at(-1).hidden,false);assert.equal(messages.at(-1).children[0].children.at(-1).textContent,'模型超时，请重试。');assert.equal(timers.size,0);
+assert.equal(messages.at(-1).hidden,false);assert.equal(part(messages.at(-1),'ul').children.at(-1).textContent,'模型超时，请重试。');assert.equal(timers.size,0);
 const cancelled=context.assistantActivity(conversation);const cancelAnswer=messages.at(-1);
-cancelAnswer.children[3].click();assert.equal(conversation.aborted,true);assert.equal(conversation.cancelled,true);assert.equal(timers.size,0);
-cancelled.update('late status');advance(30000);assert.match(cancelAnswer.children[0].children.at(-1).textContent,/已停止等待/);cancelled.finish();assert.equal(cancelAnswer.hidden,false);assert.equal(timers.size,0);
+part(cancelAnswer,'button').click();assert.equal(conversation.aborted,true);assert.equal(conversation.cancelled,true);assert.equal(timers.size,0);
+cancelled.update('late status');advance(30000);assert.match(part(cancelAnswer,'ul').children.at(-1).textContent,/已停止等待/);cancelled.finish();assert.equal(cancelAnswer.hidden,false);assert.equal(timers.size,0);
 // Independent conversations retain their own label and cleanup timer.
 const first=context.assistantActivity({busy:true}),one=messages.at(-1);const second=context.assistantActivity({busy:true}),two=messages.at(-1);
 first.update('正在等待模型响应…',undefined,undefined,'waiting_model');second.update('正在定位数据…',undefined,undefined,'locating_data');advance(15000);
-assert.match(one.children[2].textContent,/响应较慢/);assert.equal(two.children[0].children.at(-1).textContent,'正在定位数据…');first.finish();second.finish();assert.equal(timers.size,0);
+assert.match(part(one,'small').textContent,/响应较慢/);assert.equal(part(two,'ul').children.at(-1).textContent,'正在定位数据…');first.finish();second.finish();assert.equal(timers.size,0);
 console.log('PASS: actual assistantActivity fake clock stages, elapsed, slow notice, finish/error/abort cleanup, isolated conversations');

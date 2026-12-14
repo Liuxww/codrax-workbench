@@ -506,7 +506,7 @@ async function selectProject(id) {
   state.datasetHead=null;state.jobHead=null;state.jobSearch=null;
   state.datasetRoles={};state.datasetPage=0;
   renderDatasets();renderJobs();$('jobs-more').hidden=true;
-  state.historySelected=new Map();state.historyChoices=[];state.historyCursor=null;state.historyRevision=(state.historyRevision || 0)+1;renderHistoryChoices();
+  state.assistantOptions={};$('assistant-task-options').hidden=true;
   closeJobDetail(); $('import-controls').hidden = !capability('analyze'); 
   $('analysis-submit').disabled = !capability('analyze'); $('analysis-help').textContent = capability('analyze') ? '' : '请重新登录后提交分析。';
   $('root-select').replaceChildren(); $('directory-submit').disabled = true;
@@ -554,9 +554,12 @@ function updateRadarThresholdHelp() {
   $('radar-threshold-help').textContent=(known ? `配置帧数阈值：${threshold} 帧。` : '') +
     '留空沿用配置，填写 0 也有效。自动识别时，安卓和卓易通按记录的丢帧数判断，鸿蒙按跳过时长严格大于 100 ms 判断。';
 }
+function datasetHasExcelWindows(data) {
+  return data.has_excel_windows || (data.assets || []).some(asset=>asset.kind==='windows' && /\.xlsx$/i.test(asset.name || ''));
+}
 function updateAnalysisRanges() {
   const selected=new Set([...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value));
-  const hasExcel=state.datasets.some(data=>selected.has(data.id) && (data.has_excel_windows || (data.assets || []).some(asset=>asset.kind==='windows' && /\.xlsx$/i.test(asset.name || ''))));
+  const hasExcel=state.datasets.some(data=>selected.has(data.id) && datasetHasExcelWindows(data));
   const previous=$('kind-select').value;
   const windowed=hasExcel || Boolean(state.analysisTimeRange);
   options($('kind-select'),[{id:'trace',name:windowed ? (hasExcel ? 'Excel 时间窗丢帧分析' : '指定时间窗丢帧分析') : '丢帧分析'},{id:'startup',name:'应用启动分析'}],item=>item.name,previous);
@@ -586,6 +589,8 @@ function updateAnalysisRanges() {
   return hasExcel;
 }
 function newManualAnalysis() {
+  $('analysis-intent').value='';
+  state.assistantOptions={};$('assistant-task-options').hidden=true;
   state.analysisTimeRange=null;
   $('kind-select').value='trace';
   $('mode-select').value=DEFAULT_JANK_MODE;
@@ -596,6 +601,7 @@ function newManualAnalysis() {
 }
 $('analysis-range-clear').addEventListener('click',()=>{state.analysisTimeRange=null;updateAnalysisRanges();});
 $('kind-select').addEventListener('change',updateAnalysisRanges);
+$('analysis-intensity').addEventListener('change',updateTestCases);
 $('mode-select').addEventListener('change',updateAnalysisRanges);
 $('profile-select').addEventListener('change',updateRadarThresholdHelp);
 $('duration-threshold').addEventListener('input',()=>{$('duration-threshold-number').value=$('duration-threshold').value;});
@@ -766,6 +772,14 @@ function renderDatasetManager() {
     const select=$('analysis-test-case'),previous=[...select.options].filter(option=>option.selected).map(option=>option.value);
     const ids=[...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value);
     const cases=availableTestCases(ids);
+    const trace=$('kind-select').value==='trace' && !state.analysisTimeRange &&
+      !state.datasets.some(data=>ids.includes(data.id) && datasetHasExcelWindows(data));
+    const comparison=ids.some(id=>state.datasetRoles?.[id]==='baseline');
+    $('analysis-scope-help').textContent=!trace ? '此类任务仅支持指定应用。' :
+      $('analysis-intensity').value==='low' ? '低强度仅做预分析。要调查关注点，请选中或高强度。' :
+      comparison ? '可写明本版改动、预期效果和需要核对的指标。' :
+      ids.length && !cases.length ? '本次数据没有可选用例，仅支持指定应用。' :
+      '单版本选择用例后可指定调查重点。比较优化收益还需选择基线。';
     if($('case-picker-dialog').open && casePickerContext!==testCasePickerContext(ids,cases)){$('case-picker-dialog').close();casePickerDraft=null;casePickerContext=null;}
     select.replaceChildren();
     for(const name of cases){const option=node('option',name);option.value=name;option.selected=previous.includes(name);select.append(option);}
@@ -939,7 +953,7 @@ function durationText(seconds) {
 // A throughput estimate, not a deadline: the current stage's own count refines
 // the step position, and no figure is shown before the ratio means anything.
 function progressEta(job,steps,execution,progress) {
-  if(execution.stage==='input_discovery') return '';
+  if(execution.stage==='input_discovery'||execution.frame_progress) return '';
   const resources=progress.resources || {};
   const elapsed=Number.isFinite(job.elapsed_seconds) ? job.elapsed_seconds
     : Number.isFinite(resources.elapsed_seconds) ? resources.elapsed_seconds : null;
@@ -965,8 +979,15 @@ function progressNode(job) {
   const terminal=terminalJobStatuses.includes(job.status);
   if(!terminal&&['summarizing','summary_finalization'].includes(stage)) {
     box.append(node('span',job.report_artifact_id?'阶段报告已可下载，最终结论将在总结完成后发布':'正在准备阶段报告，结论将持续更新','summary-report-notice'));
-    const detail=execution.platform_progress;
-    if(detail) {
+    const detail=execution.platform_progress,frames=execution.frame_progress;
+    if(frames) {
+      const platform=({harmony:'鸿蒙',guest:'卓易通客体',android:'安卓'})[frames.platform] || frames.platform;
+      const reason=frames.stop_reason==='rate_limited'?' · 模型连续限流，已停止新派发'
+        :frames.rate_limit_retries?' · 模型限流，等待重试（第 '+frames.rate_limit_retries+' 次）'
+        :frames.waiting_model?' · 等待模型响应':'';
+      box.append(node('span',(platform?platform+' · ':'')+'逐帧调查已处理 '+frames.finished+'/'+(frames.total-frames.deferred)
+        +' 帧，其中失败 '+frames.failed+' 帧，另有 '+frames.deferred+' 帧暂缓'+reason,'task-step'));
+    } else if(detail) {
       const platform=({harmony:'鸿蒙',guest:'卓易通',android:'安卓'})[detail.platform] || detail.platform;
       box.append(node('span',`${platform} · 已完成 ${detail.finished}${Number.isFinite(detail.total)?'/'+detail.total:''} 个操作`,'task-step'));
     }
@@ -974,13 +995,17 @@ function progressNode(job) {
   }
   if(steps) box.append(node('span',`步骤 ${steps.step_index}/${steps.step_total}${steps.step_label ? ' · '+steps.step_label : ''}`,'task-step'));
   const scanText=stage==='input_discovery' ? ` · 已找到操作文件 ${execution.found_operations ?? 0} 个、inode 文件 ${execution.found_inode ?? 0} 个、.sys 文件 ${execution.found_sys ?? 0} 个` : '';
-  const stageText=`${stageLabel(stage)}${scanText}${stage!=='input_discovery' && Number.isFinite(done) ? ` · ${done}${Number.isFinite(total) ? '/'+total : ''}${unit}` : ''}`;
+  const stageText=`${stageLabel(stage)}${scanText}${stage!=='input_discovery' && !execution.frame_progress && Number.isFinite(done) ? ` · ${done}${Number.isFinite(total) ? '/'+total : ''}${unit}` : ''}`;
   box.append(node('span',steps ? '本阶段 · '+stageText : stageText));
   if(stage==='download' && progress.current_file)box.append(node('span',`${progress.current_file}${Number.isFinite(progress.downloaded_bytes)?' · '+(progress.downloaded_bytes/1048576).toFixed(1)+' MiB':''}`));
   if(['input_discovery','input_identity','input_hash'].includes(stage) && progress.current_file)box.append(node('span',progress.current_file));
   if(!terminal && stage==='parse' && execution.current_file)box.append(node('span',`等待解析返回：${execution.current_file} · ${execution.wait_elapsed_s ?? 0} 秒 · 已派发 ${execution.in_flight ?? 0} 份${execution.queued ? ' · 待派发 '+execution.queued+' 份' : ''}`));
   if(steps && !terminal) {const eta=progressEta(job,steps,execution,progress);if(eta) box.append(node('span',eta,'task-eta'));}
-  if(!terminal && steps && stage!=='input_discovery') {const bar=node('progress');bar.max=steps.step_total;bar.value=Math.min(steps.step_index,steps.step_total);bar.setAttribute('aria-label','任务整体进度');box.append(bar);}
+  if(!terminal && execution.frame_progress) {
+    const frames=execution.frame_progress,count=frames.total-frames.deferred;
+    if(count>0) {const bar=node('progress');bar.max=count;bar.value=frames.finished;bar.setAttribute('aria-label','逐帧调查进度');box.append(bar);}
+  }
+  else if(!terminal && steps && stage!=='input_discovery') {const bar=node('progress');bar.max=steps.step_total;bar.value=Math.min(steps.step_index,steps.step_total);bar.setAttribute('aria-label','任务整体进度');box.append(bar);}
   else if(!terminal && stage!=='input_discovery' && Number.isFinite(total) && total>0 && Number.isFinite(done)) {const bar=node('progress');bar.max=total;bar.value=Math.min(done,total);bar.setAttribute('aria-label','当前阶段进度');box.append(bar);}
   return box;
 }
@@ -1066,7 +1091,17 @@ async function showJob(id,{refresh=false}={}) {
   // Internal coverage and failure diagnostics stay in the backend, not the user-facing reply.
   const analysisError = detail.analysis_diagnostic?.analysis_error_code;
   if(analysisError && !job.error_code) $('job-detail-content').append(node('p',errors[analysisError] || '部分分析未完成。'));
-  if (job.status === 'partial') $('job-detail-content').append(node('p','部分来源未完成；已生成的结果不代表全部输入已检查。'));
+  if (job.status === 'partial') {
+    const progress=detail.progress || job.progress;
+    const gaps=progress?.goal_outcome?.platforms;
+    if (gaps) {
+      const names={default:'分析目标',harmony:'鸿蒙',guest:'卓易通客体',android:'安卓'};
+      for (const [platform,reason] of Object.entries(gaps)) {
+        $('job-detail-content').append(node('p',`${names[platform] || platform}部分完成。\n${reason}`));
+      }
+    }
+    if (!gaps || progress?.input_error_count) $('job-detail-content').append(node('p','部分来源未完成；已生成的结果不代表全部输入已检查。'));
+  }
   if (job.status === 'recovery_required') $('job-detail-content').append(node('p','任务失联，等待明确恢复。恢复沿用原任务和预算；重新分析会建立新任务。'));
   if((detail.attempts || []).length) {
     $('job-detail-content').append(node('h3','执行尝试（最新在前）'));
@@ -1312,7 +1347,12 @@ async function applyAssistantPlan(plan, generation) {
   if(action==='analysis_draft') {
     const item=assistantConversations.find(row=>row.id===originConversation);
     if(!item?.analysisDraft) {assistantMessage('当前对话没有待提交的分析配置。');return;}
-    if(plan.operation==='discard') {delete item.analysisDraft;assistantMessage('已舍弃当前分析草案。');return;}
+    if(plan.operation==='discard') {
+      const discard=()=>{delete item.analysisDraft;assistantMessage('已舍弃当前分析草案。');};
+      if(plan.execution==='confirm') assistantConfirm(assistantMessage('舍弃当前分析草案？'),'确认舍弃',generation,discard,false);
+      else discard();
+      return;
+    }
     const saved=item.analysisDraft;
     const patch=plan.parameters || {};
     const replacingData=plan.operation==='edit' && patch.dataset_ids && JSON.stringify(patch.dataset_ids)!==JSON.stringify(saved.parameters.dataset_ids);
@@ -1405,7 +1445,7 @@ async function applyAssistantPlan(plan, generation) {
     if(execute) await runMutation(perform);else assistantConfirm(assistantMessage(`操作数据 ${id}`),'确认数据操作',generation,perform);return;
   }
   if(action==='window_template') {const answer=assistantMessage('时间窗模板：'),link=node('a','下载 Excel 模板');link.href=API+'/templates/windows.xlsx';link.setAttribute('download','');answer.append(link);return;}
-  if(action==='history') {tab('analysis');$('history-review').open=true;await loadHistoryChoices();assistantMessage('已展示可用于分析对比的历史任务。');return;}
+  if(action==='history') {tab('jobs');assistantMessage('请在任务管理中查看历史任务。');return;}
   if(action==='projects') {const answer=assistantMessage('项目列表：');for(const project of rows(await request('/projects'),'projects'))answer.append(node('p',`${project.name} · ${project.id}`));return;}
   if(action==='create_project') {
     const perform=async()=>{await request('/projects',{method:'POST',body:{name:plan.parameters.name}});await enter({user:state.user,csrf:state.csrf});};
@@ -1454,6 +1494,19 @@ async function applyAssistantPlan(plan, generation) {
     if(action === 'job') {if(originConversation!==state.assistantConversation)return;const conversation=assistantConversations.find(item=>item.id===originConversation);if(conversation){conversation.selectedJob=job.id;state.selectedJob=job.id;}const answer=assistantMessage(`${job.id} · ${jobStatus(job)} · ${jobTitle(job)}`);answer.append(progressNode(job),button('打开任务详情',()=>openAssistantJob(job.id)));return;}
     if(!(job.allowed_actions || []).includes(action==='delete_job'?'delete':action)) {
       assistantMessage(`任务 ${job.id} 当前${jobStatus(job)}，此状态不支持该操作。`);return;
+    }
+    if(action==='rerun' && plan.followup) {
+      const payload={request_key:randomId(),followup:plan.followup,report_sha256:plan.report_sha256,analysis_sha256:plan.analysis_sha256};
+      const confirmation=assistantMessage(`沿用任务 ${job.id} 的目标和基线，补查「${plan.followup}」。确认后将创建新任务，原报告保留。`);
+      assistantConfirm(confirmation,'确认补查',generation,async()=>{
+        const result=await request(`/jobs/${encodeURIComponent(job.id)}/rerun`,{method:'POST',body:payload});
+        const conversation=assistantConversations.find(item=>item.id===originConversation);
+        if(conversation)conversation.selectedJob=result.id;
+        if(state.assistantConversation===originConversation)state.selectedJob=result.id;
+        assistantMessage(`已提交补查任务 ${result.id}。`).append(button('查看新任务',()=>openAssistantJob(result.id)));
+        void loadJobs().catch(()=>{});
+      },false);
+      return;
     }
     const perform=async()=>{
       const result=action==='delete_job' ? await request(`/jobs/${encodeURIComponent(job.id)}`,{method:'DELETE'}) : await submitJobAction(job,action);
@@ -1589,6 +1642,7 @@ function assistantAnalysisSummary(draft) {
   if(draft.application_name) lines.push(`指定应用：${draft.application_name}；未发现对应问题时保留默认结果并注明`);
   if(draft.test_case_names?.length || draft.test_case_name)lines.push(`测试用例：${(draft.test_case_names || [draft.test_case_name]).join('、')}（全部执行）`);
   lines.push(`分析强度：${{low:'低',medium:'中（推荐）',high:'高'}[draft.analysis_intensity || 'medium']}；强度越高，分析速度可能越慢`);
+  if(draft.analysis_intent) lines.push('分析关注点已填写，将随任务提交。');
   if(draft.scheduled_at) lines.push(`预约执行：${new Date(draft.scheduled_at).toLocaleString()}（${Intl.DateTimeFormat().resolvedOptions().timeZone}），未到时间不会开始分析`);
   for(const [index,id] of draft.dataset_ids.entries()) {
     const data=state.datasets.find(item=>item.id===id);
@@ -1659,7 +1713,10 @@ async function runAssistantAnalysis(generation,conversation=state.assistantConve
 async function fillAssistantAnalysis(parameters,editing=false) {
   const generation=state.generation;
   if(!editing && !Object.keys(parameters).length) {state.analysisTimeRange=null;$('kind-select').value='trace';$('mode-select').value=DEFAULT_JANK_MODE;}
-  if(!editing || parameters.application_name) $('analysis-application').value=parameters.application_name || '';
+  const previous=editing ? analysisInstructions() : {};
+  const application=parameters.application_name ?? previous.application;
+  const focus=parameters.analysis_intent ?? previous.focus;
+  $('analysis-intent').value=[application && '应用：'+application,focus].filter(Boolean).join('\n');
   const applicationOnly=parameters.application_name && Object.keys(parameters).every(key=>['application_name','dataset_ids'].includes(key));
   if(applicationOnly) {
     const selected=[...$('dataset-selection').querySelectorAll('input:checked')].map(x=>x.value).sort();
@@ -1681,12 +1738,13 @@ async function fillAssistantAnalysis(parameters,editing=false) {
   if(parameters.frame_interval_threshold_ms) $('frame-interval-threshold-number').value=String(parameters.frame_interval_threshold_ms);
   if(parameters.radar_frames_gt!==undefined && parameters.radar_frames_gt!==null) $('radar-frames-threshold-number').value=String(parameters.radar_frames_gt);
   if(parameters.fence_gap_threshold_ms) $('fence-gap-threshold-number').value=String(parameters.fence_gap_threshold_ms);
-  if(parameters.scheduled_at) {
-    const date=new Date(parameters.scheduled_at);
-    if(!Number.isFinite(date.getTime()) || date.getTime()<=Date.now()) throw new Error('预约时间已经过去，请重新指定。');
-    const local=new Date(date.getTime()-date.getTimezoneOffset()*60000);
-    $('analysis-scheduled-at').value=local.toISOString().slice(0,16);
-  } else if(parameters.dataset_ids) $('analysis-scheduled-at').value='';
+  const options=editing && !parameters.dataset_ids ? state.assistantOptions : {};
+  state.assistantOptions={history_ids:parameters.history_ids ?? options?.history_ids ?? [],
+    scheduled_at:parameters.scheduled_at ?? options?.scheduled_at};
+  const {history_ids,scheduled_at}=state.assistantOptions;
+  const notes=[history_ids.length && '对话已选择 '+history_ids.length+' 份历史结果',scheduled_at && '对话预约于 '+new Date(scheduled_at).toLocaleString()].filter(Boolean);
+  $('assistant-task-options').textContent=notes.join(' · ');
+  $('assistant-task-options').hidden=!notes.length;
   if(parameters.dataset_ids) {
     await loadAssistantDatasets(parameters.dataset_ids);const wanted=new Set(parameters.dataset_ids);
     if(generation !== state.generation || !state.user) throw new Error('登录状态已改变。');
@@ -1699,7 +1757,6 @@ async function fillAssistantAnalysis(parameters,editing=false) {
     for(const [index,id] of parameters.dataset_ids.entries()) state.datasetRoles[id]=parameters.dataset_roles?.[id] || (parameters.dataset_ids.length===2 && index===1 ? 'baseline' : 'target');
     for(const select of $('dataset-selection').querySelectorAll('select')) select.value=state.datasetRoles[select.dataset.id] || 'target';
     updateProfiles();for(const option of $('analysis-test-case').options)option.selected=false;updateTestCases();
-    if(!parameters.history_ids) {state.historySelected=new Map();renderHistoryChoices();}
   }
   if(parameters.profile_id) {if(![...$('profile-select').options].some(x=>x.value===parameters.profile_id)) throw new Error('分析配置不适用于所选数据。');$('profile-select').value=parameters.profile_id;}
   if(parameters.dataset_ids) state.analysisTimeRange=null;
@@ -1711,7 +1768,6 @@ async function fillAssistantAnalysis(parameters,editing=false) {
   }
   if(parameters.analysis_kind) { const hasExcel=updateAnalysisRanges(); if(!['trace','fence-gap','startup'].includes(parameters.analysis_kind)) throw new Error('请选择丢帧分析或应用启动分析。'); if(parameters.analysis_kind==='fence-gap' && !hasExcel && !state.analysisTimeRange) throw new Error('时间窗分析需要 Excel 或明确的起止时间。'); $('kind-select').value=parameters.analysis_kind==='startup' ? 'startup' : 'trace';updateAnalysisRanges(); }
   if(parameters.mode) { if(!['frame_duration','present_fence','jank_event_sync','frame_interval'].includes(parameters.mode)) throw new Error('当前控制台不提供此故障识别方式，请选择帧耗时、Fence、雷达或帧间隔。'); $('mode-select').value=parameters.mode; }
-  if(parameters.history_ids) {state.historySelected=new Map(parameters.history_ids.map(id=>[id,state.jobs.find(job=>job.id===id) || {id,kind:'analysis'}]));renderHistoryChoices();}
   if(parameters.frame_platform) $('platform-select').value=parameters.frame_platform;
   if(parameters.frame_platform_by_side) $('platform-select').value=parameters.frame_platform_by_side.target==='guest' ? 'guest_vs_aosp' : 'aosp_vs_guest';
   if(parameters.test_case_names || parameters.test_case_name) {
@@ -1816,6 +1872,7 @@ async function sendInquiry(message, frameContext=null, continuationJob=null) {
           if(terminal.children.length>201) terminal.children[1].remove();
         }
         if(event.type==='tool_call') toolCalls.set(event.call.id,event.call);
+        if(event.type==='status' && event.phase==='finding') {activity.finding(event);return;}
         if(event.type==='status' && event.phase!=='received') activity.update(event.message,undefined,undefined,event.phase);
         if(!current()) return;
         if(event.type==='tool_call' || (!toolView && toolCalls.size)) updateTools();
@@ -1849,8 +1906,10 @@ async function sendInquiry(message, frameContext=null, continuationJob=null) {
     const reply=result.plan?(result.plan.action==='chat'?result.plan.reply:`已返回操作建议：${result.plan.action}`):result.reply;
     conversation.history=[...(conversation.history || []),{role:'user',content:message},{role:'assistant',content:reply}].slice(-40);
     while(conversation.history.length>2 && new TextEncoder().encode(JSON.stringify(conversation.history)).length>120000) conversation.history.splice(0,2);
+    activity.finish(!result.partial);
     if(state.assistantConversation!==conversation.id) {if(preview) preview.hidden=true;conversation.pendingResult=result;return;}
     state.assistantHistory=conversation.history;
+    if(result.statistics) renderAgentStatistics(result);
     if(result.plan) {
       state.assistantExecuting=true;
       try {
@@ -2220,6 +2279,12 @@ function statisticsCsv(rows, groupLabel, columns=null) {
   return '\ufeff'+[[...columns.map(([,label])=>label),'生成工具'],
     ...rows.map(row=>[...columns.map(([key])=>row[key] ?? '未观测'),'Codrax'])].map(row=>row.map(cell).join(',')).join('\r\n');
 }
+function renderAgentStatistics(result) {
+  for(const data of result.statistics || []) {
+    const answer=assistantMessage(`${data.job_id} · ${data.group_label}统计 · ${data.metric_label}`);
+    renderStatistics(answer,data);
+  }
+}
 function renderStatistics(answer,data) {
   const box=node('section',undefined,'chat-statistics'),controls=node('div',undefined,'statistics-controls');
   const startup=data.query.group==='startup_cohort',columns=statisticsColumns(data);
@@ -2381,7 +2446,11 @@ function appendInquiryToolCalls(answer,calls) {
 }
 function conversationSnapshot(item) {
   const messages=(item.transcript || item.messages || []).filter(x=>x.className==='assistant-question' || x.className==='assistant-answer').map(x=>({role:x.className==='assistant-question'?'user':'assistant',content:((x.statisticsRef || x.reportRef || x.inquirySources || x.toolCalls)?(x.children[0].dataset.rawText ?? x.children[0].textContent):[...x.children].filter(c=>c.className!=='chat-message-tools' && !c.dataset.transient).map(c=>c.dataset.rawText ?? c.textContent).join('\n')).slice(0,32768),...(x.statisticsRef?{statistics:x.statisticsRef}:{}),...(x.reportRef?{report_job_id:x.reportRef}:{}),...(x.inquirySources?{sources:x.inquirySources}:{}),...(x.toolCalls?{tool_calls:x.toolCalls}:{}),...(x.replayRef?{frame_replay:x.replayRef}:{})}));
-  if(item.pendingResult) {const result=item.pendingResult,content=['langchain','codrax'].includes(result.provider)?result.reply:result.plan?.action==='chat'?result.plan.reply:result.message || '已生成操作建议。历史记录不恢复确认操作，请重新提出请求。';messages.push({role:'assistant',content:content.slice(0,32768),...(result.sources?{sources:result.sources}:{}),...(result.tool_calls?{tool_calls:result.tool_calls}:{}),...(result.replay_id?{frame_replay:{job_id:result.report_job_id,id:result.replay_id}}:{})});}
+  if(item.pendingResult) {
+    const result=item.pendingResult,content=result.reply || (result.plan?.action==='chat'?result.plan.reply:result.message) || '已生成操作建议。历史记录不恢复确认操作，请重新提出请求。';
+    for(const data of result.statistics || []) messages.push({role:'assistant',content:`${data.job_id} · ${data.group_label}统计 · ${data.metric_label}`,statistics:{job_id:data.job_id,...data.query}});
+    messages.push({role:'assistant',content:content.slice(0,32768),...(result.sources?{sources:result.sources}:{}),...(result.tool_calls?{tool_calls:result.tool_calls}:{}),...(result.replay_id?{frame_replay:{job_id:result.report_job_id,id:result.replay_id}}:{})});
+  }
   const snapshot={title:item.title,provider:item.provider || 'task',messages:messages.slice(-100),history:item.history || [],attachments:(item.attachments || []).filter(x=>x.id).map(x=>({dataset_id:x.id,name:x.file?.name || x.name,side:x.side,kind:x.kind || (/\.xlsx$/i.test(x.file?.name || x.name)?'windows':'trace')})),selected_job_id:item.selectedJob || null,...(item.inquiryContext?{inquiry_context:item.inquiryContext}:{}),draft:(item.input || '').slice(0,4096)};
   if(snapshot.provider==='langchain') {
     if(item.pendingInvestigation) snapshot.pending_investigation=item.pendingInvestigation;
@@ -2477,6 +2546,11 @@ function updateAssistantComposer() {
 function assistantActivity(conversation) {
   let timer,finished=false,stopped=false,phase='received',phaseStarted=Date.now();
   const answer=assistantMessage(''),steps=node('ul',undefined,'chat-progress-steps'),bar=node('progress'),elapsed=node('small');
+  const findings=node('ol',undefined,'chat-findings'),process=node('details',undefined,'chat-process'),latest=node('summary');
+  findings.hidden=process.hidden=true;
+  findings.setAttribute('aria-label','阶段发现');
+  findings.setAttribute('aria-live','polite');
+  process.append(latest);
   steps.setAttribute('role','list');
   steps.setAttribute('aria-label','处理过程');
   let row=node('li','已收到请求'),uploading=false;
@@ -2487,6 +2561,7 @@ function assistantActivity(conversation) {
     const follow=answer.parentNode===log && log.scrollHeight-log.scrollTop-log.clientHeight<48;
     if(transfer && uploading) row.textContent=text;
     else {row=node('li',text);steps.append(row);}
+    latest.textContent=text;
     uploading=transfer;
     if(follow) log.scrollTop=log.scrollHeight;
   };
@@ -2497,7 +2572,7 @@ function assistantActivity(conversation) {
     record('已停止等待；已提交的分析任务不受影响。');
     cancel.disabled=true;
   });
-  answer.className='assistant-answer chat-activity';answer.append(steps,bar,elapsed,cancel);
+  answer.className='assistant-answer chat-activity';answer.append(findings,process,steps,bar,elapsed,cancel);
   const started=Date.now();
   const tick=()=>{
     if(finished || stopped || !conversation.busy) return;
@@ -2506,14 +2581,31 @@ function assistantActivity(conversation) {
       elapsed.textContent+=' · 模型响应较慢，可随时停止';
     timer=setTimeout(tick,1000);
   };tick();
-  return {element:answer,update:(text,loaded,total,nextPhase)=>{
+  return {element:answer,finding:({title,message})=>{
+    if(finished || stopped) return;
+    const log=$('assistant-messages');
+    const follow=answer.parentNode===log && log.scrollHeight-log.scrollTop-log.clientHeight<48;
+    if(findings.hidden) {
+      latest.textContent=row.textContent;
+      process.append(steps);
+      findings.hidden=process.hidden=false;
+    }
+    const item=node('li');
+    item.append(node('small',`阶段发现 ${findings.children.length+1} · ${title} · ${Math.floor((Date.now()-started)/1000)} 秒`),node('p',message));
+    findings.append(item);
+    if(follow) log.scrollTop=log.scrollHeight;
+  },update:(text,loaded,total,nextPhase)=>{
     if(finished || stopped) return;
     if(nextPhase && nextPhase!==phase) {phase=nextPhase;phaseStarted=Date.now();}
     const transfer=Number.isFinite(total) && total>0;
     record(text,transfer);bar.hidden=!transfer;
     if(transfer) {bar.max=total;bar.value=loaded;}
-  },finish:()=>{
+  },finish:(complete=false)=>{
     if(finished) return;
+    if(!findings.hidden) {
+      latest.textContent=complete?'查看处理过程':'本轮未完成 · 查看处理过程';
+      if(complete) answer.append(node('strong','完整答复','chat-final-label'));
+    }
     finished=true;clearTimeout(timer);bar.hidden=true;cancel.disabled=true;cancel.hidden=true;elapsed.hidden=true;
   }};
 }
@@ -2572,7 +2664,7 @@ function selectAssistantConversation(id) {
     if(state.assistantConversation!==id) return;
     const log=$('assistant-messages');log.scrollTop=log.scrollHeight;updateAssistantScrollButton();
   });
-  if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;if(['langchain','codrax'].includes(result.provider) && typeof result.reply==='string' && !result.plan) {const answer=assistantMessage(result.reply);appendInquirySources(answer,result.sources || []);appendInquiryToolCalls(answer,result.tool_calls || []);if(result.replay_id) appendReplayEvidence(answer,{id:result.replay_id,job_id:result.report_job_id});saveAssistantConversation();return;}guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.execution!=='auto' && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
+  if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;renderAgentStatistics(result);if(['langchain','codrax'].includes(result.provider) && typeof result.reply==='string' && !result.plan) {const answer=assistantMessage(result.reply);appendInquirySources(answer,result.sources || []);appendInquiryToolCalls(answer,result.tool_calls || []);if(result.replay_id) appendReplayEvidence(answer,{id:result.replay_id,job_id:result.report_job_id});saveAssistantConversation();return;}guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.execution!=='auto' && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
 }
 function renderAssistantJobChoices(conversation) {
   const container=$('assistant-job-choices');
@@ -2938,38 +3030,11 @@ async function submitDirectory() {
   return busy($('directory-form'),async () => {const draft=directoryDraft();const admitted=await request(`/projects/${encodeURIComponent(draft.projectId)}/datasets`,{method:'POST',body:{sources:draft.sources,...(draft.trace_selection?{trace_selection:draft.trace_selection}:{})}});if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(admitted.id);await loadDatasets();await loadJobs();return admitted;});
 }
 $('directory-form').addEventListener('submit',event => {event.preventDefault();guarded(submitDirectory);});
-function renderHistoryChoices() {
-  const selected=state.historySelected || new Map(),box=$('history-choices');box.replaceChildren();
-  $('history-selected').textContent=selected.size ? `已选择 ${selected.size} 个历史任务` : '未选择历史任务';
-  for(const [id,job] of selected) {
-    const item=node('div',undefined,'history-selected-item');item.append(node('span',`${jobTitle(job)} · ${id.slice(-8)}`),button('移除',()=>{state.historySelected.delete(id);renderHistoryChoices();}));box.append(item);
-  }
-  for(const job of state.historyChoices || []) {
-    const label=node('label',undefined,'history-choice'),input=node('input');input.type='checkbox';input.value=job.id;input.checked=selected.has(job.id);input.disabled=!job.available;
-    input.addEventListener('change',()=>{state.historySelected ||= new Map();if(input.checked) state.historySelected.set(job.id,job);else state.historySelected.delete(job.id);renderHistoryChoices();});
-    const info=node('div');info.append(node('strong',jobTitle(job)),node('small',`${{trace:'丢帧分析',startup:'应用启动分析','fence-gap':'时间窗丢帧分析'}[job.analysis_kind] || '分析任务'} · ${new Date(job.created*1000).toLocaleString()} · ${labels[job.status]} · ${job.id.slice(-8)}`));
-    if(!job.available) info.append(node('small',job.unavailable_reason));label.append(input,info);box.append(label);
-  }
-  $('history-more').hidden=!state.historyCursor;
+function analysisInstructions() {
+  const text=$('analysis-intent').value.trim();
+  const header=/^应用[：:]([^\n]*)(?:\n|$)/.exec(text);
+  return {application:header?.[1].trim(),focus:text.slice(header?.[0].length || 0).trim()};
 }
-async function loadHistoryChoices(more=false) {
-  if(!state.project) return;
-  const project=state.project.id,generation=state.generation,revision=state.historyRevision=(state.historyRevision || 0)+1;
-  $('history-choice-status').textContent='正在加载历史任务…';
-  const query=$('history-search').value.trim(),suffix=more && state.historyCursor ? '&cursor='+encodeURIComponent(state.historyCursor) : '';
-  try {
-    const result=await request(`/projects/${encodeURIComponent(project)}/history-choices?limit=20&q=${encodeURIComponent(query)}${suffix}`);
-    if(generation!==state.generation || project!==state.project?.id || revision!==state.historyRevision) return;
-    const items=rows(result,'items');state.historyChoices=more ? merge(items,state.historyChoices || []) : items;state.historyCursor=result.next_cursor || null;
-    for(const job of items) if(state.historySelected?.has(job.id)) {if(job.available) state.historySelected.set(job.id,job);else state.historySelected.delete(job.id);}
-    renderHistoryChoices();$('history-choice-status').textContent=state.historyChoices.length ? '' : '暂无匹配的已完成分析任务。';
-  } catch(error) {if(revision===state.historyRevision && generation===state.generation) $('history-choice-status').textContent='历史任务加载失败，请点击搜索重试。';}
-}
-$('history-review').addEventListener('toggle',()=>{if($('history-review').open) loadHistoryChoices();});
-$('history-search-button').addEventListener('click',()=>loadHistoryChoices());
-$('history-more').addEventListener('click',()=>loadHistoryChoices(true));
-$('history-clear').addEventListener('click',()=>{state.historySelected=new Map();renderHistoryChoices();});
-$('history-search').addEventListener('keydown',event=>{if(event.key==='Enter') {event.preventDefault();loadHistoryChoices();}});
 function traceTimeBasisLabel(range) {
   return range.time_basis==='trace-relative' ? '相对 Trace 开始' : range.time_basis==='trace-auto' ? '自动判定时域' : 'Trace 内核时间';
 }
@@ -2981,8 +3046,9 @@ function analysisDraft() {
   const range=state.analysisTimeRange;
   if(range && JSON.stringify(range.dataset_ids)!==JSON.stringify(dataset_ids)) throw new Error('时间窗所选数据已改变，请重新指定起止时间。');
   const kind=$('kind-select').value==='startup' ? 'startup' : hasExcel || range ? 'fence-gap' : 'trace';
-  const payload = {dataset_ids,profile_id:$('profile-select').value,kind,windows:[],history_ids:[...(state.historySelected || new Map()).keys()]};
-  const application=$('analysis-application').value.trim();
+  const payload = {dataset_ids,profile_id:$('profile-select').value,kind,windows:[],history_ids:[],...state.assistantOptions};
+  const {application,focus}=analysisInstructions();
+  if(application!==undefined && (!application || application.length>128)) throw new Error('请在“应用：”后填写不超过 128 个字符的名称或包名。');
   if(application) payload.application_name=application;
   payload.dataset_roles=Object.fromEntries(dataset_ids.map(id=>[id,state.datasetRoles?.[id] || 'target']));
   const requireCases=requiresTestCaseSelection(dataset_ids);
@@ -2995,12 +3061,15 @@ function analysisDraft() {
     payload.test_case_names=names.sort();
   }
   payload.analysis_intensity=$('analysis-intensity').value || 'medium';
-  if(!['low','medium','high'].includes(payload.analysis_intensity)) throw new Error('请选择低、中或高分析强度。');
-  if($('analysis-scheduled-at').value) {
-    const date=new Date($('analysis-scheduled-at').value);
-    if(!Number.isFinite(date.getTime()) || date.getTime()<=Date.now()) throw new Error('请选择晚于现在的预约执行时间。');
-    payload.scheduled_at=date.toISOString();
+  if(focus) {
+    if(kind!=='trace') throw new Error('当前任务仅支持指定应用，调查关注点请使用整份 Trace 的丢帧分析。');
+    if(payload.analysis_intensity==='low') throw new Error('请将分析强度改为中或高，或清空分析思路中的调查要求。');
+    if(!names.length && !Object.values(payload.dataset_roles).includes('baseline')) throw new Error('定向调查需要选择测试用例或基线数据。');
+    if(focus.length>4096) throw new Error('分析思路正文不能超过 4096 个字符。');
+    payload.analysis_intent=focus;
   }
+  if(!['low','medium','high'].includes(payload.analysis_intensity)) throw new Error('请选择低、中或高分析强度。');
+  if(payload.scheduled_at && !(Date.parse(payload.scheduled_at)>Date.now())) throw new Error('预约时间已经过去，请重新指定。');
   if(range) {
     const assets=dataset_ids.flatMap(id=>(state.datasets.find(data=>data.id===id)?.assets || []).filter(asset=>asset.kind==='trace'));
     if(assets.length!==1) throw new Error('自然语言时间窗需明确对应一份 Trace，请只选择一份 Trace。');
@@ -3069,11 +3138,11 @@ function closeAnalysisDialog(submitted=false) {
   if(owner && submitted) delete owner.analysisDraft;
   else if(owner) {
     const dataset_ids=[...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value);
-    const parameters={dataset_ids,dataset_roles:Object.fromEntries(dataset_ids.map(id=>[id,state.datasetRoles?.[id] || 'target'])),history_ids:[...(state.historySelected || new Map()).keys()],
+    const parameters={dataset_ids,dataset_roles:Object.fromEntries(dataset_ids.map(id=>[id,state.datasetRoles?.[id] || 'target'])),...state.assistantOptions,
       test_case_names:[...$('analysis-test-case').options].filter(option=>option.selected).map(option=>option.value),
       time_range:state.analysisTimeRange,profile_id:$('profile-select').value};
     const fields={};
-    for(const id of ['platform-select','kind-select','mode-select','analysis-application','analysis-intensity','analysis-scheduled-at',
+    for(const id of ['platform-select','kind-select','mode-select','analysis-intensity','analysis-intent',
       'duration-threshold-number','frame-interval-threshold-number','radar-frames-threshold-number','fence-gap-threshold-number']) fields[id]=$(id).value;
     owner.analysisDraft={parameters,fields,investigationQuestion:analysisDialogContext.investigationQuestion};
   }

@@ -9,7 +9,7 @@ class Element {
   replaceChildren(...items) {this.children=items;}
   addEventListener(type,fn) {this.listeners[type]=fn;}
   setAttribute(key,value) {this.attrs[key]=value;}
-  removeAttribute(key) {delete this.attrs[key];}
+  removeAttribute(key) {delete this.attrs[key];if(key==='src') delete this.src;}
   querySelectorAll(selector) {const inputs=this.children.flatMap(x=>[...(x.tag==='input'?[x]:[]),...x.querySelectorAll('input')]);return selector==='input:checked' ? inputs.filter(x=>x.checked) : selector==='input' ? inputs : this.children.filter(x=>x.tag==='button');}
   close() {this.open=false;if(this.listeners.close)this.listeners.close();}
   showModal() {this.open=true;}
@@ -138,8 +138,10 @@ async function main() {
     await apply({action:'analysis_draft',operation:'submit',execution:'auto'});
     assert.equal(submits().length,0);
     run("state.assistantConversation='first'");
+    await apply({action:'analysis_draft',operation:'discard',execution:'confirm'});
+    assert.ok(run("assistantConversations[0].analysisDraft"));
     await apply({action:'analysis_draft',operation:'edit',parameters:{frame_platform:'guest'}});
-    assert.equal(get('platform-select').value,'guest');assert.equal(get('analysis-application').value,'样本');
+    assert.equal(get('platform-select').value,'guest');assert.equal(get('analysis-intent').value,'应用：样本');
     assert.equal(get('kind-select').value,'startup');assert.equal(submits().length,0);
     get('analysis-dialog-close').listeners.click();
     route=async()=>({body:{id:'created',status:'queued',items:[]}});
@@ -285,6 +287,25 @@ async function main() {
   assert.equal(savedRich.messages[0].content,'**重点**\n\n下一段');
   run('renderChatText(conversationMessage("旧内容").children[0],"**流式更新**")');
   const messageLog=get('assistant-messages'),latestButton=get('assistant-scroll-latest');
+  const phaseActivity=run('assistantActivity({busy:true})');
+  phaseActivity.finding({title:'报告摘录 · 12345678',message:'目标与基线持平'});
+  phaseActivity.update('继续核对');
+  phaseActivity.finding({title:'操作统计',message:'<b>布局</b> 16 条'});
+  const stages=phaseActivity.element.children.find(el=>el.className==='chat-findings');
+  assert.equal(stages.children.length,2);
+  assert.match(text(stages.children[0]),/阶段发现 1 .*12345678.*目标与基线持平/);
+  assert.equal(stages.children[1].children[1].textContent,'<b>布局</b> 16 条');
+  phaseActivity.finish(true);
+  assert.match(text(phaseActivity.element),/完整答复/);
+  context.phaseElement=phaseActivity.element;
+  assert.equal(run('conversationSnapshot({transcript:[phaseElement]}).messages.length'),0);
+  const stoppedActivity=run('assistantActivity({busy:true})');
+  stoppedActivity.finding({title:'已发布单帧诊断',message:'已经取得的证据'});
+  stoppedActivity.finish();
+  stoppedActivity.finding({title:'晚到',message:'不可追加'});
+  assert.match(text(stoppedActivity.element),/已经取得的证据.*本轮未完成/);
+  assert.doesNotMatch(text(stoppedActivity.element),/完整答复|不可追加/);
+  messageLog.replaceChildren(...messageLog.children.filter(el=>el!==phaseActivity.element && el!==stoppedActivity.element));
   messageLog.scrollHeight=1000;messageLog.clientHeight=300;messageLog.scrollTop=100;
   run('updateAssistantScrollButton()');assert.equal(latestButton.hidden,false);
   latestButton.dispatchEvent({type:'click'});assert.equal(messageLog.scrollTop,1000);assert.equal(latestButton.hidden,true);
@@ -310,7 +331,13 @@ async function main() {
   assert.equal(statisticsPlot.hidden,true);
   assert.match(run("statisticsCsv([{name:'=bad',side:'target',count:1,duration_ms:2,impact_ms:0,impact_known_count:0}],'应用')"),/"'=bad"/);
   assert.equal(statisticsAnswer.statisticsRef.job_id,context.statisticsData.job_id);
-  const changed=run("jobActions({id:'old',kind:'analysis',error_code:'analysis_engine_changed',allowed_actions:['resume','rerun']})");
+  // The server permits resume for compatible saved work even after an engine change.
+  const compatible=run("jobActions({id:'compatible',kind:'analysis',error_code:'analysis_engine_changed',allowed_actions:['resume','rerun']})");
+  const resumeCompatible=compatible.children.find(item=>item.tag==='button' && item.textContent==='恢复原任务');
+  const beforeCompatible=calls.length;
+  await resumeCompatible.listeners.click();
+  assert(calls.slice(beforeCompatible).some(call=>call.path==='/jobs/compatible/resume' && call.method==='POST'));
+  const changed=run("jobActions({id:'old',kind:'analysis',error_code:'analysis_engine_changed',allowed_actions:['rerun']})");
   assert(!text(changed).includes('分析引擎已变更'));
   const resumeChanged=changed.children.find(item=>item.tag==='button' && item.textContent==='恢复原任务');
   assert(resumeChanged);
@@ -464,6 +491,12 @@ async function main() {
   assert.equal(get('case-picker-dialog').open,true);
   assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['music']);
   get('case-picker-cancel').listeners.click();
+  get('analysis-intent').value='应用：微信\n核查与相册交互时的调度延迟';
+  assert.equal(run('analysisDraft().application_name'),'微信');
+  assert.equal(run('analysisDraft().analysis_intent'),'核查与相册交互时的调度延迟');
+  get('analysis-intent').value='核查微信与相册交互时的调度延迟';
+  assert.equal(run('analysisDraft().application_name'),undefined);
+  get('analysis-intent').value='';
   get('analysis-test-case-open').listeners.click();get('case-picker-all').listeners.click();get('case-picker-confirm').listeners.click();
   get('analysis-test-case-open').listeners.click();
   run("state.datasetRoles['data-old']='baseline';document.getElementById('dataset-selection').querySelectorAll('input').find(input=>input.value==='data-old').checked=true;updateTestCases()");
@@ -471,11 +504,21 @@ async function main() {
   assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['music']);
   assert.equal(get('analysis-test-case').children[0].selected,true);
   assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['music']);
+  assert.equal(run('analysisDraft().analysis_intent'),undefined);
+  assert.equal(get('analysis-intent-field').hidden,false);
+  get('analysis-intent').value='  对比首次滑动 Layout 调用  ';
+  assert.equal(run('analysisDraft().analysis_intent'),'对比首次滑动 Layout 调用');
+  get('analysis-intent').value='';
   run("state.datasets.find(data=>data.id==='data-old').test_cases=['other'];updateTestCases()");
   assert.equal(get('analysis-test-case').children.length,0);assert.equal(get('analysis-test-case').disabled,true);
   assert.throws(()=>run('analysisDraft()'),/目标与基线没有共同用例/);
   get('kind-select').value='startup';get('kind-select').listeners.change();
   assert.equal(get('analysis-submit').disabled,false);
+  assert.equal(get('analysis-intent-field').hidden,false);
+  get('analysis-intent').value='应用：微信';
+  assert.equal(run('analysisDraft().application_name'),'微信');
+  assert.equal(run('analysisDraft().analysis_intent'),undefined);
+  get('analysis-intent').value='';
   assert.equal(run('analysisDraft().test_case_names'),undefined);
   get('kind-select').value='trace';get('kind-select').listeners.change();
   run("state.datasets.find(data=>data.id==='data-old').test_cases=[];updateTestCases()");
@@ -741,7 +784,6 @@ async function main() {
   assert.equal(new Date(run('analysisDraft().scheduled_at')).getTime(),reservation.getTime());
   assert.match(run('assistantAnalysisSummary(analysisDraft())'),/预约执行/);
   assert.match(run(`jobStatus({status:'queued',scheduled_at:${reservation.getTime()/1000}})`),/预约执行/);
-  get('analysis-scheduled-at').value='';
   run('state.analysisTimeRange=null');
   const summary=run("assistantAnalysisSummary({dataset_ids:['internal-data'],profile_id:'internal-profile',projectId:'internal-project',kind:'trace',mode:'frame_duration',frame_platform:'all',history_ids:[]})");
   assert.match(summary,/丢帧分析/);assert.match(summary,/帧耗时/);assert.match(summary,/安卓和鸿蒙/);
@@ -1055,11 +1097,13 @@ async function main() {
       if(path==='/chat?stream=false'||path==='/chat') {
         const body=JSON.parse(options.body);reportBodies.push(body);turn++;
         const result={plan:{action:'chat',reply:['RV OnBindView高负载','RV OnBindView解释','按已保存热点优化'][turn-1],...(turn===1?{report_job_id:reportJob}:{})}};
-        return streamedSend?{stream:[Buffer.from(JSON.stringify({type:'result',result})+'\n')]}:{body:result};
+        const signals=turn===1?['已保存的操作小结','已核对影响范围'].map(message=>({type:'status',phase:'finding',title:'报告摘录',message})):[];
+        return streamedSend?{stream:[...signals,{type:'result',result}].map(event=>Buffer.from(JSON.stringify(event)+'\n'))}:{body:result};
       }
       return {body:path===`/jobs/${reportJob}`?{id:reportJob,project_id:'p',status:'completed'}:{items:[]}};
     };
     await run("sendAssistant('ef81633e原因是什么')");
+    if(streamedSend) assert.match(text(messageLog),/已保存的操作小结.*已核对影响范围.*完整答复.*RV OnBindView高负载/s);
     assert.equal(run('state.selectedJob'),reportJob);
     await run(`openAssistantJob('${reportJob}')`);
     assert.equal(get('job-detail').hidden,false);assert.equal(run('state.detailJob'),reportJob);
@@ -1070,6 +1114,19 @@ async function main() {
     assert.equal(reportBodies[0].selected_job_id,undefined);
     assert.equal(reportBodies[1].selected_job_id,reportJob);assert.equal(reportBodies[2].selected_job_id,reportJob);
     assert.equal(reportBodies[2].history[2].content,'RV OnBindView是什么');
+    assert.doesNotMatch(JSON.stringify(reportBodies[2].history),/已保存的操作小结|已核对影响范围/);
+    if(streamedSend) {
+      const savedRoute=route;
+      route=async(path,options)=>path==='/chat'?{stream:[
+        {type:'status',phase:'finding',title:'报告摘录',message:'已核对测量影响'},
+        {type:'result',result:{provider:'langchain',partial:true,reply:'本轮超时，已保留摘录。'}}
+      ].map(event=>Buffer.from(JSON.stringify(event)+'\n'))}:savedRoute(path,options);
+      await run("sendAssistant('再核对测量影响')");
+      const partial=messageLog.children.filter(el=>el.className==='assistant-answer chat-activity').at(-1);
+      assert.match(text(partial),/已核对测量影响.*本轮未完成/s);
+      assert.doesNotMatch(text(partial),/完整答复/);
+      route=savedRoute;
+    }
     context.reportConversation=reportConversation;
     assert.equal(run('assistantConversations.find(x=>x.id===reportConversation).selectedJob'),reportJob);
     run('saveAssistantConversation(false)');
@@ -1125,7 +1182,23 @@ async function main() {
   const beforeHistory=calls.length;
   const hiddenReportSource={reference:1,job_id:'job-'+'a'.repeat(32),excerpt_id:'a'.repeat(64)+':0',sha256:'a'.repeat(64),text:'不应在回答末尾展开的报告原文',anchor:'evidence'};
   route=async path=>path.startsWith('/conversations?') ? {body:{items:[{id:'restored-chat',title:'历史分析',revision:4}]}} : path==='/conversations/restored-chat' ? {body:{id:'restored-chat',revision:4,snapshot:{title:'历史分析',messages:[{role:'user',content:'分析 trace'},{role:'assistant',content:'请确认提交分析 [1]',sources:[hiddenReportSource]}],history:[],attachments:[{dataset_id:'attachment-1',name:'one.ftrace',side:'target',kind:'trace'}],selected_job_id:'restored-job',draft:'继续追问'}}} : path==='/jobs/restored-job' ? {body:{id:'restored-job',status:'running',allowed_actions:[]}} : path.endsWith('/artifacts') ? {body:{items:[]}} : {body:{revision:5}};
+  const savedCharts=run("conversationSnapshot({title:'统计',provider:'langchain',messages:[],pendingResult:{reply:'已完成统计',statistics:[{...statisticsData,job_id:'job-'+'b'.repeat(32)}]}})");
+  assert.equal(savedCharts.messages[0].statistics.group,'application');
+  assert(!JSON.stringify(savedCharts).includes('应用A'));
+  const historyRoute=route;
+  route=async path=>{
+    if(path.includes('/statistics?')) return {body:{...context.statisticsData,job_id:savedCharts.messages[0].statistics.job_id}};
+    const data=await historyRoute(path);
+    if(path==='/conversations/restored-chat') data.body.snapshot.messages.push(...savedCharts.messages);
+    return data;
+  };
   await run('loadSavedConversations();');await run("openSavedConversation('restored-chat')");
+  const reloadChart=descendants(get('assistant-messages')).find(x=>x.textContent==='加载图表与表格');
+  assert(reloadChart);
+  assert(!calls.slice(beforeHistory).some(x=>x.path.includes('/statistics?')));
+  await reloadChart.listeners.click();
+  assert(calls.at(-1).path.startsWith('/jobs/'+savedCharts.messages[0].statistics.job_id+'/statistics?group=application'));
+  assert.match(text(get('assistant-messages')),/应用A/);
   assert.equal(get('assistant-input').value,'继续追问');assert.match(text(get('assistant-messages')),/请确认提交分析/);
   assert.match(text(get('assistant-messages')),/\[1\]/);
   assert.doesNotMatch(text(get('assistant-messages')),/报告摘录|查看来源报告|不应在回答末尾展开的报告原文/);
@@ -1184,6 +1257,7 @@ async function main() {
   await assert.rejects(run("request('/projects/p/uploads?name=sample.ftrace',{method:'POST',body:new Blob(['synthetic trace']),onUploadProgress:()=>{}})"),error=>error.code==='capacity_exceeded');
   assert.equal(xhrSends,2);delete context.XMLHttpRequest;
   // Restart failures issue only a status probe, and do not replay mutations.
+  get('job-search').value='';get('job-status-filter').value='';
   run("state.user={id:'u'};state.project={id:'p'};state.selectedJob=null");
   healthResult={status:502,body:{}};let before=calls.length;
   await run('poll()');assert.deepEqual(calls.slice(before).map(x=>x.path),['/status']);
@@ -1245,13 +1319,8 @@ async function main() {
   }
   route=async path=>path.startsWith('/jobs?')?{status:500,body:{}}:{body:{items:[]}};
   await run('poll()');assert.match(get('poll-status').textContent,/更新失败/);
-  route=async path=>({body:{items:[{id:'history-a',kind:'analysis',trace_names:['music.ftrace'],created:1,status:'completed',available:true},{id:'history-b',kind:'analysis',created:2,status:'partial',available:false,unavailable_reason:'历史分析结果不可用'}],next_cursor:'next'}});
-  await run('loadHistoryChoices()');
-  const historyInputs=get('history-choices').querySelectorAll('input');assert.equal(historyInputs.length,2);assert.equal(historyInputs[1].disabled,true);
-  historyInputs[0].checked=true;historyInputs[0].dispatchEvent({type:'change'});
-  assert.equal(run('state.historySelected.size'),1);assert.match(get('history-selected').textContent,/已选择 1/);
-  route=async()=>({body:{items:[],next_cursor:null}});await run('loadHistoryChoices(true)');assert.equal(run('state.historySelected.size'),1);
-  get('history-clear').dispatchEvent({type:'click'});assert.equal(run('state.historySelected.size'),0);
+  assert.doesNotMatch(formHtml,/id="(?:history-review|analysis-scheduled-at|analysis-application)"/);
+  assert.match(formHtml,/分析思路（选填）/);
   // Server-grounded commands submit through the normal API without a second
   // confirmation. Stale sessions and unavailable actions still never mutate.
   const autoBefore=calls.length,originalFill=run('fillAssistantAnalysis'),originalDraft=run('analysisDraft');
@@ -1328,9 +1397,9 @@ async function main() {
   before=calls.length;await run('poll()');assert.equal(calls.length,before);
   await assert.rejects(run("request('/projects/p/jobs',{method:'POST',body:{}})"),error=>error.code==='release_changed');assert.equal(calls.length,before);
   get('duration-threshold-number').value='55';
-  await run("fillAssistantAnalysis({application_name:'微信'})");assert.equal(get('analysis-application').value,'微信');
+  await run("fillAssistantAnalysis({application_name:'微信'})");assert.equal(get('analysis-intent').value,'应用：微信');
   assert.equal(get('duration-threshold-number').value,'55');
-  await run("fillAssistantAnalysis({})");assert.equal(get('analysis-application').value,'');
+  await run("fillAssistantAnalysis({})");assert.equal(get('analysis-intent').value,'');
   run("renderAssistantJobProgress(document.getElementById('app-check-progress'),{id:'job-check',status:'completed',progress:{application_checks:[{message:'已检查微信：未观测到启动过程，保留默认分析结果。'}]}})");
   assert.match(text(get('app-check-progress')),/已检查微信.*保留默认分析结果/);
   run("state.detailJob='last';$('job-detail').hidden=false;$('job-detail-backdrop').hidden=false;signedOut()");

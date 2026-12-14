@@ -1,11 +1,11 @@
 'use strict';
 const fs=require('fs'),path=require('path'),vm=require('vm'),assert=require('assert');
 const text=fs.readFileSync(path.join(__dirname,'../src/perfsage/workbench/web/app.js'),'utf8');
-const production=text.slice(text.indexOf('function traceTimeBasisLabel('),text.indexOf('async function submitAnalysis()'));
+const production=text.slice(text.indexOf('function analysisInstructions('),text.indexOf('async function submitAnalysis()'));
 const controls={
  'dataset-selection':{querySelectorAll:()=>[{value:'data'}]},'kind-select':{value:'trace'},
- 'profile-select':{value:'profile'},'analysis-application':{value:''},'analysis-test-case':{options:[]},
- 'analysis-intensity':{value:'medium'},'analysis-scheduled-at':{value:''},
+ 'profile-select':{value:'profile'},'analysis-intent':{value:''},'analysis-test-case':{options:[]},
+ 'analysis-intensity':{value:'medium'},
  'mode-select':{value:'jank_event_sync'},'fence-gap-threshold-number':{value:'33.3'},'platform-select':{value:'guest'}
 };
 const state={datasets:[{id:'data',assets:[{id:'asset',kind:'trace'}]}],historySelected:new Map()};

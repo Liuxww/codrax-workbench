@@ -25,14 +25,16 @@ async function main(){
       const state={datasets:[{id:'data',assets:[{id:'asset',kind:'trace',name:'controlled.ftrace'}]}],
         profiles:[{id:'profile',radar_frames_gt_default:6}],datasetRoles:{data:'target'},historySelected:new Map(),generation:1,user:{id:'operator'},jobs:[]};
       const capability=()=>true,submissionProject=()=>'project',notice=()=>{},tab=()=>{},randomId=()=>'request-key',requiresTestCaseSelection=()=>false;
-      const loadJobs=async()=>{},loadAssistantDatasets=async()=>{},updateProfiles=()=>{},updateTestCases=()=>{},renderHistoryChoices=()=>{};
+      const loadJobs=async()=>{},loadAssistantDatasets=async()=>{},updateProfiles=()=>{},updateTestCases=()=>{},availableTestCases=()=>['music'];
       const requests=[];const request=async(path,options)=>{requests.push({path,...options});return {id:'job',status:'queued'};};
       ${production('node')}
       ${production('options')}
       ${production('busy')}
       ${production('updateRadarThresholdHelp')}
+      ${production('datasetHasExcelWindows')}
       ${production('updateAnalysisRanges')}
       ${production('traceTimeBasisLabel')}
+      ${production('analysisInstructions')}
       ${production('analysisDraft')}
       ${production('submitAnalysis')}
       let analysisDialogContext=null;
@@ -43,12 +45,22 @@ async function main(){
       ${production('assistantAnalysisSummary')}
       $('dataset-selection').replaceChildren(Object.assign(document.createElement('input'),{type:'checkbox',value:'data',checked:true}));
       $('profile-select').replaceChildren(Object.assign(document.createElement('option'),{value:'profile',textContent:'Profile'}));
-      $('analysis-test-case').replaceChildren();$('analysis-application').value='';
-      $('analysis-intensity').value='medium';$('analysis-scheduled-at').value='';$('platform-select').value='aosp';
+      $('analysis-test-case').replaceChildren();$('analysis-intent').value='';
+      $('analysis-intensity').value='medium';$('platform-select').value='aosp';
       $('kind-select').value='trace';updateAnalysisRanges();
       window.radarTest={state,requests,$,updateAnalysisRanges,analysisDraft,submitAnalysis,fillAssistantAnalysis,assistantAnalysisSummary};
     `});
     const call=code=>page.evaluate(code);
+    assert.equal(await page.locator('#analysis-application,#analysis-scheduled-at,#history-review').count(),0);
+    assert.equal(await page.locator('#analysis-intent-field').getAttribute('hidden'),null);
+    await call("radarTest.$('analysis-test-case').add(new Option('music','music',true,true))");
+    await call("radarTest.$('analysis-intent').value='应用：微信\\n查首滑调度延迟';radarTest.submitAnalysis()");
+    const focused=await call('radarTest.requests.at(-1).body');
+    assert.strictEqual(focused.application_name,'微信');
+    assert.strictEqual(focused.analysis_intent,'查首滑调度延迟');
+    assert.deepStrictEqual(focused.test_case_names,['music']);
+    assert(!focused.scheduled_at && !focused.history_ids.length);
+    await call("radarTest.$('analysis-test-case').replaceChildren();radarTest.$('analysis-intent').value=''");
     assert.match(await page.locator('#radar-threshold-help').textContent(),/鸿蒙.*100 ms/);
     assert.deepStrictEqual(await call(`({hidden:radarTest.$('radar-threshold-field').hidden,disabled:radarTest.$('radar-frames-threshold-number').disabled,value:radarTest.$('radar-frames-threshold-number').value})`),{hidden:false,disabled:false,value:''});
     await call('radarTest.submitAnalysis()');
