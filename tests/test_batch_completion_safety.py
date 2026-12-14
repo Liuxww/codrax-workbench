@@ -289,7 +289,8 @@ def test_reviewed_runtime_aliases_reject_unknown_bytes():
     for rel in ['vnext/completed_frames.py','vnext/case_scheduler.py',
                 'vnext/native_execution.py','vnext/source_prefetch.py','runtime/analysis_child.py']:
         digest=hashlib.sha256((root/rel).read_bytes()).hexdigest()
-        matches=[group for group in policy['sources'][rel] if digest in group]
+        reviewed=policy['canonical_sources'].get(rel,{}).get(digest,digest)
+        matches=[group for group in policy['sources'][rel] if reviewed in group]
         assert len(matches)==1 and len(matches[0])>=2
         assert 'unreviewed-runtime-code' not in matches[0]
 
@@ -318,9 +319,15 @@ def test_reviewed_source_aliases_survive_git_newline_conversion(relative):
     from pathlib import Path
     import json,hashlib
     root=Path(frames.__file__).resolve().parents[1]
-    groups=json.loads((root/'vnext/resume_compatibility.json').read_text('utf8'))['sources'][relative]
-    current=(root/relative).read_bytes();group=next(g for g in groups if hashlib.sha256(current).hexdigest() in g)
-    lf=current.replace(b'\r\n',b'\n')
+    policy=json.loads((root/'vnext/resume_compatibility.json').read_text('utf8'))
+    groups=policy['sources'][relative]
+    aliases=policy['canonical_sources'].get(relative,{})
+    lf=(root/relative).read_bytes().replace(b'\r\n',b'\n')
+    reviewed=[]
     for value in (lf,lf.replace(b'\n',b'\r\n')):
-        assert hashlib.sha256(value).hexdigest() in group
-        assert not any(hashlib.sha256(value+b'\n# unreviewed change\n').hexdigest() in g for g in groups)
+        digest=hashlib.sha256(value).hexdigest()
+        reviewed.append(next(g for g in groups if aliases.get(digest,digest) in g))
+        unknown=hashlib.sha256(value+b'\n# unreviewed change\n').hexdigest()
+        assert unknown not in aliases and not any(unknown in g for g in groups)
+    # The task protocol retains separate reviewed LF and CRLF lineages.
+    assert (reviewed[0]==reviewed[1]) == (relative!='vnext/window_tasks.py')

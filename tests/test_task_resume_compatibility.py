@@ -1,4 +1,5 @@
 """Reviewed hosting changes may resume; unknown code/kernel changes fail closed."""
+import hashlib
 import json
 from pathlib import Path
 
@@ -13,7 +14,7 @@ def policy():
     return json.loads(Path(tasks.__file__).with_name('resume_compatibility.json').read_text())
 
 
-def legacy_revision(lock_version):
+def legacy_revision(lock_version, *, before_pins=None):
     """The exact pre-policy revision algorithm, with reviewed historical bytes."""
     root=Path(tasks.__file__).resolve().parents[1]
     manifest=policy();reviewed=manifest['sources'];versions=[]
@@ -22,7 +23,9 @@ def legacy_revision(lock_version):
         if relative.parts[0]=='workbench':continue
         value=tasks.digest(path)
         value=manifest.get('canonical_sources',{}).get(relative.as_posix(),{}).get(value,value)
-        if relative.as_posix() in reviewed:
+        if before_pins and relative.as_posix() in before_pins:
+            value=before_pins[relative.as_posix()]
+        elif relative.as_posix() in reviewed:
             group=next((group for group in reviewed[relative.as_posix()] if value in group),[value])
             value=group[lock_version if path.name=='task_publication.py' else 0]
         versions.append((str(relative),value))
@@ -37,27 +40,65 @@ def legacy_revision(lock_version):
 def test_policy_pins_current_reviewed_sources():
     root=Path(tasks.__file__).resolve().parents[1]
     manifest=policy()
-    for relative,groups in manifest['sources'].items():
-        value=tasks.digest(root/relative)
-        value=manifest.get('canonical_sources',{}).get(relative,{}).get(value,value)
-        assert any(value in group for group in groups),relative
+    sources=manifest['sources']
+    aliases=manifest['canonical_sources']
+    for relative in sources.keys() | aliases.keys():
+        lf=(root/relative).read_bytes().replace(b'\r\n',b'\n')
+        for raw in (lf,lf.replace(b'\n',b'\r\n')):
+            digest=hashlib.sha256(raw).hexdigest()
+            mapped=aliases.get(relative,{}).get(digest)
+            if relative in sources:
+                assert sum((mapped or digest) in group for group in sources[relative])==1,relative
+            else:
+                assert mapped,relative
 
 
 def test_publication_only_aliases_use_prior_identity_without_expansion(monkeypatch):
     root=Path(tasks.__file__).resolve().parents[1]
     original=tasks.digest
-    reviewed={}
-    for relative,aliases in policy()['canonical_sources'].items():
-        path=root/relative
-        reviewed[path]=aliases[original(path)]
+    # A newer implementation may have its own group while the old aliases remain valid.
+    aliases=policy()['canonical_sources']
+    published={};reviewed={}
+    for name,values in aliases.items():
+        path=root/name
+        actual=original(path)
+        published[path]=actual if actual in values else next(iter(values))
+        reviewed[path]=values[published[path]]
+    monkeypatch.setattr(tasks,'digest',lambda path:published[path] if path in published else original(path))
     current=tasks._engine_revision()
 
     monkeypatch.setattr(tasks,'digest',lambda path:reviewed[path] if path in reviewed else original(path))
     assert tasks._engine_revision()==current
 
     changed=root/'vnext/report.py'
-    monkeypatch.setattr(tasks,'digest',lambda path:'unknown-content' if path==changed else original(path))
+    monkeypatch.setattr(tasks,'digest',lambda path:'unknown-content' if path==changed else
+                        reviewed[path] if path in reviewed else original(path))
     assert tasks._engine_revision()!=current
+
+
+def test_pre_pin_revisions_allow_only_recorded_newline_combinations():
+    manifest=policy()
+    profiles=manifest['historical_profiles']
+    root=Path(tasks.__file__).resolve().parents[1]
+    current=tasks._engine_revision()
+    for name in ('pre-pin-20261214-crlf','pre-pin-20261214-workspace'):
+        profile=profiles[name]
+        for relative,digest in profile.items():
+            raw=(root/relative).read_bytes().replace(b'\r\n',b'\n')
+            aliases=manifest['canonical_sources'].get(relative,{})
+            pair=[]
+            for data in (raw,raw.replace(b'\n',b'\r\n')):
+                value=hashlib.sha256(data).hexdigest()
+                pair.append(aliases.get(value,value))
+            assert pair in manifest['sources'][relative]
+            assert digest==pair[1]
+        # Reconstruct exactly the identity computed before these pairs were pinned.
+        expected=legacy_revision(0,before_pins=profile)
+        assert expected!=current
+        assert tasks._engine_revisions(expected=expected)
+    partial=dict(profiles['pre-pin-20261214-workspace'])
+    partial.pop(next(iter(partial)))
+    assert not tasks._engine_revisions(expected=legacy_revision(0,before_pins=partial))
 
 
 @pytest.mark.parametrize('lock_version',[0,1])
@@ -185,30 +226,30 @@ def test_historical_revision_checks_only_explicit_profiles(monkeypatch):
 
 @pytest.mark.parametrize('relative',['vnext/case_scheduler.py','vnext/native_execution.py'])
 def test_current_scheduler_newline_alias_does_not_admit_historical_code(monkeypatch,relative):
-    import hashlib
     root=Path(tasks.__file__).resolve().parents[1]
     raw=(root/relative).read_bytes().replace(b'\r\n',b'\n')
     digests=[hashlib.sha256(value).hexdigest() for value in (raw,raw.replace(b'\n',b'\r\n'))]
-    groups=policy()[relative]
-    current=next(group for group in groups if digests[0] in group)
+    manifest=policy()
+    groups=manifest['sources'][relative]
+    aliases=manifest['canonical_sources'][relative]
+    current=[aliases.get(value,value) for value in digests]
+    assert current in groups
     if relative=='vnext/case_scheduler.py':
         # The reviewed delayed-head admission repair changes no native facts,
         # budgets or ordering, so existing completed units remain reusable.
-        assert current==[
+        assert [
             'fd5235b43841900e8c2cd35087476687c6ae2eb0a7da032ed969749630dd3ba2',
             '12f299c4e8c5b5abc629a04387081999126f749356f93c5121a53b12ffe82fcc',
             '499f90308a3efa325414384fee78c249314093e22282a53802014c4bacc323a8',
-            'ca2d484629b5ec26bc93fda95d5f391ae0d8539fd2cd30c94f65679a917da2f7']
-        assert set(digests)<=set(current)
-    else:assert set(current)==set(digests)
+            'ca2d484629b5ec26bc93fda95d5f391ae0d8539fd2cd30c94f65679a917da2f7'] in groups
     expected=tasks._engine_revision();original=tasks.digest
     def use(value):
         monkeypatch.setattr(tasks,'digest',lambda path:value if path.relative_to(root).as_posix()==relative else original(path))
-    for value in current:
+    for value in set(digests+current):
         use(value)
         assert tasks._engine_revision()==expected
-    historical=next(group[0] for group in groups if not set(group)&set(current))
-    for value in (historical,hashlib.sha256(raw+b'\n# unknown\n').hexdigest()):
+    historical=[group[0] for group in groups if group!=current]
+    for value in [*historical,hashlib.sha256(raw+b'\n# unknown\n').hexdigest()]:
         use(value)
         assert not tasks._engine_revisions(expected=expected)
 
