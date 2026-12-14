@@ -1,7 +1,33 @@
 """Memory diagnostics must preserve computation and ownership semantics."""
 from types import SimpleNamespace
 import psutil
+import pytest
 from perfsage.memory_observation import MemoryObservation
+
+
+@pytest.fixture(autouse=True)
+def enable_diagnostics(monkeypatch):
+    monkeypatch.setenv('PERFSAGE_PERFORMANCE_DIAGNOSTICS','1')
+
+
+def test_default_observation_does_not_sample_when_disabled(monkeypatch):
+    monkeypatch.delenv('PERFSAGE_PERFORMANCE_DIAGNOSTICS',raising=False)
+    monkeypatch.setattr(psutil,'Process',lambda pid:pytest.fail('unexpected sample'))
+    MemoryObservation('execute').mark('loaded')
+
+
+def test_timed_stage_reports_thread_and_process_boundaries_without_uss(monkeypatch,caplog):
+    monkeypatch.delenv('PERFSAGE_PERFORMANCE_DIAGNOSTICS',raising=False)
+    samples=iter([1024,1280])
+    counters=iter([SimpleNamespace(read_bytes=21,write_bytes=78),SimpleNamespace(read_bytes=44,write_bytes=91)])
+    monkeypatch.setattr(psutil,'Process',lambda pid:SimpleNamespace(
+        pid=pid,memory_info=lambda:SimpleNamespace(rss=next(samples)),io_counters=lambda:next(counters)))
+    observer=MemoryObservation('stage-test','a',full=False,timing=True)
+    observer.mark('start')
+    observer.mark('projected')
+    assert 'phase=projected' in caplog.text and 'thread_cpu_s=' in caplog.text and 'wall_s=' in caplog.text
+    assert 'rss_bytes=1280 rss_delta_bytes=256' in caplog.text
+    assert 'process_read_bytes=23 process_write_bytes=13' in caplog.text
 
 
 def test_memory_snapshot_reports_process_scope_and_delta(monkeypatch, caplog):
