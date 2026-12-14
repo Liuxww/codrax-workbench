@@ -141,7 +141,8 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
         runner(['sudo','-u','perfsage','test','-w',backup_dir],env)
     # Candidate dependencies, native build and nonempty acceptance all precede
     # service stop. The active generation is never modified during preparation.
-    release,candidate_env=prepare_release(repo,stage,runner,wheelhouse,baseline_python=Path(sys.executable))
+    release,candidate_env=prepare_release(repo,stage,runner,wheelhouse,baseline_python=Path(sys.executable),
+                                          backup_enabled=backup_enabled)
     updated=release_unit(original,repo,venv,workspace,release)
     candidate_unit=stage/'perfsage.service';candidate_unit.write_text(updated,encoding='utf8')
     runner(['systemd-analyze','verify',candidate_unit],candidate_env)

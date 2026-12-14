@@ -297,6 +297,46 @@ def synthetic_summary_message(message):
     """Reply to the real saved-evidence tool protocol, without a model."""
     messages=message['messages']
     initial=json.loads(next(row['content'] for row in messages if row['role']=='user'))
+    if isinstance(initial,dict) and initial.get('scope')=='workbench_focus':
+        # Keep the default candidate order and request no extra synthetic investigations.
+        if initial.get('stage') in ('review','post_review'):
+            assert initial['operations'] or initial['candidates']['rows']
+            return dict(role='assistant',content='{"followups":[]}'),'focus-review'
+        assert initial['catalogue']['rows'] and 'request' not in initial
+        return dict(role='assistant',content='{"priorities":[]}'),'focus-plan'
+    if isinstance(initial,dict) and (initial.get('operation') or {}).get('mode')=='single':
+        ref, = [key for key,fact in initial['facts'].items() if fact['kind']=='preanalysis_root'
+               and 'measure' in fact['points']]
+        if 'plan' in initial:
+            assert initial['plan'][0]['refs']==[ref]
+            answer=dict(overview='SYNTHETIC_OPERATION_SUMMARY 界面测量负载较高。',
+                        items=[dict(index=0,title='界面测量（measure）',text='测量负载涉及 1 帧。')],show_timeline=False)
+            phase='single-write'
+        else:
+            answer=dict(items=[dict(finding='界面测量负载较高',refs=[ref])])
+            phase='single-revised' if initial['investigation'] else 'single-first'
+        return dict(role='assistant',content=json.dumps(answer)),phase
+    if isinstance(initial,dict) and 'candidates' in initial and 'focus_questions' in initial:
+        assert list(initial['candidates'])==['0']
+        answer={'0':dict(decision='P1',reason='代表帧有测量负载',role='core',
+                         business='界面测量耗时较高',mechanism='测量负载')}
+        return dict(role='assistant',content=json.dumps(answer)),'single-select'
+    if isinstance(initial,dict) and initial.get('scope')=='version' and initial['catalog'].get('single_version'):
+        if 'draft' in initial:
+            answer=dict(revised=None,decisions=[[key,1,'均观察到测量负载'] for key in initial['checklist']])
+            phase='version-audit'
+        elif 'facts' in initial:
+            refs=[key for key,fact in initial['facts'].items() if fact['kind']=='preanalysis_root']
+            assert len(refs)==2
+            answer=dict(overview='SYNTHETIC_DIRECT_SUMMARY 两项操作均观察到测量负载。',overview_refs=refs,
+                        items=[dict(priority='P1',title='界面测量负载',text='两项操作均有界面测量负载。',
+                                    claim='mechanism',reason='涉及两项操作',limit='未确认共同原因',refs=refs)])
+            phase='version-write'
+        else:
+            refs=[key for key,fact in initial['index'].items() if fact['kind']=='preanalysis_root']
+            answer=dict(groups=[dict(question='界面测量负载是否重复出现',refs=refs)])
+            phase='version-plan'
+        return dict(role='assistant',content=json.dumps(answer)),phase
     if isinstance(initial,dict) and initial.get('phase') in ('first','revised'):
         from perfsage.vnext.operation_summary_evidence import EVIDENCE_SCHEMA
 
@@ -441,7 +481,7 @@ def version_provider(raw):
                     assert type(message.get('stream',False)) is bool, 'stream must be boolean'
                     if not message.get('stream',False):
                         reply,phase=synthetic_summary_message(message)
-                        calls.append(dict(action='summary_model',protocol='agent',phase=phase,
+                        calls.append(dict(action='focus_model' if phase.startswith('focus-') else 'summary_model',protocol='agent',phase=phase,
                             operation_reads=[json.loads(call['function']['arguments'])['operation_id']
                                 for call in reply.get('tool_calls',[]) if call['function']['name']=='read_operation_summary']))
                         data=json.dumps(dict(id='probe-summary',object='chat.completion',created=0,
@@ -538,7 +578,7 @@ class ServiceProbe:
         if response.status_code!=status:raise ValueError('POST '+path+': '+str(response.status_code)+' '+response.text)
         return response.json()
 
-    def execute(self,identity):
+    def execute(self,identity,*,expected_gaps=()):
         from perfsage.workbench import worker
         with self.store.db(write=True) as db:
             db.execute("UPDATE jobs SET status='running',attempt=1 WHERE id=? AND status='queued'",(identity,))
@@ -552,7 +592,21 @@ class ServiceProbe:
             detail=diagnostic.getvalue()
             if detail:sys.stderr.write(detail)
         with self.store.db() as db:saved=dict(db.execute('SELECT * FROM jobs WHERE id=?',(identity,)).fetchone())
-        if saved['status']!='completed':
+        if saved['status']=='partial' and expected_gaps:
+            # The engine must finish. Only the named synthetic evidence gaps may remain open.
+            from perfsage.vnext import tasks
+            from perfsage.vnext.result_store import read_result
+            projection=json.loads(saved['projection'])
+            result=tasks.task_status(worker.execution_workspace(self.store,saved),saved['engine_run_id'])
+            assert not saved['error_code'] and not projection['input_error_count'] and result['status']=='completed',identity
+            analysis=read_result(Path(result['artifacts']['analysis.json']),('overview','goal_outcome'))
+            focus=analysis['overview']['main_agent']
+            assert focus['status']=='planned' and focus['final'] and focus['completion']=='open',focus
+            assert analysis['goal_outcome']==projection['goal_outcome']
+            gaps=sorted(item['goal'] for item in focus['review']['open_goals'])
+            assert gaps==sorted(expected_gaps),dict(job=identity,gaps=gaps,expected=expected_gaps)
+            print('Acceptance evidence: '+identity+' open_goals='+','.join(gaps),flush=True)
+        elif saved['status']!='completed':
             raise ValueError('job '+identity+' status='+saved['status']+' error='+str(saved['error_code'])+
                              ' worker_error='+detail[-6000:]+' projection='+str(saved['projection']))
         return saved
@@ -598,7 +652,11 @@ class ServiceProbe:
         # Observe the real boundary; never replace native computation/results.
         with patch.object(native_unit,'execute',observe(native_unit.execute)),\
              patch.object(native_unit,'execute_owned',observe(native_unit.execute_owned)):
-            saved=self.execute(ack['id'])
+            # Equal counts select no operations. The single-version fixture has
+            # two cases with protocol-only replies and no system resource samples.
+            gaps={'comparison':['no_operations'],'sys-comparison':['no_operations'],
+                  'version-pair':['no_operations'],'version-single':['bottleneck','system_resources']*2}
+            saved=self.execute(ack['id'],expected_gaps=gaps.get(name,()))
         if kind=='trace' and options.get('mode','frame_duration') in ('frame_duration','jank_event_sync'):
             assert observed, 'acceptance did not execute a native frame-window unit'
             print('Acceptance facts: '+name+' native_window_margin_ms='+str(window_ms)+' units='+str(len(set(observed))),flush=True)
@@ -615,6 +673,7 @@ class ServiceProbe:
         model_calls=len(model_entries)
         phases=[row.get('phase') for row in model_entries]
         prose_calls=any(phase not in ('followup','compose','operation-first','operation-revised') for phase in phases)
+        if 'single-write' in phases:assert b'SYNTHETIC_OPERATION_SUMMARY' in html, name
         if prose_calls:assert b'SYNTHETIC_DIRECT_SUMMARY' in html, dict(
             step='summary_model_report_publication',scenario=name,job_id=ack['id'],
             model_calls=model_calls,report=artifact['path'])
@@ -627,7 +686,8 @@ class ServiceProbe:
         result=tasks.task_status(worker.execution_workspace(self.store,job),saved['engine_run_id'])
         payload=Path(result['artifacts']['analysis.json' if kind=='trace' else 'result.json'])
         from perfsage.vnext.result_store import read_result
-        return read_result(payload),dict(job_id=ack['id'],run_id=saved['engine_run_id'],
+        return read_result(payload),dict(job_id=ack['id'],run_id=saved['engine_run_id'],job_status=saved['status'],
+            focus_phases=[row['phase'] for row in self.summary_calls[model_before:] if row['action']=='focus_model'],
             agent_modes=agent_modes,summary_model_calls=model_calls,
             agent_request_kinds=[row.get('request_kind') for row in agent_entries],
             summary_phases=phases,
@@ -736,8 +796,11 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                         assert attempt['status']=='succeeded' and attempt['phase']=='revised',attempt
                         assert row['target_count']==1 and operation_summary['phase']=='revised',operation_summary
                         assert attempt['investigation']['without_structured_evidence']==1,attempt
-                    assert evidence['summary_phases']==[
-                        'followup','operation-first','operation-first','compose','operation-revised','operation-revised'],evidence
+                    assert evidence['focus_phases']==['focus-plan','focus-review'],evidence
+                    assert evidence['summary_phases']==(['followup']+
+                        ['single-first','single-select','single-write']*2+
+                        ['single-revised','single-select','single-write']*2+
+                        ['version-plan','version-write','version-audit']),evidence
                     assert evidence['summary_tool_calls']==0,evidence
                     groups=analysis['overview']['trace_frame_analysis']['groups']
                     frames=[frame for group in groups for frame in group['agent_analysis']['frame_comparisons']]

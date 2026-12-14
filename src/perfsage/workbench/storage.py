@@ -158,32 +158,36 @@ class Store:
         row=db.execute("SELECT value FROM settings WHERE key='runtime-storage'").fetchone()
         return json.loads(row[0]) if row else {}
 
+    def check_storage_layout(self,db,value):
+        """Compare validated placement with the frozen workspace, including before an update."""
+        from ..runtime_storage import TUNING, SHARDS
+        if value is None:return
+        prior=db.execute("SELECT value FROM settings WHERE key='runtime-storage'").fetchone()
+        if not prior:return
+        previous=json.loads(prior[0])
+        # Queue tuning only affects new jobs. Existing roots and writer limits are frozen.
+        def layout(settings):
+            return {key:item for key,item in settings.items() if key not in TUNING}
+        expected=layout(value)
+        # An initial opt-in affects new tasks only. Existing runs retain their frozen paths.
+        if 'shared_traces' not in previous:expected.pop('shared_traces',None)
+        for key in SHARDS.values():
+            if key not in previous:expected.pop(key,None)
+        if 'shared_traces_roots' in value and 'shared_traces_roots' not in previous and 'shared_traces' not in value and 'shared_traces' in previous:
+            expected['shared_traces']=previous['shared_traces']
+        if layout(previous)!=expected:
+            raise ValueError('storage layout changed; migrate the workspace explicitly')
+        return previous
+
     def configure_storage(self,value):
-        from ..runtime_storage import validate_storage, TUNING, SHARDS
+        from ..runtime_storage import validate_storage
         if value is None:return
         value=validate_storage(value or {})
         with self.db(write=True) as db:
-            prior=db.execute("SELECT value FROM settings WHERE key='runtime-storage'").fetchone()
-            # Layout changes require an explicit migration; do not strand live
-            # downloads or silently relocate existing receipts on restart.
-            # Queue tuning applies only to subsequently frozen jobs. Paths and
-            # process-shared writer permits still require explicit migration.
-            def layout(settings):
-                return {key:item for key,item in settings.items() if key not in TUNING}
-            previous=json.loads(prior[0]) if prior else {}
-            expected=layout(value)
-            # An initial opt-in affects new tasks only. Existing runs retain
-            # their frozen paths and do not need their working data moved.
-            if 'shared_traces' not in previous:expected.pop('shared_traces',None)
-            for key in SHARDS.values():
-                if key not in previous:expected.pop(key,None)
-            if 'shared_traces_roots' in value and 'shared_traces_roots' not in previous and 'shared_traces' not in value and 'shared_traces' in previous:
-                expected['shared_traces']=previous['shared_traces']
-            if prior and layout(previous)!=expected:
-                raise ValueError('storage layout changed; migrate the workspace explicitly')
-            if prior and previous!=value:
+            previous=self.check_storage_layout(db,value)
+            if previous is not None and previous!=value:
                 db.execute("UPDATE settings SET value=? WHERE key='runtime-storage'",(encode(value),))
-            if not prior and value:
+            if previous is None and value:
                 db.execute("INSERT INTO settings(key,value) VALUES('runtime-storage',?)",(encode(value),))
 
     def initialize(self,*,recover=True):

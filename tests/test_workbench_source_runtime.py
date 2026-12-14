@@ -36,19 +36,18 @@ def test_failed_dependencies_do_not_write_success_marker(tmp_path):
     assert not (venv/'perfsage-source-dependencies.sha256').exists()
 
 
-def test_agent_dependencies_are_optional_and_follow_private_configuration(tmp_path):
+def test_mcp_dependencies_are_optional_and_follow_private_configuration(tmp_path):
     project=source_project(tmp_path/'source')
-    metadata=project/'pyproject.toml'
-    text=metadata.read_text(encoding='utf-8')
-    if '\nagent =' not in text:
-        text=text.replace('[project.optional-dependencies]', '[project.optional-dependencies]\nagent = ["langchain==1.4.7"]')
-        metadata.write_text(text,encoding='utf-8')
-    assert not any(item.startswith('langchain') for item in requirements(project))
+    default=requirements(project)
+    assert any(item.startswith('langchain==') for item in default)
+    assert not any(item.startswith(('langchain-mcp-adapters==','mcp==')) for item in default)
     config=project/'runtime/config/deployment.json';config.parent.mkdir(parents=True,exist_ok=True)
     config.write_text(json.dumps({'agent_chat':{'enabled':True}}))
-    assert 'langchain==1.4.7' in requirements(project)
+    enabled=requirements(project)
+    assert 'langchain==1.4.7' in enabled
+    assert {'langchain-mcp-adapters==0.3.2','mcp==1.30.0'} <= set(enabled)
     config.write_text(json.dumps({'agent_chat':{'enabled':False}}))
-    assert not any(item.startswith('langchain') for item in requirements(project))
+    assert requirements(project)==default
 
 
 def test_service_conversion_preserves_flags_and_is_idempotent(tmp_path):

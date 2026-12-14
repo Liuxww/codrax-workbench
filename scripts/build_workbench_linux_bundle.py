@@ -44,6 +44,8 @@ def build(wheel,output):
     # Ship a complete source tree for direct execution; never include runtime,
     # private config, real traces or compiled/temporary files.
     files['pyproject.toml']=(ROOT/'pyproject.toml').read_bytes()
+    for guide in (ROOT/'src/perfsage/vnext/guides').glob('*.md'):
+        files[guide.relative_to(ROOT).as_posix()]=guide.read_bytes()
     for directory_name in ('src','templates','static','native'):
         for path in (ROOT/directory_name).rglob('*'):
             vendored=directory_name=='native' and 'boost' in path.relative_to(ROOT).parts

@@ -25,6 +25,8 @@ def main(argv=None):
     check=commands.add_parser('check-deployment',help='只读检查部署配置与已登记共享输入')
     check.add_argument('--deployment',required=True)
     check.add_argument('--port',type=int,default=8765)
+    check.add_argument('--warn-stale-registrations',action='store_true',help='共享目录历史登记失效时仅告警，配置或数据库检查失败仍退出')
+    check.add_argument('--check-full-backup',action='store_true',help='检查现有工作区能否使用单目录完整备份')
     reset=commands.add_parser('reset-account', aliases=['reset-admin']);reset.add_argument('username')
     serve=commands.add_parser('serve');serve.add_argument('--port',type=int,default=8765);serve.add_argument('--deployment',help='显式部署配置文件')
     serve.add_argument('--listen-ip',default='127.0.0.1',help='默认回环；指定公司IPv4须提供匹配的部署配置')
@@ -55,9 +57,17 @@ def main(argv=None):
         settings=load_deployment(args.deployment,args.port)
         if not store.path.is_file():parser.error('须指定已有服务工作目录。')
         with store.db() as db:
+            store.check_storage_layout(db,settings.get('storage'))
+            if args.check_full_backup:
+                from .operations import require_full_backup_support
+                require_full_backup_support(store.runtime_storage(db=db))
             impact=deployment_impact(db,settings.get('shared_directories'))
-        print(json.dumps(impact,ensure_ascii=False))
-        if impact['datasets']:raise SystemExit('共享目录授权与已准备数据不一致，请核对目录或处理失效登记。')
+        print(json.dumps(impact,ensure_ascii=False),flush=True)
+        if impact['datasets']:
+            if not args.warn_stale_registrations:
+                raise SystemExit('共享目录授权与已准备数据不一致，请核对目录或处理失效登记。')
+            print(f"告警：共享目录授权变更影响 {len(impact['datasets'])} 份已准备数据、{len(impact['jobs'])} 个关联任务。"
+                  "继续部署，仍拦截依赖失效输入的分析、重跑和恢复。请核对原授权或重新接入数据。",file=sys.stderr)
         return
     if args.command=='locate-task':
         if not store.path.is_file():parser.error('须指定已有服务工作目录。')

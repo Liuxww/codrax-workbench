@@ -28,7 +28,7 @@ def test_update_overrides_stale_model_environment_for_service_and_children(tmp_p
     environment={}
     for line in unit.read_text().splitlines():
         if line.startswith('EnvironmentFile='):
-            path=Path(shlex.split(line.split('=',1)[1].lstrip('-'))[0])
+            path=Path(line.split('=',1)[1].lstrip('-'))
             for assignment in path.read_text().splitlines():
                 name,value=assignment.split('=',1)
                 environment[name]=shlex.split(value)[0]
@@ -60,7 +60,7 @@ def test_pinned_environment_supports_project_path_with_spaces(tmp_path):
     values={name:shlex.split(value)[0] for name,value in
         (line.split('=',1) for line in (candidate/'native-runtime.env').read_text().splitlines())}
     assert values==release.native_environment(candidate)
-    assert 'EnvironmentFile="'+(candidate/'native-runtime.env').as_posix()+'"' in unit.read_text()
+    assert 'EnvironmentFile='+(candidate/'native-runtime.env').as_posix()+'\n' in unit.read_text()
 
 
 @pytest.mark.parametrize('compile_failure',[False,True])

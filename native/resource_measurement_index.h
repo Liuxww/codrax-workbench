@@ -2,6 +2,7 @@
 #include "fact_store.h"
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 

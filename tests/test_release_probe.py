@@ -342,6 +342,9 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     assert window_scenarios
     assert all(row['evidence']['frame_fact_window_ms']==200 for row in window_scenarios)
     scenarios={row['name']:row for row in report['scenarios']}
+    for name in ('trace_comparison','sys_trace_comparison','version_comparison','version_target'):
+        assert scenarios[name]['evidence']['focus_phases']==['focus-plan','focus-review']
+        assert scenarios[name]['evidence']['job_status']=='partial'
     for name,modes in (('agent_low',[]),('agent_medium',[]),('agent_high',['frame_standard']),
                        ('startup_window',['startup']),('startup_discovery',['startup']),
                        ('fence_window',[]),('version_target',['frame_standard']*2),('version_comparison',[])):

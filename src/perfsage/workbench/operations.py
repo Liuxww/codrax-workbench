@@ -31,16 +31,20 @@ def _sqlite_snapshot(source, destination, progress=None):
                    progress(dict(phase='snapshot',file=source.name,pages=total-remaining,total_pages=total))) if progress else None)
 
 
+def require_full_backup_support(storage):
+    from ..runtime_storage import ROOTS,SHARDS
+    if any(storage.get(key) for key in (*ROOTS,*SHARDS.values())):
+        raise WorkbenchError('external_storage_backup_required',409,
+            message='多盘存储须对控制目录和外置数据根做配套备份；单目录完整备份不能遗漏外置产物。')
+
+
 def backup(store, destination, full=False, *, compression='deflated', progress=None,omit_completed_work=False,omit_raw_traces=False):
     """Snapshot metadata, optionally managed project files, while dispatch is stopped."""
     from .processes import DispatcherLock
     from .input_capacity import key
     if compression not in ('deflated','stored'):raise ValueError('Unsupported backup compression')
     if (omit_completed_work or omit_raw_traces) and not full:raise ValueError('Work/input omission requires a managed-files backup')
-    from ..runtime_storage import ROOTS,SHARDS
-    if full and any(store.runtime_storage().get(key) for key in (*ROOTS,*SHARDS.values())):
-        raise WorkbenchError('external_storage_backup_required',409,
-            message='多盘存储须对控制目录和外置数据根做配套备份；单目录完整备份不能遗漏外置产物。')
+    if full:require_full_backup_support(store.runtime_storage())
     def notify(**event):
         if progress:progress(event)
     notify(phase='starting')

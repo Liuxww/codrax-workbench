@@ -38,6 +38,8 @@ def test_systemd_bundle_has_single_deployment_model(tmp_path):
                         assert 'deploy/workbench-linux/'+module_name.split('.')[0]+'.py' in names,(name,module_name)
         import release_runtime
         assert set(release_runtime.FILES)<=names
+        for guide in (root/'src/perfsage/vnext/guides').glob('*.md'):
+            assert archive.read(guide.relative_to(root).as_posix())==guide.read_bytes()
         vendor=[path for path in (root/'native/boost').rglob('*') if path.is_file()]
         assert vendor
         for path in vendor:

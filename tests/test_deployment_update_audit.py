@@ -192,6 +192,32 @@ def test_release_includes_all_shipped_research_and_product_documents(tmp_path):
     assert all((candidate/name).is_file() for name in required)
 
 
+@pytest.mark.parametrize('problem',['backup','layout','invalid'])
+def test_workspace_preflight_fails_before_stop(tmp_path,problem):
+    from perfsage.workbench.cli import main
+    from perfsage.workbench.contracts import WorkbenchError
+    from perfsage.workbench.storage import Store
+    from test_workbench_deployment import config
+    project,venv,workspace,unit=installation(tmp_path)
+    store=Store(workspace).initialize()
+    store.configure_storage({'results':str(tmp_path/'results')})
+    if problem=='invalid':
+        config(unit.parent,shared_directories=[dict(id='lab',label='lab',path='relative')])
+    else:
+        config(unit.parent,storage={'results':str(tmp_path/('new' if problem=='layout' else 'results'))})
+    calls=[];run=commands(calls)
+    def runner(args,env):
+        if 'check-deployment' in args:
+            main(list(map(str,args[args.index('--workspace'):])))
+        run(args,env)
+    reason={'layout':'storage layout changed','backup':'多盘存储','invalid':'invalid_shared_directories'}[problem]
+    with pytest.raises((ValueError,WorkbenchError),match=reason):
+        update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',
+                       runner,ready=lambda _:None,backup_enabled=problem=='backup')
+    assert ['systemctl','stop','perfsage'] not in calls
+    assert store.runtime_storage()['results']==str(tmp_path/'results')
+
+
 def test_configuration_validation_failure_precedes_service_stop(tmp_path):
     import subprocess
     project,venv,workspace,unit=installation(tmp_path);calls=[];run=commands(calls)
@@ -271,13 +297,16 @@ def test_unwritable_backup_destination_is_rejected_before_build_or_stop(tmp_path
     assert not calls
 
 
-def test_old_unquoted_model_environment_path_is_repaired(tmp_path):
+@pytest.mark.parametrize('quote',['','"'])
+def test_single_path_directives_use_literal_paths_on_systemd_249(tmp_path,quote):
     project,venv,workspace,unit=installation(tmp_path/'path with spaces');calls=[]
     model=(project/'runtime/config/model.env').as_posix()
-    unit.write_text(unit.read_text()+'EnvironmentFile=-'+model+'\n')
+    unit.write_text(unit.read_text()+f'EnvironmentFile=-{quote}{model}{quote}\n'
+                    f'WorkingDirectory={quote}{workspace.as_posix()}{quote}\n')
     update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands(calls),
         check=lambda _:[],ready=lambda _:None,backup_enabled=False)
-    assert 'EnvironmentFile=-"'+model+'"' in unit.read_text()
+    assert 'EnvironmentFile=-'+model+'\n' in unit.read_text()
+    assert 'WorkingDirectory='+workspace.as_posix()+'\n' in unit.read_text()
 
 
 def test_final_native_environment_follows_repeated_service_sections(tmp_path):

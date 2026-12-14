@@ -132,10 +132,11 @@ def test_probe_uses_existing_boundary_and_preserves_config_and_credentials(tmp_p
 def test_transient_service_copies_environment_files_and_bounds_child_cleanup():
     properties = {'User': 'perfsage', 'Group': 'perfsage', 'Environment': 'PATH=/service/tools:/usr/bin HOME=/service/data',
                   'WorkingDirectory': '/service/data', 'UMask': '0077'}
-    unit = 'EnvironmentFile=-/old\nEnvironmentFile=\nEnvironmentFile=-"/private config/model.env"\n'
+    unit = 'EnvironmentFile=-/old\nEnvironmentFile=\nEnvironmentFile=-"/private config/model.env"\nEnvironmentFile=/path with spaces/native-runtime.env\n'
     args = installer.transient_command(properties, unit, '/release/venv/bin/python', '/config.json', 'initialize', 1200, 600)
     assert '--property=Environment=PATH=/service/tools:/usr/bin HOME=/service/data' in args
     assert '--property=EnvironmentFile=-/private config/model.env' in args
+    assert '--property=EnvironmentFile=/path with spaces/native-runtime.env' in args
     assert '--property=EnvironmentFile=-/old' not in args
     assert '--property=User=perfsage' in args
     assert '--property=KillMode=control-group' in args

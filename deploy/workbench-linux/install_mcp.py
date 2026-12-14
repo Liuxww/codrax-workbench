@@ -149,7 +149,8 @@ def environment_files(unit):
             if not value.strip():
                 files.clear()
             else:
-                files.extend(shlex.split(value))
+                # One literal path per directive. Older templates quoted the path.
+                files.append(value.replace('"',''))
     return files
 
 

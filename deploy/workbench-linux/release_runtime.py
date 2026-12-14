@@ -209,11 +209,16 @@ def release_unit(text,project,legacy_venv,workspace,release):
     converted=source_unit(text,old,venv,workspace)
     release=Path(release).resolve();newvenv=release/'venv'
     lines=[]
+    model=(Path(project).resolve()/'runtime/config/model.env').as_posix()
+    previous_env=(old/'native-runtime.env').as_posix()
+    data=Path(workspace).resolve().as_posix()
     for line in converted.splitlines(keepends=True):
-        model=(Path(project).resolve()/'runtime/config/model.env').as_posix()
-        if line.rstrip('\r\n')=='EnvironmentFile=-'+model:
-            line='EnvironmentFile=-"'+model+'"\n'
-        if line.strip()=='EnvironmentFile="'+(old/'native-runtime.env').as_posix()+'"':
+        # systemd 249 takes these single-path directives literally, including quotes.
+        if line.strip()==f'WorkingDirectory="{data}"':
+            line=f'WorkingDirectory={data}\n'
+        if line.strip()==f'EnvironmentFile=-"{model}"':
+            line=f'EnvironmentFile=-{model}\n'
+        if line.strip() in (f'EnvironmentFile="{previous_env}"',f'EnvironmentFile={previous_env}'):
             continue
         if line.startswith(('ExecStart=','Environment="PYTHONPATH=')):
             line=line.replace(venv.as_posix(),newvenv.as_posix()).replace(old.as_posix()+'/src',release.as_posix()+'/src')
@@ -229,7 +234,7 @@ def release_unit(text,project,legacy_venv,workspace,release):
     section=sections[-1]
     following=re.search(r'^\[',text[section.end():],re.M)
     end=section.end()+following.start() if following else len(text)
-    return text[:end].rstrip()+'\nEnvironmentFile="'+(release/'native-runtime.env').as_posix()+'"\n\n'+text[end:]
+    return text[:end].rstrip()+'\nEnvironmentFile='+(release/'native-runtime.env').as_posix()+'\n\n'+text[end:]
 
 
 def verify_probe_coverage(accepted):
@@ -242,7 +247,7 @@ def verify_probe_coverage(accepted):
         raise ValueError('candidate acceptance scenario coverage incomplete or failed')
 
 
-def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None):
+def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None,backup_enabled=False):
     project=Path(project).resolve();release=project/'runtime/releases'/stage.name
     if (project/'runtime').is_symlink() or release.parent.is_symlink():
         raise ValueError('runtime/releases must remain inside this installation, without directory links')
@@ -275,7 +280,8 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None)
         'TMPDIR='+str(scratch),'TMP='+str(scratch),'TEMP='+str(scratch)]
     if (project/'runtime/data/service.sqlite').is_file():
         runner([*service,python,'-m','perfsage.workbench.cli','--workspace',project/'runtime/data',
-                'check-deployment','--deployment',project/'runtime/config/deployment.json'],env)
+                'check-deployment','--warn-stale-registrations',*(['--check-full-backup'] if backup_enabled else []),
+                '--deployment',project/'runtime/config/deployment.json'],env)
     else:
         runner([*service,python,'-c',
             'import sys; from perfsage.workbench.deployment import load_deployment; load_deployment(sys.argv[1],8765)',

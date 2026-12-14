@@ -154,6 +154,38 @@ def test_candidate_checks_old_receipts_read_only(ready,tmp_path,capsys):
         assert json.loads(db.execute('SELECT summary FROM dataset_manifest_summaries').fetchone()[0])['root_revisions']=={'mounted-lab':1}
 
 
+@pytest.mark.parametrize('change',['disabled','moved'])
+def test_update_warns_and_continues_for_stale_registrations(shared,tmp_path,capsys,change):
+    import sqlite3
+    from contextlib import closing
+    import update
+    from test_release_runtime import installation,commands
+
+    app,_,_,_,_,mount=shared
+    saved=admit(shared)
+    assert run_prepare(app,saved['job']['id'])['status']=='completed'
+    project,venv,workspace,unit=installation(tmp_path)
+    with app.state.store.db() as source,closing(sqlite3.connect(workspace/'service.sqlite')) as target:
+        source.backup(target)
+    rows=[] if change=='disabled' else [dict(id='lab',label='Lab',path=str(tmp_path/'other'))]
+    config(unit.parent,shared_directories=rows)
+    calls=[];run=commands(calls)
+    def runner(args,env):
+        if 'check-deployment' in args:
+            main(list(map(str,args[args.index('--workspace'):])))
+        run(args,env)
+    capsys.readouterr()
+    update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',
+                   runner,ready=lambda _:None,backup_enabled=False)
+    output=capsys.readouterr()
+    impact=json.loads(next(line for line in output.out.splitlines() if line.startswith('{"datasets"')))
+    reason='import_root_disabled' if change=='disabled' else 'import_root_changed'
+    assert impact['datasets']=={saved['id']:{'mounted-lab':reason}}
+    assert saved['job']['id'] in impact['jobs']
+    assert '告警' in output.err and str(mount) not in output.err
+    assert ['systemctl','start','perfsage'] in calls
+
+
 def test_start_installs_policy_under_lock_before_recovery(ready,tmp_path,monkeypatch):
     from perfsage.workbench.scheduler import Scheduler
     store,*_=ready
