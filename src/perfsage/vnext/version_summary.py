@@ -35,6 +35,7 @@ def _version_guides():
 
 def _saved_findings(row):
     from collections import defaultdict
+    from .operation_radar_work import crossing_differences
     from .operation_behavior_report import frame_scope_label
     from .operation_ledger import (_difference_category, _frame_cpu_highlights, _MEASUREMENT_TOPICS,
                                    _paired_ipc_highlights, _saved_sleep_highlights,
@@ -86,7 +87,30 @@ def _saved_findings(row):
         findings.append(dict(title=item.label,mechanism=item.source+(':'+item.metric if item.metric else ''),
             direction='target',target_frames=item.target_count,baseline_frames=None,
             verified_delta=None,duration_ns=round(item.delta_ns),frame_refs=sorted(item.frames)[:3],
-            evidence_scope=scope,evidence_detail=item.evidence_note,metric='cpu_running'))
+            evidence_scope=scope,evidence_detail=item.evidence_note,metric='cpu_running',
+            **(dict(example=item.cpu_example) if item.cpu_example else {})))
+    if ledger.get('radar_before_frame') and ledger.get('transitions'):
+        measured = [r for r in ledger['radar_before_frame']
+                    if r['side']=='target' and r['focal']['status']=='measured']
+        by_basis = defaultdict(list)
+        for record in crossing_differences(ledger,measured):
+            by_basis[record[1]['focal']['basis']].append(record)
+        for basis, pairs in by_basis.items():
+            slower = [p for p in pairs if p[0]>0]
+            if not slower:
+                continue
+            delta, example, base = max(slower,key=lambda p:p[0])
+            findings.append(dict(title='进入绘帧回调更晚',mechanism='before_callback:'+basis,
+                metric='callback_elapsed',direction='target',target_frames=len(slower),baseline_frames=None,
+                verified_delta=None,duration_ns=sum(p[0] for p in slower),measured_frames=len(pairs),
+                faster_frames=sum(p[0]<0 for p in pairs),saved_ns=-sum(p[0] for p in pairs if p[0]<0),
+                frame_refs=[r['observation_id'] for _,r,_ in slower],milestone_scope='target_only_jank',
+                evidence_scope='基线正常、目标丢帧',example=dict(target_vsync=example['frame_id'],
+                    baseline_vsync=base['frame_id'],difference=f'{delta/1e6:+.3f} ms'),
+                evidence_detail=f'目标帧 {example["frame_id"]} 对基线帧 {base["frame_id"]}，'
+                    f'进入 {example["focal"]["callback"]} 前多 {delta/1e6:.3f} ms。'
+                    + (f'目标窗口主线程运行 {example["focal"]["scheduler"]["running_ns"]/1e6:.3f} ms，'
+                       '这是单侧执行量，不能当作等待时长或配对差。' if example["focal"].get("scheduler") else '')))
     for group in ledger.get('frame_milestones', ()):
         scope=group.get('scope','target_only_jank')
         by_points=defaultdict(list)
@@ -103,6 +127,7 @@ def _saved_findings(row):
                         else frame_scope_label(group['id']))
             phase=(f'布局完成（{start}）到开始绘制（{end}）' if group['id']=='layout_to_draw' and start and end
                    else phase_name)
+            peak=max(slower,key=lambda r:r['duration']['delta_ns'])
             findings.append(dict(title=f'{phase}耗时增加',phase=phase,
                 phase_name=phase_name,mechanism=f'frame-milestone:{group["id"]}:{start}:{end}:{scope}',
                 direction='target',target_frames=len(slower),
@@ -112,7 +137,9 @@ def _saved_findings(row):
                 frame_refs=[item['target_frame'] for item in slower[:3]],
                 supporting_frames=[item['target_frame'] for item in slower],
                 cpu_increase_floor_ns=sum(bounds[0] for bounds in cpu) if all(cpu) else None,
-                phase_points=(start,end),milestone_scope=scope,
+                phase_points=[start,end],milestone_scope=scope,
+                example=dict(target_vsync=peak.get('target_vsync'),baseline_vsync=peak.get('baseline_vsync'),
+                             difference=f'{peak["duration"]["delta_ns"]/1e6:+.3f} ms'),
                 evidence_scope=MILESTONE_SCOPE_LABELS[scope],
                 evidence_detail=_milestone_version_detail(slower),metric='phase_elapsed'))
     return findings
@@ -811,6 +838,19 @@ def _large_saved_rollup(context,directory,packet,settings,cancelled):
         generation_mode='bounded_saved_codrax_rollup')
 
 
+def reviewed_version(summary,composition):
+    """Publish a verified graph decision and the receipts reviewed by the main agent."""
+    warning=composition.get('validation_warning')
+    receipt=(dict(status='published_with_warning',validation_warning=warning)
+             if warning else dict(status='langchain_verified'))
+    summary=dict(summary,html=composition['html'],
+                 generation_mode='langchain_operations_with_warning' if warning else 'langchain_verified_operations',
+                 editor_receipt=receipt,finding_ir=composition['finding_ir'])
+    if composition.get('version_agent'):
+        summary.update(version_agent=composition['version_agent'],transport='langgraph-version-review/1')
+    return summary
+
+
 def saved_operation_rollup(result,error):
     """Publish saved operation conclusions when cross-operation synthesis fails.
 
@@ -847,18 +887,95 @@ def saved_operation_rollup(result,error):
         operation_coverage=coverage,available_operations=available,unavailable_operations=len(coverage)-available,
         error_type=type(error).__name__,html='<section><h3>版本总结（部分结果）</h3><p>'+notice+'</p><ul>'+''.join(sections)+'</ul></section>')
 
+def _group_side_text(label, side):
+    parts=[f'{label} {side["frames"]} 帧',f'{side["sources"]} 份 Trace',
+           f'{side["operations"]} 项操作']
+    if side['executions'] is not None:
+        parts.append(f'{side["executions"]} 次执行')
+    else:
+        parts.append('执行次数未知')
+    if side['measured_frames']:
+        parts.append(f'影响时长中位数 {side["median_impact_ns"]/1e6:.2f} ms，'
+                     f'P95 {side["p95_impact_ns"]/1e6:.2f} ms，峰值 {side["peak_impact_ns"]/1e6:.2f} ms'
+                     f'（有量测 {side["measured_frames"]}/{side["frames"]} 帧）')
+    elif side['frames']:
+        parts.append('影响时长缺测')
+    return '，'.join(parts)
+
+
+def publish_problem_groups(summary, directory, rows, index, *, single=False):
+    """Publish the native inventory independently of the writer's choice of findings."""
+    from collections import defaultdict
+    from html import escape
+    from .finding_evidence import operation_key, resolve_source
+    groups=directory['groups']
+    order=sorted(groups,key=lambda k:(-groups[k]['operations'],-sum(groups[k]['observations']),k))
+    summary['problem_groups']=dict(directory_id=directory['id'],group_ids=order,
+                                   assigned=directory['assigned'],unassigned=directory['unassigned'])
+    if statistics_id:=directory.get('statistics_id'):
+        summary['problem_groups']['statistics_id']=statistics_id
+    if (ir:=summary.get('finding_ir')) and ir.get('problem_directory_id') != directory['id']:
+        from .frame_problem_index import observation_group_bindings
+        operations={operation_key(r):r for r in rows}
+        cited=((ref,row,resolve_source(row,source)) for ref,source in ir['bindings'].items()
+               if (row:=operations.get(source['operation_id'])) is not None)
+        ir['observation_groups']=observation_group_bindings(directory,index,cited)
+        ir['problem_directory_id']=directory['id']
+    if not order and not directory['unassigned']:
+        return
+    links=defaultdict(list)
+    shown=set(order[:10])
+    for i,row in enumerate(rows):
+        op=directory['operations'].get(operation_key(row),{})
+        for key in shown.intersection(op.get('memberships',{})):
+            if len(links[key])<3:
+                links[key].append(_operation_link(row,i))
+    items=[]
+    for key in order[:10]:
+        group=groups[key]
+        target,baseline=group['observations']
+        level='调用路径' if group['revision']=='frame-call-path/1' else '机制'
+        name=group.get('label') or group['mechanism']
+        counts=f'本版 {target} 条' if single else f'目标 {target} 条，基线 {baseline} 条'
+        statistics=directory.get('statistics',{}).get(key)
+        detail=''
+        if statistics:
+            detail='<br>'+_group_side_text('本版' if single else '目标',statistics['target'])
+            if not single:
+                detail+='<br>'+_group_side_text('基线',statistics['baseline'])
+        examples='、'.join(links[key])
+        items.append(f'<li data-problem-group="{escape(key)}">{level} · {escape(name)}'
+                     f'（{escape(group["environment"])}）{counts}，涉及 {group["operations"]} 项操作'
+                     +('，如 '+examples if examples else '')+'。'+detail+'</li>')
+    limit='，列出覆盖靠前的 10 组' if len(order)>10 else ''
+    note=''
+    if statistics_id:
+        note='每组按逻辑帧去重，同帧多次命中取最大有效影响时长。只统计已观测范围，'
+        note+=('不代表整体发生率。' if single else '两侧分别统计，不能据此推断配对变化或优化收益。')
+    summary['html']=summary.get('html','')+('<details class="version-problem-groups"><summary>帧问题分组 · '
+        f'{len(order)} 组{limit}</summary><p>已归组 {directory["assigned"]} 条观察，'
+        f'未归组 {directory["unassigned"]} 条。机制和调用路径可重叠，组内观察数不能相加。'
+        f'同组只表示匹配同一规则，仍需核实共同根因。{note}</p>'
+        +('<ol>'+''.join(items)+'</ol>' if items else '')+'</details>')
+
+
 def add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None,investigations=None,
                       allow_trace_supplement=True):
     """Keep completed operation summaries when version preparation/publication fails."""
     if not _version_scope(context.manifest):return result
     try:
-        return _add_investigation(context,result,facts,settings,cancelled=cancelled,scans=scans,investigations=investigations,
-                                  allow_trace_supplement=allow_trace_supplement)
+        updated=_add_investigation(context,result,facts,settings,cancelled=cancelled,scans=scans,investigations=investigations,
+                                   allow_trace_supplement=allow_trace_supplement)
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:
         check_cancelled(cancelled)
         LOG.exception('stage=version_investigation status=failed phase=prepare_or_publish')
-        return dict(result,overview=dict(result['overview'],agent_version_summary=saved_operation_rollup(result,error)))
+        updated=dict(result,overview=dict(result['overview'],agent_version_summary=saved_operation_rollup(result,error)))
+    overview=updated['overview']
+    if (directory:=overview.get('version_problem_groups')) and updated is not result:
+        publish_problem_groups(overview['agent_version_summary'],directory,
+                               (overview.get('operation_comparison') or {}).get('rows',()),updated['frame_problem_index'])
+    return updated
 
 
 def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None,investigations=None,
@@ -897,7 +1014,8 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         analysis=row.get('agent_analysis') or {}
         findings=_saved_findings(row) if unified else []
         behavior=behavior_by_operation.get(identity,[])
-        if not analysis and not findings and not behavior:
+        revision = (row.get('operation_evidence') or {}).get('operation_summary') or {}
+        if not analysis and not findings and not behavior and not revision.get('finding_ir',{}).get('items'):
             continue
         frames=analysis.get('frame_comparisons') or ()
         roots=rank_investigations(frames,compare=False) if unified else []
@@ -916,7 +1034,9 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
             codrax_investigations=analysis.get('codrax_investigations') or []))
     summary_only=(context.manifest.get('config',{}).get('summary_architecture')=='langchain-framewise-codrax/1' or
         any((row.get('agent_analysis') or {}).get('summary_architecture')=='langchain-framewise-codrax/1' for row in operation_rows))
-    if summary_only and not summaries:
+    focus_inputs=[(ev['focus_questions'],ev['focus_facts']) for row in operation_rows
+                  if (ev:=row.get('operation_evidence') or {}).get('focus_facts')]
+    if summary_only and not summaries and not focus_inputs:
         from html import escape
         counts=overview.get('version_comparison') or {}
         labels=[('目标丢帧','target_frame_count')]
@@ -931,6 +1051,10 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         return dict(result,overview=dict(overview,agent_version_summary=summary))
     comparison={key:value for key,value in (overview.get('operation_comparison') or {}).items() if key!='rows'}
     global_overview=dict(version_comparison=overview.get('version_comparison'),operation_comparison=comparison)
+    if directory_groups:=overview.get('version_problem_groups'):
+        global_overview['problem_directory_id']=directory_groups['id']
+        if statistics_id:=directory_groups.get('statistics_id'):
+            global_overview['problem_statistics_id']=statistics_id
     if account is not None:
         global_overview['execution_account']={key:value for key,value in account.items()
                                             if key not in ('details','operation_behavior')}
@@ -941,12 +1065,16 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         counts['report_totals_match']=(counts['totals']['target_frames']==expected.get('target_frame_count') and
             counts['totals']['baseline_frames']==expected.get('baseline_frame_count'))
         global_overview['execution_coverage_comparison']=counts
+    revisions=[(row.get('operation_evidence') or {}).get('operation_summary') or {} for row in operation_rows]
     identity=stable_id('version-investigation',dict(schema=summary_agent.SCHEMA,input_sha256=checksum,
         operations=summaries,overview=global_overview,has_baseline=has_baseline,
         model=model_identity(settings) if settings else None,policy=summary_agent.policy_identity(version=True),
         **(dict(saved_projection=(TWO_STEP_POLICY,summary_editor.POLICY)) if unified else {}),
-        **(dict(operation_summary_policy=operation_summary_policy,version_evidence_validation='warn/1')
+        **(dict(operation_summary_policy=operation_summary_policy,version_evidence_validation='paged-finding-review/6',
+                operation_revisions=[stable_id('revision',revision) for revision in revisions])
            if operation_summary_policy else {}),
+        **(dict(operation_story_review=1) if any(r.get('operation_story') for r in revisions) else {}),
+        **(dict(focus=focus_inputs) if focus_inputs else {}),
         **(dict(rollup_guide_sha256=digest(Path(__file__).with_name('guides')/'version-operation-summary.md')) if summary_only else {}),
         **(dict(version_guides=_version_guides()) if two_step else {}),
         investigation=investigations.identity() if investigations is not None else None))
@@ -972,25 +1100,38 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
     try:
         if unified:
             atomic_json(directory/'request.json',packet,ensure_ascii=False)
-            summary=_deterministic_version_summary(account or {},operation_rows,summaries)
             html=''
+            summary=dict(status='succeeded',schema=SCHEMA,operation_rollup_policy=TWO_STEP_POLICY,
+                         operation_count=len(operation_rows),investigated_operation_count=len(summaries),
+                         input_coverage='saved_operation_findings',transport='saved-operation-findings/1')
             if operation_summary_policy:
-                from .operation_summary import compose_version_findings
-                html,warning=compose_version_findings(operation_rows,settings,lambda:check_cancelled(cancelled))
+                from .operation_summary import synthesize_version
+                composition=synthesize_version(operation_rows,settings,lambda:check_cancelled(cancelled),
+                                                account=account,summaries=summaries,problem_groups=directory_groups,
+                                                problem_index=result.get('frame_problem_index'))
+                html=composition['html']
+                error=composition.get('error')
+                if 'delivery' in composition:
+                    summary['version_input_coverage']=composition['delivery']
+            if not html:
+                summary.update(_deterministic_version_summary(account or {},operation_rows,summaries))
             if html:
-                receipt=(dict(status='published_with_warning',validation_warning=warning)
-                         if warning else dict(status='langchain_verified'))
-                summary=dict(summary,html=html,generation_mode='langchain_operations_with_warning' if warning else 'langchain_verified_operations',
-                    editor_receipt=receipt,
-                    investigated_operation_count=sum(bool(
-                        ((row.get('operation_evidence') or {}).get('operation_summary') or {})
-                        .get('last_attempt',{}).get('investigation',{}).get('with_structured_evidence'))
-                        for row in operation_rows))
+                summary=reviewed_version(summary,composition)
             elif operation_summary_policy and summary_only:
-                saved_html=published_operation_findings_html(operation_rows,overview.get('version_comparison') or {})
+                citations=[]
+                saved_html=published_operation_findings_html(operation_rows,{},citations=citations)
                 if saved_html:
-                    summary.update(html=saved_html,generation_mode='deterministic_published_operation_findings')
-                summary['editor_receipt']=dict(status='deterministic')
+                    summary.update(html=saved_html,generation_mode='deterministic_published_operation_findings',
+                                   operation_citations=citations)
+                elif not any(item['operation_findings'] for item in summaries):
+                    if points := _saved_slow_points(operation_rows, citations):
+                        summary.update(html=points,operation_citations=citations)
+                summary['html']=('<details class="version-scope"><summary>查看已保存的操作证据（未作版本归纳）</summary>'+
+                                 summary['html']+'</details>')
+                summary['editor_receipt']=dict(status='deterministic_fallback' if error else 'deterministic')
+                summary['synthesis_reason']=composition['reason']
+                if error:
+                    summary['synthesis_status']='partial'
             else:
                 summary['html'],summary['editor_receipt']=summary_editor.edit(
                     settings,summary['html'],lambda:check_cancelled(cancelled))
@@ -1002,9 +1143,12 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
                              (item.get('codrax_ranked_roots') or []))]
                 summary=refresh_investigation_html(summary,'html',batches,settings,lambda:check_cancelled(cancelled),
                                                    compare=True,section='version')
+            if operation_summary_policy and summary_only:
+                summary['html']=_version_result_html(summary['html'],account,overview.get('version_comparison') or {},operation_rows)
+                summary=with_investigation_coverage(summary,operation_rows,lambda:check_cancelled(cancelled))
             with context.publication_guard():
                 check_cancelled(cancelled)
-                atomic_json(marker,dict(identity=identity,summary=summary,report=None,error=None),ensure_ascii=False)
+                atomic_json(marker,dict(identity=identity,summary=summary,report=None,error=error),ensure_ascii=False)
             return dict(result,overview=dict(overview,agent_version_summary=summary))
         if summary_only and len(summary_agent._json(summaries).encode('utf8'))>summary_agent.TOOL_BYTES:
             (directory/'reduction').mkdir(exist_ok=True)

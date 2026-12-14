@@ -140,6 +140,7 @@ def account(path, manifest, operations, overview, check):
                                                   trace_missing, behavior_windows))
 
     grouped = defaultdict(lambda: dict(target=0, baseline=0))
+    comparable_operations = defaultdict(lambda: dict(target=0, baseline=0))
     platform_coverage = defaultdict(lambda: defaultdict(lambda: dict(target=0, baseline=0)))
     seen = set()
     with path.open(encoding='utf-8') as stream:
@@ -201,6 +202,8 @@ def account(path, manifest, operations, overview, check):
                       ) if reason in LABELS else (None, '', None, None, None, ())
             count = frame.get('count', 1)
             grouped[(reason, *detail)][side] += count
+            if reason == 'comparable':
+                comparable_operations[identity][side] += count
             platform_coverage[platform][reason][side] += count
 
     totals = {reason: dict(target=0, baseline=0) for reason in (*LABELS, 'comparable', 'behavior', 'unverified')}
@@ -221,7 +224,26 @@ def account(path, manifest, operations, overview, check):
                raw == overview.get('target_frame_count', 0)-overview.get('baseline_frame_count', 0) and
                all(sum(counts[side] for counts in totals.values()) == overview.get(side+'_frame_count')
                    for side in SIDES))
+    contributions = []
+    by_case = {}
+    if matched:
+        for identity, counts in comparable_operations.items():
+            contributions.append(dict(operation_id=identity, **counts, delta=counts['target']-counts['baseline']))
+            row=operations[identity]
+            key=(row.get('app_name'),row.get('test_scene_name') or row.get('atom_scene_operation'))
+            case=by_case.setdefault(key,dict(app=key[0],case=key[1],target=0,baseline=0,delta=0,operations=[]))
+            case['operations'].append(identity)
+            for side in SIDES:
+                case[side]+=counts[side]
+            case['delta']=case['target']-case['baseline']
+        contributions.sort(key=lambda item:-item['delta'])
+    cases=sorted(by_case.values(),key=lambda item:-item['delta'])
+    net=totals['comparable']['delta']
+    if net>0 and all(item['delta']>=0 for item in cases):
+        for item in cases:
+            item['share_percent']=round(100*item['delta']/net,1)
     return dict(status='verified' if matched else 'unverified', original=raw,
+        comparable_operations=contributions,comparable_cases=cases,
         removed={key: dict(label=label, **totals[key]) for key, label in LABELS.items()} if matched else {},
         remaining=raw-sum(totals[key]['delta'] for key in LABELS) if matched else None,
         comparable=totals['comparable'] if matched and any(state[4] for entries in states.values()

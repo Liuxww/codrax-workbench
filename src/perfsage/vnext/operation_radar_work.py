@@ -218,18 +218,19 @@ def _project(member, samples, saved=None):
                 dependencies=sorted(evidence,key=lambda item:-item['wait_ns'])[:3])
 
 
-def crossing_delays(ledger, rows):
+def crossing_differences(ledger, rows):
     crossing = dict(ledger['transitions']['target_only_jank'])
-    delayed = []
     for row in rows:
         refs = row['references']
         focal = row['focal']
         if (row['observation_id'] in crossing and len(refs)==1
                 and refs[0]['status']=='measured' and refs[0]['basis']==focal['basis']):
             difference = focal['duration_ns']-refs[0]['duration_ns']
-            if difference>0:
-                delayed.append((difference,row,refs[0]))
-    return delayed
+            yield difference,row,refs[0]
+
+
+def crossing_delays(ledger, rows):
+    return [record for record in crossing_differences(ledger,rows) if record[0]>0]
 
 
 def problems(ledger):

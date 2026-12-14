@@ -45,6 +45,11 @@ def eligible(manifest, result):
 def selected_operation_keys(overview, config):
     from .operation_agent_summary import select
 
+    if receipt:=overview.get('main_agent'):
+        from .finding_evidence import operation_key
+        selected=set(receipt['selected'])
+        return {tuple(row[field] for field in OPERATION_FIELDS) for row in overview['operation_comparison']['rows']
+                if operation_key(row) in selected}
     intensity = config.get('analysis_intensity', 'medium')
     rows = select(overview, has_baseline=False, intensity=intensity, statistics_only=intensity != 'medium')
     return {tuple(row[field] for field in OPERATION_FIELDS) for row in rows}
@@ -99,6 +104,8 @@ def _cause_facts(row, frame):
         detail = cause.get('function_detail') or hypothesis.get('function_detail') or {}
         caliber = (cause.get('impact_caliber') or _CALIBERS.get((kind, state))
                    or ('CPU 供给损失估算' if kind == 'cpu_supply' else '同类问题影响时长'))
+        if kind == 'function_load' and state == 'running' and detail.get('equivalent_exclusive_running_ns') is not None:
+            caliber = '等效大核排他 Running'
         estimated = (kind == 'cpu_supply' or cause.get('impact_kind') in ('estimated', 'upper_bound')
                      or cause.get('impact_admission') == 'frequency_source_model')
         title = _TITLES.get(kind, cause['root_cause'])
@@ -129,6 +136,7 @@ def _cause_facts(row, frame):
                              if point.get('thread_id') == row.get('thread_id')
                              and type(point.get('start_ns')) is int and type(point.get('end_ns')) is int],
             function=function, function_calls=detail.get('calls'),
+            **{k:detail[k] for k in ('exclusive_running_ns','uncovered_exclusive_running_ns') if k in detail},
             io_objects=[obj['file'] for obj in saved_io_objects(cause)] if kind == 'io_blocking' else [],
             point=marker.get('name') or function, point_start_ns=marker.get('start_ns'),
             point_end_ns=marker.get('end_ns'), frame_point=frame.get('function_name'),
@@ -160,40 +168,39 @@ def _project_findings(groups, frames):
         -(item['impact_ns'] or 0), item['title']))
 
 
-def _read_facts(result, check):
-    records = result['findings']
-    read = getattr(records, 'summary_records', None)
-    source_names = {source['source_id']: str(source.get('capture_name') or source.get('path') or '').replace(
-        '\\', '/').rsplit('/', 1)[-1] for source in result.get('sources', ())}
-    index = SavedStatistics(check)
-    operations = defaultdict(set)
-    saved_frames = defaultdict(dict)
-    groups = defaultdict(lambda: defaultdict(dict))
-    global_groups = defaultdict(dict)
-    for row in read() if read else records:
-        check()
+class SingleVersionFacts:
+    """Accumulate the original single-version facts while operation inputs stream."""
+    def __init__(self, result, check):
+        self.source_names = {source['source_id']: str(source.get('capture_name') or source.get('path') or '').replace(
+            '\\', '/').rsplit('/', 1)[-1] for source in result.get('sources', ())}
+        self.index = SavedStatistics(check)
+        self.operations = defaultdict(set)
+        self.saved_frames = defaultdict(dict)
+        self.groups = defaultdict(lambda: defaultdict(dict))
+        self.global_groups = defaultdict(dict)
+
+    def add(self, row):
         if row.get('side') != 'target' or row.get('metric_kind') != 'jank':
-            continue
-        index.add(row)
-        identity = index.observations.get(row.get('observation_id'))
+            return
+        self.index.add(row)
+        identity = self.index.observations.get(row.get('observation_id'))
         if identity is None:
-            continue
+            return
         operation = operation_key(row)
-        operations[operation].add(identity)
+        self.operations[operation].add(identity)
         frame = (row.get('frame_card') or {}).get('target') or {}
-        saved = saved_frames[operation].setdefault(identity, dict(
+        saved = self.saved_frames[operation].setdefault(identity, dict(
             **{key: row.get(key) for key in ('source_id', 'thread_id', 'start_ns', 'end_ns', 'observation_id')},
             scope=row.get('scope') or {}, frame_id=frame.get('vsync_id')))
-        named = dict(row, trace_name=source_names.get(row['source_id']) or frame.get('trace_name') or row.get('trace_id'))
+        named = dict(row, trace_name=self.source_names.get(row['source_id']) or frame.get('trace_name') or row.get('trace_id'))
         for group, fact in _cause_facts(named, frame):
             if fact['kind'] == 'io_blocking' and fact['cause_tid'] == saved['thread_id'] and fact['impact_ns'] is not None:
                 saved['io_root_ns'] = max(saved.get('io_root_ns', 0), fact['impact_ns'])
-            for members in (groups[operation][group], global_groups[group]):
+            for members in (self.groups[operation][group], self.global_groups[group]):
                 previous = members.get(identity)
                 if previous is None or (fact['impact_ns'] is not None, fact['impact_ns'] or 0) > (
                         previous['impact_ns'] is not None, previous['impact_ns'] or 0):
                     members[identity] = fact
-    return {frame['index']: frame for frame in index.frames.values()}, operations, groups, global_groups, saved_frames
 
 
 def _count(frames, members):
@@ -212,6 +219,8 @@ def _trace_samples(context, packets, saved_frames, check, *, selected_only=False
     whole_windows = {row['window']['id']: row for packet in packets.values()
                      for row in packet.get('operation_resources', ())}
     resource_samples = defaultdict(list)
+    frame_queries = {}
+    attribute = context.manifest['config'].get('workbench_agent_policy') in ('version-goal/10','version-goal/11')
     # The leading findings receive representative Trace investigation. All
     # groups retain a saved point and frame even if their Trace is unavailable.
     for operation, packet in packets.items():
@@ -232,15 +241,27 @@ def _trace_samples(context, packets, saved_frames, check, *, selected_only=False
             if tid <= 0 or not lo * 1000 <= start < end <= hi * 1000:
                 continue
             io = sample['kind'] == 'io_blocking' and sample['cause_tid'] == tid
-            identity = stable_id('single-version-resource', (operation[0], sample['source_id'], tid, start, end))
+            scope_key = (operation, token) if attribute else operation[0]
+            identity = stable_id('single-version-resource', (scope_key, sample['source_id'], tid, start, end))
             windows = resource_windows[operation[0]][sample['source_id']]
             if identity not in resource_samples:
                 platform = (scope.get('platform') or '').lower()
                 if platform in ('android', 'guest'):
                     platform = 'aosp'
-                windows.append(dict(id=identity, start_ns=start, end_ns=end, evidence_only=1,
-                    frames=[dict(observation_id=identity, thread_id=tid, start_ns=start, end_ns=end,
-                                 frame_id=token, frame_platform=platform, runnable_detail=1, file_storage=1)]))
+                query = dict(observation_id=identity, thread_id=tid, start_ns=start, end_ns=end,
+                             frame_id=token, frame_platform=platform, runnable_detail=1, file_storage=1)
+                if attribute:
+                    query['bottleneck_workloads'] = []
+                    frame_queries[identity] = query
+                windows.append(dict(id=identity, start_ns=start, end_ns=end, evidence_only=1, frames=[query]))
+            if attribute and sample['kind'] == 'function_load' and not sample['estimated'] and sample['state'] == 'running':
+                # Compare actual exclusive work with the native thread Running budget.
+                raw = sample.get('exclusive_running_ns')
+                if raw is None and sample['caliber'] == '函数独占 Running':
+                    raw = sample['impact_ns']
+                if raw is not None:
+                    frame_queries[identity]['bottleneck_workloads'].append(dict(impact_ns=raw, **{k: sample[k] for k in
+                        ('cause_tid', 'function', 'frame_id', 'start_ns', 'end_ns')}))
             resource_samples[identity].append(sample)
             sample['resource_observations'] = dict(id=identity, status='unavailable')
             if io or issue['estimated']:
@@ -311,6 +332,8 @@ def _trace_samples(context, packets, saved_frames, check, *, selected_only=False
                     observations['io_caller'] = caller
                     observations['io_wait_ns'] = frame['scheduler']['io_wait_ns']
                 for sample in resource_samples[identity]:
+                    if attribute:
+                        observations['bottleneck'] = frame['bottleneck']
                     sample['resource_observations'] = observations
                     if sample['kind'] == 'io_blocking' and sample['cause_tid'] == frame['thread_id']:
                         sample.setdefault('trace_observations', {}).update(io_caller=caller,
@@ -396,6 +419,8 @@ def _sample_text(sample):
     if kind == 'function_load' and sample['function'] and sample['impact_ns'] is not None:
         calls = f'，调用 {sample["function_calls"]} 次' if sample['function_calls'] is not None else ''
         text.append(f'{sample["function"]} 在该帧的 {sample["caliber"]} 为 {ms(sample["impact_ns"])}{calls}。')
+        if uncovered := sample.get('uncovered_exclusive_running_ns'):
+            text.append(f'其中 {ms(uncovered)} 缺频点未折算。')
     elif kind == 'io_blocking' and sample['impact_ns'] is not None:
         text.append(f'该帧的线程 I/O 阻塞为 {ms(sample["impact_ns"])}。')
         if sample['io_objects']:
@@ -582,35 +607,31 @@ def _default_focus(packet, options):
     return [{'id': identity, 'reason': options[identity][0]} for identity in priority[:2]]
 
 
-def _render(packet, *, version=False, focus=None, themes=None):
+def _render(packet, *, version=False, focus=None, themes=None, version_issues=''):
     from .single_version_themes import EVIDENCE_NAVIGATION, deterministic_themes, evidence_catalog, render_themes
 
     evidence = {}
     if themes or focus != []:
         evidence = evidence_catalog(packet)
-        if not themes:
+        if not themes and not version_issues:
             if focus is None:
                 focus = _default_focus(packet, _priority_options(packet))
             references = {item['id']: f'A{index}' for index, item in enumerate(packet['findings'], 1)}
             themes = deterministic_themes(evidence, [references[item['id']] for item in focus], version=version)
-    out = ['<section><h' + ('3>版本总结</h3>' if version else '2>操作总结</h2>')]
     count = f'共 {packet["total_frames"]} 帧丢帧'
-    if version:
-        count += f'，分布在 {packet["operation_count"]} 项操作'
-    out.append(f'<p><strong>{count}。</strong></p>')
-    coverage = '<p>以下结论覆盖已保存帧，采集或统计范围未完整对账。</p>' if not packet['complete'] else ''
-    if version and coverage:
-        out.append(coverage)
+    coverage = '以下结论覆盖已保存帧，采集或统计范围未完整对账。' if not packet['complete'] else ''
+    out = [] if version else [f'<section><h2>操作总结</h2><p><strong>{count}。</strong></p>']
     unexplained = packet['unexplained_frames']
     gap = f'<p>另有 {unexplained} 帧的原因仍缺少足够 Trace 信息。</p>' if unexplained else ''
     resource_links = {}
-    if themes:
+    if themes or version_issues:
         resource_links = {row['resource_id']: ref for ref, row in evidence.items()
                           if row['kind'] == 'same_frame_observation'}
-        out.append(render_themes(packet, themes, evidence))
+        out.append(version_issues or render_themes(packet, themes, evidence))
         version_marker = ' data-version-evidence' if version else ''
+        detail_class = 'version-scope single-version-evidence' if version else 'single-version-evidence'
         detail_label = '查看证据明细' if version else '查看问题与发生阶段明细'
-        out.append(f'<details class="single-version-evidence"{version_marker}><summary>{detail_label}</summary>')
+        out.append(f'<details class="{detail_class}"{version_marker}><summary>{detail_label}</summary>')
         io = packet.get('io_observations', ()) if version else [_observed_io(packet)]
         for index, row in enumerate(io, 1):
             out.append(_render_observed_io(row, version=version, ref=f'T{index}'))
@@ -630,7 +651,7 @@ def _render(packet, *, version=False, focus=None, themes=None):
             label += '，' + item['caliber'] + '累计 ' + ms(item['impact_ns'])
             if item['measured_frames'] != item['frames']:
                 label += f'（{item["measured_frames"]} 帧有时长）'
-        anchor = f' id="summary-A{index}" tabindex="-1"' if themes else ''
+        anchor = f' id="summary-A{index}" tabindex="-1"' if themes or version_issues else ''
         out.append(f'<li{anchor}><strong>' + escape(item['title']) + '</strong><p>' + escape(label) + '。</p>')
         if version:
             distribution = '、'.join(f'{name} {frames} 帧' for name, frames in item['operations'])
@@ -647,29 +668,57 @@ def _render(packet, *, version=False, focus=None, themes=None):
             anchor = f' id="summary-{ref}" tabindex="-1"' if ref else ''
             text = _resource_text(sample, resource)
             sample_text += f'<p{anchor}><strong>同帧资源证据</strong> · {escape(text)}</p>'
-        if not version and not themes:
+        if not version and not themes and not resource:
             sample_text = '<details><summary>代表帧证据</summary>' + sample_text + '</details>'
         out.append(sample_text)
         out.append('</li>')
     if packet['findings']:
         out.append('</ol><p>各问题按物理帧去重。同一帧可同时出现在多项问题中，各项帧数和时长不可相加推算净影响。</p>')
-    if themes:
+    if themes or version_issues:
         out.append('</details>')
         out.append(EVIDENCE_NAVIGATION)
     if version:
         out.append(gap)
     elif gap or coverage:
-        out.append('<details><summary>Trace 证据覆盖</summary>' + coverage + gap + '</details>')
+        note = f'<p>{coverage}</p>' if coverage else ''
+        out.append('<details><summary>Trace 证据覆盖</summary>' + note + gap + '</details>')
     if not packet['total_frames']:
         out.append('<p>此范围内没有已记录的丢帧。</p>')
+    if version:
+        from .version_summary import render_version_result
+        return render_version_result(''.join(out), lead=f'{count}，分布在 {packet["operation_count"]} 项操作。',
+                                     note=coverage)
     return ''.join(out) + '</section>'
 
 
-def add_summary(context, result, check):
+def add_summary(context, result, check, *, facts=None):
     overview = result['overview']
     comparison = overview['operation_comparison']
-    selected = selected_operation_keys(overview, context.manifest['config'])
-    frames, operations, groups, global_groups, saved_frames = _read_facts(result, check)
+    config=context.manifest['config']
+    receipt=None
+    if config.get('workbench_agent_policy') and config.get('analysis_intensity')!='low':
+        from . import analysis_focus
+        from .operation_agent_summary import select
+        from .summary_llm import model_settings
+        try:
+            settings=model_settings(context)
+        except ValueError:
+            settings=None
+        operations=select(overview,has_baseline=False,statistics_only=True)
+        defaults=operations if config.get('analysis_intensity')=='high' else select(overview,has_baseline=False)
+        receipt,_=analysis_focus.plan(context,settings,operations,defaults,check,overview.get('main_agent'),
+            single=True,problem_groups=overview.get('version_problem_groups'))
+        overview=dict(overview,main_agent=receipt)
+    selected = selected_operation_keys(overview, config)
+    if facts is None:
+        facts=SingleVersionFacts(result,check)
+        records=result['findings']
+        read=getattr(records,'summary_records',None)
+        for row in read() if read else records:
+            check()
+            facts.add(row)
+    frames={frame['index']: frame for frame in facts.index.frames.values()}
+    operations, groups, global_groups, saved_frames = facts.operations, facts.groups, facts.global_groups, facts.saved_frames
     packets = {}
     for row in comparison['rows']:
         check()
@@ -717,6 +766,16 @@ def add_summary(context, result, check):
         if key in selected:
             row = dict(row, operation_evidence=dict(schema=SCHEMA, summary_html=_render(packets[key]),
                 generation_mode='deterministic', editor_receipt=dict(status='deterministic')))
+            if receipt:
+                row['operation_evidence']['focus_questions']=analysis_focus.questions_for(receipt,analysis_focus.operation_id(row))
+                if receipt.get('policy') in ('version-goal/9','version-goal/10','version-goal/11'):
+                    from .resource_review import operation_review, with_frame_evidence
+                    row['operation_evidence']['resource_review'] = operation_review(
+                        packets[key].get('operation_resources', ()), single=True,
+                        leads=packets[key].get('operation_resource_leads', ()))
+                    if receipt['policy'] in ('version-goal/10','version-goal/11'):
+                        evidence = row['operation_evidence']
+                        evidence['resource_review'] = with_frame_evidence(evidence['resource_review'], packets[key])
         rows.append(row)
     return dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows),
         agent_version_summary=dict(status='succeeded', schema=SCHEMA, html=_render(version, version=True),
@@ -792,6 +851,10 @@ def _supplement_unmeasured_samples(context, result, settings, check):
         if operation in verified:
             row=dict(row,operation_evidence=dict(row['operation_evidence'],summary_html=_render(packets[operation]),
                      followup_receipt=dict(status='verified')))
+            if (overview.get('main_agent') or {}).get('policy') in ('version-goal/10','version-goal/11'):
+                from .resource_review import with_frame_evidence
+                evidence = row['operation_evidence']
+                evidence['resource_review'] = with_frame_evidence(evidence['resource_review'], packets[operation])
         rows.append(row)
     with context.publication_guard():
         check()
@@ -800,23 +863,26 @@ def _supplement_unmeasured_samples(context, result, settings, check):
         agent_version_summary=dict(overview['agent_version_summary'],html=_render(version,version=True))))
 
 
-def edit_summaries(context, result, check, *, on_progress=None):
-    from .operation_summary import compose_operation_summary
-    from .summary_editor import edit
+def _operation_settings(context, overview):
     from .summary_llm import model_settings
 
-    if context.manifest['config'].get('analysis_intensity') == 'low':
-        return result
     try:
         settings = model_settings(context)
     except ValueError:
-        settings = None
-    guide = (Path(__file__).with_name('guides') / 'single-version-summary.md').read_text('utf8')
-    def compose(evidence, field):
-        html, receipt = edit(settings, evidence[field], check, guide=guide)
-        return dict(evidence, generation_mode='langchain' if receipt['status']=='langchain_verified' else 'deterministic',
-                    editor_receipt=receipt, **{field:html})
+        return None
+    # Preserve the original editor for jobs created before the workbench agent.
+    if not overview.get('main_agent') and 'operation_harness' not in settings:
+        return dict(settings, operation_harness=None)
+    return settings
 
+
+def edit_summaries(context, result, check, *, on_progress=None):
+    from .operation_summary import compose_operation_summary
+    from .summary_editor import edit
+
+    if context.manifest['config'].get('analysis_intensity') == 'low':
+        return result
+    settings = _operation_settings(context, result['overview'])
     if settings:
         try:
             result = _supplement_unmeasured_samples(context,result,settings,check)
@@ -829,17 +895,77 @@ def edit_summaries(context, result, check, *, on_progress=None):
     comparison = overview['operation_comparison']
     rows = [compose_operation_summary(row, settings, check, has_baseline=False) for row in comparison['rows']]
     version = overview['agent_version_summary']
+    if settings and not overview.get('main_agent'):
+        guide = (Path(__file__).with_name('guides') / 'single-version-summary.md').read_text('utf8')
+        html, editor = edit(settings, version['html'], check, guide=guide)
+        version = dict(version, generation_mode='langchain' if editor['status']=='langchain_verified' else 'deterministic',
+                       editor_receipt=editor, html=html)
     result = dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows),
-        agent_version_summary=compose(version,'html') if settings else version))
+        agent_version_summary=version))
+    if receipt:=overview.get('main_agent'):
+        from . import analysis_focus
+        can_investigate=bool((context.manifest['config'].get('codrax') or {}).get('executables'))
+        if can_investigate:
+            if directory:=overview.get('version_problem_groups'):
+                from .version_summary import publish_problem_groups
+                publish_problem_groups(version,directory,rows,result['frame_problem_index'],single=True)
+            receipt=analysis_focus.refine(receipt,rows,settings,check)
+            for row in rows:
+                key=analysis_focus.operation_id(row)
+                if key in receipt.get('followups',{}):
+                    row['operation_evidence']['focus_questions']=analysis_focus.questions_for(receipt,key)
+            analysis_focus.review(result['overview'],receipt,final=False)
+        else:
+            result=finalize_version(context,result,check)
     if on_progress is not None:
         on_progress(result, finished=0)
     return result
 
 
+def finalize_version(context, result, check):
+    """Review the final operation revisions once, after any frame investigations."""
+    from . import analysis_focus
+    from .operation_summary import synthesize_version
+    from .summary_llm import model_settings
+    from .version_summary import reviewed_version
+
+    overview=result['overview']
+    receipt=overview.get('main_agent')
+    if not receipt or context.manifest['config'].get('analysis_intensity')=='low':
+        return result
+    check()
+    rows=overview['operation_comparison']['rows']
+    try:
+        settings=model_settings(context)
+    except ValueError:
+        settings=None
+    packet=json.loads((summary_directory(context)/'version-summary'/'single-version-evidence.json').read_bytes())['version']
+    version=dict(schema=SCHEMA,status='succeeded',operation_count=packet['operation_count'])
+    directory=overview.get('version_problem_groups')
+    composition=synthesize_version(rows,settings,check,single=True,problem_groups=directory,
+                                   problem_index=result.get('frame_problem_index'))
+    check()
+    if composition.get('delivery'):
+        version['version_input_coverage']=composition['delivery']
+    if composition['html']:
+        version=reviewed_version(version,composition)
+        version['html']=_render(packet,version=True,version_issues=version['html'])
+    else:
+        version.update(html=_render(packet,version=True),generation_mode='deterministic',
+                       synthesis_reason=composition['reason'],editor_receipt=dict(status='deterministic_fallback'))
+        if composition.get('error'):
+            version['synthesis_error']=composition['error']
+    if directory:
+        from .version_summary import publish_problem_groups
+        publish_problem_groups(version,directory,rows,result['frame_problem_index'],single=True)
+    updated=dict(overview,agent_version_summary=version)
+    analysis_focus.review(updated,receipt,final=True)
+    return dict(result,overview=updated)
+
+
 def refresh_investigation_summaries(context, result, check):
     from .operation_summary import compose_operation_summary
     from .summary_investigation_json import rank_investigations, refresh_investigation_html
-    from .summary_llm import model_settings
 
     overview = result['overview']
     comparison = overview['operation_comparison']
@@ -848,23 +974,25 @@ def refresh_investigation_summaries(context, result, check):
         check()
         key = tuple(group[field] for field in OPERATION_FIELDS)
         investigations[key] = group['agent_analysis']
-    try:
-        settings = model_settings(context)
-    except ValueError:
-        settings = None
-
+    settings = _operation_settings(context, overview)
     rows = []
     operation_notes=[]
+    inputs = (SummarySourceInputs(context.run, context.manifest, getattr(context, 'source_lifecycle', None),
+                                  compute_admission=getattr(context, 'compute_admission', None))
+              if settings and context.manifest.get('sources') else None)
     for row in comparison['rows']:
         key = tuple(row[field] for field in OPERATION_FIELDS)
         if key in investigations:
-            row = compose_operation_summary(row, settings, check, has_baseline=False, investigation=investigations[key])
+            row = compose_operation_summary(row, settings, check, has_baseline=False, investigation=investigations[key],
+                                            source_inputs=inputs)
             analysis=investigations[key]
-            if planning:=analysis.get('operation_planning'):
+            if not overview.get('main_agent') and (planning:=analysis.get('operation_planning')):
                 frames=analysis['frame_comparisons']
                 gaps=planning.get('preanalysis_groups_without_diagnosis',())
+                checked=sum(f.get("method")=="native_group_check" for f in frames)
                 note=(' / '.join(key)+f'：候选 {len(frames)} 帧，已完成单帧诊断 '
-                      f'{sum(f["status"]=="succeeded" for f in frames)} 帧，'
+                      f'{sum(f["status"]=="succeeded" for f in frames)-checked} 帧，'
+                      + (f'同路径逐帧核验 {checked} 帧，' if checked else '') +
                       f'工作台批查回执 {len(planning.get("checks",{}))} 个。')
                 if gaps:note+=f'仍有 {len(gaps)} 类预分析线索没有深查代表。'
                 revision=(row.get('operation_evidence') or {}).get('operation_summary') or {}
@@ -872,9 +1000,12 @@ def refresh_investigation_summaries(context, result, check):
                     note+=revision['overview']['text']
                 operation_notes.append(note)
         rows.append(row)
+    if overview.get('main_agent'):
+        return finalize_version(context,dict(result,overview=dict(overview,
+            operation_comparison=dict(comparison,rows=rows))),check)
     batches = [(f'{" / ".join(key)}：', items) for key,analysis in investigations.items()
                if (items := rank_investigations(analysis['frame_comparisons'], compare=False))]
     version = refresh_investigation_html(overview['agent_version_summary'], 'html', batches,
                                         settings, check, compare=False, section='version',operation_notes=operation_notes)
-    return dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows),
-                                     agent_version_summary=version))
+    updated=dict(overview, operation_comparison=dict(comparison, rows=rows),agent_version_summary=version)
+    return dict(result,overview=updated)

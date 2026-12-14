@@ -40,8 +40,25 @@ def test_first_publication_creates_single_version_summary_for_each_platform(tmp_
     for platform in platforms:
         summary = published['platform_reports'][platform]['overview']['agent_version_summary']
         assert summary['status'] == 'succeeded', (platform, summary)
-        assert summary['html']
+        assert summary['html'].startswith('<div class="version-result"><div class="version-lead">')
+        assert '<h3>版本总结</h3>' not in summary['html']
         assert (tmp_path/'platforms'/platform/'version-summary'/'single-version-evidence.json').is_file()
+
+
+def test_single_agent_uses_version_layout_with_current_scope_and_evidence():
+    from perfsage.vnext.single_version_summary import _render
+
+    packet=dict(total_frames=4,operation_count=2,complete=False,unexplained_frames=1,
+                findings=[],io_observations=[])
+    issues=('<section lang="zh-CN"><p>测量占用较高</p><ol><li class="version-issue">'
+            '<a href="#" data-version-operation-row="1">查看操作</a></li></ol></section>')
+    html=_render(packet,version=True,version_issues=issues)
+    assert html.startswith('<div class="version-result"><div class="version-lead"><strong>共 4 帧丢帧，分布在 2 项操作。</strong>')
+    assert '<p class="scope-note">以下结论覆盖已保存帧' in html
+    assert html.count(issues)==1
+    assert html.index(issues)<html.index('data-version-evidence')<html.index('另有 1 帧')
+    assert '基线' not in html and '净增' not in html
+    assert '<details class="version-scope single-version-evidence"' in html
 
 
 @pytest.mark.parametrize('status', ['succeeded', 'partial'])

@@ -231,9 +231,56 @@ def test_framewise_publication_preserves_operation_selection_without_deep_tasks(
             assert '同类根因增量' not in evidence['summary_html']
 
 
+def test_summary_keeps_platform_from_the_matched_normal_baseline_card():
+    from perfsage.vnext.version_summary import _frame
+    row=Records([1]).rows[0]
+    row['scope']['platform']='harmony'
+    row['frame_card']['baseline']=dict(platform='aosp',frame_status='normal')
+    assert _frame(row)['baseline']['platform']=='aosp'
+    del row['frame_card']['baseline']['platform']
+    assert 'platform' not in _frame(row)['baseline']
+
+
+@pytest.mark.parametrize('platform,thread,stamp,source,reuse',[
+    ('aosp',1,1000,'source-target',True),
+    ('aosp',2,1000,'source-target',False),
+    ('aosp',1,1001,'source-target',False),
+    ('aosp',1,1000,'source-baseline',False),
+    ('harmony',1,1000,'source-target',False),
+])
+def test_startup_query_reuses_only_exact_catalogue_receipts(tmp_path,monkeypatch,platform,thread,stamp,source,reuse):
+    from types import SimpleNamespace
+    context,result=setup(tmp_path,[1],executables=0)
+    context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
+    context.manifest['sources']=[dict(source_id='source-'+side,side=side,test_case_name='Case',
+        test_case_execution_id='A',trace_start_ns=0,trace_end_ns=4000,status='observed') for side in ('target','baseline')]
+    for item in result['findings'].rows:
+        item.update(start_ns=1000,end_ns=1500)
+        item['scope']['platform']=platform
+    marker=dict(thread_id=thread,start_ns=stamp,state='cold_marker_observed',reason='bind_application_before_frame',
+                basis='trace_header_thread_bind_application',marker_ns=500,marker_source_line=4)
+    result['sources']=[dict(source_id=source,startup_bind_evidence=[marker])]
+    calls=[]
+    def batch(sid,windows,check):
+        calls.extend((sid,w['startup_frames']) for w in windows if w.get('startup_frames'))
+        return {w['id']:dict(schema='native-operation-trace-gap/1',reason='fixture') for w in windows}
+    inputs=SimpleNamespace(shared_store=True,query_pool=SimpleNamespace(map=map),operation_behavior_batch=batch)
+    monkeypatch.setattr(ops,'model_settings',lambda *_:None)
+    output=ops._add_summaries(context,result,source_inputs=inputs)
+    row,=output['overview']['operation_comparison']['rows']
+    frame,=row['operation_evidence']['startup_frame_evidence']
+    if reuse:
+        assert not calls
+        assert frame==dict(marker,observation_id='target-0',side='target',source_id='source-target')
+    else:
+        assert calls and calls[0][0]=='source-target'
+        assert frame['reason']=='startup_frame_scan_unavailable'
+
+
 @pytest.mark.parametrize('batched',[False,True])
 @pytest.mark.parametrize('selected',[False,True])
-def test_unselected_operations_keep_saved_coverage_without_behavior_queries(tmp_path,monkeypatch,batched,selected):
+@pytest.mark.parametrize('cached_bind',[False,True])
+def test_unselected_operations_keep_saved_coverage_without_behavior_queries(tmp_path,monkeypatch,batched,selected,cached_bind):
     from types import SimpleNamespace
     from perfsage.vnext import operation_radar
 
@@ -242,6 +289,11 @@ def test_unselected_operations_keep_saved_coverage_without_behavior_queries(tmp_
     for item in result['findings'].rows:
         item['start_ns']+=1000
         item['end_ns']+=1000
+        if cached_bind:item['scope']['platform']='aosp'
+    if cached_bind:
+        result['sources']=[dict(source_id='source-target',startup_bind_evidence=[
+            dict(thread_id=1,start_ns=2000,state='cold_marker_observed',reason='bind_application_before_frame',
+                 basis='trace_header_thread_bind_application',marker_ns=1990,marker_source_line=1)])]
     context.manifest['sources']=[
         dict(source_id='source-'+side,side=side,test_case_name='Case',test_case_execution_id='A',
              trace_start_ns=0,trace_end_ns=4000,status='observed')
@@ -255,6 +307,8 @@ def test_unselected_operations_keep_saved_coverage_without_behavior_queries(tmp_
     def batch(sid,windows,check):
         assert batched
         for window in windows:
+            if cached_bind and sid=='source-target':
+                assert 'startup_frames' not in window
             calls.append((sid,window['start_ns'],window['end_ns']))
         return {window['id']:dict(schema='native-operation-trace-gap/1',reason='fixture')
                 for window in windows}
@@ -1117,7 +1171,9 @@ def test_missing_model_config_still_composes_visible_operation_failures(tmp_path
     assert summary['status']=='succeeded' and len(calls)==3
 
 
-@pytest.mark.parametrize('has_baseline,version_scope,level',[(True,True,'medium'),(False,True,'medium'),(False,False,'high'),(False,False,'medium')])
+@pytest.mark.parametrize('has_baseline,version_scope,level',[
+    (True,True,'medium'),(False,True,'medium'),(False,True,'high'),
+    (False,False,'high'),(False,False,'medium')])
 def test_native_positive_operation_and_version_use_investigation_transport(tmp_path,monkeypatch,has_baseline,version_scope,level):
     from perfsage.vnext import tasks,summary_llm
     from perfsage.vnext.result_store import read_result
@@ -1233,7 +1289,16 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
         assert summary['schema']=='single-version-summary/1' and calls
         assert 'operation_summary_completed_stages' not in result['overview']
         investigation=result['overview']['trace_frame_analysis']
-        assert investigation['status']=='succeeded' and investigation['finished']==investigation['total']==3
+        if level=='medium':
+            assert investigation['status']=='partial' and investigation['total']==3
+            assert investigation['finished']==len(calls)==1
+            assert investigation['deferred']==2 and investigation['failed']==0
+            frames=investigation['groups'][0]['agent_analysis']['frame_comparisons']
+            assert sum(frame.get('reason')=='representative_only' and frame['status']=='not_investigated'
+                       for frame in frames)==2
+        else:
+            assert investigation['status']=='succeeded' and investigation['finished']==investigation['total']==3
+            assert len(calls)==3
         assert '共 3 帧丢帧' in summary['html']
         row,=result['overview']['operation_comparison']['rows']
         assert row['operation_evidence']['summary_html'].startswith('<section><h2>操作总结</h2>')
