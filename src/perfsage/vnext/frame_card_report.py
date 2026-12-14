@@ -1,10 +1,12 @@
 """Publish final frame cards and counters without an analysis-result reducer."""
 from collections import Counter,defaultdict
 from collections import deque
+import logging
 from concurrent.futures import Future,ThreadPoolExecutor,wait
 from contextlib import contextmanager
 from threading import Event,Lock,local
 from .frame_card_records import SCHEMA
+from .frame_problem_index import project_index, version_problem_groups
 from .platform_scope import application_display_name, frame_application_label
 from .completed_reports import CompletedReportSource
 from .external_rows import JsonRows
@@ -16,15 +18,32 @@ class CardRecords:
     def __init__(self,source):
         self.source=source
         self.baseline_summaries={}
+        self.platform_units=None
     def __iter__(self):
         for index in range(len(self.source.references)):
             for row in self.source.iter_records(index):
                 if row.get('frame_card') is not None:yield row
     def close(self):self.source.__exit__(None,None,None)
-    def summary_records(self):
+    def summary_records(self,*,platform=None):
         """All finalized target/baseline records, excluding large Trace evidence."""
+        indexes=range(len(self.source.references))
+        if platform is not None and self.platform_units is not None:
+            indexes=self.platform_units.get(platform,())
+        count=selected=0
+        for index in indexes:
+            for row in self.source.iter_records(index,summary=True):
+                count+=1
+                if platform is None or (row.get('scope') or {}).get('report_platform')==platform:
+                    selected+=1
+                    yield row
+        logging.getLogger(__name__).info('stage=summary_records platform=%s units=%d skipped_units=%d rows=%d selected=%d',
+            platform,len(indexes),len(self.source.references)-len(indexes),count,selected)
+
+    def frame_group_records(self):
+        """Only the compact identity and operation fields are needed for dispatch."""
         for index in range(len(self.source.references)):
-            yield from self.source.iter_records(index,summary=True)
+            _,rows=self.source.read_case(index,('frame_card_schema',))
+            yield from rows
 
 
 class PlatformFindings:
@@ -40,8 +59,14 @@ class PlatformFindings:
         return self._selected(self.rows)
 
     def summary_records(self):
+        if isinstance(self.rows,CardRecords):
+            return self.rows.summary_records(platform=self.platform)
         read=getattr(self.rows,'summary_records',None)
         return self._selected(read() if read else self.rows)
+
+    def frame_group_records(self):
+        read=getattr(self.rows,'frame_group_records',None)
+        return self._selected(read()) if read else self.summary_records()
 
 
 class SavedFrameCards(JsonRows):
@@ -79,7 +104,6 @@ def _baseline_jank(row):
 
 
 def _project_case(source,index):
-    from .external_report import _frame_summary
     from .phase_progress import PhaseProgress
     with PhaseProgress('frame_card_case',heartbeat_seconds=None,
             unit=source.references[index]['unit_identity'],phase='read_metadata',records=0) as progress:
@@ -91,11 +115,12 @@ def _project_case(source,index):
         progress.observe(dict(phase='read_records'))
         rows=[];baseline_summaries={}
         for row in records:
-            page=row.get('frame_card')
-            if page:
-                summary=_frame_summary(page)
+            summary=row.get('frame_card')
+            if summary:
+                # Keep the report projection identical to _frame_summary.
+                summary['target'].pop('vsync_id',None)
                 if _baseline_jank(row):baseline_summaries[row['observation_id']]=summary
-                summary=dict(summary,baseline_match={key:bool((page.get('baseline_match') or {}).get(key))
+                summary=dict(summary,baseline_match={key:bool((summary.get('baseline_match') or {}).get(key))
                     for key in ('matched','reference_only')})
                 row=dict(row,frame_card=summary)
             rows.append(row)
@@ -158,11 +183,14 @@ def _case_projections(source,references,workers,cancelled,validate):
 
 
 def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=(),workers=1,compute_admission=None):
+    from perfsage.memory_observation import MemoryObservation
     from .problem_overview import aggregate,with_baseline_counts
     from .legacy_report_adapter import _assemble_report
     from .report_models import ReportTotals,GroupCases,FrameCauseSummary,ReportAccounting
     from .phase_progress import PhaseProgress
     from .execution_control import check_cancelled
+    observation=MemoryObservation('frame_card_compose',manifest['run_id'],full=False,timing=True)
+    observation.mark('start')
     source=CompletedReportSource(references,cancelled)
     records=CardRecords(source)
     try:
@@ -173,6 +201,10 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     phase='collect_requests',total_units=len(references),completed_units=0,records=0) as progress:
                 records_read=0
                 for index,ref in enumerate(references):
+                    check_cancelled(cancelled)
+                    if not source.needs_inode_scan(index):
+                        progress.update(completed_units=index+1)
+                        continue
                     with PhaseProgress('inode_path_collect',heartbeat_seconds=None,run_id=manifest['run_id'],
                             phase='collect_requests',unit=ref['unit_identity'],unit_index=index+1,
                             total_units=len(references),records=0) as unit_progress:
@@ -187,9 +219,11 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 progress.observe(dict(phase='load_paths',total_files=len(paths.wanted)))
                 paths.load(run_id=manifest['run_id'])
             source.io_paths=paths
+        observation.mark('prepare_paths')
         with PhaseProgress('frame_card_publication',heartbeat_seconds=None,run_id=manifest['run_id'],
                 units=len(references),workers=workers,phase='read_cases',completed_units=0) as progress:
             expected={row['source_id']:row for row in manifest.get('sources',[])}
+            problem_records=[]
             owned=set();claimed=set();units=set();sources=[];summaries=[];by_id={};counts=Counter();states=[]
             applications=defaultdict(lambda:[0,0])
             platform_counts=defaultdict(Counter)
@@ -219,8 +253,13 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     original=expected.get(item['source_id'])
                     if original is None or item.get('sha256')!=original.get('sha256'):
                         raise NativeUnitRejected('frame-page source differs from frozen inputs')
+            records.platform_units=defaultdict(list)
             with _case_projections(source,references,workers,cancelled,validate) as projections:
-                for meta,rows,baseline_summaries in projections:
+                for index,(meta,rows,baseline_summaries) in enumerate(projections):
+                    # Use every committed observation, including baseline references
+                    # with zero count. Source platform and jank census are not enough.
+                    for platform in {(row.get('scope') or {}).get('report_platform') for row in rows}:
+                        records.platform_units[platform].append(index)
                     detected_platform_frames.update(meta.get('detected_frame_counts_by_platform') or {})
                     records.baseline_summaries.update(baseline_summaries)
                     states.append(meta['status'])
@@ -234,6 +273,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         for item in census:
                             count_jank(item['side'],item['count'],item['application'],item)
                     for row in rows:
+                        if '_problem_record' in row:
+                            problem_records.append(row.pop('_problem_record'))
                         if row.get('metric_kind')=='jank' and census is None and row['observation_id'] not in by_id:
                             card=row.get('frame_card') or {}
                             scope=row.get('scope') or {}
@@ -242,6 +283,11 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         by_id[row['observation_id']]=row
                         if row.get('side')=='target' and page:summaries.append(page)
                     progress.observe(dict(phase='read_cases',completed_units=len(states),records=len(by_id)))
+            progress.observe(dict(phase='frame_problem_index',observations=len(problem_records)))
+            observation.mark('project_cases')
+            problem_index=project_index(problem_records,manifest,cancelled,compute_admission)
+            observation.mark('problem_index')
+            del problem_records
             progress.observe(dict(phase='aggregate_overview'))
             for item in excluded:
                 original=expected.get(item.get('source_id')) or item
@@ -271,6 +317,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 data['overview'].update(problem_aggregation_basis='displayed_first_conclusion' if
                     profile['overview_conclusion_basis']=='displayed_first_conclusion' else 'frame_primary_conclusion',
                     problem_aggregation_version='supported-mechanism-overview/1')
+                if manifest['config'].get('workbench_agent_policy') or manifest['config'].get('analysis_intent_id'):
+                    data['overview']['version_problem_groups']=version_problem_groups(problem_index,by_id)
                 from .page_distribution import page_distribution
                 progress.observe(dict(phase='page_distribution'))
                 pages=page_distribution([],list(by_id.values()))
@@ -321,8 +369,10 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 if platform in detected_platform_frames:
                     platform_reports[platform]['detected_frame_count']=detected_platform_frames[platform]
             status='succeeded' if references and all(state in ('succeeded','completed','pass') for state in states) and not excluded else 'partial' if references else 'failed'
+            observation.mark('assemble_overviews')
             return dict(schema='perfsage-vnext-analysis/1',frame_card_schema=SCHEMA,status=status,
                 run_id=manifest['run_id'],analysis_fingerprint=fingerprint,sources=sources,
+                frame_problem_index=problem_index,
                 coverage=dict(invalid_traces=sum(bool(row.get('skipped_invalid')) for row in sources)),
                 report_layout=data['report_layout'],overview=data['overview'],frame_page_overview=data['frame']['overview'],
                 baseline_frame_cards_available=True,
@@ -336,10 +386,12 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
 
 class FrameReportScan:
     """Collect the render inputs in the order findings are written."""
-    def __init__(self,result):
+    def __init__(self,result,*,index_rows=False):
         from .report_conclusions import PreanalysisDetails
-        self.platforms={platform:FrameReportScan({**result,**scoped,'platform_reports':{}})
+        self.platforms={platform:FrameReportScan({**result,**scoped,'platform_reports':{}},index_rows=index_rows)
             for platform,scoped in (result.get('platform_reports') or {}).items()}
+        self.frame_offsets=[] if index_rows else None
+        self.baseline_members={}
         self.evidence_details=PreanalysisDetails(result['overview'])
         from .baseline_trace_links import BaselineTraceLinks
         self.baseline_links=BaselineTraceLinks(result)
@@ -373,22 +425,19 @@ class FrameReportScan:
             scoped=self.platforms.get((row.get('scope') or {}).get('report_platform'))
             if scoped:scoped.add(index,row)
             return
-        self.evidence_details.add(row)
         side=row.get('side')
         if side=='baseline':
-            self.baseline_links.add(self.baseline_links.key(row),row.get('source_id'))
+            key=self.baseline_links.key(row)
+            self.baseline_links.add(key,row.get('source_id'))
+            if self.frame_offsets is not None:self.baseline_members[key,row.get('source_id')]=None
+        card=row.get('frame_card')
+        if self.frame_offsets is not None:
+            pair=(card or {}).get('baseline')
+            self.frame_offsets.append((index,(row.get('source_id'),row.get('thread_id'),row.get('end_ns')),
+                (pair.get('source_id'),pair.get('thread_id'),pair.get('end_ns')) if pair else None))
+        self._review(index,row)
         # Pair references may have count=1 for an already detected baseline
         # jank. Only the detected inventory belongs in the baseline list.
-        card=row.get('frame_card')
-        if card and (original:=card.get('target' if side=='baseline' else 'baseline')):
-            baseline_row = row if side=='baseline' else original
-            key=(baseline_row.get('source_id'),baseline_row.get('thread_id'),original.get('vsync_id'),
-                 baseline_row.get('end_ns'))
-            for identity,candidate in self.candidates.get(key,{}).items():
-                if baseline_row['start_ns']<=candidate['start_ns']<candidate['end_ns']:
-                    priority = (side=='baseline', baseline_row['start_ns']==candidate['start_ns'], _baseline_jank(row))
-                    if identity not in self.candidate_positions or priority>self.candidate_positions[identity][1]:
-                        self.candidate_positions[identity]=(index,priority,'target' if side=='baseline' else 'baseline')
         if card is None or (side!='target' and not _baseline_jank(row)):return
         self.positions[side].append(index)
         if side=='baseline' and self.include_baseline:
@@ -399,6 +448,45 @@ class FrameReportScan:
                 summary=_frame_summary(card)
             self.baseline_summaries[identity]=dict(observation_id=identity,side=side,
                 metric_kind=row['metric_kind'],count=row.get('count',1),frame_card=summary)
+
+    def _review(self,index,row):
+        self.evidence_details.add(row)
+        side=row.get('side')
+        card=row.get('frame_card')
+        if card and (original:=card.get('target' if side=='baseline' else 'baseline')):
+            baseline_row = row if side=='baseline' else original
+            key=(baseline_row.get('source_id'),baseline_row.get('thread_id'),original.get('vsync_id'),
+                 baseline_row.get('end_ns'))
+            for identity,candidate in self.candidates.get(key,{}).items():
+                if baseline_row['start_ns']<=candidate['start_ns']<candidate['end_ns']:
+                    priority = (side=='baseline', baseline_row['start_ns']==candidate['start_ns'], _baseline_jank(row))
+                    if identity not in self.candidate_positions or priority>self.candidate_positions[identity][1]:
+                        self.candidate_positions[identity]=(index,priority,'target' if side=='baseline' else 'baseline')
+
+    def publication_index(self):
+        """Retain no investigation answers or decoded cause graphs between revisions."""
+        if self.platforms:
+            return {key:scoped.publication_index() for key,scoped in self.platforms.items()}
+        return self.positions,self.baseline_summaries,self.baseline_members,self.frame_offsets
+
+    def refresh(self,previous,reader,check):
+        """Reuse static positions only. New comparisons and operation links belong to this revision."""
+        if self.platforms:
+            for key,scoped in self.platforms.items():
+                scoped.refresh(previous[key],reader,check)
+            return
+        self.positions,self.baseline_summaries,self.baseline_members,self.frame_offsets=previous
+        for key,sid in self.baseline_members:
+            self.baseline_links.add(key,sid)
+        # End time is the common lookup key. _review still verifies the exact
+        # source, side, start, thread and candidate priority in publication order.
+        requested={(sid,tid,end) for sid,_,tid,_,end in self.evidence_details.requested}
+        requested.update((sid,tid,end) for sid,tid,_,end in self.candidates)
+        if requested:
+            for index,frame,pair in self.frame_offsets:
+                if frame in requested or pair in requested:
+                    check()
+                    self._review(index,reader.finding_at(index))
 
 
     def candidate_details(self,reader,sources):
@@ -437,11 +525,15 @@ class FrameReportScan:
         return details
 
 
+REPORT_FIELDS=('report_layout','overview','frame_page_overview','baseline_frame_cards_available',
+               'status','sources','platform_reports')
+
+
 def render_chunks(path,transform=None,projection=None,*,gap_collection_status=None,frame_scan=None,run_dir=None):
+    """Share the schema probe's pinned reader when publishing a saved result."""
     from .result_store import ResultReader
-    reader=ResultReader(path)
-    meta=reader.read(('report_layout','overview','frame_page_overview','baseline_frame_cards_available',
-                      'status','sources','platform_reports'))
+    reader=path if isinstance(path,ResultReader) else ResultReader(path)
+    meta=reader.read(REPORT_FIELDS)
     if frame_scan is None:
         sources=meta.get('sources') or []
         if meta['report_layout'].get('has_baseline') and not any('report_operations' in s for s in sources):

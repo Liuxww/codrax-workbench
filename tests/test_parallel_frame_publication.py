@@ -38,8 +38,20 @@ def materialize(saved,workers):
 
 def test_parallel_completed_cards_keep_every_field_and_statistic(saved):
     expected=materialize(saved,1)
+    assert expected['frame_problem_index']['observations'] == sum(
+        1 for row in expected['findings']
+        if row.get('frame_card') and row['metric_kind']=='jank' and row.get('count',1)>0)
+    assert all('_problem_record' not in row for row in expected['findings'])
     assert materialize(saved,4)==expected
     assert materialize(saved,32)==expected
+
+
+def test_version_inventory_projected_from_all_completed_cards(saved):
+    saved[0]['config']['workbench_agent_policy']='version-goal/10'
+    result=materialize(saved,4)
+    directory=result['overview']['version_problem_groups']
+    assert directory['assigned']+directory['unassigned']==result['frame_problem_index']['observations']>0
+    assert materialize(saved,1)['overview']['version_problem_groups']==directory
 
 
 def test_readers_overlap_with_bounded_pending_results_and_ordered_release(monkeypatch):
@@ -77,12 +89,12 @@ def test_later_validation_error_cannot_replace_earlier_checksum_failure(monkeypa
 
 
 def test_parallel_read_failure_closes_every_database(saved,monkeypatch):
-    readers=[];read=report.CompletedReportSource.read
+    readers=[];read=report.CompletedReportSource.read_case
     def fail(self,index,fields):
         readers.append(self)
         read(self,index,fields)
         raise native_unit.NativeUnitCancelled('cancelled after database open')
-    monkeypatch.setattr(report.CompletedReportSource,'read',fail)
+    monkeypatch.setattr(report.CompletedReportSource,'read_case',fail)
     with pytest.raises(native_unit.NativeUnitCancelled,match='database open'):materialize(saved,4)
     assert readers and all(not reader.connections for reader in readers)
 

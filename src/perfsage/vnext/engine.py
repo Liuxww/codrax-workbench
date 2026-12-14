@@ -160,15 +160,27 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     from perfsage.native_unit import NativeUnitCancelled
     try:
         if summary_resume is not None:
+            from contextlib import nullcontext
+            from perfsage.memory_observation import MemoryObservation
             from .external_rows import JsonRows
+            from .result_store import PreviewRows
+            observation=MemoryObservation('summary_resume',run.name,full=False,timing=True)
+            observation.mark('start')
             existing,reader=summary_resume
-            # Publication replaces analysis.json after each result. Own a
-            # bounded disk stream of its saved cards before the first refresh.
-            with JsonRows(directory=run) as rows:
-                for row in reader.iter_findings():
-                    _raise_if_cancelled(run,'summary_resume')
-                    if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
-                    rows.append_row(row)
+            def check_resume():
+                _raise_if_cancelled(run,'summary_resume')
+                if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')
+            # Only legacy inline cards share the file being replaced on refresh.
+            sealed=reader.frame_payload is not None
+            if sealed:
+                reader.verify_frame_payload(check=check_resume)
+                observation.mark('verify_sealed_frames')
+            with nullcontext(PreviewRows(reader)) if sealed else JsonRows(directory=run) as rows:
+                if not sealed:
+                    for row in reader.iter_findings():
+                        check_resume()
+                        rows.append_row(row)
+                    observation.mark('stage_legacy_frames')
                 reason=PUBLISHED_FRAME_RESUME if resume_published else 'saved_native_summary_pending'
                 LOG.warning('run_id=%s stage=resume status=reused reason=%s',manifest['run_id'],reason)
                 append_event(run,run_id=manifest['run_id'],stage='resume',status='reused',reason=reason)

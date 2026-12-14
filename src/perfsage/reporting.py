@@ -240,8 +240,13 @@ class ReportRenderer:
         self.template_dir = template_dir or (source_templates if source_templates.is_dir() else installed_root / "templates")
         self.static_dir = static_dir or (source_static if source_static.is_dir() else installed_root / "static")
 
+    def asset_paths(self):
+        """Template, style sheet and scripts in their actual embedding order."""
+        return (self.template_dir / "report.html", self.static_dir / "report.css",
+                *(self.static_dir / name for name in
+                  ("frame_trace_evidence.js", "resource_tables.js", "report.js", "local_trace.js")))
+
     def _template(self, report_data, report_title):
-        self._validate_data(report_data)
         try:
             from jinja2 import Environment, FileSystemLoader, select_autoescape
         except ImportError as exc:
@@ -249,10 +254,8 @@ class ReportRenderer:
                 "Jinja2 is required for report rendering; reinstall the complete workbench package"
             ) from exc
 
-        template_path = self.template_dir / "report.html"
-        css_path = self.static_dir / "report.css"
-        js_path = self.static_dir / "report.js"
-        for path in (template_path, css_path, js_path):
+        template_path, css_path, *scripts = self.asset_paths()
+        for path in (template_path, css_path, self.static_dir / "report.js"):
             if not path.is_file():
                 raise ReportRenderError("report asset not found: %s" % path)
 
@@ -265,10 +268,7 @@ class ReportRenderer:
             report_title=report_title,
             report_data=report_data,
             report_css=css_path.read_text(encoding="utf-8"),
-            report_js="\n".join(p.read_text(encoding="utf-8") for p in (
-                js_path.with_name("frame_trace_evidence.js"),
-                js_path.with_name("resource_tables.js"),
-                js_path, js_path.with_name("local_trace.js")) if p.exists()),
+            report_js="\n".join(p.read_text(encoding="utf-8") for p in scripts if p.exists()),
         )
         return environment, template, context
 
@@ -290,7 +290,7 @@ class ReportRenderer:
         from hashlib import sha256
         from markupsafe import Markup
         from .vnext.external_rows import JsonRows
-        self._validate_data(report_data)
+        self._validate_data(report_data,defer_rows=lazy_evidence)
         LOGGER.info(json.dumps({'stage':'html_render','status':'started'},sort_keys=True))
         sidecars=[]
         def append_sidecar(identity,value):
@@ -361,6 +361,8 @@ class ReportRenderer:
                 matched = unmatched = 0
                 projected=resources.enter_context(JsonRows(directory=scratch_dir))
                 for position,item in enumerate(items):
+                    if isinstance(items,JsonRows):
+                        self._validate_frame(item,"frame.%s[%d]" % (field,position))
                     if count_matching:
                         match = item.get('baseline_match') or {}
                         if match.get('matched') or match.get('reference_only'):
@@ -461,7 +463,36 @@ class ReportRenderer:
         return write_report(output_path,html,atomic_text)
 
     @staticmethod
-    def _validate_data(report_data: Dict[str, Any]) -> None:
+    def _validate_frame(item,path):
+        if not isinstance(item, dict):
+            raise ReportRenderError("%s must be an object" % path)
+        frame_key = item.get("frame_key")
+        if not isinstance(frame_key, str) or not frame_key:
+            raise ReportRenderError("%s.frame_key is required" % path)
+        target = item.get("target")
+        if not isinstance(target, dict):
+            raise ReportRenderError("%s.target must be an object" % path)
+        if "frame_id" in target:
+            raise ReportRenderError(
+                "%s.target.frame_id is unsupported; use target.function_name" % path
+            )
+        function_name = target.get("function_name")
+        if not isinstance(function_name, str) or not function_name:
+            raise ReportRenderError("%s.target.function_name is required" % path)
+        baseline = item.get("baseline")
+        if baseline is not None:
+            if not isinstance(baseline, dict):
+                raise ReportRenderError("%s.baseline must be an object or null" % path)
+            if "frame_id" in baseline:
+                raise ReportRenderError(
+                    "%s.baseline.frame_id is unsupported; use baseline.function_name" % path
+                )
+            if not isinstance(baseline.get("function_name"), str) or not baseline.get("function_name"):
+                raise ReportRenderError("%s.baseline.function_name is required" % path)
+
+    @staticmethod
+    def _validate_data(report_data: Dict[str, Any], *, defer_rows=False) -> None:
+        from .vnext.external_rows import JsonRows
         if not isinstance(report_data, dict):
             raise ReportRenderError("report_data must be an object")
         missing = [key for key in ("overview", "frame") if key not in report_data]
@@ -469,43 +500,15 @@ class ReportRenderer:
             raise ReportRenderError("report_data missing sections: %s" % ", ".join(missing))
         if not isinstance(report_data["overview"], dict) or not isinstance(report_data["frame"], dict):
             raise ReportRenderError("overview and frame must be objects")
-        items = report_data["frame"].get("items", [])
-        if 'baseline_items' in report_data['frame']:
-            # Reuse the exact card contract for the baseline's standalone view.
-            baseline_data=dict(report_data,frame={'items':report_data['frame']['baseline_items']})
-            try:
-                ReportRenderer._validate_data(baseline_data)
-            except ReportRenderError as exc:
-                raise ReportRenderError(str(exc).replace('frame.items','frame.baseline_items')) from exc
-        if not isinstance(items, list):
-            raise ReportRenderError("frame.items must be an array")
-        for index, item in enumerate(items):
-            path = "frame.items[%d]" % index
-            if not isinstance(item, dict):
-                raise ReportRenderError("%s must be an object" % path)
-            frame_key = item.get("frame_key")
-            if not isinstance(frame_key, str) or not frame_key:
-                raise ReportRenderError("%s.frame_key is required" % path)
-            target = item.get("target")
-            if not isinstance(target, dict):
-                raise ReportRenderError("%s.target must be an object" % path)
-            if "frame_id" in target:
-                raise ReportRenderError(
-                    "%s.target.frame_id is unsupported; use target.function_name" % path
-                )
-            function_name = target.get("function_name")
-            if not isinstance(function_name, str) or not function_name:
-                raise ReportRenderError("%s.target.function_name is required" % path)
-            baseline = item.get("baseline")
-            if baseline is not None:
-                if not isinstance(baseline, dict):
-                    raise ReportRenderError("%s.baseline must be an object or null" % path)
-                if "frame_id" in baseline:
-                    raise ReportRenderError(
-                        "%s.baseline.frame_id is unsupported; use baseline.function_name" % path
-                    )
-                if not isinstance(baseline.get("function_name"), str) or not baseline.get("function_name"):
-                    raise ReportRenderError("%s.baseline.function_name is required" % path)
+        for field in ("baseline_items","items"):
+            items=report_data["frame"].get(field,[])
+            if not isinstance(items,list):
+                raise ReportRenderError("frame.%s must be an array" % field)
+            # SavedFrameCards hydrates evidence on iteration. In lazy mode
+            # validate those rows while projecting them, before any HTML is emitted.
+            if defer_rows and isinstance(items,JsonRows):continue
+            for index,item in enumerate(items):
+                ReportRenderer._validate_frame(item,"frame.%s[%d]" % (field,index))
 
         issue_list = report_data["overview"].get("issue_list", [])
         if not isinstance(issue_list, list):

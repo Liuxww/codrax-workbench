@@ -98,6 +98,34 @@ def test_version_retry_requires_saved_failure_and_unchanged_material(tmp_path,da
     assert bool(version_summary_retry_input(run,replay=True)) is (damage in ('none','complete'))
 
 
+def test_version_retry_preserves_ordered_phase_points_across_json(tmp_path):
+    from perfsage.vnext.result_store import write_result
+    from perfsage.vnext.summary_publication import version_summary_retry_input
+    from perfsage.vnext.version_summary import _saved_findings
+
+    run,saved,directory=_version_retry_fixture(tmp_path)
+    row=saved['overview']['operation_comparison']['rows'][0]
+    phase=dict(id='layout_to_draw',rows=[dict(target_frame='target-0',status='measured',
+        focal=dict(start_point='layout',end_point='draw'),duration=dict(delta_ns=2000000),
+        scheduler=dict(running_ns=dict(delta_ns=1000000)))])
+    row['operation_evidence']=dict(execution_flow=dict(executions=[]),
+                                   comparison_ledger=dict(frame_milestones=[phase]))
+    write_result(run/'analysis.json',saved)
+    path=directory/'request.json'
+    request=json.loads(path.read_text('utf8'))
+    request['version_two_step']=True
+    request['operation_summaries'][0].update(operation_findings=_saved_findings(row),
+        operation_behavior=[],frame_results=[])
+    path.write_text(json.dumps(request),encoding='utf8')
+
+    assert version_summary_retry_input(run)
+    assert version_summary_retry_input(run,replay=True)
+    request['operation_summaries'][0]['operation_findings'][0]['phase_points']=['draw','layout']
+    path.write_text(json.dumps(request),encoding='utf8')
+    assert version_summary_retry_input(run) is None
+    assert version_summary_retry_input(run,replay=True) is None
+
+
 def test_version_retry_skips_incomplete_new_receipt_and_ignores_only_execution_label(tmp_path):
     from perfsage.vnext.summary_publication import version_summary_retry_input
     from perfsage.vnext.result_store import write_result
@@ -189,10 +217,19 @@ def test_cancel_after_reprojection_pending_snapshot_still_has_valid_version_retr
     assert list(read_result(run/'analysis.json')['findings'])==saved['findings']
 
 
-def test_explicit_version_retry_never_runs_operations_native_or_codrax(tmp_path,monkeypatch):
+@pytest.mark.parametrize('with_focus',[False,True])
+def test_explicit_version_retry_never_runs_operations_native_or_codrax(tmp_path,monkeypatch,with_focus):
     from perfsage.vnext import engine,native_checkpoints,native_execution,operation_agent_summary,version_summary,run_publication
     from perfsage.vnext.result_store import write_result
     run,saved,directory=_version_retry_fixture(tmp_path)
+    if with_focus:
+        from perfsage.vnext.finding_evidence import operation_key
+        row=saved['overview']['operation_comparison']['rows'][0]
+        saved['overview']['analysis_focus']=dict(policy='version-goal/7',custom=True,status='planned',
+            questions=[dict(id='Q1',goal='count',metric='jank',topic='可比丢帧净差',markers=[],
+                            operations=[operation_key(row)],explicit=True)],deferred=[],operation_limit=5,
+            review=dict(version_input_id='superseded'))
+        write_result(run/'analysis.json',saved)
     monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'frozen')
     monkeypatch.setattr(engine,'_source_snapshot_error',lambda *a:None)
     monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:True)
@@ -217,6 +254,11 @@ def test_explicit_version_retry_never_runs_operations_native_or_codrax(tmp_path,
     monkeypatch.setattr(run_publication,'persist_analysis',persist)
     result=engine._analyze_run(run,resume=True,resume_stage='version_summary_only')
     assert calls==['version'] and result['overview']['agent_version_summary']==dict(status='succeeded')
+    if with_focus:
+        receipt=result['overview']['analysis_focus']
+        assert receipt['review']['version_input_id'] is None
+        assert receipt['final'] and receipt['completion']=='open'
+        assert receipt['answers'][0]['gaps']==['no_comparison']
     assert (directory/'request.json').exists()
     marker=json.loads((run/'summary-progress.json').read_text('utf8'))
     assert marker['terminal_published'] and marker['finished']==marker['total']==1
@@ -329,6 +371,33 @@ def test_operation_progress_retries_missing_first_report_and_checks_cancellation
     assert attempts==[False,False]
     assert publication.state['revision']==1 and publication.state['finished']==2
     assert not publication.state.get('terminal_published')
+
+
+@pytest.mark.parametrize('rounds',[1,2])
+def test_supplement_checkpoint_is_published_once_per_platform(tmp_path,monkeypatch,rounds):
+    from perfsage.vnext import run_publication
+    persisted=[]
+    def persist(context,analysis,**kwargs):
+        assert kwargs['terminal'] is False
+        persisted.append(analysis.result)
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+    context=SimpleNamespace(run=tmp_path,manifest=dict(run_id='run'))
+    with SummaryPublication(context,{},[],lambda:False,total=3) as publication:
+        publication.state['unit']='platforms'
+        for i,platform in enumerate(('harmony','guest','aosp')):
+            def publish(receipt):
+                key='analysis_focus' if platform=='guest' else 'main_agent'
+                result=dict(platform_reports={platform:dict(overview={key:receipt})})
+                return publication.operation_progress(result,finished=1,platform=platform,platform_index=i)
+            assert publish(dict(selected=['A']))
+            assert publish(dict(selected=['A']))
+            for turn in range(rounds):
+                for _ in range(3):
+                    receipt=dict(selected=['A','B'],post_review=dict(admitted=['B'],finished=['A']))
+                    if rounds>1:receipt.update(policy='version-goal/7',post_reviews=[{}]*(turn+1))
+                    assert publish(receipt)
+            assert len(persisted)==(i+1)*(rounds+1)
+    assert publication.state['revision']==3*(rounds+1)
 
 
 def test_intermediate_refresh_failure_keeps_analysis_and_previous_report(tmp_path,monkeypatch):
@@ -647,11 +716,85 @@ def _saved_summary_fixture(tmp_path):
     return run,saved
 
 
-def test_published_frame_resume_uses_frozen_facts_after_kernel_change(tmp_path,monkeypatch):
+@pytest.mark.parametrize('platform',[None,'harmony','guest'])
+def test_summary_reuses_only_finalized_frames_and_refreshes_review_evidence(tmp_path,monkeypatch,platform):
+    from perfsage.vnext import report_publication,run_publication
+    from perfsage.vnext.frame_card_report import CardRecords,FrameReportScan
+    from perfsage.vnext.result_store import ResultReader
+    from perfsage.vnext.run_pipeline import AnalysisContext,ValidatedAnalysis
+    run,result=_saved_summary_fixture(tmp_path)
+    rows=result['findings']
+    for row in rows:
+        row['scope']['report_platform']=platform or 'aosp'
+        row['frame_card']['trace_evidence']=dict(target=dict(events=[dict(name='event')]))
+    base=rows[0]['frame_card']['baseline']
+    rows.append(dict(base,side='baseline',metric_kind='jank_reference',count=0,scope=rows[0]['scope'],
+                     frame_card=dict(target=base)))
+    result['sources'].extend([dict(source_id=sid,side='baseline',path=sid+'.ftrace')
+                              for sid in ('baseline','supplement')])
+    calls=[]
+    def read(index):
+        calls.append(index)
+        yield from rows
+    records=CardRecords(SimpleNamespace(references=[None],iter_records=read))
+    result['findings']=records
+    if platform:result['platform_reports']={platform:dict(overview=result['overview'])}
+    context=AnalysisContext(run,dict(run_id='run'),{},1,'native','frozen',SimpleNamespace(stage=lambda *a,**kw:None),0)
+    def render(run,result,*,output,frame_scan):
+        reader=ResultReader(output/'analysis.json')
+        assert list(reader.iter_findings())==rows
+        expected=FrameReportScan(result)
+        for index,row in enumerate(rows):expected.add(index,row)
+        if platform:
+            frame_scan=frame_scan.platforms[platform]
+            expected=expected.platforms[platform]
+        assert frame_scan.positions==expected.positions
+        assert frame_scan.baseline_links.urls==expected.baseline_links.urls
+        assert frame_scan.evidence_details.saved==expected.evidence_details.saved
+        assert frame_scan.candidate_positions==expected.candidate_positions
+        if 'extra_metadata' not in result:
+            assert len(frame_scan.evidence_details.saved)==2
+            assert list(frame_scan.candidate_positions.values())[0][0]==2
+            assert len(frame_scan.baseline_links.urls['case','execution','op'])==2
+        path=output/'report.html'
+        path.write_text('verified',encoding='utf8')
+        return path
+    monkeypatch.setattr(report_publication,'render_trace_report',render)
+    with SummaryPublication(context,result,records,lambda:False) as publication:
+        assert publication.refresh(result,finished=0)
+        payload=ResultReader(run/'analysis.json').frame_payload
+        original=payload.stat()
+        frame=dict(target_frame=rows[0],baseline_frames=[dict(base,side='baseline')],
+                   codrax_frame_selection=dict(baseline=base))
+        flow=dict(executions=[dict(execution_id='execution',observed_windows=dict(supplement={}))])
+        operation=dict(test_scene_name='case',atom_scene_operation='op',operation_evidence=dict(execution_flow=flow),
+                       agent_analysis=dict(frame_comparisons=[frame]))
+        current=dict(result)
+        del current['extra_metadata']
+        overview=dict(result['overview'],operation_comparison=dict(rows=[operation]))
+        if platform:current['platform_reports']={platform:dict(overview=overview)}
+        else:current['overview']=overview
+        assert publication.refresh(current,finished=1)
+        assert payload.stat().st_ino==original.st_ino and payload.stat().st_mtime_ns==original.st_mtime_ns
+        assert not ResultReader(run/'analysis.json').has_field('extra_metadata')
+        run_publication.persist_analysis(context,ValidatedAnalysis(result,[]),finding_reader=publication.finding_reader)
+        assert not payload.exists()
+        assert ResultReader(run/'analysis.json').has_field('extra_metadata')
+        publication.published()
+    assert calls==[0]
+
+
+@pytest.mark.parametrize('sealed',[False,True])
+def test_published_frame_resume_uses_frozen_facts_after_kernel_change(tmp_path,monkeypatch,sealed):
     from perfsage.vnext import engine,native_checkpoints,native_execution,run_publication
     from perfsage.vnext.summary_publication import PUBLISHED_FRAME_RESUME
     run,saved=_saved_summary_fixture(tmp_path)
     def forbidden(*a,**k):pytest.fail('published resume must bypass native preanalysis and identity checks')
+    if sealed:
+        from perfsage.vnext import external_rows
+        from perfsage.vnext.result_writer import write_frame_preview
+        write_frame_preview(run/'analysis.json',saved)
+        monkeypatch.setattr(external_rows.JsonRows,'__init__',forbidden)
     monkeypatch.setattr(engine,'_analysis_fingerprint',forbidden)
     monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',forbidden)
     monkeypatch.setattr(native_execution,'run_trace',forbidden)
@@ -664,6 +807,108 @@ def test_published_frame_resume_uses_frozen_facts_after_kernel_change(tmp_path,m
     (run/'report.html').unlink()
     with pytest.raises(ValueError,match='published frame investigation input'):
         engine._analyze_run(run,resume=True,resume_stage=PUBLISHED_FRAME_RESUME)
+
+
+def test_render_shares_schema_probe_index_with_frame_projection(tmp_path,monkeypatch):
+    from perfsage.vnext import frame_card_report,report_publication
+    from perfsage.vnext.result_store import ResultReader
+    run,result=_saved_summary_fixture(tmp_path)
+    indexes=[]
+    original=ResultReader._record_index
+    def record_index(reader):
+        if reader._index is None:
+            indexes.append(reader.path)
+        return original(reader)
+    monkeypatch.setattr(ResultReader,'_record_index',record_index)
+    def project(reader,meta,scan,*args):
+        assert list(reader.iter_findings())==result['findings']
+        yield '<html>saved frames</html>'
+    monkeypatch.setattr(frame_card_report,'_render_scope',project)
+    path=report_publication.render_trace_report(run,result,frame_scan=object())
+    assert 'saved frames' in path.read_text()
+    assert indexes==[run/'analysis.json']
+
+
+@pytest.mark.parametrize('change',['none','metadata','notice','resources','branding','replaced','missing'])
+def test_terminal_reuses_only_unchanged_published_html(tmp_path,monkeypatch,caplog,change):
+    from perfsage.reporting import ReportRenderer
+    from perfsage.vnext import report_publication,run_publication
+    from perfsage.vnext.frame_card_report import CardRecords
+    from perfsage.vnext.result_store import ResultReader
+    from perfsage.vnext.run_pipeline import AnalysisContext,ValidatedAnalysis
+    run,result=_saved_summary_fixture(tmp_path)
+    rows=result['findings']
+    records=CardRecords(SimpleNamespace(references=[None],iter_records=lambda index:iter(rows)))
+    result['findings']=records
+    context=AnalysisContext(run,dict(run_id='run'),{},1,'native','frozen',SimpleNamespace(stage=lambda *a,**kw:None),0)
+    reader=run_publication.PublishedCardRows(records)
+    asset=tmp_path/'report.js'
+    asset.write_text('source')
+    monkeypatch.setattr(ReportRenderer,'asset_paths',lambda self:(asset,))
+    logo=tmp_path/'codrax.svg'
+    logo.write_text('original')
+    monkeypatch.setattr('perfsage.output_branding.WATERMARK_ASSETS',(logo,asset))
+    renders=[]
+    def render(run,result,*,output,frame_scan):
+        renders.append(result['overview'])
+        path=output/'report.html'
+        path.write_text(str(len(renders)))
+        return path
+    monkeypatch.setattr(report_publication,'render_trace_report',render)
+    run_publication.persist_analysis(context,ValidatedAnalysis(result,[]),finding_reader=reader,terminal=False)
+    report=run/'report.html'
+    if change=='metadata':result['overview']['operation_comparison']['status']='updated'
+    if change=='notice':result['coverage']['invalid_traces']=1
+    if change=='resources':asset.write_text('replacement script')
+    if change=='branding':logo.write_text('new logo')
+    if change=='replaced':report.write_text('different content')
+    if change=='missing':report.unlink()
+    run_publication.persist_analysis(context,ValidatedAnalysis(result,[]),finding_reader=reader)
+    assert report.read_text()==str(len(renders))
+    assert len(renders)==(1 if change=='none' else 2)
+    assert not list(run.glob('frame-data-*.json'))
+    assert ResultReader(run/'analysis.json').read()['findings']==rows
+    assert 'stage=publication_commit' in caplog.text
+    assert 'operation=terminal_publication' in caplog.text
+    assert 'phase=release_staging_and_writer' in caplog.text
+
+
+def test_sealed_summary_resume_refreshes_then_exports_without_another_spool(tmp_path,monkeypatch,caplog):
+    from perfsage.vnext import engine,external_rows,native_checkpoints,native_execution,report_publication
+    from perfsage.vnext import operation_agent_summary,result_writer
+    from perfsage.vnext.result_store import ResultReader
+    run,saved=_saved_summary_fixture(tmp_path)
+    path=run/'analysis.json'
+    result_writer.write_frame_preview(path,saved)
+    payload=ResultReader(path).frame_payload
+    identity=payload.stat()
+    monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'frozen')
+    monkeypatch.setattr(engine,'_source_snapshot_error',lambda *a:None)
+    monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:True)
+    def forbidden(*a,**k):pytest.fail('resumed publication restarted analysis or spooled frames')
+    monkeypatch.setattr(native_execution,'run_trace',forbidden)
+    monkeypatch.setattr(external_rows.JsonRows,'__init__',forbidden)
+    def render(run,result,*,output,frame_scan):
+        assert list(ResultReader(output/'analysis.json').iter_findings())==saved['findings']
+        report=output/'report.html'
+        report.write_text('verified')
+        return report
+    monkeypatch.setattr(report_publication,'render_trace_report',render)
+    def summarize(context,result,*,on_progress,**kwargs):
+        updated=dict(result,overview=dict(result['overview'],agent_version_summary=dict(status='succeeded')))
+        on_progress(updated,finished=1,total=1)
+        assert path.stat().st_ino!=original_manifest
+        assert ResultReader(path).frame_payload==payload
+        assert identity.st_ino==payload.stat().st_ino and identity.st_mtime_ns==payload.stat().st_mtime_ns
+        assert list(result['findings'])==saved['findings']
+        return updated
+    monkeypatch.setattr(operation_agent_summary,'add_summaries',summarize)
+    original_manifest=path.stat().st_ino
+    result=engine._analyze_run(run,resume=True)
+    assert result['findings']==saved['findings']
+    assert not payload.exists() and ResultReader(path).frame_payload is None
+    assert 'operation=summary_resume' in caplog.text and 'phase=verify_sealed_frames' in caplog.text
+    assert ResultReader(path).read()['findings']==saved['findings']
 
 
 def test_saved_summary_resume_survives_report_replacement_without_native_continuation(tmp_path,monkeypatch):

@@ -6,6 +6,7 @@ from .catalog import Catalog
 from .run_pipeline import AnalysisContext, ValidatedAnalysis
 from typing import Any, Dict
 from perfsage import native_unit
+from perfsage.memory_observation import MemoryObservation
 from .run_store import write_json, append_event
 from .report_publication import render_mode_report
 from .execution_control import check_cancelled
@@ -16,6 +17,16 @@ import os
 import logging
 
 LOG=logging.getLogger(__name__)
+
+
+class PublishedCardRows:
+    """One summary's finalized checkpoint sequence, never a previous attempt's output."""
+    def __init__(self,rows):
+        self.rows=rows
+        self.snapshot=None
+
+    def __call__(self):
+        return iter(self.rows)
 
 
 @contextmanager
@@ -32,7 +43,11 @@ def prepared_publication(run):
                 target.parent.resolve().relative_to(run.resolve())
                 target.parent.mkdir(parents=True,exist_ok=True)
                 if source.is_dir():target.mkdir(parents=True,exist_ok=True)
+                elif source.name.startswith('frame-data-') and target.exists() and source.samefile(target):
+                    continue  # Staged link to the previous immutable generation.
                 else:plan.append((source,target))
+            # A reader must never see a manifest before its frame set.
+            plan.sort(key=lambda pair:not pair[0].name.startswith('frame-data-'))
         def publish():
             for source,target in plan:os.replace(source,target)
         publish.prepare=prepare
@@ -45,9 +60,19 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
     groups = validated.groups
     manifest = context.manifest
     result = validated.result
+    if terminal:
+        from .goal_review import delivery
+        # A retry must replace the previous goal outcome even when all gaps closed.
+        if outcome:=delivery(result):
+            result=dict(result,goal_outcome=outcome)
+        elif 'goal_outcome' in result:
+            result={k:v for k,v in result.items() if k!='goal_outcome'}
     run = context.run
     from .io_writers import disk_writer
-    from .report_publication import render_trace_report
+    from .report_publication import render_trace_report,frame_render_identity,report_file_identity
+    observe=MemoryObservation('terminal_publication' if terminal else 'preview_publication',
+                              run.name,full=False,timing=True)
+    observe.mark('start')
     # Mark the existing render node before the one result write, rather than
     # copying the entire result again to change only this metadata.
     if isinstance(result.get('task_graph'),dict):
@@ -57,18 +82,48 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
     from .run_control import cancellation_requested
     from .frame_card_records import SCHEMA
     stopped=lambda:cancelled() or cancellation_requested(run)
+    # Keep baseline-only observations in the result, never in target issue history.
+    # Preview publications must not create revisions. Catalog adds database IDs
+    # to its input, so give it separate rows from the immutable report projection.
+    frame_groups=[]
+    if terminal and result.get('frame_card_schema')==SCHEMA and result.get('frame_problem_index'):
+        index=result['frame_problem_index']
+        frame_groups=[dict(group) for level in ('groups','issues')
+                      for group in index.get(level,()) if group['members']]
+        if frame_groups and context.config.get('history_runs'):
+            catalog.annotate_history(manifest['run_id'],frame_groups,context.config['history_runs'])
     with disk_writer(run,run,stopped),prepared_publication(run) as (staging,publish):
         check_cancelled(stopped)
+        observe.mark('acquire_and_stage')
         writing=perf_counter()
         read_s=scan_s=0.
         count=0
         frame_scan=None
+        reused=False
+        previous=None
+        payload_bytes=0
+        finalized=(isinstance(finding_reader,PublishedCardRows) and finding_reader.rows is result.get('findings')
+                   and result.get('frame_card_schema')==SCHEMA)
+        reuse_html=False
+        render_key=frame_render_identity(result) if finalized and (not terminal or finding_reader.snapshot) else None
         if finding_reader is None:write_json(staging/'analysis.json',result)
         else:
-            from .result_store import write_result
+            from .result_store import PreviewRows,write_result
             if result.get('frame_card_schema')==SCHEMA:
                 from .frame_card_report import FrameReportScan
-                frame_scan=FrameReportScan(result)
+                frame_scan=FrameReportScan(result,index_rows=finalized and not terminal)
+                if finalized and finding_reader.snapshot:
+                    previous,scan,count,last_key,last_html=finding_reader.snapshot
+                    before=perf_counter()
+                    # Only the final export may retain an already-published HTML.
+                    # Intermediate revisions still refresh the dynamic review index.
+                    if terminal and render_key==last_key and last_html and report_file_identity(last_html[0])==last_html:
+                        report=last_html[0]
+                        reuse_html=True
+                    else:
+                        frame_scan.refresh(scan,previous,lambda:check_cancelled(stopped))
+                    scan_s=perf_counter()-before
+                    reused=True
             def checked_findings():
                 nonlocal read_s,scan_s,count
                 before=perf_counter()
@@ -81,38 +136,93 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
                     count+=1
                     yield row
                     before=perf_counter()
-            write_result(staging/'analysis.json',dict(result,findings=checked_findings()))
+            if finalized and not reused and isinstance(finding_reader.rows,PreviewRows):
+                # The report index is process-local. Rebuild it once, without
+                # re-encoding or spooling the saved evidence population.
+                previous=finding_reader.rows.preview
+                for _ in checked_findings():pass
+                reused=True
+            if finalized and not terminal:
+                from .result_writer import write_frame_preview
+                ref=write_frame_preview(staging/'analysis.json',dict(result,findings=checked_findings()),
+                                        previous=previous,check=lambda:check_cancelled(stopped))
+                if not reused:payload_bytes=ref['bytes']
+            elif reused:
+                from .result_writer import replace_frame_metadata
+                replace_frame_metadata(previous,staging/'analysis.json',result,lambda:check_cancelled(stopped))
+            else:
+                write_result(staging/'analysis.json',dict(result,findings=checked_findings()))
+            if previous is not None:previous.release_frame_index()
         check_cancelled(stopped)
         elapsed=perf_counter()-writing
         saved=(staging/'analysis.json').stat()
         LOG.warning('stage=analysis_persistence run_id=%s terminal=%s findings=%d bytes=%d device=%s '
-                    'read_s=%.6f scan_check_s=%.6f encode_write_s=%.6f total_s=%.6f',
-                    run.name,terminal,count,saved.st_size,saved.st_dev,
-                    read_s,scan_s,elapsed-read_s-scan_s,elapsed)
+                    'read_s=%.6f scan_check_s=%.6f encode_write_s=%.6f total_s=%.6f reused_frame_bytes=%s '
+                    'metadata_or_export_bytes=%d new_frame_payload_bytes=%d',
+                    run.name,terminal,count,saved.st_size+payload_bytes,saved.st_dev,
+                    read_s,scan_s,elapsed-read_s-scan_s,elapsed,reused,saved.st_size,payload_bytes)
+        observe.mark('persist_json')
         started=perf_counter()
         with PhaseProgress('report_generation',heartbeat_seconds=None,run_id=run.name):
-            report=render_trace_report(run,result,output=staging,frame_scan=frame_scan)
-        LOG.warning('stage=analysis_render run_id=%s terminal=%s elapsed_s=%.6f',
-                    run.name,terminal,perf_counter()-started)
+            if reuse_html:
+                from ..trace_validity import save_notice
+                save_notice(staging,result.get('coverage',{}).get('invalid_traces',0))
+            else:
+                report=render_trace_report(run,result,output=staging,frame_scan=frame_scan)
+        LOG.warning('stage=analysis_render run_id=%s terminal=%s elapsed_s=%.6f reused_html=%s',
+                    run.name,terminal,perf_counter()-started,reuse_html)
+        observe.mark('render_html')
         publish.prepare()
+        observe.mark('prepare_files')
+        waiting=perf_counter()
         with context.publication_guard():
+            acquired=perf_counter()
             check_cancelled(stopped)
             if not result.get('frame_card_schema'):catalog.save_groups(manifest['run_id'],groups)
+            elif frame_groups:catalog.save_groups(manifest['run_id'],frame_groups)
+            if finalized:
+                # A catalogue error after rename must not leave a stale generation for the next refresh.
+                finding_reader.snapshot=None
+            renaming=perf_counter()
             publish()
+            renamed=perf_counter()
             catalog.stage(manifest['run_id'],'analyze',result['status'],str(run/'analysis.json'),elapsed_ms=result['elapsed_ms'])
             catalog.stage(manifest['run_id'],'render','succeeded',str(run/report.name),elapsed_ms=round((perf_counter()-started)*1000,3))
             if terminal:
                 catalog.stage(manifest['run_id'],'complete',result['status'],str(run/report.name))
+            catalogued=perf_counter()
+            if terminal:
+                if previous is not None:
+                    payload=previous.frame_payload
+                    if payload is not None:
+                        try:payload.unlink(missing_ok=True)
+                        except PermissionError:
+                            LOG.warning('stage=frame_payload_cleanup run_id=%s file=%s in_use=true',run.name,payload.name)
                 for pattern in ('trace-frame-analysis/*/planned-*/planning-progress.json',
                                 'platforms/*/trace-frame-analysis/*/planned-*/planning-progress.json'):
                     for checkpoint in run.glob(pattern):checkpoint.unlink(missing_ok=True)
+            cleaned=perf_counter()
+        released=perf_counter()
+        observe.mark('publish')
+        LOG.warning('stage=publication_commit run_id=%s terminal=%s wait_s=%.6f groups_s=%.6f '
+                    'rename_s=%.6f catalog_s=%.6f cleanup_s=%.6f release_s=%.6f',
+                    run.name,terminal,acquired-waiting,renaming-acquired,renamed-renaming,
+                    catalogued-renamed,cleaned-catalogued,released-cleaned)
         append_event(run,run_id=manifest['run_id'],stage='analyze',status=result['status'],elapsed_ms=result['elapsed_ms'],groups=len(groups))
         append_event(run,run_id=manifest['run_id'],stage='render',status='succeeded',artifact=str(run/report.name))
+        observe.mark('append_events')
+    observe.mark('release_staging_and_writer')
     if finding_reader is not None:
         # Control-plane completion returns published references, not another
         # full population decoded from checkpoints that are about to be cleaned.
         from .result_store import ResultFindings
         result=dict(result,findings=ResultFindings(run/'analysis.json'))
+        if finalized and not terminal:
+            reader=result['findings'].reader
+            if reader.frame_payload is None:raise ValueError('published preview missing frame payload')
+            finding_reader.snapshot=(reader,frame_scan.publication_index(),count,render_key,
+                                     report_file_identity(run/report.name))
+    observe.mark('return_result')
     return result
 
 def render_run(run_dir, *, publication_guard=nullcontext,cancelled=lambda:False):
@@ -149,7 +259,7 @@ def _render_run(run_dir, *, publication_guard=nullcontext,cancelled=lambda:False
     append_event(run,run_id=result['run_id'],stage='render',status='succeeded',artifact=str(path))
     return path
 
-def _investigate_published_frames(context,result,groups,publication,cancelled,*,publish_first=False):
+def _investigate_published_frames(context,result,groups,publication,cancelled,*,publish_first=False,resume=False):
     from .run_control import cancellation_requested
     from .single_version_summary import eligible, refresh_investigation_summaries
     from .trace_frame_analysis import analyze
@@ -157,7 +267,9 @@ def _investigate_published_frames(context,result,groups,publication,cancelled,*,
     publication.state.update(unit='frames',total=sum(len(group['target_ids']) for group in groups))
     if publish_first:
         publication.refresh(result,finished=0)
-    result=analyze(context,result,groups,cancelled=cancelled,on_progress=publication.refresh,resume_investigation=True)
+    budget=publication.single_frame_budget(resume=resume) if eligible(context.manifest,result) else None
+    result=analyze(context,result,groups,cancelled=cancelled,on_progress=publication.refresh,resume_investigation=True,
+                   budget=budget)
     if eligible(context.manifest,result) and (result['overview'].get('agent_version_summary') or {}).get('html'):
         result=refresh_investigation_summaries(context,result,
             lambda:check_cancelled(lambda:cancelled() or cancellation_requested(context.run)))
@@ -168,7 +280,7 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
     from dataclasses import replace
     from .frame_card_report import PlatformFindings
     from .operation_agent_summary import add_summaries
-    from .single_version_summary import eligible as single_version, selected_operation_keys, refresh_investigation_summaries
+    from .single_version_summary import eligible as single_version, selected_operation_keys, refresh_investigation_summaries, finalize_version
     from .summary_publication import SummaryPublication
     from .trace_frame_analysis import analyze,eligible as ordinary_trace,frame_groups
     reports=dict(result['platform_reports'])
@@ -185,7 +297,7 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
                 snapshot=dict(result,platform_reports=dict(reports))
                 if not ordinary and not single:
                     return publication.operation_progress(snapshot,platform=key,platform_index=index,**progress)
-                return publication.refresh(snapshot,finished=index)
+                return publication.refresh(snapshot,finished=index,frame_platform=key)
             ordinary=ordinary_trace(context.manifest,scoped)
             single=single_version(context.manifest,scoped)
             scoped=add_summaries(selected_context,scoped,cancelled=cancelled,statistics_only=ordinary,
@@ -193,18 +305,23 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
             investigate=(ordinary and (resume or config.get('analysis_intensity')=='high')
                 or single and (resume or (config.get('analysis_intensity')!='low' and
                                           (config.get('codrax') or {}).get('executables'))))
+            groups=[]
             if investigate:
                 selected=selected_operation_keys(scoped['overview'],config) if single else None
                 groups=frame_groups(scoped,lambda:check_cancelled(cancelled),operation_keys=selected)
                 if groups:
-                    scoped=analyze(selected_context,scoped,groups,cancelled=cancelled,
+                    budget=publication.single_frame_budget(resume=resume) if single else None
+                    scoped=analyze(selected_context,scoped,groups,cancelled=cancelled,budget=budget,
                         on_progress=refresh,resume_investigation=resume or single)
                     if single and (scoped['overview'].get('agent_version_summary') or {}).get('html'):
                         scoped=refresh_investigation_summaries(selected_context,scoped,lambda:check_cancelled(cancelled))
+            if single and investigate and not groups:
+                scoped=finalize_version(selected_context,scoped,lambda:check_cancelled(cancelled))
             reports[key]={**meta,'overview':scoped['overview']}
             publication.state.pop('platform_progress',None)
+            publication.state.pop('frame_progress',None)
         result=persist_analysis(context,ValidatedAnalysis(result=dict(result,platform_reports=reports),groups=[]),
-            finding_reader=lambda:iter(rows),cancelled=cancelled)
+            finding_reader=publication.finding_reader,cancelled=cancelled)
         publication.state.update(finished=len(reports),report_available=True)
         publication.published()
         return result
@@ -232,8 +349,8 @@ def resume_frame_investigation(context,result,rows,*,cancelled):
         if aligned:
             result=add_summaries(context,result,cancelled=cancelled,on_progress=publication.operation_progress,resume_investigation=True)
         else:
-            result=_investigate_published_frames(context,result,groups,publication,cancelled)
-        result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
+            result=_investigate_published_frames(context,result,groups,publication,cancelled,resume=True)
+        result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=publication.finding_reader,cancelled=cancelled)
         publication.published()
         return result
 
@@ -249,7 +366,7 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
             if summarize_version:
                 from .operation_agent_summary import add_summaries,select
                 from .single_version_summary import (
-                    SCHEMA as SINGLE_VERSION_SCHEMA, eligible as single_version, selected_operation_keys)
+                    SCHEMA as SINGLE_VERSION_SCHEMA, eligible as single_version, selected_operation_keys, finalize_version)
                 if single_version(context.manifest,result):
                     from perfsage.output_branding import report_path
                     from .summary_publication import SummaryPublication
@@ -262,13 +379,17 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                         has_first_summary=first_summary.get('schema')==SINGLE_VERSION_SCHEMA
                         if not has_first_summary:
                             result=add_summaries(context,result,cancelled=cancelled)
+                            selected=selected_operation_keys(result['overview'],config)
+                            summaries.state['total']=len(selected)
                         if (config.get('analysis_intensity')!='low'
                                 and (config.get('codrax') or {}).get('executables')):
                             groups=frame_groups(result,lambda:check_cancelled(cancelled),operation_keys=selected)
                             if groups:
                                 result=_investigate_published_frames(context,result,groups,summaries,cancelled,
                                     publish_first=not has_first_summary or not report_path(context.run).is_file())
-                        result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
+                            else:
+                                result=finalize_version(context,result,lambda:check_cancelled(cancelled))
+                        result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=summaries.finding_reader,cancelled=cancelled)
                         summaries.state.update(finished=summaries.state['total'],report_available=True)
                         summaries.published()
                         return result
@@ -285,7 +406,7 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                     with publication:
                         publication.refresh(result,finished=0)
                         result=analyze(context,result,groups,cancelled=cancelled,on_progress=publication.refresh)
-                        result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
+                        result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=publication.finding_reader,cancelled=cancelled)
                         publication.published()
                         return result
                 from .version_summary import _eligible
@@ -300,7 +421,7 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                         if not framewise:
                             summaries.refresh(result,finished=0)
                         result=add_summaries(context,result,cancelled=cancelled,on_progress=summaries.operation_progress)
-                        result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
+                        result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=summaries.finding_reader,cancelled=cancelled)
                         summaries.published()
                         return result
                 else:result=add_summaries(context,result,cancelled=cancelled)

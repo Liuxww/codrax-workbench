@@ -212,6 +212,11 @@ def _version_summary_retry_receipt(run,manifest,result,directories,*,replay=Fals
     for directory in directories:
         try:
             request=read_json(directory/'request.json');facts=directory/'input.jsonl'
+            overview=request.get('version_overview') or {}
+            groups=result['overview'].get('version_problem_groups') or {}
+            if (overview.get('problem_directory_id')!=groups.get('id') or
+                    overview.get('problem_statistics_id')!=groups.get('statistics_id')):
+                continue
             with facts.open('rb') as stream:header=json.loads(stream.readline(1048577))
             if header.get('analysis_fingerprint')!=result.get('analysis_fingerprint'):continue
             saved=request.get('operation_summaries') or []
@@ -274,9 +279,17 @@ def _retry_saved_summary(context,result,proof,cancelled,on_pending):
     result=dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=operations)))
     pending=dict(status='pending',generation_in_progress=True,generation_mode='version_summary_retry',
         html='<section><h3>版本总结</h3><p>结论生成中，已有操作统计与逐帧结论仍可查看。</p></section>')
-    on_pending(dict(result,overview=dict(result['overview'],agent_version_summary=pending)))
-    return add_investigation(context,result,(path,proof['count']),model_settings(context),cancelled=cancelled,
-                             allow_trace_supplement=False)
+    from .analysis_focus import publish
+    receipt=overview.get('analysis_focus') or overview.get('main_agent') or {}
+    interim=dict(result,overview=dict(result['overview'],agent_version_summary=pending))
+    if receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11'):
+        publish(interim['overview'],receipt,final=False)
+    on_pending(interim)
+    updated=add_investigation(context,result,(path,proof['count']),model_settings(context),cancelled=cancelled,
+                              allow_trace_supplement=False)
+    if receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11'):
+        publish(updated['overview'],receipt,final=True)
+    return updated
 
 
 def retry_version_summary(context,result,rows,*,cancelled):
@@ -307,17 +320,36 @@ def retry_version_summary(context,result,rows,*,cancelled):
             updated=_retry_saved_summary(context,result,proof,cancelled,lambda current:publication.refresh(current,finished=0))
             publication.refresh(updated,finished=1)
         updated=persist_analysis(context,ValidatedAnalysis(result=updated,groups=[]),
-            finding_reader=lambda:iter(rows),cancelled=cancelled)
+            finding_reader=publication.finding_reader,cancelled=cancelled)
         publication.published()
         return updated
 
 
 class SummaryPublication:
     def __init__(self,context,result,rows,cancelled,*,total=0):
+        from .frame_card_report import CardRecords
+        from .result_store import PreviewRows
+        from .run_publication import PublishedCardRows
         self.context,self.result,self.rows,self.cancelled=context,result,rows,cancelled
+        # Only finalized native cards and verified preview payloads are immutable.
+        self.finding_reader=PublishedCardRows(rows) if isinstance(rows,(CardRecords,PreviewRows)) else lambda:iter(rows)
         self.lock=RLock()
+        self.frame_budget=None
         self.state=dict(stage='summarizing',run_id=context.manifest['run_id'],summary_unbounded=True,started_at=time(),finished=0,
             total=total,unit='operations',report_available=False,revision=0)
+
+    def single_frame_budget(self,*,resume):
+        from .trace_frame_analysis import FrameBudget
+        config=self.context.manifest['config']
+        if config.get('analysis_intensity','medium')!='medium':return None
+        def notify(attempt,*,waiting=False):
+            with self.lock:
+                self.state['frame_progress']=dict(self.state['frame_progress'],rate_limit_retries=attempt,waiting_model=waiting,
+                                                  stop_reason=self.frame_budget.reason)
+                self._notify()
+        if self.frame_budget is None:
+            self.frame_budget=FrameBudget(sample=not resume,notify=notify)
+        return self.frame_budget
 
     def _notify(self):
         path=Path(self.context.run)/NAME
@@ -341,13 +373,18 @@ class SummaryPublication:
         self._notify()
         return self
 
-    def refresh(self,result,*,finished,total=None):
+    def refresh(self,result,*,finished,total=None,frame_platform=None):
         # Frame completions can arrive from different operation workers.
-        with self.lock:return self._refresh(result,finished=finished,total=total)
+        with self.lock:
+            scoped=result['platform_reports'][frame_platform] if frame_platform else result
+            stage=(scoped.get('overview') or {}).get('trace_frame_analysis') or {}
+            if 'deferred' in stage:
+                self.state['frame_progress']=dict(platform=frame_platform,**{k:stage[k] for k in
+                    ('finished','total','failed','deferred','native_group_checks','stop_reason') if k in stage})
+            return self._refresh(result,finished=finished,total=total)
 
     def operation_progress(self,result,*,finished,total=None,platform=None,platform_index=None):
-        """Publish the first readable comparison per platform. Operation and
-        frame checkpoints own recovery until the final consolidated report."""
+        """Publish each platform's first comparison and its supplemental dispatch, if any."""
         with self.lock:
             check_cancelled(self.cancelled)
             first=not self.state['report_available']
@@ -355,8 +392,18 @@ class SummaryPublication:
                 first=first or self.state.get('platform_progress',{}).get('platform')!=platform
                 self.state['platform_progress']=dict(platform=platform,finished=finished,total=total)
                 finished,total=platform_index,None
-            if first or 'refresh_error' in self.state:
-                return self._refresh(result,finished=finished,total=total)
+            scoped=result['platform_reports'][platform] if platform is not None else result
+            overview=scoped.get('overview') or {}
+            receipt=overview.get('analysis_focus') or overview.get('main_agent') or {}
+            # Freeze the revised first batch before dispatching the supplemental operations.
+            supplement=bool((receipt.get('post_review') or {}).get('admitted'))
+            if supplement and receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11'):
+                supplement=[platform,len(receipt['post_reviews'])]
+            if first or 'refresh_error' in self.state or (supplement and supplement!=self.state.get('supplement_saved')):
+                saved=self._refresh(result,finished=finished,total=total)
+                if saved:
+                    self.state['supplement_saved']=supplement
+                return saved
             self.state['finished']=finished
             if total is not None:self.state['total']=total
             self._notify()
@@ -370,7 +417,7 @@ class SummaryPublication:
             from .run_pipeline import ValidatedAnalysis
             from .operation_agent_summary import pending_summary_snapshot
             snapshot=result if self.state.get('unit')=='frames' else pending_summary_snapshot(result,self.context.manifest.get('config') or {})
-            persist_analysis(self.context,ValidatedAnalysis(result=snapshot,groups=[]),finding_reader=lambda:iter(self.rows),
+            persist_analysis(self.context,ValidatedAnalysis(result=snapshot,groups=[]),finding_reader=self.finding_reader,
                 cancelled=self.cancelled,terminal=False)
             self.state.update(report_available=True,revision=self.state['revision']+1)
             self.state.pop('refresh_error',None)
