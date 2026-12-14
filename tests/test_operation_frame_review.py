@@ -248,9 +248,15 @@ def test_same_stage_controls_allow_different_window_sequences(platform):
     assert all(item['behavior_differences']==['different_window_update'] for item in row['stage_candidates'])
     target[1]['thread_id'] = 22
     baseline[0]['thread_id'] = 33
+    baseline[1]['thread_id'] = 33
     pair['target_preanalysis'] = [dict(target[1],candidates=[dict(baseline[0],rank=1)])]
     saved, = native_unit.execute(request)['rows']
     assert [item['frame']['frame_id'] for item in saved['stage_candidates']]==[10,11]
+    pair['target_preanalysis'][0]['candidates'].append(dict(baseline[1],original_selection=True))
+    augmented, = native_unit.execute(request)['rows']
+    assert augmented['stage_candidates']==saved['stage_candidates']
+    independent, = [item for item in augmented['candidates'] if item.get('original_selection')]
+    assert independent['frame']['frame_id']==11 and 'preanalysis_rank' not in independent
 
 
 def test_reference_only_shared_points_pass_to_work_without_frame_admission(monkeypatch,tmp_path):
@@ -322,6 +328,7 @@ def test_saved_preanalysis_candidates_drive_the_native_review(monkeypatch, tmp_p
                            input_sha256='facts', frame=lambda i:rows[i], admitted_stages=[stage],
                            application_review_threads={'a':4,'b':5}, source_inputs=None,
                            operation_configuration={})
+    plan.operation=dict(atom_scene_operation='首页-未知-启动应用-首页-5、点击头像，进入个人页')
     result, = review.review_operation_frames(plan, None, lambda:None)
     assert result['preanalysis_review']=='verified_against_stage'
     assert result['decision']=='comparable_group'
@@ -337,6 +344,7 @@ def test_saved_preanalysis_candidates_drive_the_native_review(monkeypatch, tmp_p
         assert item['neighborhood']['after_ms']==16
         assert 'previous' not in item
         closest, farther = item['verified_group']
+        assert item['operation_description']=='点击头像，进入个人页'
         assert item['candidates'][0]['neighborhood']['before_ms']==16
         assert item['candidates'][1]['neighborhood']['before_ms']==30
         assert 'preanalysis_rank' not in str(item)
@@ -362,3 +370,49 @@ def test_saved_preanalysis_candidates_drive_the_native_review(monkeypatch, tmp_p
     rejected, = review.review_operation_frames(plan, {'grounded':False}, lambda:None)
     assert 'preferred_candidate' not in rejected
     assert [frame['frame_id'] for frame in rejected['admitted']]==[19,12]
+
+    # The independently selected frame can be outside the saved ranking. It must
+    # pass the same native tests, without getting an invented rank or preference.
+    from perfsage.vnext.workbench_frame_handoff import saved_frame_references
+    rows['t']['preanalysis_candidates'] = candidates[1:]
+    rows['old'] = dict(far, source_id='b', side='baseline', vsync_id=19, frame_status='normal',
+                       start_ns=150*ms, scope=dict(do_frame_start_ns=160*ms, do_frame_end_ns=165*ms))
+    plan.candidates['t'] = 'old'
+    plan.saved_operation_references = {'t':saved_frame_references(rows['t'], rows['old'], sources)}
+    restored, = review.review_operation_frames(plan, None, lambda:None)
+    assert restored['preanalysis_candidates'] == candidates[1:]
+    assert [r['frame_id'] for r in restored['admitted']] == [12,19]
+    assert restored['admitted'][1]['original_selection']
+    assert 'preanalysis_rank' not in restored['admitted'][1]
+    assert restored['decision'] == 'comparable_group'
+    assert restored['preanalysis_progress'][-1]['original_selection']
+    evidence['frame_review_snapshot']['rows'] = [restored]
+    match = review_index(dict(operation_comparison=dict(rows=[dict(operation_evidence=evidence)])))
+    assert match['t',None,None,None]['operation_match']['original_selection']['frame_id']==19
+    rows['t']['comparison'] = dict(reference_scope='cross_execution')
+    excluded, = review.review_operation_frames(plan, None, lambda:None)
+    assert [r['frame_id'] for r in excluded['admitted']] == [12]
+
+
+@pytest.mark.parametrize('platform', ['aosp','guest','harmony'])
+def test_original_and_ranked_frame_share_one_draw_identity(platform):
+    from perfsage.vnext.workbench_frame_handoff import saved_frame_references
+    scope = dict(platform=platform)
+    if platform=='harmony':
+        scope.update(receive_vsync_start_ns=20, receive_vsync_end_ns=30)
+    else:
+        scope.update(do_frame_start_ns=20, do_frame_end_ns=30)
+    original = dict(source_id='b', thread_id=2, start_ns=10, end_ns=30, vsync_id=8,
+                    scope=scope, frame_status='normal')
+    ranked = dict(source_id='b', thread_id=2, start_ns=20, end_ns=30, frame_id=8,
+                  execution_id='e', rank=1, state=0)
+    target = dict(preanalysis_candidates=[ranked])
+    sources = {'b':dict(test_case_execution_id='e')}
+    assert saved_frame_references(target,original,sources)==[ranked]
+    other = dict(ranked, thread_id=3)
+    target['preanalysis_candidates'] = [other]
+    refs = saved_frame_references(target,original,sources)
+    assert refs[0]==other and refs[1]['original_selection'] and refs[1]['start_ns']==20
+    assert 'rank' not in refs[1]
+    assert saved_frame_references(dict(target,comparison=dict(reference_scope='cross_execution')),
+                                  original,sources)==[other]

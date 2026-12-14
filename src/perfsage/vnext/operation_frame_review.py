@@ -8,10 +8,11 @@ from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
 from .contracts import stable_id
 from .operation_execution_flow import resolve_operation_reference
+from .operation_story import operation_intent
 from .summary_agent import OPERATION_COMPARISON_GUIDE, request_report_json
 from .summary_sources import map_summary_queries, uncached_summary_executor
 
-REVIEW_POLICY = 'native-verified-frame-proposals/10'
+REVIEW_POLICY = 'native-verified-frame-proposals/12'
 FRAME_REVIEW_MODEL_CONCURRENCY = 3
 COUNTER_EVIDENCE_LABELS = {
     'outside_progress_window': '超出双向局部进度范围',
@@ -21,6 +22,20 @@ COUNTER_EVIDENCE_LABELS = {
     'different_animation_driver': '两侧记录到不同的动画驱动',
     'different_submission_order': '两侧应用绘制和提交点位的顺序相反',
 }
+
+
+def _review_candidates(plan, identity):
+    row = plan.rows[identity]
+    ranked = row.get('preanalysis_candidates')
+    previous = plan.candidates.get(identity)
+    if not previous or (row.get('comparison') or {}).get('reference_scope') == 'cross_execution':
+        return ranked or ()
+    if ranked is None:
+        saved = plan.frame(previous)
+        return [dict(saved, frame_id=saved['vsync_id'], rank=1,
+                     execution_id=plan.sources[saved['source_id']]['test_case_execution_id'])]
+    references = getattr(plan, 'saved_operation_references', {}).get(identity, ())
+    return [*ranked, *(ref for ref in references if ref.get('original_selection'))]
 
 
 def _stage_profiles(plan, check):
@@ -34,11 +49,7 @@ def _stage_profiles(plan, check):
             frame_id = plan.frame(identity)['vsync_id']
             jank[row['source_id']].append((frame_id, row))
             if row['side']=='target':
-                candidates = row.get('preanalysis_candidates')
-                if candidates is None and (previous := plan.candidates.get(identity)):
-                    saved = plan.frame(previous)
-                    candidates = [dict(saved, frame_id=saved['vsync_id'], rank=1,
-                        execution_id=plan.sources[saved['source_id']]['test_case_execution_id'])]
+                candidates = _review_candidates(plan, identity)
                 if candidates:
                     saved_by_source[row['source_id']].append((frame_id, row, candidates))
     for sid, thread in plan.application_review_threads.items():
@@ -265,6 +276,13 @@ def review_operation_frames(plan, settings, check):
                     candidates=[dict(ref=ref, residual_ms=round(candidate['residual_ms'], 3),
                         adjacent_behavior=candidate['neighbor'], points=_point_names(candidate['frame']))
                         for ref,candidate in options.items()]))
+    if settings is not None and inputs:
+        operation = getattr(plan, 'operation', {})
+        intent = (operation.get('operation_evidence') or {}).get('operation_intent') or operation_intent(operation)
+        if intent.get('description'):
+            for item in inputs:
+                if 'neighborhood' in item:
+                    item['operation_description'] = intent['description']
     suggestions = defaultdict(list)
     for proposal in _model_rows(settings, inputs, check) if settings is not None and inputs else ():
         if isinstance(proposal.get('frame'), str) and proposal['frame'] in facts:
@@ -299,25 +317,27 @@ def review_operation_frames(plan, settings, check):
         unique = native_unique is not None
         if saved_status:
             result['preanalysis_review'] = saved_status
-            verified = {candidate['preanalysis_rank']: (candidate_ref, candidate)
+            verified = {candidate.get('preanalysis_rank'): (candidate_ref, candidate)
                         for candidate_ref,candidate in options.items()}
-            result['preanalysis_progress'] = [
-                dict(rank=rank, frame_id=candidate['frame']['frame_id'],
-                     residual_ms=candidate['residual_ms'] if candidate['progress_measured'] else None)
-                for rank, (_, candidate) in sorted(verified.items())]
-            for saved in result['preanalysis_candidates']:
-                found = verified.get(saved['rank'])
+            checked = _review_candidates(plan, identity)
+            result['preanalysis_progress'] = []
+            for saved in checked:
+                found = verified.get(saved.get('rank'))
+                origin = dict(original_selection=True) if saved.get('original_selection') else dict(rank=saved['rank'])
                 if found is None:
-                    result['rejected'].append(dict(frame_id=saved['frame_id'], rank=saved['rank'],
+                    result['rejected'].append(dict(frame_id=saved['frame_id'], **origin,
                         reason='可比阶段内未找到同一采集、线程、时间边界和已知判定的候选帧'))
-                elif found[0] not in native_accepted:
-                    candidate_ref, candidate = found
+                    continue
+                candidate_ref, candidate = found
+                result['preanalysis_progress'].append(dict(**origin, frame_id=saved['frame_id'],
+                    residual_ms=candidate['residual_ms'] if candidate['progress_measured'] else None))
+                if candidate_ref not in native_accepted:
                     reason_text = '、'.join(COUNTER_EVIDENCE_LABELS[key] for key in candidate['counter_evidence'])
                     if not reason_text:
                         reason_text = ('已有唯一核实的对应帧' if native_unique else
                                        '有多个候选符合窗口和提交链条件，无法确认唯一对应' if candidate['unique'] else
                                        '缺少相同绘制链或邻帧证据')
-                    result['rejected'].append(dict(ref=candidate_ref, frame_id=saved['frame_id'], rank=saved['rank'],
+                    result['rejected'].append(dict(ref=candidate_ref, frame_id=saved['frame_id'], **origin,
                         reason=reason_text))
         else:
             for candidate_ref in native_group:
@@ -360,7 +380,7 @@ def review_operation_frames(plan, settings, check):
         # Supplementary samples cannot displace a native-verified group member.
         def candidate_order(item):
             candidate = options[item[0]]
-            return candidate['preanalysis_rank'] if saved_status else abs(candidate['residual_ms'])
+            return candidate.get('preanalysis_rank', float('inf')) if saved_status else abs(candidate['residual_ms'])
 
         accepted = sorted(native_accepted.items(), key=candidate_order) + sorted(
             ((ref, frame) for ref, frame in accepted.items() if ref not in native_accepted), key=candidate_order
@@ -385,8 +405,14 @@ def review_operation_frames(plan, settings, check):
                     contrast_gap_distance_ms=options[compared]['gap_distance_ns']/1e6)
                 if accepted:
                     accepted.sort(key=lambda item:item[0]!=preferred_ref)
-        result['admitted'] = [dict(frame, ref=ref, source_id=opposite, preanalysis_rank=options[ref]['preanalysis_rank'])
-                              if saved_status else dict(frame, ref=ref, source_id=opposite) for ref, frame in accepted]
+        for ref, frame in accepted:
+            admitted = dict(frame, ref=ref, source_id=opposite)
+            if saved_status:
+                if options[ref].get('original_selection'):
+                    admitted['original_selection'] = True
+                else:
+                    admitted['preanalysis_rank'] = options[ref]['preanalysis_rank']
+            result['admitted'].append(admitted)
         stage_comparison = not result['admitted'] and bool(stage_candidates)
         if stage_comparison:
             result['admitted'] = [dict(item['frame'],source_id=opposite,behavior_differences=item['behavior_differences'])
@@ -417,7 +443,7 @@ def review_operation_frames(plan, settings, check):
         elif native_unique:
             result['verification_reason'] = '预分析候选中只有该帧通过同序窗口更新及提交链核验。'
         elif saved_status:
-            result['verification_reason'] = f'预分析保存 {len(result["preanalysis_candidates"])} 帧，内核核验通过 {len(accepted)} 帧。'
+            result['verification_reason'] = f'预分析保存 {len(checked)} 帧，内核核验通过 {len(accepted)} 帧。'
         elif retained_previous:
             result['verification_reason'] = '原配对已独立通过同序窗口更新及提交链核验，保留。'
         elif native_group:

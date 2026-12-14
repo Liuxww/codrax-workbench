@@ -50,6 +50,7 @@ def test_operation_json_request_hard_deadline_cancels_inflight_response(monkeypa
 
     cancelled=[]
     class Model:
+        def bind(self,**kwargs):return self
         async def ainvoke(self,messages):
             try:
                 await asyncio.Event().wait()

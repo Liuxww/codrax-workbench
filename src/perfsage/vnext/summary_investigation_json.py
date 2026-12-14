@@ -242,10 +242,11 @@ def rank_investigations(frames, *, compare):
         receipt = frame_record['investigation_json']
         if compare:
             workbench = receipt.get('workbench_frame')
-            facts = _workbench_comparisons(workbench) if workbench else receipt['comparisons']
+            facts = workbench_comparisons(workbench) if workbench else receipt['comparisons']
             for fact in facts:
                 baseline, current = fact['baseline'], fact['current']
-                basis = ('paired_frame' if workbench['comparison_status'] == 'attribution_allowed' else
+                basis = ('paired_frame' if workbench['comparison_status'] == 'attribution_allowed'
+                         and workbench['selection']['selection_grade'] == 'matched' else
                          'operation_reference') if workbench else frame_record.get('context_basis')
                 key = (fact['metric'], current['caliber'], baseline['coverage'], current['coverage'],
                        (fact['delta'] > 0) - (fact['delta'] < 0), basis)
@@ -279,16 +280,46 @@ def rank_investigations(frames, *, compare):
     return sorted(ranked, key=lambda row: _ranking_key(row, compare))
 
 
-def _workbench_comparisons(workbench):
+def _paired_annotation(witness):
+    left, right = witness['target'], witness['baseline']
+    if witness['mechanism'] == 'priority_insufficiency':
+        note = (f"代表帧等待调度期间占时最长的优先级分别为 {left['selected_priority']} 和 "
+                f"{right['selected_priority']}，仅说明优先级与等待时间同时有差异。")
+    elif witness['baseline_status'] != 'measured':
+        # Go uses zero operands to bound the local amount. They are not baseline observations.
+        if witness['impact_kind'] == 'counterfactual_estimate':
+            note = "代表帧的 CPU 供给影响为目标侧反事实估算，未做双侧实测。"
+        else:
+            note = f"仅目标侧观察到 {left['identity']}，基线缺少同一对象的证据，无法确认该项差值。"
+        return dict(mechanism=witness['mechanism'], target=left, baseline_status=witness['baseline_status'],
+                    interpretation=note)
+    else:
+        note = (f"代表帧中 {left['identity']} 在状态增量内的相关时长为 {witness['impact_duration_ns']/1e6:.3f} ms，"
+                "不能重复相加或据此推算优化收益。")
+    return dict(witness, interpretation=note)
+
+
+def workbench_comparisons(workbench, *, deltas=None):
+    from .paired_frame_evidence import pair_target
+
     if workbench['comparison_status'] not in ('attribution_allowed', 'descriptive'):
         return
     windows = workbench['windows']
     selection = workbench['selection']
-    for name, delta in (workbench.get('deltas') or {}).items():
+    annotations = {}
+    if workbench['comparison_status'] == 'attribution_allowed' and selection['selection_grade'] == 'matched':
+        for witness in workbench.get('paired_differences', ()):
+            annotations['main.' + witness['scheduler_state']] = witness
+        if priority := workbench.get('paired_priority'):
+            annotations['main.runnable'] = priority
+    if deltas is None:
+        deltas = workbench.get('deltas') or {}
+    for name, delta in deltas.items():
         target = selection['target']
         baseline = selection['baseline']
         yield dict(metric=name, delta=delta['delta_ns'], baseline_reason=delta.get('baseline_reason'),
-            current=dict(windows.get('paired_target') or windows['target'], source_id=target['source_id'],
+            **({'paired_evidence': _paired_annotation(annotations[name])} if name in annotations else {}),
+            current=dict(windows[pair_target(windows)], source_id=target['source_id'],
                 value=delta['target_ns'], caliber=delta['caliber'], coverage='complete',
                 thread_id=target['frame']['tid']),
             baseline=dict(windows['baseline'], source_id=baseline['source_id'],
@@ -322,9 +353,12 @@ def refresh_investigation_html(evidence, field, batches, settings, check, *, com
             scope = ('共同阶段' if row.get('context_basis') in ('comparable_stage', 'paired_key_events')
                      else '已匹配帧调查区间' if row.get('context_basis') == 'paired_frame' else '双侧样本参考')
             baseline_qualifier = ('（缺测按零计，' + (value.get('baseline_reason') or '未提供原因') + '）'
-                if baseline['coverage'] == 'assumed_zero' else '（实测零）' if baseline['coverage'] == 'measured_zero' else '')
+                if baseline.get('coverage') == 'assumed_zero' else '（实测零）' if baseline.get('coverage') == 'measured_zero'
+                else '（覆盖未知）' if not baseline.get('coverage') else '')
             text = (f"{scope}内的 {value['metric']}，目标 {current['value']/1e6:.3f} ms，基线 {baseline['value']/1e6:.3f} ms{baseline_qualifier}，"
                     f"代表差值 {value['delta']/1e6:+.3f} ms，{row['sample_count']} 组测量，口径 {current['caliber']}，丢帧因果待核实。")
+            if witness := value.get('paired_evidence'):
+                text += witness['interpretation']
         else:
             bound = f"已核实关联 {row['frame_count']} 帧，" if row['frame_count'] else ''
             caliber = '有效归因' if value['impact_caliber']=='effective_attribution' else '窗口投影'

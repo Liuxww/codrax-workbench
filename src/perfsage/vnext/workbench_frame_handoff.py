@@ -127,6 +127,34 @@ def _anchor(row):
         return dict(frame_id=vsync, tid=row['thread_id'], **_range(start, end))
 
 
+def saved_frame_references(row, original, sources):
+    """Keep the independent selection alongside the immutable ranked catalogue."""
+    references = list(row.get('preanalysis_candidates') or ())
+    if not original or (row.get('comparison') or {}).get('reference_scope') == 'cross_execution':
+        return references
+    sid = original['source_id']
+    anchor = _anchor(original)
+    status = original.get('frame_status')
+    if anchor and not status:
+        status = (row.get('baseline') or {}).get('frame_status')
+    state = {'normal': 0, 'jank': 1}.get(status, original.get('native_decision_state'))
+    if state not in (0, 1):
+        return references
+    if anchor:
+        if any(ref['source_id'] == sid and ref['thread_id'] == anchor['tid']
+               and ref['frame_id'] == anchor['frame_id'] and ref['start_ns'] == anchor['start_ns']
+               and ref['end_ns'] == anchor['end_ns'] for ref in references):
+            return references
+        references.append(dict(source_id=sid, side='baseline', thread_id=anchor['tid'],
+            frame_id=anchor['frame_id'], start_ns=anchor['start_ns'], end_ns=anchor['end_ns'],
+            execution_id=sources[sid].get('test_case_execution_id'), state=state, original_selection=True))
+    else:
+        # Legacy measurement windows remain locating hints, never exact draw boundaries.
+        references.append(dict(original, frame_id=(original.get('frame_metrics') or {}).get(
+            'vsync_id', original.get('vsync_id')), state=state))
+    return references
+
+
 def index_saved_frames(rows):
     index = {}
     for row in rows:
@@ -169,16 +197,23 @@ def _saved_facts(side, row, window):
         facts['presentation'] = dict(status=presentation.get('status'), evidence_ref=ref + '#presentation_validation')
     conclusions = row.get('conclusions') or values.get('analysis_results') or ()
     section = 'conclusions' if row.get('conclusions') else 'analysis_results'
+    audited_functions = bool(facts.get('function_candidates'))
     for index, cause in enumerate(conclusions):
         if cause.get('root_cause') or cause.get('root_cause_id'):
             conclusion = {key: cause[key] for key in (
-                'root_cause', 'root_cause_id', 'rank', 'status', 'impact_duration_ns', 'impact_admission',
+                'root_cause', 'root_cause_id', 'rank', 'status', 'impact_duration_ns', 'impact_admission', 'impact_threshold_ns',
                 'root_cause_scope', 'thread_id', 'thread_role', 'scheduler_state', 'primary_function',
                 'function_detail', 'io_detail', 'wait_detail', 'supply_counterfactual', 'evidence',
                 'saved_sleep_dependency', 'saved_sleep_root', 'io_objects', 'measurement_scope', 'measurement_basis',
                 'causal_claim', 'evidence_details', 'investigation_detail') if key in cause}
             conclusion['evidence_ref'] = cause.get('root_cause_ref') or f'{ref}#{section}/{index}'
             facts.setdefault('conclusions', []).append(conclusion)
+            if (not audited_functions and cause.get('root_cause_id') == 'function_load'
+                    and cause.get('status') == 'supported' and cause.get('root_cause_scope') == 'frame_thread'
+                    and cause.get('thread_id') == side['frame']['tid']):
+                # A root group reference is shared across frames. Bind the
+                # measurement to the saved observation that supplied it.
+                _function_candidate(facts, cause, f'{ref}#{section}/{index}/function_detail')
         if waits := cause.get('buffer_wait_observations'):
             for wait in waits:
                 facts.setdefault('buffer_wait_observations', []).append(
@@ -193,6 +228,17 @@ def _saved_facts(side, row, window):
     if tags := values.get('special_frame_tags'):
         facts['special_frame_tags'] = dict(evidence_ref=ref + '#special_frame_tags', tags=tags)
     facts['saved_observation_ref'] = ref
+
+
+def _function_candidate(facts, cause, evidence_ref):
+    # A participant's measurement names a function for Codrax to remeasure.
+    # It does not establish a frame total, critical path or proven mechanism.
+    fn = cause.get('function_detail') or {}
+    running = fn.get('exclusive_running_ns')
+    if type(running) is int and (name := fn.get('function_key') or fn.get('name')):
+        facts.setdefault('function_candidates', []).append(dict(function=name, thread_id=cause.get('thread_id'),
+            exclusive_running_ns=running, call_wall_ns=fn.get('inclusive_wall_ns'), call_count=fn.get('calls'),
+            evidence_ref=evidence_ref))
 
 
 def _frame_analysis(side, analysis, ref):
@@ -226,14 +272,7 @@ def _frame_analysis(side, analysis, ref):
                     continue
                 candidate['producer_wait_ranges'] = ranges
             candidates.append(candidate)
-        fn = cause.get('function_detail') or {}
-        running = fn.get('exclusive_running_ns')
-        if type(running) is int and (name := fn.get('function_key') or fn.get('name')):
-            # A candidate describes one participant. It is evidence for that
-            # participant, not an all-thread function total used for a delta.
-            details = facts.setdefault('function_candidates', [])
-            details.append(dict(function=name, thread_id=cause.get('thread_id'), exclusive_running_ns=running,
-                call_wall_ns=fn.get('inclusive_wall_ns'), call_count=fn.get('calls'), evidence_ref=evidence_ref))
+        _function_candidate(facts, cause, evidence_ref)
     if candidates:
         side['candidates'] = candidates
 
@@ -554,15 +593,18 @@ def bind_final_output(output, handoff, observation_id, *, allow_partial=False):
             deltas[name] = delta
         workbench['deltas'] = deltas
     workbench['facts'] = {role: final[role].get('facts') or {} for role in windows}
+    from .contract_evaluation import measured_paired_deltas
+    from .paired_frame_evidence import bind_paired_evidence
+    measured = measured_paired_deltas(workbench)
+    bind_paired_evidence(final, workbench, handoff, measured, gaps, allow_partial=allow_partial)
     projected['workbench_frame'] = workbench
     if gaps:
         projected['frame_evidence_gaps'] = gaps
     projected['selection_grade'] = selection['selection_grade']
-    from .contract_evaluation import measured_paired_deltas
     projected['contract_evaluation'] = dict(
         schema='workbench-frame-evaluation/1', assistance='workbench_handoff',
         investigation_id=handoff['investigation_id'], observation_id=observation_id,
-        receipt_id=selection['receipt_id'], measured_paired_deltas=measured_paired_deltas(projected['workbench_frame']))
+        receipt_id=selection['receipt_id'], measured_paired_deltas=measured)
     verified = {}
     for role in ('target', 'baseline'):
         identity = selection.get(role)

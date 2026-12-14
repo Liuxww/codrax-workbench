@@ -1,4 +1,4 @@
-"""Ordinary Trace follow-up: all saved jank frames, independent of operation ranking."""
+"""Dispatch saved jank frames for ordinary Trace and single-version investigations."""
 from .run_pipeline import summary_directory
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from threading import Event,RLock
@@ -14,6 +14,51 @@ LOG=logging.getLogger(__name__)
 SCHEMA='trace-frame-analysis/1'
 
 
+class FrameBudget:
+    """Shared rate-limit retry allowance. Existing CLI deadlines stay unchanged."""
+    def __init__(self,*,sample,notify):
+        self.sample=sample
+        self.notify=notify
+        self.reason=None
+
+    def rate_limit(self,attempt):
+        if attempt>=3:self.reason='rate_limited'
+        self.notify(attempt)
+
+
+def representative_scope(index,groups,*,automatic_followups=False):
+    """Schedule within operations only. Leave membership and proof to the native index."""
+    owners={i:g['operation_id'] for g in groups for i in g['target_ids']}
+    seeds={r['group_id']:r['observation_id'] for r in index.get('representatives',())}
+    selected=set()
+    from itertools import chain
+    for item in chain(index.get('groups',()),index.get('issues',())):
+        seed=seeds.get(item['id'])
+        if seed in owners and any(i!=seed and owners.get(i)==owners[seed] for i in item['members']):
+            selected.add(seed)
+    representatives=set(seeds.values())
+    reusable=set()
+    for group in groups:
+        ids=group['target_ids']
+        if allows_group_checks(group):
+            reusable.add(group['operation_id'])
+        else:
+            # Automatic follow-ups go into the request but never enable member reuse.
+            questions=group['focus_questions']
+            if not (automatic_followups and len(questions)==2 and all(isinstance(q,dict) for q in questions)
+                    and [q.get('origin') for q in questions]==['single_default','followup']):
+                selected.update(ids)
+        if selected.isdisjoint(ids):
+            selected.add(next((i for i in ids if i in representatives),ids[0]))
+    for check in index.get('member_checks',()):
+        for member in check['members']:
+            identity=member['observation_id']
+            if member['status']!='met' or (member['eligible'] and owners.get(identity) in reusable and check['seed'] in selected
+                    and owners.get(identity)==owners.get(check['seed'])):
+                selected.add(identity)
+    return selected.intersection(owners)
+
+
 def eligible(manifest,result):
     from .frame_card_records import SCHEMA as CARDS
     from .version_summary import _version_scope
@@ -25,7 +70,8 @@ def eligible(manifest,result):
 
 def frame_groups(result,check=lambda:None,*,operation_keys=None):
     """Retain native context boundaries for export within the selected operations."""
-    records=result['findings'];read=getattr(records,'summary_records',None)
+    records=result['findings']
+    read=getattr(records,'frame_group_records',None) or getattr(records,'summary_records',None)
     statistics={(r['app_name'],r['test_scene_name'],r['atom_scene_operation']):r
         for r in (result.get('overview',{}).get('operation_comparison') or {}).get('rows') or []}
     groups={};seen={}
@@ -46,6 +92,8 @@ def frame_groups(result,check=lambda:None,*,operation_keys=None):
                 operation_id=stable_id('operation',key),has_baseline=has_baseline,
                 target_count=saved.get('target_count'),baseline_count=saved.get('baseline_count'),
                 frame_count_delta=saved.get('frame_count_delta'),target_ids=[],target_frames={})
+            if questions:=(saved.get('operation_evidence') or {}).get('focus_questions'):
+                groups[key]['focus_questions']=questions
         groups[key]['target_ids'].append(identity)
         card=row.get('frame_card') or {}
         from .legacy_report_adapter import _scope
@@ -58,6 +106,15 @@ def frame_groups(result,check=lambda:None,*,operation_keys=None):
     return list(groups.values())
 
 
+def allows_group_checks(operation):
+    """Only a system default carries the same scope as an unfocused frame request."""
+    questions=operation.get('focus_questions')
+    if not questions:return True
+    # Historical non-empty questions lack provenance, even when labelled "goal".
+    return (isinstance(questions,list) and len(questions)==1 and isinstance(questions[0],dict)
+            and questions[0].get('origin')=='single_default')
+
+
 def without_narratives(result):
     overview={k:v for k,v in result['overview'].items() if k not in ('agent_version_summary','trace_frame_analysis')}
     comparison=overview.get('operation_comparison')
@@ -67,7 +124,16 @@ def without_narratives(result):
     return dict(result,overview=overview)
 
 
-def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resume_investigation=False):
+def investigation_manifest(manifest,result):
+    # A deferred import can lack clock bounds until native preanalysis reads it.
+    # Retain the manifest's source identity and acquisition information.
+    native_bounds={source['source_id']:dict(trace_start_ns=source['trace_start_ns'],trace_end_ns=source['trace_end_ns'])
+        for source in result.get('sources',()) if 'trace_start_ns' in source and 'trace_end_ns' in source}
+    return dict(manifest,sources=[dict(source,**native_bounds.get(source['source_id'],{}))
+        for source in manifest['sources']])
+
+
+def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resume_investigation=False,budget=None):
     """Reuse standard interval requests and their cache, retries and slot admission."""
     if not resume_investigation and context.manifest.get('config',{}).get('analysis_intensity','medium')!='high':
         return without_narratives(result)
@@ -77,17 +143,21 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
     from .codrax_runner import validate_config
     from .run_control import cancellation_requested
     root=summary_directory(context)/'trace-frame-analysis'
-    native_bounds={source['source_id']:dict(trace_start_ns=source['trace_start_ns'],trace_end_ns=source['trace_end_ns'])
-        for source in result.get('sources',()) if 'trace_start_ns' in source and 'trace_end_ns' in source}
-    # A deferred import can lack clock bounds until native preanalysis reads it.
-    # Retain the manifest's source identity and acquisition information.
-    manifest=dict(context.manifest,sources=[dict(source,**native_bounds.get(source['source_id'],{}))
-        for source in context.manifest['sources']])
+    manifest=investigation_manifest(context.manifest,result)
     stop=Event();lock=RLock();saved={};finished=set();saved_documents={}
     def stopped():return stop.is_set() or cancelled() or cancellation_requested(context.run)
     def check():check_cancelled(stopped)
     total=sum(len(g['target_ids']) for g in groups)
     base_overview=result['overview'] if resume_investigation else without_narratives(result)['overview']
+    receipt=base_overview.get('main_agent') or {}
+    sample=budget and budget.sample and not receipt.get('custom') and not receipt.get('parent')
+    deferred=set()
+    if sample:
+        scope=representative_scope(result.get('frame_problem_index',{}),groups,
+                                   automatic_followups=receipt.get('custom') is False)
+        deferred={i for g in groups for i in g['target_ids'] if i not in scope}
+        ranking={key:n for n,key in enumerate(receipt.get('selected',()))}
+        groups=sorted(groups,key=lambda g:ranking.get(g['operation_id'],len(ranking)))
     prior_frames={}
     if resume_investigation:
         comparison=base_overview.get('operation_comparison') or {}
@@ -100,10 +170,13 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
     def snapshot(final=False):
         ordered=[saved[g['operation_id']] for g in groups if g['operation_id'] in saved]
         frames=[f for g in ordered for f in g['agent_analysis']['frame_comparisons']]
-        complete=sum(f.get('status') not in ('pending','running') for f in frames)
+        failed=sum(f.get('status') in ('failed','timed_out') for f in frames)
+        verified=sum(f.get('method')=='native_group_check' for f in frames)
         status=('succeeded' if all(f.get('status')=='succeeded' for f in frames) else 'partial') if final else 'running'
         return dict(result,overview=dict(base_overview,trace_frame_analysis=dict(schema=SCHEMA,status=status,
-            total=total,finished=complete,groups=ordered)))
+            total=total,finished=len(finished),groups=ordered,failed=failed,deferred=len(deferred),
+            **(dict(stop_reason=budget.reason) if budget and budget.reason else {}),
+            **({'native_group_checks':verified} if verified else {}))))
     def publish():
         if on_progress is not None:
             try:on_progress(snapshot(),finished=len(finished),total=total)
@@ -119,7 +192,12 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
             if previous is not None and previous['agent_analysis']['frame_comparisons']==frames:return
             saved[group['operation_id']]=dict({k:group[k] for k in ('app_name','test_scene_name','atom_scene_operation')},
                 agent_analysis=dict(frame_comparisons=frames))
-            finished.update(f['target_observation_id'] for f in frames if f.get('status') not in ('pending','running'))
+            for f in frames:
+                identity=f['target_observation_id']
+                if f['status']=='not_investigated':deferred.add(identity)
+                elif f['status'] not in ('pending','running'):
+                    deferred.discard(identity)
+                    finished.add(identity)
             publish()
     paths={};endpoints=[];preparation_error=None
     if not groups:return snapshot(final=True)
@@ -133,6 +211,9 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
     except Exception as error:preparation_error=error
     source_inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
         compute_admission=getattr(context,'compute_admission',None))
+    from .frame_problem_index import representative_targets, single_version_checks
+    representatives=representative_targets(result)
+    checks=single_version_checks(manifest,result)
     def run(group):
         check();identity=group['operation_id'];plan=None
         try:
@@ -141,6 +222,10 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
             path,_=paths[identity];directory=root/identity;directory.mkdir(exist_ok=True)
             operation={k:v for k,v in group.items() if k not in ('target_ids','target_frames')}
             plan=FramewisePlan(directory,manifest,operation,path,endpoints)
+            plan.frame_budget=budget
+            plan.representative_targets=representatives
+            if checks and allows_group_checks(operation):
+                plan.group_checks=checks
             admitted=set(group['target_ids'])
             plan.targets=[i for i in plan.targets if i in admitted]
             if set(plan.targets)!=admitted:raise ValueError('saved Trace frame identities changed during preparation')
@@ -148,15 +233,25 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
             plan.resume_investigation=resume_investigation
             plan.matching_review_enabled=False;plan.use_native_matching(persist=not resume_investigation)
             plan.source_inputs=source_inputs
-            pending={i:plan.record(i,'pending',in_progress=True) for i in plan.targets}
             if resume_investigation:plan.restore_frame_reports(prior_frames,cancelled=stopped)
+            targets=plan.targets
+            if sample:
+                targets=[i for i in targets if i in scope or i in plan.completed_frames]
+            selected=set(targets)
+            pending={i:plan.record(i,'pending',in_progress=True) if i in selected else
+                     plan.record(i,'not_investigated',reason='representative_only') for i in plan.targets}
             pending.update(plan.completed_frames)
             update(group,[pending[i] for i in plan.targets])
             def observe(frames):
                 current=dict(pending);current.update({f['target_observation_id']:f for f in frames})
                 update(group,[current[i] for i in plan.targets])
             plan.frame_observer=observe
-            frames=plan.run(None,stopped)
+            if sample:
+                observed=plan.run(None,stopped,targets=targets)
+                pending.update({f['target_observation_id']:f for f in observed})
+                frames=[pending[i] for i in plan.targets]
+            else:
+                frames=plan.run(None,stopped)
         except native_unit.NativeUnitCancelled:raise
         except Exception as error:
             if plan is not None and all(i in plan.rows for i in group['target_ids']):

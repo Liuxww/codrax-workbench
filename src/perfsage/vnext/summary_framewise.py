@@ -40,7 +40,7 @@ ROOT_STATISTIC_SECTIONS={
     '原因未明确':('unknown',),
 }
 ROOT_STATISTIC_SECTION_BY_ID={identity:section for section,identities in ROOT_STATISTIC_SECTIONS.items() for identity in identities}
-OPERATION_EVIDENCE_VERSION='whole-operation/7'
+OPERATION_EVIDENCE_VERSION='whole-operation/8'
 STARTUP_LABELS={'cold':'冷启动','hot':'热启动','unknown':'无法判定'}
 
 
@@ -185,7 +185,23 @@ def _frame_evidence_lines(row,metrics,*,compact_request=False):
         basis=[text(cause[key]) for key in ('measurement_basis','impact_kind','scheduler_state') if key in cause]
         if cause.get('impact_is_additive') is False:basis.append('不可直接累加')
         if basis:lines.append('  保存口径：'+'；'.join(basis)+'。')
-    differences=row.get('difference_results') or []
+    from .report_conclusions import admitted_differences
+    differences=admitted_differences(row)
+    investigation=row.get('difference_investigation') or {}
+    if attr:=investigation.get('attribution'):
+        primary=attr.get('primary') or {}
+        lines.append(f"配对分析窗口净差 {attr['wall_delta_ns']/1e6:+.3f} ms。"+primary.get('label',''))
+        if primary:
+            lines.append(f"主要阶段 {primary['phase_delta_ns']/1e6:+.3f} ms。")
+        if 'delta_ns' in primary:
+            lines.append(f"该阶段主线程 {primary['state']} {primary['delta_ns']/1e6:+.3f} ms。")
+        if primary.get('kind')=='unknown_cpu_execution':
+            lines.append(f"未覆盖具体函数点位的 Running {primary['unmarked_delta_ns']/1e6:+.3f} ms。")
+        lines.append('整窗主线程各状态差值（含抵消项）'+'、'.join(
+            f'{key} {n/1e6:+.3f} ms' for key,n in attr['main_state_deltas_ns'].items())+'。')
+        if investigation.get('status')=='incomplete':
+            lines.append(f"调度记录缺测，目标 {attr['target_unknown_ns']/1e6:.3f} ms，基线 {attr['baseline_unknown_ns']/1e6:.3f} ms。")
+        if not differences:lines.append('未确认主要差异机制，不能从单侧根因推断。')
     if differences:
         lines+=['', '### 已保存的差异预分析']
         for cause in differences:
@@ -299,6 +315,11 @@ def _saved_interval_output(attempt,clips,report=None,*,frame_scope=None,selectio
             bind_final_output(output, handoff, observation_id, allow_partial=True)
         except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
             # Independently validated findings remain available as investigation evidence.
+            investigation = output['investigation_json']
+            if not investigation.get('roots'):
+                if investigation.get('reason_code'):
+                    investigation['artifact_reason_code'] = investigation['reason_code']
+                investigation['reason_code'] = 'frame_binding_failed'
             output['investigation_json'].update(comparisons=[], comparison_status='unavailable',
                                                 frame_binding_status='invalid')
             output['frame_binding_error']=f'{type(error).__name__}: {error}'
@@ -315,6 +336,7 @@ def _workbench_conclusion_available(output):
     return bool((output.get('answer_markdown') or '').strip() or (output.get('answer_html') or '').strip()
                 or report.get('markdown_path') or report.get('html_path')
                 or investigation.get('roots') or investigation.get('comparisons') or investigation.get('lock_work')
+                or workbench.get('paired_priority') or workbench.get('paired_differences')
                 or any(any(metric.get('value_ns') is not None and metric.get('producer') != 'workbench_frame'
                            for metric in metrics.values())
                        for metrics in workbench.get('metrics', {}).values())
@@ -362,6 +384,10 @@ def _interval_frame_scope(group,clips,rows):
 
 def _interval_prompt(group,prompt,operation):
     text=prompt.strip()
+    if questions:=operation.get('focus_questions'):
+        text+='\n本次定向验证问题（仅作调查目标，不是已证实事实）：'+json.dumps(questions,ensure_ascii=False)
+        text+=('\n在授权窗口内逐项核对生效条件、双侧实测和反例。不能确认时说明缺失的证据，勿从局部变化推断整体收益。'
+               if operation.get('has_baseline',True) else '\n限本次操作和授权窗口，核实关键路径、耗时与瓶颈。缺少基线，不做版本比较。')
     labels = [] if os.environ.get('CODRAX_OMIT_TRACE_ATTACHMENT_PREVIEW') == '1' else [(label, ' '.join(value.split())) for key, label in (
         ('test_scene_name', '测试场景'), ('atom_scene_operation', '操作'))
         if isinstance(value := operation.get(key), str) and value.strip()]
@@ -492,6 +518,9 @@ class FramewisePlan:
     cooperative=True
     framewise=True
     investigation_scope='eligible'
+    representative_targets=frozenset()
+    group_checks=None
+    frame_budget=None
 
     def __init__(self,directory,manifest,operation,facts_path,endpoints):
         self.directory=Path(directory)
@@ -547,20 +576,19 @@ class FramewisePlan:
                 base=dict(base,side='baseline',operation_id=operation['operation_id'])
                 self.rows.setdefault(base['observation_id'],base)
                 self.candidates[identity]=base['observation_id']
+        from .workbench_frame_handoff import _frame_domain, index_saved_frames, saved_frame_references
+        # Progress and published frames do not carry the interval cache key.
+        # Reuse the frozen input hash to fence off legacy AOSP-coded guest reports.
+        self.guest_frame_input = self.input_sha256 if any(
+            _frame_domain(row,self.sources.get(row.get('source_id'),{})) == 'guest'
+            for row in self.rows.values()) else None
         self.saved_operation_references={}
         for identity in self.targets:
             row=self.rows[identity]
             if row.get('metric_kind')!='jank' or not operation.get('has_baseline',True):
                 continue
-            references=list(row.get('preanalysis_candidates') or ())
-            match=row.get('comparison') or {}
-            if (candidate_id:=self.candidates.get(identity)) and match.get('reference_scope')!='cross_execution':
-                candidate=self.rows[candidate_id]
-                state={'normal':0,'jank':1}.get(candidate.get('frame_status'),candidate.get('native_decision_state'))
-                if state in (0,1):
-                    references.append(dict(candidate,frame_id=(candidate.get('frame_metrics') or {}).get(
-                        'vsync_id',candidate.get('vsync_id')),state=state))
-            self.saved_operation_references[identity]=references
+            self.saved_operation_references[identity]=saved_frame_references(
+                row,self.rows.get(self.candidates.get(identity)),self.sources)
         if not operation.get('has_baseline',True):
             self.reviews={identity:dict(target_observation_id=identity,decision='target_only',
                 candidate_observation_id='',reason='单版本任务，不适用基线匹配。') for identity in self.targets}
@@ -568,7 +596,6 @@ class FramewisePlan:
         for row in self.rows.values():
             key=tuple(row.get(k) for k in ('source_id','side','thread_id','start_ns','end_ns'))
             self.frame_aliases.setdefault(key,[]).append(row['observation_id'])
-        from .workbench_frame_handoff import index_saved_frames
         self.workbench_saved_frames = index_saved_frames(self.rows.values())
 
     @property
@@ -708,6 +735,7 @@ class FramewisePlan:
 
     def _interval_record(self,group,status,**extra):
         return dict(investigation_id=group['id'],investigation_target_ids=group['target_ids'],
+            **({'guest_frame_input':self.guest_frame_input} if self.guest_frame_input else {}),
             status=status,context_basis=group['basis'],windows=group['windows'],answer_markdown='',**extra)
 
     def _frame_interval_result(self,identity,result):
@@ -786,7 +814,7 @@ class FramewisePlan:
         return directory,request_mode,prompt,prompt_sha256,attachment_source_ids,source_ids,cache_identity
 
     def investigate_group(self,group,deadline,cancelled,*,materials=None,batches=None):
-        from .agent_report import CodraxStalledError,invoke_report
+        from .agent_report import CodraxStalledError,CodraxRateLimited,invoke_report
         tick=monotonic();local_deadline=float('inf') if deadline is None else deadline
         def check():
             check_cancelled(cancelled)
@@ -976,10 +1004,13 @@ class FramewisePlan:
                 timed_out=stalled=False
                 try:
                     with endpoint_pool_slot(endpoints,SUMMARY_ENDPOINT_CONCURRENCY,check,deep=True) as endpoint:
+                        if self.frame_budget and self.frame_budget.reason:
+                            if not attempts:return dict(status='not_investigated',reason=self.frame_budget.reason)
+                            raise CodraxRateLimited('模型连续限流，未追加重试')
                         report=invoke_report(endpoint,attempt,packet,None if local_deadline==float('inf') else local_deadline-monotonic(),cancelled,
                             argument_builder=arguments,task_name='Trace interval standard request attempt %d'%number,preserve_original=True,
                             endpoint_concurrency=SUMMARY_ENDPOINT_CONCURRENCY,endpoint_admitted=True,command_timing=command_timing,
-                            watch_progress=True)
+                            watch_progress=True,**({'frame_budget':self.frame_budget} if self.frame_budget else {}))
                 except native_unit.NativeUnitCancelled:raise
                 except Exception as error:
                     timed_out=isinstance(error,(TimeoutError,subprocess.TimeoutExpired))
@@ -1018,7 +1049,7 @@ class FramewisePlan:
                     result=self._interval_record(group,'timed_out',error_type=failure['error_type'],
                         error=failure['error'],attempts=attempts,clips=clips)
                     break
-                if failure and (endpoint is None or failure['error_type'] in ('FileNotFoundError','PermissionError')):
+                if failure and (endpoint is None or failure['error_type'] in ('FileNotFoundError','PermissionError','CodraxRateLimited')):
                     result=self._interval_record(group,'failed',error_type=failure['error_type'],
                         error=failure['error'],attempts=attempts,clips=clips)
                     break
@@ -1102,26 +1133,52 @@ class FramewisePlan:
                 batches[identity][side]=(future,index,path)
         return materials,batches
 
+    def partition_group_requests(self,groups,targets):
+        """Partition already planned requests without exporting or reading Trace data."""
+        waiting=defaultdict(list)
+        if not self.group_checks or self.operation.get('has_baseline',True):
+            return groups,waiting
+        admitted=set(targets)
+        ready=[]
+        for group in groups:
+            identity,=group['target_ids']
+            pair=self.group_checks.get(identity)
+            if (pair and identity not in self.representative_targets and pair[0]['seed'] in admitted
+                    and group['basis'] not in ('operation_reference','original_traces')
+                    and len(group['windows'])==1):
+                waiting[pair[0]['seed']].append(group)
+            else:
+                ready.append(group)
+        return ready,waiting
+
     def run(self,deadline,cancelled,*,targets=None):
         from .summary_trace_intervals import plan_interval_groups
         if not self.ready:raise ValueError('all frame matching reviews must finish before Codrax dispatch')
         targets=list(dict.fromkeys(self.dispatch_targets if targets is None else targets))
         remaining=[i for i in targets if i not in self.completed_frames]
         if not targets:return []
-        if remaining and not self.endpoints:
+        if remaining and not self.endpoints and not self.group_checks:
             if self.candidate_review_enabled and not self.resume_investigation:return []
             raise ValueError('no configured Codrax executables')
         groups,errors=plan_interval_groups(self._interval_inputs(),remaining)
-        investigation_count=len(groups)+len({frame['investigation_id'] for frame in self.completed_frames.values()
-                                             if frame.get('investigation_id')})
+        # Prioritize whole admitted requests only. Keep matching, clip boundaries,
+        # already completed receipts and the original report order intact.
+        if self.representative_targets:
+            groups.sort(key=lambda group:self.representative_targets.isdisjoint(group['target_ids']))
+        investigation_count=len({frame['investigation_id'] for frame in self.completed_frames.values()
+                                 if frame.get('investigation_id')})
         results={identity:self.completed_frames[identity] for identity in targets if identity in self.completed_frames}
         results.update({identity:self.record(identity,'failed',**error) for identity,error in errors.items()})
         next_refresh=0.0
         refresh_pending=False
+        verified_count=0
+        deferred=0
         def publish(*,force=False):
             nonlocal next_refresh,refresh_pending
-            progress=dict(completed=len(results),total=len(targets),
+            progress=dict(completed=len(results)-deferred,total=len(targets),
                 investigation_count=investigation_count,scope='aligned_trace_intervals')
+            if deferred:progress['deferred']=deferred
+            if verified_count:progress['native_group_checks']=verified_count
             try:
                 # Interval receipts commit before their futures resolve.
                 if force:atomic_json(self.directory/'frame-progress.json',progress,ensure_ascii=False)
@@ -1136,13 +1193,58 @@ class FramewisePlan:
                 check_cancelled(cancelled)
                 import logging
                 logging.getLogger(__name__).exception('stage=interval_summary_refresh status=deferred; investigations continue')
+        # Hold only eligible members of a locally admitted seed. Other requests
+        # can run immediately, including counterexamples and missing evidence.
+        groups,waiting=self.partition_group_requests(groups,targets)
+
+        def release(seed):
+            nonlocal verified_count
+            from .frame_problem_index import group_measurement_text, verified_seed
+            held=waiting.pop(seed)
+            check,_=self.group_checks[held[0]['target_ids'][0]]
+            target=self.frame(seed)
+            receipt=verified_seed(results[seed],check,target,self.sources[target['source_id']])
+            if not receipt:return held
+            for group in held:
+                check_cancelled(cancelled)
+                identity,=group['target_ids']
+                _,member=self.group_checks[identity]
+                proof=dict(group_id=check['group_id'],rule=check['rule'],seed=seed,receipt_id=receipt,
+                           measurement_field=member.get('measurement_field'),
+                           measured_ns=member['measured_ns'],threshold_ns=check['threshold_ns'])
+                if uncovered:=member.get('uncovered_exclusive_running_ns'):
+                    proof['uncovered_exclusive_running_ns']=uncovered
+                answer=(f"工作台逐帧核验：本帧 {check['function']} 在相同调用路径上的{group_measurement_text(proof)}，"
+                        f"达到代表帧的 {check['threshold_ns']/1e6:.3f} ms 阈值。"
+                        "本帧未单独调用 Agent，尚未确认共同修复点。")
+                results[identity]=self.record(identity,'succeeded',method='native_group_check',
+                    group_check=proof,answer_markdown=answer)
+                verified_count+=1
+            return []
+
+        for seed in list(waiting):
+            if seed in results:groups.extend(release(seed))
         if results:publish(force=not groups)
         if not groups:return [results[i] for i in targets]
+        if not self.endpoints:raise ValueError('no configured Codrax executables')
         with ThreadPoolExecutor(max_workers=len(self.endpoints)*SUMMARY_ENDPOINT_CONCURRENCY) as pool:
-            materials,batches=self._submit_clip_batches(pool,groups,deadline,cancelled)
-            pending={pool.submit(self.investigate_group,group,deadline,cancelled,
-                **(dict(materials=materials[group['id']],batches=batches[group['id']])
-                   if group['id'] in batches else {})):group for group in groups}
+            pending={}
+            def dispatch(group,**kwargs):
+                check_cancelled(cancelled)
+                if self.frame_budget and (reason:=self.frame_budget.reason):
+                    return dict(status='not_investigated',reason=reason)
+                return self.investigate_group(group,deadline,cancelled,**kwargs)
+            def submit(batch):
+                nonlocal investigation_count
+                check_cancelled(cancelled)
+                materials,batches=({}, {}) if self.frame_budget and self.frame_budget.reason else (
+                    self._submit_clip_batches(pool,batch,deadline,cancelled))
+                investigation_count+=len(batch)
+                for group in batch:
+                    key=group['id']
+                    kwargs=dict(materials=materials[key],batches=batches[key]) if key in batches else {}
+                    pending[pool.submit(dispatch,group,**kwargs)]=group
+            submit(groups)
             while pending:
                 check_cancelled(cancelled)
                 done,_=wait(pending,timeout=.25,return_when=FIRST_COMPLETED)
@@ -1159,13 +1261,19 @@ class FramewisePlan:
                     elif refresh_pending and monotonic()>=next_refresh:
                         publish()
                     continue
+                fallback=[]
                 for future in done:
                     group=pending.pop(future)
                     try:result=future.result()
                     except native_unit.NativeUnitCancelled:raise
                     except Exception as error:result=self._interval_record(group,'failed',error_type=type(error).__name__,error=str(error))
                     identity,=group['target_ids']
+                    if self.frame_budget and result['status']=='not_investigated':
+                        investigation_count-=1
+                        deferred+=1
                     results[identity]=self._frame_interval_result(identity,result)
+                    if identity in waiting:fallback.extend(release(identity))
+                if fallback:submit(fallback)
                 publish(force=not pending)
         return [results[i] for i in targets]
 
@@ -1177,6 +1285,8 @@ class FramewisePlan:
         focused_pairs=getattr(self,'focused_native_pairs',())
         reference_windows=getattr(self,'operation_reference_search',{})
         def matches_planned_windows(identity,result):
+            if result.get('guest_frame_input') != self.guest_frame_input:
+                return False
             expected=reference_windows.get(identity)
             if identity in focused_pairs:
                 review=result.get('matching_review')
