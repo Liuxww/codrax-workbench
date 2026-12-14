@@ -33,8 +33,9 @@ def _tree_stopped(tree):
 
 
 class Scheduler:
-    def __init__(self,store,limits=None,*,summary_model=None):
+    def __init__(self,store,limits=None,*,summary_model=None,before_recovery=None):
         self.store=store;self.limits=runtime_limits(limits);self.active={}
+        self.before_recovery=before_recovery
         self.summary_model=summary_model
         self.lock=DispatcherLock(store.root/'scheduler.lock');self.stop_event=Event();self.thread=None
         self.wake_event=Event()
@@ -68,6 +69,7 @@ class Scheduler:
             self.wake_event.clear()
             self.lock.acquire()
             try:
+                if self.before_recovery:self.before_recovery()
                 self._recover()
                 from .version_lifecycle import mark_unmarked
                 mark_unmarked(self.store)

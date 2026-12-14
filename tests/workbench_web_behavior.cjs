@@ -95,6 +95,11 @@ async function main() {
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
   checkReportPlatform();
   if(process.argv[3]==='--dataset-picker') {
+    for(const [reason,label] of [['import_root_disabled','共享目录已停用'],['import_root_changed','共享目录已变更']]){
+      assert.equal(run(`datasetCanAnalyze({status:'ready',input_availability:'${reason}'})`),false);
+      run(`state.datasets=[{id:'shared',name:'共享样本',status:'ready',input_availability:'${reason}',source_type:'shared'}];renderDatasetManager()`);
+      assert.ok(text(get('data-manager')).includes(label));
+    }
     const page=(start,ready)=>Array.from({length:20},(_,i)=>({
       id:'data-'+(start+i),created:100-start-i,status:i<ready?'ready':'preparing',
       assets:[{name:start===40?'older.trace':'recent.trace'}]

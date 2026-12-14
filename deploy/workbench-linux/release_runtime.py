@@ -273,9 +273,13 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None)
     runner(['chown','perfsage:perfsage',scratch.parent,scratch],env)
     service=['sudo','-u','perfsage','env',*[key+'='+value for key,value in native_environment(release).items()],
         'TMPDIR='+str(scratch),'TMP='+str(scratch),'TEMP='+str(scratch)]
-    runner([*service,python,'-c',
-        'import sys; from perfsage.workbench.deployment import load_deployment; load_deployment(sys.argv[1],8765)',
-        project/'runtime/config/deployment.json'],env)
+    if (project/'runtime/data/service.sqlite').is_file():
+        runner([*service,python,'-m','perfsage.workbench.cli','--workspace',project/'runtime/data',
+                'check-deployment','--deployment',project/'runtime/config/deployment.json'],env)
+    else:
+        runner([*service,python,'-c',
+            'import sys; from perfsage.workbench.deployment import load_deployment; load_deployment(sys.argv[1],8765)',
+            project/'runtime/config/deployment.json'],env)
     runner([*service,python,release/'deploy/workbench-linux/release_probe.py',scratch],env)
     accepted=json.loads((scratch/'acceptance.json').read_text(encoding='utf8'))
     verify_probe_coverage(accepted)

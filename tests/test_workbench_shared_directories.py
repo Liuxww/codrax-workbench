@@ -14,7 +14,7 @@ from test_workbench_version_flow import TRACE
 @pytest.mark.parametrize('max_files',[1,10001])
 def test_shared_dataset_freezes_server_quota_for_background_prepare(tmp_path,max_files):
     from perfsage.workbench.contracts import runtime_limits
-    mount=tmp_path/'mount';mount.mkdir()
+    mount=tmp_path/'mount'/'hitrace';mount.mkdir(parents=True)
     for name in ('a.ftrace','b.ftrace'):(mount/name).write_bytes(TRACE)
     limits=dict(max_files=max_files,max_upload_bytes=5*1024**3,max_project_bytes=1024**4,
                 workers=16,max_tree_rss_bytes=128*1024**3)
@@ -35,7 +35,7 @@ def test_shared_dataset_freezes_server_quota_for_background_prepare(tmp_path,max
     dataset=response.json()['id']
     with app.state.store.db() as db:
         frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset,)).fetchone()[0])
-    assert frozen==dict(value,limits=runtime_limits(limits))
+    assert frozen==dict(value,limits=runtime_limits(limits),sources=[dict(value['sources'][0],root_revision=1)])
     # Same call as the prepare worker: no out-of-band limits argument.
     if max_files==1:
         with pytest.raises(WorkbenchError,match='file_limit_exceeded'):
@@ -47,7 +47,7 @@ def test_shared_dataset_freezes_server_quota_for_background_prepare(tmp_path,max
 
 
 def test_configured_mount_catalog_browse_and_prepare(tmp_path):
-    mount=tmp_path/'mount';folder=mount/'music_01'/'device';folder.mkdir(parents=True)
+    mount=tmp_path/'mount';folder=mount/'music_01'/'device'/'hitrace';folder.mkdir(parents=True)
     (folder/'a.ftrace').write_bytes(TRACE);(mount/'ignored.txt').write_text('not trace')
     rows=[dict(id='lab',label='Lab host',path=str(mount))]
     app=create_app(tmp_path/'workspace',hosts=('testserver',),origins=('http://testserver',),shared_directories=rows)
@@ -61,8 +61,8 @@ def test_configured_mount_catalog_browse_and_prepare(tmp_path):
     assert client.get(endpoint,params={'relative_path':'../'}).status_code==422
     denied=client.post('/api/workbench/v1/projects/'+root['project_id']+'/datasets',headers={'Origin':'http://testserver','X-CSRF-Token':session['csrf']},json=dict(sources=[dict(root_id=root['id'],relative_path='\\global\\trace')]))
     assert denied.status_code==422 and denied.json()['error_code']=='invalid_relative_path'
-    listing=client.get(endpoint,params={'relative_path':'music_01/device'}).json()
-    assert listing['items'][0]['relative_path']=='music_01/device/a.ftrace'
+    listing=client.get(endpoint,params={'relative_path':'music_01/device/hitrace'}).json()
+    assert listing['items'][0]['relative_path']=='music_01/device/hitrace/a.ftrace'
     response=client.post('/api/workbench/v1/projects/'+root['project_id']+'/datasets',headers={'Origin':'http://testserver','X-CSRF-Token':session['csrf']},json=dict(sources=[dict(root_id=root['id'],relative_path='music_01',kind='trace',side='target')]))
     assert response.status_code==202
     data=client.get('/api/workbench/v1/datasets').json()['items'][0]
@@ -99,7 +99,9 @@ def test_missing_mount_does_not_break_service_and_empty_config_hides_legacy(tmp_
     assert public_roots(store)[0]['available'] is False
     with pytest.raises(WorkbenchError,match='input_unavailable'):browse(store,'mounted-offline')
     configure(store,[]);assert public_roots(store)==[]
-    configure(store,None);assert len(public_roots(store))==1
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO import_roots(id,project_id,path,label) SELECT 'root-cli',project_id,path,'cli' FROM import_roots")
+    configure(store,None);assert [item['id'] for item in public_roots(store)]==['root-cli']
 
 
 def test_large_directory_paginates_without_duplicates(tmp_path):

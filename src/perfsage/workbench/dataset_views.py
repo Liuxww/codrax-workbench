@@ -1,6 +1,8 @@
 """Readable dataset metadata shared by ingestion lists and analysis selection."""
 import json
 from .case_selection import choices
+from .contracts import WorkbenchError
+from .shared_directories import require_dataset_roots, root_revisions
 from .storage import encode
 from .version_registration import is_deferred_version
 
@@ -10,6 +12,7 @@ def manifest_summary(manifest):
     metadata=manifest.get('prepared_metadata') or {}
     # Catalog case names (including asset-to-catalog fallbacks) come from the current request.
     return encode(dict(
+        root_revisions=root_revisions(manifest),
         comparison_capabilities=metadata.get('comparison_capabilities'),
         preparation_warnings=metadata.get('warnings',[]),
         test_cases=choices({},manifest),
@@ -57,6 +60,11 @@ def public_dataset(db, row):
     if links:names=[link['name'] for link in links[:3]]
     if not names:names=[asset['name'] for asset in assets[:3]]
     shared=any(source.get('root_id') for source in sources)
+    if shared and not missing:
+        try:
+            require_dataset_roots(db,row['id'],row['project_id'],request,summary)
+        except WorkbenchError as error:
+            value['input_availability']=error.code
     selection=request.get('trace_selection')
     value['trace_selection']=dict(mode='excel' if selection else 'all',
         source_name=selection['source_name'] if selection else None,**summary.get('trace_selection',{})) if shared else None

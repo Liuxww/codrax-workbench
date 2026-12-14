@@ -196,7 +196,9 @@ def test_configuration_validation_failure_precedes_service_stop(tmp_path):
     import subprocess
     project,venv,workspace,unit=installation(tmp_path);calls=[];run=commands(calls)
     def runner(args,env):
-        if any('load_deployment(sys.argv[1],8765)' in str(v) for v in args):
+        if 'check-deployment' in args:
+            assert args[args.index('--workspace')+1]==workspace
+            assert args[-1]==project/'runtime/config/deployment.json'
             raise subprocess.CalledProcessError(1,args)
         run(args,env)
     with pytest.raises(subprocess.CalledProcessError):

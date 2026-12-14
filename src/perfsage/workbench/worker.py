@@ -535,6 +535,14 @@ def execute_job(store,job_id,attempt,*,summary_model=None,compute_admission=None
         else:
             from .worker_capacity import analysis_trace_count
             from .case_selection import has_platform_case_filter
+            from .dataset_deletion import require_available
+            from ..vnext.summary_publication import PUBLISHED_FRAME_RESUME
+            resume_stage=json.loads(job['projection'] or '{}').get('resume_stage')
+            # Permissions may have changed since admission, including mapped runs
+            # which bypass submit_analysis and its per-file checks.
+            published_only=bool(resume_stage==PUBLISHED_FRAME_RESUME and job['explicit_resume'] and job['engine_run_id'])
+            with store.db() as db:
+                require_available(db,request,allow_missing_inputs=published_only)
             if (not job['engine_run_id'] and has_platform_case_filter(request) and
                 analysis_trace_count(store,request,only_side='target')==0):
                 unfiltered=dict(request,frame_platform='all',frame_platform_by_side={})
@@ -546,6 +554,8 @@ def execute_job(store,job_id,attempt,*,summary_model=None,compute_admission=None
                     lambda:cancellation_requested(store,job_id,attempt),
                     progress)
             status=reconcile_mapping(store,job)
+            if published_only and (not status or status['run_id']!=job['engine_run_id']):
+                raise WorkbenchError('invalid_frozen_request',409)
             if status is None and request.get('submission_identity')=='background-shared/1':
                 progress('submit',submission_identity='background')
                 from .analysis_reuse import background_shared_identity
@@ -627,7 +637,6 @@ def execute_job(store,job_id,attempt,*,summary_model=None,compute_admission=None
                 outcome=dict(read_progress(store.root,job_id,attempt),execution_progress=done)
                 # A resumed, already-finalized engine run may not invoke this
                 # attempt's observer, but must still advance its stable report id.
-                from ..vnext.summary_publication import PUBLISHED_FRAME_RESUME
                 summary_flow=resume_stage==PUBLISHED_FRAME_RESUME or uses_summary_publication(request)
                 published=publish_job(store,job_id,result,attempt=attempt,outcome_status=status,
                     outcome_progress=outcome,**(dict(progressive=True) if summary_revisions[0]>=0 or summary_flow else {}))

@@ -22,6 +22,9 @@ def main(argv=None):
     parser.add_argument('--workspace',default='outputs/workbench-local/service')
     commands=parser.add_subparsers(dest='command',required=True)
     commands.add_parser('init');commands.add_parser('doctor')
+    check=commands.add_parser('check-deployment',help='只读检查部署配置与已登记共享输入')
+    check.add_argument('--deployment',required=True)
+    check.add_argument('--port',type=int,default=8765)
     reset=commands.add_parser('reset-account', aliases=['reset-admin']);reset.add_argument('username')
     serve=commands.add_parser('serve');serve.add_argument('--port',type=int,default=8765);serve.add_argument('--deployment',help='显式部署配置文件')
     serve.add_argument('--listen-ip',default='127.0.0.1',help='默认回环；指定公司IPv4须提供匹配的部署配置')
@@ -46,6 +49,16 @@ def main(argv=None):
     # Backup must snapshot the existing schema before the new service migrates
     # it. Constructing Store is read-only; initialize belongs to other commands.
     store=Store(args.workspace)
+    if args.command=='check-deployment':
+        from .deployment import load_deployment
+        from .shared_directories import deployment_impact
+        settings=load_deployment(args.deployment,args.port)
+        if not store.path.is_file():parser.error('须指定已有服务工作目录。')
+        with store.db() as db:
+            impact=deployment_impact(db,settings.get('shared_directories'))
+        print(json.dumps(impact,ensure_ascii=False))
+        if impact['datasets']:raise SystemExit('共享目录授权与已准备数据不一致，请核对目录或处理失效登记。')
+        return
     if args.command=='locate-task':
         if not store.path.is_file():parser.error('须指定已有服务工作目录。')
         from .job_progress import progress_directory
@@ -173,7 +186,16 @@ def main(argv=None):
         from .deployment import validate_listener
         validate_listener(settings,args.listen_ip,args.port)
         store.configure_storage(settings.get('storage'))
-        scheduler=Scheduler(store,limits=settings['limits'],summary_model=settings.get('assistant_model'));scheduler.start()
+        from .shared_directories import configure, deployment_impact
+        directories=settings.pop('shared_directories',None)
+        def install_directories():
+            with store.db() as db:impact=deployment_impact(db,directories)
+            if impact['datasets']:
+                print('共享目录不可用，相关任务将被拦截 '+json.dumps(impact),file=sys.stderr,flush=True)
+            configure(store,directories)
+        scheduler=Scheduler(store,limits=settings['limits'],summary_model=settings.get('assistant_model'),
+                            before_recovery=install_directories)
+        scheduler.start()
         try:
             from ..runtime.cluster_monitor import from_environment
             app=create_app(store.root,scheduler=scheduler,cluster_monitor=from_environment(),**settings)

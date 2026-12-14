@@ -181,6 +181,18 @@ Boost 依赖误报为 `native build source inventory differs from project`；需
 后重新运行 `python3 update.py`。修复后若仍不一致，错误中的 `missing_from_receipt`
 和 `unexpected_in_receipt` 会列出前五项路径及总数，用于定位不同目录或覆盖残留。
 
+已有工作区升级时，候选版本在停止旧服务前执行只读共享目录预检。也可使用已加载候选代码的
+Python 在项目根目录单独检查。
+
+```sh
+python -m perfsage.workbench.cli --workspace runtime/data check-deployment --deployment runtime/config/deployment.json
+```
+
+预检输出 `datasets` 和 `jobs`。若有已准备数据失去授权或目录版本不符，命令以非零状态退出。
+核对原目录 ID、所属项目和路径。恢复相同版本的授权即可重新使用原登记，目录已改址则须重新接入并处理失效登记。
+不应为通过检查而扩大授权范围。初次安装没有工作区时仍执行配置校验。单独启动服务时会记录受影响的登记，
+允许其他工作继续。文件是否在线由任务实际读取时检查。
+
 从 master 目录直接覆盖 cleanup ZIP 时，ZIP 不会删除旧原生文件。更新流程会在
 构建新发布候选前，将已明确移除的 cross-frame opportunities、OH RS frames、
 work evidence、OH frame dependencies 及配套头文件（共九个文件）归档到本次更新目录的 `retired-source/native/`，

@@ -21,13 +21,17 @@ def require_available_state(status,missing_inputs=False):
 
 
 def require_available(db,request,dataset_id=None,*,allow_missing_inputs=False):
+    from .shared_directories import require_dataset_roots
     ids=set(request.get('dataset_ids') or [])|({dataset_id} if dataset_id else set())
     for value in ids:
-        row=db.execute('SELECT status,request FROM datasets WHERE id=?',(value,)).fetchone()
+        row=db.execute("SELECT status,project_id,request,json_extract(summary,'$.root_revisions') AS roots FROM datasets d LEFT JOIN "
+                       'dataset_manifest_summaries s ON s.dataset_id=d.id WHERE d.id=?',(value,)).fetchone()
         if row:
-            missing=(row['status'] not in UNAVAILABLE and not allow_missing_inputs and
-                     json.loads(row['request']).get('input_reconciliation',{}).get('missing_asset_ids'))
-            require_available_state(row['status'],missing)
+            data=json.loads(row['request']) if not allow_missing_inputs and row['status'] not in UNAVAILABLE else {}
+            require_available_state(row['status'],data.get('input_reconciliation',{}).get('missing_asset_ids'))
+            if not allow_missing_inputs:
+                summary={'root_revisions':json.loads(row['roots'])} if row['roots'] else {}
+                require_dataset_roots(db,value,row['project_id'],data,summary)
 
 
 def _users(db,dataset_id):

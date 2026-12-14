@@ -22,6 +22,7 @@ def prepared(tmp_path):
     store=Store(tmp_path/'service').initialize()
     with store.db(write=True) as db:
         db.execute("INSERT INTO projects(id,name,created) VALUES('p','p',0)")
+        db.execute("INSERT INTO import_roots(id,project_id,path,label) VALUES('root','p',?,'sample')",(str(tmp_path),))
         db.execute("INSERT INTO users(id,username,password_hash) VALUES('u','u','unused')")
         db.execute("INSERT INTO profiles(id,project_id,name,config) VALUES('profile','p','profile','{}')")
         db.execute('INSERT INTO datasets(id,project_id,creator,status,request,manifest,created) VALUES(?,?,?,?,?,?,?)',
@@ -70,7 +71,10 @@ def test_platform_policy_separates_legacy_result_identity(prepared,monkeypatch,p
     monkeypatch.setattr(analysis_reuse,'request_digest',capture)
     with store.db() as db:
         current=analysis_reuse.analysis_identity(db,'p',request,'engine',verify_files=False)
-    legacy=semantics[-1];assert legacy.pop('case_platform_policy')=='case-platform-dh/1'
+    legacy=semantics[-1]
+    assert legacy.pop('case_platform_policy')=={'guest':'case-platform-dh/2','harmony':'case-platform-dh/1'}[platform]
+    if platform=='guest':
+        assert current!='analysis-reuse:p:'+digest(dict(legacy,case_platform_policy='case-platform-dh/1'))
     assert current!='analysis-reuse:p:'+digest(legacy)
 
 
@@ -79,6 +83,8 @@ def test_post_accepts_shared_job_without_submission_identity(service,monkeypatch
     store=app.state.store
     with store.db(write=True) as db:
         actor=db.execute("SELECT id FROM users WHERE username='analyst'").fetchone()[0]
+        db.execute("INSERT INTO import_roots(id,project_id,path,label) VALUES('root',?,?,'sample')",
+                   (project['id'],str(store.root/'offline')))
         db.execute('INSERT INTO datasets(id,project_id,creator,status,request,manifest,created) VALUES(?,?,?,?,?,?,?)',
             ('shared',project['id'],actor,'ready',encode(dict(sources=[dict(root_id='root',relative_path='capture')])),
              encode(dict(complete=True,entries=[])),0))
@@ -142,7 +148,11 @@ def test_worker_reuses_completed_mapping_and_recovers_it(prepared,monkeypatch):
     result=dict(run_id='old-run',status='completed',artifacts={})
     monkeypatch.setattr(worker.tasks,'lookup_task',lambda workspace,key:result if key=='old-request' else None)
     executed=[]
-    def execute(workspace,run_id,**kwargs):executed.append(run_id);return result
+    def execute(workspace,run_id,**kwargs):
+        with store.db() as db:running=dict(db.execute("SELECT * FROM jobs WHERE id='current'").fetchone())
+        assert worker.reconcile_mapping(store,running)==result
+        executed.append(run_id)
+        return result
     monkeypatch.setattr(worker.tasks,'execute_task',execute)
     monkeypatch.setattr(worker.tasks,'task_status',lambda *args:result)
     monkeypatch.setattr(worker,'submit_analysis',lambda *args,**kwargs:pytest.fail('resubmitted completed inputs'))
@@ -152,7 +162,9 @@ def test_worker_reuses_completed_mapping_and_recovers_it(prepared,monkeypatch):
     with store.db() as db:job=dict(db.execute("SELECT * FROM jobs WHERE id='current'").fetchone())
     assert job['status']=='completed' and job['engine_run_id']=='old-run'
     assert executed==['old-run'] and published==['current']
-    assert worker.reconcile_mapping(store,job)==result
+    # Terminal attempts retain the alias but cannot be rebound during recovery.
+    assert json.loads(job['projection'])['reused_engine_request_id']=='old-request'
+    assert worker.reconcile_mapping(store,job) is None
 
 
 @pytest.mark.parametrize('kind',['trace','startup','acquisition'])
@@ -165,7 +177,7 @@ def test_submission_snapshots_unique_auxiliaries_once(prepared,tmp_path,monkeypa
         calls.append(str(Path(path).resolve()));return original(path)
     monkeypatch.setattr(window_tasks,'digest',digest)
     monkeypatch.setattr(window_tasks,'_engine_revision',lambda:'engine')
-    monkeypatch.setattr(window_tasks,'_submit',lambda workspace,key,request:request)
+    monkeypatch.setattr(window_tasks,'_submit',lambda workspace,key,request,storage=None,*,run_id=None:request)
     def no_scan(*args,**kwargs):pytest.fail('prepared input triggered directory discovery')
     monkeypatch.setattr('perfsage.vnext.importer._directory_candidates',no_scan)
     context=dict(file_identity=entry['file_identity'],operation_files=[str(operation)],

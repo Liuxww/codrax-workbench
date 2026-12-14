@@ -598,13 +598,8 @@ def _format(path, kind, limits):
 def _authorized_path(store, project_id, item):
     if item.get('root_id'):
         with store.db() as db:
-            from .shared_directories import require_allowed
-            require_allowed(db,item['root_id'])
-            root = db.execute('SELECT path,revision FROM import_roots WHERE id=? AND project_id=?', (item['root_id'], project_id)).fetchone()
-        if not root or not root['path']:
-            raise WorkbenchError('resource_not_found', 404)
-        if item.get('root_revision') is not None and root['revision'] != item['root_revision']:
-            raise WorkbenchError('import_root_changed', 409)
+            from .shared_directories import authorized_root
+            root = authorized_root(db, project_id, item['root_id'], item.get('root_revision'))
         return resolve_relative(root['path'], item['relative_path']), root['revision']
     with store.db() as db:
         asset = db.execute('SELECT * FROM assets WHERE id=? AND project_id=? AND available=1', (item.get('asset_id'), project_id)).fetchone()
@@ -731,7 +726,8 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
                     found_file(side,selected_kind,current)
             except WorkbenchError as exc:
                 if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
-                if exc.code in ('cancelled', 'capacity_exceeded', 'file_limit_exceeded', 'input_changed'):
+                if exc.code in ('cancelled', 'capacity_exceeded', 'file_limit_exceeded', 'input_changed',
+                                'import_root_disabled','import_root_changed'):
                     raise
                 errors.append(dict(name=source.get('relative_path', 'upload'), error_code=exc.code))
             except OSError:
@@ -794,7 +790,7 @@ def _prepare_candidate(store,dataset,candidate,limits,cancelled):
         return dict(candidate,sha256=sha256,format=detected),None
     except WorkbenchError as exc:
         if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
-        if exc.code in ('cancelled', 'input_changed','input_unavailable'):
+        if exc.code in ('cancelled', 'input_changed','import_root_disabled','import_root_changed'):
             raise
         return None,dict(asset_id=candidate['asset_id'],name=candidate['name'],error_code=exc.code,
             message=exc.message if exc.code=='invalid_windows' else exc.code)

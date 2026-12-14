@@ -31,19 +31,71 @@ def validate_directories(value):
     return result
 
 
+def _portal_project(db):
+    project = db.execute("SELECT id FROM projects WHERE id=(SELECT value FROM settings "
+                         "WHERE key='portal_workspace')").fetchone()
+    return project or db.execute('SELECT id FROM projects ORDER BY created,id LIMIT 1').fetchone()
+
+
+def _allowed(root_id, allowlist):
+    # An omitted setting preserves CLI grants, never retired deployment mounts.
+    return root_id in allowlist if allowlist is not None else not root_id.startswith('mounted-')
+
+
+def deployment_impact(db, directories):
+    """Compare a candidate with live registrations without touching any mount."""
+    rows = validate_directories(directories) if directories is not None else None
+    proposed = {row['id']: row['path'] for row in rows} if rows is not None else None
+    project = _portal_project(db)
+    registered = {row['id']: row for row in db.execute('SELECT * FROM import_roots')}
+    affected = {}
+    # This also runs against the previous release, before schema migrations.
+    summary = ("(SELECT summary FROM dataset_manifest_summaries WHERE dataset_id=datasets.id)"
+               if db.execute('PRAGMA user_version').fetchone()[0] >= 9 else 'NULL')
+    for data in db.execute(f"SELECT id,project_id,request,{summary} AS summary FROM datasets WHERE status='ready' "
+                           "AND EXISTS (SELECT 1 FROM json_each(datasets.request,'$.sources') "
+                           "WHERE json_extract(value,'$.root_id') IS NOT NULL) ORDER BY id"):
+        roots = dataset_roots(db, data['id'], json.loads(data['request']), json.loads(data['summary'] or '{}'))
+        for key, revision in roots.items():
+            root = registered.get(key)
+            if not _allowed(key, proposed):
+                reason = 'import_root_disabled'
+            elif (not root or not root['path'] or root['project_id'] != data['project_id']
+                  or revision is not None and root['revision'] != revision
+                  or proposed is not None and (root['path'] != proposed[key] or root['project_id'] != project[0])):
+                reason = 'import_root_changed'
+            else:
+                continue
+            affected.setdefault(data['id'], {})[key] = reason
+    jobs = []
+    if affected:
+        for row in db.execute("SELECT id,dataset_id,json_extract(request,'$.dataset_ids') AS ids "
+                              "FROM jobs ORDER BY id"):
+            if row['dataset_id'] in affected or any(key in affected for key in json.loads(row['ids'] or '[]')):
+                jobs.append(row['id'])
+    return dict(datasets=affected, jobs=jobs)
+
+
 def configure(store, directories):
     """Keep old root rows for provenance; config controls current admission."""
     rows = validate_directories(directories) if directories is not None else None
     with store.db(write=True) as db:
+        # Backfill only the small receipt on upgrade. List polling must never
+        # have to decode the old 4000-Trace manifest on every refresh.
+        for saved in db.execute("""
+            SELECT d.id,d.manifest FROM dataset_manifest_summaries s JOIN datasets d ON d.id=s.dataset_id
+            WHERE json_type(s.summary,'$.root_revisions') IS NULL AND d.status='ready'
+            AND EXISTS (SELECT 1 FROM json_each(d.request,'$.sources') WHERE json_extract(value,'$.root_id') IS NOT NULL)
+        """):
+            revisions=root_revisions(json.loads(saved['manifest'] or '{}'))
+            db.execute("UPDATE dataset_manifest_summaries SET summary=json_set(summary,'$.root_revisions',json(?)) "
+                       "WHERE dataset_id=?", (encode(revisions),saved['id']))
         if rows is None:
             # Compatibility: absent setting keeps explicitly registered CLI roots.
             db.execute("DELETE FROM settings WHERE key='shared-directory-allowlist'")
             db.execute("DELETE FROM settings WHERE key='shared-trace-open-url-prefixes'")
             return
-        setting = db.execute("SELECT value FROM settings WHERE key='portal_workspace'").fetchone()
-        project = db.execute('SELECT id FROM projects WHERE id=?', (setting[0],)).fetchone() if setting else None
-        if not project:
-            project = db.execute('SELECT id FROM projects ORDER BY created,id LIMIT 1').fetchone()
+        project = _portal_project(db)
         if project:
             project_id = project[0]
         else:
@@ -69,8 +121,44 @@ def configure(store, directories):
 
 def require_allowed(db, root_id):
     setting = db.execute("SELECT value FROM settings WHERE key='shared-directory-allowlist'").fetchone()
-    if setting and root_id not in json.loads(setting[0]):
+    if not _allowed(root_id, json.loads(setting[0]) if setting else None):
         raise WorkbenchError('import_root_disabled', 409)
+
+
+def authorized_root(db, project, root_id, revision=None, *, registration=False):
+    require_allowed(db, root_id)
+    root = db.execute('SELECT path,revision FROM import_roots WHERE id=? AND project_id=?',
+                      (root_id, project)).fetchone()
+    if not root or not root['path']:
+        if registration:raise WorkbenchError('import_root_changed', 409)
+        raise WorkbenchError('resource_not_found', 404)
+    if revision is not None and root['revision'] != revision:
+        raise WorkbenchError('import_root_changed', 409)
+    return root
+
+
+def root_revisions(manifest):
+    return {entry['root_id']: entry.get('root_revision')
+            for entry in manifest.get('entries') or manifest.get('candidates', ())
+            if entry.get('root_id')}
+
+
+def dataset_roots(db, dataset, request, summary):
+    """Use the compact preparation receipt. Older catalogs lack its revision map."""
+    if summary.get('root_revisions'):
+        return summary['root_revisions']
+    roots = {item['root_id']: item.get('root_revision')
+             for item in request.get('sources', ()) if item.get('root_id')}
+    if roots and 'root_revisions' not in summary:
+        saved = db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset,)).fetchone()
+        if saved and saved[0]:
+            return root_revisions(json.loads(saved[0])) or roots
+    return roots
+
+
+def require_dataset_roots(db, dataset, project, request, summary):
+    for root_id, revision in dataset_roots(db, dataset, request, summary).items():
+        authorized_root(db, project, root_id, revision, registration=True)
 
 
 def resolve_directory_name(store, root_id, name, *, max_directories=10000,

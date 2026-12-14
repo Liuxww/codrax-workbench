@@ -46,7 +46,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         return base_public_job(with_progress(store.root,row),allowed_actions)
     auth=Auth(store,on_revoke=scheduler.notify_revocation if scheduler else None)
     from .shared_directories import configure,public_roots,browse,require_allowed
-    configure(store,shared_directories)
+    # The service launcher installs its policy under the dispatch lock before recovery.
+    if scheduler is None or shared_directories is not None:
+        configure(store,shared_directories)
     from .result_archives import ResultArchives,summary as archive_summary
     result_archives=ResultArchives(store,result_archive_root)
     @asynccontextmanager
@@ -1532,7 +1534,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from .inputs import relative_parts
             relative_parts(source['relative_path'])
             require_allowed(db,source['root_id'])
-            if not db.execute('SELECT 1 FROM import_roots WHERE id=? AND project_id=?',(source['root_id'],project)).fetchone():raise WorkbenchError('not_found',404)
+            root=db.execute('SELECT revision FROM import_roots WHERE id=? AND project_id=?',(source['root_id'],project)).fetchone()
+            if not root:raise WorkbenchError('not_found',404)
+            source['root_revision']=root['revision']
         now=time.time();dataset=identity('dataset',created=now)
         db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',(dataset,project,actor['id'],'accepted',encode(dict(value,limits=quota)),now))
         job=queued(db,actor,project,'prepare',{},identity('request'),dataset)
@@ -1683,7 +1687,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             items=[public_job(row,job_actions(row,allowed,actor,catalog=db)) for row in rows[:limit]]
         return conditional_page(request,{'items':items,'next_cursor':next_cursor(rows,limit)})
 
-    def job_actions(row,allowed,actor,*,catalog=None):
+    def job_actions(row,allowed,actor,*,catalog=None,requested_action=None):
         if 'analyze' not in allowed:return []
         from .job_deletion import deletable
         # List pages borrow the service catalog and leave result actions to the task detail.
@@ -1693,6 +1697,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             archive_actions=result_archives.actions(row,catalog=db,saved=saved)
         deletion=['delete'] if deletable(row,saved['state']) else []
         if row['error_code'] in ('task_deletion_pending','task_deletion_failed'):return deletion
+        if row['status'] in ('accepted','queued','ready','preparing','running'):
+            return [] if row['cancel_requested'] else ['cancel']
         from .analysis_reuse import published_frame_resume_run
         published_run=(published_frame_resume_run(store,row,preview=True) if not catalog_only and
                        (row['status'] in ('completed','partial') or row['error_code']=='analysis_engine_changed') else None)
@@ -1704,12 +1710,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 require_available(db,frozen,row['dataset_id'])
                 version_datasets(db,row['kind'],frozen,row['dataset_id'])
         except WorkbenchError as error:
-            if not catalog_only and error.code=='input_missing' and (published_run or row['status'] in ('failed','cancelled','recovery_required')
+            shared_denied=error.code in ('import_root_disabled','import_root_changed')
+            if shared_denied and requested_action=='rerun':raise
+            if not catalog_only and (shared_denied or error.code=='input_missing') and (published_run or row['status'] in ('failed','cancelled','recovery_required')
                                                 and published_frame_resume_run(store,row,preview=True)):
                 return ['resume']+archive_actions+deletion
+            if shared_denied and requested_action=='resume':raise
             return archive_actions+deletion
-        if row['status'] in ('accepted','queued','ready','preparing','running'):
-            return [] if row['cancel_requested'] else ['cancel']
         if row['status'] in ('failed','cancelled','recovery_required'):
             from .analysis_reuse import compatible_resume_run
             incompatible=(row['error_code']=='analysis_engine_changed' and
@@ -2049,7 +2056,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     async def job_action(job_id:str,action:str,request:Request):
         actor,row=resource(request,'jobs',job_id,'task.submit',True)
         if action=='delete':raise WorkbenchError('action_unavailable',409)
-        allowed=await run_in_threadpool(job_actions,row,actions(actor,row['project_id']),actor)
+        allowed=await run_in_threadpool(job_actions,row,actions(actor,row['project_id']),actor,requested_action=action)
         if action not in allowed:raise WorkbenchError('action_unavailable',409)
         if action in ('archive','load-results'):
             await body(request,())

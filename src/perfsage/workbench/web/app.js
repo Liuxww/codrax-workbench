@@ -301,6 +301,10 @@ Object.assign(errors,{analysis_memory_exhausted:'解析内存分配失败；可�
 Object.assign(errors,{analysis_startup_empty:'启动分析未产出可用启动记录，报告为空。请核对 Trace 是否包含所选应用的启动过程，以及应用、平台和目标/基线选择。'});
 Object.assign(errors,{input_unavailable:'输入文件暂时不可用，请检查共享目录连接后重试。',file_limit_exceeded:'接入文件数量超过服务配置的上限，请清理不再使用的数据或调高 max_files。'});
 Object.assign(errors,{input_missing:'原始输入文件已缺失，请重新接入数据；历史报告仍保留。'});
+Object.assign(errors,{
+  import_root_disabled:'共享目录已停用，请联系管理员恢复授权。',
+  import_root_changed:'共享目录已变更，请重新接入数据。'
+});
 let noticeTimer;
 function notice(message = '') {
   clearTimeout(noticeTimer);
@@ -674,10 +678,11 @@ function renderDatasetManager() {
   const more=button('加载更多',()=>loadDatasets(true));more.hidden=!state.datasetCursor;container.append(more);
 }
   function datasetStatusLabel(data) {
+    if(errors[data.input_availability])return errors[data.input_availability];
     return data.input_availability==='missing'?'原始输入缺失，请重新接入':labels[data.status] || data.status;
   }
   function datasetCanAnalyze(data) {
-    if(data.input_availability==='missing')return false;
+    if(data.input_availability && data.input_availability!=='registered')return false;
     return ['ready','completed'].includes(data.status) ||
       (data.download_on_analysis && !data.auxiliary_preparation_required && ['registered','failed','cancelled'].includes(data.status));
   }
