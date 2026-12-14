@@ -1210,7 +1210,7 @@ A higher_capacity_causes(const V &finding, const V &policy, bool local_observati
       continue;
     const auto spans = intervals(f(observation, "intervals"));
     const I observed = duration(spans);
-    const I impact = idle ? integer(observation, "estimated_saved_ns") : observed;
+    const I impact = integer(observation, "estimated_saved_ns");
     if (impact <= 0 || (!local_observations && impact < threshold(finding, policy)))
       continue;
     A marks;
@@ -1239,7 +1239,7 @@ A higher_capacity_causes(const V &finding, const V &policy, bool local_observati
       if (idle) {
         line += "CPU " + std::to_string(integer(f(witness, "idle_cpu"), "cpu")) + " 处于 idle。";
         line += "当前核算力约为该空闲核的 " + fixed(real(f(witness,"relative_compute"))*100) + "%。";
-      } else {
+      } else if (f(observation,"top_occupants_by_cpu").null()) {
         for (const auto &occupant : rows(f(witness, "occupied_cpus"))) {
           line += "CPU " + std::to_string(integer(occupant, "cpu")) + " 由 TID " +
               std::to_string(integer(occupant, "thread_id")) + " 占用";
@@ -1258,28 +1258,29 @@ A higher_capacity_causes(const V &finding, const V &policy, bool local_observati
     const auto evidence = idle
         ? "跳过帧首 20 ms 后，目标线程在低算力核运行且有允许切入的高算力核空闲。迁核预计可节省 " +
             fixed(double(impact)/1e6,3) + " ms 的运行时间。"
-        : "目标线程在低算力核运行，同时允许切入的高算力核均被其他线程占用。实测重叠 " +
-            fixed(double(observed)/1e6) + " ms。";
+        : "允许迁入的更高算力簇均忙，实测重叠 " + fixed(double(observed)/1e6,3) +
+            " ms。若能在允许的最高算力簇运行，预计可节省 " + fixed(double(impact)/1e6,3) + " ms 运行时间。";
     out.emplace_back(O{{"root_cause_id",mechanism},{"root_cause",idle?"未迁大核":"高算力核被占用"},
         {"source","deterministic_explanation"},{"supplementary",true},{"causal_claim",false},{"thread_id",tid},
         {"start_ns",f(finding,"start_ns")},{"end_ns",f(finding,"end_ns")},
         {"impact_duration_ns",impact},{"impact_duration_ms",double(impact)/1e6},
         {"scheduler_state","running"},{"impact_is_additive",false},
-        {"measurement_basis",idle?"estimated_migration_saved_running":"running_with_all_allowed_higher_capacity_occupied"},
+        {"measurement_basis","estimated_migration_saved_running"},
+        {"impact_kind","estimated"},
         {"evidence",evidence},
         {"evidence_details",estimated.null()?std::move(details):"核算力排序按本 Trace 观测频率估算。\n"+details},
         {"investigation_detail",O{{"intervals",f(observation,"intervals")},{"placements",witnesses},
             {"placements_truncated",f(observation,"witnesses_truncated")},{"cpu_capacity_topology",topology},
-            {"topology_basis",topology_basis},
+            {"topology_basis",topology_basis},{"observed_running_ns",observed},
+            {"estimate_basis",captured.null()?"perf-mcp-trace-cluster-scale/1":"cpu_capacity_ratio"},
             {"causal_limit",idle?"假设工作量和相对频率不变，按可用空闲核的算力估算。未扣除迁核开销，不能直接等同于整帧缩短时间。":
-                "记录证明同时占用，是否能抢占以及迁核收益仍未知。"}}},
+                "按工作量和相对频率不变估算，未扣除迁核开销。能否抢占尚未确认，估算量不能与核簇损失相加，也不代表整帧缩短量。"}}},
         {"trace_markers",std::move(marks)}});
+    if (!f(observation,"thread_name").null())out.back()["thread_name"]=f(observation,"thread_name");
     if (idle) {
-      out.back()["impact_kind"]="estimated";
-      auto &detail=out.back()["investigation_detail"];
-      detail["observed_running_ns"]=observed;
-      detail["migration_start_ns"]=f(observation,"migration_start_ns");
-      detail["estimate_basis"]=captured.null()?"perf-mcp-trace-cluster-scale/1":"cpu_capacity_ratio";
+      out.back()["investigation_detail"]["migration_start_ns"]=f(observation,"migration_start_ns");
+    } else if (!f(observation,"top_occupants_by_cpu").null()) {
+      out.back()["investigation_detail"]["top_occupants_by_cpu"]=f(observation,"top_occupants_by_cpu");
     }
   }
   return out;

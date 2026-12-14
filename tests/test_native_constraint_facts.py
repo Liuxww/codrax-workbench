@@ -57,6 +57,8 @@ def test_affinity_wait_uses_seven_fields_and_closed_scheduler_idle_interval(
     text='\n'.join([
         switch('0.990000000',0,0,10,'1,100,1,0,0,0,0'),
         switch('0.995000000',1,0,30),
+        'com.demo.app-10 (10) [000] .... 0.999000000: print: B|10|Choreographer#doFrame 41',
+        'com.demo.app-10 (10) [000] .... 1.001000000: print: E',
         'com.demo.app-10 (10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42',
         switch('1.012000000',1,30,idle_next),
         switch('1.021000000',0,10,20),
@@ -183,6 +185,8 @@ def running_capacity_trace(raw):
     return [
         switch('0.990000000',0,0,10,raw),
         switch('0.995000000',1,0,30),
+        'com.demo.app-10 (10) [000] .... 0.999000000: print: B|10|Choreographer#doFrame 41',
+        'com.demo.app-10 (10) [000] .... 1.001000000: print: E',
         'com.demo.app-10 (10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42',
         switch('1.012000000',1,30,0),
         switch('1.021000000',0,10,20),
@@ -235,9 +239,9 @@ def test_running_capacity_requires_exact_switch_in_mask_and_captured_topology(
 
 
 @pytest.mark.parametrize('platform,info,expected',[
-    ('all','3,100,1,0,0',{'未迁大核':12,'高算力核被占用':27}),
-    ('guest','3,100,1,0,0,0',{'未迁大核':12,'高算力核被占用':27}),
-    ('all','3,100,1,0,0,0,0',{'未迁大核':12,'高算力核被占用':27}),
+    ('all','3,100,1,0,0',{'未迁大核':12,'高算力核被占用':13.5}),
+    ('guest','3,100,1,0,0,0',{'未迁大核':12,'高算力核被占用':13.5}),
+    ('all','3,100,1,0,0,0,0',{'未迁大核':12,'高算力核被占用':13.5}),
     ('all','7,100,1,0,0,0,0',{'未迁大核':12}),
     ('all','1,100,1,0,0,0,0',{}),
     ('aosp','3,100,1,0,0,0,0',{}),
@@ -271,10 +275,74 @@ def test_higher_capacity_running_explanations_require_observed_occupancy(tmp_pat
             assert witness['idle_cpu']['relation_kind']=='sched_switch_idle_task'
             assert 'CPU 1 处于 idle' in cause['evidence_details']
         else:
+            assert cause['impact_kind']=='estimated'
+            assert cause['investigation_detail']['observed_running_ns']==27_000_000
+            assert witness['relative_compute']==0.5
             occupied,=witness['occupied_cpus']
             assert (occupied['cpu'],occupied['thread_id'])==(1,30)
             assert occupied['thread_name']=='thread-30'
-            assert 'CPU 1 由 TID 30 占用（Trace 线程名 thread-30）' in cause['evidence_details']
+            assert cause['investigation_detail']['top_occupants_by_cpu']==[
+                dict(cpu=1,threads=[dict(thread_id=30,thread_name='thread-30',occupied_ns=27_000_000)])]
+
+
+@pytest.mark.parametrize('platform',['guest','harmony','aosp'])
+@pytest.mark.parametrize('mask',['f','1f'])
+def test_busy_only_counts_higher_clusters_in_allowed_mask(tmp_path,platform,mask):
+    topology=['# /sys/devices/system/cpu/cpufreq/policy0/related_cpus: 0-3',
+              '# /sys/devices/system/cpu/cpufreq/policy4/related_cpus: 4-8']
+    # Even a larger per-core capacity inside the same policy cannot admit CPU 3.
+    topology.extend(f'# /sys/devices/system/cpu/cpu{cpu}/cpu_capacity: {capacity}'
+                    for cpu,capacity in enumerate([384,384,384,400,768]))
+    rows=running_capacity_trace(mask+',100,1,0,0,0,0')
+    for cpu in (3,4):
+        rows.insert(2,capacity_switch('0.996000000',cpu,0,30+cpu))
+        rows.append(capacity_switch('1.151000000',cpu,30+cpu,0))
+    analysis=execute(tmp_path,text='\n'.join(topology+rows)+'\n',metrics=[affinity_metric()],
+                     configure=lambda c:c.update(frame_platform=platform))['analysis']
+    frame=next(row for row in analysis['findings'] if row['metric_id']=='snapshot')
+    busy=[c for c in frame['native_frame_explanations'] if c['root_cause_id']=='cpu_higher_capacity_occupied']
+    if mask=='f' or platform=='aosp':
+        assert busy==[]
+    else:
+        cause,=busy
+        assert cause['impact_duration_ns']==30_000_000
+        assert cause['investigation_detail']['observed_running_ns']==60_000_000
+        assert all(p['allowed_higher_capacity_cpus']==[4] for p in cause['investigation_detail']['placements'])
+
+
+def test_occupants_rank_all_switches_before_witness_limit(tmp_path):
+    rows=running_capacity_trace('3,100,1,0,0,0')
+    # Twenty 0.5 ms slices on CPU 1, then TID 50 dominates after the 16-sample limit.
+    switches=[capacity_switch(f'1.{1_000_000+i*500_000:09d}',1,29+i,30+i) for i in range(1,21)]
+    pos=next(i for i,r in enumerate(rows) if '1.012000000' in r)
+    rows[pos:pos+1]=switches+[capacity_switch('1.012000000',1,50,0)]
+    rows[-4]=capacity_switch('1.105000000',1,0,50)
+    rows[-1]=capacity_switch('1.150000000',1,50,0)
+    text='\n'.join(['# /sys/devices/system/cpu/cpu0/cpu_capacity: 384',
+        '# /sys/devices/system/cpu/cpu1/cpu_capacity: 768',*rows])+'\n'
+    result=execute(tmp_path,text=text,metrics=[affinity_metric()],configure=lambda c:c.update(frame_platform='guest'))
+    frame=next(r for r in result['analysis']['findings'] if r['metric_id']=='snapshot')
+    cause=next(c for c in frame['native_frame_explanations'] if c['root_cause_id']=='cpu_higher_capacity_occupied')
+    detail=cause['investigation_detail']
+    assert cause['impact_duration_ns']==13_500_000
+    assert detail['placements_truncated'] and len(detail['placements'])==16
+    core,=detail['top_occupants_by_cpu']
+    assert [(t['thread_id'],t['occupied_ns']) for t in core['threads']]==[(50,17_000_000),(30,500_000),(31,500_000)]
+
+
+def test_busy_saving_uses_best_allowed_cluster_once(tmp_path):
+    topology=[f'# /sys/devices/system/cpu/cpu{cpu}/cpu_capacity: {cap}'
+              for cpu,cap in enumerate((384,768,1024,1280))]
+    rows=running_capacity_trace('7,100,1,0,0,0,0')
+    rows.insert(2,capacity_switch('0.996000000',2,0,40))
+    rows.append(capacity_switch('1.151000000',2,40,0))
+    analysis=execute(tmp_path,text='\n'.join(topology+rows)+'\n',metrics=[affinity_metric()],
+                     configure=lambda c:c.update(frame_platform='guest'))['analysis']
+    frame=next(r for r in analysis['findings'] if r['metric_id']=='snapshot')
+    cause,=[c for c in frame['native_frame_explanations'] if c['root_cause_id']=='cpu_higher_capacity_occupied']
+    assert cause['investigation_detail']['observed_running_ns']==27_000_000
+    assert cause['impact_duration_ns']==16_875_000
+    assert all(row['relative_compute']==384/1024 for row in cause['investigation_detail']['placements'])
 
 
 @pytest.mark.parametrize('platform,low_ms,expected_ns',[
@@ -289,6 +357,8 @@ def test_migration_skips_frame_warmup_and_thresholds_only_saved_work(tmp_path,pl
     text='\n'.join(topology+[
         switch('0.990000000',0,0,10,'3,100,1,0,0,0,0'),
         switch('0.995000000',1,0,30),
+        'com.demo.app-10 (10) [000] .... 0.999000000: print: B|10|Choreographer#doFrame 41',
+        'com.demo.app-10 (10) [000] .... 1.001000000: print: E',
         'com.demo.app-10 (10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42',
         switch('1.007000000',1,30,0),
         switch(f'1.{1+low_ms:03}000000',0,10,20),
@@ -303,8 +373,8 @@ def test_migration_skips_frame_warmup_and_thresholds_only_saved_work(tmp_path,pl
     assert finding['states_ns']['running']==120_000_000
     causes={row['root_cause_id']:row for row in finding['native_frame_explanations']}
     migration=causes.get('cpu_not_migrated_to_higher_capacity')
-    if platform!='aosp':
-        assert causes['cpu_higher_capacity_occupied']['impact_duration_ms']==6
+    # The 6 ms overlap meets the old gate, the 3.75 ms estimated saving does not.
+    assert 'cpu_higher_capacity_occupied' not in causes
     if expected_ns is None:
         assert migration is None
         return
@@ -350,6 +420,8 @@ def test_migration_counts_best_idle_cpu_once_including_unsampled_segments(tmp_pa
         switch('0.990000000',0,0,10,'7,100,1,0,0,0,0'),
         switch('0.995000000',1,0,30),
         switch('0.996000000',2,0,40),
+        'com.demo.app-10 (10) [000] .... 0.999000000: print: B|10|Choreographer#doFrame 41',
+        'com.demo.app-10 (10) [000] .... 1.001000000: print: E',
         'com.demo.app-10 (10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42',
         switch('1.010000000',1,30,0),
     ])
@@ -403,13 +475,27 @@ def test_running_capacity_orders_observed_clusters_without_fixed_count(tmp_path,
             assert row['cluster_cpus']==cluster and row['capacity_rank']==group+1
 
 
+@pytest.mark.parametrize('samples',[
+    [(600000,1200000)],  # Different instantaneous frequencies do not prove different tiers.
+    [(400000,500000),(1200000,1200000)],
+])
+def test_frequency_points_do_not_split_one_cluster(tmp_path,samples):
+    frequencies=[f'idle-0 (0) [{cpu:03}] .... 0.95{step}000000: cpu_frequency: state={freq} cpu_id={cpu}'
+                 for step,pair in enumerate(samples) for cpu,freq in enumerate(pair)]
+    text='\n'.join(frequencies+running_capacity_trace('3,100,1,0,0,0,0'))+'\n'
+    analysis=execute(tmp_path,text=text,metrics=[affinity_metric()],
+                     configure=lambda config:config.update(frame_platform='guest'))['analysis']
+    finding=next(row for row in analysis['findings'] if row['metric_id']=='snapshot')
+    assert not any(c['root_cause_id']=='cpu_higher_capacity_occupied' for c in finding['native_frame_explanations'])
+
+
 @pytest.mark.parametrize('platform,expected',[
-    ('harmony',{'未迁大核':7.9992,'高算力核被占用':27}),
-    ('guest',{'未迁大核':7.9992,'高算力核被占用':27}),('aosp',{}),
+    ('harmony',{'未迁大核':7.9992,'高算力核被占用':8.9991}),
+    ('guest',{'未迁大核':7.9992,'高算力核被占用':8.9991}),('aosp',{}),
 ])
 def test_higher_capacity_reuses_observed_frequency_order(tmp_path,platform,expected):
-    frequencies=[f'idle-0 (0) [{cpu:03}] .... 0.950000000: cpu_frequency: state={freq} cpu_id={cpu}'
-                 for cpu,freq in enumerate((600000,1200000))]
+    frequencies=[f'idle-0 (0) [{cpu:03}] .... 0.95{step}000000: cpu_frequency: state={freq} cpu_id={cpu}'
+                 for step,pair in enumerate(((400000,800000),(600000,1200000))) for cpu,freq in enumerate(pair)]
     text='\n'.join(frequencies+running_capacity_trace('3,100,1,0,0,0,0'))+'\n'
     analysis=execute(tmp_path,text=text,metrics=[affinity_metric()],
         configure=lambda config:config.update(frame_platform=platform))['analysis']
