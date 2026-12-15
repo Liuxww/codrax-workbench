@@ -33,6 +33,63 @@ def shared(store,root):
     return admit(store,[dict(root_id='root',relative_path='.')])
 
 
+def test_explicit_stepinfo_data_prepared_once_and_bound_to_capture(environment,tmp_path):
+    from perfsage.workbench.prepared_metadata import for_analysis
+    from perfsage.vnext.local_tools import collect
+    store,root=environment
+    dataset=shared(store,root)
+    path=root/'music_1'/'casesteptime'/'case_stepinfo.txt'
+    record=dict(json.loads(path.read_bytes())[0],time_domain='trace',name='one.sys')
+    path.write_text(json.dumps(record))
+    (path.parent/'scope_catalog.py').write_text('raise RuntimeError("never execute input code")')
+    manifest=prepare_dataset(store,dataset)
+    metadata=manifest['prepared_metadata']
+    assert metadata['operation_execution_coverage']['with_operation_catalog']==1
+    assert metadata['operation_execution_coverage']['by_side']=={
+        'target':dict(executions=1,with_operation_files=1,with_operation_catalog=1)}
+    assert metadata['operation_execution_coverage']['frame_alignment']=='not_checked'
+    assert metadata['warnings'][0]['code']=='operation_declared_stepinfo'
+    assert prepare_dataset(store,dataset)==manifest
+    prepared=for_analysis(store,dict(dataset_ids=[dataset],dataset_roles={dataset:'baseline'}))
+    entry=next(row for row in manifest['entries'] if row['kind']=='trace')
+    source=dict(source_id='mapped',side='baseline',path=entry['path'],**entry['prepared_context'])
+    result=collect(tmp_path/'run',[source],'frame_duration',prepared=prepared)
+    scope,=result['scopes']
+    assert (scope['catalog_origin'],scope['side'],scope['source_id'])==('declared_stepinfo/1','baseline','mapped')
+    assert (scope['start_us'],scope['end_us'])==(1000000,1020000)
+    assert result['status']['scope_catalog']['reused_directories']==1
+
+
+def test_unavailable_legacy_catalog_recovers_only_registered_shared_steps(environment,tmp_path):
+    from perfsage.workbench.prepared_metadata import for_analysis
+    from perfsage.vnext.local_tools import collect
+    store,root=environment
+    dataset=shared(store,root)
+    path=root/'music_1'/'casesteptime'/'case_stepinfo.txt'
+    record=dict(json.loads(path.read_bytes())[0],time_domain='trace',name='one.sys')
+    path.write_text(json.dumps(record))
+    manifest=prepare_dataset(store,dataset)
+    metadata=manifest['prepared_metadata']
+    metadata.update(scopes=[],status=dict(scope_catalog=dict(status='not_installed')))
+    with store.db(write=True) as db:
+        db.execute('UPDATE datasets SET manifest=? WHERE id=?',(encode(manifest),dataset))
+    prepared=for_analysis(store,dict(dataset_ids=[dataset],dataset_roles={dataset:'baseline'}))
+    entry=next(row for row in manifest['entries'] if row['kind']=='trace')
+    source=dict(source_id='current',side='baseline',path=entry['path'],**entry['prepared_context'])
+    def read_steps(directory):
+        return collect(tmp_path/directory,[source],'frame_duration',tool_dir=tmp_path/'tools',prepared=prepared)
+    scope,=read_steps('new')['scopes']
+    assert (scope['catalog_origin'],scope['side'],scope['source_id'])==('declared_stepinfo/1','baseline','current')
+    path.write_text(json.dumps(dict(record,start_us=1)))
+    changed=read_steps('changed')
+    assert not changed['scopes'] and changed['status']['scope_catalog']['status']=='failed'
+    (tmp_path/'tools').mkdir()
+    (tmp_path/'tools'/'scope_catalog.py').write_text('raise SystemExit(9)')
+    path.write_text(json.dumps(record))
+    failed=read_steps('adapter')
+    assert not failed['scopes'] and failed['status']['scope_catalog']['status']=='failed'
+
+
 def test_shared_prepares_once_and_analysis_reuses_both_adapters(environment,monkeypatch):
     store,root=environment;tools=install_tools(store,root.parent/'tools')
     dataset=shared(store,root);phases=[]

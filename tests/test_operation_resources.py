@@ -1008,3 +1008,45 @@ def test_single_version_whole_io_lead_uses_window_rates_and_same_operation_peers
     resources.investigate_resources(None, {key: packet}, {}, lambda: None)
     lead, = packet['operation_resource_leads']
     assert calls == ['4'] and lead['duration_ns'] == 50 and lead['peers'] == 4
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+def test_clipped_operation_uses_only_contained_stage_and_verified_cpu(tmp_path,platform):
+    from test_native_small_lock_wait import wait_trace
+    from perfsage.vnext.resource_review import operation_review
+    trace=wait_trace(tmp_path,'text_ftrace',8)
+    lines=trace.read_text(encoding='utf8').splitlines(keepends=True)
+    trace.write_text(''.join(line for line in lines if 'sched_wakeup:' not in line),encoding='utf8')
+    app='com.example.app'
+    sides={'t':'target','b':'baseline'}
+    src={sid:dict(source_id=sid,side=side,path=str(trace),format='text_ftrace',platform=platform)
+         for sid,side in sides.items()}
+    @contextmanager
+    def borrow(ids,check):
+        yield src
+    inputs=SimpleNamespace(configuration=dict(_config(),frame_platform=platform),sources=src,borrow=borrow)
+    bounds={'t':[1_000_000_000,1_100_000_000],'b':[1_000_000_000,1_020_000_000]}
+    stage=dict(index=0,layer=platform,application=app,windows=bounds,execution_id='e')
+    owner=dict(layer=platform,status='confirmed',application=app,main_thread=dict(thread_id=100))
+    behavior=dict(application_scope=dict(status='confirmed',target=owner,baseline=owner),
+                  captures=[dict(platform=platform,side=side,source_id=sid) for sid,side in sides.items()])
+    execution=dict(execution_id='e',event_scope_complete=False,status='comparable',behavior=behavior,
+                   observed_windows=dict(bounds),stages=[stage])
+    def query():
+        return operation_resources.collect(inputs,None,dict(stages=[stage],executions=[execution]),
+                                            lambda:None,include_frame_evidence=False,application=app)['stages'][0]
+    result=query()
+    cpu=result['families']['application_cpu']
+    assert cpu['target']['main_scheduler_coverage']=='incomplete'
+    assert cpu['target']['main_running_coverage']=='complete'
+    main=[m for m in cpu['shared_metrics'] if m['object']=='main']
+    assert [(m['metric'],m['delta']) for m in main]==[('running_ns',10_000_000)]
+    review=operation_review([result],single=False)
+    assert review['highlight']['delta']==10_000_000 and review['status']=='partial'
+    if platform=='guest':
+        assert review['covered']=={'application_cpu':1}
+        execution['observed_windows']['b']=[1_000_000_000,1_019_999_999]
+        assert not query()['families']['application_cpu']['shared_metrics']
+        execution['observed_windows']=bounds
+        owner['main_thread']['thread_id']=999
+        assert not query()['families']['application_cpu']['shared_metrics']

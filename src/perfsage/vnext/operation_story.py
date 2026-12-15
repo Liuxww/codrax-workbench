@@ -14,15 +14,114 @@ intent 仅表示预期操作，脚本序号、等待和方向都需实际事件�
 """
 
 
+def comparison_focus(row, evidence, summary, facts, *, ranked=False):
+    """Select the default reading order without changing the evidence or the Agent's grades."""
+    from .finding_evidence import operation_counts
+
+    counts = operation_counts(row)
+    delta = counts['comparable_delta']
+    if (delta is None or counts['excluded_frames'] or summary.get('presentation') != 'evidence_details'
+            or any(q.get('id') != 'goal' for q in evidence.get('focus_questions', ()))):
+        return
+    items = summary['items']
+    lead = set(summary['overview']['refs'])
+    primary = set()
+    groups, mechanisms = {}, {}
+    for i, item in enumerate(items):
+        if item.get('priority') == 'P1' or item['refs'][0] in lead:
+            primary.add(i)
+        fact = facts[item['refs'][0]]
+        if group := fact.get('root_group_ref'):
+            groups[group] = i
+        if fact.get('source') == 'native_frame_difference':
+            mechanisms[fact['metric'], fact.get('function'), fact.get('state')] = i
+
+    # Count observations, never facts, VSync numbers or the sum of issue counts.
+    normal, both, prior = {}, set(), set()
+    strongest = {}
+    for pair in evidence.get('preanalysis_pair_differences', ()):
+        target = pair['target_frame']
+        if pair.get('baseline_status') == 'jank':
+            both.add(target)
+            prior.add(pair['baseline_frame'])
+            continue
+        if pair.get('baseline_status') != 'normal':
+            continue
+        normal[target] = pair
+        # Only use a measured increase. Estimated supply losses remain separate.
+        candidates = [(m['amounts'][0] - m['amounts'][1], groups[m['group']])
+                      for m in pair.get('issue_measurements', ())
+                      if m['group'] in groups and m['group'] != 'cpu_supply']
+        candidates.extend((m['target_ns'] - m['baseline_ns'], groups[m['group']])
+                          for m in pair.get('wait_measurements', ())
+                          if m['group'] in groups and m.get('baseline_ns') is not None)
+        key = pair.get('metric'), pair.get('function'), pair.get('state')
+        if key in mechanisms and 'delta_ns' in pair:
+            candidates.append((pair['delta_ns'], mechanisms[key]))
+        for increase, index in candidates:
+            if index not in primary and items[index].get('priority') != 'P2':
+                continue
+            if increase > 0 and (target not in strongest or increase > strongest[target][0]):
+                strongest[target] = increase, index
+    if not primary or not (normal or both) or normal.keys() & both:
+        return
+    target, baseline = counts['raw_target'], counts['raw_baseline']
+    if target is None or baseline is None or target - baseline != delta:
+        return
+    remaining = target - len(normal) - len(both)
+    if remaining < 0 or len(prior) != len(both) or len(prior) > baseline:
+        return
+    examples = defaultdict(list)
+    if delta > 0:
+        for frame, (increase, index) in strongest.items():
+            if items[index].get('priority') == 'P2':
+                primary.add(index)
+            if index in primary:
+                examples[index].append((increase, frame))
+    if ranked:
+        primary=set(range(len(primary)))
+        examples={i:v for i,v in examples.items() if i in primary}
+    contrasts = {}
+    for index, values in examples.items():
+        increase, frame = max(values)
+        pair = normal[frame]
+        if pair.get('target_vsync') is not None and pair.get('baseline_vsync') is not None:
+            contrasts[index] = (f"目标 VSync {pair['target_vsync']} 对基线 {pair['baseline_vsync']}，"
+                                f"该项增加 {increase/1e6:.3f} ms。")
+    change = f'净增 {delta} 帧' if delta > 0 else f'净减 {-delta} 帧' if delta else '丢帧数持平'
+    parts = [f'{len(normal)} 帧对应正常基线', f'{len(both)} 帧两侧都丢']
+    if remaining:
+        parts.append(f'其余 {remaining} 帧缺少直接对照')
+    if baseline > len(prior):
+        parts.append(f'基线另有 {baseline-len(prior)} 个丢帧未计入上述重合数')
+    text = change + '。目标丢帧中，' + '，'.join(parts) + '。'
+    if delta > 0 and normal:
+        covered = sum(map(len, examples.values()))
+        if covered:
+            text += f'与正常基线相比，{covered} 个目标帧在下列环节耗时增加。'
+        confirmed = set((evidence.get('comparison_ledger') or {}).get('attributed_target_frames', ()))
+        attributed = len(confirmed.intersection(normal))
+        if attributed:
+            text += f'其中有 {attributed} 个目标帧已核实丢帧归因。'
+        else:
+            text += '尚未核实哪些差异导致新增丢帧。'
+    summary['jank_review'] = dict(text=text, normal_pairs=len(normal), shared_pairs=len(both), examples=contrasts,
+        support_indices=[i for i in range(len(items)) if i not in primary])
+
+
+def single_comparison(text):
+    return re.search(r'基线|对照版本|[上旧前]一?版|版本(?:间|差异|对比)|双侧|两侧|配对|匹配帧|净增|净减|'
+                 r'劣化|性能回归|优化后|收益|节省|节约|预计可减少|新增(?:问题|丢帧|瓶颈)|'
+                 r'(?:丢帧数?|版本耗时)(?:增多|减少|增加|下降|改善)|(?:可|预计)(?:省下|挽回|优化掉)|'
+                 r'\b(?:baseline|regression|paired)\b', text, re.I)
+
+
 def check_single_copy(answer):
     """A current-version story cannot establish a change against a second version."""
     prose = [answer['overview']]
     for item in answer['items']:
         prose.extend([item['title'], item['text'], item.get('boundary','')])
-    if re.search(r'基线|对照版本|[上旧前]一?版|版本(?:间|差异|对比)|双侧|两侧|配对|匹配帧|净增|净减|'
-                 r'劣化|性能回归|优化后|收益|节省|节约|预计可减少|新增(?:问题|丢帧|瓶颈)|'
-                 r'(?:丢帧数?|版本耗时)(?:增多|减少|增加|下降|改善)|(?:可|预计)(?:省下|挽回|优化掉)|'
-                 r'\b(?:baseline|regression|paired)\b', '\n'.join(prose), re.I):
+    if single_comparison('\n'.join(prose)):
         raise ValueError('单版本只能报告当前操作瓶颈和影响，不能推断版本变化、配对或收益')
 
 

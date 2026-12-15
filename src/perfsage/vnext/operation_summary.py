@@ -19,7 +19,7 @@ from .summary_llm import INPUT_BYTES, model_identity
 from .summary_lock_work import group_lock_work, lock_group_facts
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/72'
+POLICY = 'operation-summary-revisions/86'
 OPERATION_OUTPUT_TOKENS = 8192
 OPERATION_REPAIR_OUTPUT_TOKENS = 16384
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
@@ -108,6 +108,8 @@ cold_marker_observed 表示安卓或卓易通客体的对应线程在帧前有 b
 执行对照和应用行为会限制解读时，在相关条目说明第一步确认了什么范围、第二步确认了什么行为或阶段。
 若第二步证实应用行为或启动条件有分叉，写明分叉点；只有覆盖或行为缺口时，简短说明边界。
 preanalysis_root 只按已保存帧陈述观测到的现象、影响样本数和影响时长。双侧差异用同口径对照，
+只有 scope=paired_frame 的主证据才可填 paired_frame。按根因汇总的 pair_summary 用 operation，不能冒充单帧证据。
+减少的量保留负号。函数自身运行时间统一写“负载”，不含子调用与等待。
 来源为 native_frame_difference 的量测是已核实帧对中同一机制的贡献耗时。正文解释哪些环节在目标侧增加，
 paired_state_deltas 是目标减基线的调度状态耗时差，正值表示目标更长。仅有状态差时可以说明慢在哪个状态，原因尚未定位。
 有主线程分段时先报告整窗净差、主要阶段和状态，说明抵消项和缺测。点位未覆盖的运行增量不能归给具体函数。
@@ -151,10 +153,10 @@ overview 先写帧慢在哪里，再用已保存的点位前后计数定位额�
 每个有独立量测且能说明双侧差异的问题都要进入提纲并评定优先级。即使只涉及一帧或评为 P3，也保留为条目。
 两侧同组的已保存计数或量测不同，即有可写的差异。基线同组明确记录零帧时，写成已观测范围内的差异，
 保持目标影响时长的原口径。缺少基线记录时保持单侧口径，不计零。
-用优先级决定呈现顺序和篇幅。较低优先级用一句话说明具体对象、关键量测及对照边界。
+按问题净增帧数、基线帧数、同口径时长增量确定顺序后再分级。较低优先级用一句话说明具体对象、关键量测及对照边界。
 综合衡量解释范围、受影响帧数、耗时量级和证据强度。输入排列、证据编号和单项最大值都不能代替这个判断。
 每条先给判断，再把支撑同一问题的证据合在一起。共享一个帧或调查不表示问题相同。
-如果用丢帧分布做主线，第一条写两侧计数与净增。阶段耗时和具体机制各按自己的证据解释，避免用它们代替这条数量差异。
+preanalysis_root 按 independent 引用，内部 pair_summary 仅支持其中标明的配对量测。操作总丢帧计数只用于核对范围，不作为独立发现或评级。先讲帧内增加的具体工作或等待。
 有 saved_frame_placement 时，优先用明确的点位前后及跨界分布定位新增帧。两侧各自点位之后不是已核实的共同阶段。
 有 saved_frame_observation 时，用同一根因组的代表帧和 saved_observation 补充函数次数、线程关系或资源约束，写出聚合统计以外的信息。
 供给发现优先引用带 cpu_placement 的代表帧证据，交代哪个线程实际跑在哪些核、同核观测频点有何差异。
@@ -166,14 +168,14 @@ overview 先写帧慢在哪里，再用已保存的点位前后计数定位额�
 没有明显差异的环节只在它能排除一个主要解释时才写。未配对时按各侧实际观测写。
 声称某个现象只在一侧出现前，必须核对全部已给出的对应侧证据。单个根因组的基线计数为零，
 不能推出基线没有同名现象。不同组缺少同口径对应时，分别陈述观测范围。
-操作小结的输出格式：outline 只写 angle、lead_ref 和 lead_scope。items 按问题组织，每项直接填写 title、text、claim、refs、scope，可选 priority 和 boundary。不要另建 findings 数组。
+操作小结的输出格式：outline 只写 angle、lead_ref 和 lead_scope。items 按问题组织，每项直接填写 title、text、claim、refs、scope、priority，可选 boundary。claim 必须是单个字符串。不要另建 findings 数组。
 title 是可折叠的问题标题，text 是展开后的量测与代表帧。angle 简述归并依据，lead_ref 必须在 overview_refs 中，lead_scope 使用与 scope 相同的口径。
 scope 选 operation（操作级）、comparable_stage（共同阶段）、paired_frame（严格帧对）、independent（各侧独立观测）、single_side（单侧）或 reference（参考窗口）。
 根因组两侧各自保存的帧数和时长使用 independent。函数或阶段名称相同也不能据此标为 comparable_stage。
 priority 按该发现的实际影响、解释范围和证据强度评定。P1 是主要问题，P2 是有实质影响的其他问题，P3 是影响较小的补充发现。
 同一次操作中，目标侧同口径丢帧数或问题影响帧数增加的发现，评级高于帧数相同、仅影响时长增加的发现。
 只按该发现自己的双侧计数判断，操作总丢帧增量不能归给每个问题。缺少一侧计数时沿用证据支持的判断。
-同级可以重复，也可以跳过某一级。证据不足以评定时省略 priority。按重要性组织条目，不按条目序号分配等级。
+同级可以重复，也可以跳过某一级。只将有证据可评定的问题列入正文，注明证据边界。按重要性组织条目，不按条目序号分配等级。
 如果一个具体缺口改变条目的理解，在对应 item 中增加 boundary 单句，例如“报告未保存该等待对应的文件标识。”
 boundary 只写本条 refs 支持的一个具体缺口，例如“尚无法确认该等待是否导致新增丢帧。”不用分号、换行或其他条目的量测。
 没有实质缺口就省略该字段。提纲仅用于校验，不在正文复述。
@@ -478,6 +480,14 @@ def _evidence_quantities(facts):
     for fact in facts:
         # Only the verified pair carries measured operands. A missing witness
         # or a supply estimate cannot establish a baseline amount or a delta.
+        if fact.get('source')=='native_frame_difference' and (proof:=fact.get('explanation')):
+            supported.update((Decimal(proof[k]),'次') for k in ('calls','baseline_calls') if k in proof)
+        if fact.get('source')=='supply_breakdown' and (profile:=fact.get('profile')):
+            estimates = (profile.get('cluster'), profile.get('frequency'), *profile.get('estimated_ns', {}).values())
+            supported.update((Decimal(ns)/1_000_000, 'ms') for ns in estimates if ns is not None)
+        if (fact.get('source') in ('native_frame_difference','paired_state_deltas')
+                and fact.get('scope')=='paired_frame' and fact.get('target_frame') and fact.get('baseline_frame')):
+            supported.add((1,'帧'))
         pair = fact.get('paired_evidence') or {}
         if (fact.get('kind') == 'measurement' and fact.get('scope') == 'paired_frame'
                 and pair.get('baseline_status') == 'measured' and pair.get('impact_kind') == 'measured_delta'):
@@ -530,7 +540,7 @@ class _EvidenceConflict(ValueError):
     """A plain operation draft cannot replace measured values or omit a required pair."""
 
 
-def unbound_quantities(text, bound, operation_context=None, *, version=False):
+def unbound_quantities(text, bound, operation_context=None, *, version=False, supported=None):
     measured=[f for f in bound if f.get('kind')!='investigation_excerpt']
     missing = set()
     clock_spans = []
@@ -611,7 +621,21 @@ def unbound_quantities(text, bound, operation_context=None, *, version=False):
             return ' '
 
         text = _STAGE_CHANGE.sub(check_change, text)
-    supported = _evidence_quantities(measured)
+    if not stages and not version:
+        deltas = {(Decimal(pair['delta_ns'])/1_000_000, 'ms') for f in measured
+                  if (pair:=f.get('pair_summary')) and 'delta_ns' in pair}
+        for fact in measured:
+            if fact.get('source') == 'paired_state_deltas':
+                deltas.update(_quantities(json.dumps(fact['differences'])))
+        if deltas:
+            def decrease(match):
+                number, unit = match.groups()
+                if _matches_quantity('-'+number, unit, deltas):
+                    return ' '
+                return match[0]
+            text = re.sub(r'(?:减少|下降|缩短|降低)\s*(\d+(?:\.\d+)?)\s*(ms|毫秒|秒)', decrease, text)
+    if supported is None:
+        supported = _evidence_quantities(measured)
     if operation_context and '执行' in text:
         supported.update(_quantities(json.dumps([
             operation_context.get(f['operation'],{}).get('execution_duration_delta') for f in bound],
@@ -707,10 +731,12 @@ def _validate(answer, facts, *, version=False, planned=False, operation_context=
         raise ValueError('invalid operation summary item count')
     items, topics = [], set()
     for item in answer['items']:
-        if not isinstance(item, dict) or set(item) - ({'supporting_text'} if version else set()) != {'text', 'claim', 'refs'}:
+        if not isinstance(item, dict) or set(item) - ({'supporting_text','title'} if version else {'priority'}) != {'text', 'claim', 'refs'}:
             raise ValueError('invalid operation summary item. Each item must be an object with only text, claim, and refs; '
                              'first_summary.items contains input prose, not the output format.')
         finding = entry(item['text'], item['refs'], 190, folded=planned,supporting_text=item.get('supporting_text',''))
+        if item.get('priority') in ('P1','P2','P3'):
+            finding['priority']=item['priority']
         if not planned and len(finding['refs']) > 5:
             evidence_issue('keep each item focused: cite one primary evidence and at most four supporting facts')
         primary = facts[finding['refs'][0]] if finding['refs'] and finding['refs'][0] == item['refs'][0] else {}
@@ -739,12 +765,15 @@ def _validate(answer, facts, *, version=False, planned=False, operation_context=
                 if (support.get('kind') in ('investigation_excerpt', 'saved_frame_observation') and membership and
                         not any(accepted_groups.intersection(groups) for groups in membership.values())):
                     raise ValueError('the supporting evidence and its preanalysis finding must share an observation')
-        if item['claim'] == 'measurement' and not frame_example and (metric := primary.get('metric')) and metric.casefold() not in finding['text'].casefold():
+        visible_metric=''.join((item.get('title','')+' '+finding['text']).casefold().split())
+        if (item['claim']=='measurement' and not frame_example and (metric:=primary.get('metric'))
+                and ''.join(metric.casefold().split()) not in visible_metric
+                and not (primary.get('source')=='supply_breakdown' and 'cpu供给损失' in visible_metric)):
             evidence_issue(f'a measurement finding must name its measured metric (metric), not its caliber. '
                              f'Include {metric!r} verbatim for {finding["refs"][0]}.')
         if topic := primary.get('topic'):
             if topic in topics:
-                raise ValueError('merge findings with the same primary topic into one focused item')
+                raise ValueError(f'merge findings with the same primary topic into one focused item: {topic}')
             topics.add(topic)
         finding['claim'] = item['claim']
         if primary.get('kind') == 'paired_lock':
@@ -970,6 +999,8 @@ def _validate_planned_item(item, facts):
                          'io':'I/O 等待', 'd':'不可中断等待'}[pair['scheduler_state']]
                 item['text'] = (item['text'].rstrip('。') + f'。对应帧的主线程{label}（{metric}）'
                                 f'目标为 {primary["target"]}，基线为 {primary["baseline"]}。')
+    if isinstance(item,dict) and isinstance(claim:=item.get('claim'),list) and len(claim)==1:
+        item=dict(item,claim=claim[0])
     answer = dict(overview='操作观测。', overview_refs=refs, items=[item])
     try:
         return _validate(answer, facts, planned=True)['items'][0], None
@@ -1057,6 +1088,7 @@ def _publish_planned_answer(answer, facts):
         warnings.append('operation summary outline must explain its angle')
     findings = []
     primary_scopes = set()
+    retained_warnings = []
     for index, item in enumerate(items):
         try:
             finding, repair_warning = _validate_planned_item(item, facts)
@@ -1065,6 +1097,7 @@ def _publish_planned_answer(answer, facts):
             continue
         if repair_warning:
             warnings.append(repair_warning)
+            retained_warnings.append(repair_warning)
         primary = finding['refs'][0]
         plan = plans[index] if plans else None
         if not isinstance(plan, dict) or plan.get('primary_ref') != primary:
@@ -1079,6 +1112,7 @@ def _publish_planned_answer(answer, facts):
                 warnings.append(str(error))
                 continue
             warnings.append(f'{primary}: {error}; published using independent root statistics')
+            retained_warnings.append(warnings[-1])
             finding.update(text=independent, refs=[primary], scope='independent')
             root = facts[primary]
             if delta := root.get('recorded_impact_delta'):
@@ -1161,6 +1195,8 @@ def _publish_planned_answer(answer, facts):
     _ground_frame_overview(summary, facts)
     summary['show_operation_overview'] = bool(overview['text']) and summary['overview'] is overview
     _prioritize_frame_regressions(findings, facts)
+    if retained_warnings:
+        summary['retained_warnings']=retained_warnings
     return summary, ' | '.join(dict.fromkeys(warnings))
 
 
@@ -1573,9 +1609,12 @@ def _merge_sample_findings(items, facts):
     return merged
 
 
-def _preanalysis_roots(row):
+def _preanalysis_roots(row, comparisons=None):
     operation_statistics = row.get('operation_statistics') or {}
     evidence = row.get('operation_evidence') or {}
+    from .operation_ledger import issue_comparisons
+    if comparisons is None:
+        comparisons=issue_comparisons(evidence.get('preanalysis_pair_differences',()))
     groups = operation_statistics.get('retained_statistics') or evidence.get('preanalysis_statistics') or ()
     for group in groups:
         statistics = group['statistics']
@@ -1619,6 +1658,72 @@ def _preanalysis_roots(row):
         if all(measured) and (root.get('root_group_ref') or root.get('category')):
             difference = Decimal(measured[0].split()[0]) - Decimal(measured[1].split()[0])
             root['recorded_impact_delta'] = f'{difference:.3f} ms'
+        if root.get('category') in ('sleep_dependency','art_runtime_lock','java_monitor','lock_contention'):
+            target_names=[r['name'] for r in statistics.get('roots',()) if r.get('target_frames') and r.get('name')]
+            if target_names:
+                root['name']='；'.join(target_names)
+            elif statistics.get('target_frames')==0:
+                root['name']='基线侧等待记录'
+        from .operation_independent import comparison_notes
+        if notes:=comparison_notes(evidence,root.get('root_group_ref')):
+            root['independent_samples']=notes
+        comparison=comparisons.get(root.get('root_group_ref'))
+        if comparison:
+            root['pair_summary']=comparison
+            if comparison.get('point') and not root.get('points'):
+                root['points']=[comparison['point']]
+        target=root.get('target',{})
+        base=root.get('baseline',{})
+        n=target.get('affected')
+        if n and n!='0 帧' and base:
+            if comparison and comparison.get('wait_title'):
+                prefix='代表帧' if n!='1 帧' else ''
+                root['headline']=prefix+comparison['wait_title']+(f'（目标同类问题涉及 {n}）' if prefix else '，涉及 1 帧')
+            elif root.get('category')=='io_blocking':
+                obj=target.get('representative_io_file') or {}
+                if not obj:
+                    samples=[q['fact'] for q in (evidence.get('frame_followup') or {}).get('questions',())
+                             if q.get('fact',{}).get('linked_wait') and q['fact'].get('side')=='target'
+                             and q['fact'].get('observation_id') in {p['target_frame'] for p in evidence.get('preanalysis_pair_differences',())
+                                if any(m['group']==root.get('root_group_ref') for m in p.get('issue_measurements',()))}]
+                    if samples:
+                        from .frame_followup import describe
+                        sample=max(samples,key=lambda f:f['linked_wait']['wait_ns'])
+                        obj=sample['linked_wait']
+                        root['io_observation']=dict(target_frame=sample['observation_id'],observation=describe(sample))
+                file=('代表文件'+('推定为' if obj.get('estimated') else '为')+obj['file']
+                      if obj.get('file') else '文件未定位')
+                label='主线程 I/O 等待' if comparison and comparison['metric']=='主线程 I/O 等待' else 'I/O 等待'
+                change=''
+                if comparison:
+                    delta=comparison['delta_ns']
+                    change=f"{comparison['pairs']} 对可比帧已记录等待累计差 {delta/1e6:+.3f} ms，"
+                root['headline']=f"{label}涉及目标 {n}、基线 {base['affected']}，{change}{file}"
+            elif root.get('category')=='function_load' and len(root.get('points',()))==1:
+                point=root['points'][0]
+                # Root groups may contain the same point on other threads. The
+                # paired operands here belong to the main threads exclusively.
+                label=point if '；' in root['name'] else root['name'].removesuffix('高负载').strip()
+                if point not in label:
+                    label+=f'（{point}）'
+                if comparison and comparison['delta_ns']>0:
+                    from .attribution_review import frame_load
+                    root['headline']=(f"主线程 {label} {frame_load(comparison)}，"
+                                      f"目标涉及 {n}、基线 {base['affected']}")
+                if (n==base['affected'] and (comparison or {}).get('call_delta',0)<=0 and
+                        ((comparison or {}).get('delta_ns',0)>0 or Decimal(root.get('recorded_impact_delta','0').split()[0])>0)):
+                    root['duration_only']=True
+            if not comparison and not root.get('headline') and root.get('recorded_impact_delta') and base['affected']!='0 帧':
+                change=Decimal(root['recorded_impact_delta'].split()[0])
+                root['headline']=(f"{root['name']}，目标 {n}、基线 {base['affected']}，"
+                                  f"独立样本累计影响差 {change:+.3f} ms（非逐帧差）")
+        if not comparison and notes:
+            lead=next((sample for sample in notes if sample['headline']),None)
+            if lead and not root.get('headline'):
+                root['headline']=lead['headline']
+                root['sample_lead']=lead['observation']
+                if root.get('category')=='function_load' and n and n==base.get('affected'):
+                    root['duration_only']=True
         yield root
 
 
@@ -1659,7 +1764,14 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
     from .operation_behavior_report import (jank_stage_distribution, render_behavior,
                                             stage_interval_label, system_startup_notes)
 
-    roots = list(_preanalysis_roots(row))
+    from .operation_ledger import contribution_key,issue_examples,issue_comparisons
+    pairs=evidence.get('preanalysis_pair_differences',()) if has_baseline else ()
+    examples=issue_examples(pairs)
+    comparisons=issue_comparisons(pairs)
+    roots = list(_preanalysis_roots(row,comparisons))
+    for root in roots:
+        if samples:=examples.get(root.get('root_group_ref')):
+            root['pair_examples']=samples
     if single_story:
         for root in roots:
             root.pop('baseline', None)
@@ -1777,13 +1889,17 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
             fact['preanalysis_groups_by_frame']=membership
     paired_facts=[]
     mechanisms=set()
-    pairs=evidence.get('preanalysis_pair_differences',()) if has_baseline else ()
     for pair in sorted((p for p in pairs if 'delta_ns' in p),key=lambda p:-p['delta_ns']):
         mechanism=(pair['metric'],pair['function'],pair['state'])
+        if pair.get('explanation'):
+            mechanism+= (pair['target_frame'],pair['baseline_frame'])
         if mechanism in mechanisms:continue
         mechanisms.add(mechanism)
+        measured=comparisons.get(contribution_key(pair))
         paired_facts.append(dict(kind='measurement',source='native_frame_difference',scope='paired_frame',
             metric=pair['metric'],function=pair['function'],state=pair['state'],
+            **(dict(headline=measured['title'],pair_summary=measured) if measured else {}),
+            **({'explanation':pair['explanation'],'status':pair['attribution_status']} if pair.get('explanation') else {}),
             target_frame=pair['target_frame'],baseline_frame=pair['baseline_frame'],
             target_vsync=pair['target_vsync'],baseline_vsync=pair['baseline_vsync'],
             target=f'{pair["target_ns"]/1e6:.6f} ms',baseline=f'{pair["baseline_ns"]/1e6:.6f} ms',
@@ -1813,6 +1929,11 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
     followup=evidence.get('frame_followup') or {}
     if followup:
         saved[:0]=[q['fact'] for q in followup['questions'] if 'fact' in q]
+    if profile:=evidence.get('supply_breakdown'):
+        from .supply_breakdown import operation_fact
+        from .operation_independent import comparison_notes
+        saved.insert(0,operation_fact(profile,examples.get('cpu_supply'),comparisons.get('cpu_supply'),
+                                      comparison_notes(evidence,'cpu_supply')))
     saved_facts = _bounded_facts(saved, INPUT_BYTES//5) + _bounded_facts(paired_facts, INPUT_BYTES//5)
     priority = {'paired_lock': 0, 'measurement': 1, 'root': 2, 'frame_context': 3}
     structured = sorted((fact for fact in deep if fact['kind'] != 'investigation_excerpt'),
@@ -1829,7 +1950,7 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
     tools=[]
     if followup:
         payload['frame_followup']=dict(reads=followup['reads'],
-            questions=[{k:q[k] for k in ('id','observation_id','vsync','state','phase','status','reason')}
+            questions=[{k:q[k] for k in ('id','observation_id','vsync','state','phase','status','reason','probe') if k in q}
                        for q in followup['questions']])
     if frame_balance:
         payload['frame_count_balance'] = frame_balance
@@ -1881,6 +2002,8 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
             payload['focus_questions'] = [dict(questions[0], resource_context=resources['text'],
                                                 resource_examples=resources['details']), *questions[1:]]
         guide+='\n围绕 focus_questions 逐项回答用户，优先核实相关阶段与反例。问题不是事实。分开说明机制、指标、关键路径和体验。独立样本不能推断帧对差异，缺证写明未知。' if has_baseline else '\n按 focus_questions 核实本版性能瓶颈、影响范围和优化优先级。没有基线，禁止版本比较。'
+    from .attribution_review import COMPARISON_PRIORITY, EDITORIAL
+    guide+='\n'+(COMPARISON_PRIORITY if has_baseline else '')+EDITORIAL
     identity = stable_id('operation-summary', (POLICY, model, payload, guide))
     if settings and settings.get('operation_harness') in ('deepagents', 'deepagents_full', 'langgraph'):
         identity = stable_id('operation-summary', (identity, settings['operation_harness']))
@@ -1974,7 +2097,7 @@ def inspect_operation_summary(row, settings, check, *, has_baseline, investigati
     return None
 
 
-def _check_agent_copy(answer, facts, balance, attempt):
+def _check_agent_copy(answer, facts, balance, attempt, *, copy_issues=None):
     """Check citations and quantities without editing or reordering the agent's copy."""
     items = answer.get('items')
     if not isinstance(items, list):
@@ -2037,9 +2160,11 @@ def _check_agent_copy(answer, facts, balance, attempt):
                     continue
                 if (fact.get('scope')==b.get('scope')=='observed_frame_series'
                     and fact.get('function')==b.get('function') and fact.get('platform')==b.get('platform')
-                    and all(x.get('load') and x.get('complete')==x.get('selected') and x.get('selected')!='0 帧'
+                    and all(x.get('load') and x.get('complete')==x.get('selected') and x.get('selected') not in (None,'0 帧')
                             for x in (fact,b))):
                     supported.add((Decimal(fact['load'].split()[0])-Decimal(b['load'].split()[0]),'ms'))
+                    means=[Decimal(x['load'].split()[0])/int(x['complete'].split()[0]) for x in (fact,b)]
+                    supported.update((ms,'ms') for ms in (*means,abs(means[0]-means[1])))
                     supported.update((len(set(x['jank_vsyncs'])),'帧') for x in (fact,b) if x.get('jank_vsyncs_complete'))
                     if fact.get('observed') and b.get('observed'):
                         supported.add((int(fact['observed'].split()[0])-int(b['observed'].split()[0]),'帧'))
@@ -2059,13 +2184,71 @@ def _check_agent_copy(answer, facts, balance, attempt):
                     if fact['root_cause_id']=='cpu_supply' and fact.get('vsync') in supply:
                         paired_supply.add(fact['vsync'])
         supported.update((len(group),'帧') for group in (supply,paired_supply,supply-paired_supply) if group)
-        text = copy.get('title', '') + '。' + copy['text'] + '。' + copy.get('chart_explanation','')
-        for value, unit in _QUANTITY.findall(text):
-            if not _matches_quantity(value, unit, supported):
-                warnings.append(f'{index}: {value} {unit}')
+        for field in ('title','text','chart_explanation'):
+            if field not in copy:
+                continue
+            missing = unbound_quantities(copy[field], bound, supported=supported)
+            if missing and copy_issues is not None:
+                copy_issues[f'items.{index-1}.{field}' if index else 'overview'] = missing
+            warnings.extend(f'{index}: {value} {unit}' for value,unit in sorted(missing))
     if warnings:
         attempt['validation_warning'] = 'Unbound quantities: ' + ', '.join(warnings)
     return dict(overview=overview, items=checked)
+
+
+class _RejectedRevision(Exception):
+    """A revision without a safe local fix must not restart the investigation."""
+
+
+class OperationCopyRepair(Exception):
+    """A rejected revision may replace only the affected prose, never evidence or decisions."""
+
+    prompt = """只局部修订指定的操作小结字段，保留原结论范围和 keep 中的已核实量值。
+只使用本字段 facts 中原有的证据。无来源数字省略，时刻不能改作耗时，不得补造因果。
+单版本只写本次瓶颈与影响，删除版本对比和收益推断。标题、正文和限制说明各自保持原作用。
+仅返回 JSON 对象。保留每个原键，例如 {"items.0.text":"修正后的正文"}，值为原字段完整新文字。"""
+
+    def __init__(self, answer, facts, single, reason, *, copy_issues=None):
+        from .operation_story import single_comparison
+        super().__init__(reason)
+        self.answer = answer
+        self.fields = {}
+        entries = [('overview', answer.get('overview'), answer.get('overview_refs'))]
+        for i, item in enumerate(answer.get('items') or []):
+            if not isinstance(item, dict):
+                raise _RejectedRevision(reason)
+            for field in ('title', 'text', 'boundary', 'chart_explanation'):
+                if item.get(field):
+                    entries.append((f'items.{i}.{field}', item[field], item.get('refs')))
+        for path, text, refs in entries:
+            if not isinstance(text,str) or not isinstance(refs,list) or not refs or any(ref not in facts for ref in refs):
+                raise _RejectedRevision(reason)
+            bound = {ref:facts[ref] for ref in refs}
+            # Use the same computed deltas and frame balance that the writer was checked against.
+            missing = (copy_issues.get(path) if copy_issues is not None
+                       else unbound_quantities(text, list(bound.values())))
+            change = single and single_comparison(text)
+            if not missing and not change:
+                continue
+            keep = [f'{n} {u}' for n,u in _QUANTITY.findall(text) if (n,u) not in missing]
+            self.fields[path] = dict(text=text, facts=bound, keep=keep,
+                                     unsupported=sorted(missing), single=single)
+
+    def corrected(self, patch):
+        if not isinstance(patch, dict) or patch.keys() != self.fields.keys():
+            raise ValueError('operation copy repair changed the requested fields')
+        answer = dict(self.answer, items=[dict(item) for item in self.answer['items']])
+        for path, text in patch.items():
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError('empty operation copy repair at '+path)
+            if not _quantities(' '.join(self.fields[path]['keep'])) <= _quantities(text):
+                raise ValueError('operation copy repair omitted a verified value at '+path)
+            if path == 'overview':
+                answer[path] = text
+            else:
+                _, index, field = path.split('.')
+                answer['items'][int(index)][field] = text
+        return answer
 
 
 def compose_operation_summary(row, settings, check, *, has_baseline, investigation=None, source_inputs=None,
@@ -2101,8 +2284,9 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     summary = None
     planned_composition = False
     autonomous = settings and settings.get('operation_harness') in ('deepagents_full', 'langgraph')
+    copy_issues = {} if autonomous and not single_story else None
 
-    def publish_answer(answer):
+    def validate_answer(answer):
         nonlocal planned_composition
         if single_story:
             from .operation_story import check_single_copy, single_samples
@@ -2130,12 +2314,25 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
                         row_values[3] = '未引用代表帧'
             return result
         if autonomous:
-            return _check_agent_copy(answer, facts, payload.get('frame_count_balance', {}), attempt)
+            return _check_agent_copy(answer, facts, payload.get('frame_count_balance', {}), attempt,
+                                     copy_issues=copy_issues)
         planned_composition = 'outline' in answer
         if planned_composition:
             planned, warning = _publish_planned_answer(answer, facts)
+            if warning and has_baseline:
+                # The draft may have lost a whole issue because a sentence or
+                # a frame citation was invalid. Reconsider its measured root only.
+                refs=answer.get('overview_refs')
+                roots=list(refs) if isinstance(refs,list) else []
+                for item in answer.get('items') or ():
+                    if isinstance(item,dict) and isinstance(item.get('refs'),list):
+                        roots.extend(item['refs'][:1])
+                planned['review_roots']=[r for r in roots if isinstance(r,str) and r in facts
+                                         and facts[r].get('kind')=='preanalysis_root']
             if warning:
                 attempt['validation_warning'] = warning
+                if has_baseline:
+                    planned['draft_warning']=warning
                 LOG.info('stage=operation_summary_composition phase=%s status=published_with_warning reason=%s', phase, warning)
             else:
                 attempt['outline'] = answer['outline']
@@ -2162,6 +2359,8 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
                 if isinstance(item, dict) and (finding := entry(item.get('text'), item.get('refs')))['text']:
                     if isinstance(item.get('claim'), str):
                         finding['claim'] = item['claim']
+                    if item.get('priority') in ('P1','P2','P3'):
+                        finding['priority']=item['priority']
                     items.append(finding)
         if not overview['text']:
             if items:
@@ -2176,6 +2375,29 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
             else:
                 overview = dict(text='本次操作的统计见下方。', refs=[])
         return dict(overview=overview, items=items)
+
+    def publish_answer(answer):
+        # The first draft stays available while the revised copy is being checked.
+        if phase != 'revised' or not existing.get('overview') or not (single_story or has_baseline):
+            return validate_answer(answer)
+        try:
+            result = validate_answer(answer)
+            warning = attempt.pop('validation_warning', None)
+            if not warning:
+                if 'copy_repair' in attempt:
+                    attempt['copy_repair']['status'] = 'succeeded'
+                return result
+        except ValueError as error:
+            if not single_story and not isinstance(error, _EvidenceConflict):
+                raise _RejectedRevision(str(error)) from error
+            warning = str(error)
+        if 'copy_repair' in attempt:
+            raise _RejectedRevision(warning)
+        repair = OperationCopyRepair(answer, facts, single_story, warning, copy_issues=copy_issues)
+        if not repair.fields:
+            raise _RejectedRevision(warning)
+        attempt['copy_repair'] = dict(status='failed', fields=list(repair.fields), reason=warning)
+        raise repair
 
     if not settings:
         attempt['reason_code'] = 'summary_model_unavailable'
@@ -2227,12 +2449,14 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
                         temperature=0, validate=validate_edit))
                     if edited:
                         summary, warning = edited
+                        if has_baseline and warning:
+                            summary['draft_warning']=warning
                         attempt.pop('validation_warning', None)
                         if warning:
                             attempt['validation_warning'] = warning
         except native_unit.NativeUnitCancelled:
             raise
-        except InvalidSummaryResponse as error:
+        except (InvalidSummaryResponse, _RejectedRevision) as error:
             check()
             attempt['reason_code'] = 'summary_response_rejected'
             attempt['reason'] = str(error)
@@ -2248,10 +2472,13 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
                         phase, type(error).__name__, attempt.get('reason', ''))
     check()
     if summary is None:
+        if 'copy_repair' in attempt:
+            attempt['reason_code'] = 'summary_copy_repair_failed'
         attempt.setdefault('reason_code','summary_endpoint_unavailable')
         return dict(row, operation_evidence=dict(evidence, operation_summary=dict(existing, last_attempt=attempt)))
     if autonomous:
-        return _finish_operation(row, evidence, summary, facts, phase, identity, attempt, first_summary)
+        return _finish_operation(row, evidence, summary, facts, phase, identity, attempt, first_summary,
+                                 settings=settings,check=check)
     # Removing a qualifier alone would turn a speculative sentence into a factual claim.
     uncertainty = re.compile(r'(?<!等)待(?:进一步)?(?:复核|核实|核对|核查|确认|查证|验证|排查|定)|尚待|'
                              r'未(?:确认|核实|证实|判定|验证)|'
@@ -2521,15 +2748,124 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
         'saved_wait','saved_lock_samples','saved_io_samples','saved_render_samples'))
         for item in summary['items'] for r in item['refs'])
     balance=payload.get('frame_count_balance') or {}
-    if settings and summary['items'] and (has_reviewed_evidence or balance):
-        _edit_grouped_findings(summary,facts,{} if goal_overview else balance,settings,check)
     if goal_overview:
         summary['show_operation_overview']=True
-    return _finish_operation(row, evidence, summary, facts, phase, identity, attempt, first_summary)
+    return _finish_operation(row, evidence, summary, facts, phase, identity, attempt, first_summary,
+                             settings=settings,check=check,balance={} if goal_overview else balance,
+                             review=bool(has_reviewed_evidence or balance))
 
 
-def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, first_summary):
+def _display_load(summary):
+    for entry in (summary['overview'], *summary['items']):
+        for key in ('title','text','reason','limit','evidence_detail','chart_explanation'):
+            if entry.get(key):
+                text=re.sub(r'排他\s*CPU(?:\s*(?:时间|耗时))?|排他耗时','负载',entry[key])
+                if key=='title':
+                    text=re.sub(r'（\d+ 对可比帧）','',text)
+                    text=re.sub(r'(\d+) 对可比帧(?=等待贡献|耗时贡献)',r'目标 \1 帧',text)
+                    text=re.sub(r'\d+ 对可比帧(?=估算损失|已记录等待)','',text)
+                text=re.sub(r'在\s*\d+\s*对可比帧(?=累计)','',text)
+                text=re.sub(r'(\d+)\s*对可比帧',r'\1 组样本',text)
+                text=re.sub(r'(未|已)配对的?(?=帧|样本)',lambda m:'缺少直接对照的' if m[1]=='未' else '有直接对照的',text)
+                entry[key]=(text.replace('基线未丢帧的配对帧上','基线未丢帧时')
+                            .replace('独立样本峰值差不能当作配对差。','独立样本峰值差未计入累计差。')
+                            .replace('配对基线','对应基线').replace('配对差异','帧内差异').replace('配对帧','对照帧')
+                            .replace('配对','逐帧对照').replace('可比帧','可直接对照的样本'))
+
+
+def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, first_summary, *,
+                      settings=None,check=None,balance=None,review=False):
+    from .attribution_review import apply_comparisons, apply_grades, comparison_order, operation_ranks, preserve
+    # Keep overview roots visible even if the writer dropped their body during
+    # revision. Only use admitted measurements from this operation.
+    covered={ref for item in summary['items'] for ref in item['refs']}
+    for ref in dict.fromkeys([*summary['overview']['refs'],*summary.pop('review_roots',())]):
+        fact=facts[ref]
+        if ref in covered or fact.get('kind')!='preanalysis_root' or fact.get('category')=='cpu_supply':
+            continue
+        if ref not in summary['overview']['refs']:
+            target,base=(fact.get(k) or {} for k in ('target','baseline'))
+            if not (target.get('affected') and base.get('affected') and
+                    int(target['affected'].split()[0])>int(base['affected'].split()[0])):
+                continue
+        if body:=_independent_root_summary(fact):
+            summary['items'].append(dict(text=body,refs=[ref],claim='measurement'))
+    # Draft validation may reject a sentence (e.g. dropping the sign of a counterexample).
+    # A measured regression still participates in the same final priority review.
+    primary={i['refs'][0] for i in summary['items'] if i['refs']}
+    # Keep the largest measured wait on a confirmed pair even if the draft
+    # preferred a different issue. An imputed zero is not a measured baseline.
+    leading_wait=max((r for r,f in facts.items() if f.get('source')=='native_frame_difference'
+                      and f.get('state') in ('sleep','d','io') and f.get('headline')
+                      and Decimal(f['baseline'].split()[0])>0),
+                     key=lambda r:Decimal(facts[r]['difference'].split()[0]),default=None)
+    for ref,fact in facts.items():
+        if ref in primary or not fact.get('headline') or fact.get('source')=='supply_breakdown':
+            continue
+        comparison=fact.get('pair_summary') or {}
+        if fact.get('source')=='native_frame_difference':
+            # Keep the writer's issue selection. A label for a secondary contributor
+            # must not turn every positive fragment into an independent finding.
+            if fact.get('state')!='runnable' and ref!=leading_wait:
+                continue
+            body=(f"代表帧 VSync {fact['target_vsync']} 对基线 {fact['baseline_vsync']}，"
+                  f"{fact['metric']}贡献为 {fact['target']} 对 {fact['baseline']}，差 {fact['difference']}。")
+            claim='measurement'
+        elif fact.get('sample_lead'):
+            body='同执行独立观察，非逐帧差。'+fact['sample_lead']
+            claim='measurement'
+        elif comparison.get('wait_title') and comparison['regression']:
+            body=comparison['observation']
+            claim='mechanism'
+        elif comparison.get('delta_ns',0)>0:
+            body=f"同类问题目标涉及 {fact['target']['affected']}，基线涉及 {fact['baseline']['affected']}。"
+            claim='mechanism'
+        else:
+            continue
+        summary['items'].append(dict(title=fact['headline'],text=body,refs=[ref],claim=claim))
+    draft_warning=summary.pop('draft_warning', None)
+    retained=summary.pop('retained_warnings', ())
+    original_count=len(summary['items'])
+    preserve(summary,facts)
+    changed=apply_comparisons(summary,facts) or len(summary['items'])!=original_count
+    items=summary['items']
+    ranks=operation_ranks(row,items,facts)
+    order=comparison_order(items,ranks) if ranks else []
+    if order and ranks.get(order[0],(0,))[0]>0:
+        review |= items[order[0]]['refs'][0] not in summary['overview']['refs']
+    if settings and items:
+        # Reuse an already complete Agent decision. Added measurements must
+        # compete for priority alongside the original findings before binding.
+        incomplete=any(not i.get('priority') for i in items)
+        supplied=any(f.get('source')=='supply_breakdown' for f in facts.values())
+        if incomplete or supplied or review or changed or evidence.get('independent_comparisons'):
+            try:
+                _edit_grouped_findings(summary,facts,balance or {},settings,check,ranks,order)
+                # Invalid draft sentences were dropped. Only the new, validated
+                # overview and accepted findings are published by this editor.
+                if draft_warning and attempt.get('validation_warning')==draft_warning:
+                    attempt['draft_validation_warning']=attempt.pop('validation_warning')
+                    if retained:
+                        attempt['validation_warning']=' | '.join(dict.fromkeys(retained))
+            except native_unit.NativeUnitCancelled:
+                raise
+            except Exception as error:
+                check()
+                attempt.update(reason_code='summary_priority_review_failed',error_type=type(error).__name__,
+                               reason=str(error)[:320],status='unavailable')
+                LOG.warning('stage=operation_priority_review status=unavailable error_type=%s',type(error).__name__)
+                previous=evidence.get('operation_summary') or {}
+                return dict(row,operation_evidence=dict(evidence,operation_summary=dict(previous,last_attempt=attempt)))
+    if ranks:
+        apply_grades(items,order,ranks)
+        summary['items']=[items[i] for i in order]
+        story=summary.get('operation_story')
+        if story and 'support_indices' in story:
+            story['support_indices']=list(range(len(items)-len(story['support_indices']),len(items)))
     cited = dict.fromkeys(ref for finding in (summary['overview'], *summary['items']) for ref in finding['refs'])
+    from .operation_story import comparison_focus
+    comparison_focus(row,evidence,summary,facts,ranked=bool(ranks))
+    _display_load(summary)
     supplemental_evidence = {ref:facts[ref] for ref in cited if ref.startswith('T')}
     return dict(row, operation_evidence=dict(evidence, operation_summary=dict(
         summary, phase=phase, input_id=identity, last_attempt=dict(attempt, status='succeeded'),
@@ -2539,15 +2875,18 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
         **({'first_summary': first_summary} if first_summary else {}))))
 
 
-def _edit_grouped_findings(summary, facts, balance, settings, check):
+def _edit_grouped_findings(summary, facts, balance, settings, check, ranks, order):
     from .summary_agent import request_report_json
 
+    from .attribution_review import COMPARISON_PRIORITY, priority_basis
     candidates = {str(n):{k:item[k] for k in ('title','text','comparison_rows','sample_observations') if k in item}
                   for n,item in enumerate(summary['items'],1)}
     for n,item in enumerate(summary['items'],1):
         bound=[facts[r] for r in item['refs']]
         contrast=next((f for f in bound if 'nested_changes' in f and 'extra_load' in f),None)
-        if contrast:
+        if any(f.get('source')=='supply_breakdown' for f in bound):
+            scope='配对估算，分项仅目标侧' if any(f.get('pair_summary') for f in bound) else '目标侧'
+        elif contrast:
             scope='配对' if contrast['comparison']=='paired' else '独立样本'
         elif '两组独立样本累计差' in item['text']:
             scope='独立样本'
@@ -2558,34 +2897,48 @@ def _edit_grouped_findings(summary, facts, balance, settings, check):
         else:
             continue
         candidates[str(n)]['comparison_scope']=scope
+    for n,item in enumerate(summary['items'],1):
+        primary=facts[item['refs'][0]]
+        if basis:=priority_basis(primary):
+            candidates[str(n)]['priority_basis']=basis
+        if primary.get('duration_only'):
+            candidates[str(n)]['required_priority']='P3'
     def validate_priorities(answer):
         grades = answer.get('priorities')
         if not isinstance(grades,dict) or grades.keys()!=candidates.keys() or any(
                 grade not in ('P1','P2','P3') for grade in grades.values()):
             raise ValueError('priorities must grade every supplied finding ID exactly once using P1/P2/P3')
-        if balance:
-            clauses=answer.get('overview')
-            if not isinstance(clauses,list) or not clauses:
-                raise ValueError('overview must be an array of {finding_id,text}')
-            ids=[]
-            parts=[]
-            for clause in clauses:
-                key=str(clause.get('finding_id')) if isinstance(clause,dict) else ''
-                if key not in candidates or not isinstance(line:=clause.get('text'),str) or not line.strip():
-                    raise ValueError('each overview sentence requires one valid finding_id and text')
-                scope=candidates[key].get('comparison_scope')
-                if scope and scope not in line:
-                    raise ValueError(f'finding {key} must explicitly say {scope}')
-                if re.search(r'目标(?:侧)?(?:帧|\s*\d+)?(?:为|是)?正常',line):
-                    raise ValueError('all target observations are jank; normal applies only to a matched baseline')
-                supported=_quantities(json.dumps(candidates[key],ensure_ascii=False))
-                if any(not _matches_quantity(n,u,supported) for n,u in _QUANTITY.findall(line)):
-                    raise ValueError(f'overview sentence {key} must use only measurements from that finding')
-                ids.append(key)
-                parts.append(line.strip())
-            answer.update(finding_ids=ids,overview=''.join(parts))
+        grades.update({i:c['required_priority'] for i,c in candidates.items() if 'required_priority' in c})
+        clauses=answer.get('overview')
+        if not isinstance(clauses,list) or not clauses:
+            raise ValueError('overview must be an array of {finding_id,text}')
+        ids=[]
+        parts=[]
+        for clause in clauses:
+            key=str(clause.get('finding_id')) if isinstance(clause,dict) else ''
+            if key not in candidates or not isinstance(line:=clause.get('text'),str) or not line.strip():
+                raise ValueError('each overview sentence requires one valid finding_id and text')
+            scope=candidates[key].get('comparison_scope')
+            if scope=='目标侧' and scope not in line:
+                raise ValueError(f'finding {key} must explicitly say {scope}')
+            if re.search(r'目标(?:侧)?(?:帧|\s*\d+)?(?:为|是)?正常',line):
+                raise ValueError('all target observations are jank; normal applies only to a matched baseline')
+            supported=_quantities(json.dumps(candidates[key],ensure_ascii=False))
+            if any(not _matches_quantity(n,u,supported) for n,u in _QUANTITY.findall(line)):
+                raise ValueError(f'overview sentence {key} must use only measurements from that finding')
+            ids.append(key)
+            parts.append(line.strip())
+        if ranks and ranks.get(order[0],(0,))[0]>0 and ids[0]!=str(order[0]+1):
+            raise ValueError('总述第一句须对应 issue_order 的首项 '+str(order[0]+1))
+        if len(''.join(parts))>120 or min(grades.values()) not in {grades[i] for i in ids}:
+            raise ValueError('总述限 120 字且必须概括最高优先级问题')
+        answer.update(finding_ids=ids,overview=''.join(parts))
         return answer
     final_input=dict(findings=candidates)
+    if ranks:
+        final_input['issue_order']=[str(i+1) for i in order]
+        for i,(net,base,*_) in ranks.items():
+            candidates[str(i+1)]['population']=dict(target=net+base,baseline=base,delta_frames=net)
     if balance:
         final_input['frame_balance']=balance['text']
         ledger={f['observation_id']:dict(target_jank_vsync=f['target'],baseline_vsync=f['baseline'],
@@ -2598,23 +2951,26 @@ def _edit_grouped_findings(summary, facts, balance, settings, check):
                         facts[r].get('observed_calls',1)>0 for r in item['refs']):
                     frame['finding_ids'].append(str(n))
         final_input['unique_target_frames']=ledger
-    decision = asyncio.run(request_report_json(settings,
-        '对最终发布的全部操作发现统一评优先级。结合影响帧数、同机制配对差值、阻塞贡献、证据强度及未覆盖边界，'
-        '有证据的丢帧数劣化优先于仅耗时增加。不要从单侧观测推断新增丢帧。允许并列或空档，不设配额。'
-        '只返回 JSON 对象，priorities 为问题编号到 P1/P2/P3 的映射。若给出 frame_balance，还要返回 overview 数组。'
-        '每句描述一个问题，正文含该问题 comparison_scope 原词。总述直接说明主要业务差异、配对证据和仅目标侧现象。明确同帧不同问题，'
-        '按 observation_id 去重，不把问题帧数相加。两侧都丢帧的配对只解释帧内变慢。'
-        '区分正常基线配对的局部差值、同操作独立样本差及仅目标侧量测。不要重复帧数对账，宿主会附上。'
-        '每个目标帧均已丢帧，normal 仅描述匹配的基线。优先讲正常基线帧对应的实测局部差异。选择三四句组成一段通顺的总述，'
-        '比较口径写在量测旁边，不加栏目标签。总述涵盖配对、独立样本、目标侧三种已存在的主要证据。只用所引条目中出现的量测。'
-        '有 frame_balance 时格式为 {"priorities":{"1":"P1"},"overview":[{"finding_id":"1","text":"一条有明确比较口径的中文结论。"}]}。', final_input, check,
+    final_input['draft_overview']=summary['overview']['text']
+    instruction=COMPARISON_PRIORITY+(
+        '对最终发布的全部操作发现统一评优先级。优先按 priority_basis 和正文中的同范围证据评定。'
+        '提供 issue_order 时按该顺序评级，总述先讲首项。population 仅表示同类问题涉及的丢帧数。'
+        '遵守 required_priority，同帧数仅点位耗时增加列 P3。操作净增不单列。不要从单侧观测推断新增丢帧。允许并列或空档，不设配额。'
+        '统一定稿。优先讲帧内哪个函数多调用或单次变慢、哪段等待增加。用双侧量测判断具体慢点，覆盖帧数只表示范围。单侧估算需给出证据边界。P1 主要问题，P2 有实质影响的次要问题，P3 补充发现。必须对 findings 全部编号评定，包括供给和 I/O。'
+        '只有明确证实单次平均变慢时才写单次变慢。调用增多与单次变慢分开。总述不写评级、数字或证据清单。'
+        '优先解释目标丢帧而对应基线正常的帧。重复解释同一帧的小差异放 P3，不为凑齐净增数而补归因。总述只概括最值得关注的一到两个问题，必须包含最高优先级问题。每句只对应一个 finding_id，合计不超过120字。'
+        '保留已核实的目标与反例。只概括问题方向，分项、证据缺口、数字、线程和帧号留在正文。单侧供给须写目标侧，不得把同期占用当作损失原因。'
+        '不要照抄 draft_overview。只输出 JSON {"priorities":{"1":"P1","2":"P2"},"overview":[{"finding_id":"1","text":"一句概括。"}]}。')
+    decision = asyncio.run(request_report_json(dict(settings,operation_harness=None),instruction,final_input, check,
         max_tokens=OPERATION_OUTPUT_TOKENS, temperature=0, validate=validate_priorities, repair_validation=True))
-    if decision:
-        for n,item in enumerate(summary['items'],1):
-            item['priority'] = decision['priorities'][str(n)]
-        if balance:
-            refs=dict.fromkeys(r for i in decision['finding_ids'] for r in summary['items'][int(i)-1]['refs'])
-            summary['overview']=dict(text=decision['overview'].strip()+' '+balance['text'],refs=list(refs))
+    if not decision:
+        raise ValueError('操作问题排序未返回完整结果')
+    for n,item in enumerate(summary['items'],1):
+        item['priority'] = decision['priorities'][str(n)]
+    refs=dict.fromkeys(r for i in decision['finding_ids'] for r in summary['items'][int(i)-1]['refs'])
+    summary['overview']=dict(text=decision['overview'].strip(),refs=list(refs))
+    summary['show_operation_overview']=True
+    if not ranks:
         summary['items'].sort(key=lambda i:i['priority'])
 
 
@@ -2844,7 +3200,14 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
         check()
         analysis = row.get('agent_analysis')
         evidence, _ = _investigation_facts(analysis or {}, check)
-        roots = list(_preanalysis_roots(row))
+        from .operation_ledger import issue_examples,issue_comparisons
+        pairs=(row.get('operation_evidence') or {}).get('preanalysis_pair_differences',()) if not single else ()
+        examples=issue_examples(pairs)
+        comparisons=issue_comparisons(pairs)
+        roots = list(_preanalysis_roots(row,comparisons))
+        for root in roots:
+            if samples:=examples.get(root.get('root_group_ref')):
+                root['pair_examples']=samples
         findings = sorted(version_operation_findings(row, roots, review=True),key=lambda f:f[0].get('priority','P2'))
         leading = [] if single else list(version_slow_points(row, roots))
         for root, _ in leading:
@@ -2898,6 +3261,11 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
                     preferred[evidence_id(op_id,fact)] = fact
         if preferred:
             evidence = [*preferred.values(), *(fact for fact in evidence if evidence_id(op_id, fact) not in preferred)]
+        if profile:=legacy.get('supply_breakdown'):
+            from .supply_breakdown import operation_fact
+            from .operation_independent import comparison_notes
+            evidence.insert(0,operation_fact(profile,examples.get('cpu_supply'),comparisons.get('cpu_supply'),
+                                            comparison_notes(legacy,'cpu_supply')))
         if focus_facts:=legacy.get('focus_facts'):
             evidence=[*focus_facts,*evidence]
         operation = row['atom_scene_operation']
@@ -2986,6 +3354,11 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
     for label,info in catalog['operations'].items():
         if single:
             del info['baseline_frames']
+        else:
+            from .finding_evidence import operation_counts
+            counts=operation_counts(sources[label])
+            if counts['comparable_delta'] is not None:
+                info['common_execution_jank']={k:counts[k] for k in ('common_executions','comparable_delta','excluded_frames')}
         if questions:=(sources[label].get('operation_evidence') or {}).get('focus_questions'):
             info['focus_questions']=questions
         if resources := (sources[label].get('operation_evidence') or {}).get('resource_review'):
@@ -3006,6 +3379,13 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
         for ref, link in links.items():
             if matched := link.get('function_group_ids'):
                 model_facts[ref] = dict(facts[ref], function_group_ids=matched)
+    if not single:
+        from .attribution_review import version_priority_fact
+        model_facts={ref:version_priority_fact(fact,sources[fact['operation']]) for ref,fact in model_facts.items()}
+    from .supply_breakdown import version_supply
+    supply=version_supply(facts,sources)
+    if supply:
+        catalog['supply_refs']=supply['refs']
     try:
         summary = asyncio.run(request_version_findings(settings, model_facts, prior, check, catalog))
     except native_unit.NativeUnitCancelled:
@@ -3022,9 +3402,17 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
     if not summary:
         return dict(html='', reason='invalid_response',
                     error=dict(stage='version_summary_composition', type='EmptySummary'))
+    from .attribution_review import preserve
+    preserve(summary,facts)
+    from .attribution_review import apply_version_priorities
+    apply_version_priorities(summary,facts,sources=None if single else sources)
+    _display_load(summary)
     cited = dict.fromkeys(ref for item in (summary['overview'], *summary['items']) for ref in item['refs'])
     bindings = {ref:version_source(sources[facts[ref]['operation']], facts[ref]) for ref in cited}
     ir = bind_findings(summary, facts, stable_id('version-input', (model_facts, prior, catalog)), sources=bindings)
+    if supply:
+        published={r for item in ir['items'] for r in item['refs']}
+        ir['supply_refs']=[r for r in supply['refs'] if r in published]
     if problem_groups and problem_index:
         ir['problem_directory_id'] = problem_groups['id']
         if problem_groups.get('statistics_id'):
@@ -3047,6 +3435,9 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
                      if (info:=catalog['operations'][label]).get('case')}
             record.update({k:item[k] for k in ('priority','title','reason','limit')},
                           operation_count=len(labels),case_count=len(cases))
+    if not single:
+        from .attribution_review import version_focus
+        version_focus(ir,rows,facts)
     if oversized:
         summary['validation_warning']=' | '.join(filter(None,[summary.get('validation_warning'),
             f'{len(oversized)} version facts exceeded the single request budget']))
@@ -3060,19 +3451,169 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
             for decision in audit['dispositions']:
                 if decision.get('issue'):
                     decision['version_finding_id']=ir['items'][decision['issue']-1]['finding_id']
-    return dict(html=version_findings_html(ir,rows,facts,(summary.get('version_agent') or {}).get('audit'),problem_groups),
+    return dict(html=version_findings_html(ir,rows,facts,(summary.get('version_agent') or {}).get('audit'),problem_groups,single=single),
                 validation_warning=summary.get('validation_warning'),
                 finding_ir=ir,delivery=delivery,version_agent=summary.get('version_agent'))
 
 
-def version_findings_html(ir, rows, facts, audit=None, directory=None):
-    """Project a saved decision in agent order with its exact cited measurements."""
+def _version_operation_scope(bound, members, counts, names, operation_link, single):
+    """Fold the operation roster only. Issue order and totals come from the saved review."""
+    facts = {}
+    metrics = set()
+    for fact in bound:
+        label = fact['operation']
+        if label not in members:
+            continue
+        if label not in facts or (fact.get('pair_summary') and not facts[label].get('pair_summary')):
+            facts[label] = fact
+        sample = fact.get('pair_summary') or {}
+        if sample.get('metric') and 'delta_ns' in sample:
+            metrics.add(sample['metric'])
+
+    folded = len(members) > 3
+    if folded and not counts and (single or not any(f.get('pair_summary') for f in facts.values())):
+        indices = [index for index in members.values() if index in names]
+        chips = ''.join(operation_link(index) for index in indices[:3])
+        links = ''.join(operation_link(index, boxed_style=False) for index in indices)
+        return chips, '', '<div class="version-operation-scroll version-operation-links">'+links+'</div>'
+    entries = []
+    chips, lines = [], []
+    for label, index in members.items():
+        if index not in names:
+            continue
+        fact = facts.get(label, {})
+        target, base = counts.get(label, (None, None))
+        delta = target - base if base is not None else None
+        sample = {} if single else fact.get('pair_summary') or {}
+        duration = None
+        measure = ''
+        if 'delta_ns' in sample and sample.get('metric'):
+            from .attribution_review import frame_load
+            load = fact.get('category')=='function_load'
+            measure = frame_load(sample) if load else f'{sample["metric"]} {sample["delta_ns"]/1e6:+.3f} ms'
+            if sample.get('pairs'):
+                measure += f'（{sample["pairs"]} 组实测）'
+            if len(metrics) == 1:
+                duration = sample['delta_ns']/sample['pairs'] if load else sample['delta_ns']
+        elif sample.get('wait_title'):
+            measure = '代表帧'+sample['wait_title']
+        elif fact.get('source')=='native_frame_difference' and sample.get('title'):
+            measure = re.sub(r'(\d+) 对可比帧',r'目标 \1 帧',sample['title'])
+
+        qualifier = ''
+        if not fact:
+            qualifier = '仅统计'
+        elif folded and delta is not None and delta < 0:
+            qualifier = '帧数改善'
+        elif folded and not delta and duration is not None and duration < 0:
+            qualifier = '耗时减少'
+        link = operation_link(index, boxed_style=not folded)
+        if qualifier:
+            link += f'（{qualifier}）'
+        if folded:
+            # Missing coverage stays unknown. Only compare signed durations in the same metric.
+            rank = (bool(qualifier), -(delta or 0), base if base is not None else float('inf'),
+                    -(duration or 0))
+            change = f'{delta:+d}' if delta else '0' if delta == 0 else '—'
+            cells = (f'<td>{target if target is not None else "—"}</td>'
+                     f'<td>{base if base is not None else "—"}</td><td>{change}</td>') if counts else ''
+            if not fact:
+                measure = '仅计入同类统计'
+            row = f'<tr><th scope="row">{link}</th>{cells}<td>{escape(measure) or "—"}</td></tr>'
+            entries.append((rank, index, row))
+        else:
+            notes = []
+            if len(counts)>1 and label in counts:
+                notes.append(f'目标 {target} 帧，'+(f'基线 {base} 帧' if base is not None else '基线证据不全'))
+            if not fact:
+                notes.append('仅计入同类统计')
+            elif measure:
+                notes.append(measure)
+            chips.append(link)
+            if notes:
+                lines.append(escape(names[index])+'　'+escape(' · '.join(notes)))
+
+    if not folded:
+        scope = '<p class="version-operations">'+'<br>'.join(lines)+'</p>' if lines else ''
+        return ''.join(chips), scope, ''
+    entries.sort(key=lambda entry: entry[0])
+    featured = [index for rank,index,_ in entries if not rank[0]][:3]
+    chips = ''.join(operation_link(index) for index in featured)
+    columns = '<th>目标帧数</th><th>基线帧数</th><th>净增帧数</th>' if counts else ''
+    table = ('<div class="version-operation-scroll"><table><thead><tr><th>操作名称</th>'+columns+
+             '<th>量测与说明</th></tr></thead><tbody>'+''.join(row for _,_,row in entries)+'</tbody></table></div>')
+    return chips, '', table
+
+
+def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single=False):
+    """Project the reviewed order with its exact cited measurements."""
+    from .summary_framewise import wait_threads_html
     indices = {operation_key(row):i for i,row in enumerate(rows)}
+    catalog_indices = {label:indices[info['operation_id']] for label,info in ir.get('operation_context',{}).items()
+                       if info['operation_id'] in indices}
+    catalog_sources = {label:rows[index] for label,index in catalog_indices.items()}
+    names = {}
+    aliases = {}
+    wait_index = {}
+    for index, row in enumerate(rows):
+        name = row.get('atom_scene_operation')
+        scene = row.get('test_scene_name')
+        if not name or name == '未提供操作':
+            name = scene
+        if not name:
+            continue
+        names[index] = name
+        saved=((row.get('operation_statistics') or {}).get('retained_statistics')
+               or (row.get('operation_evidence') or {}).get('preanalysis_statistics') or ())
+        for group in saved:
+            if group.get('wait_threads'):
+                wait_index[index,group['root_group_ref']]=group['wait_threads']
+        labels = {name}
+        if name == scene:
+            short = name.removesuffix('_DH')
+            labels.update((short, short.partition('_')[2]))
+        for label in labels:
+            if label:
+                aliases.setdefault(label, set()).add(index)
+
+    boxed = set()
+
+    def operation_link(index, *, boxed_style=True):
+        boxed.add(index)
+        if not boxed_style:
+            return f'<a href="#" data-version-operation-row="{index}">{escape(names[index])}</a>'
+        return (f'<a href="#" data-version-operation-row="{index}" class="version-operation" '
+                'style="border:1px solid currentColor;border-radius:4px;padding:0 .25em;'
+                f'text-decoration:none;font-size:.92em">{escape(names[index])}</a>')
+
+    def linked_text(text, refs):
+        allowed = {indices[ir['bindings'][r]['operation_id']] for r in refs}
+        labels = {label: next(iter(ids)) for label, ids in aliases.items() if len(ids)==1 and ids <= allowed}
+        if not labels:
+            return escape(text)
+        parts = []
+        offset = 0
+        for hit in re.finditer('|'.join(map(re.escape, sorted(labels, key=len, reverse=True))), text):
+            index = labels[hit[0]]
+            # A short operation such as 启动 inside 启动锁竞争 is not a name reference.
+            if len(hit[0])<=2 and ((hit.start() and text[hit.start()-1].isalnum())
+                                   or (hit.end()<len(text) and text[hit.end()].isalnum())):
+                continue
+            if index in boxed:
+                continue
+            parts.append(escape(text[offset:hit.start()]))
+            parts.append(operation_link(index))
+            offset = hit.end()
+        return ''.join(parts)+escape(text[offset:])
+
     groups = (directory or {}).get('groups', {})
     statistics = (directory.get('statistics', {}) if directory and
                   ir.get('problem_statistics_id') == directory.get('statistics_id') else {})
     items = []
+    supplementary=[]
+    folded=set(ir.get('version_focus',{}).get('supplementary_ids',())) if not single else set()
     for item in ir['items']:
+        boxed.clear()
         operations = {facts[r]['operation']:indices[ir['bindings'][r]['operation_id']] for r in item['refs']}
         linked = set()
         samples = []
@@ -3093,7 +3634,7 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None):
                      '仅同帧出现，未据此归因' + (' · ' + '、'.join(labels) if labels else ''))
             if matched and len(matched)==1 and (stats:=statistics.get(matched[0])):
                 scope += (f'。该组在本报告中涉及目标 {stats["target"]["frames"]} 帧、'
-                          f'基线 {stats["baseline"]["frames"]} 帧，分别去重，未限定为配对帧。')
+                          f'基线 {stats["baseline"]["frames"]} 帧，分别去重。')
             samples.append(f'<li data-observation-id="{escape(link["observation_id"])}" '
                            f'data-observation-groups="{escape(" ".join(keys))}"><a href="#" data-version-operation-row="{index}">'
                            f'{escape(label)}</a>　{escape(scope)}</li>')
@@ -3102,11 +3643,34 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None):
         if item.get('priority'):
             coverage = (f'证据来自 {item["case_count"]} 个用例 · {len(operations)} 项操作'
                         if item['case_count'] else f'证据来自 {len(operations)} 项操作')
+            from .summary_statistics import version_issue_counts
+            bound = [facts[r] for r in item['refs']]
+            counts = {} if single else version_issue_counts(bound, catalog_sources or {label:rows[i] for label,i in operations.items()})
+            members = dict(operations)
+            members.update((label,catalog_indices[label]) for label in counts if label not in operations)
+            baseline_only = {label for label,(target,base) in counts.items() if target == 0 and base}
+            for label in baseline_only:
+                boxed.add(members.pop(label))
+            chips, scope, table = _version_operation_scope(bound, members, counts, names, operation_link, single)
+            linked.update(boxed)
+            if chips or table or baseline_only:
+                coverage = f'涉及 {len(members)} 项操作'
+                if not counts and any(f.get('source')=='native_frame_difference' for f in bound):
+                    coverage += ' · 双侧问题总帧数未核实'
+            note = '<p class="version-count-note">操作列表仅列目标侧，基线帧数按全部同类操作统计。</p>' if baseline_only else ''
+            wait_groups=dict.fromkeys(f['root_group_ref'] for f in bound if f.get('root_group_ref'))
+            thread_detail=wait_threads_html(
+                (index,rows[index].get('app_name'),operation_link(index,boxed_style=False),peers)
+                for index in members.values() for group in wait_groups
+                if (peers:=wait_index.get((index,group))))
+            independent = {}
             evidence = []
             for ref in item['refs']:
                 fact=facts[ref]
                 index=operations[fact['operation']]
                 label=rows[index].get('test_scene_name') or fact['operation']
+                for sample in fact.get('independent_samples',()):
+                    independent.setdefault((index,sample['target_frame'],sample['observation']),sample)
                 detail=''
                 if fact['kind']=='operation_measurement':
                     point=fact.get('phase_name') or fact['title']
@@ -3127,9 +3691,12 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None):
                                 detail+=f'（{example["frame_scope"]}）'
                             detail+=f'　主线程 CPU 基线 {example["baseline_cpu"]}，目标 {example["target_cpu"]}'
                         detail+='　'+example['difference']
-                elif fact.get('source')=='focus_distribution':
+                elif fact.get('source') in ('focus_distribution','supply_breakdown'):
                     point=fact['caliber']
                     value=fact['observation']
+                    if examples:=(fact.get('profile') or {}).get('examples'):
+                        detail='限频样例　'+'、'.join(f"VSync {ex['vsync']}（{'/'.join(ex['origins'])}，"
+                            f"估算 {ex['estimated_ns']/1e6:.3f} ms）" for ex in examples)
                 elif fact['kind']=='measurement' and fact.get('scope')=='comparable_stage' and 'stage_index' in fact:
                     point=f"执行 {fact['execution']} 阶段 {fact['stage_index']} · {fact['caliber']}"
                     value=f"基线 {fact['baseline']}，目标 {fact['target']}，差值 {fact['difference']}"
@@ -3159,26 +3726,86 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None):
                 evidence.append(f'<div class="issue-sample"><a href="#" data-version-operation-row="{index}">'
                                 f'{escape(label)}</a><span>{escape(point)}</span><b>{escape(value)}</b>'+
                                 (f'<small>{escape(detail.strip())}</small>' if detail else '')+'</div>')
-            detail = ('<details><summary>查看量测与操作小结</summary>'+''.join(evidence) if evidence
+            other=''
+            if independent:
+                frames={(i,frame) for i,frame,_ in independent}
+                exceeded={(i,frame) for (i,frame,_),s in independent.items()
+                          if s['status']=='observed' and s.get('headline')}
+                label=f'查看 {len(frames)} 帧与基线样本峰值的对照'
+                if exceeded:
+                    label=f'{len(exceeded)} 帧超过各自基线样本峰值 · 查看 {len(frames)} 帧详情'
+                elif len(independent)==1:
+                    label=escape(next(iter(independent.values()))['observation'].split('。')[0])
+                other=(f'<details class="independent-evidence"><summary>{label}</summary>'
+                       '<p>各帧与本次执行的基线样本分别比较，峰值差不计入标题中的增量。</p>')
+                for (index,_,observation),sample in independent.items():
+                    where='同执行区间' if sample['scope']=='anchors' else '同操作'
+                    other+=(f'<p>{operation_link(index,boxed_style=False)} · {where} {escape(str(sample["execution"]))}'
+                            f'　{escape(observation)}</p>')
+                other+='</details>'
+            detail = ('<details><summary>查看量测与操作小结</summary>'+scope+''.join(evidence) if evidence or scope
                       else '<details><summary>查看相关操作</summary>')
         from .version_summary import _operation_link
         links = '、'.join(_operation_link(rows[index],index) if label=='未提供操作' else
                          f'<a href="#" data-version-operation-row="{index}">{escape(label)}</a>'
                          for label,index in operations.items() if index not in linked)
         if item.get('priority'):
-            items.append(f'<li class="version-issue"><div><b>{item["priority"]}</b>'
-                         f'<strong>{escape(item["title"])}</strong><span>{coverage}</span></div>'
-                         f'<p>{escape(item["text"])}</p><p>排序依据　{escape(item["reason"])}</p>'+
-                         (f'<p class="issue-limit">{escape(item["limit"])}</p>' if item['limit'] else '')+
-                         f'{detail}{links}</details>{group_evidence}</li>')
+            witness=next(((facts[r]['operation'],sample) for r in item['refs']
+                          for sample in facts[r].get('pair_examples',())),None)
+            paired=''
+            if witness and str(witness[1]['target_vsync']) not in item['text']:
+                label,sample=witness
+                index=operations[label]
+                paired='<p>'+escape(names.get(index,label)+'，'+sample['observation'].replace('排他 CPU 时间','负载'))+'</p>'
+            heading = (f'<b>{item["priority"]}</b>{chips}<span>{coverage}</span>'
+                       f'<strong style="flex-basis:100%">{linked_text(item["title"],item["refs"])}</strong>')
+            header = (f'<details class="version-operation-list"><summary>{heading}</summary>{table}{note}</details>'
+                      if table else f'<div>{heading}</div>{note}')
+            # The grade and its justification remain in the review receipt.
+            # A supplementary example belongs with the measurements, not above the explanation.
+            more = f'{detail}{paired}{links}</details>' if evidence or scope or links or paired else ''
+            text=item['text']
+            title=item['title']
+            for index in operations.values():
+                name=names.get(index)
+                if not name or not text.startswith(name+'，'):
+                    continue
+                short=name.removesuffix('_DH').partition('_')[2]
+                if len(operations)==1:
+                    text=text.removeprefix(name+'，')
+                elif short and aliases.get(short)=={index}:
+                    text=short+text[len(name):]
+                break
+            if '仅计正差' in title:
+                text=re.sub(r'；\d+\s*(?:帧|组样本)仅(?:累计正差|计正差累计)\s*\+?([\d.]+)\s*ms(?=。|$)',
+                            lambda m:'' if m[1]+' ms' in title else m[0],text)
+            if '帧均负载' in title and len(operations)==1 and any(
+                    f.get('pair_summary',{}).get('pairs')==1 for f in bound):
+                text=re.sub(r'（\+([\d.]+) ms）',lambda m:'' if '增加 '+m[1]+' ms' in title else m[0],text)
+                text=re.sub(r'，目标调用 (\d+) 次',lambda m:'' if '帧均调用次数增加 '+m[1]+' 次' in title else m[0],text)
+            if '基线未确认同一依赖' in title:
+                text=re.sub(r'，主线程等待 [^，]+ ([\d.]+) ms，',lambda m:'，' if '目标等待 '+m[1]+' ms' in title else m[0],text)
+                text=text.replace('，基线未确认同一依赖。','。').replace('；基线未确认同一依赖。','。')
+            limit=item['limit']
+            if limit and limit.rstrip('。') in title+'。'+text:
+                limit=''
+            if '基线未确认同一依赖' in title:
+                limit=limit.removeprefix('基线未确认同一依赖，不能报增量；')
+            paragraphs=''.join('<p>'+linked_text(line,item['refs'])+'</p>' for line in dict.fromkeys(text.splitlines())
+                               if line.strip() and line.rstrip('。')!=title.rstrip('。'))
+            output=supplementary if item.get('finding_id') in folded else items
+            output.append(f'<li class="version-issue">{header}{paragraphs}'+
+                         (f'<p class="issue-limit">{linked_text(limit,item["refs"])}</p>' if limit else '')+
+                         f'{other}{thread_detail}{more}{group_evidence}</li>')
         else:
-            items.append('<li>'+escape(item['text'])+('  '+links if links else '')+group_evidence+'</li>')
-    body = '<section lang="zh-CN"><p>'+escape(ir['overview']['text'])+'</p>'
+            items.append('<li>'+linked_text(item['text'],item['refs'])+('  '+links if links else '')+group_evidence+'</li>')
+    boxed.clear()
+    body = '<section lang="zh-CN"><p>'+linked_text(ir['overview']['text'],ir['overview'].get('refs',()))+'</p>'
     if items:
-        body += '<ol>'+''.join(items[:3])+'</ol>'
-    if len(items)>3:
-        body += (f'<details class="version-more"><summary>其他版本问题（{len(items)-3}）</summary>'
-                 '<ol start="4">'+''.join(items[3:])+'</ol></details>')
+        body += '<ol>'+''.join(items)+'</ol>'
+    if supplementary:
+        body += (f'<details class="version-deferred"><summary>其他局部变化（{len(supplementary)}）</summary>'
+                 '<ol>'+''.join(supplementary)+'</ol></details>')
     if audit:
         reasons = {d['decision_key']:d['reason'] for d in audit['dispositions'] if d['decision']=='deferred'}
         pending = set(audit['unresolved'])
@@ -3238,6 +3865,8 @@ callback_elapsed 仅指进入绘帧回调之前的配对耗时差，包含运行
 回调前与帧内阶段不能相加，example 仅是一个配对示例。只看正差的累计不能称为全部样本净增。
 saved_measurement 是旧版量测账本的线索，操作原文只作背景。禁止把引用范围扩大到全部净增。
 用简短可辨的场景名。每个时长写明场景、数值与 ms 单位，不能仅写“分别多”后跟一串裸数字。
+标题写具体问题、涉及帧数和影响时长。报告按操作展示原名，合并同类帧数和同口径配对差。配对数不能代替双侧问题帧数，代表帧不能代替合计。正文代表帧先写所属场景。
+函数负载及调用次数一律用 frame_mean 中的帧均变化，代表帧只写该帧实际值。正文、理由、限制都不复述累计负载或总调用次数。
 只有可比证据支持时才能说新增或变慢，差值原样保留正负号。卓易通宿主与客体证据分开，不能跨平台代证。
 交稿前逐项反查：跨用例同向只说明重复出现。两种现象来自不同区间、不同帧或不同统计口径时，
 分别给证据，不能写成前者导致后者。除非同一帧同一时间段有直接因果证据，标题与正文都只写观察到的变化。
@@ -3245,8 +3874,10 @@ saved_measurement 是旧版量测账本的线索，操作原文只作背景。�
 用自然中文写具体变化，例如“主线程测量耗时增加”，不用“执行增重”“量级居首”等笼统措辞。
 排序理由和限制只写定性说明。每项正文只挑一至两个代表量值，约八十字，引用可覆盖更多用例。
 所引量测会按用例自动列成明细表，不能在正文逐条重抄。若问题太复杂，取最重要的一条证据说明。
+正文只补标题没有的机制、对象或一个关键场景。不要复述标题中的帧数、差值、调用次数或操作列表。
+排序理由只用于审计，不能把独有证据或限制写在那里。limit 只补充会改变判断的反例或缺口，没有就留空。
 同一问题的反向样本写入 limit，不单列为另一条。每项最多引用五条最有说服力的证据。
-标题和排序依据用短句，数值放入正文。不要在总述重复对账帧数，不展示内部字段名或 F 编号。
+标题优先写明同口径增量、影响帧数和具体对象。不同用例不能混加。不要在总述重复对账帧数，不展示内部字段名或 F 编号。
 每条 finding 的 refs 已换成本轮 facts 编号，引用原始事实，保留操作小结中的原因、反例和未确认项。
 跨操作优先归纳有同口径证据的共同问题，不逐条复述。overview 只作背景。legacy_excerpt 是旧稿中经独立佐证的局部判断。
 只有操作结论缺失或证据不足时才以独立事实补充。不得把目标侧观察、独立样本累计差或参考窗口升格为版本根因。
@@ -3291,7 +3922,7 @@ preanalysis_root.target.affected 是涉及帧数，recorded_impact 是该项记�
             '若方向相反、作用对象不同或无共性，分别陈述，不强行合并。'
             '一条问题集中在一个阶段和机制，同口径的跨用例证据放在同一条并引用各自的编号。'
             '不要在回调前问题中混入布局到绘制的耗时。可比净增为零的用例同样要引用作对照。')
-    prompt += '\n完整列出证据支持的独立问题，按重要性排序。同一优先级可有多条，不设条数配额。只合并同口径的同一机制，证据不足的发现保留具体疑点和缺口。'
+    prompt += '\n按重要性排序，同一优先级可有多条，不设条数配额。只合并同口径的同一机制，证据不足的发现保留具体疑点和缺口。'
     def validate(answer):
         run = answer.get('_version_run')
         if not run:
@@ -3308,11 +3939,15 @@ preanalysis_root.target.affected 是涉及帧数，recorded_impact 是该项记�
         if [i['priority'] for i in issues]!=sorted(i['priority'] for i in issues):
             raise ValueError('按版本优先级从高到低交稿')
         normalized = dict(overview=answer.get('overview'),overview_refs=answer.get('overview_refs'),
-                          items=[dict(text=i['text'],claim=i.get('claim'),refs=i.get('refs'),
+                          items=[dict(text=i['text'],title=i['title'],claim=i.get('claim'),refs=i.get('refs'),
                                       supporting_text=' '.join((i['title'],i['reason'],i.get('limit',''))))
                                  for i in issues])
         result = _validate(normalized,{r:facts[r] for r in inspected},version=True,
                            operation_context=(catalog or {}).get('operations'))
+        covered={ref for item in result['items'] for ref in item['refs']}
+        required=set((catalog or {}).get('supply_refs',())) & inspected
+        if required and not required.issubset(covered):
+            raise ValueError('将已读供给量测放入对应的有优先级正文，保留反例并引用 '+','.join(sorted(required)))
         if audit:=run.get('audit'):
             # A merge cannot point at an issue whose citations failed validation.
             valid=[]

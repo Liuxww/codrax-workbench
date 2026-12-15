@@ -372,6 +372,51 @@ def test_sleep_follows_wakeup_blocker_and_compares_its_contribution(tmp_path):
     assert cause['contribution_delta_ns'] == 20000000
 
 
+def test_bilateral_work_is_not_hidden_by_target_only_point(tmp_path):
+    result, finding = pair(tmp_path,
+        dict(duration=.100, work=[(1.003, 1.018, 'layout'), (1.020, 1.040, 'layout'),
+                                 (1.045, 1.080, 'OneSided')]),
+        dict(duration=.060, work=[(1.003, 1.013, 'layout'), (1.015, 1.035, 'Offset')]))
+    investigation = finding['comparison']['investigation']
+    assert investigation['status'] == 'partial'
+    cause, = investigation['causes']
+    assert cause['function'] == 'layout'
+    assert cause['function_detail']['baseline_calls'] == 1
+    assert cause['function_detail']['calls'] == 2
+    assert cause['contribution_delta_ns'] == 25000000
+    assert cause['baseline_start_ns'] == 1003000000
+    assert cause['baseline_end_ns'] == 1013000000
+    frame, = adapt(result)['frame']['items']
+    shown, = frame['difference_results']
+    assert '目标 2 次，基线 1 次' in shown['evidence']
+    assert 'OneSided' not in shown['evidence']
+
+
+def test_equal_bilateral_deltas_with_counterexample_have_no_unique_winner(tmp_path):
+    _, finding = pair(tmp_path,
+        dict(duration=.100, work=[(1.003, 1.033, 'layout'), (1.035, 1.065, 'draw')]),
+        dict(duration=.060, work=[(1.003, 1.008, 'layout'), (1.010, 1.015, 'draw'),
+                                 (1.020, 1.030, 'Offset')]))
+    investigation = finding['comparison']['investigation']
+    assert investigation['causes'] == []
+    assert investigation['status'] == 'unexplained'
+
+
+def test_confirmed_sleep_increment_needs_both_monitor_witnesses(tmp_path):
+    lock = 'monitor contention with owner Worker (200) at void App.work()(App.java:4) waiters=0 blocking from App.read()'
+    _, finding = pair(tmp_path,
+        dict(duration=.08, work=[(1.004, 1.055, lock)],
+             switches=[(1.005, 100, 200, 'S', 120), (1.055, 200, 100, 'S', 120)]),
+        dict(duration=.04, work=[(1.004, 1.015, lock)],
+             switches=[(1.005, 100, 200, 'S', 120), (1.015, 200, 100, 'S', 120)]))
+    investigation = finding['comparison']['investigation']
+    cause, = investigation['causes']
+    assert cause['measurement_basis'] == 'impact_ns'
+    assert cause['wait_detail']['lock_kind'] == 'java_monitor'
+    assert cause['contribution_delta_ns'] == 40000000
+    assert cause['baseline_absence_policy'] == 'bilateral_measurement_required'
+
+
 def test_sleep_from_idle_wakeup_can_replay_for_frame_difference(tmp_path):
     _, finding = pair(tmp_path,
         dict(duration=.08, switches=[(1.005, 100, 0, 'S', 120), (1.035, 0, 100, 'R', 120)]),

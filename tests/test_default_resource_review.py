@@ -146,3 +146,31 @@ def test_repeat_measurement_clears_query_failure_only_after_new_receipt(monkeypa
     result=analysis_focus.measure(attempted,questions,object(),lambda:None)['operation_evidence']
     assert result['resource_review']['status']=='answered' and 'focus_gap' not in result
     assert len(calls)==2 and calls[0]==calls[1]
+
+
+def test_repeated_stage_reports_per_execution_range_and_preserves_counterexample():
+    labels=[]
+    pairs=[]
+    for i,delta in enumerate([10000000,20000000]):
+        pair=stage(0,delta,guest=True)
+        pair['execution_id']=str(i)
+        labels.append(dict(execution_id=str(i),index=0,start=dict(target=dict(kind='focus_gain')),
+                           end=dict(target=dict(kind='focus_gain'))))
+        pairs.append(pair)
+    result=operation_review(pairs,single=False,stages=labels)
+    assert '2 次执行' in result['text'] and '单次增加 10 ms 至 20 ms' in result['text']
+    labels[0]['start']['target']['kind']='other'
+    assert '单次增加' not in operation_review(pairs,single=False,stages=labels)['text']
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+def test_automatic_platform_summary_binds_only_current_report(tmp_path,monkeypatch,platform):
+    from types import SimpleNamespace
+    from perfsage.vnext import operation_agent_summary, summary_framewise
+    config=dict(frame_platform='auto',summary_architecture=summary_framewise.ARCHITECTURE)
+    context=SimpleNamespace(manifest=dict(config=config,sources=[]),report_platform=platform,run=tmp_path)
+    monkeypatch.setenv('PERFSAGE_SUMMARY_FACT_REUSE','0')
+    monkeypatch.setattr(operation_agent_summary,'_add_summaries',
+                        lambda *a,source_inputs,**kw:source_inputs.configuration['frame_platform'])
+    assert operation_agent_summary.add_summaries(context,dict(overview={}))==platform
+    assert config['frame_platform']=='auto'

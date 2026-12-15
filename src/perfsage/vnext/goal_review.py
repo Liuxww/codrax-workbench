@@ -143,9 +143,66 @@ def delivery(result):
             continue
         review = receipt.get('review') or {}
         missing = dict.fromkeys(reason for item in review.get('continuation',()) for reason in item.get('gaps',()))
-        gaps[platform] = review.get('gap_summary') or ('、'.join(missing)+'。' if missing else '部分分析目标缺少可核实的证据。')
+        reasons = review.get('gap_summary','')
+        if missing:
+            reasons += '、'.join(missing)+'。'
+        gaps[platform] = reasons or '部分分析目标缺少可核实的证据。'
     if gaps:
         return dict(status='open',platforms=gaps)
+
+
+VERSION_GAPS = {
+    'version_summary':'版本总结缺失',
+    'version_preliminary':'版本总结仍为初稿，尚未完成最终复核',
+    'version_fallback':'版本总结未完整生成',
+    'version_warning':'版本证据校验存在告警',
+    'version_coverage':'部分版本证据未纳入或未完成复核',
+}
+
+
+def version_gaps(version):
+    """The latest synthesis receipt has priority over the retained readable draft."""
+    coverage=version.get('version_input_coverage') or {}
+    gaps=[]
+    if (coverage.get('unresolved_findings') or coverage.get('omitted_facts')
+            or coverage.get('included_operations',0)<coverage.get('available_operations',0)
+            or coverage.get('included_operation_findings',0)<coverage.get('available_operation_findings',0)):
+        gaps.append('version_coverage')
+    editors={(version.get(field) or {}).get('status') for field in ('editor_receipt','investigation_editor_receipt')}
+    if version.get('status')!='succeeded' or not version.get('html'):
+        gaps.append('version_summary')
+    elif ('deterministic_fallback' in editors or version.get('synthesis_status') in ('partial','unavailable','failed')
+          or version.get('generation_mode')=='no_operation_investigations'):
+        gaps.append('version_fallback')
+    elif version.get('preliminary'):
+        gaps.append('version_preliminary')
+    elif 'published_with_warning' in editors:
+        gaps.append('version_warning')
+    return gaps
+
+
+def _next_steps(pending, audit, version):
+    """Keep causes separate and coalesce only work on the same effective revision."""
+    actions={}
+    for item in pending:
+        key, gap = item['operation_id'], item['goal']
+        if gap in VERSION_GAPS:
+            action='version_review'
+        elif gap.startswith('summary') or gap=='revision':
+            action='operation_revision'
+        elif gap in ('coverage','no_comparison','system_resources','no_operations','observed_frames'):
+            action='check_inputs'
+        elif gap in ('planning','post_review','initial_review'):
+            action='review_plan'
+        elif gap=='investigation':
+            action='resume_investigation'
+        else:
+            action='verify_frame'
+        identity=(audit['citations'][key]['input_id'] if key else
+                  (version.get('finding_ir') or {}).get('input_id'))
+        actions.setdefault((key,action,identity),[]).append(gap)
+    return [dict(operation_id=key,action=action,input_id=identity,gaps=gaps)
+            for (key,action,identity),gaps in actions.items()]
 
 
 def review_defaults(receipt, rows, version):
@@ -174,6 +231,8 @@ def review_defaults(receipt, rows, version):
         if attempt:
             check['summary_attempt']={k:attempt[k] for k in ('phase','status','reason_code','error_type') if k in attempt}
             check['summary_attempt']['published_phase']=revision.get('phase')
+            if repair:=attempt.get('copy_repair'):
+                check['summary_attempt']['copy_repair']={k:repair[k] for k in ('status','fields') if k in repair}
         if attempt.get('status') in ('unavailable','failed'):
             revised=attempt.get('phase')=='revised'
             gaps.append('summary_revision_failed' if revised else 'summary_failed')
@@ -188,6 +247,18 @@ def review_defaults(receipt, rows, version):
             notices.setdefault('小结仍有证据校验告警',[]).append(label)
         if links['conflicts']:
             gaps.append('revision')
+        if receipt.get('policy')=='version-goal/12' and not links['conflicts']:
+            from .attribution_review import audit_depth
+            entries=audit_depth(revision,links)
+            published=audit_depth(version,links,row=row)
+            if entries:
+                check['attribution']=entries
+            if published:
+                check['version_attribution']=published
+            if any(e['level'] in (1,2) for e in entries+published):
+                gaps.append('mechanism_unresolved')
+            if profile:=evidence.get('supply_breakdown'):
+                check['supply_breakdown']=profile
         if evidence.get('frame_followup'):
             from .frame_followup import review_results
             check['frame_followup']=review_results(row,key)
@@ -284,14 +355,23 @@ def review_defaults(receipt, rows, version):
         if 0 in values and not risks:
             text+='丢帧数持平不能排除局部变慢。'
         text+='局部差值不能证明整体体验变化。'
-    if checks and receipt.get('policy') in ('version-goal/9','version-goal/10','version-goal/11'):
+    if checks and receipt.get('policy') in ('version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
         from .resource_review import version_review
         audit['resource_summary'] = version_review(checks, rows)
+        if receipt.get('policy')=='version-goal/12' and not (version.get('finding_ir') or {}).get('supply_refs'):
+            from .supply_breakdown import headline
+            supplies=[c for c in checks if c.get('supply_breakdown')]
+            if supplies:
+                lead=max(supplies,key=lambda c:sum(c['supply_breakdown']['estimated_ns'].values()))
+                row=rows[lead['operation_id']]
+                label=' / '.join(dict.fromkeys(x for x in (row['app_name'],row['test_scene_name'],row['atom_scene_operation'])
+                                               if x and x!='未提供操作'))
+                note=headline(lead['supply_breakdown'])
+                if note not in version.get('html','').partition('<!-- goal-review -->')[0]:
+                    audit['resource_summary']=label+'，目标侧'+note+(audit['resource_summary'] or '')
     pending=[dict(operation_id=c['operation_id'],goal=g) for c in checks for g in c['gaps']]
-    coverage=version.get('version_input_coverage') or {}
-    if (coverage.get('unresolved_findings') or coverage.get('omitted_facts')
-            or coverage.get('included_operations',0)<coverage.get('available_operations',0)
-            or coverage.get('included_operation_findings',0)<coverage.get('available_operation_findings',0)):
+    version_missing=version_gaps(version)
+    if 'version_coverage' in version_missing:
         pending.append(dict(operation_id=None,goal='version_coverage'))
     if receipt['status']!='planned' or not checks:
         pending.append(dict(operation_id=None,goal='planning' if receipt['status']=='unavailable' else 'no_operations'))
@@ -299,15 +379,14 @@ def review_defaults(receipt, rows, version):
         pending.append(dict(operation_id=None,goal='initial_review'))
     if (receipt.get('post_review') or {}).get('reason')=='review_failed':
         pending.append(dict(operation_id=None,goal='post_review'))
-    editors={(version.get(field) or {}).get('status') for field in ('editor_receipt','investigation_editor_receipt')}
-    if not audit['version_available']:
-        pending.append(dict(operation_id=None,goal='version_summary'))
-    elif 'deterministic_fallback' in editors or version.get('synthesis_status') in ('partial','unavailable'):
-        pending.append(dict(operation_id=None,goal='version_fallback'))
-        text+='版本总结未完整生成，当前仅展示已有结果。'
-    elif 'published_with_warning' in editors:
-        pending.append(dict(operation_id=None,goal='version_warning'))
-        text+='版本总结仍有证据校验告警。'
+    for gap in version_missing:
+        if gap=='version_coverage' or (gap=='version_preliminary' and not receipt['final']):
+            continue
+        pending.append(dict(operation_id=None,goal=gap))
+        if gap=='version_fallback':
+            text+='版本总结未完整生成，当前仅展示已有结果。'
+        elif gap=='version_warning':
+            text+='版本总结仍有证据校验告警。'
     if receipt['final']:
         for message,names in notices.items():
             label='、'.join(names[:3])+(f'等 {len(names)} 项操作' if len(names)>3 else '')
@@ -324,13 +403,13 @@ def review_defaults(receipt, rows, version):
             text+=f'另有 {skipped} 张同类目标帧未单独补查。'
     audit['observation']=text
     audit['open_goals']=pending
+    if receipt['final']:
+        audit['next_steps']=_next_steps(pending,audit,version)
     receipt['completion']='in_progress' if not receipt['final'] else 'open' if pending else 'answered'
     if receipt['completion']=='open':
-        labels=dict(GAPS,frame_followup='帧内主要增量的机制仍需核实',planning='规划未完成',no_operations='无可分析的操作',initial_review='首轮复核未完成',
+        labels=dict(GAPS,**VERSION_GAPS,mechanism_unresolved='主要发现仍停留在耗时或状态定位',frame_followup='帧内主要增量的机制仍需核实',planning='规划未完成',no_operations='无可分析的操作',initial_review='首轮复核未完成',
                     post_review='补查复核未完成',summary='操作小结缺失',summary_warning='操作小结存在证据校验告警',
                     summary_failed='操作小结生成失败',summary_revision_failed='操作小结修订失败',
-                    version_summary='版本总结缺失',version_fallback='版本总结未完整生成',
-                    version_warning='版本证据校验存在告警',version_coverage='部分版本证据未纳入或未完成复核',
                     observed_frames='目标帧量测不足',bottleneck='代表帧瓶颈未核实',system_resources='系统资源证据不足')
         reasons=[c['coverage_reason'] for c in checks if c.get('coverage_reason')]
         goals=dict.fromkeys(g['goal'] for g in pending)
@@ -454,9 +533,23 @@ def assess(overview, focus, rows):
             notices.append(GAPS['revision'])
         elif gaps and question.get('explicit'):
             notices.append(GAPS[gaps[0]])
+    # A known measurement remains answered even if the downstream delivery failed.
+    failed=[]
+    if focus['final']:
+        if version:
+            failed.extend(VERSION_GAPS[g] for g in version_gaps(version))
+        for row in selected.values():
+            revision=(row.get('operation_evidence') or {}).get('operation_summary') or {}
+            if (revision.get('last_attempt') or {}).get('status') in ('failed','unavailable'):
+                failed.append('操作小结最近一次生成或修订失败')
+            if revision.get('validation_warning'):
+                failed.append('操作小结存在证据校验告警')
+        if failed:
+            review['gap_summary']='。'.join(dict.fromkeys(failed))+'。'
+            notices.extend(failed)
     focus['review']=review
     focus['completion']=('in_progress' if not focus['final'] else 'unavailable' if not focus['answers']
-                         else 'open' if review['open_questions'] or review['conflicts'] else 'answered')
+                         else 'open' if review['open_questions'] or review['conflicts'] or failed else 'answered')
     if focus['final']:
         fallback=[e['topic']+' '+e['observation']+'。' for e in review['continuation'] if e.get('observation')]
         note='验证范围受限，'+'、'.join(dict.fromkeys(notices))+'。' if notices else ''

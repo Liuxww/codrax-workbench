@@ -193,12 +193,31 @@ def published_findings(store,job_id,report,query,excerpt_id,base):
     if not artifact:return dict(status='unavailable',job_id=job_id,excerpts=[])
     path,stamp=verified_file(store,artifact)
 
+    supply_base=-3_000_000_000
+    supply=(int(excerpt_id.split(':')[1])<=supply_base if excerpt_id else query.get('section')=='supply')
+    if supply:
+        base=supply_base
     def read():
         reader=ResultReader(path,max_indexed_bytes=MAX_REPORT_BYTES)
+        if supply:
+            from .report_index import query_published
+            indexed=query_published(store,dict(id=job_id,project_id=report['project_id']),report,'',compact='supply')
+            if indexed is None:
+                from ..vnext.supply_breakdown import collect_frame,report_lines
+                groups={}
+                for row in reader.iter_findings(result_fields=(),include_frame_trace=False):
+                    collect_frame(groups,row)
+                lines=list(report_lines(groups))
+            elif indexed.get('status')=='ready':
+                lines=indexed['lines']
+            else:
+                return []
+            return [('supply',0,False,re.sub(r'https?://\S+|[A-Za-z]:[\\/]\S+|(?:/[^\s/]+){2,}','[路径省略]',line)[:1600])
+                    for line in lines]
         return project(reader,read_overview(store,report,reader))
 
     try:
-        records=store.artifact_reads.get(('report-findings',*stamp),read)
+        records=store.artifact_reads.get(('report-supply' if supply else 'report-findings',*stamp),read)
     except ResultReadBudgetExceeded:
         return dict(status='budget_exceeded',job_id=job_id,excerpts=[],message='已发布结果超出读取预算，可离线补建报告查询索引，无需重跑分析。')
     section=query.get('section','overview')

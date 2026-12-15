@@ -13,7 +13,8 @@ from perfsage.vnext.operation_domains import attribution, owner_evidence, source
 
 
 @pytest.mark.parametrize('platform', ['aosp','harmony','guest'])
-def test_single_operation_default_graph_keeps_priority_samples_and_limits(monkeypatch, platform):
+@pytest.mark.parametrize('repair', [False, True])
+def test_single_operation_default_graph_keeps_priority_samples_and_limits(monkeypatch, platform, repair):
     from perfsage.vnext import summary_agent
     from perfsage.vnext.operation_summary import compose_operation_summary
     from perfsage.vnext.single_version_summary import SCHEMA
@@ -67,6 +68,14 @@ def test_single_operation_default_graph_keeps_priority_samples_and_limits(monkey
                     item.update(text='同路径核验的函数负载为 42 ms。',boundary='该帧未独立调查。')
                 answer = dict(overview='主要耗时集中在界面测量。',show_timeline=True,
                               items=[dict(index=1,title='调度等待',text='记录影响 3 ms。'),item])
+                if repair and evidence['phase']=='revised':
+                    answer['overview']='比基线明显改善。'
+                    item['text']='同路径核验的函数负载为 42 ms，可节省 51.5 ms。'
+            elif stage=='操作量值局部修订':
+                assert set(data)=={'overview','items.0.text'}
+                assert data['items.0.text']['keep']==['42 ms']
+                assert set(data['items.0.text']['facts']) == set(refs)
+                answer={'overview':'主要耗时集中在界面测量。','items.0.text':'同路径核验的函数负载为 42 ms。'}
             else:
                 raise AssertionError(stage)
             return SimpleNamespace(content=json.dumps(answer),tool_calls=[])
@@ -94,7 +103,10 @@ def test_single_operation_default_graph_keeps_priority_samples_and_limits(monkey
             assert '同路径核验' in core['comparison_rows'][0][3]
             assert core['text'].endswith(core['boundary']) and '未独立调查' in core['boundary']
             assert set(core['refs'])<=summary['finding_ir']['bindings'].keys()
-    assert stages==['调查与发现','核心瓶颈筛选','正式成文']*2
+    assert stages==['调查与发现','核心瓶颈筛选','正式成文']*2+(['操作量值局部修订'] if repair else [])
+    if repair:
+        assert summary['last_attempt']['copy_repair']['status']=='succeeded'
+        assert '51.5 ms' not in core['text']
     assert 'operation_harness' not in settings
 
 
@@ -216,7 +228,7 @@ def test_load_comparison_controls_for_sample_length_and_has_two_sided_counterexa
         _core_plan([item],{'0':dict(role='core',decision='P1',business='绘制',extra_frames=[1],
                                      reason='累计量增加')},c,facts)
     other,=_core_plan([item],{'0':dict(role='support',decision='P2',reason='局部高负载')},c,facts)
-    assert '累计差不足以说明单次负载增加' in _load_summary(other,facts)
+    assert '帧均差异不能说明单次负载增加' in _load_summary(other,facts)
     assert other['scale_sensitive']==['draw']
 
 
@@ -617,13 +629,14 @@ def test_lock_site_does_not_absorb_another_frames_sleep_dependency():
     assert [(x['category'],x['examples'],x['refs']) for x in plan]==[('锁阻塞',[1],['A']),('Sleep 阻塞',[2],['B'])]
 
 
-def test_series_cumulative_load_is_not_restricted_to_janks():
+def test_series_frame_means_use_each_full_sample_not_janks_or_hit_counts():
     target=dict(scope='observed_frame_series',function='draw',side='target',calls=21,observed='15 帧',
-                load='35 ms',jank_vsyncs=[1,2])
-    facts={'A':target,'B':dict(target,side='baseline',calls=10,observed='9 帧',load='20 ms',jank_vsyncs=[3])}
+                load='35 ms',complete='20 帧',jank_vsyncs=[1,2])
+    facts={'A':target,'B':dict(target,side='baseline',calls=10,observed='9 帧',complete='10 帧',load='20 ms',jank_vsyncs=[3])}
     text=_load_summary(dict(load_deltas={'draw':15},load_refs=list(facts)),facts)
-    assert '目标在 15 帧中调用 21 次，累计负载 35 ms，涉及 2 个丢帧' in text
-    assert '基线在 9 帧中调用 10 次' in text and '目标累计多 15.000 ms' in text
+    assert '目标实测 20 帧，帧均负载 1.750 ms，帧均调用 1.050 次，涉及 2 个丢帧' in text
+    assert '基线实测 10 帧，帧均负载 2.000 ms，帧均调用 1.000 次' in text
+    assert '累计' not in text
 
 
 @pytest.mark.parametrize('platform',['aosp','openharmony','guest'])
@@ -637,7 +650,7 @@ def test_load_copy_and_counts_use_the_samples_that_produced_the_delta(platform):
     assert _apply_review(dict(items=[item]),_coverage_review(facts,{}),facts) is None
     assert _series_scope(item,facts)['baseline_count']==1
     text=_load_summary(item,facts)
-    assert '目标 E5、基线 E3' in text and '53.279 ms' in text and '26.366 ms' in text and 'None' not in text
+    assert '目标 E5、基线 E3' in text and '26.548 ms' in text and '17.760 ms' in text and 'None' not in text
 
 
 @pytest.mark.parametrize('platform',['aosp','openharmony','guest','host'])

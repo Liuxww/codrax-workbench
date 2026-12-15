@@ -417,9 +417,7 @@ def _operation_link(row, index):
     name=row['atom_scene_operation']
     scene=row.get('test_scene_name') or ''
     if scene and name=='未提供操作':
-        name=scene.removesuffix('_DH')
-    elif scene and name.startswith(scene+'—'):
-        name=scene.removesuffix('_DH')+' · '+name[len(scene)+1:]
+        name=scene
     return f'<a href="#" data-version-operation-row="{index}">{escape(name)}</a>'
 
 
@@ -838,6 +836,17 @@ def _large_saved_rollup(context,directory,packet,settings,cancelled):
         generation_mode='bounded_saved_codrax_rollup')
 
 
+def reusable_version(summary, retry_version_input):
+    """A previous warning can be revisited only for the requested, still active revision."""
+    if summary.get('status')!='succeeded' or summary.get('synthesis_status','complete')!='complete':
+        return False
+    editor=(summary.get('editor_receipt') or {}).get('status')
+    if editor=='deterministic_fallback':
+        return False
+    return not (retry_version_input and editor=='published_with_warning'
+                and retry_version_input==(summary.get('finding_ir') or {}).get('input_id'))
+
+
 def reviewed_version(summary,composition):
     """Publish a verified graph decision and the receipts reviewed by the main agent."""
     warning=composition.get('validation_warning')
@@ -960,12 +969,12 @@ def publish_problem_groups(summary, directory, rows, index, *, single=False):
 
 
 def add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None,investigations=None,
-                      allow_trace_supplement=True):
+                      allow_trace_supplement=True,retry_version_input=None):
     """Keep completed operation summaries when version preparation/publication fails."""
     if not _version_scope(context.manifest):return result
     try:
         updated=_add_investigation(context,result,facts,settings,cancelled=cancelled,scans=scans,investigations=investigations,
-                                   allow_trace_supplement=allow_trace_supplement)
+                                   allow_trace_supplement=allow_trace_supplement,retry_version_input=retry_version_input)
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:
         check_cancelled(cancelled)
@@ -979,7 +988,7 @@ def add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sca
 
 
 def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None,investigations=None,
-                       allow_trace_supplement=True):
+                       allow_trace_supplement=True,retry_version_input=None):
     """Synthesize across all saved operations, not only displayed TOP3 issues."""
     from . import summary_agent
     from .summary_investigation_json import rank_investigations, refresh_investigation_html
@@ -1070,7 +1079,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         operations=summaries,overview=global_overview,has_baseline=has_baseline,
         model=model_identity(settings) if settings else None,policy=summary_agent.policy_identity(version=True),
         **(dict(saved_projection=(TWO_STEP_POLICY,summary_editor.POLICY)) if unified else {}),
-        **(dict(operation_summary_policy=operation_summary_policy,version_evidence_validation='paged-finding-review/6',
+        **(dict(operation_summary_policy=operation_summary_policy,version_evidence_validation='paged-finding-review/20',
                 operation_revisions=[stable_id('revision',revision) for revision in revisions])
            if operation_summary_policy else {}),
         **(dict(operation_story_review=1) if any(r.get('operation_story') for r in revisions) else {}),
@@ -1088,8 +1097,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         report=saved.get('report')
         if report and any(digest(report[key+'_path'])!=report[key+'_sha256'] for key in ('html','markdown')):
             raise ValueError('version saved report changed')
-        if (saved['summary'].get('status')=='succeeded' and saved['summary'].get('synthesis_status','complete')=='complete'
-                and (saved['summary'].get('editor_receipt') or {}).get('status')!='deterministic_fallback'):
+        if reusable_version(saved['summary'],retry_version_input):
             return dict(result,overview=dict(overview,agent_version_summary=saved['summary']))
     packet=dict(schema=summary_agent.SCHEMA,analysis_task='version_investigation_summary',run_id=context.manifest['run_id'],
         evidence_path=str(frozen),input_sha256=checksum,input_bytes=frozen.stat().st_size,input_record_count=count,
@@ -1209,6 +1217,13 @@ def _summary_causes(causes):
             scope={key:measured[key] for key in ('source_id','thread_id','thread_role','root_cause_scope',
                 'start_ns','end_ns','state','unknown_ns','measurement_basis') if key in measured}
             if scope:value['measurement_scope']=scope
+        # Older single-thread reports keep the admitted marker only on the hypothesis.
+        # Preserve the saved root identity. Use this name solely to query both exact windows.
+        if (cause.get('root_cause_id')=='function_load' and cause.get('impact_admission')=='admitted'
+                and isinstance(measured,dict) and measured.get('status')=='supported'
+                and measured.get('root_cause_id')=='function_load' and measured.get('function')
+                and measured['function']==(measured.get('function_detail') or {}).get('name')):
+            value['probe_function']=measured['function']
         function=cause.get('function') or cause.get('primary_function') or (cause.get('function_detail') or {}).get('name')
         if function:value['function']=function
         # A single-thread frame may have no joint frame_analysis.candidate_audit.
@@ -1219,6 +1234,22 @@ def _summary_causes(causes):
                 'baseline_equivalent_exclusive_running_ns','baseline_uncovered_exclusive_running_ns',
                 'inclusive_wall_ns','calls','measured_call_path') if key in detail}
             if 'impact_threshold_ns' in cause:value['impact_threshold_ns']=cause['impact_threshold_ns']
+        if owners:=cause.get('lock_owners'):
+            chain={(item['thread_id'],item.get('owner_source')):item['root_cause']
+                   for item in cause.get('blocking_chain',()) if (item.get('root_cause') or {}).get('status')=='supported'}
+            value['lock_peers']=[]
+            for owner in owners:
+                if not owner.get('thread_id'):
+                    continue
+                peer={k:owner[k] for k in ('thread_id','thread_name','owner_source','owner_tid_raw') if k in owner}
+                root=chain.get((owner['thread_id'],owner.get('owner_source')))
+                if root and (title:=(root.get('root_cause_display') or {}).get('title')):
+                    peer['activity']=title
+                    if root.get('mechanism')=='cpu_scheduling_delay':
+                        ready=(root.get('priority_detail') or {}).get('runnable_observations') or {}
+                        if ready.get('measured_runnable_ns'):
+                            peer['runnable_ns']=ready['measured_runnable_ns']
+                value['lock_peers'].append(peer)
         sleep=cause.get('sleep_detail') or {}
         root=sleep.get('root_cause') or {}
         if (cause.get('status')=='supported' and sleep.get('status')=='supported'
@@ -1229,6 +1260,7 @@ def _summary_causes(causes):
                 blocker_name=sleep.get('blocker_thread_name'),segments=sleep.get('sleep_segment_count'),
                 observed_wait_ns=sleep.get('observed_dependency_contribution_ns'),
                 waiting_thread_id=subject.get('thread_id'),source_id=subject.get('source_id'),
+                waiting_site=subject.get('name') or sleep.get('blocked_function'),
                 intervals=[(span['start_ns'],span['end_ns']) for span in subject.get('wait_scope_refs', ())],
                 function=root.get('function'),function_ns=(root.get('function_detail') or {}).get('exclusive_running_ns'),
                 runnable_ns=(local.get('priority_detail') or {}).get('runnable_observations',{}).get('measured_runnable_ns'),

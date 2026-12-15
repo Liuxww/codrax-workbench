@@ -21,6 +21,17 @@ class Review(TypedDict, total=False):
     answer: dict
 
 
+OPERATION_PRIORITY = """版本级先核对同类问题在各操作去重后的双侧涉及帧数。使用 priority_basis，缺失的基线不能按零计算。
+不能因为累计耗时大就把只净增一帧的问题放在净增更多帧的问题前。配对帧数、仅正差样本数不代表净增帧数。
+版本级还要比较操作间的劣化差距。先按相同统计范围比较各操作目标相对自身基线的丢帧净增，
+净增越大的操作越优先查证和输出其中已核实的问题。同一问题在多个操作都有量测时，对比各自的正向增量，
+同口径增时也相同时操作间差距越大越优先。问题内把劣化最大的操作和具体差值放在前面。保留持平、改善的对照。
+同一问题只在同单位、同范围间比大小。独立累计影响、代表帧差、仅累计正差、配对净差分开。范围不同时分别陈述，不能据此比较严重程度。
+锁与依赖优先用 representative_wait 的同锁点或同对端代表帧差，基线未确认不要报增量。仅正差和估算在标题注明。
+common_execution_jank.comparable_delta 仅指共同执行样本的丢帧净差。要核对执行数，单列窗口未验证的边界，不能替代完整行为对账。
+无可比丢帧对账时只比较同口径问题增量，不用操作总时长、原始样本量或跨操作相减替代问题归因。"""
+
+
 PLAN = """你负责版本级性能调查。先看执行对账、全部用例的操作判断和量测索引，形成待核验的问题组。
 按共同工作、阻塞对象、业务阶段和相同口径跨用例归并。不同现象可以同因，同名函数也可能不同因。
 不要逐个操作做摘要。局部优先级不代表版本优先级。找出能改变版本判断的反例、相反方向和缺口。
@@ -50,14 +61,14 @@ PAGE_PLAN = """
 本页操作是局部样本，不能当作版本总量。D 编号只表示操作发现，不可当 F 证据引用。"""
 
 PRIORITY = """
-版本排序按以下顺序逐项比较，前一项无法区分才看下一项。只使用本轮 facts 和可比对账。
-一、已核实由该问题造成的新增丢帧影响优先。用例净增、涉及帧数和相关性都不能当作归因。
-二、没有直接归因时，先看主要净增用例中、净增操作上，基线正常变目标丢帧的直接配对支持。
-同一主要操作内比较这类配对的覆盖范围，多对帧一致变慢比仅有一对局部变化支持更强。不能把配对数当作归因帧数。
-三、这类支持相当时，优先在其他净增用例的净增操作也有同口径同向直接配对的问题。
-按应用和用例去重。持平、改善、双版均丢帧的样本只作对照或反例，不能获得同等权重。
-四、再比较证据完整性、反向样本与可比影响幅度。不同阶段墙钟、CPU 和等待的毫秒数不能直接比大小。
-没有净增或对账缺失时跳过依赖净增的步骤，依据实测差异和覆盖范围判断。仅有分页局部目录时不宣称全局最大。
+正文每项首引用的 topic 必须唯一。同一 topic 在各操作复现时合在一项，列出各自的 refs，优先写正差最大的操作和代表量值。
+不要把同一问题拆成多个操作条目。不同等待对象在同一类下分别说明，不能合算或判为同一原因。
+版本排序使用已读事实和 priority_basis，保留相反方向与缺口。负载和调用次数用 frame_mean，不把累计差写入结论。
+已核实的新增丢帧归因可以支撑判断。操作净增、帧对数、覆盖范围或相关性本身不能当作归因。
+逐个净增操作核对主要问题能否解释增量，不能用一个操作的增长抵扣另一个操作的缺口。多种问题可涉及同一帧，不相加。
+若主要变化已充分说明净增，重复且幅度小的变化可暂缓，仍逐条记录处置。局部补充列 P3，不在总述重复。
+独立的大幅变慢、关键反例和用户指定的问题要保留。最终由工作台按双侧物理帧去重核对覆盖，不能把统计覆盖写成因果证明。
+同口径下核验跨执行与跨用例复现，不同操作、样本量不同的累计值不要直接加总。不得用跨操作覆盖替代实际差值。
 多项竞争时，每项 reason 说明决定先后的证据差异，点明支持场景或缺口，不复述标题或笼统写证据充分。
 总述先写首要变化。排序依据只写本项引用能支持的事实，跨场景判断要引用相应用例。"""
 
@@ -79,13 +90,18 @@ async def investigate(model, prompt, evidence, invoke, check):
     index=context['index']
     catalog=evidence.get('catalog',{})
     single=catalog.get('single_version',False)
-    planning=SINGLE_PLAN if single else PLAN
+    from .attribution_review import COMPARISON_PRIORITY, EDITORIAL
+    planning=SINGLE_PLAN if single else PLAN+'\n'+COMPARISON_PRIORITY+OPERATION_PRIORITY
     if catalog.get('coverage',{}).get('problem_directory_id'):
         planning+=' 操作的 problem_groups 是确定性分组样本。用相同 ID 寻找跨操作复现和反例，关注未归组观察。groups 只提出调查问题，不能重定成员。组可重叠，不能相加、推断共同根因或直接作版本差值。'
         if catalog.get('problem_statistics'):
             planning+=' problem_statistics 按组列报告分区内各侧的逻辑帧、来源、执行和操作数。补充组的 example_operation 是示例操作 ID。P95 仅统计有量测的帧。用覆盖范围查找代表和反例，不能据此计算发生率或配对增量。'
     page_prompt=planning+PAGE_PLAN.format(support='代表量测' if single else '直接配对、主要净增场景')
-    priority=SINGLE_PRIORITY if single else PRIORITY
+    priority=(SINGLE_PRIORITY if single else COMPARISON_PRIORITY+OPERATION_PRIORITY+PRIORITY+'\n'+EDITORIAL)
+    if catalog.get('supply_refs'):
+        priority+=('本轮 facts 中的 supply_breakdown 必须与其他问题一起评定优先级，并在正文引用所有已读供给量测。'
+                   '同应用同机制合并，保留反例。说明选核、限频来源及提频慢，分清目标侧估算与双侧差异。'
+                   '总述只概括正文中的主要问题。复核遗漏时返回完整 revised，按新顺序核对 decisions。')
     decisions_prompt=DECISIONS if not single else """
 checklist 中每条 D 操作发现都要独立处置，只用该条 refs 核对工作、阶段、帧和口径。
 按终稿 items 位置从 1 开始，合并填对应位置，暂缓填 0，理由说明具体证据或缺口。
@@ -149,8 +165,8 @@ decisions 格式为 [["D1",1,"相同工作已核实"],["D2",0,"仅见局部线�
                 selected=selected.copy()))
         # Preserve the requested operations across pages, including gains and flat counts.
         distributions=[r for r,f in facts.items() if f.get('source')=='focus_distribution']
-        if distributions:
-            selected=list(dict.fromkeys([*distributions,*selected]))
+        if distributions or catalog.get('supply_refs'):
+            selected=list(dict.fromkeys([*distributions,*selected,*catalog.get('supply_refs',())]))
         if len(plan_receipts)>1:
             # Subsequent turns see the retained cross-page candidates. All D
             # records are checked independently against the resulting decision.
@@ -261,6 +277,16 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
 按 catalog.operations 的 focus_questions 逐项核对 criterion、预期信号与反例。核查总述有无遗漏用户明确要求的改善、持平和反向操作。
 若与操作同范围量测方向相反、遗漏关键反例或把假设当成收益，在 revised 中直接修订相关总述或发现。只引用本轮已读 facts。
 缺触发、归属或体验证据时，在对应结论中说清缺口。补查相邻操作只作线索，不能计入原操作的净变化。""")
+        if not single and isinstance(draft.get('items'),list):
+            primaries={}
+            for number,item in enumerate(draft['items'],1):
+                if isinstance(item,dict) and isinstance(item.get('refs'),list) and item['refs']:
+                    ref=item['refs'][0]
+                    if isinstance(ref,str) and (topic:=facts.get(ref,{}).get('topic')):
+                        primaries.setdefault(topic,[]).append(number)
+            repeated=[positions for positions in primaries.values() if len(positions)>1]
+            if repeated:
+                instruction+=f'草稿中这些条目首证据 topic 重复（从 1 编号）{repeated}。必须在 revised 中按主题归并，核对操作差距、引用和终稿编号。'
         review=await ask(instruction,**background,draft=draft,checklist=checklist,unavailable_refs=unavailable,
                          facts={r:facts[r] for r in inspected})
         result=review.get('revised') or state['draft']

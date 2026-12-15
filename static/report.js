@@ -424,8 +424,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           const b=peers[0];
           const hits=t.jank_vsyncs_complete&&b.jank_vsyncs_complete?
             ' · 涉及丢帧 '+t.saved_jank_hits+' / '+b.saved_jank_hits:'';
-          comparisons.push([t.function+' · 累计负载',parseFloat(t.load),parseFloat(b.load),
-            '独立样本 · 调用 '+t.calls+' / '+b.calls+' 次'+hits]);
+          const nt=parseInt(t.complete,10),nb=parseInt(b.complete,10);
+          if(nt>0&&nb>0)comparisons.push([t.function+' · 帧均负载',parseFloat(t.load)/nt,parseFloat(b.load)/nb,
+            '独立样本 · 帧均调用 '+(t.calls/nt).toFixed(3)+' / '+(b.calls/nb).toFixed(3)+' 次'+hits]);
         }
         if(!series.length){
           for(const f of facts){
@@ -627,6 +628,77 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       const label=[timeline?'丢帧时序':'',story.views.some(v=>v.kind==='scatter')?'跨帧样本':''].filter(Boolean).join('和');
       return '<details class="op-support"><summary>查看'+label+'</summary>'+cue+plots.join('')+'</details>'+script;
     }
+    function operationNotes(text,title,fact,example){
+      const proof=[];
+      const measurement=fact?.pair_summary;
+      const pair=example?.match(/^目标 (VSync \d+ 对基线 \d+)，/)?.[1];
+      let contrast=example;
+      if(pair&&text.includes(pair+'，')){
+        contrast='';
+        text=text.replace(pair+'，',pair+'（基线未丢帧），');
+      }else if(pair&&text.includes(pair+'（基线未丢帧）')){
+        contrast='';
+      }
+      const lines=[];
+      for(let line of new Set(text.split('\n'))){
+        if(!line.trim()||line.replace(/。$/,'')===title.replace(/。$/,''))continue;
+        if(fact?.category==='function_load'&&measurement){
+          const counts='同类问题目标涉及 '+fact.target?.affected+'，基线涉及 '+fact.baseline?.affected+'。';
+          if(title.includes('目标涉及 '+fact.target?.affected+'、基线 '+fact.baseline?.affected))
+            line=line.replace(counts,'');
+          if(/^实测 \d+ 帧，帧均负载目标/.test(line)){
+            proof.push(line);
+            continue;
+          }
+          if(measurement.pairs===1&&title.includes('帧均负载')){
+            line=line.replace(/（\+([\d.]+) ms）/,(s,n)=>title.includes('增加 '+n+' ms')?'':s)
+              .replace(/，目标调用 (\d+) 次/,(s,n)=>title.includes('帧均调用次数增加 '+n+' 次')?'':s);
+          }
+        }else if(fact?.source==='supply_breakdown'&&measurement){
+          if(line.startsWith('参与线程 CPU 供给损失估算，')||line.startsWith('帧内差异　')){
+            proof.push(line);
+            continue;
+          }
+          line=line.replace(/(\d+) 帧在较低算力核运行时，允许迁入的更高算力核均被占用。/g,
+            (s,n)=>title.includes(n+' 帧高算力核被占用')?'':s)
+            .replace(/(\d+) 帧的参与线程缺少选核原因证据。/g,(s,n)=>title.includes(n+' 帧选核原因未明')?'':s);
+        }else if(fact?.category==='io_blocking'&&measurement){
+          if(/^\d+ 组样本，目标 .*累计差/.test(line)){
+            proof.push(line);
+            continue;
+          }
+          if(title.includes('文件未定位'))
+            line=line.replace(/(?:现仅定位到线程等待，未确认同一文件|报告未保存该等待对应的文件标识，尚不能确认同一文件变慢)。/g,'');
+          const split=line.indexOf('；');
+          const compact=s=>s.replace(/[\s，、。]/g,'');
+          if(split>0){
+            const start=line.slice(0,split).search(/\d+\s*组样本/);
+            if(start>=0&&proof.some(p=>compact(line.slice(start,split))===compact(p))){
+              const prefix=line.slice(0,start).replace(/[，、]$/,'');
+              line=(prefix&&!prefix.endsWith('出现更多I/O等待')?prefix+'。':'')+line.slice(split+1);
+            }
+          }
+        }else if(measurement?.wait_title){
+          if(title.includes('基线未确认同一依赖'))
+            line=line.replace(/，主线程等待 [^，]+ ([\d.]+) ms，基线未确认同一依赖。/,
+              (s,n)=>title.includes('目标等待 '+n+' ms')?'，':s);
+          const lock=line.indexOf('锁等待：');
+          if(lock>0){
+            const raw=line.slice(lock);
+            proof.push(raw);
+            line=line.slice(0,lock);
+            if(raw.includes('唤醒关联不能确认持锁者身份')&&!title.includes('唤醒推断'))line+='唤醒关联不能确认持锁者身份。';
+          }
+          line=line.replace(/，差 \+([\d.]+) ms。/,(s,n)=>title.includes('增加 '+n+' ms')?'。':s);
+        }else if(fact?.source==='native_frame_difference'){
+          line=line.replace(/(\d+\.\d{3})000 ms/g,'$1 ms')
+            .replace(/，增加 ([\d.]+) ms。/,(s,n)=>title.includes('增加 '+n+' ms')?'。':s);
+          if(title.includes('仅计正差'))line=line.replace('仅统计已确认帧对中的正向贡献，不能视作全量净增。','');
+        }
+        if(line)lines.push(line);
+      }
+      return {text:lines.join('\n'),contrast,proof:proof.map(line=>'<p>'+esc(line)+'</p>').join('')};
+    }
     function renderOperationSummary(revision,fallback,totals,background=''){
       const story=revision?.operation_story;
       // A published evidence-only revision can use the same layout, without inventing a core selection.
@@ -647,7 +719,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       const thresholdNotes=revision?.overview?(fallback.match(/<p class="operation-(?:threshold-note|radar-threshold)">[^<]*<\/p>/g)||[]).join(''):'';
       const priorities=['P1','P2','P3'];
       const rank=item=>priorities.includes(item.priority)?priorities.indexOf(item.priority):priorities.length;
-      const secondary=new Set((revision?.operation_story?.support_indices||[]).map(i=>revision.items[i]));
+      const focus=revision?.jank_review;
+      const secondary=new Set((focus?.support_indices||story?.support_indices||[]).map(i=>revision.items[i]));
       const otherIssues=[],observations=[];
       const terms={'RV CreateView':'列表项创建','RV OnBindView':'绑定',measure:'测量',
         layout:'布局',doDecode:'图片解码',initShaderDiskCache:'Shader 缓存处理',
@@ -678,8 +751,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
             /目标 (\d+) 帧、基线 \1 帧(?=[，。]|$)/g,'目标 $1 帧、基线 $1 帧（丢帧数无差异）'):'';
           const text=item.overview_evidence?stageText+(item.stage_timing_note||''):
             (explanation||(item.title?item.text:item.text.slice(headline.length).trim()));
-          const evidence=measures+sample+evidenceTable+detail;
-          const body=(text?text.split('\n').map(line=>'<p>'+esc(line).replace(/^(配对差异|单侧估算)　/,'<strong>$1</strong>　')+'</p>').join(''):'')+(core?'':evidence);
+          const example=focus?.examples?.[revision.items.indexOf(item)];
+          const fact=revision.finding_ir?.bindings?.[item.refs?.[0]]?.fact;
+          const notes=core&&hasBaseline?operationNotes(text,headline,fact,example):{text,contrast:example,proof:''};
+          const evidence=notes.proof+measures+sample+evidenceTable+detail;
+          const body=(notes.text?notes.text.split('\n').map(line=>'<p>'+esc(line).replace(/^(帧内差异|配对差异|单侧估算)　/,'<strong>$1</strong>　')+'</p>').join(''):'')+(core?'':evidence);
           const counts=rows.filter(row=>row[1]).map(row=>row[0]+' '+row[1]).join('、');
           const equalCounts=rows.length===2&&rows[0][1]===rows[1][1]&&/^\d+ 帧$/.test(rows[0][1]);
           const stageTitle=stageText&&stageText.split(/[，。]/).find(part=>part.includes('（目标多 '));
@@ -698,7 +774,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
             (explanation?(item.owner_level==='候选领域'?'（归属未确定）':''):(basis?' · '+esc(basis):''))+
             (item.source_module?'<div>源码入口 · '+esc(item.source_module)+' <small>'+esc(item.owner_source)+'</small></div>':'')+'</div>':'';
           if(core){
-            let contrast='';
+            let contrast=notes.contrast?'<p data-normal-baseline><strong>基线未丢帧</strong>　'+esc(notes.contrast)+'</p>':'';
             if(hasBaseline&&story&&!secondary.has(item)&&rank(item)===firstRank){
               const index=revision.items.indexOf(item);
               const frames=new Map();
@@ -720,7 +796,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
             const parts=annotated.match(/^(.+?)[，,]\s*(涉及.*丢帧.*)$/);
             const split=annotated.match(/^(.+?)(涉及 \d+ 个目标丢帧)，(其中 .+?)(（配对样本中基线 .+）)?$/);
             const scope=split?split[2]+(split[4]||''):parts?.[2]||
-              (counts&&!/(?:涉及|影响)\s*\d+\s*(?:个)?(?:丢)?帧/.test(headline)?(hasBaseline?counts:'涉及 '+rows[0][1]):'');
+              (counts&&!/(?:涉及(?:目标)?|影响)\s*\d+\s*(?:个)?(?:丢)?帧/.test(headline)?(hasBaseline?counts:'涉及 '+rows[0][1]):'');
             const meta=[category,scope].filter(Boolean).join('　·　');
             const heading=split?split[1]+'，'+split[3].replace(/^其中 /,''):parts?.[1]||annotated;
             const proof=(explanation&&item.text!==explanation?'<p>'+esc(item.text)+'</p>':'')+evidence+chart+renderOperationStory(revision,item)+domain;
@@ -754,21 +830,25 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       for(const row of revision?.operation_story?.load_observations||[]){
         const t=row.target,b=row.baseline;
         const frames=parseInt(t.observed,10)-parseInt(b.observed,10);
-        const repeat=t.calls-b.calls-frames;
+        const nt=parseInt(t.selected,10),nb=parseInt(b.selected,10);
+        const load=parseFloat(t.load)/nt-parseFloat(b.load)/nb,calls=t.calls/nt-b.calls/nb;
+        const difference=(n,unit)=>n===0?'持平':(n>0?'增加 ':'减少 ')+Math.abs(n).toFixed(3)+unit;
         const change=n=>n>0?'多 '+n:n<0?'少 '+(-n):'相同';
         const point=terms[row.point]?terms[row.point]+'（'+row.point+'）':row.point;
-        const detail=f=>esc(f.selected)+'中有 '+esc(f.observed)+'执行，调用 '+f.calls+' 次，累计负载 '+esc(f.load);
+        const detail=(f,n)=>esc(f.selected)+'中有 '+esc(f.observed)+'执行，帧均调用 '+(f.calls/n).toFixed(3)+' 次，帧均负载 '+(parseFloat(f.load)/n).toFixed(3)+' ms';
         observations.push('<details data-operation-distribution><summary>跨帧量测 · '+esc(point)+
-          '累计负载多 '+row.delta_ms.toFixed(3)+' ms，涉及目标 '+t.jank_vsyncs.length+' 个丢帧、基线 '+b.jank_vsyncs.length+
+          ' 帧均负载'+difference(load,' ms')+'，帧均调用次数'+difference(calls,' 次')+'，涉及目标 '+t.jank_vsyncs.length+' 个丢帧、基线 '+b.jank_vsyncs.length+
           ' 个丢帧</summary><div class="op-reading"><p>目标执行该点位的帧数'+change(frames)+(frames?' 帧':'')+
-          '，同一帧内首次以外的调用次数'+change(repeat)+(repeat?' 次':'')+'。两侧独立统计，累计差不能说明单次调用变慢。</p>'+
-          '<p>目标 '+detail(t)+'。基线 '+detail(b)+'。</p></div></details>');
+          '。两侧独立统计，帧均差异不能说明单次调用变慢。</p>'+
+          '<p>目标 '+detail(t,nt)+'。基线 '+detail(b,nb)+'。</p></div></details>');
       }
       if(core)return '<section class="op-summary op-core">'+(story?renderOperationStory(revision,null,totals):
         '<div class="op-core-heading"><h2>操作小结</h2>'+totals+'</div>')+
+        (focus?'<p data-jank-review>'+esc(focus.text)+'</p>':'')+
         (revision.application_review_html||'')+(!story&&items.length&&!revision.show_operation_overview?'':overview)+thresholdNotes+
         (items.some(Boolean)?'<ol>'+items.join('')+'</ol>':'')+
-        (otherIssues.length?'<div class="op-secondary"><h3>'+(items.some(Boolean)?'其他问题':'问题明细')+'</h3>'+otherIssues.join('')+'</div>':'')+
+        (focus&&otherIssues.length?'<details class="op-support" data-other-findings><summary>其他发现与量测（'+otherIssues.length+'）</summary>'+otherIssues.join('')+'</details>':
+         otherIssues.length?'<div class="op-secondary"><h3>'+(items.some(Boolean)?'其他问题':'问题明细')+'</h3>'+otherIssues.join('')+'</div>':'')+
         (observations.length?'<div class="op-secondary"><h3>补充量测</h3>'+observations.join('')+'</div>':'')+
         background+(revision.jank_distribution_html||'')+'</section>';
       return (revision?.operation_story?'<section class="op-summary">':'<section>')+'<h2>操作小结</h2>'+totals+(revision?.application_review_html||'')+(hasDetails&&items.length&&!revision.show_operation_overview?'':overview)+
@@ -1040,7 +1120,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   initOperationComparison();
   const frameComparisonIndex=new Map();
   const frameInvestigationIndex=new Map();
-  const frameComparisonKey=(frame,row=frame)=>JSON.stringify([frame.frame_key||frame.observation_id,row.app_name,row.test_scene_name,row.atom_scene_operation]);
+  const frameComparisonKey=(frame,row=frame)=>JSON.stringify([frame.frame_key||frame.observation_id,row.app_name,row.test_scene_name,row.atom_scene_operation||'未提供操作']);
   const frameInvestigationKey=(result,row)=>JSON.stringify([result.investigation_id,row.app_name,row.test_scene_name,row.atom_scene_operation]);
   const isTraceInterval=result=>result.method==='trace_interval_standard_request'||Boolean(result.investigation_id&&result.context_basis)||
     ['trace_difference','single_trace_interval'].includes(result.request_mode);
@@ -1236,6 +1316,18 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
 
   // Frame page
   const frame=(REPORT_DATA.frame||{}),targetItems=frame.items||[];
+  const independentByFrame=new Map();
+  for(const row of ov.operation_comparison?.rows||[]){
+    for(const sample of row.operation_evidence?.independent_comparisons||[]){
+      const key=frameComparisonKey({observation_id:sample.target_frame},row);
+      if(!independentByFrame.has(key))independentByFrame.set(key,[]);
+      independentByFrame.get(key).push(sample);
+    }
+  }
+  if(independentByFrame.size)for(const item of targetItems){
+    const samples=independentByFrame.get(frameComparisonKey(item));
+    if(samples)item.independent_samples=samples;
+  }
   let items=targetItems;
   const frSide=document.getElementById('frViewSide');
   const frMechanism=document.getElementById('frFilterMechanism');
@@ -2077,7 +2169,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         .map(([key,name])=>({name,value:durationRange(groupPanel.scheduler_ranges_ns[key]),unit:' ms'}));
       groupPanel={...groupPanel,scheduler_threads:[{role:'main',available:true,thread_id:groupPanel.scheduler_range_thread_id,metrics}]};
     }
-    const referenceOnly=i.baseline_match?.reference_only||i?.baseline?.correspondence_use==='reference_only';
+    const independent=side==='baseline'?[]:i.independent_samples||[];
+    const referenceOnly=String(i.baseline_match?.reason||'').includes('兜底')||i.baseline_match?.reference_only||i?.baseline?.correspondence_use==='reference_only';
     const badge=singleDataset?"":
       selectedBaseline||referenceOnly?'<span class="status-badge status-unmatched">基线仅供参考</span>':
       verified?.basis==='single_control'?'<span class="status-badge">单样本对照</span>':
@@ -2132,7 +2225,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           : matched&&!candidatePanel
           ? pairedFrameAnalysis(i)+(referenceOnly?'':frameDifferenceAnalysis(i))
           : targetFrameAnalysis(i.target,side==='baseline'?"基线帧根因":i.interval_label?"分析结论":"单帧分析",i.key_evidence)}
-          ${selectedBaseline&&activeBaseline&&(i.difference_investigation?.attribution||i.conclusion_mode==='difference'&&i.difference_results?.length)?
+          ${independent.length?analysisResultList([],independent[0].scope==='operation'?'同操作独立对照（非帧对）':'同执行锚点间独立对照（非帧对）',[],true,
+            independent.map(sample=>'<div class="analysis-result-evidence" data-independent-sample>'+esc(sample.observation||'缺少唯一可核实的双侧执行范围，无法比较。')+'</div>').join('')):''}
+          ${!referenceOnly&&selectedBaseline&&activeBaseline&&(i.difference_investigation?.attribution||i.conclusion_mode==='difference'&&i.difference_results?.length)?
             `<details class="analysis-result-group"><summary>预分析差异${i.baseline?.vsync_id!=null?' · 基线 VSync '+esc(i.baseline.vsync_id):''}</summary>
               ${frameDifferenceAnalysis(i)}</details>`:''}
           ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}

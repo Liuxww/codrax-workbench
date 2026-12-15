@@ -61,7 +61,7 @@ def _render_projected(data,result,transform,scratch_dir=None,gap_collection_stat
             facts[ref]=dict(fact,operation=labels.get(source['operation_id'],fact.get('operation') or row['atom_scene_operation']))
         else:
             body=version_findings_html(ir,rows,facts,summary['version_agent'].get('audit'),
-                                       overview.get('version_problem_groups'))
+                                       overview.get('version_problem_groups'),single=not layout.get('has_baseline'))
             overview['agent_version_summary']=dict(summary,html=_version_result_html(body,
                 overview.get('version_execution_account'),overview.get('version_comparison') or {},rows))
     if (layout.get('has_baseline') and summary.get('generation_mode')=='deterministic_saved_operations'

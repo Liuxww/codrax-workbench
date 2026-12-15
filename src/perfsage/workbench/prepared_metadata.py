@@ -86,7 +86,7 @@ def operation_execution_coverage(sources,scopes):
              str(row.get('test_case_name') or '').strip(),
              str(row.get('test_case_execution_id') or row.get('execution_id') or '').strip())
         catalog.setdefault(key,set()).add(row.get('source_id'))
-    known={};unknown=set()
+    known={};unknown=set();with_files=set()
     for source in sources:
         identity=from_source(source)
         root=directory(source.get('data_directory'))
@@ -96,10 +96,15 @@ def operation_execution_coverage(sources,scopes):
         key=(source.get('selection_id'),source.get('side'),root,
              identity['test_case_name'],identity['test_case_execution_id'])
         known.setdefault(key,set()).add(source.get('source_id'))
-    missing=[];covered=0
+        if source.get('operation_files'):with_files.add(key)
+    missing=[];covered=0;by_side={}
     for (selection,side,root,case,execution),identities in known.items():
+        counts=by_side.setdefault(side,dict(executions=0,with_operation_files=0,with_operation_catalog=0))
+        counts['executions']+=1
+        if (selection,side,root,case,execution) in with_files:counts['with_operation_files']+=1
         records=catalog.get((side,root,case,execution),set())
-        if None in records or records.intersection(identities):covered+=1
+        if None in records or records.intersection(identities):
+            covered+=1;counts['with_operation_catalog']+=1
         else:
             item=dict(side=side,test_case_name=case,test_case_execution_id=execution)
             if selection is not None:item['selection_id']=selection
@@ -108,7 +113,7 @@ def operation_execution_coverage(sources,scopes):
             'partial' if covered else 'unavailable' if known else 'unknown')
     return dict(status=status,known_case_executions=len(known),
                 with_operation_catalog=covered,missing_case_executions=missing,
-                unidentified_sources=len(unknown),frame_alignment='not_checked')
+                unidentified_sources=len(unknown),frame_alignment='not_checked',by_side=by_side)
 
 
 def _annotate_operation_coverage(metadata,sources):
@@ -119,15 +124,31 @@ def _annotate_operation_coverage(metadata,sources):
         formal_version_data=bool(sources) and coverage['unidentified_sources']==0,
         known_case_executions=coverage['known_case_executions'],
         operation_case_executions=coverage['with_operation_catalog'])
-    refreshed={'operation_list_unavailable','operation_execution_coverage_incomplete','case_identity_unavailable'}
+    catalog=(metadata.get('status') or {}).get('scope_catalog',{})
+    refreshed={'operation_list_unavailable','operation_execution_coverage_incomplete','case_identity_unavailable',
+               'operation_declared_stepinfo'}
     warnings=[row for row in metadata.get('warnings',[]) if row.get('code') not in refreshed]
-    if not scopes:warnings.append(dict(code='operation_list_unavailable',message='未获取有效操作列表，不生成操作级对比。'))
+    if not scopes:
+        reasons={'stepinfo_identity_mismatch':'StepInfo 与用例、执行、版本侧或采集文件不匹配。',
+                 'stepinfo_read_failed':'无法读取已登记的 StepInfo，或文件指纹已变化。',
+                 'invalid_stepinfo_record':'StepInfo 时间区间或时钟域无效。',
+                 'external_adapter_required':'未安装 scope_catalog.py，现有文件也不是带明确执行身份和时间域的 JSON 操作序列。'}
+        messages=list(dict.fromkeys(reasons[row['reason']] for row in catalog.get('sources',())
+                                    if row.get('reason') in reasons))
+        if not messages and catalog.get('status')=='failed':messages.append('操作序列解析失败。')
+        if not messages and not catalog.get('operation_files'):messages.append('没有匹配的操作文件。')
+        warnings.append(dict(code='operation_list_unavailable',
+            message=''.join(messages)+'未获取有效操作列表，不生成操作级对比。'))
     elif coverage['missing_case_executions']:
         warnings.append(dict(code='operation_execution_coverage_incomplete',
             message='部分用例执行缺少适用操作列表，相关帧的操作归属无法确认；仍可继续帧级分析。',
             missing_case_executions=coverage['missing_case_executions']))
     if coverage['unidentified_sources']:
         warnings.append(dict(code='case_identity_unavailable',message='部分数据缺少用例_执行id目录身份，仅进行帧级分析，不按正式版本测试数据处理。'))
+    if any(row.get('catalog_origin')=='declared_stepinfo/1' for row in scopes):
+        warnings.append(dict(code='operation_declared_stepinfo',
+            message=f"已从 StepInfo JSON 读取操作声明，目录覆盖 {coverage['with_operation_catalog']}/{coverage['known_case_executions']} 次执行。"
+                    '实际动作和窗口需由 Trace 核实，构造区间不能证明真实业务操作。'))
     metadata['warnings']=warnings
     return metadata
 
@@ -144,6 +165,12 @@ def _annotate_inode_coverage(metadata,sources):
             sources=[dict(side=side,data_directory=directory) for side,directory in missing]))
     metadata['warnings']=warnings
     return metadata
+
+
+def _registered_steps(entries):
+    return {row['path']:row['sha256'] for row in entries
+            if row['kind']=='operations' and row.get('root_id') and row.get('sha256')
+            and row['path'].lower().endswith('_stepinfo.txt')}
 
 
 def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=None):
@@ -199,11 +226,15 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     from ..vnext.importer import digest as file_digest
     tools={name:file_digest(scripts/name) if (scripts/name).is_file() else None
            for name in ('scope_catalog.py',)}
+    # Only registered shared StepInfo assets can opt into the data-only format.
+    # A configured adapter retains precedence, including its explicit errors.
+    stepinfo_digests=_registered_steps(entries) if not tools['scope_catalog.py'] else {}
     identity=request_digest(dict(auxiliary=[(row['asset_id'],row['sha256']) for row in entries
         if row['kind'] in ('operations','io_map')],
         contexts=sorted({(source['side'],source['data_directory'],source.get('test_case_name') or '',
                          source.get('test_case_execution_id') or '') for source in sources}),tools=tools,
-        scope_contract='execution-bound-stepinfo/1',inode_mode='deferred-paths/1'))
+        scope_contract='declared-stepinfo/1' if stepinfo_digests else 'execution-bound-stepinfo/1',
+        inode_mode='deferred-paths/1'))
     old=manifest.get('prepared_metadata')
     if old and old.get('identity')==identity:
         # Validate derived map presence; missing artifacts are regenerated.
@@ -220,7 +251,8 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
         def operation_progress(finished,total):
             diagnostic.update(finished=finished,total=total)
             _check_metadata_cancel(cancelled)
-        local=collect(root,sources,'frame_duration',tool_dir,workers=workers,on_progress=operation_progress)
+        local=collect(root,sources,'frame_duration',tool_dir,workers=workers,on_progress=operation_progress,
+                      stepinfo_digests=stepinfo_digests)
         if cancelled():raise WorkbenchError('cancelled',409)
         diagnostic.update(operations=len(local['scopes']))
     with PreparationStage('scope_catalog',dataset_id=dataset['id'],operations=len(local['scopes'])) as diagnostic:
@@ -284,12 +316,19 @@ def attach(manifest,metadata,grouped,aliases,identities,capture_names=None,selec
 def for_analysis(store,request):
     """Project task-local roles without mutating reusable preparation facts."""
     scopes=[];coverage=[];registered_digests={}
+    missing_catalog_steps={}
     datasets=[]
     with store.db() as db:
         for dataset_id in request['dataset_ids']:
             row=db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset_id,)).fetchone()
             manifest=json.loads(row[0]) if row and row[0] else {}
             metadata=manifest.get('prepared_metadata') or {}
+            catalog=metadata.get('status',{}).get('scope_catalog',{})
+            # Legacy shared datasets may predate declared StepInfo support.
+            # Hand only registered hashes to admission, never rewrite the dataset.
+            if metadata.get('source_kind')=='shared' and (catalog.get('status')=='not_installed'
+                    or any(s['status']=='not_installed' for s in catalog.get('sources',()))):
+                missing_catalog_steps.update(_registered_steps(manifest['entries']))
             for entry in manifest.get('entries',[]):
                 if entry.get('kind') in ('trace','operations','io_map','metrics') and entry.get('sha256'):
                     registered_digests.setdefault(str(Path(entry['path']).absolute()),entry['sha256'])
@@ -316,4 +355,9 @@ def for_analysis(store,request):
             coverage.append(dict(value,side=role or value['side'],status=status))
         LOG.warning('stage=operation_prepared dataset_id=%s scopes=%d coverage=%d catalog_status=%s',
                     dataset_id,len(metadata.get('scopes',[])),len(metadata.get('coverage',[])),catalog.get('status','unavailable'))
-    return dict(scopes=scopes,coverage=coverage,registered_digests=registered_digests) if coverage else None
+    if not coverage:
+        return None
+    prepared=dict(scopes=scopes,coverage=coverage,registered_digests=registered_digests)
+    if missing_catalog_steps:
+        prepared['stepinfo_digests']=missing_catalog_steps
+    return prepared

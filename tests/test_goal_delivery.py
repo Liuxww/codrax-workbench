@@ -33,11 +33,12 @@ def test_priority_is_not_an_issue_quota(monkeypatch,single):
                              dict(decision_key='D2',decision='deferred',issue=0,reason='缺少<线程>')],
                unresolved=['D3'])
     html=operation_summary.version_findings_html(ir,[row],facts,audit)
-    main,more=html.split('<details class="version-more">')
-    assert main.count('class="version-issue"')==3 and more.count('class="version-issue"')==2
-    assert '资源读取' in more and '视图布局' in more and '已纳入' not in html
-    assert '缺少&lt;线程&gt;' in more and '未完成复核' in more
-    assert more.count('data-version-operation-row="0"')>=4
+    main,more=html.split('<details class="version-deferred">')
+    assert 'version-more' not in html and main.count('class="version-issue"')==len(names)
+    assert [main.index(name) for name in names]==sorted(main.index(name) for name in names)
+    assert '已纳入' not in html and '缺少&lt;线程&gt;' in more and '未完成复核' in more
+    assert main.count('data-version-operation-row="0"')==len(names)
+    assert more.count('data-version-operation-row="0"')==2
 
 
 def test_terminal_goals_are_separate_from_engine_success(tmp_path,monkeypatch):

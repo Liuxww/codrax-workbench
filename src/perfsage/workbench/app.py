@@ -1264,7 +1264,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 import asyncio,time,anyio
                 from .agent_limits import TURN_SECONDS
                 turn_deadline=time.monotonic()+TURN_SECONDS
-                async def query_frame_trace(observation_id,reason,view):
+                async def query_frame_trace(observation_id,reason,view,call_name=''):
                     from .agent_limits import MODEL_TIMEOUT_MAX
                     from .frame_trace_queries import query_frame
                     selection=await request_frame_investigation(observation_id,message[:2048],reason,saved=view=='diagnosis')
@@ -1272,7 +1272,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                         return dict(status='frame_selection_incomplete',message='未读取诊断。可直接引用已取得的报告结论。确需诊断时用 read_report 按 observation_id 和 after=-1 查全候选。')
                     _,job=resource(request,'jobs',selected_job,'report.read')
                     return await query_frame(store,authorize,check_session,codrax_dispatch,job,selection,view,
-                                             frame_queries,turn_deadline-2*MODEL_TIMEOUT_MAX)
+                                             frame_queries,turn_deadline-2*MODEL_TIMEOUT_MAX,call_name=call_name)
                 yield dict(type='status',phase='processing',message='正在处理工作台请求…' if workspace_turn else '正在查询已发布报告…' if lightweight else '正在调查…')
                 from .dialogue_disclosure import public_answer
                 if trace_handlers and not public_answer(message,history):
@@ -2023,7 +2023,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             raise WorkbenchError('invalid_analysis_intent',400,'定向分析需要选择测试用例或基线数据。')
         if (not matching and value['kind']=='trace' and value['analysis_intensity']!='low'
                 and (cases or 'baseline' in value.get('dataset_roles',{}).values())):
-            value['workbench_agent_policy']='version-goal/7' if value.get('analysis_intent') else 'version-goal/11'
+            value['workbench_agent_policy']='version-goal/7' if value.get('analysis_intent') else 'version-goal/12'
         if not isinstance(value['profile_id'],str) or not value['profile_id']:raise WorkbenchError('invalid_profile')
         if not isinstance(value.get('history_ids',[]),list) or len(value.get('history_ids',[]))>100:raise WorkbenchError('invalid_history_selection')
         if any(not isinstance(item,str) or not item for item in value.get('history_ids',[])):raise WorkbenchError('invalid_history_selection')

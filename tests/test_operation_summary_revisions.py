@@ -10,6 +10,82 @@ from perfsage.vnext.summary_investigation_json import root_proves_frame_cause
 SETTINGS = dict(endpoints=[dict(id='test', url='https://offline.invalid', model='fixture')])
 
 
+@pytest.mark.parametrize('repair', ['valid', 'drops_amount', 'bad_scope', 'changes_refs', 'timeout'])
+def test_revision_repairs_only_failed_field_against_original_stage(monkeypatch, repair):
+    first = dict(phase='first', input_id='old', overview=dict(text='旧版可读首稿。',refs=['F1']),
+                 items=[], finding_ir=dict(input_id='old', bindings={'F1':{}}))
+    row = dict(operation_evidence=dict(operation_summary=first, summary_html='<p>主线程运行。</p>'))
+    calls, tools = [], []
+
+    async def respond(settings, prompt, evidence, check, **kwargs):
+        calls.append(evidence)
+        tools.append(kwargs.get('evidence_tools'))
+        if len(calls) == 1:
+            evidence['facts']['T7'] = dict(kind='measurement', scope='comparable_stage', stage_index=2,
+                windows=dict(target=[1300000000,1560000000], baseline=[1300000000,1560000000]),
+                metric='running_ns', difference_ns=18000000, difference='18 ms')
+            return dict(overview='主线程运行增加。', overview_refs=['T7'],
+                        outline=dict(angle='主线程状态', lead_ref='T7', lead_scope='comparable_stage'),
+                        items=[dict(title='主线程运行增加', priority='P1', claim='measurement',
+                                    refs=['T7'], scope='comparable_stage',
+                                    text='Trace 1.31 至 1.56 秒的共同阶段。主线程运行（running_ns）增加 18 ms。')])
+        if repair == 'timeout':
+            raise TimeoutError('copy only')
+        text = 'Trace 1.30 至 1.56 秒的共同阶段，主线程运行（running_ns）增加 18 ms。'
+        if repair == 'drops_amount':
+            text = '主线程运行（running_ns）增加。'
+        if repair == 'bad_scope':
+            text = text.replace('1.30', '1.31')
+        if repair == 'changes_refs':
+            return {'items.0.text':text,'items.0.refs':['F1']}
+        return {'items.0.text':text}
+
+    monkeypatch.setattr(summary_agent, 'request_operation_json', respond)
+    updated = compose_operation_summary(row, SETTINGS, lambda:None, has_baseline=True,
+        investigation=dict(status='succeeded', frame_comparisons=[]))
+    revision = updated['operation_evidence']['operation_summary']
+    assert len(calls) == 2 and not tools[1]
+    assert set(calls[1]) == {'items.0.text'}
+    assert set(calls[1]['items.0.text']['facts']) == {'T7'}
+    assert '18 ms' in calls[1]['items.0.text']['keep']
+    attempt = revision['last_attempt']
+    assert attempt['copy_repair']['fields'] == ['items.0.text']
+    if repair=='valid':
+        assert revision['phase']=='revised' and 'validation_warning' not in revision
+        assert revision['items'][0]['refs']==['T7'] and '18 ms' in revision['items'][0]['text']
+        assert attempt['copy_repair']['status']=='succeeded'
+        assert revision['finding_ir']['input_id']==revision['input_id']!='old'
+    else:
+        assert revision==dict(first,last_attempt=attempt)
+        assert attempt['status']=='unavailable' and attempt['copy_repair']['status']=='failed'
+        assert attempt['reason_code']=='summary_copy_repair_failed'
+        if repair=='timeout':
+            assert attempt['error_type']=='TimeoutError'
+        else:
+            assert {'drops_amount':'omitted a verified value','bad_scope':'1.31 秒',
+                    'changes_refs':'changed the requested fields'}[repair] in attempt['reason']
+
+
+def test_repair_uses_approved_frame_balance_and_recorded_stage_only():
+    from perfsage.vnext.operation_summary import OperationCopyRepair, _check_agent_copy
+    facts = dict(F7=dict(kind='measurement', scope='comparable_stage', stage_index=2,
+        windows=dict(target=[1300000000,1560000000], baseline=[1300000000,1560000000]),
+        metric='running_ns', difference_ns=19000000, difference='19 ms'))
+    answer = dict(overview='共同执行丢帧净增 1 帧。', overview_refs=['F7'],
+                  items=[dict(priority='P1', title='主线程运行增加',refs=['F7'],
+                              text='Trace 1.30 至 1.56 秒的共同阶段，主线程运行（running_ns）减少 19 ms。')])
+    attempt, issues = {}, {}
+    balance = dict(delta='1 帧')
+    _check_agent_copy(answer, facts, balance, attempt, copy_issues=issues)
+    repair = OperationCopyRepair(answer, facts, False, attempt['validation_warning'], copy_issues=issues)
+    assert list(repair.fields) == ['items.0.text']
+    assert repair.fields['items.0.text']['unsupported']==[('19','ms')]
+    revised = repair.corrected({'items.0.text':answer['items'][0]['text'].replace('减少','增加')})
+    attempt = {}
+    _check_agent_copy(revised, facts, balance, attempt)
+    assert not attempt and revised['overview']==answer['overview']
+
+
 def test_autonomous_json_repair_keeps_one_session(monkeypatch):
     import asyncio
     from types import SimpleNamespace
@@ -64,7 +140,8 @@ def test_autonomous_copy_keeps_agent_choices(monkeypatch):
     result = compose_operation_summary(row, dict(SETTINGS, operation_harness='deepagents_full'),
                                        lambda: None, has_baseline=False)
     summary = result['operation_evidence']['operation_summary']
-    assert len(calls) == 1 and summary['items'] == items
+    assert len(calls) == 1
+    assert summary['items'] == [dict(items[0], text='未确认逐帧对照增量。'), items[1]]
     assert set(summary['supplemental_evidence']) == {'T1','T2'}
     assert 'validation_warning' not in summary
     with pytest.raises(ValueError, match='invalid evidence refs'):
@@ -218,7 +295,7 @@ def test_langchain_operation_summary_can_fetch_one_work_metric(monkeypatch,tmp_p
             assert result['reference']=='T1' and result['evidence']['difference']=='+4.000 ms'
             assert result['evidence']['scope']=='comparable_stage'
             message={'role':'assistant','content':json.dumps(dict(overview='目标布局更慢。',overview_refs=['T1'],
-                items=[dict(text='layout 阶段目标多 4.000 ms。',claim='measurement',refs=['T1'])]))}
+                items=[dict(text='layout 阶段目标多 4.000 ms。',claim='measurement',refs=['T1'],priority='P1')]))}
             finish='stop'
         return httpx.Response(200,json=dict(id='fixture',object='chat.completion',created=0,
             model='deepseek-fixture',choices=[dict(index=0,finish_reason=finish,message=message)]))
@@ -239,6 +316,7 @@ def test_langchain_operation_summary_can_fetch_one_work_metric(monkeypatch,tmp_p
     updated=compose_operation_summary(row,settings,lambda:None,has_baseline=True,investigation=analysis)
     result=updated['operation_evidence']['operation_summary']
     assert result['last_attempt']['status']=='succeeded' and result['items'][0]['refs']==['T1']
+    assert result['items'][0]['priority']=='P1'
     assert result['supplemental_evidence']['T1']['difference']=='+4.000 ms'
     assert len(calls)==2
 
@@ -349,7 +427,7 @@ def test_revised_summary_merges_single_frame_measurements(evidence_warning, monk
                     target_frame=dict(observation_id=identity), investigation_json=dict(comparisons=comparisons))
 
     async def request(settings, prompt, evidence, check, *, validate, **kwargs):
-        findings = [dict(text=f'{fact["metric"]} 多 6 ms。', claim='measurement', refs=[ref])
+        findings = [dict(text=f'{fact["metric"]} 多 6 ms。', claim='measurement', refs=[ref],priority='P1')
                     for ref, fact in evidence['facts'].items() if fact['kind'] == 'measurement']
         overview = '布局遍历变慢。'
         if evidence_warning:
@@ -411,7 +489,7 @@ def test_operation_summary_revises_saved_facts_after_incomplete_investigation(mo
                 items = [dict(text='布局阶段有负载，调查样本中布局线程出现就绪等待。', claim='mechanism', refs=[layout,*excerpts])]
             if reject_revision:
                 items = [dict(text='耗时 999 ms。', claim='mechanism', refs=refs)]
-        return validate(dict(overview='观察到布局负载。', overview_refs=refs, items=items))
+        return validate(dict(overview='观察到布局负载。', overview_refs=refs, items=[dict(i,priority='P1') for i in items]))
 
     monkeypatch.setattr(summary_agent, 'request_report_json', request)
     first = compose_operation_summary(row, SETTINGS, lambda: None, has_baseline=False)
@@ -466,7 +544,7 @@ def test_operation_summary_publishes_despite_overview_validation(monkeypatch, ov
             fact['kind'] for fact in facts.values()}
         refs = [ref for ref, fact in facts.items() if fact['kind'] in kinds]
         return validate(dict(overview=overview, overview_refs=refs,
-                             items=[dict(text='布局线程有等待。', claim='mechanism', refs=[])]))
+                             items=[dict(text='布局线程有等待。', claim='mechanism', refs=[],priority='P2')]))
 
     monkeypatch.setattr(summary_agent, 'request_report_json', request)
     row = dict(operation_evidence=dict(execution_flow=dict(executions=[dict(execution_id='run')]),
@@ -482,7 +560,7 @@ def test_operation_summary_omits_unconfirmed_sentences_without_promoting_them(mo
     async def request(settings, prompt, evidence, check, *, validate, **kwargs):
         return validate(dict(overview='记录到布局等待。影响待确认。', overview_refs=['F1'], items=[
             dict(text='锁竞争可能是根因。', claim='mechanism', refs=['F1']),
-            dict(text='布局线程出现等待。影响范围待复核。', claim='mechanism', refs=['F1'])]))
+            dict(text='布局线程出现等待。影响范围待复核。', claim='mechanism', refs=['F1'],priority='P1')]))
 
     monkeypatch.setattr(summary_agent, 'request_report_json', request)
     row = dict(target_count=1, operation_evidence=dict(summary_html='<p>记录到布局等待。</p>'))

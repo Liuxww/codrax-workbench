@@ -180,3 +180,22 @@ def test_native_lock_window_keeps_owner_source_and_scheduler_scope(tmp_path,form
         assert edge['peer_scheduler']['running_ns']==8000000
         assert any(p['phase']=='during' and p['source']=='sched_pi_setprio' and p['priority']==110
                    for p in edge['peer_priority_observations'])
+
+
+@pytest.mark.parametrize('format,platform',[('text_ftrace','aosp'),('openharmony_sys','guest')])
+def test_native_lock_probe_unions_only_admitted_waits(tmp_path,format,platform):
+    from test_native_small_lock_wait import wait_trace
+    from test_native_parallel_1_sources_scopes import _config
+    from perfsage.vnext.operation_resources import _measure_windows
+    path=wait_trace(tmp_path,format,8)
+    source=dict(source_id='s',path=str(path),format=format,platform=platform)
+    inputs=SimpleNamespace(configuration=dict(_config(),frame_platform=platform),
+                           borrow=lambda ids,check:nullcontext({'s':source}))
+    start=2_000_000_000 if format=='openharmony_sys' else 1_000_000_000
+    frames=[dict(observation_id=str(n),thread_id=100,start_ns=start,end_ns=start+100_000_000,
+                 scheduler_only=1,lock_scan=1,lock_wait_min_ns=n) for n in (8000000,8000001)]
+    window=dict(id='w',start_ns=start,end_ns=start+100_000_000,evidence_only=1,frames=frames)
+    results,_=_measure_windows(inputs,'com.example.app',{'s':[window]},lambda:None)
+    accepted,filtered=results['s']['w']['frames']
+    assert accepted['lock_wait_groups']==[dict(group=accepted['lock_hits'][0]['group'],wait_ns=8_000_000)]
+    assert not filtered['lock_wait_groups']

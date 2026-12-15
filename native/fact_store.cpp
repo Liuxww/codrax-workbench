@@ -610,7 +610,16 @@ void Builder::event(Event& e){
         record_switch_constraints(e,prev,nxt);
         running_cpu[cpu]=nxt;const int state=flag=="R"||flag=="R+"?2:flag=="S"?3:flag=="D"?4:0;
         if(active.count(prev)&&active[prev].state==1)change(prev,t,state,l);else active[prev]={t,l,-1,state};
-        if(active.count(nxt)&&(active[nxt].state==3||active[nxt].state==4)){issue(l,"missing_wakeup_before_switch_in");active.erase(nxt);}
+        if(auto waiting=active.find(nxt);waiting!=active.end()&&
+           (waiting->second.state==3||waiting->second.state==4)) {
+            // Both switches are observed. The missing wake obscures the split
+            // between waiting and runnable, but this thread did not run.
+            const auto& out=waiting->second;
+            if(out.start<t&&retains(out.start,t))
+                store.timelines["off_cpu_unknown"][nxt].push_back({out.start,t,out.line,l,0});
+            issue(l,"missing_wakeup_before_switch_in");
+            active.erase(waiting);
+        }
         change(nxt,t,1,l,cpu);
     }else if(k=="sched_wakeup"||k=="sched_wakeup_new"||k=="sched_waking"){
         const auto target=number(f,"pid",true).integer();observe(target,t,l,first_observed);const auto success=number(f,"success");
@@ -1261,7 +1270,9 @@ Value Store::project(const std::vector<std::pair<std::int64_t,std::int64_t>>& wi
             item["io_wait_start_ns"]=row.wait_start;item["io_wait_end_ns"]=t;}
         rows.push_back(std::move(item));}
         if(!rows.empty())result["wakes"][std::to_string(thread.first)]=std::move(rows);}
-    for(const auto& family:timelines)for(const auto& thread:family.second){Array rows;
+    for(const auto& family:timelines)for(const auto& thread:family.second){
+        if(family.first=="off_cpu_unknown")continue; // Internal switch bounds, not classified states.
+        Array rows;
         for(const auto& p:thread.second){
             if(family.first=="priorities")rows.emplace_back(Array{p.stamp,p.a,p.line,p.kind==0?"sched_switch":"sched_pi_setprio"});
             else if(family.first=="cpu_frequencies")rows.emplace_back(Array{p.stamp,p.a,p.line});

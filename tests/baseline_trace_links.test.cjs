@@ -87,3 +87,17 @@ const group={...missing,operation_frame_match:{basis:'single_control',candidates
 assert.equal(context.baselineOptions(group,null).length,3);
 assert(context.frameCard(group,0,0).includes('单样本对照'));
 assert.equal(context.baselineOptions(saved,{...clue,vsync_id:82}).length,2);
+
+const fallback={...matched,baseline_match:{matched:true,reason:'最长帧兜底'},
+  independent_samples:[{scope:'anchors',observation:'VSync 2236 墙钟耗时'}]};
+context.analysisResultList=(_,title,_facts,_matched,summary)=>title+summary;
+checkFrame(fallback,null);
+const local=context.frameCard(fallback,0,0);
+assert(local.includes('基线仅供参考')&&local.includes('非帧对')&&local.includes('VSync 2236 墙钟耗时'));
+assert(!local.includes('差异分析'));
+
+vm.runInContext(between('  const frameComparisonKey=', '  const frameInvestigationKey=')+';this.scopeKey=frameComparisonKey;',context);
+const scope={app_name:'app',test_scene_name:'scene',atom_scene_operation:'未提供操作'};
+const observation={observation_id:'saved'};
+assert.equal(context.scopeKey(observation,scope),context.scopeKey({...scope,frame_key:'saved',atom_scene_operation:''}));
+assert.notEqual(context.scopeKey(observation,scope),context.scopeKey({...scope,frame_key:'saved',atom_scene_operation:'other'}));

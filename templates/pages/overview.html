@@ -233,12 +233,26 @@
       .version-result>section:not(.slow-points) li{margin-bottom:10px}
       .version-result ol:has(.version-issue){list-style:none;margin:12px 0 0;padding:0}
       .version-result .version-issue{border-top:1px solid #e2e9f2;padding:16px 0 4px;overflow-wrap:anywhere}
-      .version-issue>div{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:8px}
-      .version-issue>div b{border-radius:5px;padding:2px 8px;background:#edf2fb;color:#315b9b}
-      .version-issue:first-child>div b{color:#934812;background:#fff0dd}
-      .version-issue>div strong{font-size:17px}
-      .version-issue>div span{margin-left:auto;font-size:13px;color:#516786}
-      .version-issue p+p,.version-issue details{font-size:13px;color:#566982;margin-top:7px}
+      .version-operation-list>summary,.version-issue>div{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:8px}
+      .version-issue>div>b,.version-operation-list>summary>b{border-radius:5px;padding:2px 8px;background:#edf2fb;color:#315b9b}
+      .version-issue:first-child :is(div,summary)>b:first-child{color:#934812;background:#fff0dd}
+      .version-issue>div strong,.version-operation-list>summary strong{font-size:17px}
+      .version-issue>div span,.version-operation-list>summary span{margin-left:auto;font-size:13px;color:#516786}
+      .version-issue p+p,.version-issue details:not(.version-operation-list),.version-count-note{font-size:13px;color:#566982;margin-top:7px}
+      .version-operation-list>summary::-webkit-details-marker{display:none}
+      .version-operation-list>summary span{color:#205bc0}
+      .version-operation-list>summary span:after{content:"　展开 ▾"}
+      .version-operation-list[open]>summary span:after{content:"　收起 ▴"}
+      .version-operation-scroll{max-height:24rem;overflow:auto;scroll-padding-top:40px;border:1px solid #dce5f0;border-radius:7px;margin:10px 0}
+      .version-operation-scroll table{width:100%;border-spacing:0;font-size:13px}
+      .version-operation-scroll :is(th,td){padding:7px 12px;text-align:right;white-space:nowrap;border-bottom:1px solid #e8edf4}
+      .version-operation-scroll thead th{position:sticky;top:0;background:#f1f5fb}
+      .version-operation-scroll tr>:is(:first-child,:last-child){text-align:left;white-space:normal;min-width:10em}
+      .version-operation-scroll tbody th{font-weight:400}
+      .version-operation-scroll tbody tr:hover{background:#f6f9fe}
+      .version-operation-links{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(16em,100%),1fr));gap:6px 16px;padding:10px 12px}
+      .wait-threads ul{list-style:none;padding:0;max-height:24rem;overflow:auto;margin:8px 0}
+      .version-result .wait-threads ul li{padding:8px 12px;border-bottom:1px solid #e2e9f2;margin:0}
       .version-issue .issue-limit{color:#855518}
       .version-issue a{line-height:2;overflow-wrap:anywhere}
       .issue-sample{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr);gap:12px;padding:8px 12px;align-items:center;border-bottom:1px solid #e4eaf1;background:#f7f9fc}
@@ -249,6 +263,15 @@
         .slow-points :is(th,td){padding:10px 6px}
       }
       @media(max-width:760px){
+        .version-operation-scroll :is(table,thead,tbody){display:block}
+        .version-operation-scroll thead{position:sticky;top:0;z-index:1}
+        .version-operation-scroll tr{display:grid;grid-template-columns:1fr repeat(3,17%);align-items:center;border-bottom:1px solid #e2e9f2}
+        .version-operation-scroll thead tr{background:#f1f5fb}
+        .version-operation-scroll tr>:is(th,td){padding:6px;min-width:0;border:0;font-size:12px;white-space:normal}
+        .version-operation-scroll tr>:first-child{min-width:0}
+        .version-operation-scroll tr>:first-child:nth-last-child(2){grid-column:1/-1}
+        .version-operation-scroll thead th:last-child{display:none}
+        .version-operation-scroll td:last-child{grid-column:1/-1;padding-top:0;color:#566982}
         .version-lead{font-size:16px}
         .slow-points thead{display:none}
         .slow-points tbody tr{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid #dbe4f1;padding:6px}

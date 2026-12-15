@@ -144,7 +144,7 @@ def test_resume_completes_only_missing_selected_operation_summary(tmp_path,monke
         answer=dict(overview='已定位到布局阶段。',overview_refs=['F1'],items=[])
         with pytest.raises(ValueError,match='target-side contribution'):
             validate(answer)
-        answer['items']=[dict(text='布局负载的目标贡献 30 ms，基线 10 ms，增加 20 ms。',claim='measurement',refs=[ref])]
+        answer['items']=[dict(text='布局负载的目标贡献 30 ms，基线 10 ms，增加 20 ms。',claim='measurement',refs=[ref],priority='P1')]
         return validate(answer)
     monkeypatch.setattr(summary_agent,'request_report_json',reply)
     monkeypatch.setattr(ops,'model_settings',lambda *_:dict(endpoints=[dict(id='test',url='https://offline.invalid',model='test')]))

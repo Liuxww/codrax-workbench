@@ -184,7 +184,7 @@ test('independent distributions are labeled separately without an extra ranked i
  const sample=(n,calls,hits)=>({selected:'20 帧',observed:n+' 帧',calls,jank_vsyncs:hits,load:'5 ms'});
  const track={point:'draw',delta_ms:1,target:sample(8,10,[1,2]),baseline:sample(5,6,[3])};
  const html=issuePreview('负载',{},'',{layout:'core',intent:{},views:[],load_observations:[track]});
- assert.match(html,/跨帧量测 · draw累计负载多 1.000 ms[^]*帧数多 3 帧[^]*调用次数多 1 次/);
+ assert.match(html,/跨帧量测 · draw 帧均负载持平，帧均调用次数增加 0.200 次[^]*帧数多 3 帧/);
  assert.equal(html.match(/<li data-operation-priority=/g).length,1);
 });
 test('a matched I/O window can show zero only with complete coverage',()=>{
@@ -263,7 +263,8 @@ test('the same load measure is charted only with complete coverage on the same p
    const T1={platform,function:'<draw>',side:'target',scope:'observed_frame_series',complete:'4 帧',selected:'4 帧',load:'12 ms',calls:4};
    const T2={...T1,side:'baseline',load:'0 ms',calls:0};
    const html=issuePreview('负载',{T1,T2});
-   assert.match(html,/issue-chart[^]*&lt;draw&gt;[^]*\+12\.000 ms[^]*width:0%/);
+   assert.match(html,/issue-chart[^]*&lt;draw&gt; · 帧均负载[^]*\+3\.000 ms[^]*width:0%/);
+   assert.match(html,/帧均调用 1.000 \/ 0.000 次/);
    assert.doesNotMatch(issuePreview('负载',{T1,T2:{...T2,complete:'2 帧'}}),/issue-chart/);
    assert.doesNotMatch(issuePreview('负载',{T1,T2:{...T2,platform:platform==='guest'?'host':'guest'}}),/issue-chart/);
  }
@@ -919,3 +920,36 @@ if(process.argv.includes('--chrome')){
     }finally{await browser.close();}
   })().catch(error=>{console.error(error);process.exitCode=1;});
 }
+
+test('operation notes keep distinct examples and avoid repeating the headline',()=>{
+ const operation_summary={presentation:'evidence_details',overview:{text:'锁等待增多。'},
+   finding_ir:{bindings:{J:{fact:{source:'native_frame_difference'}},L:{fact:{category:'function_load',
+     target:{affected:'2 帧'},baseline:{affected:'1 帧'},pair_summary:{pairs:2}}}}},
+   jank_review:{text:'净增 1 帧。',support_indices:[],examples:{0:'目标 VSync 11 对基线 12，该项增加 3.000 ms。',
+     1:'目标 VSync 11 对基线 12，该项增加 4.000 ms。'}},
+   items:[{priority:'P1',refs:['J'],title:'Java 锁竞争，目标 1 帧等待贡献较基线增加 3.000 ms',
+      text:'代表帧 VSync 11 对基线 12，等待贡献为 4.000000 ms 对 1.000000 ms，增加 3.000 ms。无法确认持锁线程。'},
+     {priority:'P2',refs:['L'],title:'绘制帧均负载增加 2.000 ms，目标涉及 2 帧、基线 1 帧',
+      text:'目标 VSync 11 对基线 123，负载增加。同类问题目标涉及 2 帧，基线涉及 1 帧。\n实测 2 帧，帧均负载目标 8.000 ms，基线 6.000 ms。'}]};
+ const report=fixture([{...rows[0],operation_statistics:{html:'<body></body>'},
+   operation_evidence:{summary_html:summaryList,operation_summary}}],true,true,[],[],[],[1,2,6]);
+ report.open(0);
+ const html=report.answer.srcdoc;
+ assert.equal(html.match(/3\.000 ms/g).length,1);
+ assert.match(html,/代表帧 VSync 11 对基线 12（基线未丢帧）[^]*无法确认持锁线程/);
+ assert.match(html,/该项增加 4\.000 ms。[^]*对基线 123，[^]*查看量测依据[^]*实测 2 帧/);
+ assert.doesNotMatch(html,/同类问题目标涉及/);
+});
+
+test('net jank keeps primary comparisons visible and folds minor findings together',()=>{
+ const operation_summary={presentation:'evidence_details',finding_ir:{},overview:{text:'绘制变慢。'},
+   jank_review:{text:'净增 2 帧。',support_indices:[0],examples:{1:'目标 VSync 123 对基线 456，该项增加 8 ms。'}},
+   items:[{priority:'P3',title:'次要等待',text:'短时等待。',refs:[]},
+          {priority:'P1',title:'绘制负载增加',text:'主线程变慢。',refs:[]}]};
+ const report=fixture([{...rows[0],operation_statistics:{html:'<body></body>'},
+   operation_evidence:{summary_html:summaryList,operation_summary}}],true,true,[],[],[],[1,2,6]);
+ report.open(0);
+ const html=report.answer.srcdoc;
+ assert.equal(html.match(/<li data-operation-priority=/g).length,1);
+ assert.match(html,/data-jank-review>净增 2 帧。[^]*绘制负载增加[^]*基线未丢帧[^]*123 对基线 456[^]*<details class="op-support" data-other-findings>[^]*次要等待/);
+});

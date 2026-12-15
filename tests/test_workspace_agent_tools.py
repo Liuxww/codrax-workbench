@@ -243,6 +243,55 @@ def test_frame_views_reuse_one_scan_without_cli(client,investigation,fake_model,
     assert len(scans)==1 and not scans[0].exists() and not case['record'].exists()
 
 
+def test_report_gap_uses_one_native_window_for_multiple_questions(client,request,fake_model,monkeypatch):
+    import test_codrax_inquiry
+    from perfsage.workbench import frame_trace_queries
+    original=test_codrax_inquiry.admitted_trace
+    def with_events(service,content):
+        content=('# tracer: nop\n'
+            'demo-123 (123) [000] .... 0.990000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=demo next_pid=123 next_prio=120\n'
+            'demo-123 (123) [000] .... 1.000000: tracing_mark_write: B|123|Choreographer#doFrame 500\n'
+            'demo-123 (123) [000] .... 1.002000: sched_switch: prev_comm=demo prev_pid=123 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n'
+            'timer-44 (44) [000] .... 1.030000: sched_wakeup: comm=demo pid=123 prio=120 target_cpu=000\n'
+            'idle-0 (0) [000] .... 1.035000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=demo next_pid=123 next_prio=120\n'
+            'demo-123 (123) [000] .... 1.040000: tracing_mark_write: E\n'
+            'demo-123 (123) [000] .... 1.050000: sched_switch: prev_comm=demo prev_pid=123 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n')
+        return original(service,content.encode())
+    monkeypatch.setattr(test_codrax_inquiry,'admitted_trace',with_events)
+    case=request.getfixturevalue('investigation')
+    with case['store'].db(write=True) as db:
+        db.execute("UPDATE jobs SET status='running' WHERE id=?",(case['job'],))
+    exports=[]
+    results=[]
+    export=frame_trace_queries._export_trace
+    query=frame_trace_queries.query_frame
+    async def capture_export(prepared,target,*args,**kwargs):
+        exports.append(target)
+        return await export(prepared,target,*args,**kwargs)
+    async def capture_query(*args,**kwargs):
+        result=await query(*args,**kwargs)
+        results.append(result)
+        return result
+    monkeypatch.setattr(frame_trace_queries,'_export_trace',capture_export)
+    monkeypatch.setattr(frame_trace_queries,'query_frame',capture_query)
+    install,AI=fake_model
+    selection=dict(observation_id='observation-500',reason='报告未给出唤醒者和调用耗时')
+    install([AI(content='',tool_calls=[dict(id='frame',name='read_report',
+                args=dict(job_id=case['job'],question='帧号 500',filters={'vsync_id':500,'after':-1}))]),
+             AI(content='',tool_calls=[dict(id='window',name='trace_frame_context',args=dict(selection,call_name='doFrame'))]),
+             AI(content='',tool_calls=[dict(id='other',name='trace_frame_context',args=dict(selection,call_name='not-in-clip'))]),
+             AI(content='报告帧 500[1]。Trace 补查发现直接唤醒线程为 timer（TID 44）。')])
+    response=client.post(API+'/chat?stream=false',json=dict(message='帧 500 等谁唤醒，doFrame 执行多久？',selected_job_id=case['job']))
+    assert response.status_code==200,response.text
+    assert len(exports)==1 and not exports[0].exists() and not case['record'].exists()
+    result,missing=results
+    assert result['window']==dict(side='target',platform='aosp',vsync_id=500,thread_id=123,start_ns=1000000000,end_ns=1040000000)
+    assert '44' in result['detail']['waiting'] and result['matched_names']==1
+    assert result['calls'][0]['running_ns']==7000000 and result['calls'][0]['sleep_ns']==28000000
+    assert missing['matched_names']==0 and not missing['calls']
+    assert str(case['trace']) not in str(results)
+
+
 def test_saved_diagnosis_tool_never_opens_trace(client,investigation,fake_model,monkeypatch):
     case=investigation
     install,AI=fake_model

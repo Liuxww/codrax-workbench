@@ -64,6 +64,31 @@ def _source(tmp_path):
     return dict(source_id='source-1', side='target', path=str(tmp_path / 'a.ftrace'), sha256='abc')
 
 
+def test_registered_stepinfo_rejects_cross_execution_and_changed_inputs(tmp_path):
+    import hashlib
+    path=tmp_path/'case_stepinfo.txt'
+    sources=[dict(source_id=key,side='target',path=str(tmp_path/('case_'+key)/'hitrace'/'a.sys'),
+                  data_directory=str(tmp_path/('case_'+key)),business_identity_required=True,
+                  operation_files=[str(path)]) for key in ('01','02','03','04','05')]
+    row=dict(test_case_name='case',execution_id='01',operation_name='swipe',name='a.sys',
+             time_domain='trace',start_us=10,end_us=20)
+    path.write_text(json.dumps([row,dict(row,execution_id='02',name='b.sys'),
+        dict(row,execution_id='03',side='baseline'),dict(row,execution_id='04',end_us=10),
+        dict(row,execution_id='5')]))
+    digests={str(path):hashlib.sha256(path.read_bytes()).hexdigest()}
+    def run():
+        return collect(tmp_path/'run',sources,'frame_duration',tmp_path/'missing',stepinfo_digests=digests)
+    facts=run()
+    assert [(s['test_case_execution_id'],s['source_id']) for s in facts['scopes']]==[('01','01')]
+    assert [r.get('reason') for r in facts['status']['scope_catalog']['sources']]==[
+        None,'stepinfo_identity_mismatch','stepinfo_identity_mismatch','invalid_stepinfo_record',
+        'stepinfo_identity_mismatch']
+    path.write_text(json.dumps(dict(row,start_us=11)))
+    invalid=run()
+    assert not invalid['scopes']
+    assert {item['reason'] for item in invalid['status']['scope_catalog']['sources']}=={'stepinfo_read_failed'}
+
+
 def test_prepared_empty_operations_skip_directory_tool(tmp_path,monkeypatch):
     from perfsage.vnext import local_tools
     monkeypatch.setattr(local_tools,'_run_one',lambda *a,**k:(_ for _ in ()).throw(AssertionError('directory rescanned')))
@@ -140,7 +165,8 @@ def test_external_jank_and_scope_tools_enter_run_without_provider(tmp_path,caplo
     result = analyze_run(run, workers=1)
     logs=[r.getMessage() for r in caplog.records]
     completed=next(i for i,line in enumerate(logs) if 'stage=operation_sequence' in line and 'status=succeeded' in line)
-    parse=next(i for i,line in enumerate(logs) if 'stage=parse ' in line)
+    parse=next(i for i,line in enumerate(logs) if 'stage=analysis_progress status=started ' in line
+               and 'execution_pass=fragment_inventory ' in line)
     assert completed<parse
     assert 'operations=1' in logs[completed]
     assert result['findings']

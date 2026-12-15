@@ -93,3 +93,48 @@ def test_native_scan(tmp_path):
     assert row['point']=='Table lock' and row['verdict']=='new' and row['baseline_complete']
     assert row['examples'][0]['duration']=='8.000 ms'
     assert any(f['metric']=='sleep_ns' and f['verdict']=='new' for f in rows)
+
+
+@pytest.mark.parametrize('platform,format',[('aosp','text_ftrace'),('guest','openharmony_sys'),
+                                             ('harmony','openharmony_sys')])
+def test_native_paired_group_scan_preserves_exact_marker_mode(tmp_path,platform,format):
+    from test_native_small_lock_wait import wait_trace
+    from test_native_parallel_1_sources_scopes import _config
+    path=wait_trace(tmp_path,format,8)
+    sources=dict(t=dict(source_id='t',path=str(path),platform=platform,format=format))
+    inputs=SimpleNamespace(configuration=dict(_config(),frame_platform=platform),borrow=lambda ids,check:nullcontext(sources))
+    # capture() encodes the event stamps relative to a 1 s SYS page base.
+    start=1_000_000_000 if format=='text_ftrace' else 2_000_000_000
+    span=dict(start_ns=start,end_ns=start+100_000_000)
+    queries=[dict(span,thread_id=101,observation_id=str(i),scan_functions=['DrawFrames 73'],issue_scan=1,
+                  function_load_groups=i) for i in (0,1)]
+    windows=dict(t=[dict(span,id='w',evidence_only=1,frames=queries)])
+    measured,_=scan._measure_windows(inputs,'com.example.app',windows,lambda:None)
+    exact,grouped=[r['points']['DrawFrames 73'] for r in measured['t']['w']['frames']]
+    assert exact['observed_calls']==0
+    assert grouped['observed_calls']==1 and grouped['exclusive_running_ns']==3_000_000
+
+
+@pytest.mark.parametrize('platform', ['aosp','guest','harmony'])
+@pytest.mark.parametrize('incomplete_switch', [False, True])
+def test_load_only_recovers_between_known_switches(tmp_path, platform, incomplete_switch):
+    from test_native_small_lock_wait import wait_trace
+    from test_native_parallel_1_sources_scopes import _config
+    path = wait_trace(tmp_path, 'text_ftrace', 8)
+    lines = path.read_text(encoding='utf8').splitlines(keepends=True)
+    path.write_text(''.join(line for line in lines if 'sched_wakeup:' not in line
+                            and not (incomplete_switch and '1.016000000: sched_switch:' in line)), encoding='utf8')
+    source = dict(source_id='s', path=str(path), platform=platform, format='text_ftrace')
+    inputs = SimpleNamespace(configuration=dict(_config(),frame_platform=platform),
+                             borrow=lambda ids,check:nullcontext({'s':source}))
+    span = dict(start_ns=1_000_000_000, end_ns=1_100_000_000)
+    frame = dict(span, thread_id=100, observation_id='o', scan_functions=['postAndWait'], issue_scan=1)
+    windows = dict(s=[dict(span, id='w', evidence_only=1, frames=[frame])])
+    measured, _ = scan._measure_windows(inputs, 'com.example.app', windows, lambda:None)
+    point = measured['s']['w']['frames'][0]['points']['postAndWait']
+    assert point['summed_wall_ns'] == 6_500_000
+    if incomplete_switch:
+        assert 'exclusive_running_ns' not in point
+    else:
+        assert point['exclusive_running_ns'] == 1_500_000
+    assert not {'runnable_ns','sleep_ns','io_wait_ns'}.intersection(point)

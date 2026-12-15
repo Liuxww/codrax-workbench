@@ -78,18 +78,27 @@ def get_trace_source(store, authorize, asset_id, cancelled=lambda: False,*,grant
     # Same authorization, path containment, identity and digest gate as raw download.
     from .agent_filesystem import deny_source_path
     deny_source_path(entry['path'])
-    from .inputs import validate_manifest_entry, _fingerprint
-    # The existing content-hash validator can accept an old 32-bit Windows
-    # volume serial represented as 64 bits by the current Python runtime.
-    # Grant the fingerprint observed around that validation, not the stale
-    # persisted representation, and reject concurrent changes.
+    from .inputs import validate_manifest_entry, _fingerprint, _entry_identity
+    # Task admission reuses the registration. A report follow-up must reopen the
+    # observation's source, including when a file was replaced after admission.
     try:
-        granted_fingerprint = _fingerprint(Path(entry['path']).stat()) if grant else None
+        granted_fingerprint = _fingerprint(Path(entry['path']).stat())
     except OSError as error:
         raise WorkbenchError('source_unavailable', 409, message='Trace 源文件已不可用；没有启动调查。') from error
     path = validate_manifest_entry(store, row['project_id'], entry, cancelled)
-    if grant and _fingerprint(path.stat()) != granted_fingerprint:
+    if _fingerprint(path.stat()) != granted_fingerprint:
         raise WorkbenchError('source_changed', 409, message='Trace 在授权校验期间发生变化，调查已停止。')
+    expected = entry.get('fingerprint')
+    if expected and expected != granted_fingerprint:
+        import os
+        # Only an old Windows volume serial may differ, and only with matching bytes.
+        if os.name!='nt' or expected != [granted_fingerprint[0] & 0xffffffff, *granted_fingerprint[1:]]:
+            raise WorkbenchError('input_changed', 409)
+    if entry.get('file_identity') or expected != granted_fingerprint:
+        if _entry_identity(path, entry, cancelled) != entry['sha256']:
+            raise WorkbenchError('input_changed', 409)
+        if _fingerprint(path.stat()) != granted_fingerprint:
+            raise WorkbenchError('source_changed', 409)
     authorize(row['project_id'], 'raw_trace.read')
     immutable=entry.get('file_identity')
     identity=dict(kind=immutable['kind'] if immutable else 'content_sha256',key=entry['sha256'])

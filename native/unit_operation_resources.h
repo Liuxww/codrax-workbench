@@ -4,6 +4,7 @@
 #include "analysis_evidence.h"
 #include "cpu_frequency_tracepoints.h"
 #include "interval_sets.h"
+#include "function_load_identity.h"
 #include "resource_measurement_index.h"
 #include "unit_content_paths.h"
 #include "unit_operation_file_io.h"
@@ -219,21 +220,29 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
     const bool scheduler_only=frame.at("scheduler_only").integer()==1;
     if(const auto* points=std::get_if<Array>(&frame.at("scan_functions").data)) {
         if(points->empty()||points->size()>8)throw std::invalid_argument("scan one to eight named markers");
+        // Paired root follow-up requests the same statistical identity as preanalysis.
+        // Ordinary marker scans retain exact names, including numeric variants.
+        const bool grouped=frame.at("function_load_groups").integer()==1;
         std::map<std::string,std::pair<I,I>> totals;
         for(const auto& point:*points) {
             if(point.text().empty())throw std::invalid_argument("scan marker name is empty");
-            totals.emplace(point.text(),std::pair<I,I>{});
+            totals.emplace(grouped?analysis::function_load_key(point.text()):point.text(),std::pair<I,I>{});
         }
         const auto& calls=store.function_rows(tid);
         struct Edge { I time; std::size_t pos; bool begin; };
         std::vector<Edge> edges;
+        std::map<std::size_t,std::string> keys;
+        auto identity=[&](std::size_t pos)->const std::string& {
+            return grouped?keys.at(pos):calls[pos].name;
+        };
         bool thread_seen=false;
         for(const auto position:index.select_functions(tid,start,end,control.cancelled)) {
             const auto& call=calls[position];
             thread_seen=true;
             edges.push_back({std::max(start,call.start),position,true});
             edges.push_back({std::min(end,call.end),position,false});
-            if(auto hit=totals.find(call.name);hit!=totals.end()) {
+            if(grouped)keys.emplace(position,analysis::function_load_key(call.name));
+            if(auto hit=totals.find(identity(position));hit!=totals.end()) {
                 ++hit->second.first;
                 hit->second.second+=std::min(end,call.end)-std::max(start,call.start);
             }
@@ -247,7 +256,10 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
             auto it=std::lower_bound(calls.begin(),calls.end(),start,
                 [](const auto& call,I time){return call.start<time;});
             for(;it!=calls.end()&&it->start<end;++it)
-                if(!it->closed&&!it->asynchronous&&totals.count(it->name))incomplete.insert(it->name);
+                if(!it->closed&&!it->asynchronous) {
+                    const auto& name=grouped?analysis::function_load_key(it->name):it->name;
+                    if(totals.count(name))incomplete.insert(name);
+                }
         }
         Object measured;
         std::sort(edges.begin(),edges.end(),[](const Edge& a,const Edge& b){
@@ -262,7 +274,8 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
         std::map<std::string,std::array<I,6>> point_states;
         std::map<std::string,std::map<std::string,std::pair<I,I>>> children;
         std::map<std::string,int> roots;
-        std::set<std::string> gaps;
+        std::set<std::string> gaps,load_gaps;
+        const auto& off_cpu=store.point_rows("off_cpu_unknown",tid);
         I previous=start;
         for(const auto& edge:edges) {
             if(previous<edge.time&&!roots.empty()) {
@@ -275,14 +288,23 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
                     if(issue_scan&&s->kind>0&&s->kind<=5)
                         for(const auto& root:roots)point_states[root.first][s->kind]+=duration;
                 }
-                const auto& leaf=calls[*stack.rbegin()].name;
+                I accounted=known;
+                if(known!=edge.time-previous) {
+                    auto it=std::lower_bound(off_cpu.begin(),off_cpu.end(),previous,
+                        [](const auto& span,I time){return span.stamp<time;});
+                    if(it!=off_cpu.begin())--it;
+                    for(;it!=off_cpu.end()&&it->stamp<edge.time;++it)
+                        if(it->a>previous)accounted+=std::min(it->a,edge.time)-std::max(it->stamp,previous);
+                }
+                const auto& leaf=identity(*stack.rbegin());
                 running[leaf]+=cpu;
                 for(const auto& root:roots) {
                     if(known!=edge.time-previous)gaps.insert(root.first);
+                    if(accounted!=edge.time-previous)load_gaps.insert(root.first);
                     if(root.first!=leaf)children[root.first][leaf].second+=cpu;
                 }
             }
-            const auto& name=calls[edge.pos].name;
+            const auto& name=identity(edge.pos);
             if(edge.begin) {
                 for(const auto& root:roots)if(root.first!=name)++children[root.first][name].first;
                 stack.insert(edge.pos);
@@ -297,9 +319,9 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
         {
             Object point{{"observed_calls",total.first},{"summed_wall_ns",total.second},
                 {"scan_complete",covered&&!incomplete.count(name)}};
-            if(covered&&!incomplete.count(name)&&!gaps.count(name)) {
+            if(covered&&!incomplete.count(name)&&!load_gaps.count(name)) {
                 point.emplace("exclusive_running_ns",running[name]);
-                if(issue_scan) {
+                if(issue_scan&&!gaps.count(name)) {
                     const auto& times=point_states[name];
                     point.emplace("runnable_ns",times[2]);
                     point.emplace("sleep_ns",times[3]);
@@ -311,6 +333,12 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
                 if(!issue_scan)point.emplace("nested_load",std::move(nested));
             }
             measured.emplace(name,std::move(point));
+        }
+        if(grouped) {
+            Object requested;
+            for(const auto& point:*points)
+                requested.emplace(point.text(),measured.at(analysis::function_load_key(point.text())));
+            measured=std::move(requested);
         }
         return Object{{"observation_id",frame.at("observation_id")},{"points",std::move(measured)}};
     }
@@ -548,14 +576,45 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
                     result["lock_scan_complete"]=observed&&!incomplete&&start>=store.first&&end<=store.last&&
                         integrity.at("status").text()!="loss_observed"&&
                         result.at("scheduler").at("covered_ns").integer()==end-start;
+                    // A short baseline wait may not have qualified as a frame root.
+                    // Apply the frame policy per marker, then union its blocking intervals by lock.
+                    const auto& threshold=frame.at("lock_wait_min_ns");
+                    using Lock=std::pair<std::string,std::string>;
+                    std::map<std::tuple<Lock,I,I>,std::vector<Span>> markers;
                     Array hits;
                     for(const auto& edge:lifecycle.at("lock_owner_observations").items()) {
                         const auto& interval=edge.at("intervals").items().front();
+                        if(!threshold.null()) {
+                            const auto& group=edge.at("lock_group").items();
+                            markers[{Lock{group[0].text(),group[1].text()},edge.at("start_ns").integer(),
+                                     edge.at("end_ns").integer()}].emplace_back(
+                                interval.at("start_ns").integer(),interval.at("end_ns").integer());
+                        }
                         hits.emplace_back(Object{{"group",edge.at("lock_group")},{"start_ns",interval.at("start_ns")},
                             {"end_ns",interval.at("end_ns")},{"thread_id",edge.at("thread_id")},
                             {"owner_source",edge.at("owner_source")},{"thread_name",edge.at("thread_name")}});
                     }
                     result["lock_hits"]=std::move(hits);
+                    if(!threshold.null()) {
+                        const auto minimum=threshold.integer();
+                        if(minimum<0)throw std::invalid_argument("negative minimum lock wait");
+                        std::map<Lock,std::vector<Span>> groups;
+                        for(auto& [key,spans]:markers) {
+                            auto merged=interval_union(std::move(spans));
+                            I duration=0;
+                            for(const auto& [a,b]:merged)duration+=b-a;
+                            if(duration<minimum)continue;
+                            auto& waits=groups[std::get<0>(key)];
+                            waits.insert(waits.end(),merged.begin(),merged.end());
+                        }
+                        Array totals;
+                        for(auto& [lock,spans]:groups) {
+                            I duration=0;
+                            for(const auto& [a,b]:interval_union(std::move(spans)))duration+=b-a;
+                            totals.emplace_back(Object{{"group",Array{lock.first,lock.second}},{"wait_ns",duration}});
+                        }
+                        result["lock_wait_groups"]=std::move(totals);
+                    }
                     result["scheduler"]["intervals"]=Array{};
                     continue;
                 }
@@ -619,7 +678,7 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
         std::map<I,I> cpu_line;
         // Store contains only known scheduler intervals. A missing state is
         // measurable as zero only when the whole main-thread window is covered.
-        I main_until=lo,first_line=-1,last_line=-1;
+        I main_until=lo,first_line=-1,last_line=-1,classified=0;
         bool continuous=true;
         for(const auto& [tid,rows]:store.state_threads()) {
             check();
@@ -639,6 +698,7 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
                 }
                 if(!app)continue;
                 if(tid==app_pid) {
+                    classified+=n;
                     continuous&=std::max(lo,state.start)==main_until;
                     if(main_until==lo)first_line=state.line;
                     main_until=std::min(hi,state.end);
@@ -651,6 +711,18 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
             }
         }
         const bool main_complete=continuous&&main_until==hi&&integrity.at("status").text()!="loss_observed";
+        // A switch-bounded gap is off CPU but it cannot classify Runnable.
+        I off_cpu=0;
+        if(!main_complete&&app_pid>0&&integrity.at("status").text()!="loss_observed") {
+            const auto& gaps=store.point_rows("off_cpu_unknown",app_pid);
+            auto gap=std::lower_bound(gaps.begin(),gaps.end(),lo,
+                [](const auto& span,I time){return span.stamp<time;});
+            if(gap!=gaps.begin())--gap;
+            for(;gap!=gaps.end()&&gap->stamp<hi;++gap)off_cpu+=overlap(gap->stamp,gap->a);
+        }
+        const bool running_only=off_cpu>0&&classified==duration-off_cpu&&classified>0;
+        if(running_only)
+            totals.try_emplace(Key{"application_cpu","running_ns","main","ns"},Total{0,first_line,last_line});
         if(main_complete) {
             for(const auto metric:{"running_ns","runnable_ns"})
                 totals.try_emplace(Key{"application_cpu",metric,"main","ns"},Total{0,first_line,last_line});
@@ -762,6 +834,7 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
         for(const auto name:dimensions)
             families.emplace(name,Object{{"status","unavailable"},{"metrics",Array{}}});
         families.at("application_cpu")["main_scheduler_coverage"]=main_complete?"complete":"incomplete";
+        if(running_only)families.at("application_cpu")["main_running_coverage"]="complete";
         for(const auto& [key,total]:totals) {
             const auto& [family,metric,object,unit]=key;
             auto& entry=families.at(family);
@@ -803,9 +876,11 @@ inline Value compare(const Value& request,const ControlView& control) {
                     if(metric=="thread_running_ns")continue;
                     const bool main_cpu=object=="main"&&(metric=="running_ns"||metric=="runnable_ns");
                     if(!full&&!main_cpu)continue;
-                    if(main_cpu&&
-                        (target.at("main_scheduler_coverage").text()!="complete"||
-                         baseline.at("main_scheduler_coverage").text()!="complete"))continue;
+                    const auto covered=[running=metric=="running_ns"](const Value& family) {
+                        return family.at("main_scheduler_coverage").text()=="complete"||
+                            (running&&family.at("main_running_coverage").text()=="complete");
+                    };
+                    if(main_cpu&&(!covered(target)||!covered(baseline)))continue;
                     const auto found=candidates.find({metric,object,unit});
                     if(found==candidates.end())continue;
                     const auto& ref=*found->second;

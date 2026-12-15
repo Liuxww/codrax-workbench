@@ -178,6 +178,7 @@ class SingleVersionFacts:
         self.saved_frames = defaultdict(dict)
         self.groups = defaultdict(lambda: defaultdict(dict))
         self.global_groups = defaultdict(dict)
+        self.supply_profiles = {}
 
     def add(self, row):
         if row.get('side') != 'target' or row.get('metric_kind') != 'jank':
@@ -187,6 +188,9 @@ class SingleVersionFacts:
         if identity is None:
             return
         operation = operation_key(row)
+        if identity not in self.operations[operation]:
+            from .supply_breakdown import collect_frame
+            collect_frame(self.supply_profiles,row,operation=operation)
         self.operations[operation].add(identity)
         frame = (row.get('frame_card') or {}).get('target') or {}
         saved = self.saved_frames[operation].setdefault(identity, dict(
@@ -220,7 +224,7 @@ def _trace_samples(context, packets, saved_frames, check, *, selected_only=False
                      for row in packet.get('operation_resources', ())}
     resource_samples = defaultdict(list)
     frame_queries = {}
-    attribute = context.manifest['config'].get('workbench_agent_policy') in ('version-goal/10','version-goal/11')
+    attribute = context.manifest['config'].get('workbench_agent_policy') in ('version-goal/10','version-goal/11','version-goal/12')
     # The leading findings receive representative Trace investigation. All
     # groups retain a saved point and frame even if their Trace is unavailable.
     for operation, packet in packets.items():
@@ -767,13 +771,15 @@ def add_summary(context, result, check, *, facts=None):
             row = dict(row, operation_evidence=dict(schema=SCHEMA, summary_html=_render(packets[key]),
                 generation_mode='deterministic', editor_receipt=dict(status='deterministic')))
             if receipt:
+                if receipt.get('policy')=='version-goal/12' and key in facts.supply_profiles:
+                    row['operation_evidence']['supply_breakdown']=facts.supply_profiles[key]
                 row['operation_evidence']['focus_questions']=analysis_focus.questions_for(receipt,analysis_focus.operation_id(row))
-                if receipt.get('policy') in ('version-goal/9','version-goal/10','version-goal/11'):
+                if receipt.get('policy') in ('version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
                     from .resource_review import operation_review, with_frame_evidence
                     row['operation_evidence']['resource_review'] = operation_review(
                         packets[key].get('operation_resources', ()), single=True,
                         leads=packets[key].get('operation_resource_leads', ()))
-                    if receipt['policy'] in ('version-goal/10','version-goal/11'):
+                    if receipt['policy'] in ('version-goal/10','version-goal/11','version-goal/12'):
                         evidence = row['operation_evidence']
                         evidence['resource_review'] = with_frame_evidence(evidence['resource_review'], packets[key])
         rows.append(row)
@@ -851,7 +857,7 @@ def _supplement_unmeasured_samples(context, result, settings, check):
         if operation in verified:
             row=dict(row,operation_evidence=dict(row['operation_evidence'],summary_html=_render(packets[operation]),
                      followup_receipt=dict(status='verified')))
-            if (overview.get('main_agent') or {}).get('policy') in ('version-goal/10','version-goal/11'):
+            if (overview.get('main_agent') or {}).get('policy') in ('version-goal/10','version-goal/11','version-goal/12'):
                 from .resource_review import with_frame_evidence
                 evidence = row['operation_evidence']
                 evidence['resource_review'] = with_frame_evidence(evidence['resource_review'], packets[operation])

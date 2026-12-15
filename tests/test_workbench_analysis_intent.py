@@ -40,7 +40,7 @@ def test_task_freezes_focus_before_reuse_and_rejects_unsupported_scopes(service)
     with app.state.store.db() as db:
         default_job=db.execute('SELECT * FROM jobs WHERE id=?',(ordinary,)).fetchone()
         automatic=json.loads(default_job['request'])
-    assert automatic['workbench_agent_policy']=='version-goal/11' and 'analysis_intent' not in automatic
+    assert automatic['workbench_agent_policy']=='version-goal/12' and 'analysis_intent' not in automatic
     assert submit('f',analysis_intent='x'*4097).status_code==400
     assert submit('g',kind='startup',analysis_intent='x').status_code==400
     assert submit('h',dataset_ids=datasets[:1],dataset_roles={datasets[0]:'target'},analysis_intent='x').status_code==400

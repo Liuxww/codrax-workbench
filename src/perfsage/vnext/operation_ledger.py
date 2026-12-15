@@ -11,6 +11,7 @@ from .operation_evidence import _platform
 from .operation_radar import compare_windows, investigate_capture, phase_references, window_measurement
 from .summary_sources import SummarySourceInputs, map_summary_queries, uncached_summary_executor
 from .summary_editor import fact_content, fact_html, section_html
+from .summary_statistics import LOCK_OWNER_SOURCES
 
 
 SCHEMA = 'operation-evidence-ledger/1'
@@ -80,11 +81,307 @@ def _saved_difference_causes(row, baseline):
     return results
 
 
-def summary_pair_differences(row, sources):
+def _issue_measurements(row, baseline):
+    """Project saved native operands only. A paired observation is not a causal verdict."""
+    target=row['frame_metrics']
+    sides=(target,baseline)
+    analyses=[s.get('frame_analysis') or {} for s in sides]
+    for cause in row.get('conclusions',()):
+        group=cause.get('root_group_ref')
+        category=cause.get('root_cause_id')
+        if not group or cause.get('status')!='supported':
+            continue
+        extra={}
+        if category=='cpu_supply':
+            supplies=[a.get('supply') or {} for a in analyses]
+            if not all(s.get('coverage_ratio')==1 for s in supplies) or (
+                    supplies[0].get('compute_scale_basis')!=supplies[1].get('compute_scale_basis')):
+                continue
+            amounts=[s.get('compute_saved_ns') for s in supplies]
+            parts={}
+            for key,label in [('cluster_saved_ns','核簇'),('limit_saved_ns','限频'),('ramp_saved_ns','提频慢'),
+                              ('unexplained_saved_ns','频率损失未归因')]:
+                if all(type(s.get(key)) is int for s in supplies):
+                    parts[label]=[s[key] for s in supplies]
+            extra['components']=parts
+            metric='参与线程 CPU 供给损失估算'
+            group='cpu_supply'
+        elif cause.get('thread_role')!='main' or not row.get('thread_id') or cause.get('thread_id')!=row['thread_id']:
+            continue
+        elif category=='io_blocking':
+            if not all(s.get('main_unknown_ns') is not None for s in sides):
+                continue
+            amounts=[(s.get('main_states_ns') or {}).get('io') for s in sides]
+            extra['unknown']=[s['main_unknown_ns'] for s in sides]
+            metric='主线程 I/O 等待'
+        elif category=='function_load' and (point:=cause.get('function')):
+            matches=[]
+            for analysis,tid in zip(analyses,(row['thread_id'],baseline.get('thread_id'))):
+                candidates=[c['function_detail'] for c in analysis.get('candidate_audit',())
+                            if tid and c.get('thread_id')==tid and c.get('root_cause_id')=='function_load'
+                            and (c.get('function_detail') or {}).get('name')==point]
+                if len(candidates)!=1:
+                    break
+                matches.append(candidates[0])
+            if len(matches)!=2 or matches[0].get('function_key')!=matches[1].get('function_key'):
+                continue
+            amounts=[f.get('exclusive_running_ns') for f in matches]
+            if all(f.get('calls') for f in matches):
+                extra['calls']=[f['calls'] for f in matches]
+            metric=f'主线程 {point} 负载'
+        else:
+            continue
+        if all(type(n) is int for n in amounts):
+            yield dict(group=group,metric=metric,amounts=amounts,**extra)
+
+
+def _wait_measurements(row, baseline):
+    """Compare only the same main-thread dependency or lock point in the confirmed pair."""
+    prior=[b for b in baseline.get('analysis_results',()) if baseline.get('thread_id')
+           and b.get('thread_id')==baseline['thread_id']]
+    for c in row.get('conclusions',()):
+        group=c.get('root_group_ref')
+        if not group or not row.get('thread_id') or c.get('thread_id')!=row['thread_id']:
+            continue
+        if (c.get('root_cause_id')=='sleep_dependency' and (dep:=c.get('saved_sleep_dependency'))
+                and dep.get('blocker_name') and isinstance(dep.get('observed_wait_ns'),int)):
+            wait=dict(group=group,kind='sleep',name=dep['blocker_name'],tid=dep.get('blocker_tid'),
+                      target_ns=dep['observed_wait_ns'],mechanism=dep.get('mechanism'),
+                      runnable_ns=dep.get('runnable_ns'),detail=c['root_cause'])
+            site=dep.get('waiting_site')
+            matches=[p for b in prior if b.get('root_cause_id')=='sleep_dependency'
+                     and (p:=b.get('saved_sleep_dependency')) and p.get('blocker_name')==wait['name']
+                     and site and site!='线程' and p.get('waiting_site')==site and p.get('function')==dep.get('function')
+                     and isinstance(p.get('observed_wait_ns'),int)]
+            if len(matches)==1:
+                wait.update(baseline_ns=matches[0]['observed_wait_ns'],basis='同等待点、同名依赖线程')
+            yield wait
+        elif (c.get('lock_group') and c.get('measurement_basis')=='observed_blocking_union'
+              and c.get('impact_duration_ns')):
+            lock=c['lock_group']
+            wait=dict(group=group,kind='lock',lock=lock,name=lock[1],target_ns=c['impact_duration_ns'],
+                      detail=c.get('evidence',''),peers=c.get('lock_peers',[]))
+            matches=[b for b in prior if b.get('lock_group')==lock
+                     and b.get('measurement_basis')=='observed_blocking_union' and b.get('impact_duration_ns')]
+            if len(matches)==1:
+                wait.update(baseline_ns=matches[0]['impact_duration_ns'],basis='同锁点实测阻塞并集')
+            elif not matches and all(baseline.get(k) for k in ('source_id','thread_id','start_ns','end_ns')):
+                wait['probe']={k:baseline[k] for k in ('source_id','thread_id','start_ns','end_ns')}
+                wait['probe']['layer']=(row.get('scope') or {}).get('application_environment')
+            yield wait
+
+
+def contribution_key(pair):
+    """Keep direct stage measurements separate from contributions with an imputed baseline."""
+    if pair.get('metric')=='CPU调度延迟' and pair.get('state')=='runnable':
+        return 'runnable'
+    if pair.get('metric') and pair.get('delta_ns',0)>0:
+        return (pair['metric'],pair.get('function'),pair.get('state'),'attribution_status' in pair)
+
+
+def issue_comparisons(pairs):
+    """Roll up the saved operands for display, keeping counterexamples and actual coverage."""
+    groups=defaultdict(dict)
+    waits=defaultdict(list)
+    ready={}
+    contributions=defaultdict(dict)
+    for pair in pairs:
+        key=pair['target_frame'],pair['baseline_frame']
+        for m in pair.get('issue_measurements',()):
+            groups[m['group']].setdefault(key,m)
+        for w in pair.get('wait_measurements',()):
+            waits[w['group']].append((pair,w))
+        identity=contribution_key(pair)
+        if identity=='runnable':
+            ready[key]=pair
+        elif identity:
+            contributions[identity].setdefault(key,pair)
+    result={}
+    for identity,observed in contributions.items():
+        metric,point,state,direct=identity
+        values=list(observed.values())
+        total=sum(p['delta_ns'] for p in values)
+        n=len(values)
+        label=metric.replace('Java锁','Java 锁')
+        if point and point not in label:
+            label+=f'（{point}）'
+        unit='等待贡献' if state in ('sleep','d','io') else '耗时贡献'
+        title=f'{label}，{n} 对可比帧{unit}较基线增加 {total/1e6:.3f} ms'
+        if n>1:
+            title+='（仅累计正差）'
+        detail=title+'。'
+        missing=sum(p['baseline_ns']==0 and not direct for p in values)
+        if missing:
+            detail+=f'其中 {missing} 对基线无同类观测，按贡献口径计零。'
+        if '锁竞争' in metric and not any(p.get('explanation') for p in values):
+            detail+='此项只比较锁竞争的等待贡献，不能据此确定具体锁实例或持锁线程，也不能与具体锁点的等待重复相加。'
+        result[identity]=dict(title=title,observation=detail)
+    for group,entries in groups.items():
+        values=list(entries.values())
+        if len({m['metric'] for m in values})!=1:
+            continue
+        target,base=map(sum,zip(*(m['amounts'] for m in values)))
+        delta=target-base
+        summary=dict(pairs=len(values),metric=values[0]['metric'],delta_ns=delta,
+            observation=f'{len(values)} 对可比帧，目标 {target/1e6:.3f} ms，基线 {base/1e6:.3f} ms，累计差 {delta/1e6:+.3f} ms')
+        if any(m.get('point') for m in values):
+            summary['point']=next(m['point'] for m in values if m.get('point'))
+        if group=='cpu_supply':
+            summary['observation']='参与线程 CPU 供给损失估算，'+summary['observation']+'，反向差值也计入累计，不能折算为帧长变化'
+        if summary['metric'].endswith(' 负载') or any(m.get('calls') for m in values):
+            n=len(values)
+            summary['observation']=(f'实测 {n} 帧，帧均负载目标 {target/n/1e6:.3f} ms，基线 {base/n/1e6:.3f} ms')
+        if all(m.get('calls') for m in values):
+            calls,prior=map(sum,zip(*(m['calls'] for m in values)))
+            summary.update(call_delta=calls-prior,mean_increased=target*prior>base*calls if prior else None)
+            summary['observation']+=f'，帧均调用次数目标 {calls/n:.3f} 次，基线 {prior/n:.3f} 次'
+            if prior and calls and calls>prior and delta>0 and not summary['mean_increased']:
+                summary['observation']+='，单次平均负载未增加'
+        result[group]=summary
+    for group,samples in waits.items():
+        # The cross-version root group may contain several distinct peers. Never pool their delays.
+        pair,w=max(samples,key=lambda entry:entry[1]['target_ns'])
+        prefix=f"目标 VSync {pair['target_vsync']} 对基线 {pair['baseline_vsync']}"
+        if w['kind']=='sleep':
+            label=f"主线程等待 {w['name']}"
+            state='CPU 调度延迟' if w['mechanism']=='cpu_scheduling_delay' else w['detail']
+            reason=f"{w['name']}（TID {w['tid']}）{state}"
+            if w['runnable_ns'] is not None:
+                reason+=f" {w['runnable_ns']/1e6:.3f} ms"
+            subject=label+'，依赖线程 '+state if w['mechanism']=='cpu_scheduling_delay' else w['detail']
+        else:
+            label=('ART '+w['name'].removesuffix(' lock') if w['lock'][0]=='art_runtime_lock' else w['name'])+' 锁等待'
+            reason=w['detail']
+            subject=label
+            owners=list(dict.fromkeys(p.get('thread_name') or f"TID {p['thread_id']}" for p in w['peers']
+                                      if p.get('owner_source') in LOCK_OWNER_SOURCES))
+            if owners:
+                subject+='，持锁线程 '+'、'.join(owners[:2])
+            elif w['peers']:
+                reason+='。唤醒关联不能确认持锁者身份'
+                wakers={}
+                for peer in sorted(w['peers'],key=lambda p:-p.get('runnable_ns',0)):
+                    if peer.get('owner_source')=='wakeup_edge' and peer.get('thread_name'):
+                        wakers.setdefault(peer['thread_name'],peer.get('activity'))
+                if wakers:
+                    names=list(wakers)[:2]
+                    if len(set(wakers.values()))==1:
+                        activity=wakers[names[0]] or ''
+                        detail='、'.join(names)+('等' if len(wakers)>2 else '')+(' '+activity if activity else '')
+                    else:
+                        detail='、'.join((name+' '+(wakers[name] or '')).strip() for name in names)
+                        if len(wakers)>2:
+                            detail+='等'
+                    subject+='，疑似阻塞线程 '+detail+'（唤醒推断）'
+                if not any(wakers.values()) and 'CPU调度延迟' in w['detail']:
+                    subject+='，其中存在 CPU 调度延迟' if wakers else '，关联线程 CPU 调度延迟'
+        detail=f"{prefix}，{label} {w['target_ns']/1e6:.3f} ms"
+        partial=False
+        if 'baseline_ns' in w:
+            delta=w['target_ns']-w['baseline_ns']
+            partial=w.get('gap')=='incomplete_lock_scan'
+            change=('已记录等待' if partial else '')+('较基线增加' if delta>0 else '较基线减少' if delta<0 else '与基线持平')
+            if delta:
+                change+=f' {abs(delta)/1e6:.3f} ms'
+            detail+=f"，基线 {w['baseline_ns']/1e6:.3f} ms（{w['basis']}），差 {delta/1e6:+.3f} ms"
+            if partial:
+                detail+='。基线扫描覆盖不完整，只比较已记录区间'
+        else:
+            change=('基线未见达到门槛的同锁等待' if w.get('baseline_absent') else
+                    '基线未确认同一依赖' if w['kind']=='sleep' else '基线同锁等待待核实')
+            detail+='，'+change
+            change=f"目标等待 {w['target_ns']/1e6:.3f} ms，"+change
+        result[group]=dict(target_frame=pair['target_frame'],baseline_frame=pair['baseline_frame'],
+            target_vsync=pair['target_vsync'],baseline_vsync=pair['baseline_vsync'],
+            regression='baseline_ns' not in w or w['target_ns']>w['baseline_ns'],
+            wait_title=(label+change+subject[len(label):] if 'baseline_ns' in w and not partial and subject.startswith(label)
+                        else subject+'，'+change),observation=detail+'。'+reason.rstrip('。')+'。')
+    if ready:
+        n=len(ready)
+        missing=sum(p['baseline_ns']==0 and not p.get('attribution_status') for p in ready.values())
+        total=sum(p['delta_ns'] for p in ready.values())
+        text=f'CPU 调度延迟涉及 {n} 帧，累计增加 {total/1e6:.3f} ms（仅计正差）'
+        result['runnable']=dict(title=text,observation=text+'。仅统计已确认帧对中的正向贡献，不能视作全量净增。'+
+            (f'其中 {missing} 对基线无同类观测，按原生贡献口径计零。' if missing else ''))
+    return result
+
+
+def issue_examples(pairs):
+    """Keep one increase and its strongest counter-example per operation and group."""
+    selected={}
+    for pair in pairs:
+        for item in pair.get('issue_measurements',()):
+            target,base=item['amounts']
+            delta=target-base
+            key=(item['group'],delta>0)
+            if key not in selected or abs(delta)>abs(selected[key][0]):
+                selected[key]=(delta,pair,item)
+    examples={}
+    for (group,increase),(delta,pair,item) in sorted(selected.items(),key=lambda x:not x[0][1]):
+        target,base=item['amounts']
+        label='双方丢帧' if pair['baseline_status']=='jank' else '基线未丢帧'
+        text=(f"目标 VSync {pair['target_vsync']} 对基线 {pair['baseline_vsync']}（{label}），"
+              f"{item['metric']}从 {base/1e6:.3f} ms 到 {target/1e6:.3f} ms（{delta/1e6:+.3f} ms）")
+        if calls:=item.get('calls'):
+            current,prior=calls
+            if current==prior:
+                text+=f'，两侧均调用 {current} 次'
+                if increase:
+                    text+='，增量来自单次平均 CPU 时间增加'
+            elif not prior:
+                text+=f'，目标调用 {current} 次，基线该帧未记录同组调用'
+            else:
+                text+=f'，调用从 {prior} 次到 {current} 次，单次平均从 {base/prior/1e6:.3f} ms 到 {target/current/1e6:.3f} ms'
+                if current>prior and increase and target*prior<=base*current:
+                    text+='，累计增量来自调用增多，单次平均未增加'
+        if group=='cpu_supply':
+            parts=[f'{name} {b/1e6:.3f} → {a/1e6:.3f} ms' for name,(a,b) in item['components'].items() if a!=b]
+            if parts:
+                text+='，其中'+'，'.join(parts)
+            text+='。这是 CPU 工作量估算，不能折算成整帧增量'
+        if 'unknown' in item:
+            if any(item['unknown']):
+                text+='，两侧仅比较已记录的等待'
+            text+='。该项只定位到主线程等待，不能据此认定同一文件变慢'
+        examples.setdefault(group,[]).append(dict(target_frame=pair['target_frame'],baseline_frame=pair['baseline_frame'],
+            target_vsync=pair['target_vsync'],baseline_vsync=pair['baseline_vsync'],baseline_status=pair['baseline_status'],
+            observation=text+'。'))
+    return examples
+
+
+def summary_pair_differences(row, sources, *, point_followup=False):
     baseline = _verified_saved_baseline(row, sources)
-    if not baseline or baseline.get('frame_status') != 'normal':return
+    if not baseline or baseline.get('frame_status') not in ('normal','jank') or '兜底' in row['comparison'].get('reason',''):
+        return
+    target_platform=(row.get('scope') or {}).get('application_environment')
+    prior_platform=(baseline.get('scope') or {}).get('application_environment')
+    if target_platform and prior_platform and target_platform!=prior_platform:
+        return
     pair = dict(target_frame=row['observation_id'],baseline_frame=baseline['observation_id'],
                 target_vsync=row['frame_metrics'].get('vsync_id'),baseline_vsync=baseline.get('vsync_id'))
+    if pair['target_vsync'] is not None and pair['baseline_vsync'] is not None:
+        measurements=list(_issue_measurements(row,baseline))
+        waits=list(_wait_measurements(row,baseline))
+        measured={m['group'] for m in measurements}
+        points={}
+        for c in row.get('conclusions',()) if point_followup else ():
+            if (c.get('root_cause_id')=='function_load' and c.get('thread_id')==row.get('thread_id')
+                    and (group:=c.get('root_group_ref')) and group not in measured):
+                point=c.get('probe_function') or (c.get('function') if c.get('status')=='supported' else None)
+                if point:
+                    points[group]=point
+        keys=('source_id','thread_id','start_ns','end_ns')
+        if points and all(side.get(k) for side in (row,baseline) for k in keys):
+            probe=dict(points=points,layer=target_platform,
+                windows=[{k:side[k] for k in keys} for side in (row,baseline)])
+        else:
+            probe=None
+        if waits or measurements or probe:
+            yield dict(pair,baseline_status=baseline['frame_status'],issue_measurements=measurements,
+                       **({'point_probe':probe} if probe else {}),**({'wait_measurements':waits} if waits else {}))
+    if baseline['frame_status']!='normal':
+        return
+    pair['baseline_status']='normal'
     investigation = row.get('difference_investigation') or {}
     if attr := investigation.get('attribution'):
         pair.update(attribution_status=investigation['status'], wall_delta_ns=attr['wall_delta_ns'],
@@ -93,8 +390,13 @@ def summary_pair_differences(row, sources):
         states = attr['main_state_deltas_ns']
     else:
         states = investigation.get('state_deltas_ns')
+    causes = _saved_difference_causes(row,baseline)
+    if attr and (explanation:=attr.get('explanation')):
+        # The native decision is meaningful only together with its admitted witness.
+        if explanation['level']<=2 or causes:
+            pair['explanation']=explanation
     if states:yield dict(pair,state_deltas_ns=states)
-    for cause in _saved_difference_causes(row,baseline):
+    for cause in causes:
         yield dict(pair,metric=cause['root_cause'],function=cause.get('function'),state=cause.get('scheduler_state'),
                    target_ns=cause['target_contribution_ns'],baseline_ns=cause['baseline_contribution_ns'],
                    delta_ns=cause['contribution_delta_ns'])
@@ -113,7 +415,7 @@ def _supplemental_lock_waits(observation):
             marker = event['marker'], event['start_ns'], event['end_ns']
             group = lock_group_key(event)
             confirmed_names = {owner['thread_name'] for owner in owners
-                if owner.get('thread_name') and owner.get('owner_source') in ('contention_payload', 'ns_span_derivation')
+                if owner.get('thread_name') and owner.get('owner_source') in LOCK_OWNER_SOURCES
                 and owner.get('marker') == marker[0]
                 and any(span['start_ns'] < marker[2] and span['end_ns'] > marker[1]
                         for span in owner.get('intervals', ()))}

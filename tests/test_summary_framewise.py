@@ -745,6 +745,28 @@ def test_root_statistics_show_all_saved_vsync_ids_by_side_and_trace(tmp_path,pla
     assert '<h5>目标 VSync ID</h5>' in html and '<h5>基线 VSync ID</h5>' in html
 
 
+@pytest.mark.parametrize('platform',['harmony','aosp','host','guest'])
+def test_cpu_supply_details_share_scheduler_section(tmp_path,platform):
+    _,_,owner=plan(tmp_path)
+    first=owner.rows['f0']
+    first.setdefault('scope',{})['platform']=platform
+    causes={'resource_frequency_cap':'限频','frequency_ramp_delay':'提频慢',
+            'resource_thermal':'温控频率上限限制','resource_power_cap':'功耗频率上限限制',
+            'resource_cpu_quota':'CPU配额限制等待','cpu_affinity_wait':'亲和性限制等待',
+            'cpu_affinity_capacity_limit':'绑核限制','cpu_higher_capacity_occupied':'高算力核被占用',
+            'cpu_not_migrated_to_higher_capacity':'未迁至可用高算力核'}
+    first['conclusions']=[dict(root_cause_id=k,root_cause=name,impact_duration_ns=1000000)
+                          for k,name in causes.items()]
+    for key,row in owner.rows.items():
+        if key!='f0':
+            row['conclusions']=[]
+    owner.finish_unconfirmed('scope')
+    result=module.render_operation_statistics(owner)
+    assert '调度与 CPU 供给' in result['html'] and '其他已记录结论' not in result['html']
+    assert {g['root_cause_id'] for g in result['retained_statistics']}==set(causes)
+    assert all(g['statistics']['target_frames']==1 for g in result['retained_statistics'])
+
+
 def test_root_statistics_show_more_vsync_ids(tmp_path):
     _,_,owner=plan(tmp_path)
     first=owner.rows['f0']

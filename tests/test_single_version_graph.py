@@ -53,7 +53,12 @@ def test_single_graph_reviews_latest_findings_across_operations(monkeypatch,plat
     assert agent['framework']=='langgraph' and agent['model_turns']==3 and agent['audit']['revised']
     assert result['finding_ir']['items'][0]['priority']=='P1'
     assert len(agent['audit']['dispositions'])==2 and not agent['audit']['unresolved']
-    assert result['html'].count('data-version-operation-row=')==2
+    heading,details=result['html'].split('<details>',1)
+    for index,name in enumerate(('进入首页','展开卡片')):
+        link=f'data-version-operation-row="{index}"'
+        assert heading.count(link)==1 and name+'</a>' in heading
+        assert details.count(link)==1
+    assert '基线' not in heading
     for row in rows:
         source=next(b for b in result['finding_ir']['bindings'].values() if b['operation_id']==operation_key(row))
         assert resolve_source(row,source)['platform']==platform

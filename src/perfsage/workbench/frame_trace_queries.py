@@ -12,7 +12,7 @@ from .contracts import WorkbenchError
 from .frame_issue_replay import check_replay_access
 
 
-async def query_frame(store, authorize, check_session, dispatch, job, selection, view, cache, deadline):
+async def query_frame(store, authorize, check_session, dispatch, job, selection, view, cache, deadline, *, call_name=''):
     """Only the report-locked turn owns this cache. Never keep the raw clip across calls."""
     identity = selection['observation_id']
     cancelled = Event()
@@ -53,7 +53,20 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
             return dict(status='insufficient',reason='原生查询未取得窗口证据，原因未知。')
         result = dict(source='Trace 原生快查',observation_id=identity,scheduler=views['scheduler'])
         if view!='scheduler':
-            result.update(detail=views[view],scope='同名最内层调用的状态累计时间，包含在调度时间内，不能推断单次耗时。')
+            result['scope']='同名最内层调用的状态累计时间，包含在调度时间内，不能推断单次耗时。'
+            if view=='context':
+                result.update(window=views['window'],detail={k:views[k] for k in ('running','runnable','waiting')})
+                if call_name:
+                    key=call_name.casefold()
+                    matches=[row for row in views['calls'] if key in row['name'].casefold()]
+                    matches.sort(key=lambda row:(row['name'].casefold()!=key,-row['running_ns'],-row['runnable_ns'],row['name']))
+                    result.update(matched_names=len(matches),calls=[
+                        dict(name=_public_trace_answer(row['name'][:160],source),
+                             **{k:row[k] for k in ('running_ns','runnable_ns','sleep_ns','blocked_ns')})
+                        for row in matches[:5]])
+                    result['scope']+=' 指定名称优先精确命中，最多返回五种调用，未命中只说明可见切片中未找到。'
+            else:
+                result['detail']=views[view]
         return result
     except (asyncio.TimeoutError,WorkbenchError) as error:
         if isinstance(error,WorkbenchError) and error.code!='codrax_timeout':

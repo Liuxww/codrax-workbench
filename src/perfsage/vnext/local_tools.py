@@ -120,6 +120,70 @@ def directory_scopes(rows,sources):
         by_case.get((row['side'],row.get('test_case_name'),row.get('test_case_execution_id')),[]))]
 
 
+def _declared_steps(path, digest):
+    """Read a registered self-describing StepInfo file once, without running input code."""
+    data = Path(path).read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError('registered StepInfo content changed')
+    try:
+        payload = json.loads(data.decode('utf-8-sig'))
+    except (UnicodeError, json.JSONDecodeError):
+        return None
+    if isinstance(payload, dict) and 'execution_id' in payload:
+        payload = [payload]
+    if isinstance(payload, dict) and payload.get('schema') != SCHEMA:
+        return None
+    if not isinstance(payload, (dict, list)):
+        return None
+    records = _records(payload, 'scope_catalog')
+    groups = defaultdict(list)
+    for row in records:
+        # No clock inference or case/execution substitution for standalone data.
+        if 'time_domain' not in row or not all(isinstance(row.get(k), str) and row[k].strip()
+                                               for k in ('test_case_name','execution_id','operation_name')):
+            return None
+        groups[row['test_case_name'],row['execution_id']].append(row)
+    return groups or None
+
+
+def _declared_scopes(group, context, files, locators, catalogs):
+    """Only admit records for this exact selection, with optional capture binding."""
+    rows = []
+    for path in files:
+        catalog = catalogs.get(path)
+        if catalog is None:
+            return [], dict(status='not_installed', records=0, reason='external_adapter_required')
+        if isinstance(catalog, str):
+            return [], dict(status='failed', records=0, reason='stepinfo_read_failed',
+                            error_type=catalog)
+        owners = defaultdict(list)
+        for source in group:
+            locator = locators.get(source['source_id'])
+            if locator and path in source.get('operation_files', ()):
+                owners[locator['test_case_name'],locator['execution_id']].append(source)
+        for key, sources in owners.items():
+            for row in catalog.get(key, ()):
+                if row.get('side', context['side']) != context['side']:
+                    continue
+                if 'name' in row or 'source_id' in row:
+                    captures = [s['source_id'] for s in sources
+                        if ('name' not in row or row['name'] == Path(s['path']).name)
+                        and ('source_id' not in row or row['source_id'] == s['source_id'])]
+                    if len(captures) != 1:
+                        continue
+                    row = dict(row, source_id=captures[0])
+                rows.append(row)
+    if not rows:
+        return [], dict(status='failed', records=0, reason='stepinfo_identity_mismatch')
+    try:
+        scopes = _scope_rows(rows, context)
+    except ValueError as error:
+        return [], dict(status='failed', records=0, reason='invalid_stepinfo_record', error=str(error))
+    for scope in scopes:
+        scope['catalog_origin'] = 'declared_stepinfo/1'
+    return scopes, dict(status='succeeded', records=len(scopes), origin='declared_stepinfo/1')
+
+
 def _collect_scope_job(context,directory,request,output_dir,timeout_seconds,stem):
     """Validate one optional stepinfo adapter result; progress is aggregate."""
     rows,status=_run_one('scope_catalog',directory,request,output_dir,timeout_seconds,stem)
@@ -174,10 +238,13 @@ def _recover_copied_catalogs(copied):
     return recovered
 
 
-def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepared=None,workers=None,on_progress=None):
+def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepared=None,workers=None,on_progress=None,
+            stepinfo_digests=None):
     """Run installed import tools; return validated optional facts and status."""
     directory = (Path(tool_dir) if tool_dir else
                  Path(__file__).resolve().parents[3] / 'local_tools').resolve()
+    if prepared and not stepinfo_digests and not (directory/'scope_catalog.py').is_file():
+        stepinfo_digests=prepared.get('stepinfo_digests')
     output_dir = Path(run_dir) / 'local-tools'
     output_dir.mkdir(parents=True, exist_ok=True)
     request_path = output_dir / 'request.json'
@@ -201,6 +268,8 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
             operation_files[source['side'], root, case, execution].update(source.get('operation_files', ()))
     scope_jobs=[]
     reused=[]
+    declared=[]
+    catalogs={}
     ready={(row['side'],str(Path(row['data_directory']).resolve())) for row in
            (prepared or {}).get('coverage',[]) if row.get('status','succeeded')=='succeeded'}
     selected={(side,root) for side,root in scope_groups if (side,root) in ready}
@@ -217,24 +286,39 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
             if key in aliases:row['source_id']=aliases[key]
             elif key in current:row.pop('_unresolved_source',None)
             else:row['_unresolved_source']=True
+    sequence_started=perf_counter()
+    total_jobs=sum(key not in ready and any('operation_files' not in s or s['operation_files'] for s in group)
+                   for key,group in scope_groups.items())
+    LOG.warning('stage=operation_sequence tool=scope_catalog status=running jobs=%d sources=%d message=从stepinfo生成操作序列',
+                total_jobs,len(scope_sources))
     for index,((side,root),group) in enumerate(scope_groups.items()):
         if (side,root) in ready:
             reused.append(dict(data_directory=root,side=side,status='succeeded',prepared=True))
             continue
         if all('operation_files' in source and not source['operation_files'] for source in group):continue
         context=dict(side=side,data_directory=root)
+        files=list(dict.fromkeys(path for source in group for path in source.get('operation_files',[])))
+        if stepinfo_digests and files and all(path in stepinfo_digests for path in files):
+            for path in files:
+                if path not in catalogs:
+                    try:catalogs[path]=_declared_steps(path,stepinfo_digests[path])
+                    except (OSError,ValueError) as error:
+                        LOG.warning('stage=declared_stepinfo error_type=%s error=%s',type(error).__name__,error)
+                        catalogs[path]=type(error).__name__
+            rows,status=_declared_scopes(group,context,files,scope_locators,catalogs)
+            facts['scopes'].extend(rows)
+            declared.append(dict(context,**status))
+            if on_progress:on_progress(len(declared),total_jobs)
+            continue
         scope_request=output_dir/('scope-request-%d.json' % index)
         scope_request.write_text(json.dumps(dict(schema=SCHEMA,jank_mode=mode,
             data_directory=root,side=side,
-            **({'operation_files':list(dict.fromkeys(path for source in group for path in source.get('operation_files',[])))} if any('operation_files' in source for source in group) else {}),
+            **({'operation_files':files} if any('operation_files' in source for source in group) else {}),
             sources=[dict(source_id=source['source_id'],side=source['side'],
                           trace_path=source['path'],trace_id=Path(source['path']).name,
                           sha256=source.get('sha256'), **scope_locators.get(source['source_id'], {}))
                      for source in group]),ensure_ascii=False,indent=2),encoding='utf-8')
         scope_jobs.append((context,scope_request,'scope_catalog-%d' % index))
-    sequence_started=perf_counter()
-    LOG.warning('stage=operation_sequence tool=scope_catalog status=running jobs=%d sources=%d message=从stepinfo生成操作序列',
-                len(scope_jobs),len(scope_sources))
     capacity=min(max(1,int(workers)) if workers is not None else max(1,len(scope_jobs)+(mode=='external')),
                  max(1,len(scope_jobs)+(mode=='external')))
     with ThreadPoolExecutor(max_workers=capacity) as pool:
@@ -250,11 +334,11 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
                     break
                 except TimeoutError:
                     if future.done():raise
-                    if on_progress:on_progress(len(scope_results),len(scope_futures))
+                    if on_progress:on_progress(len(declared)+len(scope_results),total_jobs)
             scope_results.append(result)
-            if on_progress:on_progress(len(scope_results),len(scope_futures))
+            if on_progress:on_progress(len(declared)+len(scope_results),total_jobs)
         jank_result=jank_future.result() if jank_future else None
-    per_source=list(reused)
+    per_source=reused+declared
     for (source,_,_), (rows,status) in zip(scope_jobs,scope_results):
         facts['scopes'].extend(rows)
         per_source.append(dict(data_directory=source['data_directory'],side=source['side'],**status))
@@ -294,9 +378,9 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
     LOG.warning('stage=operation_catalog raw_records=%d retained_records=%d filtered_records=%d operation_files=%d '
                 'reused_directories=%d queried_directories=%d time_domains=%s',raw_count,len(facts['scopes']),
                 raw_count-len(facts['scopes']),facts['status']['scope_catalog']['operation_files'],len(reused),
-                len(scope_jobs),json.dumps(facts['status']['scope_catalog']['time_domains'],sort_keys=True))
+                total_jobs,json.dumps(facts['status']['scope_catalog']['time_domains'],sort_keys=True))
     LOG.warning('stage=operation_sequence tool=scope_catalog status=%s jobs=%d succeeded=%d failed=%d not_installed=%d operations=%d target_operations=%d baseline_operations=%d elapsed_ms=%.3f',
-                aggregate,len(scope_jobs),sum(item['status']=='succeeded' for item in per_source),
+                aggregate,total_jobs,sum(item['status']=='succeeded' for item in per_source),
                 sum(item['status']=='failed' for item in per_source),
                 sum(item['status']=='not_installed' for item in per_source),len(facts['scopes']),
                 sum(row['side']=='target' for row in facts['scopes']),

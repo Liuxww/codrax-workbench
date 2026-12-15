@@ -131,6 +131,8 @@ def build(paths, hashes, *, check=lambda: None,destination=None):
                 db.execute('INSERT INTO source_catalog VALUES(?,?,?,?,?,0) ON CONFLICT(source_id,side) DO UPDATE '
                            'SET ambiguous=ambiguous OR sha256 IS NOT excluded.sha256 OR identity_kind IS NOT excluded.identity_kind',
                            (identity,side,digest,name,kind))
+            from ..vnext.supply_breakdown import collect_frame, report_lines
+            supply={}
             fields=('status','process_name','thread_name','states_ns','unknown_ns')
             # Search, cause bindings and replay identities need the saved
             # conclusions and markers, but never hydrate the timeline charts.
@@ -162,6 +164,10 @@ def build(paths, hashes, *, check=lambda: None,destination=None):
                 application=re.sub(r'https?://\S+|[A-Za-z]:[\\/]\S+|(?:/[^\s/]+){2,}', '[路径省略]',scope['app_name'])
                 collect(FINDING_BASE + position, text, '', observation, thread, row.get('side'), start, end, source, vsync, application)
                 causes.add(db,FINDING_BASE+position,row,collect)
+                collect_frame(supply,row)
+            db.execute('CREATE TABLE supply_summary(line TEXT NOT NULL)')
+            db.executemany('INSERT INTO supply_summary VALUES(?)',((line,) for line in report_lines(supply)))
+            db.execute("INSERT INTO metadata VALUES('supply_summary','1')")
             obs.mark('saved_observations')
             if _digest(Path(paths[result_name])) != hashes[result_name]: raise WorkbenchError('artifact_changed', 409)
             obs.mark('verify_result')
@@ -335,6 +341,11 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         expected={row['name']:row['sha256'] for row in rows if row['name']!=NAME}
         if metadata.get('schema')!=SCHEMA or json.loads(metadata['hashes'])!=expected:
             raise WorkbenchError('artifact_changed',409)
+        if compact=='supply':
+            if metadata.get('supply_summary')!='1':return None
+            lines=[r[0] for r in db.execute('SELECT line FROM supply_summary ORDER BY rowid')]
+            if seal(paths)!=identities:raise WorkbenchError('artifact_changed',409)
+            return dict(status='ready',lines=lines)
         if compact:
             if metadata.get('report_overview')!='1':return None
             from .agent_queries import MAX_REPORT_BYTES

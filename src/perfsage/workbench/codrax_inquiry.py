@@ -572,12 +572,17 @@ def _frame_measurements(prepared, clip, complete, cancelled, *, views=None):
     lines = [f"VSync {frame['vsync_id']}，TID {frame['thread_id']}，报告窗口 {_milliseconds(duration)}。",
              f"裁片调度覆盖 {_milliseconds(states['covered_ns'])}，" +
              '，'.join(f"{key} {_milliseconds(states[key+'_ns'])}" for key in ('running','runnable','sleep','blocked')) + '。']
-    if not complete or states['covered_ns']<duration or evidence.get('source_read_status')=='partial':
+    if not complete or evidence.get('source_read_status')=='partial':
         lines.append('裁片不完整，仅列可见记录，缺失区间的线程状态和原因未知。')
+    elif states['covered_ns']<duration:
+        lines.append(f"上述调度状态未覆盖 {_milliseconds(duration-states['covered_ns'])}，未覆盖部分原因未知。")
     if views is not None:
         from .trace_overview import _detail
         evidence['name']='VSync '+str(frame['vsync_id'])
         views['scheduler']='\n'.join(lines)
+        views['window']=dict(side=frame['side'],platform=platform,vsync_id=frame['vsync_id'],
+                             thread_id=frame['thread_id'],start_ns=frame['start_ns'],end_ns=frame['end_ns'])
+        views['calls']=evidence['operation_state_slices']
         for state in ('running','runnable','waiting'):
             detail=_detail(evidence,frame,state,inspect_wait=state=='waiting')
             views[state]=_public_trace_answer(detail,prepared['source'],clip.parent)
@@ -865,7 +870,13 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
         if set(value.get('attachment_ids', [])) - task_inputs:
             return _reply('当前附件与所选任务不同。请明确要继续调查当前任务，还是提交新附件分析；本轮未启动调查或创建任务。', stream, events_only)
         if job['status'] not in ('completed', 'partial'):
-            raise WorkbenchError('codrax_task_not_ready', 409, message='请等待原分析任务产出报告后再深入调查。')
+            with store.db() as db:
+                published={r['name'] for r in db.execute(
+                    "SELECT name FROM artifacts WHERE job_id=? AND project_id=? AND state='published'",
+                    (job['id'],job['project_id']))}
+            if (job['status']!='running' or 'report.html' not in published or
+                    not published.intersection(('analysis.json','result.json'))):
+                raise WorkbenchError('codrax_task_not_ready',409,message='当前没有可供调查的已发布帧结果。')
     admitted = time.monotonic()
     turn = dispatch.admit(check_session()['id'])
     released = False
@@ -880,6 +891,8 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
         # Only nested dialogue tools share the parent turn's wall-clock budget.
         deadline = investigation_deadline
         try:
+            if not generic and job['status']=='running':
+                yield dict(type='status',phase='locating_data',message='正在使用已发布的阶段报告，原任务继续分析。')
             yield dict(type='status', phase='locating_data', message='正在核验授权 Trace 和用户指定范围…' if generic else '正在读取已有帧、窗口和 Trace 引用…')
             preparation = asyncio.create_task(dispatch.prepare(
                 lambda: performance_inquiry.prepare(store, authorize, selection, focus, cancelled.is_set,

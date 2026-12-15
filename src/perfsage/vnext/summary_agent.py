@@ -420,13 +420,17 @@ async def _operation_json(endpoint, settings, prompt, evidence, check, max_token
     messages = [] if version_graph else [SystemMessage(content=prompt), HumanMessage(content=_json(evidence))]
     extra_body = {'max_tokens': max_tokens} if endpoint['model'].startswith('deepseek-') else {}
     if (endpoint['model']=='deepseek-flash' and isinstance(evidence,dict)
-            and evidence.get('scope')=='workbench_focus' and evidence.get('policy') in ('version-goal/4','version-goal/5','version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11')):
+            and evidence.get('scope')=='workbench_focus' and evidence.get('policy') in ('version-goal/4','version-goal/5','version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12')):
         # Provider JSON mode retains the LangChain read tools. SDK auto-parsing
         # requires strict tools and would reject the existing catalogue functions.
         extra_body['response_format']={'type':'json_object'}
         extra_body['thinking']={'type':endpoint.get('thinking') or 'disabled'}
     elif endpoint.get('thinking'):
         extra_body['thinking'] = {'type': endpoint['thinking']}
+    elif version_graph and graph_repair_tokens and endpoint['model']=='deepseek-flash':
+        # After a truncated draft, reserve the existing repair budget for
+        # complete JSON. Explicit endpoint settings always take precedence.
+        extra_body['thinking']={'type':'disabled'}
     check()
     openai_api=url.startswith('https://api.openai.com/')
     if openai_api and endpoint['model']=='gpt-6.1-terra':
@@ -434,7 +438,7 @@ async def _operation_json(endpoint, settings, prompt, evidence, check, max_token
         temperature=None
     # Unlike report generation, a planning turn has no outer model retry loop.
     # Retry transient transport failures inside this turn's existing deadline.
-    planning = isinstance(evidence,dict) and evidence.get('scope')=='workbench_focus' and evidence.get('policy') in ('version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11')
+    planning = isinstance(evidence,dict) and evidence.get('scope')=='workbench_focus' and evidence.get('policy') in ('version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12')
     with (endpoint_slot(dict(capacity_key='llm:'+url+'|'+endpoint['model']), capacity, check)
           if capacity is not None else nullcontext()):
         async with httpx.AsyncClient(trust_env=openai_api, timeout=httpx.Timeout(request_seconds)) as client:
@@ -605,21 +609,25 @@ async def _operation_json(endpoint, settings, prompt, evidence, check, max_token
 async def request_report_json(settings, prompt, evidence, check, *, max_tokens, capacity=None, temperature=None,
                               validate=None, repair_validation=False, max_tokens_after_truncation=None,evidence_tools=()):
     from openai import LengthFinishReasonError
+    from .operation_summary import OperationCopyRepair
 
     feedback = ''
     output_tokens = max_tokens
+    version_repair = False
     available_tools = evidence_tools
     harness = _operation_harness(settings, evidence)
     autonomous = harness in ('deepagents_full', 'langgraph')
+    started = None
 
     async def request():
-        nonlocal feedback, output_tokens, available_tools
+        nonlocal feedback, output_tokens, available_tools, started, version_repair
+        started = monotonic()
         try:
             response = await request_operation_json(settings, prompt + feedback, evidence, check, max_tokens=output_tokens,
                 capacity=capacity, temperature=temperature, request_seconds=MODEL_REQUEST_SECONDS,
                 **({'agent_validator':validate} if autonomous else {}),
                 **({'graph_repair_tokens': max_tokens_after_truncation}
-                   if harness == 'langgraph' else {}),
+                   if harness == 'langgraph' or version_repair else {}),
                 **({'evidence_tools':available_tools} if available_tools else {}))
         except json.JSONDecodeError:
             if available_tools:
@@ -630,6 +638,7 @@ async def request_report_json(settings, prompt, evidence, check, *, max_tokens, 
             if not repair_validation:
                 raise
             feedback = '\n' + TRUNCATED_JSON_FEEDBACK + '只纠正最终 JSON。'
+            version_repair = isinstance(evidence,dict) and evidence.get('scope')=='version'
             attempted_tokens = output_tokens
             output_tokens = max_tokens_after_truncation or output_tokens
             raise InvalidSummaryResponse(f'finish_reason=length, requested_max_output_tokens={attempted_tokens}') from error
@@ -643,7 +652,18 @@ async def request_report_json(settings, prompt, evidence, check, *, max_tokens, 
             raise InvalidSummaryResponse(str(error)) from error
 
     # The JSON transport starts its hard deadline after admission to an endpoint slot.
-    return await retry_model_call(request, check, math.inf, {}, bound_request=False)
+    try:
+        return await retry_model_call(request, check, math.inf, {}, bound_request=False)
+    except OperationCopyRepair as repair:
+        # Keep the copy-only request outside the retry loop. Its failure must
+        # never replay investigation tools or invalidate the previous revision.
+        check()
+        remaining = MODEL_REQUEST_SECONDS-(monotonic()-started)
+        if remaining <= 0:
+            raise TimeoutError('operation copy repair exceeded model request deadline')
+        patch = await request_operation_json(dict(settings, operation_harness=None), repair.prompt, repair.fields, check,
+            max_tokens=max_tokens, capacity=capacity, temperature=temperature, request_seconds=remaining)
+        return validate(repair.corrected(patch))
 
 
 async def run_agent(settings, evidence, packet, check, deadline, directory, investigations=None):

@@ -3,6 +3,8 @@ from decimal import Decimal,InvalidOperation
 from ..analysis.decision_kernel import project_counts
 from .contracts import stable_id
 
+LOCK_OWNER_SOURCES = ('contention_payload', 'ns_span_derivation')
+
 
 def cause_ref(cause):
     return stable_id('summary-cause',tuple(cause.get(key) for key in (
@@ -56,6 +58,100 @@ def _project(rows,groups):
     result=project_counts(rows,groups,2)
     if result is None:raise RuntimeError('summary statistics native integer projection unavailable')
     return result
+
+
+def version_issue_counts(bound, sources):
+    """Count the same saved group in the cited apps, including baseline-only observations."""
+    groups = set()
+    cited = set()
+    for fact in bound:
+        group = fact.get('root_group_ref')
+        if fact.get('source') == 'supply_breakdown':
+            group = root_group_ref(dict(root_cause_id='cpu_supply'))
+        if group:
+            groups.add(group)
+            cited.add(fact['operation'])
+    # Other measurements can illustrate the issue, but cannot add a second population.
+    if len(groups) != 1 or cited != {f['operation'] for f in bound}:
+        return {}
+    apps = {sources[label].get('app_name') for label in cited}
+    counts = {}
+    for label, row in sources.items():
+        if label not in cited and (not row.get('app_name') or row['app_name'] not in apps):
+            continue
+        saved = ((row.get('operation_statistics') or {}).get('retained_statistics')
+                 or (row.get('operation_evidence') or {}).get('preanalysis_statistics') or ())
+        stats = next((g['statistics'] for g in saved if g.get('root_group_ref') in groups), None)
+        if not stats or stats['target_frames'] is None:
+            if label in cited:
+                return {}
+            continue
+        base = stats.get('baseline_comparison') or {}
+        counts[label] = (stats['target_frames'], base.get('target_frames')
+                         if base.get('root_facts_complete', True) else None)
+    return counts
+
+
+def version_issue_population(counts):
+    """Project already deduplicated operation populations once, never per citation."""
+    rows = [(0, i, target, base or 0, target - (base or 0))
+            for i, (target, base) in enumerate(counts.values())]
+    target, baseline, delta = map(int, _project(rows, 1)[:3])
+    if any(base is None for _, base in counts.values()):
+        return f'目标 {target} 帧，基线证据不全', None, None
+    change = f'净增 {delta} 帧' if delta > 0 else f'净减 {-delta} 帧' if delta < 0 else '持平'
+    return f'目标 {target} 帧，基线 {baseline} 帧，{change}', delta, baseline
+
+
+def version_issue_total(counts):
+    return version_issue_population(counts)[0]
+
+
+def version_pair_totals(bound):
+    """Combine signed measurements once per operation. Separate positive contributions never enter this sum."""
+    measured = {}
+    for fact in bound:
+        sample = fact.get('pair_summary') or {}
+        if 'delta_ns' not in sample or not sample.get('metric'):
+            continue
+        label = fact['operation']
+        if measured.setdefault(label, sample) != sample:
+            return None
+    if len({s['metric'] for s in measured.values()}) != 1:
+        return None
+    rows = [(0, i, s['delta_ns'], s.get('call_delta', 0), s['pairs'])
+            for i, s in enumerate(measured.values())]
+    delta, calls, pairs = map(int, _project(rows, 1)[:3])
+    return dict(metric=next(iter(measured.values()))['metric'], delta_ns=delta, pairs=pairs,
+                calls=calls if all('call_delta' in s for s in measured.values()) else None,
+                operations=len(measured))
+
+
+def version_positive_contribution(bound, sources):
+    """Recover only the saved positive contributions behind each cited operation measurement."""
+    from .operation_ledger import contribution_key
+    by_operation = {f['operation']: f for f in bound}
+    measured = {}
+    frames = set()
+    keys = set()
+    for label, fact in by_operation.items():
+        evidence = (sources.get(label) or {}).get('operation_evidence') or {}
+        pairs = evidence.get('preanalysis_pair_differences', ())
+        key = next((contribution_key(p) for p in pairs if p.get('metric') == fact['metric']
+                    and p.get('function') == fact.get('function') and p.get('state') == fact.get('state')
+                    and p['target_frame'] == fact.get('target_frame') and p['baseline_frame'] == fact.get('baseline_frame')), None)
+        if not key:
+            return None
+        keys.add(key)
+        for pair in pairs:
+            if contribution_key(pair) == key and pair['delta_ns'] > 0:
+                target = label, pair['target_frame']
+                frames.add(target)
+                measured.setdefault((target, pair['baseline_frame']), pair['delta_ns'])
+    if len(keys) != 1 or not measured:
+        return None
+    total = _project([(0, i, ns, 0, 0) for i, ns in enumerate(measured.values())], 1)
+    return len(frames), int(total[0])
 
 
 def frame_totals(rows, check):
@@ -128,6 +224,7 @@ class SavedStatistics:
     """Index saved root memberships; do not choose roots or infer impacts."""
     def __init__(self,check=lambda:None):
         self.frames={};self.roots={};self.groups={};self.known={};self.observations={};self.baseline_observed=False;self.check=check
+        self.wait_threads={}
         self.expected_baseline_count=None;self.unidentified_baseline=False
 
     def set_baseline_scope(self,operation):
@@ -196,6 +293,21 @@ class SavedStatistics:
             member=root['members'].setdefault(frame['index'],dict(frame,impact_ns=impact))
             if cause.get('io_objects') and 'io_objects' not in member:
                 member['io_objects']=cause['io_objects']
+            if side=='target' and (cause.get('lock_peers') or cause.get('saved_sleep_dependency')):
+                peers=self.wait_threads.setdefault(group,{})
+                scope=row.get('scope') or {}
+                for peer in cause.get('lock_peers',()):
+                    source=peer.get('owner_source')
+                    if source in LOCK_OWNER_SOURCES:
+                        role='持锁线程'
+                    elif source=='wakeup_edge':
+                        role='唤醒关联线程'
+                    else:
+                        continue
+                    peers[frame['index'],role,peer['thread_id'],peer.get('owner_tid_raw')]=(peer,identity,scope)
+                dep=cause.get('saved_sleep_dependency')
+                if dep and dep.get('blocker_name') and dep.get('observed_wait_ns'):
+                    peers[frame['index'],'依赖线程',dep.get('blocker_tid'),None]=(dict(thread_name=dep['blocker_name']),identity,scope)
 
     def group_refs(self,refs):
         """Expand one saved type across all target frames, including non-TOP1 roots."""
@@ -253,6 +365,19 @@ class SavedStatistics:
             names=list(dict.fromkeys(self.roots[ref]['name'] for ref in members))
             group_display=dict(title='；'.join(names),
                                statistics=value,root_group_ref=group,root_cause_id=kind)
+            if (value['baseline_comparison']['frame_delta'] or 0)>0:
+                # Local physical indices are shared by all groups of this operation.
+                # Keep signed weights, including observations representing multiple frames.
+                weights={i:m['count'] if m['side']=='target' else -m['count']
+                         for ref in members for i,m in self.roots[ref]['members'].items()}
+                group_display['jank_members']=[[i,n] for i,n in weights.items()]
+            if peers:=self.wait_threads.get(group):
+                group_display['wait_threads']=[
+                    dict(frame=frame,role=role,tid=tid,name=peer.get('thread_name'),owner_tid_raw=raw,
+                         vsync=self.known[identity]['vsync_id'],observation=identity,
+                         layer=scope.get('application_environment') or scope.get('platform'),
+                         **{k:peer[k] for k in ('activity','runnable_ns') if k in peer})
+                    for (frame,role,tid,raw),(peer,identity,scope) in peers.items()]
             if len(names)>1:
                 group_display['display_title']='ART 运行时锁竞争' if kind=='art_runtime_lock' else names[0]
             if kind=='io_blocking':

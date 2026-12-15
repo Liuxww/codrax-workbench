@@ -32,6 +32,7 @@ def _priority(item):
 def operation_review(windows, *, single, leads=(), stages=()):
     """Choose a scoped example per metric and direction without summing windows."""
     examples = {}
+    observed_deltas = defaultdict(list)
     outliers = {(lead['execution'], lead['metric']) for lead in leads}
     highlight = None
     covered = Counter()
@@ -57,9 +58,13 @@ def operation_review(windows, *, single, leads=(), stages=()):
             if family == 'application_cpu':
                 sides = [group] if single else [group.get(side) or {} for side in ('target','baseline')]
                 if any(side.get('main_scheduler_coverage') == 'incomplete' for side in sides):
-                    limits.add('主线程调度覆盖不完整')
-                    if not single:
-                        continue
+                    if not single and all(side.get('main_scheduler_coverage')=='complete'
+                                          or side.get('main_running_coverage')=='complete' for side in sides):
+                        limits.add('仅核实主线程运行时间，缺少唤醒点，无法完整比较就绪等待')
+                    else:
+                        limits.add('主线程调度覆盖不完整')
+                        if not single:
+                            continue
             observed = False
             for m in group.get('metrics' if single else 'shared_metrics', ()):
                 metric = m['metric']
@@ -79,6 +84,8 @@ def operation_review(windows, *, single, leads=(), stages=()):
                                                        and previous['target'] >= m['value'])):
                         continue
                 else:
+                    if main:
+                        observed_deltas[metric].append((str(window['execution_id']),window['index'],m['delta']))
                     if previous and abs(m['delta']) <= abs(previous['delta']):
                         continue
                     candidate = (main or reclaim) and m['unit'] == 'ns' and worth_highlight(1, m['delta'])
@@ -129,7 +136,8 @@ def operation_review(windows, *, single, leads=(), stages=()):
         highlight = None
         text = '部分资源查询失败，无法完整判断资源影响。'
     elif not covered:
-        text = '资源证据不足，无法判断是否存在资源瓶颈。'
+        text = ('阶段内主线程调度记录不完整，无法判断资源瓶颈。' if '主线程调度覆盖不完整' in limits
+                else '资源证据不足，无法判断是否存在资源瓶颈。')
     elif single and highlight:
         text = (f'执行 {highlight["execution"]} 中，{_activity(highlight)} 共 {ms(highlight["target"])}，'
                 '占比明显高于同操作的其他执行。需核实等待是否发生在丢帧期间。')
@@ -147,7 +155,17 @@ def operation_review(windows, *, single, leads=(), stages=()):
                 where = '在窗口两次获得焦点之间'
             elif start != end and start in EVENT_KIND_LABELS and end in EVENT_KIND_LABELS:
                 where = f'从{EVENT_KIND_LABELS[start]}到{EVENT_KIND_LABELS[end]}'
-        text = f'{where}，{_duration(highlight)}累计比基线多了 {ms(highlight["delta"])}。'
+        deltas = observed_deltas[metric]
+        # Report a range only for the same aligned segment in distinct executions.
+        if (stage and start and end and len(deltas)>1 and len(deltas)==total
+                and len({key for key,_,_ in deltas})==total
+                and all(delta>0 and all((labels.get((key,i)) or {}).get(edge,{}).get('target',{}).get('kind')==kind
+                         for edge,kind in (('start',start),('end',end))) for key,i,delta in deltas)):
+            least = min(delta for _,_,delta in deltas)
+            text = (f'{where}，{total} 次执行的{_duration(highlight)}均高于基线，'
+                    f'单次增加 {ms(least)} 至 {ms(highlight["delta"])}。')
+        else:
+            text = f'执行 {highlight["execution"]}，{where}，{_duration(highlight)}比基线多了 {ms(highlight["delta"])}。'
         if any(m['metric']==metric and m['subject']==highlight['subject'] and m['direction']=='down'
                for m in examples.values()):
             text += '另有可比窗口的时间缩短，不能据此判断整个操作变慢。'
@@ -300,16 +318,25 @@ def with_paired_evidence(review, analysis, operation_id):
                 frame_detail_count=len(details))
 
 
+def missing_window_reason(flow):
+    if flow.get('scope_catalog_status') == 'not_installed':
+        return '导入时操作目录工具不可用，未生成可比操作窗口，未执行阶段资源对比。'
+    return '目标与基线没有对齐的操作阶段，未执行阶段资源对比。'
+
+
 def version_review(checks, rows):
     """Surface one repeated or prominent change without combining different operations' times."""
     groups = defaultdict(list)
     frames = defaultdict(list)
     names = Counter(rows[c['operation_id']]['atom_scene_operation'] for c in checks)
     observed = False
+    unavailable = []
     for check in checks:
         row = rows[check['operation_id']]
         review = (row.get('operation_evidence') or {}).get('resource_review') or {}
         status = review.get('status', 'unavailable')
+        if review.get('reason')=='no_comparable_windows':
+            unavailable.append(review['text'])
         check['goals']['system_resources'] = dict(status=status, covered=review.get('covered', {}),
             total=review.get('total', 0), missing=review.get('missing', list(DIMENSIONS)),
             limits=review.get('limits', []))
@@ -319,7 +346,9 @@ def version_review(checks, rows):
                      and 'application_cpu' in review.get('covered', {}) and 'highlight' in review)
         if review.get('frame_attribution') or review.get('highlight'):
             name = row['atom_scene_operation']
-            if names[name] > 1:
+            if name=='未提供操作' and row.get('test_scene_name'):
+                name=row['test_scene_name']
+            elif names[name] > 1:
                 name = ' / '.join(dict.fromkeys((row['app_name'], row['test_scene_name'], name)))
             if frame := review.get('frame_attribution'):
                 check['goals']['system_resources']['frame_observation'] = frame['observation_id']
@@ -353,6 +382,8 @@ def version_review(checks, rows):
     if not groups:
         if observed:
             return '已测阶段未见明显的主线程资源开销增加。'
+        if unavailable and len(unavailable)==len(checks):
+            return unavailable[0] if len(set(unavailable))==1 else missing_window_reason({})
         return '现有证据不足以确认系统资源瓶颈。'
     group = max(groups.values(), key=lambda g: (len(g), max(_priority(m) for _,m in g)))
     group.sort(key=lambda pair: _priority(pair[1]), reverse=True)

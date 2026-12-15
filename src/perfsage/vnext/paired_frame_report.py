@@ -74,6 +74,9 @@ def _native_difference_row(cause):
         cause['contribution_delta_ns']/1e6)
     if cause.get('baseline_absence_policy') == 'bilateral_measurement_required':
         detail += '（同阶段双侧实测）。'
+        function = cause.get('function_detail') or {}
+        if 'baseline_calls' in function:
+            detail += '同名函数在目标 %d 次，基线 %d 次。' % (function['calls'], function['baseline_calls'])
     else:
         detail += '（基线缺失观测按 0）。'
     return dict(cause, root_cause=_hypothesis_title(cause), evidence=detail)

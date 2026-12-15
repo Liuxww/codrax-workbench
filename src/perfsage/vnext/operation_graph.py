@@ -7,6 +7,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from openai import LengthFinishReasonError
 from .operation_domains import attribution, owner_evidence, source_candidates
+from .attribution_review import COMPARISON_PRIORITY, load_change
 from pydantic import ValidationError
 
 
@@ -135,7 +136,7 @@ new_points 表示独立基线无同类问题，标题写“相比基线新增”
 按 functions、sites、等待点、正文核对原名，不能改写、翻译或猜测点位。线程状态统计或估算没有具体函数时注明统计依据或“未记录点位”。
 不把线程名、计量字段冒充函数。只写目标涉及的丢帧数，程序另行绑定基线侧帧数。
 标题用一句短语说清“什么工作或等待，比基线多多少，涉及几个丢帧”。不写帧号、线程编号、原始调用栈或分析过程。
-paired 写“比配对基线多 X ms”，只用同机制可比差值；distribution 写“比基线累计多 X ms”，不能把累计差写成每帧差。
+负载与调用次数只用实测帧均差。独立样本各自除以完整观测帧数后相减。其他量测标明范围，不把累计差写成每帧差。
 分布中基线完整可测且为零时，增量等于目标累计量；多点位可分别写增量，不能叠加嵌套耗时。
 缺时长差可用可验证的次数差或帧数差。只有目标侧现场时标题明确标注“仅目标侧”或“缺基线对照”，
 用目标等待时长、影响范围或估算值说明量级，不得写成增量。标题末尾写“涉及 X 个丢帧”。
@@ -496,6 +497,8 @@ def _heading_issue(title, basis, scope):
         if '新增' not in title or '新增丢帧' in title or re.search('仅目标|缺.*对照|配对基线',title):
             return '标题写相比基线新增该问题，区分涉及帧数与净增丢帧'
     elif basis in ('paired','distribution'):
+        if basis=='distribution' and '基线' in title and re.search(r'帧均负载(?:持平|(?:增加|减少)\s*\d+(?:\.\d+)?\s*ms)',title):
+            return None
         if not ('基线' in title and re.search(r'多|增加|新增|高出|延长|\+',title)
                 and re.search(r'\d\s*(?:ms|毫秒|次|秒|%|帧)',title,re.I)):
             return '写明相比基线的量化增量，涉及帧数不是增量'
@@ -944,24 +947,30 @@ def _apply_review(answer, review, facts=None):
     return None
 
 
+def _series_means(series):
+    means={}
+    for side,row in series.items():
+        n=int(row['complete'].split()[0])
+        means[side]=float(row['load'].split()[0])/n,row['calls']/n
+    return means
+
+
 def _load_summary(finding, facts):
     lines=[]
-    for point,delta in finding['load_deltas'].items():
+    for point in finding['load_deltas']:
         series={facts[r]['side']:facts[r] for r in finding['load_refs']
                 if facts[r].get('scope')=='observed_frame_series' and facts[r]['function']==point}
         parts=[]
+        means=_series_means(series)
         if point in finding.get('scale_sensitive',[]):
-            parts.append(f"目标观测 {series['target']['selected']}，基线观测 {series['baseline']['selected']}，累计差不足以说明单次负载增加")
+            parts.append('观测范围不同，帧均差异不能说明单次负载增加')
         if series['target'].get('execution')!=series['baseline'].get('execution'):
             parts.append(f"独立样本对比（目标 {series['target']['execution']}、基线 {series['baseline']['execution']}），非配对帧差")
         for side,label in [('target','目标'),('baseline','基线')]:
             row=series[side]
-            if side=='baseline' and row['calls']==0:
-                parts.append('基线无此行为')
-            else:
-                parts.append(f"{label}在 {row['observed']}中调用 {row['calls']} 次，累计负载 {row['load']}，涉及 {len(set(row['jank_vsyncs']))} 个丢帧")
-        increase=f"目标累计多 {delta:.3f} ms。" if series['baseline']['calls'] else ''
-        lines.append(f"{point} "+'。'.join(parts)+'。'+increase)
+            load,calls=means[side]
+            parts.append(f"{label}实测 {row['complete']}，帧均负载 {load:.3f} ms，帧均调用 {calls:.3f} 次，涉及 {len(set(row['jank_vsyncs']))} 个丢帧")
+        lines.append(f"{point} "+'。'.join(parts)+'。')
     return ''.join(lines)
 
 
@@ -1041,6 +1050,7 @@ def _priority_evidence(item, finding, controls):
                 paired_normal=sum(s=='normal' for s in trusted.values()),
                 paired_jank=sum(s=='jank' for s in trusted.values()),
                 without_control=len(frames)-len(trusted),
+                baseline_jank=scope.get('baseline_count'),
                 independent_jank_delta=scope['count']-scope['baseline_count'] if scope.get('baseline_count') is not None else None,
                 estimates=finding.get('supply'))
 
@@ -1347,7 +1357,7 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
         return update
 
     async def select_core(plan, candidates, context):
-        stage, prompt = '核心劣化筛选', CORE_SELECTION
+        stage, prompt = '核心劣化筛选', COMPARISON_PRIORITY+CORE_SELECTION
         if single:
             stage, prompt = '核心瓶颈筛选', SINGLE_GUIDANCE + """
 逐项权衡实际影响帧数、重复性、关键路径、耗时和证据强度。保留独立问题，不按帧数简单相加，不限制条数。
@@ -1407,7 +1417,7 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
                              f.get('family')=='lock' or f.get('scope') in ('stage_frame_series','operation_issue_scan')})
             measured.update({r:facts[r] for item in plan for r in item.get('refs',[])
                              if facts.get(r,{}).get('scope') in ('operation_resource_trend','resource_window')})
-            answer = await request('操作差异归并',SYNTHESIS+QUALITY,
+            answer = await request('操作差异归并',COMPARISON_PRIORITY+SYNTHESIS+QUALITY,
                 dict(patterns=state.get('patterns',[]),candidates=plan,evidence=evidence_index,measured=measured,
                      windows=[{r:facts[r] for r in (t,b)} for t,b in pairs.items()],
                      nested={r:f for r,f in facts.items() if f.get('nested_changes')},
@@ -1551,6 +1561,27 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
         return dict(plan=selected,selection=dict(candidate_count=len(plan),load_observations=observations,
                     reviewed_refs=list(dict.fromkeys(r for item in plan for r in item['refs']))))
 
+    async def publish(answer):
+        from ..native_unit import NativeUnitCancelled
+        from .operation_summary import OperationCopyRepair
+        try:
+            return validate(answer)
+        except OperationCopyRepair as repair:
+            # Reuse the current model deadline without returning to decide or collect.
+            turns = [SystemMessage(content='【操作量值局部修订】'+repair.prompt),
+                     HumanMessage(content=json.dumps(repair.fields, ensure_ascii=False))]
+            check()
+            try:
+                response = await invoke(writer, turns)
+                patch = json.loads(response.text if isinstance(response.content,list) else response.content)
+            except NativeUnitCancelled:
+                raise
+            except Exception as error:
+                check()
+                # A transport failure here must not retry the whole tool graph.
+                raise ValueError('operation copy repair failed: '+type(error).__name__) from error
+            return validate(repair.corrected(patch))
+
     async def write(state):
         plan = state['plan']
         if not validate:
@@ -1585,7 +1616,7 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
                     **({'boundary':entry['boundary']} if entry.get('boundary') else {})))
             answer = dict(overview=overview,overview_refs=refs,items=items,
                           outline=dict(angle='操作瓶颈与影响',lead_ref=refs[0],lead_scope='single_side'))
-            result = validate(answer)
+            result = await publish(answer)
             supporting = {item['refs'][0] for item in plan if item.get('supporting')}
             views = []
             if plan and draft.get('show_timeline') is True:
@@ -1782,14 +1813,14 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
                         continue
                     if row['load_deltas'] and row['headline_scope']:
                         deltas=row['load_deltas']
-                        title='与'.join(names[k] for k in deltas)
-                        if set(plan[items[pos]['index']].get('scale_sensitive',[]))==set(deltas):
-                            title+='在更长的观测区间内'
-                        values='、'.join(f'{v:.3f} ms' for v in deltas.values())
-                        zero=all(any(s.get('function')==k and s.get('side')=='baseline' and s.get('calls')==0
-                                     and s.get('complete')==s.get('selected') for s in row['series'].values()) for k in deltas)
-                        title+=('负载比基线累计'+('分别' if len(deltas)>1 else '')+('新增' if zero else '多')+
-                                f" {values}，涉及 {row['headline_scope']['count']} 个丢帧")
+                        changes=[]
+                        for point in deltas:
+                            refs=plan[items[pos]['index']]['load_refs']
+                            means=_series_means({selected[r]['side']:selected[r] for r in refs if selected[r]['function']==point})
+                            load,calls=means['target']
+                            prior,prior_calls=means['baseline']
+                            changes.append(names[point]+'较基线'+load_change(load-prior,calls-prior_calls))
+                        title='，'.join(changes)+f"，涉及 {row['headline_scope']['count']} 个丢帧"
                     if row['basis']!='new' and '（' not in title and not any(row['points']) and not row['modules'] and not row['series']:
                         title=re.sub(r'(?=比配对基线|比基线|仅目标侧)', '（未记录点位）',title,count=1)
                     issue = _heading_issue(title,row['basis'],row['headline_scope'])
@@ -1852,7 +1883,7 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
             items.sort(key=lambda i:(i['priority'],i['index']))
         elif rerank:
             ranking=await request('劣化优先级复核',
-                '按操作实际丢帧劣化与证据强度对全部成品问题重新评优先级，不依赖输入顺序。'
+                COMPARISON_PRIORITY+'按操作实际丢帧劣化与证据强度对全部成品问题重新评优先级，不依赖输入顺序。'
                 '优先可信配对中目标丢帧、基线正常且实测机制增加的差异；同机制影响丢帧数增加且有独立负载证据的跨帧变化也应优先。'
                 'paired_normal 是涉及该问题且基线正常的可信配对数，paired_jank 为双方均丢帧。'
                 'independent_jank_delta 是同点位双侧丢帧交集数量之差，不能当作净增归因；共现不等于因果。'
@@ -1863,6 +1894,30 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
             for item,level in zip(items,ranking['priorities'],strict=True):
                 item['priority']=level
             items.sort(key=lambda i:i['priority'])
+        if rerank and not single:
+            from .attribution_review import comparison_order, apply_grades
+            ranks={}
+            for i,item in enumerate(items):
+                finding=plan[item['index']]
+                scope=finding.get('headline_scope') or {}
+                if scope.get('baseline_count') is None:
+                    continue
+                baseline=scope['baseline_count']
+                metric=duration=None
+                if len(finding.get('load_deltas',{}))==1:
+                    means=_series_means({selected[r]['side']:selected[r] for r in finding['load_refs']})
+                    metric='独立样本帧均负载'
+                    duration=means['target'][0]-means['baseline'][0]
+                    if scope['count']==baseline and means['target'][1]<=means['baseline'][1] and duration>0:
+                        item['priority']='P3'
+                ranks[i]=(scope['count']-baseline,baseline,metric,duration,0)
+            order=comparison_order(items,ranks)
+            apply_grades(items,order,ranks)
+            items=[items[i] for i in order]
+            if ranks:
+                visible=sum(not plan[item['index']].get('supporting') for item in items)
+                for i,item in enumerate(items):
+                    plan[item['index']]['supporting']=i>=visible
         answer['items'] = items
         views=[]
         if rerank or missing or conflicting_overview(answer['overview'], frames) or re.search(
@@ -2005,7 +2060,7 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
                         item.pop('chart_explanation',None)
                     else:
                         item['chart_explanation']=explanation
-        result=validate(answer)
+        result=await publish(answer)
         if operation:
             result['operation_story']=dict(intent=operation['intent'],views=views)
             if selection:

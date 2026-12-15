@@ -209,7 +209,7 @@ def collect(inputs, plan, flow, check, *, include_frame_evidence=True, stage_sca
         behavior = execution.get('behavior') or {}
         scope = behavior.get('application_scope') or {}
         if (execution.get('status') != 'comparable' or scope.get('status') != 'confirmed'
-                or behavior.get('application_difference') or not execution.get('event_scope_complete')):
+                or behavior.get('application_difference')):
             continue
         threads = {}
         for capture in behavior['captures']:
@@ -224,8 +224,19 @@ def collect(inputs, plan, flow, check, *, include_frame_evidence=True, stage_sca
                 threads[side, sid] = owner['main_thread']['thread_id']
         if threads:
             for stage in execution['stages']:
-                if stage.get('layer') == 'guest':
-                    guest_threads[str(execution['execution_id']), stage['index']] = threads
+                if stage.get('layer') != 'guest':
+                    continue
+                # A clipped operation can still contain a fully observed segment.
+                # Bind that segment only, never authorize the rest of the operation.
+                bounds = stage.get('windows', {})
+                if not execution.get('event_scope_complete'):
+                    observed = execution.get('observed_windows', {})
+                    if (stage.get('application') != application or len(threads) != 2
+                            or any(sid not in observed or sid not in bounds
+                                   or not observed[sid][0] <= bounds[sid][0] < bounds[sid][1] <= observed[sid][1]
+                                   for _, sid in threads)):
+                        continue
+                guest_threads[str(execution['execution_id']), stage['index']] = threads, bounds
     pairs = []
     for stage_id, stage in enumerate(stages):
         by_side = {sources[sid]['side']: sid for sid in stage['windows']}
@@ -235,8 +246,9 @@ def collect(inputs, plan, flow, check, *, include_frame_evidence=True, stage_sca
         compatible = (intact and coverage[a].get('layer') == coverage[b].get('layer') == 'native'
                       and coverage[a].get('platform') in ('aosp', 'harmony')
                       and coverage[a].get('platform') == coverage[b].get('platform'))
-        owners = guest_threads.get((str(stage['execution_id']), stage['index']), {})
+        owners, bounds = guest_threads.get((str(stage['execution_id']), stage['index']), ({}, {}))
         guest_main = intact and all(coverage[sid].get('platform') == 'guest' and (side, sid) in owners
+                                    and (not bounds or tuple(bounds.get(sid,())) == tuple(stage['windows'][sid]))
                                     for side, sid in by_side.items())
         pairs.append(dict(execution_id=stage['execution_id'], index=stage['index'],
             windows=stage['windows'], compatible_layer=int(compatible), guest_main_pair=int(guest_main),
@@ -256,7 +268,7 @@ def collect(inputs, plan, flow, check, *, include_frame_evidence=True, stage_sca
             trace_integrity=coverage[sid].get('trace_integrity'),
             layer=coverage[sid].get('layer')) for sid in stage['windows']}
         if pairs[stage_id]['guest_main_pair']:
-            owners = guest_threads[str(stage['execution_id']), stage['index']]
+            owners, _ = guest_threads[str(stage['execution_id']), stage['index']]
             for side, item in stage['coverage'].items():
                 item.update(main_thread_layer='guest', main_thread_id=owners[side, item['source_id']])
         stage['attribution'] = 'frame_evidence_available' if any((stage.get('frames') or {}).values()) else 'stage_background_only'
@@ -1586,7 +1598,9 @@ def render(packet, *, execution_flow=None):
                 metrics = (family[side] or {}).get('metrics', ())
                 lines = []
                 if (family[side] or {}).get('main_scheduler_coverage') == 'incomplete':
-                    lines.append('主线程调度记录不完整，运行和就绪等待时间不作阶段对比。')
+                    lines.append('可核实主线程运行时间，缺少唤醒点，就绪等待不作阶段对比。'
+                                 if family[side].get('main_running_coverage')=='complete'
+                                 else '主线程调度记录不完整，运行和就绪等待时间不作阶段对比。')
                 for metric in metrics:
                     title = escape(METRICS[metric['metric']])
                     obj = metric['object']

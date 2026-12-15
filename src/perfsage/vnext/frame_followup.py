@@ -16,6 +16,15 @@ _METRICS = {'running': 'running_ns', 'sleep': 'sleep_ns', 'runnable': 'runnable_
             'd': 'blocked_ns', 'io': 'io_wait_ns'}
 
 
+PROBES = {
+    'running':'对齐具体调用路径、负载、次数与单次工作，区分频率和跨簇供给损失。未标记区间查可用采样栈和代码。单列 JIT、类校验和着色器编译。',
+    'runnable':'追查就绪到上核、直接抢占、可运行核是否全忙和主要竞争线程，按本平台核实优先级。只有依赖链成立才讨论反转。',
+    'sleep':'查等待点与同步对象、持锁者或服务端，沿已证实的依赖继续追查对端为何慢。IPC 分开排队、执行与回包，唤醒者不等同持锁者。',
+    'd':'定位不可中断阻塞的内核函数和资源，核实解除等待的关系。没有锁或 IO 对象证据时保留未知。',
+    'io':'核实读写或同步调用及请求完成链，按设备与 inode 归并，能映射才写文件。同期 IO 活跃不能证明阻塞。',
+}
+
+
 def review_calls(questions, targets, receipts, remaining):
     """Ask only for a missing witness on a window already admitted by the tool."""
     if remaining <= 0:
@@ -80,6 +89,8 @@ def record_question(review, frame, source, complete, investigation):
         start_ns=phase['start_ns'], end_ns=phase['end_ns'], phase=primary['phase'],
         state=state, delta_ns=primary['delta_ns'], target_ns=primary['target_ns'], kind=primary['kind'],
         correspondence=context.get('frame_correspondence', 'not_established'))
+    if primary['kind']=='unknown_cpu_execution' and 'unmarked_running_ns' in phase:
+        candidates[group]['unmarked_running_ns']=phase['unmarked_running_ns']
 
 
 def _inspect(inputs, item, check, review, application):
@@ -105,21 +116,56 @@ def _inspect(inputs, item, check, review, application):
             check()
             query=dict(observation_id=item['observation_id'],thread_id=item['thread_id'],
                        start_ns=start,end_ns=end,lock_detail=int(item['state'] in ('sleep','d')),
-                       file_storage=int(item['state']=='io'),runnable_detail=int(item['state']=='runnable'))
+                       file_storage=int(item['state']=='io'),runnable_detail=int(item['state']=='runnable'),
+                       resource_assessment=int(item['state']=='runnable'))
+            if item.get('scan_functions'):
+                query.update(issue_scan=1,function_load_groups=1,scan_functions=item['scan_functions'])
+            if item.get('lock_probe'):
+                query.update(lock_detail=0,lock_scan=1,scheduler_only=1,
+                             lock_wait_min_ns=int(inputs.configuration['thresholds']['sleep_wakeup_min_duration_us']*1000))
             window=dict(id=item['id'],start_ns=start,end_ns=end,evidence_only=1,frames=[query])
             result=inputs.execute_uncached(dict(request,thread_id=0,catalogue_application=application,
                 operation_resource_windows=[window],reuse_source_only=1),cancelled=cancelled)
             if (result.get('trace_integrity') or {}).get('status')=='loss_observed':
                 return None
             return result['windows'][0]['frames'][0]
+        if item.get('scan_functions'):
+            sample=resources()
+            return dict(points=sample['points']) if sample else dict(reason='point_scan_unavailable')
+        if item.get('lock_probe'):
+            sample=resources()
+            if not sample or 'lock_wait_groups' not in sample:
+                return dict(reason='lock_scan_unavailable')
+            return dict(locks=sample['lock_wait_groups'],complete=sample['lock_scan_complete'])
         if item['state'] in ('io','runnable'):
             sample=resources()
             metric=_METRICS[item['state']]
             if not sample or sample['scheduler'][metric]!=item['target_ns']:
                 return dict(reason='incomplete_scheduler')
-            family='storage_io' if item['state']=='io' else 'system_cpu'
-            return dict(metric=metric,duration_ns=sample['scheduler'][metric],
-                        observations=sample['totals'][family][:3])
+            file_evidence={}
+            if item['state']=='runnable':
+                # The raw system_cpu totals only repeat Runnable. Ask the native
+                # scheduler for measured occupancy and direct switch witnesses.
+                rows=[r for r in sample['resource_scope_metrics'] if r['family']=='system_cpu']
+            else:
+                rows=sample['totals']['storage_io']
+                storage=sample.get('file_storage') or {}
+                linked=[f for f in storage.get('files',()) if f['wait_ns'] and f['linked_pages']]
+                if linked:
+                    from .inode_paths import InodePaths
+                    paths=InodePaths([source],cancelled)
+                    paths.collect(dict(source_id=sid,raw_identity=dict(dev=f['dev'],ino=f['ino_text'])) for f in linked)
+                    if paths.wanted:
+                        paths.load()
+                    top=max(linked,key=lambda f:f['wait_ns'])
+                    name=paths.lookup(sid,top['dev'],top['ino_text'])
+                    file_evidence['linked_wait']=dict(dev=top['dev'],inode=top['ino_text'],wait_ns=top['wait_ns'],
+                        file=name if name and name.startswith('/') else None)
+                elif storage:
+                    file_evidence['file_gap']=('缺少文件页事件' if not storage['page_capture'] else
+                        '缺少块请求事件' if not storage['block_capture'] else '文件与等待的请求链未核实')
+            return dict(metric=metric,duration_ns=sample['scheduler'][metric],**file_evidence,
+                        observations=sorted(rows,key=lambda r:-r['duration_ns'])[:3])
         receipt = inputs.execute_uncached(dict(request,thread_id=item['thread_id'],
             operation_context_only=True, operation_evidence=True,
             operation_wait_evidence=item['state'] in ('sleep', 'd')), cancelled=cancelled)
@@ -150,6 +196,8 @@ def _inspect(inputs, item, check, review, application):
                     intervals=[dict(start_ns=s['start_ns'],end_ns=s['end_ns']) for lock in locks[:3]
                                for s in lock['intervals'][:1]])
     measured = dict(metric=metric, duration_ns=scheduler[metric])
+    if 'unmarked_running_ns' in item:
+        measured['unmarked_running_ns']=item['unmarked_running_ns']
     point = max(receipt['operation_state_slices'], key=lambda p:p.get(metric, 0), default=None)
     if point and point.get(metric):
         measured.update(point=point['name'], point_ns=point[metric])
@@ -169,6 +217,7 @@ def investigate(review, operation_id, inputs, check, *, has_flow, has_endpoint, 
     review.update(questions=questions, reads=0, not_sampled=sum(q['group_size']-1 for q in questions))
     for index,item in enumerate(questions):
         check()
+        item['probe'] = PROBES[item['state']]
         item['id'] = stable_id('frame-question', (operation_id, item['observation_id'], item['phase'], item['state']))
         if has_flow and has_endpoint:
             item.update(status='delegated', reason='operation_investigation',
@@ -207,6 +256,79 @@ def investigate(review, operation_id, inputs, check, *, has_flow, has_endpoint, 
     return review
 
 
+def complete_lock_pairs(pairs, review, inputs, check, application, limit):
+    # The same baseline window may serve several lock points. Never send probe coordinates to the model.
+    scans={record['frame']:record for record in review.get('baseline_lock_checks',())}
+    for pair in pairs:
+        for wait in pair.get('wait_measurements',()):
+            probe=wait.pop('probe',None)
+            if not probe:
+                continue
+            key=pair['baseline_frame']
+            if key not in scans:
+                if not inputs or len(scans)>=limit or review['reads']>=TOOL_ALLOWANCE:
+                    wait['gap']='budget' if inputs else 'no_source'
+                    continue
+                check()
+                item=dict(probe,observation_id=key,id=key,state='sleep',lock_probe=True)
+                review['reads']+=1
+                try:
+                    scans[key]=_inspect(inputs,item,check,review,application)
+                except native_unit.NativeUnitCancelled:
+                    raise
+                except (OSError,RuntimeError,ValueError) as error:
+                    check()
+                    scans[key]=dict(reason='lock_query_failed',error=str(error))
+                review.setdefault('baseline_lock_checks',[]).append(dict(frame=key,**scans[key]))
+            result=scans[key]
+            found=next((g for g in result.get('locks',()) if g['group']==wait['lock']),None)
+            if found:
+                wait.update(baseline_ns=found['wait_ns'],basis='同锁点补查实测阻塞并集')
+                if not result['complete']:
+                    wait['gap']='incomplete_lock_scan'
+            elif result.get('complete'):
+                wait['baseline_absent']=True
+            else:
+                wait['gap']=result.get('reason','incomplete_lock_scan')
+
+
+def complete_point_pairs(pairs, review, inputs, check, application, limit):
+    """Fill missing function-group comparisons within the existing operation read budget."""
+    scans={r['frame']:r for r in review.get('point_checks',())}
+    for pair in pairs:
+        probe=pair.pop('point_probe',None)
+        if not probe:
+            continue
+        names=list(dict.fromkeys(probe['points'].values()))[:8]
+        keys=(pair['target_frame'],pair['baseline_frame'])
+        missing=sum(key not in scans for key in keys)
+        if missing and (not inputs or review['reads']+missing>TOOL_ALLOWANCE or len(scans)+missing>2*limit):
+            continue
+        for key,window in zip(keys,probe['windows']):
+            if key in scans:
+                continue
+            check()
+            item=dict(window,id=key,observation_id=key,state='running',layer=probe['layer'],scan_functions=names)
+            review['reads']+=1
+            try:
+                result=_inspect(inputs,item,check,review,application)
+            except native_unit.NativeUnitCancelled:
+                raise
+            except (OSError,RuntimeError,ValueError) as error:
+                check()
+                result=dict(reason='point_query_failed',error=str(error))
+            scans[key]=dict(frame=key,**result)
+            review.setdefault('point_checks',[]).append(scans[key])
+        for group,name in probe['points'].items():
+            points=[scans[key].get('points',{}).get(name,{}) for key in keys]
+            if not all(p.get('scan_complete') and 'exclusive_running_ns' in p for p in points):
+                continue
+            if not points[0]['observed_calls']:
+                continue
+            pair['issue_measurements'].append(dict(group=group,point=name,metric=f'主线程 {name} 负载',
+                amounts=[p['exclusive_running_ns'] for p in points],calls=[p['observed_calls'] for p in points]))
+
+
 def review_results(row, operation_id):
     """Link local observations and actual deep receipts without promoting their scope."""
     evidence=row['operation_evidence']
@@ -239,6 +361,21 @@ def describe(fact):
            'blocked_ns':'不可中断等待','io_wait_ns':'IO 等待'}[fact['metric']]
     phase={'before_callback':'回调前','callback':'回调中','after_callback':'回调后','whole_frame':'分析窗口'}[fact['phase']]
     text=f"目标帧 {fact['vsync']} {phase}{label} {fact['target']}"
+    if 'unmarked_running_ns' in fact:
+        text+=f"，其中 {fact['unmarked_running_ns']/1e6:.3f} ms 无具体函数点位，无法确认对应工作"
+        return text+'。'
+    if linked:=fact.get('linked_wait'):
+        name=linked.get('file') or f"设备 {linked['dev']}、inode {linked['inode']}（路径未定位）"
+        text+=f"，其中与 {name} 关联的等待 {linked['wait_ns']/1e6:.3f} ms"
+    elif gap:=fact.get('file_gap'):
+        text+='，'+gap+'，具体文件未定位'
+    for row in fact.get('observations', ()):
+        if row['relation']=='direct_run_overlap':
+            text+=f"，切出后 {row['object']} 与就绪等待重叠 {row['duration_ns']/1e6:.3f} ms，不能据此确定可节省时间"
+            break
+        if row['relation']=='issuer_wait_overlap':
+            text+=f"，设备请求与等待重叠 {row['duration_ns']/1e6:.3f} ms，解除阻塞的请求待核实"
+            break
     if point:=fact.get('point'):
         short=point if len(point)<=64 else point[:61]+'…'
         text+=f"，其中 {short} 的排他{label}为 {fact['point_ns']/1e6:.3f} ms"

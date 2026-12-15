@@ -32,7 +32,10 @@ FRAME_PROMPT_VERSION='trace-interval-standard-request/21'
 ROOT_STATISTIC_SECTIONS={
     '函数负载':('function_load','thread_high_load','image_decode','image_encode','shader_compile','jit_compile','harmony_text_measure','harmony_animation'),
     '锁与同步':('lock_contention','art_runtime_lock','java_monitor','mixed_java_locks','android_monitor_wait','synchronous_wait','binder_wait'),
-    '调度与 CPU 供给':('cpu_supply','cpu_scheduling_delay','priority_insufficiency','priority_inversion'),
+    '调度与 CPU 供给':('cpu_supply','cpu_scheduling_delay','priority_insufficiency','priority_inversion',
+                      'resource_frequency_cap','frequency_ramp_delay','resource_thermal','resource_power_cap',
+                      'resource_cpu_quota','cpu_affinity_wait','cpu_affinity_capacity_limit',
+                      'cpu_higher_capacity_occupied','cpu_not_migrated_to_higher_capacity'),
     '线程依赖与等待':('sleep_dependency','harmony_ffrt_wait','harmony_ipc_wait'),
     'I/O 阻塞':('io_blocking',),
     '内存与 GC':('memory_reclaim','gc_execution','gc_completion_wait','gc_pause'),
@@ -404,6 +407,12 @@ def _interval_question(plan,group,clips,prompt,rows,*,frame_scope=None,detail_pa
     if frame_scope is None:frame_scope=_interval_frame_scope(group,clips,rows)
     local_preview = os.environ.get('CODRAX_OMIT_TRACE_ATTACHMENT_PREVIEW') == '1'
     lines=[_interval_prompt(group,prompt,plan.operation)]
+    for question in plan.operation.get('attribution_targets',()):
+        if (question['observation_id']==target_row.get('observation_id') and
+                question['source_id']==target_row['source_id'] and
+                target_row['start_ns']<=question['start_ns']<question['end_ns']<=target_row['end_ns']):
+            lines.append(f"优先核实目标帧 {question['phase']} 的 {question['state']}。"+question['probe']+
+                         '只在当前授权窗口取证，单侧发现不能充当双侧机制。')
     lines.append('只打开以下 Trace 裁片，每侧最多一份。')
     for clip in clips:
         side='目标' if clip['side']=='target' else '基线'
@@ -2003,6 +2012,58 @@ def _operation_sequence_summary(observations,has_baseline,*,include_markdown=Tru
     return html+'</details>',markdown
 
 
+def wait_threads_html(records):
+    """Show thread names across saved target frames, keeping each TID and role local."""
+    threads=defaultdict(dict)
+    covered=set()
+    for index,app,link,peers in records:
+        for peer in peers:
+            frame=(index,peer['frame'])
+            covered.add(frame)
+            name=peer['name'] or f"TID {peer['tid']}"
+            key=(peer['role'],app,peer['layer'],name)
+            frames=threads[key].setdefault(frame,dict(link=link,vsync=peer['vsync'],ids={},owners={},activity={}))
+            if peer['tid'] is not None:
+                frames['ids'][str(peer['tid'])]=None
+            if peer.get('owner_tid_raw'):
+                frames['owners'][str(peer['owner_tid_raw'])]=None
+            if peer.get('activity'):
+                activity=peer['activity']
+                if peer.get('runnable_ns'):
+                    activity+=f"（Runnable {peer['runnable_ns']/1e6:.3f} ms）"
+                frames['activity'][activity]=None
+    if not threads:
+        return ''
+    roles={key[0] for key in threads}
+    labels='、'.join(role for role in ('持锁线程','依赖线程','唤醒关联线程') if role in roles)
+    context=len({key[1:3] for key in threads})>1
+    lines=[]
+    ordered=sorted(threads.items(),key=lambda p:(p[0][0]=='唤醒关联线程',-len(p[1]),p[0][3]))
+    for (role,app,layer,name),frames in ordered:
+        scope=' · '.join(filter(None,(app,layer))) if context else ''
+        details=[]
+        for f in frames.values():
+            prefix='宿主唤醒 TID ' if layer=='guest' and role=='唤醒关联线程' else 'TID '
+            tid=prefix+', '.join(f['ids']) if f['ids'] else ''
+            vsync=f"VSync {f['vsync']}" if f['vsync'] is not None else ''
+            raw='锁标记原始 owner TID '+', '.join(f['owners']) if f['owners'] else ''
+            activity='、'.join(f['activity'])
+            details.append(' · '.join(filter(None,(f['link'],escape(vsync),escape(tid),escape(activity),escape(raw)))))
+        relation='关联' if role=='唤醒关联线程' else '影响'
+        lines.append(f'<li><strong>{escape(name)}</strong>　{role} · {relation} {len(frames)} 帧'
+                     +(' · '+escape(scope) if scope else '')+'<br>'+'<br>'.join(details)+'</li>')
+    note='按线程名统计目标帧，同帧可涉及多个线程，帧数不可相加。'
+    if '唤醒关联线程' in roles:
+        note+='按等待结束时的唤醒关系推断疑似阻塞线程，不能确认持锁者身份。原始 owner TID 来自锁标记。'
+    preview=''
+    if len(roles)==1 and not context:
+        preview='、'.join(f'{escape(key[3])}（{len(frames)} 帧）' for key,frames in ordered[:2])
+        if len(ordered)>2:
+            preview+='等'
+    return (f'<details class="wait-threads"><summary>{labels}明细　{preview} · 覆盖目标 {len(covered)} 帧</summary>'
+            f'<p>{note}</p><ul>'+''.join(lines)+'</ul></details>')
+
+
 def _render_framewise(plan,frames,*,single_version_sections=False,include_markdown=True,include_html=True):
     from .compact_summary import generation_state
     from .summary_statistics import SavedStatistics,ms
@@ -2091,6 +2152,8 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
             title=group['display_title']
             title_html=(f'<details class="root-cause-variants"><summary>{escape(title)}（{len(names)} 条）</summary><ul>'
                 +''.join(f'<li>{escape(name)}</li>' for name in names)+'</ul></details>')
+        if group.get('wait_threads'):
+            title_html+=wait_threads_html([(0,'','',group['wait_threads'])])
         metrics_html=''.join(f'<td class="root-cause-impact">{"<br>".join(escape(value).splitlines())}</td>' for value in impacts)
         frame_html=[];frame_text=[]
         for side,label in frame_columns:

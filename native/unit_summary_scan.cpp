@@ -1662,7 +1662,17 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     if(scoped&&behavior&&startup)policy["_summary_startup_catalogue"]=I(1);
     if(scoped&&match_tid>0)policy["_summary_scoped_profile"]=I(1);
     if(catalogue_first)policy["_frame_catalogue_only"]=I(1);
-    if(overview.empty()&&(!behavior_windows||scoped)&&match_tid<=0&&!resources&&!binder&&!evidence&&!exhaustive&&!frame_handoff&&replay.null()&&sample.null()&&!(landmarks&&database))policy["_frame_catalogue_only"]=I(1);
+    if(overview.empty()&&(!behavior_windows||scoped)&&match_tid<=0&&!resources&&!binder&&!evidence&&!exhaustive&&!frame_handoff&&replay.null()&&sample.null()&&request.at("operation_issue_series").null()&&!(landmarks&&database))policy["_frame_catalogue_only"]=I(1);
+    if(!request.at("operation_issue_series").null()) {
+        if(end-start>30000000000LL||application.empty()||resources||landmarks||match_tid>0||exhaustive)
+            throw std::invalid_argument("operation issue series requires an independent application window");
+        // A switch out after the last callback closes its final Running slice.
+        // Read the same context as operation resources, but admit only [start,end).
+        constexpr I context_ns=200000000;
+        policy["_frame_fact_ranges"]=Object{{source.at("source_id").text(),
+            Array{Array{std::max<I>(0,start-context_ns),
+                        std::min(end,(std::numeric_limits<I>::max)()-context_ns)+context_ns}}}};
+    }
     const auto& match_ranges=request.at("operation_match_ranges");
     const auto& needed=request.at("operation_match_required_frames");
     const auto* required_profiles=std::get_if<Array>(&needed.data);
@@ -2081,6 +2091,71 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const auto plan=plan_scopes(sources,Object{{"kind","trace"},{"metrics",Array{}},{"rows",Array{}}},policy,control);
     if(!plan.frames)throw std::runtime_error("summary scan native frame catalogue unavailable");
     if(!replay.null())return replay_frame_thread_runnable(*source_view.store,*plan.frames,source,replay,start,end,control);
+    // One pass over the application callbacks in an independently observed
+    // operation interval. Never use a nearest/longest frame as a counterpart.
+    if(const auto& scan=request.at("operation_issue_series");!scan.null()) {
+        const I thread=scan.at("thread_id").integer(),code=scan.at("frame_platform").integer();
+        const auto& names=scan.at("functions");
+        const bool locks=scan.at("lock_scan").integer()==1;
+        if(application.empty()||thread<=0||(code!=1&&code!=2)||(locks&&code!=1)||
+           !std::holds_alternative<Array>(names.data)||names.items().size()>8||end-start>30000000000LL)
+            throw std::invalid_argument("invalid operation issue series scope");
+        Array windows;
+        const auto& store=*source_view.store;
+        const auto* thread_name=store.thread_name(thread);
+        for(const auto& frame:plan.frames->rows) {
+            check();
+            if(frame.tid!=thread||frame.frame_platform!=code||frame.start_ns<start||frame.end_ns>end||
+               frame.end_ns<=frame.start_ns)continue;
+            if((!thread_name||*thread_name!=application)&&(frame.application_code<0||
+                std::size_t(frame.application_code)>=plan.frames->applications.size()||
+                plan.frames->applications[std::size_t(frame.application_code)]!=application))continue;
+            const auto* marker=operation_frame_marker(store,frame);
+            if(!marker||marker->end>end||marker->end<=frame.start_ns)continue;
+            Value key=Object{{"observation_id",std::to_string(frame.frame_identity)},{"thread_id",thread},
+                {"start_ns",frame.start_ns},{"end_ns",marker->end}};
+            Array queries;
+            if(!names.items().empty()) {
+                auto point=key;
+                point["scan_functions"]=names;point["function_load_groups"]=I(1);point["issue_scan"]=I(1);
+                queries.push_back(std::move(point));
+            }
+            if(locks||scan.at("scheduler").integer()==1) {
+                key["scheduler_only"]=I(1);
+                if(locks) {
+                    key["lock_scan"]=I(1);
+                    key["lock_wait_min_ns"]=scan.at("lock_wait_min_ns");
+                }
+                queries.push_back(std::move(key));
+            }
+            windows.emplace_back(Object{{"id",frame.frame_identity},{"start_ns",frame.start_ns},{"end_ns",marker->end},
+                {"evidence_only",I(1)},{"frames",std::move(queries)}});
+        }
+        auto receipt=operation_resources::measure(store,Object{{"application",application},
+            {"explanation_policy",policy.at("explanation_policy")}},source,windows,control);
+        Array samples;
+        for(const auto& row:receipt.at("windows").items()) {
+            Object sample{{"vsync",row.at("id")},{"start_ns",row.at("start_ns")},{"end_ns",row.at("end_ns")}};
+            for(const auto& measured:row.at("frames").items()) {
+                if(!measured.at("points").null()) {
+                    sample.emplace("points",measured.at("points"));
+                    continue;
+                }
+                const auto& states=measured.at("scheduler");
+                if(states.at("covered_ns").integer(-1)==row.at("end_ns").integer()-row.at("start_ns").integer())
+                    for(const auto* metric:{"io_wait_ns","runnable_ns","sleep_ns","blocked_ns","running_ns"})
+                        sample.emplace(metric,states.at(metric));
+                if(locks&&!measured.at("lock_wait_groups").null()) {
+                    sample.emplace("lock_complete",measured.at("lock_scan_complete"));
+                    sample.emplace("locks",measured.at("lock_wait_groups"));
+                }
+            }
+            samples.emplace_back(std::move(sample));
+        }
+        return Object{{"schema","native-operation-issue-series/1"},{"samples",std::move(samples)},
+            {"trace_integrity",store.metadata.at("trace_integrity")},
+            {"scan_complete",plan.frames->diagnostics.at("source_frame_completeness").at("0").at("scan_complete")}};
+    }
     if(catalogue) {
         const auto& store=*source_view.store;
         const auto& detector_facts=plan.frames->diagnostics.at("operation_detector_facts");

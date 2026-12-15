@@ -73,7 +73,8 @@ def version_index_entry(fact):
     return {k:fact[k] for k in (
         'operation','kind','name','title','point','metric','scope','caliber','topic','milestone_scope',
         'affected','difference','recorded_impact_delta','side','priority','platform','layer','faster_total',
-        'root_cause','function','function_group_ids','vsync_id','vsync','target_vsync','matched_baseline_vsync')
+        'root_cause','function','function_group_ids','vsync_id','vsync','target_vsync','matched_baseline_vsync',
+        'source','explanation','components','priority_basis')
         if k in fact}
 
 
@@ -104,6 +105,8 @@ def bind_findings(summary, facts, input_id, *, operation_id=None, sources=None):
             bindings[ref] = binding
         identities = [bindings[r]['evidence_id'] for r in refs]
         item = dict(refs=refs)
+        if entry.get('attribution'):
+            item['attribution']=entry['attribution']
         if identities:
             item['finding_id'] = stable_id('finding', (operation_id, identities[0], sorted(identities[1:]),
                                                        entry.get('scope'), entry.get('claim')))

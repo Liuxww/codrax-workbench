@@ -162,3 +162,71 @@ def test_sleep_requires_independent_lock_interval(monkeypatch,tmp_path,lock_star
     assert item['lock_verdict']==('overlap_only' if overlap else 'observed_locks_excluded')
     assert 'waker_scheduler' not in item['fact']['wait']
     assert ('不重叠' in follow.describe(item['fact']))==(not overlap)
+
+
+def test_primary_unknown_running_does_not_promote_small_target_point(monkeypatch,tmp_path):
+    frame,source,complete,inv=sample()
+    inv['attribution']['primary']['kind']='unknown_cpu_execution'
+    inv['attribution']['phases'][0]['target']['unmarked_running_ns']=39
+    book={}
+    follow.record_question(book,frame,source,complete,inv)
+    def execute(*a,**kw):
+        return dict(operation_scheduler=dict(running_ns=40),
+                    operation_state_slices=[dict(name='TinyWork',running_ns=1)])
+    inputs=SimpleNamespace(run=tmp_path,configuration={},compute_admission=None,
+        borrow=lambda ids,check:nullcontext({'s':source}),execute_uncached=execute)
+    monkeypatch.setattr(follow,'export_frame_window',lambda *a,**kw:dict(complete=True))
+    result=follow.investigate(book,'op',inputs,lambda:None,has_flow=False,has_endpoint=False,limit=1,application='app')
+    q,=result['questions']
+    assert q['status']=='partial' and q['fact']['unmarked_running_ns']==39
+    assert 'TinyWork' not in follow.describe(q['fact'])
+    assert '无具体函数点位' in follow.describe(q['fact'])
+
+
+@pytest.mark.parametrize('state,relation,metric',[
+    ('runnable','direct_run_overlap','runnable_ns'),('io','issuer_wait_overlap','io_wait_ns')])
+def test_main_wait_context_is_single_side_and_not_time_saved(monkeypatch,tmp_path,state,relation,metric):
+    frame,source,complete,inv=sample(state)
+    book={}
+    follow.record_question(book,frame,source,complete,inv)
+    def execute(request,**kw):
+        query=request['operation_resource_windows'][0]['frames'][0]
+        assert query['resource_assessment']==(state=='runnable')
+        rows=[dict(relation=relation,object=f'CPU 1 / Worker{i}',duration_ns=i,
+                   family='system_cpu' if state=='runnable' else 'storage_io') for i in [1,2,3,4]]
+        sample=dict(scheduler={metric:40},totals=dict(storage_io=rows),resource_scope_metrics=rows)
+        return dict(windows=[dict(frames=[sample])])
+    inputs=SimpleNamespace(run=tmp_path,configuration={},compute_admission=None,
+        borrow=lambda ids,check:nullcontext({'s':source}),execute_uncached=execute)
+    monkeypatch.setattr(follow,'export_frame_window',lambda *a,**kw:dict(complete=True))
+    result=follow.investigate(book,'op',inputs,lambda:None,has_flow=False,has_endpoint=False,limit=1,application='app')
+    item,=result['questions']
+    assert item['status']=='partial' and item['fact']['scope']=='single_side'
+    assert [row['duration_ns'] for row in item['fact']['observations']]==[4,3,2]
+    text=follow.describe(item['fact'])
+    assert '重叠' in text
+    assert ('Worker4' in text and '不能据此确定可节省时间' in text) if state=='runnable' else '待核实' in text
+
+
+@pytest.mark.parametrize('capture,linked,expected',[(False,False,'缺少文件页事件'),(True,False,'请求链未核实'),
+                                                   (True,True,'/data/test.db')])
+def test_file_followup_only_resolves_linked_waits(monkeypatch,tmp_path,capture,linked,expected):
+    frame,source,complete,inv=sample('io')
+    source['source_id']='s'
+    mapping=tmp_path/'paths.json'
+    mapping.write_text('{"8:1":{"23":"/data/test.db"}}')
+    source['io_map_files']=[str(mapping)]
+    book={}
+    follow.record_question(book,frame,source,complete,inv)
+    def execute(request,**kw):
+        storage=dict(files=[dict(dev='8:1',ino_text='23',wait_ns=40,linked_pages=int(linked))],
+                     page_capture=capture,block_capture=True)
+        sample=dict(scheduler=dict(io_wait_ns=40),totals=dict(storage_io=[]),file_storage=storage)
+        return dict(windows=[dict(frames=[sample])])
+    inputs=SimpleNamespace(run=tmp_path,configuration={},compute_admission=None,
+        borrow=lambda ids,check:nullcontext({'s':source}),execute_uncached=execute)
+    monkeypatch.setattr(follow,'export_frame_window',lambda *a,**kw:dict(complete=True))
+    result=follow.investigate(book,'op',inputs,lambda:None,has_flow=False,has_endpoint=False,limit=1,application='app')
+    text=follow.describe(result['questions'][0]['fact'])
+    assert expected in text
+    assert ('test.db' in text)==linked

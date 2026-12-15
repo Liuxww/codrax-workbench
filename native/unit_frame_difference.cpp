@@ -173,7 +173,6 @@ Value whole_window(const Array& parts) {
 void attribute_difference(Value& result,const Value& target,const Value& baseline) {
     const auto& t=f(target,"difference_window");const auto& b=f(baseline,"difference_window");
     const auto& left=rows(f(t,"phases"));const auto& right=rows(f(b,"phases"));
-    auto causes=std::move(result["causes"].items());
     result["causes"]=Array{};
     result["status"]="unexplained";
     if(left.empty()||right.empty())return;
@@ -232,38 +231,103 @@ void attribute_difference(Value& result,const Value& target,const Value& baselin
         const auto& primary=f(out,"primary");
         const I peak=number(primary,"delta_ns");
         const auto& part=rows(f(out,"phases"))[primary_index];
-        const auto within=[](const Value& v,const Value& p){
-            return number(v,"start_ns")>=number(p,"start_ns")&&number(v,"end_ns")>number(v,"start_ns")&&
-                number(v,"end_ns")<=number(p,"end_ns");
-        };
-        for(auto& c:causes) {
-            if(f(c,"state").text()!=f(primary,"state").text())continue;
-            const bool cpu=f(c,"mechanism").text()=="function_load";
-            const auto& detail=f(c,cpu?"function_detail":"wait_detail");
-            if(cpu&&(!f(detail,"grouping").null()||f(primary,"kind").text()=="unknown_cpu_execution"))continue;
-            if(!cpu&&f(detail,"lock_kind").text()!="java_monitor")continue;
-            if(!within(detail,f(part,"target")))continue;
+        const auto state=f(primary,"state").text();
+        const bool cpu=state=="running";
+        const char* mechanism=cpu?"function_load":"lock_contention";
+        // Select within the dominant phase. A larger target-only point or an
+        // observation in another phase must not hide a measurable bilateral delta.
+        if((cpu||state=="sleep")&&!excluded(target,mechanism)&&
+           f(primary,"kind").text()!="unknown_cpu_execution") {
+            const char* table=cpu?"functions":"java_locks";
             const char* key=cpu?"name":"caller";
-            const auto& refs=rows(f(baseline,cpu?"functions":"java_locks"));
-            const auto ref=std::find_if(refs.begin(),refs.end(),[&](const Value& row){
-                return f(row,key).text()==f(detail,key).text();
-            });
-            if(ref==refs.end()||!within(*ref,f(part,"baseline"))||(cpu&&!yes(f(*ref,"measurement_complete"))))continue;
             const char* amount=cpu?"exclusive_running_ns":"impact_ns";
-            const I current=number(detail,amount),base=number(*ref,amount),increase=current-base;
-            // Strict majority at all three levels. A tie is not a dominant explanation.
-            if(increase<=std::max({peak,largest,wall})/2)continue;
-            c["measurement_basis"]=amount;
-            c["target_contribution_ns"]=current;c["baseline_contribution_ns"]=base;
-            c["contribution_delta_ns"]=increase;c["impact_duration_ns"]=std::min(increase,peak);
-            c["baseline_absence_policy"]="bilateral_measurement_required";
-            c["conclusion_impact_policy"]="dominant-main-phase/1";
-            c["impact_threshold_ns"]=std::max({peak,largest,wall})/2+1;
-            c["rank"]=1;out["matched_rank"]=1;
-            result["status"]=positive_cells==1&&increase==peak?"explained":"partial";
-            result["causes"].push(std::move(c));
-            break;
+            const auto eligible=[&](const Value& row,const Value& phase) {
+                const auto id=f(row,key).text();
+                if(id.empty()||number(row,"start_ns")<number(phase,"start_ns")||
+                   number(row,"end_ns")<=number(row,"start_ns")||number(row,"end_ns")>number(phase,"end_ns"))return false;
+                if(!cpu)return f(row,"lock_kind").text()=="java_monitor";
+                return yes(f(row,"measurement_complete"))&&number(row,"eligible_calls")>0&&
+                    !perfsage::frame_envelope_wrapper(id)&&!perfsage::binder_transport_wrapper(id)&&
+                    perfsage::analysis::function_load_key(id)==id;
+            };
+            std::map<std::string,const Value*> refs;
+            for(const auto& row:rows(f(baseline,table)))
+                if(eligible(row,f(part,"baseline")))refs.emplace(f(row,key).text(),&row);
+            const I threshold=std::max({peak,largest,wall})/2+1;
+            const Value* winner=nullptr;const Value* witness=nullptr;
+            I best=threshold-1;
+            for(const auto& row:rows(f(target,table))) {
+                if(!eligible(row,f(part,"target")))continue;
+                const auto ref=refs.find(f(row,key).text());
+                if(ref==refs.end())continue;
+                const auto& other=*ref->second;
+                const I increase=number(row,amount)-number(other,amount);
+                if(increase<best||increase<threshold)continue;
+                if(cpu&&number(row,"equivalent_exclusive_running_ns")<=number(other,"equivalent_exclusive_running_ns"))continue;
+                if(increase==best){winner=nullptr;continue;}
+                winner=&row;witness=&other;best=increase;
+            }
+            if(winner) {
+                const I current=number(*winner,amount),base=number(*witness,amount);
+                Value c=cause(Value(),cpu?"running":"sleep",mechanism,current,base,peak);
+                c["measurement_basis"]=amount;
+                c["baseline_absence_policy"]="bilateral_measurement_required";
+                c["conclusion_impact_policy"]="dominant-main-phase/1";
+                c["impact_threshold_ns"]=threshold;
+                c["reason"]="主增量所在阶段双侧同名观测实测";
+                if(cpu) {
+                    c["function"]=f(*winner,key);
+                    c["function_detail"]=*winner;
+                    auto& detail=c["function_detail"];
+                    detail["baseline_calls"]=f(*witness,"calls");
+                    detail["baseline_eligible_calls"]=f(*witness,"eligible_calls");
+                    detail["baseline_exclusive_running_ns"]=base;
+                    detail["exclusive_running_delta_ns"]=best;
+                    detail["baseline_equivalent_exclusive_running_ns"]=f(*witness,"equivalent_exclusive_running_ns");
+                    detail["baseline_uncovered_exclusive_running_ns"]=f(*witness,"uncovered_exclusive_running_ns");
+                    detail["equivalent_exclusive_running_delta_ns"]=number(*winner,"equivalent_exclusive_running_ns")-
+                        number(*witness,"equivalent_exclusive_running_ns");
+                } else c["wait_detail"]=*winner;
+                c["baseline_start_ns"]=f(*witness,"start_ns");
+                c["baseline_end_ns"]=f(*witness,"end_ns");
+                const auto signature=grouping::concrete_signature(c);
+                if(!signature.null())c["signature_key"]=signature;
+                grouping::project_cause_display(c);
+                c["root_cause"]=f(f(c,"root_cause_display"),"title");
+                c["rank"]=1;out["matched_rank"]=1;
+                result["status"]=positive_cells==1&&best==peak?"explained":"partial";
+                result["causes"].push(std::move(c));
+            }
         }
+    }
+    // Describe only this confirmed pair's dominant increase. Neither a named
+    // phase nor a target-only observation establishes a bilateral mechanism.
+    if(wall>0) {
+        const auto& primary=f(out,"primary");
+        Value explanation=Object{{"level",f(primary,"state").null()?1:2}};
+        if(!f(out,"matched_rank").null()) {
+            const auto& chosen=rows(f(result,"causes")).front();
+            const auto& fn=f(chosen,"function_detail");
+            explanation["level"]=4;
+            explanation["mechanism"]=f(chosen,"mechanism");
+            explanation["object"]=fn.null()?f(f(chosen,"wait_detail"),"caller"):f(chosen,"function");
+            if(!fn.null()) {
+                const I count=number(fn,"calls"),before=number(fn,"baseline_calls");
+                explanation["calls"]=count;
+                explanation["baseline_calls"]=before;
+                // More invocations explain the measured exclusive CPU growth
+                // when even mean CPU per call did not rise. This says nothing
+                // about why the application issued them or whether they are avoidable.
+                if(count>before&&before>0&&count==number(fn,"eligible_calls")&&
+                   before==number(fn,"baseline_eligible_calls")&&
+                   static_cast<long double>(number(fn,"exclusive_running_ns"))*before<=
+                   static_cast<long double>(number(fn,"baseline_exclusive_running_ns"))*count) {
+                    explanation["level"]=5;
+                    explanation["driver"]="increased_calls_without_mean_increase";
+                }
+            }
+        }
+        out["explanation"]=std::move(explanation);
     }
     result["attribution"]=std::move(out);
 }

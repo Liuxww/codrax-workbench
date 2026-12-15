@@ -184,11 +184,11 @@ def plan(context, settings, operations, defaults, check, previous=None, *, singl
     intensity=config.get('analysis_intensity','medium')
     limit=len(operations) if intensity=='high' else max(5,len(defaults))
     policy=config.get('workbench_agent_policy')
-    if policy in ('version-goal/2','version-goal/3','version-goal/4','version-goal/5','version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11'):
+    if policy in ('version-goal/2','version-goal/3','version-goal/4','version-goal/5','version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
         receipt.update(operation_limit=limit,platform=getattr(context,'report_platform',None))
-    if policy in ('version-goal/3','version-goal/4','version-goal/5','version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11'):
+    if policy in ('version-goal/3','version-goal/4','version-goal/5','version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
         receipt['review_after_investigation']=True
-    if policy in ('version-goal/4','version-goal/5','version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11'):
+    if policy in ('version-goal/4','version-goal/5','version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
         receipt['policy']=policy
     if not settings or (custom and not settings.get('analysis_intent')) or not operations:
         receipt['reason']='no_operations' if not operations else 'model_unavailable' if not settings else 'missing_intent'
@@ -232,7 +232,7 @@ def plan(context, settings, operations, defaults, check, previous=None, *, singl
                   intensity=intensity, operation_limit=limit, catalogue=list_operations())
     if custom:
         packet['request']=settings['analysis_intent']
-    elif policy in ('version-goal/9','version-goal/10','version-goal/11'):
+    elif policy in ('version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
         packet['goal'] += ' 同时核对系统资源、应用调度和采集覆盖，区分运行背景、直接瓶颈和证据缺口。'
     try:
         prompt=PLAN if custom else DEFAULT_PLAN
@@ -279,6 +279,16 @@ probes 仅填与假设相关的主线程指标数组，可选 running_ns、runna
                     continue
                 directions.setdefault(op['operation_id'],item.check)
             ordered=list(dict.fromkeys([*directions,*receipt['selected']]))
+            # Use one spare slot for a same-app control. Flat counts can
+            # conceal different mechanisms. Never displace a planned operation.
+            if (not single and policy=='version-goal/12' and intensity!='low' and len(ordered)<limit
+                    and not any(by_id[k].get('frame_count_delta')==0 for k in ordered)):
+                apps={by_id[k]['app_name'] for k in ordered if (by_id[k].get('frame_count_delta') or 0)>0}
+                control=max((op for op in operations if op['app_name'] in apps and op.get('frame_count_delta')==0
+                             and op['target_count']),key=lambda op:op['target_count'],default=None)
+                if control:
+                    ordered.append(control['operation_id'])
+                    receipt['control_operation']=control['operation_id']
             receipt.update(status='planned',directions=directions,defaults=receipt['selected'],
                            selected=ordered[:limit],deferred=ordered[limit:])
             return receipt,[dict(by_id[key],rank=i+1) for i,key in enumerate(receipt['selected'])]
@@ -334,22 +344,25 @@ probes 仅填与假设相关的主线程指标数组，可选 running_ns、runna
 
 
 def questions_for(receipt, key):
-    single=receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11') and receipt.get('goal')=='single'
+    single=receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12') and receipt.get('goal')=='single'
     if receipt.get('custom') is False:
         direction=receipt.get('directions',{}).get(key)
         questions=[dict(id='goal',metric='goal',markers=[],topic=PRIORITIES[direction] if direction else GOALS[receipt['goal']])]
+        if receipt.get('policy')=='version-goal/12':
+            from .attribution_review import INVESTIGATION
+            questions[0]['attribution']=INVESTIGATION
         if single:
             # Ranking a bottleneck only orders operations. A follow-up adds a new investigation.
             default=direction in (None,'bottleneck') and not receipt.get('parent')
             questions[0]['origin']='single_default' if default else 'followup'
-        elif receipt.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11'):
+        elif receipt.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
             questions[0].update(metric='jank',goal='measurement',probes=['running_ns','runnable_ns'],
                 criterion='分别核对可比丢帧、主线程运行和就绪等待。保留持平或改善下的局部变慢、反向阶段和量测缺口，不推断未提供的改动或体感。')
-        if receipt.get('policy') in ('version-goal/9','version-goal/10','version-goal/11'):
+        if receipt.get('policy') in ('version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
             questions[0]['system_resources'] = (
                 '只指出有证据的资源瓶颈，单次观测不做版本比较。' if single else
                 '优先核对哪项操作在哪个阶段明显变慢，区分等待增加和执行工作量变化。保留反例，不能用资源变化直接解释丢帧。')
-            if receipt['policy'] in ('version-goal/10','version-goal/11'):
+            if receipt['policy'] in ('version-goal/10','version-goal/11','version-goal/12'):
                 questions[0]['system_resources'] += '在代表帧分析窗口内区分线程执行、调度和 I/O 等待。只解释已量测的时间去向，不把重叠、占比或优先级差折算为丢帧或可节省时间。'
     else:
         questions=[]
@@ -409,10 +422,10 @@ def new_evidence(before, rows, receipt, check):
         earlier=initial[key].get('operation_evidence') or {}
         previous=earlier.get('operation_summary') or {}
         seen={binding['evidence_id'] for binding in (previous.get('finding_ir') or {}).get('bindings',{}).values()}
-        if receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11'):
+        if receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
             from .finding_evidence import evidence_id
             seen.update(evidence_id(key,fact) for fact in earlier.get('focus_facts',()))
-        if receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11') and revision.get('validation_warning'):
+        if receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12') and revision.get('validation_warning'):
             # A writing warning disqualifies prose. Only independently bound measurements can trigger a check.
             ir=revision.get('finding_ir') or {}
             if ir.get('input_id')!=revision['input_id']:
@@ -486,7 +499,7 @@ def _adjacent_operations(rows, scopes, findings):
 def refine(receipt, rows, settings, check, *, eligible=None, new_findings=None, scopes=()):
     """Review first-pass statistics or newly cited evidence within the original deep budget."""
     post=new_findings is not None
-    adaptive_goal=receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11')
+    adaptive_goal=receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12')
     if post:
         if 'post_review' in receipt and not adaptive_goal:
             return receipt
@@ -521,7 +534,7 @@ def refine(receipt, rows, settings, check, *, eligible=None, new_findings=None, 
         entry=dict(index=len(candidates)+1, operation=row['atom_scene_operation'],case=row['test_scene_name'],
                    app=row['app_name'],priority=receipt.get('directions',{}).get(key),**operation_counts(row,single=single),
                    overview=(revision.get('overview') or {}).get('text','')[:320])
-        if receipt['custom'] or (not single and receipt.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11')):
+        if receipt['custom'] or (not single and receipt.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12')):
             entry['questions']=questions_for(receipt,key)
             if adaptive_goal:
                 from .goal_review import observations
@@ -753,7 +766,8 @@ def measure(row, questions, inputs, check):
                         elif not reason and scope.get('layer')=='host_or_guest_unresolved' and not scope.get('main_thread_layer'):
                             reason='guest_main_unverified'
                         elif not reason and (cpu.get(side) or {}).get('main_scheduler_coverage')=='incomplete':
-                            reason='main_scheduler_incomplete'
+                            reason=('main_runnable_incomplete' if cpu[side].get('main_running_coverage')=='complete'
+                                    else 'main_scheduler_incomplete')
                         if reason:
                             evidence['focus_coverage'].setdefault('gaps',[]).append(dict(
                                 execution=stage['execution_id'],stage_index=stage['index'],side=side,
@@ -789,7 +803,10 @@ def measure(row, questions, inputs, check):
     if resource_goal:
         from .resource_review import operation_review
         review = operation_review(resources['stages'] if resources else [], single=False, stages=flow.get('stages', ()))
-        if evidence.get('focus_gap'):
+        if not windows:
+            from .resource_review import missing_window_reason
+            review.update(text=missing_window_reason(flow), reason='no_comparable_windows')
+        elif evidence.get('focus_gap'):
             review.update(status='failed', text='资源查询未完成，不能判断系统资源变化。')
         evidence['resource_review'] = review
     evidence['focus_measurements']=facts
@@ -904,7 +921,7 @@ def review(overview, receipt, *, final):
         if frames:
             statuses={frame.get('status') for frame in frames if frame.get('reason')!='representative_only'}
             status='succeeded' if statuses=={'succeeded'} else 'failed' if statuses=={'failed'} else 'partial'
-        if receipt.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11'):
+        if receipt.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
             # A successful child frame cannot complete a failed operation or partial synthesis.
             if analysis.get('status') in ('failed','partial','unavailable'):
                 status=analysis['status']
@@ -935,7 +952,7 @@ def review(overview, receipt, *, final):
                 statistics_groups=len(directory['statistics']),
                 planner_statistics_bound=receipt.get('problem_statistics_id')==stats_id,
                 version_statistics_bound=(version.get('problem_groups') or {}).get('statistics_id')==stats_id)
-    if receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11'):
+    if receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
         from .goal_review import citation_audit
         audit['citations']=citation_audit({c['operation_id']:rows[c['operation_id']] for c in checks},version)
         ir=version.get('finding_ir') or {}
@@ -952,7 +969,7 @@ def review(overview, receipt, *, final):
             audit['open_goals']=[dict(operation_id=c['operation_id'],goal=g) for c in checks
                                  for g,v in c['goals'].items() if v['status']!='answered']
     overview['main_agent']=dict(receipt,final=final,review=audit)
-    if receipt.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11'):
+    if receipt.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
         from .goal_review import review_defaults
         review_defaults(overview['main_agent'],rows,version)
     note=''
