@@ -652,10 +652,12 @@ class ServiceProbe:
         # Observe the real boundary; never replace native computation/results.
         with patch.object(native_unit,'execute',observe(native_unit.execute)),\
              patch.object(native_unit,'execute_owned',observe(native_unit.execute_owned)):
-            # Equal counts select no operations. The single-version fixture has
-            # two cases with protocol-only replies and no system resource samples.
-            gaps={'comparison':['no_operations'],'sys-comparison':['no_operations'],
-                  'version-pair':['no_operations'],'version-single':['bottleneck','system_resources']*2}
+            # Equal counts select no operations for synthesis, so final review
+            # also reports the retained statistical draft as preliminary.
+            gaps=dict.fromkeys(('comparison','sys-comparison','version-pair'),
+                               ('no_operations','version_preliminary'))
+            # Two cases with protocol-only replies and no system resource samples.
+            gaps['version-single']=['bottleneck','system_resources']*2
             saved=self.execute(ack['id'],expected_gaps=gaps.get(name,()))
         if kind=='trace' and options.get('mode','frame_duration') in ('frame_duration','jank_event_sync'):
             assert observed, 'acceptance did not execute a native frame-window unit'

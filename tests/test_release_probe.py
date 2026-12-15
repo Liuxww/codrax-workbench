@@ -345,6 +345,12 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     for name in ('trace_comparison','sys_trace_comparison','version_comparison','version_target'):
         assert scenarios[name]['evidence']['focus_phases']==['focus-plan','focus-review']
         assert scenarios[name]['evidence']['job_status']=='partial'
+    from perfsage.vnext.result_store import read_result
+    for name in ('trace_comparison','sys_trace_comparison','version_comparison'):
+        overview=read_result(Path(scenarios[name]['evidence']['result']),('overview',))['overview']
+        assert overview['agent_version_summary']['preliminary'] is True
+        goals=overview['main_agent']['review']['open_goals']
+        assert sorted(item['goal'] for item in goals)==['no_operations','version_preliminary']
     for name,modes in (('agent_low',[]),('agent_medium',[]),('agent_high',['frame_standard']),
                        ('startup_window',['startup']),('startup_discovery',['startup']),
                        ('fence_window',[]),('version_target',['frame_standard']*2),('version_comparison',[])):
