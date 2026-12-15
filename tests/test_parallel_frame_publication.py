@@ -46,6 +46,26 @@ def test_parallel_completed_cards_keep_every_field_and_statistic(saved):
     assert materialize(saved,32)==expected
 
 
+def test_legacy_inode_collection_overlaps_and_closes_readers(saved,monkeypatch):
+    manifest,refs,_=saved
+    for item in manifest['sources']:item['io_map_deferred']=True
+    expected=materialize(saved,1)
+    gate=Barrier(2)
+    readers=[]
+    collect=report.CompletedReportSource.collect_inode_requests
+    def overlap(self,index,progress):
+        readers.append(self)
+        if index<2:gate.wait(timeout=10)
+        keys,count=collect(self,index,progress)
+        assert count==refs[index]['frames']
+        return keys,count
+    monkeypatch.setattr(report.CompletedReportSource,'collect_inode_requests',overlap)
+    actual=materialize(saved,2)
+    for result in (actual,expected):result['inode_path_extraction'].pop('elapsed_ms')
+    assert actual==expected
+    assert len(set(readers))==2 and all(not reader.connections for reader in readers)
+
+
 def test_version_inventory_projected_from_all_completed_cards(saved):
     saved[0]['config']['workbench_agent_policy']='version-goal/10'
     result=materialize(saved,4)

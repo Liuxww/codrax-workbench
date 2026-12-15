@@ -13,11 +13,13 @@ LOG=logging.getLogger('perfsage.vnext')
 
 
 class SourcePrefetch:
-    def __init__(self,jobs,workers,byte_capacity,acquire,check,needed,*,download_workers=None):
+    def __init__(self,jobs,workers,byte_capacity,acquire,check,needed,*,download_workers=None,prepare_workers=8):
         if download_workers is not None and (type(download_workers) is not int or download_workers<1):
             raise ValueError('download_workers must be a positive integer')
         self.jobs=jobs;self.capacity=byte_capacity;self.acquire=acquire
         self.download_workers=download_workers
+        # Feed the frozen preparation pool without reserving transfer slots.
+        self.download_window=max(8,min(prepare_workers,download_workers or 1))
         self.max_pending=2*max(1,workers,download_workers or 1)
         self.check=check;self.needed=needed;self.stop=Event();self.guard=Condition()
         self.pool=self._make_pool(workers)
@@ -77,9 +79,8 @@ class SourcePrefetch:
         # Completed inputs retain their byte ownership, not a download turn.
         # Concentrate transfers on a small prefix, widening it for small units
         # so the independent download lease can still be filled.
-        pending=[job for job in self.jobs if id(job) in self.futures
-                 and not self._done(self.futures[id(job)])]
-        return len(pending)>=8 and self.pending_transfers>=self.download_workers
+        return (self.pending_transfers>=self.download_workers and
+                sum(not self._done(future) for future in self.futures.values())>=self.download_window)
 
     def source_finished(self,source):
         """Release a transfer turn, never raw-input ownership or compute slots."""
@@ -111,10 +112,11 @@ class SourcePrefetch:
                             self._adjust_resident(job,weight)
                             self.pending_transfers+=sum(bool(row.get('acquisition_ref')) for row in sources)
                             LOG.warning('stage=source_prefetch status=admitted unit=%s sources=%d resident_bytes=%d '
-                                'limit_bytes=%s pending_units=%d pending_sources=%s download_workers=%s',
+                                'limit_bytes=%s pending_units=%d pending_sources=%s download_workers=%s download_window=%s',
                                 job.get('request',{}).get('unit_identity'),len(sources),self.resident,self.capacity,
                                 1+sum(not self._done(item) for item in self.futures.values()),
-                                self.pending_transfers if self.download_workers is not None else None,self.download_workers)
+                                self.pending_transfers if self.download_workers is not None else None,self.download_workers,
+                                self.download_window if self.download_workers is not None else None)
                             future=self._submit(job)
                             self.futures[id(job)]=future;self.weights[id(job)]=weight
                             for index,source in enumerate(sources):

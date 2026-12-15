@@ -9,7 +9,7 @@ def planned(count, width):
                                                size_bytes=1) for j in range(width)])) for i in range(count)]
 
 
-def exercise(count, width, workers, expected, stragglers=False):
+def exercise(count, width, workers, expected, stragglers=False,prepare_workers=8):
     jobs = planned(count, width)
     release, full, overflow, last = Event(), Event(), Event(), Event()
     started = []
@@ -35,7 +35,7 @@ def exercise(count, width, workers, expected, stragglers=False):
         return sources
 
     owner = SourcePrefetch(jobs, workers, 10000, acquire, lambda: None, lambda _: True,
-                           download_workers=workers)
+                           download_workers=workers,prepare_workers=prepare_workers)
     with owner:
         try:
             assert full.wait(5)
@@ -57,6 +57,11 @@ def exercise(count, width, workers, expected, stragglers=False):
 
 def test_large_units_concentrate_downloads_without_waiting_for_compute():
     exercise(20, 8, 43, 8)
+
+
+def test_wide_preparation_pool_can_receive_more_than_eight_large_units():
+    exercise(211, 8, 48, 16, prepare_workers=16)
+    exercise(24, 8, 12, 12, prepare_workers=16)
 
 
 def test_small_units_widen_prefix_to_fill_download_lease():

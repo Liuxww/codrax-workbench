@@ -184,7 +184,10 @@ def test_real_lifecycle_download_and_sys_analysis_progress_while_service_writer_
         run=tmp_path/'analysis';run.mkdir()
         assets,_=prepare_sources(run,'unit',sources,max_trace_bytes=1024*1024,event_names=[],
             trace_conversion=None,trace_streamer=None,cancelled=lambda:False)
-        request=_request(dict(run_id='run',config=config,sources=sources),'unit','fp',native_unit.implementation_identity())
+        assert assets[0]['path']==sources[0]['path'] and 'local_copy_identity' not in assets[0]
+        assert not list(run.rglob('case-inputs/*'))
+        request=_request(dict(run_id='run',config=config,sources=sources,metrics=[],local_scopes=[]),
+                         'unit','fp',native_unit.implementation_identity())
         if config.get('frame_fact_window_ms') is not None:
             request['frame_fact_window_ms']=config['frame_fact_window_ms']
         outcome=native_unit.execute(dict(request,input_assets=assets),cancelled=lambda:False)
@@ -241,7 +244,7 @@ def test_unit_setup_and_unknown_stream_ignore_disk_quota_without_sql(environment
     with monkeypatch.context() as patch:
         def forbidden(*a,**k):raise AssertionError('temporary version Trace accessed service SQL')
         patch.setattr(store,'db',forbidden)
-        files.admit(store,job,entries,unit_id='no-space-accounting')
+        files.admit(store,job,entries,unit_id='no-space-accounting',storage={})
         result=files.acquire(store,entry,SimpleNamespace(settings={}),lambda:False)
     assert Path(result['storage_path']).read_bytes()==b'larger than the old disk allowance'
     files.release(store,job,entries)

@@ -24,8 +24,8 @@ def bounded_record(value):
     return True
 
 
-def _tokens(value,encoder,active):
-    if bounded_record(value):
+def _tokens(value,encoder,active,inline):
+    if value is inline or bounded_record(value):
         yield encoder.encode(value)
         return
     # Keep the standard iterator for formatting, non-string keys and custom
@@ -43,27 +43,28 @@ def _tokens(value,encoder,active):
             for position,(key,child) in enumerate(value.items()):
                 if position:yield encoder.item_separator
                 yield encoder.encode(key);yield encoder.key_separator
-                yield from _tokens(child,encoder,active)
+                yield from _tokens(child,encoder,active,inline)
             yield '}'
         else:
             yield '['
             for position,child in enumerate(value):
                 if position:yield encoder.item_separator
-                yield from _tokens(child,encoder,active)
+                yield from _tokens(child,encoder,active,inline)
             yield ']'
     finally:active.remove(identity)
 
 
-def utf8_chunks(value, encoder):
+def utf8_chunks(value, encoder, *, inline=None):
     """Preserve encoder bytes/order without assembling a complete container.
 
-    A single escaped JSON string is still produced by JSONEncoder itself;
+    An explicitly supplied metadata object is encoded as one token, as is
+    a single escaped JSON string. Both use the caller's JSONEncoder;
     transport chunks, including chunks of that string, are at most 64 KiB.
     """
     limit = 16384  # A Unicode code point needs at most four UTF-8 bytes.
     pending = []
     length = 0
-    for token in _tokens(value,encoder,set()):
+    for token in _tokens(value,encoder,set(),inline):
         offset = 0
         while offset < len(token):
             count = min(limit - length, len(token) - offset)

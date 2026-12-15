@@ -201,7 +201,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     window_lease=input_resources.pop_all() if window_inputs is not None else None)
     def prepare_input(job):
         try:
-            with ExitStack() as resources:
+            with getattr(guard,'lease_reads',nullcontext)(),ExitStack() as resources:
                 return prepare_input_state(job,resources)
         except BaseException:
             timing.start_unit(job);timing.finish_unit(job,failed=True)
@@ -755,6 +755,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
         reduction_manifest=dict(manifest,frame_card_schema=SCHEMA,**marker_history)
         if fragment_plan is not None:reduction_manifest['fragment_plan']=fragment_plan
         result=compose_frame_report(reduction_manifest, references, fingerprint, implementation,
+                       lease_reads=getattr(context.publication_guard,'lease_reads',nullcontext),
                        cancelled=lambda: (check() or False), excluded=excluded,workers=context.workers,**compute_options)
         try:
             result['elapsed_ms']=round((perf_counter()-context.started)*1000, 3)

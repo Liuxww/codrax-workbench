@@ -385,7 +385,7 @@
         "raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection",
         "shared and version adapters reuse admission / ready / retire / drain; both unit count and byte headroom bound prefetch",
         "same 2*compute-workers frontier and byte bound; coordinator pool covers that frontier, independent leased source pool bounds actual downloads; cancellation/control reads outside state lock; unordered no-tool ready bypass also works at capacity one",
-        "Version-only download frontier: start with 8 unfinished units, widen when pending source transfers cannot fill the download lease; source_finished(source) is idempotent and releases transfer turns only; raw bytes remain owned until release(job). Shared-copy resident frontier unchanged."
+        "Version-only download frontier: max(8, min(prepare_workers, download_workers)) unfinished units, widen when pending transfers cannot fill the download lease. source_finished releases transfer turns only. Shared-copy residency unchanged."
       ]
     },
     "VersionSourceLifecycle": {
@@ -397,7 +397,8 @@
         "acquire(sources, check): SourceList",
         "release(sources): void",
         "close(): void",
-        "prefetch(jobs, workers, check, needed): scoped SourcePrefetch; independent raw IO, at most 2*workers pending units until consumer retire; checkpoint recovery acquires on demand",
+        "prefetch(jobs, workers, check, needed): scoped SourcePrefetch with frozen preparation and transfer widths. Checkpoint recovery acquires on demand.",
+        "admit with planned trace storage once per dataset in the unit. acquired_ref plus unit_download allows direct reads of private completed files until release, including across disks.",
         "acquire receives one admitted case source list; ordered results, bounded frozen download pool",
         "release deletes successful committed unit's managed version Trace inputs; preserve failed/cancelled recovery bytes and auxiliary metadata; reuse PublicationGate/remove_owned; no capacity refund",
         "published analysis Trace: reuse completion filename SHA256 via scan(verified_sha256); acquired_ref skips repeated original-content checks and copy hashing; transfer validation and parser failures remain",
@@ -2527,7 +2528,8 @@
         "completed frame facts and compact projection only. No raw work facts, investigation state, group decisions or continuation",
         "codrax-completed-frames/1: one verified CAS object; no model/candidate sidecars",
         "IO stage: shared device writer quota outside per-unit gate; row SHA/identity/batched WAL NORMAL unchanged; final header fence only",
-        "optional publication_guard.lease_reads(): task-owned read-only connection scoped to one save and thread; fresh queries and final fenced authorization",
+        "optional publication_guard.lease_reads(): scoped read-only connection on each Trace owner, prepare, save or publication worker. Fresh queries and final fenced authorization.",
+        "case_summary_v1 deferred 2: compressed source-specific inode requests from all in-memory rows replace the summary when mapping is required. Unchanged raw rows and header.",
         "save reuses its single request identity and header encoding/SHA for the reference; independent reference and legacy path read remain; no global cache, checksum/format/transaction changes"
       ]
     },
@@ -2535,7 +2537,8 @@
       "kind": "python",
       "implementation": "src/perfsage/vnext/completed_reports.py; read-only standard-library SQLite",
       "members": [
-        "read_case: committed compact case projection with header, checksum, order and deferred-path checks. Original projection for old units or unresolved inode mappings.",
+        "collect_inode_requests(index, progress): verified source keys or legacy frame scan. Bounded publication readers merge by unit order through InodePaths.merge_requests before display mapping.",
+        "read_case: committed compact case projection with header, checksum, order and deferred-path checks. Project old units and resolved inode mappings without raw measurement trees.",
         "CardRecords.frame_group_records / PlatformFindings.frame_group_records -> read_case: dispatch by actual card identity. CardRecords.summary_records(platform?) uses compose-time platform_units and retains frame_analysis. Single-version statistics and summary consume one pass.",
         "read(case, fields): verify committed unit/header/source identity",
         "iter_records(case): stream one checksum-verified frame-page row in original order",
@@ -2684,7 +2687,7 @@
         "SummaryPublication -> PublishedCardRows -> write_frame_preview: sealed CardRecords or PreviewRows. FrameReportScan.refresh projects current links and metadata. Workbench revisions link verified frames. replace_frame_metadata exports standalone terminal output.",
         "frame_render_identity + report_file_identity: retain HTML only for identical terminal inputs and unchanged files within the same sealed publication. Always export standalone JSON.",
         "MemoryObservation(timing=True).mark(phase): per-boundary wall, thread CPU, process RSS and process IO deltas. publication_commit times the guarded steps separately.",
-        "summary-progress.json: platform_progress carries platform and operation counts, revision advances only on a successful snapshot, terminal_published seals final publication",
+        "summary-progress.json: platform_progress carries platform and operation counts. Only nonterminal revisions trigger progressive registration. terminal_published seals the report for registration with the job outcome.",
         "add_summaries/add_investigation: operation /16 evidence investigation then version evidence-summary-agent/1 cross-operation synthesis over all saved frames; Fence direct path unchanged; explicit version scope required for cross-operation synthesis/retry; ordinary comparison/single Trace retain framewise Codrax investigation and progressive receipts without version facts/summary; startup excluded",
         "single-version positive target count TOP5; comparison positive delta at least TOP5, extend until cumulative positive increments exceed total regression or candidates exhaust; root-group issue tables retain native counts and names while multiple evidence-backed situations remain patterns; version can inspect nonselected operations, complete baseline causes and saved difference roots; single-version omits baseline/delta claims",
         "operation and Fence checkpoints retain hash integrity and cancellation; old completed operation response.json reprojects issues without model requests; deployment secrets only in AnalysisContext.summary_model, not NativeRun",

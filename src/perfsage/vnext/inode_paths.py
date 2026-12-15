@@ -71,28 +71,37 @@ def _entries(path,wanted,cancelled,*,progress=None):
 
 class InodePaths:
     """One publication's requested keys and matched paths; no full inode map."""
-    def __init__(self,sources,cancelled):
+    def __init__(self,sources,cancelled,*,by_source=False):
         self.cancelled=cancelled
         self.files={row['source_id']:tuple(dict.fromkeys(row.get('io_map_files') or
             ([row['io_map_file']] if row.get('io_map_file') else []))) for row in sources}
+        self.by_source=by_source
         self.wanted=defaultdict(set);self.paths={};self.errors={};self.names={}
         self.summary=dict(files_scanned=0,requested=0,matched=0)
 
+    def merge_requests(self,requests):
+        for source,keys in requests.items():
+            check_cancelled(self.cancelled)
+            for path in self.files.get(source,()):self.wanted[path].update(keys)
+
+    def _request(self,source,dev,ino):
+        check_cancelled(self.cancelled)
+        if self.by_source:
+            if source is not None:self.wanted[source].add((dev,ino))
+        else:
+            for path in self.files.get(source,()):self.wanted[path].add((dev,ino))
+
     def collect(self,records):
         for row in records:
-            check_cancelled(self.cancelled)
             raw=row['raw_identity'];dev=str(raw['dev'])
-            if dev=='0:0':continue
-            key=(dev,_inode_key(raw['ino']))
-            for path in self.files.get(row['source_id'],()):self.wanted[path].add(key)
+            if dev=='0:0':
+                check_cancelled(self.cancelled)
+                continue
+            self._request(row['source_id'],dev,_inode_key(raw['ino']))
 
     def collect_row(self,row):
         self.collect(row.get('io_path_requests',[]))
-        def request(source_id,dev,ino):
-            check_cancelled(self.cancelled)
-            for path in self.files.get(source_id,()):self.wanted[path].add((dev,ino))
-
-        self._display_card(row,request,collect=True)
+        self._display_card(row,self._request,collect=True)
 
     def load(self,*,run_id=None):
         from .phase_progress import PhaseProgress

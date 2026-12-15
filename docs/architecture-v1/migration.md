@@ -1,5 +1,17 @@
 # codrax 架构迁移与团队开发计划 V1
 
+## 版本输入与 inode 收集验收（2026-12-15）
+
+- 同一批次比较 `source_prepare_steps` 的 direct_downloads、direct_bytes、copied_bytes 和 staging_s，
+  结合下载池实际传输、source_prefetch 的等待时间和任务墙钟判断吞吐。不同 worker 的累计秒数不能相加作工期。
+- 新结果用 SQLite authorizer 禁止读取 frame_result，核对请求集合、目标与基线各自的显示路径。
+  旧结果以串行和并行读取比对，核对缺少映射、摘要损坏、取消与恢复。检查 inode_path_collect 的
+  records（回读帧数）和 keys（请求数）。原始帧和来源顺序须一致。
+- 低强度版本任务验证只登记一次终稿。保留有中间结果时的渐进发布。
+  result_writer.write_s 覆盖持有磁盘名额的全过程，包含 analysis_persistence 的读、扫描和写出。
+  新旧使用同一原生库与输入，比对各阶段墙钟、分析输出和实际写入字节。
+- 按既有配套版本发布或回退 Python 代码，无需迁库或重建历史报告。三平台现场吞吐须分别复测。
+
 ## 工作台版本下载动态分配（2026-12-14）
 
 Python 负责分析任务准入和传输编排。复用计算池的本机通信、排队优先级和退出确认，

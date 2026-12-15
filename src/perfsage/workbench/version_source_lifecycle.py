@@ -34,6 +34,7 @@ class VersionSourceLifecycle:
         allocation=projection.get('allocated_workers',request['configuration'].get('workers',2))
         # Local submission limit. Only active transfers use the shared IO pool.
         self.download_workers=projection.get('allocated_download_workers',max(1,int(allocation)))
+        self.prepare_workers=projection.get('runtime_storage',{}).get('unit_prepare_workers',8)
         if type(self.download_workers) is not int or self.download_workers<1:
             raise ValueError('version analysis requires a positive download grant')
         self.pool=ThreadPoolExecutor(max_workers=self.download_workers)
@@ -60,7 +61,7 @@ class VersionSourceLifecycle:
         @contextmanager
         def session():
             prefetch=SourcePrefetch(jobs,workers,self.residency_limit,self._acquire_batch,check,needed,
-                                    download_workers=self.download_workers)
+                                    download_workers=self.download_workers,prepare_workers=self.prepare_workers)
             self.prefetcher=prefetch
             try:
                 with prefetch:yield prefetch
@@ -97,6 +98,7 @@ class VersionSourceLifecycle:
                     for object_key,asset_id in prior.items():
                         if asset_id in assets:legacy[key].setdefault(object_key,assets[asset_id])
             current_limits=json.loads(self.job['projection'] or '{}').get('input_limits',{})
+            self.trace_storage=self.store.runtime_storage(db=db)
         for data in datasets:
             frozen=json.loads(data['request'])
             frozen['limits']=dict(frozen.get('limits',{}),**current_limits)
@@ -158,7 +160,7 @@ class VersionSourceLifecycle:
         entries=[self.objects[row['acquisition_ref']] for row in sources if row.get('acquisition_ref')]
         if not entries:return
         unit_id=stable_id('version-unit-inputs',[row['source_id'] for row in sources])
-        version_trace_files.admit(self.store,self.job,entries,unit_id=unit_id)
+        version_trace_files.admit(self.store,self.job,entries,unit_id=unit_id,storage=self.trace_storage)
 
     def validate(self,sources):
         with self.store.db() as db:
@@ -190,6 +192,9 @@ class VersionSourceLifecycle:
         actual=dict(row,**{key:value for key,value in scanned.items() if key not in ('source_id','side')})
         actual.pop('acquisition_ref',None)
         actual['acquired_ref']=row['acquisition_ref']
+        # Only the unit-owned, atomically finished download is private until release.
+        if entry.get('unit_directory') and not entry.get('legacy_file'):
+            actual['unit_download']=True
         with self.lock:
             self.done+=1
             self.progress('download',downloaded_files=self.done,total_files=len(self.objects))

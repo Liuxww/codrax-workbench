@@ -64,7 +64,10 @@ def _request_identity(request):
             if key not in ('attempt', 'input_assets', 'continuation', 'budget_receipt', 'execution_slots',
                            'completed_frame_results', 'marker_learning_transport')}
     digest=hashlib.sha256()
-    for chunk in utf8_chunks(values,_ENCODER):digest.update(chunk)
+    # The same frozen policy is present in every unit. Use CPython's encoder
+    # for this metadata while source lists, scopes and plans stay streamed.
+    config=(request.get('manifest') or {}).get('config')
+    for chunk in utf8_chunks(values,_ENCODER,inline=config):digest.update(chunk)
     return digest.hexdigest()
 
 def _save_outcome(root, request, outcome, guard, cancelled, *, prepared=None):

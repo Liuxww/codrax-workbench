@@ -95,8 +95,10 @@ def project_io_display(value,resolve,*,source_id=None,deferred=False,collect=Fal
             elif deferred and ((isinstance(child,str) and (key in _DISPLAY_TEXT or (marks and key=='label')))
                                or (key=='unresolved_details' and isinstance(child,list))):
                 updated=display_text(child,source)
-            else:
+            elif isinstance(child,(dict,list)):
                 updated=project(child,key,source)
+            else:
+                continue
             if updated is not child:changes[key]=updated
         if chain_objects:
             existing=changes.get('io_objects',item.get('io_objects')) or []
@@ -105,15 +107,16 @@ def project_io_display(value,resolve,*,source_id=None,deferred=False,collect=Fal
         display_key='path' if deferred and field=='io_file' else 'file'
         raw=item.get(display_key)
         match=_RAW_FILE.fullmatch(raw) if isinstance(raw,str) else None
-        dev=item.get('dev');inode=item.get('ino_text')
-        if inode is None or inode=='':inode=item.get('ino')
-        if match:dev,inode=match.groups()
-        # A recorded path always wins over an auxiliary inode mapping.
-        has_path=any(isinstance(item.get(key),str) and item[key].strip()
-                     for key in ('file_path','path') if key!=display_key)
-        if not has_path and (match or (field in _IO_FIELDS and not raw)):
-            name=name_for(dev,inode,source)
-            if name is not None:changes[display_key]=name
+        if match or (field in _IO_FIELDS and not raw):
+            # Only candidate IO entries need a recorded-path or inode lookup.
+            has_path=any(isinstance(item.get(key),str) and item[key].strip()
+                         for key in ('file_path','path') if key!=display_key)
+            if not has_path:
+                dev=item.get('dev');inode=item.get('ino_text')
+                if inode is None or inode=='':inode=item.get('ino')
+                if match:dev,inode=match.groups()
+                name=name_for(dev,inode,source)
+                if name is not None:changes[display_key]=name
         return dict(item,**changes) if changes else item
 
     return project(value,'',source_id)

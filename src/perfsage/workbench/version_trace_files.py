@@ -9,16 +9,16 @@ from .contracts import WorkbenchError
 from ..stage_cache_vnext import _native_path
 
 
-def trace_project_directory(store,project):
-    storage=store.runtime_storage()
+def trace_project_directory(store,project,*,storage=None):
+    if storage is None:storage=store.runtime_storage()
     base=(Path(storage['traces'])/hashlib.sha256(str(store.root).encode()).hexdigest()[:24]
           if storage.get('traces') else store.root/'projects')
     return base/project
 
 
-def cache_directory(store,project,dataset):
+def cache_directory(store,project,dataset,*,storage=None):
     name='version-files-'+hashlib.sha256(dataset.encode()).hexdigest()[:24]
-    return trace_project_directory(store,project)/'uploads'/name
+    return trace_project_directory(store,project,storage=storage)/'uploads'/name
 
 
 def cache_directories(store,project,dataset):
@@ -29,7 +29,8 @@ def cache_directories(store,project,dataset):
 
 def object_directory(store,entry):
     row=entry['source']
-    return Path(entry.get('unit_directory') or cache_directory(store,entry['dataset']['project_id'],entry['dataset']['id']))/hashlib.sha256(
+    return Path(entry.get('unit_directory') or entry.get('cache_directory') or
+                cache_directory(store,entry['dataset']['project_id'],entry['dataset']['id']))/hashlib.sha256(
         row.get('source_id',row['acquisition_identity']).encode()).hexdigest()[:24]
 
 
@@ -43,17 +44,23 @@ def completed_file(directory):
     return None
 
 
-def admit(store,job,entries,*,unit_id=None):
+def admit(store,job,entries,*,unit_id=None,storage=None):
     """Prepare deterministic unit directories without reserving disk space."""
     if not entries:return
-    if len({str(object_directory(store,entry)) for entry in entries})>min(entry['request']['limits']['max_files'] for entry in entries):
+    objects={(entry['dataset']['id'],entry['source'].get('source_id') or entry['source']['acquisition_identity'])
+             for entry in entries}
+    if len(objects)>min(entry['request']['limits']['max_files'] for entry in entries):
         raise WorkbenchError('file_limit_exceeded',507)
+    directories={}
     for entry in entries:
-        data=entry['dataset'];directory=cache_directory(store,data['project_id'],data['id'])
-        if unit_id is not None:
-            directory=directory/('unit-'+hashlib.sha256((job['id']+':'+unit_id).encode()).hexdigest()[:24])
-            entry['unit_directory']=str(directory)
-        Path(_native_path(directory)).mkdir(parents=True,exist_ok=True)
+        data=entry['dataset']
+        if data['id'] not in directories:
+            directory=cache_directory(store,data['project_id'],data['id'],storage=storage)
+            if unit_id is not None:
+                directory=directory/('unit-'+hashlib.sha256((job['id']+':'+unit_id).encode()).hexdigest()[:24])
+            Path(_native_path(directory)).mkdir(parents=True,exist_ok=True)
+            directories[data['id']]=str(directory)
+        entry['unit_directory' if unit_id is not None else 'cache_directory']=directories[data['id']]
 
 
 def release(store,job,entries):

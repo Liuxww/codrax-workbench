@@ -55,6 +55,15 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_commit
     assert not any(path.endswith('.ftrace') for path in state['calls'])
     # After preparation, registration/import must never hash an analysis input.
     from perfsage.vnext import window_tasks,importer
+    # Bind the version summary's own digest before instrumenting Trace import.
+    import perfsage.vnext.version_summary
+    from perfsage.workbench import artifacts
+    registrations=[]
+    publish=artifacts.publish_job
+    def register(*args,**kwargs):
+        registrations.append(kwargs.get('progressive',False))
+        return publish(*args,**kwargs)
+    monkeypatch.setattr(artifacts,'publish_job',register)
     original_digest=importer.digest
     def code_digest_only(path,*args,**kwargs):
         assert Path(path).suffix=='.py','registered analysis input was rehashed: '+str(path)
@@ -111,6 +120,7 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_commit
         assets=db.execute("SELECT available,storage_path FROM assets WHERE project_id=? AND kind='trace'",(job['project_id'],)).fetchall()
         reports=db.execute("SELECT path FROM artifacts WHERE job_id=? AND name='report.html'",(identity,)).fetchall()
     assert job['status']=='completed',job
+    assert registrations==[False]
     count=4 if paired else 2
     assert peak==2 and len(set(released))==count
     assert not assets  # Analysis Trace completion is no longer an assets-table write.

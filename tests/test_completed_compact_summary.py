@@ -46,7 +46,7 @@ def test_compact_aggregate_never_selects_full_records(tmp_path,deferred):
             return sqlite3.SQLITE_DENY if table=='frame_result' else sqlite3.SQLITE_OK
         db.set_authorizer(authorize)
         if deferred:
-            assert not source.needs_inode_scan(0)
+            assert source.collect_inode_requests(0)==({},0)
             source.io_paths=InodePaths(req['manifest']['sources'],lambda:False)
         indexed=frame_card_report._project_case(source,0)
         assert [r['_problem_record'] for r in indexed[1] if '_problem_record' in r]==[
@@ -59,7 +59,7 @@ def test_compact_aggregate_never_selects_full_records(tmp_path,deferred):
         db.execute('DROP TABLE case_summary_v1')
     with CompletedReportSource([ref],lambda:False) as source:
         if deferred:
-            assert source.needs_inode_scan(0)
+            assert source.collect_inode_requests(0)==({},len(rows))
             source.io_paths=InodePaths(req['manifest']['sources'],lambda:False)
         assert frame_card_report._project_case(source,0)==indexed
 
@@ -89,12 +89,26 @@ def test_deferred_chart_identity_keeps_live_projection(tmp_path):
     req,out=sample(tmp_path,True)
     chart=out['analysis']['findings'][0]['frame_card']['trace_evidence']['target']
     chart['evidence_events']=[dict(label='dev 8:1 ino 22')]
+    out['analysis']['findings'][-1]['io_path_requests']=[
+        dict(source_id='s',raw_identity=dict(dev='8:1',ino=23))]
     ref=completed_frames.save(tmp_path,req,out,nullcontext,lambda:False)
     with CompletedReportSource([ref],lambda:False) as source:
-        assert source.needs_inode_scan(0)
+        db,_,_=source._read_header(0)
+        db.set_authorizer(lambda action,table,*args:sqlite3.SQLITE_DENY if table=='frame_result' else sqlite3.SQLITE_OK)
+        requests,count=source.collect_inode_requests(0)
+        assert count==0
         paths=InodePaths(req['manifest']['sources'],lambda:False)
-        for row in source.iter_records(0,summary=True,io_marks=True):paths.collect_row(row)
-        assert paths.wanted[str(tmp_path/'map.json')]=={('8:1','22')}
+        paths.merge_requests(requests)
+        assert paths.wanted[str(tmp_path/'map.json')]=={('8:1','22'),('8:1','23')}
+    with closing(sqlite3.connect(ref['path'])) as db,db:
+        db.execute("UPDATE case_summary_v1 SET data=x'00'")
+    with CompletedReportSource([ref],lambda:False) as source:
+        with pytest.raises(NativeUnitRejected,match='checksum mismatch'):source.collect_inode_requests(0)
+    with closing(sqlite3.connect(ref['path'])) as db,db:
+        db.execute('DROP TABLE case_summary_v1')
+    with CompletedReportSource([ref],lambda:False) as source:
+        legacy,count=source.collect_inode_requests(0)
+        assert count==3 and legacy['s']==set(requests['s'])
 
 
 @pytest.mark.parametrize('maps',[False,True])
@@ -127,7 +141,7 @@ def test_summary_projects_blockers_without_traversing_unused_details(tmp_path,mo
         patch.setattr(InodePaths,'project',check_view)
         ref=completed_frames.save(tmp_path,req,out,nullcontext,lambda:False)
     with CompletedReportSource([ref],lambda:False) as source:
-        assert not source.needs_inode_scan(0)
+        assert source.collect_inode_requests(0)==({},0)
         assert list(source.iter_records(0))==rows
         source.io_paths=paths
         _,saved=source.read_case(0,['status'])
@@ -156,6 +170,30 @@ def test_summary_integrity_and_cancel(tmp_path):
         with pytest.raises(NativeUnitRejected,match='summary checksum mismatch'):
             frame_card_report._project_case(source,0)
         assert list(source.iter_records(0))==out['analysis']['findings']
+
+
+def test_inode_index_restores_each_side_against_its_own_map(tmp_path):
+    req,out=sample(tmp_path,True)
+    sources=req['manifest']['sources']
+    sources.append(dict(source_id='other',io_map_file=str(tmp_path/'other.json'),io_map_prepared=True))
+    for name in ('map','other'):
+        (tmp_path/(name+'.json')).write_text('{"8:1":{"42":"/data/'+name+'"}}')
+    page=out['analysis']['findings'][0]['frame_card']
+    page['baseline']=dict(source_id='other')
+    for side in ('target','baseline'):
+        page['trace_evidence'].setdefault(side,{})['evidence_events']=[dict(label='dev 8:1 ino 42')]
+    ref=completed_frames.save(tmp_path,req,out,nullcontext,lambda:False)
+    with CompletedReportSource([ref],lambda:False) as source:
+        requests,count=source.collect_inode_requests(0)
+        assert not count and set(requests)=={'s','other'}
+        paths=InodePaths(sources,lambda:False)
+        paths.merge_requests(requests)
+        paths.load()
+        source.io_paths=paths
+        evidence=next(source.iter_records(0))['frame_card']['trace_evidence']
+        assert evidence['target']['evidence_events'][0]['label']=='/data/map'
+        assert evidence['baseline']['evidence_events'][0]['label']=='/data/other'
+    assert completed_frames.load(tmp_path,req,tokens='none')[0]==out
 
 
 def test_replacement_cancellation_invalidates_old_summary(tmp_path,monkeypatch):

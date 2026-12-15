@@ -57,9 +57,11 @@ def prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trac
     finally:
         LOG.warning('stage=source_prepare_steps unit=%s status=%s step=%s elapsed_s=%.6f '
             'acquire_s=%.6f staging_s=%.6f validation_s=%.6f container_s=%.6f materialize_s=%.6f '
-            'conversion_s=%.6f official_export_s=%.6f',unit_id,status,timings.get('step','start'),
+            'conversion_s=%.6f official_export_s=%.6f direct_downloads=%d direct_bytes=%d copied_bytes=%d',
+            unit_id,status,timings.get('step','start'),
             perf_counter()-started,*(timings.get(key,0.) for key in ('acquire_s','staging_s','validation_s',
-                'container_s','materialize_s','conversion_s','official_export_s')))
+                'container_s','materialize_s','conversion_s','official_export_s')),
+            timings.get('direct_downloads',0),timings.get('direct_bytes',0),timings.get('copied_bytes',0))
 
 
 def _prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, trace_conversion, trace_streamer, cancelled, lifecycle, staged_sources, timings, borrow_local):
@@ -90,6 +92,12 @@ def _prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, tra
                 if staged_sources is None else staged_sources)
     assets=[]
     for row in staged:
+        if row.get('status') in ('observed','discovered'):
+            if row.get('unit_download') and row.get('acquired_ref'):
+                timings['direct_downloads']=timings.get('direct_downloads',0)+1
+                timings['direct_bytes']=timings.get('direct_bytes',0)+(row.get('size_bytes') or 0)
+            elif row.get('local_copy_identity') and row.get('original_path'):
+                timings['copied_bytes']=timings.get('copied_bytes',0)+(row.get('size_bytes') or 0)
         asset={key: row[key] for key in ('source_id', 'path', 'format', 'sha256', 'status', 'error',
                                        'error_code', 'retryable', 'acquisition_attempts',
                                        'file_identity', 'local_copy_identity') if key in row}

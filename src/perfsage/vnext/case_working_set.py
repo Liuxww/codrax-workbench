@@ -90,6 +90,11 @@ def _stage_source(run_root, root, batch_id, source, validate, cancelled, borrow_
                 error=validate(source)
         if error:
             return dict(source, status='failed', error=error)
+        if received and source.get('unit_download'):
+            # Already isolated by job, unit and source, even on a separate Trace disk.
+            if not stat.S_ISREG(original_io.stat().st_mode):
+                raise OSError('published Trace is not a regular file: '+str(original))
+            return source
         # A published download stays leased through publication. Unmanaged
         # writable files and registered shares still need an isolated copy.
         if borrow_device is not None and identity.get('kind')!=KIND:

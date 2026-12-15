@@ -3,7 +3,7 @@ from collections import Counter,defaultdict
 from collections import deque
 import logging
 from concurrent.futures import Future,ThreadPoolExecutor,wait
-from contextlib import contextmanager
+from contextlib import contextmanager,nullcontext
 from threading import Event,Lock,local
 from .frame_card_records import SCHEMA
 from .frame_problem_index import project_index, version_problem_groups
@@ -130,16 +130,18 @@ def _project_case(source,index):
 
 
 @contextmanager
-def _case_projections(source,references,workers,cancelled,validate):
+def _case_projections(source,references,workers,cancelled,validate=None,*,project=None,lease_reads=nullcontext):
     """Bound read/verification overlap; one SQLite cache per worker, ordered output."""
     from .execution_control import check_cancelled
     if type(workers) is not int or workers<1:raise ValueError('publication workers must be a positive integer')
     width=min(workers,len(references))
+    if project is None:project=_project_case
     if width<2:
         def serial():
             for index,ref in enumerate(references):
-                check_cancelled(cancelled);validate(ref)
-                yield _project_case(source,index)
+                check_cancelled(cancelled)
+                if validate:validate(ref)
+                yield project(source,index)
         yield serial()
         return
     stop=Event();owned=[];guard=Lock();state=local()
@@ -150,14 +152,15 @@ def _case_projections(source,references,workers,cancelled,validate):
             state.source=CompletedReportSource(references,stopped,max_connections=1)
             state.source.io_paths=source.io_paths
             with guard:owned.append(state.source)
-        return _project_case(state.source,index)
+        with lease_reads():return project(state.source,index)
     pool=ThreadPoolExecutor(max_workers=width,thread_name_prefix='frame-publication')
     pending=deque();cursor=0
     def submit():
         nonlocal cursor
         ref=references[cursor]
         try:
-            check_cancelled(cancelled);validate(ref)
+            check_cancelled(cancelled)
+            if validate:validate(ref)
             future=pool.submit(read,cursor)
         except Exception as error:
             # Later validation must not outrank an earlier corrupt case.
@@ -182,7 +185,8 @@ def _case_projections(source,references,workers,cancelled,validate):
         for reader in owned:reader.__exit__(None,None,None)
 
 
-def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=(),workers=1,compute_admission=None):
+def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=(),workers=1,compute_admission=None,
+            lease_reads=nullcontext):
     from perfsage.memory_observation import MemoryObservation
     from .problem_overview import aggregate,with_baseline_counts
     from .legacy_report_adapter import _assemble_report
@@ -199,23 +203,20 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             paths=InodePaths(manifest['sources'],cancelled)
             with PhaseProgress('inode_path_prepare',heartbeat_seconds=None,run_id=manifest['run_id'],
                     phase='collect_requests',total_units=len(references),completed_units=0,records=0) as progress:
-                records_read=0
-                for index,ref in enumerate(references):
-                    check_cancelled(cancelled)
-                    if not source.needs_inode_scan(index):
-                        progress.update(completed_units=index+1)
-                        continue
+                def collect(reader,index):
+                    ref=references[index]
                     with PhaseProgress('inode_path_collect',heartbeat_seconds=None,run_id=manifest['run_id'],
                             phase='collect_requests',unit=ref['unit_identity'],unit_index=index+1,
                             total_units=len(references),records=0) as unit_progress:
-                        unit_records=0
-                        for row in source.iter_records(index,summary=True,io_marks=True):
-                            paths.collect_row(row)
-                            records_read+=1;unit_records+=1
-                            if unit_records%128==0:
-                                unit_progress.observe(dict(phase='collect_requests',records=unit_records))
-                        unit_progress.update(records=unit_records)
-                    progress.update(completed_units=index+1,records=records_read)
+                        requests,count=reader.collect_inode_requests(index,unit_progress)
+                        unit_progress.update(records=count,keys=sum(map(len,requests.values())))
+                        return requests,count
+                records_read=0
+                with _case_projections(source,references,workers,cancelled,project=collect,lease_reads=lease_reads) as requests:
+                    for index,(wanted,count) in enumerate(requests):
+                        paths.merge_requests(wanted)
+                        records_read+=count
+                        progress.update(completed_units=index+1,records=records_read)
                 progress.observe(dict(phase='load_paths',total_files=len(paths.wanted)))
                 paths.load(run_id=manifest['run_id'])
             source.io_paths=paths
@@ -254,7 +255,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     if original is None or item.get('sha256')!=original.get('sha256'):
                         raise NativeUnitRejected('frame-page source differs from frozen inputs')
             records.platform_units=defaultdict(list)
-            with _case_projections(source,references,workers,cancelled,validate) as projections:
+            with _case_projections(source,references,workers,cancelled,validate,lease_reads=lease_reads) as projections:
                 for index,(meta,rows,baseline_summaries) in enumerate(projections):
                     # Use every committed observation, including baseline references
                     # with zero count. Source platform and jank census are not enough.
@@ -346,7 +347,6 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 if startup_states:
                     progress.observe(dict(phase='startup_state_comparison'))
                     from perfsage import native_unit
-                    from contextlib import nullcontext
                     permit=compute_admission.acquire(1,lambda:check_cancelled(cancelled)) if compute_admission else nullcontext()
                     with permit:
                         startup=native_unit.execute(dict(schema='native-startup-state-comparison-request/1',

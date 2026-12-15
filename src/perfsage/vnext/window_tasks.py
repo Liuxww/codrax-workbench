@@ -498,7 +498,10 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
     readers=local()
     @contextmanager
     def lease_reads():
-        # One save on this worker. No BEGIN: every SELECT sees new commits.
+        # One read-only connection per worker scope. No BEGIN: every SELECT sees new commits.
+        if hasattr(readers,'scope'):
+            yield
+            return
         with ExitStack() as scope:
             readers.scope=scope
             readers.db=None
@@ -591,7 +594,8 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
                 if summary_observer is not None:options['summary_observer']=summary_observer
                 if resume_stage is not None:options['resume_stage']=resume_stage
                 if compute_admission is not None:options['compute_admission']=compute_admission
-                result=analyze_run(execution,resume=resume,publication_guard=publication_guard,cancelled=is_cancelled,**options)
+                with lease_reads():
+                    result=analyze_run(execution,resume=resume,publication_guard=publication_guard,cancelled=is_cancelled,**options)
         else:
             from .mode_execution import run_rows,run_startup_inputs
             from ..runtime_storage import execution_directory

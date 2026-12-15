@@ -519,7 +519,9 @@ def execute_job(store,job_id,attempt,*,summary_model=None,compute_admission=None
     def summary_observer(state):
         progress('summarizing',execution_progress=state)
         progress.flush()
-        if state.get('report_available') and state.get('revision',0)>summary_revisions[0]:
+        # The terminal result is registered together with the job outcome below.
+        if (state.get('report_available') and not state.get('terminal_published')
+                and state.get('revision',0)>summary_revisions[0]):
             from .artifacts import publish_job
             status=tasks.task_status(execution_workspace(store,job),state['run_id'])
             snapshot=dict(status,status='partial')

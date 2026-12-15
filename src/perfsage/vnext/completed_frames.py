@@ -174,7 +174,7 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
         sources=request['manifest']['sources']
         if any(s.get('io_map_deferred') or s.get('io_map_prepared') for s in sources):
             from .inode_paths import InodePaths
-            paths=InodePaths(sources,cancelled)
+            paths=InodePaths(sources,cancelled,by_source=True)
             has_maps=any(paths.files.values())
         summaries=[]
     opening=perf_counter()
@@ -228,7 +228,7 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
             raw_cpu+=thread_time()-cpu;raw_s+=perf_counter()-encoding
             # Only a source with a map can require deferred lookup. Collect from
             # the unabridged card, including chart annotations and both sides.
-            if summaries is not None and has_maps:
+            if has_maps:
                 collecting=perf_counter();cpu=thread_time()
                 paths.collect_row(row)
                 collect_cpu+=thread_time()-cpu;collect_s+=perf_counter()-collecting
@@ -254,7 +254,14 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
         saved=dict(outcome,analysis={key:value for key,value in analysis.items() if key!='findings'},frame_order=order)
         data=_encode(saved);digest=_digest(data)
         packing=perf_counter();cpu=thread_time()
-        compact=zlib.compress(_encode(summaries).encode('utf8'),1) if summaries else None
+        # Reuse the header-bound projection slot and its batch invalidation.
+        # Mode 2 stores only the requested keys. Older readers miss it and
+        # correctly project the raw rows after resolving their own mappings.
+        mode=int(paths is not None)
+        if paths is not None and paths.wanted:
+            mode=2
+            summaries={source:sorted(keys) for source,keys in paths.wanted.items()}
+        compact=zlib.compress(_encode(summaries).encode('utf8'),1) if summaries is not None else None
         pack_cpu=thread_time()-cpu
         header_encoded=perf_counter()
         obs.mark('header_encoded')
@@ -271,7 +278,7 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
                 db.execute('CREATE TABLE IF NOT EXISTS case_summary_v1 (identity TEXT PRIMARY KEY,'
                            'header TEXT NOT NULL,deferred INTEGER NOT NULL,data BLOB NOT NULL,digest BLOB NOT NULL)')
                 db.execute('INSERT OR REPLACE INTO case_summary_v1 VALUES (?,?,?,?,?)',
-                           (identity,digest,paths is not None,compact,hashlib.sha256(compact).digest()))
+                           (identity,digest,mode,compact,hashlib.sha256(compact).digest()))
             header_prepared=perf_counter()
             publication_cpu=thread_time()
             with publication_guard():

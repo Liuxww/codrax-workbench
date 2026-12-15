@@ -82,7 +82,8 @@ def test_200_verified_trace_descriptors_never_call_full_file_digest(tmp_path,mon
     assert len(rows)==200 and all(row.sha256==digest and row.status=='observed' for row in rows)
 
 
-def test_real_native_trusted_copy_matches_previous_hashed_copy(tmp_path):
+@pytest.mark.parametrize('unit_download',[False,True])
+def test_real_native_trusted_copy_matches_previous_hashed_copy(tmp_path,unit_download):
     import shutil
     from perfsage import native_unit
     from perfsage.vnext.native_execution import _request
@@ -93,7 +94,8 @@ def test_real_native_trusted_copy_matches_previous_hashed_copy(tmp_path):
     source=dict(source_id='s',path=str(path),sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                 status='observed',side='target',format='openharmony_sys')
     config=load_configuration();config['trace_streamer']={'enabled':False}
-    request=_request(dict(run_id='run',config=config,sources=[source]),'unit','fp',native_unit.implementation_identity())
+    request=_request(dict(run_id='run',config=config,sources=[source],metrics=[],local_scopes=[]),
+                     'unit','fp',native_unit.implementation_identity())
     run=tmp_path/'run';run.mkdir()
     def analyze(row):
         assets,_=prepare_sources(run,'unit',[row],max_trace_bytes=1024*1024,event_names=[],
@@ -104,4 +106,5 @@ def test_real_native_trusted_copy_matches_previous_hashed_copy(tmp_path):
     case_working_set.remove_owned(run,run/'case-inputs/unit')
     cache=run/'native-facts';cache.resolve().relative_to(tmp_path.resolve())
     if cache.exists():shutil.rmtree(cache)
-    assert analyze(dict(source,acquired_ref='published-receipt'))==baseline
+    assert analyze(dict(source,acquired_ref='published-receipt',unit_download=unit_download))==baseline
+    assert bool(list(run.rglob('case-inputs/*')))==(not unit_download)

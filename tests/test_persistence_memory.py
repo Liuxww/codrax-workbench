@@ -45,6 +45,14 @@ def test_indexed_bytes_and_offsets_unchanged_for_write_and_update(tmp_path,monke
     assert value==before
 
 
+def test_request_identity_keeps_stream_order_with_large_policy():
+    config=dict(rules=[dict(name='中文🙂',values=[i,None,False]) for i in range(5000)])
+    req=dict(unit_identity='a',manifest=dict(config=config,sources=[{'source_id':i} for i in range(3000)]))
+    expected=hashlib.sha256(native_checkpoints._encode(req)).hexdigest()
+    assert native_checkpoints._request_identity(dict(req,attempt='b',input_assets=[{}]))==expected
+    assert all(len(block)<=65536 for block in utf8_chunks(req,native_checkpoints._ENCODER,inline=config))
+
+
 @pytest.mark.parametrize('indexed',[True,False])
 def test_metadata_excludes_receipts_and_their_evidence_without_loading(tmp_path,monkeypatch,indexed):
     value=dict(status='completed',receipt_index=[{'functions':[{'name':'do not hydrate'}]}],findings=[])

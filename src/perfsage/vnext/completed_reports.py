@@ -57,27 +57,43 @@ class CompletedReportSource:
             db,identity,saved=self._read_header(index)
             return self._metadata(saved,fields),self._case_records(index,db,identity,saved)
 
-    def _has_projection(self,index,db,identity,*,deferred):
+    def _projection_mode(self,index,db,identity):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_summary_v1'").fetchone():
-            return False
-        return db.execute('SELECT 1 FROM case_summary_v1 WHERE identity=? AND header=? AND deferred=?',
-                          (identity,self.references[index]['header_sha256'],deferred)).fetchone() is not None
+            return None
+        row=db.execute('SELECT deferred FROM case_summary_v1 WHERE identity=? AND header=?',
+                       (identity,self.references[index]['header_sha256'])).fetchone()
+        return row[0] if row else None
 
-    def needs_inode_scan(self,index):
-        """An indexed deferred unit had no inode keys, including chart annotations."""
+    def _projection(self,db,identity,saved):
+        data,digest=db.execute('SELECT data,digest FROM case_summary_v1 WHERE identity=?',(identity,)).fetchone()
+        if hashlib.sha256(data).digest()!=digest:
+            raise NativeUnitRejected('completed case summary checksum mismatch: '+saved['unit_identity'])
+        return json.loads(zlib.decompress(data))
+
+    def collect_inode_requests(self,index,progress=None):
+        """Read only the request index, or derive it from verified legacy rows."""
+        from .inode_paths import InodePaths
         with self.lock:
-            db,identity,_=self._read_header(index)
-            return not self._has_projection(index,db,identity,deferred=True)
+            db,identity,saved=self._read_header(index)
+        mode=self._projection_mode(index,db,identity)
+        if mode==1:return {},0
+        if mode==2:
+            requests=self._projection(db,identity,saved)
+            return {source:list(map(tuple,keys)) for source,keys in requests.items()},0
+        paths=InodePaths((),self.cancelled,by_source=True)
+        count=0
+        for row in self._iter_records(db,identity,saved['frame_order'],summary=True,io_marks=True):
+            paths.collect_row(row)
+            count+=1
+            if progress and count%128==0:progress.observe(dict(phase='collect_requests',records=count))
+        return paths.wanted,count
 
     def _case_records(self,index,db,identity,saved):
         cards=saved['analysis'].get('frame_card_schema')==SCHEMA
         order=saved['frame_order']
-        if cards and self._has_projection(index,db,identity,deferred=self.io_paths is not None):
+        if cards and self._projection_mode(index,db,identity)==int(self.io_paths is not None):
             check_cancelled(self.cancelled)
-            data,digest=db.execute('SELECT data,digest FROM case_summary_v1 WHERE identity=?',(identity,)).fetchone()
-            if hashlib.sha256(data).digest()!=digest:
-                raise NativeUnitRejected('completed case summary checksum mismatch: '+saved['unit_identity'])
-            records=json.loads(zlib.decompress(data))
+            records=self._projection(db,identity,saved)
             if len(records)!=len(order):raise NativeUnitRejected('completed case summary population is incomplete')
             for observation,row in zip(order,records):
                 check_cancelled(self.cancelled)
@@ -87,16 +103,21 @@ class CompletedReportSource:
             return
         # Legacy checkpoints and units with deferred inode names must apply
         # their display projection before selecting the native problem fields.
-        for row in self._iter_records(db,identity,order,summary=True):
+        for row in self._iter_records(db,identity,order,summary=True,compact=cards):
             yield case_summary(row) if cards else row
 
-    def _iter_records(self,db,identity,order,*,summary,io_marks=False):
+    def _iter_records(self,db,identity,order,*,summary,io_marks=False,compact=False):
         position=0
         display=''
-        display_only=summary and not io_marks and self.io_paths is not None and not any(self.io_paths.names.values())
+        no_names=self.io_paths is not None and not any(self.io_paths.names.values())
         if summary:
             display=",json_remove(data,'$.frame_card.trace_evidence')"
-            if io_marks:
+            if compact:
+                # Same input as project_for_summary during save. Operation
+                # summaries still read both frame_analysis trees via iter_records.
+                display=(",json_remove(data,'$.frame_card.trace_evidence',"
+                         "'$.frame_card.target.frame_analysis','$.frame_card.baseline.frame_analysis')")
+            elif io_marks:
                 # Keep only the chart annotations needed to request display paths.
                 display=(",json_replace(data,'$.frame_card.trace_evidence',json_object("
                     "'target',json_object('evidence_events',json_extract(data,'$.frame_card.trace_evidence.target.evidence_events')),"
@@ -111,9 +132,11 @@ class CompletedReportSource:
             row=json.loads(values[3] if summary else raw)
             if row.get('observation_id')!=observation:raise NativeUnitRejected('completed frame-page identity changed')
             position+=1
-            if self.io_paths is None:
+            # With no mapping, only blocking chains can add display objects.
+            # Completed rows use the compact JSON encoder's literal field names.
+            if self.io_paths is None or (no_names and not summary and '"blocking_chain"' not in raw):
                 yield row
-            elif display_only:
+            elif no_names and summary and not io_marks and not compact:
                 # With no inode mappings only display branches (notably blocker
                 # IO objects) need enrichment. Keep both raw measurement trees
                 # for version/operation evidence without walking them again.
