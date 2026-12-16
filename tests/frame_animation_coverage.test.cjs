@@ -9,7 +9,7 @@ for (const [start,end] of [
   ['const displayNumber =', 'const hostGeneration ='],
   ['function kv(', 'function schedulerStateList('],
   ['function frameIdentityLabel(', 'function frameDisplayName('],
-  ['function versionPanel(', 'function unmatchedPanel('],
+  ['const radarTypes=', 'function unmatchedPanel('],
 ]) {
   const offset = source.indexOf(start);
   vm.runInContext(source.slice(offset, source.indexOf(end, offset)), context);
@@ -21,6 +21,7 @@ const ui = render({animation_coverage:[scene]});
 assert.match(ui,/UI 覆盖动效/);
 assert.match(ui,/APP_LIST_FLING · 显式 · com.example.app · pages\/&lt;Home&gt;/);
 assert.doesNotMatch(ui,/动效丢帧/);
+assert.match(render({harmony_radar_hits:[{kind:'ui_animation',reported_ms:55}]}),/UI 动效丢帧/);
 const rs = render({frame_status:'normal',animation_coverage:[
   {...scene,owner:'rs'}, {scene_id:'SPRINGBACK',owner:'rs'}]},'baseline');
 assert.equal(rs.match(/RS 覆盖动效/g).length,2);

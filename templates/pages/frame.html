@@ -55,6 +55,7 @@
       {{ frame_filter('frFilterAtomicOperation', '原子操作') }}
       {{ frame_filter('frFilterRootCause', '根因') }}
       {{ frame_filter('frFilterMechanism', '特殊机制') }}
+      {{ frame_filter('frFilterRadarType', '雷达类型') }}
       {% if layout.has_baseline | default(true) %}
         {{ frame_filter('frFilterMatchStatus', '基线匹配状态', true) }}
         {{ frame_filter('frFilterBaselineStatus', '基线帧状态', true) }}

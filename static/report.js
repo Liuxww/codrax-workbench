@@ -1337,12 +1337,13 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   let items=targetItems;
   const frSide=document.getElementById('frViewSide');
   const frMechanism=document.getElementById('frFilterMechanism');
+  const frRadar=document.getElementById('frFilterRadarType');
   const fra=document.getElementById("frFilterApplication"),frc=document.getElementById("frFilterTestCase"),
         fro=document.getElementById("frFilterAtomicOperation"),frr=document.getElementById("frFilterRootCause"),
         frm=document.getElementById("frFilterMatchStatus"),frb=document.getElementById("frFilterBaselineStatus"),frs=document.getElementById("frSearch"),
         frsort=document.getElementById("frameSort"),frlist=document.getElementById("frameList"),
         frcount=document.getElementById("frameResultCount");
-  const frPickers=[fra,frc,fro,frr,frMechanism,frm,frb].filter(Boolean);
+  const frPickers=[fra,frc,fro,frr,frMechanism,frRadar,frm,frb].filter(Boolean);
   frPickers.filter(select=>select.multiple).forEach(bindFramePicker);
   if(frPickers.some(select=>select.multiple))document.addEventListener('click',event=>{
     const picker=document.querySelector('.frame-filter-picker[open]');
@@ -1567,14 +1568,14 @@ function durationRange(bounds){
     return low===high ? low : low+"–"+high;
   }
 
-function versionPanel(kind,data,title,showAnalysisFields,traces,matchedFrame){
+  const radarTypes={ui_stall:'UI 大卡顿',rs_stall:'RS 大卡顿',ui_animation:'UI 动效丢帧',rs_animation:'RS 动效丢帧'};
+  function versionPanel(kind,data,title,showAnalysisFields,traces,matchedFrame){
     const supplemental=frameInformation(data?.frame_information);
     const animatorTypes={EXPLICIT_ANIMATOR:'显式',IMPLICIT_ANIMATOR:'隐式',DISPLAY_ANIMATOR:'DISPLAY_ANIMATOR'};
     const coverage=(data?.animation_coverage||[]).map(span=>{
       const label={ui:'UI 覆盖动效',rs:'RS 覆盖动效',host_rs:'同期宿主 RS 动效（仅时间重叠）'}[span.owner];
       return kv(label,[span.scene_id,animatorTypes[span.animator_type],span.bundle_name,span.page_name].filter(Boolean).join(' · '));
     }).join('');
-    const radarTypes={ui_stall:'UI 大卡顿',rs_stall:'RS 大卡顿',ui_animation:'UI 动效丢帧',rs_animation:'RS 动效丢帧'};
     const radar=(data?.harmony_radar_hits||[]).map(hit=>{
       const scene=hit.scene_id?' · '+[animatorTypes[hit.animator_type],hit.scene_id].filter(Boolean).join(' · '):'';
       return kv(radarTypes[hit.kind]||'雷达',`${displayNumber(hit.reported_ms)} ms${scene}`);
@@ -2401,8 +2402,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     if(reset!==false){
       framePage=1;
       const q=(frs.value||"").trim().toLowerCase();
-      const [apps,cases,operations,mechanisms,matchStates,baselineStates]=[
-        fra,frc,fro,frMechanism,viewSide==='target'?frm:null,viewSide==='target'?frb:null]
+      const [apps,cases,operations,mechanisms,radarKinds,matchStates,baselineStates]=[
+        fra,frc,fro,frMechanism,frRadar,viewSide==='target'?frm:null,viewSide==='target'?frb:null]
         .map(select=>new Set(selectedFrameValues(select)));
       const roots=new Set(selectedFrameValues(frr).map(causeClusterKey));
       const firstCauseOnly=document.getElementById('frFirstCauseOnly')?.checked;
@@ -2426,6 +2427,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         if(operations.size&&!operations.has(i.atom_scene_operation))return false;
         if(roots.size&&!roots.has(causeClusterKey(getFrameFirstConclusion(i))))return false;
         if(mechanisms.size&&![i.target,i.baseline].some(frame=>frame?.special_frame_tags?.some(tag=>mechanisms.has(tag.id))))return false;
+        if(radarKinds.size&&!i.target?.harmony_radar_hits?.some(hit=>radarKinds.has(hit.kind)))return false;
         const matched=i.baseline_match?.matched||i.baseline_match?.reference_only;
         const matchState=matched?'matched':i.baseline_match?.not_applicable?null:'unmatched';
         if(matchStates.size&&!matchStates.has(matchState))return false;
@@ -2459,6 +2461,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   if(frm)frm.addEventListener("change",renderFrames);
   if(frb)frb.addEventListener("change",renderFrames);
   frMechanism?.addEventListener('change',renderFrames);
+  frRadar?.addEventListener('change',renderFrames);
   if(frs)frs.addEventListener("input",()=>{focusedReportFrame=null;renderFrames();});
   frDurationMetric?.addEventListener('change',renderFrames);
   frDurationMin?.addEventListener('input',renderFrames);
@@ -2469,6 +2472,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   if(frCodrax)frCodrax.addEventListener('change',renderFrames);
   if(frSide)frSide.addEventListener('change',()=>{switchFrameSide(frSide.value,{keepFilters:true});renderFrames();});
   setOptions(frMechanism,[...frameMechanismLabels.keys()],selectedFrameValues(frMechanism),0,frameMechanismLabel);
+  if(frRadar?.multiple){
+    // Both lists store the current version's frame in target, independent of any paired baseline.
+    const hasRadar=item=>item.target?.harmony_radar_hits?.length;
+    if(targetItems.some(hasRadar)||frame.baseline_items?.some(hasRadar)){
+      setOptions(frRadar,Object.keys(radarTypes),selectedFrameValues(frRadar),0,kind=>radarTypes[kind]);
+    }else{
+      frRadar.closest('.frame-filter').remove();
+    }
+  }
   if(frm?.multiple)setOptions(frm,['matched','unmatched'],[],0,state=>state==='matched'?'已匹配':'未匹配');
   if(frb?.multiple)setOptions(frb,['jank','normal'],[],0,state=>state==='jank'?'基线丢帧':'基线未丢帧');
   cascadeFrame();frameUiReady=true;if(initial==='frame')renderFrames();

@@ -27,10 +27,10 @@ items[3].target.frame_duration_ms=null;
 items[2].operation_frame_match={candidates:[{status:'normal'},{status:'jank'}]};
 const baseline=[row('baseline-saved','Baseline 客户端','回归','启动','Baseline CPU',{not_applicable:true})];
 
-function html(hasBaseline){
+function html(hasBaseline,rows=items,baselineRows=baseline){
   const payload={report_layout:{pages:['frame'],has_baseline:hasBaseline},overview:{},
-    frame:{items,baseline_items:baseline,baseline_items_available:true,
-      overview:{target_frame_count:4,matched_frame_count:2,reference_frame_count:1,comparison_enabled:hasBaseline}}};
+    frame:{items:rows,baseline_items:baselineRows,baseline_items_available:true,
+      overview:{target_frame_count:rows.length,matched_frame_count:2,reference_frame_count:1,comparison_enabled:hasBaseline}}};
   return execFileSync(process.env.PERFSAGE_TEST_PYTHON||'python',['-B','-c',[
     'import json,sys',
     'from perfsage.reporting import ReportRenderer',
@@ -53,14 +53,15 @@ async function main(){
       return control;
     };
     const check=(control,name)=>control.getByRole('checkbox',{name,exact:true}).check();
-    const load=async comparison=>{
+    const load=async (comparison,rows,baselineRows)=>{
       await page.goto('about:blank');
-      await page.setContent(html(comparison));
+      await page.setContent(html(comparison,rows,baselineRows));
       await page.locator('[data-page-target="frame"]').click();
     };
 
     await load(true);
     await count(4);
+    assert.equal(await picker('frFilterRadarType').count(),0);
     await check(await open('frFilterAtomicOperation'),longOperation);
     await check(await open('frFilterApplication'),'Alpha 客户端');
     assert.equal(await selection('frFilterAtomicOperation'),longOperation);
@@ -245,7 +246,39 @@ async function main(){
     await count(0);
     await max.fill('30.3');
     await count(1);
-    console.log('Frame filters passed in Chromium: multi-select, search, duration ranges, version switching and narrow viewport');
+    const radarRows=Array.from({length:21},(_,n)=>row('ui-'+n,'Alpha','首页','启动','CPU',{matched:false}));
+    for(const item of radarRows)item.target.harmony_radar_hits=[{kind:'ui_stall',reported_ms:120}];
+    radarRows[0].target.harmony_radar_hits.push({kind:'ui_animation',reported_ms:55});
+    const rs=row('rs-only','Beta','首页','滚动','IO',{matched:true},'jank');
+    rs.target.harmony_radar_hits=[{kind:'rs_animation',reported_ms:60}];
+    rs.baseline.harmony_radar_hits=[{kind:'rs_stall',reported_ms:110}];
+    const saved=structuredClone(baseline);
+    saved[0].target.harmony_radar_hits=rs.baseline.harmony_radar_hits;
+    await load(true,[...radarRows,rs,items[3]],saved);
+    const radar=await open('frFilterRadarType');
+    await check(radar,'UI 大卡顿');
+    await count(21);
+    await check(radar,'UI 动效丢帧');
+    await count(21);
+    await page.keyboard.press('Escape');
+    await page.locator('[data-frame-page="next"]').click();
+    assert.match(await page.locator('#framePager').textContent(),/2 \/ 2/);
+    await check(await open('frFilterRadarType'),'RS 动效丢帧');
+    await count(22);
+    assert.match(await page.locator('#framePager').textContent(),/1 \/ 2/);
+    await check(await open('frFilterApplication'),'Beta');
+    await count(1);
+    await picker('frFilterApplication').getByRole('button',{name:'清空应用筛选'}).click();
+    await (await open('frFilterRadarType')).getByRole('button',{name:'清空雷达类型筛选'}).click();
+    await count(23);
+    await check(radar,'RS 大卡顿');
+    await count(0);
+    await side.selectOption('baseline');
+    await count(1);
+    assert.equal(await selection('frFilterRadarType'),'RS 大卡顿');
+    await side.selectOption('target');
+    await count(0);
+    console.log('Frame filters passed in Chromium: radar types, pagination, multi-select, search, duration ranges, version switching and narrow viewport');
   }finally{
     await browser.close();
   }
