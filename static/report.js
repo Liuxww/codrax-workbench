@@ -190,24 +190,17 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   // Overview
   const ov = REPORT_DATA.overview || {};
   const versionSummaryFrame=document.querySelector('[data-fit-version-summary]');
-  const executionRows=(ov.operation_comparison?.rows||[]).filter(row=>row.execution_checks?.length);
   const executionByFrame=new Map();
-  if(executionRows.length){
-    const note=document.createElement('details');
-    const title=document.createElement('summary');
-    title.textContent=`执行核对 · ${executionRows.length} 项操作存在行为差异，原始计数保留，版本归因以可比范围为准`;
-    note.append(title);
-    for(const row of executionRows)for(const check of row.execution_checks){
-      const line=document.createElement('p');
-      line.textContent=`${row.test_scene_name} · ${row.atom_scene_operation} · ${check.status}。 ${check.detail}`;
-      note.append(line);
+  for(const row of ov.operation_comparison?.rows||[]){
+    for(const check of row.execution_checks||[]){
       for(const key of check.refs)executionByFrame.set(key,check);
     }
+  }
+  if(executionByFrame.size){
     for(const item of REPORT_DATA.frame?.items||[]){
       const check=executionByFrame.get(item.frame_key);
       if(check)item.execution_check=check;
     }
-    (document.getElementById('versionSummaryPanel')||document.getElementById('operationComparisonRows')?.closest('table'))?.before(note);
   }
   if(versionSummaryFrame){
     window.addEventListener('message',event=>{
@@ -294,26 +287,13 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     return parts.join(' · ');
   }
   function operationCell(row){
-    const items=row.unbound_executions;
-    if(!items?.length)return esc(row.atom_scene_operation);
-    const ordered=[...items].sort((a,b)=>Number(Boolean(b.missing_ranges?.length))-Number(Boolean(a.missing_ranges?.length)));
-    const lines=ordered.map(item=>`<div>${esc(executionCoverageLabel(item))}</div>`);
-    return '未绑定操作'+lines[0]+(lines.length>1?
-      `<details><summary>另有 ${lines.length-1} 条未绑定记录</summary>${lines.slice(1).join('')}</details>`:'');
+    return row.unbound_executions?.length?'未绑定操作':esc(row.atom_scene_operation);
   }
   function initOperationComparison(){
     const body=document.getElementById('operationComparisonRows');
     const pager=document.getElementById('operationComparisonPager');
     if(!body||!pager)return;
     const comparison=ov.operation_comparison||{};
-    const gaps=(ov.operation_execution_coverage?.operation_index_coverage||[]).filter(item=>item.missing_ranges.length);
-    if(gaps.length){
-      const note=document.createElement('details');
-      note.innerHTML=`<summary>操作序号覆盖 · ${gaps.length} 次执行有缺口</summary>
-        <p>按本任务同一用例各次执行的操作目录中出现过的序号比较。缺口不能证明漏执行，也不能确定未绑定帧属于哪一步。</p>
-        ${gaps.map(item=>`<div>${esc(item.test_case_name)} · ${esc(executionCoverageLabel(item))}</div>`).join('')}`;
-      body.closest('table').before(note);
-    }
     const hasBaseline=Boolean(REPORT_DATA.report_layout?.has_baseline);
     const legacyAgent=row=>!hasBaseline&&row?.operation_evidence?.schema==='single-version-summary/1'
       &&row.operation_evidence.summary_html ? null : row?.agent_analysis;
@@ -1214,8 +1194,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           : agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:analysisAvailable?'':missingAnalysis;
         const analysis=`${analysisAvailable?`<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`:''}${analysisStatus?` <span class="muted">${analysisStatus}</span>`:''}`;
         if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${operationCell(row)}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
-        const checks=(row.execution_checks||[]).map(c=>`<details><summary>${esc(c.status)}</summary>${esc(c.detail)}</details>`).join('');
-        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${operationCell(row)}${checks}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
+        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${operationCell(row)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
       }).join('')||`<tr><td colspan="${hasBaseline?7:5}">暂无操作记录</td></tr>`;
       pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
       pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});

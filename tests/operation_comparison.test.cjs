@@ -71,25 +71,35 @@ test('case sequences separate sides and cases, sort execution IDs and filter wit
    assert.doesNotMatch(runs.innerHTML,/滑动/);
  }
 });
-test('case-level gaps are visible without an unbound frame',()=>{
- const item={side:'baseline',test_case_name:'<case>',test_case_execution_id:'internal',display_execution_id:'A',
-   operation_indices:[1,2,3,4],reference_count:10,missing_ranges:[[5,10]]};
- const context={ov:{operation_execution_coverage:{operation_index_coverage:[item]}},
-   document:{createElement:()=>({})},body:{closest:()=>({before:note=>context.note=note})}};
- const block=functionCode.slice(functionCode.indexOf('    const gaps=(ov.operation_execution_coverage'),functionCode.indexOf('    const hasBaseline='));
- vm.runInNewContext(helpers+functionCode+block,context);
- assert(context.note.innerHTML.includes('&lt;case&gt; · 基线执行 A · 目录覆盖 4/10，缺失操作序号 5–10'));
- assert(context.note.innerHTML.includes('不能确定未绑定帧属于哪一步'));
+test('overview omits both execution panels and keeps the check on its referenced frame',()=>{
+ const check={status:'执行待核实',detail:'行为差异',refs:['target']};
+ const frames=[{frame_key:'target'},{frame_key:'other'}];
+ const overview={operation_comparison:{rows:[{...rows[0],execution_checks:[check]}]},
+   operation_execution_coverage:{operation_index_coverage:[{side:'target',operation_indices:[1],missing_ranges:[[2,3]]}]}};
+ const inserted=[],panel={before:note=>inserted.push(note)};
+ const body={closest:()=>panel,addEventListener(){}},pager={querySelector:()=>({addEventListener(){}})};
+ const elements={versionSummaryPanel:panel,operationComparisonRows:body,operationComparisonPager:pager};
+ const setup=code.slice(code.indexOf('  const ov = REPORT_DATA.overview'),code.indexOf('  if(versionSummaryFrame)'));
+ vm.runInNewContext(helpers+setup+functionCode+'initOperationComparison();',{
+   REPORT_DATA:{overview,frame:{items:frames},report_layout:{has_baseline:true}},
+   document:{querySelector:()=>null,getElementById:id=>elements[id],createElement:()=>({append(){}})}});
+ assert.equal(inserted.length,0);
+ assert.doesNotMatch(body.innerHTML,/执行待核实|行为差异/);
+ assert.equal(frames[0].execution_check,check);
+ assert.equal(frames[1].execution_check,undefined);
 });
-test('unbound operation counts keep execution gaps and escape catalogue values',()=>{
+test('unbound operations leave execution details to the operation summary in both layouts',()=>{
  const target={side:'target',execution_id:'<run>',frame_count:20,index_count:3,reference_count:10,
    missing_ranges:[[4,10]],reason:'frame_outside_operation_intervals'};
  const baseline={side:'baseline',execution_id:'A',frame_count:8,index_count:4,reference_count:10,missing_ranges:[[2,2],[6,10]]};
  for(const paired of [true,false]){
-  const html=fixture([{...rows[0],atom_scene_operation:'未提供操作',unbound_executions:paired?[target,baseline]:[target]}],true,paired).body.innerHTML;
-  assert(html.includes('未绑定操作')&&!html.includes('未提供操作'));
-  assert(html.includes('目标执行 &lt;run&gt; · 20 帧 · 目录覆盖 3/10，缺失操作序号 4–10 · 帧起点在操作窗口外'));
-  assert.equal(html.includes('基线执行 A · 8 帧 · 目录覆盖 4/10，缺失操作序号 2、6–10'),paired);
+  const report=fixture([{...rows[0],atom_scene_operation:'未提供操作',unbound_executions:paired?[target,baseline]:[target],
+    operation_evidence:{summary_html:'<p>目标执行仅记录 3 步，原因待核实。</p>'}}],true,paired);
+  assert.match(report.body.innerHTML,/<td>未绑定操作<\/td><td>20<\/td>/);
+  assert.doesNotMatch(report.body.innerHTML,/未提供操作|目标执行|基线执行|目录覆盖|未绑定记录/);
+  assert.match(report.body.innerHTML,/查看分析/);
+  report.open(0);
+  assert.match(report.answer.srcdoc,/目标执行仅记录 3 步/);
  }
 });
 const f=fixture(rows);
