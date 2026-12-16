@@ -82,8 +82,10 @@ def apply_application_review(executions, review):
         item = executions[mismatch['execution_index']]
         note = dict(mismatch, application=review['application'], cue=review['cue'])
         if (index := mismatch['gap_index']) is None:
+            if first := item.get('application_mismatch'):
+                item.setdefault('application_mismatches',[first]).append(note)
             item.update(status='unverified', reason='application_mismatch', complete=False,
-                        application_mismatch=note)
+                        application_mismatch=first or note)
             for key in ('stages', 'windows', 'comparable_counts', 'reference_windows',
                         'event_relative_counts', 'aligned_events', 'fragment_reference_ranges'):
                 item.pop(key, None)
@@ -581,6 +583,8 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                                       for side in ('target', 'baseline')}))
     if review_applications is not None:
         review_applications(decisions)
+    from .operation_validity import bind_reviews
+    bind_reviews(plan,decisions)
     multiple = any('occurrence' in item or 'fragment_comparisons' in item for item in decisions)
     stage_indexes = defaultdict(int)
     for item in decisions if multiple else aligned:
@@ -861,7 +865,8 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
         scoped.admitted_ranges = {sid:list(spans) for sid,spans in scoped.admitted_ranges.items()}
         for execution in flow['executions']:
             operation_comparable = operation_trace_comparable(execution)
-            mismatch = execution.get('reason') == 'application_mismatch'
+            mismatch = (execution.get('reason') == 'application_mismatch' or
+                        (execution.get('execution_review') or {}).get('scope')=='stages_only')
             if mismatch and not operation_comparable:
                 continue
             observed = execution.get('observed_windows', {})
@@ -895,7 +900,7 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
                 if not span or not span[0]<=frame['start_ns']<frame['end_ns']<=span[1]:
                     continue
                 candidate = plan.candidates.get(identity)
-                native = _focused_native_windows(plan, frame, plan.rows.get(candidate), execution)
+                native = None if mismatch else _focused_native_windows(plan, frame, plan.rows.get(candidate), execution)
                 if native and not any(lo < end and start < hi for source, (lo, hi) in native.items()
                                       for start, end in mismatches[source]):
                     scoped.operation_search[identity] = native
@@ -949,7 +954,7 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
                     searches = scoped.operation_search
                 searches[identity] = windows
         for identity, frame in getattr(scoped,'reference_frames',{}).items():
-            if identity in scoped.rows or identity in scoped.focused_native_pairs:
+            if identity in scoped.rows or identity in scoped.focused_native_pairs or identity in flow.get('restricted_pairs',{}):
                 continue
             execution = scoped.sources[frame['source_id']]['test_case_execution_id']
             scope, controls, _ = resolve_operation_reference(scoped, identity, frame, None, execution, allow_baseline_search=True)

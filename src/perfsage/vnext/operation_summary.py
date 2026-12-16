@@ -478,6 +478,14 @@ def _quantities(text):
 def _evidence_quantities(facts):
     supported = _quantities(json.dumps(facts, ensure_ascii=False))
     for fact in facts:
+        if fact.get('kind')=='execution_validity':
+            for example in fact['examples']:
+                for side in ('target','baseline'):
+                    for field in ('whole','first_5s'):
+                        if sample:=example[side].get(field):
+                            supported.add((sample['frames'],'帧'))
+                            supported.update((Decimal(value)/1_000_000,'ms') for k,value in sample.items()
+                                             if k.endswith('_ns') and value is not None)
         # Only the verified pair carries measured operands. A missing witness
         # or a supply estimate cannot establish a baseline amount or a delta.
         if fact.get('source')=='native_frame_difference' and (proof:=fact.get('explanation')):
@@ -531,6 +539,7 @@ def _claim_supported(claim, fact):
         or claim == 'investigation_observation' and kind == 'investigation_excerpt'
         or claim == 'frame_cause' and kind == 'root' and fact.get('frame_cause_confirmed')
         or claim == 'behavior' and (
+            kind == 'execution_validity' or
             kind == 'application_behavior' and fact.get('differences')
             or kind == 'startup_state' and fact.get('status') == 'different')
     )
@@ -1798,7 +1807,8 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
         durations = []
         covered_count = paired_count = similar_covered_count = 0
         for execution in executions:
-            covered = operation_trace_comparable(execution)
+            covered = (operation_trace_comparable(execution) and
+                       (execution.get('execution_review') or {}).get('scope') not in ('excluded','stages_only'))
             covered_count += covered
             if not (duration := execution.get('duration_comparison')):
                 continue
@@ -1832,6 +1842,8 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
             saved[1]['jank_stage_distribution'] = distribution
             if placement:
                 saved[1]['saved_frame_placement'] = placement
+    from .operation_validity import review_facts
+    saved[:0]=review_facts(row)
     if frame_startup := evidence.get('startup_frame_evidence'):
         saved.insert(0, _startup_frame_fact(frame_startup,has_baseline))
     elif startup := row.get('startup_state_comparison'):
@@ -2007,6 +2019,14 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
                                                 resource_examples=resources['details']), *questions[1:]]
         guide+='\n围绕 focus_questions 逐项回答用户，优先核实相关阶段与反例。问题不是事实。分开说明机制、指标、关键路径和体验。独立样本不能推断帧对差异，缺证写明未知。' if has_baseline else '\n按 focus_questions 核实本版性能瓶颈、影响范围和优化优先级。没有基线，禁止版本比较。'
     from .attribution_review import COMPARISON_PRIORITY, EDITORIAL
+    if row.get('execution_alerts'):
+        guide+='''\n先核对 execution_validity，写清执行有效性、性能可比范围，并在总述引用本次核对的证据。
+用例名只是应用缩写、拼音或英文名。仅从操作名提取动作、前提和预期结果。不要把实际包名当成预期。
+分别查目标、基线的前台、输入、生命周期、页面和绘制，有疑点时用本次可用的 Trace 查询补证并找反例。
+先区分宿主与客体，再判断双方或单方是否跑错、未完成、仅版本行为不同或证据不足。说明依据与未覆盖的前提。
+whole 是操作窗口，first_5s 从首个应用帧起算，markers_per_mille 是有嵌套调用的帧中标记覆盖千分比。
+capture_envelope 仅表示录制范围。帧统计、启动标签、单个事件缺失都不能单独证明失败。
+excluded 不做双帧归因，stages_only 限于共同阶段，原始匹配不等于测试有效。'''
     guide+='\n'+(COMPARISON_PRIORITY if has_baseline else '')+EDITORIAL
     prompt = ('先用以下技能核对本次已交付的证据，再选择发现。逐帧核对等待对象、对端工作和证据断点，'
               '合并前核实各帧是否支持同一结论。已有匹配沿用宿主判定。按随后给出的成文与引用格式输出。\n'
@@ -3367,7 +3387,7 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
                        baseline_frames=row.get('baseline_count')) for name,row in sources.items() if name in included},
                    execution_account={k:v for k,v in (account or {}).items() if k in
                        ('original','remaining','comparable','unverified','behavior','platform_coverage',
-                        'comparable_operations','comparable_cases')},
+                        'comparable_operations','comparable_cases','execution_reviews')},
                    coverage=delivery)
     if single:
         catalog['single_version']=True
@@ -3889,6 +3909,8 @@ async def request_version_findings(settings, facts, prior, check, catalog=None):
 review_required 表示操作小结的部分数值未通过核验，只保留线索和引用。调阅相应原始量测再独立判断，不沿用未经核实的差值。
 不继承局部评级，不以出现次数或原始总耗时单独排名。给出每项排序理由、代表量值、例外及尚未核实的部分。
 先看 catalog.execution_account 的可比范围，不能将执行或采集差异当作劣化。局部问题不强行归为共性。
+execution_reviews 中 excluded 的本次执行不支持双侧归因，stages_only 仅允许引用已对齐的共同阶段。
+原始丢帧计数照常保留。启动类型、帧行为差异和证据不足均不能单独判为测试失败。
 按 operation_id 对照 comparable_operations 的净增分布和 catalog.operations。页面会展示净变化及主要贡献用例，
 总述直接指出最值得调查的变化和跨用例判断，避免重复用例排名、占比或统计表。
 操作净增与问题归因分开。净增为零的用例只能佐证共性或反例。execution_duration_delta 是测试条件限制。

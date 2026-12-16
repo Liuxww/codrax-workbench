@@ -189,7 +189,27 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   if(!['overview','frame'].includes(initial))showPage('overview');
 
   // Overview
+  const ov = REPORT_DATA.overview || {};
   const versionSummaryFrame=document.querySelector('[data-fit-version-summary]');
+  const executionRows=(ov.operation_comparison?.rows||[]).filter(row=>row.execution_checks?.length);
+  const executionByFrame=new Map();
+  if(executionRows.length){
+    const note=document.createElement('details');
+    const title=document.createElement('summary');
+    title.textContent=`执行核对 · ${executionRows.length} 项操作存在行为差异，原始计数保留，版本归因以可比范围为准`;
+    note.append(title);
+    for(const row of executionRows)for(const check of row.execution_checks){
+      const line=document.createElement('p');
+      line.textContent=`${row.test_scene_name} · ${row.atom_scene_operation} · ${check.status}。 ${check.detail}`;
+      note.append(line);
+      for(const key of check.refs)executionByFrame.set(key,check);
+    }
+    for(const item of REPORT_DATA.frame?.items||[]){
+      const check=executionByFrame.get(item.frame_key);
+      if(check)item.execution_check=check;
+    }
+    (document.getElementById('versionSummaryPanel')||document.getElementById('operationComparisonRows')?.closest('table'))?.before(note);
+  }
   if(versionSummaryFrame){
     window.addEventListener('message',event=>{
       if(event.source!==versionSummaryFrame.contentWindow||!event.data)return;
@@ -206,7 +226,6 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     versionSummaryFrame.addEventListener('load',measure);
     measure();
   }
-  const ov = REPORT_DATA.overview || {};
   renderSingleRootCauseChart();
   renderApplicationDonutChart();
 
@@ -1105,7 +1124,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const operationGenerating=agent?.generation_in_progress===true||(agent?.frame_comparisons||[]).some(frame=>
           hostGeneration(frame.status,false,frame.in_progress).active);
         const analysisDelta=adjusted?comparableDelta:noSharedExecution?coverage.raw_frame_count_delta:rawDelta;
-        const missingAnalysis=!hasBaseline?(row.target_count>0?'未生成分析':'无丢帧，未触发'):analysisDelta==null?'数量不可用，未触发':analysisDelta<=0?'差值未增加，未触发':
+        const missingAnalysis=row.execution_checks?.length?'':!hasBaseline?(row.target_count>0?'未生成分析':'无丢帧，未触发'):analysisDelta==null?'数量不可用，未触发':analysisDelta<=0?'差值未增加，未触发':
           (page-1)*pageSize+index>=5?'未纳入总结范围':'未生成分析';
         const analysisAvailable=agent?.status==='succeeded'||Boolean(row.operation_statistics?.html||
           row.operation_statistics?.retained_statistics||
@@ -1115,7 +1134,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           : agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:analysisAvailable?'':missingAnalysis;
         const analysis=`${analysisAvailable?`<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`:''}${analysisStatus?` <span class="muted">${analysisStatus}</span>`:''}`;
         if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
-        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
+        const checks=(row.execution_checks||[]).map(c=>`<details><summary>${esc(c.status)}</summary>${esc(c.detail)}</details>`).join('');
+        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}${checks}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
       }).join('')||`<tr><td colspan="${hasBaseline?7:5}">暂无操作记录</td></tr>`;
       pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
       pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});
@@ -2267,6 +2287,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         ${frameComparisonButton(i)}
       </div>
       <div class="frame-body">
+        ${i.execution_check?`<details><summary>执行核对 · ${esc(i.execution_check.status)}。原始匹配仅表示帧对应关系。</summary>${esc(i.execution_check.detail)}</details>`:''}
         ${i.matching_review&&i.matching_review.review_origin!=='native_saved'?`<p class="muted">匹配复核：${esc(({retain:'保留原匹配',reference_only:'仅作参考',no_correspondence:'无对应帧',insufficient:'匹配未确认',target_only:'单版本'})[i.matching_review.decision]||'未确认')}。${esc(i.matching_review.reason||'')}${i.difference_investigation?.status==='matching_review_withdrawn'?' 原匹配的双帧差异结论已撤下，保留单帧原生事实。':''}</p>`:''}
         ${verified?.reason?`<p class="muted">${esc(verified.reason)}</p>`:''}
         <div class="compare-grid">

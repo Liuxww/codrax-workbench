@@ -508,7 +508,7 @@ std::vector<std::size_t> matching_baseline_scopes(const ScopePlan& plan,std::siz
 ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes,
         const EvidenceSet& evidence,const V& comparison_input,const V& comparison_policy,
         V& budget_state,const ControlView& control,std::optional<FrameMatchPlan>* reusable_frame_matches,
-        const OperationBindings* reusable_operations) {
+        const OperationBindings* reusable_operations,V* operation_profiles) {
     (void)budget_state; // Existing comparison budgets remain owned by the unit controller.
     check_cancelled(control);
     ComparisonPlan result;
@@ -566,6 +566,8 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     auto frames=reusable_frame_matches&&reusable_frame_matches->has_value()?
         **reusable_frame_matches:plan_frame_matches(sources,scopes,operations,comparison_basis,control);
     if(reusable_frame_matches&&!reusable_frame_matches->has_value())*reusable_frame_matches=frames;
+    if(operation_profiles)*operation_profiles=operation_frame_profiles(
+        sources,scopes,operations,frames.by_target_scope,control);
     result.audit_reservation=frames.audit_reservation;
     result.contract["frame_matching"]=std::move(frames.document);
     A frame_matches;

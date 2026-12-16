@@ -140,6 +140,10 @@ def _project_codrax_reports(overview, has_baseline, pack_answer):
             continue
         rows=[]
         for row in section[rows_key]:
+            if row.get('execution_alerts'):
+                from .vnext.operation_validity import review_labels
+                row=dict(row,execution_checks=review_labels(row))
+                row.pop('execution_alerts')
             original_evidence=row.get('operation_evidence') or {}
             evidence=original_evidence
             if has_baseline and group=='operation_comparison' and evidence:

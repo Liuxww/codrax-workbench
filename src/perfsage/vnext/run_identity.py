@@ -54,6 +54,7 @@ def _analysis_fingerprint(manifest,backend):
             frame_investigation='all-detected-jank/1',
             case_execution_pipeline='local-working-set/1',
             operation_startup_states='platform-main-thread-lifecycle/2',
+            operation_frame_profiles='execution-screen/1',
             target_admission=target_admission_version,
             public_mechanisms=public_mechanism_baseline()['version'],
             fence_association=ASSOCIATION_VERSION,

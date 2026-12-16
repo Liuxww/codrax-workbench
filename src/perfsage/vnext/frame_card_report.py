@@ -108,7 +108,7 @@ def _project_case(source,index):
     with PhaseProgress('frame_card_case',heartbeat_seconds=None,
             unit=source.references[index]['unit_identity'],phase='read_metadata',records=0) as progress:
         meta,records=source.read_case(index,['status','sources','overview_conclusion_basis','frame_card_schema',
-            'frame_count_summary','detected_frame_counts_by_platform','operation_startup_states',
+            'frame_count_summary','detected_frame_counts_by_platform','operation_startup_states','operation_frame_profiles',
             'operation_threshold_counts','operation_radar_threshold_counts'])
         if meta.get('frame_card_schema')!=SCHEMA:
             raise NativeUnitRejected('committed case does not contain final frame-page records')
@@ -231,6 +231,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             detected_platform_frames=Counter()
             platform_apps=defaultdict(lambda:defaultdict(lambda:[0,0]))
             startup_states=[]
+            operation_profiles=[]
             threshold_counts=[]
             def count_jank(side,count,application,scope):
                 column=0 if side=='target' else 1
@@ -265,6 +266,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     records.baseline_summaries.update(baseline_summaries)
                     states.append(meta['status'])
                     startup_states.extend(meta.get('operation_startup_states') or [])
+                    operation_profiles.extend(meta.get('operation_frame_profiles') or [])
                     threshold_counts.extend(meta.get('operation_threshold_counts') or
                                             meta.get('operation_radar_threshold_counts') or [])
                     for item in meta.get('sources',[]):
@@ -344,6 +346,15 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources),
                     threshold_counts=(row for row in threshold_counts
                                       if platform is None or row['report_platform']==platform))
+                if operation_profiles:
+                    from .operation_validity import attach_screen
+                    from perfsage import native_unit
+                    profiles=[r for r in operation_profiles if platform is None or r['report_platform']==platform]
+                    permit=compute_admission.acquire(1,lambda:check_cancelled(cancelled)) if compute_admission else nullcontext()
+                    with permit:
+                        screen=native_unit.execute(dict(schema='native-operation-screen-request/1',
+                            records=profiles),cancelled=cancelled)
+                    attach_screen(data['overview']['operation_comparison'],screen['reviews'],by_id.values())
                 if startup_states:
                     progress.observe(dict(phase='startup_state_comparison'))
                     from perfsage import native_unit

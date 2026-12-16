@@ -47,13 +47,14 @@ def select(overview,*,has_baseline=True,intensity='medium',statistics_only=False
     rows=comparison.get('rows',[])
     if not statistics_only:
         def eligible(row):
+            if has_baseline and row.get('execution_alerts'):return True
             if (row.get(metric) or 0)>0:return True
             ledger=(row.get('operation_evidence') or {}).get('comparison_ledger') or {}
             return has_baseline and row.get(metric)==0 and (
                 ledger.get('transitions',{}).get('target_only_jank') or any(
                     item['direction']=='target' and item['kind']=='performance' for item in ledger.get('findings', ())))
         rows=sorted((row for row in rows if eligible(row)),
-            key=lambda r:(-r[metric],r['baseline_count'] if has_baseline else 0,r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
+            key=lambda r:(not bool(r.get('execution_alerts')),-r[metric],r['baseline_count'] if has_baseline else 0,r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
         version_delta=((overview.get('version_comparison') or {}).get('frame_count_delta') or 0) if has_baseline else 0
         selected=[]
         cumulative=0
@@ -61,12 +62,13 @@ def select(overview,*,has_baseline=True,intensity='medium',statistics_only=False
             if not _within_operation_budget(intensity,len(selected),cumulative,version_delta,row[metric]):
                 break
             selected.append(row)
-            cumulative+=row[metric]
+            cumulative+=max(0,row[metric])
         rows=selected
     fields=('app_name','test_scene_name','atom_scene_operation','target_count')
     if has_baseline:fields+=('baseline_count','frame_count_delta')
     return [dict({key:row[key] for key in fields},
         **({'startup_state_comparison':row['startup_state_comparison']} if row.get('startup_state_comparison') else {}),
+        **({'execution_alerts':row['execution_alerts']} if row.get('execution_alerts') else {}),
         **({'threshold_sensitivity':row['threshold_sensitivity']} if row.get('threshold_sensitivity') else {}),
         **({} if has_baseline else dict(has_baseline=False)),
         operation_id=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])),rank=i+1,
@@ -882,7 +884,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                 if lightweight and any(part.get('reason') == 'operation_behavior_followup_pending'
                         for item in executions for part in (item, *item.get('fragment_comparisons', ()))):
                     return
-                candidates = tuple(application_mismatch_evidence(executions))
+                candidates = tuple(application_mismatch_evidence(executions,check_shared=bool(operation.get('execution_alerts'))))
                 if not candidates:
                     return
                 try:
@@ -913,6 +915,8 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                         dict(frame,source_id=sid,side=plan.rows[frame['observation_id']]['side'],state='unknown',
                              reason='startup_frame_scan_unavailable') for frame in frames])]
             if flow is not None:
+                from .operation_validity import restrict_pairs
+                restrict_pairs(plan,flow)
                 plan.report_execution_flow=flow
                 plan.case_operation_coverage=flow.get('case_operation_coverage')
             report=render_operation_statistics(plan)
@@ -1336,6 +1340,12 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             published=revision.get('overview') and revision.get('generation_mode')!='statistics_only'
             if saved_quick_summary and focus and 'post_review' in focus and key in saved_selection and published:
                 return row
+            restrictions=(evidence.get('execution_flow') or {}).get('restricted_pairs',{})
+            if restrictions:
+                paired[key]=[p for p in paired[key] if p['target_frame'] not in restrictions
+                    or p['baseline_frame'] in restrictions[p['target_frame']]]
+                evidence=dict(evidence,preanalysis_pair_differences=paired[key])
+                row=dict(row,operation_evidence=evidence)
             if key in supply_profiles:
                 evidence=dict(evidence,supply_breakdown=supply_profiles[key])
                 row=dict(row,operation_evidence=evidence)
@@ -1346,7 +1356,11 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 followup=evidence.get('frame_followup')
                 if followup is None:
                     local_first=policy.get('workbench_agent_policy') in ('version-goal/13','version-goal/14')
-                    followup=investigate(frame_questions[key],key,source_inputs,check,
+                    questions=frame_questions[key]
+                    if restrictions:
+                        questions=dict(questions,candidates={k:q for k,q in questions.get('candidates',{}).items()
+                            if restrictions.get(q['observation_id'])!=[]})
+                    followup=investigate(questions,key,source_inputs,check,
                         has_flow=bool(available_flow(evidence)),
                         has_endpoint=not local_first and bool((policy.get('codrax') or {}).get('executables')),
                         application=row['app_name'],limit=limit)

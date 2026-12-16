@@ -194,11 +194,11 @@ def has_stage_application_difference(behavior):
                for gap in behavior.get('event_differences', ()))
 
 
-def application_mismatch_evidence(executions):
+def application_mismatch_evidence(executions, *, check_shared=False):
     for execution in executions:
         for part in (execution, *execution.get('fragment_comparisons', ())):
             behavior = part.get('behavior')
-            if behavior and (behavior['application_difference'] or any(
+            if behavior and (check_shared or behavior['application_difference'] or any(
                     gap.get('actual_applications') for gap in behavior['event_differences'])):
                 yield part
 
@@ -234,7 +234,7 @@ async def review_application_name(operation, executions, settings, check):
                 for index, gap in enumerate(behavior['event_differences']) if gap.get('actual_applications')]
         if has_stage_application_difference(behavior):
             regions = [region for region in gaps if region[1] != 'whole']
-        elif ((behavior['application_difference'] or gaps) and item.get('event_scope_complete') is not False
+        elif ((behavior['application_difference'] or gaps or answer.get('unique') is True) and item.get('event_scope_complete') is not False
               and not item.get('fragment_comparisons')):
             actual = {capture['side']: actual_applications(capture) for capture in behavior['captures']}
             actual = {side: {expected if app.encode('utf-8') in expected_names else app for app in apps}
@@ -245,7 +245,9 @@ async def review_application_name(operation, executions, settings, check):
             regions = gaps
         for gap_index, position, actual in regions:
             for side, peer in (('target', 'baseline'), ('baseline', 'target')):
-                if (actual.get(peer, '').encode('utf-8') in expected_names and actual.get(side)
+                shared = (gap_index is None and answer.get('unique') is True and '.' in expected
+                          and actual.get(peer) == actual.get(side) and '.' in (actual.get(side) or ''))
+                if ((shared or actual.get(peer, '').encode('utf-8') in expected_names) and actual.get(side)
                         and actual[side].encode('utf-8') not in expected_names):
                     reviews.append(dict(execution_id=item['execution_id'], position=position,
                                         execution_index=execution_index, gap_index=gap_index,
@@ -283,9 +285,10 @@ def application_mismatch_notes(executions):
             paired = part.get('paired_sources')
             if mismatch := part.get('application_mismatch'):
                 fragment = part is not execution
-                notes.append(_application_review_item(mismatch, '该录制片段' if fragment else '本次操作',
-                    occurrence=occurrence, windows=part.get('observed_windows') if fragment else None,
-                    paired_sources=paired))
+                for note in part.get('application_mismatches',[mismatch]):
+                    notes.append(_application_review_item(note, '该录制片段' if fragment else '本次操作',
+                        occurrence=occurrence, windows=part.get('observed_windows') if fragment else None,
+                        paired_sources=paired))
                 continue
             for gap in (part.get('behavior') or {}).get('event_differences', ()):
                 if mismatch := gap.get('application_mismatch'):

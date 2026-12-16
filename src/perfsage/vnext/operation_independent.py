@@ -207,6 +207,8 @@ def compare_unpaired(path,row,inputs,check,limit):
             continue
         decisions=executions[execution]
         decision=decisions[0] if len(decisions)==1 else {}
+        if (decision.get('execution_review') or {}).get('scope') in ('excluded','stages_only'):
+            continue
         endpoints={s:{(k[0],k[1]) for k in g[s]} for s in _SIDES}
         # A baseline with no jank cards may still have a verified main thread.
         # Only an aligned operation can supply the missing source and bounds.

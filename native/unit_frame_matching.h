@@ -15,7 +15,7 @@ struct FrameMatchPlan {
 ComparisonPlan plan_comparisons(const SourceSet&,const ScopePlan&,const EvidenceSet&,
     const V& comparison_input,const V& comparison_policy,V& budget_state,
     const ControlView&,std::optional<FrameMatchPlan>* reusable_frame_matches,
-    const OperationBindings* reusable_operations=nullptr);
+    const OperationBindings* reusable_operations=nullptr,V* operation_profiles=nullptr);
 // Narrow numerical/business contract, also used by synthetic parity tests.
 // Inputs are compact enriched frames, never serialized Trace event sets.
 V match_frame_population(const V& target,const V& baseline,const V& selected,

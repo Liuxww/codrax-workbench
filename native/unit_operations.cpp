@@ -11,6 +11,182 @@
 #include <set>
 
 namespace perfsage::unit::operation_analysis {
+// Consume the catalogue before window hydration. Borrow frame rows and keep
+// only per-execution measurements. A producer is evidence, never an expectation.
+V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const OperationBindings& bindings,
+        const std::map<std::size_t,V>& matches,const ControlView& control) {
+    A rows;
+    if(!plan.frames)return rows;
+    using Location=std::tuple<std::size_t,I,I,I>;
+    std::map<Location,int> correspondence;
+    for(const auto& [index,row]:matches) {
+        const auto& s=plan.scopes.at(index);
+        const int kind=str(row,"status")=="unmatched"?2:str(row,"correspondence_use")=="reference_only"?1:0;
+        if(s.frame_links.empty())correspondence[{s.source_index,s.tid,s.start_ns,s.end_ns}]=kind;
+        for(const auto& link:s.frame_links)if(link.tid==s.tid)
+            correspondence[{s.source_index,s.tid,link.start_ns,link.end_ns}]=kind;
+    }
+    using Frames=std::vector<const FrameDirectoryRow*>;
+    std::map<std::pair<std::size_t,int>,std::map<I,Frames>> groups;
+    std::size_t visited=0;
+    for(const auto& [index,key]:bindings.frame_operation_keys) {
+        if((visited++&4095u)==0)check_cancelled(control);
+        const auto& f=plan.frames->rows[index];
+        if(!f.application_main||!f.frame_platform||f.end_ns>*bindings.operations[key].end_ns)continue;
+        groups[{key,f.frame_platform}][f.tid].push_back(&f);
+    }
+    for(auto& [key,producers]:groups) {
+        check_cancelled(control);
+        const auto& op=bindings.operations[key.first];
+        const auto& scope=op.scope;
+        const auto name=first_string(scope,{"operation_name","atom_scene_operation","operation"});
+        if(name.empty())continue;
+        auto& frames=std::max_element(producers.begin(),producers.end(),
+            [](const auto& a,const auto& b){return a.second.size()<b.second.size();})->second;
+        std::sort(frames.begin(),frames.end(),[](auto a,auto b){return a->start_ns<b->start_ns;});
+        const auto& first=*frames.front();
+        const auto actual=first.application_code<0?"":plan.frames->applications[first.application_code];
+        const auto declared=first_string(scope,{"application","application_name","app_name","app"});
+        const auto& descriptor=sources.entries[op.source_index].descriptor;
+        const auto platform=key.second==2?"harmony":str(descriptor,"frame_platform")=="aosp"?"aosp":"guest";
+        const auto lease=sources.acquire(op.source_index);
+        const auto* calls=lease.store?&lease.store->function_rows(first.tid):nullptr;
+        std::array<I,3> counts{};
+        I other=0;
+        for(const auto& [tid,items]:producers)if(tid!=first.tid)other+=I(items.size());
+        V row=O{{"source_id",op.source_id},{"side",op.side},{"platform",platform},
+            {"report_platform",descriptor.at("auto_frame_groups").integer()?(key.second==2?"harmony":"guest"):""},
+            {"app_name",declared.empty()?actual:declared},{"observed_application",actual},{"thread_id",first.tid},
+            {"other_main_frames",other},{"test_scene_name",first_string(scope,{"test_case_name","test_scene_name","test_case","case_name"})},
+            {"atom_scene_operation",name},{"execution_id",scalar_key(get(scope,"test_case_execution_id"))},
+            {"operation_index",scalar_key(get(scope,"operation_index"))},{"window_basis",scope.at("operation_window_basis")},
+            {"start_ns",*op.start_ns},{"end_ns",*op.end_ns},{"duration_ns",*op.end_ns-*op.start_ns}};
+        // A framework label and creation of a process are separate facts.
+        // Never substitute a host launch or infer a precondition from either.
+        if(key.second==1&&lease.store&&!actual.empty()) {
+            if(const auto* outcomes=lease.store->metadata_family("operation_launch_outcomes"))
+                for(const auto& marker:outcomes->items()) {
+                    const I stamp=marker.at("timestamp_ns").integer();
+                    if(stamp<*op.start_ns||stamp>=*op.end_ns)continue;
+                    const auto label=str(marker,"name");
+                    const auto start=label.find(":completed-"),end=label.rfind(':');
+                    if(start==std::string::npos||end<=start)continue;
+                    const auto package=label.substr(end+1);
+                    if(package!=actual&&!facts::matches_package_comm_suffix(actual,package))continue;
+                    if(!row.at("framework_startup").null()) {
+                        row["framework_startup"]=V();break;
+                    }
+                    row["framework_startup"]=O{{"label",label.substr(start+1,end-start-1)},{"application",package},
+                        {"timestamp_ns",stamp},{"source_line",marker.at("source_line")}};
+                }
+        }
+        std::vector<I> lengths,gaps;
+        std::map<std::string,I> markers;
+        I previous=0,covered=0;
+        const auto snapshot=[&]() {
+            const auto percentile=[](std::vector<I> values,int p)->V {
+                if(values.empty())return {};
+                const auto nth=values.begin()+(values.size()*p-1)/100;
+                std::nth_element(values.begin(),nth,values.end());
+                return *nth;
+            };
+            V rates=O{};
+            for(const auto& [label,n]:markers)rates[label]=1000*n/covered;
+            return V(O{{"frames",I(lengths.size())},{"length_p50_ns",percentile(lengths,50)},
+                {"length_p95_ns",percentile(lengths,95)},{"interval_p50_ns",percentile(gaps,50)},
+                {"interval_p95_ns",percentile(gaps,95)},{"marker_frames",covered},{"markers_per_mille",rates}});
+        };
+        const I cut=first.start_ns+5000000000LL;
+        row["first_frame_ns"]=first.start_ns;
+        for(const auto* f:frames) {
+            if((visited++&1023u)==0)check_cancelled(control);
+            if(f->end_ns>cut&&row.at("first_5s").null())row["first_5s"]=snapshot();
+            if(!lengths.empty())gaps.push_back(f->start_ns-previous);
+            previous=f->start_ns;
+            lengths.push_back(f->end_ns-f->start_ns);
+            auto m=correspondence.find({f->source_index,f->tid,f->start_ns,f->end_ns});
+            if(m!=correspondence.end())++counts[m->second];
+            if(!calls)continue;
+            auto it=std::lower_bound(calls->begin(),calls->end(),f->start_ns,
+                [](const auto& call,I t){return call.start<t;});
+            // Count presence once per frame. Missing nested calls in a sparse
+            // catalogue do not constitute a measured absence of behaviour.
+            std::set<std::string_view> present;
+            bool nested=false;
+            for(;it!=calls->end()&&it->start<f->end_ns;++it) {
+                if(it->start<=f->start_ns||it->end>f->end_ns)continue;
+                nested=true;
+                for(auto token:{"traversal","measure","layout","draw","TextureView","animation",
+                                "FlushLayout","FlushRender","FlushBuild","Animate"})
+                    if(it->name.find(token)!=std::string::npos)present.insert(token);
+            }
+            if(nested)++covered;
+            for(auto label:present)++markers[std::string(label)];
+        }
+        row["whole"]=snapshot();
+        if(*op.end_ns>=cut&&row.at("first_5s").null())row["first_5s"]=row.at("whole");
+        row["matched"]=counts[0];row["reference_only"]=counts[1];row["unmatched"]=counts[2];
+        rows.emplace_back(std::move(row));
+    }
+    return rows;
+}
+
+V screen_operation_profiles(const V& records,const ControlView& control) {
+    using Key=std::tuple<std::string,std::string,std::string,std::string,std::string>;
+    std::map<Key,std::map<std::string,std::vector<const V*>>> pairs;
+    for(const auto& r:records.items()) {
+        check_cancelled(control);
+        const auto execution=str(r,"execution_id");
+        if(execution.empty()||str(r,"test_scene_name").empty())continue;
+        pairs[{str(r,"test_scene_name"),str(r,"atom_scene_operation"),str(r,"operation_index"),
+               str(r,"platform"),execution}][str(r,"side")].push_back(&r);
+    }
+    A reviews;
+    for(auto& [key,sides]:pairs) {
+        check_cancelled(control);
+        if(sides["target"].size()!=1||sides["baseline"].size()!=1)continue;
+        const auto& t=*sides["target"].front();const auto& b=*sides["baseline"].front();
+        std::set<std::string> signals;
+        const auto different=[](I x,I y,double ratio) {
+            return x>0&&y>0&&std::max(x,y)>ratio*std::min(x,y);
+        };
+        if(different(t.at("duration_ns").integer(),b.at("duration_ns").integer(),2))signals.insert("duration");
+        const auto ta=str(t,"observed_application"),ba=str(b,"observed_application");
+        const auto conflict=[](const std::string& a,const std::string& b) {
+            return !a.empty()&&!b.empty()&&a!=b&&!facts::matches_package_comm_suffix(a,b)
+                &&!facts::matches_package_comm_suffix(b,a);
+        };
+        const bool identity=conflict(ta,ba)||conflict(ta,str(t,"app_name"))||conflict(ba,str(b,"app_name"));
+        for(auto field:{"whole","first_5s"}) {
+            const auto& x=t.at(field);const auto& y=b.at(field);
+            if(x.null()||y.null()||std::min(x.at("frames").integer(),y.at("frames").integer())<8)continue;
+            if(different(x.at("frames").integer(),y.at("frames").integer(),1.5))signals.insert("frames");
+            for(auto p:{"length_p50_ns","length_p95_ns","interval_p95_ns"})
+                if(different(x.at(p).integer(),y.at(p).integer(),2))
+                    signals.insert(p[0]=='l'?"length":"interval");
+            if(std::min(x.at("marker_frames").integer(),y.at("marker_frames").integer())<8)continue;
+            std::map<std::string,std::pair<I,I>> rates;
+            if(auto obj=object(get(x,"markers_per_mille")))for(auto& [k,v]:*obj)rates[k].first=v.integer();
+            if(auto obj=object(get(y,"markers_per_mille")))for(auto& [k,v]:*obj)rates[k].second=v.integer();
+            I common=0,total=0;
+            for(auto& entry:rates) {
+                const auto [a,c]=entry.second;
+                if(std::abs(a-c)>=400)signals.insert("behavior");
+                common+=std::min(a,c);total+=std::max(a,c);
+            }
+            if(total&&common<0.65*total)signals.insert("behavior");
+        }
+        const auto tl=str(t.at("framework_startup"),"label"),bl=str(b.at("framework_startup"),"label");
+        const bool different_launch=!tl.empty()&&!bl.empty()&&tl!=bl;
+        if(!identity&&!different_launch&&signals.size()<2)continue;
+        if(different_launch)signals.insert("startup");
+        if(identity)signals.insert("application");
+        A labels;for(const auto& label:signals)labels.emplace_back(label);
+        reviews.emplace_back(O{{"status","needs_review"},{"signals",labels},{"target",t},{"baseline",b}});
+    }
+    return O{{"reviews",reviews}};
+}
+
 V operation_threshold_counts(const SourceSet& sources,const ScopePlan& plan,
         const V& input,const V& detection,const ControlView& control,
         std::optional<OperationBindings>* single_version_bindings) {

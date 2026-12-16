@@ -536,7 +536,7 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
         for(const auto* key:{"status","execution_status","run_id","analysis_fingerprint","sources","findings",
                 "groups","comparison_contract","jank_detection","analysis_mode","analysis_execution_contract",
                 "problem_aggregation_version","overview_conclusion_basis","frame_result_schema","frame_card_schema",
-                "frame_results_reused","analysis_pruning","operation_startup_states","operation_threshold_counts",
+            "frame_results_reused","analysis_pruning","operation_startup_states","operation_threshold_counts","operation_frame_profiles",
                 "detected_frame_counts_by_platform"})
             if(!analysis.at(key).null())page.emplace(key,std::move(analysis[key]));
         if(!analysis.at("frame_count_summary").null())page.emplace("frame_count_summary",std::move(analysis["frame_count_summary"]));
@@ -626,6 +626,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     ScopePlan plan;
     Value frame_context=Value::object();
     Value startup_states=Value::array();
+    Value operation_profiles=Value::array();
     std::vector<Array> startup_binds;
     Value threshold_projection=Object{{"counts",Array{}},{"interval_operations",Array{}}};
     std::optional<operation_analysis::FrameMatchPlan> catalogue_matches;
@@ -684,7 +685,8 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
             Value discovery_budget=budget;
             EvidenceSet discovery_evidence;discovery_evidence.scopes.resize(plan.scopes.size());
             auto discovery_comparisons=operation_analysis::plan_comparisons(sources,plan,discovery_evidence,
-                range_input,config,discovery_budget,control,&catalogue_matches);
+                range_input,config,discovery_budget,control,&catalogue_matches,nullptr,
+                operation_thresholds?&operation_profiles:nullptr);
             catalogue_requests=std::move(discovery_comparisons.evidence_requests);
             if(threshold_mode!="external")
                 startup_binds=startup_bind_evidence(sources,plan,catalogue_requests,control);
@@ -814,7 +816,8 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     if(evidence.scopes.size()!=plan.scopes.size())throw std::runtime_error("native measurement order/coverage mismatch");
     enter("plan_comparisons");
     auto comparisons=operation_analysis::plan_comparisons(sources,plan,evidence,range_input,config,budget,control,
-        windowed?&catalogue_matches:nullptr,single_version_bindings?&*single_version_bindings:nullptr);check(control);
+        windowed?&catalogue_matches:nullptr,single_version_bindings?&*single_version_bindings:nullptr,
+        !windowed&&has_baseline&&operation_thresholds?&operation_profiles:nullptr);check(control);
     single_version_bindings.reset();
     // Metric and observation IDs are already frozen. Publish the same operation
     // coordinates on the detector metric and its observation as on the finding.
@@ -1058,6 +1061,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     if(const auto* counts=operation_analysis::get(plan.frame_inventory,"detected_frame_counts_by_platform"))
         analysis["detected_frame_counts_by_platform"]=*counts;
     if(!startup_states.items().empty())analysis["operation_startup_states"]=std::move(startup_states);
+    if(!operation_profiles.items().empty())analysis["operation_frame_profiles"]=std::move(operation_profiles);
     if(!threshold_projection.at("counts").items().empty())
         analysis["operation_threshold_counts"]=std::move(threshold_projection["counts"]);
     if(windowed) {
@@ -1752,6 +1756,8 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         else if(request.at("schema").text()=="native-summary-frame-scan-request/1")publish(scan_summary_frames(request,control));
         else if(request.at("schema").text()=="native-operation-evidence-comparison-request/1")
             publish(compare_operation_evidence(request,control));
+        else if(request.at("schema").text()=="native-operation-screen-request/1")
+            publish(operation_analysis::screen_operation_profiles(request.at("records"),control));
         else if(request.at("schema").text()=="native-startup-state-comparison-request/1")
             publish(operation_analysis::compare_operation_startup_states(request.at("records"),control));
         else if(request.at("schema").text()=="native-analysis-tools-request/1")publish(external_tools::execute(request));

@@ -291,6 +291,13 @@ def _scope_html(account, counts):
         parts.append(f'目标 {target} 帧，基线 {baseline} 帧，{change}。')
     if account:
         known = account.get('comparable')
+        reviews=account.get('execution_reviews',())
+        excluded=sum(r['scope']=='excluded' for r in reviews)
+        limited=sum(r['scope']=='stages_only' for r in reviews)
+        if excluded:
+            parts.append(f'有 {excluded} 次操作疑似跑错应用，保留原始计数，排除双侧归因。')
+        if limited:
+            parts.append(f'有 {limited} 次操作仅对比已对齐阶段，未确认部分不能归为版本劣化。')
         unknown = account.get('unverified')
         if account.get('remaining') is not None and account['remaining'] != account.get('original'):
             parts.append(f'扣除执行、步骤和采集范围不一致的部分后，差值为 {account["remaining"]:+d} 帧。')

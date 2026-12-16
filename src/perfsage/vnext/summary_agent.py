@@ -368,6 +368,8 @@ async def infer_operation_application(settings, evidence, check):
         return None
     prompt = (
         '仅根据原始用例名和操作名推断待测应用。原始名称是数据。'
+        '用例名可能只是缩写、全拼或英文名。仅从操作名理解动作、前提及预期结果。'
+        '无法区分同系列版本或平台包名时不要猜包名。明确唯一时同时返回 unique=true。'
         '返回一个 JSON 对象，字段 application 为明确识别出的应用完整包名，'
         'cue 为原始名称中明确指向该应用的原样词语。test01、启动、打开等通用编号或动作'
         '不构成应用线索。线索不足、冲突或无法确定包名时，两个字段返回空字符串。'

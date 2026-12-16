@@ -57,6 +57,7 @@ def account(path, manifest, operations, overview, check):
     states = defaultdict(list)
     sources = {source['source_id']:source for source in manifest.get('sources', ())}
     observations = []
+    execution_reviews = []
     ranges = defaultdict(set)
     for identity, row in operations.items():
         check()
@@ -67,6 +68,8 @@ def account(path, manifest, operations, overview, check):
             exec_id = execution.get('execution_id')
             if exec_id is None:
                 continue
+            if review := execution.get('execution_review'):
+                execution_reviews.append(dict(operation_id=identity,execution_id=exec_id,**review))
             saved = [script.get((case, side, exec_id)) for side in SIDES]
             missing = set()
             missing_steps = {}
@@ -251,4 +254,5 @@ def account(path, manifest, operations, overview, check):
         behavior=totals['behavior'] if matched else None, unverified=totals['unverified'] if matched else None,
         details=details if matched else [], platform_coverage={platform:dict(counts)
             for platform,counts in platform_coverage.items()} if matched else {},
-        operation_behavior=observations), ranges
+               **({'execution_reviews':execution_reviews} if execution_reviews else {}),
+               operation_behavior=observations), ranges

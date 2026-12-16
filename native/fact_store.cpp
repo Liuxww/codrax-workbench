@@ -717,6 +717,11 @@ void Builder::event(Event& e){
             else{auto node=std::move(candidates.back());candidates.clear();node.end=t;node.end_line=l;node.finish=tid;node.closed=true;if(retains(node.start,node.end))spans[node.tid].push_back(std::move(node));}
         }else if(action=='I'&&count==3&&parse_integer(parts[1],pid)&&pid>0) {
             const auto name=parts[2];
+            if(name.substr(0,18)=="launchingActivity#"&&name.find(":completed-")!=name.npos) {
+                auto& launches=store.metadata["operation_launch_outcomes"];
+                if(launches.null())launches=Value::array();
+                launches.push(Object{{"timestamp_ns",t},{"source_line",l},{"name",std::string(name)}});
+            }
             constexpr std::string_view dumper="hidumper";
             if(name.find(" visibilityChanged oldVisibility=")!=name.npos||
                std::search(name.begin(),name.end(),dumper.begin(),dumper.end(),

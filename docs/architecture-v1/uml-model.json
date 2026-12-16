@@ -2873,6 +2873,9 @@
     "OperationEvidence": {
       "kind": "service",
       "members": [
+        "C++ operation_frame_profiles borrows bound catalogue rows before hydration and emits per-source, execution and platform samples",
+        "native-operation-screen-request/1 compares unique peer executions and returns review signals without failure verdicts",
+        "Python operation_validity binds reviewed evidence to the operation occurrence and limits derived pairs while retaining original matches and single-side facts",
         "Project saved operation and longest saved abnormal frame per execution and platform through the native comparison",
         "Use saved scheduler facts when their coverage proves the direction; otherwise borrow and export only the selected missing frame contexts",
         "Publish structured conclusions and scope evidence to the operation details dialog",
