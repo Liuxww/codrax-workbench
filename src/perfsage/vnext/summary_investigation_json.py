@@ -302,7 +302,8 @@ def _paired_annotation(witness):
 def workbench_comparisons(workbench, *, deltas=None):
     from .paired_frame_evidence import pair_target
 
-    if workbench['comparison_status'] not in ('attribution_allowed', 'descriptive'):
+    # A target-only frame handoff can omit comparison status entirely.
+    if workbench.get('comparison_status') not in ('attribution_allowed', 'descriptive'):
         return
     windows = workbench['windows']
     selection = workbench['selection']

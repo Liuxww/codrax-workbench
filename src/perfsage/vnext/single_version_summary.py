@@ -910,7 +910,8 @@ def edit_summaries(context, result, check, *, on_progress=None):
                     for op in select(overview,has_baseline=False)[:5]}
     rows = []
     for row in comparison['rows']:
-        row = compose_operation_summary(row, settings, check, has_baseline=False, **options)
+        row = compose_operation_summary(row, settings, check, has_baseline=False,
+                                        execution_coverage=overview.get('operation_execution_coverage'), **options)
         if (top_five and tuple(row[field] for field in OPERATION_FIELDS) in top_five
                 and not (row.get('operation_evidence') or {}).get('operation_summary')):
             row = unavailable_operation_summary(row,dict(phase='first',status='unavailable',
@@ -1007,6 +1008,7 @@ def refresh_investigation_summaries(context, result, check):
         if key in investigations:
             analysis=investigations[key]
             row = compose_operation_summary(row, settings, check, has_baseline=False, investigation=analysis,
+                                            execution_coverage=overview.get('operation_execution_coverage'),
                                             source_inputs=inputs)
             if not overview.get('main_agent') and (planning:=analysis.get('operation_planning')):
                 frames=analysis['frame_comparisons']

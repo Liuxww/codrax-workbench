@@ -17,6 +17,7 @@ class Investigation(TypedDict, total=False):
     calls: list
     receipts: list
     plan: list
+    execution_assessment: str | None
     audit: bool
     rechecking: bool
     focus: list
@@ -1147,6 +1148,7 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
     single = evidence.get('scope') == 'single_operation'
     facts = evidence['facts']
     initial = {r:f for r,f in facts.items() if f['kind'] not in ('preanalysis','preanalysis_root')}
+    catalog = {r:f for r,f in initial.items() if f['kind']=='case_execution_coverage'}
     pre = {r:f for r,f in facts.items() if f['kind']=='preanalysis_root' and
            f.get('target',{}).get('affected')!='0 帧'}
     balance = evidence.get('frame_count_balance', {})
@@ -1164,6 +1166,11 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
         re.split(r'(?m)(?=^## 第[一二三四五六]步)', skill.partition('本轮由你独立完成')[0])[1:], 1)}
 
     async def request(stage, prompt, data, runnable, *, large=False):
+        if catalog and stage=='调查与发现':
+            from .operation_validity import EXECUTION_REVIEW
+            data.setdefault('facts', catalog)
+            if EXECUTION_REVIEW not in prompt:
+                prompt += '\n' + EXECUTION_REVIEW
         turns = [SystemMessage(content='【'+stage+'】'+prompt),
                  HumanMessage(content=json.dumps(data, ensure_ascii=False, separators=(',', ':')))]
         for attempt in range(2):
@@ -1230,7 +1237,7 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
                         or facts[refs[0]]['kind']=='investigation_excerpt' or not facts[refs[0]].get('allowed_claims')):
                     raise ValueError('单版本问题须首引本操作的结构化证据')
                 plan.append(dict(finding=item['finding'], refs=refs))
-            return dict(plan=plan, calls=[], done=True)
+            return dict(plan=plan, calls=[], done=True, execution_assessment=answer.get('execution_assessment'))
         visible = {r:f for r,f in facts.items() if r in initial or r.startswith('T') or (audit and r in pre)}
         data = dict(controls=controls, balance=balance.get('text'), remaining=state['remaining'])
         if followup:
@@ -1312,6 +1319,7 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
                 raise ValueError('补查撤回的发现编号无效')
             previous=[item for i,item in enumerate(previous) if i not in withdrawn]
         plan=previous+items
+        review = {} if audit else dict(execution_assessment=answer.get('execution_assessment'))
         if not audit and controls and plan and 'scan_frame_states' in tools:
             scanned={r['args']['side'] for r in receipts if r['tool']=='scan_frame_states' and 'results' in r['result']}
             if any(r['tool']=='scan_difference_scope' and not r['args'].get('functions') and
@@ -1320,8 +1328,8 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
             missing=[dict(name='scan_frame_states',args=dict(side=side)) for side in ('target','baseline')
                      if side not in scanned][:state['remaining']]
             if missing:
-                return dict(plan=plan,calls=missing,focus=[],audit=True,done=False)
-        return dict(plan=plan, calls=[], focus=[], audit=True, done=audit or not (pre or controls))
+                return dict(plan=plan,calls=missing,focus=[],audit=True,done=False,**review)
+        return dict(plan=plan, calls=[], focus=[], audit=True, done=audit or not (pre or controls), **review)
 
     async def collect(state):
         receipts = list(state['receipts'])
@@ -1591,6 +1599,15 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
         if not validate:
             return dict(result=dict(items=plan))
         selection=state.get('selection')
+        if catalog and not plan and (assessment := state.get('execution_assessment')):
+            # An execution observation is publishable without a performance finding.
+            refs = list(catalog)
+            answer = dict(overview=assessment, overview_refs=refs, items=[])
+            if single:
+                answer['outline'] = dict(angle='执行覆盖', lead_ref=refs[0], lead_scope='single_side')
+            result = await publish(answer)
+            result['show_operation_overview'] = True
+            return dict(result=result)
         if single:
             cited = {r:facts[r] for item in plan for r in item['refs']}
             if plan:
@@ -2088,4 +2105,7 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
     graph.add_edge('write', END)
     final = await graph.compile().ainvoke(dict(remaining=allowance, receipts=[]),
                                          config={'recursion_limit': 2 * allowance + 10})
-    return final['result']
+    result = final['result']
+    if catalog and validate and final['plan'] and final.get('execution_assessment'):
+        result['execution_assessment'] = final['execution_assessment']
+    return result

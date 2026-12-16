@@ -47,7 +47,7 @@ def test_single_operation_replay_inspects_generates_and_publishes_separate_previ
 
     async def request(settings, prompt, payload, check, *, validate, **kwargs):
         model_calls.append(payload)
-        findings = [dict(text=f'{fact["metric"]} 多 6 ms。', refs=[ref], claim='measurement')
+        findings = [dict(text=f'{fact["metric"]} 多 6 ms。', refs=[ref], claim='measurement', priority='P1')
                     for ref,fact in payload['facts'].items() if fact['kind']=='measurement']
         return validate(dict(overview='布局遍历变慢。', overview_refs=findings[0]['refs'], items=findings))
 

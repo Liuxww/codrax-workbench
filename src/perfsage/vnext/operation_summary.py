@@ -478,6 +478,8 @@ def _quantities(text):
 def _evidence_quantities(facts):
     supported = _quantities(json.dumps(facts, ensure_ascii=False))
     for fact in facts:
+        if fact.get('kind')=='case_execution_coverage':
+            supported.update((run['frame_count'],'帧') for run in fact['unbound_frames'])
         if fact.get('kind')=='execution_validity':
             for example in fact['examples']:
                 for side in ('target','baseline'):
@@ -1072,7 +1074,7 @@ def _publish_planned_answer(answer, facts):
         warnings.append('invalid operation summary items')
     if not isinstance(outline, dict):
         outline = {}
-    plans = outline.get('findings')
+    plans = outline.get('findings', [])
     if items and all(isinstance(item, dict) and isinstance(item.get('title'), str) and
                      item['title'].strip() and isinstance(item.get('text'), str) and
                      isinstance(item.get('refs'), list) and 'scope' in item for item in items):
@@ -1757,7 +1759,8 @@ def _planning_measurements(planning):
     return batch_facts
 
 
-def _prepare_operation_summary(row, settings, check, *, has_baseline, investigation, source_inputs, diagnostics=False):
+def _prepare_operation_summary(row, settings, check, *, has_baseline, investigation, source_inputs,
+                               execution_coverage=None, diagnostics=False):
     evidence = row.get('operation_evidence') or {}
     default_harness = 'langgraph' if not has_baseline and evidence.get('schema') == 'single-version-summary/1' else None
     harness = (settings or {}).get('operation_harness', default_harness)
@@ -1950,6 +1953,9 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
         from .frame_investigation import depth_measurements
         for fact in depth_measurements(roster):
             (paired_facts if fact['scope']=='paired_frame' else saved).append(fact)
+    from .operation_validity import case_execution_fact
+    if catalog := case_execution_fact(row, execution_coverage):
+        saved.insert(0, catalog)
     saved_facts = _bounded_facts(saved, INPUT_BYTES//5) + _bounded_facts(paired_facts, INPUT_BYTES//5)
     priority = {'paired_lock': 0, 'measurement': 1, 'root': 2, 'frame_context': 3}
     structured = sorted((fact for fact in deep if fact['kind'] != 'investigation_excerpt'),
@@ -2097,6 +2103,10 @@ items 按你确定的优先级排序，每项含 priority（P1/P2/P3）、title�
         prompt+='\n'+_FOCUS_WRITING+(
             '\n阶段时刻取自同一条证据的 windows，写成“Trace 起点至终点 秒的共同阶段”，不要写成耗时。'
             '帧窗口写首引的 metric 原名，例如 main.running。函数自身负载与主线程状态量测分别写，不相加。')
+    if catalog and catalog in saved_facts:
+        from .operation_validity import EXECUTION_REVIEW
+        prompt += '\n' + EXECUTION_REVIEW
+        guide += '\n' + EXECUTION_REVIEW
     fit_operation_input(prompt, payload)
     identity = stable_id('operation-summary', (POLICY, model, payload, guide))
     if settings and settings.get('operation_harness') in ('deepagents', 'deepagents_full', 'langgraph'):
@@ -2116,9 +2126,10 @@ items 按你确定的优先级排序，每项含 priority（P1/P2/P3）、title�
     return prepared
 
 
-def inspect_operation_summary(row, settings, check, *, has_baseline, investigation):
+def inspect_operation_summary(row, settings, check, *, has_baseline, investigation, execution_coverage=None):
     prepared = _prepare_operation_summary(row, settings, check, has_baseline=has_baseline,
-                                          investigation=investigation, source_inputs=None, diagnostics=True)
+                                          investigation=investigation, source_inputs=None, diagnostics=True,
+                                          execution_coverage=execution_coverage)
     if prepared:
         return {key:prepared[key] for key in ('payload', 'prompt', 'input_id', 'omissions', 'model')}
     return None
@@ -2291,7 +2302,7 @@ def unavailable_operation_summary(row, attempt, *, has_baseline):
     return dict(row, operation_evidence=dict(evidence,operation_summary=dict(previous,last_attempt=attempt)))
 
 
-def compose_operation_summary(row, settings, check, *, has_baseline, investigation=None, source_inputs=None,
+def compose_operation_summary(row, settings, check, *, has_baseline, investigation=None, source_inputs=None, execution_coverage=None,
                               force=False, request_observer=None):
     from .summary_agent import request_report_json
     from .summary_llm import InvalidSummaryResponse
@@ -2299,6 +2310,7 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     try:
         prepared = _prepare_operation_summary(row, settings, check, has_baseline=has_baseline,
                                               investigation=investigation, source_inputs=source_inputs,
+                                              execution_coverage=execution_coverage,
                                               diagnostics=request_observer is not None)
     except OperationInputLimit as error:
         check()
@@ -2421,6 +2433,21 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         return dict(overview=overview, items=items)
 
     def publish_answer(answer):
+        if not isinstance(answer, dict) or 'execution_assessment' not in answer:
+            return publish_copy(answer)
+        answer = dict(answer)
+        assessment = answer.pop('execution_assessment')
+        if not isinstance(assessment, str) or not assessment.strip():
+            return publish_copy(answer)
+        if answer.get('items') == [] and not answer.get('overview'):
+            refs = [r for r,f in facts.items() if f['kind']=='case_execution_coverage']
+            if refs:
+                answer = dict(overview=assessment, overview_refs=refs, items=[])
+        result = publish_copy(answer)
+        result['execution_assessment'] = assessment
+        return result
+
+    def publish_copy(answer):
         # A single-version first draft can also contain prohibited comparison
         # wording. Correct only those fields and run the original checks again.
         revising = phase=='revised' and existing.get('overview')
@@ -2496,7 +2523,10 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
                         check, max_tokens=OPERATION_OUTPUT_TOKENS,
                         temperature=0, validate=validate_edit))
                     if edited:
+                        assessment = summary.get('execution_assessment')
                         summary, warning = edited
+                        if assessment:
+                            summary['execution_assessment'] = assessment
                         if has_baseline and warning:
                             summary['draft_warning']=warning
                         attempt.pop('validation_warning', None)
@@ -2551,7 +2581,7 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
         summary['items'] = _merge_sample_findings(summary['items'], facts)
     if not summary['overview']['text']:
         summary.pop('show_operation_overview', None)
-        if planned_composition and not summary['items'] and existing.get('overview'):
+        if planned_composition and not summary['items'] and existing.get('overview') and not summary.get('execution_assessment'):
             attempt['reason_code'] = 'summary_no_supported_findings'
             return dict(row, operation_evidence=dict(evidence, operation_summary=dict(existing, last_attempt=attempt)))
         if planned_composition and summary['items']:
@@ -2561,7 +2591,7 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
                                        refs=lead['refs'])
         else:
             summary['overview'] = (summary['items'].pop(0) if summary['items'] else
-                                   dict(text='本次操作的统计见下方。', refs=[]))
+                                   dict(text='' if summary.get('execution_assessment') else '本次操作的统计见下方。', refs=[]))
     goal_overview=summary['overview'] if focused and summary['overview']['refs'] else None
     if has_baseline and not focused:
         retained = []
@@ -2915,6 +2945,17 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
         story=summary.get('operation_story')
         if story and 'support_indices' in story:
             story['support_indices']=list(range(len(items)-len(story['support_indices']),len(items)))
+    assessment = summary.pop('execution_assessment', None)
+    if isinstance(assessment, str) and assessment.strip():
+        ref = next((r for r,f in facts.items() if f['kind']=='case_execution_coverage'), None)
+        if ref:
+            overview = summary['overview']
+            if overview['text'] in assessment:
+                overview['text'] = assessment.strip()
+            elif assessment.strip() not in overview['text']:
+                overview['text'] = (assessment.strip() + ' ' + overview['text']).strip()
+            overview['refs'] = list(dict.fromkeys([ref, *overview['refs']]))
+            summary['show_operation_overview'] = True
     cited = dict.fromkeys(ref for finding in (summary['overview'], *summary['items']) for ref in finding['refs'])
     from .operation_story import comparison_focus
     comparison_focus(row,evidence,summary,facts,ranked=bool(ranks))

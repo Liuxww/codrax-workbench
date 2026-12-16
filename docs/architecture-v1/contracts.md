@@ -6060,6 +6060,15 @@ missing_catalog，目录有未编号记录为 unknown，后者不推算缺口。
 `unbound_operation` 引用本侧执行及原始未绑定原因。鸿蒙、安卓、卓易通共用目录事实，
 平台页只拆解本页帧，宿主与客体不能互相补帧。序号缺口不证明漏执行、帧归属或退化。
 
+未绑定操作行在操作规划中标记为 `unbound`，`index_gaps` 仅指对应执行有序号缺口。
+存在目标帧即可参与既有预算内的选择。无可比操作窗口时只调查独立目标帧，
+沿用 `trace_frame_analysis.investigation_manifest` 按 source_id 补入原生预分析保存的 Trace 边界。
+单侧回执没有 `comparison_status` 时不生成双侧比较量，保留目标帧证据。
+操作初稿、深查修订和回放共用 `case_execution_coverage`，以任务的同用例目录提供分侧、
+分组的执行记录，包含没有未绑定帧的轮次。未绑定原因、帧数来自本行，计数不重复累加。
+总结 Agent 自主决定是否返回 `execution_assessment`。该段与对应目录引用写入操作总述，
+可与性能发现并列或独立发布，不参与瓶颈评级。无操作归属不排除真实帧内证据。
+
 版本接入在计算 plan_identity 前冻结 `acquisition_group={dataset_id,selection_id}`；
 `acquisition_ref` 保持既有不透明下载定位串。C++ 以冻结组、规范用例和执行 id 盘点
 物理执行，同组多份 Trace 仍各自计帧，不能用每 Trace 独立 planned 路径增加执行数；

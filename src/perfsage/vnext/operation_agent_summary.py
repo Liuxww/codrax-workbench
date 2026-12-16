@@ -45,16 +45,21 @@ def select(overview,*,has_baseline=True,intensity='medium',statistics_only=False
     if comparison.get('status')!='available':return []
     metric='frame_count_delta' if has_baseline else 'target_count'
     rows=comparison.get('rows',[])
+    def has_index_gaps(row):
+        return any(item.get('missing_ranges') for item in row.get('unbound_executions',()))
+
     if not statistics_only:
         def eligible(row):
             if has_baseline and row.get('execution_alerts'):return True
+            if row.get('unbound_executions') and row['target_count']:return True
             if (row.get(metric) or 0)>0:return True
             ledger=(row.get('operation_evidence') or {}).get('comparison_ledger') or {}
             return has_baseline and row.get(metric)==0 and (
                 ledger.get('transitions',{}).get('target_only_jank') or any(
                     item['direction']=='target' and item['kind']=='performance' for item in ledger.get('findings', ())))
         rows=sorted((row for row in rows if eligible(row)),
-            key=lambda r:(not bool(r.get('execution_alerts')),-r[metric],r['baseline_count'] if has_baseline else 0,r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
+            key=lambda r:(not (r.get('execution_alerts') or has_index_gaps(r)),
+                -r[metric],r['baseline_count'] if has_baseline else 0,r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
         version_delta=((overview.get('version_comparison') or {}).get('frame_count_delta') or 0) if has_baseline else 0
         selected=[]
         cumulative=0
@@ -69,6 +74,7 @@ def select(overview,*,has_baseline=True,intensity='medium',statistics_only=False
     return [dict({key:row[key] for key in fields},
         **({'startup_state_comparison':row['startup_state_comparison']} if row.get('startup_state_comparison') else {}),
         **({'execution_alerts':row['execution_alerts']} if row.get('execution_alerts') else {}),
+        **(dict(unbound=True,index_gaps=has_index_gaps(row)) if row.get('unbound_executions') else {}),
         **({'threshold_sensitivity':row['threshold_sensitivity']} if row.get('threshold_sensitivity') else {}),
         **({} if has_baseline else dict(has_baseline=False)),
         operation_id=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])),rank=i+1,
@@ -305,7 +311,7 @@ def _analysis(report,directory):
 
 
 def _run(context,operation,path,count,config,stopped,scans=None,investigations=None,on_progress=None,saved_investigation=None,
-         representative_targets=frozenset(),decision_row=None):
+         representative_targets=frozenset(),decision_row=None,frame_manifest=None):
     check=lambda:check_cancelled(stopped)
     check();checksum=digest(path)
     has_baseline=operation.get('has_baseline',True)
@@ -409,11 +415,13 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             endpoints=validate_config(dict(codrax_config,
                 enabled=bool(codrax_config.get('executables')) or
                 (saved_investigation is None and not (focused or review_candidates or review_snapshot is not None))))['executables']
-            investigations=FramewisePlan(directory,context.manifest,packet_operation,frozen,endpoints)
+            investigations=FramewisePlan(directory,frame_manifest or context.manifest,packet_operation,frozen,endpoints)
             investigations.representative_targets=representative_targets
             investigations.matching_review_enabled=False
             if operation.get('single_frame_only'):
                 investigations.candidates={}
+                if operation.get('unbound'):
+                    investigations.investigation_scope='all'
                 investigations.operation_configuration=None
             elif flow is not None:
                 investigations.report_execution_flow=flow
@@ -1392,6 +1400,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                     row=dict(row,operation_evidence=dict(row.get('operation_evidence') or {},
                              focus_questions=inputs[key]['focus_questions']))
             row=compose_operation_summary(row,config,check,has_baseline=True,
+                execution_coverage=overview.get('operation_execution_coverage'),
                 **(dict(source_inputs=source_inputs) if (focus or {}).get('policy') in ('version-goal/13','version-goal/14') else {}))
             return analysis_focus.link_findings(row,config,check) if focus and custom else row
         saved_selection=identities.copy() if saved_quick_summary else set()
@@ -1402,7 +1411,9 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             for row in candidates:
                 key=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
                 if key not in identities:continue
-                if flow:=available_flow(row.get('operation_evidence') or {}):
+                if row.get('unbound_executions') and row['target_count']:
+                    flows[key]=None
+                elif flow:=available_flow(row.get('operation_evidence') or {}):
                     flows[key]=flow
                 elif (focus and focus.get('policy') in ('version-goal/13','version-goal/14') and row.get('target_count',0)>0
                       and (row.get('operation_evidence') or {}).get('execution_flow',{}).get('executions')):
@@ -1597,6 +1608,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     representatives=representative_targets(result)
     def dispatch(batch):
         futures.clear()
+        from .trace_frame_analysis import investigation_manifest
+        frame_manifest = None
         decisions=staged_comparison and configuration.get('workbench_agent_policy') in ('version-goal/13','version-goal/14')
         decision_rows={analysis_focus.operation_id(r):r for r in base['overview']['operation_comparison']['rows']} if decisions else {}
         for operation in batch:
@@ -1604,6 +1617,10 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             path,count=paths[operation['operation_id']]
             kwargs=dict(on_progress=lambda analysis,op=operation:observe_operation(op,analysis)) if framewise and on_progress is not None else {}
             if framewise and representatives:kwargs['representative_targets']=representatives
+            if operation.get('single_frame_only'):
+                if frame_manifest is None:
+                    frame_manifest=investigation_manifest(context.manifest,result)
+                kwargs['frame_manifest']=frame_manifest
             if decisions:kwargs['decision_row']=decision_rows[operation['operation_id']]
             if resume_investigation or staged_comparison:
                 kwargs['saved_investigation']=saved_analyses[operation['operation_id']]
@@ -1644,6 +1661,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                     review = with_paired_evidence(evidence['resource_review'], analysis, identity)
                     row = dict(row, operation_evidence=dict(evidence, resource_review=review))
                 row=compose_operation_summary(row, config, check, has_baseline=True, investigation=analysis,
+                                              execution_coverage=overview.get('operation_execution_coverage'),
                                               source_inputs=scans.source_inputs)
                 if focus and custom:
                     row=analysis_focus.link_findings(row,config,check)

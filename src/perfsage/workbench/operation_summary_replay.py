@@ -136,6 +136,7 @@ class OperationSummaryReplays(SummaryReplayRecords):
                 row = dict(row, operation_evidence=dict(row['operation_evidence'], operation_summary={}))
             if record['mode'] == 'inspect':
                 evidence = inspect_operation_summary(row, self.settings, lambda:None,
+                    execution_coverage=overview.get('operation_execution_coverage'),
                     has_baseline=layout.get('has_baseline', False), investigation=investigation)
                 if evidence is None:
                     record.update(status='failed', error_code='operation_replay_evidence_unavailable')
@@ -143,6 +144,7 @@ class OperationSummaryReplays(SummaryReplayRecords):
                     record.update(status='succeeded', request=evidence)
                 return
             updated = compose_operation_summary(row, self.settings, lambda:None,
+                execution_coverage=overview.get('operation_execution_coverage'),
                 has_baseline=layout.get('has_baseline', False), investigation=investigation,
                 force=True, request_observer=lambda request:record.update(request=request))
             summary = (updated.get('operation_evidence') or {}).get('operation_summary') or {}

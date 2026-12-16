@@ -1192,9 +1192,9 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
     def frame_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**kwargs):
         calls.append(packet)
         assert timeout is None
-        assert packet['analysis_task']==('trace_difference_analysis' if has_baseline else 'single_trace_interval_analysis')
+        assert packet['analysis_task']=='single_trace_interval_analysis'
         clips=packet['clips']
-        assert 1<=len(clips)<=2 and len({clip['side'] for clip in clips})==len(clips)
+        assert [clip['side'] for clip in clips]==['target']
         for clip in clips:
             assert clip['export_start_ns']==max(clip['trace_start_ns'],clip['start_ns']-200_000_000)
             assert clip['export_end_ns']==min(clip['trace_end_ns'],clip['end_ns']+200_000_000)
@@ -1255,15 +1255,16 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
     assert completed['status']=='completed',completed
     result=read_result(completed['artifacts']['analysis.json'])
     if has_baseline:
-        # Loose captures have no verified common execution or operation window.
-        # Preserve the native statistics and stop before interval investigation.
+        # Loose captures cannot establish a shared operation window. Use only
+        # the target frame bounds recovered during native preanalysis.
         summary=result['overview']['agent_version_summary']
         assert summary['status']=='succeeded' and summary['transport']=='saved-operation-findings/1'
         assert result['overview']['operation_summary_completed_stages']==[1,2,6]
-        assert not calls
+        assert calls
         row,=result['overview']['operation_comparison']['rows']
         assert row['operation_evidence']['execution_flow']['executions'][0]['reason']=='execution_identity_unavailable'
-        assert 'agent_analysis' not in row
+        frames=row['agent_analysis']['frame_comparisons']
+        assert len(frames)==3 and all(f['status']=='succeeded' for f in frames),frames
         return
     if not version_scope and level!='high':
         assert not calls

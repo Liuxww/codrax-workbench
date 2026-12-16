@@ -123,6 +123,41 @@ def restrict_pairs(plan,flow):
         flow['restricted_pairs']=restricted
 
 
+EXECUTION_REVIEW = """本行汇总尚未绑定到操作的帧。未绑定只限制操作归属，继续分析有证据的帧内问题。
+请同时审查 case_execution_coverage。先按侧、组比较同一用例各轮 executions 的记录步数、缺失序号和重复性，
+再核对 unbound_frames 对应的执行、未绑定原因和现有 Trace 证据。区分个别轮次疑似中断、脚本差异、
+操作记录或采集缺失、时钟和窗口问题。序号参照是同用例已见序号并集，目录齐全不证明实际跑完。
+unknown 表示部分操作没有序号，此时 index_count 仅计已编号步骤。未绑定帧已计入本行帧数，不另加。
+有异常线索时在返回 JSON 中另加 execution_assessment 字符串，用 100 字以内的中文说明哪侧哪轮、同侧其他轮次、
+实际记录到的步数和缺失区间、对测试结论的影响及仍无法区分的原因。ID 未提供时不猜测。
+只讨论本用例的执行可靠性，不在该段评价性能或版本变化，不输出内部字段名。不能仅凭缺口断言测试失败或
+把帧分配给缺失步骤。没有异常依据时该字段留空。
+执行核对独立于性能问题的筛选，即使 items 为空也要回答。不要在 overview 和 items 重复这段文字。
+只有执行方面的发现时，仅返回含 execution_assessment 和空 items 数组的 JSON，省略性能提纲和总述。"""
+
+
+def case_execution_fact(row, coverage):
+    """Give the writer the peer runs, including those with no unbound frames."""
+    unbound = row.get('unbound_executions')
+    if not unbound:
+        return None
+
+    def observation(item):
+        fields = {k:item[k] for k in ('side','selection_id','capture_label','index_status',
+                  'reference_count','missing_ranges','frame_count','reason','index_count') if k in item}
+        fields['execution_id'] = item.get('display_execution_id',
+                                          item.get('execution_id',item.get('test_case_execution_id')))
+        return fields
+
+    runs = []
+    for item in (coverage or {}).get('operation_index_coverage', ()):
+        if item['test_case_name'] != row['test_scene_name']:
+            continue
+        runs.append(dict(observation(item), index_count=len(item['operation_indices'])))
+    return dict(kind='case_execution_coverage', case=row['test_scene_name'], executions=runs,
+                unbound_frames=[observation(item) for item in unbound])
+
+
 def review_facts(row):
     """Compact evidence for the existing operation investigator, bounded per operation."""
     if not row.get('execution_alerts'):

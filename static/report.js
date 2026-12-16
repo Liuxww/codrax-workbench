@@ -1188,7 +1188,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           (page-1)*pageSize+index>=5?'未纳入总结范围':'未生成分析';
         const analysisAvailable=agent?.status==='succeeded'||Boolean(row.operation_statistics?.html||
           row.operation_statistics?.retained_statistics||
-          row.operation_evidence?.focus_html||row.operation_evidence?.summary_html||row.operation_evidence?.details_html||row.operation_evidence?.html);
+          row.operation_evidence?.operation_summary?.overview?.text||row.operation_evidence?.focus_html||
+          row.operation_evidence?.summary_html||row.operation_evidence?.details_html||row.operation_evidence?.html);
         const analysisStatus=agent?.status==='succeeded'
           ? (operationGenerating?'结论生成中':agent.synthesis_status==='partial'?'部分完成':agent.synthesis_status==='unavailable'?'未形成可靠归纳':'')
           : agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:analysisAvailable?'':missingAnalysis;

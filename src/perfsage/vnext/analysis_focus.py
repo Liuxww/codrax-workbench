@@ -198,6 +198,7 @@ def plan(context, settings, operations, defaults, check, previous=None, *, singl
     started=perf_counter()
     catalogue = [dict(index=i+1, app=op['app_name'], case=op['test_scene_name'],
                       operation=op['atom_scene_operation'], target=op['target_count'],
+                      **(dict(unbound=True, index_gaps=op['index_gaps']) if op.get('unbound') else {}),
                       **({} if single else dict(baseline=op['baseline_count'],delta=op.get('frame_count_delta'))))
                  for i,op in enumerate(operations)]
     if not custom:
@@ -215,7 +216,7 @@ def plan(context, settings, operations, defaults, check, previous=None, *, singl
         delivered.update(r['index'] for r in page)
         if custom and receipt.get('policy') and not include_raw:
             # Raw differences cannot select the scope of a comparable-sample question.
-            page=[{k:r[k] for k in ('index','app','case','operation')} for r in page]
+            page=[{k:r[k] for k in ('index','app','case','operation','unbound','index_gaps') if k in r} for r in page]
         result = dict(total=len(rows), next_offset=offset+64 if offset+64<len(rows) else None)
         if problem_groups:
             from .frame_problem_index import group_context, sampled_statistics
@@ -261,6 +262,8 @@ probes 仅填与假设相关的主线程指标数组，可选 running_ns、runna
                 if single:
                     packet['goal']=GOALS['single']+' 按 request 逐项核实，缺少基线时不判断收益或劣化。'
                     prompt+=' 当前只有单版本。按用户原问题选择操作并核实本次观测，不补造基线、配对或变化量。'
+        if any(op.get('unbound') for op in operations):
+            prompt+=' unbound 表示帧未绑定到操作，仍可调查帧内瓶颈。index_gaps 表示相关执行存在操作序号缺口，结合用例各轮记录核实测试执行情况。'
         if problem_groups:
             packet['problem_directory_id']=directory_id
             prompt+=' 操作的 problem_groups 提供确定性机制组与路径组样本，按相同 ID 识别跨操作覆盖，兼顾未归组观察。各组可重叠，不能相加或据此断定同因、收益或帧对应。'

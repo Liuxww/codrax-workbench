@@ -92,9 +92,11 @@ test('unbound operations leave execution details to the operation summary in bot
  const target={side:'target',execution_id:'<run>',frame_count:20,index_count:3,reference_count:10,
    missing_ranges:[[4,10]],reason:'frame_outside_operation_intervals'};
  const baseline={side:'baseline',execution_id:'A',frame_count:8,index_count:4,reference_count:10,missing_ranges:[[2,2],[6,10]]};
- for(const paired of [true,false]){
+ for(const paired of [true,false])for(const operation_evidence of [
+    {summary_html:'<p>目标执行仅记录 3 步，原因待核实。</p>'},
+    {operation_summary:{overview:{text:'目标执行仅记录 3 步，原因待核实。'},items:[]}}]){
   const report=fixture([{...rows[0],atom_scene_operation:'未提供操作',unbound_executions:paired?[target,baseline]:[target],
-    operation_evidence:{summary_html:'<p>目标执行仅记录 3 步，原因待核实。</p>'}}],true,paired);
+    operation_evidence}],true,paired);
   assert.match(report.body.innerHTML,/<td>未绑定操作<\/td><td>20<\/td>/);
   assert.doesNotMatch(report.body.innerHTML,/未提供操作|目标执行|基线执行|目录覆盖|未绑定记录/);
   assert.match(report.body.innerHTML,/查看分析/);
