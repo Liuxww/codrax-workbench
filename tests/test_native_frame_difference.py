@@ -5,7 +5,8 @@ from test_native_frame_matching_parity import _native
 from perfsage.vnext.legacy_report_adapter import adapt
 
 
-def trace(path, *, duration, work=(), switches=(), priorities=(), frequency=(), points=(), running_start=.9):
+def trace(path, *, duration, work=(), switches=(), priorities=(), frequency=(), points=(), running_start=.9,
+          platform='aosp'):
     events = []
     def event(t, text, tid=100):
         events.append((t, '%s-%d (100) [000] .... %.9f: %s\n' % (
@@ -14,9 +15,11 @@ def trace(path, *, duration, work=(), switches=(), priorities=(), frequency=(), 
           'next_comm=com.example.app next_pid=100 next_prio=120')
     # Supply a real predecessor boundary so this suite isolates difference
     # rules; the analysis window is still exactly [1., 1.+duration).
-    event(.999, 'print: B|100|Choreographer#doFrame 40')
+    marker = ('H:ReceiveVsync name:WM_100 now:{} vsyncId:{}' if platform == 'harmony'
+              else 'Choreographer#doFrame {1}')
+    event(.999, 'print: B|100|' + marker.format(999000000, 40))
     event(1., 'print: E')
-    event(1., 'print: B|100|Choreographer#doFrame 41')
+    event(1., 'print: B|100|' + marker.format(1000000000, 41))
     event(1.0001, 'print: B|100|SharedBusiness')
     event(1.00015, 'print: E')
     for start, end, name in work:
@@ -99,6 +102,33 @@ def test_difference_admission_depends_on_baseline_detection(tmp_path,threshold_m
         assert baseline['metric_kind'] == 'jank_reference' and baseline['count'] == 0
         assert frame['baseline']['frame_status'] == 'normal'
         assert frame['baseline']['analysis_results'][0]['root_cause'] == '布局高负载'
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('frame_cards', [False, True])
+def test_matched_normal_supplements_use_each_frames_own_measurement(tmp_path, platform, frame_cards):
+    t, b = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
+    trace(t, duration=.08, work=[(1.005, 1.030, 'JSON.parse')], platform=platform)
+    trace(b, duration=.032, work=[(1.005, 1.025, 'JSON.parse')], platform=platform)
+    result = _native(tmp_path, t, b, frame_cards=frame_cards, config_overrides={'frame_platform': platform})
+    rows = result['analysis']['findings'] if frame_cards else result['findings']
+    target, = [r for r in rows if r['side'] == 'target' and r['metric_kind'] == 'jank']
+    baseline, = [r for r in rows if r['metric_kind'] == 'jank_reference']
+    assert baseline['count'] == 0 and baseline['analysis_depth'] == 'deep'
+    if frame_cards:
+        card = target['frame_card']
+    else:
+        for row, ms in ((target, 25), (baseline, 20)):
+            cause, = [c for c in row.get('native_frame_explanations', []) if c['root_cause_id'] == 'json_parse']
+            assert cause['impact_admission'] == 'admitted' and cause['impact_duration_ms'] == ms
+        card, = adapt(result)['frame']['items']
+    assert card['baseline']['frame_status'] == 'normal'
+    # The primary can express a delta. Check the baseline's own supplement
+    # after the report merges it with the corresponding function evidence.
+    cause, = [c for c in card['baseline']['analysis_results'] if c['root_cause_id'] == 'json_parse']
+    saved, = [c for c in cause['merged_explanations'] if c['root_cause_id'] == 'json_parse']
+    assert saved['impact_duration_ms'] == 20
+    assert cause['function_detail']['source_call_refs'][0]['source_id'] == 'baseline'
 
 
 def test_target_only_small_point_remains_local_without_causal_claim(tmp_path):
@@ -234,14 +264,8 @@ def test_missing_schedule_does_not_become_unmarked_execution(tmp_path):
 ])
 def test_normal_baseline_root_survives_frame_card_checkpoint_projection(tmp_path, platform, scope_platform):
     t, b = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
-    trace(t, duration=.08, work=[(1.005, 1.035, 'layout')])
-    trace(b, duration=.025, work=[(1.005, 1.015, 'layout')])
-    if platform == 'harmony':
-        for path in (t, b):
-            body = path.read_text(encoding='utf8')
-            body = body.replace('Choreographer#doFrame 40', 'H:ReceiveVsync name:WM_100 now:999000000 vsyncId:40')
-            body = body.replace('Choreographer#doFrame 41', 'H:ReceiveVsync name:WM_100 now:1000000000 vsyncId:41')
-            path.write_text(body, encoding='utf8')
+    trace(t, duration=.08, work=[(1.005, 1.035, 'layout')], platform=platform)
+    trace(b, duration=.025, work=[(1.005, 1.015, 'layout')], platform=platform)
     outcome = _native(tmp_path, t, b, frame_cards=True, config_overrides={'frame_platform': platform})
     rows = outcome['analysis']['findings']
     reference, = [row for row in rows if row['metric_kind'] == 'jank_reference']

@@ -1249,9 +1249,12 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         mode = conclusion_mode(differences)
         if baseline_data is not None and baseline_page is None:
             saved_card = baseline.get('frame_card')
+            # Group snapshots contain target explanations only. The paired
+            # normal frame owns its native explanations outside jank groups.
             baseline_data['analysis_results'] = (deepcopy(saved_card['target'].get('analysis_results', []))
                 if saved_card else _saved_frame_conclusions(
-                    baseline, mechanism_results.get(baseline['observation_id'], [])))
+                    baseline, baseline.get('native_frame_explanations') or
+                    mechanism_results.get(baseline['observation_id'], [])))
         if trace_evidence and baseline and baseline_data:
             trace_evidence['baseline']=project_supply_bands(trace_evidence.get('baseline'),baseline,
                 baseline_data.get('analysis_results',[]))

@@ -11,13 +11,15 @@ from test_native_cleanup_matching_sync import frame, write_trace
 from test_native_parallel_1_sources_scopes import _config, _source
 
 
-def radar_request(tmp_path, *, baseline_count=8, frames=1):
+def radar_request(tmp_path, *, baseline_count=8, frames=1, aligned=False):
     sources=[]; operations=[]
     for side in ('target','baseline'):
         count=8 if side=='target' else baseline_count
         path=tmp_path/(side+'.ftrace')
         records=[frame(42+i,1+i*.3,.128,('jank_event_sync: jank_frames='+str(count),))
                  for i in range(frames)]
+        if aligned:
+            records.insert(0, frame(41,.95,.001,('ActivityResume',)))
         calls=[(100,'JSON.parse',1.01+i*.3,1.08+i*.3) for i in range(frames)]
         write_trace(path,records,calls)
         source=_source(side,path,side=side,sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -130,15 +132,42 @@ def test_radar_cards_survive_completed_frame_resume(tmp_path,partial):
     assert json.loads(json.dumps(replay['analysis']['findings']))==json.loads(json.dumps(first['analysis']['findings']))
 
 
-def test_normal_radar_baseline_has_no_new_supplementary_admission(tmp_path):
+def test_deep_reference_only_radar_baseline_has_no_supplements(tmp_path):
     outcome=native_unit.execute(radar_request(tmp_path,baseline_count=2))
-    assert not any(r['side']=='baseline' and r['metric_kind']=='jank'
-                   for r in outcome['analysis']['findings'])
-    references=[r for r in outcome['analysis']['findings'] if r['side']=='baseline']
-    assert references
-    assert all(not r.get('native_frame_explanations') for r in references)
-    matches=outcome['analysis']['comparison_contract']['frame_matching']['rows']
-    assert any(r['status']=='baseline_normal' for r in matches)
+    rows=outcome['analysis']['findings']
+    assert not any(r['side']=='baseline' and r['metric_kind']=='jank' for r in rows)
+    match,=outcome['analysis']['comparison_contract']['frame_matching']['rows']
+    assert match['status']=='baseline_normal' and match['correspondence_use']=='reference_only'
+    by_id={r['observation_id']:r for r in rows}
+    baseline=by_id[match['baseline_observation_id']]
+    assert baseline['metric_kind']=='jank_reference' and baseline['count']==0
+    assert baseline['analysis_depth']=='deep' and not baseline.get('target_jank_frame')
+    assert not baseline.get('native_frame_explanations')
+    assert any(c['root_cause_id']=='json_parse'
+               for c in by_id[match['target_observation_id']]['native_frame_explanations'])
+
+
+def test_confirmed_normal_baseline_keeps_its_supplement_in_saved_report(tmp_path):
+    from perfsage.vnext.native_result_projection import trace_result
+    from perfsage.vnext.result_store import write_result
+    from perfsage.vnext.frame_explanation_assets import prepare
+    from perfsage.vnext.external_report import project_report
+    request=radar_request(tmp_path,baseline_count=2,aligned=True)
+    analysis=native_unit.execute(request)['analysis']
+    match,=analysis['comparison_contract']['frame_matching']['rows']
+    assert match['correspondence_use']=='matched' and match['status']=='baseline_normal'
+    reference,=[r for r in analysis['findings'] if r['observation_id']==match['baseline_observation_id']]
+    assert reference['count']==0 and reference['side']=='baseline'
+    cause,=[c for c in reference['native_frame_explanations'] if c['root_cause_id']=='json_parse']
+    assert cause['impact_duration_ms']==70
+    path=tmp_path/'analysis.json'
+    write_result(path,trace_result(analysis,request['manifest']))
+    prepare(path)
+    with project_report(path) as (report,_):
+        baseline=report['frame']['items'][0]['baseline']
+        assert baseline['frame_status']=='normal'
+        assert any(c.get('root_cause_id')=='json_parse' and c.get('impact_duration_ms')==70
+                   for row in baseline['analysis_results'] for c in [row,*row.get('merged_explanations',[])])
 
 
 def test_exact_baseline_binding_rejects_other_sources_ranges_and_ambiguity():

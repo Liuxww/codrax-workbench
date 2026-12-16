@@ -1694,7 +1694,7 @@
       "kind": "cpp",
       "members": [
         "supplementary_frame_explanations(cohort, policy): ordered additions",
-        "detected baseline jank (positive count): reuse target supplementary admission, scheduler, participant and Buffer producers; normal/reference scopes remain excluded; preserve primary and budgets",
+        "detected baseline jank and assessed deep matched normal baseline: share target supplementary, scheduler, participant and Buffer producers with each frame's own evidence and threshold; exclude reference-only and longest fallback; preserve primary, counts and budgets",
         "participant_verdict_causes(linked frame components): saved supported verdicts; original primary and budgets unchanged",
         "execution mechanisms: per-call exclusive_frame_work / ordinary exclusive kernel; inclusive Running is non-additive context; blocking uses observed state unions",
         "HiTrace semantic names; closed markers remain eligible with partial scheduler coverage; shared scope floor, no top-two or family cap; causal identities retained",
