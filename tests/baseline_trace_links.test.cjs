@@ -80,6 +80,19 @@ const switched=context.frameCard(saved,0,0);
 assert(switched.includes('P1 基线丢帧')&&!switched.includes('P2 有雷达'));
 assert(switched.includes('预分析排名 2')&&switched.includes('65.0%')&&!switched.includes('pair only'));
 assert.equal(JSON.stringify(saved),snapshot);
+const withTarget={...saved,target:{source_id:'b'},target_traces:[...traces,traces[1]]};
+context.withTarget=withTarget;
+for(const selection of [0,1]){
+  vm.runInContext('candidateSelections.set(withTarget,'+selection+')',context);
+  const panel=context.frameCard(withTarget,0,0).split('<article class="version-panel baseline">')[0];
+  assert.deepEqual([...panel.matchAll(/href="([^"]+)"/g)].map(m=>m[1]),urls);
+  assert(panel.includes('打开 Trace 2 · 目标帧'));
+  assert.equal((panel.match(/trace-matched/g)||[]).length,1);
+  assert(!panel.includes('· 匹配帧'));
+}
+const single=context.frameCard({target:{source_id:'a'},target_traces:traces,
+  baseline_match:{not_applicable:true}},0,0);
+assert(single.includes('打开 Trace 1 · 目标帧') && single.includes('打开 Trace 2</a>'));
 const missing={...saved,baseline:null,baseline_match:{matched:false,reason:'采集缺口'}};
 assert(context.frameCard(missing,0,0).includes(context.unmatchedPanel(missing.baseline_match,traces)));
 assert(context.frameCard(missing,0,0).includes('采集缺口'));

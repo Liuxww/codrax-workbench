@@ -285,6 +285,61 @@ def test_guest_does_not_take_harmony_jank_in_same_trace(tmp_path):
 
 
 @pytest.mark.parametrize('windowed',[False,True])
+@pytest.mark.parametrize('reported,expected_start',[(0,1500),(80.5,1429.5),(130,1380)])
+def test_harmony_similarity_and_reference_use_own_radar_start(tmp_path,windowed,reported,expected_start):
+    def ui(number,at,*values):
+        return frame(number,at,.01,tuple(
+            f'H:JANK_FRAME_UNFILTERED: skipppedFrameTime={ms}(ms), filterType=0' for ms in values),
+            platform='harmony')
+    result=execute(tmp_path,[ui(41,1.2,130)],[ui(901,1.5,reported,0)],
+        target_calls=[(100,'PrepareContent',1.080,1.090)],
+        baseline_calls=[(100,'PrepareContent',1.445,1.455)],
+        mode='jank_event_sync',selected_platform='harmony',windowed=windowed)
+    _,row,ref=match_for(result,41)
+    durations=row['frame_duration_features']
+    start=int(expected_start*1_000_000)
+    assert durations['target']['matching_start_ns']==1_080_000_000
+    assert durations['baseline']['matching_start_ns']==ref['start_ns']==start
+    assert durations['baseline']['actual_duration_ns']==10_000_000
+    assert durations['baseline']['matching_duration_ns']==ref['end_ns']-start
+    assert ref['scope']['severity_window_ns']==int(reported*1_000_000)
+    assert ref['scope']['receive_vsync_start_ns']==row['baseline_frame_ref']['start_ns']==1_500_000_000
+    assert 'radar_events' not in ref['scope']
+    for side in ('target','baseline'):
+        anchor,=[a for a in row['anchor_evidence'][side]['rows'] if 'PrepareContent' in a['name']]
+        assert anchor['relation']==('preceding' if side=='baseline' and not reported else 'in_frame')
+
+
+def test_unmarked_harmony_reference_does_not_inherit_target_delay(tmp_path):
+    result=execute(tmp_path,
+        [frame(41,1.1,.01,('H:JANK_FRAME_UNFILTERED: skipppedFrameTime=150(ms), filterType=0',),
+               platform='harmony')],[frame(901,1.5,.01,platform='harmony')],
+        mode='jank_event_sync',selected_platform='harmony')
+    _,row,ref=match_for(result,41)
+    assert row['baseline_priority']=='ordinary'
+    assert ref['start_ns']==ref['scope']['analysis_start_ns']==1_500_000_000
+    assert 'severity_window_ns' not in ref['scope'] and 'harmony_radar_hits' not in ref['scope']
+
+
+def test_harmony_similarity_aligns_behavior_to_reported_origins(tmp_path):
+    def ui(number,at,ms):
+        return frame(number,at,.01,(f'H:JANK_FRAME_UNFILTERED: skipppedFrameTime={ms}(ms), filterType=0',),
+                     platform='harmony')
+    def work(at):
+        return [(100,name,at+i*.002,at+i*.002+.001)
+                for i,name in enumerate(('PrepareContent','SetupDraw','DispatchRequest','PerformLayout'))]
+    def compare(at):
+        result=execute(tmp_path/str(at),[ui(41,1.2,130)],[ui(901,1.15,80)],
+            target_calls=work(1.084),baseline_calls=work(at),mode='jank_event_sync',selected_platform='harmony')
+        return match_for(result,41)[1]
+    aligned,shifted=compare(1.084),compare(1.134)
+    # The callbacks are 50 ms apart, but both reports start at 1.080 seconds.
+    assert aligned['similarity_components']['time']==pytest.approx(1.)
+    assert aligned['similarity_components']['position']>shifted['similarity_components']['position']
+    assert aligned['score']>shifted['score']
+
+
+@pytest.mark.parametrize('windowed',[False,True])
 @pytest.mark.parametrize('rs_ms,stall',[(33,0),(0,100)])
 def test_harmony_animation_and_rs_stall_stay_in_own_frame_family(tmp_path,windowed,rs_ms,stall):
     import hashlib
@@ -320,3 +375,8 @@ def test_harmony_animation_and_rs_stall_stay_in_own_frame_family(tmp_path,window
     for row in matching['rows']:
         assert row['target_thread_identity']['thread_id']==row['baseline_thread_identity']['thread_id']
         assert sum(c['baseline_priority']=='radar_normal' for c in row['preanalysis_candidates'])==1
+        ui=row['baseline_thread_identity']['thread_id']==100
+        durations=row['frame_duration_features']
+        assert durations['target']['matching_start_ns']==(1038 if ui else 984)*1_000_000
+        assert durations['baseline']['matching_start_ns']==(1050 if ui else 1085-max(45,stall))*1_000_000
+        assert durations['baseline']['matching_end_ns']==(1098 if ui else 1085)*1_000_000

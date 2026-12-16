@@ -3372,7 +3372,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
         const bool by_frame=sources.entries[source].descriptor.at("auto_frame_groups").integer()!=0;
         std::set<std::string> seen_jank,seen_markers;
         std::map<std::pair<I,std::size_t>,std::size_t> threshold_callbacks;
-        std::set<std::pair<I,I>> ui_radar_callbacks;
+        auto& windows=directory.harmony_windows[source];
         for(const auto& thread:store->function_threads()) {
             check_cancelled(control);
             if(excluded_jank_thread(*store,thread.first)||(by_frame&&excluded_auto_frame_owner(*store,thread.first,by_frame)))continue;
@@ -3545,11 +3545,14 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     const auto* pid=store->process_id(thread.first);
                     if(!pid||!perfsage::unit::render_service_name(store->thread_name(*pid)))continue;
                 }
-                ui_radar_callbacks.emplace(thread.first,I(*receive));
+                const I reported_ns=round_nonnegative_i64(static_cast<double>(skipped_ns));
+                auto& receipt=windows[{thread.first,I(*receive)}];
+                receipt.reported_ns=std::max(receipt.reported_ns,reported_ns);
+                receipt.end_ns=frame.end;
                 if(collect)detector_fact("harmony_radar","ms",thread.first,frame,
                     Value(double(skipped)),100,qualifies,true,function);
                 if(collect_threshold) {
-                    const I value=round_nonnegative_i64(static_cast<double>(skipped_ns));
+                    const I value=reported_ns;
                     const auto [index,inserted]=threshold_callbacks.emplace(
                         std::make_pair(thread.first,*receive),plan.threshold_samples.size());
                     if(inserted)plan.threshold_samples.push_back({
@@ -3567,7 +3570,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 auto& bucket=radar[{source,thread.first,*receive}];bucket.vsync=vsync;bucket.now=now;
                 Object event{{"name",function.name},{"start_ns",function.start},{"end_ns",function.end},
                     {"skipped_frame_time_ms",static_cast<double>(skipped)},
-                    {"skipped_frame_time_ns",round_nonnegative_i64(static_cast<double>(skipped_ns))},
+                    {"skipped_frame_time_ns",reported_ns},
                     {"page_name",page&&!trim_space(*page).empty()?Value(trim_space(*page)):Value()},
                     {"window_name",window?Value(trim_space(*window)):Value()}};
                 static const std::regex ns_value(R"(^\s*([0-9]+)\s*\(ns\)\s*$)",std::regex::icase);
@@ -3583,6 +3586,12 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
         const auto& catalogue=directory.harmony_animations[source];
         if(oh_radar&&(!catalogue.intervals.empty()||!oh.stalls.empty()||catalogue.missing_ui_id||catalogue.missing_interval)) {
             struct Choice {const FrameRef* ref;const Function* cycle;I end;};
+            const auto record_window=[&](const Choice& choice,I ms) {
+                auto& window=windows[{choice.ref->tid,choice.ref->source_call}];
+                window.reported_ns=std::max(window.reported_ns,round_nonnegative_i64(double(ms)*1000000.));
+                window.end_ns=choice.end;
+                if(choice.cycle)window.render_tid=choice.cycle->tid;
+            };
             std::map<std::pair<bool,I>,std::vector<Choice>> frames;
             Object counts;
             if(catalogue.missing_ui_id)counts["missing_ui_unique_id"]=catalogue.missing_ui_id;
@@ -3633,7 +3642,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                         if(render!=oh.stalls.end())stall=render;
                     }
                     if(stall!=oh.stalls.end()) {
-                        directory.rows[frame.row].radar_observed=true;
+                        record_window(choice,stall->second.ms);
                         if(stall->second.ms>100)select(choice,"rs_stall",stall->second,{});
                     }
                 }
@@ -3653,7 +3662,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     if(!best||it->end-it->ref->start>best->end-best->ref->start)best=&*it;
                 }
                 if(!best) {count("missing_frame");continue;}
-                directory.rows[best->ref->row].radar_observed=true;
+                record_window(*best,animation.reported_ms);
                 if(animation.reported_ms<=33)continue;
                 if(best->end-best->ref->start<=33000000) {count("short_frame");continue;}
                 const auto& marker=store->function_rows(animation.report_tid)[animation.report_call];
@@ -3666,7 +3675,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
         if(oh_radar)for(const auto& frame:frame_refs[source]) {
             if(frame.platform!="harmony"||excluded_jank_thread(*store,frame.tid))continue;
             auto& row=directory.rows[frame.row];
-            row.radar_observed|=ui_radar_callbacks.count({frame.tid,frame.source_call})!=0;
+            row.radar_observed=windows.count({frame.tid,frame.source_call})!=0;
             // The subsequent emission of a qualifying report promotes its callback to jank.
             if(row.detection_state<0)row.detection_state=0;
         }
@@ -5514,6 +5523,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     std::vector<bool> has_frame_timeline(sources.entries.size(),false);
     directory->input_times.resize(sources.entries.size());
     directory->harmony_animations.resize(sources.entries.size());
+    directory->harmony_windows.resize(sources.entries.size());
     struct SourceFrames {
         FrameDirectory::InputTimes input_times;
         std::vector<std::string> applications;

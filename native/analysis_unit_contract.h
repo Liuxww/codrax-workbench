@@ -193,6 +193,11 @@ struct FrameDirectory {
     std::vector<FrameDirectoryRow> rows; // All required frames, not just problem operations.
     // Raw directory bounds stay unchanged; sparse exact AOSP callback links.
     std::map<std::size_t,AospFrameWindow> aosp_windows;
+    // Per source, keyed by (callback TID, source call), including subthreshold reports.
+    struct HarmonyRadarWindow {
+        I reported_ns=0,end_ns=0,render_tid=-1;
+    };
+    std::vector<std::map<std::pair<I,I>,HarmonyRadarWindow>> harmony_windows;
     // Sparse application-side input receipts, separated by source, frame family and TID.
     using InputTimes=std::map<std::pair<std::uint8_t,I>,std::vector<I>>;
     std::vector<InputTimes> input_times;

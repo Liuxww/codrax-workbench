@@ -10,17 +10,14 @@ from .summary_trace_intervals import _source_bounds
 def save_source_operations(sources, manifest):
     """Persist compact catalogue membership even for captures with no frame findings."""
     descriptors = {s['source_id']: s for s in manifest.get('sources', ())}
-    baseline = {sid: s for sid, s in descriptors.items() if s.get('side') == 'baseline'}
-    if not baseline:
-        return
     identities = {}
-    for sid, source in baseline.items():
+    for sid, source in descriptors.items():
         identity = from_source(source)
         if not identity and source.get('test_case_name') and source.get('test_case_execution_id'):
             identity = dict(test_case_name=source['test_case_name'],
                             test_case_execution_id=str(source['test_case_execution_id']))
         identities[sid] = identity
-    scopes, _ = _index_scope_records(baseline, manifest.get('local_scopes', ()), identities=identities)
+    scopes, _ = _index_scope_records(descriptors, manifest.get('local_scopes', ()), identities=identities)
     for source in sources:
         descriptor = descriptors.get(source['source_id'], {})
         for field in ('test_case_name', 'test_case_execution_id'):
@@ -50,12 +47,26 @@ def save_source_operations(sources, manifest):
 
 
 class BaselineTraceLinks:
+    """Index captures separately for each side of a case execution and operation."""
+
     def __init__(self, result):
         self.sources = {s['source_id']: s for s in result.get('sources', ())}
         self.source_urls = {sid: _trace_url(dict(evidence_refs=[s['path']])) for sid, s in self.sources.items()
-                            if s.get('side') == 'baseline' and s.get('path')}
+                            if s.get('side') in ('target', 'baseline') and s.get('path')}
         self.urls = defaultdict(dict)
+        self.target_urls = defaultdict(dict)
+        self.starts = {}
+        self.wall_starts = {}
         for sid, source in self.sources.items():
+            try:
+                start, _ = _source_bounds(source)
+            except ValueError:
+                pass  # Older reports may have links without recorded capture times.
+            else:
+                self.starts[sid] = start
+                clock = source.get('clock_alignment') or {}
+                if clock.get('status') == 'aligned':
+                    self.wall_starts[sid] = start + clock['offset_ns']
             for key in source.get('report_operations', ()):
                 self.add(tuple(key), sid)
         for operation in (result.get('overview', {}).get('operation_comparison') or {}).get('rows', ()):
@@ -74,10 +85,19 @@ class BaselineTraceLinks:
 
     def add(self, key, sid):
         if all(key) and (url := self.source_urls.get(sid)):
-            self.urls[key][sid] = url
+            links = self.target_urls if self.sources[sid]['side'] == 'target' else self.urls
+            links[key][sid] = url
 
     def project(self, card, row):
-        urls = self.urls.get(self.key(row))
-        if urls:
-            return dict(card, baseline_traces=[dict(source_id=sid, trace_url=url) for sid, url in urls.items()])
-        return card
+        key = self.key(row)
+        fields = {}
+        for side, links in (('target', self.target_urls), ('baseline', self.urls)):
+            urls = links.get(key)
+            if not urls:
+                continue
+            starts = self.wall_starts if all(sid in self.wall_starts for sid in urls) else self.starts
+            ordered = sorted(urls, key=lambda sid: starts.get(sid, float('inf')))
+            fields[side + '_traces'] = [dict(source_id=sid, trace_url=urls[sid]) for sid in ordered]
+        if 'target_traces' in fields and row.get('source_id') and card.get('target') is not None:
+            fields['target'] = dict(card['target'], source_id=row['source_id'])
+        return dict(card, **fields) if fields else card

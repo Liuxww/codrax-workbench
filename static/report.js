@@ -1567,7 +1567,8 @@ function versionPanel(kind,data,title,showAnalysisFields,traces,matchedFrame){
       <div class="version-panel-header">
         <div class="version-title-wrap"><strong>${esc(title)}</strong>${statusBadge}</div>
         <div class="version-panel-trace-action">
-          ${kind==="baseline"?baselineTraceButtons(traces,data,matchedFrame):traceOpenButton(data)}
+          ${kind==="baseline"?baselineTraceButtons(traces,data,matchedFrame):
+            traces?.length?baselineTraceButtons(traces,data,data,"目标帧"):traceOpenButton(data)}
         </div>
       </div>
       <div class="version-panel-content">
@@ -1914,15 +1915,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
 
-  function baselineTraceButtons(traces=[],current,matchedFrame){
-    const urlFor=frame=>frame?.trace_url||
-      (frame?.source_id&&traces.find(t=>t.source_id===frame.source_id)?.trace_url);
+  function baselineTraceButtons(traces=[],current,matchedFrame,marker="匹配帧"){
+    const urlFor=frame=>(frame?.source_id&&traces.find(t=>t.source_id===frame.source_id)?.trace_url)||
+      frame?.trace_url;
     const matchedUrl=urlFor(matchedFrame);
     const urls=[...new Set([...traces.map(t=>t.trace_url),matchedUrl,urlFor(current)].filter(Boolean))];
     if(!urls.length)return current?traceOpenButton(current):'';
     // The online report sandbox permits navigating itself but blocks popups.
     const target=globalThis.location?.pathname?.endsWith('/online')?'_self':'_blank';
-    return urls.map((url,index)=>`<a class="trace-open-btn${url===matchedUrl?' trace-matched':''}" href="${esc(url)}" target="${target}" rel="noopener noreferrer">打开 Trace${urls.length>1?' '+(index+1):''}${url===matchedUrl?' · 匹配帧':''}</a>`).join(' ');
+    return urls.map((url,index)=>`<a class="trace-open-btn${url===matchedUrl?' trace-matched':''}" href="${esc(url)}" target="${target}" rel="noopener noreferrer">打开 Trace${urls.length>1?' '+(index+1):''}${url===matchedUrl?' · '+marker:''}</a>`).join(' ');
   }
 
   function traceOpenButton(frameData){
@@ -2234,7 +2235,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         ${i.matching_review&&i.matching_review.review_origin!=='native_saved'?`<p class="muted">匹配复核：${esc(({retain:'保留原匹配',reference_only:'仅作参考',no_correspondence:'无对应帧',insufficient:'匹配未确认',target_only:'单版本'})[i.matching_review.decision]||'未确认')}。${esc(i.matching_review.reason||'')}${i.difference_investigation?.status==='matching_review_withdrawn'?' 原匹配的双帧差异结论已撤下，保留单帧原生事实。':''}</p>`:''}
         ${verified?.reason?`<p class="muted">${esc(verified.reason)}</p>`:''}
         <div class="compare-grid">
-          ${versionPanel("target",i.target||{},side==='baseline'?"基线版本":"目标版本",!matched)}
+          ${versionPanel("target",i.target||{},side==='baseline'?"基线版本":"目标版本",!matched,
+            side==='baseline'?undefined:i.target_traces)}
           ${baselinePanel}
         </div>
 

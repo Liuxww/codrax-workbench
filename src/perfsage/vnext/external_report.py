@@ -43,7 +43,7 @@ def project_report(path,*,frame_rows=None,verified_source_sha256=None):
     from .baseline_trace_links import BaselineTraceLinks
     baseline_links=BaselineTraceLinks(result)
     for row in summaries:
-        if row.get('side')=='baseline':
+        if row.get('side') in ('target','baseline'):
             baseline_links.add(baseline_links.key(row),row.get('source_id'))
     positions={row['observation_id']:position for position,row in enumerate(summaries)}
     from .paired_frame_report import baseline_jank_index,saved_baseline_jank

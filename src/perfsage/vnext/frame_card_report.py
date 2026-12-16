@@ -392,7 +392,7 @@ class FrameReportScan:
         self.platforms={platform:FrameReportScan({**result,**scoped,'platform_reports':{}},index_rows=index_rows)
             for platform,scoped in (result.get('platform_reports') or {}).items()}
         self.frame_offsets=[] if index_rows else None
-        self.baseline_members={}
+        self.trace_members={}
         self.evidence_details=PreanalysisDetails(result['overview'])
         from .baseline_trace_links import BaselineTraceLinks
         self.baseline_links=BaselineTraceLinks(result)
@@ -432,10 +432,10 @@ class FrameReportScan:
             if scoped:scoped.add(index,row)
             return
         side=row.get('side')
-        if side=='baseline':
+        if side in ('target','baseline'):
             key=self.baseline_links.key(row)
             self.baseline_links.add(key,row.get('source_id'))
-            if self.frame_offsets is not None:self.baseline_members[key,row.get('source_id')]=None
+            if self.frame_offsets is not None:self.trace_members[key,row.get('source_id')]=None
         card=row.get('frame_card')
         if self.frame_offsets is not None:
             pair=(card or {}).get('baseline')
@@ -481,7 +481,7 @@ class FrameReportScan:
         """Retain no investigation answers or decoded cause graphs between revisions."""
         if self.platforms:
             return {key:scoped.publication_index() for key,scoped in self.platforms.items()}
-        return self.positions,self.baseline_summaries,self.baseline_members,self.frame_offsets,self.legacy_heads,self.legacy_difference
+        return self.positions,self.baseline_summaries,self.trace_members,self.frame_offsets,self.legacy_heads,self.legacy_difference
 
     def refresh(self,previous,reader,check):
         """Reuse static positions only. New comparisons and operation links belong to this revision."""
@@ -489,8 +489,8 @@ class FrameReportScan:
             for key,scoped in self.platforms.items():
                 scoped.refresh(previous[key],reader,check)
             return
-        self.positions,self.baseline_summaries,self.baseline_members,self.frame_offsets,self.legacy_heads,self.legacy_difference=previous
-        for key,sid in self.baseline_members:
+        self.positions,self.baseline_summaries,self.trace_members,self.frame_offsets,self.legacy_heads,self.legacy_difference=previous
+        for key,sid in self.trace_members:
             self.baseline_links.add(key,sid)
         # End time is the common lookup key. _review still verifies the exact
         # source, side, start, thread and candidate priority in publication order.
@@ -550,7 +550,7 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
     meta=reader.read(REPORT_FIELDS)
     if frame_scan is None:
         sources=meta.get('sources') or []
-        if meta['report_layout'].get('has_baseline') and not any('report_operations' in s for s in sources):
+        if not any('report_operations' in s for s in sources if s.get('side')=='target'):
             manifest=(run_dir or reader.path.parent)/'import.json'
             if manifest.is_file():
                 from .baseline_trace_links import save_source_operations

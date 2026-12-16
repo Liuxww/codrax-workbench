@@ -37,14 +37,33 @@ using Token=std::pair<std::string,std::string>;
 using Vector=std::map<std::string,double>;
 using Weights=std::map<Token,double>;
 using Components=std::map<std::string,double>;
-// The directory frame remains the correspondence identity. A matched
-// reference with a recorded AOSP counter uses the severity window for evidence,
-// including valid counts that do not exceed the anomaly threshold.
+// The directory frame remains the correspondence identity. Each side supplies
+// its own evidence window, including reports below the anomaly threshold.
 void apply_baseline_jank_window(ScopeRequest& request,const V& frame) {
     const auto status=str(request.identity,"match_status");
-    if((status!="baseline_jank"&&status!="baseline_normal")||
-       str(frame,"_frame_platform")!="aosp")return;
+    if(status!="baseline_jank"&&status!="baseline_normal")return;
     auto& scope=request.identity["scope"];
+    if(str(frame,"_frame_platform")=="harmony") {
+        if(!has(frame,"_harmony_start_ns")&&!has(scope,"harmony_radar_hits"))return;
+        for(const auto* field:{"harmony_radar_hits","radar_events","skipped_frame_time_ms","filter_type",
+                "app_vsync_timestamp_ns","window_name","page_name","severity_window_ns","render_tid"})
+            std::get<O>(scope.data).erase(field);
+        const I callback=*int_at(frame,"_vnext_start_ns"),close=*int_at(frame,"_vnext_end_ns");
+        const I start=int_at(frame,"_harmony_start_ns").value_or(callback);
+        const I end=int_at(frame,"_frame_window_end_ns").value_or(close);
+        scope["receive_vsync_start_ns"]=callback;scope["receive_vsync_end_ns"]=close;
+        scope["actual_frame_ns"]=end-callback;
+        scope["analysis_start_ns"]=start;scope["analysis_end_ns"]=end;
+        scope["frame_association"]=has(frame,"_harmony_render_tid")?"rs_render_vsync":"harmony_callback";
+        if(has(frame,"_harmony_render_tid"))scope["render_tid"]=frame.at("_harmony_render_tid");
+        if(has(frame,"_harmony_start_ns"))scope["severity_window_ns"]=frame.at("_matching_severity_ns");
+        scope["analysis_window_basis"]=has(frame,"_harmony_start_ns")?"harmony_radar_frame":"harmony_callback";
+        request.identity["analysis_window_basis"]=scope.at("analysis_window_basis");
+        request.identity["start_ns"]=start;request.identity["end_ns"]=end;
+        request.ranges={{request.tid,start,end}};
+        return;
+    }
+    if(str(frame,"_frame_platform")!="aosp")return;
     // This scope was seeded from the target's operation metadata. Its frame
     // evidence bounds and markers must come from the baseline itself.
     for(const auto* field:{"analysis_window_basis","on_vsync_start_ns","do_frame_start_ns",
@@ -143,9 +162,19 @@ struct Prepared {
     std::vector<std::string> prior_frames;bool truncated=false;double coverage=0.;
 };
 using PointEpisode = std::map<std::string_view,I>;
+std::optional<I> behavior_start(const V& frame) {
+    if(const auto start=int_at(frame,"_harmony_start_ns"))return start;
+    return int_at(frame,"_vnext_start_ns");
+}
+double behavior_offset(const V& frame) {
+    const auto offset=value(frame,"_operation_offset_us");
+    if(const auto start=int_at(frame,"_harmony_start_ns"))
+        return offset-double(*int_at(frame,"_vnext_start_ns")-*start)/1000.;
+    return offset;
+}
 PointEpisode point_episode(const std::vector<Prepared>& frames,std::size_t index) {
     const auto& center=frames[index].frame;
-    const auto stamp=int_at(center,"_vnext_start_ns");
+    const auto stamp=behavior_start(center);
     if(!stamp)return {};
     const auto tid=int_at(center,"thread_id");
     const auto source=str(center,"_vnext_source_id");
@@ -480,7 +509,7 @@ Similarity similarity(const Prepared& a,const Prepared& b,const Weights& weights
     return out;
 }
 double time_scale(const std::vector<Prepared>& a,const std::vector<Prepared>& b,const Weights& weights) {
-    const auto occurrences=[&](const auto& rows){std::map<std::string,std::set<double>> out;for(const auto& row:rows)for(const auto& p:pairs(behavior_anchors(row.frame))){const auto w=weights.find({"main",p.first});if(w!=weights.end()&&w->second>0)out[p.first].insert(std::nearbyint(value(row.frame,"_operation_offset_us")-p.second));}return out;};const auto aa=occurrences(a),bb=occurrences(b);std::vector<double> differences;for(const auto& p:aa){const auto i=bb.find(p.first);if(p.second.size()==1&&i!=bb.end()&&i->second.size()==1)differences.push_back(*p.second.begin()-*i->second.begin());}if(differences.size()<3)return 100000.;const auto center=median(differences);for(auto& v:differences)v=std::abs(v-center);return std::max(16667.,std::min(150000.,1.4826*median(differences)));
+    const auto occurrences=[&](const auto& rows){std::map<std::string,std::set<double>> out;for(const auto& row:rows)for(const auto& p:pairs(behavior_anchors(row.frame))){const auto w=weights.find({"main",p.first});if(w!=weights.end()&&w->second>0)out[p.first].insert(std::nearbyint(behavior_offset(row.frame)-p.second));}return out;};const auto aa=occurrences(a),bb=occurrences(b);std::vector<double> differences;for(const auto& p:aa){const auto i=bb.find(p.first);if(p.second.size()==1&&i!=bb.end()&&i->second.size()==1)differences.push_back(*p.second.begin()-*i->second.begin());}if(differences.size()<3)return 100000.;const auto center=median(differences);for(auto& v:differences)v=std::abs(v-center);return std::max(16667.,std::min(150000.,1.4826*median(differences)));
 }
 template<class Row>
 double decay(const std::vector<Row>& a,const std::vector<Row>& b) {
@@ -489,7 +518,7 @@ double decay(const std::vector<Row>& a,const std::vector<Row>& b) {
 using Anchors=std::map<std::string,std::pair<double,double>>;
 template<class Row>
 Anchors paired_roots(const std::vector<Row>& a,const std::vector<Row>& b) {
-    const auto catalog=[](const auto& rows){std::map<std::string,std::set<double>> out;for(const auto& r:rows)for(const auto& p:pairs(get(r.frame,"_event_anchors")))out[p.first].insert(std::nearbyint(value(r.frame,"_operation_offset_us")-p.second));return out;};const auto aa=catalog(a),bb=catalog(b);Anchors result;for(const auto& p:aa){const auto i=bb.find(p.first);if(p.second.size()==1&&i!=bb.end()&&i->second.size()==1)result[p.first]={*p.second.begin(),*i->second.begin()};}return result;
+    const auto catalog=[](const auto& rows){std::map<std::string,std::set<double>> out;for(const auto& r:rows)for(const auto& p:pairs(get(r.frame,"_event_anchors")))out[p.first].insert(std::nearbyint(behavior_offset(r.frame)-p.second));return out;};const auto aa=catalog(a),bb=catalog(b);Anchors result;for(const auto& p:aa){const auto i=bb.find(p.first);if(p.second.size()==1&&i!=bb.end()&&i->second.size()==1)result[p.first]={*p.second.begin(),*i->second.begin()};}return result;
 }
 template<class Row>
 Segments segments(const std::vector<Row>& a,const std::vector<Row>& b,double cadence,const Anchors& roots) {
@@ -1004,7 +1033,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         event_sequences(a,partition.target,ids,packed_weights);
         event_sequences(b,partition.baseline,ids,packed_weights);
     }
-    for(const bool left:{true,false}){auto& rows=left?a:b;const auto& locations=left?partition.target:partition.baseline;for(std::size_t i=0;i<rows.size();++i){const auto segment=locations[i];const auto origin=segment?(left?partition.boundaries[segment-1].target:partition.boundaries[segment-1].baseline):0.;rows[i].matching_offset=value(rows[i].frame,"_operation_offset_us")-origin;}}
+    for(const bool left:{true,false}){auto& rows=left?a:b;const auto& locations=left?partition.target:partition.baseline;for(std::size_t i=0;i<rows.size();++i){const auto segment=locations[i];const auto origin=segment?(left?partition.boundaries[segment-1].target:partition.boundaries[segment-1].baseline):0.;rows[i].matching_offset=behavior_offset(rows[i].frame)-origin;}}
     auto model=fit(a,b,weights,packed_weights,sigma,control);std::set<std::string> selected_keys;if(const auto* items=array(&selected))for(const auto& r:*items)selected_keys.insert(string(&r));std::set<std::size_t> indices;for(std::size_t i=0;i<a.size();++i)if(selected_keys.count(key(a[i].frame)))indices.insert(i);const auto proposed=positions(a,b,partition,indices,model.coefficients,sigma,tau/8);
     const bool operation=!a.empty()&&!b.empty()&&std::all_of(a.begin(),a.end(),[](const auto& r){return truthy(get(r.frame,"_exact_operation_population"));})&&std::all_of(b.begin(),b.end(),[](const auto& r){return truthy(get(r.frame,"_exact_operation_population"));});const bool aligned_operation=align_operations&&operation;Anchors operation_anchors=roots;for(const auto& boundary:partition.boundaries)operation_anchors[boundary.name]={boundary.target,boundary.baseline};
     if(operation&&!aligned_operation){const auto input_catalog=[](const auto& rows){std::map<std::string,std::set<double>> out;for(const auto& r:rows)if(const auto* input=get(r.frame,"_interaction_v2"))out[tuple_key(get(*input,"anchor"))].insert(std::nearbyint(value(r.frame,"_operation_offset_us")-value(*input,"offset_us")));return out;};const auto x=input_catalog(a),y=input_catalog(b);for(const auto& p:x){const auto it=y.find(p.first);if(p.second.size()==1&&it!=y.end()&&it->second.size()==1)operation_anchors["input:"+python_tuple(parse_json(p.first))]={*p.second.begin(),*it->second.begin()};}for(auto& r:a)r.shared_anchors=!operation_anchors.empty();for(auto& r:b)r.shared_anchors=!operation_anchors.empty();}
@@ -2309,7 +2338,7 @@ void attach_preceding_bursts(const std::vector<V*>& frames,const ThreadIndex& in
         frame_templates.insert(str(*frame,"_frame_entry_template"));
         const auto bound=operation_starts.find(frame);
         if(bound==operation_starts.end())continue;
-        const auto right=int_at(*frame,"_vnext_start_ns").value();
+        const auto right=behavior_start(*frame).value();
         const auto left=std::max(bound->second,right-burst_lookback_ns);
         if(left>=right)continue;
         windows.emplace_back(left,right);
@@ -2368,7 +2397,7 @@ void attach_preceding_bursts(const std::vector<V*>& frames,const ThreadIndex& in
     for(auto* frame:frames) {
         const auto bound=operation_starts.find(frame);
         if(bound==operation_starts.end())continue;
-        const auto right=int_at(*frame,"_vnext_start_ns").value();
+        const auto right=behavior_start(*frame).value();
         const auto left=std::max(bound->second,right-burst_lookback_ns);
         std::vector<const BehaviorBurst*> preceding;
         for(auto group=std::lower_bound(bursts.begin(),bursts.end(),left,
@@ -2393,7 +2422,7 @@ void enrich(std::vector<V*>& frames,const ThreadIndex& index,const ControlView& 
     std::stable_sort(frames.begin(),frames.end(),[](const auto* a,const auto* b){return value(*a,"_vnext_start_ns")<value(*b,"_vnext_start_ns");});std::vector<std::int64_t> starts;for(const auto* f:frames)starts.push_back(int_at(*f,"_vnext_start_ns").value_or(0));if(frames.empty())return;const auto origin=value(*frames.front(),"kernel_time");
     const auto lower=[&](std::int64_t stamp){return std::size_t(std::lower_bound(index.rows.begin(),index.rows.end(),stamp,[](const auto* r,auto t){return r->start<t;})-index.rows.begin());};
     std::vector<I> prefix_end;
-    for(std::size_t frame=0;frame<frames.size();++frame){auto& f=*frames[frame];const auto left=int_at(f,"_vnext_start_ns").value_or(0),right=int_at(f,"_vnext_end_ns").value_or(0);const auto id=int_at(f,"_vnext_row_id").value_or(-1);const auto lo=lower(left),hi=lower(right);std::map<std::string,std::vector<std::pair<std::int64_t,std::int64_t>>> spans;for(auto i=lo;i<hi;++i){const auto* row=index.rows[i];if(row->end<=row->start||index.identities[i]==id)continue;spans[index.names[i]].emplace_back(row->start,std::min(right,row->end));}O behavior;for(const auto& p:spans){std::int64_t end=-1,total=0;for(const auto& interval:p.second){total+=std::max<std::int64_t>(0,interval.second-std::max(interval.first,end));end=std::max(end,interval.second);}behavior[p.first]=O{{"count",std::int64_t(p.second.size())},{"duration_ms",double(total)/1000000.}};}
+    for(std::size_t frame=0;frame<frames.size();++frame){auto& f=*frames[frame];const auto left=behavior_start(f).value_or(0),right=int_at(f,"_vnext_end_ns").value_or(0);const auto id=int_at(f,"_vnext_row_id").value_or(-1);const auto lo=lower(left),hi=lower(right);std::map<std::string,std::vector<std::pair<std::int64_t,std::int64_t>>> spans;for(auto i=lo;i<hi;++i){const auto* row=index.rows[i];if(row->end<=row->start||index.identities[i]==id)continue;spans[index.names[i]].emplace_back(row->start,std::min(right,row->end));}O behavior;for(const auto& p:spans){std::int64_t end=-1,total=0;for(const auto& interval:p.second){total+=std::max<std::int64_t>(0,interval.second-std::max(interval.first,end));end=std::max(end,interval.second);}behavior[p.first]=O{{"count",std::int64_t(p.second.size())},{"duration_ms",double(total)/1000000.}};}
         // Reuse the already accumulated marker map; no additional fact query.
         std::set<std::string> windows;bool first_layout=false,relayout=false,draw_window=false;
         for(const auto& marker:spans) {const auto begin=marker.first.find("VRI[");if(begin==std::string::npos)continue;
@@ -2406,7 +2435,7 @@ void enrich(std::vector<V*>& frames,const ThreadIndex& index,const ControlView& 
         if(windows.size()==1&&(first_layout||relayout||draw_window)){f["_window_identity"]=*windows.begin();f["_window_phase"]=first_layout?"first_layout":relayout?"relayout":"redraw";}
         f["_behavior_profile"]=std::move(behavior);
         constexpr I ordinary_lookback_ns=200000000;
-        const auto ordinary_start=std::max(left-ordinary_lookback_ns,frame>=3?starts[frame-3]:left-ordinary_lookback_ns);
+        const auto ordinary_start=std::max(left-ordinary_lookback_ns,frame>=3?std::min(left,starts[frame-3]):left-ordinary_lookback_ns);
         const auto ordinary_begin=lower(ordinary_start);
         auto begin=ordinary_begin;
         auto context_start=ordinary_start;
@@ -2596,6 +2625,18 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
     for(std::size_t i=0;i<result.size();++i) {
         const auto& physical=plan.frames->rows[i];
         if(physical.radar_observed)result[i]["_radar_observed"]=true;
+        if(physical.frame_platform==2&&physical.radar_observed) {
+            const auto& radar=plan.frames->harmony_windows[physical.source_index].at({physical.tid,physical.source_call});
+            const auto start=std::min(physical.start_ns,radar.end_ns-radar.reported_ns);
+            auto& frame=result[i];
+            frame["_harmony_start_ns"]=start;
+            frame["_frame_window_end_ns"]=radar.end_ns;
+            frame["_frame_window_basis"]="harmony_radar_frame";
+            frame["_matching_duration_ns"]=radar.end_ns-start;
+            frame["_matching_severity_ns"]=radar.reported_ns;
+            frame["function_cost"]=double(radar.end_ns-start)/1000000.;
+            if(radar.render_tid>=0)frame["_harmony_render_tid"]=radar.render_tid;
+        }
         if(physical.frame_platform!=1)continue;
         auto& frame=result[i];const auto window=plan.frames->aosp_windows.find(i);
         frame["_frame_window_basis"]="unavailable";
@@ -3719,7 +3760,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             output.document["baseline_frame_preference"]="longer";
         }
         if(cleanup_policy) {
-            output.document["algorithm"]="exact_operation_frame_correspondence/8-baseline-priority";
+            output.document["algorithm"]="exact_operation_frame_correspondence/9-harmony-radar-window";
             output.document["routing_policy"]="logical-event-aligned-frame-matching/3";
             output.document["matching_priority_policy"]="compatible_jank_then_radar_normal_then_ordinary_then_evidence/10";output.document["score_policy"]="observed_similarity_times_feature_coverage/1";
             output.document["frame_duration_policy"]="trace_jank_or_actual_duration/2";
@@ -4040,6 +4081,11 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                     const auto actual=*int_at(frame,"_vnext_end_ns")-*int_at(frame,"_vnext_start_ns");
                     const auto basis=str(frame,"_frame_window_basis");
                     const auto duration=int_at(frame,"_matching_duration_ns");
+                    if(basis=="harmony_radar_frame")return O{{"actual_duration_ns",actual},
+                        {"matching_duration_ns",*duration},{"duration_source","harmony_radar"},
+                        {"matching_start_ns",frame.at("_harmony_start_ns")},{"matching_end_ns",frame.at("_frame_window_end_ns")},
+                        {"reported_duration_ns",frame.at("_matching_severity_ns")},{"jank_frames",V()},
+                        {"detection_state_origin","catalogue"}};
                     return O{{"actual_duration_ns",actual},{"matching_duration_ns",basis=="unavailable"?V():duration?V(*duration):V(actual)},
                         {"duration_source",basis=="unavailable"?"unavailable":basis=="jank_marker_lookback_to_render_end"?"jank_frames":basis=="on_vsync_to_do_frame_end"?"on_vsync":basis=="previous_do_frame_end_to_do_frame_end"?"previous_do_frame_end":"actual_frame"},
                         {"jank_frames",copy(get(frame,"_matching_jank_frames"))},

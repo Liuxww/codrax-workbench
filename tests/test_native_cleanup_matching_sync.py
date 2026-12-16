@@ -104,7 +104,7 @@ def test_jank_precedes_normal_resume_first_frame_on_production_path(tmp_path,win
     assert reference['frame_identity']==902
     assert row['baseline_priority']=='jank'
     assert row['status']=='baseline_jank'
-    assert matching['algorithm']=='exact_operation_frame_correspondence/8-baseline-priority'
+    assert matching['algorithm']=='exact_operation_frame_correspondence/9-harmony-radar-window'
     assert matching['matching_audit']['population']['matching_feature_scope']['anomaly_discovery_preserved']
     assert any(item.get('side')=='baseline' and item.get('metric_kind')=='jank' for item in result['analysis']['findings'])
 
