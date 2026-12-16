@@ -1547,10 +1547,14 @@ function durationRange(bounds){
 
 function versionPanel(kind,data,title,showAnalysisFields,traces,matchedFrame){
     const supplemental=frameInformation(data?.frame_information);
+    const animatorTypes={EXPLICIT_ANIMATOR:'显式',IMPLICIT_ANIMATOR:'隐式',DISPLAY_ANIMATOR:'DISPLAY_ANIMATOR'};
+    const coverage=(data?.animation_coverage||[]).map(span=>{
+      const label={ui:'UI 覆盖动效',rs:'RS 覆盖动效',host_rs:'同期宿主 RS 动效（仅时间重叠）'}[span.owner];
+      return kv(label,[span.scene_id,animatorTypes[span.animator_type],span.bundle_name,span.page_name].filter(Boolean).join(' · '));
+    }).join('');
     const radarTypes={ui_stall:'UI 大卡顿',rs_stall:'RS 大卡顿',ui_animation:'UI 动效丢帧',rs_animation:'RS 动效丢帧'};
     const radar=(data?.harmony_radar_hits||[]).map(hit=>{
-      const type=hit.animator_type==='EXPLICIT_ANIMATOR'?'显式':'隐式';
-      const scene=hit.scene_id?` · ${type} · ${hit.scene_id}`:'';
+      const scene=hit.scene_id?' · '+[animatorTypes[hit.animator_type],hit.scene_id].filter(Boolean).join(' · '):'';
       return kv(radarTypes[hit.kind]||'雷达',`${displayNumber(hit.reported_ms)} ms${scene}`);
     }).join('');
     const baselineStatus = kind === "baseline" ? (data?.frame_status || "") : "";
@@ -1574,6 +1578,7 @@ function versionPanel(kind,data,title,showAnalysisFields,traces,matchedFrame){
       <div class="version-panel-content">
         <div class="kv-grid">
           ${kv("帧 ID",frameIdentityLabel(data))}
+          ${coverage}
           ${radar}
           ${radar?kv('实际帧长',displayNumber(data.actual_frame_ns/1e6)+' ms'):''}
           ${kv(data?.duration_label||"帧时长",data?.duration_range_ns?durationRange(data.duration_range_ns)+" ms":

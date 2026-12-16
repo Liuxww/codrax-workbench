@@ -1006,8 +1006,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if (finding.get('scope') or {}).get('platform'):
             target['platform']=(finding.get('scope') or {})['platform']
         target['frame_display_name']=_frame_display_name(finding)
-        if finding.get('special_frame_tags'):
-            target['special_frame_tags']=finding['special_frame_tags']
+        for key in ('special_frame_tags','animation_coverage'):
+            if finding.get(key):target[key]=finding[key]
         from .frame_local_projection import frame_local_observation
         local_observation=frame_local_observation(finding)
         if local_observation:target['frame_local_observation']=local_observation
@@ -1231,8 +1231,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 if (baseline.get('scope') or {}).get('platform'):
                     baseline_data['platform']=(baseline.get('scope') or {})['platform']
             baseline_data.update({key:baseline[key] for key in ('observation_id','source_id','thread_id','start_ns','end_ns','count') if key in baseline})
-            if baseline.get('special_frame_tags'):
-                baseline_data['special_frame_tags']=baseline['special_frame_tags']
+            for key in ('special_frame_tags','animation_coverage'):
+                if baseline.get(key):baseline_data[key]=baseline[key]
         baseline_chart=(baseline_page.get('trace_evidence') or {}).get('target') if baseline_page else None
         trace_evidence = _project_frame_trace(finding, hypothesis, target, None if baseline_chart else baseline,
                                               interval, primary_rank)

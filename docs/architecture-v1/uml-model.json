@@ -773,6 +773,7 @@
       "members": [
         "resolve(selection): ScopeBatch",
         "FrameDirectory.harmony_animations[source] keeps closed UI and RS intervals including normal scenes. ScopePlanner and the frame matcher share these intervals. Animation start and end use operation key event alignment.",
+        "Frame card projection reads the physical callback start and source-local closed intervals. finding.animation_coverage keeps UI thread or RS process ownership. Guest host_rs means concurrent host activity only. Target and baseline retain independent evidence. Standalone AOSP omits this field.",
         "HarmonyRadarIndex in ScopePlanner: UI/RS stall and per-side animation maximum -> callback identity + actual_frame_ns + harmony_radar_hits; one analysis per physical callback",
         "Trace auto: apply thread and owner admission before classifying detected frames into scope.report_platform (harmony or guest); admit valid render_service and ohos.sceneboard frames, exclude splash, other desktop and excluded owners; match and count within each runtime independently of application_environment",
         "AOSP/guest radar classification: only associated valid count above threshold (default 6) is anomalous; all other discovered frames normal in FrameDirectory; source failures stay failures",

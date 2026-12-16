@@ -898,7 +898,8 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     std::map<std::pair<I,I>,std::vector<perfsage::analysis::FrameFunctionRef>> render_frames;
     std::map<I,std::vector<std::uint8_t>> stack_by_thread;
     HarmonyRadarIndex oh;
-    const bool collect_animation=harmony_platform(platform)&&(kind.empty()||kind=="trace");
+    const bool guest=source.descriptor.at("frame_platform").text()=="guest";
+    const bool collect_animation=(harmony_platform(platform)||guest)&&(kind.empty()||kind=="trace");
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);if(!pid)continue;
         const bool renderer=collect_animation&&perfsage::unit::render_service_name(store.thread_name(*pid));
@@ -906,7 +907,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         auto& stack_flags=stack_by_thread[thread.first];stack_flags.reserve(thread.second.size());
         for(const auto& fn:thread.second) {
             if((++timing.functions&4095u)==0)check_cancelled(control);
-            if(collect_animation&&(fn.asynchronous||fn.name.find("JANK")!=std::string::npos||
+            if(collect_animation&&(!guest||renderer)&&(fn.asynchronous||fn.name.find("JANK")!=std::string::npos||
                fn.name.find("Animation ")!=std::string::npos||fn.name.find("EVENT_REPORT_RESPONSE_RS ")!=std::string::npos||
                (renderer&&fn.name.find("RSJankStats::")!=std::string::npos)))
                 oh.observe_animation(fn,renderer);

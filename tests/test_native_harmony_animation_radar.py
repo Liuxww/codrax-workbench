@@ -125,6 +125,21 @@ def test_harmony_frame_card_keeps_both_clocks(tmp_path):
         assert target['actual_frame_ns'] == row['scope']['actual_frame_ns']
 
 
+@pytest.mark.parametrize('windowed', [False, True])
+def test_card_animation_coverage_is_independent_of_radar_hits(tmp_path, windowed):
+    result = capture(tmp_path, explicit=False, ui_stall=True, rs_ms=25,
+                     second_scene=True, report=True, windowed=windowed)
+    ui, rs = sorted(result['findings'], key=lambda r: r['thread_id'])
+    assert [h['kind'] for h in ui['scope']['harmony_radar_hits']] == ['ui_stall']
+    assert [h['kind'] for h in rs['scope']['harmony_radar_hits']] == ['rs_stall']
+    app, = ui['frame_card']['target']['animation_coverage']
+    assert (app['scene_id'], app['owner'], app['animator_type']) == (
+        'APP_LIST_FLING', 'ui', 'IMPLICIT_ANIMATOR')
+    assert (app['start_ns'], app['end_ns']) == (1_000_000_000, 1_154_000_000)
+    assert {(a['owner'], a['scene_id']) for a in rs['frame_card']['target']['animation_coverage']} == {
+        ('rs', 'APP_LIST_FLING'), ('rs', 'LAUNCHER_SPRINGBACK_SCROLL')}
+
+
 def test_two_real_scene_names_can_share_uid_and_selected_rs_frame(tmp_path):
     result = capture(tmp_path, ui_ms=25, stall=100, second_scene=True)
     metric, = result['metrics']
@@ -132,3 +147,58 @@ def test_two_real_scene_names_can_share_uid_and_selected_rs_frame(tmp_path):
     hits = metric['scope']['harmony_radar_hits']
     assert {(h['scene_id'], h['unique_id'], h['count']) for h in hits} == {
         ('APP_LIST_FLING', 123, 1), ('LAUNCHER_SPRINGBACK_SCROLL', 123, 1)}
+
+
+@pytest.mark.parametrize('platform,marker', [('guest', None), ('auto', None), ('aosp', None),
+                                              ('guest', 42), ('guest', 99)])
+@pytest.mark.parametrize('start,end', [(1.0, 1.00005), (.95, 1.0), (1.01, 1.2)])
+def test_guest_card_only_shows_concurrent_host_animation(tmp_path, platform, marker, start, end):
+    data = request(tmp_path, 'aosp', 9)
+    config = data['manifest']['config']
+    config['frame_platform'] = platform
+    path = Path(data['input_assets'][0]['path'])
+    if marker is not None:
+        from test_native_cleanup_matching_sync import frame, write_trace
+        config['jank_detection'].update(mode='frame_interval', frame_interval_ms=50)
+        write_trace(path, [frame(vsync, stamp, .02, (
+            f'frameTimelineInfo(frameNumber={vsync}, vsyncId={marker if vsync == 42 else vsync})',))
+            for vsync, stamp in [(41, .9), (42, 1.)]])
+    lines = path.read_text().splitlines()
+    scene = 'LAUNCHER_APP_LAUNCH_FROM_ICON, com.ohos.sceneboard, Home, 5000, IMPLICIT_ANIMATOR, uid123'
+    for stamp, edge in [(start, 'S'), (end, 'F')]:
+        lines.append(f'render_service-200 (200) [000] .... {stamp:.9f}: tracing_mark_write: {edge}|200|H:{scene}|1230|M0538')
+    lines.sort(key=lambda line: float(line.split('.... ')[1].split(':')[0]))
+    path.write_text('\n'.join(lines)+'\n')
+    for source in (data['manifest']['sources'][0], data['input_assets'][0]):
+        source.update(platform='guest', sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    data.update(output_profile='report', final_frame_results=True, frame_cards_only=True)
+    row, = prepare(native_unit.execute(data), data['manifest'])['analysis']['findings']
+    card = row['frame_card']['target']
+    if platform == 'aosp' or start != 1.0 or marker == 99:
+        assert 'animation_coverage' not in card
+    else:
+        span, = card['animation_coverage']
+        assert (span['owner'], span['scene_id']) == ('host_rs', 'LAUNCHER_APP_LAUNCH_FROM_ICON')
+        assert 'harmony_radar_hits' not in card
+
+
+@pytest.mark.parametrize('windowed', [False, True])
+@pytest.mark.parametrize('closed', [False, True])
+def test_normal_baseline_has_its_own_animation_without_jank_report(tmp_path, windowed, closed):
+    from test_native_cleanup_matching_sync import execute, frame
+    def scene(name):
+        return [(100, f'H:Animation start and current sceneId={name}', 1., 1.001),
+                (100, f'H:Animation end and current sceneId={name}', 1.3, 1.301)]
+    result = execute(tmp_path, [frame(41, 1.1, .08, platform='harmony')],
+                     [frame(91, 1.1, .01, platform='harmony')],
+                     target_calls=scene('TARGET_SCROLL'),
+                     baseline_calls=scene('BASE_FLING')[:2 if closed else 1],
+                     selected_platform='harmony', windowed=windowed, frame_cards=True)
+    manifest = dict(run_id=result['receipt']['run_id'], config=result['receipt']['configuration'],
+                    sources=result['analysis']['sources'])
+    rows = prepare(result, manifest)['analysis']['findings']
+    page, = [row['frame_card'] for row in rows if row['side'] == 'target']
+    assert page['baseline']['frame_status'] == 'normal'
+    assert [a['scene_id'] for a in page['target']['animation_coverage']] == ['TARGET_SCROLL']
+    assert [a['scene_id'] for a in page['baseline'].get('animation_coverage', [])] == (
+        ['BASE_FLING'] if closed else [])

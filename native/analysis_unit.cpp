@@ -1297,21 +1297,69 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
         std::map<std::string,std::size_t> summary_sources;
         for(std::size_t i=0;i<sources.entries.size();++i)
             summary_sources.emplace(sources.entries[i].descriptor.at("source_id").text(),i);
+        // Use the physical callback, including on normal baseline references.
+        // Evidence windows may start before it or extend into another scene.
+        struct CardFrame {Value* row;I pid,tid;bool guest;};
+        std::map<std::size_t,std::multimap<I,CardFrame>> card_frames;
         for(const auto* field:{"findings","validation_findings"})for(auto& row:analysis[field].items()) {
             projection_source=row.at("source_id").text();
             projection_observation=row.at("observation_id").text();
-            if(row.at("metric_kind").text()!="jank"||!row.at("completed_result_payload").null())continue;
+            const auto kind=row.at("metric_kind").text();
+            if((kind!="jank"&&kind!="jank_reference")||!row.at("completed_result_payload").null())continue;
             const auto found=summary_sources.find(row.at("source_id").text());
             if(found==summary_sources.end())continue;
-            const auto lease=sources.acquire(found->second);
+            const auto source=found->second;
+            const bool animations=plan.frames&&!plan.frames->harmony_animations[source].intervals.empty();
+            if(kind!="jank"&&!animations)continue;
+            const auto lease=sources.acquire(source);
             if(!lease.store)continue;
             ScopeDescriptor context_scope;
-            context_scope.source_index=found->second;
+            context_scope.source_index=source;
             context_scope.tid=row.at("thread_id").integer(-1);
             context_scope.start_ns=row.at("start_ns").integer(-1);
             context_scope.end_ns=row.at("end_ns").integer(-1);
-            if(context_scope.tid>0&&context_scope.start_ns>=0&&context_scope.end_ns>context_scope.start_ns)
+            if(kind=="jank"&&context_scope.tid>0&&context_scope.start_ns>=0&&context_scope.end_ns>context_scope.start_ns)
                 row["summary_context"]=frame_summary_context(*lease.store,context_scope,control);
+            if(!animations||!std::holds_alternative<Object>(row.at("scope").data))continue;
+            const auto& scope=row.at("scope");
+            const auto tid=context_scope.tid;
+            const bool interval=kind=="jank"&&scope.at("detector").text()=="frame_interval";
+            const auto stamp=interval?context_scope.end_ns:scope.at("receive_vsync_start_ns").integer(
+                scope.at("do_frame_start_ns").integer(context_scope.start_ns));
+            const auto& frames=plan.frames->rows;
+            const auto after=std::upper_bound(frames.begin(),frames.end(),std::tie(source,tid,stamp),
+                [](const auto& key,const auto& f){return key<std::tie(f.source_index,f.tid,f.start_ns);});
+            if(after==frames.begin())continue;
+            const auto& frame=*std::prev(after);
+            if(frame.source_index!=source||frame.tid!=tid)continue;
+            // The right frameTimelineInfo marker lies inside the guest callback.
+            // Require its own vsync ID, never just a nearby doFrame.
+            if(interval&&frame.frame_platform==1) {
+                if(stamp>=frame.end_ns||frame.frame_identity!=scope.at("vsync_id").integer(-1))continue;
+            } else if(frame.start_ns!=stamp)continue;
+            const auto& descriptor=lease.descriptor;
+            const auto& detection=descriptor.at("application_platform_detection");
+            const bool guest=frame.frame_platform==1&&(descriptor.at("frame_platform").text()=="guest"||
+                (!detection.null()&&detection.at("android_application_environment").text()=="guest")||
+                (detection.null()&&descriptor.at("auto_frame_groups").integer()));
+            const auto* pid=lease.store->process_id(tid);
+            if(guest||(frame.frame_platform==2&&pid))
+                card_frames[source].emplace(frame.start_ns,CardFrame{&row,pid?*pid:-1,tid,guest});
+        }
+        for(const auto& [source,frames]:card_frames)for(const auto& span:plan.frames->harmony_animations[source].intervals) {
+            check(control);
+            for(auto it=frames.lower_bound(span.start);it!=frames.end()&&it->first<span.end;++it) {
+                const auto& frame=it->second;
+                if(frame.guest&&!span.rs)continue;
+                if(!frame.guest&&(span.pid!=frame.pid||(!span.rs&&span.tid!=frame.tid)))continue;
+                auto& coverage=(*frame.row)["animation_coverage"];
+                if(coverage.null())coverage=Array{};
+                Object scene{{"owner",frame.guest?"host_rs":span.rs?"rs":"ui"},{"scene_id",span.scene},
+                    {"start_ns",span.start},{"end_ns",span.end},{"pid",span.pid},{"tid",span.tid},
+                    {"bundle_name",span.bundle},{"page_name",span.page},{"animator_type",span.type}};
+                if(span.uid>=0)scene["unique_id"]=span.uid;
+                coverage.push(std::move(scene));
+            }
         }
         // Published supplementary paths are the last raw-fact consumer. Keep
         // the same source owners until their bounded previews are assembled;
