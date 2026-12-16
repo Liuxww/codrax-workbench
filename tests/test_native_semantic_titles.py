@@ -30,7 +30,11 @@ CASES = [
     ('measureCustomScore', 'measureCustomScore高负载'),
     ('H:ETCustomTask', 'H:ETCustomTask高负载'),
     ('H:Measure[Text][self:bad]', 'H:Measure[Text][self:bad]高负载'),
-    ('H:CreateTaskMeasure[Text][self:7]', 'H:CreateTaskMeasure[Text]高负载'),
+    ('H:CreateTaskMeasure[Text][self:7]', '创建 Text 节点测量任务高负载'),
+    ('H:CreateTaskLayout[Text][self:7]', '创建 Text 节点布局任务高负载'),
+    ('H:JSView: ExecuteRerender', '组件重新渲染高负载'),
+    ('H:aboutToAppear', '组件出现回调高负载'),
+    ('H:CustomNodeUpdate name:ProductCardV3,id:7', 'ProductCardV3组件状态更新高负载'),
 ]
 
 
@@ -64,7 +68,19 @@ def semantic_result(tmp_path_factory):
     return prepare(outcome, request['manifest'])
 
 
-@pytest.mark.parametrize('index,case', enumerate(CASES))
+def test_oh_load_primary_and_supplementary_share_measured_impact():
+    from perfsage.vnext.legacy_report_adapter import _hypothesis_detail
+    from perfsage.vnext.native_supplementary_projection import append_native_supplementary
+    detail = dict(name='H:JSView: ExecuteRerender', exclusive_running_ns=10_000_000,
+                  equivalent_exclusive_running_ns=5_000_000, calls=3, object_evidence='对象绑定明细')
+    verdict = dict(mechanism='function_load', status='supported', supplementary=True,
+                   function=detail['name'], function_detail=detail, impact_duration_ns=5_000_000)
+    row, = append_native_supplementary([], dict(hypotheses=[verdict], thread_id=100))
+    assert row['evidence'] == _hypothesis_detail(verdict)
+    assert '排他 Running 10.00 ms，等效大核 5.00 ms，调用 3 次，影响时长 5.00 ms；对象绑定明细' in row['evidence']
+
+
+@pytest.mark.parametrize('index,case', list(enumerate(CASES)))
 def test_known_aliases_unknown_fallback_and_final_card(semantic_result, index, case):
     raw, expected = case
     findings = sorted(semantic_result['analysis']['findings'], key=lambda row: row['start_ns'])

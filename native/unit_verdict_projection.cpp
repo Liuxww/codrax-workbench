@@ -323,7 +323,9 @@ Value selected_function_detail(const ScopeEvidence& evidence,const WorkByName& r
         detail["workload_details"]=std::move(work);
         detail["workload_measurement"]="equivalent_exclusive_running/1";
     }
-    const auto objects=oh_function_object_evidence(evidence,detail);
+    std::string subject;
+    const auto objects=oh_function_object_evidence(evidence,detail,&subject);
+    if(!subject.empty())detail["object_work_name"]=std::move(subject);
     if(!objects.empty())detail["object_evidence"]=objects;
     return detail;
 }

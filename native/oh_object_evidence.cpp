@@ -1,5 +1,7 @@
 #include "oh_object_evidence.h"
 #include "oh_trace_semantics.h"
+#include "cpu_frequency_domains.h"
+#include <set>
 #include "hitrace_name.h"
 #include "function_load_identity.h"
 #include <algorithm>
@@ -10,44 +12,93 @@
 #include <sstream>
 
 namespace perfsage::unit {
-void OhBuildWork::add(std::string_view marker,I self_running) {
-    if(self_running<=0)return;
+FunctionCompute oh_function_compute(const Value& supply) {
+    std::vector<I> bounds,cpus;
+    std::vector<double> values;
+    analysis::normalized_frequency_columns(supply,bounds,cpus,values);
+    FunctionCompute compute(0);
+    for(std::size_t i=0;i<values.size();++i)compute.append(bounds[2*i],bounds[2*i+1],values[i]);
+    return compute;
+}
+
+OhCallWork::OhCallWork(const Value& call):
+    running(call.at("running_ns").integer()),
+    equivalent(call.at("equivalent_exclusive_running_ns").integer(running)),
+    uncovered(call.at("uncovered_exclusive_running_ns").integer(running)) {}
+
+void OhLoad::add(std::string_view marker,const OhCallWork& work) {
+    ++calls;
+    running+=work.running;
+    equivalent+=work.equivalent;
+    uncovered+=work.uncovered;
+    if(work.running<=0)return;
     const auto name=perfsage::hitrace_name(marker);
-    if(name.find("CustomNode:BuildItem")!=0) {
-        other+=self_running;
-        return;
-    }
-    // CustomNode::Render emits GetJSViewName() first. Never substitute the
-    // reuse ID or parentCustomNode when the object cannot be identified.
+    std::string action;
     OhObjectIdentity object;
-    if(decode_oh_object(marker,object)==OhParseStatus::object)
-        components[object.component]+=self_running;
-    else unnamed+=self_running;
+    if(decode_oh_object(marker,object)==OhParseStatus::object) {
+        switch(object.kind) {
+            case OhObjectKind::build:action="构建";break;
+            case OhObjectKind::recycle:action="复用构建";break;
+            case OhObjectKind::update:action="更新";break;
+            case OhObjectKind::measure:action=name.find("CreateTask")==0?"创建测量任务":"测量";break;
+            case OhObjectKind::layout:action=name.find("CreateTask")==0?"创建布局任务":"布局";break;
+            case OhObjectKind::render:action="渲染更新";break;
+        }
+    } else if(name.find("CustomNode:BuildItem")==0)action="未识别组件";
+    else if(name.find("CustomNode:BuildRecycle")==0)action="未识别复用组件";
+    else if(name.find("Builder:BuildLazyItem")==0)action="列表项按需构建";
+    else if(name.find("ListLayoutAlgorithm::MeasureListItem")==0)action="列表项测量";
+    else if(name.find("Build")==0)action="其他构建";
+    else if(name.find("FlushLayoutTask")==0)action="布局调度";
+    else if(name.find("FlushRenderTask")==0)action="渲染更新调度";
+    else if(name.find("FlushDirty")==0)action="状态刷新";
+    parts[{action,object.component}]+=work.running;
 }
 
-std::pair<std::string,std::string> OhBuildWork::describe() const {
-    std::vector<std::pair<std::string,I>> ordered(components.begin(),components.end());
-    std::stable_sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){
-        return a.second>b.second;
-    });
-    std::string title="构建 ";
-    std::ostringstream detail;
-    detail.imbue(std::locale::classic());
-    detail<<std::fixed<<std::setprecision(2);
-    for(std::size_t i=0;i<ordered.size()&&i<8;++i) {
-        const auto& [name,amount]=ordered[i];
-        if(i<3)title+=(i?"、":"")+name;
-        detail<<(i?"，":"按组件统计独占 Running：")<<name<<" "<<double(amount)/1e6<<" ms";
+std::pair<std::string,std::string> OhLoad::describe(const std::string& subject) const {
+    using Part=decltype(parts)::value_type;
+    std::vector<const Part*> order;
+    for(const auto& part:parts)order.push_back(&part);
+    std::stable_sort(order.begin(),order.end(),[](auto a,auto b){return a->second>b->second;});
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text<<std::fixed<<std::setprecision(2)<<"排他 Running "<<double(running)/1e6
+        <<" ms，等效大核 "<<double(equivalent)/1e6<<" ms";
+    if(uncovered)text<<"（其中 "<<std::setprecision(3)<<double(uncovered)/1e6<<" ms 缺频点未折算）";
+    text<<std::setprecision(2)<<"，调用 "<<calls<<" 次，影响时长 "<<double(running)/1e6<<" ms";
+    std::string names,action;
+    std::set<std::string> seen;
+    bool mixed=false;
+    for(std::size_t i=0;i<order.size();++i) {
+        const auto& [verb,name]=order[i]->first;
+        if(!name.empty()) {
+            if(action.empty())action=verb;
+            else if(action!=verb)mixed=true;
+            if(seen.insert(name).second&&seen.size()<=3)names+=(names.empty()?"":"、")+name;
+        }
+        if(i<8&&(!verb.empty()||order.size()>1))
+            text<<(i?"，":"；排他时间明细：")<<(verb.empty()?"其他工作":verb)
+                <<(name.empty()?"":" ")<<name<<" "<<double(order[i]->second)/1e6<<" ms";
     }
-    if(ordered.size()>8)detail<<"（仅列 CPU 时间最多的 8 项）";
-    if(unnamed)detail<<(ordered.empty()?"":"，")<<"未识别组件 "<<double(unnamed)/1e6<<" ms";
-    if(other)detail<<((unnamed||!ordered.empty())?"，":"")<<"其他构建 "<<double(other)/1e6<<" ms";
-    if(ordered.empty())title=other?"UI组件构建CPU执行":"构建自定义组件（名称未识别）";
-    else title+=(ordered.size()>3||unnamed||other)?" 等组件":" 组件";
-    return {title,detail.str()};
+    if(order.size()>8)text<<"（仅列前 8 项）";
+    std::string title=subject;
+    if(!names.empty()) {
+        const bool component=action=="构建"||action=="复用构建"||action=="更新";
+        const bool more=seen.size()>3||order.size()>seen.size();
+        if(mixed)title=subject+"（"+names+(more?" 等":"")+"）";
+        else if(action=="创建测量任务"||action=="创建布局任务")
+            title="创建 "+names+(more?" 等节点":" 节点")+action.substr(std::string("创建").size());
+        else title=action+" "+names+(more?" 等":" ")+(component?"组件":"节点");
+    } else if(order.size()==1) {
+        const auto& verb=order.front()->first.first;
+        if(verb=="未识别组件")title="构建自定义组件（名称未识别）";
+        else if(verb=="未识别复用组件")title="复用构建组件（名称未识别）";
+        else if(verb=="列表项按需构建"||verb=="列表项测量")title=verb;
+    }
+    return {title+"高负载",text.str()};
 }
 
-std::string oh_function_object_evidence(const ScopeEvidence& evidence,const Value& detail) {
+std::string oh_function_object_evidence(const ScopeEvidence& evidence,const Value& detail,std::string* subject) {
     const auto binding=evidence.oh_objects;
     if(!binding||binding->status!=OhObjectBindings::Status::complete||!binding->matches(evidence)||
             evidence.source_calls.size!=evidence.calls.size/9*2)return {};
@@ -78,6 +129,20 @@ std::string oh_function_object_evidence(const ScopeEvidence& evidence,const Valu
     std::sort(order.begin(),order.end(),[&](std::size_t a,std::size_t b){
         return amounts[a]!=amounts[b]?amounts[a]>amounts[b]:binding->objects[a].source_call<binding->objects[b].source_call;
     });
+    const auto marker=perfsage::hitrace_name(name);
+    if(subject&&(marker=="JSView: ExecuteRerender"||marker=="aboutToAppear")) {
+        std::map<std::string,I> by_name;
+        for(const auto index:order) {
+            if(!amounts[index])break;
+            by_name[binding->objects[index].identity.component]+=amounts[index];
+        }
+        std::vector<std::pair<std::string,I>> ranked(by_name.begin(),by_name.end());
+        std::stable_sort(ranked.begin(),ranked.end(),[](const auto& a,const auto& b){return a.second>b.second;});
+        *subject=marker=="aboutToAppear"?"组件出现回调":"组件重新渲染";
+        *subject+=total<measured?"（部分关联 ":"（关联 ";
+        for(std::size_t i=0;i<ranked.size()&&i<3;++i)*subject+=(i?"、":"")+ranked[i].first;
+        *subject+=ranked.size()>3?" 等）":"）";
+    }
     std::ostringstream out;out.imbue(std::locale::classic());out<<std::fixed<<std::setprecision(3);
     out<<"对象绑定（本窗口观测的函数排他 Running，已绑定 "<<double(total)/1e6<<" ms）：";
     std::size_t shown=0,positive=0;

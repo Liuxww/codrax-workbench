@@ -45,8 +45,8 @@ std::string semantic_function(const std::string& raw) {
     OhObjectIdentity object;
     const auto object_status=decode_oh_object(raw,object);
     if(object_status==OhParseStatus::object) {
-        // Task construction is not proof of measured task execution.
-        if(name.substr(0,10)=="CreateTask")return raw;
+        if(name.substr(0,10)=="CreateTask")return "创建 "+object.component+" 节点"+
+            (object.kind==OhObjectKind::measure?"测量任务":"布局任务");
         const char* action="";
         switch(object.kind) {
             case OhObjectKind::build:return "构建 "+object.component+" 组件";
@@ -96,6 +96,7 @@ std::string semantic_function(const std::string& raw) {
         {"FrameNode::RenderTask","UI组件渲染更新"},
         {"FlushAnimation","UI动画处理"},{"FlushAnimationClosure","动画回调处理"},
         {"FlushTouchEvents","触摸事件处理"},{"FlushMessages","UI事务提交"},
+        {"JSView: ExecuteRerender","组件重新渲染"},{"aboutToAppear","组件出现回调"},
         {"TextLayoutAlgorithm::MeasureContent","文本内容测量"},
         {"ListLayoutAlgorithm::MeasureListItem","列表项测量"},
         {"Builder:BuildLazyItem","列表项按需构建"},
@@ -140,6 +141,8 @@ std::string semantic_function(const std::string& raw) {
 }
 std::string semantic_work(const V& hypothesis) {
     const auto& detail=field(hypothesis,"function_detail");
+    const auto subject=str(detail,"object_work_name");
+    if(!subject.empty())return subject;
     auto name=str(hypothesis,"function");if(name.empty())name=str(detail,"name");
     const auto& originals=rows(field(detail,"raw_function_names"));
     const auto count=int_at(detail,"raw_function_name_count").value_or(I(originals.size()));
@@ -357,10 +360,15 @@ std::string without_title_amounts(const std::string& text) {
 // Final user-facing titles omit numeric data. Raw names, evidence, signatures,
 // counts and durations remain unchanged and available in the details.
 std::string conclusion_display_text(const std::string& raw,const std::string& mechanism) {
-    // BuildItem labels contain the view name only. V3, for example, is part
-    // of the name, not a node ID, call count or measurement.
-    if(raw.rfind("构建 ",0)==0&&(mechanism=="harmony_custom_build"||
-        mechanism=="oh_ui_build_execution"||mechanism=="function_load"))return raw;
+    // Typed ArkUI display labels contain semantic digits, never marker IDs.
+    if(mechanism.rfind("oh_ui_",0)==0||mechanism=="harmony_custom_build")return raw;
+    if(mechanism=="function_load") {
+        if(raw.rfind("构建 ",0)==0||raw.rfind("创建 ",0)==0||
+           raw.rfind("组件重新渲染（",0)==0||raw.rfind("组件出现回调（",0)==0)return raw;
+        for(std::string_view suffix:{"组件状态更新高负载","组件复用构建高负载","组件测量高负载",
+                                     "组件布局高负载","组件渲染更新高负载"})
+            if(raw.size()>=suffix.size()&&raw.compare(raw.size()-suffix.size(),suffix.size(),suffix)==0)return raw;
+    }
     auto text=without_numeric_parameters(cause_identity::function_name(raw));
     text=without_title_amounts(text);
     const auto numeric_punctuation=[](unsigned char c) {
@@ -575,7 +583,7 @@ V signature_at(const V& hypothesis,std::size_t depth) {
 void display_at(V& cause,std::size_t depth) {
     if(depth>8||!object(&cause))return;
     auto title=label_at(cause,depth,true);const auto mechanism=cause_identity::mechanism(cause);
-    if(mechanism=="harmony_dirty_layout")title="脏节点刷新触发长时间布局";
+    if(mechanism=="harmony_dirty_layout")title="脏节点刷新后的布局高负载";
     else if(title=="原因待确认"&&!str(cause,"root_cause").empty())title=str(cause,"root_cause");
     else if(title=="原因待确认"&&(mechanism=="content_submission_observed"||
             str(cause,"source")=="window_observation"||str(cause,"source")=="window_execution")&&

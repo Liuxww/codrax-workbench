@@ -2778,7 +2778,8 @@
       "kind": "cpp",
       "members": [
         "oh_frame_execution_explanations(bounded facts, cancellation): CPU / blocking supplementary roots only",
-        "OhBuildWork (oh_object_evidence): share BuildItem display by GetJSViewName and exclusive Running with harmony_custom_build, keeping each root's measured call set",
+        "OhLoad.add(marker, OhCallWork): aggregate exclusive Running by action and component before limiting displayed markers",
+        "OhLoad.describe(subject): shared UI, RS and public load titles, equivalent time, uncovered time, calls and measured impact",
         "per-call exclusive_frame_work: all observed synchronous children; original floor and constraints",
         "blocking ownership only for existing RS waiting roots; no stage/context partition product",
         "no node visits, queue totals, sender contributions, UiFirst or cross-frame context collection"
@@ -2789,6 +2790,7 @@
       "implementation": "native/oh_trace_semantics.h/.cpp",
       "members": [
         "ScopeEvidence.oh_objects: transient exact-call ownership; never serialized",
+        "oh_function_object_evidence: optional function_detail.object_work_name for bound ExecuteRerender and aboutToAppear, marking partial coverage",
         "source-reviewed BuildItem / BuildRecycle / Update / node measure-layout-render payloads",
         "original source/thread/call/query fragment; nearest valid synchronous owner",
         "shared exclusive numeric pass; no new root, ranking, statistics or Trace query",

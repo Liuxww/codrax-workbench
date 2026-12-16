@@ -16,7 +16,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   }
   function causeTitle(value){
     return String(value??'').replace(/(^|，)([^，]+)高负载/g,(_,separator,raw)=>{
-      if(Array.from(raw).length<=15||/^构建 .* 组件$/u.test(raw))return separator+raw+'高负载';
+      if(Array.from(raw).length<=15||/^(?:(?:构建|复用构建|更新|创建|布局|渲染更新|测量) .*(?:组件|节点|任务)|(?:UI|组件重新渲染|组件出现回调).*（.*）|.+组件(?:状态更新|复用构建|测量|布局|渲染更新))$/u.test(raw))return separator+raw+'高负载';
       // Strip a C++ signature/namespace for display only, never for identity.
       let name=raw;
       if(raw.includes('::'))name=raw.split('(')[0].trim().split('::').pop().trim().split(/\s+/).pop();

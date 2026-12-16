@@ -11046,6 +11046,18 @@ Python 只追加原生文本，不解析身份、重算贡献或改变根因准�
 源码出处，去掉重复通用说明。多调用、截断、缺少身份、不同贡献不合并；两种机制不做
 全局别名。原始首因、统计口径、公开 C ABI 与事实缓存格式不变。
 
+### 2026-12-16 鸿蒙 UI 与 RS 负载根因
+
+鸿蒙及卓易通宿主有对应点位时，UI 与 RS 执行类根因沿用“工作名称高负载”模板。
+详情列出排他 Running、等效大核时间、未折算的缺频点时长、调用次数与影响时长。
+补充根因沿用原始排他 Running 作为实测影响，等效时间仅供对照。普通函数负载保留既有影响计算。
+RS 阻塞等待单列实测等待时长。各项影响不可相加。安卓及卓易通客体不借用宿主点位。
+
+OhLoad 在截断展示标记前按动作和组件汇总调用，标题最多列三个名称，明细最多列八项。
+构建与复用构建、列表项构建与测量、任务创建与执行分别计量。
+ExecuteRerender 与 aboutToAppear 仅由同一窗口已绑定的调用生成可选的
+function_detail.object_work_name。只覆盖部分排他时间时标明部分关联，无绑定时仅显示动作。
+
 ### 2026-12-16 显示 BuildItem 的实际组件
 
 [ArkUI CustomNode::Render](https://github.com/openharmony/arkui_ace_engine/blob/36e564869291f147d2675c1098dae483eca47ba5/frameworks/core/components_ng/pattern/custom/custom_node.cpp#L62-L87)

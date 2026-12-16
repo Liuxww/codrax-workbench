@@ -164,6 +164,14 @@ def _display_hypothesis(finding):
     return hypotheses[0] if hypotheses else {}
 
 
+def function_load_evidence(detail, impact_ns, *, name=None):
+    """Keep the measured impact visible before the optional object breakdown."""
+    text = '%s：%s，调用 %d 次，影响时长 %.2f ms' % (
+        detail.get('name') or name or '线程', function_work_text(detail),
+        detail.get('calls') or 0, impact_ns / 1e6)
+    return text + '；' + detail['object_evidence'] if detail.get('object_evidence') else text
+
+
 def wait_evidence_text(h):
     text=_wait_evidence_text(h)
     if h.get('reason')=='trace_capture_integrity_incomplete':

@@ -696,15 +696,11 @@ def _hypothesis_detail(hypothesis, *, impact_override_ns=None):
                                                      impact_ns/1e6)
     detail=hypothesis.get('function_detail') or {}
     if hypothesis.get('mechanism')=='function_load' and detail:
-        from ..analysis.results import function_work_text
+        from ..analysis.results import function_load_evidence
         amount=detail.get('equivalent_exclusive_running_delta_ns',
                           detail.get('equivalent_exclusive_running_ns',detail.get('exclusive_running_ns')))
-        impact_ms=_number(amount if impact_override_ns is None else impact_override_ns)/1e6
-        text=('%s：%s，调用 %d 次，影响时长 %.2f ms' % (
-            detail.get('name') or hypothesis.get('function') or '线程',
-            function_work_text(detail),
-            int(_number(detail.get('calls'))),impact_ms))
-        return text+'；'+detail['object_evidence'] if detail.get('object_evidence') else text
+        impact_ns=_number(amount if impact_override_ns is None else impact_override_ns)
+        return function_load_evidence(detail, impact_ns, name=hypothesis.get('function'))
     return duration_text_ms(hypothesis.get('reason')) or '证据不足'
 
 

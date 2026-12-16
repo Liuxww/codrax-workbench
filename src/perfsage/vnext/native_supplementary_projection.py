@@ -47,7 +47,7 @@ def append_native_supplementary(existing,finding,*,stage='all'):
     shared conclusion contract, used here only to avoid duplicate display rows.
     """
     from ..analysis.report_kernel import identify_conclusions
-    from ..analysis.results import _hypothesis_title,wait_evidence_text
+    from ..analysis.results import _hypothesis_title,function_load_evidence,wait_evidence_text
     output=list(existing)
     candidates=[row for index,row in enumerate(finding.get('hypotheses') or [])
                 if (index>0 or row.get('supplementary')) and row.get('status')=='supported'
@@ -66,8 +66,11 @@ def append_native_supplementary(existing,finding,*,stage='all'):
         detail=evidence if isinstance(evidence,dict) else {}
         markers=verdict.get('trace_markers') or detail.get('markers') or []
         impact=verdict.get('impact_duration_ns',verdict.get('impact_ns'))
+        measured=isinstance(impact,(int,float)) and not isinstance(impact,bool) and math.isfinite(impact) and impact>=0
         if verdict.get('source')=='codrax_agent':
             text='；'.join(filter(None,[verdict.get('cause')]+list(verdict.get('evidence') or [])))
+        elif work and measured:
+            text=function_load_evidence(verdict['function_detail'],impact,name=verdict.get('function'))
         else:text=wait_evidence_text(verdict) if _hypothesis_title(verdict)!='原因待确认' else ''
         if not text:text=verdict.get('reason') or title
         row=dict(root_cause=title,root_cause_id=mechanism,status='supported',
@@ -79,11 +82,12 @@ def append_native_supplementary(existing,finding,*,stage='all'):
         if work:
             from ..analysis.evidence_dedup import primary_function_evidence
             row.update(primary_function_evidence(finding,verdict))
-        if isinstance(impact,(int,float)) and not isinstance(impact,bool) and math.isfinite(impact) and impact>=0:
+        if measured:
             row['impact_duration_ns']=impact
-            row['evidence']+=('；影响时长 %.2f ms' if verdict.get('source')=='codrax_agent' else
-                '；估算影响 %.2f ms' if mechanism=='cpu_supply' else
-                '；等效贡献 %.2f ms' if work else '；实测贡献 %.2f ms')%(impact/1e6)
+            if verdict.get('source')=='codrax_agent':
+                row['evidence']+='；影响时长 %.2f ms'%(impact/1e6)
+            elif not work:
+                row['evidence']+=('；估算影响 %.2f ms' if mechanism=='cpu_supply' else '；实测贡献 %.2f ms')%(impact/1e6)
         for field in ('signature_key','thread_role','root_cause_scope','function_detail',
                       'io_detail','wait_detail','network_detail','priority_detail','sleep_detail','scheduler_state',
                       'impact_threshold_ns','impact_ratio','impact_admission','supply_output_rule',

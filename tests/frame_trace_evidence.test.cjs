@@ -7,6 +7,11 @@ assert.equal(Array.from(shortCause.split('，')[1].replace('高负载','')).leng
 assert.equal(globalThis.PerfSageFrameTraceEvidence.causeTitle('measure高负载'),'measure高负载');
 const buildTitle='构建 ToolBoxPanelViewV3 组件高负载';
 assert.equal(globalThis.PerfSageFrameTraceEvidence.causeTitle(buildTitle),buildTitle);
+for (const title of ['ToolBoxPanelViewV3组件状态更新高负载','组件出现回调（部分关联 ToolBoxPanelViewV3）高负载',
+  '组件重新渲染（关联 ToolBoxPanelViewV3、MapHomePageView 等）高负载','UI布局任务（Stack、SymbolGlyph 等）高负载',
+  '创建 ToolBoxPanelViewV3 节点测量任务高负载','复用构建 ToolBoxPanelViewV3、SearchBar 组件高负载']) {
+  assert.equal(globalThis.PerfSageFrameTraceEvidence.causeTitle(title),title);
+}
 assert(fullCause.includes('OHOS::MessageParcel')); // source evidence stays intact
 const tracks=['main','worker'].map((name,i)=>({thread_key:String(i),thread_name:name,kind:'state',events:[{name:'S',start_ms:0,end_ms:8,duration_ms:8,depth:0}]}));
 const orderedWakeWindow={duration_ms:12,main_thread_key:'0',thread_order:['0','1','4','3','2'],

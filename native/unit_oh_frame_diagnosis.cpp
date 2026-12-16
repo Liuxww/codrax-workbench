@@ -36,25 +36,25 @@ struct Phase {const char* id;const char* title;const char* symbol;const char* so
 const char* const ui_commit="36e564869291f147d2675c1098dae483eca47ba5";
 const char* const rs_commit="0fa4396a14a9717472a45ca45f184338760f720a";
 constexpr Phase phases[]={
-    {"oh_ui_update_execution","UI状态更新CPU执行","PipelineContext::FlushDirtyNodeUpdate","ui-context"},
-    {"oh_ui_build_execution","UI组件构建CPU执行","CustomNode::Build","ui-node"},
-    {"oh_ui_layout_execution","UI布局任务CPU执行","UITaskScheduler::FlushLayoutTask","ui-scheduler"},
-    {"oh_ui_render_task_execution","UI渲染更新任务CPU执行","UITaskScheduler::FlushRenderTask","ui-scheduler"},
-    {"oh_ui_animation_execution","UI动画CPU执行","PipelineContext::FlushAnimation","ui-context"},
-    {"oh_ui_input_execution","UI输入处理CPU执行","PipelineContext::FlushTouchEvents","ui-context"},
-    {"oh_ui_transaction_execution","UI事务提交CPU执行","PipelineContext::FlushMessages","ui-context"},
-    {"oh_rs_command_execution","RS渲染指令执行","RSMainThread::ProcessCommandForUniRender","rs-main"},
-    {"oh_rs_transaction_handling","RS事务处理CPU执行","RSMainThread::ProcessCommandForUniRender","rs-main"},
-    {"oh_rs_animation_execution","RS动画CPU执行","RSMainThread::Animate","rs-main"},
-    {"oh_rs_occlusion_execution","RS遮挡计算CPU执行","RSMainThread::CalcOcclusion","rs-main"},
-    {"oh_rs_prepare_execution","RS场景准备CPU执行","RSUniRenderVisitor::QuickPrepareSurfaceRenderNode","rs-visitor"},
-    {"oh_rs_sync_execution","RS参数同步CPU执行","RSDrawFrame::Sync","rs-draw"},
-    {"oh_rs_draw_execution","RS绘制调用CPU执行","RSDrawFrame::Render","rs-draw"},
-    {"oh_rs_cache_execution","RS缓存工作CPU执行","RSSurfaceRenderNodeDrawable::OnDraw","rs-surface"},
-    {"oh_rs_handoff_execution","RS线程交接CPU执行","RSDrawFrame::PostAndWait","rs-draw"},
-    {"oh_rs_output_execution","RS输出调用CPU执行","RSDrawFrame::RenderFrame","rs-draw"},
-    {"oh_rs_direct_execution","RS直接合成CPU执行","RSMainThread::DoDirectComposition","rs-main"},
-    {"oh_rs_skip_execution","RS节点跳过检查CPU执行","RSSurfaceRenderNodeDrawable::OnDraw","rs-surface"},
+    {"oh_ui_update_execution","UI状态更新","PipelineContext::FlushDirtyNodeUpdate","ui-context"},
+    {"oh_ui_build_execution","UI组件构建","CustomNode::Render","ui-node"},
+    {"oh_ui_layout_execution","UI布局任务","UITaskScheduler::FlushLayoutTask","ui-scheduler"},
+    {"oh_ui_render_task_execution","UI渲染更新任务","UITaskScheduler::FlushRenderTask","ui-scheduler"},
+    {"oh_ui_animation_execution","UI动画","PipelineContext::FlushAnimation","ui-context"},
+    {"oh_ui_input_execution","UI输入处理","PipelineContext::FlushTouchEvents","ui-context"},
+    {"oh_ui_transaction_execution","UI事务提交","PipelineContext::FlushMessages","ui-context"},
+    {"oh_rs_command_execution","RS渲染指令","RSMainThread::ProcessCommandForUniRender","rs-main"},
+    {"oh_rs_transaction_handling","RS事务处理","RSMainThread::ProcessCommandForUniRender","rs-main"},
+    {"oh_rs_animation_execution","RS动画","RSMainThread::Animate","rs-main"},
+    {"oh_rs_occlusion_execution","RS遮挡计算","RSMainThread::CalcOcclusion","rs-main"},
+    {"oh_rs_prepare_execution","RS场景准备","RSUniRenderVisitor::QuickPrepareSurfaceRenderNode","rs-visitor"},
+    {"oh_rs_sync_execution","RS参数同步","RSDrawFrame::Sync","rs-draw"},
+    {"oh_rs_draw_execution","RS绘制调用","RSDrawFrame::Render","rs-draw"},
+    {"oh_rs_cache_execution","RS缓存工作","RSSurfaceRenderNodeDrawable::OnDraw","rs-surface"},
+    {"oh_rs_handoff_execution","RS线程交接","RSDrawFrame::PostAndWait","rs-draw"},
+    {"oh_rs_output_execution","RS输出调用","RSDrawFrame::RenderFrame","rs-draw"},
+    {"oh_rs_direct_execution","RS直接合成","RSMainThread::DoDirectComposition","rs-main"},
+    {"oh_rs_skip_execution","RS节点跳过检查","RSSurfaceRenderNodeDrawable::OnDraw","rs-surface"},
     {"unclassified","未分类工作","",""}};
 constexpr int unclassified=int(std::size(phases))-1;
 const char* const states[]={"running","runnable","sleep","d","io","unknown"};
@@ -286,15 +286,13 @@ Value oh_frame_execution_explanations(const Value& finding,const ControlView& co
         functions.push_back(*c.row);
         if(c.valid&&!c.barrier&&c.phase!=unclassified)call_phases.emplace(key(*c.row),c.phase);
     }
-    std::array<I,std::size(phases)> self_running{};
-    OhBuildWork builds;
-    const auto loads=exclusive_frame_work(functions,running,control,true);
+    std::array<OhLoad,std::size(phases)> work;
+    auto compute=oh_function_compute(get(get(raw,"resource_context"),"frequency_supply"));
+    const auto loads=exclusive_frame_work(functions,running,control,true,&compute);
     for(const auto& row:rows(loads)) {
         const auto at=call_phases.find(key(row));
         if(at==call_phases.end())continue;
-        const I amount=get(row,"running_ns").integer();
-        self_running[std::size_t(at->second)]+=amount;
-        if(at->second==1)builds.add(get(row,"name").text(),amount);
+        work[std::size_t(at->second)].add(get(row,"name").text(),OhCallWork(row));
     }
     const I minimum=scoped_impact_threshold(finding);
     const bool identity_ok=get(get(finding,"thread_identity"),"status").text()!="multiple_incarnations";
@@ -308,21 +306,19 @@ Value oh_frame_execution_explanations(const Value& finding,const ControlView& co
     for(std::size_t i=0;i<std::size(phases);++i) {
         const auto& total=measured[i];
         if(int(i)==unclassified||!complete)continue;
-        auto source=provenance(int(i));
+        const auto source=provenance(int(i));
         const auto emit=[&](const std::string& id,std::string title,I amount,const char* axis) {
             if(amount<minimum||!thread_allowed)return;
             for(const auto& excluded:rows(get(constraints,"exclude_mechanisms")))if(excluded.text()==id)return;
-            std::string evidence=title+(std::string_view(axis)=="running"
-                ?"；按已观测函数排他 Running 计量。"
-                :"；按已观测阻塞区间并集计量。");
-            if(id=="oh_ui_build_execution") {
-                auto [label,detail]=builds.describe();
-                title=label+(builds.components.empty()?"":"（CPU 执行）");
-                if(!builds.other)source["symbol"]="CustomNode::Render";
-                std::ostringstream text;
-                text.imbue(std::locale::classic());
-                text<<"影响时长 "<<std::fixed<<std::setprecision(2)<<double(amount)/1e6<<" ms；"<<detail;
-                evidence=text.str();
+            std::string evidence;
+            if(std::string_view(axis)=="running") {
+                std::tie(title,evidence)=work[i].describe(title);
+            } else {
+                std::ostringstream note;
+                note.imbue(std::locale::classic());
+                note<<"影响时长 "<<std::fixed<<std::setprecision(2)<<double(amount)/1e6
+                    <<" ms；按已观测阻塞区间并集计量。";
+                evidence=note.str();
             }
             result.push(Object{{"root_cause_id",id},{"root_cause",title},{"source","deterministic_oh_frame_stage"},
                 {"supplementary",true},{"status","supported"},{"evidence_kind",std::string_view(axis)=="running"?"function_execution":"stage_wait_measurement"},
@@ -336,8 +332,8 @@ Value oh_frame_execution_explanations(const Value& finding,const ControlView& co
                     ?"function_exclusive_running":"innermost_observed_stage_partition"},
                     {"references",total.refs},{"state",axis},{"delay_owner_claim",false},{"presentation_claim",false}}}});
         };
-        emit(phases[i].id,phases[i].title,self_running[i],"running");
-        if(i==12||i==14||i==15||i==16)emit(std::string(phases[i].id)+"_wait",std::string(phases[i].title).substr(0,std::string(phases[i].title).find("CPU"))+"阻塞等待",
+        emit(phases[i].id,phases[i].title,work[i].running,"running");
+        if(i==12||i==14||i==15||i==16)emit(std::string(phases[i].id)+"_wait",std::string(phases[i].title)+"阻塞等待",
             total.blocked,"blocked");
     }
     return result;

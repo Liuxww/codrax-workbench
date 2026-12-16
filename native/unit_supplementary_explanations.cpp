@@ -187,12 +187,13 @@ struct Slice {
   std::vector<Span> waiting{};
   std::string source_id{},original_name{};
   V function_ref{};
-  I exclusive_running = 0;
+  OhCallWork work{};
 };
 std::string measurement_key(const V& row) {
   return V(A{f(row,"thread_id"),f(row,"id"),f(row,"name"),f(row,"start_ns"),f(row,"end_ns")}).json();
 }
-std::map<std::string,I> exclusive_calls(const V& functions,const ControlView& control={}) {
+std::map<std::string,OhCallWork> exclusive_calls(const V& functions,const ControlView& control={},
+                                                FunctionCompute* compute=nullptr) {
   A runs,unique;std::set<std::string> seen;std::map<I,std::vector<Span>> by_thread;
   // This adapter requests one measurement per physical call. Repeated fact
   // rows must not be summed by the shared aggregate projection before the
@@ -205,14 +206,16 @@ std::map<std::string,I> exclusive_calls(const V& functions,const ControlView& co
   }
   for(auto& thread:by_thread)for(const auto& span:unite(std::move(thread.second)))
     runs.emplace_back(O{{"thread_id",thread.first},{"start_ns",span.first},{"end_ns",span.second}});
-  std::map<std::string,I> measured;
-  const auto calls=exclusive_frame_work(unique,runs,control,true);
-  for(const auto& row:rows(calls))measured[measurement_key(row)]=integer(row,"running_ns");
+  std::map<std::string,OhCallWork> measured;
+  const auto calls=exclusive_frame_work(unique,runs,control,true,compute);
+  for(const auto& row:rows(calls))measured.emplace(measurement_key(row),OhCallWork(row));
   return measured;
 }
-I exclusive_marker_running(const V& finding,const A& markers,const ControlView& control={}) {
+I exclusive_marker_running(const V& finding,const A& markers,const ControlView& control={},OhLoad* load=nullptr) {
   const auto& functions=f(facts(finding),"functions");
-  const auto measured=exclusive_calls(functions,control);I impact=0;std::set<std::string> counted;
+  auto compute=load?oh_function_compute(f(f(facts(finding),"resource_context"),"frequency_supply")):FunctionCompute(0);
+  const auto measured=exclusive_calls(functions,control,load?&compute:nullptr);
+  I impact=0;std::set<std::string> counted;
   for(const auto& function:rows(functions)) {
     const auto key=measurement_key(function);const auto amount=measured.find(key);
     if(amount==measured.end()||!counted.insert(key).second)continue;
@@ -221,7 +224,10 @@ I exclusive_marker_running(const V& finding,const A& markers,const ControlView& 
           integer(marker,"thread_id")==integer(function,"thread_id")&&
           integer(marker,"start_ns")<=integer(function,"start_ns")&&
           integer(marker,"end_ns")>=integer(function,"end_ns");
-      }))impact+=amount->second;
+      })) {
+        impact+=amount->second.running;
+        if(load)load->add(text(function,"name"),amount->second);
+      }
   }
   return impact;
 }
@@ -336,7 +342,9 @@ std::vector<Slice> slices(const V &finding, bool render = false) {
              start = integer(finding, "start_ns"),
              end = integer(finding, "end_ns");
   const auto append_rows=[&](const A& selected_rows) {
-  const auto measured=exclusive_calls(selected_rows);
+  const bool own_oh=!render&&platform(finding)=="openharmony";
+  auto compute=own_oh?oh_function_compute(f(f(facts(finding),"resource_context"),"frequency_supply")):FunctionCompute(0);
+  const auto measured=exclusive_calls(selected_rows,{},own_oh?&compute:nullptr);
   for (const auto &row : selected_rows) {
     if (!flag(f(row, "marker_complete"), true) ||
         perfsage::non_stack_marker(text(row, "name"),
@@ -363,7 +371,7 @@ std::vector<Slice> slices(const V &finding, bool render = false) {
                        integer(states, "d"),{}});
     auto& saved=out.back();saved.source_id=text(finding,"source_id");
     const auto amount=measured.find(measurement_key(row));
-    if(amount!=measured.end())saved.exclusive_running=amount->second;
+    if(amount!=measured.end())saved.work=amount->second;
     if(saved.source_id.empty())saved.source_id=text(f(f(finding,"scope_identity"),"observation"),"source_id");
     saved.original_name=text(row,"name");
     saved.function_ref=work_function_reference(finding,row,saved.tid);
@@ -480,30 +488,34 @@ void candidate(std::vector<Candidate> &output, const std::string &id,
   const auto& selected=value;
   if(selected.empty())return;
   I impact=0;std::set<std::tuple<I,I,I,std::string>> counted;
-  OhBuildWork builds;
-  const bool custom_build=id=="harmony_custom_build";
+  OhLoad load;
+  const bool oh_load=!wait&&id.rfind("harmony_",0)==0;
   std::vector<Span> observed;
   for(const auto& row:selected) {
     if(counted.emplace(row.tid,row.start,row.end,row.original_name).second) {
-      impact+=row.exclusive_running;
-      if(custom_build)builds.add(row.original_name,row.exclusive_running);
+      impact+=row.work.running;
+      if(oh_load)load.add(row.original_name,row.work);
     }
     const auto& spans=wait?row.waiting:row.running;
     observed.insert(observed.end(),spans.begin(),spans.end());
   }
   if(wait)impact=duration(observed);
   if(!detail.empty())detail+="；";
-  detail+=wait?"实测阻塞等待并集":"独占 Running；含子调用 Running 并集 "+fixed(double(duration(observed))/1e6)+" ms（上下文，不叠加）";
+  if(wait)detail+="实测阻塞等待并集";
+  else {
+    if(!oh_load)detail+="独占 Running；";
+    detail+="含子调用 Running 并集 "+fixed(double(duration(observed))/1e6)+" ms（上下文，不叠加）";
+  }
   output.push_back({id, title, family, source, detail, impact,
                     impact, I(counted.size()),
                     selected.front().name, markers(mark ? *mark : selected), {}});
   output.back().measurement=wait?"blocking_wait":"running";
-  if(custom_build) {
+  if(oh_load) {
     auto& result=output.back();
-    auto [label,breakdown]=builds.describe();
+    auto [label,measurement]=load.describe(title);
     result.title=std::move(label);
-    result.marker="BuildItem 影响时长";
-    result.detail=breakdown+"；"+result.detail;
+    result.detail=measurement+"；"+result.detail;
+    result.marker.clear();
   }
   if(wait)output.back().contribution_intervals=span_rows(unite(observed));
 }
@@ -567,11 +579,11 @@ const Rule rules[] = {
      "list_creation", 1, false, false},
     {"bufferqueue_wait", "BufferQueue 等待阻塞提交",
      "^(?:dequeueBuffer|queueBuffer|eglSwapBuffers)(?:\\b|[ (])", "buffer_wait", 1, true, true},
-    {"harmony_page_load", "页面路由/代码加载占用关键帧",
+    {"harmony_page_load", "页面路由与代码加载",
      "^(?:PageRouterManager::LoadPage|JsiDeclarativeEngine::LoadPageSource)(?:"
      "\\b|[ (])",
      "page_loading", 2, false, false},
-    {"harmony_rs_marshal", "渲染指令打包/发送拖长绘帧",
+    {"harmony_rs_marshal", "渲染指令打包与发送",
      "^(?:MarshRSTransferData|SendCommands)(?:\\b|[ (])", "rs_marshal",
      2, false, false},
     {"harmony_ffrt_wait", "FFRT 任务等待阻塞关键帧",
@@ -895,7 +907,7 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
                 nodes.end())
           nodes.push_back(match[1].str());
       }
-      const std::string title="脏节点刷新触发长时间布局";
+      const std::string title="脏节点刷新后的布局";
       std::string detail =
           std::to_string(dirty.size()) + " 次实际组件更新/标脏；布局实际Running " +
           fixed(double(layout_work) / 1e6) + " ms（排除等待）";
@@ -928,9 +940,9 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
     }
     for (const auto &definition :
          std::vector<std::tuple<std::string, std::string, std::string>>{
-             {"harmony_text_measure", "文本测量占用布局", OH_TEXT},
-             {"harmony_lazy_build", "列表项构建/测量占用绘帧", OH_LAZY},
-             {"harmony_custom_build", "自定义组件构建占用关键帧",
+             {"harmony_text_measure", "文本内容测量", OH_TEXT},
+             {"harmony_lazy_build", "列表项构建与测量", OH_LAZY},
+             {"harmony_custom_build", "自定义组件构建",
               OH_CUSTOM_BUILD}}) {
       auto selected = matching(own, std::get<2>(definition));
       if (!selected.empty())
@@ -938,7 +950,7 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
                   selected, harmony, "ui_layout");
     }
     if (!matching(own, OH_RUNNING_ANIMATION).empty())
-      candidate(out, "harmony_animation", "动画计算占用关键帧",
+      candidate(out, "harmony_animation", "UI动画计算",
                 matching(own, OH_ANIMATE), harmony, "animation");
     if (std::any_of(own.begin(), own.end(), [](const Slice &row) {
           return row.name.find("RSMainThread::") != std::string::npos;
@@ -3017,10 +3029,10 @@ A mechanism_causes(const V &finding, const V *baseline,
     const I tid=row.marks.empty()?integer(finding,"thread_id"):integer(row.marks.front(),"thread_id");
     if (row.impact < threshold(finding, policy) || !emitted.emplace(row.id,tid).second)
       continue;
-    std::string evidence = row.marker + " " +
+    std::string evidence = row.marker.empty() ? row.detail : row.marker + " " +
                            fixed(double(row.measured) / 1e6) + " ms，" +
                            std::to_string(row.calls) + " 次";
-    if (!row.detail.empty())
+    if (!row.marker.empty() && !row.detail.empty())
       evidence += "；" + row.detail;
     const auto base = references.find(row.id);
     if (base != references.end())
@@ -3063,6 +3075,37 @@ const V &public_registry() {
 extern "C" int perfsage_transaction_identities(const char *const *, std::size_t,
                                                std::uint64_t *, std::size_t,
                                                std::size_t *);
+const std::map<std::string, std::string> work_titles = {
+    {"network_dns", "DNS解析耗时"},
+    {"network_connect", "网络连接建立耗时"},
+    {"network_tls", "TLS握手耗时"},
+    {"network_response_wait", "网络响应等待"},
+    {"network_transfer", "网络响应接收耗时"},
+    {"network_processing", "网络响应处理耗时"},
+    {"network_wait", "网络等待阻塞关键路径"},
+    {"database_query", "数据库执行耗时"},
+    {"database_lock", "数据库连接或锁等待"},
+    {"storage_sync", "文件持久化等待"},
+    {"database_commit", "数据库事务提交耗时"},
+    {"json_parse", "JSON解析耗时"},
+    {"data_serialize", "数据序列化耗时"},
+    {"compression", "数据压缩或解压耗时"},
+    {"crypto", "加解密计算耗时"},
+    {"data_sort", "数据排序耗时"},
+    {"object_allocation", "对象分配耗时"},
+    {"runtime_pause", "运行时暂停等待"},
+    {"memory_page_fault", "缺页处理耗时"},
+    {"memory_direct_reclaim", "直接内存回收耗时"},
+    {"aosp_render_sync_wait", "UI与渲染线程同步等待"},
+    {"aosp_render_state_sync", "UI与渲染线程状态同步执行"},
+    {"oh_ui_layout_execution", "UI布局任务"},
+    {"oh_ui_render_task_execution", "UI渲染更新任务"},
+    {"oh_rs_command_execution", "RS渲染指令"},
+    {"oh_hardware_commit_execution", "硬件层提交"},
+    {"oh_ffrt_executor_cpu", "FFRT任务"},
+    {"jit_compile", "JIT编译CPU执行"},
+    {"art_app_image_update_cpu", "应用镜像更新CPU执行"}};
+
 V public_cause(const V &witness, const V &finding) {
   const auto &spec = public_registry();
   const auto id = text(witness, "mechanism");
@@ -3098,7 +3141,9 @@ V public_cause(const V &witness, const V &finding) {
                            {"end_ns", f(row, "end_ns")}});
   // Public recognizers own semantic identity; execution uses the same
   // per-call exclusive projection as ordinary function causes.
-  const I impact=exclusive_marker_running(finding,markers);
+  const bool oh=id.rfind("oh_",0)==0;
+  OhLoad load;
+  const I impact=exclusive_marker_running(finding,markers,{},oh?&load:nullptr);
   V cause =
       O{{"root_cause", f(*rule, "title")},
         {"root_cause_id", id},
@@ -3128,6 +3173,11 @@ V public_cause(const V &witness, const V &finding) {
                             {"verification", f(guide, "verification")},
                             {"code_change_approved", false},
                             {"device_source_location_verified", false}}}};
+  if(oh) {
+    auto [title,measurement]=load.describe(work_titles.at(id));
+    cause["root_cause"]=std::move(title);
+    cause["evidence"]=measurement+"；"+text(*rule,"boundary");
+  }
   if(id=="jit_compile")runtime_contributors(cause,finding,id);
   if (id == "oh_rs_command_execution") {
     A batches;
@@ -3171,37 +3221,6 @@ V public_cause(const V &witness, const V &finding) {
   }
   return cause;
 }
-const std::map<std::string, std::string> work_titles = {
-    {"network_dns", "DNS解析耗时"},
-    {"network_connect", "网络连接建立耗时"},
-    {"network_tls", "TLS握手耗时"},
-    {"network_response_wait", "网络响应等待"},
-    {"network_transfer", "网络响应接收耗时"},
-    {"network_processing", "网络响应处理耗时"},
-    {"network_wait", "网络等待阻塞关键路径"},
-    {"database_query", "数据库执行耗时"},
-    {"database_lock", "数据库连接或锁等待"},
-    {"storage_sync", "文件持久化等待"},
-    {"database_commit", "数据库事务提交耗时"},
-    {"json_parse", "JSON解析耗时"},
-    {"data_serialize", "数据序列化耗时"},
-    {"compression", "数据压缩或解压耗时"},
-    {"crypto", "加解密计算耗时"},
-    {"data_sort", "数据排序耗时"},
-    {"object_allocation", "对象分配耗时"},
-    {"runtime_pause", "运行时暂停等待"},
-    {"memory_page_fault", "缺页处理耗时"},
-    {"memory_direct_reclaim", "直接内存回收耗时"},
-    {"aosp_render_sync_wait", "UI与渲染线程同步等待"},
-    {"aosp_render_state_sync", "UI与渲染线程状态同步执行"},
-    {"oh_ui_layout_execution", "UI布局任务CPU执行"},
-    {"oh_ui_render_task_execution", "UI渲染更新任务CPU执行"},
-    {"oh_rs_command_execution", "RS渲染指令执行"},
-    {"oh_hardware_commit_execution", "Hardware提交CPU执行"},
-    {"oh_ffrt_executor_cpu", "FFRT任务CPU执行"},
-    {"jit_compile", "JIT编译CPU执行"},
-    {"art_app_image_update_cpu", "应用镜像更新CPU执行"}};
-
 A linked_stage_causes(const V &finding, const V &policy) {
   A out;
   const auto &evidence = f(facts(finding), "scenario_evidence");
@@ -3640,7 +3659,7 @@ A function_work_causes(const V &finding, const V &policy,
         const auto key=measurement_key(function),name=std::string(perfsage::hitrace_name(text(function,"name")));
         const auto amount=measured.find(key);
         if(integer(function,"thread_id",tid)==tid&&amount!=measured.end()&&
-            std::regex_search(name,patterns.at(std::size_t(code)))&&seen.insert(key).second)impact+=amount->second;
+            std::regex_search(name,patterns.at(std::size_t(code)))&&seen.insert(key).second)impact+=amount->second.running;
       }
     }
     if(impact<threshold(finding,policy))continue;
@@ -4203,7 +4222,7 @@ A investigated_causes(const V &finding, const V &policy,
             {"source", "trace_mechanism"},
             {"supplementary", true},
             {"source_url", row.source},
-            {"evidence", row.marker + "：" + fixed(double(row.impact) / 1e6) +
+            {"evidence", row.marker.empty() ? row.detail : row.marker + "：" + fixed(double(row.impact) / 1e6) +
                              " ms，" + std::to_string(row.calls) + " 次；" +
                              row.detail},
             {"impact_duration_ms", double(row.impact) / 1e6},

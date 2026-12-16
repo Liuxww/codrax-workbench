@@ -47,7 +47,19 @@ int main() {
     assert(f.json()==before&&roots.items().size()==1);
     const auto& root=roots.items()[0];assert(root.at("impact_duration_ns").integer()==10);
     assert(root.at("measurement_basis").text()=="exclusive_running");
+    assert(root.at("root_cause").text()=="UI状态更新高负载");
     assert(root.at("measurement_context").null());
+    auto scaled=finding(false,Array{call(0,-1,"H:FlushAnimation",0,10000000)});
+    scaled["end_ns"]=I(10000000);
+    auto& facts=scaled["native_frame_work_facts"];
+    facts["target_state_intervals_ns"]=Array{0,10000000,0};
+    facts["resource_context"]=Object{{"frequency_supply",Object{{"intervals",Array{
+        Object{{"start_ns",0},{"end_ns",10000000},{"cpu",0},{"compute_ratio",0.5}}}}}}};
+    auto scaled_roots=oh_frame_execution_explanations(scaled,{});
+    assert(scaled_roots.items().size()==1);
+    const auto& animation=scaled_roots.items()[0];
+    assert(animation.at("impact_duration_ns").integer()==10000000);
+    assert(animation.at("evidence").text()=="排他 Running 10.00 ms，等效大核 5.00 ms，调用 1 次，影响时长 10.00 ms");
     f["native_frame_work_facts"]["functions"].items()[1]["start_ns"]=I(12);
     f["native_frame_work_facts"]["functions"].items()[1]["end_ns"]=I(88);sync_states(f);
     assert(oh_frame_execution_explanations(f,{}).items().empty());
@@ -55,8 +67,14 @@ int main() {
         call(2,0,"Render vsyncId: 7",60,100)});
     f["native_frame_work_facts"]["target_state_intervals_ns"]=Array{0,20,0,20,50,2,50,100,0};sync_states(f);
     roots=oh_frame_execution_explanations(f,{});bool wait=false;
+    for(const auto& cause:roots.items())if(cause.at("scheduler_state").text()=="running") {
+        assert(cause.at("root_cause").text().find("高负载")!=std::string::npos);
+        assert(cause.at("evidence").text().find("影响时长")!=std::string::npos);
+    }
     for(const auto& cause:roots.items())if(cause.at("root_cause_id").text()=="oh_rs_sync_execution_wait") {
         wait=true;assert(cause.at("impact_duration_ns").integer()==30);
+        assert(cause.at("root_cause").text()=="RS参数同步阻塞等待");
+        assert(cause.at("evidence").text().find("影响时长")!=std::string::npos);
     }
     assert(wait);
     f["constraints"]=Object{{"allowed_thread_ids",Array{I(999)}}};

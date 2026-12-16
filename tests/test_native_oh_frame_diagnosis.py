@@ -2,6 +2,8 @@
 import hashlib
 from contextlib import nullcontext
 
+import pytest
+
 from perfsage import native_unit
 from perfsage.vnext.native_execution import _request
 from test_native_parallel_1_sources_scopes import _config, _source
@@ -129,12 +131,71 @@ def test_build_item_keeps_unrelated_build_work_separate(tmp_path):
         (1.003, 1.014, 'CustomNode:BuildItem [Card][self:1][parent:0]'),
         (1.015, 1.022, 'Build')])
     specific = roots['harmony_custom_build']
-    assert specific['root_cause'] == '构建 Card 组件'
+    assert specific['root_cause'] == '构建 Card 组件高负载'
     assert specific['impact_duration_ns'] == 11_000_000
     generic = roots['oh_ui_build_execution']
     assert generic['impact_duration_ns'] == 18_000_000
     assert 'Card 11.00 ms' in generic['evidence']
     assert '其他构建 7.00 ms' in generic['evidence']
+
+
+def test_oh_load_nested_work_and_overhead(tmp_path):
+    roots = build_card_roots(tmp_path, [
+        (1.003, 1.013, 'CustomNodeUpdate name:ProductCardV3,id:42'),
+        (1.014, 1.022, 'CustomNodeUpdate name:CartItem,id:44')])
+    update = roots['oh_ui_update_execution']
+    assert update['root_cause'] == '更新 ProductCardV3、CartItem 等组件高负载'
+    assert '更新 ProductCardV3 10.00 ms，更新 CartItem 8.00 ms，状态刷新 4.00 ms' in update['evidence']
+    layout = roots['oh_ui_layout_execution']
+    assert '测量 Text 16.00 ms，布局 Text 15.00 ms，布局调度 8.00 ms' in layout['evidence']
+    assert '渲染更新 Text 14.00 ms，渲染更新调度 3.00 ms' in roots['oh_ui_render_task_execution']['evidence']
+    for key, ms in [('oh_ui_update_execution', 22), ('oh_ui_layout_execution', 39),
+                    ('oh_ui_render_task_execution', 17), ('harmony_dirty_layout', 8)]:
+        row = roots[key]
+        assert row['root_cause'].endswith('高负载')
+        assert row['impact_duration_ns'] == ms * 1_000_000
+        assert f'排他 Running {ms:.2f} ms，等效大核 {ms:.2f} ms' in row['evidence']
+        assert '缺频点未折算）' in row['evidence']
+        assert f'影响时长 {ms:.2f} ms' in row['evidence']
+
+
+@pytest.mark.parametrize('first,second,key,title', [
+    ('FlushAnimation', 'FlushAnimationClosure', 'oh_ui_animation_execution', 'UI动画'),
+    ('FlushTouchEvents [A]', 'FlushTouchEvents [B]', 'oh_ui_input_execution', 'UI输入处理'),
+    ('FlushMessages [A]', 'FlushMessages [B]', 'oh_ui_transaction_execution', 'UI事务提交'),
+    ('Builder:BuildLazyItem', 'ListLayoutAlgorithm::MeasureListItem', 'harmony_lazy_build', '列表项构建与测量'),
+    ('CustomNode:BuildRecycle [Card][self:1][parent:7][reuseId:pool]',
+     'CustomNode:BuildItem [Tile][self:2][parent:7]', 'oh_ui_build_execution', 'UI组件构建（Card、Tile）'),
+])
+def test_oh_load_combined_calls(tmp_path, first, second, key, title):
+    roots = build_card_roots(tmp_path, [(1.003, 1.013, first), (1.014, 1.022, second)])
+    assert roots[key]['root_cause'] == title + '高负载'
+    assert '调用 2 次，影响时长 18.00 ms' in roots[key]['evidence']
+    if key == 'harmony_lazy_build':
+        assert '列表项按需构建 10.00 ms，列表项测量 8.00 ms' in roots[key]['evidence']
+    if key == 'oh_ui_build_execution':
+        assert '复用构建 Card 10.00 ms，构建 Tile 8.00 ms' in roots[key]['evidence']
+
+
+@pytest.mark.parametrize('marker,action', [('JSView: ExecuteRerender', '组件重新渲染'), ('aboutToAppear', '组件出现回调')])
+def test_oh_load_bound_callback(tmp_path, marker, action):
+    roots = build_card_roots(tmp_path, [
+        (1.003, 1.022, 'CustomNodeUpdate name:ProductCardV3,id:42'),
+        (1.004, 1.021, marker)])
+    row = roots['function_load']
+    assert row['root_cause'] == action + '（关联 ProductCardV3）高负载'
+    assert '已绑定 17.000 ms' in row['evidence']
+
+
+def test_oh_load_partial_binding_keeps_total_separate(tmp_path):
+    roots = build_card_roots(tmp_path, [
+        (1.003, 1.014, 'CustomNodeUpdate name:ProductCardV3,id:42'),
+        (1.004, 1.013, 'aboutToAppear'),
+        (1.015, 1.023, 'aboutToAppear')])
+    row = roots['function_load']
+    assert row['root_cause'] == '组件出现回调（部分关联 ProductCardV3）高负载'
+    assert '影响时长 17.00 ms' in row['evidence']
+    assert '已绑定 9.000 ms' in row['evidence']
 
 
 def test_build_item_without_name_does_not_use_metadata(tmp_path):
