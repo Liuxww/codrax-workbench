@@ -263,8 +263,10 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   assert.equal(traceView.innerHTML,'');
   assert.match(nodes.get('frameList').innerHTML,/BASELINE_SAVED/);
   side.value='target';side.listeners.change();
-  assert.equal(mechanism.value,'');
+  assert.equal(mechanism.value,'shader_compile');
   assert.equal(nodes.get('frSearch').value,'');
+  assert.equal(nodes.get('frameResultCount').textContent,0,'keep a filter even when the other side has no match');
+  mechanism.value='';mechanism.listeners.change();
   assert.equal(nodes.get('frameResultCount').textContent,1);
   // Missing historical inventory is distinguishable from an empty baseline.
   context.REPORT_DATA.frame.baseline_items_available=false;

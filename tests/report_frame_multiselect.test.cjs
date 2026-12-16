@@ -126,19 +126,44 @@ async function main(){
     await roots.getByRole('searchbox').fill('missed deadline CPU');
     await check(roots,longRoot);
     assert.equal(await selection('frFilterRootCause'),longRoot);
+    const side=page.locator('#frViewSide');
+    await side.selectOption('baseline');
+    assert.equal(await selection('frFilterRootCause'),longRoot);
+    await count(0);
+    await side.selectOption('target');
+    await count(1);
+    await open('frFilterRootCause');
+    assert(await roots.getByRole('checkbox',{name:longRoot,exact:true}).isChecked());
     await roots.getByRole('button',{name:'清空根因筛选'}).click();
     assert.equal(await selection('frFilterRootCause'),'全部');
     await count(1);
 
-    await page.locator('#frViewSide').selectOption('baseline');
+    await check(await open('frFilterMatchStatus'),'已匹配');
+    await check(await open('frFilterBaselineStatus'),'基线未丢帧');
+    await page.locator('#frSearch').fill('启动');
+    await page.locator('#frameSort').selectOption('match_score_desc');
     await count(1);
-    assert.equal(await selection('frFilterApplication'),'全部');
+    await side.selectOption('baseline');
+    await count(0);
+    assert.equal(await selection('frFilterApplication'),'已选 2 项');
+    assert.equal(await selection('frFilterTestCase'),'首页');
+    assert.equal(await selection('frFilterAtomicOperation'),'启动');
+    assert.equal(await page.locator('#frSearch').inputValue(),'启动');
     assert.equal(await apps.locator('input[type=search]').inputValue(),'');
     assert.equal(await picker('frFilterMatchStatus').isVisible(),false);
-    await check(await open('frFilterApplication'),'Baseline 客户端');
-    await page.locator('#frViewSide').selectOption('target');
-    await count(4);
+    await open('frFilterApplication');
+    for(const name of ['Alpha 客户端','Beta 客户端'])assert(await apps.getByRole('checkbox',{name}).isChecked());
+    await apps.getByRole('button',{name:'清空应用筛选'}).click();
+    await (await open('frFilterTestCase')).getByRole('button',{name:'清空测试用例筛选'}).click();
+    await count(1);
+    await side.selectOption('target');
+    assert.equal(await selection('frFilterApplication'),'全部');
+    assert.equal(await selection('frFilterMatchStatus'),'已匹配');
+    assert.equal(await selection('frFilterBaselineStatus'),'基线未丢帧');
+    assert.equal(await page.locator('#frameSort').inputValue(),'match_score_desc');
+    await count(1);
 
+    await load(true);
     const matching=await open('frFilterMatchStatus');
     await check(matching,'已匹配');
     await count(3);
@@ -157,6 +182,12 @@ async function main(){
     await min.fill('30.3');
     await count(2);
     await max.fill('30.3');
+    await count(1);
+    await side.selectOption('baseline');
+    assert.equal(await min.inputValue(),'30.3');
+    assert.equal(await max.inputValue(),'30.3');
+    await count(0);
+    await side.selectOption('target');
     await count(1);
     const durationApps=await open('frFilterApplication');
     await check(durationApps,'Beta 客户端');
@@ -188,6 +219,14 @@ async function main(){
     await count(0);
     await max.fill('40');
     await count(1);
+    await side.selectOption('target');
+    assert.equal(await metric.inputValue(),'difference');
+    assert.equal(await min.inputValue(),'-10.1');
+    assert.equal(await max.inputValue(),'-10.1');
+    await count(1);
+    await side.selectOption('baseline');
+    assert.equal(await max.inputValue(),'40');
+    await count(1);
 
     await page.setViewportSize({width:390,height:844});
     await load(false);
@@ -206,7 +245,7 @@ async function main(){
     await count(0);
     await max.fill('30.3');
     await count(1);
-    console.log('Frame filters passed in Chromium: multi-select, search, duration ranges, reset and narrow viewport');
+    console.log('Frame filters passed in Chromium: multi-select, search, duration ranges, version switching and narrow viewport');
   }finally{
     await browser.close();
   }

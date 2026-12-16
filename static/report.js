@@ -1364,7 +1364,12 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   const evidenceCount=document.getElementById('frTraceEvidenceCount');
   if(evidenceCount)evidenceCount.textContent=items.filter(i=>i.trace_evidence).length;
 
-  function switchFrameSide(side){
+  const defaultTargetSort=frame.overview?.comparison_enabled?'duration_diff_desc':'target_duration_desc';
+  let targetSort=defaultTargetSort;
+  let pairedDuration=null;
+  let baselineBounds=['',''];
+
+  function switchFrameSide(side,{keepFilters=false}={}){
     focusedReportFrame=null;
     const frameSide=side==='baseline'?'baseline':'target';
     const baseline=frameSide==='baseline';
@@ -1376,15 +1381,32 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         picker.open=false;
         picker.querySelector('input[type="search"]').value='';
       }
-      setFrameSelection(select,[]);
+      if(!keepFilters)setFrameSelection(select,[]);
     }
-    if(frs)frs.value='';
-    if(frDurationMetric){
-      frDurationMetric.value='current';
-      frDurationMin.value=frDurationMax.value='';
+    if(!keepFilters){
+      if(frs)frs.value='';
+      if(frr)delete frr.overviewFirstConclusionRoot;
+      targetSort=defaultTargetSort;
+      pairedDuration=null;
+      baselineBounds=['',''];
+      if(frDurationMetric){
+        frDurationMetric.value='current';
+        frDurationMin.value=frDurationMax.value='';
+      }
+    }else if(baseline){
+      targetSort=frsort.value;
+      // Share current-frame bounds, but keep paired measurements separate.
+      if(frDurationMetric&&frDurationMetric.value!=='current'){
+        pairedDuration=[frDurationMetric.value,frDurationMin.value,frDurationMax.value];
+        frDurationMetric.value='current';
+        [frDurationMin.value,frDurationMax.value]=baselineBounds;
+      }
+    }else if(pairedDuration){
+      baselineBounds=[frDurationMin.value,frDurationMax.value];
+      [frDurationMetric.value,frDurationMin.value,frDurationMax.value]=pairedDuration;
+      pairedDuration=null;
     }
-    if(frr)delete frr.overviewFirstConclusionRoot;
-    if(frsort)frsort.value=baseline?'target_duration_desc':(frame.overview?.comparison_enabled?'duration_diff_desc':'target_duration_desc');
+    if(frsort)frsort.value=baseline?'target_duration_desc':targetSort;
     document.querySelectorAll('[data-target-frame-only]').forEach(el=>{el.hidden=baseline;el.disabled=baseline;});
     const durationOption=frsort?.querySelector('[value="target_duration_desc"]');
     if(durationOption)durationOption.textContent=baseline?'基线帧时长 ↓':'目标帧时长 ↓';
@@ -2373,7 +2395,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     if(reset!==false){
       framePage=1;
       const q=(frs.value||"").trim().toLowerCase();
-      const [apps,cases,operations,mechanisms,matchStates,baselineStates]=[fra,frc,fro,frMechanism,frm,frb]
+      const [apps,cases,operations,mechanisms,matchStates,baselineStates]=[
+        fra,frc,fro,frMechanism,viewSide==='target'?frm:null,viewSide==='target'?frb:null]
         .map(select=>new Set(selectedFrameValues(select)));
       const roots=new Set(selectedFrameValues(frr).map(causeClusterKey));
       const firstCauseOnly=document.getElementById('frFirstCauseOnly')?.checked;
@@ -2438,7 +2461,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   if(frsort)frsort.addEventListener("change",renderFrames);
   if(frEvidence)frEvidence.addEventListener('change',renderFrames);
   if(frCodrax)frCodrax.addEventListener('change',renderFrames);
-  if(frSide)frSide.addEventListener('change',()=>{switchFrameSide(frSide.value);renderFrames();});
+  if(frSide)frSide.addEventListener('change',()=>{switchFrameSide(frSide.value,{keepFilters:true});renderFrames();});
   setOptions(frMechanism,[...frameMechanismLabels.keys()],selectedFrameValues(frMechanism),0,frameMechanismLabel);
   if(frm?.multiple)setOptions(frm,['matched','unmatched'],[],0,state=>state==='matched'?'已匹配':'未匹配');
   if(frb?.multiple)setOptions(frb,['jank','normal'],[],0,state=>state==='jank'?'基线丢帧':'基线未丢帧');
