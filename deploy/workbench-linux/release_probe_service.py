@@ -67,14 +67,25 @@ if kind in ('frame_difference_analysis','single_frame_analysis','trace_differenc
   else:
    scope=f"线程号 {anchor['tid']}，时间范围 [{anchor['start_ns']}, {anchor['end_ns']}) ns。"
    assert scope in a.request, scope
-  assert '帧匹配预分析参考' in text
+  version_single=packet['operation']['test_scene_name'] in ('music','scroll') and not packet['operation']['has_baseline']
+  if version_single:
+   assert selected==[packet['frame']] and [clip['side'] for clip in packet['clips']]==['target']
+   assert '仅分析指定的目标帧' in packet['question']
+   assert '帧匹配预分析参考' not in text
+  else:
+   assert '帧匹配预分析参考' in text
   assert len({clip['side'] for clip in packet['clips']})==len(packet['clips'])
   for clip in packet['clips']:
    side='目标' if clip['side']=='target' else '基线'
    if a.workbench_frame:assert handoff[clip['side']]['path']==clip['path']
    else:assert f"{side} Trace 裁片：{clip['path']}" in a.request
-   assert clip['export_start_ns']==max(clip['trace_start_ns'],clip['start_ns']-200000000)
-   assert clip['export_end_ns']==min(clip['trace_end_ns'],clip['end_ns']+200000000)
+   if version_single:
+    # In these two fixtures the saved measurement and doFrame anchor coincide.
+    assert clip['export_start_ns']==clip['start_ns']==anchor['start_ns']
+    assert clip['export_end_ns']==clip['end_ns']==anchor['end_ns']
+   else:
+    assert clip['export_start_ns']==max(clip['trace_start_ns'],clip['start_ns']-200000000)
+    assert clip['export_end_ns']==min(clip['trace_end_ns'],clip['end_ns']+200000000)
    assert clip['trace_start_ns']<=clip['export_start_ns']<clip['export_end_ns']<=clip['trace_end_ns']
    assert clip['export_receipt']['start_ns']==clip['export_start_ns']
    assert clip['export_receipt']['end_ns']==clip['export_end_ns']
@@ -304,6 +315,14 @@ def synthetic_summary_message(message):
             return dict(role='assistant',content='{"followups":[]}'),'focus-review'
         assert initial['catalogue']['rows'] and 'request' not in initial
         return dict(role='assistant',content='{"priorities":[]}'),'focus-plan'
+    if isinstance(initial,dict) and initial.get('scope')=='frame_decision':
+        decisions=[]
+        for candidate in initial['candidates']:
+            identity=candidate['id']
+            assert candidate['supplement'][identity]['depth']['status']=='measured'
+            decisions.append(dict(id=identity,action='investigate',verification='mechanism',
+                                  reason='核实 measure 调用内的调度切换能否解释该帧耗时'))
+        return dict(role='assistant',content=json.dumps(dict(decisions=decisions))),'frame-decision'
     if isinstance(initial,dict) and (initial.get('operation') or {}).get('mode')=='single':
         ref, = [key for key,fact in initial['facts'].items() if fact['kind']=='preanalysis_root'
                and 'measure' in fact['points']]
@@ -656,8 +675,9 @@ class ServiceProbe:
             # also reports the retained statistical draft as preliminary.
             gaps=dict.fromkeys(('comparison','sys-comparison','version-pair'),
                                ('no_operations','version_preliminary'))
-            # Two cases with protocol-only replies and no system resource samples.
-            gaps['version-single']=['bottleneck','system_resources']*2
+            # Protocol-only replies leave both selected frames without a verified
+            # mechanism or bottleneck. Neither case has system resource samples.
+            gaps['version-single']=['bottleneck','mechanism_unresolved','system_resources']*2
             saved=self.execute(ack['id'],expected_gaps=gaps.get(name,()))
         if kind=='trace' and options.get('mode','frame_duration') in ('frame_duration','jank_event_sync'):
             assert observed, 'acceptance did not execute a native frame-window unit'
@@ -801,10 +821,14 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     assert evidence['focus_phases']==['focus-plan','focus-review'],evidence
                     assert evidence['summary_phases']==(['followup']+
                         ['single-first','single-select','single-write']*2+
+                        ['frame-decision']*2+
                         ['single-revised','single-select','single-write']*2+
                         ['version-plan','version-write','version-audit']),evidence
                     assert evidence['summary_tool_calls']==0,evidence
                     groups=analysis['overview']['trace_frame_analysis']['groups']
+                    for group in groups:
+                        review=group['agent_analysis']['frame_decisions']
+                        assert review['review']=='reviewed' and len(review['selected'])==1,review['review']
                     frames=[frame for group in groups for frame in group['agent_analysis']['frame_comparisons']]
                     assert len(frames)==count,evidence
                     for frame in frames:

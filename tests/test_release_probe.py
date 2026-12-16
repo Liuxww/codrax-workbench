@@ -201,6 +201,17 @@ def test_synthetic_operation_answer_survives_saved_statistics_projection(tmp_pat
         'query','read','answer','review','operation-read-0','query','read','answer','review']
 
 
+def test_synthetic_frame_review_preserves_candidate_ids():
+    from release_probe_service import synthetic_summary_message
+    candidates=[dict(id=key,supplement={key:dict(depth=dict(status='measured'))}) for key in ('b','a')]
+    payload=dict(scope='frame_decision',operation='scroll',candidates=candidates)
+    reply,phase=synthetic_summary_message(dict(messages=[dict(role='user',content=json.dumps(payload))]))
+    assert phase=='frame-decision'
+    decisions=json.loads(reply['content'])['decisions']
+    assert [row['id'] for row in decisions]==['b','a']
+    assert all(row['action']=='investigate' and row['verification']=='mechanism' for row in decisions)
+
+
 def test_synthetic_operation_revision_cites_required_saved_evidence():
     from release_probe_service import synthetic_summary_message
     from perfsage.vnext.operation_summary import _validate
@@ -351,6 +362,13 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
         assert overview['agent_version_summary']['preliminary'] is True
         goals=overview['main_agent']['review']['open_goals']
         assert sorted(item['goal'] for item in goals)==['no_operations','version_preliminary']
+    overview=read_result(Path(scenarios['version_target']['evidence']['result']),('overview',))['overview']
+    checks=overview['main_agent']['review']['operations']
+    assert len(checks)==2
+    for check in checks:
+        assert check['investigation']=='succeeded'
+        assert len(check['frame_decisions']['unanswered'])==1
+        assert sorted(check['gaps'])==['bottleneck','mechanism_unresolved','system_resources']
     for name,modes in (('agent_low',[]),('agent_medium',[]),('agent_high',['frame_standard']),
                        ('startup_window',['startup']),('startup_discovery',['startup']),
                        ('fence_window',[]),('version_target',['frame_standard']*2),('version_comparison',[])):
