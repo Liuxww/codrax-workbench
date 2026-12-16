@@ -2443,6 +2443,21 @@ Python只编码事实与投影引用，重复判定仍由共用C++合并内核�
 OH阶段解释仅在原始调用集合和排他CPU贡献均相等时并入已有函数根因，补充证据保留。
 详细边界与部署回退见 [语义展示契约](../root-cause-semantic-display.md)。
 
+## 2026-12-17 帧根因与原始事件归属
+
+鸿蒙、安卓与卓易通共用帧预览投影。C++ 在选中函数切片时直接保存
+`source_call_index` 和 `refkind`，SQLite 另存 `source_row_id`。报告按同源、同线程、
+唯一 Store 调用索引定位 `primary_function_markers` 和锁等待的 `wait_detail.source_call`。
+各次调用只高亮自身区间，已明确记录的引用缺失时不按聚合名、同名函数或相邻事件补猜。
+已绑定的 `trace_event_refs` 优先。状态型 `trace_markers` 仅投影到同源同线程同状态
+的已保存轨道，按半开区间裁剪。主线程供给条与阻塞链供给条各用本线程的证据、序号和估算。
+
+安卓与卓易通客体的外部 Sleep 链按已准入的 `sleep_wakeup_dependency` 读取
+`investigation_parent.worker_tid`，仅用 `investigation_detail.intervals` 和
+`worker_root_cause.scheduler_state` 标记责任状态。间接依赖不推导直接唤醒，
+宿主轨道不替代客体。鸿蒙沿用自身已确认的依赖关系。缺少真实事件、轨道或有效证据时
+保留未定位。根因准入、统计、排序、帧边界和调用预算不变。
+
 ## 2026-11-10 根因原始事件标记
 
 函数补充根因在生成已有 `trace_markers` 时携带已有

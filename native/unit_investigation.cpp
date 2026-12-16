@@ -1971,36 +1971,32 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             if(combined.size()<=80)selected=std::move(combined);
         }
         }
+        const bool sql=value_text(store.metadata.at("source_ref_kind"))=="sqlite_row_id";
         const auto event_id=[&](I index) {
-            const auto identity=value_text(store.metadata.at("source_ref_kind"))=="sqlite_row_id"?
-                functions[std::size_t(index)].line:index;
+            const auto identity=sql?functions[std::size_t(index)].line:index;
             return std::string("function:")+(local.tid==scope.tid?"":key+":")+std::to_string(identity);
         };
         Array slices;
         for(const auto index:selected) {
             const auto& fn=functions[std::size_t(index)];I depth=0,parent=fn.parent;std::set<I> seen;
             while(selected.count(parent)&&seen.insert(parent).second) {++depth;parent=functions[std::size_t(parent)].parent;}
-            slices.emplace_back(Object{{"id",event_id(index)},{"name",fn.name},
+            const auto id=event_id(index);
+            slices.emplace_back(Object{{"id",id},{"name",fn.name},
+                {"refkind",sql?"sqlite_row_id":"thread_function_index"},{"source_call_index",index},
                 {"start_ns",std::max(scope.start_ns,fn.start)},{"end_ns",std::min(scope.end_ns,fn.end)},
                 {"duration_ns",fn.closed?Value(fn.end-fn.start):Value()},
                 {"depth",complete_render?depth:std::min<I>(12,depth)},{"open_end",!fn.closed},
                 {"clipped",fn.start<scope.start_ns||fn.end>scope.end_ns},
                 {"parent_event_id",selected.count(fn.parent)?Value(event_id(fn.parent)):Value()}});
-        }
-        if(content_seeds||evidence_calls)for(auto& event:slices) {
-            const auto id=value_text(event.at("id"));const auto at=id.rfind(':');if(at==std::string::npos)continue;
-            const I identity=std::stoll(id.substr(at+1));
-            for(const I index:selected) {
-                const auto& fn=functions[std::size_t(index)];
-                const bool sql=value_text(store.metadata.at("source_ref_kind"))=="sqlite_row_id";
-                if((sql?fn.line:index)!=identity)continue;
-                event["refkind"]=sql?"sqlite_row_id":"thread_function_index";event["source_call_index"]=index;
-                event["source_row_id"]=sql?Value(fn.line):Value();event["source_line"]=fn.line;
+            auto& event=slices.back();
+            if(sql)event["source_row_id"]=fn.line;
+            if(content_seeds||evidence_calls) {
+                if(!sql)event["source_row_id"]=Value();
+                event["source_line"]=fn.line;
                 event["original_start_ns"]=fn.start;event["original_end_ns"]=fn.end;event["closed"]=fn.closed;
                 event["original_parent_call_index"]=fn.parent>=0?Value(fn.parent):Value();
                 if(content_seeds&&pinned.count(index))content_marks.emplace_back(Object{{"id",id},{"thread_id",local.tid},
                     {"refkind",event.at("refkind")},{"purpose","content_submission_observation"}});
-                break;
             }
         }
         truncated|=candidates.size()>selected.size();emitted+=I(slices.size());
@@ -2803,6 +2799,14 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
         check_cancel(control);selected(member(result,"primary_conclusion"));
         for(const auto& cause:value_array(member(result,"hypotheses")))selected(cause);
     };
+    // Sleep-chain evidence records the worker on the parent, but its measured
+    // contribution intervals and scheduler verdict belong to the detail.
+    const auto worker_tid=[](const Value& parent,const Value& detail) {
+        const auto family=value_text(member(parent,"family"));
+        const bool from_parent=family=="sleep_wakeup_dependency"||
+            (family=="wakeup_dependency"&&!member(parent,"intervals").null());
+        return value_int(member(from_parent?parent:detail,"worker_tid"),-1);
+    };
     for(const auto& cause:value_array(member(finding,"native_frame_explanations"))) {
         if(value_text(member(cause,"impact_admission"))!="admitted")continue;
         calls(calls,cause);
@@ -2818,7 +2822,7 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
         const auto& parent=member(cause,"investigation_parent");
         const bool dependency=value_text(member(parent,"family"))=="wakeup_dependency"&&!member(parent,"intervals").null();
         const auto& participant=dependency?parent:detail;
-        const I worker=value_int(member(participant,"worker_tid"),-1);
+        const I worker=worker_tid(parent,detail);
         if(worker>0)for(const auto& span:value_array(member(participant,"intervals"))) {
             const I a=value_int(member(span,"start_ns"),-1),b=value_int(member(span,"end_ns"),-1);if(a>=0&&a<b)requested[worker].emplace_back(a,b);
         }
@@ -2937,7 +2941,9 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
         const auto& detail=member(cause,"investigation_detail");
         const auto& parent=member(cause,"investigation_parent");
         const bool dependency=value_text(member(parent,"family"))=="wakeup_dependency"&&!member(parent,"intervals").null();
-        const I worker=value_int(member(dependency?parent:detail,"worker_tid"),-1);if(worker<=0)continue;
+        const I worker=worker_tid(parent,detail);if(worker<=0)continue;
+        const bool sleep_chain=value_text(member(parent,"family"))=="sleep_wakeup_dependency";
+        if(sleep_chain&&value_text(member(cause,"impact_admission"))!="admitted")continue;
         if(dependency) {
             if(const auto* name=store.thread_name(worker))cause["investigation_parent"]["worker_name"]=*name;
             const I waiter=value_int(member(parent,"waiting_thread_id"),-1);
@@ -2949,9 +2955,11 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
                     if(it->waker==worker&&it->kind!=2)bind_wake(waiter,&*it,"依赖线程在等待结束处唤醒等待方");
             }
         }
+        const auto& verdict=sleep_chain?member(detail,"worker_root_cause"):cause;
+        const auto state=value_text(member(verdict,"scheduler_state"));
         Array refs;
         for(const auto& track:value_array(member(preview,"tracks")))if(value_int(member(track,"thread_id"),0)==worker&&value_text(member(track,"kind"))=="state")
-            for(const auto& event:value_array(member(track,"events")))if(value_text(member(event,"name"))==value_text(member(cause,"scheduler_state")))
+            for(const auto& event:value_array(member(track,"events")))if(value_text(member(event,"name"))==state)
                 for(const auto& span:value_array(member(detail,"intervals"))) {
                     const I a=std::max(value_int(member(event,"start_ns"),0),value_int(member(span,"start_ns"),0)),b=std::min(value_int(member(event,"end_ns"),0),value_int(member(span,"end_ns"),0));
                     if(a<b)refs.emplace_back(Object{{"id",member(event,"id")},{"source_id",source_id},{"thread_id",worker},{"refkind",member(event,"refkind")},{"start_ns",a},{"end_ns",b}});

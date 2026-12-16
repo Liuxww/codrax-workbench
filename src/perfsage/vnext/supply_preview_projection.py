@@ -79,6 +79,7 @@ def _project_thread_supply_band(chart,finding,causes,*,supply=None,label=None,de
         if native.get('source_id',row.get('source_id',finding.get('source_id')))!=finding.get('source_id'):return False
         return native.get('thread_id',scope.get('thread_id',row.get('thread_id',finding.get('thread_id'))))==finding.get('thread_id')
     cause=next((row for row in causes if row.get('root_cause_id')=='cpu_supply' and
+        row.get('root_cause_scope') not in ('dependency','blocking_dependency') and
         row.get('status','supported')=='supported' and same_thread(row)),None)
     if cause is None:return chart
     source=finding.get('source_id');tid=finding.get('thread_id')

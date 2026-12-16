@@ -2345,6 +2345,15 @@ G:/codrax_test/validation/oh-blocker-integrity-20261110。
 [语义展示契约](../root-cause-semantic-display.md)，验证目录为
 `G:/codrax_test/validation/semantic-titles-20261110`；验证结果须区分合成与真实Trace。
 
+## 2026-12-17 帧预览证据绑定
+
+原生预览保存普通帧的调用命名空间和索引，补齐已准入的外部等待线程及状态引用。
+报告投影消费原生调用、状态和独立的线程供给证据。分析身份中的
+`root_event_marks` 更新至 `native-call-refs-and-saved-supply-bands/2`，
+不改变 C ABI 和事实缓存。原生库与 Python 配套发布或回退，历史报告不原地改写。
+用相同输入重新分析，核对每个图例及标记的线程、调用身份、范围和供给估算，
+并与原报告逐条对照结论、排序和影响时长。
+
 ## 2026-11-10 根因原始事件标记修复
 
 本次只补齐既有原生函数补充根因的调用引用，并由既有有界预览及标记链路消费；

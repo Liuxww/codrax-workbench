@@ -60,6 +60,14 @@ def test_external_scheduler_wait_after_renderer_dedup(tmp_path,platform,ready_ms
         [dep]=deps
         assert 'SyncGroup' in dep['root_cause'] and 'worker' in dep['root_cause']
         assert 'CPU调度延迟' in dep['root_cause'] and '22.00 ms' in dep['evidence']
+        chart=card['trace_evidence']['target']
+        events={event['id']:event for track in chart['tracks'] if track['thread_id']==103
+                and track['kind']=='state' for event in track['events']}
+        marks=[m for m in chart.get('evidence_events',[]) if m['rank']==dep['rank']]
+        assert marks and all(m['thread_id']==103 and events[m['id']]['name']=='Runnable' for m in marks)
+        assert sum(span['end_ms']-span['start_ms'] for m in marks for span in m['ranges'])==pytest.approx(22)
+        assert not any(str(edge['source_thread'])=='103' and str(edge['target_thread'])=='100'
+                       for edge in chart['relations'])
         assert not any(r.get('state_supplement') for r in roots)
     else:
         assert not deps

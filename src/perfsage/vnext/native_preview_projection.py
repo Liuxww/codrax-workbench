@@ -346,6 +346,25 @@ def _saved_cause_calls(source,finding,cause,by_index):
     return matches
 
 
+def _saved_state_events(view,source,tid,state,intervals):
+    """Clip only recorded scheduler states to the verdict's own intervals."""
+    matches=[];counts={}
+    for track in view.get('tracks') or []:
+        if track.get('kind')!='state' or str(track.get('thread_id',track.get('thread_key')))!=str(tid):continue
+        for event in track.get('events') or []:
+            sid=str(event.get('source_id') or track.get('source_id') or source)
+            if sid!=source or str(event.get('thread_id',tid))!=str(tid):continue
+            if str(event.get('name') or '').lower()!=state:continue
+            key=str(event['id']);counts[key]=counts.get(key,0)+1
+            ranges=[]
+            for left,right in intervals:
+                a=max(event['start_ms'],(left-view['start_ns'])/1e6)
+                b=min(event['end_ms'],(right-view['start_ns'])/1e6)
+                if a<b:ranges.append(dict(start_ms=a,end_ms=b))
+            if ranges:matches.append((dict(event,thread_id=tid),ranges))
+    return [(event,ranges) for event,ranges in matches if counts[str(event['id'])]==1]
+
+
 def _saved_wait_events(view,finding,native,source,by_index):
     """Bind a saved wait verdict to its recorded calls/states, never rerun a rule."""
     if native.get('source_id',source)!=source:return []
@@ -356,26 +375,23 @@ def _saved_wait_events(view,finding,native,source,by_index):
     if mechanism in ('cpu_scheduling_delay','priority_insufficiency','io_blocking'):
         left=scope.get('start_ns',finding.get('start_ns'));right=scope.get('end_ns',finding.get('end_ns'))
         if type(left) is not int or type(right) is not int or right<=left:return []
-        matches=[];counts={}
-        for track in view.get('tracks') or []:
-            if track.get('kind')!='state' or str(track.get('thread_id',track.get('thread_key')))!=str(tid):continue
-            for event in track.get('events') or []:
-                sid=str(event.get('source_id') or track.get('source_id') or source)
-                if sid!=source or str(event.get('thread_id',tid))!=str(tid):continue
-                state='io' if mechanism=='io_blocking' else 'runnable'
-                if str(event.get('name') or '').lower()!=state:continue
-                a=max(event['start_ms'],(left-view['start_ns'])/1e6)
-                b=min(event['end_ms'],(right-view['start_ns'])/1e6)
-                if b<=a:continue
-                key=str(event['id']);counts[key]=counts.get(key,0)+1
-                matches.append((dict(event,thread_id=tid),[dict(start_ms=a,end_ms=b)]))
-        return [(event,ranges) for event,ranges in matches if counts[str(event['id'])]==1]
+        state='io' if mechanism=='io_blocking' else 'runnable'
+        return _saved_state_events(view,source,tid,state,[(left,right)])
     if mechanism!='lock_contention' or native.get('scheduler_state')!='sleep':return []
     detail=native.get('wait_detail') or {}
     ids=detail.get('source_call_ids')
     if ids is not None:
         return [(events[0],None) for identity in ids
                 if len(events:=by_index.get((source,str(tid),str(identity)),[]))==1]
+    call=detail.get('source_call') or {}
+    if 'source_call_id' in call:
+        if call.get('source_id',source)!=source or call.get('thread_id')!=tid:return []
+        events=by_index.get((source,str(tid),str(call['source_call_id'])),[])
+        if len(events)!=1:return []
+        ranges=[dict(start_ms=(span['start_ns']-view['start_ns'])/1e6,
+                     end_ms=(span['end_ns']-view['start_ns'])/1e6)
+                for span in detail.get('intervals') or []]
+        return [(events[0],ranges or None)]
     # Older saved verdicts record a caller and exact wait intervals instead of
     # call IDs. Decode saved native function facts using the existing C++ ART
     # decoder, then bind their Store IDs; never select a rendered call by name.
@@ -420,6 +436,23 @@ def _mark_raw_view(view,finding,hypothesis,causes,primary_rank=1,index=None):
         aliases=[row for row in cause.get('merged_explanations') or [] if row.get('lock_group')]
         explicit=[ref for row in (cause,*aliases) for ref in row.get('trace_event_refs') or []]
         saved_refs=any('source_function_ref' in marker for marker in cause.get('trace_markers') or []) or cause.get('schema')=='content-submission-summary/1'
+        # Grouped function names need not match any raw slice. Each source
+        # reference owns only its own clipped span, including renderer calls.
+        if not explicit and not saved_refs:
+            for marker in cause.get('primary_function_markers') or []:
+                if 'source_call_id' not in marker:continue
+                saved_refs=True
+                if marker.get('source_id')!=source or type(marker['source_call_id']) is not int:continue
+                tid=marker.get('thread_id')
+                saved=by_index.get((source,str(tid),str(marker['source_call_id'])),[])
+                if len(saved)!=1:continue
+                event=saved[0]
+                key=(source,str(tid),event.get('refkind'),str(event['id']))
+                if key not in ref_ranges:
+                    matches.append(event)
+                    ref_ranges[key]=[]
+                ref_ranges[key].append(dict(start_ms=(marker['start_ns']-view['start_ns'])/1e6,
+                                            end_ms=(marker['end_ns']-view['start_ns'])/1e6))
         for ref in explicit:
             if str(ref.get('source_id') or '')!=source:continue
             key=(str(ref.get('source_id') or ''),str(ref.get('thread_id')),
@@ -439,7 +472,16 @@ def _mark_raw_view(view,finding,hypothesis,causes,primary_rank=1,index=None):
                     if span not in ranges:ranges.append(deepcopy(span))
         if not explicit:matches.extend(_saved_cause_calls(source,finding,cause,by_index))
         if not explicit and not saved_refs:
-            for event,ranges in _saved_wait_events(view,finding,native,source,by_index):
+            states={}
+            for marker in cause.get('trace_markers') or []:
+                if marker.get('marker_type')!='state' or marker.get('source_id',source)!=source:continue
+                key=marker['thread_id'],marker['name'].lower()
+                states.setdefault(key,[]).append((marker['start_ns'],marker['end_ns']))
+            saved_refs=bool(states)
+            witnesses=([pair for (tid,state),intervals in states.items()
+                        for pair in _saved_state_events(view,source,tid,state,intervals)]
+                       if states else _saved_wait_events(view,finding,native,source,by_index))
+            for event,ranges in witnesses:
                 matches.append(event)
                 if ranges is not None:
                     key=(source,str(event.get('thread_id')),event.get('refkind'),str(event['id']))

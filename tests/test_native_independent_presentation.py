@@ -9,9 +9,9 @@ from test_native_parallel_1_sources_scopes import _execute, _source, _config
 def presentation_trace(path, *, different_layers=False, second_thread=False, presented=True, conflict=False,
                        same_surface_name=False):
     rows=[]
-    names={100:'com.example.app',102:'VideoOutput',103:'VideoOutputOther',200:'Bridge',
+    names={100:'com.example.app',101:'RenderThread',102:'VideoOutput',103:'VideoOutputOther',200:'Bridge',
            300:'OS_IPC',301:'render_service',302:'CompThread_0',303:'PresentFence_0'}
-    pids={tid:100 if tid in (100,102,103) else 200 if tid==200 else 300 for tid in names}
+    pids={tid:100 if tid in (100,101,102,103) else 200 if tid==200 else 300 for tid in names}
     def event(time,tid,text):
         rows.append((time,f'{names[tid]}-{tid} ({pids[tid]}) [000] .... {time:.9f}: {text}\n'))
     def call(a,b,tid,name):
@@ -19,6 +19,8 @@ def presentation_trace(path, *, different_layers=False, second_thread=False, pre
         event(b,tid,'print: E')
     call(1.0,1.3,100,'Choreographer#doFrame 42')
     call(1.001,1.002,100,'jank_event_sync: jank_frames=18 appid=synthetic')
+    # A closed same-process draw bounds the guest frame independently of the host layers.
+    call(1.205,1.295,101,'DrawFrames 42')
     event(.999,100,'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120')
     event(1.301,100,'sched_switch: prev_pid=100 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120')
     for number in range(2):
