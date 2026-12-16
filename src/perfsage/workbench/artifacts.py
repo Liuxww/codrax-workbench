@@ -486,9 +486,9 @@ def artifact_response(store,row,operation,load_id=None):
 def _online_projection_identity(request,link_inputs,gap_status):
     kind=request.get('kind','trace')
     # Trace and Fence reports embed the Trace link renderer in the saved HTML.
-    version=2 if kind=='fence-gap' else 1
+    version=3 if kind=='fence-gap' else 1
     if kind=='trace':
-        version=10 if request.get('frame_platform')=='auto' else 9
+        version=12 if request.get('frame_platform')=='auto' else 11
     return TRACE_LINK_ENCODING+request_digest((f'workbench-online-report/{version}',kind,link_inputs,gap_status))
 
 

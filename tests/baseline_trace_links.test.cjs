@@ -38,13 +38,15 @@ function checkFrame(item, marked, expected=urls) {
   const anchors = [...html.matchAll(/<a [^>]*href="([^"]+)" target="_blank" rel="noopener noreferrer">(.*?)<\/a>/g)];
   assert.deepEqual(anchors.map(m=>m[1]), expected);
   assert.deepEqual(anchors.filter(m=>m[2].includes('匹配帧')).map(m=>m[1]), marked?[marked]:[]);
+  assert.deepEqual(anchors.filter(m=>m[0].includes('trace-matched')).map(m=>m[1]), marked?[marked]:[]);
+  assert(!html.includes('· 参考帧'));
   anchors.forEach((m,index)=>assert(m[2].startsWith('打开 Trace'+(expected.length>1?' '+(index+1):''))));
 }
 checkFrame(matched, urls[1]);
 checkFrame({...matched, baseline_traces:[...traces,traces[1]]}, urls[1]);
 checkFrame({...matched, baseline_traces:[traces[0]]}, urls[1]);
 checkFrame({...matched, baseline_traces:undefined}, urls[1], [urls[1]]);
-checkFrame({...matched, baseline_match:{reference_only:true}}, null);
+checkFrame({...matched, baseline_match:{reference_only:true}}, urls[1]);
 checkFrame({...matched, baseline:{vsync_id:82}}, null);
 checkFrame({...matched, baseline:{vsync_id:82,source_id:'b'}}, urls[1]);
 checkFrame({...matched, baseline:null,baseline_match:{matched:false}}, null);
@@ -52,10 +54,15 @@ const reviewed = {...matched, baseline:null, operation_frame_match:{
   candidates:[{frame_id:83, source_id:'b', detail_key:'second'}]}};
 checkFrame(reviewed, urls[1]);
 checkFrame({...reviewed, operation_frame_match:{candidates:[{frame_id:83}]}}, null);
+// The online projection may strip a local detail URL. The admitted candidate
+// still identifies its capture even when the detail has no source of its own.
+context.frame.candidate_details.second = {baseline:{vsync_id:83,trace_url:''}};
+checkFrame(reviewed, urls[1]);
 context.frame.candidate_details.second = {baseline:{vsync_id:83,trace_url:urls[1]}};
 checkFrame(reviewed, urls[1]);
 context.frame.candidate_details.first = {baseline:{vsync_id:84,trace_url:urls[0]}};
 reviewed.operation_frame_match.candidates.push({frame_id:84,detail_key:'first'});
+context.frame.candidate_details.second = {baseline:{vsync_id:83,trace_url:''}};
 checkFrame(reviewed, urls[1]);
 context.reviewed = reviewed;
 vm.runInContext('candidateSelections.set(reviewed,1)',context);
@@ -108,12 +115,24 @@ const group={...missing,operation_frame_match:{basis:'single_control',candidates
 assert.equal(context.baselineOptions(group,null).length,3);
 assert(context.frameCard(group,0,0).includes('单样本对照'));
 assert.equal(context.baselineOptions(saved,{...clue,vsync_id:82}).length,2);
+const selection={source_id:'b',thread_id:5,vsync_id:99,start_ns:40,end_ns:50};
+context.frame.candidate_details['b:5:99:40:50']={baseline:{vsync_id:99,trace_url:''}};
+const selected=context.baselineOptions(saved,selection)[0].detail.baseline;
+assert.equal(selected.source_id,'b');
+assert.equal(context.frame.candidate_details['b:5:99:40:50'].baseline.source_id,undefined);
 
 const fallback={...matched,baseline_match:{matched:true,reason:'最长帧兜底'},
   independent_samples:[{scope:'anchors',observation:'VSync 2236 墙钟耗时'}]};
 context.analysisResultList=(_,title,_facts,_matched,summary)=>title+summary;
-checkFrame(fallback,null);
+checkFrame(fallback,urls[1]);
 const local=context.frameCard(fallback,0,0);
+const reference={...saved,baseline_match:{matched:false,reference_only:true}};
+context.reference=reference;
+for(const selection of [0,1]){
+  vm.runInContext('candidateSelections.set(reference,'+selection+')',context);
+  checkFrame(reference,urls[1]);
+}
+checkFrame(missing,null);
 assert(local.includes('基线仅供参考')&&local.includes('非帧对')&&local.includes('VSync 2236 墙钟耗时'));
 assert(!local.includes('差异分析'));
 

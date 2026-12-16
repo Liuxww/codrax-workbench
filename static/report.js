@@ -2177,13 +2177,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   function candidateIndex(item){
     return candidateSelections.get(item)??0;
   }
-  function candidateDetails(item,candidate=item.operation_frame_match.candidates[candidateIndex(item)]){
-    return frame.candidate_details?.[candidate?.detail_key]||{
-      baseline:{vsync_id:candidate?.frame_id,frame_status:candidate?.status,
-        trace_url:candidate?.source_id&&(item.baseline_traces?.find(t=>t.source_id===candidate.source_id)?.trace_url||
-          (candidate.source_id===item.baseline?.source_id?item.baseline.trace_url:null)),
-        frame_duration_ms:candidate?.end_ns>candidate?.start_ns?
-          (candidate.end_ns-candidate.start_ns)/1e6:null}};
+  function candidateDetails(item,candidate=item.operation_frame_match.candidates[0]){
+    const detail=frame.candidate_details?.[candidate.detail_key];
+    // Detail URLs can be stripped during publication. Keep the capture identity for link lookup.
+    if(detail)return {...detail,baseline:{...detail.baseline,source_id:candidate.source_id??detail.baseline.source_id}};
+    const baseline={source_id:candidate.source_id,vsync_id:candidate.frame_id??candidate.vsync_id,
+      frame_status:candidate.status,frame_duration_ms:candidate.end_ns>candidate.start_ns?
+        (candidate.end_ns-candidate.start_ns)/1e6:null};
+    if(candidate.source_id&&candidate.source_id===item.baseline?.source_id)baseline.trace_url=item.baseline.trace_url;
+    return {baseline};
   }
   function candidateAnalysis(detail){
     return targetFrameAnalysis(detail.baseline,"基线帧根因",detail.key_evidence)
@@ -2205,9 +2207,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     if(selection){
       const key=identity(selection);
       seen.add(key);
-      const detail=frame.candidate_details?.[key]||{baseline:{vsync_id:selection.vsync_id,
-        frame_duration_ms:(selection.end_ns-selection.start_ns)/1e6,duration_label:'doFrame 窗口时长',
-        codrax_window:selection,measurement_note:'仅保存复核窗口，暂无该帧的预分析量测。'}};
+      const detail=candidateDetails(item,{...selection,detail_key:key});
+      if(!frame.candidate_details?.[key])Object.assign(detail.baseline,{duration_label:'doFrame 窗口时长',
+        codrax_window:selection,measurement_note:'仅保存复核窗口，暂无该帧的预分析量测。'});
       options.push({label:'复核 '+selection.vsync_id,title:'复核基线',detail});
     }
     const base=item.baseline;
@@ -2291,9 +2293,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       ? `<span class="status-badge status-matched">已匹配${candidates.length>1?' · 一对多':score!=null?` · ${(Number(score)*100).toFixed(1)}%`:""}</span>`
       : `<span class="status-badge status-unmatched">未匹配基线</span>`;
 
-    // Browsing ranked alternatives does not change the verified match.
+    // A ranked preview leaves the link on the selected baseline, including reference frames.
     const current=option?.detail?.baseline||groupPanel||(candidatePanel?candidateDetails(i).baseline:i.baseline);
-    const matchedFrame=i.baseline_match?.matched&&!referenceOnly&&!selectedBaseline
+    const matchedFrame=matched||selectedBaseline
       ? (option?.preview?options[0].detail?.baseline:current) : null;
     const baselinePanel=singleDataset?"" :options.length
       ? candidateTabs(i,index,options,matchedFrame)
