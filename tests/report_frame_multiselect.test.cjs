@@ -6,6 +6,8 @@ const {chromium}=require('playwright');
 
 const root=path.resolve(__dirname,'..');
 const longRoot='CPU '+'VeryLongFunctionName'.repeat(12)+' missed render deadline';
+const longCase='从首页进入设置并连续切换多个账号后返回首页'.repeat(3);
+const longOperation='OpenSettingsAndSwitchAccount'.repeat(5);
 const row=(name,app_name,test_scene_name,atom_scene_operation,cause,baseline_match,status,mechanism)=>({
   frame_key:name,app_name,test_scene_name,atom_scene_operation,baseline_match,
   target:{function_name:name,frame_duration_ms:40,analysis_results:[{root_cause:cause}],
@@ -16,7 +18,7 @@ const items=[
   row('alpha-start','Alpha 客户端','首页','启动',longRoot,{matched:true},'normal','first_frame'),
   row('beta-scroll','Beta 客户端','首页','滚动','IO wait',{reference_only:true},'jank','jit_compile'),
   row('alpha-switch','Alpha 客户端','设置','切换','Scheduler wait',{matched:true},'normal'),
-  row('gamma-start','Gamma 客户端','设置','启动','CPU busy',{matched:false},null)
+  row('gamma-start','Gamma 客户端',longCase,longOperation,'CPU busy',{matched:false},null)
 ];
 items[0].target.frame_duration_ms=30.3;
 items[0].baseline.frame_duration_ms=40.4;
@@ -59,6 +61,39 @@ async function main(){
 
     await load(true);
     await count(4);
+    await check(await open('frFilterAtomicOperation'),longOperation);
+    await check(await open('frFilterApplication'),'Alpha 客户端');
+    assert.equal(await selection('frFilterAtomicOperation'),longOperation);
+    await count(0);
+    await check(picker('frFilterApplication'),'Gamma 客户端');
+    await count(1);
+    await check(await open('frFilterTestCase'),longCase);
+    await page.keyboard.press('Escape');
+    for(const width of [1180,800,390]){
+      await page.setViewportSize({width,height:850});
+      for(const [id,name] of [['frFilterTestCase',longCase],['frFilterAtomicOperation',longOperation]]){
+        const control=picker(id);
+        assert.equal(await control.locator('.frame-filter-selection').getAttribute('title'),name);
+        const bounds=await control.evaluate(el=>({
+          field:el.parentElement.clientWidth,
+          picker:el.offsetWidth
+        }));
+        assert(bounds.picker<=bounds.field,`${id} at ${width}px: ${bounds.picker}px exceeds ${bounds.field}px`);
+        await open(id);
+        assert(await control.getByRole('checkbox',{name,exact:true}).isChecked());
+        await page.keyboard.press('Escape');
+      }
+    }
+    await page.setViewportSize({width:1180,height:850});
+    await (await open('frFilterApplication')).getByRole('checkbox',{name:'Gamma 客户端'}).uncheck();
+    await count(0);
+    assert.equal(await selection('frFilterTestCase'),longCase);
+    assert.equal(await selection('frFilterAtomicOperation'),longOperation);
+    await (await open('frFilterTestCase')).getByRole('button',{name:'清空测试用例筛选'}).click();
+    await count(0);
+    await (await open('frFilterAtomicOperation')).getByRole('button',{name:'清空原子操作筛选'}).click();
+    await count(2);
+    await load(true);
     const apps=await open('frFilterApplication');
     const search=apps.getByRole('searchbox');
     await search.fill('  aLP 客户  ');

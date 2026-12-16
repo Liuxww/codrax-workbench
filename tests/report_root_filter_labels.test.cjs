@@ -6,6 +6,7 @@ const context={...Object.fromEntries(['fra','frc','fro','frr','frm','frb','frs',
   items:[long,'IO wait',other].map((root,index)=>({frame_key:String(index),app_name:'app',
     target:{analysis_results:[{root_cause:root}]},baseline_match:{not_applicable:true}})),
   frMechanism:null,frCodrax:null,focusedReportFrame:null,REPORT_DATA:{},framePage:1,FRAME_PAGE_SIZE:20,frlist:{innerHTML:''},frcount:{},frEvidence:{checked:false},
+  frDurationMin:null,frDurationMax:null,frDurationMetric:null,frDurationError:null,
   document:{getElementById:()=>null},compareReportFrames:()=>0,frameCard:item=>item.frame_key,
   bindTraceOpenButtons:()=>{}};
 vm.createContext(context);

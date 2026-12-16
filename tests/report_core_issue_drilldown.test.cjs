@@ -22,6 +22,7 @@ function exercise(items,label,expected){
   Object.assign(context,{
     items,framePage:1,FRAME_PAGE_SIZE:20,frlist:{innerHTML:''},frcount:{textContent:''},
     frMechanism:null,frCodrax:null,focusedReportFrame:null,
+    frDurationMin:null,frDurationMax:null,frDurationMetric:null,frDurationError:null,
     switchFrameSide:side=>{
       assert.equal(side,'target');
       for(const field of ['fra','frc','fro','frr','frm','frb','frs'])context[field].value='';

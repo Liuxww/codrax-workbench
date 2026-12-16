@@ -18,6 +18,7 @@ function exercise(kind,basis,expected){
   Object.assign(context,{items,framePage:1,FRAME_PAGE_SIZE:20,frlist:{innerHTML:''},frcount:{textContent:''},
     frEvidence:{checked:false},REPORT_DATA:{report_layout:{report_kind:kind},overview:{problem_aggregation_basis:basis}},
     frMechanism:null,frCodrax:null,focusedReportFrame:null,
+    frDurationMin:null,frDurationMax:null,frDurationMetric:null,frDurationError:null,
     switchFrameSide:side=>{
       assert.equal(side,'target');
       for(const field of ['fra','frc','fro','frr','frm','frb','frs'])context[field].value='';

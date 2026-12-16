@@ -94,6 +94,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const selected=select.selectedOptions;
     const first=selected[0];
     summary.textContent=selected.length>1?`已选 ${selected.length} 项`:first?(first.title||first.textContent):'全部';
+    summary.title=selected.length===1?summary.textContent:'';
     picker.querySelector('[data-clear-filter]').disabled=!selected.length;
     if(redraw&&picker.open)renderFrameChoices(select);
   }
@@ -1405,11 +1406,14 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     if(!fra) return;
     let rows=items;
     for(const [select,key] of [[fra,'app_name'],[frc,'test_scene_name'],[fro,'atom_scene_operation']]){
-      setOptions(select,uniq(rows.map(row=>row[key])),selectedFrameValues(select));
-      const selected=new Set(selectedFrameValues(select));
+      // Keep active filters removable even when the intersection is empty.
+      const current=selectedFrameValues(select);
+      setOptions(select,uniq(rows.map(row=>row[key]).concat(current)),current);
+      const selected=new Set(current);
       if(selected.size)rows=rows.filter(row=>selected.has(row[key]));
     }
-    setOptions(frr,uniq(rows.map(getFrameFirstConclusion)),selectedFrameValues(frr),40);
+    const roots=selectedFrameValues(frr);
+    setOptions(frr,uniq(rows.map(getFrameFirstConclusion).concat(roots)),roots,40);
   }
   function durationDiff(i){
     if(!i.baseline_match?.matched||!i.baseline) return -Infinity;
