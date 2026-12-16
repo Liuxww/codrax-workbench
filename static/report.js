@@ -228,11 +228,46 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   renderSingleRootCauseChart();
   renderApplicationDonutChart();
 
+  function executionCoverageLabel(item){
+    const side=item.side==='baseline'?'基线':'目标';
+    const id=item.execution_id??item.test_case_execution_id;
+    const parts=[side+(id?'执行 '+id:'执行 ID 未知')];
+    if(item.selection_id)parts.push('组 '+item.selection_id);
+    if(item.frame_count!=null)parts.push(item.frame_count+' 帧');
+    if(item.index_status==='missing_catalog')parts.push('缺少操作列表');
+    if(item.index_status==='unknown')parts.push('操作序号信息不足');
+    if(item.missing_ranges?.length){
+      const ranges=item.missing_ranges.map(([a,b])=>a===b?String(a):a+'–'+b).join('、');
+      parts.push(`目录覆盖 ${item.index_count??item.operation_indices.length}/${item.reference_count}，缺失操作序号 ${ranges}`);
+    }
+    const reason=({frame_outside_operation_intervals:'帧起点在操作窗口外',clock_anchor_unavailable:'缺少时钟锚点',
+      operation_source_mismatch:'操作来源不匹配',ambiguous_operation:'操作窗口有歧义',
+      multiple_operation_scopes:'涉及多个操作',frame_scope_unavailable:'帧范围不可用',
+      operation_catalog_empty:'操作目录为空'})[item.reason];
+    if(reason&&!(item.reason==='operation_catalog_empty'&&item.index_status==='missing_catalog'))parts.push(reason);
+    return parts.join(' · ');
+  }
+  function operationCell(row){
+    const items=row.unbound_executions;
+    if(!items?.length)return esc(row.atom_scene_operation);
+    const ordered=[...items].sort((a,b)=>Number(Boolean(b.missing_ranges?.length))-Number(Boolean(a.missing_ranges?.length)));
+    const lines=ordered.map(item=>`<div>${esc(executionCoverageLabel(item))}</div>`);
+    return '未绑定操作'+lines[0]+(lines.length>1?
+      `<details><summary>另有 ${lines.length-1} 条未绑定记录</summary>${lines.slice(1).join('')}</details>`:'');
+  }
   function initOperationComparison(){
     const body=document.getElementById('operationComparisonRows');
     const pager=document.getElementById('operationComparisonPager');
     if(!body||!pager)return;
     const comparison=ov.operation_comparison||{};
+    const gaps=(ov.operation_execution_coverage?.operation_index_coverage||[]).filter(item=>item.missing_ranges.length);
+    if(gaps.length){
+      const note=document.createElement('details');
+      note.innerHTML=`<summary>操作序号覆盖 · ${gaps.length} 次执行有缺口</summary>
+        <p>按本任务同一用例各次执行的操作目录中出现过的序号比较。缺口不能证明漏执行，也不能确定未绑定帧属于哪一步。</p>
+        ${gaps.map(item=>`<div>${esc(item.test_case_name)} · ${esc(executionCoverageLabel(item))}</div>`).join('')}`;
+      body.closest('table').before(note);
+    }
     const hasBaseline=Boolean(REPORT_DATA.report_layout?.has_baseline);
     const legacyAgent=row=>!hasBaseline&&row?.operation_evidence?.schema==='single-version-summary/1'
       &&row.operation_evidence.summary_html ? null : row?.agent_analysis;
@@ -1091,7 +1126,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const html=single||stagedComparison||evidence?.operation_summary||evidence?.focus_html?operationWithInvestigation(documentHtml,evidence,
           group?.agent_analysis?.frame_comparisons||row.agent_analysis?.frame_comparisons||[],single,originalReports,row,stagedComparison,
           group?.agent_analysis?.depth_rows||row.agent_analysis?.depth_rows):withOperationEvidence(documentHtml,evidence);
-        openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`,html,originalReports);
+        openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.unbound_executions?.length?'未绑定操作':row.atom_scene_operation}`,html,originalReports);
       };
       body.addEventListener('click',event=>{
         const button=event.target.closest('[data-operation-analysis]');
@@ -1132,9 +1167,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           ? (operationGenerating?'结论生成中':agent.synthesis_status==='partial'?'部分完成':agent.synthesis_status==='unavailable'?'未形成可靠归纳':'')
           : agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:analysisAvailable?'':missingAnalysis;
         const analysis=`${analysisAvailable?`<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`:''}${analysisStatus?` <span class="muted">${analysisStatus}</span>`:''}`;
-        if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
+        if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${operationCell(row)}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
         const checks=(row.execution_checks||[]).map(c=>`<details><summary>${esc(c.status)}</summary>${esc(c.detail)}</details>`).join('');
-        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${esc(row.atom_scene_operation)}${checks}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
+        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${operationCell(row)}${checks}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
       }).join('')||`<tr><td colspan="${hasBaseline?7:5}">暂无操作记录</td></tr>`;
       pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
       pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});
@@ -2256,7 +2291,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
               ${frameMechanismBadges(activeBaseline?.baseline||i.baseline, '基线 · ')}
           </div>
           <div class="context-line">
-            ${esc(i.frame_application_label||i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}
+            ${esc(i.frame_application_label||i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.unbound_operation?'未绑定操作 · '+executionCoverageLabel(i.unbound_operation):i.atom_scene_operation||"未知原子操作")}
           </div>
         </div>
         ${frameComparisonButton(i)}

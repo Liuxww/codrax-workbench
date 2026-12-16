@@ -6035,11 +6035,21 @@ JIT 需要完整 `JIT compiling <method> (kind=<kind>) from <dex>` 点位；应�
 
 ## 2026-10-16 目录操作目录与多 Trace 匹配
 
-准备阶段的 `prepared_metadata.operation_execution_coverage` 仅盘点辅助目录中各
+准备阶段的 `prepared_metadata.operation_execution_coverage` 盘点辅助目录中各
 数据组／用例／执行是否有适用操作列表，重复 Trace 不增加执行数。部分执行缺操作时
 通过既有 warnings 输出 `operation_execution_coverage_incomplete`；缺用例执行身份
 保持 unknown。摘要的 `frame_alignment=not_checked` 明确不代表时钟或帧归属已验证。
 缓存元数据复用时同样刷新这一输入告警，不重跑工具、不阻止合法帧级分析。
+
+`operation_index_coverage` 按侧、组、目录、用例、执行去重，显式来源只计入所属执行。
+每次执行以同一用例各侧各次执行已登记序号的并集为参照，保留实际 `operation_indices`、
+参照数 `reference_count` 和差集的闭区间 `missing_ranges`。只对目录序号作比较，不填补
+所有执行都未记录的序号。部分覆盖标记 partial，仍计入有目录的执行。整份目录缺失为
+missing_catalog，目录有未编号记录为 unknown，后者不推算缺口。
+报告按任务实际角色和合并后的目录重新盘点，保存在 `overview.operation_execution_coverage`。
+操作行的 `unbound_executions` 只拆解原生去重后未绑定帧的计数，帧卡的
+`unbound_operation` 引用本侧执行及原始未绑定原因。鸿蒙、安卓、卓易通共用目录事实，
+平台页只拆解本页帧，宿主与客体不能互相补帧。序号缺口不证明漏执行、帧归属或退化。
 
 版本接入在计算 plan_identity 前冻结 `acquisition_group={dataset_id,selection_id}`；
 `acquisition_ref` 保持既有不透明下载定位串。C++ 以冻结组、规范用例和执行 id 盘点

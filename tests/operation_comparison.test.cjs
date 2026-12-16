@@ -2,7 +2,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const test=require('node:test');
 const code=fs.readFileSync(path.join(__dirname,'../static/report.js'),'utf8');
 const helpers=code.slice(code.indexOf('const displayNumber'),code.indexOf('  const uniq'));
-const start=code.indexOf('  function initOperationComparison()');
+const start=code.indexOf('  function executionCoverageLabel(');
 const functionCode=code.slice(start,code.indexOf('  initOperationComparison();',start));
 const showPageCode=code.slice(code.indexOf('  function showPage('),code.indexOf('  tabs.forEach(t => t.addEventListener'))+
  code.slice(code.indexOf('  const scopedFrameKey='),code.indexOf('  const frameInvestigationKey='));
@@ -38,6 +38,27 @@ function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[
  return {body,pager,dialog,answer,title,close,returnButton,restoreMessages,focused,focusedCards,focusedSides,clickFrameLink,showPage:context.showPage,message(data,source=answer.contentWindow){messages.message({data,source});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
 }
 const rows=Array.from({length:12},(_,i)=>({app_name:'App',test_scene_name:'Case',atom_scene_operation:i===0?'<img src=x>':'Op'+i,target_count:20-i,baseline_count:8,frame_count_delta:12-i}));
+test('case-level gaps are visible without an unbound frame',()=>{
+ const item={side:'baseline',test_case_name:'<case>',test_case_execution_id:'A',
+   operation_indices:[1,2,3,4],reference_count:10,missing_ranges:[[5,10]]};
+ const context={ov:{operation_execution_coverage:{operation_index_coverage:[item]}},
+   document:{createElement:()=>({})},body:{closest:()=>({before:note=>context.note=note})}};
+ const block=functionCode.slice(functionCode.indexOf('    const gaps=(ov.operation_execution_coverage'),functionCode.indexOf('    const hasBaseline='));
+ vm.runInNewContext(helpers+functionCode+block,context);
+ assert(context.note.innerHTML.includes('&lt;case&gt; · 基线执行 A · 目录覆盖 4/10，缺失操作序号 5–10'));
+ assert(context.note.innerHTML.includes('不能确定未绑定帧属于哪一步'));
+});
+test('unbound operation counts keep execution gaps and escape catalogue values',()=>{
+ const target={side:'target',execution_id:'<run>',frame_count:20,index_count:3,reference_count:10,
+   missing_ranges:[[4,10]],reason:'frame_outside_operation_intervals'};
+ const baseline={side:'baseline',execution_id:'A',frame_count:8,index_count:4,reference_count:10,missing_ranges:[[2,2],[6,10]]};
+ for(const paired of [true,false]){
+  const html=fixture([{...rows[0],atom_scene_operation:'未提供操作',unbound_executions:paired?[target,baseline]:[target]}],true,paired).body.innerHTML;
+  assert(html.includes('未绑定操作')&&!html.includes('未提供操作'));
+  assert(html.includes('目标执行 &lt;run&gt; · 20 帧 · 目录覆盖 3/10，缺失操作序号 4–10 · 帧起点在操作窗口外'));
+  assert.equal(html.includes('基线执行 A · 8 帧 · 目录覆盖 4/10，缺失操作序号 2、6–10'),paired);
+ }
+});
 const f=fixture(rows);
 assert(f.body.innerHTML.includes('&lt;img src=x&gt;')&&!f.body.innerHTML.includes('<img src=x>'));
 assert(f.body.innerHTML.includes('+12')&&!f.body.innerHTML.includes('Op5'));

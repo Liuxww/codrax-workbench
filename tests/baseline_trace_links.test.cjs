@@ -16,6 +16,10 @@ Object.assign(context, {frameDisplayName:()=>'81', frameComparisonButton:()=>'',
 vm.runInContext(between('const radarTypes=', '  function unmatchedPanel('), context);
 vm.runInContext(between('  function frameDifferenceAnalysis(', '  function frameCard('), context);
 vm.runInContext(between('  function frameCard(', '  async function renderFrameThumbnail('), context);
+vm.runInContext(between('  function executionCoverageLabel(', '  function operationCell('), context);
+const gapCard=context.frameCard({target:{},baseline:null,baseline_match:{matched:false},
+  unbound_operation:{side:'baseline',execution_id:'1',index_count:4,reference_count:10,missing_ranges:[[5,10]]}},0);
+assert(gapCard.includes('未绑定操作 · 基线执行 1 · 目录覆盖 4/10，缺失操作序号 5–10'));
 const card = context.frameCard({target:{}, baseline:null, baseline_match:{matched:false, reason:'没有对应帧'},
   baseline_traces:traces}, 0);
 assert(card.includes(html) && card.includes('未匹配基线'));

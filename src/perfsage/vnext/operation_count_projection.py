@@ -1,5 +1,6 @@
 """Operation count presentation from saved observations and native integers."""
 from ..analysis.decision_kernel import project_counts
+from .operation_coverage import unbound_operation
 
 
 def operation_key(row):
@@ -10,8 +11,10 @@ def operation_key(row):
             scope['atom_scene_operation'] or card.get('atom_scene_operation') or '未提供操作')
 
 
-def operation_comparison(records, target_total, baseline_total, *, complete=True, threshold_counts=()):
+def operation_comparison(records, target_total, baseline_total, *, complete=True, threshold_counts=(), executions=None):
     groups={};identities={};encoded=[];excluded={}
+    executions=executions or {}
+    unbound={};contexts={}
     unavailable=dict(status='unavailable',rows=[],count_comparison_available=False)
     for row in records:
         side=row.get('side')
@@ -25,6 +28,15 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
         key=operation_key(row)
         group=groups.setdefault(key,len(groups))
         event=identities.setdefault((side,row.get('source_id'),identity),len(identities))
+        if key[2]=='未提供操作':
+            scope=row.get('scope') or {}
+            execution=executions.get((side,row.get('source_id')))
+            # Captures of a single execution share the same directory inventory.
+            owner=execution['source_ids'][0] if execution else row.get('source_id')
+            context=(group,side,owner,scope.get('test_case_execution_id'),scope.get('operation_binding_reason'))
+            if context not in contexts:
+                contexts[context]=unbound_operation(row,execution)
+            unbound.setdefault((group,event),context)
         encoded.append((group,event,count if side=='target' else 0,
                         count if side=='baseline' else 0,count if side=='target' else -count))
     gaps=[dict(app_name=key[0],test_scene_name=key[1],atom_scene_operation=key[2],reason=reason)
@@ -38,12 +50,35 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
         return dict(status='available',rows=[],count_comparison_available=complete and target_total==baseline_total==0)
     values=project_counts(encoded,len(groups),1)
     if values is None:return unavailable
+    # Use only positions retained by the native global observation deduplicator.
+    breakdown={}
+    if unbound:
+        detail_groups={};details=[];counts=[]
+        offset=len(groups)*3
+        for position in values[offset+1:offset+1+int(values[offset])]:
+            group,event,target,baseline,delta=encoded[position]
+            key=unbound.get((group,event))
+            if key is None:continue
+            if key not in detail_groups:
+                detail=contexts[key]
+                detail_groups[key]=len(details)
+                details.append(detail)
+                breakdown.setdefault(group,[]).append(detail)
+            counts.append((detail_groups[key],event,target,baseline,delta))
+        if counts:
+            projected=project_counts(counts,len(details),0)
+            if projected is None:return unavailable
+            for index,detail in enumerate(details):
+                column=0 if detail['side']=='target' else 1
+                detail['frame_count']=int(projected[index*3+column])
     rows=[]
     for key,index in groups.items():
         target,baseline,delta=map(int,values[index*3:index*3+3])
         if target or baseline:
             rows.append(dict(app_name=key[0],test_scene_name=key[1],atom_scene_operation=key[2],
                              target_count=target,baseline_count=baseline,frame_count_delta=delta))
+            if index in breakdown:
+                rows[-1]['unbound_executions']=breakdown[index]
     # Validate saved observation coverage against the existing overview census
     # using the same native integer projector, without a Python sum fallback.
     totals=project_counts([(0,i,r['target_count'],r['baseline_count'],r['frame_count_delta'])

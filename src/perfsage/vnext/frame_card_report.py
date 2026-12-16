@@ -6,6 +6,7 @@ from concurrent.futures import Future,ThreadPoolExecutor,wait
 from contextlib import contextmanager,nullcontext
 from threading import Event,Lock,local
 from .frame_card_records import SCHEMA
+from .operation_coverage import execution_lookup, operation_execution_coverage, unbound_operation
 from .frame_problem_index import project_index, version_problem_groups
 from .platform_scope import application_display_name, frame_application_label
 from .completed_reports import CompletedReportSource
@@ -71,11 +72,12 @@ class PlatformFindings:
 
 class SavedFrameCards(JsonRows):
     """The existing renderer's read-only row protocol, backed by final output."""
-    def __init__(self,reader,projection=None,*,positions,baseline_links=None):
+    def __init__(self,reader,projection=None,*,positions,baseline_links=None,executions=None):
         self.reader=reader
         self.projection=projection
         self.positions=positions
         self.baseline_links=baseline_links
+        self.executions=executions
         self._summary=None
     def __len__(self):return len(self.positions)
     def __iter__(self):
@@ -84,6 +86,11 @@ class SavedFrameCards(JsonRows):
         if isinstance(index,slice):return [self[i] for i in range(*index.indices(len(self)))]
         row=self.reader.finding_at(self.positions[index])
         card=dict(row['frame_card'],frame_count=row.get('count',1))
+        if self.executions is not None and card.get('atom_scene_operation') in (None,'','未提供操作'):
+            from .operation_count_projection import operation_key
+            if operation_key(row)[2]=='未提供操作':
+                execution=self.executions.get((row['side'],row.get('source_id')))
+                card['unbound_operation']=unbound_operation(row,execution)
         if self.baseline_links:
             card=self.baseline_links.project(card,row)
         return self._project(card)
@@ -296,6 +303,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 original=expected.get(item.get('source_id')) or item
                 if original.get('source_id') not in owned:sources.append(dict(original,**item));owned.add(original.get('source_id'))
             has_baseline=any(row.get('side')=='baseline' for row in manifest.get('sources',[]))
+            coverage=operation_execution_coverage(manifest.get('sources',()),manifest.get('local_scopes') or ())
+            executions=execution_lookup(coverage)
             profile=dict(pages=['overview','frame'],metric_kind='jank',metric_kinds=['jank'],has_baseline=has_baseline,
                 report_name='codrax分析报告',report_subtitle='目标版本与基线版本对比' if has_baseline else '单组性能数据分析',
                 target_metric_label='目标版本丢帧' if has_baseline else '丢帧总数',baseline_metric_label='基线版本丢帧',
@@ -340,8 +349,10 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         frame_count_delta=None,frame_count_delta_ratio=None)
                 from .operation_count_projection import operation_comparison
                 progress.observe(dict(phase='operation_comparison'))
+                if executions:
+                    data['overview']['operation_execution_coverage']=coverage
                 data['overview']['operation_comparison']=operation_comparison(
-                    by_id.values(),target,baseline,complete=not excluded and
+                    by_id.values(),target,baseline,executions=executions,complete=not excluded and
                     all(state in ('succeeded','completed','pass') for state in states) and
                     not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources),
                     threshold_counts=(row for row in threshold_counts
@@ -584,7 +595,9 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
 def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_status,platform_view):
     from .report import _render_projected
     positions=frame_scan.positions
-    frames=SavedFrameCards(reader,projection,positions=positions['target'],baseline_links=frame_scan.baseline_links)
+    executions=execution_lookup(meta['overview'].get('operation_execution_coverage') or {})
+    frames=SavedFrameCards(reader,projection,positions=positions['target'],baseline_links=frame_scan.baseline_links,
+                           executions=executions)
     data=dict(report_layout=meta['report_layout'],overview=meta['overview'],
         frame=dict(overview=meta['frame_page_overview'],items=[]))
     if frame_scan.legacy_difference:
@@ -600,7 +613,7 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
         from .operation_count_projection import operation_comparison
         totals=data['overview']['version_comparison']
         data['overview']=dict(data['overview'],operation_comparison=operation_comparison(
-            reader.iter_findings(),totals['target_frame_count'],totals['baseline_frame_count'],
+            reader.iter_findings(),totals['target_frame_count'],totals['baseline_frame_count'],executions=executions,
             complete=meta.get('status')=='succeeded' and totals.get('count_comparison_available',True)))
     if frame_scan.candidates:
         data['frame']['candidate_details']=frame_scan.candidate_details(reader,meta.get('sources') or [])
@@ -614,6 +627,6 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
     if data['report_layout'].get('has_baseline'):
         data['frame']['baseline_items_available']=meta.get('baseline_frame_cards_available',False)
         if data['frame']['baseline_items_available']:
-            data['frame']['baseline_items']=SavedFrameCards(reader,projection,positions=positions['baseline'])
+            data['frame']['baseline_items']=SavedFrameCards(reader,projection,positions=positions['baseline'],executions=executions)
     yield from _render_projected(data,meta,transform,scratch_dir=reader.path.parent,
         gap_collection_status=gap_collection_status,platform_view=platform_view)

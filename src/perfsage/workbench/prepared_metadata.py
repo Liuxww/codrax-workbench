@@ -6,6 +6,7 @@ from pathlib import Path
 from .contracts import WorkbenchError, request_digest
 from .input_progress import PreparationStage
 from ..vnext.artifact_io import write_json
+from ..vnext.operation_coverage import operation_execution_coverage
 
 LOG=logging.getLogger(__name__)
 
@@ -65,57 +66,6 @@ def _check_metadata_cancel(cancelled):
     if cancelled():raise WorkbenchError('cancelled',409)
 
 
-def operation_execution_coverage(sources,scopes):
-    """Describe adapter-list presence, never Trace clock/frame comparability.
-
-    The catalog has already passed directory_scopes admission. Group repeated
-    source records within an observed case/execution; other groups and unknown
-    identities cannot fill a missing catalog. Work is linear in metadata size.
-    """
-    from ..vnext.case_identity import from_source
-    directories={}
-    def directory(value):
-        if not value:return ''
-        key=str(value)
-        if key not in directories:directories[key]=os.path.normcase(str(Path(key).resolve()))
-        return directories[key]
-    catalog={}
-    for row in scopes:
-        if not row.get('operation_name'):continue
-        key=(row.get('side'),directory(row.get('data_directory')),
-             str(row.get('test_case_name') or '').strip(),
-             str(row.get('test_case_execution_id') or row.get('execution_id') or '').strip())
-        catalog.setdefault(key,set()).add(row.get('source_id'))
-    known={};unknown=set();with_files=set()
-    for source in sources:
-        identity=from_source(source)
-        root=directory(source.get('data_directory'))
-        if not identity or not identity.get('test_case_name') or not identity.get('test_case_execution_id'):
-            unknown.add((source.get('selection_id'),source.get('side'),root,source.get('source_id')))
-            continue
-        key=(source.get('selection_id'),source.get('side'),root,
-             identity['test_case_name'],identity['test_case_execution_id'])
-        known.setdefault(key,set()).add(source.get('source_id'))
-        if source.get('operation_files'):with_files.add(key)
-    missing=[];covered=0;by_side={}
-    for (selection,side,root,case,execution),identities in known.items():
-        counts=by_side.setdefault(side,dict(executions=0,with_operation_files=0,with_operation_catalog=0))
-        counts['executions']+=1
-        if (selection,side,root,case,execution) in with_files:counts['with_operation_files']+=1
-        records=catalog.get((side,root,case,execution),set())
-        if None in records or records.intersection(identities):
-            covered+=1;counts['with_operation_catalog']+=1
-        else:
-            item=dict(side=side,test_case_name=case,test_case_execution_id=execution)
-            if selection is not None:item['selection_id']=selection
-            missing.append(item)
-    status=('complete' if known and not missing and not unknown else
-            'partial' if covered else 'unavailable' if known else 'unknown')
-    return dict(status=status,known_case_executions=len(known),
-                with_operation_catalog=covered,missing_case_executions=missing,
-                unidentified_sources=len(unknown),frame_alignment='not_checked',by_side=by_side)
-
-
 def _annotate_operation_coverage(metadata,sources):
     metadata=dict(metadata);scopes=metadata.get('scopes',[])
     coverage=operation_execution_coverage(sources,scopes)
@@ -128,6 +78,7 @@ def _annotate_operation_coverage(metadata,sources):
     refreshed={'operation_list_unavailable','operation_execution_coverage_incomplete','case_identity_unavailable',
                'operation_declared_stepinfo'}
     warnings=[row for row in metadata.get('warnings',[]) if row.get('code') not in refreshed]
+    gaps=[item for item in coverage['operation_index_coverage'] if item['index_status']=='partial']
     if not scopes:
         reasons={'stepinfo_identity_mismatch':'StepInfo 与用例、执行、版本侧或采集文件不匹配。',
                  'stepinfo_read_failed':'无法读取已登记的 StepInfo，或文件指纹已变化。',
@@ -139,10 +90,12 @@ def _annotate_operation_coverage(metadata,sources):
         if not messages and not catalog.get('operation_files'):messages.append('没有匹配的操作文件。')
         warnings.append(dict(code='operation_list_unavailable',
             message=''.join(messages)+'未获取有效操作列表，不生成操作级对比。'))
-    elif coverage['missing_case_executions']:
+    elif coverage['missing_case_executions'] or gaps:
+        message='部分用例执行缺少适用操作列表。' if coverage['missing_case_executions'] else ''
+        if gaps:message+=f'{len(gaps)} 次执行的操作序号未覆盖同用例其他执行记录的全部序号。'
         warnings.append(dict(code='operation_execution_coverage_incomplete',
-            message='部分用例执行缺少适用操作列表，相关帧的操作归属无法确认；仍可继续帧级分析。',
-            missing_case_executions=coverage['missing_case_executions']))
+            message=message+'相关帧的操作归属需核实，仍可继续帧级分析。',
+            missing_case_executions=coverage['missing_case_executions'],operation_index_gaps=gaps))
     if coverage['unidentified_sources']:
         warnings.append(dict(code='case_identity_unavailable',message='部分数据缺少用例_执行id目录身份，仅进行帧级分析，不按正式版本测试数据处理。'))
     if any(row.get('catalog_origin')=='declared_stepinfo/1' for row in scopes):
