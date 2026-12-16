@@ -159,8 +159,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   function findReportFrame(keys,side,scope){
     const frame=REPORT_DATA.frame||{};
     const matches=card=>keys.includes(card.frame_key)&&
-      card.app_name===scope.app_name&&card.test_scene_name===scope.test_scene_name&&
-      card.atom_scene_operation===scope.atom_scene_operation;
+      frameComparisonKey(card)===frameComparisonKey(card,scope);
     return (side==='baseline'?frame.baseline_items:frame.items)?.find(matches);
   }
   function changedCodraxBaseline(record){
@@ -1147,8 +1146,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   initOperationComparison();
   const frameComparisonIndex=new Map();
   const frameInvestigationIndex=new Map();
-  const frameComparisonKey=(frame,row=frame)=>JSON.stringify([frame.frame_key||frame.observation_id,row.app_name,row.test_scene_name,row.atom_scene_operation||'未提供操作']);
-  const frameInvestigationKey=(result,row)=>JSON.stringify([result.investigation_id,row.app_name,row.test_scene_name,row.atom_scene_operation]);
+  // Match operation_count_projection.operation_key when saved cards have empty scope fields.
+  const scopedFrameKey=(id,row)=>JSON.stringify([id,row.app_name||'未提供应用',
+    row.test_scene_name||'未提供用例',row.atom_scene_operation||'未提供操作']);
+  const frameComparisonKey=(frame,row=frame)=>scopedFrameKey(frame.frame_key||frame.observation_id,row);
+  const frameInvestigationKey=(result,row)=>scopedFrameKey(result.investigation_id,row);
   const isTraceInterval=result=>result.method==='trace_interval_standard_request'||Boolean(result.investigation_id&&result.context_basis)||
     ['trace_difference','single_trace_interval'].includes(result.request_mode);
   for(const row of [...(ov.operation_comparison?.rows||[]),...(ov.trace_frame_analysis?.groups||[])]){

@@ -73,8 +73,10 @@ const ordinary=vm.createContext({document,ov:{trace_frame_analysis:{groups:[{...
 vm.runInContext(generation+script.slice(start,end),ordinary);
 ordinary.frame={...ordinaryScope,frame_key:'f1'};
 assert.equal(vm.runInContext('frameHasCodraxAnalysis(frame)',ordinary),true);
-assert.match(vm.runInContext('frameComparisonButton(frame)',ordinary),/>Codrax 区间分析<\/button>/);
-document.listeners.click({target:{closest:()=>({dataset:{frameComparison:JSON.stringify(['f1','app','',''])}})}});
+const ordinaryButton=vm.runInContext('frameComparisonButton(frame)',ordinary);
+assert.match(ordinaryButton,/>Codrax 区间分析<\/button>/);
+const frameComparison=ordinaryButton.match(/data-frame-comparison="([^"]+)"/)[1].replaceAll('&quot;','"');
+document.listeners.click({target:{closest:()=>({dataset:{frameComparison}})}});
 assert(nodes.frameComparisonDialog.open);
 assert.match(text(nodes.frameComparisonBody),/当前帧 VSync 801/);
 assert.equal(nodes.frameComparisonBody.children[0].children.filter(child=>child.attributes.sandbox==='').length,1);

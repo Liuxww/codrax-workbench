@@ -4,7 +4,8 @@ const code=fs.readFileSync(path.join(__dirname,'../static/report.js'),'utf8');
 const helpers=code.slice(code.indexOf('const displayNumber'),code.indexOf('  const uniq'));
 const start=code.indexOf('  function initOperationComparison()');
 const functionCode=code.slice(start,code.indexOf('  initOperationComparison();',start));
-const showPageCode=code.slice(code.indexOf('  function showPage('),code.indexOf('  tabs.forEach(t => t.addEventListener'));
+const showPageCode=code.slice(code.indexOf('  function showPage('),code.indexOf('  tabs.forEach(t => t.addEventListener'))+
+ code.slice(code.indexOf('  const scopedFrameKey='),code.indexOf('  const frameInvestigationKey='));
 function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[],groups=[],stages,savedEvidence){
  const events={},body={innerHTML:'',addEventListener(event,fn){events[event]=fn;}},buttons={};
  const dialogEvents={},dialog={open:false,showModal(){this.open=true;},close(){this.open=false;dialogEvents.close?.();},addEventListener(event,fn){dialogEvents[event]=fn;}};
@@ -808,6 +809,25 @@ assert(!rootStats.dialog.open&&!rootStats.returnButton.hidden);
 rootStats.returnButton.click();
 assert(rootStats.dialog.open);
 assert.equal(rootStats.restoreMessages[0].observation_id,'saved-frame');
+
+test('root statistics open the exact unbound frame and return to the same side',()=>{
+ for(const [side,operation,scene] of [['target','','Case'],['baseline',null,'Case'],['target',undefined,'']]){
+  const row={...rootStatsRow,atom_scene_operation:'未提供操作',test_scene_name:scene||'未提供用例'};
+  const card={...exactCard,atom_scene_operation:operation,test_scene_name:scene};
+  const cards=[{...card,atom_scene_operation:'open'},{...card,test_scene_name:'other'},
+    {...card,app_name:'other'},{...card,frame_key:'other'},card];
+  const drawer=fixture([row],true,side==='baseline',side==='target'?cards:[{...card,side:'target'}],side==='baseline'?cards:[]);
+  drawer.open(0);
+  drawer.clickFrameLink({'codrax-observation':card.frame_key,'codrax-side':side});
+  assert.equal(drawer.focusedCards[0],card);
+  assert.deepEqual(drawer.focusedSides,[side]);
+  assert(!drawer.dialog.open&&!drawer.returnButton.hidden);
+  drawer.returnButton.click();
+  assert(drawer.dialog.open);
+  assert.equal(drawer.restoreMessages[0].side,side);
+  assert.equal(drawer.restoreMessages[0].observation_id,card.frame_key);
+ }
+});
 
 const baselineCard={...exactCard,side:'baseline'};
 const legacyStatsRow={...rootStatsRow,operation_statistics:{html:rootStatsRow.operation_statistics.html+

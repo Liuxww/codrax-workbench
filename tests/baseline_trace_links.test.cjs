@@ -111,7 +111,7 @@ const local=context.frameCard(fallback,0,0);
 assert(local.includes('基线仅供参考')&&local.includes('非帧对')&&local.includes('VSync 2236 墙钟耗时'));
 assert(!local.includes('差异分析'));
 
-vm.runInContext(between('  const frameComparisonKey=', '  const frameInvestigationKey=')+';this.scopeKey=frameComparisonKey;',context);
+vm.runInContext(between('  const scopedFrameKey=', '  const frameInvestigationKey=')+';this.scopeKey=frameComparisonKey;',context);
 const scope={app_name:'app',test_scene_name:'scene',atom_scene_operation:'未提供操作'};
 const observation={observation_id:'saved'};
 assert.equal(context.scopeKey(observation,scope),context.scopeKey({...scope,frame_key:'saved',atom_scene_operation:''}));
