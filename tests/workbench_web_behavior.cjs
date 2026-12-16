@@ -13,6 +13,8 @@ class Element {
   querySelectorAll(selector) {const inputs=this.children.flatMap(x=>[...(x.tag==='input'?[x]:[]),...x.querySelectorAll('input')]);return selector==='input:checked' ? inputs.filter(x=>x.checked) : selector==='input' ? inputs : this.children.filter(x=>x.tag==='button');}
   close() {this.open=false;if(this.listeners.close)this.listeners.close();}
   showModal() {this.open=true;}
+  select() {this.selected=true;}
+  remove() {this.removed=true;}
   dispatchEvent(event) {if(this.listeners[event.type]) this.listeners[event.type](event);}
   focus() {}
   get options() {return this.children;}
@@ -97,6 +99,42 @@ async function checkReportPlatform() {
   await receiveReportMessage({type:'perfsage.evidence',load_id:harmonyReportUrl.searchParams.get('load_id'),evidence_id:'test/id'});
   assert.match(text(status),/Trace/);
   assert.equal(status.children[1].href,'/api/workbench/v1/projects/p/assets/source/download');
+}
+async function checkChatCopy() {
+  const raw='## 标题\n\n**原文**\n- 中文';
+  const answer=run('conversationMessage("旧内容")');
+  context.renderChatText(answer.children[0],raw);
+  const copy=answer.children[1].children[0].listeners.click;
+  let copied='';
+  context.navigator={clipboard:{writeText:async value=>{copied=value;}}};
+  await copy();
+  assert.equal(copied,raw);
+  assert.equal(get('notice').textContent,'已复制');
+
+  context.navigator.clipboard.writeText=async()=>{throw Error('NotAllowedError');};
+  const body=context.document.body=new Element('body');
+  context.document.execCommand=command=>command==='copy';
+  await copy();
+  const dialog=body.children[0],field=dialog.children.find(item=>item.tag==='textarea');
+  assert.equal(field.value,raw);
+  assert.ok(field.selected && dialog.removed);
+  assert.equal(get('notice').textContent,'已复制');
+
+  delete context.navigator.clipboard;
+  const question=run('conversationMessage("用户原文",true)');
+  for(const blocked of [()=>false,()=>{throw Error('copy disabled');}]) {
+    context.document.execCommand=blocked;
+    await question.children[1].children[0].listeners.click();
+    const manual=body.children.at(-1),input=manual.children.find(item=>item.tag==='textarea');
+    assert.equal(get('notice').textContent,'');
+    assert.ok(manual.open && input.readOnly && input.selected);
+    assert.equal(input.value,'用户原文');
+    await manual.children.find(item=>item.tag==='button').listeners.click();
+    assert.ok(manual.removed);
+  }
+  delete context.document.execCommand;
+  delete context.document.body;
+  delete context.navigator;
 }
 async function main() {
   const formHtml=fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'index.html'),'utf8');
@@ -299,6 +337,7 @@ async function main() {
   assert.equal(plain.textContent,'**用户原始输入**');
   const savedRich=JSON.parse(run('JSON.stringify(conversationSnapshot({transcript:[conversationMessage("**重点**\\n\\n下一段")]}))'));
   assert.equal(savedRich.messages[0].content,'**重点**\n\n下一段');
+  await checkChatCopy();
   run('renderChatText(conversationMessage("旧内容").children[0],"**流式更新**")');
   const messageLog=get('assistant-messages'),latestButton=get('assistant-scroll-latest');
   const phaseActivity=run('assistantActivity({busy:true})');

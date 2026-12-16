@@ -2369,11 +2369,39 @@ function renderChatText(content,text,user=false) {
     add('p',paragraph.join('\n'));
   }
 }
+async function copyChatMessage(text) {
+  if(navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return notice('已复制');
+    } catch {
+      // Embedded browsers may disallow clipboard-write but allow copying a selection.
+    }
+  }
+  const dialog=node('dialog',undefined,'catalog-dialog');
+  dialog.setAttribute('aria-label','手动复制消息');
+  const field=node('textarea');
+  field.readOnly=true;field.rows=10;field.value=text;
+  field.setAttribute('aria-label','消息原文');
+  dialog.append(node('p','浏览器限制了自动复制。请按 Ctrl+C（Mac 上按 ⌘C），或长按选中的文字复制。'),
+    field,button('关闭',()=>dialog.close()));
+  dialog.addEventListener('close',()=>dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  field.select();
+  try {
+    if(!document.execCommand?.('copy')) return;
+  } catch {
+    return; // Leave the original text selected for manual copying.
+  }
+  dialog.close();
+  notice('已复制');
+}
 function conversationMessage(text,user=false) {
   const message=node('div',undefined,user?'assistant-question':'assistant-answer');
   const content=node('div');renderChatText(content,text,user);message.append(content);
   const tools=node('div',undefined,'chat-message-tools');
-  tools.append(messageAction('复制','M9 9h11v11H9zM5 15H4V4h11v1',async()=>{if(typeof navigator==='undefined' || !navigator.clipboard) throw new Error('浏览器不支持复制，请手动选择文本。');await navigator.clipboard.writeText(content.dataset.rawText ?? content.textContent);notice('已复制');}));
+  tools.append(messageAction('复制','M9 9h11v11H9zM5 15H4V4h11v1',()=>copyChatMessage(content.dataset.rawText ?? content.textContent)));
   if(user) tools.append(messageAction('编辑后重发','m4 16 12-12 4 4-12 12H4zM13 7l4 4',()=>{if($('assistant-form').dataset.busy) return;$('assistant-input').value=content.textContent;$('assistant-input').focus();}));
   message.append(tools);return message;
 }
