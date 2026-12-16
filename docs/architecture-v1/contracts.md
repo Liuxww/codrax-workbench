@@ -768,6 +768,24 @@ source_prefetch 的 resumed 记录本轮等待总时长和起始原因。residen
 INFO 级别提供 window_source_read、shared_copy_device、summary_query_pool、summary_query_batch、
 summary_source_lock 和 summary_native_query。批次耗时包含调用方消费结果的时间。
 
+## 对话按需读取完整报告
+
+工作台的 read_report 在同一授权会话内提供两种读取方式。原有关键词索引、帧筛选和
+read_analysis 用于快速定位。查询明细时加 search 或 path，由 Python 直接按需读取
+已发布的 report.html。工作台复用 report.read、任务范围、发布身份校验与取消机制。
+此路径不调用分析内核，不打开源 Trace，不执行页面脚本，不接受模型指定的文件位置。
+
+* search 按字面量查找编号、表格、字段或内容。path 是报告内的点分路径，数组从 0 开始，
+  星号匹配一级。键中的 ~ 和点分别写作 ~0 和 ~1。例子为
+  `*.frame.items.0.baseline_match.score`。缺测、仅供参考和已确认对应仍以原卡片为准。
+* 单平台从 report 开始，多平台按原分区标识区分鸿蒙、卓易通与安卓。平台内同号帧仍须
+  核对来源与版本侧，卓易通宿主和客体分别取证。可查询静态正文、操作表、启动时序、
+  帧卡及页面内嵌的延迟加载数据。沿用路径脱敏与信息披露限制。
+* browse 开启后按路径列出各个直接子项的首个命中示例。使用 offset 续读 next_offset。
+  每页不超过 24 条，长文切段，单条最多 1600 字符。
+  no_match 表示本次未命中，incomplete 表示未完整读取。未取得值不推断为零或未发生。
+  精确引用按报告 SHA256、数据块和块内顺序重取，换版后旧引用失效。
+
 ## 对话任务管理与统计工具
 
 启用 `agent_chat.report_harness` 后，`/chat` 自由文本直接进入统一 Agent，跳过

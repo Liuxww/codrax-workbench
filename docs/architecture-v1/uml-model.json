@@ -2356,6 +2356,7 @@
       "kind": "python",
       "implementation": "workbench/report_query_session.py",
       "members": [
+        "read_report(search, path, offset) delegates to workbench/report_document.py for authorized published HTML text, platform JSON and lazy evidence with exact excerpt replay",
         "operation ranking and exact excerpt rereads use the published report SHA256 and reserved comparison ordinals",
         "authorized per-turn sealed report query; existing read budget, cancellation and artifact identity",
         "verify_mechanism: one query for up to three saved frame excerpts from authorized source identities and sides, with explicit exploratory fallback in report order",

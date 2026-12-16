@@ -1064,7 +1064,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if discover and not selected_job:
                 job_scope.update(job['id'] for job in context['jobs'])
             return context
-        async def read_report(job_id,question,excerpt_id='',filters=None,*,ranking=False,analysis=None):
+        async def read_report(job_id,question,excerpt_id='',filters=None,*,ranking=False,analysis=None,document=None):
             nonlocal report_queries,candidate_filters,next_page,exploratory_frame
             if selecting and job_id!=selected_job:
                 return dict(status='clarification_required',message='本轮只查询所选任务。',excerpts=[])
@@ -1105,7 +1105,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             started=time.monotonic()
             try:
                 report=await run_in_threadpool(report_queries.read,job_id,question,excerpt_id,filters,
-                                               **({'ranking':True} if ranking else {'analysis':analysis} if analysis else {}))
+                                               **({'ranking':True} if ranking else {'analysis':analysis} if analysis else
+                                                  {'document':document} if document is not None else {}))
                 if (selecting or workspace_turn and job_id==selected_job) and filters and 'after' in filters and not excerpt_id and report.get('status')=='ready':
                     if report.get('excerpts') and not report.get('frame_candidates'):
                         return dict(status='index_upgrade_required',message='当前索引没有可用于自动选帧的身份，请补建本报告的查询索引。',excerpts=[])

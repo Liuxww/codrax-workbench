@@ -432,7 +432,8 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
                 'WHERE search MATCH ? ORDER BY rank LIMIT 25',(match,)).fetchall() if match else []
             overview=db.execute('SELECT '+columns+' FROM entries e WHERE ordinal<0 ORDER BY ordinal DESC LIMIT 12').fetchall()
             if is_summary_question(question):found=overview+found
-            elif not found:found=overview
+            elif not found:
+                return dict(status='no_match',job_id=job['id'],excerpts=[],message='精简索引未命中，可用 read_report 的 search 查报告原文。')
         else:
             found=db.execute('SELECT '+columns+' FROM entries e WHERE '+' AND '.join(clauses)+' ORDER BY e.ordinal LIMIT 25',arguments).fetchall()
         unique={row[0]:row for row in found}

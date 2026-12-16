@@ -6,6 +6,7 @@ import threading
 
 from .agent_queries import MAX_REPORT_BYTES
 from .contracts import WorkbenchError
+from .report_references import EXCERPT_ID
 from .report_answers import ReportExcerpts, is_summary_question, report_context, report_followup_query
 
 
@@ -71,16 +72,17 @@ class ReportQuerySession:
             raise ResultReadBudgetExceeded('已达到本轮 64 MiB 的报告读取预算。')
         self.bytes_read+=length
 
-    def read(self, job_id, question, excerpt_id='', filters=None, *, ranking=False, analysis=None):
-        with self.lock:return self._read(job_id, question, excerpt_id, filters, ranking, analysis)
+    def read(self, job_id, question, excerpt_id='', filters=None, *, ranking=False, analysis=None, document=None):
+        with self.lock:return self._read(job_id, question, excerpt_id, filters, ranking, analysis, document)
 
-    def _read(self, job_id, question, excerpt_id, filters, ranking, analysis):
+    def _read(self, job_id, question, excerpt_id, filters, ranking, analysis, document):
         self._check()
         from .report_index import query_published,validate_filters
         validate_filters(filters)
         if not isinstance(job_id,str) or not re.fullmatch(JOB_ID,job_id) or not isinstance(question,str) or not 1<=len(question)<=2048:
             raise WorkbenchError('invalid_agent_query')
-        if not isinstance(excerpt_id,str) or excerpt_id and not re.fullmatch(r'[a-f0-9]{64}:-?\d{1,10}',excerpt_id):
+        reference = EXCERPT_ID.fullmatch(excerpt_id) if isinstance(excerpt_id,str) else None
+        if excerpt_id != '' and not reference:
             raise WorkbenchError('invalid_agent_query')
         with self.store.db() as db:
             job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
@@ -101,6 +103,22 @@ class ReportQuerySession:
             raise WorkbenchError('artifact_changed',409)
         if job_id not in self.reports and len(self.reports)>=2:
             return dict(status='budget_exceeded',job_id=job_id,excerpts=[],message='本轮最多查询两份报告，请分轮查询。')
+        if (document is None and not (filters or excerpt_id or ranking or analysis)
+                and question.strip() and not ReportExcerpts(question).terms and not is_summary_question(question)):
+            # Literal identifiers such as 1.1.1.1 produce no FTS terms.
+            document=dict(search=question.strip())
+        if document is not None or reference and reference['document']:
+            from .artifact_reads import verified_file
+            from .report_document import read_document
+            self.reports.setdefault(job_id,dict(identity=identity))
+            path,stamp=verified_file(self.store,artifact)
+            result=read_document(path,artifact,document or {},excerpt_id,self._check)
+            with self.store.db() as db:
+                current=db.execute("SELECT id,path,sha256 FROM artifacts WHERE job_id=? AND name='report.html' AND state='published'",(job_id,)).fetchone()
+            after=path.stat()
+            if not current or tuple(current)!=stamp[:3] or (after.st_size,after.st_mtime_ns,after.st_ctime_ns)!=identity[3:]:
+                raise WorkbenchError('artifact_changed',409)
+            return result
         if analysis or (excerpt_id and int(excerpt_id.split(':')[1])<=self.FINDINGS_BASE):
             from .report_findings import published_findings
             self.reports.setdefault(job_id,dict(identity=identity))
@@ -205,7 +223,8 @@ class ReportQuerySession:
             rows=self.db.execute('SELECT ordinal,text,anchor FROM excerpts WHERE excerpts MATCH ? AND job=? ORDER BY bm25(excerpts),rowid LIMIT 24',(match,job_id)).fetchall()
         overview=self.db.execute('SELECT ordinal,text,anchor FROM excerpts WHERE job=? AND ordinal<0 ORDER BY ordinal DESC LIMIT 12',(job_id,)).fetchall()
         if is_summary_question(query):rows=overview+rows
-        elif not rows:rows=overview
+        elif not rows and not excerpt_id and not self.reports[job_id]['truncated']:
+            return dict(status='no_match',job_id=job_id,excerpts=[],message='精简索引未命中，可用 read_report 的 search 查报告原文。')
         if excerpt_id:
             rows=self.db.execute('SELECT ordinal,text,anchor FROM excerpts WHERE job=? AND ordinal=?',(job_id,int(excerpt_id.split(':')[1]))).fetchall()
         unique={}
@@ -215,4 +234,4 @@ class ReportQuerySession:
         return dict(status='ready',job_id=job_id,sha256=artifact['sha256'],excerpts=excerpts,
                     question=query[-2048:],
                     truncated=self.reports[job_id]['truncated'],
-                    scope='Published report text only; bounded text index, not exhaustive. No new Trace analysis.')
+                    scope='精简索引可能不完整，明细可用 read_report 的 search 或 path 查报告原文。未重新分析 Trace。')

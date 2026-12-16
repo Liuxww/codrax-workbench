@@ -196,6 +196,9 @@ class ReportReferences:
         return result
 
 
+EXCERPT_ID = re.compile(r'[a-f0-9]{64}:(?:-?\d{1,10}|(?P<document>-4\d{24}))')
+
+
 def validate_context(value):
     if (not isinstance(value,dict) or not {'job_ids','question'}<=set(value) or set(value)-{'job_ids','question','references','method_id'}
             or 'method_id' in value and (not isinstance(value['method_id'],str) or not re.fullmatch(r'method-[a-f0-9]{32}',value['method_id']))
@@ -211,7 +214,7 @@ def validate_context(value):
         if (not isinstance(row,dict) or set(row)!={'reference','job_id','excerpt_id'}
                 or type(row['reference']) is not int or not 1<=row['reference']<=144 or row['reference'] in seen
                 or row['job_id'] not in value['job_ids']
-                or not isinstance(row['excerpt_id'],str) or not re.fullmatch(r'[a-f0-9]{64}:-?\d{1,10}',row['excerpt_id'])):
+                or not isinstance(row['excerpt_id'],str) or not EXCERPT_ID.fullmatch(row['excerpt_id'])):
             raise WorkbenchError('invalid_assistant_context')
         seen.add(row['reference'])
     return value
