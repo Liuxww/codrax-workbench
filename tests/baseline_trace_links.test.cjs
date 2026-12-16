@@ -58,13 +58,14 @@ checkFrame(reviewed, urls[0]);
 // A saved ranked clue is visible even if no operation summary ran. A broader
 // measured window aliases one physical frame, not another capture's same ID.
 const clue={source_id:'b',thread_id:5,start_ns:20,end_ns:30,frame_id:82,state:0,rank:1,score:.7};
-const saved={...matched,baseline:{...matched.baseline,source_id:'b',thread_id:5,start_ns:10,end_ns:30},
-  preanalysis_candidates:[clue,{...clue,source_id:'a',rank:2,state:1,score:.65}],
+const saved={...matched,baseline_match:{...matched.baseline_match,baseline_priority:'radar_normal'},baseline:{...matched.baseline,source_id:'b',thread_id:5,start_ns:10,end_ns:30},
+  preanalysis_candidates:[clue,{...clue,source_id:'a',rank:2,state:1,score:.65,baseline_priority:'jank'}],
   conclusion_mode:'difference',difference_results:[{root_cause:'pair only'}]};
 context.displayNumber=String;
 context.analysisResultList=()=>'<p>pair only</p>';
 context.saved=saved;
 const snapshot=JSON.stringify(saved);
+assert(context.frameCard(saved,0,0).includes('P2 有雷达'));
 const options=context.baselineOptions(saved,null);
 assert.equal(options.length,2);
 assert(options[0].original);
@@ -76,6 +77,7 @@ assert(context.frameCard(saved,0,0).includes('pair only'));
 vm.runInContext('candidateSelections.set(saved,1)',context);
 checkFrame(saved,urls[1]);
 const switched=context.frameCard(saved,0,0);
+assert(switched.includes('P1 基线丢帧')&&!switched.includes('P2 有雷达'));
 assert(switched.includes('预分析排名 2')&&switched.includes('65.0%')&&!switched.includes('pair only'));
 assert.equal(JSON.stringify(saved),snapshot);
 const missing={...saved,baseline:null,baseline_match:{matched:false,reason:'采集缺口'}};

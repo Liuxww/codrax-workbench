@@ -97,13 +97,14 @@ def match_for(result,identity):
 
 
 @pytest.mark.parametrize('windowed',[False,True])
-def test_resume_first_frame_beats_longer_baseline_on_production_path(tmp_path,windowed):
+def test_jank_precedes_normal_resume_first_frame_on_production_path(tmp_path,windowed):
     result=execute(tmp_path,[frame(39,1.,.001,('ActivityResume',)),frame(41,1.01,.15,('TargetOnly',))],
         [frame(899,1.,.001,('ActivityResume',)),frame(901,1.01,.005,('FirstOnly',)),frame(902,1.3,.2,('LongestOnly',))],windowed=windowed)
     matching,row,reference=match_for(result,41)
-    assert reference['frame_identity']==901
-    assert row['selection_tier']=='key_event_first_frame'
-    assert matching['algorithm']=='exact_operation_frame_correspondence/7-logical-thread-event-time'
+    assert reference['frame_identity']==902
+    assert row['baseline_priority']=='jank'
+    assert row['status']=='baseline_jank'
+    assert matching['algorithm']=='exact_operation_frame_correspondence/8-baseline-priority'
     assert matching['matching_audit']['population']['matching_feature_scope']['anomaly_discovery_preserved']
     assert any(item.get('side')=='baseline' and item.get('metric_kind')=='jank' for item in result['analysis']['findings'])
 
@@ -171,6 +172,7 @@ def test_matched_reference_uses_counter_window_end_to_end(tmp_path,windowed,peri
     card=next(f for f in report['frame']['items'] if f.get('baseline'))
     assert card['baseline']['frame_duration_ms']==pytest.approx(duration_ns/1_000_000)
     assert card['baseline']['frame_status']==('jank' if baseline_count>6 else 'normal')
+    assert card['baseline_match']['baseline_priority']==('jank' if baseline_count>6 else 'radar_normal')
 
 
 @pytest.mark.parametrize('windowed',[False,True])
@@ -259,12 +261,15 @@ def test_wrong_thread_is_not_used_and_its_own_anomaly_remains(tmp_path):
     assert scope['candidate_frames']<scope['directory_frames']
 
 
-def test_uncalibrated_reference_uses_position_not_longest(tmp_path):
+@pytest.mark.parametrize('duration,expected',[(.04,901),(.2,902)])
+def test_uncalibrated_reference_uses_priority_then_position(tmp_path,duration,expected):
     result=execute(tmp_path,[frame(41,1.5,.15,('TargetOnly',))],
-        [frame(901,1.5,.01,('UnrelatedShort',)),frame(902,1.8,.2,('UnrelatedLong',))])
+        [frame(901,1.5,.01,('UnrelatedShort',)),frame(902,1.8,duration,('UnrelatedLong',))])
     _,row,reference=match_for(result,41)
-    assert reference['frame_identity']==901
-    assert row['match_basis']=='same_operation_position' and row['quality']=='low'
+    assert reference['frame_identity']==expected
+    assert row['quality']=='low'
+    if expected==901:assert row['match_basis']=='same_operation_position'
+    else:assert row['baseline_priority']=='jank'
     assert reference['correspondence_use']=='reference_only'
 
 
@@ -273,9 +278,10 @@ def test_harmony_does_not_use_aosp_jank_count_for_duration(tmp_path):
         [frame(901,1.5,.01,('BusinessPaint','jank_event_sync: jank_frames=99'),platform='harmony'),
          frame(902,1.8,.2,('BusinessPaint','jank_event_sync: jank_frames=1'),platform='harmony')])
     _,row,reference=match_for(result,41)
-    assert reference['frame_identity']==901
+    assert reference['frame_identity']==902
+    assert row['baseline_priority']=='jank'
     assert row['frame_duration_features']['baseline']['duration_source']=='actual_frame'
-    assert row['frame_duration_features']['baseline']['matching_duration_ns']==10000000
+    assert row['frame_duration_features']['baseline']['matching_duration_ns']==200000000
 
 
 def test_different_operation_does_not_receive_fallback(tmp_path):
@@ -284,11 +290,11 @@ def test_different_operation_does_not_receive_fallback(tmp_path):
     assert reference is None and row['status']=='unmatched'
 
 
-def test_near_event_beats_longest_outside_one_second(tmp_path):
+def test_near_event_beats_longer_same_priority_outside_one_second(tmp_path):
     result=execute(tmp_path,
         [frame(39,1.,.001,('ActivityResume',)),frame(40,1.01,.001),frame(41,1.4,.15,('TargetOnly',))],
         [frame(899,1.,.001,('ActivityResume',)),frame(900,1.01,.001),
-         frame(901,1.4,.01,('NearOnly',)),frame(902,2.4,.2,('FarOnly',))])
+         frame(901,1.4,.01,('NearOnly',)),frame(902,2.4,.04,('FarOnly',))])
     _,row,reference=match_for(result,41)
     assert reference['frame_identity']==901
     assert row['selection_tier']=='key_event_proximity'

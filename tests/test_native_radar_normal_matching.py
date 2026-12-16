@@ -179,20 +179,23 @@ def test_radar_only_classifies_counts_above_six_as_jank(tmp_path, windowed, coun
 
 @pytest.mark.parametrize('windowed', [False, True])
 @pytest.mark.parametrize('count', [0, 2, 6, 7])
-def test_stronger_behavior_precedes_radar_candidate(tmp_path, windowed, count):
+def test_radar_priority_precedes_stronger_behavior(tmp_path, windowed, count):
     result = execute(tmp_path,
         [frame(41, 1.5, .01, ('BusinessPaint', 'jank_event_sync: jank_frames=8'))],
         [frame(900, 1., .005), frame(901, 1.5, .2),
          frame(902, 1.8, .005, ('OtherPaint', f'jank_event_sync: jank_frames={count}'))],
         mode='jank_event_sync', windowed=windowed)
     matching, row, reference = match_for(result, 41)
-    assert reference['frame_identity'] == 901
-    assert row['status'] == 'baseline_normal'
+    assert reference['frame_identity'] == 902
+    assert row['status'] == ('baseline_jank' if count==7 else 'baseline_normal')
+    assert row['baseline_priority'] == ('jank' if count==7 else 'radar_normal')
+    assert row['preanalysis_candidates'][0]['baseline_priority']==row['baseline_priority']
+    assert row['correspondence_use']=='reference_only'
     population=next(source for source in matching['matching_audit']['population']['sources']
                     if source['side']=='baseline')
     assert population['anomaly_frames']==int(count==7)
     candidates = matching['matching_audit']['groups'][0]['algorithm_detail']
-    assert candidates['candidate_preference'] == 'key_event_then_position_then_score_then_radar_duration'
+    assert candidates['candidate_preference'] == 'jank_then_radar_normal_then_ordinary_then_event_position_score'
 
 
 @pytest.mark.parametrize('windowed', [False, True])
@@ -207,7 +210,7 @@ def test_unmarked_references_prefer_behavior_and_operation_position(tmp_path, wi
     assert reference['frame_identity'] == 901
 
 
-def test_key_event_correspondence_precedes_radar_preference(tmp_path):
+def test_jank_precedes_first_frame_within_same_scene(tmp_path):
     result = execute(tmp_path,
         [frame(39, 1., .001, ('ActivityResume',)),
          frame(41, 1.01, .15, ('BusinessPaint', 'jank_event_sync: jank_frames=8'))],
@@ -216,7 +219,8 @@ def test_key_event_correspondence_precedes_radar_preference(tmp_path):
         mode='jank_event_sync')
     _, row, reference = match_for(result, 41)
     assert row['matching_route'] == 'aligned'
-    assert reference['frame_identity'] == 901
+    assert reference['frame_identity'] == 902
+    assert row['baseline_priority']=='jank'
 
 
 def test_radar_normal_target_never_creates_anomaly_from_long_duration(tmp_path):
@@ -236,3 +240,83 @@ def test_guest_radar_mode_matches_unmarked_normal_baseline(tmp_path, windowed):
     _, row, reference = match_for(result, 41)
     assert row['status'] == 'baseline_normal'
     assert reference['frame_identity'] == 901
+
+
+@pytest.mark.parametrize('platform',['guest','aosp'])
+@pytest.mark.parametrize('windowed',[False,True])
+def test_priority_is_optimized_for_whole_ordered_group(tmp_path,platform,windowed):
+    def radar(number,at,count):
+        return frame(number,at,.01,('BusinessPaint',f'jank_event_sync: jank_frames={count}'))
+    result=execute(tmp_path,[radar(41,1.1,9),radar(42,1.4,7)],
+        [frame(900,1.,.01),radar(901,1.05,1),radar(902,1.1,8),frame(903,1.4,.01)],
+        mode='jank_event_sync',selected_platform=platform,windowed=windowed)
+    _,first,left=match_for(result,41)
+    _,second,right=match_for(result,42)
+    assert [left['frame_identity'],right['frame_identity']]==[901,902]
+    assert [first['baseline_priority'],second['baseline_priority']]==['radar_normal','jank']
+    assert first['preanalysis_candidates'][0]['frame_id']==902
+
+
+@pytest.mark.parametrize('windowed',[False,True])
+@pytest.mark.parametrize('value,priority',[(1,'radar_normal'),(100,'radar_normal'),(101,'jank')])
+def test_harmony_radar_prioritizes_only_attributed_callback(tmp_path,windowed,value,priority):
+    def ui(number,at,ms,filtered=0):
+        return frame(number,at,.01,(f'H:JANK_FRAME_UNFILTERED: skipppedFrameTime={ms}(ms), filterType={filtered}',),
+                     platform='harmony')
+    result=execute(tmp_path,[ui(41,1.1,130)],
+        [ui(900,1.1,130,4),frame(901,1.2,.01,platform='harmony'),ui(902,1.4,value)],
+        mode='jank_event_sync',selected_platform='harmony',windowed=windowed)
+    _,row,ref=match_for(result,41)
+    assert ref['frame_identity']==902
+    assert row['baseline_priority']==priority
+    assert [c['baseline_priority'] for c in row['preanalysis_candidates']]==[priority,'ordinary','ordinary']
+
+
+def test_guest_does_not_take_harmony_jank_in_same_trace(tmp_path):
+    result=execute(tmp_path,[frame(41,1.1,.01,('jank_event_sync: jank_frames=9',))],
+        [frame(901,1.1,.01,('H:JANK_FRAME_UNFILTERED: skipppedFrameTime=150(ms), filterType=0',),
+               platform='harmony',tid=300),
+         frame(902,1.2,.01,('jank_event_sync: jank_frames=1',))],
+        mode='jank_event_sync',selected_platform='all')
+    _,row,ref=match_for(result,41)
+    assert ref['frame_identity']==902
+    assert row['baseline_priority']=='radar_normal'
+    assert [candidate['frame_id'] for candidate in row['preanalysis_candidates']]==[902]
+
+
+@pytest.mark.parametrize('windowed',[False,True])
+@pytest.mark.parametrize('rs_ms,stall',[(33,0),(0,100)])
+def test_harmony_animation_and_rs_stall_stay_in_own_frame_family(tmp_path,windowed,rs_ms,stall):
+    import hashlib
+    from perfsage import native_unit
+    from perfsage.vnext.native_execution import _request
+    from test_native_parallel_1_sources_scopes import _config,_source
+    from test_native_harmony_animation_radar import capture
+
+    sources=[]
+    operations=[]
+    for side in ('target','baseline'):
+        folder=tmp_path/side
+        folder.mkdir()
+        capture(folder,**({} if side=='target' else dict(ui_ms=33,rs_ms=rs_ms,stall=stall)))
+        path=folder/'controlled.ftrace'
+        sources.append(_source(side,path,side=side,platform='harmony',
+            sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+        operations.append(dict(source_id=side,side=side,application_name='com.example.app',
+            test_case_name='scroll',test_case_execution_id='A',operation_index=1,
+            operation_name='scroll',start_us=850000,end_us=1300000,time_domain='trace'))
+    config=_config('jank_event_sync')
+    config['frame_platform']='harmony'
+    if windowed:config['frame_fact_window_ms']=500
+    manifest=dict(run_id='radar-paired',config=config,sources=sources,metrics=[],
+                  local_scopes=operations,comparison_context={})
+    req=_request(manifest,'radar-paired','radar-paired',native_unit.implementation_identity())
+    req['input_assets']=[dict(src,cache_directory=str(tmp_path/'facts'/src['source_id'])) for src in sources]
+    if windowed:req['frame_fact_window_ms']=500
+    matching=native_unit.execute(req)['analysis']['comparison_contract']['frame_matching']
+    assert len(matching['rows'])==2
+    assert all(row['baseline_priority']=='radar_normal' for row in matching['rows'])
+    assert {(ref['thread_id'],ref['frame_identity']) for ref in matching['baseline_references']}=={(100,3),(200,70)}
+    for row in matching['rows']:
+        assert row['target_thread_identity']['thread_id']==row['baseline_thread_identity']['thread_id']
+        assert sum(c['baseline_priority']=='radar_normal' for c in row['preanalysis_candidates'])==1

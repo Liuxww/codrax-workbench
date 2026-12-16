@@ -1268,7 +1268,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                                 score=comparison.get('frame_match_score'),
                                                 **({'codrax_context':codrax_context} if codrax_context is not None else {}),
                                                 **{key:value for key,value in (comparison.get('frame_match') or {}).items()
-                                                   if key in ('target_thread_identity','baseline_thread_identity')})
+                                                   if key in ('target_thread_identity','baseline_thread_identity','baseline_priority')})
                                            if profile['has_baseline'] else dict(not_applicable=True,
                                                **({'codrax_context':codrax_context} if codrax_context is not None else {}))),
                            difference_results=differences if mode == 'difference' else [],

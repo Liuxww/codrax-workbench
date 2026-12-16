@@ -2097,6 +2097,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     return side==='target'?
       frameComparisonIndex.get(frameComparisonKey(item))?.map(changedCodraxBaseline).find(Boolean):null;
   }
+  const baselinePriorityLabel={jank:'P1 基线丢帧',radar_normal:'P2 有雷达，未达丢帧条件',ordinary:'P3 普通帧'};
   function baselineOptions(item,selection){
     const candidates=item.operation_frame_match?.candidates||[];
     const independent=item.operation_frame_match?.original_selection;
@@ -2141,7 +2142,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const detail=candidateDetails(item,{...c,detail_key:key,status:({0:'normal',1:'jank'})[c.state]});
       const score=Number.isFinite(c.score)?' · 相似度 '+(c.score*100).toFixed(1)+'%':'';
       const origin=c.original_selection?'预分析原选，未进入排名':'预分析排名 '+c.rank+score;
-      const note=origin+'。查看候选不会更改配对结论。';
+      const note=[origin,baselinePriorityLabel[c.baseline_priority]].filter(Boolean).join(' · ')+'。查看候选不会更改配对结论。';
       options.push({label:(c.original_selection?'原选 ':'候选 ')+c.frame_id,title:'预分析候选',preview:true,detail:{...detail,baseline:{...detail.baseline,
         duration_label:detail.baseline.duration_label||'候选窗口时长',
         measurement_note:[note,detail.baseline.measurement_note].filter(Boolean).join(' ')}}});
@@ -2184,6 +2185,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }
     const independent=side==='baseline'?[]:i.independent_samples||[];
     const referenceOnly=String(i.baseline_match?.reason||'').includes('兜底')||i.baseline_match?.reference_only||i?.baseline?.correspondence_use==='reference_only';
+    const priority=i.baseline_match?.baseline_priority&&baselinePriorityLabel[i.baseline_match.baseline_priority];
+    const priorityBadge=priority&&!singleDataset&&!selectedBaseline&&!option?.preview
+      ? '<span class="status-badge">'+priority+'</span>':'';
     const badge=singleDataset?"":
       selectedBaseline||referenceOnly?'<span class="status-badge status-unmatched">基线仅供参考</span>':
       verified?.basis==='single_control'?'<span class="status-badge">单样本对照</span>':
@@ -2212,7 +2216,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         <div>
           <div class="frame-title">
             <h2>${i.interval_label?`区间：${esc(i.interval_label)}`:`帧 ID：${esc(frameDisplayName(i,idx))}`}</h2>
-              ${badge}
+              ${badge}${priorityBadge}
               ${frameMechanismBadges(i.target)}
               ${frameMechanismBadges(activeBaseline?.baseline||i.baseline, '基线 · ')}
           </div>

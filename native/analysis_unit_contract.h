@@ -176,6 +176,7 @@ struct FrameDirectoryRow {
     I detection_state=-1; // -1 unmeasured/unknown, 0 normal, 1 observed anomaly.
     std::uint8_t frame_platform=0; // Actual directory row: 0 unknown, 1 AOSP, 2 Harmony.
     bool application_main=false,linked_render=false;
+    bool radar_observed=false; // Valid report attributed to this callback, independent of severity.
 };
 struct FrameThresholdSample {
     FrameDirectoryRow frame;

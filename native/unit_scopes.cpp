@@ -777,7 +777,7 @@ struct HarmonyRadarIndex {
         if(name.rfind("RSJankStats::SetRSJankStats missedVsync ",0)==0) {
             static const std::regex time(R"(\bframeTime\s+(\d+)\b)");
             const auto ms=capture(time,name);
-            if(!ms||*ms<=100)return;
+            if(!ms)return;
             const Function* anchor=nullptr;
             for(I p=f.parent;p>=0;p=calls[p].parent) {
                 const auto parent=perfsage::hitrace_name(calls[p].name);
@@ -786,7 +786,7 @@ struct HarmonyRadarIndex {
                     anchor=&calls[p];break;
                 }
             }
-            if(anchor&&*ms>stalls[anchor].ms)stalls[anchor]={&f,*ms};
+            if(anchor&&(!stalls[anchor].marker||*ms>stalls[anchor].ms))stalls[anchor]={&f,*ms};
             return;
         }
     }
@@ -3372,6 +3372,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
         const bool by_frame=sources.entries[source].descriptor.at("auto_frame_groups").integer()!=0;
         std::set<std::string> seen_jank,seen_markers;
         std::map<std::pair<I,std::size_t>,std::size_t> threshold_callbacks;
+        std::set<std::pair<I,I>> ui_radar_callbacks;
         for(const auto& thread:store->function_threads()) {
             check_cancelled(control);
             if(excluded_jank_thread(*store,thread.first)||(by_frame&&excluded_auto_frame_owner(*store,thread.first,by_frame)))continue;
@@ -3515,7 +3516,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 const bool qualifies=filter_type==0&&skipped>100;
                 if(!qualifies) {
                     ++std::get<I>(counters["harmony_below_threshold"].data);
-                    if((!collect&&!collect_threshold)||filter_type!=0)continue;
+                    if(filter_type!=0)continue;
                 }
                 const auto skipped_ns=skipped*1000000.0L;
                 if(!std::isfinite(skipped_ns)||skipped_ns>=static_cast<long double>((std::numeric_limits<I>::max)())) {
@@ -3544,6 +3545,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     const auto* pid=store->process_id(thread.first);
                     if(!pid||!perfsage::unit::render_service_name(store->thread_name(*pid)))continue;
                 }
+                ui_radar_callbacks.emplace(thread.first,I(*receive));
                 if(collect)detector_fact("harmony_radar","ms",thread.first,frame,
                     Value(double(skipped)),100,qualifies,true,function);
                 if(collect_threshold) {
@@ -3626,8 +3628,14 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                         choice.cycle=render->second;choice.end=std::max(frame.end,choice.cycle->end);
                     }
                     auto stall=oh.stalls.find(&callback);
-                    if(stall==oh.stalls.end()&&choice.cycle)stall=oh.stalls.find(choice.cycle);
-                    if(stall!=oh.stalls.end())select(choice,"rs_stall",stall->second,{});
+                    if(choice.cycle&&(stall==oh.stalls.end()||stall->second.ms<=100)) {
+                        const auto render=oh.stalls.find(choice.cycle);
+                        if(render!=oh.stalls.end())stall=render;
+                    }
+                    if(stall!=oh.stalls.end()) {
+                        directory.rows[frame.row].radar_observed=true;
+                        if(stall->second.ms>100)select(choice,"rs_stall",stall->second,{});
+                    }
                 }
                 frames[{rs,frame.process}].push_back(choice);
             }
@@ -3645,6 +3653,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     if(!best||it->end-it->ref->start>best->end-best->ref->start)best=&*it;
                 }
                 if(!best) {count("missing_frame");continue;}
+                directory.rows[best->ref->row].radar_observed=true;
                 if(animation.reported_ms<=33)continue;
                 if(best->end-best->ref->start<=33000000) {count("short_frame");continue;}
                 const auto& marker=store->function_rows(animation.report_tid)[animation.report_call];
@@ -3657,6 +3666,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
         if(oh_radar)for(const auto& frame:frame_refs[source]) {
             if(frame.platform!="harmony"||excluded_jank_thread(*store,frame.tid))continue;
             auto& row=directory.rows[frame.row];
+            row.radar_observed|=ui_radar_callbacks.count({frame.tid,frame.source_call})!=0;
             // The subsequent emission of a qualifying report promotes its callback to jank.
             if(row.detection_state<0)row.detection_state=0;
         }
@@ -3751,8 +3761,11 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
         std::size_t visited=0;
         for(const auto& frame:frame_refs[source]) {
             if((visited++&4095)==0)check_cancelled(control);
-            if(frame.platform=="aosp"&&directory.rows[frame.row].detection_state<0)
-                directory.rows[frame.row].detection_state=0;
+            if(frame.platform!="aosp")continue;
+            auto& row=directory.rows[frame.row];
+            const auto window=directory.aosp_windows.find(frame.row);
+            row.radar_observed=window!=directory.aosp_windows.end()&&window->second.jank_frames>=0;
+            if(row.detection_state<0)row.detection_state=0;
         }
     }
     plan.diagnostics["jank_detection"]=Object{{"schema","native-jank-diagnostics/1"},
