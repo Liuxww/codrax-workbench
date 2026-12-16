@@ -2024,7 +2024,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             raise WorkbenchError('invalid_analysis_intent',400,'定向分析需要选择测试用例或基线数据。')
         if (not matching and value['kind']=='trace' and value['analysis_intensity']!='low'
                 and (cases or 'baseline' in value.get('dataset_roles',{}).values())):
-            value['workbench_agent_policy']='version-goal/7' if value.get('analysis_intent') else 'version-goal/12'
+            value['workbench_agent_policy']='version-goal/7' if value.get('analysis_intent') else 'version-goal/14'
         if not isinstance(value['profile_id'],str) or not value['profile_id']:raise WorkbenchError('invalid_profile')
         if not isinstance(value.get('history_ids',[]),list) or len(value.get('history_ids',[]))>100:raise WorkbenchError('invalid_history_selection')
         if any(not isinstance(item,str) or not item for item in value.get('history_ids',[])):raise WorkbenchError('invalid_history_selection')

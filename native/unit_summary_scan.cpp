@@ -792,6 +792,8 @@ static Value compare_frame_work(const Array& pairs,const ControlView& control) {
 
 Value compare_operation_evidence(const Value& request,const ControlView& control) {
     using facts::Array;using facts::Object;
+    if(const auto* pairs=std::get_if<Array>(&request.at("frame_depth_pairs").data))
+        return frame_depth::compare(*pairs,control);
     if(!request.at("operation_match_pairs").null())
         return operation_match_candidates(request.at("operation_match_pairs"),control);
     if(const auto* pairs=std::get_if<Array>(&request.at("operation_frame_work_pairs").data))
@@ -1745,7 +1747,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
             context.emplace_back(std::max<I>(0,first-context_ns),
                 std::min(last,(std::numeric_limits<I>::max)()-context_ns)+context_ns);
             if(const auto* frames=std::get_if<Array>(&window.at("frames").data))
-                for(const auto& frame:*frames)if(frame.at("runnable_detail").integer()==1)
+                for(const auto& frame:*frames)if(frame.at("runnable_detail").integer()==1||frame.at("frame_depth").integer()==1)
                     policy["_operation_preemption"]=I(1);
         }
         if(context.empty())throw std::invalid_argument("operation resource query requires a stage window");

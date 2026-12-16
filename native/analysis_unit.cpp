@@ -1696,6 +1696,8 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
                 } else throw std::invalid_argument("invalid owned tool action");
             }
         }
+        else if(request.at("schema").text()=="native-investigation-candidates/1")
+            publish(grouping::investigation_candidates(request,control));
         else if(request.at("schema").text()=="native-frame-problem-index-request/1")
             publish(grouping::frame_problem_index(request,control));
         else if(request.at("schema").text()=="native-report-projection-request/1")publish(project_saved_report_conclusions(request,control));

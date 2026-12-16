@@ -778,6 +778,126 @@ V frame_subject(const V& cause,const std::string& kind) {
 }
 }
 
+// One request covers one operation. These are investigation leads, never root verdicts.
+V investigation_candidates(const V& request,const ControlView& control) {
+    struct Sample {I weight;std::string id;};
+    std::map<std::string,std::vector<Sample>> buckets;
+    std::map<std::string,O> decisions;
+    std::map<std::string,std::set<std::string>> covered;
+    std::map<std::string,std::set<std::string>> families;
+    std::map<std::string,Sample> extremes;
+    const auto better=[](const Sample& a,const Sample& b) {
+        return a.weight>b.weight||(a.weight==b.weight&&a.id<b.id);
+    };
+    for(const auto& row:request.at("frames").items()) {
+        check_cancelled(control);
+        const auto id=row.at("id").text();
+        auto& decision=decisions[id];
+        decision["id"]=id;
+        if(!truthy(get(row,"usable"))) {decision["reason"]="missing_capture";continue;}
+        const auto& causes=rows(field(row,"causes"));
+        const auto& primary=field(row,"primary");
+        const bool paired=truthy(get(row,"paired"));
+        const I duration=int_at(row,"duration_ns").value();
+        const I delta=paired?duration-int_at(row,"baseline_duration_ns").value():0;
+        const auto state=first_string(primary,{"state"});
+        const auto phase=str(primary,"phase");
+        const auto kind=str(primary,"kind");
+        const auto status=str(row,"status");
+        const std::string direction=!paired?"single":delta>0?"increase":delta<0?"decrease":"flat";
+        decision["direction"]=direction;
+        const auto platform=str(row,"platform");
+        const auto add=[&](const std::string& family,const V& subject,I weight) {
+            const auto key=family+":"+V(A{platform,field(row,"stage"),phase,direction,subject}).json();
+            if(covered[id].insert(key).second) {
+                buckets[key].push_back({weight,id});
+                families[family].insert(key);
+            }
+        };
+        const bool growing=paired&&int_at(primary,"delta_ns").value_or(0)>0;
+        const I change=paired?std::abs(delta):duration;
+        auto thread_state=state;
+        if(thread_state.empty()) {
+            double largest=0;
+            for(const auto& metric:rows(field(row,"scheduler_states"))) {
+                const auto ms=number(get(metric,"duration_ms")).value_or(0);
+                if(ms>largest) {largest=ms;thread_state=str(metric,"name");}
+            }
+        }
+        if(!paired&&!causes.empty()) {
+            const auto observed=str(causes.front(),"scheduler_state");
+            if(!observed.empty())thread_state=observed;
+        }
+        decision["state"]=thread_state;
+        if(paired&&status!="explained"&&status!="no_regression"&&(delta>0||growing)) {
+            add("gap",A{thread_state,kind},std::max(delta,int_at(primary,"delta_ns").value_or(0)));
+        }
+        if(!paired&&causes.empty()) {
+            if(thread_state.empty()) {decision["reason"]="missing_capture";continue;}
+            add("gap",A{thread_state,"unknown"},duration);
+        }
+        if(paired&&growing&&delta<=0)add("counterexample",A{thread_state,kind},int_at(primary,"delta_ns").value());
+        std::set<std::string> mechanisms;
+        for(const auto& cause:causes) {
+            const auto name=first_string(cause,{"root_cause_id","mechanism"});
+            const auto subject=frame_subject(cause,name);
+            const auto& path=field(field(cause,"function_detail"),"measured_call_path");
+            const auto& role=field(cause,"thread_role");
+            const I impact=int_at(cause,"impact_duration_ns").value_or(0);
+            const bool supported=str(cause,"status")=="supported"&&
+                (!get(cause,"causal_claim")||truthy(get(cause,"causal_claim")));
+            const V signature=A{name,role,subject,path};
+            mechanisms.insert(signature.json());
+            if(!paired&&(!supported||subject.null()||
+                (name=="function_load"&&rows(path).size()<2)||
+                name=="cpu_scheduling_delay"||name=="lock_contention"||name=="java_monitor"||
+                name=="art_runtime_lock"||name=="io_blocking"||name=="cpu_supply")) {
+                add("gap",A{signature,thread_state},impact>0?impact:duration);
+            }
+            add("typical",signature,paired?change:impact);
+        }
+        if(mechanisms.size()>1)add("mixed",A{thread_state,strings(mechanisms)},change);
+        if(paired&&delta>0&&truthy(get(row,"new_jank")))add("new_jank",thread_state,change);
+        if(paired&&delta!=0) {
+            auto& peak=extremes[direction];
+            Sample candidate{change,id};
+            if(peak.id.empty()||better(candidate,peak))peak=candidate;
+        }
+    }
+    std::map<std::string,std::set<std::string>> reasons;
+    for(const auto& [direction,peak]:extremes)reasons[peak.id].insert(direction);
+    // A selected diagnostic example can also cover the group's exploratory purpose.
+    // Consider special events before typical samples, preserving distinct long tails.
+    for(const auto* label:{"gap","counterexample","new_jank","mixed","typical"})for(const auto& key:families[label]) {
+        check_cancelled(control);
+        auto& items=buckets.at(key);
+        std::sort(items.begin(),items.end(),better);
+        const auto& peak=items.front();
+        const auto& typical=items[items.size()/2];
+        const std::string family=label;
+        if(family=="gap") {
+            reasons[peak.id].insert("gap");
+            for(const auto& member:items)if(member.id!=peak.id)
+                decisions[member.id]["similar_to"]=peak.id;
+        } else if(family=="typical") {
+            if(items.size()<2||typical.weight<=0)continue;
+            const auto chosen=std::find_if(items.begin(),items.end(),[&](const auto& sample) {
+                return reasons.count(sample.id)>0;
+            });
+            reasons[chosen==items.end()?typical.id:chosen->id].insert("typical");
+            // Tukey's upper fence isolates exceptional tails without a global time cutoff.
+            const I q3=items[items.size()/4].weight,q1=items[3*items.size()/4].weight;
+            if(items.size()>=4&&peak.weight>q3+1.5*(q3-q1))reasons[peak.id].insert("outlier");
+        } else reasons[peak.id].insert(family);
+    }
+    A output;
+    for(auto& [id,decision]:decisions) {
+        decision["reasons"]=strings(reasons[id]);
+        output.emplace_back(std::move(decision));
+    }
+    return O{{"frames",std::move(output)}};
+}
+
 V frame_problem_index(const V& request,const ControlView& control) {
     struct Measurement {
         I running,threshold;

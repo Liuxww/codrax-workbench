@@ -27,7 +27,7 @@ from .workbench_frame_handoff import JANK_MARKER_WINDOW, RETIRED_JANK_WINDOWS
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
-FRAME_PROMPT_VERSION='trace-interval-standard-request/21'
+FRAME_PROMPT_VERSION='trace-interval-standard-request/22'
 
 ROOT_STATISTIC_SECTIONS={
     '函数负载':('function_load','thread_high_load','image_decode','image_encode','shader_compile','jit_compile','harmony_text_measure','harmony_animation'),
@@ -387,7 +387,18 @@ def _interval_frame_scope(group,clips,rows):
 
 def _interval_prompt(group,prompt,operation):
     text=prompt.strip()
-    if questions:=operation.get('focus_questions'):
+    if choice:=group.get('frame_decision'):
+        text+=('\n仅对比指定的两帧，不扩大范围。' if group['confirmed_pair'] else
+               '\n仅分析指定的目标帧，不寻找基线，不作版本归因。')
+        if choice.get('check')=='partial' and group['confirmed_pair']:
+            text+='调度覆盖不完整，仅核实各自帧窗内的可见证据，不推算缺测差值，不做版本归因。'
+        if choice['action']=='investigate':
+            text+='优先解释尚未查明的主要开销，区分已量测事实和假设。'
+        if choice['action']=='explore' or choice.get('exploration'):
+            text+='独立复核，寻找预分析遗漏的机制及反例。不得将发现外推给同组其他帧。'
+        if choice['reason'] not in ('unresolved','representative'):
+            text+='\n工作台调查线索（仅供核实）：'+json.dumps(choice['reason'],ensure_ascii=False)
+    if (not choice or group['confirmed_pair']) and (questions:=operation.get('focus_questions')):
         text+='\n本次定向验证问题（仅作调查目标，不是已证实事实）：'+json.dumps(questions,ensure_ascii=False)
         text+=('\n在授权窗口内逐项核对生效条件、双侧实测和反例。不能确认时说明缺失的证据，勿从局部变化推断整体收益。'
                if operation.get('has_baseline',True) else '\n限本次操作和授权窗口，核实关键路径、耗时与瓶颈。缺少基线，不做版本比较。')
@@ -530,6 +541,8 @@ class FramewisePlan:
     representative_targets=frozenset()
     group_checks=None
     frame_budget=None
+    frame_decisions=None
+    decide_frames=None
 
     def __init__(self,directory,manifest,operation,facts_path,endpoints):
         self.directory=Path(directory)
@@ -612,6 +625,8 @@ class FramewisePlan:
 
     @property
     def dispatch_targets(self):
+        if self.frame_decisions is not None:
+            return self.frame_decisions['selected']
         if self.investigation_scope=='paired':
             return [i for i in self.targets if self.reviews.get(i,{}).get('decision') in ('retain','reference_only')
                 and self.reviews[i].get('candidate_observation_id')]
@@ -738,12 +753,15 @@ class FramewisePlan:
             operation_id=self.operation['operation_id'],target_observation_id=identity,
             target_frame=self.frame(identity),baseline_frames=[self.frame(candidate) for candidate in baselines],
             matching_review=review,status=status,method='standard_request',answer_markdown='')
+        if self.frame_decisions and (choice:=self.frame_decisions['decisions'].get(identity)):
+            value['frame_decision']={k:choice[k] for k in ('action','reason','reasons','exploration','check') if k in choice}
         if groups:=self.preanalysis_root_groups(identity):
             value['preanalysis_root_groups']=groups
         value.update(extra);return value
 
     def _interval_record(self,group,status,**extra):
         return dict(investigation_id=group['id'],investigation_target_ids=group['target_ids'],
+            **(dict(frame_decision=group['frame_decision']) if 'frame_decision' in group else {}),
             **({'guest_frame_input':self.guest_frame_input} if self.guest_frame_input else {}),
             status=status,context_basis=group['basis'],windows=group['windows'],answer_markdown='',**extra)
 
@@ -759,6 +777,7 @@ class FramewisePlan:
     def _interval_inputs(self):
         from .summary_trace_intervals import IntervalInputs
         return IntervalInputs(self.rows,self.sources,self.reviews,self.operation,self.operation_scopes,
+            frame_decisions=self.frame_decisions,
             operation_catalogue=self.operation_configuration is not None,
             admitted_ranges=getattr(self,'admitted_ranges',None),
             admitted_stages=getattr(self,'admitted_stages',None),
@@ -925,12 +944,14 @@ class FramewisePlan:
                     value.pop(field,None)
                 # Pair deltas remain reference material only for a retained
                 # saved pair; the interval request does not invent new pairs.
-                if item in self.reviews and self.reviews[item]['decision']!='retain':
+                if item in self.reviews and (self.reviews[item]['decision']!='retain' or
+                        (self.frame_decisions is not None and not group['confirmed_pair'])):
                     for field in ('difference_results','difference_investigation'):value.pop(field,None)
                 preanalysis_rows.append(value)
             readable=directory/'preanalysis.md'
-            preanalysis_text=(_native_preanalysis_markdown(preanalysis_rows,self.sources)+
-                _matching_reference_markdown(self,group)+_startup_evidence_markdown(self.operation,attachment_source_ids))
+            preanalysis_text=_native_preanalysis_markdown(preanalysis_rows,self.sources)
+            if self.frame_decisions is None:
+                preanalysis_text+=_matching_reference_markdown(self,group)+_startup_evidence_markdown(self.operation,attachment_source_ids)
             if source_ids==attachment_source_ids:preanalysis_text+=operation_context
             atomic_text(readable,preanalysis_text)
             preanalysis=dict(path=str(readable.resolve()),sha256=digest(readable),source_facts_sha256=self.input_sha256,
@@ -954,7 +975,7 @@ class FramewisePlan:
             from .workbench_frame_handoff import prepare_handoff, saved_baseline_candidates
             handoff = None
             if len(targets) == 1:
-                references = self.saved_operation_references.get(targets[0], ())
+                references = self.saved_operation_references.get(targets[0], ()) if self.frame_decisions is None else ()
                 handoff = prepare_handoff(group['id'], clips, self.sources, dispatch_rows,
                     period_ms=self.jank_frame_period_ms, business_steps=getattr(self, 'workbench_business_steps', None),
                     alternatives=saved_baseline_candidates(references, self.workbench_saved_frames))
@@ -1293,9 +1314,18 @@ class FramewisePlan:
         targets=set(self.dispatch_targets)
         focused_pairs=getattr(self,'focused_native_pairs',())
         reference_windows=getattr(self,'operation_reference_search',{})
+        if self.frame_decisions is not None:
+            from .summary_trace_intervals import plan_interval_groups
+            groups,_=plan_interval_groups(self._interval_inputs(),self.dispatch_targets)
+            expected_groups={g['target_ids'][0]:g for g in groups}
         def matches_planned_windows(identity,result):
             if result.get('guest_frame_input') != self.guest_frame_input:
                 return False
+            if self.frame_decisions is not None:
+                group=expected_groups.get(identity)
+                return (group is not None and result.get('investigation_id')==group['id']
+                        and result.get('frame_decision')==group['frame_decision']
+                        and result.get('windows')==group['windows'])
             expected=reference_windows.get(identity)
             if identity in focused_pairs:
                 review=result.get('matching_review')
@@ -1496,6 +1526,8 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
             plan.reviews[identity]=dict(review,decision='reference_only',candidate_observation_id=candidate)
     matching_complete=plan.ready
     if not matching_complete:plan.finish_unconfirmed('匹配复核未完成；已有基线保留作参考，原本无基线的帧按单帧调查。')
+    if plan.decide_frames is not None:
+        plan.frame_decisions=plan.decide_frames()
     if plan.resume_investigation:
         plan.restore_frame_reports(plan.published_frames,cancelled=cancelled)
     if plan.report_observer is not None:
@@ -1511,7 +1543,7 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
         frames=plan.run(investigation_deadline,cancelled)
     except native_unit.NativeUnitCancelled:raise
     except Exception as exc:
-        frames=[plan.completed_frames.get(i) or plan.record(i,'failed',error='分析失败：'+str(exc)) for i in plan.targets]
+        frames=[plan.completed_frames.get(i) or plan.record(i,'failed',error='分析失败：'+str(exc)) for i in plan.dispatch_targets]
     if (not plan.resume_investigation and not plan.matching_review_enabled and plan.candidate_review_enabled and settings
             and not getattr(plan,'focused_investigation',False)):
         from .operation_frame_review import review_operation_frames, verified_candidate_signature
@@ -1791,6 +1823,9 @@ def reproject_saved_operation(directory,manifest,analysis,*,cancelled=lambda:Fal
     if review is not None and review.get('input_sha256')!=checksum:
         raise ValueError('saved matching review is not bound to the operation facts')
     plan=FramewisePlan(directory,manifest,operation,facts,[])
+    plan.frame_decisions=analysis.get('frame_decisions')
+    if plan.frame_decisions and plan.frame_decisions['input_sha256']!=checksum:
+        raise ValueError('调查计划与保存的操作帧输入不一致')
     plan.case_operation_coverage=(analysis.get('comparison_coverage') or {}).get('case_operation_coverage')
     plan.operation_observations=analysis.get('operation_observations') or {}
     plan.matching_review_enabled=(review or {}).get('review_status')!='skipped_native'
@@ -2230,7 +2265,10 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
     scope_note=('本轮按 %d 个区间调查，关联 %d 个目标帧。'%(len(shared_blocks),len(frames)) if shared_blocks else '本轮调查 %d 个目标帧。'%len(frames))
     generation_in_progress=any(generation_state(f['status'],False,f.get('in_progress'))['in_progress'] for f in frames)
     if generation_in_progress:scope_note+='结论生成中，已生成的逐帧结论持续更新。'
-    if plan.investigation_scope=='paired':
+    if plan.frame_decisions is not None:
+        scope_note+='本操作共 %d 个候选帧，工作台补查后按需选择 %d 帧。未选帧保留预分析。'%(
+            len(plan.frame_decisions['decisions']),len(plan.dispatch_targets))
+    elif plan.investigation_scope=='paired':
         scope_note+='仅包含复核后的匹配/参考帧对，其他 %d 个目标帧未纳入本轮，不据此认定版本劣化原因。'%(len(plan.targets)-len(frames))
     elif plan.investigation_scope=='eligible':
         excluded=[i for i in plan.targets if plan.execution_difference(i) is not None]
@@ -2423,6 +2461,8 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
         retained_statistics=statistics,comparison_coverage=coverage,operation_observations=plan.operation_observations,
         generation_in_progress=generation_in_progress,
         synthesis_status='complete' if complete else 'partial',preanalysis_error=error)
+    if plan.frame_decisions is not None:
+        response['frame_decisions']=plan.frame_decisions
     response.update(answer={},display_answer={})
     # Full frames are committed in the operation receipt.
     if not preview:

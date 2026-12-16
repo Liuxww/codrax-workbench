@@ -224,7 +224,7 @@ def _trace_samples(context, packets, saved_frames, check, *, selected_only=False
                      for row in packet.get('operation_resources', ())}
     resource_samples = defaultdict(list)
     frame_queries = {}
-    attribute = context.manifest['config'].get('workbench_agent_policy') in ('version-goal/10','version-goal/11','version-goal/12')
+    attribute = context.manifest['config'].get('workbench_agent_policy') in ('version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14')
     # The leading findings receive representative Trace investigation. All
     # groups retain a saved point and frame even if their Trace is unavailable.
     for operation, packet in packets.items():
@@ -771,15 +771,15 @@ def add_summary(context, result, check, *, facts=None):
             row = dict(row, operation_evidence=dict(schema=SCHEMA, summary_html=_render(packets[key]),
                 generation_mode='deterministic', editor_receipt=dict(status='deterministic')))
             if receipt:
-                if receipt.get('policy')=='version-goal/12' and key in facts.supply_profiles:
+                if receipt.get('policy') in ('version-goal/12','version-goal/13','version-goal/14') and key in facts.supply_profiles:
                     row['operation_evidence']['supply_breakdown']=facts.supply_profiles[key]
                 row['operation_evidence']['focus_questions']=analysis_focus.questions_for(receipt,analysis_focus.operation_id(row))
-                if receipt.get('policy') in ('version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
+                if receipt.get('policy') in ('version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
                     from .resource_review import operation_review, with_frame_evidence
                     row['operation_evidence']['resource_review'] = operation_review(
                         packets[key].get('operation_resources', ()), single=True,
                         leads=packets[key].get('operation_resource_leads', ()))
-                    if receipt['policy'] in ('version-goal/10','version-goal/11','version-goal/12'):
+                    if receipt['policy'] in ('version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
                         evidence = row['operation_evidence']
                         evidence['resource_review'] = with_frame_evidence(evidence['resource_review'], packets[key])
         rows.append(row)
@@ -857,7 +857,7 @@ def _supplement_unmeasured_samples(context, result, settings, check):
         if operation in verified:
             row=dict(row,operation_evidence=dict(row['operation_evidence'],summary_html=_render(packets[operation]),
                      followup_receipt=dict(status='verified')))
-            if (overview.get('main_agent') or {}).get('policy') in ('version-goal/10','version-goal/11','version-goal/12'):
+            if (overview.get('main_agent') or {}).get('policy') in ('version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
                 from .resource_review import with_frame_evidence
                 evidence = row['operation_evidence']
                 evidence['resource_review'] = with_frame_evidence(evidence['resource_review'], packets[operation])
@@ -899,7 +899,11 @@ def edit_summaries(context, result, check, *, on_progress=None):
             LOG.warning('stage=single_version_followup status=retained reason=%s',type(error).__name__)
     overview = result['overview']
     comparison = overview['operation_comparison']
-    rows = [compose_operation_summary(row, settings, check, has_baseline=False) for row in comparison['rows']]
+    options = {}
+    if settings and context.manifest['config'].get('workbench_agent_policy') in ('version-goal/13','version-goal/14'):
+        options['source_inputs']=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
+            compute_admission=getattr(context,'compute_admission',None))
+    rows = [compose_operation_summary(row, settings, check, has_baseline=False, **options) for row in comparison['rows']]
     version = overview['agent_version_summary']
     if settings and not overview.get('main_agent'):
         guide = (Path(__file__).with_name('guides') / 'single-version-summary.md').read_text('utf8')
@@ -989,9 +993,10 @@ def refresh_investigation_summaries(context, result, check):
     for row in comparison['rows']:
         key = tuple(row[field] for field in OPERATION_FIELDS)
         if key in investigations:
-            row = compose_operation_summary(row, settings, check, has_baseline=False, investigation=investigations[key],
-                                            source_inputs=inputs)
             analysis=investigations[key]
+            if not analysis.get('frame_decisions') or analysis['frame_decisions']['selected']:
+                row = compose_operation_summary(row, settings, check, has_baseline=False, investigation=analysis,
+                                                source_inputs=inputs)
             if not overview.get('main_agent') and (planning:=analysis.get('operation_planning')):
                 frames=analysis['frame_comparisons']
                 gaps=planning.get('preanalysis_groups_without_diagnosis',())

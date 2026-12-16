@@ -7,6 +7,16 @@
 验收包括执行编号和表格数值、三平台帧卡匹配、启动详情、压缩窗口、跨轮引用重取与换版失效。
 模拟模型验证工具链路，实际模型是否选择正确路径须在部署环境另验。
 
+## 版本调查选帧
+
+`version-goal/14` 的新任务使用 `local-dependencies-and-exploration/1` 和更新后的帧提示。原生库增加同源唤醒链和卓易通同侧事务取证，Python 在补查后独立保留代表帧探索。一起更新或回退原生库和工作台。已有冻结回执按原选帧恢复，无需重算。
+
+第二阶段 `version-goal/14` 为新建无关注点的中高强度版本分析启用 `frame-decisions/2`。C++ 的 `unit_summary_scan.cpp`、`unit_operation_resources.h` 与 `unit_frame_depth.h` 复用帧扫描、调度、锁、IPC 和存储索引完成候选帧量测和确认帧对对账。Python 负责请求装配、工作台复核、保存和展示。更新时一同发布原生库、Python 和报告脚本。回退新任务可切回第一阶段对应版本；已有 /14 快照须由支持 /14 的程序和配套库恢复。
+
+`version-goal/13` 在 Python 的操作编排与单版本帧任务中共用 `frame_investigation.decide`，接在原生匹配和工作台小结后。分组、排序、异常值和代表帧选择归属 C++ 的 `unit_grouping.cpp`。Python 复用工作台取证、模型池、裁片、调度及恢复机制，按证据调整送查清单。程序和原生库需配套更新。旧策略保留原路径，回退时新任务使用原策略和配套版本，已保存的 /13 任务仍需由支持它的版本恢复。
+
+验收对照同一输入的原始帧卡、首因与统计，核查范围、提名、实调、重试、耗时和未解问题。离线拟调用和在线实调分开统计，按平台与宿主、客体分别记录验证范围。
+
 ## 版本输入与 inode 收集验收（2026-12-15）
 
 - 同一批次比较 `source_prepare_steps` 的 direct_downloads、direct_bytes、copied_bytes 和 staging_s，

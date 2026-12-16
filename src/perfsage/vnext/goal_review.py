@@ -247,7 +247,7 @@ def review_defaults(receipt, rows, version):
             notices.setdefault('小结仍有证据校验告警',[]).append(label)
         if links['conflicts']:
             gaps.append('revision')
-        if receipt.get('policy')=='version-goal/12' and not links['conflicts']:
+        if receipt.get('policy') in ('version-goal/12','version-goal/13','version-goal/14') and not links['conflicts']:
             from .attribution_review import audit_depth
             entries=audit_depth(revision,links)
             published=audit_depth(version,links,row=row)
@@ -262,10 +262,16 @@ def review_defaults(receipt, rows, version):
         if evidence.get('frame_followup'):
             from .frame_followup import review_results
             check['frame_followup']=review_results(row,key)
-            if check['frame_followup']['questions']:
+            followup=check['frame_followup']['questions']
+            decisions=check.get('frame_decisions') or {}
+            answered=set(decisions.get('paired_measurements',())) & set(decisions.get('confirmed_examples',()))
+            if any(q['observation_id'] not in answered for q in followup):
                 gaps.append('frame_followup')
+        decisions=check.get('frame_decisions') or {}
+        if decisions.get('unanswered') or decisions.get('pending_checks') or decisions.get('unavailable'):
+            gaps.append('mechanism_unresolved')
         if check['investigation'] in ('failed','partial','unavailable') or (
-                key in deep and check['investigation']!='succeeded'):
+                key in deep and check['investigation'] not in ('succeeded','not_required')):
             gaps.append('investigation')
             notices.setdefault('调查尚未完成',[]).append(label)
         if single:
@@ -355,10 +361,10 @@ def review_defaults(receipt, rows, version):
         if 0 in values and not risks:
             text+='丢帧数持平不能排除局部变慢。'
         text+='局部差值不能证明整体体验变化。'
-    if checks and receipt.get('policy') in ('version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
+    if checks and receipt.get('policy') in ('version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
         from .resource_review import version_review
         audit['resource_summary'] = version_review(checks, rows)
-        if receipt.get('policy')=='version-goal/12' and not (version.get('finding_ir') or {}).get('supply_refs'):
+        if receipt.get('policy') in ('version-goal/12','version-goal/13','version-goal/14') and not (version.get('finding_ir') or {}).get('supply_refs'):
             from .supply_breakdown import headline
             supplies=[c for c in checks if c.get('supply_breakdown')]
             if supplies:

@@ -261,7 +261,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       }
       return sections;
     }
-    function operationWithInvestigation(html,evidence,frames,single,originalReports,operation,stagedComparison=false){
+    function operationWithInvestigation(html,evidence,frames,single,originalReports,operation,stagedComparison=false,depthRows=[]){
       const revision=evidence.operation_summary;
       const summary=evidence.summary_html||'';
       const parts=summary.split(/<!-- (?:codrax|single-version)-investigation-summary -->/,2);
@@ -332,7 +332,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       const summaryHtml=revision||stagedComparison
         ?renderOperationSummary(revision,parts[0],totals||'',background)
         :'';
-      const content=stats=>(evidence.focus_html||'')+summaryHtml+'<section>'+title+stats.replace(title,'')+
+      const depth=depthRows.length?'<details class="operation-frame-depth"><summary>工作台逐帧耗时核对</summary>'+
+        '<p>各项量测用于定位耗时。剩余时间包含缺测，不等于可优化时长。帧对差异仅限确认对应的样本。</p>'+
+        depthRows.map(row=>'<p><strong>'+esc((row.scope==='paired_frame'?'帧对 · 目标 ':'单帧 ')+(row.vsync??'未记录帧号'))+
+          '</strong>　'+esc(row.text)+'</p>').join('')+'</details>':'';
+      const content=stats=>(evidence.focus_html||'')+summaryHtml+depth+'<section>'+title+stats.replace(title,'')+
         (single&&!revision?parts[0]+background:'')+'</section>'+deep;
       const body=/(<body\b[^>]*>)([\s\S]*?)(<\/body\s*>)/i;
       return body.test(html)?html.replace(body,(_,start,stats,end)=>start+content(stats)+end):content(html);
@@ -1065,7 +1069,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           item.app_name===row.app_name&&item.test_scene_name===row.test_scene_name&&item.atom_scene_operation===row.atom_scene_operation);
         const originalReports=[];
         const html=single||stagedComparison||evidence?.operation_summary||evidence?.focus_html?operationWithInvestigation(documentHtml,evidence,
-          group?.agent_analysis?.frame_comparisons||row.agent_analysis?.frame_comparisons||[],single,originalReports,row,stagedComparison):withOperationEvidence(documentHtml,evidence);
+          group?.agent_analysis?.frame_comparisons||row.agent_analysis?.frame_comparisons||[],single,originalReports,row,stagedComparison,
+          group?.agent_analysis?.depth_rows||row.agent_analysis?.depth_rows):withOperationEvidence(documentHtml,evidence);
         openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.atom_scene_operation}`,html,originalReports);
       };
       body.addEventListener('click',event=>{

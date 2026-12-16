@@ -1934,6 +1934,10 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
         from .operation_independent import comparison_notes
         saved.insert(0,operation_fact(profile,examples.get('cpu_supply'),comparisons.get('cpu_supply'),
                                       comparison_notes(evidence,'cpu_supply')))
+    if roster:=(investigation or {}).get('frame_decisions'):
+        from .frame_investigation import depth_measurements
+        for fact in depth_measurements(roster):
+            (paired_facts if fact['scope']=='paired_frame' else saved).append(fact)
     saved_facts = _bounded_facts(saved, INPUT_BYTES//5) + _bounded_facts(paired_facts, INPUT_BYTES//5)
     priority = {'paired_lock': 0, 'measurement': 1, 'root': 2, 'frame_context': 3}
     structured = sorted((fact for fact in deep if fact['kind'] != 'investigation_excerpt'),

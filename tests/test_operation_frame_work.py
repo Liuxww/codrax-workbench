@@ -191,6 +191,33 @@ def test_operation_frame_scan_preserves_linked_ipc_reply_wake_and_recovery(tmp_p
     result=native_unit.execute(request)
     work,=result['frame_work']
     record,=[row for row in work['in_frame']['dependency_records'] if row['family']=='ipc']
+    depth=native_unit.execute(dict(schema=request['schema'],source=request['source'],configuration=config,
+        thread_id=0,catalogue_application=app,start_ns=start,end_ns=end,
+        operation_resource_windows=[dict(id='t',start_ns=start,end_ns=end,evidence_only=1,
+            frames=[dict(observation_id='t',thread_id=100,start_ns=2_000_000_000,end_ns=2_200_000_000,frame_depth=1)])]
+        ))['windows'][0]['frames'][0]['depth']
+    ipc=depth['dependencies']['ipc']
+    for platform in ('guest','host','harmony'):
+        other=native_unit.execute(dict(schema=request['schema'],source=dict(request['source'],platform=platform),
+            configuration=dict(config,frame_platform='harmony' if platform=='host' else platform),
+            thread_id=0,catalogue_application=app,
+            start_ns=start,end_ns=end,operation_resource_windows=[dict(id='t',start_ns=start,end_ns=end,
+                evidence_only=1,frames=[dict(observation_id='t',thread_id=100,start_ns=2_000_000_000,
+                end_ns=2_200_000_000,frame_depth=1)])]))['windows'][0]['frames'][0]['depth']
+        checked=other['dependencies']['ipc']
+        assert checked['linked_calls']==ipc['linked_calls']
+        assert other['account']['linked_wait_ns']==depth['account']['linked_wait_ns']
+        if platform!='harmony':
+            assert checked['scope']=='same_trace'
+            if checked['linked_calls']:
+                assert checked['largest_wait']['service'] is None
+                if nested:assert checked['largest_wait']['server_work']['downstream_wait_ns']==25_000_000
+    if waker==200 and interruption!='S':
+        assert (ipc['queue_ns'],ipc['service_ns'],ipc['reply_ns'])==(9_000_000,75_000_000,6_000_000)
+        assert depth['account']['linked_wait_ns']==84_000_000
+        if nested:assert ipc['largest_wait']['server_work']['downstream_wait_ns']==25_000_000
+    else:
+        assert ipc['linked_calls']==0 and depth['account']['linked_wait_ns']==0
     query=dict(id='query',caller_tid=100,start_ns=work['in_frame']['start_ns'],
                end_ns=work['in_frame']['end_ns'],request_ns=2_011_000_000)
     independent=native_unit.execute(dict(

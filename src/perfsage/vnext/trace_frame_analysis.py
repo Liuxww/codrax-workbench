@@ -150,7 +150,15 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
     total=sum(len(g['target_ids']) for g in groups)
     base_overview=result['overview'] if resume_investigation else without_narratives(result)['overview']
     receipt=base_overview.get('main_agent') or {}
-    sample=budget and budget.sample and not receipt.get('custom') and not receipt.get('parent')
+    from .frame_investigation import POLICY, DEPTH_POLICY, decide
+    selective=receipt.get('policy') in (POLICY,DEPTH_POLICY) and receipt.get('goal')=='single'
+    sample=not selective and budget and budget.sample and not receipt.get('custom') and not receipt.get('parent')
+    decisions={}
+    def row_key(row):
+        return row['app_name'],row['test_scene_name'],row['atom_scene_operation']
+    operation_rows={row_key(r):r for r in (base_overview.get('operation_comparison') or {}).get('rows',())} if selective else {}
+    previous_plans={row_key(g):g['agent_analysis']['frame_decisions'] for g in
+        (base_overview.get('trace_frame_analysis') or {}).get('groups',()) if (g.get('agent_analysis') or {}).get('frame_decisions')}
     deferred=set()
     if sample:
         scope=representative_scope(result.get('frame_problem_index',{}),groups,
@@ -172,9 +180,11 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
         frames=[f for g in ordered for f in g['agent_analysis']['frame_comparisons']]
         failed=sum(f.get('status') in ('failed','timed_out') for f in frames)
         verified=sum(f.get('method')=='native_group_check' for f in frames)
-        status=('succeeded' if all(f.get('status')=='succeeded' for f in frames) else 'partial') if final else 'running'
+        status=('succeeded' if all(f.get('status')=='succeeded' or
+            (selective and f.get('reason')=='representative_only') for f in frames) else 'partial') if final else 'running'
         return dict(result,overview=dict(base_overview,trace_frame_analysis=dict(schema=SCHEMA,status=status,
             total=total,finished=len(finished),groups=ordered,failed=failed,deferred=len(deferred),
+            **(dict(planned=sum(len(x['selected']) for x in decisions.values())) if selective else {}),
             **(dict(stop_reason=budget.reason) if budget and budget.reason else {}),
             **({'native_group_checks':verified} if verified else {}))))
     def publish():
@@ -191,7 +201,8 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
             previous=saved.get(group['operation_id'])
             if previous is not None and previous['agent_analysis']['frame_comparisons']==frames:return
             saved[group['operation_id']]=dict({k:group[k] for k in ('app_name','test_scene_name','atom_scene_operation')},
-                agent_analysis=dict(frame_comparisons=frames))
+                agent_analysis=dict(frame_comparisons=frames,**(dict(frame_decisions=decisions[group['operation_id']])
+                    if group['operation_id'] in decisions else {})))
             for f in frames:
                 identity=f['target_observation_id']
                 if f['status']=='not_investigated':deferred.add(identity)
@@ -224,7 +235,7 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
             plan=FramewisePlan(directory,manifest,operation,path,endpoints)
             plan.frame_budget=budget
             plan.representative_targets=representatives
-            if checks and allows_group_checks(operation):
+            if checks and not selective and allows_group_checks(operation):
                 plan.group_checks=checks
             admitted=set(group['target_ids'])
             plan.targets=[i for i in plan.targets if i in admitted]
@@ -233,8 +244,14 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
             plan.resume_investigation=resume_investigation
             plan.matching_review_enabled=False;plan.use_native_matching(persist=not resume_investigation)
             plan.source_inputs=source_inputs
+            if selective:
+                key=row_key(group)
+                plan.frame_decisions=decide(plan,operation_rows[key],getattr(context,'summary_model',None),stopped,
+                                            previous_plans.get(key))
+                with lock:
+                    decisions[identity]=plan.frame_decisions
             if resume_investigation:plan.restore_frame_reports(prior_frames,cancelled=stopped)
-            targets=plan.targets
+            targets=plan.dispatch_targets
             if sample:
                 targets=[i for i in targets if i in scope or i in plan.completed_frames]
             selected=set(targets)
@@ -246,8 +263,8 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
                 current=dict(pending);current.update({f['target_observation_id']:f for f in frames})
                 update(group,[current[i] for i in plan.targets])
             plan.frame_observer=observe
-            if sample:
-                observed=plan.run(None,stopped,targets=targets)
+            if sample or selective:
+                observed=plan.run(None,stopped,targets=targets) if targets else []
                 pending.update({f['target_observation_id']:f for f in observed})
                 frames=[pending[i] for i in plan.targets]
             else:

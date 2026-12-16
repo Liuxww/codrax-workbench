@@ -282,6 +282,8 @@ def _analysis(report,directory):
     value=dict(status='succeeded',title='操作丢帧总结' if (report.get('display_answer') or {}).get('has_baseline') is False else '操作劣化对比',conclusion=text,html=html,issues=(report.get('display_answer') or answer or {}).get('issues') or [])
     if framewise:
         value.update(summary_architecture=report['summary_architecture'],frame_comparisons=report.get('frame_comparisons') or [])
+        if report.get('frame_decisions') is not None:
+            value['frame_decisions']=report['frame_decisions']
         if planning := report.get('operation_planning'):
             value['operation_planning']=planning
         value['comparison_coverage']=report.get('comparison_coverage') or {}
@@ -301,7 +303,7 @@ def _analysis(report,directory):
 
 
 def _run(context,operation,path,count,config,stopped,scans=None,investigations=None,on_progress=None,saved_investigation=None,
-         representative_targets=frozenset()):
+         representative_targets=frozenset(),decision_row=None):
     check=lambda:check_cancelled(stopped)
     check();checksum=digest(path)
     has_baseline=operation.get('has_baseline',True)
@@ -324,8 +326,16 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
     if operation.get('focus_questions'):
         strategy['analysis_intent_id']=context.manifest['config'].get('analysis_intent_id') or context.manifest['config']['workbench_agent_policy']
         strategy['focus_questions']=operation['focus_questions']
+    if decision_row is not None:
+        from .frame_investigation import DEPTH_POLICY
+        strategy['frame_decisions']=('frame-decisions/2' if context.manifest['config'].get('workbench_agent_policy')==DEPTH_POLICY
+                                     else 'frame-decisions/1')
+        if strategy['frame_decisions']=='frame-decisions/2':
+            strategy['frame_review']='local-dependencies-and-exploration/1'
     if focused:
         strategy['focused_investigation']='operation-focus/5'
+        if operation.get('attribution_targets'):
+            strategy['attribution_targets']=operation['attribution_targets']
     if framewise and flow is not None:
         strategy['execution_flow']=dict(basis=flow.get('basis','operation_events/1'),windows=flow['windows'])
         reference_windows=[(item['execution_id'],item.get('occurrence'),item['reference_windows'])
@@ -400,7 +410,10 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             investigations=FramewisePlan(directory,context.manifest,packet_operation,frozen,endpoints)
             investigations.representative_targets=representative_targets
             investigations.matching_review_enabled=False
-            if flow is not None:
+            if operation.get('single_frame_only'):
+                investigations.candidates={}
+                investigations.operation_configuration=None
+            elif flow is not None:
                 investigations.report_execution_flow=flow
                 investigations.case_operation_coverage=flow.get('case_operation_coverage')
                 from .operation_execution_flow import has_reference_windows, limit_to_comparable_flow
@@ -414,6 +427,10 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
             elif operation_investigation:
                 investigations.operation_configuration=context.manifest['config']
             investigations.source_inputs=getattr(scans,'source_inputs',None)
+            if decision_row is not None:
+                from .frame_investigation import decide
+                investigations.decide_frames=lambda:decide(investigations,decision_row,config,stopped,
+                    (saved_investigation or {}).get('frame_decisions'))
             if saved_investigation is not None:
                 investigations.resume_investigation=True
                 investigations.published_frames={frame['target_observation_id']:frame
@@ -1269,9 +1286,9 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     if staged_comparison and source_inputs is not None:
         prepare_options['unpaired']=unpaired
     supply_profiles={}
-    if focus and focus.get('policy')=='version-goal/12':
+    if focus and focus.get('policy') in ('version-goal/12','version-goal/13','version-goal/14'):
         prepare_options['supply_profiles']=supply_profiles
-    if focus and focus.get('policy') in ('version-goal/11','version-goal/12'):
+    if focus and focus.get('policy') in ('version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
         prepare_options['frame_questions']=frame_questions
     # Later selections cannot change the staged facts on resume. _run binds the
     # final questions separately in the investigation strategy and request.
@@ -1320,10 +1337,13 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 limit=policy.get('iterative_analysis',{}).get('max_representatives_per_group',3)
                 followup=evidence.get('frame_followup')
                 if followup is None:
+                    local_first=policy.get('workbench_agent_policy') in ('version-goal/13','version-goal/14')
                     followup=investigate(frame_questions[key],key,source_inputs,check,
                         has_flow=bool(available_flow(evidence)),
-                        has_endpoint=bool((policy.get('codrax') or {}).get('executables')),
+                        has_endpoint=not local_first and bool((policy.get('codrax') or {}).get('executables')),
                         application=row['app_name'],limit=limit)
+                    if local_first:
+                        followup.update(route='workbench_first',endpoint_configured=bool((policy.get('codrax') or {}).get('executables')))
                 complete_lock_pairs(paired[key],followup,source_inputs,check,row['app_name'],limit)
                 complete_point_pairs(paired[key],followup,source_inputs,check,row['app_name'],limit)
                 evidence=dict(evidence,frame_followup=followup)
@@ -1342,14 +1362,15 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             if differences:
                 row=dict(row,operation_evidence=dict(evidence,preanalysis_pair_differences=differences))
             if focus and inputs[key].get('focus_questions'):
-                if custom or focus.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
+                if custom or focus.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
                     row=analysis_focus.measure(row,inputs[key]['focus_questions'],source_inputs,check)
-                    if focus.get('policy') in ('version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
+                    if focus.get('policy') in ('version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
                         row['operation_evidence']['focus_facts']=analysis_focus.summary_facts(row)
                 else:
                     row=dict(row,operation_evidence=dict(row.get('operation_evidence') or {},
                              focus_questions=inputs[key]['focus_questions']))
-            row=compose_operation_summary(row,config,check,has_baseline=True)
+            row=compose_operation_summary(row,config,check,has_baseline=True,
+                **(dict(source_inputs=source_inputs) if (focus or {}).get('policy') in ('version-goal/13','version-goal/14') else {}))
             return analysis_focus.link_findings(row,config,check) if focus and custom else row
         saved_selection=identities.copy() if saved_quick_summary else set()
         with ThreadPoolExecutor(max_workers=max(1,len(identities)),thread_name_prefix='operation-prose') as pool:
@@ -1361,6 +1382,10 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 if key not in identities:continue
                 if flow:=available_flow(row.get('operation_evidence') or {}):
                     flows[key]=flow
+                elif (focus and focus.get('policy') in ('version-goal/13','version-goal/14') and row.get('target_count',0)>0
+                      and (row.get('operation_evidence') or {}).get('execution_flow',{}).get('executions')):
+                    # No comparable business window. Only an independently bounded target frame is eligible.
+                    flows[key]=None
             return flows
         def prepare_extra(extra,rows,first_rank):
             # All inputs were staged in one pass. Read only the newly chosen operations.
@@ -1432,7 +1457,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         overview['operation_summary_completed_stages']=COMPARISON_SUMMARY_STAGES
         if focus:
             # This snapshot precedes both admission and version synthesis.
-            analysis_focus.publish(overview,focus,final=focus.get('policy') not in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12') and not (eligible_flows and enabled))
+            analysis_focus.publish(overview,focus,final=focus.get('policy') not in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14') and not (eligible_flows and enabled))
         snapshot=dict(snapshot,overview=overview)
         if on_progress is not None and not saved_quick_summary:
             try:
@@ -1447,12 +1472,12 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     configuration=context.manifest['config']
     if staged_comparison:
         version_retry={}
-        if resume_investigation and focus and focus.get('final') and focus.get('policy') in ('version-goal/11','version-goal/12'):
+        if resume_investigation and focus and focus.get('final') and focus.get('policy') in ('version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
             for step in focus.get('review',{}).get('next_steps',()):
                 if step['action']=='version_review' and step['input_id'] and 'version_warning' in step['gaps']:
                     version_retry['retry_version_input']=step['input_id']
         focused_summary=version_requested and config and any(
-            evidence.get('focus_facts') or (focus and focus.get('policy') in ('version-goal/11','version-goal/12') and
+            evidence.get('focus_facts') or (focus and focus.get('policy') in ('version-goal/11','version-goal/12','version-goal/13','version-goal/14') and
                 ((evidence.get('operation_summary') or {}).get('finding_ir') or {}).get('items'))
             for row in base['overview']['operation_comparison']['rows']
             if (evidence:=row.get('operation_evidence')))
@@ -1460,7 +1485,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             return base
         admitted=[]
         targets={}
-        if focus and focus.get('policy')=='version-goal/12':
+        if focus and focus.get('policy') in ('version-goal/12','version-goal/13','version-goal/14'):
             for row in base['overview']['operation_comparison']['rows']:
                 followup=(row.get('operation_evidence') or {}).get('frame_followup') or {}
                 targets[analysis_focus.operation_id(row)]=[
@@ -1479,10 +1504,12 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 operation=dict(operation,focus_questions=unresolved)
             if operation['operation_id'] in configuration.get('operation_focus_ids',()):
                 operation=dict(operation,planning_basis='user_focus')
-            if flow:=eligible_flows.get(operation['operation_id']):
+            if operation['operation_id'] in eligible_flows:
+                flow=eligible_flows[operation['operation_id']]
                 if questions:=targets.get(operation['operation_id']):
                     operation=dict(operation,attribution_targets=questions)
-                admitted.append(dict(operation,execution_flow=flow,focused_investigation=True))
+                admitted.append(dict(operation,execution_flow=flow,focused_investigation=True,
+                    **(dict(single_frame_only=True) if flow is None else {})))
         selected=admitted
         if not selected or not (configuration.get('codrax') or {}).get('executables'):
             if focus:
@@ -1490,7 +1517,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             if focused_summary:
                 updated=version_summary.add_investigation(context,base,version_facts,config,cancelled=stopped,
                                                           allow_trace_supplement=False,**version_retry)
-                if focus.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
+                if focus.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
                     analysis_focus.publish(updated['overview'],focus,final=True)
                 return updated
             return base
@@ -1548,11 +1575,14 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     representatives=representative_targets(result)
     def dispatch(batch):
         futures.clear()
+        decisions=staged_comparison and configuration.get('workbench_agent_policy') in ('version-goal/13','version-goal/14')
+        decision_rows={analysis_focus.operation_id(r):r for r in base['overview']['operation_comparison']['rows']} if decisions else {}
         for operation in batch:
             check()
             path,count=paths[operation['operation_id']]
             kwargs=dict(on_progress=lambda analysis,op=operation:observe_operation(op,analysis)) if framewise and on_progress is not None else {}
             if framewise and representatives:kwargs['representative_targets']=representatives
+            if decisions:kwargs['decision_row']=decision_rows[operation['operation_id']]
             if resume_investigation or staged_comparison:
                 kwargs['saved_investigation']=saved_analyses[operation['operation_id']]
             futures[pool.submit(_run,context,operation,path,count,config,stopped,scans,investigations,**kwargs)]=operation
@@ -1580,19 +1610,20 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
             if identity in batch_ids:
                 analysis=row['agent_analysis']
-                if focus and focus.get('policy') in ('version-goal/11','version-goal/12'):
+                if focus and focus.get('policy') in ('version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
                     row=recover_frame_questions(row,identity,scans.source_inputs,check,
                         configuration.get('iterative_analysis',{}).get('max_representatives_per_group',3))
                 if focus and identity in focus.get('followups',{}):
                     row=dict(row,operation_evidence=dict(row['operation_evidence'],
                         focus_questions=analysis_focus.questions_for(focus,identity)))
-                if focus and focus.get('policy') in ('version-goal/10','version-goal/11','version-goal/12') and row['operation_evidence'].get('resource_review'):
+                if focus and focus.get('policy') in ('version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14') and row['operation_evidence'].get('resource_review'):
                     from .resource_review import with_paired_evidence
                     evidence = row['operation_evidence']
                     review = with_paired_evidence(evidence['resource_review'], analysis, identity)
                     row = dict(row, operation_evidence=dict(evidence, resource_review=review))
-                row=compose_operation_summary(row, config, check, has_baseline=True, investigation=analysis,
-                                              source_inputs=scans.source_inputs)
+                if not analysis.get('frame_decisions') or analysis['frame_decisions']['selected']:
+                    row=compose_operation_summary(row, config, check, has_baseline=True, investigation=analysis,
+                                                  source_inputs=scans.source_inputs)
                 if focus and custom:
                     row=analysis_focus.link_findings(row,config,check)
                 if ranked:=rank_investigations(analysis.get('frame_comparisons') or (),compare=True):
@@ -1605,7 +1636,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         revision_only=set()
         if resume_investigation:
             completed_operations.update(post.get('finished',()))
-            if (staged_comparison and focus and focus.get('final') and focus.get('policy') in ('version-goal/11','version-goal/12')
+            if (staged_comparison and focus and focus.get('final') and focus.get('policy') in ('version-goal/11','version-goal/12','version-goal/13','version-goal/14')
                     and 'next_steps' in focus.get('review',{})):
                 retry,revision_only=resume_actions(focus,base['overview']['operation_comparison']['rows'])
                 completed_operations.update(focus['deep_operations'])
@@ -1618,7 +1649,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         combined=_attach(base,selected,analyses,revise=framewise and not staged_comparison,keep_statistics=staged_comparison)
         if staged_comparison:
             combined=revise_operations(combined,revision_only | {op['operation_id'] for op in pending})
-            adaptive=(focus or {}).get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12')
+            adaptive=(focus or {}).get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14')
             review_next=not post or (adaptive and post.get('admitted') and not focus.get('final'))
             while focus and focus.get('review_after_investigation') and focus['status']=='planned' and review_next:
                 review_next=False
@@ -1629,7 +1660,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 decision=focus['post_review']
                 if extra:=decision['added']:
                     rows,flows=prepare_extra(extra,rows,len(focus['selected'])+len(focus.get('backfill',()))-len(extra)+1)
-                    batch=[dict(inputs[key],execution_flow=flows[key],focused_investigation=True)
+                    batch=[dict(inputs[key],execution_flow=flows[key],focused_investigation=True,
+                                **(dict(single_frame_only=True) if flows[key] is None else {}))
                            for key in extra if key in flows]
                     decision.update(finished=focus['deep_operations'],admitted=[op['operation_id'] for op in batch])
                     focus=dict(focus,deep_operations=focus['deep_operations']+decision['admitted'])
@@ -1660,7 +1692,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                         (revision.get('phase')=='revised' and (row['agent_analysis'].get('operation_planning') or {}).get('checks'))):
                     has_structured_evidence=True
                     break
-            default_review=focus and focus.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12')
+            default_review=focus and focus.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14')
             if focus:
                 pending_version=version_requested and (has_structured_evidence or focused_summary)
                 analysis_focus.publish(combined['overview'],focus,final=not (default_review and pending_version))

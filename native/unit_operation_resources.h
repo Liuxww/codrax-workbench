@@ -10,6 +10,7 @@
 #include "unit_operation_file_io.h"
 #include "unit_lifecycle_facts.h"
 #include "unit_operation_runnable.h"
+#include "unit_frame_depth.h"
 #include "unit_operation_trend.h"
 #include "unit_presentation.h"
 
@@ -217,14 +218,19 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
     const I tid=frame.at("thread_id").integer(-1);
     if(tid<=0||start<lo||end>hi||end<=start||frame.at("observation_id").text().empty())
         throw std::invalid_argument("operation resource frame must identify a thread and be contained in its stage");
-    const bool scheduler_only=frame.at("scheduler_only").integer()==1;
-    if(const auto* points=std::get_if<Array>(&frame.at("scan_functions").data)) {
-        if(points->empty()||points->size()>8)throw std::invalid_argument("scan one to eight named markers");
+    const bool depth=frame.at("frame_depth").integer()==1;
+    const bool scheduler_only=depth||frame.at("scheduler_only").integer()==1;
+    const auto& anchor=frame.at("depth_anchor");
+    const I begin=anchor.null()?start:anchor.at("start_ns").integer();
+    const I finish=anchor.null()?end:anchor.at("end_ns").integer();
+    frame_depth::Work work;
+    if(const auto* points=std::get_if<Array>(&frame.at("scan_functions").data);points||depth) {
+        if(points&&(depth||points->empty()||points->size()>8))throw std::invalid_argument("scan one to eight named markers separately");
         // Paired root follow-up requests the same statistical identity as preanalysis.
         // Ordinary marker scans retain exact names, including numeric variants.
         const bool grouped=frame.at("function_load_groups").integer()==1;
         std::map<std::string,std::pair<I,I>> totals;
-        for(const auto& point:*points) {
+        if(points)for(const auto& point:*points) {
             if(point.text().empty())throw std::invalid_argument("scan marker name is empty");
             totals.emplace(grouped?analysis::function_load_key(point.text()):point.text(),std::pair<I,I>{});
         }
@@ -278,7 +284,7 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
         const auto& off_cpu=store.point_rows("off_cpu_unknown",tid);
         I previous=start;
         for(const auto& edge:edges) {
-            if(previous<edge.time&&!roots.empty()) {
+            if(previous<edge.time&&(!roots.empty()||(depth&&!stack.empty()))) {
                 I known=0,cpu=0;
                 while(state!=states.end()&&state->end<=previous)++state;
                 for(auto s=state;s!=states.end()&&s->start<edge.time;++s) {
@@ -297,7 +303,13 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
                         if(it->a>previous)accounted+=std::min(it->a,edge.time)-std::max(it->stamp,previous);
                 }
                 const auto& leaf=identity(*stack.rbegin());
-                running[leaf]+=cpu;
+                if(depth) {
+                    if(auto point=work.active.find(*stack.rbegin());point!=work.active.end()) {
+                        point->second->ns+=cpu;
+                        work.marked+=cpu;
+                        if(cpu)work.named.emplace_back(previous,edge.time);
+                    }
+                } else running[leaf]+=cpu;
                 for(const auto& root:roots) {
                     if(known!=edge.time-previous)gaps.insert(root.first);
                     if(accounted!=edge.time-previous)load_gaps.insert(root.first);
@@ -306,11 +318,13 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
             }
             const auto& name=identity(edge.pos);
             if(edge.begin) {
+                if(depth)work.open(calls,edge.pos,start,end,begin,finish);
                 for(const auto& root:roots)if(root.first!=name)++children[root.first][name].first;
                 stack.insert(edge.pos);
                 if(totals.count(name))++roots[name];
             } else {
                 stack.erase(edge.pos);
+                if(depth)work.active.erase(edge.pos);
                 if(totals.count(name)&&!--roots[name])roots.erase(name);
             }
             previous=edge.time;
@@ -334,13 +348,13 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
             }
             measured.emplace(name,std::move(point));
         }
-        if(grouped) {
+        if(grouped&&points) {
             Object requested;
             for(const auto& point:*points)
                 requested.emplace(point.text(),measured.at(analysis::function_load_key(point.text())));
             measured=std::move(requested);
         }
-        return Object{{"observation_id",frame.at("observation_id")},{"points",std::move(measured)}};
+        if(points)return Object{{"observation_id",frame.at("observation_id")},{"points",std::move(measured)}};
     }
     Object families;
     for(const auto name:dimensions)families.emplace(name,Array{});
@@ -360,12 +374,15 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
         "unknown","running","runnable","sleep","blocked","io_wait"};
     std::array<I,state_names.size()> durations{};
     Array state_intervals;
+    if(!anchor.null()&&(begin<0||finish<=begin||anchor.at("tid").integer()!=tid))
+        throw std::invalid_argument("frame depth anchor requires the selected thread and a positive interval");
     for(auto it=first_state;it!=last_state;++it) {
         const auto& state=*it;
         const I left=std::max(start,state.start),right=std::min(end,state.end);
         if(right>left&&state.kind>0&&std::size_t(state.kind)<state_names.size()) {
             durations[std::size_t(state.kind)]+=right-left;
-            state_intervals.emplace_back(Object{{"state",state_names[std::size_t(state.kind)]},
+            if(depth&&state.kind==1)work.running(state,left,right,begin,finish);
+            if(!depth)state_intervals.emplace_back(Object{{"state",state_names[std::size_t(state.kind)]},
                 {"start_ns",left},{"end_ns",right},{"cpu",state.cpu},
                 {"first_source_line",state.line},{"last_source_line",state.end_line}});
         }
@@ -403,6 +420,11 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
         result.emplace("covered_ns",covered);
         return result;
     };
+    if(depth) {
+        auto times=scheduler();
+        return Object{{"observation_id",frame.at("observation_id")},{"thread_id",tid},{"start_ns",start},
+            {"end_ns",end},{"work",work.result(times.at("covered_ns").integer()==end-start,anchor)},{"scheduler",std::move(times)}};
+    }
     if(scheduler_only)
         return Object{{"observation_id",frame.at("observation_id")},{"thread_id",tid},{"start_ns",start},
             {"end_ns",end},{"scheduler",scheduler()},{"families",std::move(families)}};
@@ -556,6 +578,10 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
         if(const auto* requested=std::get_if<Array>(&window.at("frames").data))for(const auto& frame:*requested) {
             check();
             frames.emplace_back(frame_evidence(store,index,presentation,submissions,runnable,frame,lo,hi,control));
+            if(frame.at("frame_depth").integer()==1) {
+                frame_depth::enrich(frames.back(),store,index,runnable,locks,configuration,platform,control);
+                continue;
+            }
             const bool lock_scan=frame.at("lock_scan").integer()==1;
             if(lock_scan||frame.at("lock_detail").integer()==1) {
                 if(!locks)locks=std::make_unique<LifecycleFactsSource>(store,configuration.at("explanation_policy"),control);

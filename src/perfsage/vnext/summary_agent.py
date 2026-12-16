@@ -420,13 +420,17 @@ async def _operation_json(endpoint, settings, prompt, evidence, check, max_token
     messages = [] if version_graph else [SystemMessage(content=prompt), HumanMessage(content=_json(evidence))]
     extra_body = {'max_tokens': max_tokens} if endpoint['model'].startswith('deepseek-') else {}
     if (endpoint['model']=='deepseek-flash' and isinstance(evidence,dict)
-            and evidence.get('scope')=='workbench_focus' and evidence.get('policy') in ('version-goal/4','version-goal/5','version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12')):
+            and evidence.get('scope')=='workbench_focus' and evidence.get('policy') in ('version-goal/4','version-goal/5','version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14')):
         # Provider JSON mode retains the LangChain read tools. SDK auto-parsing
         # requires strict tools and would reject the existing catalogue functions.
         extra_body['response_format']={'type':'json_object'}
         extra_body['thinking']={'type':endpoint.get('thinking') or 'disabled'}
     elif endpoint.get('thinking'):
         extra_body['thinking'] = {'type': endpoint['thinking']}
+    elif (endpoint['model']=='deepseek-flash' and isinstance(evidence,dict)
+          and evidence.get('scope')=='frame_decision'):
+        # This bounded JSON review has no reasoning-token reserve.
+        extra_body['thinking']={'type':'disabled'}
     elif version_graph and graph_repair_tokens and endpoint['model']=='deepseek-flash':
         # After a truncated draft, reserve the existing repair budget for
         # complete JSON. Explicit endpoint settings always take precedence.
@@ -438,7 +442,7 @@ async def _operation_json(endpoint, settings, prompt, evidence, check, max_token
         temperature=None
     # Unlike report generation, a planning turn has no outer model retry loop.
     # Retry transient transport failures inside this turn's existing deadline.
-    planning = isinstance(evidence,dict) and evidence.get('scope')=='workbench_focus' and evidence.get('policy') in ('version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12')
+    planning = isinstance(evidence,dict) and evidence.get('scope')=='workbench_focus' and evidence.get('policy') in ('version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14')
     with (endpoint_slot(dict(capacity_key='llm:'+url+'|'+endpoint['model']), capacity, check)
           if capacity is not None else nullcontext()):
         async with httpx.AsyncClient(trust_env=openai_api, timeout=httpx.Timeout(request_seconds)) as client:

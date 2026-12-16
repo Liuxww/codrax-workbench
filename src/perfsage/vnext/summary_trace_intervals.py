@@ -22,6 +22,7 @@ class IntervalInputs:
     operation_search: Mapping | None = None
     operation_reference_search: Mapping | None = None
     focused_native_pairs: Set = frozenset()
+    frame_decisions: Mapping | None = None
 
 
 def _bounds(start,end,label):
@@ -172,7 +173,14 @@ def plan_interval_groups(plan:IntervalInputs,targets):
             reference = (getattr(plan,'operation_reference_search',None) or {}).get(identity)
             search = reference or (getattr(plan,'operation_search',None) or {}).get(identity)
             focused_pair = identity in getattr(plan,'focused_native_pairs',())
-            if admitted is not None and not focused_pair:
+            if plan.operation.get('single_frame_only'):
+                first,last=_source_bounds(plan.sources[row['source_id']])
+                context=dict(schema=SCHEMA,basis='same_execution_operation',
+                    target=dict(source_id=row['source_id'],start_ns=row['start_ns'],end_ns=row['end_ns'],
+                                trace_start_ns=first,trace_end_ns=last))
+                controls=[]
+                base=None
+            elif admitted is not None and not focused_pair:
                 sid=row['source_id']
                 execution=plan.sources[sid]['test_case_execution_id']
                 context=dict(schema=SCHEMA,basis='paired_key_events',execution_id=execution,
@@ -282,12 +290,35 @@ def plan_interval_groups(plan:IntervalInputs,targets):
                 basis='operation_reference'
             elif stages is not None and basis=='paired_key_events':
                 basis='paired_frame' if focused_pair else 'comparable_stage'
+            if plan.frame_decisions is not None:
+                # Preserve original match evidence, but never export a reference as a proven pair.
+                from .workbench_frame_handoff import _anchor
+                if not confirmed_pair:
+                    controls=[]
+                windows=[]
+                for frame,original in zip((row,base) if confirmed_pair else (row,), (target,baseline)):
+                    # A jank marker window may start after doFrame begins or end before it returns.
+                    # Cover this same frame's anchor without changing its saved measurement.
+                    anchor=_anchor(frame) or frame
+                    start=min(frame['start_ns'],anchor['start_ns'])
+                    end=max(frame['end_ns'],anchor['end_ns'])
+                    window=_window(plan,dict(original,start_ns=start,end_ns=end,thread_id=frame['thread_id']),
+                                   original['side'],frame)
+                    if not window['interval_complete'] or (window['start_ns'],window['end_ns'])!=(start,end):
+                        raise ValueError('saved frame anchor is outside the admitted Trace range')
+                    window.update(export_start_ns=start,export_end_ns=end)
+                    windows.append(window)
+                basis='paired_frame' if confirmed_pair else 'frame'
+                operation_windows=None
             material_windows=[{key:value for key,value in window.items() if key!='thread_id'} for window in windows]
             key=stable_id('trace-interval-materials',dict(schema=SCHEMA,basis=basis,operation=plan.operation['operation_id'],
                 execution=native_execution or a.get('test_case_execution_id'),native_operation_key=(context or {}).get('operation_key'),
                 case=a.get('test_case_name'),windows=material_windows,operation_windows=operation_windows))
             group=dict(target_ids=[identity],frame_ids=list(dict.fromkeys((identity,*controls))),
                        windows=windows,basis=basis,confirmed_pair=confirmed_pair and len(windows)==2)
+            if plan.frame_decisions is not None:
+                choice=plan.frame_decisions['decisions'][identity]
+                group['frame_decision']={k:choice[k] for k in ('action','reason','reasons','exploration','check') if k in choice}
             if stages is not None and basis=='comparable_stage':
                 group['comparable_stage']=True
                 group['aligned_segments']=[anchors]
@@ -308,7 +339,8 @@ def plan_interval_groups(plan:IntervalInputs,targets):
     for key,group in requests:
         segment=operation_segments.get(group.get('operation_observation_id'))
         if segment:group['operation_timing_segment']=segment
-        group['id']=stable_id('trace-interval-request',dict(materials=key,members=group['target_ids'],frames=group['frame_ids']))
+        group['id']=stable_id('trace-interval-request',dict(materials=key,members=group['target_ids'],frames=group['frame_ids'],
+            **(dict(decision=group['frame_decision']) if 'frame_decision' in group else {})))
         groups.append(group)
     return groups,errors
 

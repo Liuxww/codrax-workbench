@@ -203,6 +203,13 @@ def test_long_runnable_direct_switch_and_eligible_cpu_coverage(tmp_path):
                                          evidence_only=1,frames=frames)])
     receipt = native_unit.execute(request)
     detailed, ordinary = receipt['windows'][0]['frames']
+    depth_request=dict(request,operation_resource_windows=[dict(request['operation_resource_windows'][0],
+        frames=[dict(frames[1],frame_depth=1)])])
+    depth=native_unit.execute(depth_request)['windows'][0]['frames'][0]['depth']
+    assert depth['competition']['direct_switch_overlap_ns']==1_000_000
+    assert depth['competition']['allowed_any_idle_ns']==1_000_000
+    assert depth['account']['all_busy_ns']==3_000_000
+    assert depth['account']['unresolved_ready_ns']==1_500_000
     assert detailed['scheduler']==ordinary['scheduler'] and 'runnable_detail' not in ordinary
     evidence = detailed['runnable_detail']
     assert (evidence['threshold_ns'],evidence['short_count'],evidence['short_ns']) == (2_000_000,1,500_000)
@@ -349,8 +356,17 @@ def test_native_io_caller_requires_linked_reason_after_guest_wake(tmp_path, inse
         source=dict(source_id='s',path=str(trace),format='text_ftrace',platform='guest'),
         configuration=_config(),catalogue_application='app',thread_id=0,**window,
         operation_resource_windows=[dict(id='frame',**window,evidence_only=1,
-            frames=[dict(observation_id='target',thread_id=12,**window,file_storage=1)])]))
-    frame, = receipt['windows'][0]['frames']
+            frames=[dict(observation_id='target',thread_id=12,**window,file_storage=1),
+                    dict(observation_id='audit',thread_id=12,**window,frame_depth=1)])]))
+    frame, audit = receipt['windows'][0]['frames']
+    depth=audit['depth']
+    assert depth['scope']=='same_trace' and 'io' not in depth
+    assert not depth['trace_io']['page_capture'] and not depth['trace_io']['block_capture']
+    assert depth['account']['linked_wait_ns']==0
+    if insert_gap:
+        assert 'thread_io_caller' not in depth
+    else:
+        assert depth['thread_io_caller']['caller']=='fusion_page_load'
     assert frame['scheduler']['io_wait_ns']==1_000_000
     if insert_gap:
         assert frame['io_wait_callers']==[]
@@ -392,6 +408,12 @@ def test_file_request_separates_completion_wakeup_and_running(tmp_path):
         assert query(changed,cancelled=lambda:False) == native_unit.execute(changed)
         assert len(list(tmp_path.glob('summary-*.psfacts'))) == 2
     frame,worker = original['windows'][0]['frames']
+    depth_request=dict(request,operation_resource_windows=[dict(request['operation_resource_windows'][0],
+        frames=[dict(observation_id='target',thread_id=12,**window,frame_depth=1)])])
+    depth=native_unit.execute(depth_request)['windows'][0]['frames'][0]['depth']
+    assert depth['io']['request_bytes']==4096
+    assert depth['io']['longest_linked_wait']['completion_to_wake_ns']==250_000
+    assert depth['account']['linked_wait_ns']==1_000_000
     assert worker['io_wait_callers']==[]
     file, = frame['file_storage']['files']
     assert (file['request_bytes'],file['block_ns'],file['wait_ns'])==(4096,1_350_000,1_000_000)

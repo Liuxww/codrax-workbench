@@ -282,12 +282,12 @@ def _retry_saved_summary(context,result,proof,cancelled,on_pending):
     from .analysis_focus import publish
     receipt=overview.get('analysis_focus') or overview.get('main_agent') or {}
     interim=dict(result,overview=dict(result['overview'],agent_version_summary=pending))
-    if receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
+    if receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
         publish(interim['overview'],receipt,final=False)
     on_pending(interim)
     updated=add_investigation(context,result,(path,proof['count']),model_settings(context),cancelled=cancelled,
                               allow_trace_supplement=False)
-    if receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
+    if receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
         publish(updated['overview'],receipt,final=True)
     return updated
 
@@ -380,7 +380,7 @@ class SummaryPublication:
             stage=(scoped.get('overview') or {}).get('trace_frame_analysis') or {}
             if 'deferred' in stage:
                 self.state['frame_progress']=dict(platform=frame_platform,**{k:stage[k] for k in
-                    ('finished','total','failed','deferred','native_group_checks','stop_reason') if k in stage})
+                    ('finished','total','planned','failed','deferred','native_group_checks','stop_reason') if k in stage})
             return self._refresh(result,finished=finished,total=total)
 
     def operation_progress(self,result,*,finished,total=None,platform=None,platform_index=None):
@@ -397,7 +397,7 @@ class SummaryPublication:
             receipt=overview.get('analysis_focus') or overview.get('main_agent') or {}
             # Freeze the revised first batch before dispatching the supplemental operations.
             supplement=bool((receipt.get('post_review') or {}).get('admitted'))
-            if supplement and receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12'):
+            if supplement and receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
                 supplement=[platform,len(receipt['post_reviews'])]
             if first or 'refresh_error' in self.state or (supplement and supplement!=self.state.get('supplement_saved')):
                 saved=self._refresh(result,finished=finished,total=total)

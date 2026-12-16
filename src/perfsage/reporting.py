@@ -173,6 +173,11 @@ def _project_codrax_reports(overview, has_baseline, pack_answer):
                 row=dict(row,operation_evidence=evidence)
             if analysis:=row.get('agent_analysis'):
                 analysis=dict(analysis)
+                if (analysis.get('frame_decisions') or {}).get('schema')=='frame-decisions/2':
+                    from .vnext.frame_investigation import depth_measurements
+                    roster=analysis.pop('frame_decisions')
+                    analysis['depth_rows']=[dict(vsync=f['vsync'],scope=f['scope'],text=f['observation'])
+                                            for f in depth_measurements(roster)]
                 frames=analysis.get('frame_comparisons') or []
                 staged_comparison=(has_baseline and evidence.get('summary_html') and row.get('operation_statistics')
                     and (revision or evidence.get('investigation_html') or frames or overview.get('operation_summary_completed_stages')))
