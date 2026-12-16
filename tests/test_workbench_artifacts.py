@@ -301,6 +301,12 @@ def test_direct_online_sandbox_and_download_is_attachment(service,monkeypatch):
     with store.db(write=True) as db:
         db.execute('INSERT INTO evidence(id,job_id,project_id,scope,label) VALUES(?,?,?,?,?)',
                    ('source-section-test','job',project['id'],encode({'side':'target'}),'Trace'))
+    viewer=client.get('/reports/'+artifact['id'])
+    assert viewer.status_code==200
+    assert f'data-artifact="{artifact["id"]}" data-job="job" data-project="{project["id"]}"' in viewer.text
+    script='/web/report.js?v='+viewer.headers['x-workbench-release']
+    assert script in viewer.text and client.get(script).headers['content-type'].startswith('text/javascript')
+    assert client.get('/web/report.html').status_code==404
     online=client.get(url+'/online?load_id=not-a-script')
     assert online.status_code==200
     assert 'sandbox allow-scripts' in online.headers['content-security-policy']
@@ -317,6 +323,8 @@ def test_direct_online_sandbox_and_download_is_attachment(service,monkeypatch):
     stamp=path.stat()
     utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
     assert client.get(url+'/download').status_code==409
+    client.cookies.clear()
+    assert client.get('/reports/'+artifact['id']).status_code==401
 
 
 def test_single_branded_report_publishes_and_downloads(service):

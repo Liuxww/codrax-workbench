@@ -455,7 +455,7 @@ function signedOut() {
   state.user = null; state.csrf = ''; state.project = null; state.generation += 1;
   state.pending = null; state.reruns.clear(); state.selectedJob = null;closeJobDetail();
   $('workspace').hidden = true; $('account').hidden = true; $('password-panel').hidden = true; $('login-panel').hidden = false;
-  document.querySelectorAll('dialog[open]').forEach(x => x.close()); $('report-frame').removeAttribute('src');
+  document.querySelectorAll('dialog[open]').forEach(x => x.close());
 }
 function options(select, items, label, selected) {
   select.replaceChildren();
@@ -1014,6 +1014,14 @@ function progressNode(job) {
   else if(!terminal && stage!=='input_discovery' && Number.isFinite(total) && total>0 && Number.isFinite(done)) {const bar=node('progress');bar.max=total;bar.value=Math.min(done,total);bar.setAttribute('aria-label','当前阶段进度');box.append(bar);}
   return box;
 }
+function onlineReportLink(artifactId) {
+  const link=node('a','在线查看');
+  link.href='/reports/'+encodeURIComponent(artifactId);
+  link.target='_blank';
+  link.rel='noopener noreferrer';
+  link.title='在新窗口查看报告';
+  return link;
+}
 function renderJobs() {
   const list = $('jobs-list'); list.replaceChildren();
   $('jobs-count').textContent = `已加载 ${state.jobs.length} 条记录`;
@@ -1026,7 +1034,12 @@ function renderJobs() {
     const created = node('td',new Date(job.created*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}),'run-time');created.title = new Date(job.created*1000).toLocaleString('zh-CN');
     const elapsed = node('td',Number.isFinite(job.elapsed_seconds) ? `${job.elapsed_seconds.toFixed(1)} s` : '—','run-duration');
     const actions = node('td',undefined,'run-actions');actions.append(button('详情',() => showJob(job.id)));
-    if(job.report_artifact_id) {const download = node('a','报告');download.href = API+`/artifacts/${encodeURIComponent(job.report_artifact_id)}/download`;download.setAttribute('download','');actions.append(download);}
+    if(job.report_artifact_id) {
+      const download=node('a','下载');
+      download.href=API+`/artifacts/${encodeURIComponent(job.report_artifact_id)}/download`;
+      download.setAttribute('download','');
+      actions.append(onlineReportLink(job.report_artifact_id),download);
+    }
     const available=job.allowed_actions || [];
     if(available.length) {const more = node('details',undefined,'actions-menu');more.append(node('summary','更多'));const menu=jobActions(job);menu.className='action-options';more.append(menu);actions.append(more);}
     row.append(status,title,actor,created,elapsed,actions);list.append(row);
@@ -1117,7 +1130,6 @@ async function showJob(id,{refresh=false}={}) {
   for (const artifact of rows(artifacts,'artifacts')) {
     if(['result.json','analysis.json'].includes(artifact.name)) continue;
     const row = node('p'); row.append(node('span',artifact.name + ' '));
-    if (artifact.media_type === 'text/html' && (artifact.allowed_actions || []).includes('online')) row.append(button('在线阅读',() => openReport(artifact,id,job.project_id)));
     if ((artifact.allowed_actions || []).includes('download')) {const link = node('a','下载'); link.href = API + `/artifacts/${encodeURIComponent(artifact.id)}/download`; link.setAttribute('download',''); row.append(link);}
     $('artifact-list').append(row);
   }
@@ -1131,46 +1143,6 @@ async function showJob(id,{refresh=false}={}) {
   }
   return job;
 }
-let reportBridge = null;
-function loadReportFrame(anchor, platform) {
-  reportBridge.loadId = randomId();
-  const params = new URLSearchParams({load_id:reportBridge.loadId});
-  if (platform) params.set('app_platform',platform);
-  const fragment = anchor ? '#'+encodeURIComponent(anchor) : '';
-  $('report-frame').src = API + `/artifacts/${encodeURIComponent(reportBridge.artifactId)}/online?${params}${fragment}`;
-}
-function openReport(artifact, jobId, projectId, anchor='') {
-  reportBridge = {jobId,artifactId:artifact.id,projectId};
-  $('report-title').textContent = artifact.name; $('evidence-status').textContent = '证据定位仅限服务登记项；未登记时提供摘要或下载，不自动打开查看器。';
-  loadReportFrame(anchor);
-  $('report-dialog').showModal();
-}
-window.addEventListener('message',event => {
-  if (!reportBridge || !$('report-dialog').open || event.source !== $('report-frame').contentWindow || event.origin !== 'null') return;
-  const data = event.data;
-  if (!data || data.load_id !== reportBridge.loadId) return;
-  if (data.type === 'perfsage.report-platform') {
-    // A navigation initiated inside the sandbox can omit the Strict session cookie.
-    if (['harmony','guest'].includes(data.platform) && ['overview','frame'].includes(data.page)) {
-      loadReportFrame(data.page,data.platform);
-    }
-    return;
-  }
-  if (data.type !== 'perfsage.evidence' || typeof data.evidence_id !== 'string') return;
-  // The host resolves registered evidence; it never opens a report-supplied URL.
-  document.dispatchEvent(new CustomEvent('workbench-evidence',{detail:{...reportBridge,evidenceId:data.evidence_id}}));
-});
-document.addEventListener('workbench-evidence',event => guarded(async () => {
-  const reference = event.detail;
-  const evidence = await request(`/jobs/${encodeURIComponent(reference.jobId)}/evidence/${encodeURIComponent(reference.evidenceId)}`);
-  if (reportBridge?.loadId !== reference.loadId) return;
-  $('evidence-status').replaceChildren(node('pre',JSON.stringify(evidence.summary || evidence,null,2)));
-  if ((evidence.allowed_actions || []).includes('download') && typeof evidence.asset_id === 'string' && evidence.asset_id) {
-    const link = node('a','下载该证据的原始 Trace');
-    link.href = API + `/projects/${encodeURIComponent(reference.projectId)}/assets/${encodeURIComponent(evidence.asset_id)}/download`;
-    link.setAttribute('download',''); $('evidence-status').append(link);
-  }
-}));
 function showPassword() {$('workspace').hidden = true; $('password-panel').hidden = false; $('password-current').focus();}
 async function loadUsers() {const users = rows(await request('/admin/users'),'users'); $('users-list').replaceChildren(); for(const user of users) $('users-list').append(node('p',`${user.username} · ${user.enabled ? '有效' : '已禁用'} · ${user.id}`));}
 let clusterCursor='',clusterNext=null,clusterPages=[],clusterPending=false,clusterPerformancePending=false;
@@ -1484,11 +1456,11 @@ async function applyAssistantPlan(plan, generation) {
     }
     const artifacts = rows(await request(`/jobs/${encodeURIComponent(job_id)}/artifacts`),'artifacts');
     if(generation !== state.generation || originConversation!==state.assistantConversation) return;
-    const answer = assistantMessage(artifacts.length ? '该任务已发布的输出文件如下，请选择下载或在线阅读。' : '该任务暂无已发布报告或输出文件。');
+    const answer = assistantMessage(artifacts.length ? '该任务已发布的输出文件如下，请选择下载或在线查看。' : '该任务暂无已发布报告或输出文件。');
     for(const artifact of artifacts) {
       const row = node('p',artifact.name+' ');
       if((artifact.allowed_actions || []).includes('download')) {const link=node('a','下载');link.href=API+`/artifacts/${encodeURIComponent(artifact.id)}/download`;link.setAttribute('download','');row.append(link);}
-      if(action === 'reports' && artifact.media_type === 'text/html' && (artifact.allowed_actions || []).includes('online')) row.append(button('在线阅读',() => openReport(artifact,job_id,job.project_id)));
+      if(action === 'reports' && artifact.media_type === 'text/html' && (artifact.allowed_actions || []).includes('online')) row.append(onlineReportLink(artifact.id));
       answer.append(row);
     }return;
   }
@@ -2416,7 +2388,7 @@ async function appendReportCard(answer,jobId,generation=state.generation) {
     if(!report) {card.append(node('p','报告暂不可用，请查看任务状态。'));return;}
     card.append(node('p',jobTitle(job)));
     const actions=node('div',undefined,'chat-report-actions'),allowed=report.allowed_actions || [];
-    if(allowed.includes('online')) actions.append(button('在线阅读',()=>openReport(report,jobId,job.project_id)));
+    if(allowed.includes('online')) actions.append(onlineReportLink(report.id));
     if(allowed.includes('download')) {const link=node('a','下载报告');link.href=API+`/artifacts/${encodeURIComponent(report.id)}/download`;link.setAttribute('download','');actions.append(link);}
     card.append(actions);
   } catch(error) {if(generation===state.generation) card.append(node('p','报告链接暂不可用，可稍后从任务管理打开。'));}
@@ -2928,7 +2900,6 @@ function openWorkbenchTab(name) {
 }
 document.querySelectorAll('[data-tab]').forEach(x => x.addEventListener('click',() => openWorkbenchTab(x.dataset.tab)));
 document.querySelectorAll('[data-close]').forEach(x => x.addEventListener('click',() => $(x.dataset.close).close()));
-$('report-dialog').addEventListener('close',() => {reportBridge = null; $('report-frame').removeAttribute('src');});
 $('jobs-more').addEventListener('click',() => guarded(() => loadJobs(true)));
 Object.assign(errors,{
   invalid_radar_threshold:'雷达丢帧阈值须为非负整数，且仅适用于整个 Trace 的雷达丢帧分析。',

@@ -566,6 +566,8 @@ def test_ui_is_frozen_until_restart(tmp_path,monkeypatch):
     (web/'codrax.svg').write_text('<svg/>');(web/'watermark.js').write_text('old watermark')
     (web/'upload-hash.js').write_text('old hash worker')
     (web/'user-guide.html').write_text('old user guide')
+    (web/'report.html').write_text('old report page')
+    (web/'report.js').write_text('old report script')
     monkeypatch.setattr(ui_assets,'__file__',str(root/'ui_assets.py'))
     release,html,assets=ui_assets.load_ui()
     (web/'app.js').write_text('new script')

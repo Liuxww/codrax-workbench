@@ -41,6 +41,7 @@ async function checkJobSearchPolling() {
   const runningJob={id:'running-search-job',kind:'analysis',created:4,status:'running'};
   route=async()=>({body:{items:[runningJob],next_cursor:'older'}});
   await run('loadJobs()');
+  assert.doesNotMatch(text(get('jobs-list')), /在线查看|下载/);
   route=async()=>({body:{items:[{...runningJob,elapsed_seconds:8}]}});
   let before=calls.length;
   await run('loadJobs(false,state.generation,true)');
@@ -60,11 +61,22 @@ async function checkJobSearchPolling() {
   run('state.jobHead=null;state.jobSearch=null;state.listPages=new Map()');
   calls.length=0;route=originalRoute;
 }
-function checkReportPlatform() {
-  const reportFrame=get('report-frame');
+async function checkReportPlatform() {
+  const reportFrame=new Element('iframe'),status=new Element();
   reportFrame.contentWindow={};
-  run("openReport({id:'published',name:'report.html'},'job','p','frame')");
+  const viewer={
+    URLSearchParams,crypto:require('node:crypto').webcrypto,
+    document:{body:{dataset:{artifact:'published',job:'job',project:'p'}},
+      getElementById:id=>id==='report-frame'?reportFrame:status,createElement:tag=>new Element(tag)},
+    window:{addEventListener:(key,handler)=>windowListeners[key]=handler},
+    fetch:async url=>{
+      assert.equal(url,'/api/workbench/v1/jobs/job/evidence/test%2Fid');
+      return {ok:true,json:async()=>({summary:{name:'Trace'},allowed_actions:['download'],asset_id:'source'})};
+    }
+  };
+  vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'report.js'),'utf8'),viewer);
   const firstReportUrl=new URL(reportFrame.src,'http://testserver');
+  assert.equal(firstReportUrl.pathname,'/api/workbench/v1/artifacts/published/online');
   const switchPlatform={type:'perfsage.report-platform',load_id:firstReportUrl.searchParams.get('load_id'),platform:'guest',page:'frame'};
   const receiveReportMessage=(data,source=reportFrame.contentWindow,origin='null')=>windowListeners.message({source,origin,data});
   receiveReportMessage(switchPlatform,{});
@@ -82,7 +94,9 @@ function checkReportPlatform() {
   const harmonyReportUrl=new URL(reportFrame.src,'http://testserver');
   assert.equal(harmonyReportUrl.searchParams.get('app_platform'),'harmony');
   assert.equal(harmonyReportUrl.hash,'#overview');
-  get('report-dialog').close();
+  await receiveReportMessage({type:'perfsage.evidence',load_id:harmonyReportUrl.searchParams.get('load_id'),evidence_id:'test/id'});
+  assert.match(text(status),/Trace/);
+  assert.equal(status.children[1].href,'/api/workbench/v1/projects/p/assets/source/download');
 }
 async function main() {
   const formHtml=fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'index.html'),'utf8');
@@ -93,7 +107,7 @@ async function main() {
   assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
-  checkReportPlatform();
+  await checkReportPlatform();
   if(process.argv[3]==='--dataset-picker') {
     for(const [reason,label] of [['import_root_disabled','共享目录已停用'],['import_root_changed','共享目录已变更']]){
       assert.equal(run(`datasetCanAnalyze({status:'ready',input_availability:'${reason}'})`),false);
@@ -661,6 +675,7 @@ async function main() {
   current={...current,status:'completed',allowed_actions:['rerun']};artifacts=[{id:'art',name:'report.html',media_type:'text/html',allowed_actions:['download','online']}];
   await run('poll()');assert.match(text(get('job-detail-content')),/已完成/);assert.match(text(get('job-detail-content')),/未知不等于正常/);
   assert.equal(get('artifact-list').children[0].children.find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/art/download');
+  assert.doesNotMatch(text(get('artifact-list')), /在线查看|在线阅读/);
   current={...current,status:'preparing',cancel_requested:true,allowed_actions:[]};await run("showJob('job')");assert.match(text(get('job-detail-content')),/尚未确认退出/);
   // A delayed action refresh must not reopen a detail the user already closed.
   let finishArchive;
@@ -713,7 +728,13 @@ async function main() {
   const tableRow=get('jobs-list').children[0];assert.equal(tableRow.tag,'tr');assert.equal(tableRow.children.length,6);assert.match(text(tableRow),/music.ftrace/);assert.match(text(tableRow),/12.5 s/);
   assert.equal(run("jobTitle({display_name:'版本 20261015',trace_names:['sample.ftrace']})"),'版本 20261015');
   assert.equal(run("jobTitle({display_name:'滑动测试',kind:'prepare'})"),'滑动测试');
-  assert.equal(tableRow.children[5].children.find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/report-table/download');
+  const reportLinks=tableRow.children[5].children.filter(x=>x.tag==='a');
+  assert.deepEqual(reportLinks.map(x=>x.textContent),['在线查看','下载']);
+  assert.equal(reportLinks[0].href,'/reports/report-table');
+  assert.equal(reportLinks[0].target,'_blank');
+  assert.match(reportLinks[0].rel,/noopener/);
+  assert.equal(reportLinks[1].href,'/api/workbench/v1/artifacts/report-table/download');
+  assert.equal(reportLinks[1].attrs.download,'');
   assert.equal(tableRow.children[5].children.find(x=>x.tag==='details').children[1].children.length,1);
   get('job-detail-close').listeners.click();assert.equal(get('job-detail').hidden,true);assert.equal(run('state.detailJob'),null);
   // Assistant confirmations reuse the native submit path and never dispatch on planning.
@@ -834,15 +855,18 @@ async function main() {
   await run("applyAssistantPlan({action:'download',job_id:'job'},state.generation)");
   const descendants=item=>item.children.flatMap(child=>[child,...descendants(child)]);
   assert.equal(descendants(get('assistant-messages').children.at(-1)).find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/published/download');
-  assert.equal(get('report-frame').src,undefined);
+  assert(!nodes.has('report-frame'));
   // Report answers end with authorized links, without auto-opening or changing pages.
   route=async path=>({body:path==='/jobs/report-job'?{id:'report-job',project_id:'p',status:'completed',allowed_actions:[]}:path.endsWith('/artifacts')?{items:[{id:'summary-report',name:'105vs100.html',media_type:'text/html',allowed_actions:['download','online']},{id:'private',name:'analysis.json',allowed_actions:['download']}]}:{items:[]}});
   await run("applyAssistantPlan({action:'chat',reply:'动画回调影响103帧，占92.8%。',report_job_id:'report-job'},state.generation)");
   const reportAnswer=get('assistant-messages').children.at(-1),reportCard=reportAnswer.children.find(x=>x.className==='chat-report-card');
   assert(reportCard);assert.equal(reportAnswer.reportRef,'report-job');
-  assert.equal(descendants(reportCard).find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/summary-report/download');
-  assert.equal(descendants(reportCard).find(x=>x.tag==='button').textContent,'在线阅读');
-  assert(!text(reportCard).includes('analysis.json'));assert.equal(get('report-frame').src,undefined);
+  const [viewReport,downloadReport]=descendants(reportCard).filter(x=>x.tag==='a');
+  assert.equal(viewReport.textContent,'在线查看');
+  assert.equal(viewReport.target,'_blank');
+  assert.equal(viewReport.href,'/reports/summary-report');
+  assert.equal(downloadReport.href,'/api/workbench/v1/artifacts/summary-report/download');
+  assert(!text(reportCard).includes('analysis.json'));assert(!nodes.has('report-frame'));
   // Directory import requires a second click and is restricted to the selected root.
   route=async path=>({body:path==='/roots'?{items:[{id:'root',project_id:'p',label:'shared'}]}:{items:[]}});
   const beforeImports=calls.filter(x=>x.path==='/projects/p/datasets' && x.method==='POST').length;

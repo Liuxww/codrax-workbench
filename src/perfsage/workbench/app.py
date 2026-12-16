@@ -2448,6 +2448,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                             filename='Codrax-windows-template.xlsx')
     @app.get('/')
     def index():return HTMLResponse(index_html)
+    @app.get('/reports/{artifact_id}')
+    def report_page(artifact_id:str,request:Request):
+        from html import escape
+        _,row=resource(request,'artifacts',artifact_id,'report.read')
+        if row['state']!='published' or row['media_type']!='text/html' or row['access']=='raw':
+            raise WorkbenchError('not_found',404)
+        return HTMLResponse(ui_assets['report.html'].decode().format(
+            release=release,artifact=escape(row['id']),job=escape(row['job_id']),project=escape(row['project_id'])))
     @app.get('/help/user-guide')
     def user_guide(request:Request):
         user(request)
@@ -2459,7 +2467,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         return FileResponse(reference_document(name),media_type='text/markdown; charset=utf-8',filename=name)
     @app.get('/web/{name}')
     def asset(name:str,request:Request):
-        if name not in ui_assets or name=='user-guide.html':raise WorkbenchError('not_found',404)
+        if name not in ui_assets or name.endswith('.html'):raise WorkbenchError('not_found',404)
         if request.query_params.get('v') not in (None,release):raise WorkbenchError('release_changed',409)
-        return Response(ui_assets[name],media_type={'app.js':'text/javascript','watermark.js':'text/javascript','upload-hash.js':'text/javascript','style.css':'text/css','codrax.svg':'image/svg+xml'}[name])
+        return Response(ui_assets[name],media_type={'.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'}[Path(name).suffix])
     return app

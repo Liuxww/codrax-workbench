@@ -63,9 +63,11 @@ def test_static_assets_are_local_and_do_not_load_reports_automatically():
     for tag, attrs in document.tags:
         assert not any(key.lower().startswith('on') for key in attrs)
         assert not any(attrs.get(key, '').startswith(('https:', 'http:', '//', 'file:')) for key in ('src', 'href'))
-        if tag == 'iframe':
-            assert attrs['sandbox'] == 'allow-scripts'
-            assert 'src' not in attrs
+        assert tag != 'iframe'
+    report = Document((ROOT / 'report.html').read_text(encoding='utf-8'))
+    frame, = [attrs for tag, attrs in report.tags if tag == 'iframe']
+    assert frame['sandbox'] == 'allow-scripts' and 'src' not in frame
+    assert frame['referrerpolicy'] == 'no-referrer'
 
 
 def test_javascript_ids_resolve_and_fields_have_labels():
@@ -90,17 +92,18 @@ def test_dynamic_content_has_no_html_or_code_execution_sinks():
 
 
 def test_report_bridge_has_source_origin_and_per_load_checks():
-    source = (ROOT / 'app.js').read_text(encoding='utf-8')
-    assert "event.source !== $('report-frame').contentWindow" in source
+    source = (ROOT / 'report.js').read_text(encoding='utf-8')
+    assert "event.source !== frame.contentWindow" in source
     assert "event.origin !== 'null'" in source
-    assert "data.load_id !== reportBridge.loadId" in source
+    assert "data.load_id !== loadId" in source
     assert "data.type !== 'perfsage.evidence'" in source
-    assert 'encodeURIComponent(reference.evidenceId)' in source
+    assert 'encodeURIComponent(data.evidence_id)' in source
     assert 'window.open' not in source
+    assert 'window.open' not in (ROOT / 'app.js').read_text(encoding='utf-8')
     assert 'data.url' not in source and 'data.path' not in source
     assert "(evidence.allowed_actions || []).includes('download')" in source
     assert '/assets/${encodeURIComponent(evidence.asset_id)}/download' in source
-    assert 'encodeURIComponent(reference.projectId)' in source
+    assert 'encodeURIComponent(project)' in source
 
 
 def test_actions_and_submission_remain_server_driven():
