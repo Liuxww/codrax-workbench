@@ -1039,7 +1039,7 @@ void append_reference_frame_link(ScopeDescriptor& scope,I frame_identity) {
     if(basis.empty())basis=value_text(member(metadata,"analysis_window_basis"));
     const bool severity=basis=="jank_marker_lookback_to_render_end"||basis=="severity_fixed_periods_ending_at_do_frame_end"||basis=="jank_counter_or_actual_start_to_frame_end"||basis=="on_vsync_to_do_frame_end"||
         basis=="previous_do_frame_end_to_do_frame_end";
-    const bool harmony_delay=basis=="skipped_time_or_actual_start_to_receive_end";
+    const bool harmony_delay=basis=="skipped_time_or_actual_start_to_receive_end"||basis=="harmony_radar_frame";
     const auto start=harmony_delay?value_int(member(metadata,"receive_vsync_start_ns"),scope.start_ns):
         severity?value_int(member(metadata,"do_frame_start_ns"),scope.start_ns):scope.start_ns;
     const auto end=harmony_delay?value_int(member(metadata,"receive_vsync_end_ns"),scope.end_ns):

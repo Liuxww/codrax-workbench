@@ -8,7 +8,7 @@ JANK_MODES=('jank_event_sync','trace_marker','frame_duration','frame_interval','
 
 
 DEFAULT_JANK_FRAME_PERIOD_MS = 16.6
-JANK_DETECTION_VERSION='jank-detection/12-jank-marker-render-window'
+JANK_DETECTION_VERSION='jank-detection/13-harmony-ui-rs-radar'
 
 
 def validate_config(value):

@@ -55,12 +55,12 @@ def test_oh_omitted_override_preserves_strict_100ms_even_custom_refresh(tmp_path
 
 
 @pytest.mark.parametrize('value',[25.001,150])
-def test_oh_duration_only_cannot_satisfy_explicit_frame_count(tmp_path,value):
+def test_oh_manual_platform_ignores_android_count_override(tmp_path,value):
     result=execute(tmp_path,'harmony',value,threshold=3,refresh=120,include_diagnostics=True)
-    assert result['analysis']['metrics']==[]
+    assert len(result['analysis']['metrics'])==int(value>100)
     diagnostics=result['diagnostics']['scope_plan']['jank_detection']['sources'][0]
     assert diagnostics['harmony_matched_markers']==1
-    assert diagnostics['harmony_count_missing']==1
+    assert diagnostics['harmony_qualifying_frames']==int(value>100)
 
 
 @pytest.mark.parametrize('value,expected',[(100,0),(100.001,1),(150,1)])
@@ -92,7 +92,7 @@ def test_legacy_aosp_threshold_does_not_override_oh_100ms_without_public_field(t
 
 @pytest.mark.parametrize('platform,reading,threshold,expected',[
     ('aosp',4,3,('radar_count',3)),('harmony',110,None,('radar_time',100_000_000)),
-    ('harmony',110,3,None),
+    ('harmony',110,3,('radar_time',100_000_000)),
 ])
 def test_operation_boundary_uses_actual_threshold_and_measurement_unit(
         tmp_path,platform,reading,threshold,expected):

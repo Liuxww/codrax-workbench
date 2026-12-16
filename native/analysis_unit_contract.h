@@ -195,6 +195,19 @@ struct FrameDirectory {
     // Sparse application-side input receipts, separated by source, frame family and TID.
     using InputTimes=std::map<std::pair<std::uint8_t,I>,std::vector<I>>;
     std::vector<InputTimes> input_times;
+    // One entry per observed UI or RS interval. Report locations are source-local,
+    // and a completed animation need not have a jank report.
+    struct HarmonyAnimation {
+        std::string scene,bundle,page,type;
+        I uid=-1,pid=0,tid=0,start=0,end=0;
+        bool rs=false;
+        I report_tid=0,report_call=-1,reported_ms=0;
+    };
+    struct HarmonyAnimations {
+        std::vector<HarmonyAnimation> intervals;
+        I missing_ui_id=0,missing_interval=0;
+    };
+    std::vector<HarmonyAnimations> harmony_animations; // indexed by source
     std::vector<std::string> applications;
     Value diagnostics=Value::object();
 };

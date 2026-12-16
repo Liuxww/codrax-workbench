@@ -11,6 +11,7 @@
 #include "unit_frame_explanations.h"
 #include "unit_json.h"
 #include "oh_frame_events.h"
+#include "harmony_frame_marker.h"
 #include "package_identity.h"
 #include "aosp_markers.h"
 #include <charconv>
@@ -2715,34 +2716,6 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
     threads.clear();for(std::size_t i=0;i<render_frames.size();++i)threads[{plan.frames->rows[owners[i]].source_index,int_at(render_frames[i],"thread_id").value_or(0)}].push_back(&render_frames[i]);for(auto& p:threads)enrich(p.second,index_thread(*sources.acquire(p.first.first).store,p.first.second),control);for(std::size_t i=0;i<render_frames.size();++i)for(const auto* field:{"behavior_profile","behavior_anchor_rows"})result[owners[i]][std::string("_render_")+field]=render_frames[i].at(std::string("_")+field);
     return result;
 }
-struct AnimationFrame {
-    const V& row;
-    A context;
-};
-void attach_animation(std::vector<AnimationFrame>& frames,const facts::Store& store,const std::string& application) {
-    if(frames.empty())return;
-    static const std::regex scene("^H:([^,]+),\\s*([^,]+),\\s*([^,]*),\\s*([0-9]+),\\s*(IMPLICIT_ANIMATOR|DISPLAY_ANIMATOR|EXPLICIT_ANIMATOR),\\s*uid\\S+");
-    struct Interval {std::int64_t start,end,tid;V identity;};
-    std::map<std::string,std::vector<Interval>> groups;
-    std::set<std::tuple<std::string,std::int64_t,std::int64_t>> seen;
-    std::int64_t lower=std::numeric_limits<std::int64_t>::max(),upper=0;
-    for(const auto& f:frames){lower=std::min(lower,int_at(f.row,"_vnext_start_ns").value_or(0));upper=std::max(upper,int_at(f.row,"_vnext_end_ns").value_or(0));}
-    for(const auto& thread:store.function_threads())for(const auto& call:thread.second){
-        if(!call.asynchronous||call.end<=call.start||call.start>=upper||call.end<=lower)continue;
-        std::smatch match;if(!std::regex_search(call.name,match,scene))continue;
-        const auto trim=[](std::string text){const auto l=text.find_first_not_of(" \t"),r=text.find_last_not_of(" \t");return l==std::string::npos?std::string():text.substr(l,r-l+1);};
-        const auto bundle=trim(match[2].str());if(bundle!="com.ohos.sceneboard"&&bundle!=application)continue;
-        V identity=A{trim(match[1].str()),bundle,trim(match[3].str()),match[5].str()};
-        if(!seen.insert({identity.json(),call.start,call.end}).second)continue;
-        groups[identity.json()].push_back({call.start,call.end,thread.first,std::move(identity)});
-    }
-    for(auto& group:groups){auto& rows=group.second;std::sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return std::tie(a.start,a.end)<std::tie(b.start,b.end);});bool ambiguous=false;for(std::size_t i=1;i<rows.size();++i)if(rows[i-1].end>rows[i].start)ambiguous=true;if(ambiguous)continue;
-        for(auto& f:frames){const auto stamp=int_at(f.row,"_vnext_start_ns").value_or(0);const auto found=std::upper_bound(rows.begin(),rows.end(),stamp,[](auto t,const auto& r){return t<r.start;});if(found==rows.begin())continue;const auto& r=*(found-1);if(stamp>=r.end)continue;
-            auto& context=f.context;if(context.size()>=8)continue;
-            const auto& id=std::get<A>(r.identity.data);context.emplace_back(O{{"identity",r.identity},{"ordinal",std::int64_t(found-rows.begin())},{"start_ns",r.start},{"end_ns",r.end},{"owner_tid",r.tid},{"phase",double(stamp-r.start)/double(r.end-r.start)},{"ownership",string(&id[1])=="com.ohos.sceneboard"?"desktop":"scene_bundle"},{"basis","observed_async_scene_interval"},{"semantic_confirmed",false}});
-        }
-    }
-}
 V provider_for(const V& input,const std::string& source_id,const std::string& side,const V& scope) {
     if(const auto* by_source=get(input,"events_by_source");by_source&&object(by_source))return copy(get(*by_source,source_id));
     const auto* provider=get(input,"provider_events");if(!provider)return V::array();if(object(provider))return copy(get(*provider,source_id));A result;
@@ -2833,23 +2806,72 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
     std::stable_sort(events.begin(),events.end(),[](const V& a,const V& b){return value(a,"timestamp")<value(b,"timestamp");});
     return events;
 }
-void annotate_events(A& frames,const V& source_events,const facts::Store& store,const std::string& app,const std::set<std::int64_t>& frame_threads,double origin,bool operation) {
+void annotate_events(A& frames,const V& source_events,const facts::Store& store,const std::string& app,
+        const std::set<std::int64_t>& frame_threads,double origin,bool operation,
+        const FrameDirectory::HarmonyAnimations& animations) {
     auto events=observed_events(source_events,store,app,frame_threads,origin,operation);
     const auto interaction=[](const std::string& kind){return kind=="click"||kind=="swipe"||kind=="gesture";};
     std::map<double,std::size_t> duplicates;for(const auto& e:events)++duplicates[value(e,"timestamp")];std::map<std::string,int> ordinal;A annotated;for(auto& e:events){const auto kind=str(e,"kind");e["ordinal"]=++ordinal[kind];annotated.push_back(e);}
     std::map<double,std::size_t> input_duplicates,lifecycle_duplicates;for(const auto& e:events)++(interaction(str(e,"kind"))?input_duplicates:lifecycle_duplicates)[value(e,"timestamp")];
     const bool ambiguous_input=std::any_of(input_duplicates.begin(),input_duplicates.end(),[](const auto& p){return p.second>1;});
-    if(!frames.empty()&&truthy(get(frames.front(),"_event_priority_matching"))) {
-        std::vector<double> starts;for(const auto& frame:frames)starts.push_back(value(frame,"kernel_time"));
+    // Keep both endpoints on the same event clock as input/lifecycle. Use the
+    // owning UI thread or the RS process, never the opposite side's interval.
+    struct EventPosition {std::string identity;double stamp,first;bool unique;};
+    std::vector<EventPosition> key_events;
+    const bool priority=!frames.empty()&&truthy(get(frames.front(),"_event_priority_matching"));
+    std::vector<double> starts;
+    if(priority) {
+        for(const auto& frame:frames)starts.push_back(value(frame,"kernel_time"));
         std::sort(starts.begin(),starts.end());
-        struct EventPosition {std::string identity;double stamp,first;bool unique;};
-        std::vector<EventPosition> key_events;
+    }
+    const auto add_event=[&](const std::string& identity,double stamp) {
+        const auto first=std::upper_bound(starts.begin(),starts.end(),stamp);
+        const auto time=first==starts.end()?std::numeric_limits<double>::infinity():*first;
+        const bool unique=first!=starts.end()&&std::upper_bound(first,starts.end(),*first)-first==1;
+        key_events.push_back({identity,stamp,time,unique});
+    };
+    if(!frames.empty()&&str(frames.front(),"_frame_platform")=="harmony"&&!animations.intervals.empty()) {
+        const auto tid=*frame_threads.begin();
+        const auto* pid=store.process_id(tid);
+        const bool rs=pid&&perfsage::unit::render_service_name(store.thread_name(*pid));
+        using Span=FrameDirectory::HarmonyAnimation;
+        std::map<std::string,std::vector<const Span*>> scenes;
+        const auto duration=num_at(frames.front(),"_matching_operation_duration_us");
+        for(const auto& span:animations.intervals) {
+            if(span.rs!=rs||!pid||span.pid!=*pid||(!rs&&span.tid!=tid))continue;
+            if(operation&&(span.end/1000.<=origin||(duration&&span.start/1000.>=origin+*duration)))continue;
+            // The OH uniqueId identifies one capture only. Preserve simultaneous
+            // scenes as distinct keys even if their timestamps coincide.
+            const auto identity=V(A{rs?"rs":"ui",span.scene,span.bundle,span.page,span.type}).json();
+            scenes[identity].push_back(&span);
+        }
+        for(auto& [identity,spans]:scenes) {
+            std::sort(spans.begin(),spans.end(),[](auto* x,auto* y){return std::tie(x->start,x->end)<std::tie(y->start,y->end);});
+            for(std::size_t i=0;i<spans.size();++i) {
+                const auto& span=*spans[i];
+                if(priority) {
+                    for(bool begin:{true,false}) {
+                        const auto stamp=double(begin?span.start:span.end)/1000.-(operation?origin:0.);
+                        const std::string edge=begin?"animation_start":"animation_end";
+                        add_event(V(A{edge+identity,I(i+1),edge+":"+span.scene}).json(),stamp);
+                    }
+                } else {
+                    for(auto& frame:frames) {
+                        const auto t=int_at(frame,"_vnext_start_ns").value_or(0);
+                        if(t<span.start||t>=span.end)continue;
+                        if(!get(frame,"_animation_context"))frame["_animation_context"]=A{};
+                        std::get<A>(frame["_animation_context"].data).emplace_back(O{
+                            {"identity",A{span.scene,span.bundle,span.page,span.type}},{"ordinal",I(i)},
+                            {"phase",double(t-span.start)/double(span.end-span.start)}});
+                    }
+                }
+            }
+        }
+    }
+    if(priority) {
         for(const auto& event:annotated) {
             const auto stamp=value(event,"timestamp");if(duplicates[stamp]!=1)continue;
-            const auto first=std::upper_bound(starts.begin(),starts.end(),stamp);
-            const auto time=first==starts.end()?std::numeric_limits<double>::infinity():*first;
-            const bool unique=first!=starts.end()&&std::upper_bound(first,starts.end(),*first)-first==1;
-            key_events.push_back({V(A{str(event,"kind"),copy(get(event,"ordinal")),str(event,"meaning")}).json(),stamp,time,unique});
+            add_event(V(A{str(event,"kind"),copy(get(event,"ordinal")),str(event,"meaning")}).json(),stamp);
         }
         for(auto& frame:frames) {
             const auto stamp=value(frame,"kernel_time");A positions;
@@ -3836,8 +3858,13 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     const auto application_for=[&](std::size_t i){const auto& frame=plan.frames->rows[i];const auto operation=operations.operation_key(i);if(!operation.empty()){const auto record=records.find({frame.source_index,operation});if(record!=records.end()){const auto app=first_string(record->second->scope,{"application","application_name","app_name"});if(!app.empty())return app;}}
         const auto observed=scope_applications.find({frame.source_index,frame.tid});if(observed!=scope_applications.end()&&observed->second.size()==1)return *observed->second.begin();
         return frame.application_code>=0&&std::size_t(frame.application_code)<plan.frames->applications.size()?plan.frames->applications[std::size_t(frame.application_code)]:std::string();};
+    const auto* radar_config=get(input,"config");
+    const auto* detection=radar_config?get(*radar_config,"jank_detection"):nullptr;
+    const bool radar_mode=detection&&first_string(*detection,{"mode"})=="jank_event_sync";
     const auto frame_family=[&](std::size_t index) {
         const auto& row=plan.frames->rows[index];
+        if(radar_mode&&row.frame_platform==2&&row.application_code>=0&&
+           plan.frames->applications[std::size_t(row.application_code)]=="render_service")return 3;
         return sources.entries[row.source_index].descriptor.at("auto_frame_groups").integer()?int(row.frame_platform):0;
     };
     const auto thread_for=[&](std::size_t i) {
@@ -3880,7 +3907,6 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         }
         if(!run_business_scoped&&target_sources.size()==1&&baseline_sources.size()==1){const Group group_key{app,"explicit_source_pair",thread_for(f),frame_family(f)};auto& group=groups[group_key];group.scopes.push_back(s);if(scheduled_groups.insert(group_key).second)group_order.push_back(group_key);for(std::size_t i=0;i<prepared.size();++i){const auto& other=plan.frames->rows[i];if(frame_family(i)!=frame_family(f))continue;const auto recorded=application_for(i);if(recorded!=app&&!(recorded.size()==15&&app.size()>=15&&app.compare(app.size()-15,15,recorded)==0))continue;if(other.source_index==target_sources.front())group.targets.insert(i);if(other.source_index==baseline_sources.front())group.baselines.insert(i);}}
     }
-    using AnimationCacheKey=std::tuple<std::size_t,std::string,std::vector<std::int64_t>>;std::map<AnimationCacheKey,std::map<std::string,V>> animation_cache;
     V history=copy(get(input,"frame_marker_history"));if(!object(&history))history=V::object();std::set<std::string> seen_batches;if(const auto* prior=array(get(input,"frame_marker_batches")))for(const auto& digest:*prior)seen_batches.insert(string(&digest));
     // Missing execution IDs never borrow another execution, including references.
     std::stable_partition(group_order.begin(),group_order.end(),[&](const auto& group){return !groups.at(group).reference;});
@@ -3895,16 +3921,24 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             per_source[{source,*int_at(row,"thread_id")}].push_back(std::move(row));
         }
         population.clear();
-        for(auto& group:per_source){std::set<std::int64_t> tids;for(const auto& row:group.second)tids.insert(int_at(row,"thread_id").value_or(0));const auto store_lease=sources.acquire(group.first.first);const auto* store=store_lease.store;if(store&&!members.reference){const AnimationCacheKey animation_key{group.first.first,std::get<0>(entry.first),std::vector<std::int64_t>(tids.begin(),tids.end())};auto animation=animation_cache.find(animation_key);if(animation==animation_cache.end()){
-            std::vector<AnimationFrame> full_frames;
-            for(std::size_t f=0;f<prepared.size();++f)
-                if(plan.frames->rows[f].source_index==group.first.first&&tids.count(plan.frames->rows[f].tid))
-                    full_frames.push_back({prepared[f],{}});
-            attach_animation(full_frames,*store,std::get<0>(entry.first));
-            std::map<std::string,V> contexts;
-            for(auto& f:full_frames)if(!f.context.empty())contexts[key(f.row)]=std::move(f.context);
-            animation=animation_cache.emplace(animation_key,std::move(contexts)).first;
-        }for(auto& f:group.second){const auto context=animation->second.find(key(f));if(context!=animation->second.end())f["_animation_context"]=context->second;}const auto sid=first_string(sources.entries.at(group.first.first).descriptor,{"source_id","id"});const auto operation=records.find({group.first.first,std::get<1>(entry.first)});const V business=operation!=records.end()?operation->second->scope:copy(observation_scope(plan.scopes[members.scopes.front()].observation));const auto events=provider_for(input,sid,first_string(sources.entries.at(group.first.first).descriptor,{"side","role"}),business);annotate_events(group.second,events,*store,std::get<0>(entry.first),tids,members.operation?origins[group.first.first]:value(group.second.front(),"kernel_time")-value(group.second.front(),"_operation_offset_us"),members.operation);}for(auto& row:group.second)population.push_back(std::move(row));}std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return value(x,"kernel_time")<value(y,"kernel_time");});};populate(members.targets,a);populate(members.baselines,b);if(a.empty()||b.empty())continue;A selected;std::map<std::string,std::size_t> scopes_by_key;for(const auto s:members.scopes){const auto i=target_frames.at(s);selected.emplace_back(key(prepared[i]));scopes_by_key[key(prepared[i])]=s;}
+        for(auto& group:per_source) {
+            const auto source_index=group.first.first;
+            const auto store_lease=sources.acquire(source_index);
+            if(store_lease.store&&!members.reference) {
+                const auto& descriptor=sources.entries.at(source_index).descriptor;
+                const auto operation=records.find({source_index,std::get<1>(entry.first)});
+                const V business=operation!=records.end()?operation->second->scope:
+                    copy(observation_scope(plan.scopes[members.scopes.front()].observation));
+                const auto events=provider_for(input,first_string(descriptor,{"source_id","id"}),
+                    first_string(descriptor,{"side","role"}),business);
+                const auto& first=group.second.front();
+                const auto origin=members.operation?origins[source_index]:value(first,"kernel_time")-value(first,"_operation_offset_us");
+                annotate_events(group.second,events,*store_lease.store,std::get<0>(entry.first),
+                    {group.first.second},origin,members.operation,plan.frames->harmony_animations.at(source_index));
+            }
+            for(auto& row:group.second)population.push_back(std::move(row));
+        }
+        std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return value(x,"kernel_time")<value(y,"kernel_time");});};populate(members.targets,a);populate(members.baselines,b);if(a.empty()||b.empty())continue;A selected;std::map<std::string,std::size_t> scopes_by_key;for(const auto s:members.scopes){const auto i=target_frames.at(s);selected.emplace_back(key(prepared[i]));scopes_by_key[key(prepared[i])]=s;}
         const auto profile_begin=marker_profiles.size();
         for(const auto* population:{&a,&b})for(const auto* role:{"main","render"}){
             const auto* field=std::string(role)=="main"?"_behavior_profile":"_render_behavior_profile";A profile_rows;

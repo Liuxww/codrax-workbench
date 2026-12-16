@@ -772,6 +772,8 @@
       "kind": "cpp",
       "members": [
         "resolve(selection): ScopeBatch",
+        "FrameDirectory.harmony_animations[source] keeps closed UI and RS intervals including normal scenes. ScopePlanner and the frame matcher share these intervals. Animation start and end use operation key event alignment.",
+        "HarmonyRadarIndex in ScopePlanner: UI/RS stall and per-side animation maximum -> callback identity + actual_frame_ns + harmony_radar_hits; one analysis per physical callback",
         "Trace auto: apply thread and owner admission before classifying detected frames into scope.report_platform (harmony or guest); admit valid render_service and ohos.sceneboard frames, exclude splash, other desktop and excluded owners; match and count within each runtime independently of application_environment",
         "AOSP/guest radar classification: only associated valid count above threshold (default 6) is anomalous; all other discovered frames normal in FrameDirectory; source failures stay failures",
         "AOSP analysis windows: reuse marker/directory walks; typed FrameDirectory.aosp_windows(start,end,basis): min(actual doFrame start, valid counter start); end=max(doFrame end, unique same-process/frame-ID DrawFrames end); otherwise preserve onVsync/previous-frame start; raw directory/detector/counts unchanged; loading/matching/report/evidence share window; unavailable first frame has null duration and no query",

@@ -138,6 +138,10 @@ def prepare(outcome,manifest):
                 else:page[name].pop('summary_context',None)
                 info=frame_information(page[name],finding=finding)
                 if info:page[name]['frame_information']=info
+                scope=finding.get('scope') or {}
+                if scope.get('harmony_radar_hits'):
+                    page[name]['harmony_radar_hits']=scope['harmony_radar_hits']
+                    page[name]['actual_frame_ns']=scope['actual_frame_ns']
                 agent=finding.get('codrax')
                 if agent:
                     page[name]['agent_investigation']={key:agent[key] for key in
@@ -157,7 +161,8 @@ def prepare(outcome,manifest):
                 'analysis_end_ns','analysis_end_basis','do_frame_start_ns','do_frame_end_ns',
                 'on_vsync_start_ns','previous_do_frame_end_ns','frame_window_reason',
                 'marker_start_ns','marker_end_ns','declared_jank_frames','jank_frame_period_ms',
-                'receive_vsync_start_ns','receive_vsync_end_ns','vsync_id')}
+                'receive_vsync_start_ns','receive_vsync_end_ns','vsync_id','render_tid',
+                'harmony_radar_hits','actual_frame_ns','severity_window_ns','skipped_frame_time_ms')}
         # Keep native units alongside the page so the renderer stays independent of the exchange.
         if page:
             for role, finding in paired_findings:

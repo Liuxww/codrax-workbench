@@ -30,6 +30,7 @@ async function main(){
       ${production('node')}
       ${production('options')}
       ${production('busy')}
+      ${source.match(/^const harmonyRadarHelp=.*;$/m)[0]}
       ${production('updateRadarThresholdHelp')}
       ${production('datasetHasExcelWindows')}
       ${production('updateAnalysisRanges')}
@@ -61,7 +62,7 @@ async function main(){
     assert.deepStrictEqual(focused.test_case_names,['music']);
     assert(!focused.scheduled_at && !focused.history_ids.length);
     await call("radarTest.$('analysis-test-case').replaceChildren();radarTest.$('analysis-intent').value=''");
-    assert.match(await page.locator('#radar-threshold-help').textContent(),/鸿蒙.*100 ms/);
+    assert.match(await page.locator('#radar-threshold-help').textContent(),/安卓和卓易通/);
     assert.deepStrictEqual(await call(`({hidden:radarTest.$('radar-threshold-field').hidden,disabled:radarTest.$('radar-frames-threshold-number').disabled,value:radarTest.$('radar-frames-threshold-number').value})`),{hidden:false,disabled:false,value:''});
     await call('radarTest.submitAnalysis()');
     assert(!('radar_frames_gt' in (await call('radarTest.requests.at(-1).body'))));
@@ -70,7 +71,11 @@ async function main(){
     assert.strictEqual(auto.frame_platform,'auto');
     assert.strictEqual(auto.radar_frames_gt,6);
     assert.match(await call('radarTest.assistantAnalysisSummary(radarTest.analysisDraft())'),/鸿蒙.*100 ms/);
-    await call(`radarTest.$('platform-select').value='aosp'`);
+    await call(`radarTest.$('platform-select').value='harmony';radarTest.updateAnalysisRanges();radarTest.submitAnalysis()`);
+    assert.strictEqual(await call("radarTest.$('radar-frames-threshold-number').disabled"),true);
+    assert.match(await page.locator('#radar-threshold-help').textContent(),/100 ms.*33 ms.*显式.*隐式/);
+    assert(!('radar_frames_gt' in (await call('radarTest.requests.at(-1).body'))));
+    await call(`radarTest.$('platform-select').value='aosp';radarTest.updateAnalysisRanges()`);
     await call(`radarTest.$('radar-frames-threshold-number').value='0';radarTest.submitAnalysis()`);
     assert.strictEqual(await call('radarTest.requests.at(-1).body.radar_frames_gt'),0);
     assert.match(await call('radarTest.assistantAnalysisSummary(radarTest.analysisDraft())'),/0/);

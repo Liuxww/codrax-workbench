@@ -1543,6 +1543,12 @@ function durationRange(bounds){
 
 function versionPanel(kind,data,title,showAnalysisFields,traces,matchedFrame){
     const supplemental=frameInformation(data?.frame_information);
+    const radarTypes={ui_stall:'UI 大卡顿',rs_stall:'RS 大卡顿',ui_animation:'UI 动效丢帧',rs_animation:'RS 动效丢帧'};
+    const radar=(data?.harmony_radar_hits||[]).map(hit=>{
+      const type=hit.animator_type==='EXPLICIT_ANIMATOR'?'显式':'隐式';
+      const scene=hit.scene_id?` · ${type} · ${hit.scene_id}`:'';
+      return kv(radarTypes[hit.kind]||'雷达',`${displayNumber(hit.reported_ms)} ms${scene}`);
+    }).join('');
     const baselineStatus = kind === "baseline" ? (data?.frame_status || "") : "";
     let statusBadge = "";
     if (kind === "baseline" && baselineStatus) {
@@ -1563,6 +1569,8 @@ function versionPanel(kind,data,title,showAnalysisFields,traces,matchedFrame){
       <div class="version-panel-content">
         <div class="kv-grid">
           ${kv("帧 ID",frameIdentityLabel(data))}
+          ${radar}
+          ${radar?kv('实际帧长',displayNumber(data.actual_frame_ns/1e6)+' ms'):''}
           ${kv(data?.duration_label||"帧时长",data?.duration_range_ns?durationRange(data.duration_range_ns)+" ms":
             data?.frame_window_status==='unavailable'?"无法确定":data?.frame_duration_ms!=null?displayNumber(data.frame_duration_ms)+" ms":"")}
           ${Number.isFinite(data?.pipeline_selection?.duration_ns)?kv("同帧有效时长",displayNumber(data.pipeline_selection.duration_ns/1e6)+" ms"):''}

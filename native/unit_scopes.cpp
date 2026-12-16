@@ -581,11 +581,20 @@ void select_requested_application(perfsage::unit::ScopePlan& plan,const SourceSe
     };
     for(auto& row:associations)remap_scope(row);
     for(auto& row:plan.external_frame_resolution.items())remap_scope(row);
+    // Selected RS animations belong to the reported bundle while their
+    // callbacks remain owned by render_service in the frame directory.
+    std::set<std::tuple<std::size_t,I,I>> animation_frames;
+    for(const auto& scope:plan.scopes) {
+        const auto& metadata=application_field(scope.observation.at("metric"),"scope");
+        if(text(application_field(metadata,"application_identity_source"))=="harmony_animation_bundle")
+            animation_frames.emplace(scope.source_index,scope.tid,metadata.at("receive_vsync_start_ns").integer());
+    }
     std::vector<std::size_t> remap(directory.rows.size(),directory.rows.size());
     std::vector<FrameDirectoryRow> retained;retained.reserve(directory.rows.size());
     for(std::size_t index=0;index<directory.rows.size();++index) {
         const auto& row=directory.rows[index];
-        if(selected[row.source_index]&&!requested_application_thread(*sources.acquire(row.source_index).store,row.tid,requested))continue;
+        if(selected[row.source_index]&&!animation_frames.count({row.source_index,row.tid,row.start_ns})&&
+           !requested_application_thread(*sources.acquire(row.source_index).store,row.tid,requested))continue;
         remap[index]=retained.size();retained.push_back(row);
     }
     for(auto& source:frames) {
@@ -645,13 +654,204 @@ struct FrameScanStats {
     std::uint64_t functions=0,receive_candidates=0,frame_regex_calls=0,marker_checks=0;
 };
 
+// The frame directory owns callback identity. RS completion can be on another
+// thread, after the main thread has already accepted a different VSync.
+struct HarmonyRadarIndex {
+    using Key=std::pair<std::string,I>; // scene, uniqueId within this Trace
+    struct Report {const Function* marker=nullptr;I ms=0;};
+    struct Interval {I start=0,end=0;};
+    struct Animation {
+        const Function* window=nullptr;
+        Interval app_bounds;
+        Report rs{},ui{};
+        std::string bundle,page,type;
+        const Function* response=nullptr;
+    };
+    std::map<Key,Animation> animations;
+    std::vector<std::tuple<const Function*,std::string,I>> completed_ui;
+    std::map<std::pair<I,std::string>,std::vector<const Function*>> ui_windows;
+    std::map<std::pair<I,std::string>,Interval> app_bounds;
+    std::map<std::pair<I,std::string>,Report> ui_reports;
+    std::map<std::pair<I,I>,const Function*> render_cycles;
+    std::map<const Function*,Report> stalls;
+
+    void observe_animation(const Function& f,bool rs) {
+        if(!f.closed||f.end<f.start)return;
+        const auto name=perfsage::hitrace_name(f.name);
+        if(!rs) {
+            if(f.asynchronous) {
+                if(f.cookie=="0"||f.cookie.rfind("0|",0)==0)
+                    ui_windows[{f.pid,std::string(name)}].push_back(&f);
+                return;
+            }
+            constexpr std::string_view begin="Animation start and current sceneId=";
+            constexpr std::string_view end="Animation end and current sceneId=";
+            if(name.rfind(begin,0)==0) {
+                const auto key=std::make_pair(f.tid,std::string(name.substr(begin.size())));
+                app_bounds[key]={f.start,0};
+                ui_reports.erase(key);
+                return;
+            }
+            if(name.rfind(end,0)==0) {
+                const auto it=app_bounds.find({f.tid,std::string(name.substr(end.size()))});
+                if(it!=app_bounds.end()) {
+                    it->second.end=f.start;
+                    completed_ui.emplace_back(&f,it->first.second,it->second.start);
+                }
+                return;
+            }
+            const bool summary=name.rfind("INTERACTION_APP_JANK:",0)==0;
+            const bool response=name.rfind("EVENT_REPORT_RESPONSE_RS ",0)==0;
+            if(!summary&&!response&&name.rfind("EVENT_REPORT_JANK_RS ",0)!=0)return;
+            static const std::regex scene(R"(\bsceneId\s*=\s*([^,]+),)");
+            std::match_results<std::string_view::const_iterator> m;
+            if(!std::regex_search(name.begin(),name.end(),m,scene))return;
+            const auto id=trim_space(m[1].str());
+            const auto key=std::make_pair(f.tid,id);
+            if(summary) {
+                static const std::regex duration(R"(\bmaxFrameTime\s*=\s*(\d+)\s*\(ms\))");
+                ui_reports.erase(key);
+                if(const auto ms=capture(duration,name))ui_reports[key]={&f,*ms};
+            } else {
+                static const std::regex unique(R"(\buniqueId\s*=\s*(\d+)\b)");
+                if(response) {
+                    if(const auto uid=capture(unique,name))animations[{id,*uid}].response=&f;
+                    return;
+                }
+                const auto report=ui_reports.find(key);
+                if(report==ui_reports.end())return;
+                if(const auto uid=capture(unique,name)) {
+                    auto& animation=animations[{id,*uid}];
+                    animation.ui=report->second;
+                    const auto bounds=app_bounds.find(key);
+                    if(bounds!=app_bounds.end()) {
+                        animation.app_bounds=bounds->second;
+                        app_bounds.erase(bounds);
+                    }
+                }
+                ui_reports.erase(report);
+            }
+            return;
+        }
+        const bool summary=name.rfind("RSJankStats::ReportEventJankFrame maxFrameTime",0)==0;
+        if(!summary&&!f.asynchronous&&name.rfind("RSJankStats::SetReportEventResponse ",0)!=0)return;
+        static const std::regex descriptor(R"(^\s*([^,]+),\s*([^,]*),\s*(.*),\s*\d+,\s*(EXPLICIT_ANIMATOR|IMPLICIT_ANIMATOR|DISPLAY_ANIMATOR),\s*uid(\d+)\b)");
+        auto description=name;
+        if(!f.asynchronous) {
+            const auto colon=name.find(": ");
+            if(colon==name.npos)return;
+            description.remove_prefix(colon+2);
+        }
+        std::match_results<std::string_view::const_iterator> match;
+        I uid=0;
+        if(!std::regex_search(description.begin(),description.end(),match,descriptor)||
+           !parse_decimal(match[5].str(),uid))return;
+        auto& animation=animations[{trim_space(match[1].str()),uid}];
+        animation.type=match[4].str();
+        animation.page=trim_space(match[3].str());
+        animation.bundle=trim_space(match[2].str());
+        if(f.asynchronous)animation.window=&f;
+        if(summary) {
+            static const std::regex time(R"(\bmaxFrameTime is\s+(\d+)\s*ms\b)");
+            if(const auto ms=capture(time,name);ms&&(!animation.rs.marker||*ms>animation.rs.ms))animation.rs={&f,*ms};
+        }
+    }
+
+    void observe_render(const Function& f,const std::vector<Function>& calls) {
+        if(!f.closed||f.end<f.start)return;
+        const auto name=perfsage::hitrace_name(f.name);
+        if(!f.asynchronous&&name.rfind("Render vsyncId:",0)==0) {
+            static const std::regex vsync(R"(^Render vsyncId:\s*(\d+)\b)");
+            if(const auto id=capture(vsync,name)) {
+                const Function* cycle=&f;
+                for(I p=f.parent;p>=0;p=calls[p].parent) {
+                    if(perfsage::hitrace_name(calls[p].name)=="RenderFrame") {cycle=&calls[p];break;}
+                }
+                if(cycle->closed) {
+                    auto [it,inserted]=render_cycles.emplace(std::make_pair(f.pid,*id),cycle);
+                    if(!inserted&&it->second!=cycle)it->second=nullptr;
+                }
+            }
+            return;
+        }
+        if(name.rfind("RSJankStats::SetRSJankStats missedVsync ",0)==0) {
+            static const std::regex time(R"(\bframeTime\s+(\d+)\b)");
+            const auto ms=capture(time,name);
+            if(!ms||*ms<=100)return;
+            const Function* anchor=nullptr;
+            for(I p=f.parent;p>=0;p=calls[p].parent) {
+                const auto parent=perfsage::hitrace_name(calls[p].name);
+                if(parent.rfind("Render vsyncId:",0)==0)anchor=&calls[p];
+                if(parent=="RenderFrame"||parent.rfind("ReceiveVsync name:rs ",0)==0) {
+                    anchor=&calls[p];break;
+                }
+            }
+            if(anchor&&*ms>stalls[anchor].ms)stalls[anchor]={&f,*ms};
+            return;
+        }
+    }
+
+    void finish(const Store& store,perfsage::unit::FrameDirectory::HarmonyAnimations& output) const {
+        output.missing_ui_id=I(ui_reports.size());
+        std::set<std::tuple<I,std::string,I>> linked;
+        for(const auto& [id,animation]:animations) {
+            for(bool rs:{false,true}) {
+                const auto& report=rs?animation.rs:animation.ui;
+                const auto* owner=rs?animation.window:(report.marker?report.marker:animation.response);
+                Interval window;
+                if(rs) {
+                    if(owner&&(!report.marker||owner->pid==report.marker->pid))window={owner->start,owner->end};
+                } else if(owner) {
+                    window=animation.app_bounds;
+                    const auto it=ui_windows.find({owner->pid,id.first});
+                    bool found=false;
+                    if(it!=ui_windows.end())for(const auto* span:it->second)
+                        if(span->start<=owner->start&&owner->start<span->end) {
+                            if(found) {window={};break;}
+                            window={span->start,span->end};found=true;
+                        }
+                }
+                if(!owner||window.end<=window.start) {
+                    if(report.marker)++output.missing_interval;
+                    continue;
+                }
+                if(!rs)linked.emplace(owner->tid,id.first,window.start);
+                auto& span=output.intervals.emplace_back();
+                span.scene=id.first;span.uid=id.second;span.bundle=animation.bundle;
+                span.page=animation.page;span.type=animation.type;
+                span.rs=rs;span.pid=owner->pid;span.tid=owner->tid;
+                span.start=window.start;span.end=window.end;
+                if(report.marker) {
+                    span.report_tid=report.marker->tid;
+                    span.report_call=report.marker-store.function_rows(span.report_tid).data();
+                    span.reported_ms=report.ms;
+                }
+            }
+        }
+        // Closed application scenes can lack both a summary and an RS notification.
+        for(const auto& [end,scene,begin]:completed_ui) {
+            if(end->start<=begin)continue;
+            const auto* span=end;
+            const auto it=ui_windows.find({end->pid,scene});
+            if(it!=ui_windows.end())for(const auto* candidate:it->second)
+                if(candidate->start<=end->start&&end->start<candidate->end) {span=candidate;break;}
+            const auto start=span==end?begin:span->start;
+            if(linked.count({end->tid,scene,start}))continue;
+            auto& entry=output.intervals.emplace_back();
+            entry.scene=scene;entry.pid=end->pid;entry.tid=end->tid;
+            entry.start=start;entry.end=span==end?end->start:span->end;
+        }
+    }
+};
+
 std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source_index,
     const std::string& platform,std::vector<std::string>& applications,
     std::vector<FrameDirectoryRow>& output,std::map<std::size_t,perfsage::unit::AospFrameWindow>& windows,
     FrameScanStats& timing,
     const perfsage::unit::ControlView& control,
     const std::string& requested,Value* completeness,const std::string& kind,
-    perfsage::unit::FrameDirectory::InputTimes& input_times) {
+    perfsage::unit::FrameDirectory::InputTimes& input_times,
+    perfsage::unit::FrameDirectory::HarmonyAnimations& animations) {
     const bool fence=kind=="fence-gap"||kind=="fence-window";
     std::vector<FrameRef> found;
     const auto& source=sources.acquire(source_index);if(!source.store)return found;
@@ -697,12 +897,19 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     using perfsage::unit::maybe_frame_marker;
     std::map<std::pair<I,I>,std::vector<perfsage::analysis::FrameFunctionRef>> render_frames;
     std::map<I,std::vector<std::uint8_t>> stack_by_thread;
+    HarmonyRadarIndex oh;
+    const bool collect_animation=harmony_platform(platform)&&(kind.empty()||kind=="trace");
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);if(!pid)continue;
+        const bool renderer=collect_animation&&perfsage::unit::render_service_name(store.thread_name(*pid));
         const auto& harmony_receive=receive_pattern(pid);
         auto& stack_flags=stack_by_thread[thread.first];stack_flags.reserve(thread.second.size());
         for(const auto& fn:thread.second) {
             if((++timing.functions&4095u)==0)check_cancelled(control);
+            if(collect_animation&&(fn.asynchronous||fn.name.find("JANK")!=std::string::npos||
+               fn.name.find("Animation ")!=std::string::npos||fn.name.find("EVENT_REPORT_RESPONSE_RS ")!=std::string::npos||
+               (renderer&&fn.name.find("RSJankStats::")!=std::string::npos)))
+                oh.observe_animation(fn,renderer);
             if(fn.closed&&fn.end>fn.start&&!fn.asynchronous) {
                 const I identity=perfsage::analysis::render_frame_identity(fn.name);
                 if(identity>=0)render_frames[{*pid,identity}].push_back({thread.first,&fn});
@@ -738,6 +945,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
             }
         }
     }
+    if(collect_animation)oh.finish(store,animations);
     std::uint64_t visited=0;
     for(const auto& thread:store.function_threads()) {
         if(splashscreen_thread(store,thread.first))continue;
@@ -1259,7 +1467,8 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
             continue;
         }
         const auto& metadata=metric.at("scope");
-        const bool harmony_delay=text(metadata.at("analysis_window_basis"))=="skipped_time_or_actual_start_to_receive_end";
+        const bool harmony_delay=!metadata.at("harmony_radar_hits").null()||
+            text(metadata.at("analysis_window_basis"))=="skipped_time_or_actual_start_to_receive_end";
         const bool marker_window=text(metadata.at("analysis_window_basis"))=="jank_marker_lookback_to_render_end";
         I frame_start=start,frame_end=end;
         if(radar_frame||marker_window) {
@@ -3038,6 +3247,7 @@ I jank_severity_ns(I count,double period) {
     return round_nonnegative_i64(static_cast<double>(count)*period*1000000.0);
 }
 
+
 void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDirectory& directory,
     const SourceSet& sources,const Value& detection,const std::vector<std::vector<FrameRef>>& frame_refs,
     const perfsage::unit::ControlView& control,
@@ -3096,8 +3306,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             throw std::runtime_error("radar_frames_gt conflicts with jank_frames_gt");
         radar_override=*value;event_threshold=*value;threshold_identity=*value;
     }
-    // Explicit thresholds consume declared counts only. OH's legacy duration
-    // marker cannot supply a count; absence retains its unchanged >100ms rule.
+    // Count overrides belong to Android/guest markers. OH has fixed time rules.
     const auto event_revision=perfsage::unit::stable_identity("event-sync-rule",Object{
         {"jank_frames_gt",threshold_identity},{"jank_frame_period_ms",marker_period_ms},
         {"detector_version","jank-detection/12-jank-marker-render-window"}});
@@ -3139,7 +3348,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
     static const std::regex radar_duration(R"(skipppedFrameTime\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*\(ms\))",std::regex::icase);
 
     using RadarKey=std::tuple<std::size_t,I,std::size_t>;
-    struct RadarBucket {I vsync=-1,now=-1;Array events;};
+    struct RadarBucket {I vsync=-1,now=-1,render_end=-1,render_tid=-1;Array events,hits;};
     std::map<RadarKey,RadarBucket> radar;
     Array detector_diagnostics;
 
@@ -3157,10 +3366,9 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             detector_diagnostics.emplace_back(Value(std::move(counters)));continue;
         }
         counters["status"]="observed";
-        // Auto detection keeps the native unit of each radar marker, even in mixed traces.
-        const bool count_only=radar_override&&sources.entries[source].descriptor.at("application_platform_detection").null();
-        if(count_only)counters["harmony_count_missing"]=0;
+        HarmonyRadarIndex oh;
         const auto selected_platform=normalize_platform(sources.entries.at(source).descriptor,Value::object());
+        const bool oh_radar=mode=="jank_event_sync"&&harmony_platform(selected_platform);
         const bool by_frame=sources.entries[source].descriptor.at("auto_frame_groups").integer()!=0;
         std::set<std::string> seen_jank,seen_markers;
         std::map<std::pair<I,std::size_t>,std::size_t> threshold_callbacks;
@@ -3168,6 +3376,8 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             check_cancelled(control);
             if(excluded_jank_thread(*store,thread.first)||(by_frame&&excluded_auto_frame_owner(*store,thread.first,by_frame)))continue;
             const bool aosp_candidate=!by_frame||application_frame_thread(*store,thread.first);
+            const auto* owner=store->process_id(thread.first);
+            const bool renderer=owner&&perfsage::unit::render_service_name(store->thread_name(*owner));
             const auto& functions=thread.second;
             for(std::size_t index=0;index<functions.size();++index) {
                 if((index&4095u)==0)check_cancelled(control);
@@ -3214,6 +3424,9 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     continue;
                 }
                 const auto& function=functions[index];
+                if(oh_radar&&renderer&&(function.name.find("RSJankStats::SetRSJankStats")!=std::string::npos||
+                                       function.name.find("Render vsyncId:")!=std::string::npos))
+                    oh.observe_render(function,functions);
                 const bool is_jank=jank_prefix(function.name);
                 const bool radar_prefix=function.name.rfind("JANK_FRAME_UNFILTERED:",0)==0||
                     function.name.rfind("H:JANK_FRAME_UNFILTERED:",0)==0;
@@ -3291,9 +3504,6 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 if(!radar_prefix||!std::regex_match(function.name,radar_event))continue;
                 if(!harmony_platform(selected_platform))continue;
                 ++std::get<I>(counters["harmony_matched_markers"].data);
-                if(count_only) {
-                    ++std::get<I>(counters["harmony_count_missing"].data);continue;
-                }
                 const auto filter=harmony_field_value(function.name,"filterType");
                 const auto page=harmony_field_value(function.name,"pageName");
                 const auto window=harmony_field_value(function.name,"windowName");
@@ -3368,6 +3578,88 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 bucket.events.push_back(std::move(event));
             }
         }
+        const auto& catalogue=directory.harmony_animations[source];
+        if(oh_radar&&(!catalogue.intervals.empty()||!oh.stalls.empty()||catalogue.missing_ui_id||catalogue.missing_interval)) {
+            struct Choice {const FrameRef* ref;const Function* cycle;I end;};
+            std::map<std::pair<bool,I>,std::vector<Choice>> frames;
+            Object counts;
+            if(catalogue.missing_ui_id)counts["missing_ui_unique_id"]=catalogue.missing_ui_id;
+            if(catalogue.missing_interval)counts["missing_interval"]=catalogue.missing_interval;
+            auto count=[&](const char* key) {counts[key]=counts[key].integer()+1;};
+            auto select=[&](const Choice& choice,const char* type,const HarmonyRadarIndex::Report& report,
+                    Object hit) {
+                const auto& frame=*choice.ref;
+                const auto index=std::size_t(frame.source_call);
+                auto& bucket=radar[{source,frame.tid,index}];
+                bucket.vsync=frame.identity;
+                bucket.now=capture(receive_now,frame.name).value_or(-1);
+                bucket.render_end=choice.end;
+                if(choice.cycle)bucket.render_tid=choice.cycle->tid;
+                hit["kind"]=type;hit["reported_ms"]=report.ms;hit["count"]=1;
+                hit["marker_ns"]=report.marker->start;hit["source_line"]=report.marker->line;
+                hit["marker"]=report.marker->name;
+                bucket.hits.emplace_back(std::move(hit));
+                count(type);
+                if(collect) {
+                    const auto key=std::to_string(frame.tid)+":"+std::to_string(frame.start)+":"+std::to_string(frame.end);
+                    auto& facts=directory.diagnostics["operation_detector_facts"];
+                    if(facts.null())facts=Object{};
+                    auto& fact=facts[key];
+                    if(fact.null()||!std::get<bool>(fact.at("anomalous").data)) {
+                        const bool stall=std::string_view(type)=="rs_stall";
+                        fact=Object{{"detector",type},{"unit","ms"},{"value",report.ms},
+                            {"threshold",stall?100:33},{"anomalous",true},{"marker_start_ns",report.marker->start},
+                            {"source_line",report.marker->line},{"observed_window",Object{
+                                {"start_ns",frame.start},{"end_ns",choice.end},{"basis","harmony_radar_frame"}}}};
+                    }
+                }
+            };
+            for(const auto& frame:frame_refs[source]) {
+                if(frame.platform!="harmony"||frame.source_call<0)continue;
+                const auto& callback=store->function_rows(frame.tid)[std::size_t(frame.source_call)];
+                const bool rs=perfsage::unit::render_service_name(store->thread_name(frame.process));
+                if(rs&&!std::regex_search(frame.name,rs_receiver))continue;
+                Choice choice{&frame,nullptr,frame.end};
+                if(rs) {
+                    const auto render=oh.render_cycles.find({frame.process,frame.identity});
+                    if(render!=oh.render_cycles.end()&&render->second&&render->second->start>=frame.start) {
+                        choice.cycle=render->second;choice.end=std::max(frame.end,choice.cycle->end);
+                    }
+                    auto stall=oh.stalls.find(&callback);
+                    if(stall==oh.stalls.end()&&choice.cycle)stall=oh.stalls.find(choice.cycle);
+                    if(stall!=oh.stalls.end())select(choice,"rs_stall",stall->second,{});
+                }
+                frames[{rs,frame.process}].push_back(choice);
+            }
+            for(const auto& animation:catalogue.intervals) {
+                check_cancelled(control);
+                if(animation.report_call<0)continue;
+                const auto rs=animation.rs;
+                if(!rs&&animation.type!="EXPLICIT_ANIMATOR") {count("ui_not_explicit");continue;}
+                const auto& candidates=frames[{rs,animation.pid}];
+                auto it=std::lower_bound(candidates.begin(),candidates.end(),animation.start,
+                    [](const Choice& choice,I start){return choice.ref->start<start;});
+                const Choice* best=nullptr;
+                for(;it!=candidates.end()&&it->ref->start<animation.end;++it) {
+                    if(!rs&&it->ref->tid!=animation.tid)continue;
+                    if(!best||it->end-it->ref->start>best->end-best->ref->start)best=&*it;
+                }
+                if(!best) {count("missing_frame");continue;}
+                if(animation.reported_ms<=33)continue;
+                if(best->end-best->ref->start<=33000000) {count("short_frame");continue;}
+                const auto& marker=store->function_rows(animation.report_tid)[animation.report_call];
+                select(*best,rs?"rs_animation":"ui_animation",{&marker,animation.reported_ms},
+                    {{"scene_id",animation.scene},{"unique_id",animation.uid},{"bundle_name",animation.bundle},
+                     {"animator_type",animation.type},{"start_ns",animation.start},{"end_ns",animation.end}});
+            }
+            if(!counts.empty())counters["harmony_radar"]=std::move(counts);
+        }
+        if(oh_radar)for(const auto& frame:frame_refs[source]) {
+            if(frame.platform!="harmony"||excluded_jank_thread(*store,frame.tid))continue;
+            auto& row=directory.rows[frame.row];
+            // The subsequent emission of a qualifying report promotes its callback to jank.
+            if(row.detection_state<0)row.detection_state=0;
+        }
         detector_diagnostics.emplace_back(Value(std::move(counters)));
     }
     // The Trace index is part of the key; identical TID/function IDs in two
@@ -3382,36 +3674,61 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 frame.start,frame.end,static_cast<I>(index),frame.pid,frame.name,"harmony"};
             const auto longest=std::max_element(bucket.second.events.begin(),bucket.second.events.end(),[](const Value& a,const Value& b){
                 return a.at("skipped_frame_time_ns").integer()<b.at("skipped_frame_time_ns").integer();});
-            const I delay=longest->at("skipped_frame_time_ns").integer();
+            const bool ui_stall=longest!=bucket.second.events.end();
+            const I delay=ui_stall?longest->at("skipped_frame_time_ns").integer():0;
             if(frame.end<(std::numeric_limits<I>::min)()+delay)
                 throw std::runtime_error("Harmony radar skipped-time window start overflows int64");
             const I analysis_start=std::min(frame.start,frame.end-delay);
-            auto metric=metric_record(sources.acquire(source),frame_ref,"jank_event_sync",analysis_start,frame.end,0);
+            const I analysis_end=std::max(frame.end,bucket.second.render_end);
+            auto metric=metric_record(sources.acquire(source),frame_ref,"jank_event_sync",analysis_start,analysis_end,0);
             const I source_call=function_identity(*sources.acquire(source).store,index,frame);
             const Value frame_identity=Array{Value(tid),Value(source_call),Value(frame.start),Value(frame.end)};
             const auto source_id=text(sources.entries.at(source).descriptor.at("source_id"));
             const auto record_id=perfsage::unit::stable_identity("harmony-radar",
                 Array{Value(source_id),frame_identity});
-            const std::string radar_revision="harmony-radar/filter-zero-skipped-gt100/2-delay-window";
+            const std::string radar_revision=bucket.second.hits.empty()?
+                "harmony-radar/filter-zero-skipped-gt100/2-delay-window":"harmony-radar/ui-rs-stall-animation/3";
             set_metric_identity(metric,record_id,radar_revision);
             auto& scope=std::get<Object>(std::get<Object>(metric.data).at("scope").data);
             scope["detector"]="jank_event_sync";scope["platform"]="openharmony";
             scope["vsync_id"]=bucket.second.vsync>=0?Value(bucket.second.vsync):Value();
             scope["app_vsync_timestamp_ns"]=bucket.second.now>=0?Value(bucket.second.now):Value();
-            scope["filter_type"]=0;scope["skipped_frame_time_ms"]=longest->at("skipped_frame_time_ms");
-            scope["severity_window_ns"]=delay;
             scope["receive_vsync_start_ns"]=frame.start;scope["receive_vsync_end_ns"]=frame.end;
-            scope["analysis_start_ns"]=analysis_start;scope["analysis_end_ns"]=frame.end;
-            scope["window_name"]=bucket.second.events.front().at("window_name");
-            scope["page_name"]=bucket.second.events.front().at("page_name");
-            scope["frame_association"]="receive_vsync_ancestor";
-            scope["analysis_window_basis"]="skipped_time_or_actual_start_to_receive_end";
-            scope["radar_events"]=bucket.second.events;
+            scope["analysis_start_ns"]=analysis_start;scope["analysis_end_ns"]=analysis_end;
+            scope["actual_frame_ns"]=analysis_end-frame.start;
+            scope["analysis_window_basis"]="harmony_radar_frame";
+            scope["frame_association"]=bucket.second.render_tid>=0?"rs_render_vsync":"harmony_callback";
+            if(bucket.second.render_tid>=0)scope["render_tid"]=bucket.second.render_tid;
+            Array hits=bucket.second.hits;
+            I severity=0;
+            std::set<std::string> bundles;
+            for(const auto& hit:hits) {
+                severity=std::max<I>(severity,hit.at("reported_ms").integer()*1000000);
+                const auto bundle=text(hit.at("bundle_name"));
+                if(!bundle.empty())bundles.insert(bundle);
+            }
+            if(bundles.size()==1) {
+                scope["application"]=*bundles.begin();
+                scope["application_identity_source"]="harmony_animation_bundle";
+            }
+            if(ui_stall) {
+                scope["filter_type"]=0;scope["skipped_frame_time_ms"]=longest->at("skipped_frame_time_ms");
+                scope["window_name"]=bucket.second.events.front().at("window_name");
+                scope["page_name"]=bucket.second.events.front().at("page_name");
+                scope["frame_association"]="receive_vsync_ancestor";
+                scope["analysis_window_basis"]="skipped_time_or_actual_start_to_receive_end";
+                scope["radar_events"]=bucket.second.events;
+                hits.emplace_back(Object{{"kind","ui_stall"},{"count",1},{"reported_ms",longest->at("skipped_frame_time_ms")},
+                    {"marker_ns",longest->at("start_ns")}});
+                severity=delay;
+            }
+            scope["harmony_radar_hits"]=std::move(hits);
+            scope["severity_window_ns"]=severity;
             auto& record=std::get<Object>(metric.data);
             record["calculation"]="one_reported_receive_vsync_frame; severity_is_not_frame_count";
             record["definition_revision"]=radar_revision;
             record["authority"]="trace_marker";
-            record["duration_ns"]=frame.end-analysis_start;
+            record["duration_ns"]=ui_stall?frame.end-analysis_start:severity;
             DetectedMetric candidate(std::move(metric));candidate.after_sources=true;
             emit_detected_metric(plan,directory,sources,frame_refs,control,std::move(candidate),pending);
             const auto diagnostic_index=source-only_source.value_or(0);
@@ -3419,7 +3736,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 auto& diag=std::get<Object>(detector_diagnostics[diagnostic_index].data);
                 ++std::get<I>(diag["harmony_qualifying_frames"].data);
                 auto& page_counts=std::get<Object>(diag["harmony_page_counts"].data);
-                const auto& page=bucket.second.events.front().at("page_name");
+                const auto page=ui_stall?bucket.second.events.front().at("page_name"):Value();
                 const auto page_key=page.null()||trim_space(text(page)).empty()?"页面未提供":trim_space(text(page));
                 auto& count=page_counts[page_key];
                 const I old=integer(count)?*integer(count):0;count=old+1;
@@ -5183,6 +5500,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     std::vector<std::size_t> function_counts(sources.entries.size(),0),frame_counts(sources.entries.size(),0);
     std::vector<bool> has_frame_timeline(sources.entries.size(),false);
     directory->input_times.resize(sources.entries.size());
+    directory->harmony_animations.resize(sources.entries.size());
     struct SourceFrames {
         FrameDirectory::InputTimes input_times;
         std::vector<std::string> applications;
@@ -5201,7 +5519,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             result.refs=collect_frames(sources,source,normalize_platform(entry.descriptor,range_policy),
                 result.applications,result.rows,result.windows,result.stats,worker_control,
                 text(range_policy.at("application_name")),&result.completeness,
-                text(range_input.at("kind")),result.input_times);
+                text(range_input.at("kind")),result.input_times,directory->harmony_animations[source]);
             result.completeness["scan_complete"]=true;
         }
         return result;

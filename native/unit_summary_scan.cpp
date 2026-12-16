@@ -1905,9 +1905,8 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
             const auto& metadata=(metric.null()?planned.observation:metric).at("scope");
             if(planned.tid==tid&&metadata.at("receive_vsync_start_ns").integer(-1)==first&&
                     metadata.at("receive_vsync_end_ns").integer(-1)==last&&planned.start_ns>=start&&
-                    planned.end_ns==last&&metadata.at("analysis_window_basis").text()==
-                    "skipped_time_or_actual_start_to_receive_end") {
-                out["original"]=window(planned.start_ns,last,"skipped_time_or_actual_start_to_receive_end");
+                    planned.end_ns<=end&&!metadata.at("harmony_radar_hits").null()) {
+                out["original"]=window(planned.start_ns,planned.end_ns,metadata.at("analysis_window_basis").text().c_str());
                 break;
             }
         }

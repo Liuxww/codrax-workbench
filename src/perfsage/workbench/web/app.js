@@ -546,13 +546,17 @@ function updateProfiles() {
   options($('profile-select'),profiles,profileDisplayName,profiles.some(x=>x.id===selected) ? selected : preferred?.id);
   updateRadarThresholdHelp();
 }
+const harmonyRadarHelp='鸿蒙雷达默认检测 UI 和 RS 大卡顿（>100 ms）及动效丢帧。动效上报时长与实际最长帧均须 >33 ms，UI 仅显式，RS 包含显式和隐式。两侧分别计数，均不受帧数阈值影响。';
 function updateRadarThresholdHelp() {
   const profile=state.profiles.find(item=>item.id===$('profile-select').value);
   const threshold=profile?.radar_frames_gt_default;
   const known=Number.isSafeInteger(threshold) && threshold>=0;
   $('radar-frames-threshold-number').placeholder=known ? String(threshold) : '6';
-  $('radar-threshold-help').textContent=(known ? `配置帧数阈值：${threshold} 帧。` : '') +
-    '留空沿用配置，填写 0 也有效。自动识别时，安卓和卓易通按记录的丢帧数判断，鸿蒙按跳过时长严格大于 100 ms 判断。';
+  const platform=$('platform-select').value;
+  $('radar-frames-threshold-number').disabled=$('radar-threshold-field').hidden || platform==='harmony';
+  $('radar-threshold-help').textContent=platform==='harmony' ? harmonyRadarHelp :
+    (known ? `配置帧数阈值：${threshold} 帧。` : '')+'安卓和卓易通按记录的丢帧数判断。留空沿用配置，填写 0 也有效。'+
+    (['auto','all'].includes(platform) ? harmonyRadarHelp : '');
 }
 function datasetHasExcelWindows(data) {
   return data.has_excel_windows || (data.assets || []).some(asset=>asset.kind==='windows' && /\.xlsx$/i.test(asset.name || ''));
@@ -604,6 +608,7 @@ $('kind-select').addEventListener('change',updateAnalysisRanges);
 $('analysis-intensity').addEventListener('change',updateTestCases);
 $('mode-select').addEventListener('change',updateAnalysisRanges);
 $('profile-select').addEventListener('change',updateRadarThresholdHelp);
+$('platform-select').addEventListener('change',updateRadarThresholdHelp);
 $('duration-threshold').addEventListener('input',()=>{$('duration-threshold-number').value=$('duration-threshold').value;});
 const THRESHOLD_FIELDS={'frame-interval-threshold-number':16.7,'fence-gap-threshold-number':33.3};
 for(const [field,value] of Object.entries(THRESHOLD_FIELDS)) if(!$(field).value) $(field).value=String(value);
@@ -1663,8 +1668,8 @@ function assistantAnalysisSummary(draft) {
   if(draft.kind==='trace' && draft.mode==='jank_event_sync') {
     const profile=state.profiles.find(item=>item.id===draft.profile_id);
     const threshold=draft.radar_frames_gt ?? profile?.radar_frames_gt_default;
-    if(draft.frame_platform==='auto') lines.push('鸿蒙雷达按跳过时长严格大于 100 ms 判断，帧数阈值只适用于安卓和卓易通。');
-    lines.push(`雷达丢帧阈值：${draft.radar_frames_gt!==undefined ? `点位记录的丢帧数严格大于 ${threshold} 帧` : `沿用所选分析配置${threshold!==undefined && threshold!==null ? `（配置帧数阈值 ${threshold} 帧）` : ''}`}`);
+    if(['auto','harmony','all'].includes(draft.frame_platform)) lines.push(harmonyRadarHelp);
+    if(draft.frame_platform!=='harmony') lines.push(`雷达丢帧阈值：${draft.radar_frames_gt!==undefined ? `点位记录的丢帧数严格大于 ${threshold} 帧` : `沿用所选分析配置${threshold!==undefined && threshold!==null ? `（配置帧数阈值 ${threshold} 帧）` : ''}`}`);
   }
   if(draft.frame_interval_threshold_ms)lines.push(`帧间隔阈值：${draft.frame_interval_threshold_ms} ms`);
   if(draft.fence_gap_threshold_ms)lines.push(`Fence 间隔阈值（两个 Fence 结束时间之差）：${draft.fence_gap_threshold_ms} ms`);
@@ -3088,7 +3093,8 @@ function analysisDraft() {
     if(!Number.isFinite(threshold) || threshold<1) throw new Error('帧间隔阈值须至少为 1ms。');
     payload.frame_interval_threshold_ms=threshold;
   }
-  if(kind==='trace' && payload.mode==='jank_event_sync') {
+  const selectedPlatform=$('platform-select').value || 'all';
+  if(kind==='trace' && payload.mode==='jank_event_sync' && selectedPlatform!=='harmony') {
     const raw=$('radar-frames-threshold-number').value.trim();
     if(raw!=='') {
       const threshold=Number(raw);
@@ -3101,7 +3107,6 @@ function analysisDraft() {
     if(!Number.isFinite(threshold) || threshold<1) throw new Error('Fence 间隔阈值须至少为 1ms。');
     payload.fence_gap_threshold_ms=threshold;
   }
-  const selectedPlatform=$('platform-select').value || 'all';
   if(['guest_vs_aosp','aosp_vs_guest'].includes(selectedPlatform)) {
     if(kind!=='trace') throw new Error('跨平台对比请选择丢帧分析。');
     if(!Object.values(payload.dataset_roles || {}).includes('baseline')) throw new Error('跨平台对比需要选择目标数据和基线数据。');
