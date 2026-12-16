@@ -2325,7 +2325,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         ${frameComparisonButton(i)}
       </div>
       <div class="frame-body">
-        ${i.execution_check?`<details><summary>执行核对 · ${esc(i.execution_check.status)}。原始匹配仅表示帧对应关系。</summary>${esc(i.execution_check.detail)}</details>`:''}
+        ${i.execution_check&&i.execution_check.status!=='执行证据不足，仅对比已对齐阶段'
+          ?`<details><summary>执行核对 · ${esc(i.execution_check.status)}。原始匹配仅表示帧对应关系。</summary>${esc(i.execution_check.detail)}</details>`:''}
         ${i.matching_review&&i.matching_review.review_origin!=='native_saved'?`<p class="muted">匹配复核：${esc(({retain:'保留原匹配',reference_only:'仅作参考',no_correspondence:'无对应帧',insufficient:'匹配未确认',target_only:'单版本'})[i.matching_review.decision]||'未确认')}。${esc(i.matching_review.reason||'')}${i.difference_investigation?.status==='matching_review_withdrawn'?' 原匹配的双帧差异结论已撤下，保留单帧原生事实。':''}</p>`:''}
         ${verified?.reason?`<p class="muted">${esc(verified.reason)}</p>`:''}
         <div class="compare-grid">

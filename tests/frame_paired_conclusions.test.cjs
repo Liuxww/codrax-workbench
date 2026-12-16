@@ -15,6 +15,11 @@ const item={baseline_match:{matched:true},conclusion_mode:'target',difference_re
   target:{analysis_results:[{root_cause:'target cause',evidence:'target evidence'}]},
   baseline:{analysis_results:[{root_cause:'baseline cause',evidence:'<baseline evidence>'}]}};
 const before=JSON.stringify(item),html=ctx.frameCard(item,0);
+const insufficient={status:'执行证据不足，仅对比已对齐阶段',detail:'执行详情'};
+assert.equal(ctx.frameCard({...item,execution_check:insufficient},0),html);
+const startup={status:'启动类型不同，仅对比已对齐阶段',detail:'冷启动与热启动'};
+const startupHtml=ctx.frameCard({...item,execution_check:startup},0);
+assert(startupHtml.includes(startup.status)&&startupHtml.includes(startup.detail));
 const build=ctx.frameCard({...item,target:{analysis_results:[{
   root_cause_id:'harmony_custom_build',root_cause:'构建 ToolBoxPanelViewV3 组件高负载',
   evidence:'BuildItem 影响时长 7.65 ms'}]}},0);
