@@ -21,7 +21,7 @@ from perfsage.report_recovery import atomic_json
 from .execution_control import check_cancelled
 from .importer import digest
 from .summary_evidence import SummaryEvidence,MAX_SCAN_WINDOWS
-from .summary_llm import _fragments, _json, _validate, model_identity, render_saved_summary
+from .summary_llm import _fragments, _json, _validate, model_identity, render_saved_summary, fit_operation_input, model_failure
 from .summary_llm import (InvalidSummaryResponse,retry_model_call,transient_model_error,
     MODEL_REQUEST_SECONDS,MODEL_RETRIES)
 from .summary_statistics import evidence_label
@@ -388,18 +388,76 @@ class FocusOutputLimit(ValueError):
 
 async def request_operation_json(settings, prompt, evidence, check, *, max_tokens, capacity=None, temperature=None,
                                  request_seconds=MODEL_REQUEST_SECONDS,evidence_tools=(),agent_validator=None,
-                                 graph_repair_tokens=None):
+                                 graph_repair_tokens=None, copy_repair=None):
     """Use the configured summary endpoint for a bounded JSON decision."""
     from ..model_pool import dispatch
+    from openai import APIStatusError, BadRequestError
+    from .operation_summary import OperationCopyRepair
+    scope = evidence.get('scope') if isinstance(evidence,dict) else None
+    operation = copy_repair is not None or scope in ('operation_comparison','single_operation')
+    bounded = copy_repair is not None or (operation and 'facts' in evidence)
+    if bounded:
+        fit_operation_input(prompt, evidence, repair=copy_repair is not None)
+    reduced = False
+    deadline = None
+
+    def reduce_context(error):
+        nonlocal reduced, max_tokens
+        # LangChain's OpenAIInvalidRequestError subclasses BadRequestError.
+        LOG.warning('stage=operation_json copy_repair=%s upstream=%s',copy_repair is not None,model_failure(error))
+        if reduced or not bounded or not re.search(
+                r'context[_ ](?:length|window|too long)|too many tokens|max[_ ](?:completion[_ ])?tokens|'
+                r'maximum[^.]*?(?:context|tokens)|上下文.{0,12}(?:过长|超限|超过)', f'{error} {error.body}', re.I):
+            return False
+        reduced = True
+        fit_operation_input(prompt, evidence, reduce=True, repair=copy_repair is not None)
+        max_tokens = max(1,max_tokens//2)
+        LOG.warning('stage=operation_json action=reduce_context endpoint=%s input_bytes=%d max_tokens=%d',
+                    error.endpoint_id,len(prompt.encode())+len(_json(evidence).encode()),max_tokens)
+        return True
+
     async def request(endpoint):
-        return await _operation_json(endpoint, settings, prompt, evidence, check, max_tokens,
-            capacity if len(settings['endpoints']) == 1 else None, temperature, request_seconds,
-            evidence_tools, agent_validator, graph_repair_tokens)
-    planning = isinstance(evidence, dict) and evidence.get('scope') == 'workbench_focus'
-    if planning and len(settings['endpoints']) > 1:
+        nonlocal deadline
+        if deadline is None or not operation:
+            deadline = monotonic()+request_seconds
+        while True:
+            check()
+            remaining = deadline-monotonic()
+            if remaining<=0:
+                raise TimeoutError('operation model request deadline exceeded')
+            try:
+                return await _operation_json(endpoint, settings, prompt, evidence, check, max_tokens,
+                    capacity if len(settings['endpoints']) == 1 else None, temperature, remaining,
+                    evidence_tools, agent_validator, max_tokens if reduced and graph_repair_tokens else graph_repair_tokens)
+            except OperationCopyRepair as repair:
+                if isinstance(repair.__cause__,BadRequestError):
+                    repair.__cause__.endpoint_id = endpoint.get('id')
+                    repair.__cause__.endpoint_model = endpoint['model']
+                raise
+            except APIStatusError as error:
+                if not operation:
+                    raise
+                error.endpoint_id = endpoint.get('id')
+                error.endpoint_model = endpoint['model']
+                if not isinstance(error,BadRequestError) or error.status_code!=400 or not reduce_context(error):
+                    raise
+    if scope == 'workbench_focus' and len(settings['endpoints']) > 1:
         return await retry_model_call(lambda: dispatch(settings, request, check), check,
                                       monotonic()+request_seconds, {})
-    return await dispatch(settings, request, check)
+    try:
+        # A graph-local patch already rejected by the provider has released its
+        # slot. Recover only that patch, without restarting the investigation.
+        prior = copy_repair.__cause__ if copy_repair is not None else None
+        if isinstance(prior,BadRequestError) and not reduce_context(prior):
+            raise prior
+        return await dispatch(settings, request, check)
+    except BadRequestError as error:
+        if not operation or error.status_code!=400 or not any(e['model']!=error.endpoint_model for e in settings['endpoints']):
+            raise
+        check()
+        LOG.warning('stage=operation_json action=failover endpoint=%s rejected_model=%s status_code=400',
+                    error.endpoint_id,error.endpoint_model)
+        return await dispatch(settings, request, check, exclude_model=error.endpoint_model)
 
 
 async def _operation_json(endpoint, settings, prompt, evidence, check, max_tokens, capacity, temperature,
@@ -666,7 +724,7 @@ async def request_report_json(settings, prompt, evidence, check, *, max_tokens, 
         if remaining <= 0:
             raise TimeoutError('operation copy repair exceeded model request deadline')
         patch = await request_operation_json(dict(settings, operation_harness=None), repair.prompt, repair.fields, check,
-            max_tokens=max_tokens, capacity=capacity, temperature=temperature, request_seconds=remaining)
+            max_tokens=max_tokens, capacity=capacity, temperature=temperature, request_seconds=remaining,copy_repair=repair)
         return validate(repair.corrected(patch))
 
 

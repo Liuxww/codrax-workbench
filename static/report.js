@@ -719,9 +719,10 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
             overviewText=overviewText.slice(prefix.length+1);
         }
       }
-      const overview=revision?.overview?'<p data-operation-overview>'+esc(overviewText)+'</p>'
-        :comparisonFallback(fallback.replace(/^<section>\s*<h2>操作(?:总结|结论|小结)<\/h2>([\s\S]*)<\/section>\s*$/,'$1'));
-      const thresholdNotes=revision?.overview?(fallback.match(/<p class="operation-(?:threshold-note|radar-threshold)">[^<]*<\/p>/g)||[]).join(''):'';
+      const statisticsOnly=revision?.generation_mode==='statistics_only';
+      const overview=(revision?.overview?'<p data-operation-overview>'+esc(overviewText)+'</p>':'')+
+        (!revision?.overview||statisticsOnly?comparisonFallback(fallback.replace(/^<section>\s*<h2>操作(?:总结|结论|小结)<\/h2>([\s\S]*)<\/section>\s*$/,'$1')):'');
+      const thresholdNotes=revision?.overview&&!statisticsOnly?(fallback.match(/<p class="operation-(?:threshold-note|radar-threshold)">[^<]*<\/p>/g)||[]).join(''):'';
       const priorities=['P1','P2','P3'];
       const rank=item=>priorities.includes(item.priority)?priorities.indexOf(item.priority):priorities.length;
       const focus=revision?.jank_review;

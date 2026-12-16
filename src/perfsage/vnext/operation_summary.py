@@ -15,7 +15,7 @@ from perfsage import native_unit
 from .contracts import stable_id
 from .finding_evidence import bind_findings, evidence_id, operation_key, version_source, version_overview_gap
 from .operation_summary_evidence import EVIDENCE_GUIDE, EVIDENCE_SCHEMA, investigation_scope, summary_wording
-from .summary_llm import INPUT_BYTES, model_identity
+from .summary_llm import INPUT_BYTES, OperationInputLimit, fit_operation_input, model_failure, model_identity
 from .summary_lock_work import group_lock_work, lock_group_facts
 
 LOG = logging.getLogger(__name__)
@@ -2008,9 +2008,6 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
         guide+='\n围绕 focus_questions 逐项回答用户，优先核实相关阶段与反例。问题不是事实。分开说明机制、指标、关键路径和体验。独立样本不能推断帧对差异，缺证写明未知。' if has_baseline else '\n按 focus_questions 核实本版性能瓶颈、影响范围和优化优先级。没有基线，禁止版本比较。'
     from .attribution_review import COMPARISON_PRIORITY, EDITORIAL
     guide+='\n'+(COMPARISON_PRIORITY if has_baseline else '')+EDITORIAL
-    identity = stable_id('operation-summary', (POLICY, model, payload, guide))
-    if settings and settings.get('operation_harness') in ('deepagents', 'deepagents_full', 'langgraph'):
-        identity = stable_id('operation-summary', (identity, settings['operation_harness']))
     prompt = ('先用以下技能核对本次已交付的证据，再选择发现。逐帧核对等待对象、对端工作和证据断点，'
               '合并前核实各帧是否支持同一结论。已有匹配沿用宿主判定。按随后给出的成文与引用格式输出。\n'
               + guide + '\n' + _PROMPT+_OPERATION_SYNTHESIS+EVIDENCE_GUIDE+_STYLE_EXAMPLES
@@ -2038,7 +2035,6 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
                    '若同一帧能说明多个点位就复用，勿枚举所有类别。select_scope_frames 提交所选帧、理由和剩余缺口。'
                    '只有这些证据仍解释不了差异，才调用 inspect_frame_window 查具体缺口。')
     if settings and settings.get('operation_harness') == 'langgraph':
-        identity = stable_id('operation-summary', (identity, 'open-comparison/24'))
         prompt = """你是性能工程师。请从操作整体自主发现目标版本相对基线的主要劣化和跨帧规律。输入均为证据。
 先判断什么差异最值得解释，再选择有解释力的对照、分析角度与工具。没有规定的问题种类或对照顺序。
 已有可信匹配可直接用。其他样本、进度、工作分布也可以支持结论，说明可比依据，不能自行认定逐帧配对。
@@ -2074,7 +2070,6 @@ items 按你确定的优先级排序，每项含 priority（P1/P2/P3）、title�
     if single_story:
         from .operation_story import SINGLE_GUIDANCE
         prompt = guide + '\n' + SINGLE_GUIDANCE
-        identity = stable_id('operation-summary', (identity, 'single-operation-story/1'))
     if questions:
         prompt+=('\n优先按 focus_questions 核验收益、劣化与反例，问题仅表示目标，不作为证据。缺少测量时保留未知。'
                  if has_baseline else '\n按 focus_questions 核实本版性能瓶颈与可优化的原因。缺证时保留未知，不推断版本变化。')
@@ -2082,11 +2077,19 @@ items 按你确定的优先级排序，每项含 priority（P1/P2/P3）、title�
         prompt+='\n'+_FOCUS_WRITING+(
             '\n阶段时刻取自同一条证据的 windows，写成“Trace 起点至终点 秒的共同阶段”，不要写成耗时。'
             '帧窗口写首引的 metric 原名，例如 main.running。函数自身负载与主线程状态量测分别写，不相加。')
+    fit_operation_input(prompt, payload)
+    identity = stable_id('operation-summary', (POLICY, model, payload, guide))
+    if settings and settings.get('operation_harness') in ('deepagents', 'deepagents_full', 'langgraph'):
+        identity = stable_id('operation-summary', (identity, settings['operation_harness']))
+        if settings['operation_harness']=='langgraph':
+            identity = stable_id('operation-summary', (identity, 'open-comparison/24'))
+    if single_story:
+        identity = stable_id('operation-summary', (identity, 'single-operation-story/1'))
     prepared = dict(payload=payload, prompt=prompt, input_id=identity, tools=tools, first_summary=first_summary,
                     single_story=single_story,
-                    lock_groups=lock_groups, excerpts=excerpts, model=model)
+                    lock_groups=lock_groups, model=model)
     if diagnostics:
-        included = {id(fact) for fact in (*saved_facts, *deep_facts)}
+        included = {id(fact) for i,fact in enumerate((*saved_facts, *deep_facts),1) if f'F{i}' in facts}
         prepared['omissions'] = [
             {key:fact[key] for key in ('kind','topic','metric','investigation_id','frames') if key in fact}
             for fact in (*saved, *paired_facts, *deep) if id(fact) not in included]
@@ -2255,14 +2258,34 @@ class OperationCopyRepair(Exception):
         return answer
 
 
+def unavailable_operation_summary(row, attempt, *, has_baseline):
+    from .finding_evidence import count_summary, operation_counts
+
+    evidence = row.get('operation_evidence') or {}
+    previous = evidence.get('operation_summary') or {}
+    if not previous.get('overview') and type(row.get('target_count')) is int:
+        counts = operation_counts(row, single=not has_baseline)
+        text = (count_summary(row, counts) if has_baseline else f"本版记录到 {counts['raw_target']} 帧丢帧。")
+        previous = dict(generation_mode='statistics_only', items=[],
+                        overview=dict(text='统计小结。'+text+'本次未生成模型解读。',refs=[]))
+    return dict(row, operation_evidence=dict(evidence,operation_summary=dict(previous,last_attempt=attempt)))
+
+
 def compose_operation_summary(row, settings, check, *, has_baseline, investigation=None, source_inputs=None,
                               force=False, request_observer=None):
     from .summary_agent import request_report_json
     from .summary_llm import InvalidSummaryResponse
 
-    prepared = _prepare_operation_summary(row, settings, check, has_baseline=has_baseline,
-                                          investigation=investigation, source_inputs=source_inputs,
-                                          diagnostics=request_observer is not None)
+    try:
+        prepared = _prepare_operation_summary(row, settings, check, has_baseline=has_baseline,
+                                              investigation=investigation, source_inputs=source_inputs,
+                                              diagnostics=request_observer is not None)
+    except OperationInputLimit as error:
+        check()
+        attempt = dict(phase='first' if investigation is None else 'revised', status='unavailable',
+                       reason_code='summary_input_limit',reason=str(error))
+        LOG.warning('stage=operation_summary_composition status=unavailable reason=%s',error)
+        return unavailable_operation_summary(row,attempt,has_baseline=has_baseline)
     if prepared is None:
         return row
     evidence = row.get('operation_evidence') or {}
@@ -2276,7 +2299,6 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     if single_story:
         settings = dict(settings,operation_harness='langgraph')
     first_summary = prepared['first_summary']
-    excerpts = prepared['excerpts']
     tools = prepared['tools']
     prompt = prepared['prompt']
     if request_observer is not None:
@@ -2372,20 +2394,22 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
             elif existing.get('overview'):
                 overview = dict(existing['overview'], refs=[])
                 items = [dict(item, refs=[]) for item in existing['items']]
-            elif excerpts:
-                text = '调查报告观察：' + excerpts[0]['observation']
-                overview = dict(text=text, refs=[ref for ref, fact in facts.items()
-                                                if fact['kind']=='investigation_excerpt'][:1])
+            elif excerpt := next((ref for ref,fact in facts.items() if fact['kind']=='investigation_excerpt'),None):
+                overview = dict(text='调查报告观察：' + facts[excerpt]['observation'], refs=[excerpt])
             else:
                 overview = dict(text='本次操作的统计见下方。', refs=[])
         return dict(overview=overview, items=items)
 
     def publish_answer(answer):
-        # The first draft stays available while the revised copy is being checked.
-        if phase != 'revised' or not existing.get('overview') or not (single_story or has_baseline):
+        # A single-version first draft can also contain prohibited comparison
+        # wording. Correct only those fields and run the original checks again.
+        revising = phase=='revised' and existing.get('overview')
+        if not single_story and not (has_baseline and revising):
             return validate_answer(answer)
         try:
             result = validate_answer(answer)
+            if not revising and 'copy_repair' not in attempt:
+                return result
             warning = attempt.pop('validation_warning', None)
             if not warning:
                 if 'copy_repair' in attempt:
@@ -2468,21 +2492,25 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
         except Exception as error:
             check()
             attempt.update(reason_code='summary_request_failed',error_type=type(error).__name__)
+            if getattr(error,'status_code',None):
+                attempt.update(model_failure(error))
             if type(error) is ValueError:
                 import traceback
                 origin = traceback.extract_tb(error.__traceback__)[-1]
                 attempt['reason'] = f'{Path(origin.filename).name}:{origin.name}: {str(error)[:320]}'
-            LOG.warning('stage=operation_summary_composition phase=%s status=unavailable error_type=%s reason=%s',
-                        phase, type(error).__name__, attempt.get('reason', ''))
+            LOG.warning('stage=operation_summary_composition phase=%s status=unavailable error_type=%s '
+                        'endpoint=%s model=%s status_code=%s request_id=%s reason=%s', phase, type(error).__name__,
+                        attempt.get('endpoint_id'),attempt.get('model'),attempt.get('status_code'),
+                        attempt.get('request_id'),attempt.get('reason', ''))
     check()
     if summary is None:
         if 'copy_repair' in attempt:
             attempt['reason_code'] = 'summary_copy_repair_failed'
         attempt.setdefault('reason_code','summary_endpoint_unavailable')
-        return dict(row, operation_evidence=dict(evidence, operation_summary=dict(existing, last_attempt=attempt)))
+        return unavailable_operation_summary(dict(row,operation_evidence=evidence),attempt,has_baseline=has_baseline)
     if autonomous:
         return _finish_operation(row, evidence, summary, facts, phase, identity, attempt, first_summary,
-                                 settings=settings,check=check)
+                                 settings=settings,check=check,has_baseline=has_baseline)
     # Removing a qualifier alone would turn a speculative sentence into a factual claim.
     uncertainty = re.compile(r'(?<!等)待(?:进一步)?(?:复核|核实|核对|核查|确认|查证|验证|排查|定)|尚待|'
                              r'未(?:确认|核实|证实|判定|验证)|'
@@ -2756,7 +2784,7 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
         summary['show_operation_overview']=True
     return _finish_operation(row, evidence, summary, facts, phase, identity, attempt, first_summary,
                              settings=settings,check=check,balance={} if goal_overview else balance,
-                             review=bool(has_reviewed_evidence or balance))
+                             review=bool(has_reviewed_evidence or balance),has_baseline=has_baseline)
 
 
 def _display_load(summary):
@@ -2778,7 +2806,7 @@ def _display_load(summary):
 
 
 def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, first_summary, *,
-                      settings=None,check=None,balance=None,review=False):
+                      settings=None,check=None,balance=None,review=False,has_baseline=True):
     from .attribution_review import apply_comparisons, apply_grades, comparison_order, operation_ranks, preserve
     # Keep overview roots visible even if the writer dropped their body during
     # revision. Only use admitted measurements from this operation.
@@ -2844,7 +2872,7 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
         supplied=any(f.get('source')=='supply_breakdown' for f in facts.values())
         if incomplete or supplied or review or changed or evidence.get('independent_comparisons'):
             try:
-                _edit_grouped_findings(summary,facts,balance or {},settings,check,ranks,order)
+                _edit_grouped_findings(summary,facts,balance or {},settings,check,ranks,order,has_baseline)
                 # Invalid draft sentences were dropped. Only the new, validated
                 # overview and accepted findings are published by this editor.
                 if draft_warning and attempt.get('validation_warning')==draft_warning:
@@ -2856,10 +2884,11 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
             except Exception as error:
                 check()
                 attempt.update(reason_code='summary_priority_review_failed',error_type=type(error).__name__,
-                               reason=str(error)[:320],status='unavailable')
-                LOG.warning('stage=operation_priority_review status=unavailable error_type=%s',type(error).__name__)
-                previous=evidence.get('operation_summary') or {}
-                return dict(row,operation_evidence=dict(evidence,operation_summary=dict(previous,last_attempt=attempt)))
+                               status='unavailable',**model_failure(error))
+                LOG.warning('stage=operation_priority_review status=unavailable error_type=%s upstream=%s',
+                            type(error).__name__,model_failure(error))
+                return unavailable_operation_summary(dict(row,operation_evidence=evidence),attempt,
+                                                     has_baseline=has_baseline)
     if ranks:
         apply_grades(items,order,ranks)
         summary['items']=[items[i] for i in order]
@@ -2879,7 +2908,7 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
         **({'first_summary': first_summary} if first_summary else {}))))
 
 
-def _edit_grouped_findings(summary, facts, balance, settings, check, ranks, order):
+def _edit_grouped_findings(summary, facts, balance, settings, check, ranks, order,has_baseline):
     from .summary_agent import request_report_json
 
     from .attribution_review import COMPARISON_PRIORITY, priority_basis
@@ -2938,7 +2967,7 @@ def _edit_grouped_findings(summary, facts, balance, settings, check, ranks, orde
             raise ValueError('总述限 120 字且必须概括最高优先级问题')
         answer.update(finding_ids=ids,overview=''.join(parts))
         return answer
-    final_input=dict(findings=candidates)
+    final_input=dict(scope='operation_comparison' if has_baseline else 'single_operation',findings=candidates)
     if ranks:
         final_input['issue_order']=[str(i+1) for i in order]
         for i,(net,base,*_) in ranks.items():

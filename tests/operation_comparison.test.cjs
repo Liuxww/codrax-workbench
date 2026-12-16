@@ -634,6 +634,15 @@ countDrawer.open(0);
 assert(countDrawer.answer.srcdoc.includes('<h2>操作小结</h2>'+countLine+'<ol>'));
 assert.equal(countDrawer.answer.srcdoc.split(countLine).length,2);
 assert(!countDrawer.answer.srcdoc.includes('丢帧比基线多 7 帧'));
+test('统计小结保留预分析及执行范围，不展示上游错误',()=>{
+ const drawer=fixture([{...rows[0],operation_statistics:{html:'<body>'+countLine+'</body>'},
+  operation_evidence:{summary_html:'<section><h2>操作总结</h2><p>原始覆盖说明</p></section>',
+    operation_summary:{generation_mode:'statistics_only',overview:{text:'统计小结。未核实可比丢帧净差。'},
+      items:[],last_attempt:{status:'unavailable',reason:'provider error'}}}}]);
+ drawer.open(0);
+ assert.match(drawer.answer.srcdoc,/操作小结[^]*统计小结。未核实可比丢帧净差。[^]*原始覆盖说明/);
+ assert.doesNotMatch(drawer.answer.srcdoc,/provider error/);
+});
 for(const revision of [undefined,{overview:{text:'模型总结'},items:[
  {text:'最能解释退化，目标 20.109 ms。',priority:'P2',preanalysis_root:{name:'布局 <高负载>'},
   sample_observations:['同帧 draw-VRI <细节>','同帧 postAndWait']},

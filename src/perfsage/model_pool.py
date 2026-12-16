@@ -14,10 +14,11 @@ LOG = logging.getLogger(__name__)
 
 
 @contextmanager
-def reserve(settings, *, blocking=True):
+def reserve(settings, *, blocking=True, exclude_model=None):
     """Use live file locks for load, and last dispatch time to break idle ties."""
     endpoints = settings['endpoints']
     if len(endpoints) == 1:
+        LOG.info('stage=model_reserve endpoint=%s model=%s', endpoints[0].get('id'), endpoints[0]['model'])
         yield endpoints[0]
         return
     directory = settings.get('capacity_directory') or os.environ.get('PERFSAGE_CODRAX_CAPACITY_DIR')
@@ -25,6 +26,8 @@ def reserve(settings, *, blocking=True):
     root.mkdir(parents=True, exist_ok=True)
     candidates = []
     for endpoint in endpoints:
+        if endpoint['model'] == exclude_model:
+            continue
         # Independent API keys frequently use the same URL and model name.
         entry = dict(id=endpoint['id'], capacity_key='assistant:'+endpoint['id'], endpoint=endpoint)
         marker = root / (endpoint_key(entry)+'.last')
@@ -40,6 +43,7 @@ def reserve(settings, *, blocking=True):
             return
         marker = selected['marker']
         marker.touch()
+        LOG.info('stage=model_reserve endpoint=%s model=%s', selected['id'], selected['endpoint']['model'])
         try:
             yield selected['endpoint']
         except Exception as error:
@@ -67,16 +71,17 @@ def _status(error):
     return getattr(error, 'status_code', None) or getattr(getattr(error, 'response', None), 'status_code', None)
 
 
-async def dispatch(settings, invoke, check=None, *, failover=False):
+async def dispatch(settings, invoke, check=None, *, failover=False, exclude_model=None):
     """Wait cooperatively. Slot ownership never outlives the model callback."""
     if len(settings['endpoints']) == 1:
-        return await invoke(settings['endpoints'][0])
+        with reserve(settings) as endpoint:
+            return await invoke(endpoint)
     started = time.monotonic()
     while True:
         if check:
             check()
         try:
-            with reserve(settings, blocking=False) as endpoint:
+            with reserve(settings, blocking=False, exclude_model=exclude_model) as endpoint:
                 if endpoint is not None:
                     LOG.info('stage=model_queue endpoint=%s wait_ms=%d', endpoint['id'],
                              (time.monotonic()-started)*1000)

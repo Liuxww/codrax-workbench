@@ -5,7 +5,8 @@ from typing import TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
-from openai import LengthFinishReasonError
+from openai import BadRequestError, LengthFinishReasonError
+from .summary_llm import _json, fit_operation_input
 from .operation_domains import attribution, owner_evidence, source_candidates
 from .attribution_review import COMPARISON_PRIORITY, load_change
 from pydantic import ValidationError
@@ -1568,14 +1569,17 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
             return validate(answer)
         except OperationCopyRepair as repair:
             # Reuse the current model deadline without returning to decide or collect.
-            turns = [SystemMessage(content='【操作量值局部修订】'+repair.prompt),
-                     HumanMessage(content=json.dumps(repair.fields, ensure_ascii=False))]
+            prompt = '【操作量值局部修订】'+repair.prompt
+            fit_operation_input(prompt,repair.fields,repair=True)
+            turns = [SystemMessage(content=prompt), HumanMessage(content=_json(repair.fields))]
             check()
             try:
                 response = await invoke(writer, turns)
                 patch = json.loads(response.text if isinstance(response.content,list) else response.content)
             except NativeUnitCancelled:
                 raise
+            except BadRequestError as error:
+                raise repair from error
             except Exception as error:
                 check()
                 # A transport failure here must not retry the whole tool graph.

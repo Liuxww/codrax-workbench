@@ -883,7 +883,8 @@ def _operation_settings(context, overview):
 
 
 def edit_summaries(context, result, check, *, on_progress=None):
-    from .operation_summary import compose_operation_summary
+    from .operation_agent_summary import select
+    from .operation_summary import compose_operation_summary, unavailable_operation_summary
     from .summary_editor import edit
 
     if context.manifest['config'].get('analysis_intensity') == 'low':
@@ -903,7 +904,18 @@ def edit_summaries(context, result, check, *, on_progress=None):
     if settings and context.manifest['config'].get('workbench_agent_policy') in ('version-goal/13','version-goal/14'):
         options['source_inputs']=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
             compute_admission=getattr(context,'compute_admission',None))
-    rows = [compose_operation_summary(row, settings, check, has_baseline=False, **options) for row in comparison['rows']]
+    top_five = set()
+    if overview.get('main_agent') and not context.manifest['config'].get('analysis_parent'):
+        top_five = {tuple(op[field] for field in OPERATION_FIELDS)
+                    for op in select(overview,has_baseline=False)[:5]}
+    rows = []
+    for row in comparison['rows']:
+        row = compose_operation_summary(row, settings, check, has_baseline=False, **options)
+        if (top_five and tuple(row[field] for field in OPERATION_FIELDS) in top_five
+                and not (row.get('operation_evidence') or {}).get('operation_summary')):
+            row = unavailable_operation_summary(row,dict(phase='first',status='unavailable',
+                reason_code='summary_not_selected'),has_baseline=False)
+        rows.append(row)
     version = overview['agent_version_summary']
     if settings and not overview.get('main_agent'):
         guide = (Path(__file__).with_name('guides') / 'single-version-summary.md').read_text('utf8')
@@ -994,9 +1006,8 @@ def refresh_investigation_summaries(context, result, check):
         key = tuple(row[field] for field in OPERATION_FIELDS)
         if key in investigations:
             analysis=investigations[key]
-            if not analysis.get('frame_decisions') or analysis['frame_decisions']['selected']:
-                row = compose_operation_summary(row, settings, check, has_baseline=False, investigation=analysis,
-                                                source_inputs=inputs)
+            row = compose_operation_summary(row, settings, check, has_baseline=False, investigation=analysis,
+                                            source_inputs=inputs)
             if not overview.get('main_agent') and (planning:=analysis.get('operation_planning')):
                 frames=analysis['frame_comparisons']
                 gaps=planning.get('preanalysis_groups_without_diagnosis',())

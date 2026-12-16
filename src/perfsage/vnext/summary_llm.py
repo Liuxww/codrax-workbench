@@ -124,6 +124,87 @@ def policy_identity(*,operation=False,has_baseline=True):
 def _json(value):return json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':'))
 
 
+def model_failure(error):
+    """Only persist the provider's diagnostic fields, never the request or headers."""
+    body = getattr(error, 'body', None)
+    if isinstance(body, dict):
+        body = body.get('error') or body
+    detail = body.get('message') if isinstance(body, dict) else body
+    message = str(detail or (type(error).__name__ if isinstance(body,dict) else error))
+    message = re.split(r'(?i)authorization|bearer\s|api[_ -]?key|sk-[a-z0-9]|https?://|access_token', message)[0]
+    fields = dict(status_code=getattr(error,'status_code',None), request_id=getattr(error,'request_id',None),
+                  endpoint_id=getattr(error,'endpoint_id',None), model=getattr(error,'endpoint_model',None),
+                  upstream_code=body.get('code') if isinstance(body,dict) else None,
+                  upstream_param=body.get('param') if isinstance(body,dict) else None,
+                  reason=' '.join(message.split())[:320])
+    return {key:value for key,value in fields.items() if value is not None}
+
+
+class OperationInputLimit(ValueError):
+    """Required operation context alone exceeds the input budget."""
+
+
+def fit_operation_input(prompt, packet, *, repair=False, reduce=False):
+    """Bound UTF-8 prompt + compact JSON. Keep the facts dict shared with tools and validation."""
+    available = INPUT_BYTES - len(prompt.encode())
+    if not reduce and len(_json(packet).encode()) <= available:
+        return
+    if repair:
+        groups = [field['facts'] for field in packet.values()]
+    else:
+        groups = [packet['facts']]
+        # Remove duplicate context before sacrificing measurements. Never truncate a
+        # timeline or a list of matches and present the remainder as complete.
+        for owner, key in ((packet, 'first_summary'), (packet.get('evidence_lookup',{}),'saved_problem_frames'),
+                           (packet.get('operation',{}),'runs'), (packet.get('evidence_lookup',{}),'saved_frames'),
+                           (packet.get('frame_count_balance',{}),'target_frames')):
+            if key not in owner:
+                continue
+            if len(_json(dict(packet,facts={})).encode()) < available//2:
+                break
+            if key in ('runs','target_frames'):
+                owner[key] = []
+            else:
+                del owner[key]
+            packet.setdefault('omitted_context',[]).append(key)
+    # Charge the full envelope, including every field name and the omission counter.
+    entries = []
+    for group in groups:
+        # Tool receipts have already been delivered. Their live references
+        # must still resolve when a subsequent turn uses the same tools.
+        items = [(ref,fact) for ref,fact in group.items() if repair or not ref.startswith('T')]
+        for ref,_ in items:
+            del group[ref]
+        entries.append(items)
+    if not repair:
+        packet['omitted_facts'] = packet.get('omitted_facts',0) + len(entries[0])
+    remaining = available - len(_json(packet).encode())
+    if remaining < 0:
+        raise OperationInputLimit(f'operation summary required context exceeds {INPUT_BYTES} input bytes')
+    for i,(group,items) in enumerate(zip(groups,entries)):
+        allowance = remaining // (len(groups)-i)
+        if reduce:
+            allowance = min(allowance,len(_json(dict(items)).encode())//2)
+        for ref,fact in items:
+            size = len(_json({ref:fact}).encode()) - 2 + bool(group)
+            if size <= allowance:
+                group[ref] = fact
+                allowance -= size
+                remaining -= size
+        if items and not group:
+            # Small packets may have just one indivisible measurement. Keep it
+            # when possible and shrink the completion allowance instead.
+            ref,fact = items[0]
+            size = len(_json({ref:fact}).encode()) - 2
+            if size <= remaining:
+                group[ref] = fact
+                remaining -= size
+            else:
+                raise OperationInputLimit('operation summary cannot fit a complete fact')
+    if not repair:
+        packet['omitted_facts'] -= sum(not ref.startswith('T') for ref in groups[0])
+
+
 def _validate(value,known,issue_limit=3,statistics=None):
     if not isinstance(value,dict):raise ValueError('summary response must be an object')
     for key in ('summary','other_issues','limitations'):

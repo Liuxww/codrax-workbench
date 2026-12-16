@@ -1261,6 +1261,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     def stopped():return stop.is_set() or cancelled() or cancellation_requested(context.run)
     check=lambda:check_cancelled(stopped)
     staged_comparison=has_baseline and framewise
+    top_five=({op['operation_id'] for op in selected[:5]}
+              if staged_comparison and not context.manifest['config'].get('analysis_parent') else set())
     focus=None
     custom=bool(context.manifest['config'].get('analysis_intent_id'))
     if staged_comparison and (custom or (version_requested and context.manifest['config'].get('workbench_agent_policy'))):
@@ -1275,6 +1277,10 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 op.update(focus_questions=questions,planning_basis='user_focus' if custom else 'version_goal')
             inputs[op['operation_id']]=op
     paired={op['operation_id']:[] for op in selected} if staged_comparison else {}
+    # Planning may displace default operations. Keep their initial summaries
+    # without enrolling them in further frame investigations.
+    for key in top_five:
+        paired.setdefault(key,[])
     if focus and any(q['metric']=='jank' for q in focus['questions']):
         # Prepare the original candidates in the same pass. Only unanswered
         # questions compete with them for investigation slots.
@@ -1315,7 +1321,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                     op.update(focus_questions=questions,planning_basis='user_focus')
                 inputs[key]=op
                 selected.append(op)
-            identities={op['operation_id'] for op in selected}
+            identities=top_five | {op['operation_id'] for op in selected}
         def available_flow(evidence):
             flow=evidence.get('execution_flow')
             if flow and (flow['windows'] or has_reference_windows(flow)
@@ -1325,9 +1331,11 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             check()
             key=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
             if key not in identities:return row
-            if saved_quick_summary and focus and 'post_review' in focus and key in saved_selection:
-                return row
             evidence=row.get('operation_evidence') or {}
+            revision=evidence.get('operation_summary') or {}
+            published=revision.get('overview') and revision.get('generation_mode')!='statistics_only'
+            if saved_quick_summary and focus and 'post_review' in focus and key in saved_selection and published:
+                return row
             if key in supply_profiles:
                 evidence=dict(evidence,supply_breakdown=supply_profiles[key])
                 row=dict(row,operation_evidence=evidence)
@@ -1356,7 +1364,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                     evidence=dict(evidence,independent_comparisons=independent)
                     row=dict(row,operation_evidence=evidence)
             differences=paired[key]
-            if saved_quick_summary and (evidence.get('operation_summary') or {}).get('overview') and (
+            if saved_quick_summary and published and (
                     differences==evidence.get('preanalysis_pair_differences',[])):
                 return row
             if differences:
@@ -1621,9 +1629,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                     evidence = row['operation_evidence']
                     review = with_paired_evidence(evidence['resource_review'], analysis, identity)
                     row = dict(row, operation_evidence=dict(evidence, resource_review=review))
-                if not analysis.get('frame_decisions') or analysis['frame_decisions']['selected']:
-                    row=compose_operation_summary(row, config, check, has_baseline=True, investigation=analysis,
-                                                  source_inputs=scans.source_inputs)
+                row=compose_operation_summary(row, config, check, has_baseline=True, investigation=analysis,
+                                              source_inputs=scans.source_inputs)
                 if focus and custom:
                     row=analysis_focus.link_findings(row,config,check)
                 if ranked:=rank_investigations(analysis.get('frame_comparisons') or (),compare=True):
