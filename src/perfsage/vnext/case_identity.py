@@ -2,6 +2,17 @@
 from pathlib import Path, PurePosixPath
 
 
+def execution_display_label(source, default='未提供'):
+    """Use declared presentation metadata, never the internal joining key."""
+    for key in ('display_execution_id', 'execution_label', 'execution_display_name'):
+        value = source.get(key)
+        if type(value) is int:
+            return str(value)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return default
+
+
 def from_trace_path(path, *, allow_parent=False):
     # Provider/shared locators can use either separator on any host. They
     # describe identity, not a local file to open or resolve.

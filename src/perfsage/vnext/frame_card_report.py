@@ -303,7 +303,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 original=expected.get(item.get('source_id')) or item
                 if original.get('source_id') not in owned:sources.append(dict(original,**item));owned.add(original.get('source_id'))
             has_baseline=any(row.get('side')=='baseline' for row in manifest.get('sources',[]))
-            coverage=operation_execution_coverage(manifest.get('sources',()),manifest.get('local_scopes') or ())
+            coverage=operation_execution_coverage(manifest.get('sources',()),manifest.get('local_scopes') or (),
+                                                  include_sequences=True)
             executions=execution_lookup(coverage)
             profile=dict(pages=['overview','frame'],metric_kind='jank',metric_kinds=['jank'],has_baseline=has_baseline,
                 report_name='codrax分析报告',report_subtitle='目标版本与基线版本对比' if has_baseline else '单组性能数据分析',
@@ -572,12 +573,21 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
     meta=reader.read(REPORT_FIELDS)
     if frame_scan is None:
         sources=meta.get('sources') or []
-        if not any('report_operations' in s for s in sources if s.get('side')=='target'):
-            manifest=(run_dir or reader.path.parent)/'import.json'
-            if manifest.is_file():
+        need_links=not any('report_operations' in s for s in sources if s.get('side')=='target')
+        coverage=meta['overview'].get('operation_execution_coverage') or {}
+        executions=coverage.get('operation_index_coverage') or []
+        need_sequences=not executions or 'display_execution_id' not in executions[0]
+        manifest=(run_dir or reader.path.parent)/'import.json'
+        if (need_links or need_sequences) and manifest.is_file():
+            from .run_store import read_json
+            saved=read_json(manifest)
+            if need_links:
                 from .baseline_trace_links import save_source_operations
-                from .run_store import read_json
-                save_source_operations(sources,read_json(manifest))
+                save_source_operations(sources,saved)
+            if need_sequences and saved.get('local_scopes'):
+                coverage=operation_execution_coverage(saved['sources'],saved['local_scopes'],include_sequences=True)
+                for view in (meta,*(meta.get('platform_reports') or {}).values()):
+                    view['overview']['operation_execution_coverage']=coverage
         frame_scan=FrameReportScan(meta)
         for index,row in enumerate(reader.iter_findings()):
             frame_scan.add(index,row)

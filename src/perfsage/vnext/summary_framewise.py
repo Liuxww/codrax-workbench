@@ -19,6 +19,7 @@ from perfsage import native_unit
 from perfsage.codrax_capacity import endpoint_key, endpoint_pool_slot, SUMMARY_ENDPOINT_CONCURRENCY
 from perfsage.native_trace_text import export_window,export_windows
 from perfsage.report_recovery import atomic_json, atomic_text
+from .case_identity import execution_display_label as _execution_display_label
 from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import detect, digest
@@ -507,15 +508,6 @@ def _interval_question(plan,group,clips,prompt,rows,*,frame_scope=None,detail_pa
     if detail_path is not None and not local_preview:
         lines.append('完整请求及详细预分析：'+str(detail_path))
     return '\n'.join(lines)
-
-
-def _execution_display_label(source):
-    """Use declared presentation metadata, never the internal joining key."""
-    for key in ('display_execution_id','execution_label','execution_display_name'):
-        value=source.get(key)
-        if type(value) is int:return str(value)
-        if isinstance(value,str) and value.strip():return value.strip()
-    return '未提供'
 
 
 def standard_runtime_arguments(endpoint):

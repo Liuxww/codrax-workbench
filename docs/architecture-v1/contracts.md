@@ -6047,6 +6047,15 @@ JIT 需要完整 `JIT compiling <method> (kind=<kind>) from <dex>` 点位；应�
 所有执行都未记录的序号。部分覆盖标记 partial，仍计入有目录的执行。整份目录缺失为
 missing_catalog，目录有未编号记录为 unknown，后者不推算缺口。
 报告按任务实际角色和合并后的目录重新盘点，保存在 `overview.operation_execution_coverage`。
+报告的每条执行记录附带 `operation_sequence`，元素为 `[操作序号, 操作名]`，按目录序号升序，
+相同序号和名称去重，同名不同序号保留。序号未知用 null 并单列，目录缺失为空列表。
+总览按用例和执行 ID 展示，目标、基线及采集组分行。各平台共用任务目录，不推断平台帧覆盖。
+序列的展示、排序和筛选使用 `display_execution_id`，优先采用来源声明的执行标识，
+普通用例目录沿用目录中的执行号。只有内部关联键时显示未提供。标明
+`original_capture_directory` 的来源以 `capture_label` 展示原始采集，不充当执行 ID。
+展示信息不参与 `test_case_execution_id` 的分组、帧匹配或计数。
+准备阶段告警不携带序列。独立重绘旧帧报告时可从同任务保存的 import.json 恢复目录，
+无目录时不从丢帧行推算顺序。
 操作行的 `unbound_executions` 只拆解原生去重后未绑定帧的计数，帧卡的
 `unbound_operation` 引用本侧执行及原始未绑定原因。鸿蒙、安卓、卓易通共用目录事实，
 平台页只拆解本页帧，宿主与客体不能互相补帧。序号缺口不证明漏执行、帧归属或退化。

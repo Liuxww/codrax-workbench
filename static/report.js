@@ -228,10 +228,56 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   renderSingleRootCauseChart();
   renderApplicationDonutChart();
 
+  function initCaseSequences(){
+    const panel=document.getElementById('caseSequences');
+    if(!panel)return;
+    const cases=new Map();
+    const records=ov.operation_execution_coverage.operation_index_coverage;
+    for(const row of records){
+      if(!cases.has(row.test_case_name))cases.set(row.test_case_name,[]);
+      cases.get(row.test_case_name).push(row);
+    }
+    const compare=new Intl.Collator('zh-CN',{numeric:true}).compare;
+    const identifier=row=>row.display_execution_id??row.capture_label??'';
+    const picker=document.getElementById('sequenceCase');
+    const filter=document.getElementById('sequenceFilter');
+    const runs=document.getElementById('sequenceRuns');
+    document.getElementById('sequenceCount').textContent=`${cases.size} 个用例 · ${records.length} 条执行记录`;
+    picker.innerHTML=[...cases.keys()].sort(compare).map(name=>`<option value="${esc(name)}">${esc(name)}</option>`).join('');
+    function render(){
+      const query=filter.value.trim().toLowerCase();
+      const rows=cases.get(picker.value).filter(row=>identifier(row).toLowerCase().includes(query));
+      rows.sort((a,b)=>compare(identifier(a),identifier(b))
+        ||identifier(a).localeCompare(identifier(b))
+        ||Number(a.side==='baseline')-Number(b.side==='baseline'));
+      runs.innerHTML=rows.map(row=>{
+        const steps=[],unknown=[];
+        for(const [index,name] of row.operation_sequence){
+          if(index==null)unknown.push(esc(name));
+          else steps.push(`<li><b>${esc(index)}</b>${esc(name)}</li>`);
+        }
+        const side=REPORT_DATA.report_layout.has_baseline?(row.side==='baseline'?'基线':'目标'):'';
+        const label=[side,row.selection_id?`组 ${row.selection_id}`:''].filter(Boolean).join(' · ');
+        const gaps=row.index_status==='partial'?row.missing_ranges.map(([a,b])=>a===b?a:a+'–'+b).join('、'):'';
+        return `<div class="sequence-run">
+          <div><strong>${row.capture_label?'原始采集':'执行 ID'} ${esc(identifier(row)||'未提供')}</strong><small>${esc(label)}</small></div>
+          <div>${steps.length?`<ol>${steps.join('')}</ol>`:''}
+            ${!row.operation_sequence.length?'<span>缺少操作列表</span>':''}
+            ${unknown.length?`<small>序号未知 · ${unknown.join('、')}</small>`:''}
+            ${gaps?`<small>目录缺少序号 ${esc(gaps)}</small>`:''}</div>
+        </div>`;
+      }).join('')||'<p>没有匹配的执行 ID</p>';
+    }
+    panel.addEventListener('toggle',render,{once:true});
+    picker.addEventListener('change',()=>{filter.value='';render();});
+    filter.addEventListener('input',render);
+  }
+  initCaseSequences();
+
   function executionCoverageLabel(item){
     const side=item.side==='baseline'?'基线':'目标';
-    const id=item.execution_id??item.test_case_execution_id;
-    const parts=[side+(id?'执行 '+id:'执行 ID 未知')];
+    const id='display_execution_id' in item?item.display_execution_id:item.execution_id??item.test_case_execution_id;
+    const parts=[side+(item.capture_label?'原始采集 '+item.capture_label:id?'执行 '+id:'执行 ID 未知')];
     if(item.selection_id)parts.push('组 '+item.selection_id);
     if(item.frame_count!=null)parts.push(item.frame_count+' 帧');
     if(item.index_status==='missing_catalog')parts.push('缺少操作列表');

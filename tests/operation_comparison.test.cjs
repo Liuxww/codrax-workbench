@@ -38,8 +38,41 @@ function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[
  return {body,pager,dialog,answer,title,close,returnButton,restoreMessages,focused,focusedCards,focusedSides,clickFrameLink,showPage:context.showPage,message(data,source=answer.contentWindow){messages.message({data,source});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
 }
 const rows=Array.from({length:12},(_,i)=>({app_name:'App',test_scene_name:'Case',atom_scene_operation:i===0?'<img src=x>':'Op'+i,target_count:20-i,baseline_count:8,frame_count_delta:12-i}));
+test('case sequences separate sides and cases, sort execution IDs and filter without frame counts',()=>{
+ const codeBlock=code.slice(code.indexOf('  function initCaseSequences('),start);
+ const row={test_case_name:'<用例>',test_case_execution_id:'internal-Z',display_execution_id:'2',side:'target',selection_id:'A&B',
+   operation_sequence:[[1,'<打开>'],[3,'滑动']],index_status:'partial',missing_ranges:[[2,2]]};
+ const records=[{...row,test_case_execution_id:'internal-A',display_execution_id:'10',index_status:'missing_catalog',operation_sequence:[]},
+   {...row,side:'baseline',index_status:'unknown',operation_sequence:[[null,'<返回>']]},row,
+   {...row,test_case_name:'另一个',display_execution_id:null,capture_label:'100版本／1、LOG',index_status:'complete',operation_sequence:[[1,'搜索']]}];
+ for(const paired of [true,false]){
+   const panel={},picker={value:row.test_case_name},filter={value:''},runs={},count={};
+   for(const element of [panel,picker,filter])element.addEventListener=(event,fn)=>element[event]=fn;
+   const elements={caseSequences:panel,sequenceCase:picker,sequenceFilter:filter,sequenceRuns:runs,sequenceCount:count};
+   const data=records.filter(r=>paired||r.side==='target');
+   vm.runInNewContext(helpers+codeBlock,{ov:{operation_execution_coverage:{operation_index_coverage:data}},
+     REPORT_DATA:{report_layout:{has_baseline:paired}},document:{getElementById:id=>elements[id]}});
+   assert.match(count.textContent,/2 个用例/);
+   assert.match(picker.innerHTML,/&lt;用例&gt;/);
+   assert.equal(runs.innerHTML,undefined);
+   panel.toggle();
+   assert.match(runs.innerHTML,/执行 ID 2[^]*组 A&amp;B[^]*&lt;打开&gt;[^]*滑动[^]*目录缺少序号 2[^]*执行 ID 10[^]*缺少操作列表/);
+   assert.equal(runs.innerHTML.includes('基线'),paired);
+   if(paired)assert.match(runs.innerHTML,/目标[^]*基线[^]*序号未知 · &lt;返回&gt;/);
+   assert.doesNotMatch(runs.innerHTML,/搜索|<打开>|internal/);
+   filter.value='internal';filter.input();
+   assert.match(runs.innerHTML,/没有匹配/);
+   filter.value='10';filter.input();
+   assert.match(runs.innerHTML,/执行 ID 10/);
+   assert.doesNotMatch(runs.innerHTML,/执行 ID 2/);
+   picker.value='另一个';picker.change();
+   assert.equal(filter.value,'');
+   assert.match(runs.innerHTML,/原始采集 100版本／1、LOG[^]*搜索/);
+   assert.doesNotMatch(runs.innerHTML,/滑动/);
+ }
+});
 test('case-level gaps are visible without an unbound frame',()=>{
- const item={side:'baseline',test_case_name:'<case>',test_case_execution_id:'A',
+ const item={side:'baseline',test_case_name:'<case>',test_case_execution_id:'internal',display_execution_id:'A',
    operation_indices:[1,2,3,4],reference_count:10,missing_ranges:[[5,10]]};
  const context={ov:{operation_execution_coverage:{operation_index_coverage:[item]}},
    document:{createElement:()=>({})},body:{closest:()=>({before:note=>context.note=note})}};

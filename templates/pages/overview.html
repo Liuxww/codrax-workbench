@@ -365,6 +365,21 @@
 
 
   {% if layout.metric_kind | default('jank') == 'jank' and layout.report_kind | default('') != 'fence_window' %}
+  {% set executions = (report_data.overview.operation_execution_coverage | default({}, true)).operation_index_coverage | default([]) %}
+  {% if executions and executions[0].operation_sequence is defined %}
+  <details class="panel case-sequences" id="caseSequences">
+    <summary>用例操作序列 <span class="table-summary" id="sequenceCount"></span></summary>
+    <div class="sequence-controls">
+      <label>测试用例 <select id="sequenceCase"></select></label>
+      <input type="search" id="sequenceFilter" placeholder="筛选执行 ID 或原始采集" aria-label="筛选执行 ID 或原始采集">
+    </div>
+    <p>按任务操作目录中的序号排列，包含没有丢帧的操作。目录记录不代表已在 Trace 中核实执行。缺少序号的操作单独列出。</p>
+    {% if executions | selectattr('capture_label', 'defined') | first is defined %}
+    <p>标为「原始采集」的记录未提供独立执行 ID，按原始版本和采集目录查找。</p>
+    {% endif %}
+    <div id="sequenceRuns"></div>
+  </details>
+  {% endif %}
   {% set operation_comparison = report_data.overview.operation_comparison | default({}) %}
   {% set operation_title = '操作丢帧数量对比' if layout.has_baseline else '操作丢帧数量' %}
   <section class="panel" id="operationComparisonPanel" aria-label="{{ operation_title }}">

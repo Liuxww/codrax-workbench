@@ -3,10 +3,10 @@ from collections import defaultdict
 import os
 from pathlib import Path
 
-from .case_identity import from_source
+from .case_identity import execution_display_label, from_source
 
 
-def operation_execution_coverage(sources, scopes):
+def operation_execution_coverage(sources, scopes, *, include_sequences=False):
     """Inventory each execution once, using only indices observed in the same case."""
     directories = {}
     def directory(value):
@@ -24,11 +24,14 @@ def operation_execution_coverage(sources, scopes):
         key = (row.get('side'), directory(row.get('data_directory')),
                str(row.get('test_case_name') or '').strip(),
                str(row.get('test_case_execution_id') or row.get('execution_id') or '').strip())
-        catalog[key][row.get('source_id')].add(row.get('operation_index'))
+        catalog[key][row.get('source_id')].add((row.get('operation_index'), row['operation_name']))
 
     known, unknown, with_files = defaultdict(set), set(), set()
+    labels = defaultdict(set)
+    directory_ids = {}
     for source in sources:
         identity = from_source(source)
+        directory_id = identity['test_case_execution_id'] if identity else None
         if not identity and not source.get('business_identity_required') and source.get('test_case_name') and source.get('test_case_execution_id'):
             identity = source
         root = directory(source.get('data_directory'))
@@ -38,6 +41,11 @@ def operation_execution_coverage(sources, scopes):
             continue
         key = (selection, source.get('side'), root, identity['test_case_name'], str(identity['test_case_execution_id']))
         known[key].add(source['source_id'])
+        if include_sequences:
+            if label := execution_display_label(source, default=None):
+                labels[key].add((label, source.get('execution_display_kind') == 'original_capture_directory'))
+            elif directory_id and not source.get('execution_display_kind'):
+                directory_ids[key] = directory_id
         if source.get('operation_files'):
             with_files.add(key)
 
@@ -52,9 +60,10 @@ def operation_execution_coverage(sources, scopes):
         if selection is not None:
             item['selection_id'] = selection
         records = catalog[side, root, case, execution]
-        indices = set(records.get(None, ()))
+        operations = set(records.get(None, ()))
         for sid in ids:
-            indices.update(records.get(sid, ()))
+            operations.update(records.get(sid, ()))
+        indices = {index for index, _ in operations}
         if indices:
             counts['with_operation_catalog'] += 1
             status = 'unknown' if None in indices else 'complete'
@@ -63,7 +72,17 @@ def operation_execution_coverage(sources, scopes):
             status = 'missing_catalog'
         indices.discard(None)
         observed[case].update(indices)
-        executions.append(dict(item, source_ids=sorted(ids), operation_indices=sorted(indices), index_status=status))
+        execution_row = dict(item, source_ids=sorted(ids), operation_indices=sorted(indices), index_status=status)
+        if include_sequences:
+            # A display label belongs to this side and acquisition, never to the matching key alone.
+            declared = labels[key]
+            execution_row['display_execution_id'] = None if declared else directory_ids.get(key)
+            if len(declared) == 1:
+                label, capture = next(iter(declared))
+                execution_row['capture_label' if capture else 'display_execution_id'] = label
+            # Ordinals distinguish repeated actions. Multiple captures may list the same step.
+            execution_row['operation_sequence'] = sorted(operations, key=lambda step: (step[0] is None, *step))
+        executions.append(execution_row)
 
     partial = False
     for item in executions:
@@ -104,4 +123,8 @@ def unbound_operation(row, item):
                       missing_ranges=item['missing_ranges'])
         if 'selection_id' in item:
             detail['selection_id'] = item['selection_id']
+        if 'display_execution_id' in item and item['display_execution_id'] != detail['execution_id']:
+            detail['display_execution_id'] = item['display_execution_id']
+        if 'capture_label' in item:
+            detail['capture_label'] = item['capture_label']
     return detail

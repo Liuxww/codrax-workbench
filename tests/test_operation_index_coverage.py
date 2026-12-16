@@ -12,7 +12,7 @@ from perfsage.vnext.operation_count_projection import operation_comparison
 from perfsage.vnext.operation_coverage import execution_lookup, operation_execution_coverage
 from perfsage.vnext.result_store import write_result
 from perfsage.workbench.prepared_metadata import _annotate_operation_coverage
-from test_report_baseline_view import card, payload
+from test_report_baseline_view import card, data, payload
 
 
 def catalogue(tmp_path):
@@ -63,6 +63,44 @@ def test_sparse_indices_duplicates_foreign_sources_and_missing_indices(tmp_path)
     assert unrelated['reference_count']==1 and not unrelated['missing_ranges']
 
 
+def test_report_sequences_keep_catalogue_order_repetitions_and_source_ownership(tmp_path):
+    sources, scopes = catalogue(tmp_path)
+    sources.append(dict(sources[0], source_id='segment'))
+    rows = [dict(scopes[2], operation_name='返回'), scopes[1], scopes[0],
+            dict(scopes[0], source_id='segment'), dict(scopes[1], source_id='foreign', operation_name='跳过'),
+            dict(scopes[3], _unresolved_source=True), dict(scopes[10], operation_name='打开'),
+            dict(scopes[11], operation_index=None, operation_name='未编号')]
+    prepared = operation_execution_coverage(sources, rows)
+    report = operation_execution_coverage(sources, rows, include_sequences=True)
+    assert [row.pop('operation_sequence') for row in report['operation_index_coverage']] == [
+        [(1,'滑动'),(2,'滑动'),(3,'返回')], [(1,'打开'),(None,'未编号')], []]
+    assert [row.pop('display_execution_id') for row in report['operation_index_coverage']] == ['A','A','B']
+    assert report == prepared
+
+
+def test_redraw_restores_sequences_only_from_saved_task_catalogue(tmp_path):
+    sources, scopes = catalogue(tmp_path)
+    sources[0].update(display_execution_id='001.02', execution_label='别名')
+    sources[1].update(execution_display_kind='original_capture_directory', execution_display_name='100版本／1、LOG')
+    sources[2].update(path='opaque.sys')
+    source = data()
+    source['overview']['operation_execution_coverage'] = operation_execution_coverage(sources, scopes)
+    source['overview']['operation_comparison'] = dict(status='unavailable', rows=[])
+    path = tmp_path/'analysis.json'
+    write_result(path, dict(frame_card_schema=SCHEMA, report_layout=source['report_layout'],
+        overview=source['overview'], frame_page_overview=source['frame']['overview'], findings=[],
+        sources=[dict(s, report_operations=[]) for s in sources]))
+    assert 'id="caseSequences"' not in ''.join(render_chunks(path))
+    write_result(tmp_path/'import.json', dict(sources=sources, local_scopes=scopes))
+    html = ''.join(render_chunks(path))
+    assert 'id="caseSequences"' in html and 'id="operationComparisonRows"' not in html
+    rows = payload(html)['overview']['operation_execution_coverage']['operation_index_coverage']
+    assert [len(row['operation_sequence']) for row in rows] == [10, 4, 3]
+    assert [row['display_execution_id'] for row in rows] == ['001.02', None, None]
+    assert rows[1]['capture_label'] == '100版本／1、LOG'
+    assert [row['test_case_execution_id'] for row in rows] == ['A','A','B']
+
+
 def test_missing_catalog_keeps_distinct_status_and_does_not_fill_unobserved_indices(tmp_path):
     sources, scopes = catalogue(tmp_path)
     scopes = [s for s in scopes if s['source_id']=='targetA' and s['operation_index'] in (1,3,4)]
@@ -86,8 +124,10 @@ def unbound(source, count, platform):
 @pytest.mark.parametrize('platform',['aosp','harmony','guest'])
 def test_unbound_counts_and_saved_cards_show_only_their_own_execution(tmp_path,platform):
     sources, scopes = catalogue(tmp_path)
+    sources[0]['display_execution_id']='真实-001'
+    sources[1]['display_execution_id']=0
     rows=[unbound(s,n,platform) for s,n in zip(sources,(1,2,3))]
-    lookup=execution_lookup(operation_execution_coverage(sources,scopes))
+    lookup=execution_lookup(operation_execution_coverage(sources,scopes,include_sequences=True))
     comparison=operation_comparison([*rows,rows[-1]],4,2,executions=lookup)
     assert comparison['count_comparison_available']
     operation,=comparison['rows']
@@ -111,7 +151,14 @@ def test_unbound_counts_and_saved_cards_show_only_their_own_execution(tmp_path,p
             assert f'data-platform-report="{platform}"' in html
             rendered=json.loads(re.search(r'data-platform-payload>(.*?)</script>',html,re.S)[1])
         assert rendered['overview']['operation_comparison']==comparison
+        assert 'id="caseSequences"' in html
+        executions=rendered['overview']['operation_execution_coverage']['operation_index_coverage']
+        assert [row['display_execution_id'] for row in executions]==['真实-001','0','B']
+        assert [item['operation_sequence'] for item in executions]==[
+            [[i,'滑动'] for i in range(1,n+1)] for n in (10,4,3)]
         frames=rendered['frame']
+        assert frames['items'][0]['unbound_operation']['display_execution_id']=='真实-001'
+        assert frames['baseline_items'][0]['unbound_operation']['display_execution_id']=='0'
         assert [item['unbound_operation']['missing_ranges'] for item in frames['items']]==[[],[[4,10]]]
         assert frames['baseline_items'][0]['unbound_operation']['missing_ranges']==[[5,10]]
     finally:
