@@ -309,7 +309,7 @@ def test_direct_online_sandbox_and_download_is_attachment(service,monkeypatch):
     assert client.get('/web/report.html').status_code==404
     online=client.get(url+'/online?load_id=not-a-script')
     assert online.status_code==200
-    assert 'sandbox allow-scripts' in online.headers['content-security-policy']
+    assert 'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox;' in online.headers['content-security-policy']
     assert 'allow-same-origin' not in online.headers['content-security-policy']
     assert 'no-store' in online.headers['cache-control']
     assert 'untrusted()' not in online.text and 'file://' not in online.text

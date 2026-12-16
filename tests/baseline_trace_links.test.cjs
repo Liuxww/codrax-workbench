@@ -5,7 +5,7 @@ const source = fs.readFileSync('static/report.js', 'utf8');
 const context = vm.createContext({esc: String});
 const between = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 vm.runInContext(between('  function unmatchedPanel(', '\n  }') + '\n  }', context);
-vm.runInContext(between('  function baselineTraceButtons(', '  function bindTraceOpenButtons('), context);
+vm.runInContext(between('  function baselineTraceButtons(', '  function cpuStageContext('), context);
 const urls = ['https://viewer.example/one', 'https://viewer.example/two'];
 const traces = urls.map((trace_url,index) => ({trace_url,source_id:['a','b'][index]}));
 const html = context.unmatchedPanel({matched:false, reason:'没有对应帧'}, [...traces, traces[0]]);
@@ -22,14 +22,16 @@ assert(card.includes(html) && card.includes('未匹配基线'));
 const links = [...html.matchAll(/<a class="trace-open-btn" href="([^"]+)" target="_blank"/g)];
 assert.deepEqual(links.map(match => match[1]), urls);
 context.location = {pathname:'/api/workbench/v1/artifacts/example/online'};
-assert.equal((context.unmatchedPanel({}, traces).match(/target="_self"/g) || []).length, 2);
+assert.equal((context.unmatchedPanel({}, traces).match(/target="_blank" rel="noopener noreferrer"/g) || []).length, 2);
+assert.match(context.traceOpenButton(traces[0]), /href="https:\/\/viewer\.example\/one" target="_blank" rel="noopener noreferrer"/);
+assert.match(context.traceOpenButton({}), /disabled/);
 assert(!context.unmatchedPanel({matched:false}, []).includes('href='));
 
 const matched = {target:{}, baseline:{vsync_id:82,trace_url:urls[1]},
   baseline_match:{matched:true}, baseline_traces:traces};
 function checkFrame(item, marked, expected=urls) {
   const html = context.frameCard(item, 0, 0);
-  const anchors = [...html.matchAll(/<a [^>]*href="([^"]+)" target="_self"[^>]*>(.*?)<\/a>/g)];
+  const anchors = [...html.matchAll(/<a [^>]*href="([^"]+)" target="_blank" rel="noopener noreferrer">(.*?)<\/a>/g)];
   assert.deepEqual(anchors.map(m=>m[1]), expected);
   assert.deepEqual(anchors.filter(m=>m[2].includes('匹配帧')).map(m=>m[1]), marked?[marked]:[]);
   anchors.forEach((m,index)=>assert(m[2].startsWith('打开 Trace'+(expected.length>1?' '+(index+1):''))));

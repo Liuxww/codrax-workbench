@@ -24,7 +24,7 @@ function exercise(kind,basis,expected){
       for(const field of ['fra','frc','fro','frr','frm','frb','frs'])context[field].value='';
       context.cascadeFrame();
     },esc:String,uniq:values=>[...new Set(values.filter(Boolean))],compareReportFrames:()=>0,
-    frameCard:item=>item.frame_key+';',bindTraceOpenButtons:()=>{},Event:class{constructor(type){this.type=type;}}});
+    frameCard:item=>item.frame_key+';',frRadar:null,Event:class{constructor(type){this.type=type;}}});
   const elements={frFilterRootCause:context.frr,frSearch:context.frs};
   context.document={getElementById:id=>elements[id]||null,
     querySelector:selector=>selector==='[data-page-target="frame"]'?{click:()=>context.renderFrames()}:null,

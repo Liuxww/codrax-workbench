@@ -66,7 +66,8 @@ def test_static_assets_are_local_and_do_not_load_reports_automatically():
         assert tag != 'iframe'
     report = Document((ROOT / 'report.html').read_text(encoding='utf-8'))
     frame, = [attrs for tag, attrs in report.tags if tag == 'iframe']
-    assert frame['sandbox'] == 'allow-scripts' and 'src' not in frame
+    assert set(frame['sandbox'].split()) == {'allow-scripts','allow-popups','allow-popups-to-escape-sandbox'}
+    assert 'src' not in frame
     assert frame['referrerpolicy'] == 'no-referrer'
 
 

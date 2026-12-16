@@ -18,7 +18,7 @@ Object.assign(context,{items:report.frame.items,REPORT_DATA:report,framePage:1,F
     },
   frlist:{innerHTML:''},frcount:{textContent:''},frEvidence:{checked:false},esc:String,
   uniq:values=>[...new Set(values.filter(Boolean))],compareReportFrames:()=>0,
-  frameCard:item=>item.frame_key,bindTraceOpenButtons:()=>{},Event:class{constructor(type){this.type=type;}},
+  frameCard:item=>item.frame_key,frRadar:null,Event:class{constructor(type){this.type=type;}},
   document:{getElementById:id=>({frFilterRootCause:context.frr,frSearch:context.frs}[id]||null),
     querySelector:()=>({click:()=>context.renderFrames()}),querySelectorAll:selector=>selector==='.core-drill-btn'?buttons:[]}});
 vm.createContext(context);

@@ -23,7 +23,8 @@ from ..memory_observation import MemoryObservation
 LOG=logging.getLogger(__name__)
 ONLINE_REPORT_KEY='online-report-projection:'
 TRACE_LINK_ENCODING='obs-query-v2:'
-ONLINE_REPORT_HEADERS={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'}
+# Match the report iframe so a viewer opened in a new tab gets its own origin.
+ONLINE_REPORT_HEADERS={'Content-Security-Policy':"sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'}
 
 
 class OnlineReport:
@@ -484,9 +485,10 @@ def artifact_response(store,row,operation,load_id=None):
 
 def _online_projection_identity(request,link_inputs,gap_status):
     kind=request.get('kind','trace')
-    version=1
+    # Trace and Fence reports embed the Trace link renderer in the saved HTML.
+    version=2 if kind=='fence-gap' else 1
     if kind=='trace':
-        version=8 if request.get('frame_platform')=='auto' else 7
+        version=10 if request.get('frame_platform')=='auto' else 9
     return TRACE_LINK_ENCODING+request_digest((f'workbench-online-report/{version}',kind,link_inputs,gap_status))
 
 

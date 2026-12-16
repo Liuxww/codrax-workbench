@@ -158,7 +158,7 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   assert.ok(frameInfoRegion);
   assert.match(frameInfoRegion,/<details><summary>帧前后事件 <span>1 条<\/span>/);
   assert.match(frameInfoRegion,/<details><summary>CPU 与频率 <span>主线程频点覆盖 75%<\/span>/);
-  assert.match(frameInfo,/class="trace-open-btn"\s+data-trace-url="https:\/\/example\.invalid\/target\.trace"/);
+  assert.match(frameInfo,/class="trace-open-btn" href="https:\/\/example\.invalid\/target\.trace" target="_blank" rel="noopener noreferrer"/);
   assert.doesNotMatch(frameInfoRegion,/trace-open-btn|frame-mechanism-badge/);
   assert.match(frameInfo,/<strong>帧前<\/strong>.*>2\s*ms<\/strong>.*ActivityResume/);
   assert.doesNotMatch(frameInfo,/<strong>帧后<\/strong>/);

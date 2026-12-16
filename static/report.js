@@ -1977,39 +1977,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       frame?.trace_url;
     const matchedUrl=urlFor(matchedFrame);
     const urls=[...new Set([...traces.map(t=>t.trace_url),matchedUrl,urlFor(current)].filter(Boolean))];
-    if(!urls.length)return current?traceOpenButton(current):'';
-    // The online report sandbox permits navigating itself but blocks popups.
-    const target=globalThis.location?.pathname?.endsWith('/online')?'_self':'_blank';
-    return urls.map((url,index)=>`<a class="trace-open-btn${url===matchedUrl?' trace-matched':''}" href="${esc(url)}" target="${target}" rel="noopener noreferrer">打开 Trace${urls.length>1?' '+(index+1):''}${url===matchedUrl?' · '+marker:''}</a>`).join(' ');
+    if(!urls.length)return current?'<button type="button" class="trace-open-btn" disabled title="未提供该帧原始 Trace 链接">打开 Trace（未提供）</button>':'';
+    return urls.map((url,index)=>`<a class="trace-open-btn${url===matchedUrl?' trace-matched':''}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">打开 Trace${urls.length>1?' '+(index+1):''}${url===matchedUrl?' · '+marker:''}</a>`).join(' ');
   }
 
   function traceOpenButton(frameData){
-    const traceUrl = frameData?.trace_url || "";
-    if(!traceUrl) return '<button type="button" class="trace-open-btn" disabled title="未提供该帧原始 Trace 链接">打开 Trace（未提供）</button>';
-
-    return `
-      <button
-        type="button"
-        class="trace-open-btn"
-        data-trace-url="${esc(traceUrl)}"
-        title="打开对应 Trace">
-        打开 Trace
-      </button>
-    `;
-  }
-
-
-
-  function bindTraceOpenButtons(scope=document){
-    scope.querySelectorAll("button.trace-open-btn").forEach(btn=>{
-      if(btn.dataset.bound==="1") return;
-      btn.dataset.bound="1";
-      btn.addEventListener("click",()=>{
-        const url=btn.dataset.traceUrl||"";
-        if(!url) return;
-        window.open(url,"_blank","noopener");
-      });
-    });
+    return baselineTraceButtons([],frameData);
   }
 
   function cpuStageContext(frame,label){
@@ -2361,7 +2334,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       template.innerHTML=frameCard(item,Number(card.dataset.frameIndex),index,frSide?.value||'target');
       const next=template.content.firstElementChild;
       card.replaceWith(next);
-      bindTraceOpenButtons(next);
       next.querySelector('[data-candidate-position][aria-pressed="true"]').focus({preventScroll:true});
       if(thumbnail)next.querySelector('[data-frame-thumbnail]')?.click();
       return;
@@ -2478,8 +2450,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       pager.querySelector('[data-frame-page="prev"]')?.addEventListener('click',()=>{framePage--;renderFrames(false);frlist.scrollIntoView({block:'start'});});
       pager.querySelector('[data-frame-page="next"]')?.addEventListener('click',()=>{framePage++;renderFrames(false);frlist.scrollIntoView({block:'start'});});
     }
-    bindTraceOpenButtons(document);
-
   }
   [fra,frc,fro,frr].filter(Boolean).forEach(el=>el.addEventListener("change",()=>{if(el===frr)delete frr.overviewFirstConclusionRoot;cascadeFrame();renderFrames()}));
   if(frm)frm.addEventListener("change",renderFrames);

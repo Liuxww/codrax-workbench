@@ -9,7 +9,7 @@ const context={items:Array.from({length:51},(_,index)=>({index})),framePage:1,FR
   frsort:control(),frEvidence:{checked:false},frlist:{innerHTML:''},frcount:{textContent:''},
   compareReportFrames:(a,b)=>a.index-b.index,frameCard:(item,index)=>{painted.push(index);return String(index);},
   getFrameSearchText:i=>String(i.index),getFrameRootCauses:()=>[],causeClusterKey:x=>x,
-  bindTraceOpenButtons:()=>{},document:{getElementById:()=>pager},
+  frRadar:null,document:{getElementById:()=>pager},
   PerfSageFrameTraceEvidence:{beginFramePage:()=>{painted=[];}}};
 const selection=source.slice(source.indexOf('  function selectedFrameValues('),source.indexOf('  function setFrameSelection('));
 vm.createContext(context);vm.runInContext(selection+'function renderFrames(reset=true){'+body+'}',context);

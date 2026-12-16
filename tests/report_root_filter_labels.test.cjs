@@ -8,7 +8,7 @@ const context={...Object.fromEntries(['fra','frc','fro','frr','frm','frb','frs',
   frMechanism:null,frCodrax:null,focusedReportFrame:null,REPORT_DATA:{},framePage:1,FRAME_PAGE_SIZE:20,frlist:{innerHTML:''},frcount:{},frEvidence:{checked:false},
   frDurationMin:null,frDurationMax:null,frDurationMetric:null,frDurationError:null,
   document:{getElementById:()=>null},compareReportFrames:()=>0,frameCard:item=>item.frame_key,
-  bindTraceOpenButtons:()=>{}};
+  frRadar:null};
 vm.createContext(context);
 vm.runInContext(source.slice(source.indexOf('  const displayNumber'),source.indexOf('  function focusReportFrame')),context);
 for(const name of ['getFrameFirstConclusion','getFrameSearchText','causeClusterKey','cascadeFrame','renderFrames']){

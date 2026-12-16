@@ -30,7 +30,7 @@ function exercise(items,label,expected){
     },
     frEvidence:{checked:false},REPORT_DATA:{overview:{core_issues:[{root_cause:label}]}},
     esc:String,uniq:values=>[...new Set(values.filter(value=>value!=null&&String(value).trim()))],
-    compareReportFrames:()=>0,frameCard:item=>item.frame_key,bindTraceOpenButtons:()=>{},
+    compareReportFrames:()=>0,frameCard:item=>item.frame_key,frRadar:null,
     Event:class{constructor(type){this.type=type;}},
   });
   const elements={frFilterRootCause:context.frr,frSearch:context.frs};

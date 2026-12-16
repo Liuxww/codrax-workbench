@@ -13,7 +13,7 @@ switchFrameSide:side=>{
   delete context.frr.overviewFirstConclusionRoot;
 },
 frlist:{innerHTML:''},frcount:{textContent:''},frEvidence:{checked:true},frCodrax:{checked:true},
-frameCard:item=>item.frame_key,compareReportFrames:()=>0,bindTraceOpenButtons:()=>{},
+frameCard:item=>item.frame_key,compareReportFrames:()=>0,frRadar:null,
 cascadeFrame:()=>{},getFrameRootCauses:()=>[],history:{replaceState:(_a,_b,hash)=>context.hash=hash},
 document:{getElementById:()=>null},pages:[],tabs:[]};
 for(const name of ['fra','frc','fro','frr','frm','frb','frs','frsort'])context[name]={value:'stale-filter'};
