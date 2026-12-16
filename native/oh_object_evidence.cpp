@@ -1,5 +1,6 @@
 #include "oh_object_evidence.h"
 #include "oh_trace_semantics.h"
+#include "hitrace_name.h"
 #include "function_load_identity.h"
 #include <algorithm>
 #include <iomanip>
@@ -9,6 +10,43 @@
 #include <sstream>
 
 namespace perfsage::unit {
+void OhBuildWork::add(std::string_view marker,I self_running) {
+    if(self_running<=0)return;
+    const auto name=perfsage::hitrace_name(marker);
+    if(name.find("CustomNode:BuildItem")!=0) {
+        other+=self_running;
+        return;
+    }
+    // CustomNode::Render emits GetJSViewName() first. Never substitute the
+    // reuse ID or parentCustomNode when the object cannot be identified.
+    OhObjectIdentity object;
+    if(decode_oh_object(marker,object)==OhParseStatus::object)
+        components[object.component]+=self_running;
+    else unnamed+=self_running;
+}
+
+std::pair<std::string,std::string> OhBuildWork::describe() const {
+    std::vector<std::pair<std::string,I>> ordered(components.begin(),components.end());
+    std::stable_sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){
+        return a.second>b.second;
+    });
+    std::string title="构建 ";
+    std::ostringstream detail;
+    detail.imbue(std::locale::classic());
+    detail<<std::fixed<<std::setprecision(2);
+    for(std::size_t i=0;i<ordered.size()&&i<8;++i) {
+        const auto& [name,amount]=ordered[i];
+        if(i<3)title+=(i?"、":"")+name;
+        detail<<(i?"，":"按组件统计独占 Running：")<<name<<" "<<double(amount)/1e6<<" ms";
+    }
+    if(ordered.size()>8)detail<<"（仅列 CPU 时间最多的 8 项）";
+    if(unnamed)detail<<(ordered.empty()?"":"，")<<"未识别组件 "<<double(unnamed)/1e6<<" ms";
+    if(other)detail<<((unnamed||!ordered.empty())?"，":"")<<"其他构建 "<<double(other)/1e6<<" ms";
+    if(ordered.empty())title=other?"UI组件构建CPU执行":"构建自定义组件（名称未识别）";
+    else title+=(ordered.size()>3||unnamed||other)?" 等组件":" 组件";
+    return {title,detail.str()};
+}
+
 std::string oh_function_object_evidence(const ScopeEvidence& evidence,const Value& detail) {
     const auto binding=evidence.oh_objects;
     if(!binding||binding->status!=OhObjectBindings::Status::complete||!binding->matches(evidence)||

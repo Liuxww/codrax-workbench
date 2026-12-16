@@ -1,7 +1,9 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync('static/report.js','utf8');
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-const ctx={cpuStageContext:()=>'',workerEvidence:()=>'',esc,causeTitle:v=>v,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',
+require('../static/frame_trace_evidence.js');
+const ctx={cpuStageContext:()=>'',workerEvidence:()=>'',esc,causeTitle:globalThis.PerfSageFrameTraceEvidence.causeTitle,
+  executionByFrame:new Map(),mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',
   compactCauseEvidence:()=>'',versionPanel:()=>'',unmatchedPanel:()=>'<aside>unmatched</aside>',
   frameDisplayName:()=> 'frame',frameComparisonButton:()=>'',frlist:null};
 vm.createContext(ctx);
@@ -13,6 +15,11 @@ const item={baseline_match:{matched:true},conclusion_mode:'target',difference_re
   target:{analysis_results:[{root_cause:'target cause',evidence:'target evidence'}]},
   baseline:{analysis_results:[{root_cause:'baseline cause',evidence:'<baseline evidence>'}]}};
 const before=JSON.stringify(item),html=ctx.frameCard(item,0);
+const build=ctx.frameCard({...item,target:{analysis_results:[{
+  root_cause_id:'harmony_custom_build',root_cause:'构建 ToolBoxPanelViewV3 组件高负载',
+  evidence:'BuildItem 影响时长 7.65 ms'}]}},0);
+assert(build.includes('>构建 ToolBoxPanelViewV3 组件高负载</div>'));
+assert(build.includes('BuildItem 影响时长 7.65 ms'));
 const sleep={root_cause:'被 PartnerBystande 阻塞，优先级反转',root_cause_id:'sleep_dependency',evidence:'影响 103.45 ms'};
 const measured={...item,target:{analysis_results:[...item.target.analysis_results,sleep]}};
 const original=JSON.stringify(measured);

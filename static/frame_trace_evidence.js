@@ -16,7 +16,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   }
   function causeTitle(value){
     return String(value??'').replace(/(^|，)([^，]+)高负载/g,(_,separator,raw)=>{
-      if(Array.from(raw).length<=15)return separator+raw+'高负载';
+      if(Array.from(raw).length<=15||/^构建 .* 组件$/u.test(raw))return separator+raw+'高负载';
       // Strip a C++ signature/namespace for display only, never for identity.
       let name=raw;
       if(raw.includes('::'))name=raw.split('(')[0].trim().split('::').pop().trim().split(/\s+/).pop();

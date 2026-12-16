@@ -11,6 +11,7 @@
 #include "kernel_api.h"
 #include "marker_semantics.h"
 #include "hitrace_name.h"
+#include "oh_object_evidence.h"
 #include "scenario_investigation.h"
 #include "supplementary_work.h"
 #include "unit_frame_explanations.h"
@@ -479,10 +480,14 @@ void candidate(std::vector<Candidate> &output, const std::string &id,
   const auto& selected=value;
   if(selected.empty())return;
   I impact=0;std::set<std::tuple<I,I,I,std::string>> counted;
+  OhBuildWork builds;
+  const bool custom_build=id=="harmony_custom_build";
   std::vector<Span> observed;
   for(const auto& row:selected) {
-    if(counted.emplace(row.tid,row.start,row.end,row.original_name).second)
+    if(counted.emplace(row.tid,row.start,row.end,row.original_name).second) {
       impact+=row.exclusive_running;
+      if(custom_build)builds.add(row.original_name,row.exclusive_running);
+    }
     const auto& spans=wait?row.waiting:row.running;
     observed.insert(observed.end(),spans.begin(),spans.end());
   }
@@ -493,6 +498,13 @@ void candidate(std::vector<Candidate> &output, const std::string &id,
                     impact, I(counted.size()),
                     selected.front().name, markers(mark ? *mark : selected), {}});
   output.back().measurement=wait?"blocking_wait":"running";
+  if(custom_build) {
+    auto& result=output.back();
+    auto [label,breakdown]=builds.describe();
+    result.title=std::move(label);
+    result.marker="BuildItem 影响时长";
+    result.detail=breakdown+"；"+result.detail;
+  }
   if(wait)output.back().contribution_intervals=span_rows(unite(observed));
 }
 const std::string guide =
@@ -3012,7 +3024,8 @@ A mechanism_causes(const V &finding, const V *baseline,
       evidence += "；" + row.detail;
     const auto base = references.find(row.id);
     if (base != references.end())
-      evidence += "；基线 " + fixed(double(base->second.impact) / 1e6) + " ms";
+      evidence += std::string(row.id=="harmony_custom_build"?"；基线全部 BuildItem 合计 ":"；基线 ")+
+                  fixed(double(base->second.impact) / 1e6) + " ms";
     out.push_back(classify_lock(
         O{{"root_cause", row.title},
           {"root_cause_id", row.id},

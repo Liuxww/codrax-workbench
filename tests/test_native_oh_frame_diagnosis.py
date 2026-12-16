@@ -11,7 +11,8 @@ def pipeline_request(tmp_path, *, sync=True, render_parent='RenderFrame',
                      transaction='[pid:100, index:1]', lost=False, unknown=False,
                      dependencies=False, selection='[100,1] [200,2]',
                      deferred='cache[100,1] cache[200,2]', deferred_cycles=1,
-                     cache_wait_blocked=False, submit_in_ui=False, record_wakeup=True):
+                     cache_wait_blocked=False, submit_in_ui=False, record_wakeup=True,
+                     build_spans=((1.003, 1.022, 'CustomNode:BuildItem Example'),)):
     events=[]
     names={100:'com.first.app',200:'com.second.app',300:'render_service',301:'UniRender'}
     cpus={tid:i for i,tid in enumerate(names)}
@@ -30,7 +31,8 @@ def pipeline_request(tmp_path, *, sync=True, render_parent='RenderFrame',
     span(100,1.0001,1.0999,'OnVsyncEvent now:1000000000')
     span(100,1.001,1.099,'UIVsyncTask[timestamp:1000000000][vsyncID:41][instanceID:6]')
     span(100,1.002,1.024,'FlushDirtyNodeUpdate')
-    span(100,1.003,1.022,'CustomNode:BuildItem Example')
+    for begin, end, name in build_spans:
+        span(100, begin, end, name)
     span(100,1.025,1.085,'UITaskScheduler::FlushTask')
     span(100,1.026,1.065,'FlushLayoutTask')
     span(100,1.027,1.043,'Measure[Text][self:7][parent:2]')
@@ -91,6 +93,57 @@ def pipeline_request(tmp_path, *, sync=True, render_parent='RenderFrame',
 
 def execute(tmp_path,**options):
     return native_unit.execute(pipeline_request(tmp_path,**options))
+
+
+def build_card_roots(tmp_path, spans):
+    from perfsage.vnext.frame_card_records import prepare
+    request = pipeline_request(tmp_path, build_spans=spans)
+    request.update(output_profile='report', final_frame_results=True, frame_cards_only=True)
+    result = prepare(native_unit.execute(request), request['manifest'])
+    finding, = [row for row in result['analysis']['findings'] if row['thread_id'] == 100]
+    return {row['root_cause_id']: row for row in finding['frame_card']['target']['analysis_results']}
+
+
+def test_build_item_component_contributions_in_frame_card(tmp_path):
+    # The first marker has no name. A nested call contributes to its own
+    # component, including when the reuse ID and parent have different names.
+    def marker(name, node):
+        return (f'CustomNode:BuildItem [{name}][self:{node}][parent:9][frameRound:1]'
+                '[reuseId:Pool][parentCustomNode:Screen[9]]')
+    roots = build_card_roots(tmp_path, [
+        (1.003, 1.022, 'CustomNode:BuildItem'),
+        (1.004, 1.014, marker('TileV3', 10)), (1.005, 1.011, marker('Badge', 11)),
+        (1.015, 1.021, marker('TileV3', 12))])
+    for key in ('harmony_custom_build', 'oh_ui_build_execution'):
+        row = roots[key]
+        assert row['impact_duration_ns'] == 19_000_000
+        assert row['root_cause'].startswith('构建 TileV3、Badge 等组件')
+        assert '19.00 ms' in row['evidence']
+        assert 'TileV3 10.00 ms' in row['evidence'] and 'Badge 6.00 ms' in row['evidence']
+        assert '未识别组件 3.00 ms' in row['evidence']
+        assert 'Pool' not in row['root_cause'] and 'Screen' not in row['root_cause']
+
+
+def test_build_item_keeps_unrelated_build_work_separate(tmp_path):
+    roots = build_card_roots(tmp_path, [
+        (1.003, 1.014, 'CustomNode:BuildItem [Card][self:1][parent:0]'),
+        (1.015, 1.022, 'Build')])
+    specific = roots['harmony_custom_build']
+    assert specific['root_cause'] == '构建 Card 组件'
+    assert specific['impact_duration_ns'] == 11_000_000
+    generic = roots['oh_ui_build_execution']
+    assert generic['impact_duration_ns'] == 18_000_000
+    assert 'Card 11.00 ms' in generic['evidence']
+    assert '其他构建 7.00 ms' in generic['evidence']
+
+
+def test_build_item_without_name_does_not_use_metadata(tmp_path):
+    roots = build_card_roots(tmp_path, [
+        (1.003, 1.022, 'CustomNode:BuildItem [self:7][parent:3][reuseId:Pool]')])
+    assert 'oh_ui_build_execution' not in roots
+    row = roots['harmony_custom_build']
+    assert row['root_cause'] == '构建自定义组件（名称未识别）高负载'
+    assert '未识别组件 19.00 ms' in row['evidence']
 
 
 def test_ui_stages_preserve_ui_statistics_and_primary(tmp_path):

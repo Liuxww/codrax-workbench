@@ -49,7 +49,7 @@ std::string semantic_function(const std::string& raw) {
         if(name.substr(0,10)=="CreateTask")return raw;
         const char* action="";
         switch(object.kind) {
-            case OhObjectKind::build:action="构建";break;
+            case OhObjectKind::build:return "构建 "+object.component+" 组件";
             case OhObjectKind::recycle:action="复用构建";break;
             case OhObjectKind::update:action="状态更新";break;
             case OhObjectKind::measure:action="测量";break;
@@ -58,6 +58,10 @@ std::string semantic_function(const std::string& raw) {
         }
         return object.component+"组件"+action;
     }
+    // A merged function root keeps its own display title. Do not expose
+    // reuse/parent metadata as the component when the view name is missing.
+    if(object_status==OhParseStatus::invalid&&name.find("CustomNode:BuildItem")==0)
+        return "构建自定义组件（名称未识别）";
     // An object-looking but malformed payload must not fall through to a
     // looser phase alias and silently lose its unverified identity.
     if(object_status==OhParseStatus::invalid)return raw;
@@ -352,7 +356,11 @@ std::string without_title_amounts(const std::string& text) {
 
 // Final user-facing titles omit numeric data. Raw names, evidence, signatures,
 // counts and durations remain unchanged and available in the details.
-std::string conclusion_display_text(const std::string& raw) {
+std::string conclusion_display_text(const std::string& raw,const std::string& mechanism) {
+    // BuildItem labels contain the view name only. V3, for example, is part
+    // of the name, not a node ID, call count or measurement.
+    if(raw.rfind("构建 ",0)==0&&(mechanism=="harmony_custom_build"||
+        mechanism=="oh_ui_build_execution"||mechanism=="function_load"))return raw;
     auto text=without_numeric_parameters(cause_identity::function_name(raw));
     text=without_title_amounts(text);
     const auto numeric_punctuation=[](unsigned char c) {
@@ -573,14 +581,16 @@ void display_at(V& cause,std::size_t depth) {
             str(cause,"source")=="window_observation"||str(cause,"source")=="window_execution")&&
             !str(cause,"summary").empty())title=str(cause,"summary");
     if(title=="原因待确认"&&str(cause,"root_cause").empty())return;
-    title=conclusion_display_text(title);
+    title=conclusion_display_text(title,mechanism);
     if(!title.empty())cause["root_cause_display"]=O{{"schema","native-root-cause-display/1"},
         {"title",title},{"mechanism",mechanism},{"raw_function_name_preserved",true}};
     if(auto* detail=get(cause,"sleep_detail"))if(auto* nested=get(*detail,"root_cause"))display_at(*nested,depth+1);
 }
 }
 V concrete_signature(const V& hypothesis) {return signature_at(hypothesis,0);}
-std::string display_title(const V& hypothesis) {return conclusion_display_text(label_at(hypothesis,0,true));}
+std::string display_title(const V& hypothesis) {
+    return conclusion_display_text(label_at(hypothesis,0,true),cause_identity::mechanism(hypothesis));
+}
 void project_cause_display(V& cause) {display_at(cause,0);}
 namespace {
 // Bind the *measured* calls before work facts are released. A function total

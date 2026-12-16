@@ -2778,6 +2778,7 @@
       "kind": "cpp",
       "members": [
         "oh_frame_execution_explanations(bounded facts, cancellation): CPU / blocking supplementary roots only",
+        "OhBuildWork (oh_object_evidence): share BuildItem display by GetJSViewName and exclusive Running with harmony_custom_build, keeping each root's measured call set",
         "per-call exclusive_frame_work: all observed synchronous children; original floor and constraints",
         "blocking ownership only for existing RS waiting roots; no stage/context partition product",
         "no node visits, queue totals, sender contributions, UiFirst or cross-frame context collection"

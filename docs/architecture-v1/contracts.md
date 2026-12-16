@@ -11032,6 +11032,21 @@ Python 只追加原生文本，不解析身份、重算贡献或改变根因准�
 源码出处，去掉重复通用说明。多调用、截断、缺少身份、不同贡献不合并；两种机制不做
 全局别名。原始首因、统计口径、公开 C ABI 与事实缓存格式不变。
 
+### 2026-12-16 显示 BuildItem 的实际组件
+
+[ArkUI CustomNode::Render](https://github.com/openharmony/arkui_ace_engine/blob/36e564869291f147d2675c1098dae483eca47ba5/frameworks/core/components_ng/pattern/custom/custom_node.cpp#L62-L87)
+在调用 renderFunction 前用 GetJSViewName() 写入 BuildItem 首个方括号。
+仅使用原始点位上通过对象解析的名称。self、parent、reuseId、parentCustomNode
+均不替代组件名。frameRound 表示预构建可跨轮继续，调用次数不代表实例数。
+
+主因显示别名使用“构建 X 组件高负载”。保留组件名中的版本数字，不按函数签名
+缩短组件名。两种补充结论各自沿用已计量的调用集合，
+按组件名汇总独占 Running，按贡献降序、同值按名称排序。标题最多列三项，详情
+最多列八项。未识别的 BuildItem 与其他构建分别列出，不把整组时长归给某一组件。
+同一工作可能同时出现在两条结论中，不累加。名称只用于显示，保留原始函数、根因
+标识、阈值、顺序、事件引用和配对口径。仅适用于观测到该点位的 ArkUI 执行侧，
+不据此推断安卓或卓易通客体的组件。
+
 ## 2026-11-10 共用 GC 等待准入与 Ark 执行点
 
 GC 与 JIT 保持共用根因身份，不新增平台根因。通用 GC 暂停候选和 runtime_pause

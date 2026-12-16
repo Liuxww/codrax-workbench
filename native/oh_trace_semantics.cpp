@@ -64,6 +64,8 @@ OhParseStatus decode_oh_object(std::string_view raw,OhObjectIdentity& output) {
         parsed.kind=OhObjectKind::render;prefix="FrameNode";
     } else return Parse::unrelated;
     if(!component(n,prefix,parsed.component))return Parse::invalid;
+    // A marker with the leading view name omitted may start at [self:...].
+    if(parsed.kind==OhObjectKind::build&&parsed.component.find("self:")==0)return Parse::invalid;
     const bool render=parsed.kind==OhObjectKind::render;
     if(!numeric_field(n,render?"[id:":"[self:",parsed.node_id,true)||
         !numeric_field(n,render?"[parentId:":"[parent:",parsed.parent_id,false,-1)||

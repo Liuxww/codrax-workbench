@@ -13,7 +13,7 @@ CASES = [
     ('H:Measure[Text][self:7][parent:2]', 'Text组件测量高负载'),
     ('H:Layout[Text][self:7][parent:2]', 'Text组件布局高负载'),
     ('H:CustomNodeUpdate name:ProductCard,id:7', 'ProductCard组件状态更新高负载'),
-    ('H:CustomNode:BuildItem[ProductCard][self:7][parent:2]', 'ProductCard组件构建高负载'),
+    ('H:CustomNode:BuildItem[ProductCardV3][self:7][parent:2]', '构建 ProductCardV3 组件高负载'),
     ('H:CustomNode:BuildRecycle[ProductCard][self:7][parent:2]', 'ProductCard组件复用构建高负载'),
     ('H:FrameNode[Image][id:7][parentId:2]::RenderTask', 'Image组件渲染更新高负载'),
     ('H:FlushAnimation', 'UI动画处理高负载'),

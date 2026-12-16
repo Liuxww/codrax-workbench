@@ -2,6 +2,9 @@
 #include "unit_conclusion_impact.h"
 #include "unit_frame_explanations.h"
 #include "hitrace_name.h"
+#include "oh_object_evidence.h"
+#include <iomanip>
+#include <sstream>
 #include "transaction_identity.h"
 #include <algorithm>
 #include <array>
@@ -284,10 +287,14 @@ Value oh_frame_execution_explanations(const Value& finding,const ControlView& co
         if(c.valid&&!c.barrier&&c.phase!=unclassified)call_phases.emplace(key(*c.row),c.phase);
     }
     std::array<I,std::size(phases)> self_running{};
+    OhBuildWork builds;
     const auto loads=exclusive_frame_work(functions,running,control,true);
     for(const auto& row:rows(loads)) {
         const auto at=call_phases.find(key(row));
-        if(at!=call_phases.end())self_running[std::size_t(at->second)]+=get(row,"running_ns").integer();
+        if(at==call_phases.end())continue;
+        const I amount=get(row,"running_ns").integer();
+        self_running[std::size_t(at->second)]+=amount;
+        if(at->second==1)builds.add(get(row,"name").text(),amount);
     }
     const I minimum=scoped_impact_threshold(finding);
     const bool identity_ok=get(get(finding,"thread_identity"),"status").text()!="multiple_incarnations";
@@ -301,19 +308,29 @@ Value oh_frame_execution_explanations(const Value& finding,const ControlView& co
     for(std::size_t i=0;i<std::size(phases);++i) {
         const auto& total=measured[i];
         if(int(i)==unclassified||!complete)continue;
-        const auto source=provenance(int(i));
-        const auto emit=[&](const std::string& id,const std::string& title,I amount,const char* axis) {
+        auto source=provenance(int(i));
+        const auto emit=[&](const std::string& id,std::string title,I amount,const char* axis) {
             if(amount<minimum||!thread_allowed)return;
             for(const auto& excluded:rows(get(constraints,"exclude_mechanisms")))if(excluded.text()==id)return;
+            std::string evidence=title+(std::string_view(axis)=="running"
+                ?"；按已观测函数排他 Running 计量。"
+                :"；按已观测阻塞区间并集计量。");
+            if(id=="oh_ui_build_execution") {
+                auto [label,detail]=builds.describe();
+                title=label+(builds.components.empty()?"":"（CPU 执行）");
+                if(!builds.other)source["symbol"]="CustomNode::Render";
+                std::ostringstream text;
+                text.imbue(std::locale::classic());
+                text<<"影响时长 "<<std::fixed<<std::setprecision(2)<<double(amount)/1e6<<" ms；"<<detail;
+                evidence=text.str();
+            }
             result.push(Object{{"root_cause_id",id},{"root_cause",title},{"source","deterministic_oh_frame_stage"},
                 {"supplementary",true},{"status","supported"},{"evidence_kind",std::string_view(axis)=="running"?"function_execution":"stage_wait_measurement"},
                 {"measurement_basis",std::string_view(axis)=="running"?"exclusive_running":"observed_blocking_union"},
                 {"impact_kind","measured"},{"impact_is_additive",false},
                 {"scheduler_state",axis},{"impact_duration_ns",amount},{"impact_duration_ms",double(amount)/1e6},
                 {"thread_id",tid},{"start_ns",start},{"end_ns",end},
-                {"evidence",title+(std::string_view(axis)=="running"
-                    ?"；按已观测函数排他 Running 计量。"
-                    :"；按已观测阻塞区间并集计量。")},
+                {"evidence",evidence},
                 {"code_provenance",source},{"source_url",get(source,"url")},{"trace_markers",total.markers},
                 {"investigation_detail",Object{{"phase_id",phases[i].id},{"accounting",std::string_view(axis)=="running"
                     ?"function_exclusive_running":"innermost_observed_stage_partition"},
