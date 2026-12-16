@@ -104,6 +104,10 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   }
   search('frSearch','5678');
   assert.equal(nodes.get('frameResultCount').textContent,matched?1:0);
+  item.target.frame_display_name='ReceiveVsync 1234';
+  search('frSearch','vsyncId:1234');
+  assert.equal(nodes.get('frameResultCount').textContent,1);
+  assert.match(nodes.get('frameList').innerHTML,/帧 ID：vsyncId:1234/);
   // Saved reports can have a numeric Vsync ID without a preformatted display name.
   delete item.target.frame_display_name;
   search('frSearch','1234');

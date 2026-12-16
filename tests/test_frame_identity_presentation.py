@@ -22,7 +22,10 @@ def test_frame_display_preserves_trace_prefix_without_changing_ids():
     harmony={'top_function':'H:OnVsyncEvent now:123 expectedEnd:456','scope':{'platform':'openharmony'}}
     assert _frame_display_name(harmony)=='ReceiveVsync（帧号未关联）'
     harmony['scope']['vsync_id']=42
-    assert _frame_display_name(harmony)=='ReceiveVsync 42'
-    assert _frame_display_name(harmony,['42','43'])=='ReceiveVsync 42、ReceiveVsync 43'
+    assert _frame_display_name(harmony)=='vsyncId:42'
+    assert _frame_display_name(harmony,['42','43'])=='vsyncId:42、vsyncId:43'
     assert _frame_display_name(harmony,['now:123'])=='ReceiveVsync（帧号未关联，now:123）'
     assert _frame_display_name(harmony,[]) is None
+    assert _frame_display_name(dict(top_function='H:ReceiveVsync',vsync_id=0))=='vsyncId:0'
+    host=dict(top_function='H:ReceiveVsync',scope=dict(platform='host',vsync_id=42))
+    assert _frame_display_name(host)=='ReceiveVsync 42'

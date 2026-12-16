@@ -156,6 +156,7 @@ def test_harmony_existing_receive_work_root_is_not_reclassified(tmp_path, monkey
     result, data = publish_html(ctx)
     try:
         card = next(f for f in data['frame']['items'] if f['target'].get('vsync_id') == 42)
+        assert card['target']['frame_display_name'] == 'vsyncId:42'
         local = card['target'].get('frame_local_observation') or {}
         assert local.get('root_cause_id') != 'unknown_cpu_execution'
         visible = local.get('root_cause') or card['target']['analysis_results'][0]['root_cause']

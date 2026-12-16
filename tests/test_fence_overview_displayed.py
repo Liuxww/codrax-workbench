@@ -74,7 +74,7 @@ def test_unknown_visible_head_is_counted_without_inventing_zero_impact():
 
 
 @pytest.mark.parametrize('platform,label',[('aosp','doFrame 76795'),
-    ('harmony','ReceiveVsync 76795')])
+    ('harmony','vsyncId:76795')])
 def test_short_window_frame_label_uses_saved_platform_without_selecting_long_frame(platform,label):
     row=saved_window(3)
     row['frame_decision']=dict(kind='short_frames',frame_platform=platform,candidate_frames=[dict(

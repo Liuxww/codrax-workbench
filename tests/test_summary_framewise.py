@@ -707,7 +707,7 @@ def test_root_statistics_show_all_saved_vsync_ids_by_side_and_trace(tmp_path,pla
     first=owner.rows['f0'];second=owner.rows['f1']
     saved_platform={'OpenHarmony':'harmony','Android':'aosp','卓易通-guest':'guest'}[platform]
     for row in owner.rows.values():row.setdefault('scope',{})['platform']=saved_platform
-    prefix='ReceiveVsync ' if saved_platform=='harmony' else 'doFrame '
+    prefix='vsyncId:' if saved_platform=='harmony' else 'doFrame '
     first['frame_metrics']['vsync_id']='9007199254740993'
     first['trace_name']=platform+'<target>|.ftrace'
     second['frame_metrics']['vsync_id']=0
@@ -1038,7 +1038,7 @@ def test_single_frame_request_only_selects_without_a_covered_verified_pair(tmp_p
     assert 'comparison.target_frame_vsync' not in single
 
 
-@pytest.mark.parametrize('platform,prefix',[('guest','doFrame'),('aosp','doFrame'),('harmony','ReceiveVsync')])
+@pytest.mark.parametrize('platform,prefix',[('guest','doFrame '),('aosp','doFrame '),('harmony','vsyncId:')])
 def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monkeypatch,platform,prefix):
     _,_,owner=plan(tmp_path,baseline=True)
     owner.sources['s']['test_case_name']='Case'
@@ -1090,7 +1090,7 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
         assert 'reference_only' not in packet['question']
         assert 'selected-facts.jsonl' not in packet['question']
         row=owner.rows[packet['frame']]
-        label=f"{prefix} {row['frame_metrics']['vsync_id']}"
+        label=f"{prefix}{row['frame_metrics']['vsync_id']}"
         assert packet['question'].startswith('你是 Trace 性能分析专家。')
         assert '目标帧 '+label+'：线程号 '+str(row['thread_id']) in packet['question']
         assert '帧号：'+label in text
@@ -1099,8 +1099,8 @@ def test_eligible_frames_route_distinct_prompts_and_cache_versions(tmp_path,monk
         assert '## 裁切边界缺证' not in packet['question']
         if packet['request_mode']=='trace_difference':
             assert '基线 Trace 裁片：' in packet['question']
-            assert '基线参考帧（仅供定位） ReceiveVsync 898：线程号' in packet['question']
-            assert '帧号：ReceiveVsync 898' in text
+            assert '基线参考帧（仅供定位） vsyncId:898：线程号' in packet['question']
+            assert '帧号：vsyncId:898' in text
             assert len(facts)==2 and 'difference_results' not in facts[0]
             assert [row['side'] for row in facts]==['target','baseline']
             assert '## 目标帧' in text and '## 基线帧' in text

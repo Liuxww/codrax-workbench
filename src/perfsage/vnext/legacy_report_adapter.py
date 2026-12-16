@@ -721,11 +721,12 @@ def _frame_vsync(finding):
 
 
 def _frame_display_name(finding, identities=None):
-    """Presentation only: display ReceiveVsync identity, not the UI callback timestamp."""
+    """Use the saved frame ID for display, never the UI callback timestamp."""
     name=finding.get('top_function') or ''
     import re
     platform=(finding.get('scope') or {}).get('platform')
     harmony=platform in ('harmony','openharmony') or bool(re.match(r'\s*(?:H:)?(?:OnVsyncEvent|ReceiveVsync)\b',name,re.I))
+    prefix='vsyncId:' if not platform or platform in ('harmony','openharmony') else 'ReceiveVsync '
     if identities is None:
         if not harmony:
             # The expensive child is a cause, not the application frame identity.
@@ -742,15 +743,15 @@ def _frame_display_name(finding, identities=None):
             if candidates:return min(candidates,key=lambda row:row['end_ns']-row['start_ns'])['name']
             return 'doFrame（帧号未关联）'
         vsync=_frame_vsync(finding)
-        return 'ReceiveVsync '+str(vsync) if vsync not in (None,'') else 'ReceiveVsync（帧号未关联）'
+        return prefix+str(vsync) if vsync not in (None,'') else 'ReceiveVsync（帧号未关联）'
     if not identities:return None
     labels=[]
     for value in identities:
         value=str(value)
-        if re.fullmatch(r'\d+',value) and (re.search(r'\bdoFrame\b',name,re.I) or platform in ('aosp','android')):
+        if harmony:
+            value=prefix+value if value.isdigit() else 'ReceiveVsync（帧号未关联，'+value+'）'
+        elif re.fullmatch(r'\d+',value) and (re.search(r'\bdoFrame\b',name,re.I) or platform in ('aosp','android')):
             value='doFrame '+value
-        elif harmony:
-            value='ReceiveVsync '+value if value.isdigit() else 'ReceiveVsync（帧号未关联，'+value+'）'
         labels.append(value)
     return '、'.join(labels)
 

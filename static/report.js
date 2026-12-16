@@ -1930,10 +1930,16 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function frameIdentityLabel(data){
-    if(data?.frame_display_name)return String(data.frame_display_name);
-    if(/^\s*(?:H:)?(?:OnVsyncEvent|ReceiveVsync)\b/i.test(data?.function_name||"")) {
+    const harmony=['harmony','openharmony'].includes(data?.platform);
+    const useVsyncId=harmony||!data?.platform;
+    if(data?.frame_display_name){
+      const label=String(data.frame_display_name);
+      return useVsyncId?label.replace(/(^|、)ReceiveVsync (\d+)(?=、|$)/g,'$1vsyncId:$2'):label;
+    }
+    if(harmony||/^\s*(?:H:)?(?:OnVsyncEvent|ReceiveVsync)\b/i.test(data?.function_name||"")) {
       const ids=String(data?.vsync_id??"").split('、').filter(Boolean);
-      return ids.length?ids.map(id=>/^\d+$/.test(id)?`ReceiveVsync ${id}`:`ReceiveVsync（帧号未关联，${id}）`).join('、'):'ReceiveVsync（帧号未关联）';
+      const prefix=useVsyncId?'vsyncId:':'ReceiveVsync ';
+      return ids.length?ids.map(id=>/^\d+$/.test(id)?prefix+id:`ReceiveVsync（帧号未关联，${id}）`).join('、'):'ReceiveVsync（帧号未关联）';
     }
     return String(data?.frame_display_name || data?.function_name || data?.vsync_id || "未提供");
   }
@@ -2777,6 +2783,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       item?.interval_label,
       ...[item?.target,item?.baseline].filter(Boolean).flatMap(frame=>[
         frame.frame_display_name,frame.function_name,frame.vsync_id,
+        frame.vsync_id!=null||frame.frame_display_name?frameIdentityLabel(frame):'',
         ...(frame.special_frame_tags||[]).flatMap(tag=>{
           const label=frameMechanismLabel(tag.id);
           return label ? [label,label.replace(/\s+/g,''),tag.evidence==='rs_shader_cache'?'Shader 加载或编译':''] : [];

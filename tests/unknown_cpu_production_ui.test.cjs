@@ -9,7 +9,7 @@ vm.runInContext(fs.readFileSync(path.join(__dirname,'../static/frame_trace_evide
 vm.runInContext(source.slice(source.indexOf('const SHOW_FRAME_KEY_EVIDENCE'),source.indexOf('  const setOptions =')),context);
 for(const name of ['groupLockEvents','savedIoObjects','compactCauseEvidence','mergedConclusionDetails',
   'sourceCodeGuidance','workerEvidence','analysisResultList','targetFrameAnalysis','pairedFrameAnalysis',
-  'getFrameFirstConclusion','getFrameSearchText','frameCauseUnresolved']){
+  'getFrameFirstConclusion','frameIdentityLabel','getFrameSearchText','frameCauseUnresolved']){
   const code=source.match(new RegExp('  function '+name+'\\([^]*?\\n  \\}'));
   assert(code,`missing report helper ${name}`);vm.runInContext(code[0],context);
 }

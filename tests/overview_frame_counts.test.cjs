@@ -23,7 +23,7 @@ Object.assign(context,{items:report.frame.items,REPORT_DATA:report,framePage:1,F
     querySelector:()=>({click:()=>context.renderFrames()}),querySelectorAll:selector=>selector==='.core-drill-btn'?buttons:[]}});
 vm.createContext(context);
 vm.runInContext(source.slice(source.indexOf('  const setOptions ='),source.indexOf('  // Page navigation')),context);
-for(const name of ['getFrameFirstConclusion','getFrameRootCauses','causeClusterKey','getFrameSearchText','cascadeFrame','renderFrames','bindCoreIssueActions']){
+for(const name of ['getFrameFirstConclusion','getFrameRootCauses','causeClusterKey','frameIdentityLabel','getFrameSearchText','cascadeFrame','renderFrames','bindCoreIssueActions']){
   vm.runInContext(source.match(new RegExp('  function '+name+'\\([^]*?\\n  \\}'))[0],context);
 }
 vm.runInContext(source.match(/  \[fra,frc,fro,frr\][^\n]*/)[0],context);
