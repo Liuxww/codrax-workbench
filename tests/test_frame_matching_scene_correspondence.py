@@ -4,6 +4,69 @@ from test_native_frame_matching_m02 import actual_m02_candidate, isolated_marker
 from test_native_cleanup_matching_sync import execute, frame, match_for
 
 
+@pytest.mark.parametrize('separator,radar_ms,expected,priority', [
+    (':', 0, 600, 'ordinary'), ('=', 0, 600, 'ordinary'),
+    (' ', 0, 600, 'ordinary'), ('', 0, 600, 'ordinary'),
+    (':', 4, 400, 'radar_normal'), (':', 130, 400, 'jank'),
+])
+def test_third_swipe_prefers_distinctive_preceding_call(tmp_path, separator, radar_ms, expected, priority):
+    def ui(identity, ms, markers, duration=.006):
+        return frame(identity, 2 + ms / 1000, duration, markers, platform='harmony')
+
+    touches = [(100, f'H:DispatchTouchEvent type{separator}{kind}, id:0', up + dt, up + dt + .001)
+               for up in (1., 1.5, 2.) for kind, dt in [(0, -.05), (2, -.025), (1, 0)]]
+    history = [ui(1000 + i, ms, ('ScrollLayout',))
+               for i, ms in enumerate([*range(-980, -60, 32), 20])
+               if not any(-58 < ms - t < 3 for t in (-1000, -500, 0))]
+    paint = ('BusinessPaint', 'ListLayout', 'BuildWidgets')
+    radar = 'H:JANK_FRAME_UNFILTERED: skipppedFrameTime={}(ms), filterType=0'
+    near = paint + (radar.format(radar_ms),) if radar_ms else paint
+    # Matching starts at +220 ms after radar correction. Both calls end 5 ms
+    # before their respective matching starts. Radar priority still comes first.
+    result = execute(tmp_path, history + [ui(41, 340, paint + (radar.format(130),), .010)],
+        history + [ui(400, 400, near), ui(600, 600, paint[1:])] +
+        [ui(ms, ms, ('OtherWork',)) for ms in range(650, 920, 25)],
+        target_calls=touches + [(100, 'LongListPreparation', 2.070, 2.215)],
+        baseline_calls=touches + [(100, 'LongListPreparation', 2.450, 2.595)],
+        selected_platform='harmony', mode='jank_event_sync', application_name='com.example.app')
+    _, row, ref = match_for(result, 41)
+    evidence = row['selection_evidence']
+    assert evidence['target_event_position']['before_id'] == 3
+    assert evidence['target_event_position']['elapsed_us'] == 340000
+    assert ref['frame_identity'] == expected
+    assert evidence['baseline_event_position']['elapsed_us'] == expected * 1000
+    assert row['baseline_priority'] == priority
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+def test_preceding_call_crossing_lookback_boundary(tmp_path, platform):
+    lane = 'harmony' if platform == 'harmony' else 'aosp'
+    calls = [(100, 'PrepareContent', 1.25, 1.495), (100, 'EndsAtBoundary', 1.26, 1.30)]
+    result = execute(tmp_path, [frame(41, 1.5, .08, platform=lane)],
+        [frame(901, 1.5, .006, platform=lane)], selected_platform=platform,
+        target_calls=calls, baseline_calls=calls, application_name='com.example.app')
+    _, row, _ = match_for(result, 41)
+    for side in ('target', 'baseline'):
+        points = {p['name']: p for p in row['anchor_evidence'][side]['rows']}
+        assert points['PrepareContent']['start_ns'] == 1300000000
+        assert points['PrepareContent']['end_ns'] == 1495000000
+        assert 'EndsAtBoundary' not in points
+
+
+def test_long_call_support_accounts_for_duration_and_end_gap(tmp_path):
+    def compare(label, start, end):
+        result = execute(tmp_path / label, [frame(41, 1.5, .08)], [frame(901, 1.5, .006)],
+            target_calls=[(100, 'PrepareContent', 1.35, 1.495)],
+            baseline_calls=[(100, 'PrepareContent', start, end)])
+        _, row, _ = match_for(result, 41)
+        return row['similarity_components'].get('preceding_call_support', 0)
+
+    close = compare('same', 1.35, 1.495)
+    assert close > compare('earlier', 1.31, 1.455) > 0
+    assert close > compare('shorter', 1.45, 1.495) > 0
+    assert compare('short', 1.494, 1.495) == 0
+
+
 def test_service_scene_selects_normal_baseline_after_corresponding_creation(tmp_path):
     service = 'serviceCreate: CreateServiceData{token=android.os.BinderProxy@abc className=com.example.app.MainService packageName=com.example.app intent=null}'
     result = execute(tmp_path,

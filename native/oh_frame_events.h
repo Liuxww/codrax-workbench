@@ -27,7 +27,7 @@ inline Marker parse(const std::string& name) {
         }
     } else if(name.find("DispatchTouchEvent")!=std::string::npos) {
         static const std::regex dispatch(R"(^\s*(?:H:\s*)?DispatchTouchEvent\s+)");
-        static const std::regex type(R"((?:^|[\s,])type\s*[=:]\s*([0-3])(?=$|[\s,]))");
+        static const std::regex type(R"((?:^|[\s,])type\s*(?:[=:]\s*)?([0-3])(?=$|[\s,]))");
         static const std::regex pointer(R"((?:^|[\s,])id\s*[=:]\s*([0-9]+)(?=$|[\s,]))");
         std::smatch match;
         if(std::regex_search(name,dispatch)&&std::regex_search(name,match,type)) {

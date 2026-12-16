@@ -135,7 +135,7 @@ double median(std::vector<double> a) {if(a.empty())return 0.;std::sort(a.begin()
 double quantile(std::vector<double> a,double p) {if(a.empty())return 0.;std::sort(a.begin(),a.end());const double location=(a.size()-1)*p;const auto i=std::size_t(location);return a[i]+(a[std::min(i+1,a.size()-1)]-a[i])*(location-i);}
 // Internal rows keep the score and its audit span together, in marker order.
 // Standalone matching still accepts separate anchor pairs and evidence objects.
-enum AnchorColumn : std::size_t { AnchorName, AnchorDistance, AnchorStart, AnchorEnd, AnchorRelation };
+enum AnchorColumn : std::size_t { AnchorName, AnchorDistance, AnchorStart, AnchorEnd, AnchorRelation, PrecedingDuration };
 const V* behavior_anchors(const V& frame,bool render=false) {
     if(const auto* rows=get(frame,render?"_render_behavior_anchor_rows":"_behavior_anchor_rows"))return rows;
     return get(frame,render?"_render_behavior_anchors":"_behavior_anchors");
@@ -150,6 +150,12 @@ struct BehaviorBurst {
     I start_ns=0,end_ns=0;
     std::vector<std::string> names;
 };
+constexpr I burst_span_ns=20000000;
+struct PrecedingCall {
+    std::string_view name;
+    I duration;
+    double strength;
+};
 struct Prepared {
     // The caller owns the two immutable frame arrays throughout scoring.
     explicit Prepared(const V& row):frame(row),shared_anchors(truthy(get(row,"_matching_has_shared_anchors"))) {}
@@ -159,6 +165,7 @@ struct Prepared {
     std::map<std::string,Vector> vectors;std::vector<Token> sequence;
     std::vector<std::int64_t> sequence_ids,event_sequence;
     std::vector<BehaviorBurst> preceding_bursts;
+    std::vector<PrecedingCall> preceding_calls;
     std::vector<std::string> prior_frames;bool truncated=false;double coverage=0.;
 };
 using PointEpisode = std::map<std::string_view,I>;
@@ -375,11 +382,16 @@ double aggregate(const Components& features,const Components& coefficients) {ret
 constexpr double preceding_burst_weight=.25;
 FeatureScore aligned_feature_score(const Components& features,const Components& coefficients) {
     auto local=feature_score(features,coefficients);
-    const auto burst=features.find("preceding_burst");
-    if(burst==features.end())return local;
-    const auto score=(1.-preceding_burst_weight)*local.score+preceding_burst_weight*burst->second;
-    const auto coverage=(1.-preceding_burst_weight)*local.coverage+preceding_burst_weight;
-    return {score/coverage,coverage,score};
+    const auto blend=[&](double weight,double similarity) {
+        local.score=(1.-weight)*local.score+weight*similarity;
+        local.coverage=(1.-weight)*local.coverage+weight;
+        local.observed=local.score/local.coverage;
+    };
+    if(const auto burst=features.find("preceding_burst");burst!=features.end())
+        blend(preceding_burst_weight,burst->second);
+    if(const auto call=features.find("preceding_call_support");call!=features.end())
+        blend(.5*call->second,1.);
+    return local;
 }
 struct BurstMatch {double similarity=0.;std::size_t shared=0;const BehaviorBurst* target=nullptr;const BehaviorBurst* baseline=nullptr;};
 BurstMatch preceding_burst_similarity(const Prepared& a,const Prepared& b) {
@@ -458,7 +470,20 @@ Weights prepare(std::vector<Prepared>& rows,const V& history) {
             ordered.reserve(compact->size());
             for(const auto& row:*compact) {
                 const auto& fields=row.items();
-                ordered.emplace_back(fields.at(AnchorName).text(),double(fields.at(AnchorStart).integer()));
+                const auto& name=std::get<std::string>(fields[AnchorName].data);
+                ordered.emplace_back(name,double(fields.at(AnchorStart).integer()));
+                if(fields.size()<=PrecedingDuration)continue;
+                const auto duration=fields[PrecedingDuration].integer();
+                // Keep the start for event ownership and sequence order. Context
+                // proximity measures the idle time after the completed call.
+                const double gap_us=*number(&fields[AnchorDistance])-duration/1000.;
+                const double proximity=std::exp(-gap_us/100000.);
+                const double rarity=weights.at({role,name});
+                if(rarity<=0.)continue;
+                context[name]=rarity*proximity;
+                if(prefix.empty()&&duration>burst_span_ns)
+                    p.preceding_calls.push_back({name,duration,std::min(1.,rarity)*
+                        std::min(1.,duration/100000000.)*proximity});
             }
         } else if(const auto* evidence=array(get(p.frame,prefix.empty()?"_behavior_anchor_evidence":"_render_behavior_anchor_evidence"))) {
             for(const auto& r:*evidence)ordered.emplace_back(str(r,"name"),value(r,"start_ns"));
@@ -1094,6 +1119,18 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 v.components["local_identity_score"]=aggregate(v.components,identity_coefficients);
                 v.components["preceding_burst"]=burst.similarity;
                 v.components["preceding_burst_shared_points"]=double(burst.shared);
+            }
+            // Use only the strongest common call. Nested work must not multiply
+            // the bonus, and a short namesake cannot stand in for a long call.
+            double support=0.;
+            for(const auto& x:a[i].preceding_calls)for(const auto& y:b[j].preceding_calls)
+                if(x.name==y.name) {
+                    const double ratio=double(std::min(x.duration,y.duration))/std::max(x.duration,y.duration);
+                    support=std::max(support,ratio*std::min(x.strength,y.strength));
+                }
+            if(support>0.) {
+                v.components["local_identity_score"]=aggregate(v.components,identity_coefficients);
+                v.components["preceding_call_support"]=support;
             }
             v.score=aligned_feature_score(v.components,identity_coefficients).score;
             v.components["identity_score"]=v.score;
@@ -2328,7 +2365,7 @@ struct ThreadIndex {std::vector<const Function*> rows;std::vector<std::int64_t> 
 ThreadIndex index_thread(const facts::Store& store,std::int64_t tid) {
     ThreadIndex index;for(const auto& row:store.function_rows(tid))index.rows.push_back(&row);std::stable_sort(index.rows.begin(),index.rows.end(),[](const auto* a,const auto* b){return a->start<b->start;});for(const auto* row:index.rows){index.identities.push_back(std::int64_t(row-store.function_rows(tid).data()));auto name=canonical(row->name);if(row->parent<0)++index.roots[name];index.names.push_back(std::move(name));}return index;
 }
-constexpr I burst_lookback_ns=500000000,burst_gap_ns=8000000,burst_span_ns=20000000;
+constexpr I burst_lookback_ns=500000000,burst_gap_ns=8000000;
 constexpr std::size_t burst_name_limit=32,burst_frame_limit=6;
 void attach_preceding_bursts(const std::vector<V*>& frames,const ThreadIndex& index,
     const std::map<const V*,I>& operation_starts,const ControlView& control) {
@@ -2421,7 +2458,16 @@ void enrich(std::vector<V*>& frames,const ThreadIndex& index,const ControlView& 
             const std::map<const V*,I>* previous_gap_starts=nullptr) {
     std::stable_sort(frames.begin(),frames.end(),[](const auto* a,const auto* b){return value(*a,"_vnext_start_ns")<value(*b,"_vnext_start_ns");});std::vector<std::int64_t> starts;for(const auto* f:frames)starts.push_back(int_at(*f,"_vnext_start_ns").value_or(0));if(frames.empty())return;const auto origin=value(*frames.front(),"kernel_time");
     const auto lower=[&](std::int64_t stamp){return std::size_t(std::lower_bound(index.rows.begin(),index.rows.end(),stamp,[](const auto* r,auto t){return r->start<t;})-index.rows.begin());};
+    // Locate calls crossing either the ordinary or extended left boundary.
     std::vector<I> prefix_end;
+    prefix_end.reserve(index.rows.size());
+    I maximum=-1;
+    for(std::size_t k=0;k<index.rows.size();++k) {
+        if((k&4095u)==0)check_cancelled(control);
+        const auto* row=index.rows[k];
+        if(row->closed&&!row->asynchronous)maximum=std::max(maximum,row->end);
+        prefix_end.push_back(maximum);
+    }
     for(std::size_t frame=0;frame<frames.size();++frame){auto& f=*frames[frame];const auto left=behavior_start(f).value_or(0),right=int_at(f,"_vnext_end_ns").value_or(0);const auto id=int_at(f,"_vnext_row_id").value_or(-1);const auto lo=lower(left),hi=lower(right);std::map<std::string,std::vector<std::pair<std::int64_t,std::int64_t>>> spans;for(auto i=lo;i<hi;++i){const auto* row=index.rows[i];if(row->end<=row->start||index.identities[i]==id)continue;spans[index.names[i]].emplace_back(row->start,std::min(right,row->end));}O behavior;for(const auto& p:spans){std::int64_t end=-1,total=0;for(const auto& interval:p.second){total+=std::max<std::int64_t>(0,interval.second-std::max(interval.first,end));end=std::max(end,interval.second);}behavior[p.first]=O{{"count",std::int64_t(p.second.size())},{"duration_ms",double(total)/1000000.}};}
         // Reuse the already accumulated marker map; no additional fact query.
         std::set<std::string> windows;bool first_layout=false,relayout=false,draw_window=false;
@@ -2437,31 +2483,20 @@ void enrich(std::vector<V*>& frames,const ThreadIndex& index,const ControlView& 
         constexpr I ordinary_lookback_ns=200000000;
         const auto ordinary_start=std::max(left-ordinary_lookback_ns,frame>=3?std::min(left,starts[frame-3]):left-ordinary_lookback_ns);
         const auto ordinary_begin=lower(ordinary_start);
-        auto begin=ordinary_begin;
         auto context_start=ordinary_start;
         if(previous_gap_starts)if(const auto gap=previous_gap_starts->find(&f);
             gap!=previous_gap_starts->end()&&gap->second<ordinary_start) {
             context_start=gap->second;
-            // A call already in progress at the left boundary can contribute its
-            // observed overlap without importing the earlier part of the call.
-            if(prefix_end.empty()) {
-                prefix_end.reserve(index.rows.size());
-                I maximum=-1;
-                for(std::size_t k=0;k<index.rows.size();++k) {
-                    if((k&4095u)==0)check_cancelled(control);
-                    maximum=std::max(maximum,index.rows[k]->end);
-                    prefix_end.push_back(maximum);
-                }
-            }
-            begin=std::upper_bound(prefix_end.begin(),prefix_end.end(),context_start)-prefix_end.begin();
         }
+        context_start=std::min(left,std::max(context_start,int_at(f,"_matching_operation_start_ns").value_or(context_start)));
+        const auto begin=std::size_t(std::upper_bound(prefix_end.begin(),prefix_end.end(),context_start)-prefix_end.begin());
         std::map<std::string,std::pair<double,const Function*>> nearest;
         std::vector<std::string> insertion;
         const auto record=[&](std::size_t i) {
             const auto* row=index.rows[i];
             const auto& name=index.names[i];
             if(name.empty()||index.identities[i]==id)return;
-            if(row->start<ordinary_start&&(row->end<=context_start||row->end<=row->start||
+            if(row->start<std::max(ordinary_start,context_start)&&(row->end<=context_start||row->end<=row->start||
                 row->asynchronous||!row->closed))return;
             const double distance=double(left-std::max(row->start,context_start))/1000.;
             if(const auto found=nearest.find(name);found==nearest.end()) {
@@ -2478,8 +2513,11 @@ void enrich(std::vector<V*>& frames,const ThreadIndex& index,const ControlView& 
         A anchors;anchors.reserve(insertion.size());
         for(const auto& name:insertion) {
             const auto& p=nearest.at(name);
-            anchors.emplace_back(A{V(name),V(p.first),V(std::max(p.second->start,context_start)),
-                V(p.second->end),V(p.second->start>=left?"in_frame":"preceding")});
+            const auto start=std::max(p.second->start,context_start);
+            A anchor{V(name),V(p.first),V(start),V(p.second->end),V(p.second->start>=left?"in_frame":"preceding")};
+            if(p.second->closed&&!p.second->asynchronous&&p.second->end<=left&&p.second->end>start)
+                anchor.emplace_back(p.second->end-start);
+            anchors.emplace_back(std::move(anchor));
         }
         f["_behavior_anchor_rows"]=std::move(anchors);
         if(previous_gap_starts)f["_local_context_start_ns"]=context_start;
