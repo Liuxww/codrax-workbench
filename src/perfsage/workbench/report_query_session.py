@@ -72,10 +72,11 @@ class ReportQuerySession:
             raise ResultReadBudgetExceeded('已达到本轮 64 MiB 的报告读取预算。')
         self.bytes_read+=length
 
-    def read(self, job_id, question, excerpt_id='', filters=None, *, ranking=False, analysis=None, document=None):
-        with self.lock:return self._read(job_id, question, excerpt_id, filters, ranking, analysis, document)
+    def read(self, job_id, question, excerpt_id='', filters=None, *, ranking=False, analysis=None, document=None,
+             trace_frames=None):
+        with self.lock:return self._read(job_id, question, excerpt_id, filters, ranking, analysis, document, trace_frames)
 
-    def _read(self, job_id, question, excerpt_id, filters, ranking, analysis, document):
+    def _read(self, job_id, question, excerpt_id, filters, ranking, analysis, document, trace_frames):
         self._check()
         from .report_index import query_published,validate_filters
         validate_filters(filters)
@@ -103,6 +104,11 @@ class ReportQuerySession:
             raise WorkbenchError('artifact_changed',409)
         if job_id not in self.reports and len(self.reports)>=2:
             return dict(status='budget_exceeded',job_id=job_id,excerpts=[],message='本轮最多查询两份报告，请分轮查询。')
+        if trace_frames is not None:
+            state=self.reports[job_id]
+            return query_published(self.store,dict(job),artifact,question,excerpt_id,None,self.cancelled.is_set,
+                self.authorize,resolve_path,self._charge_result,trace_frames=trace_frames,
+                frame_cache=state.setdefault('trace_scope',{})) or dict(status='index_required')
         if (document is None and not (filters or excerpt_id or ranking or analysis)
                 and question.strip() and not ReportExcerpts(question).terms and not is_summary_question(question)):
             # Literal identifiers such as 1.1.1.1 produce no FTS terms.

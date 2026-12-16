@@ -457,7 +457,7 @@ class ResultReader:
                 builder.event('end_map',None)
         return builder.value
 
-    def iter_source_headers(self, *, include_trace_integrity=False):
+    def iter_source_headers(self, *, include_trace_integrity=False, include_frame_context=False):
         """Stream saved source identity, without retaining source inventories/evidence."""
         import ijson
         index=self._record_index() if self.index_start is not None else None
@@ -477,6 +477,10 @@ class ResultReader:
                 prefix='sources.item'
             try:
                 selected={prefix+'.'+key:key for key in fields}
+                if include_frame_context:
+                    selected[prefix+'.test_case_execution_id']='test_case_execution_id'
+                    selected[prefix+'.application_platform_detection.android_application_environment']='application_environment'
+                    selected[prefix+'.application_platform_detection.android_runtime_observed']='android_runtime_observed'
                 if include_trace_integrity:
                     selected[prefix+'.trace_integrity.status']='trace_integrity_status'
                 row=None

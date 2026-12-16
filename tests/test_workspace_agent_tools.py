@@ -243,6 +243,472 @@ def test_frame_views_reuse_one_scan_without_cli(client,investigation,fake_model,
     assert len(scans)==1 and not scans[0].exists() and not case['record'].exists()
 
 
+def test_unadmitted_quick_view_can_recover_by_reading_the_frame(client,investigation,fake_model,monkeypatch):
+    from perfsage.workbench.frame_trace_queries import TraceScope
+    install,AI=fake_model
+    received=[]
+    query=TraceScope.query
+    async def observe(*args,**kwargs):
+        result=await query(*args,**kwargs)
+        received.append(result)
+        return result
+    monkeypatch.setattr(TraceScope,'query',observe)
+    job=investigation['job']
+    args=dict(observation_id='observation-500',reason='核对可运行时间')
+    install([AI(content='',tool_calls=[dict(id='early',name='trace_scheduler',args=args)]),
+             AI(content='',tool_calls=[dict(id='read',name='read_report',args=dict(job_id=job,
+                question='核对候选',filters=dict(observation_id='observation-500')))]),
+             AI(content='',tool_calls=[dict(id='retry',name='trace_scheduler',args=args)]),
+             AI(content='已核对报告帧 [1]。')])
+    response=client.post(API+'/chat?stream=false',json=dict(message='这个问题原因是什么',selected_job_id=job))
+    assert response.status_code==200,response.text
+    denied,measured=received
+    assert denied['status']=='not_admitted' and 'scheduler' not in denied
+    assert measured['scheduler'] and measured['observation_id']=='observation-500'
+
+
+def test_conversation_regroups_returned_samples(client,investigation,fake_model):
+    install,AI=fake_model
+    job=investigation['job']
+    install([AI(content='',tool_calls=[dict(id='page',name='read_report',args=dict(job_id=job,
+                question='定位窗口',filters=dict(contains='synthetic')))]),
+             AI(content='',tool_calls=[dict(id='scan',name='scan_frame_functions',
+                args=dict(observation_ids=['observation-500'],functions=['frame_start'],reason='核验点位'))]),
+             AI(content='',tool_calls=[dict(id='split',name='summarize_trace_samples',
+                args=dict(functions=['frame_start'],group_by=['test_case','observed_calls'],
+                          reason='检查同一用例内是否还有差别'))]),
+             AI(content='按出现次数核对。{{M3}}\n{{M4}}。')])
+    response=client.post(API+'/chat?stream=false',json=dict(message='看看执行差异',selected_job_id=job))
+    assert response.status_code==200,response.text
+    reply=response.json()['reply']
+    assert 'test_case=' in reply and '每窗调用 1 次' in reply and '排他运行，目标可量化 0/1 窗' in reply,reply
+    assert '累计墙钟，目标可量化 1/1 窗' in reply and 'ms[1]' in reply,reply
+    assert '{{M' not in reply and '。。' not in reply
+
+
+@pytest.mark.parametrize('regroup',[True,False,'review'])
+def test_contrast_review_can_resume_tools_or_narrow_claim(client,investigation,fake_model,monkeypatch,regroup):
+    from perfsage.workbench.frame_trace_queries import TraceScope
+    install,AI=fake_model
+    job=investigation['job']
+    async def scan(*args,**kwargs):
+        rows=[dict(evidence=dict(observation_id=f'w{i}',side='target',thread_id=91,source_id='s',
+                  start_ns=i*100,end_ns=(i+1)*100,function='probe',observed_calls=count,
+                  complete=True,summed_clipped_wall_ns=20,exclusive_running_ns=10))
+              for i,count in enumerate([1,1,2])]
+        return dict(anchors={f'w{i}':'observation-500' for i in range(3)},
+                    groups=[dict(platform='aosp',application='synthetic',test_case='case',operation='work',
+                                 measurements=dict(results=rows))])
+    monkeypatch.setattr(TraceScope,'query',scan)
+    turns=[AI(content='',tool_calls=[dict(id='page',name='read_report',
+               args=dict(job_id=job,question='选取样本',filters=dict(observation_id='observation-500')))]),
+           AI(content='',tool_calls=[dict(id='scan',name='scan_frame_functions',
+               args=dict(scope_ids=['S1'],functions=['probe'],reason='比较变化'))]),
+           AI(content='所有条件都一样[1]。')]
+    if regroup:
+        turns.append(AI(content='',tool_calls=[dict(id='again',name='summarize_trace_samples',
+                        args=dict(group_by='observed_calls',reason='检查条件是否影响差异'))]))
+    if regroup=='review':
+        turns.append(AI(content='这些实测表明一个条件更慢。{{M7}}'))
+    turns.append(AI(content='这些样本不足以排除其他条件的影响[1]。'))
+    install(turns)
+    result=client.post(API+'/chat?stream=false',json=dict(message='什么情况下更慢',selected_job_id=job)).json()
+    assert result.get('reply')=='这些样本不足以排除其他条件的影响[1]。',result
+    assert [t['tool'] for t in result['tool_calls']]==['read_report','scan_frame_functions']+(
+        ['summarize_trace_samples'] if regroup else [])
+
+
+@pytest.mark.parametrize('reverse',[True,False])
+def test_conversation_coalesces_scans_and_reads_only_missing_points(client,investigation,fake_model,monkeypatch,reverse):
+    from perfsage import native_unit
+    original=native_unit.execute
+    requests=[]
+    def track(request,**kwargs):
+        if windows:=request.get('operation_resource_windows'):
+            requests.append(windows[0]['frames'])
+        return original(request,**kwargs)
+    monkeypatch.setattr(native_unit,'execute',track)
+    install,AI=fake_model
+    job=investigation['job']
+    selected=dict(scope_ids=['S1'],reason='核实调度和点位')
+    calls=[dict(id='states',name='scan_frame_states',args=selected),
+           dict(id='points',name='scan_frame_functions',args=dict(selected,functions=['frame_start']))]
+    install([AI(content='',tool_calls=[dict(id='page',name='read_report',args=dict(job_id=job,
+                question='定位应用窗口',filters=dict(observation_id='observation-500')))]),
+             AI(content='',tool_calls=calls[::-1] if reverse else calls),
+             AI(content='',tool_calls=[dict(id='repeat',name='scan_frame_states',args=selected),
+                dict(id='extend',name='scan_frame_functions',args=dict(selected,functions=['frame_start','another']))]),
+             AI(content='仅覆盖已选窗口[1]。')])
+    reply=client.post(API+'/chat?stream=false',json=dict(message='核实窗口',selected_job_id=job))
+    assert reply.status_code==200,reply.text
+    assert len(requests)==2,requests
+    assert requests[0][0]['scheduler_only']==1 and requests[0][1]['scan_functions']==['frame_start']
+    assert len(requests[1])==1 and requests[1][0]['scan_functions']==['another']
+
+
+def test_conversation_uses_operation_trace_tools(client,investigation,fake_model,monkeypatch):
+    from perfsage import native_unit
+    from perfsage.workbench import frame_trace_queries
+    original=frame_trace_queries.query_windows
+    receipts={}
+    async def observe(*args):
+        result=await original(*args)
+        receipts[args[6]]=result
+        return result
+    monkeypatch.setattr(frame_trace_queries,'query_windows',observe)
+    native=native_unit.execute
+    requests=[]
+    def execute(request,**kwargs):
+        if request.get('operation_resource_windows'):
+            requests.append(request)
+        return native(request,**kwargs)
+    monkeypatch.setattr(native_unit,'execute',execute)
+    install,AI=fake_model
+    job=investigation['job']
+    selected=dict(observation_ids=['observation-500'],reason='核实应用窗口内的实际执行情况')
+    install([AI(content='',tool_calls=[dict(id='page',name='read_report',args=dict(job_id=job,
+                question='定位应用窗口',filters=dict(contains='synthetic',after=-1)))]),
+             AI(content='',tool_calls=[dict(id='states',name='scan_frame_states',args=selected)]),
+             AI(content='',tool_calls=[dict(id='point',name='scan_frame_functions',args=dict(selected,functions=['frame_start'])),
+                                       dict(id='resource',name='inspect_frame_window',args=dict(selected,family='system_cpu'))]),
+             AI(content='原报告帧 [1]。Trace 补查仅覆盖该窗口。')])
+    reply=client.post(API+'/chat?stream=false',json=dict(message='看看 synthetic 的执行情况',selected_job_id=job))
+    assert reply.status_code==200,reply.text
+    assert len(requests)==3,reply.text
+    frames=[query['operation_resource_windows'][0]['frames'][0] for query in requests]
+    assert all((f['thread_id'],f['start_ns'],f['end_ns'])==(123,1000000000,1040000000) for f in frames)
+    assert any(f.get('scan_functions')==['frame_start'] for f in frames)
+    assert any(f.get('scheduler_only') for f in frames)
+    assert any(f.get('runnable_detail') for f in frames)
+    assert 'path' not in json.dumps(receipts)
+    page=receipts['scan_frame_functions']['groups'][0]['measurements']
+    assert page['results'][0]['evidence']['summed_clipped_wall_ns']==40000000
+    details=receipts['inspect_frame_window']['groups'][0]['measurements'][0]
+    assert details['window']['evidence']['window_ns']==40000000
+    assert not investigation['record'].exists()
+
+
+def test_scan_retains_separate_candidate_scopes_and_sides(client,service,investigation,fake_model,monkeypatch):
+    import hashlib
+    from test_agent_trace_sources import admitted_trace
+    from perfsage.vnext.result_store import ResultReader,write_result
+    from perfsage.workbench import frame_trace_queries
+    from perfsage.workbench.report_index import backfill
+
+    job,store,path=(investigation[k] for k in ('job','store','analysis'))
+    raw=investigation['trace'].read_bytes().replace(b'frame_start',b'other_marker')
+    _,baseline,trace,_=admitted_trace(service,raw)
+    data=ResultReader(path).read()
+    data['sources'].append(dict(source_id='source-b',side='baseline',path=str(trace),
+                                sha256=hashlib.sha256(raw).hexdigest()))
+    first=data['findings'][0]
+    first['scope']['operation']='show_list'
+    data['findings'].append(dict(first,observation_id='another',side='baseline',source_id='source-b'))
+    write_result(path,data)
+    with store.db(write=True) as db:
+        request=json.loads(db.execute('SELECT request FROM jobs WHERE id=?',(job,)).fetchone()[0])
+        request['dataset_ids'].append(baseline['id'])
+        request['frame_platform_by_side']=dict(target='harmony',baseline='guest')
+        db.execute('UPDATE jobs SET request=? WHERE id=?',(json.dumps(request),job))
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+                   (hashlib.sha256(path.read_bytes()).hexdigest(),job))
+    backfill(store,job)
+    original=frame_trace_queries.query_windows
+    calls=[]
+    async def observe(*args):
+        result=await original(*args)
+        calls.append(result)
+        return result
+    monkeypatch.setattr(frame_trace_queries,'query_windows',observe)
+    install,AI=fake_model
+    def read(side):
+        return dict(id=side,name='read_report',args=dict(job_id=job,question='查看列表',
+                    filters=dict(after=-1,contains='show_list',side=side)))
+    def scan(*ids):
+        return dict(id=ids[-1],name='scan_frame_functions',
+                    args=dict(observation_ids=list(ids),functions=['frame_start'],reason='核验事件出现情况'))
+    install([AI(content='',tool_calls=[read('target')]),
+             AI(content='',tool_calls=[scan('observation-500','another')]),
+             AI(content='',tool_calls=[read('baseline')]),
+             AI(content='',tool_calls=[scan('observation-500','another')]),
+             AI(content='两个窗口分别核验，无法确认对应关系。[1][2]')])
+    response=client.post(API+'/chat?stream=false',json=dict(message='核验展开列表的事件',selected_job_id=job))
+    assert response.status_code==200,response.text
+    assert len(calls)==1,response.text
+    assert not calls[0]['gaps']
+    groups=calls[0]['groups']
+    assert [(g['side'],g['platform']) for g in groups]==[('target','harmony'),('baseline','guest')]
+    results=[g['measurements']['results'][0] for g in groups]
+    assert results[0]['evidence']['observed_calls']==1
+    assert results[1].get('evidence',results[1])['source_id']=='source-b'
+    assert not results[1].get('evidence',{}).get('observed_calls')
+    assert not investigation['record'].exists()
+
+
+def test_agent_selects_scope_resolves_embedded_peer_and_follows_evidence(client,service,investigation,fake_model,monkeypatch):
+    import hashlib
+    from test_agent_trace_sources import admitted_trace
+    from perfsage.vnext.result_store import ResultReader,write_result
+    from perfsage.workbench.report_index import backfill
+    from perfsage.workbench import frame_trace_queries
+    from perfsage.vnext import operation_summary_tools, operation_series
+
+    job,store,path=(investigation[k] for k in ('job','store','analysis'))
+    raw=investigation['trace'].read_bytes().replace(b'frame_start',b'other_event')
+    _,baseline,trace,_=admitted_trace(service,raw)
+    data=ResultReader(path).read()
+    data['sources'].append(dict(source_id='b',side='baseline',path=str(trace),sha256=hashlib.sha256(raw).hexdigest()))
+    row=data['findings'][0]
+    row['scope'].update(operation_name='expand',test_case_execution_id='run',platform='aosp')
+    peer=dict(observation_id='normal',source_id='b',thread_id=123,vsync_id=230,frame_status='normal',
+              start_ns=1000000000,end_ns=1040000000,scope=dict(row['scope'],vsync_id=230))
+    row['frame_card']=dict(frame_key=row['observation_id'],app_name='synthetic',atom_scene_operation='expand',
+        target=dict(vsync_id=500,observation_id=row['observation_id']),baseline=peer,
+        baseline_match=dict(matched=True,reason='已确认'))
+    write_result(path,data)
+    with store.db(write=True) as db:
+        request=json.loads(db.execute('SELECT request FROM jobs WHERE id=?',(job,)).fetchone()[0])
+        request['dataset_ids'].append(baseline['id'])
+        db.execute('UPDATE jobs SET request=? WHERE id=?',(json.dumps(request),job))
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+                   (hashlib.sha256(path.read_bytes()).hexdigest(),job))
+    backfill(store,job)
+    observed={}
+    query=frame_trace_queries.query_windows
+    async def capture(*args,**kwargs):
+        result=await query(*args,**kwargs)
+        if args[6]=='inspect_frame_window':
+            observed.setdefault('windows',[]).append(result['groups'][0])
+        observed[args[6]]=result
+        return result
+    monkeypatch.setattr(frame_trace_queries,'query_windows',capture)
+    factory=operation_summary_tools.evidence_tools
+    def shared(*args,**kwargs):
+        observed['shared']=True
+        return factory(*args,**kwargs)
+    monkeypatch.setattr(operation_summary_tools,'evidence_tools',shared)
+    # The short fixture has raw slices but no native vsync catalogue. Supply an extra normal
+    # frame there, keeping the actual series, resource measurement and downstream lookup.
+    def catalogue(inputs,app,ranges,catalogues,check):
+        for key in ranges:
+            catalogues[key]=dict(scan_complete=True,sequences=[dict(thread_id=123,
+                frames=[[500,1000000000,1010000000,1,0,0,1],[501,1010000000,1030000000,0,0,0,1]])])
+    monkeypatch.setattr(operation_series,'load_frame_catalogues',catalogue)
+    def measure(inputs,app,by_source,check):
+        windows={q['id']:dict(frames=[dict(points={'frame_start':dict(scan_complete=True,
+                 observed_calls=int(q['start_ns']==1010000000),exclusive_running_ns=1000000)})])
+                 for q in by_source['source-inquiry']}
+        return {'source-inquiry':windows},{'source-inquiry':{}}
+    monkeypatch.setattr(operation_series,'_measure_windows',measure)
+    install,AI=fake_model
+    def call(name,**args):
+        return AI(content='',tool_calls=[dict(id=name,name=name,args=args)])
+    install([call('read_report',job_id=job,question='展开',filters=dict(after=-1,contains='expand')),
+             call('read_frame_match',scope_ids=['S1']),
+             call('scan_difference_scope',scope_ids=['S1'],include_matched=True,functions=['frame_start'],reason='核实业务点位'),
+             call('summarize_trace_samples',group_by='test_case',functions=['frame_start'],reason='核实同用例的完整窗口'),
+             call('inspect_frame_window',observation_ids=['observation-500/baseline'],family='system_cpu',reason='核对调度覆盖'),
+             call('scan_operation_issues',scope_ids=['S1'],include_matched=True,reason='对照已观测的基线区间'),
+             call('compare_frame_series',scope_ids=['S1'],functions=['frame_start'],reason='查看相邻正常帧'),
+             call('inspect_frame_window',observation_ids=['series/target/run/None/source-inquiry/123/1010000000/1030000000'],
+                  family='memory',reason='追查新发现窗口的资源覆盖'),
+             AI(content='目标窗口 [1]。Trace 补查仅覆盖选中样本。\n{{M4}}')])
+    reply=client.post(API+'/chat?stream=false',json=dict(message='展开阶段有什么差异',selected_job_id=job))
+    assert reply.status_code==200,reply.text
+    assert observed.get('shared'),reply.text
+    assert len(reply.json()['tool_calls'])==8
+    assert 'test_case=' in reply.json()['reply'] and '累计墙钟' in reply.json()['reply'],reply.text
+    assert '_scan_rows' not in observed['scan_difference_scope']['groups'][0]['measurements']
+    baseline,example=observed['windows']
+    assert baseline['side']=='baseline' and baseline['measurements'][0]['window']['evidence']['source_id']=='b'
+    scan=observed['scan_difference_scope']['groups'][0]['measurements']['sides']
+    assert scan['target']['frames'][0]['observed_calls']==1
+    assert scan['baseline']['frames'][0]['vsync']==230
+    assert observed['scan_difference_scope']['groups'][0]['confirmed_pairs']=={'observation-500/baseline':'observation-500'}
+    assert observed['scan_operation_issues']['groups'][0]['measurements'].get('results') is not None
+    series=observed['compare_frame_series']['groups'][0]['measurements']['results'][0]['evidence']
+    assert series['examples'][0]['vsync']==501
+    detail=example['measurements'][0]['window']['evidence']
+    assert detail['source_id']=='source-inquiry' and detail['vsync']==501 and detail['window_ns']==20000000
+    assert not investigation['record'].exists()
+
+
+def test_frame_scope_honors_review_and_never_promotes_references(investigation,monkeypatch):
+    import hashlib
+    from perfsage.vnext.result_store import ResultReader,write_result
+    from perfsage.workbench.report_index import backfill
+    from perfsage.workbench.report_query_session import ReportQuerySession
+    from perfsage.workbench.frame_trace_queries import TraceScope
+    job,store,path=(investigation[k] for k in ('job','store','analysis'))
+    data=ResultReader(path).read()
+    row=data['findings'][0]
+    records=[]
+    for key,match in [('ref',dict(reference_only=True)),('weak',dict(matched=True,reason='兜底')),
+                      ('withdrawn',dict(matched=True)),('none',dict(matched=False))]:
+        card=dict(frame_key=key,app_name='synthetic',target=dict(vsync_id=500),
+                  baseline=dict(vsync_id=500,observation_id='base'),baseline_match=match)
+        records.append(dict(row,observation_id=key,frame_card=card))
+    data['findings']=records
+    data['overview']=dict(operation_comparison=dict(rows=[dict(app_name='synthetic',agent_analysis=dict(
+        frame_comparisons=[dict(method='standard_request',target_frame=dict(observation_id='withdrawn'),
+            matching_review=dict(target_observation_id='withdrawn',decision='no_correspondence'))]))]))
+    write_result(path,data)
+    with store.db(write=True) as db:
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+                   (hashlib.sha256(path.read_bytes()).hexdigest(),job))
+    backfill(store,job)
+    grants=[]
+    session=ReportQuerySession(store,lambda project,capability:grants.append(capability),job)
+    try:
+        scope=TraceScope()
+        page=session.read(job,'比较候选',filters=dict(after=-1))
+        scope.admit(page)
+        selection=scope.select(session,job,'比较候选',[],[page['scope_id']],True)
+        assert {i:f['match']['grade'] for i,f in selection['frames'].items()}=={
+            'ref':'reference_only','weak':'fallback','withdrawn':'reference_only','none':'unconfirmed'}
+        assert not scope.derived and 'raw_trace.read' not in grants
+        assert scope.select(session,job,'伪造', ['ref/baseline'],[],False)['status']=='not_admitted'
+    finally:
+        session.close()
+
+    from perfsage.vnext.result_store import ResultReadBudgetExceeded
+    session=ReportQuerySession(store,lambda *args:None,job)
+    try:
+        scope=TraceScope()
+        scope.admit(session.read(job,'比较候选',filters=dict(after=-1)))
+        read=ResultReader.read
+        def no_overview(reader,fields,*args,**kwargs):
+            if fields==('overview',):
+                raise ResultReadBudgetExceeded('复核超出预算')
+            return read(reader,fields,*args,**kwargs)
+        monkeypatch.setattr(ResultReader,'read',no_overview)
+        selected=scope.select(session,job,'读取独立窗口',['withdrawn'],[],True)
+        assert selected['status']=='ready' and list(selected['frames'])==['withdrawn']
+        assert selected['frames']['withdrawn']['match']['grade']=='unconfirmed'
+        assert not scope.derived
+    finally:
+        session.close()
+
+
+def test_trace_scope_recovers_only_exact_legacy_shared_keys(service,investigation,tmp_path):
+    import hashlib
+    from perfsage.vnext.result_store import ResultReader,write_result
+    from perfsage.workbench.codrax_inquiry import authorize_frame
+    from perfsage.workbench.frame_trace_queries import TraceScope
+    from perfsage.workbench.inputs import prepare_dataset
+    from perfsage.workbench.report_index import backfill
+    from perfsage.workbench.report_query_session import ReportQuerySession
+    from perfsage.workbench.shared_directories import configure
+    from perfsage.workbench.contracts import WorkbenchError
+    _,client,headers,project,_=service
+    job,store,path=(investigation[k] for k in ('job','store','analysis'))
+    mount=tmp_path/'hitrace'
+    mount.mkdir()
+    trace=mount/'original.ftrace'
+    trace.write_bytes(investigation['trace'].read_bytes())
+    configure(store,[dict(id='lab',label='Lab',path=str(mount))])
+    response=client.post(API+'/projects/'+project['id']+'/datasets',headers=headers,
+        json=dict(sources=[dict(root_id='mounted-lab',relative_path='.',kind='trace',side='target')]))
+    assert response.status_code==202,response.text
+    dataset=response.json()['id']
+    manifest=prepare_dataset(store,dataset)
+    assert manifest['entries'],manifest['errors']
+    entry=manifest['entries'][0]
+    key=entry['file_identity']['key']
+    data=ResultReader(path).read()
+    row=data['findings'][0]
+    row['scope']['platform']='aosp'
+    data['sources']=[]
+    data['findings']=[]
+    for name,stored_path in [('same',trace),('different',mount/'other.ftrace')]:
+        data['sources'].append(dict(source_id=name,side='target',path=str(stored_path),sha256=key,
+            test_case_execution_id='round1',application_platform_detection=dict(
+                android_runtime_observed=True,android_application_environment='guest')))
+        data['findings'].append(dict(row,observation_id=name,source_id=name))
+    write_result(path,data)
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET dataset_id=?,request=? WHERE id=?',
+                   (dataset,json.dumps(dict(dataset_ids=[dataset],frame_platform='auto')),job))
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+                   (hashlib.sha256(path.read_bytes()).hexdigest(),job))
+        saved=dict(db.execute('SELECT * FROM jobs WHERE id=?',(job,)).fetchone())
+    backfill(store,job)
+    grants=[]
+    def authorize(project,capability):
+        grants.append(capability)
+    session=ReportQuerySession(store,authorize,job)
+    try:
+        scope=TraceScope()
+        scope.admit(session.read(job,'候选',filters=dict(after=-1)))
+        frames=scope.select(session,job,'来源',[],['S1'],False)['frames']
+        assert 'raw_trace.read' not in grants
+        assert frames['same']['platform']=='guest' and frames['same']['execution']=='round1'
+        assert frames['same']['source_sha256'] is None
+        source=authorize_frame(store,authorize,saved,frames['same'],lambda:False)['source']
+        assert source['asset_id']==entry['asset_id'] and 'raw_trace.read' in grants
+        with pytest.raises(WorkbenchError) as error:
+            authorize_frame(store,authorize,saved,frames['different'],lambda:False)
+        assert error.value.code=='source_changed'
+    finally:
+        session.close()
+
+
+def test_cause_candidate_pages_keep_each_frame_and_its_evidence(investigation):
+    import hashlib
+    from perfsage.vnext.result_store import ResultReader,write_result
+    from perfsage.workbench.report_index import backfill
+    from perfsage.workbench.report_query_session import ReportQuerySession
+    job,store,path=(investigation[k] for k in ('job','store','analysis'))
+    data=ResultReader(path).read()
+    frame=data['findings'][0]
+    data['findings']=[dict(frame,observation_id=f'sample-{i}',scope=dict(frame['scope'],vsync_id=i))
+                      for i in range(15)]
+    write_result(path,data)
+    with store.db(write=True) as db:
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+                   (hashlib.sha256(path.read_bytes()).hexdigest(),job))
+    backfill(store,job)
+    query=ReportQuerySession(store,lambda *args:None,job)
+    try:
+        previous=query.read(job,'供给不足',filters=dict(cause='供给不足'))
+        assert previous['frame_selection']['method']=='max_saved_cause_impact'
+        first=query.read(job,'供给不足',filters=dict(cause='供给不足',after=-1))
+        rest=query.read(job,'继续',filters=dict(cause='供给不足',after=first['next_after']))
+        assert first['truncated'] and not rest['truncated']
+        assert len(first['excerpts'])==24 and len(rest['excerpts'])==6
+        assert [f['observation_id'] for page in (first,rest) for f in page['frame_candidates']]==[
+            f'sample-{i}' for i in range(15)]
+    finally:
+        query.close()
+
+
+def test_cancel_window_scan_releases_reader(monkeypatch):
+    import asyncio
+    import time
+    from threading import Event
+    from perfsage.workbench import frame_trace_queries
+    started,finished=Event(),Event()
+    class Dispatcher:
+        async def prepare(self,callback,deadline,check_session,cancelled):
+            return await asyncio.to_thread(callback)
+    def prepare(store,authorize,job,frame,cancelled,*,batch_sources):
+        started.set()
+        while not cancelled():
+            time.sleep(.01)
+        finished.set()
+        raise asyncio.TimeoutError
+    monkeypatch.setattr(frame_trace_queries,'authorize_frame',prepare)
+    async def run():
+        task=asyncio.create_task(frame_trace_queries.query_windows(None,None,None,Dispatcher(),{},
+            [dict(observation_id='sample',frame={})],'scan_frame_states',{}, {},time.monotonic()+15))
+        assert await asyncio.to_thread(started.wait,10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert finished.is_set()
+    asyncio.run(run())
+
+
 def test_report_gap_uses_one_native_window_for_multiple_questions(client,request,fake_model,monkeypatch):
     import test_codrax_inquiry
     from perfsage.workbench import frame_trace_queries

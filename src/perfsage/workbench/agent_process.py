@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from .contracts import WorkbenchError
-from .agent_limits import TURN_SECONDS
+from .agent_limits import TOOL_CALL_LIMIT, TURN_SECONDS
 from .agent_tool_calls import validate_tool_calls
 
 # Allow stdio MCPs to inspect Trace sources beyond the former 1 GiB ceiling.
@@ -268,10 +268,10 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                     yield event
                     return
                 if event.get('type') == 'tool_call':
-                    record = validate_tool_calls([event.get('call')])[0]
+                    record = validate_tool_calls([event.get('call')],limit=TOOL_CALL_LIMIT)[0]
                     previous = next((row for row in tool_calls if row['id'] == record['id']), None)
                     if previous is None:
-                        if record['status'] != 'running' or len(tool_calls) >= 6:
+                        if record['status'] != 'running' or len(tool_calls) >= TOOL_CALL_LIMIT:
                             raise WorkbenchError('invalid_agent_response', 503)
                         tool_calls.append(dict(record))
                     else:

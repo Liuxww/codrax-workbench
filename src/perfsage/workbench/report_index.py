@@ -276,11 +276,11 @@ def _backfill(store,job_id,*,check):
 
 def validate_filters(value):
     if value is None:return None
-    allowed={'observation_id','source_id','vsync_id','application','thread_id','side','start_ns','end_ns','after','cause','replay_threshold_ns','sample_terms'}
+    allowed={'observation_id','source_id','vsync_id','application','thread_id','side','start_ns','end_ns','after','cause','contains','replay_threshold_ns','sample_terms'}
     if not isinstance(value,dict) or not value or set(value)-allowed:
         raise WorkbenchError('invalid_agent_query')
     for key,item in value.items():
-        if key in ('observation_id','source_id','application','cause','sample_terms'):
+        if key in ('observation_id','source_id','application','cause','contains','sample_terms'):
             valid=isinstance(item,str) and 1<=len(item)<=(2048 if key=='cause' else 256)
         elif key=='side':valid=item in ('target','baseline')
         else:valid=type(item) is int and (0<=item<2**63 if key!='after' else -1<=item<FINDING_BASE)
@@ -294,8 +294,103 @@ def validate_filters(value):
     return value
 
 
+def _source_binding(db, source_id, side):
+    source=db.execute('SELECT sha256,trace_name,ambiguous,identity_kind FROM source_catalog WHERE source_id=? '
+        'AND side IN (?,?) ORDER BY side=? DESC LIMIT 1',(source_id,side or '','',side or '')).fetchone()
+    identity=dict(kind=source[3],key=source[0]) if source and not source[2] and source[0] and source[3] else None
+    return dict(source_identity=identity,trace_name=source[1] if source else None,
+                source_sha256=source[0] if identity and source[3]=='content_sha256' else None)
+
+
+def _trace_scope(db, path, requested, cache, cancelled, charge_read):
+    """Read only positions already delivered by this report session, including embedded normal controls."""
+    from ..vnext.result_store import ResultReader, ResultReadBudgetExceeded
+    from ..vnext.operation_count_projection import operation_key
+    from ..vnext.operation_summary_saved_frames import lookup_measurements, saved_pair_grade
+    from ..vnext.summary_frame_review import project_frame_review, review_index
+    from ..vnext.workbench_frame_handoff import _frame_domain
+    from .agent_queries import MAX_REPORT_BYTES
+
+    if not path:
+        return dict(status='missing_saved_frames')
+    reader=ResultReader(path,max_indexed_bytes=MAX_REPORT_BYTES,charge_read=charge_read)
+    frames=cache.setdefault('frames',{})
+    for identity,ordinal in requested.items():
+        if cancelled():raise WorkbenchError('cancelled',409)
+        if identity in frames:continue
+        entries=db.execute('SELECT ordinal,vsync_id,source_id,side,thread_id,start_ns,end_ns,application '
+                           'FROM entries WHERE observation_id=? LIMIT 2',(identity,)).fetchall()
+        if len(entries)!=1 or entries[0][0]!=ordinal:
+            return dict(status='ambiguous_observation',observation_id=identity)
+        if reader.index_start is None:
+            _,vsync,sid,side,tid,lo,hi,app=entries[0]
+            frames[identity]=dict(observation_id=identity,vsync_id=vsync,source_id=sid,side=side,thread_id=tid,
+                start_ns=lo,end_ns=hi,application=app,test_case=None,operation=None,match=dict(grade='unconfirmed',
+                reason='旧结果仅可读取独立窗口，未取得操作复核。'),**_source_binding(db,sid,side))
+            continue
+        row=reader.finding_at(ordinal-FINDING_BASE,result_fields=(),evidence_paths=())
+        if row['observation_id']!=identity:raise WorkbenchError('artifact_changed',409)
+        app,case,operation=operation_key(row)
+        card=row.get('frame_card') or {}
+        if 'headers' not in cache:
+            cache['headers']={(h.get('source_id'),h.get('side')):h
+                              for h in reader.iter_source_headers(include_frame_context=True)}
+        def bind(record,side,vsync,detail):
+            scope=record.get('scope') or {}
+            sid=record.get('source_id')
+            binding=_source_binding(db,sid,side)
+            header=cache['headers'].get((sid,side),{})
+            # Older reports retained the shared-file key in sha256 but omitted its kind.
+            digest=binding['source_sha256']
+            if digest and 'file_identity' not in header and header.get('sha256')==digest:
+                kind=cache['shared_files'].get((side,digest,header.get('path')))
+                if kind:
+                    binding.update(source_identity=dict(kind=kind,key=digest),source_sha256=None)
+            source={'frame_platform':header.get('application_environment') if header.get('android_runtime_observed') else None}
+            domain=_frame_domain(dict(scope=dict(scope,platform=scope.get('platform') or detail.get('platform'))),source)
+            return dict(application=app,test_case=case,operation=operation,side=side,vsync_id=vsync,
+                source_id=sid,thread_id=record.get('thread_id'),start_ns=record.get('start_ns'),end_ns=record.get('end_ns'),
+                execution=scope.get('test_case_execution_id') or header.get('test_case_execution_id'),platform=domain,
+                marker_start=scope.get('do_frame_start_ns'),marker_end=scope.get('do_frame_end_ns'),
+                measurements=lookup_measurements(detail.get('analysis_results') or record.get('native_frame_explanations') or (),{}),
+                metric_kind=record.get('metric_kind') or record.get('frame_status'),**binding)
+        frame=bind(row,row['side'],entries[0][1],card.get('target') or {})
+        frame['observation_id']=identity
+        if row['side']=='target' and card:
+            if 'reviews' not in cache:
+                try:
+                    cache['reviews']=review_index(reader.read(('overview',)).get('overview') or {})
+                except ResultReadBudgetExceeded:
+                    # A review may have withdrawn the saved peer. Keep only the original target.
+                    cache['reviews']=None
+            if cache['reviews'] is None:
+                frame['match']=dict(grade='unconfirmed',reason='操作复核超出报告读取预算，仅可查独立窗口。')
+                frames[identity]=frame
+                continue
+            card=project_frame_review(card,cache['reviews'])
+        if row['side']=='target':
+            match=card.get('baseline_match') or {}
+            peer=card.get('baseline') or {}
+            review=card.get('operation_frame_match') or {}
+            grade=saved_pair_grade(match)
+            if peer.get('correspondence_use')=='reference_only':
+                grade='reference_only'
+            if grade=='confirmed':
+                candidates=review.get('candidates') or []
+                if len(candidates)>1:
+                    grade='comparable_group'
+                elif not peer or (candidates and candidates[0].get('source_id')!=peer.get('source_id')):
+                    grade='unconfirmed'
+                else:
+                    frame['peer']=dict(bind(peer,'baseline',peer.get('vsync_id'),peer),observation_id=identity+'/baseline',
+                        paired_target_id=identity,baseline_observation_id=peer.get('observation_id'))
+            frame['match']=dict(grade=grade,basis=review.get('basis'),reason=(match.get('reason') or '')[:300])
+        frames[identity]=frame
+    return dict(status='ready',frames={i:frames[i] for i in requested})
+
+
 def query_published(store, job, report, question, excerpt_id='', filters=None, cancelled=lambda:False, authorize=None,
-                    resolve_path=None, charge_read=None, *, compact=False):
+                    resolve_path=None, charge_read=None, *, compact=False,trace_frames=None,frame_cache=None):
     """Use the sealed report index and bounded saved finding offsets for review requests."""
     from .artifacts import artifact_path_resolver
     from . import report_cause_index as causes, report_replay_index as replay
@@ -307,6 +402,23 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
               if row['name'] in (NAME,'report.html','analysis.json','result.json')]
         index=next((row for row in rows if row['name']==NAME),None)
         receipt=catalog.execute('SELECT identities FROM report_indexes WHERE artifact_id=?',(index['id'],)).fetchone() if index else None
+        if trace_frames is not None and 'shared_files' not in frame_cache:
+            from .dataset_roles import apply_role
+            from ..source_identity import KIND
+            request=json.loads(job['request'])
+            datasets=set(request.get('dataset_ids') or ())
+            if job.get('dataset_id'):datasets.add(job['dataset_id'])
+            shared={}
+            for asset in catalog.execute("""
+                SELECT d.id, e.value->>'$.side', e.value->>'$.sha256', e.value->>'$.path'
+                FROM datasets d, json_each(d.manifest,'$.entries') e
+                WHERE d.project_id=? AND d.id IN (SELECT value FROM json_each(?))
+                  AND e.value->>'$.file_identity.kind'=? AND e.value->>'$.kind'='trace'
+                  AND e.value->>'$.file_identity.key'=e.value->>'$.sha256'
+                  AND e.value->>'$.file_identity.path'=e.value->>'$.path'
+            """,(job['project_id'],json.dumps(sorted(datasets)),KIND)):
+                shared[apply_role(dict(side=asset[1]),request,asset[0])['side'],asset[2],asset[3]]=KIND
+            frame_cache['shared_files']=shared
         if authorize and filters and ('sample_terms' in filters or 'replay_threshold_ns' in filters and 'observation_id' not in filters):
             from .dataset_roles import apply_role
             authorize(job['project_id'],'raw_trace.read')
@@ -341,6 +453,11 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         expected={row['name']:row['sha256'] for row in rows if row['name']!=NAME}
         if metadata.get('schema')!=SCHEMA or json.loads(metadata['hashes'])!=expected:
             raise WorkbenchError('artifact_changed',409)
+        if trace_frames is not None:
+            result=_trace_scope(db,paths.get('analysis.json') or paths.get('result.json'),trace_frames,
+                                frame_cache,cancelled,charge_read)
+            if seal(paths)!=identities:raise WorkbenchError('artifact_changed',409)
+            return result
         if compact=='supply':
             if metadata.get('supply_summary')!='1':return None
             lines=[r[0] for r in db.execute('SELECT line FROM supply_summary ORDER BY rowid')]
@@ -385,6 +502,9 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
             clauses.append('e.ordinal<?');arguments.append(causes.CAUSE_BASE)
             for key in ('observation_id','source_id','vsync_id','application','thread_id','side'):
                 if key in filters:clauses.append('e.'+key+'=?');arguments.append(filters[key])
+            if 'contains' in filters:
+                clauses.append('instr(e.text,?)>0')
+                arguments.append(filters['contains'])
             if threshold and 'observation_id' not in filters:
                 clauses.append('e.ordinal=?');arguments.append(seed if memory_selection else replay.seed_ordinal(db,threshold,bounds,eligible_sources))
             if 'start_ns' in filters and not threshold:
@@ -396,8 +516,13 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
                 clauses.append('e.ordinal>?');arguments.append(FINDING_BASE+filters['after'])
             if 'cause' in filters:
                 cause_selection,selected=causes.select(db,filters['cause'],question,clauses,arguments,
-                    automatic='vsync_id' not in filters and 'observation_id' not in filters)
+                    automatic=not {'vsync_id','observation_id','after'}.intersection(filters))
+                if cause_selection.get('status')=='not_found' and 'after' in filters:
+                    return dict(status='not_found',job_id=job['id'],excerpts=[],
+                                message='未命中已绑定的根因。可用 filters.contains 在帧文本中检索线索，核实命中内容和范围。')
                 if 'status' in cause_selection:return dict(cause_selection,job_id=job['id'])
+                if 'after' in filters:
+                    cause_selection['method']='saved_candidates'
                 clauses.append('e.ordinal IN (SELECT frame_ordinal FROM causes WHERE cause_key=?)')
                 arguments.append(cause_selection['cause_key'])
                 if selected:clauses.append('e.ordinal=?');arguments.append(selected[0])
@@ -441,7 +566,8 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         if not found and filters and 'vsync_id' in filters and metadata.get('frame_card_identity')!=FRAME_CARD_IDENTITY:
             return dict(status='index_upgrade_required',job_id=job['id'],excerpts=[],
                 message='该任务使用旧版帧身份索引，当前ID未命中。请维护人员用reindex-report仅升级此任务的查询索引；无需重新分析Trace。')
-        frame_rows=found[:24]
+        page_size=12 if cause_selection and filters and 'after' in filters else 24
+        frame_rows=found[:page_size]
         if cause_selection:
             extra=[]
             for ordinal,_,_ in frame_rows[:12]:
@@ -477,13 +603,9 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
             for ordinal,_,_ in frame_rows:
                 row=db.execute('SELECT observation_id,vsync_id,source_id,thread_id,side,start_ns,end_ns,application '
                                'FROM entries WHERE ordinal=?',(ordinal,)).fetchone()
-                source=db.execute('SELECT sha256,trace_name,ambiguous,identity_kind FROM source_catalog WHERE source_id=? '
-                    'AND side IN (?,?) ORDER BY side=? DESC LIMIT 1',(row[2],row[4] or '','',row[4] or '')).fetchone()
-                identity=dict(kind=source[3],key=source[0]) if source and not source[2] and source[0] and source[3] else None
-                row=(*row,source[0] if identity and source[3]=='content_sha256' else None,source[1] if source else None)
                 observations.append(dict(zip(('observation_id','vsync_id','source_id','thread_id','side','start_ns','end_ns',
-                    'application','source_sha256','trace_name'),row),interval='half_open',timestamp_unit='ns',clock='original_trace',
-                    excerpt_id=report['sha256']+':'+str(ordinal),source_identity=identity))
+                    'application'),row),interval='half_open',timestamp_unit='ns',clock='original_trace',
+                    excerpt_id=report['sha256']+':'+str(ordinal),**_source_binding(db,row[2],row[4])))
                 if memory_selection or metadata.get('frame_callbacks')=='1':
                     callback=db.execute('SELECT start_ns,end_ns,platform,operation_start_us,operation_end_us FROM frame_callbacks WHERE ordinal=?',(ordinal,)).fetchone()
                     if callback:
@@ -540,6 +662,6 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         **({'sample_basis':sample_basis} if sample_basis else {}),
         **({'exploratory_frame':exploratory_frame} if exploratory_frame else {}),
         **({'frame_candidates':candidates} if filters and 'after' in filters else {}),
-        truncated=len(found)>24,next_after=found[23][0]-FINDING_BASE if filters and len(found)>24 else None,
+        truncated=len(found)>page_size,next_after=frame_rows[-1][0]-FINDING_BASE if filters and len(found)>page_size else None,
         scope='Indexed published text and saved analyzed observations only. Half-open windows; stored order. '
               'Missing threads/frames are unknown; no new Trace analysis or aggregate recomputation.')

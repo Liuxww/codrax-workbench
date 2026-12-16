@@ -83,10 +83,10 @@ class SummarySourceInputs:
         self._receipt_bytes = dict.fromkeys(self._receipts, 0)
 
     @contextmanager
-    def cached(self, *, workers=None):
+    def cached(self, *, workers=None, reuse_facts=True):
         from ..runtime_storage import run_storage
         with ExitStack() as stack:
-            if environ.get('PERFSAGE_SUMMARY_FACT_REUSE') != '0':
+            if reuse_facts and environ.get('PERFSAGE_SUMMARY_FACT_REUSE') != '0':
                 directory = stack.enter_context(TemporaryDirectory(prefix='summary-facts-', dir=self.run))
                 self._query = stack.enter_context(native_unit.summary_fact_cache(directory))
             # Each native query obtains its own permit from the shared pool.

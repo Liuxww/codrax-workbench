@@ -47,7 +47,7 @@ def _cpu_placement(record):
             for (tid, dependency), cpus in threads.items()]
 
 
-def _lookup_measurements(conclusions, metrics):
+def lookup_measurements(conclusions, metrics):
     measurements = []
     for cause in conclusions:
         fields = ('root_cause', 'root_cause_id', 'function', 'thread_id', 'thread_role', 'root_cause_scope',
@@ -94,6 +94,15 @@ def _io_observations(causes):
                 wait_ns=obj.get('wait_ns') if not obj.get('estimated') else None,
                 thread_wait_ns=cause.get('impact_duration_ns') if not objects and cause.get('scheduler_state')=='io' else None))
     return rows
+
+
+def saved_pair_grade(match):
+    """A saved fallback can be inspected, but cannot prove a paired difference."""
+    if match.get('reference_only'):
+        return 'reference_only'
+    if not match.get('matched'):
+        return 'unconfirmed'
+    return 'fallback' if '兜底' in (match.get('reason') or '') else 'confirmed'
 
 
 def saved_frame_evidence(row, investigation, check, *, lookup=None, frame_balance=None, load_groups=None, supply_groups=None):
@@ -147,7 +156,7 @@ def saved_frame_evidence(row, investigation, check, *, lookup=None, frame_balanc
                                 break
                     causes.append(compact)
                 if lookup is not None and frame.get('side') in ('target', 'baseline'):
-                    measurements = _lookup_measurements(frame.get('conclusions') or (), metrics)
+                    measurements = lookup_measurements(frame.get('conclusions') or (), metrics)
                     bounds={k:frame[k] for k in ('source_id','thread_id','start_ns','end_ns') if k in frame}
                     if measurements or len(bounds)==4:
                         scope = frame.get('scope') or {}
@@ -159,15 +168,16 @@ def saved_frame_evidence(row, investigation, check, *, lookup=None, frame_balanc
                                 and c.get('thread_id')==frame.get('thread_id'))), **bounds)
                     match = frame.get('comparison') or {}
                     baseline = frame.get('baseline') or {}
-                    if frame['side'] == 'target' and match.get('matched') and not match.get('reference_only'):
+                    grade = saved_pair_grade(match)
+                    if frame['side'] == 'target' and grade in ('confirmed', 'fallback'):
                         if measurements and baseline.get('vsync_id') is not None:
                             lookup[frame['observation_id']]['matched_baseline_vsync'] = baseline['vsync_id']
-                        baseline_rows = _lookup_measurements(baseline.get('analysis_results') or (), baseline)
+                        baseline_rows = lookup_measurements(baseline.get('analysis_results') or (), baseline)
                         bounds={k:baseline[k] for k in ('source_id','thread_id','start_ns','end_ns') if k in baseline}
                         if baseline_rows or len(bounds)==4:
                             lookup[frame['observation_id'] + '/baseline'] = dict(side='baseline',
                                 vsync=baseline.get('vsync_id'), paired_target_id=frame['observation_id'],
-                                fallback_match='兜底' in (match.get('reason') or ''),
+                                fallback_match=grade=='fallback',
                                 baseline_observation_id=baseline.get('observation_id'),
                                 metric_kind=baseline.get('frame_status'),measurements=baseline_rows, **bounds)
                 if frame.get('metric_kind') != 'jank':

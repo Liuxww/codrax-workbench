@@ -852,6 +852,96 @@ read_analysis 用于快速定位。查询明细时加 search 或 path，由 Pyth
   no_match 表示本次未命中，incomplete 表示未完整读取。未取得值不推断为零或未发生。
   精确引用按报告 SHA256、数据块和块内顺序重取，换版后旧引用失效。
 
+## 对话自主选择报告帧并复用 Trace 调查
+
+启用统一对话、已选任务且没有附件或个人方法时，对话 Agent 自行决定如何查报告、
+取样及继续核验。该入口不发起操作总结、不写回结论，不修改主 Agent 的规划和原生根因规则。
+
+* read_report 的 filters.contains 在已保存的帧索引文本内按字面量匹配，可与来源、
+  应用、线程、版本侧、时间窗等组合。显式 after 从 -1 起，按 next_after 翻页。
+  cause 带 after 时列出候选及对应根因摘录，每页最多 12 帧。原有不带游标的自动选择规则保留。
+  索引未命中不等同于报告或 Trace 没有记录，可按原文 search/path 继续查。
+* 每个含已引用候选的页面有本轮 scope_id。Agent 可组合 scope_ids、observation_ids 或
+  分别对多组条件翻页。范围只覆盖已读页。模型自行决定筛选、扫描、对照、展开或结束，
+  没有依赖问题类型的固定执行顺序。只读报告的要求及选定任务授权继续有效。
+* read_frame_match 经 ReportQuerySession 复核发布身份，按帧位置读取记录，应用
+  summary_frame_review 复核和操作总结的配对等级，返回对应关系、执行和已存点位。
+  include_matched 只引入确认的单个基线窗口，包括内嵌在帧卡中的正常基线。
+  多候选、参考、兜底、无法判定均不生成确认帧对。旧版缺少定位信息或操作复核
+  超出报告读取预算时保留独立样本，不能沿用未经复核的基线。
+* 历史报告若省略 file_identity，只有报告来源与本任务共享文件清单的版本侧、
+  绝对路径和登记键全部一致时，才恢复 immutable_shared/1 类型。登记键不作为内容哈希。
+  打开文件前仍须通过 trace_grants 和原始文件校验。自动选平台时按各自帧和来源
+  记录识别卓易通客体。内嵌基线缺少执行编号时仅使用该基线来源记录的执行编号。
+* scan_difference_scope 复用操作总结 evidence_tools 的差异扫描与对照选择，在显式选中
+  的窗口内允许直接指定同步点位。按应用、用例、操作和平台分组。每侧每页最多 12 帧，
+  按 next_offset 继续。正向差异候选仅提示进一步取证的方向，未入选不代表没有差异。
+* compare_frame_series 按来源、执行和线程展开已选锚点间的原生帧目录，可含正常帧。
+  查到的示例窗口继承本轮来源身份，允许用 inspect_frame_window 继续查。
+  scan_operation_issues 比较同次执行中选中的目标丢帧与基线观测区间。两者均属独立
+  样本，不声明覆盖整个操作。缺少执行归属时可退回选中窗口查询。
+* scan_frame_states、scan_frame_functions 和 inspect_frame_window 接受本轮当前任务
+  已读候选的 observation_ids 和选取理由，可跨页、跨条件选样。共用 frame_trace_tools、
+  SummarySourceInputs 和原生资源量测。函数按 1 至 8 个同步点位原名查，嵌套墙钟不可累加。
+  窗口明细支持 CPU、频率与热、存储、内存、IPC 和锁，按 next_offset 续读。
+* trace_scheduler、trace_calls、trace_wakeup 和 trace_frame_context 共用上述本轮范围、
+  来源授权和窗口计数。同一窗口的快查复用已量测视图。仅从正文取得编号时先返回
+  not_admitted，允许 Agent 补读候选后重试。已发布诊断与外部单帧调查仍须查全候选。
+  核心问题摘录分别标明组内累计影响与摘要，不能从多帧累计差推断每次都变慢。
+* 在允许窗口查询的对话里，read_report 的非空选帧 filters 省略 after 时默认从 -1 开始，
+  仍由当前发布、已读摘录与原始来源授权限定候选。显式游标继续按原规则翻页。
+  两种窗口扫描在有后续页时另返回 next_page，复用本轮 scope_ids 保留选样顺序、
+  offset 和可选函数列表。续查仍重新校验授权并遵守原窗口总预算。
+* P3 将 scan_frame_functions 和 scan_frame_states 的本轮结果交给 TraceEvidence。
+  相同版本侧、来源、线程、半开窗口和点位在重复扫描时只计一次。分布覆盖本轮该指标
+  已返回的样本，不含未翻到的页；来源授权缺口在原查询 gaps 中单列。
+  summarize_trace_samples 可按已扫描的编号、函数及分组维度重看分布，不打开 Trace。
+  平台与应用始终分开；调用次数按窗口分组，完整观测到的零与缺测分别处理。
+* 复用 native-operation-evidence-comparison-request/1，frame_samples 只传已授权
+  量测的引用编号 id、side、dimension 和非负整数 ns，缺测为 null。沿用操作对比
+  的排序、中位数和差值，返回 native-frame-sample-distributions/1。按维度和侧保留
+  selected、count、min_ns、max_ns、中位数 ns 及端点引用。仅两侧均有完整值时给出
+  独立样本中位数差 delta_ns，不建立帧对。原 records 分支及结果格式不变。
+* 模型选择本轮 {{M编号}}，工作台展开分布或快查调度和选帧引用。复用操作总结的时间单位、
+  舍入规则与对话纠正轮，按引用核对快查、扫描和 inspect_frame_window 返回的耗时。
+  纠正仍失败时去掉不符的段落，保留能核对的引用段和量测或提示证据不足。
+  该校验不保证自然语言的因果推断成立。
+* P4 由同一对话 Agent 选择样本、对照条件、是否继续取证和何时停止。WaitingModel
+  将本轮候选页、各类最近扫描的可用维度、缺口、翻页状态和剩余预算交给模型。
+  varying_fields 仅列有不同已知取值的维度，contrast_fields 在同一平台、应用和点位
+  内检查完整观测是否存在多种条件且至少一种有重复样本。这是可用的分组提示，
+  不表示样本有可比性、组间差异显著或已经定位原因。
+* summarize_trace_samples 的 group_by 接受单字段或字段数组。可联合使用用例、操作、
+  已发布首因、指标种类、每窗调用次数、来源和线程。线程按来源隔离，未知值单列。
+  observation_ids 和 functions 可限定子集。reason 用来说明想核实的差异。仍由原生
+  compare_operation_evidence 接收 dimension，无新增 Trace 读取或跨语言协议。
+  scan_difference_scope 在 explicit_scope 下将原有两侧 scan_page 的量测直接交给
+  TraceEvidence，含未量化窗口。内部 _scan_rows 在模型工具结果序列化前移除，不从
+  展示字符串反推纳秒。保留原 sides、配对证据和组内游标。再分组统计仍为独立分布。
+* 对存在上述对照条件但尚未分组的扫描，若仍有工具预算且至少剩两次模型响应，
+  CitationCheck 最多一次把初稿交回该 Agent。它可以调用工具、收窄结论或直接结束。
+  该步骤在无工具的引用纠正之前，不增加预算、不自动执行补查、不发布草稿。
+* P5 同一模型响应中同一页的状态和函数扫描共用 operation_resource_windows，
+  保留各自工具编号、范围、结果和预算。按来源复用 SummarySourceInputs 查询池，
+  不构建整份事实库。每轮仅保存通过授权的窗口回执，按应用、平台、侧别、来源、
+  文件指纹、线程、区间和点位隔离。新增点位仅查缺项，命中仍复核权限及来源。
+  timing_s 区分授权准备和量测复核，reused_windows 仅统计完全命中的窗口。
+* 原生 frame_samples 可传 contrast_axes。每轴在同一侧固定其余维度，忽略缺失轴值和
+  零可量化样本的组。comparisons 的 left、right 是 metrics 的零基下标，取可量化组
+  中位数最高和最低两组。direction 和 delta_ns 按左减右，双侧 metrics 仍按目标减基线。
+  不从极差推断单调性、配对或因果。对话把样本数、端点和方向绑定到同一引用，
+  依据分项覆盖及剩余时间自主决定补查或停止。单锚点且存在未命中筛选或其他候选、
+  仅凭摘要讨论配对时可复用现有选样复核轮。read_frame_match 仍以已保存的对应等级为准。
+  模型预算允许时，对引用比较的草稿
+  至多增加一次语义复核，复用现有模型调用额度和最终引用校验。
+* 只接受报告绑定的来源、线程和原始时钟半开窗口。逐帧复核报告版本、来源身份与权限，
+  按应用、平台和版本侧分组。鸿蒙、安卓和卓易通分别保留证据，宿主不可替代客体。
+  相同帧号不建立对应关系，覆盖不足保留未知。编号仅引用报告选帧，补查另注来源。
+* 本入口每轮最多十次模型、十八次工具，共用原来的 600 秒总时限。最多 48 个不同的
+  已选锚点和明细窗口，包含确认基线。指定帧数触发原有选帧限制时不展开锚点间区间。
+  单帧深查仍按 frame_limit 和查全范围的约定执行。未开放窗口查询的对话保留四次模型、
+  六次工具限制。每条答复最多引用 24 个摘录，引用编号按十八页上限校验。
+
 ## 对话任务管理与统计工具
 
 启用 `agent_chat.report_harness` 后，`/chat` 自由文本直接进入统一 Agent，跳过

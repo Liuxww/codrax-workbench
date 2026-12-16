@@ -1,4 +1,4 @@
-"""Reuse published diagnosis and existing Trace overview views for the selected report frame."""
+"""Authorized, turn-local queries of published frames and their original Trace windows."""
 import asyncio
 import tempfile
 import time
@@ -7,9 +7,243 @@ from threading import Event
 
 import anyio
 
-from .codrax_inquiry import _prepare, _export_trace, _public_trace_answer
+from .codrax_inquiry import _prepare, _export_trace, _public_trace_answer, authorize_frame
 from .contracts import WorkbenchError
 from .frame_issue_replay import check_replay_access
+
+
+class TraceScope:
+    """Turn-local handles for cited pages, reviewed peers and measured series examples."""
+    def __init__(self):
+        self.pages = {}
+        self.anchors = {}
+        self.derived = {}
+        self.scanned = set()
+        self.details = {}
+        self.quick_views = {}
+        self.scan_receipts = {}
+
+    def _save_page(self, ids):
+        scope = 'S' + str(len(self.pages)+1)
+        self.pages[scope] = list(ids)
+        return scope
+
+    def admit(self, report):
+        cited = {item['excerpt_id'] for item in report['excerpts']}
+        page = {row['observation_id']:int(row['excerpt_id'].split(':')[1])
+                for row in report['frame_candidates'] if row['excerpt_id'] in cited}
+        if page:
+            self.report_sha256 = report['sha256']
+            self.anchors.update(page)
+            report['scope_id'] = self._save_page(page)
+
+    def select(self, session, job_id, question, observation_ids, scope_ids, include_matched):
+        if any(s not in self.pages for s in scope_ids):
+            return dict(status='unknown_scope',available=list(self.pages))
+        ids = list(dict.fromkeys([*observation_ids, *(i for s in scope_ids for i in self.pages[s])]))
+        if not ids or any(i not in self.anchors and i not in self.derived for i in ids):
+            return dict(status='not_admitted',message='未打开 Trace。用 read_report 的 filters 传 observation_id 和 after=-1 取得候选，或使用本轮返回的窗口编号。')
+        roots = {i:self.derived[i][0] if i in self.derived else i for i in ids}
+        saved = session.read(job_id,question,trace_frames={i:self.anchors[i] for i in roots.values()})
+        if saved['status']!='ready':
+            return saved
+        frames = {}
+        for i in ids:
+            frame = self.derived[i][1] if i in self.derived else saved['frames'][i]
+            frames[i] = frame
+            if peer := frame.get('peer'):
+                key = peer['observation_id']
+                self.derived[key] = (i,peer)
+                if include_matched:
+                    frames[key] = peer
+                    roots[key] = i
+        return dict(status='ready',frames=frames,roots=roots)
+
+    async def query(self, store, authorize, check_session, dispatch, job, session, question, limit, deadline,
+                    action, observation_ids, reason, *, allow_intervals, scope_ids=(), include_matched=False,
+                    companion=(), **arguments):
+        if not 1<=len(reason.strip())<=512:
+            return dict(status='invalid_arguments',message='请提供简短的取证依据。')
+        selection = await asyncio.to_thread(self.select,session,job['id'],question,observation_ids,scope_ids,include_matched)
+        if selection['status']!='ready':
+            return selection
+        frames = selection['frames']
+        public = ('observation_id','side','vsync_id','source_id','thread_id','start_ns','end_ns',
+                  'application','test_case','operation','execution','platform','match')
+        if action=='read_frame_match':
+            matches=[]
+            for frame in frames.values():
+                item={k:frame[k] for k in public if k in frame}
+                item['recorded_functions']=list(dict.fromkeys(m['function'] for m in frame.get('measurements',())
+                                                             if m.get('function')))[:16]
+                if peer := frame.get('peer'):
+                    item['baseline']={k:peer[k] for k in public if k in peer}
+                matches.append(item)
+            return dict(matches=matches,anchors=selection['roots'])
+        cursor={}
+        if action in ('scan_frame_states','scan_frame_functions'):
+            offset=arguments.pop('offset')
+            if not 0<=offset<len(frames):
+                return dict(status='invalid_offset',selected=len(frames),
+                            message='偏移量超出所选范围。续读请沿用上页 next_page 的完整范围和偏移量。')
+            cursor=dict(selected=len(frames),next_offset=offset+12 if offset+12<len(frames) else None)
+            if cursor['next_offset'] is not None:
+                ids=list(frames)
+                scope=next((key for key,page in self.pages.items() if page==ids),None)
+                cursor['next_page']=dict(scope_ids=[scope or self._save_page(ids)],
+                                         offset=cursor['next_offset'],**arguments)
+            frames={i:frames[i] for i in list(frames)[offset:offset+12]}
+        if len(self.scanned.union(frames))>limit:
+            return dict(status='sample_limit',limit=limit,already_selected=sorted(self.scanned))
+        if action=='inspect_frame_window' and len(frames)>12:
+            return dict(status='narrow_selection',message='每次最多展开 12 个窗口，可先扫描范围后选择样本。')
+        if action in ('compare_frame_series','scan_operation_issues') and not allow_intervals:
+            return dict(status='bounded_selection',message='用户限定了帧数，请只比较选中窗口，不展开锚点间的其他帧。')
+        self.scanned.update(frames)
+        if action=='query_frame_trace':
+            identity=observation_ids[0]
+            result=await query_frame(store,authorize,check_session,dispatch,job,
+                dict(observation_id=identity,frame=frames[identity],report_sha256=self.report_sha256),
+                cache=self.quick_views,deadline=deadline,**arguments)
+            return dict(result,anchor=selection['roots'][identity])
+        selections=[dict(observation_id=i,frame=f) for i,f in frames.items()]
+        result=await query_windows(store,authorize,check_session,dispatch,job,selections,action,arguments,
+                                   self.details,deadline,self.derived,self.scan_receipts,companion)
+        return dict(result,anchors={i:selection['roots'][i] for i in frames},**cursor)
+
+
+async def _run_query(dispatch, callback, deadline, check_session, cancelled):
+    """Signal cooperative cancellation before waiting for the reader to release its inputs."""
+    work = asyncio.create_task(dispatch.prepare(callback, deadline, check_session, cancelled.is_set))
+    try:
+        return await asyncio.wait_for(asyncio.shield(work), max(0, deadline-time.monotonic()))
+    finally:
+        if not work.done():
+            cancelled.set()
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(work, return_exceptions=True)
+
+
+async def query_windows(store, authorize, check_session, dispatch, job, selections, action, arguments,
+                        window_details, deadline, derived=None, scan_receipts=None, companion=()):
+    """Resolve report identities on the server and share the operation tools without running a summary."""
+    from ..vnext.configuration import load_configuration
+    from ..vnext.frame_trace_tools import frame_scan_tools, window_tool
+    from ..vnext.importer import detect
+    from ..vnext.summary_sources import SummarySourceInputs
+
+    cancelled = Event()
+
+    def check():
+        if cancelled.is_set() or time.monotonic() >= deadline:
+            raise asyncio.TimeoutError
+
+    def measure():
+        groups = {}
+        gaps = []
+        batch_sources = {}
+        combined = action in ('scan_difference_scope','scan_operation_issues','compare_frame_series')
+        started = time.monotonic()
+        for selection in selections:
+            check()
+            identity = selection['observation_id']
+            prepared = authorize_frame(store, authorize, job, selection['frame'], cancelled.is_set,
+                                       batch_sources=batch_sources)
+            if 'clarification' in prepared:
+                gaps.append(dict(observation_id=identity, reason=prepared['clarification']))
+                continue
+            frame, source = prepared['frame'], prepared['source']
+            platform = prepared.get('frame_platform')
+            side = frame['side']
+            if not platform or platform in ('all','auto') or side not in ('target', 'baseline'):
+                gaps.append(dict(observation_id=identity, reason='缺少平台或版本侧，无法核实来源。'))
+                continue
+            key = (frame['application'], platform, None if combined else side, frame['test_case'], frame['operation'])
+            frames, sources = groups.setdefault(key, ({}, {}))
+            frames[identity] = dict(frame, frame_id=frame['vsync_id'], vsync=frame['vsync_id'], platform=platform,
+                                    measurements=frame.get('measurements',[]))
+            sid = frame['source_id']
+            if sid in sources and sources[sid]['side']!=side:
+                return dict(status='ambiguous_source',message='两侧来源标识冲突，请分侧核查。')
+            sources[sid] = dict(source,side=side)
+
+        def publish(key, fact):
+            check()
+            return dict(status='available', evidence=fact)
+
+        authorized = time.monotonic()
+        results = []
+        root = store.root / 'tmp'
+        root.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root, prefix='trace-query-') as directory:
+            for (application, platform, side, case, operation), (frames, sources) in groups.items():
+                check()
+                assets = []
+                cache = {}
+                for sid, source in sources.items():
+                    if scan_receipts is not None:
+                        identity=(platform,application,source['side'],sid,source['path'],tuple(source['fingerprint']))
+                        cache[sid]=scan_receipts.setdefault(identity,{})
+                    fmt = source.get('format')
+                    if not fmt or fmt == 'unverified_trace':
+                        fmt = detect(source['path'])
+                    assets.append(dict(source_id=sid, path=source['path'], format=fmt, status='observed',
+                                       platform=platform, frame_platform=platform, side=source['side']))
+                inputs = SummarySourceInputs(directory, dict(sources=assets,
+                    config=dict(load_configuration(), frame_platform=platform)))
+                pairs={i:f['paired_target_id'] for i,f in frames.items() if f.get('paired_target_id') in frames}
+                if action in ('scan_operation_issues','compare_frame_series') and any(
+                        f.get('execution') is None for f in frames.values()):
+                    page=dict(status='missing_execution',message='缺少已保存的执行归属，请改用单窗或范围量测。')
+                elif action == 'scan_difference_scope':
+                    from ..vnext.operation_summary_tools import evidence_tools
+                    tools,_ = evidence_tools(dict(app_name=application),None,[],{},check,inputs,
+                                             saved_frames=frames,explicit_scope=True,scan_cache=cache or None)
+                    scan = next((tool for tool in tools if tool.__name__==action),None)
+                    with inputs.cached(reuse_facts=False):
+                        page = scan(**arguments) if scan else dict(status='both_sides_required')
+                elif action == 'compare_frame_series':
+                    from ..vnext.operation_series import series_tool
+                    examples={}
+                    compare=series_tool(inputs,application,frames,publish,check,windows=examples)
+                    page=compare(**arguments)
+                    for key,example in examples.items():
+                        anchor=next(f for f in frames.values() if f['source_id']==example['source_id']
+                                    and f['thread_id']==example['thread_id'] and f['execution']==example['execution'])
+                        root=anchor['observation_id']
+                        if root in derived:
+                            root=derived[root][0]
+                        derived[key]=(root,dict(example,observation_id=key,application=application,
+                            test_case=case,operation=operation,vsync_id=example['frame_id'],
+                            source_identity=anchor['source_identity']))
+                elif action == 'scan_operation_issues':
+                    from ..vnext.operation_issue_scan import issue_tool
+                    page=issue_tool(inputs,application,frames,{},publish,check)(**arguments)
+                    if not page.get('results') and 'status' not in page:
+                        page['status']='no_verified_contrast'
+                elif action == 'inspect_frame_window':
+                    inspect = window_tool(inputs, application, frames, publish, check, window_details=window_details)
+                    page = [dict(observation_id=identity, **inspect(identity, **arguments)) for identity in frames]
+                else:
+                    functions, states = frame_scan_tools(inputs, application, frames, publish, check,
+                        admitted=lambda frame, name: True, nested_load={},scan_cache=cache or None,companion=companion)
+                    # Use the summary pool without promoting a clipped query to a full fact store.
+                    with inputs.cached(reuse_facts=False):
+                        page = functions(side, **arguments) if action == 'scan_frame_functions' else states(side)
+                for source in sources.values():
+                    check_replay_access(store, authorize, job, source, cancelled.is_set)
+                results.append(dict(application=application,test_case=case,operation=operation,
+                                    platform=platform,side=side,confirmed_pairs=pairs,measurements=page))
+        return dict(source='Trace 补查', groups=results, gaps=gaps,
+                    timing_s=dict(authorize=round(authorized-started,3),query_and_check=round(time.monotonic()-authorized,3)),
+                    scope='仅限选中范围。只有明确 paired 的差异可作配对证据。序列和问题扫描均为独立样本。')
+
+    try:
+        return await _run_query(dispatch, measure, deadline, check_session, cancelled)
+    except (asyncio.TimeoutError, WorkbenchError) as error:
+        if isinstance(error, WorkbenchError) and error.code != 'codrax_timeout':
+            raise
+        return dict(status='timeout', reason='Trace 补查超时，仅依据已取得的证据作答。')
 
 
 async def query_frame(store, authorize, check_session, dispatch, job, selection, view, cache, deadline, *, call_name=''):
@@ -19,17 +253,12 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
     saved = view == 'diagnosis'
     try:
         if saved or identity not in cache:
-            work = asyncio.create_task(dispatch.prepare(
-                lambda: _prepare(store,authorize,job,selection['question'],[],None,cancelled.is_set,
-                                 selected_frame=selection,diagnosis_only=saved),
-                deadline,check_session,cancelled.is_set))
-            try:
-                prepared = await asyncio.wait_for(asyncio.shield(work),max(0,deadline-time.monotonic()))
-            finally:
-                if not work.done():
-                    cancelled.set()
-                    with anyio.CancelScope(shield=True):
-                        await asyncio.gather(work,return_exceptions=True)
+            def prepare():
+                if saved:
+                    return _prepare(store,authorize,job,selection['question'],[],None,cancelled.is_set,
+                                    selected_frame=selection,diagnosis_only=True)
+                return authorize_frame(store,authorize,job,selection['frame'],cancelled.is_set)
+            prepared = await _run_query(dispatch,prepare,deadline,check_session,cancelled)
             if 'clarification' in prepared:
                 return dict(status='insufficient',reason=prepared['clarification'])
             if saved:

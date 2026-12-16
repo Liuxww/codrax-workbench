@@ -987,17 +987,20 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         report_queries=None
         resource_snapshot=None
         candidate_ids={}
+        candidate_pages={}
+        from .frame_trace_queries import TraceScope
+        trace_scope=TraceScope()
         candidate_filters=None
         exploratory_frame=None
         next_page=None
         selected_frames=set()
-        frame_queries={}
         frame_limit=decision.frame_limit if autonomous and decision else 1
         if workspace_turn:
-            # Only a count explicitly attached to 帧 can expand the single-frame grant.
+            # Full investigations retain their separate single-frame default.
             counts=re.findall(r'(?<![第\d.])([1-6一二两三四五六])\s*(?:个)?帧',message)
             if counts:
                 frame_limit=min(int(n) if n.isdigit() else '零一二三四五六'.index(n.replace('两','二')) for n in counts)
+            scan_limit=frame_limit if counts else 48
         job_scope=set(report_targets) or ({selected_job} if selected_job else set())
         discover=workspace_turn and not report_targets and not method
         charts=[]
@@ -1113,14 +1116,22 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     if len(json.dumps(report,ensure_ascii=False).encode('utf-8'))>47*1024:
                         return dict(status='too_large',message='候选页超过读取预算，请用对比侧、应用或线程限定范围。',excerpts=[])
                     scope={k:v for k,v in filters.items() if k!='after'}
+                    scope_key=tuple(sorted(scope.items()))
                     if filters['after']==-1:
                         candidate_ids.clear()
                         candidate_filters=scope
+                    elif workspace_turn and candidate_pages.get(scope_key, (None,))[0]==filters['after']:
+                        candidate_filters=scope
+                        candidate_ids.clear()
+                        candidate_ids.update(candidate_pages[scope_key][1])
                     elif scope!=candidate_filters or filters['after']!=next_page:
                         return dict(status='invalid_cursor',message='请按同一查询范围的 next_after 连续翻页。',excerpts=[])
                     next_page=report.get('next_after')
                     for row in report.get('frame_candidates',[]):
                         candidate_ids[row['observation_id']]=report['sha256']
+                    if workspace_turn and report.get('frame_candidates'):
+                        trace_scope.admit(report)
+                        candidate_pages[scope_key]=(next_page,candidate_ids.copy())
                     if mechanism and not method and (decision.mechanism_check!='lock_wait' or lock_filters is not None):
                         exploratory_frame=report.get('exploratory_frame')
                 return report
@@ -1265,15 +1276,25 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 import asyncio,time,anyio
                 from .agent_limits import TURN_SECONDS
                 turn_deadline=time.monotonic()+TURN_SECONDS
+                async def query_trace_windows(action,observation_ids,reason,**arguments):
+                    from .agent_limits import MODEL_TIMEOUT_MAX
+                    _,job=resource(request,'jobs',selected_job,'report.read')
+                    return await trace_scope.query(store,authorize,check_session,codrax_dispatch,job,report_queries,
+                        message[:2048],scan_limit,turn_deadline-2*MODEL_TIMEOUT_MAX,action,observation_ids,reason,
+                        allow_intervals=not counts,**arguments)
+
                 async def query_frame_trace(observation_id,reason,view,call_name=''):
                     from .agent_limits import MODEL_TIMEOUT_MAX
                     from .frame_trace_queries import query_frame
-                    selection=await request_frame_investigation(observation_id,message[:2048],reason,saved=view=='diagnosis')
+                    if view!='diagnosis':
+                        return await query_trace_windows('query_frame_trace',[observation_id],reason,
+                                                         view=view,call_name=call_name)
+                    selection=await request_frame_investigation(observation_id,message[:2048],reason,saved=True)
                     if selection is None:
                         return dict(status='frame_selection_incomplete',message='未读取诊断。可直接引用已取得的报告结论。确需诊断时用 read_report 按 observation_id 和 after=-1 查全候选。')
                     _,job=resource(request,'jobs',selected_job,'report.read')
                     return await query_frame(store,authorize,check_session,codrax_dispatch,job,selection,view,
-                                             frame_queries,turn_deadline-2*MODEL_TIMEOUT_MAX,call_name=call_name)
+                                             trace_scope.quick_views,turn_deadline-2*MODEL_TIMEOUT_MAX,call_name=call_name)
                 yield dict(type='status',phase='processing',message='正在处理工作台请求…' if workspace_turn else '正在查询已发布报告…' if lightweight else '正在调查…')
                 from .dialogue_disclosure import public_answer
                 if trace_handlers and not public_answer(message,history):
@@ -1322,7 +1343,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                             if method:handlers.pop('prepare_task')
                             if selected_job and not attachment_ids:
                                 handlers['investigate_frame']=investigate_frame
-                                if not method:handlers['query_frame_trace']=query_frame_trace
+                                if not method:
+                                    handlers.update(query_frame_trace=query_frame_trace,query_trace_windows=query_trace_windows)
                             handlers['start_investigation']=start_investigation
                     if selecting:handlers['investigate_frame']=investigate_frame
                 elif selecting:
@@ -1333,7 +1355,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     # Raw Trace access stays behind the authorized inquiry dispatcher.
                     source=agent_runtime.reply(dict(turn_config,mcp_servers={}),assistant_model,message,history,mode,handlers,check_session,
                         **({'workspace':dict(selected_job_id=selected_job,explicit_job_ids=sorted(report_targets),
-                            attachment_count=len(attachment_ids),frame_limit=frame_limit,has_analysis_draft=value.get('has_analysis_draft',False),
+                            attachment_count=len(attachment_ids),frame_limit=frame_limit,scan_limit=scan_limit,
+                            has_analysis_draft=value.get('has_analysis_draft',False),
                             mcp_available=bool(servers and not method and re.search('mcp',message,re.I)),
                             references=(inquiry_context or {}).get('references',[]))} if workspace_turn else {}),
                         **({'report_only':True,'intent_focus':decision.focus} if decision else {}),

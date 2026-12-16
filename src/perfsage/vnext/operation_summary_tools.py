@@ -2,6 +2,8 @@
 import json
 from collections import Counter
 
+from .frame_trace_tools import frame_scan_tools, window_tool
+
 
 def comparable_windows(executions):
     """Only use stages with an admitted source on each side."""
@@ -19,7 +21,7 @@ def comparable_windows(executions):
 
 
 def evidence_tools(row, investigation, investigated_facts, facts, check, source_inputs=None, *, saved_frames=None,
-                   discovery=False, single=False):
+                   discovery=False, single=False, explicit_scope=False, scan_cache=None):
     from .operation_summary import _claim_supported
 
     evidence=row.get('operation_evidence') or {}
@@ -50,7 +52,7 @@ def evidence_tools(row, investigation, investigated_facts, facts, check, source_
     eligible={}
     for key,f in scan_frames.items():
         saved=(saved_frames or {}).get(key,{})
-        if f.get('jank') or saved.get('metric_kind')=='jank':
+        if explicit_scope or f.get('jank') or saved.get('metric_kind')=='jank':
             eligible[key]=dict(f,causal_functions=saved.get('causal_functions'))
     known={(f['source_id'],f['thread_id'],f['start_ns'],f['end_ns']) for f in eligible.values()}
     for frame in row.get('near_normal_frames',()):
@@ -232,105 +234,13 @@ def evidence_tools(row, investigation, investigated_facts, facts, check, source_
             result['required_scope_scan']=search
         return result
 
-    def scan_page(side, offset, mode, functions=()):
-        from .operation_resources import _measure_windows
-        sides = ['target'] if single else ['target','baseline']
-        if side not in sides or offset < 0:
-            return dict(status='invalid_arguments', supported_sides=sides, minimum_offset=0)
-        selected=[(key,frame) for key,frame in eligible.items() if frame['side']==side]
-        page=selected[offset:offset+12]
-        peers=[]
-        if discovery and side=='target' and not functions:
-            for key,_ in page:
-                peer=key+'/baseline'
-                saved=(saved_frames or {}).get(peer)
-                if saved and not saved.get('fallback_match') and all(saved.get(k) is not None for k in
-                        ('source_id','thread_id','start_ns','end_ns')):
-                    peers.append((peer,dict(saved,frame_id=saved['vsync'])))
-        windows={}
-        def admitted(frame,name):
-            allowed=frame.get('causal_functions')
-            return side=='baseline' or name in (points if allowed is None else allowed)
-        for key,frame in page+peers:
-            names=[name for name in functions if admitted(frame,name)]
-            if functions and not names:continue
-            query=dict(observation_id=key, thread_id=frame['thread_id'], start_ns=frame['start_ns'],
-                       end_ns=frame['end_ns'], **({'scan_functions':names} if functions else {'scheduler_only':1}))
-            windows.setdefault(frame['source_id'],[]).append(dict(id=key,start_ns=query['start_ns'],
-                end_ns=query['end_ns'],evidence_only=1,frames=[query]))
-        measured,coverage=_measure_windows(source_inputs,row['app_name'],windows,check)
-        results=[]
-        for key,frame in page+peers:
-            if functions and not any(admitted(frame,name) for name in functions):continue
-            sid=frame['source_id']
-            samples=measured.get(sid,{}).get(key,{}).get('frames',[])
-            identity=dict(observation_id=key,side=frame['side'],source_id=sid,vsync=frame.get('frame_id'),
-                          thread_id=frame['thread_id'],start_ns=frame['start_ns'],end_ns=frame['end_ns'])
-            if not samples or (coverage[sid].get('trace_integrity') or {}).get('status')=='loss_observed':
-                results.append(dict(**identity,status='unavailable',
-                    reason=coverage[sid].get('reason') or 'no_usable_frame_receipt'))
-                continue
-            sample=samples[0]
-            if functions:
-                for name in functions:
-                    if not admitted(frame,name):continue
-                    point=sample.get('points',{}).get(name)
-                    if not point or not point['scan_complete'] and not point['observed_calls']:
-                        results.append(dict(**identity,function=name,status='coverage_unknown'))
-                        continue
-                    values=dict(function=name,complete=point['scan_complete'],observed_calls=point['observed_calls'],
-                                summed_clipped_wall_ns=point['summed_wall_ns'],
-                                summed_clipped_wall=f"{point['summed_wall_ns']/1e6:.3f} ms")
-                    if 'exclusive_running_ns' in point:
-                        values.update(exclusive_running_ns=point['exclusive_running_ns'],
-                                      load=f"{point['exclusive_running_ns']/1e6:.3f} ms")
-                        nested_load[key,name]=point['nested_load']
-                    results.append(publish((mode,key,name),dict(kind='measurement',scope='single_side',**identity,**values)))
-            else:
-                values={k:v for k,v in sample['scheduler'].items() if k.endswith('_ns')}
-                if not values['covered_ns']:
-                    results.append(dict(**identity,status='coverage_unknown'))
-                    continue
-                values['complete']=values['covered_ns']==frame['end_ns']-frame['start_ns']
-                values['durations']={k[:-3]:f'{v/1e6:.3f} ms' for k,v in values.items() if k.endswith('_ns')}
-                results.append(publish((mode,key),dict(kind='measurement',scope='single_side',**identity,**values)))
-        if peers:
-            paired={key:result for (key,_),result in zip(peers,results[len(page):],strict=True)}
-            results=results[:len(page)]
-            for (key,_),result in zip(page,results,strict=True):
-                if key+'/baseline' in paired:
-                    result['paired_baseline']=paired[key+'/baseline']
-        observations=[item['evidence'] for item in results if 'evidence' in item]
-        page_scope={}
-        if functions:
-            for name in functions:
-                rows=[fact for fact in observations if fact['function']==name]
-                hits=[fact for fact in rows if fact['observed_calls']]
-                largest=max(hits,key=lambda fact:fact['summed_clipped_wall_ns'],default={})
-                page_scope[name]=dict(observed_frames=len(hits),confirmed_zero_frames=sum(
-                    not fact['observed_calls'] and fact['complete'] for fact in rows),
-                    scanned=sum(admitted(f,name) for _,f in page),
-                    eligible=sum(admitted(f,name) for _,f in selected),
-                    incomplete_frames=sum(admitted(f,name) for _,f in page)-sum(fact['complete'] for fact in rows),
-                    largest_recorded_wall_frame=largest.get('observation_id'))
-        else:
-            for state in ('running_ns','runnable_ns','sleep_ns','blocked_ns','io_wait_ns'):
-                largest=max((fact for fact in observations if fact.get(state)),key=lambda fact:fact[state],default={})
-                if largest:
-                    page_scope[state]=dict(largest_recorded_frame=largest['observation_id'],vsync=largest['vsync'])
-        return dict(saved_frame_count=len(selected),page_frame_count=len(page),page_scope=page_scope,results=results,
-                    next_offset=offset+12 if offset+12<len(selected) else None)
+    def admitted(frame,name):
+        allowed=frame.get('causal_functions')
+        return explicit_scope or frame['side']=='baseline' or name in (points if allowed is None else allowed)
 
-    def scan_frame_functions(side: str, functions: list[str], offset: int = 0):
-        """Batch one to eight exact synchronous marker names over saved frames. Page both sides. Wall sums include nesting."""
-        names=list(dict.fromkeys(functions))
-        if not 1<=len(names)<=8 or any(not name.strip() for name in names):
-            return dict(status='invalid_arguments', reason='select one to eight exact recorded function names')
-        return scan_page(side,offset,'function',names)
-
-    def scan_frame_states(side: str, offset: int = 0):
-        """Locate representative saved frames by Running, Runnable, Sleep, blocked and I/O wait time."""
-        return scan_page(side,offset,'scheduler')
+    scan_frame_functions,scan_frame_states=frame_scan_tools(
+        source_inputs,row.get('app_name'),eligible,publish,check,admitted=admitted,nested_load=nested_load,
+        single=single,paired_frames=saved_frames if discovery else None,scan_cache=scan_cache)
 
     def scan_difference_scope(functions: list[str], offset: int = 0):
         """Compare both sides before selecting frames. Batch up to eight exact point names; pass [] to compare scheduler states. Continue at next_offset."""
@@ -339,10 +249,15 @@ def evidence_tools(row, investigation, investigated_facts, facts, check, source_
             return dict(status='invalid_arguments', reason='select up to eight exact recorded function names')
         sides={}
         cursors=[]
+        scan_rows=[]
         for side in ('target','baseline'):
-            page=scan_page(side,offset,'function' if names else 'scheduler',names)
+            page=scan_frame_functions(side,names,offset) if names else scan_frame_states(side,offset)
             if page.get('status') == 'invalid_arguments':
                 return page
+            if explicit_scope:
+                # Retain exact values and missing observations for turn-local regrouping.
+                # The ordinary operation summary still receives its compact projection.
+                scan_rows.extend(page['results'])
             rows=[]
             for record in page['results']:
                 fact=record.get('evidence',record)
@@ -371,7 +286,7 @@ def evidence_tools(row, investigation, investigated_facts, facts, check, source_
             by_id={r['observation_id']:r for r in baseline}
             for r in target:
                 pair=(saved_frames or {}).get(r['observation_id']+'/baseline') or {}
-                peer=None if pair.get('fallback_match') else (
+                peer=None if pair.get('fallback_match') or (explicit_scope and pair.get('paired_target_id')!=r['observation_id']) else (
                     by_id.get(pair.get('baseline_observation_id')) or by_id.get(r['observation_id']+'/baseline'))
                 if not peer and (cursors or offset or len(baseline)!=sides['baseline']['saved_frame_count']):
                     continue
@@ -414,7 +329,8 @@ def evidence_tools(row, investigation, investigated_facts, facts, check, source_
         representative_refs.update({v['ref']:v for v in candidates.values()})
         if not cursors and offset==0:
             scanned_points.update(names)
-        return dict(sides=sides,contrast_candidates=list(candidates.values()),next_offset=min(cursors) if cursors else None)
+        return dict(sides=sides,contrast_candidates=list(candidates.values()),next_offset=min(cursors) if cursors else None,
+                    **({'_scan_rows':scan_rows} if explicit_scope else {}))
 
     def select_scope_frames(contrast_refs: list[str], reason: str, unresolved: str = ''):
         """Choose only T references from contrast_candidates for distinct explanatory patterns. Return their frame IDs.
@@ -433,75 +349,8 @@ def evidence_tools(row, investigation, investigated_facts, facts, check, source_
             result.update(saved_details(observation_ids,'',0))
         return result
 
-    def inspect_frame_window(observation_id: str, family: str, offset: int = 0):
-        """Inspect one saved or stage example window. family=lock reads peer identity, state and priority.
-        Reliable pairs include their baseline. Stage examples are independent, query each side separately."""
-        result = inspect_side(observation_id,family,offset)
-        peer = observation_id+'/baseline'
-        baseline = (saved_frames or {}).get(peer)
-        if discovery and not offset and 'window' in result and baseline and not baseline.get('fallback_match'):
-            check()
-            other = inspect_side(peer,family,0)
-            result['paired_baseline'] = other.get('window',{'status':'unavailable'})
-            if family=='lock':
-                result['baseline_observations']=other.get('results',[])
-        return result
-
-    def inspect_side(observation_id, family, offset):
-        from .operation_resources import _measure_windows
-        frame=scan_frames.get(observation_id)
-        if frame is None:
-            saved=(saved_frames or {}).get(observation_id) or {}
-            if all(saved.get(k) is not None for k in ('source_id','thread_id','start_ns','end_ns')):
-                frame=dict(saved,frame_id=saved.get('vsync'))
-        if not frame:
-            return dict(status='not_admitted')
-        families = ('system_cpu','frequency_thermal','storage_io','memory','ipc','lock')
-        if offset<0 or family not in families:
-            return dict(status='invalid_arguments', supported_families=families, minimum_offset=0)
-        sid=frame['source_id']
-        key=(observation_id,family)
-        if key not in window_details:
-            query=dict(observation_id=observation_id,thread_id=frame['thread_id'],start_ns=frame['start_ns'],
-                       end_ns=frame['end_ns'],file_storage=int(family=='storage_io'),runnable_detail=int(family=='system_cpu'))
-            if family=='lock':
-                query['lock_detail']=1
-            measured,coverage=_measure_windows(source_inputs,row['app_name'],{sid:[dict(id=observation_id,
-                start_ns=query['start_ns'],end_ns=query['end_ns'],evidence_only=1,frames=[query])]},check)
-            samples=measured.get(sid,{}).get(observation_id,{}).get('frames',[])
-            if not samples or (coverage[sid].get('trace_integrity') or {}).get('status')=='loss_observed':
-                return dict(status='unavailable')
-            sample=samples[0]
-            if family=='lock' and 'lock_observations' not in sample:
-                return dict(status='lock_query_unavailable')
-            details=list(sample['families'].get(family,()))
-            if family=='lock':
-                details=sorted(sample['lock_observations'],key=lambda event:event['wait_ns'],reverse=True)
-            for field in ('file_storage','io_wait_callers','runnable_detail'):
-                extra=sample.get(field)
-                if isinstance(extra,dict):
-                    details.extend({field:{name:value}} for name,values in extra.items()
-                                   for value in (values if isinstance(values,list) else [values]))
-                elif isinstance(extra,list):
-                    details.extend({field:value} for value in extra)
-            scheduler=sample['scheduler']
-            window_details[key]=details,dict(covered_ns=scheduler['covered_ns'],
-                window_ns=frame['end_ns']-frame['start_ns'],
-                start_ns=frame['start_ns'],end_ns=frame['end_ns'],
-                **{k:frame[k] for k in ('execution','platform','stage_index','comparison') if k in frame},
-                durations={k[:-3]:f'{v/1e6:.3f} ms' for k,v in scheduler.items() if k.endswith('_ns')},
-                family_total_count=len(details) if family=='lock' else len(sample.get('totals',{}).get(family,[])))
-        details,measurement=window_details[key]
-        receipt=publish(('window_summary',*key),dict(kind='measurement',scope='single_side',
-            observation_id=observation_id,side=frame['side'],source_id=sid,thread_id=frame['thread_id'],
-            vsync=frame.get('frame_id'),family=family,**measurement))
-        return dict(window=receipt,results=[publish(('window',*key,i),dict(kind='measurement',scope='single_side',
-            observation_id=observation_id,vsync=frame.get('frame_id'),side=frame['side'],source_id=sid,
-            thread_id=frame['thread_id'],family=family,detail=details[i],
-            **{k:frame[k] for k in ('execution','platform','stage_index','comparison') if k in frame}))
-            for i in range(offset,min(offset+6,len(details)))],next_offset=offset+6 if offset+6<len(details) else None)
-
-    window_details={}
+    inspect_frame_window=window_tool(source_inputs,row.get('app_name'),scan_frames,publish,check,
+                                     window_details={},saved_frames=saved_frames,include_pairs=discovery)
     bilateral=not single and source_inputs is not None and {frame['side'] for frame in scan_frames.values()}=={'target','baseline'}
     scanned_points=set()
     representative_refs={}

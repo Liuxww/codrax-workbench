@@ -2,18 +2,19 @@
 import math
 
 from .contracts import WorkbenchError
+from .agent_limits import WINDOW_TOOL_LIMIT
 
 
 STATUSES = ('running', 'succeeded', 'failed', 'interrupted')
 
 
-def validate_tool_calls(value):
-    if not isinstance(value, list) or len(value) > 6:
+def validate_tool_calls(value, *, limit=WINDOW_TOOL_LIMIT):
+    if not isinstance(value, list) or len(value) > limit:
         raise WorkbenchError('invalid_agent_tool_calls')
     seen = set()
     for row in value:
         if (not isinstance(row, dict) or set(row) != {'id', 'kind', 'server', 'tool', 'status', 'elapsed_seconds'}
-                or type(row['id']) is not int or not 1 <= row['id'] <= 6 or row['id'] in seen
+                or type(row['id']) is not int or not 1 <= row['id'] <= limit or row['id'] in seen
                 or row['kind'] not in ('builtin', 'mcp') or row['status'] not in STATUSES
                 or any(not isinstance(row[key], str) or len(row[key]) > limit
                        or any(ord(c) < 32 for c in row[key])

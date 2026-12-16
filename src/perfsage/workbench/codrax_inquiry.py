@@ -120,10 +120,37 @@ def _published_diagnosis(store, job, frame, cancelled):
     return store.artifact_reads.get(('published-frame-diagnosis',*stamp,*(frame.get(key) for key in fields)),find)
 
 
+def authorize_frame(store, authorize, job, frame, cancelled, *, batch_sources=None):
+    """Bind one server-selected saved window to an authorized task source."""
+    from .agent_trace_sources import trace_grants
+    from .agent_frame_scope import resolve_frame
+    identity = frame.get('source_identity')
+    if not identity and frame.get('source_sha256'):
+        identity = dict(kind='content_sha256', key=frame['source_sha256'])
+    if (not identity or type(frame.get('start_ns')) is not int or type(frame.get('end_ns')) is not int
+            or not 0 <= frame['start_ns'] < frame['end_ns'] < 2**63
+            or type(frame.get('thread_id')) is not int or frame['thread_id'] <= 0):
+        return dict(clarification='该记录缺少可校验的 Trace 身份、线程或时间窗，无法交接；未重新分析 Trace。')
+    # Many windows can belong to a single file. Reuse the grant only inside this dispatch.
+    key=identity['kind'],identity['key']
+    if batch_sources is not None and key in batch_sources:
+        sources=batch_sources[key]
+    else:
+        sources=trace_grants(store, authorize, [], job['id'], cancelled, source_identity=identity)
+        if batch_sources is not None:batch_sources[key]=sources
+    selection = resolve_frame(dict(status='ready', observations=[frame]), dict(authorized_trace_sources=list(sources.values())))
+    if not selection.get('trace_source'):
+        return dict(clarification='该帧对应的原始 Trace 已不可用；未提交或重跑分析任务。')
+    request=json.loads(job['request'])
+    platform=(request.get('frame_platform_by_side') or {}).get(frame['side'],request.get('frame_platform'))
+    if (not platform or platform in ('all','auto')) and frame.get('platform'):
+        platform=frame['platform']
+    return dict(frame=frame, source=selection['trace_source'],frame_platform=platform)
+
+
 def _prepare(store, authorize, job, message, history, context, cancelled, *, selected_frame=None, replay=None,
              reuse_diagnosis=False, diagnosis_only=False):
     from .agent_frame_scope import frame_filters, requested_vsync, resolve_frame, clarification, selection_notice, VSYNC_REQUEST, POINTED_FRAME_REQUEST
-    from .agent_trace_sources import trace_grants
     from .report_query_session import ReportQuerySession
     from .report_references import ReportReferences
     from .report_answers import report_followup_query
@@ -236,27 +263,16 @@ def _prepare(store, authorize, job, message, history, context, cancelled, *, sel
         answer=_published_diagnosis(store,job,frame,cancelled)
         if answer or diagnosis_only:
             return dict(published_diagnosis=answer, observation_id=frame['observation_id'])
-    identity = frame.get('source_identity')
-    if not identity and frame.get('source_sha256'):
-        identity = dict(kind='content_sha256', key=frame['source_sha256'])
-    if (not identity or type(frame.get('start_ns')) is not int or type(frame.get('end_ns')) is not int
-            or not 0 <= frame['start_ns'] < frame['end_ns'] < 2**63
-            or type(frame.get('thread_id')) is not int or frame['thread_id'] <= 0):
-        return dict(clarification='该记录缺少可校验的 Trace 身份、线程或时间窗，无法交接；未重新分析 Trace。')
-    sources = trace_grants(store, authorize, [], job['id'], cancelled, source_identity=identity)
-    selection = resolve_frame(report, dict(authorized_trace_sources=list(sources.values())))
-    if not selection.get('trace_source'):
-        return dict(clarification='该帧对应的原始 Trace 已不可用；未提交或重跑分析任务。')
+    binding=authorize_frame(store,authorize,job,frame,cancelled)
+    if 'clarification' in binding:return binding
     numbers = [str(row['reference']) for row in report.get('excerpts', [])]
     reference_result = references.finish('原报告依据：' + ' '.join('[' + number + ']' for number in numbers))
     # Keep verified scope ahead of the bounded topic, including long questions.
     scope = SAVED_SCOPE + json.dumps(frame['observation_id'], ensure_ascii=False) + '\n'
     reference_result['inquiry_context']['question'] = scope + message[:2048-len(scope)]
-    request=json.loads(job['request'])
-    return dict(frame=frame, source=selection['trace_source'], report=report,
-                frame_platform=(request.get('frame_platform_by_side') or {}).get(frame['side'],request.get('frame_platform')),
+    return dict(binding, report=report,
                 **({'replay_selection':replay_selection} if replay else {}),
-                reference_result=reference_result, notice=selection_notice(report, dict(authorized_trace_sources=list(sources.values()))))
+                reference_result=reference_result, notice=selection_notice(report, dict(authorized_trace_sources=[binding['source']])))
 
 
 def _prompt(prepared, message, history, trace_path, exported):

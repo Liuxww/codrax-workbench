@@ -4,6 +4,7 @@ import hashlib
 import re
 
 from .contracts import WorkbenchError
+from .agent_limits import WINDOW_TOOL_LIMIT
 
 
 def _comparison_issue(reply, evidence):
@@ -197,6 +198,7 @@ class ReportReferences:
 
 
 EXCERPT_ID = re.compile(r'[a-f0-9]{64}:(?:-?\d{1,10}|(?P<document>-4\d{24}))')
+MAX_REFERENCE = 24 * WINDOW_TOOL_LIMIT
 
 
 def validate_context(value):
@@ -212,7 +214,7 @@ def validate_context(value):
     seen=set()
     for row in refs:
         if (not isinstance(row,dict) or set(row)!={'reference','job_id','excerpt_id'}
-                or type(row['reference']) is not int or not 1<=row['reference']<=144 or row['reference'] in seen
+                or type(row['reference']) is not int or not 1<=row['reference']<=MAX_REFERENCE or row['reference'] in seen
                 or row['job_id'] not in value['job_ids']
                 or not isinstance(row['excerpt_id'],str) or not EXCERPT_ID.fullmatch(row['excerpt_id'])):
             raise WorkbenchError('invalid_assistant_context')
@@ -225,7 +227,7 @@ def validate_sources(value):
     seen=set()
     for row in value:
         if (not isinstance(row,dict) or set(row)!={'reference','job_id','excerpt_id','sha256','text','anchor'}
-                or type(row['reference']) is not int or not 1<=row['reference']<=144 or row['reference'] in seen
+                or type(row['reference']) is not int or not 1<=row['reference']<=MAX_REFERENCE or row['reference'] in seen
                 or not isinstance(row['job_id'],str) or not re.fullmatch(JOB_ID,row['job_id'])
                 or not isinstance(row['sha256'],str) or not re.fullmatch(r'[a-f0-9]{64}',row['sha256'])
                 or not isinstance(row['excerpt_id'],str) or not re.fullmatch(re.escape(row['sha256'])+r':-?\d+',row['excerpt_id'])

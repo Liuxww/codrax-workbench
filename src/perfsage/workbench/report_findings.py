@@ -148,9 +148,9 @@ def project(reader,saved):
                 keys=item.get('representative_frame_keys') or []
                 evidence=next((item[k] for k in ('summary','evidence_summary') if isinstance(item.get(k),str) and item[k]),'')
                 text=f"{'核心问题' if section=='issues' else '问题清单'}｜{item['root_cause']}，目标 {item['affected_frames']} 帧"
-                if evidence:text+='。'+evidence.rstrip('。')
                 if item.get('measured_impact_ms') is not None:
-                    text+=f"。已记录影响 {item['measured_impact_ms']} ms，未量化 {item.get('unknown_impact_frames','未知')} 帧"
+                    text+=f"。组内累计已记录影响 {item['measured_impact_ms']} ms，未量化 {item.get('unknown_impact_frames','未知')} 帧"
+                if evidence:text+='。问题摘要（不可当作组内合计）｜'+evidence.rstrip('。')
                 if keys:
                     known=[examples[k] for k in keys[:3] if k in examples]
                     text+='。代表帧 '+('、'.join(known) if known else 'observation_id '+keys[0])

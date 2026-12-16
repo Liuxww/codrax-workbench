@@ -54,6 +54,26 @@ def test_report_cards_persist_only_task_identity():
     with pytest.raises(WorkbenchError):validate_snapshot({'messages':[dict(row,role='user')]})
 
 
+def test_trace_turn_preserves_last_call_and_late_citation(tmp_path):
+    from perfsage.workbench.report_references import validate_context
+    _, chats, owner, _ = setup(tmp_path)
+    job='job-'+'a'*32
+    digest='b'*64
+    ref=dict(reference=432,job_id=job,excerpt_id=digest+':33')
+    calls=[dict(id=i,kind='builtin',server='',tool='read_report',status='succeeded',elapsed_seconds=.25)
+           for i in range(1,19)]
+    message=dict(role='assistant',content='结论 [432]',tool_calls=calls,
+                 sources=[dict(ref,sha256=digest,text='报告摘录',anchor='')])
+    chats.save(owner,'trace-turn',0,dict(provider='langchain',messages=[message]))
+    assert chats.get(owner,'trace-turn')['snapshot']['messages']==[message]
+    context=dict(job_ids=[job],question='继续查',references=[ref])
+    assert validate_context(context)==context
+    with pytest.raises(WorkbenchError):
+        validate_snapshot(dict(messages=[dict(message,tool_calls=calls+[dict(calls[-1],id=19)])]))
+    with pytest.raises(WorkbenchError):
+        validate_context(dict(context,references=[dict(ref,reference=433)]))
+
+
 def test_tool_call_records_roundtrip_without_executable_or_private_payload(tmp_path):
     store, chats, owner, _ = setup(tmp_path)
     call = dict(id=1, kind='mcp', server='internal', tool='lookup', status='succeeded', elapsed_seconds=.25)

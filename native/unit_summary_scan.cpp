@@ -885,9 +885,95 @@ Value compare_operation_evidence(const Value& request,const ControlView& control
         return Object{{"schema","native-operation-radar-candidates/1"},
             {"candidates",std::move(candidates)}};
     }
+    struct Sample {const Value* row; I value;};
+    const auto describe=[](std::vector<Sample>& values) {
+        std::stable_sort(values.begin(),values.end(),[](const auto& a,const auto& b){return a.value<b.value;});
+        const auto& middle=values[values.size()/2];
+        return Object{{"ns",(double(middle.value)+double(values[(values.size()-1)/2].value))/2},
+            {"count",I(values.size())},{"min_ns",values.front().value},{"max_ns",values.back().value},
+            {"representative",middle.row->at("id")},{"largest",values.back().row->at("id")}};
+    };
+    const auto difference=[](const Value& target,const Value& baseline) {
+        return std::get<double>(target.at("ns").data)-std::get<double>(baseline.at("ns").data);
+    };
+    if(const auto* samples=std::get_if<Array>(&request.at("frame_samples").data)) {
+        // The dialogue supplies only measurements from previously admitted windows.
+        // An absent value counts toward coverage, never toward the distribution.
+        struct Group {
+            std::array<std::vector<Sample>,2> known;
+            std::array<I,2> selected{};
+            Value dimension;
+        };
+        std::map<std::string,Group> groups;
+        for(const auto& row:*samples) {
+            if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation evidence comparison cancelled");
+            const auto side=row.at("side").text();
+            if(side!="target"&&side!="baseline")throw std::invalid_argument("invalid frame sample side");
+            const auto& dimension=row.at("dimension");
+            auto& group=groups[dimension.json()];
+            group.dimension=dimension;
+            const auto index=side=="baseline";
+            ++group.selected[index];
+            if(const auto* ns=std::get_if<I>(&row.at("ns").data);ns&&*ns>=0)
+                group.known[index].push_back({&row,*ns});
+        }
+        const auto direction=[](double delta){return delta>0?"higher":delta<0?"lower":"equal";};
+        Array distributions;
+        for(auto& entry:groups) {
+            auto& group=entry.second;
+            Object item{{"dimension",std::move(group.dimension)}};
+            for(int i=0;i<2;++i) {
+                if(!group.selected[i])continue;
+                auto& values=group.known[i];
+                Object stats{{"count",I(0)}};
+                if(!values.empty()) {
+                    stats=describe(values);
+                    stats["smallest"]=values.front().row->at("id");
+                }
+                stats["selected"]=group.selected[i];
+                item[i?"baseline":"target"]=std::move(stats);
+            }
+            if(!group.known[0].empty()&&!group.known[1].empty()) {
+                const auto delta=difference(item.at("target"),item.at("baseline"));
+                item["delta_ns"]=delta;
+                item["direction"]=direction(delta);
+            }
+            distributions.emplace_back(std::move(item));
+        }
+        // Hold every other dimension and the side fixed. With more than two
+        // levels show the span, never an inferred trend or a paired delta.
+        Array comparisons;
+        if(const auto* axes=std::get_if<Array>(&request.at("contrast_axes").data))
+        for(const auto& axis:*axes) {
+            const auto key=axis.text();
+            std::map<std::string,std::vector<I>> strata;
+            for(I i=0;i<I(distributions.size());++i) {
+                const auto& dim=distributions[i].at("dimension");
+                if(dim.at(key).null()||dim.at(key).json()=="\"\"")continue;
+                auto fixed=std::get<Object>(dim.data);
+                fixed.erase(key);
+                strata[Value(std::move(fixed)).json()].push_back(i);
+            }
+            for(const auto& entry:strata)for(const char* side:{"target","baseline"}) {
+                I first=-1,last=-1,count=0;
+                for(auto i:entry.second) {
+                    const auto& stat=distributions[i].at(side);
+                    if(stat.null()||!stat.at("count").integer())continue;
+                    if(first<0||difference(stat,distributions[first].at(side))>0)first=i;
+                    if(last<0||difference(stat,distributions[last].at(side))<=0)last=i;
+                    ++count;
+                }
+                if(count<2)continue;
+                const auto delta=difference(distributions[first].at(side),distributions[last].at(side));
+                comparisons.emplace_back(Object{{"axis",axis},{"side",side},{"levels",count},
+                    {"left",first},{"right",last},{"delta_ns",delta},{"direction",direction(delta)}});
+            }
+        }
+        return Object{{"schema","native-frame-sample-distributions/1"},{"metrics",std::move(distributions)},
+                      {"comparisons",std::move(comparisons)}};
+    }
     const auto* rows=std::get_if<Array>(&request.at("records").data);
     if(!rows)throw std::invalid_argument("operation evidence requires execution records");
-    struct Sample {const Value* row; I value;};
     Array result;
     for(const char* metric:{"operation_ns","frame_ns","running_ns","runnable_ns","sleep_ns","blocked_ns"}) {
         std::array<std::vector<Sample>,2> sides;
@@ -899,15 +985,8 @@ Value compare_operation_evidence(const Value& request,const ControlView& control
             if(v&&*v>=0)sides[side=="baseline"].push_back({&row,*v});
         }
         if(sides[0].empty()||sides[1].empty())continue;
-        const auto describe=[](std::vector<Sample>& values) {
-            std::stable_sort(values.begin(),values.end(),[](const auto& a,const auto& b){return a.value<b.value;});
-            const auto& middle=values[values.size()/2];
-            return Object{{"ns",(double(middle.value)+double(values[(values.size()-1)/2].value))/2},
-                {"count",I(values.size())},{"min_ns",values.front().value},{"max_ns",values.back().value},
-                {"representative",middle.row->at("id")},{"largest",values.back().row->at("id")}};
-        };
         const Value target=describe(sides[0]),baseline=describe(sides[1]);
-        const auto delta=std::get<double>(target.at("ns").data)-std::get<double>(baseline.at("ns").data);
+        const auto delta=difference(target,baseline);
         result.emplace_back(Object{{"metric",metric},{"target",target},{"baseline",baseline},{"delta_ns",delta}});
     }
     Object output{{"schema","native-operation-evidence-comparison/1"},{"metrics",std::move(result)}};

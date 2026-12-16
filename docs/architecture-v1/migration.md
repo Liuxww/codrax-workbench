@@ -789,6 +789,31 @@ compose 和关闭版本小结的 publish_trace，再从发布结果读回索引�
   计时含跨语言传输，未计入原始 Trace 解析、帧卡提取、历史库和报告发布。
   安卓和鸿蒙的环境隔离、卓易通宿主隔离及可归组的 IO 使用构造用例验证。
 
+## 2026-12-16 对话复用操作总结 Trace 取证
+
+P5 同步发布 agent_chat、trace_evidence、frame_trace_queries、frame_trace_tools、
+operation_summary_tools、summary_sources 和由 unit_summary_scan.cpp 构建的原生库。
+核验两种工具调用顺序、缺项续查、重复分页、交叉分组与反向结论复核。三平台分别验证
+窗口授权和点位覆盖，缺少采集的路径保留未验证状态。回退同步恢复上述模块及配套库，
+不改变持久化数据、报告索引或操作总结的默认查询行为。
+
+P4 配套发布 agent_chat、trace_evidence 及 operation_summary_tools。沿用 P3 原生库、报告、授权和预算。
+核验只读请求、跨条件分组、混合样本再核查、无需补查即可结束、引用纠正与收尾。
+回退时同步恢复这三个模块的 P3 版本，不迁移存储或重新分析任务。
+
+P3 同步更新 agent_chat、trace_evidence 和由 unit_summary_scan.cpp 构建的本机原生库。
+发布前核验旧 records 对比、新 frame_samples 缺测和中位数、跨页重复读取及回答引用。
+不修改报告或索引格式。回退时一并恢复对话代码与配套原生库，无需重跑原分析。
+
+同步部署 workbench 的 app、agent_chat、agent_limits、agent_process、agent_tool_calls、
+report_references、report_findings、report_index、report_query_session、codrax_inquiry、frame_trace_queries
+和 vnext 的 operation_summary_tools、operation_summary_saved_frames、frame_trace_tools、result_store，
+配套现有原生资源查询库。无需改动报告格式、
+重建现有帧索引或运行操作总结。核验多次筛选后跨来源取样、授权拒绝、覆盖缺失和分页，
+比较鸿蒙、卓易通、安卓各自的已保存帧身份与实际量测。验证已撤销匹配不能带出旧基线，
+序列样本可继续补查，第七次及之后的工具记录可交付和保存。回退时一并恢复上述 Python
+模块，旧版对话校验仅支持六次工具记录，注意已有长调查会话的兼容性。
+
 ## 2026-12-12 对话 Agent 演进为工作台主 Agent
 
 `version-goal/5` 复用 v4 的模型设置及原生阶段查询，定向版本效果核查自动补足计数与主线程运行耗时。先更新执行端、报告脚本及恢复端，再切换新任务策略。回退将新建任务改回 v4，已创建的 v5 任务保留兼容执行端。历史任务和已发布 HTML 无需重算。
