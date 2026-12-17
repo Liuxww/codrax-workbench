@@ -93,7 +93,8 @@ def test_redraw_restores_sequences_only_from_saved_task_catalogue(tmp_path):
     assert 'id="caseSequences"' not in ''.join(render_chunks(path))
     write_result(tmp_path/'import.json', dict(sources=sources, local_scopes=scopes))
     html = ''.join(render_chunks(path))
-    assert 'id="caseSequences"' in html and 'id="operationComparisonRows"' not in html
+    assert 'id="caseSequences" open' in html and 'id="operationComparisonRows"' not in html
+    assert all(f'id="sequence{part}"' in html for part in ('Prev', 'Page', 'Next'))
     rows = payload(html)['overview']['operation_execution_coverage']['operation_index_coverage']
     assert [len(row['operation_sequence']) for row in rows] == [10, 4, 3]
     assert [row['display_execution_id'] for row in rows] == ['001.02', None, None]

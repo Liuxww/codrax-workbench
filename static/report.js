@@ -235,15 +235,28 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const picker=document.getElementById('sequenceCase');
     const filter=document.getElementById('sequenceFilter');
     const runs=document.getElementById('sequenceRuns');
+    const prev=document.getElementById('sequencePrev');
+    const next=document.getElementById('sequenceNext');
+    const status=document.getElementById('sequencePage');
     document.getElementById('sequenceCount').textContent=`${cases.size} 个用例 · ${records.length} 条执行记录`;
     picker.innerHTML=[...cases.keys()].sort(compare).map(name=>`<option value="${esc(name)}">${esc(name)}</option>`).join('');
-    function render(){
+    let targets,baselines,page;
+    function refresh(){
       const query=filter.value.trim().toLowerCase();
       const rows=cases.get(picker.value).filter(row=>identifier(row).toLowerCase().includes(query));
       rows.sort((a,b)=>compare(identifier(a),identifier(b))
-        ||identifier(a).localeCompare(identifier(b))
-        ||Number(a.side==='baseline')-Number(b.side==='baseline'));
-      runs.innerHTML=rows.map(row=>{
+        ||identifier(a).localeCompare(identifier(b)));
+      targets=rows.filter(row=>row.side!=='baseline');
+      baselines=rows.filter(row=>row.side==='baseline');
+      page=0;
+      render();
+    }
+    function render(){
+      const total=Math.max(targets.length,baselines.length);
+      prev.disabled=page===0;
+      next.disabled=page+1>=total;
+      status.textContent=`${total?page+1:0} / ${total}`;
+      runs.innerHTML=[targets[page],baselines[page]].filter(Boolean).map(row=>{
         const steps=[],unknown=[];
         for(const [index,name] of row.operation_sequence){
           if(index==null)unknown.push(esc(name));
@@ -261,9 +274,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         </div>`;
       }).join('')||'<p>没有匹配的执行 ID</p>';
     }
-    panel.addEventListener('toggle',render,{once:true});
-    picker.addEventListener('change',()=>{filter.value='';render();});
-    filter.addEventListener('input',render);
+    prev.addEventListener('click',()=>{page--;render();});
+    next.addEventListener('click',()=>{page++;render();});
+    picker.addEventListener('change',()=>{filter.value='';refresh();});
+    filter.addEventListener('input',refresh);
+    refresh();
   }
   initCaseSequences();
 

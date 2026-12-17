@@ -367,7 +367,7 @@
   {% if layout.metric_kind | default('jank') == 'jank' and layout.report_kind | default('') != 'fence_window' %}
   {% set executions = (report_data.overview.operation_execution_coverage | default({}, true)).operation_index_coverage | default([]) %}
   {% if executions and executions[0].operation_sequence is defined %}
-  <details class="panel case-sequences" id="caseSequences">
+  <details class="panel case-sequences" id="caseSequences" open>
     <summary>用例操作序列 <span class="table-summary" id="sequenceCount"></span></summary>
     <div class="sequence-controls">
       <label>测试用例 <select id="sequenceCase"></select></label>
@@ -377,6 +377,12 @@
     {% if executions | selectattr('capture_label', 'defined') | first is defined %}
     <p>标为「原始采集」的记录未提供独立执行 ID，按原始版本和采集目录查找。</p>
     {% endif %}
+    <div class="core-issue-pager" aria-label="用例操作序列分页">
+      {% if layout.has_baseline %}<span class="muted">两侧分别排序，同页展示不代表执行已匹配。</span>{% endif %}
+      <button type="button" class="pager-btn" id="sequencePrev">上一页</button>
+      <span class="pager-status" id="sequencePage" aria-live="polite"></span>
+      <button type="button" class="pager-btn" id="sequenceNext">下一页</button>
+    </div>
     <div id="sequenceRuns"></div>
   </details>
   {% endif %}
