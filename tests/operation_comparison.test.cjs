@@ -375,7 +375,7 @@ test('the threshold fluctuation estimate appears below the delta and the summary
   operation_evidence:{summary_html:'<section><h2>操作总结</h2>'+notes.join('')+'</section>',
    operation_summary:{overview:{text:'已有总结'},items:[]}}};
  const report=fixture([row]);
- assert.match(report.body.innerHTML,/<td class="diff-positive">\+12<br><span class="muted">（可比执行差值 \+4，排除测试用例执行差异 8 帧）<\/span><br>/);
+ assert.match(report.body.innerHTML,/<td class="diff-positive">\+12<br><span class="muted">（同次操作差值 \+4，排除测试用例执行差异 8 帧）<\/span><br>/);
  assert.match(report.body.innerHTML,/（可能受阈值波动影响 2 帧）<\/span><\/td>/);
  assert.doesNotMatch(report.body.innerHTML,/临界丢帧净差/);
  report.open(0);
@@ -924,7 +924,7 @@ assert.equal(baselineStats.restoreMessages[0].side,'baseline');
 assert.equal(baselineStats.restoreMessages[0].observation_id,'saved-frame');
 
 const adjusted=fixture([{...rows[0],target_count:29,baseline_count:5,frame_count_delta:24,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:0,excluded_test_execution_frames:24}}}]);
-assert.match(adjusted.body.innerHTML,/<td class="diff-positive">\+24<br><span class="muted">（可比执行差值 \+0，排除测试用例执行差异 24 帧）<\/span><\/td>/);
+assert.match(adjusted.body.innerHTML,/<td class="diff-positive">\+24<br><span class="muted">（同次操作差值 \+0，排除测试用例执行差异 24 帧）<\/span><\/td>/);
 const noShared=fixture([{...rows[0],target_count:17,baseline_count:10,frame_count_delta:7,
  operation_statistics:{comparison_coverage:{common_executions:0,raw_frame_count_delta:7,
   comparable_frame_count_delta:0,excluded_test_execution_frames:27}}}]);
@@ -936,7 +936,7 @@ const rawOrder=fixture([
 ]);
 assert(rawOrder.body.innerHTML.indexOf('raw-first')<rawOrder.body.innerHTML.indexOf('raw-second'));
 const rawNegative=fixture([{...rows[0],frame_count_delta:-4,agent_analysis:{comparison_coverage:{comparable_frame_count_delta:1,excluded_test_execution_frames:5}}}]);
-assert.match(rawNegative.body.innerHTML,/>-4<br><span class="muted">（可比执行差值 \+1，排除测试用例执行差异 5 帧）<\/span><\/td>/);
+assert.match(rawNegative.body.innerHTML,/>-4<br><span class="muted">（同次操作差值 \+1，排除测试用例执行差异 5 帧）<\/span><\/td>/);
 assert(rawNegative.body.innerHTML.includes('var(--success-text,#15803d)'));
 
 if(process.argv.includes('--chrome')){
