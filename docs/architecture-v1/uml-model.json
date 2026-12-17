@@ -623,7 +623,7 @@
         "resolve_startup_window(source, window): ranked owned-work candidates; ambiguous and missing submission preserved",
         "associate_window_desktop(scope cohort): shared unique same-source click matching; preserve clipped startup association; no response before selected window",
         "scope identity: recorded Trace thread/process names; explicit business application takes precedence",
-        "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals delegate only postAndWait intersect exact same-frame DrawFrames; only overlapping main Sleep excluded from decisions/dependencies; remaining main Sleep and full renderer analysis retained",
+        "partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals delegate only postAndWait intersect exact same-frame DrawFrames or RS PostAndWait intersect same-process same-vsync RSUniRenderThre cycle; only overlapping main Sleep excluded from decisions/dependencies; remaining main Sleep and full renderer analysis retained",
         "associate_renderer(same process, exact frame): UniqueRendererAndHalfOpenRange; recorded name optional",
         "frame_preview_facts(final conclusions): duration-first states with pinned evidence/Unknown and explicit omitted ranges; full same-frame renderer calls; envelope includes complete render task; authoritative source-scoped IDs",
         "Running preview events: source/thread-scoped priority_segments from Store; clipped half-open ranges, raw values and observation refs; projection converts endpoints for hover/click detail",

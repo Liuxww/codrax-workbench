@@ -46,7 +46,8 @@ void apply_baseline_jank_window(ScopeRequest& request,const V& frame) {
     if(str(frame,"_frame_platform")=="harmony") {
         if(!has(frame,"_harmony_start_ns")&&!has(scope,"harmony_radar_hits"))return;
         for(const auto* field:{"harmony_radar_hits","radar_events","skipped_frame_time_ms","filter_type",
-                "app_vsync_timestamp_ns","window_name","page_name","severity_window_ns","render_tid"})
+                "app_vsync_timestamp_ns","window_name","page_name","severity_window_ns","render_tid",
+                "rs_render_start_ns","rs_render_end_ns"})
             std::get<O>(scope.data).erase(field);
         const I callback=*int_at(frame,"_vnext_start_ns"),close=*int_at(frame,"_vnext_end_ns");
         const I start=int_at(frame,"_harmony_start_ns").value_or(callback);
@@ -55,7 +56,11 @@ void apply_baseline_jank_window(ScopeRequest& request,const V& frame) {
         scope["actual_frame_ns"]=end-callback;
         scope["analysis_start_ns"]=start;scope["analysis_end_ns"]=end;
         scope["frame_association"]=has(frame,"_harmony_render_tid")?"rs_render_vsync":"harmony_callback";
-        if(has(frame,"_harmony_render_tid"))scope["render_tid"]=frame.at("_harmony_render_tid");
+        if(has(frame,"_harmony_render_tid")) {
+            scope["render_tid"]=frame.at("_harmony_render_tid");
+            scope["rs_render_start_ns"]=frame.at("_rs_render_start_ns");
+            scope["rs_render_end_ns"]=frame.at("_rs_render_end_ns");
+        }
         if(has(frame,"_harmony_start_ns"))scope["severity_window_ns"]=frame.at("_matching_severity_ns");
         scope["analysis_window_basis"]=has(frame,"_harmony_start_ns")?"harmony_radar_frame":"harmony_callback";
         request.identity["analysis_window_basis"]=scope.at("analysis_window_basis");
@@ -2673,7 +2678,11 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
             frame["_matching_duration_ns"]=radar.end_ns-start;
             frame["_matching_severity_ns"]=radar.reported_ns;
             frame["function_cost"]=double(radar.end_ns-start)/1000000.;
-            if(radar.render_tid>=0)frame["_harmony_render_tid"]=radar.render_tid;
+            if(radar.render_tid>=0) {
+                frame["_harmony_render_tid"]=radar.render_tid;
+                frame["_rs_render_start_ns"]=radar.render_start_ns;
+                frame["_rs_render_end_ns"]=radar.render_end_ns;
+            }
         }
         if(physical.frame_platform!=1)continue;
         auto& frame=result[i];const auto window=plan.frames->aosp_windows.find(i);

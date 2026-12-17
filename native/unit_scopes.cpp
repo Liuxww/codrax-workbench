@@ -3349,7 +3349,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
     static const std::regex radar_duration(R"(skipppedFrameTime\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*\(ms\))",std::regex::icase);
 
     using RadarKey=std::tuple<std::size_t,I,std::size_t>;
-    struct RadarBucket {I vsync=-1,now=-1,render_end=-1,render_tid=-1;Array events,hits;};
+    struct RadarBucket {I vsync=-1,now=-1,render_end=-1,render_tid=-1,cycle_start=-1,cycle_end=-1;Array events,hits;};
     std::map<RadarKey,RadarBucket> radar;
     Array detector_diagnostics;
 
@@ -3591,7 +3591,11 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 auto& window=windows[{choice.ref->tid,choice.ref->source_call}];
                 window.reported_ns=std::max(window.reported_ns,round_nonnegative_i64(double(ms)*1000000.));
                 window.end_ns=choice.end;
-                if(choice.cycle)window.render_tid=choice.cycle->tid;
+                if(choice.cycle) {
+                    window.render_tid=choice.cycle->tid;
+                    window.render_start_ns=choice.cycle->start;
+                    window.render_end_ns=choice.cycle->end;
+                }
             };
             std::map<std::pair<bool,I>,std::vector<Choice>> frames;
             Object counts;
@@ -3606,7 +3610,11 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 bucket.vsync=frame.identity;
                 bucket.now=capture(receive_now,frame.name).value_or(-1);
                 bucket.render_end=choice.end;
-                if(choice.cycle)bucket.render_tid=choice.cycle->tid;
+                if(choice.cycle) {
+                    bucket.render_tid=choice.cycle->tid;
+                    bucket.cycle_start=choice.cycle->start;
+                    bucket.cycle_end=choice.cycle->end;
+                }
                 hit["kind"]=type;hit["reported_ms"]=report.ms;hit["count"]=1;
                 hit["marker_ns"]=report.marker->start;hit["source_line"]=report.marker->line;
                 hit["marker"]=report.marker->name;
@@ -3718,7 +3726,11 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             scope["actual_frame_ns"]=analysis_end-frame.start;
             scope["analysis_window_basis"]="harmony_radar_frame";
             scope["frame_association"]=bucket.second.render_tid>=0?"rs_render_vsync":"harmony_callback";
-            if(bucket.second.render_tid>=0)scope["render_tid"]=bucket.second.render_tid;
+            if(bucket.second.render_tid>=0) {
+                scope["render_tid"]=bucket.second.render_tid;
+                scope["rs_render_start_ns"]=bucket.second.cycle_start;
+                scope["rs_render_end_ns"]=bucket.second.cycle_end;
+            }
             Array hits=bucket.second.hits;
             I severity=0;
             std::set<std::string> bundles;

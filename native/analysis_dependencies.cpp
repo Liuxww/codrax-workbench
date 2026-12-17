@@ -1025,6 +1025,11 @@ RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,
     return find_render_thread(store,main_tid,identity,start,end,rows);
 }
 
+template<class IsFrame>
+static FrameResponsibilityPlan partition_handoff(FrameResponsibilityPlan result,
+        const std::vector<const facts::Function*>& main_functions,I render_start,I render_end,IsFrame is_frame,
+        FramePlatform platform);
+
 FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,I render_tid,
         I start,I end,I requested_identity,FramePlatform platform,
         const std::vector<const facts::Function*>& main_candidates,
@@ -1055,12 +1060,39 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
             render_functions.push_back(&row);
     }
     if(render_functions.size()!=1){result.status="renderer_frame_ambiguous";return result;}
+    return partition_handoff(std::move(result),main_functions,render_functions.front()->start,
+        render_functions.front()->end,[identity](const auto& row){return app_frame_id(row.name)==identity;},platform);
+}
+
+FrameResponsibilityPlan plan_rs_handoff(const facts::Store& store,I main_tid,I start,I end,
+        const RenderThreadAssociation& render) {
+    FrameResponsibilityPlan result;result.main_tid=main_tid;result.render_tid=render.thread_id;
+    result.start_ns=start;result.end_ns=end;
+    std::vector<const facts::Function*> calls;
+    const auto& rows=store.function_rows(main_tid);
+    auto it=std::lower_bound(rows.begin(),rows.end(),start,[](const auto& row,I t){return row.start<t;});
+    for(;it!=rows.end()&&it->start<end;++it)
+        if(it->closed&&!it->asynchronous&&it->end<=end)calls.push_back(&*it);
+    return partition_handoff(std::move(result),calls,render.task_start_ns,render.task_end_ns,
+        [start,end](const auto& row){return row.start==start&&row.end==end&&
+            row.name.find("ReceiveVsync")!=std::string::npos;},FramePlatform::harmony);
+}
+
+template<class IsFrame>
+static FrameResponsibilityPlan partition_handoff(FrameResponsibilityPlan result,
+        const std::vector<const facts::Function*>& main_functions,I render_start,I render_end,IsFrame is_frame,
+        FramePlatform platform) {
+    const I start=result.start_ns,end=result.end_ns,main_tid=result.main_tid,render_tid=result.render_tid;
     std::vector<I> rows;std::vector<std::string> names;std::vector<const char*> name_ptrs;std::vector<std::size_t> name_sizes;
     rows.reserve(main_functions.size()*4);names.reserve(main_functions.size());
     for(const auto* row:main_functions) {
-        const I frame_id_value=row->closed&&app_frame_id(row->name)==identity;
+        const I frame_id_value=row->closed&&is_frame(*row);
         rows.insert(rows.end(),{std::max(start,row->start),std::min(end,row->end),I(row->closed),frame_id_value});
         names.push_back(row->name);
+        if(platform==FramePlatform::harmony) {
+            if(const auto pos=names.back().find("PostAndWait");pos!=std::string::npos)
+                names.back()[pos]='p';
+        }
     }
     for(const auto& name:names){name_ptrs.push_back(name.data());name_sizes.push_back(name.size());}
     const auto capacity=2*main_functions.size()+1;std::vector<I> output(capacity*3);std::size_t count=0;
@@ -1070,7 +1102,6 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
     if(!count){result.status="no_complete_post_and_wait";return result;}
     // A same-frame association does not delegate time before/after the actual
     // renderer callback. Keep that part of postAndWait on the main thread.
-    const auto& renderer=*render_functions.front();
     auto append_interval=[&](I tid,I a,I b) {
         if(a>=b)return;
         if(!result.intervals.empty()&&result.intervals.back().owner_tid==tid&&
@@ -1083,7 +1114,7 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
         const I owner=output[i*3],a=output[i*3+1],b=output[i*3+2];
         if((owner!=0&&owner!=1)||a!=cursor||b<=a||b>end){result.status="invalid_responsibility_partition";result.intervals.clear();return result;}
         cursor=b;
-        const I overlap_start=std::max(a,renderer.start),overlap_end=std::min(b,renderer.end);
+        const I overlap_start=std::max(a,render_start),overlap_end=std::min(b,render_end);
         if(!owner||overlap_start>=overlap_end)append_interval(main_tid,a,b);
         else {
             append_interval(main_tid,a,overlap_start);

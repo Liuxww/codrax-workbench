@@ -169,7 +169,9 @@ struct RenderThreadAssociation {
     std::int64_t task_start_ns=0,task_end_ns=0;
 };
 
-// Resolves a renderer only when the same process contains exactly one render callback
+// The Harmony radar has already resolved a unique same-process VSync cycle.
+FrameResponsibilityPlan plan_rs_handoff(const facts::Store&,std::int64_t main_tid,
+    std::int64_t callback_start,std::int64_t callback_end,const RenderThreadAssociation&);
 // Reuse the existing application identity grammar; resync diagnostics are not frames.
 std::int64_t application_frame_identity(const std::string&);
 // Resolves a renderer only when the same process contains exactly one render callback

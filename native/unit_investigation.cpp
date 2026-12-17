@@ -1103,19 +1103,32 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
     if(platform.empty())platform=value_text(member(member(scope.observation,"scope"),"platform"));
     if(platform.empty())platform=value_text(source.descriptor.at("frame_platform"));
     if(platform.empty())platform=value_text(source.descriptor.at("platform"));
-    if(platform=="harmony"||platform=="ohos"||platform=="openharmony")return fail("not_applicable");
-    if(platform!="aosp"&&platform!="android"&&platform!="guest"&&platform!="all"&&platform!="")
+    const auto& metric_scope=member(member(scope.observation,"metric"),"scope");
+    const auto& metadata=metric_scope.null()?member(scope.observation,"scope"):metric_scope;
+    const bool rs=value_text(member(metadata,"frame_association"))=="rs_render_vsync";
+    if(!rs&&harmony_frame_platform(platform))return fail("not_applicable");
+    if(!rs&&platform!="aosp"&&platform!="android"&&platform!="guest"&&platform!="all"&&platform!="")
         return fail("platform_not_supported");
     if(!source.store)return fail("source_facts_unavailable");
     struct FrameWindow {I identity,start,end;};
     std::map<std::pair<I,I>,FrameWindow> frame_windows;
+    perfsage::analysis::RenderThreadAssociation rs_render;
+    if(rs) {
+        const I tid=value_int(member(metadata,"render_tid"),-1);
+        const I start=value_int(member(metadata,"rs_render_start_ns"),-1);
+        const I end=value_int(member(metadata,"rs_render_end_ns"),-1);
+        const auto* name=source.store->thread_name(tid);
+        if(!name||name->rfind("RSUniRenderThre",0)!=0||start>=end)return fail("render_frame_unavailable");
+        rs_render={"linked",tid,start,end,start,end};
+    }
     for(const auto& link:scope.frame_links)if(link.tid==scope.tid&&link.frame_identity>=0&&
             link.start_ns<scope.end_ns&&link.end_ns>scope.start_ns) {
+        // The radar window may also cover the next RS callback.
+        if(rs&&link.start_ns!=value_int(member(metadata,"receive_vsync_start_ns"),-1))continue;
         const I start=std::max(scope.start_ns,link.start_ns);
-        const auto& metric_scope=member(member(scope.observation,"metric"),"scope");
         const I analysis_end=value_int(member(metric_scope,"analysis_end_ns"),
             value_int(member(member(scope.observation,"scope"),"analysis_end_ns"),link.end_ns));
-        const I end=std::min(scope.end_ns,std::max(link.end_ns,analysis_end));
+        const I end=std::min(scope.end_ns,rs?link.end_ns:std::max(link.end_ns,analysis_end));
         if(start>=end)continue;
         const auto key=std::make_pair(link.frame_identity,start);
         auto [it,inserted]=frame_windows.emplace(key,FrameWindow{link.frame_identity,start,end});
@@ -1127,7 +1140,7 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
     struct Transfer {I start,end,frame;};std::vector<Transfer> transfers;
     for(const auto& [key,frame]:frame_windows) {
         (void)key;check_cancel(control);
-        const auto association=comparison_index?
+        const auto association=rs?rs_render:comparison_index?
             indexed_comparison_render_frame(*comparison_index,scope.tid,frame.identity,frame.start,frame.end,control):
             perfsage::analysis::find_render_thread(*source.store,scope.tid,frame.identity,frame.start,frame.end);
         if(association.status!="linked") {
@@ -1141,7 +1154,8 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
             if(post_wait_seen)return fail(association.status);
             continue;
         }
-        const auto responsibility=comparison_index?
+        const auto responsibility=rs?perfsage::analysis::plan_rs_handoff(
+            *source.store,scope.tid,frame.start,frame.end,association):comparison_index?
             indexed_comparison_post_and_wait(*comparison_index,*comparison_original,scope.tid,
                 association.thread_id,frame.start,frame.end,frame.identity,control):
             perfsage::analysis::plan_post_and_wait(*source.store,scope.tid,
@@ -1254,6 +1268,7 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
         {"main_observed_ns",duration},{"render_observed_ns",render_measured},
         {"delegated_sleep_ns",delegated_sleep_ns},{"delegated_sleep_ranges",delegated_sleep},
         {"ownership_intervals",std::move(owner_rows)}};
+    if(rs)result.responsibility["frame_association"]="rs_render_vsync";
     // Query the complement of delegated Sleep, not the complement of the
     // whole postAndWait call. This keeps factual coverage and all non-Sleep
     // work consistent for both decision selection and dependency traversal.
@@ -4358,7 +4373,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             Value scheduler=joint.responsibility;
             scheduler["thread_states"]=std::move(thread_states);
             if(joint.components.size()==1)scheduler["render_thread_id"]=joint.components.front().thread_id;
-            projected.finding["android_frame_scope"]=std::move(scheduler);
+            const bool rs=value_text(member(scheduler,"frame_association"))=="rs_render_vsync";
+            projected.finding[rs?"joint_frame_scope":"android_frame_scope"]=std::move(scheduler);
             projected.finding["analysis_states_ns"]=state_values(*measured);
             projected.finding["states_ns"]=state_values(*display_evidence);
             projected.finding["frame_display_states_ns"]=state_values(*display_evidence);
@@ -4508,7 +4524,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 frame_work["_sleep_from_finding"]=true;
             else frame_work["sleep_investigation"]=projected.finding.at("sleep_investigation");
         }
-        for(const auto* key:{"d_wakeup_investigation","thread_identity","android_frame_scope","frame_components","states_ns","unknown_ns"})
+        for(const auto* key:{"d_wakeup_investigation","thread_identity","android_frame_scope","joint_frame_scope","frame_components","states_ns","unknown_ns"})
             if(!projected.finding.at(key).null())frame_work[key]=projected.finding.at(key);
         if(const auto* name=store->thread_name(scope.tid))frame_work["thread_name"]=*name;
         if(const auto* pid=store->process_id(scope.tid))if(const auto* name=store->thread_name(*pid))frame_work["process_name"]=*name;
@@ -5327,7 +5343,7 @@ static InvestigationResults investigate_requested_scopes_serial(const SourceSet&
                 for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
                         "sleep_investigation","d_wakeup_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
                         "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
-                        "android_frame_scope","frame_analysis","analysis_states_ns","frame_display_states_ns","frame_display_unknown_ns",
+                        "android_frame_scope","joint_frame_scope","frame_analysis","analysis_states_ns","frame_display_states_ns","frame_display_unknown_ns",
                         "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
                         "decision_ids","selection","investigation_plan","query_profile","validation_hypotheses",
                         "source_status","continuation","analysis_purpose","metric_kind","metric_id","count","scope"})
@@ -5496,7 +5512,7 @@ static InvestigationResults investigate_requested_scopes_serial(const SourceSet&
             for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
                     "d_wakeup_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
                     "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
-                    "android_frame_scope","frame_analysis","analysis_states_ns","frame_display_states_ns","frame_display_unknown_ns",
+                    "android_frame_scope","joint_frame_scope","frame_analysis","analysis_states_ns","frame_display_states_ns","frame_display_unknown_ns",
                     "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
                     "decision_ids","selection","investigation_plan","query_profile","analysis_depth",
                     "validation_hypotheses","source_status","target_jank_frame","confirmed_impact_ns",

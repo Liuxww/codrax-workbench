@@ -1214,7 +1214,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                      metrics=[dict(name=name, value=value/1e6, unit=' ms')
                                               for name, value in baseline_states.items()],
                                      scheduler_states=[dict(name=name, duration_ms=value/1e6) for name, value in baseline_states.items()])
-                if (baseline.get('result') or {}).get('android_frame_scope'):
+                if baseline_result.get('android_frame_scope') or baseline_result.get('joint_frame_scope'):
                     baseline_data['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in baseline_result
                                                            else 'joint_thread_time')
                     baseline_data['scheduler_threads']=_scheduler_threads(baseline)

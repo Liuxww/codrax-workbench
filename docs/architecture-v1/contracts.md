@@ -10814,6 +10814,15 @@ observed_scheduler_scope统一校验调度收据的范围计量与真实源完�
 单次成本和差值均按已观测区间计算，合计可为0；这不将未知区间归入任何状态，
 也不把已观测合计声明为实际完整CPU总量。CPU高负载根因仍须已有正向CPU计量。
 
+## 2026-12-17 RS 大卡和 RS 动效的联合分析
+
+鸿蒙及卓易通宿主的 RS 雷达按进程和 vsyncId 唯一关联渲染周期。目标和基线分别提供
+`render_tid`、`rs_render_start_ns`、`rs_render_end_ns`，保留原始 ReceiveVsync 边界。
+render_service 与 RSUniRenderThre 共用整帧阈值和工作统计。仅从主线程分析及依赖调查中扣除
+回调内完整 PostAndWait、实际 Sleep、同帧渲染周期三者的半开交集。原始展示状态、完整渲染工作、
+雷达上报时长和计数不变。缺少唯一关联时不扣减。安卓与卓易通客体继续按各自的 doFrame 和
+DrawFrames 取证，宿主渲染证据不替代客体渲染。
+
 ## 2026-11-08 postAndWait 与同帧 DrawFrames 责任区间交集
 
 本条替代此前“完整 postAndWait 内的主线程 Sleep 全部排除”的规定。

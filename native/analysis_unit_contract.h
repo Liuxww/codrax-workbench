@@ -195,7 +195,7 @@ struct FrameDirectory {
     std::map<std::size_t,AospFrameWindow> aosp_windows;
     // Per source, keyed by (callback TID, source call), including subthreshold reports.
     struct HarmonyRadarWindow {
-        I reported_ns=0,end_ns=0,render_tid=-1;
+        I reported_ns=0,end_ns=0,render_tid=-1,render_start_ns=-1,render_end_ns=-1;
     };
     std::vector<std::map<std::pair<I,I>,HarmonyRadarWindow>> harmony_windows;
     // Sparse application-side input receipts, separated by source, frame family and TID.

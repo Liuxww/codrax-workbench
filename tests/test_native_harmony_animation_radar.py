@@ -12,7 +12,7 @@ from test_native_radar_threshold import request
 def capture(tmp_path, *, explicit=True, ui_ms=60, rs_ms=55, ui_length=48, rs_length=45,
             stall=101, ui_stall=False, duplicate=False, platform='harmony', report=False,
             app_async=True, application=None, rs_window=True, second_scene=False,
-            windowed=False, ui_frames=None):
+            windowed=False, ui_frames=None, rs_wait=None, render_id=70):
     data = request(tmp_path, 'harmony', 0, threshold=999)
     data['manifest']['config']['frame_platform'] = platform
     if windowed:
@@ -46,12 +46,30 @@ def capture(tmp_path, *, explicit=True, ui_ms=60, rs_ms=55, ui_length=48, rs_len
         span(start, start+duration, 100, f'ReceiveVsync name:WM_100 now:{start*1000000} vsyncId:{vsync}')
     if ui_stall:
         span(1060, 1061, 100, 'JANK_FRAME_UNFILTERED: skipppedFrameTime=120(ms), filterType=0')
-    span(1040, 1045, 200, 'ReceiveVsync name:rs now:1040000000 vsyncId:70')
+    span(1040, 1059 if rs_wait else 1045, 200, 'ReceiveVsync name:rs now:1040000000 vsyncId:70')
+    if rs_wait:
+        span(1042, 1054, 200, rs_wait)
+        lines.append((1055, 'RSUniRenderThre-201 (200) [000] .... 1.055000000: sched_wakeup: '
+                            'comm=render_service pid=200 prio=120 success=1 target_cpu=0\n'))
+        for ms, prev, pid, nxt, nid in [
+            (1039, 'idle', 0, 'render_service', 200),
+            (1044, 'render_service', 200, 'idle', 0),
+            (1046, 'idle', 0, 'RSUniRenderThre', 201),
+            (1056, 'RSUniRenderThre', 201, 'render_service', 200),
+            (1086, 'render_service', 200, 'idle', 0),
+        ]:
+            lines.append((ms, f'{prev}-{pid} ({200 if pid else 0}) [000] .... {ms/1000:.9f}: '
+                          f'sched_switch: prev_comm={prev} prev_pid={pid} prev_prio=120 prev_state=S '
+                          f'==> next_comm={nxt} next_pid={nid} next_prio=120\n'))
     span(1046, 1040+rs_length, 201, 'RenderFrame')
-    span(1047, 1048, 201, 'Render vsyncId:70')
+    span(1047, 1048, 201, f'Render vsyncId:{render_id}')
     # The next main-thread callback can start before the prior RT reports.
     span(1060, 1070, 200, 'ReceiveVsync name:rs now:1060000000 vsyncId:71')
-    span(1065, 1066, 201, f'RSJankStats::SetRSJankStats missedVsync 6 frameTime {stall}')
+    marker = f'RSJankStats::SetRSJankStats missedVsync 6 frameTime {stall}'
+    if render_id != 70:
+        span(1057, 1058, 200, marker)
+    else:
+        span(1065, 1066, 201, marker)
     span(1150, 1151, 100, f'INTERACTION_APP_JANK: sceneId ={scene}, startTime=5000(ms),maxFrameTime={ui_ms}(ms), pageName=Home')
     span(1152, 1153, 100, f'EVENT_REPORT_JANK_RS sceneId = {scene}, uniqueId = 123')
     summary = f'RSJankStats::ReportEventJankFrame maxFrameTime is {rs_ms}ms, maxFrameRefreshRate is 90fps: {desc}'
@@ -70,6 +88,62 @@ def capture(tmp_path, *, explicit=True, ui_ms=60, rs_ms=55, ui_length=48, rs_len
         data.update(output_profile='report', final_frame_results=True, frame_cards_only=True)
         return prepare(native_unit.execute(data), data['manifest'])['analysis']
     return native_unit.execute(data)['analysis']
+
+
+@pytest.mark.parametrize('stall,rs_ms', [(101, 33), (100, 55), (101, 55)])
+@pytest.mark.parametrize('wait,delegated', [('RSDrawFrame::PostAndWait', 8), ('postAndWait', 8),
+                                            ('PostAndWait, parallel type 0', 8),
+                                            ('OtherPostAndWait', 0)])
+def test_rs_joint_work(tmp_path, stall, rs_ms, wait, delegated):
+    result = capture(tmp_path, ui_ms=33, rs_wait=wait, stall=stall, rs_ms=rs_ms)
+    finding, = result['findings']
+    frame = finding['frame_analysis']
+    assert finding['joint_frame_scope']['render_thread_id'] == 201
+    parts = {p['thread_id']: p['states_ns'] for p in frame['participants']}
+    assert set(parts) == {200, 201}
+    assert parts[201]['running'] == 10_000_000
+    assert finding['frame_display_states_ns']['sleep'] == 11_000_000
+    assert parts[200]['runnable'] == 1_000_000
+    assert frame['delegated_main_sleep_ns'] == delegated * 1_000_000
+    assert parts[200]['sleep'] == (11 - delegated) * 1_000_000
+    assert frame['work_states_ns']['running'] == parts[200]['running'] + parts[201]['running']
+
+
+def test_rs_wrong_vsync_keeps_main_only(tmp_path):
+    result = capture(tmp_path, ui_ms=33, rs_wait='PostAndWait', render_id=72, rs_length=45)
+    finding, = result['findings']
+    assert not finding.get('frame_analysis')
+    assert finding['states_ns']['sleep'] == 11_000_000
+
+
+@pytest.mark.parametrize('windowed', [False, True])
+def test_rs_report_uses_each_sides_render_cycle(tmp_path, monkeypatch, windowed):
+    import test_native_cleanup_matching_sync as matching
+
+    capture(tmp_path, rs_wait='PostAndWait', ui_ms=33, rs_ms=33)
+    trace = (tmp_path / 'controlled.ftrace').read_bytes()
+
+    def write_trace(path, side, *args, **kwargs):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = trace
+        if side == 'baseline':
+            data = (data.replace(b'frameTime 101', b'frameTime 90')
+                    .replace(b'vsyncId:70', b'vsyncId:80')
+                    .replace(b'1.054000000', b'1.051000000'))
+        path.write_bytes(data)
+
+    monkeypatch.setattr(matching, 'write_trace', write_trace)
+    result = matching.execute(tmp_path, 'target', 'baseline', mode='jank_event_sync',
+                              frame_cards=True, selected_platform='harmony',
+                              application_name='render_service', windowed=windowed)
+    manifest = dict(run_id=result['receipt']['run_id'], config=result['receipt']['configuration'],
+                    sources=result['analysis']['sources'])
+    rows = prepare(result, manifest)['analysis']['findings']
+    page, = [row['frame_card'] for row in rows if row['side'] == 'target']
+    assert page['baseline']['frame_status'] == 'normal'
+    for side, delegated in [('target', 8), ('baseline', 5)]:
+        assert page[side]['frame_analysis']['delegated_main_sleep_ns'] == delegated * 1_000_000
+        assert [p['thread_id'] for p in page[side]['scheduler_threads']] == [200, 201]
 
 
 @pytest.mark.parametrize('platform', ['auto', 'harmony'])
@@ -123,6 +197,11 @@ def test_harmony_frame_card_keeps_both_clocks(tmp_path):
         target = row['frame_card']['target']
         assert target['harmony_radar_hits'] == row['scope']['harmony_radar_hits']
         assert target['actual_frame_ns'] == row['scope']['actual_frame_ns']
+        if row['thread_id'] == 200:
+            assert {p['thread_id'] for p in target['frame_analysis']['participants']} == {200, 201}
+            assert target['frame_analysis']['delegated_main_sleep_ns'] == 0
+        else:
+            assert not target.get('frame_analysis')
 
 
 @pytest.mark.parametrize('windowed', [False, True])
