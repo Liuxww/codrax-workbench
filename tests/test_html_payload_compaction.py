@@ -110,6 +110,7 @@ def test_report_exports_saved_application_mismatch_in_visible_summary(tmp_path, 
         exported = ''.join(ReportRenderer().chunks(data, scratch_dir=tmp_path))
         payload = json.loads(re.search(r'const REPORT_DATA = (.*?);</script>', exported, re.S)[1])
         published = payload['overview']['operation_comparison']['rows'][0]['operation_evidence']
+        assert 'execution_flow' not in published
         if with_overview:
             summary = published['operation_summary']
             assert summary['overview']['text'] == '其他执行的丢帧增加。'
@@ -169,7 +170,11 @@ def test_codrax_answer_is_shared_outside_the_initial_payload(tmp_path):
     markdown='## 运行时附件\n\n| 附件路径 |\n| --- |\n\n# 回答\n\n主要结论。'
     analysis={'html':'<iframe srcdoc="旧版重复报告"></iframe>',
               'frame_comparisons':[{'answer_html':original,'answer_markdown':markdown},{'answer_html':original},
-                                   {'answer_html':'<p>短报告</p>'}]}
+                                   {'answer_html':'<p>短报告</p>','answer_markdown':'重复短报告'},
+                                   {'answer_markdown':markdown,'status':'partial','error':'部分失败',
+                                    'attempts':[{'failure':'内部诊断'}],'investigation_json_path':'local.json',
+                                    'report':'local.html','investigation_json':{'result':'保留'},
+                                    'clips':[{'path':'local.trace','trace_name':'original','start_ns':42}]}]}
     evidence={'summary_html':'<p>结论</p>','operation_summary':{'last_attempt':{'status':'succeeded'}}}
     data['overview']['operation_comparison']={'rows':[
         {'operation_statistics':{'html':'<p>统计</p>'},'operation_evidence':evidence,'agent_analysis':analysis}
@@ -183,8 +188,10 @@ def test_codrax_answer_is_shared_outside_the_initial_payload(tmp_path):
     assert 'html' not in staged
     frames=staged['frame_comparisons']
     ref=frames[0]['answer_html_ref']
-    assert frames[:2]==[{'answer_html_ref':ref,'answer_markdown':'\n# 回答\n\n主要结论。'},{'answer_html_ref':ref}]
+    assert frames[:2]==[{'answer_html_ref':ref},{'answer_html_ref':ref}]
     assert frames[2]=={'answer_html':'<p>短报告</p>'}
+    assert frames[3]=={'answer_markdown':'\n# 回答\n\n主要结论。','status':'partial','error':'部分失败',
+                       'investigation_json':{'result':'保留'},'clips':[{'trace_name':'original','start_ns':42}]}
     assert overview['trace_frame_analysis']['groups'][0]['agent_analysis']['frame_comparisons']==[{'answer_html_ref':ref}]
     packed=re.findall(r'<script type="application/gzip" id="codrax-answer-[^"]+">(.*?)</script>',exported)
     assert len(packed)==1 and json.loads(decompress(b64decode(packed[0])))==answer

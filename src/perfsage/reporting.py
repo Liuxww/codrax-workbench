@@ -162,13 +162,13 @@ def _project_codrax_reports(overview, has_baseline, pack_answer):
                 revision=dict(revision,overview=dict(published,text=wording(published['text'])),
                               items=[dict(item,text=summary_wording(item['text'])) for item in revision['items']])
                 evidence=dict(evidence,operation_summary=revision)
-            # Both raw collections are owned by analysis.json. The offline
-            # viewer uses the rendered sections and ranked findings.
+            # Project warnings and jank statistics before dropping the raw execution flow.
             if group=='operation_comparison' and evidence:
                 ledger=evidence.get('comparison_ledger') or {}
                 gaps=ledger.get('gaps') or {}
-                if 'resources' in evidence or 'targeted_resources' in gaps:
+                if 'execution_flow' in evidence or 'resources' in evidence or 'targeted_resources' in gaps:
                     evidence=dict(evidence)
+                    evidence.pop('execution_flow',None)
                     evidence.pop('resources',None)
                     if 'targeted_resources' in gaps:
                         visible={k:v for k,v in gaps.items() if k!='targeted_resources'}
@@ -194,10 +194,11 @@ def _project_codrax_reports(overview, has_baseline, pack_answer):
                 if frames:
                     projected_frames=[]
                     for frame in frames:
-                        if (markdown:=frame.get('answer_markdown')) and (clean:=_CODRAX_RUNTIME_MARKDOWN.sub('',markdown))!=markdown:
-                            frame=dict(frame,answer_markdown=clean)
+                        # Keep investigation diagnostics and local files in analysis.json.
+                        frame={k:v for k,v in frame.items() if k not in ('attempts','investigation_json_path','report')}
+                        if frame.get('clips'):
+                            frame['clips']=[{k:v for k,v in clip.items() if k!='path'} for clip in frame['clips']]
                         if frame.get('answer_html'):
-                            frame=dict(frame)
                             html=_without_codrax_appendices(frame.pop('answer_html'))
                             # The original answer iframe has no script permissions.
                             html=re.sub(r'<script\b[^>]*>.*?</script\s*>','',html,flags=re.I|re.S)
@@ -205,6 +206,10 @@ def _project_codrax_reports(overview, has_baseline, pack_answer):
                                 frame['answer_html_ref']=reference
                             else:
                                 frame['answer_html']=html
+                        if frame.get('answer_html_ref') or (frame.get('answer_html') or '').strip():
+                            frame.pop('answer_markdown',None)
+                        elif markdown:=frame.get('answer_markdown'):
+                            frame['answer_markdown']=_CODRAX_RUNTIME_MARKDOWN.sub('',markdown)
                         projected_frames.append(frame)
                     analysis['frame_comparisons']=projected_frames
                 row=dict(row,agent_analysis=analysis)
