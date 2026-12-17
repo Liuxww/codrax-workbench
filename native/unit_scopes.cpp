@@ -5867,6 +5867,9 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     // Preserve the old Trace-owned application inference before comparison and
     // population planning. A missing business label must not discard the
     // recorded frame emitter; a placeholder is not an application identity.
+    using CaseKey=std::tuple<std::string,std::string,std::string,std::string>;
+    std::map<CaseKey,std::set<std::string>> jank_names;
+    std::vector<std::pair<CaseKey,ScopeDescriptor*>> unnamed;
     for(auto& scope:plan.scopes) {
         if(scope.source_index>=sources.entries.size()||!sources.acquire(scope.source_index).store)continue;
         const auto store_lease=sources.acquire(scope.source_index);const auto& store=*store_lease.store;
@@ -5882,6 +5885,16 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         if(object(scope.observation.at("metric")))metric=&scope.observation["metric"];
         if(!object(metric->at("scope")))(*metric)["scope"]=Object{};
         auto& business_scope=(*metric)["scope"];
+        const auto& desc=sources.entries[scope.source_index].descriptor;
+        const auto case_name=text(desc.at("test_case_name"));
+        if(scope.purpose=="jank"&&!case_name.empty()&&(*name=="main"||facts::package_label(*name))&&
+           !excluded_jank_thread(store,scope.tid)&&!excluded_auto_frame_owner(store,scope.tid,false)) {
+            const auto platform=text(business_scope.at("platform"));
+            CaseKey key{text(desc.at("side")),case_name,platform=="openharmony"?"harmony":"aosp",
+                        text(business_scope.at("application_environment"))};
+            if(*name=="main")unnamed.emplace_back(key,&scope);
+            else jank_names[key].insert(*name);
+        }
         if(valid(business_scope.at("application"))||valid(business_scope.at("app"))||valid(business_scope.at("app_name")))continue;
         if(kind=="trace"&&scope.purpose=="jank"&&!facts::package_label(*name)&&
            !render_service_name(name)&&!sceneboard_name(name)) {
@@ -5890,6 +5903,16 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         }
         business_scope["application"]=*name;
         business_scope["application_identity_source"]="trace_main_thread_name";
+    }
+    for(const auto& [key,scope]:unnamed) {
+        const auto peers=jank_names.find(key);
+        if(peers==jank_names.end()||peers->second.size()!=1)continue;
+        const auto& name=*peers->second.begin();
+        auto& observation=scope->observation;
+        auto& metric=object(observation.at("metric"))?observation["metric"]:observation;
+        metric["scope"]["frame_application"]=Object{{"status","inferred"},{"application",name},
+            {"recorded_name","main"},{"name_source","same_case_jank"}};
+        observation["thread_name"]=name;
     }
     // A residency callback can evict an index when its lease ends. Only
     // prebuild for fixed stores, where cache entries live through the join.

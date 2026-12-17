@@ -841,7 +841,7 @@
         "bind_jank_operations(comparison-frame-bindings/4): comparison binds all intervals, single-version may count additional normal directory rows only for affected sources, without requesting details",
         "FrameDirectory.harmony_windows[source][tid, source_call] -> target and baseline behavior origins -> frame_duration_features and baseline reference ranges",
         "FrameDirectoryRow.detection_state + radar_observed -> compatible ordered assignment within frame family -> frame_matching.rows / preanalysis_candidates.baseline_priority -> baseline_match.baseline_priority (display only)",
-        "FrameDirectory.input_times + FrameDirectoryRow.application_main/linked_render -> OperationRecord.frame_owners by actual platform and TID -> matching demand, finding.scope.frame_application, summary and report. Inferred candidates are reference_only.",
+        "Retained jank scopes -> unique package per side, test case and platform in the unit -> main observation and frame_application (same_case_jank, recorded_name preserved). FrameDirectory.input_times + FrameDirectoryRow.application_main/linked_render -> OperationRecord.frame_owners by actual platform and TID -> matching demand, finding.scope.frame_application, summary and report. Inferred candidates are reference_only.",
         "perfsage_operation_candidates(facts12): score, admission, duration, anchors, risk",
         "perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity",
         "candidate scope: application + case + execution + operation; source is provenance",

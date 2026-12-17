@@ -1254,6 +1254,15 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if trace_evidence and baseline and baseline_data:
             trace_evidence['baseline']=project_supply_bands(trace_evidence.get('baseline'),baseline,
                 baseline_data.get('analysis_results',[]))
+        for side, row in (('target',finding),('baseline',baseline)):
+            chart=(trace_evidence or {}).get(side)
+            if not chart or not row:continue
+            owner=(row.get('scope') or {}).get('frame_application') or {}
+            if owner.get('name_source')=='same_case_jank':
+                tid=str(row['thread_id'])
+                trace_evidence[side]=dict(chart,tracks=[
+                    dict(track,thread_name=owner['application']) if str(track.get('thread_key'))==tid
+                    else track for track in chart.get('tracks') or []])
         codrax_context=comparison['codrax_context'] if 'codrax_context' in comparison else (comparison.get('frame_match') or {}).get('codrax_context')
         frames.append(dict(frame_key=finding['observation_id'], **scope, target=target, baseline=baseline_data,
                            **{key:comparison['frame_match'][key] for key in ('preanalysis_candidates',)

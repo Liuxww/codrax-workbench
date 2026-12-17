@@ -17,6 +17,42 @@ def owner(result, tid=100):
     return rows[0]['scope']['frame_application']
 
 
+@pytest.mark.parametrize('platform', ['aosp','guest','harmony'])
+def test_main_uses_only_surviving_case_jank_names(tmp_path, platform):
+    family='harmony' if platform=='harmony' else 'aosp'
+    target=producer('main',platform=family,input_event=False)
+    target+=producer('com.real.shop',200,family)
+    target+=producer('com.normal.only',300,family,slow=False)
+    target+=producer('ll.splashscreen',400,family)
+    result=execute(tmp_path,target,None,selected_platform=platform,frame_cards=True)
+    evidence=owner(result)
+    assert evidence['recorded_name']=='main'
+    assert evidence['application']=='com.real.shop'
+    assert evidence['name_source']=='same_case_jank'
+    assert {f['thread_id'] for f in result['analysis']['findings']}=={100,200}
+    from perfsage.vnext.frame_card_records import prepare
+    rows=prepare(result,dict(run_id='matching-sync'))['analysis']['findings']
+    page=next(f['frame_card'] for f in rows if f['thread_id']==100)
+    assert page['frame_application_label']=='com.real.shop（推断）'
+    chart=(page.get('trace_evidence') or {}).get('target') or {}
+    for track in chart.get('tracks',[]):
+        if str(track['thread_key'])=='100':
+            assert track['thread_name']=='com.real.shop'
+
+
+def test_main_cannot_borrow_from_normal_filtered_or_other_platform_frames(tmp_path):
+    target=producer('main',input_event=False)+producer('com.normal',200,slow=False)
+    target+=producer('wmshell.splashscreen',300)+producer('com.host',400,'harmony')
+    result=execute(tmp_path,target,producer('com.baseline',500))
+    assert owner(result)['status']=='unknown'
+
+
+def test_conflicting_case_jank_names_do_not_replace_main(tmp_path):
+    result=execute(tmp_path,producer('main',input_event=False)+producer('com.one',200)+
+                   producer('com.two',300),None)
+    assert owner(result)['status']=='unknown'
+
+
 @pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
 @pytest.mark.parametrize('name', ['main', 'renamed42', 'bad.recording'])
 def test_owner_uses_all_frames_and_preserves_actual_names(tmp_path, platform, name):
@@ -85,25 +121,29 @@ def test_owner_survives_checkpoint_and_does_not_change_operation_key(tmp_path,wi
         assert prepared['frame_count_summary'][0]['frame_application']['status']=='inferred'
 
 
-def test_other_runs_only_corroborate_and_do_not_fill_an_unknown(tmp_path):
+@pytest.mark.parametrize('original,case,expected', [
+    ('opaque','case',None),('main','case','com.real.shop'),('main','other',None)])
+def test_case_name_recovery_across_traces(tmp_path,original,case,expected):
     from test_native_operation_binding import execute as run
     from test_native_parallel_1_sources_scopes import _source
     from test_native_cleanup_matching_sync import write_trace
     import hashlib
     sources, operations = [], []
-    for source, execution, name in [('A','1','opaque'),('B','2','com.real.shop'),('C','2','com.real.shop')]:
+    for source, execution, name in [('A','1',original),('B','2','com.real.shop'),('C','2','com.real.shop')]:
+        test_case=case if source=='A' else 'case'
         path=tmp_path/(source+'.ftrace')
         write_trace(path,producer(name,input_event=False))
         sources.append(_source(source,path,sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-                               test_case_name='case',test_case_execution_id=execution))
+                               test_case_name=test_case,test_case_execution_id=execution))
         operations.append(dict(source_id=source,side='target',application_name='com.real.shop',
-            test_case_name='case',test_case_execution_id=execution,operation_name='open',operation_index=1,
+            test_case_name=test_case,test_case_execution_id=execution,operation_name='open',operation_index=1,
             start_us=800000,end_us=4000000,time_domain='trace'))
     result=run(tmp_path,sources,operations)
     f=next(f for f in result['analysis']['findings'] if f['source_id']=='A')
     evidence=f['scope']['frame_application']
-    assert evidence['status']=='unknown'
-    assert evidence['other_named_executions']==1
+    assert evidence['status']==('inferred' if expected else 'unknown')
+    assert evidence['application']==expected
+    assert evidence.get('other_named_executions',0)==(1 if case=='case' else 0)
 
 
 def test_known_peer_prevents_assigning_its_application_to_another_producer(tmp_path):
