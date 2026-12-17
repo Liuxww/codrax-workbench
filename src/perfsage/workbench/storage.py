@@ -232,6 +232,8 @@ class Store:
             initialize_upload_receipts(db)
             from .report_index import initialize as initialize_report_indexes
             initialize_report_indexes(db)
+            from .report_issues import initialize as initialize_report_issues
+            initialize_report_issues(db)
             db.execute('CREATE TABLE IF NOT EXISTS artifact_file_stamps('
                        'artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,'
                        'path TEXT NOT NULL,sha256 TEXT NOT NULL,size INTEGER NOT NULL,mtime_ns INTEGER NOT NULL)')

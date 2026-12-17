@@ -23,6 +23,7 @@ from ..memory_observation import MemoryObservation
 
 LOG=logging.getLogger(__name__)
 ONLINE_REPORT_KEY='online-report-projection:'
+ONLINE_CACHE_KEY='online-report-cache:'
 TRACE_LINK_ENCODING='obs-query-v2:'
 TRACE_PRIORITY_ENCODING=TRACE_LINK_ENCODING+'priority-v1:'
 # Match the report iframe so a viewer opened in a new tab gets its own origin.
@@ -273,7 +274,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                 digest=projected_digest.hexdigest()
                 projection_s+=time.monotonic()-before
                 replacements[name]=(content,candidate)
-                if name=='report.html':online_identity=_online_projection_identity(request,link_inputs,gap_status)
+                if name=='report.html':online_identity=_online_projection_identity(request,link_inputs)
         stamp=file_stamp(content)
         if digest is None:
             before=time.monotonic()
@@ -290,6 +291,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
     index_identities=None
     source_rows={name:(replacements[name][0] if name in replacements else Path(path),digest) for name,path,_,digest in prepared
                  if name in ('report.html','analysis.json','result.json')}
+    online_cache=None
     if 'report.html' in source_rows:
         report=next(Path(path) for name,path,_,_ in prepared if name=='report.html')
         index_path=report.parent/(report.stem+'-query')/INDEX_NAME
@@ -317,6 +319,23 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             raise
         index_s=time.monotonic()-before
         prepared.append((INDEX_NAME,str(index_path),'application/vnd.sqlite3',index_digest))
+        # Final Trace publications without viewer links still need the online
+        # path filter. Leave the engine download and its query index untouched.
+        if (outcome_status in ('completed','partial') and kind=='trace' and not has_link_projection
+                and 'analysis.json' in source_rows):
+            source,sha=source_rows['analysis.json']
+            gap_status=_online_gap_status(store,job_id)
+            projection_id=_online_projection_identity(request,link_inputs)
+            target=_online_path(report,projection_id,source_rows['report.html'][1],sha)
+            before=time.monotonic()
+            try:
+                staged=_stage_online(target,_report_chunks(report,source,kind,projection,gap_status,
+                                      verified_source_sha256=sha),cleanup,check_index)
+            except WorkbenchError as error:
+                if error.code=='publication_cancelled':return
+                raise
+            online_cache=(staged,target)
+            projection_s+=time.monotonic()-before
     obs.mark('query_index')
     entries=[entry for entry in entries if entry.get('kind')=='trace']
     scopes_by_path={}
@@ -366,6 +385,8 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             receipt=(online_identity,source_rows['report.html'][1],source[1])
             db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',
                        (ONLINE_REPORT_KEY+job_id,encode(receipt)))
+        if online_cache:
+            _save_online(db,job_id,*online_cache)
         for artifact_id,_,_,name,path,_,_,digest in artifact_rows:
             if name not in stamps:continue
             if progressive:
@@ -434,6 +455,31 @@ def public_artifact(job,row):
     return not (json.loads(job['request']).get('kind')=='startup' and row['name']=='result.json')
 
 
+def _online_path(report,projection_id,report_sha,source_sha):
+    from .inputs import resolve_relative
+    key=request_digest((projection_id,report_sha,source_sha))
+    directory=report.parent/(report.stem+'-query')
+    directory.mkdir(exist_ok=True)
+    return resolve_relative(report.parent,directory.name)/('online-'+key+'.html')
+
+
+def _stage_online(target,chunks,cleanup,check=None):
+    with tempfile.NamedTemporaryFile(dir=target.parent,prefix='online-',suffix='.tmp',delete=False) as stream:
+        staged=Path(stream.name)
+        cleanup.callback(staged.unlink,missing_ok=True)
+        for chunk in chunks:
+            if check:check()
+            stream.write(chunk.encode('utf-8'))
+    return staged
+
+
+def _save_online(db,job_id,staged,target):
+    from .report_index import file_identity
+    os.replace(staged,target)
+    db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',
+               (ONLINE_CACHE_KEY+job_id,encode([target.name,file_identity(target)])))
+
+
 def artifact_response(store,row,operation,load_id=None):
     if row['state']!='published' or operation not in ('online','download'):raise WorkbenchError('not_found',404)
     # Select and pin the same publication before the collector can detach it.
@@ -445,10 +491,12 @@ def artifact_response(store,row,operation,load_id=None):
             row=db.execute("SELECT * FROM artifacts WHERE id=? AND state='published'",(row['id'],)).fetchone()
             if not row or not job or not public_artifact(job,row):raise WorkbenchError('not_found',404)
             pin(row['path'])
-            source_row=receipt=None
+            source_row=receipt=cached=None
             if row['media_type']=='text/html':
                 saved=db.execute('SELECT value FROM settings WHERE key=?',(ONLINE_REPORT_KEY+row['job_id'],)).fetchone()
                 receipt=json.loads(saved[0]) if saved else None
+                if operation=='online':
+                    cached=db.execute('SELECT value FROM settings WHERE key=?',(ONLINE_CACHE_KEY+row['job_id'],)).fetchone()
                 refresh_priority=(operation=='download' and json.loads(job['request']).get('kind','trace')=='trace'
                                   and (not receipt or not receipt[0].startswith(TRACE_PRIORITY_ENCODING)))
                 if operation=='online' or refresh_priority or not receipt or not receipt[0].startswith(TRACE_LINK_ENCODING):
@@ -479,10 +527,23 @@ def artifact_response(store,row,operation,load_id=None):
     source,source_stamp=verified_file(store,source_row)
     request=json.loads(job['request'])
     kind=request.get('kind','trace')
-    gap_status=_online_gap_status(store,row['job_id']) if kind=='trace' else None
-    projection_id=_online_projection_identity(request,link_inputs,gap_status)
+    projection_id=_online_projection_identity(request,link_inputs)
     if receipt==[projection_id,row['sha256'],source_row['sha256']]:
         return FileResponse(path,media_type='text/html',headers=ONLINE_REPORT_HEADERS)
+    if operation=='online' and kind=='trace':
+        from .report_index import file_identity
+        target=_online_path(path,projection_id,row['sha256'],source_row['sha256'])
+        if not (cached and target.is_file() and json.loads(cached[0])==[target.name,file_identity(target)]):
+            def refresh():
+                with ExitStack() as cleanup:
+                    chunks=_report_chunks(path,source,kind,projection,_online_gap_status(store,row['job_id']),
+                                          verified_source_sha256=source_row['sha256'])
+                    staged=_stage_online(target,chunks,cleanup)
+                    with store.db(write=True) as db:
+                        _save_online(db,row['job_id'],staged,target)
+            store.online_report_reads.get(('refresh',target),refresh,retain=False)
+        return FileResponse(target,media_type='text/html',headers=ONLINE_REPORT_HEADERS)
+    gap_status=_online_gap_status(store,row['job_id']) if kind=='trace' else None
     report=store.online_report_reads.get((report_stamp,source_stamp,projection_id),lambda:OnlineReport(
         store.root/'tmp',_report_chunks(path,source,kind,projection,gap_status,
                                         verified_source_sha256=source_row['sha256'])))
@@ -491,14 +552,15 @@ def artifact_response(store,row,operation,load_id=None):
                              headers=dict(headers,**{'Content-Length':str(report.size)}))
 
 
-def _online_projection_identity(request,link_inputs,gap_status):
+def _online_projection_identity(request,link_inputs):
     kind=request.get('kind','trace')
     # Trace and Fence reports embed the Trace link renderer in the saved HTML.
     version=3 if kind=='fence-gap' else 1
     if kind=='trace':
-        version=12 if request.get('frame_platform')=='auto' else 11
+        version=16 if request.get('frame_platform')=='auto' else 15
     prefix=TRACE_PRIORITY_ENCODING if kind=='trace' else TRACE_LINK_ENCODING
-    return prefix+request_digest((f'workbench-online-report/{version}',kind,link_inputs,gap_status))
+    # Gap delivery changes after publication and is shown in job details only.
+    return prefix+request_digest((f'workbench-online-report/{version}',kind,link_inputs,None))
 
 
 def _online_gap_status(store,job_id):

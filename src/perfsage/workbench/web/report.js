@@ -2,13 +2,65 @@ const API = '/api/workbench/v1';
 const {artifact,job,project} = document.body.dataset;
 const frame = document.getElementById('report-frame');
 const status = document.getElementById('evidence-status');
+const loading = document.getElementById('report-loading');
 let loadId;
+const revision = document.body.dataset.revision;
+const dialog = document.getElementById('feedback-dialog');
+const form = document.getElementById('feedback-form');
+const result = document.getElementById('feedback-result');
+const errorLabel = document.getElementById('feedback-error');
+const send = document.getElementById('feedback-send');
+let selection;
+function openFeedback(locator, label) {
+  if(dialog.open || send.disabled) return;
+  selection=locator;
+  form.reset();
+  errorLabel.textContent='';
+  result.textContent='';
+  document.getElementById('feedback-context').textContent=label;
+  dialog.showModal();
+}
+document.getElementById('report-feedback').addEventListener('click',()=>openFeedback(null,'整份报告 · '+job));
+document.getElementById('feedback-cancel').addEventListener('click',()=>dialog.close());
+form.addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(send.disabled)return;
+  const submitter=document.getElementById('feedback-submitter').value.trim();
+  if(!submitter){errorLabel.textContent='请填写提交人的姓名或工号。';return;}
+  const description=document.getElementById('feedback-description').value.trim();
+  if(!description){errorLabel.textContent='请填写问题描述。';return;}
+  const category=document.getElementById('feedback-category').value;
+  send.disabled=true;
+  errorLabel.textContent='正在提交…';
+  try {
+    const session=await fetch(API+'/session');
+    if(!session.ok)throw new Error('请重新登录后再提交。');
+    const response=await fetch(API+'/artifacts/'+encodeURIComponent(artifact)+'/issues',{
+      method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':(await session.json()).csrf},
+      body:JSON.stringify({revision,category,description,submitter,frame:selection})
+    });
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.message||'提交失败，请重试。');
+    dialog.close();
+    result.textContent='已提交，可在问题管理中查看';
+  }catch(error){errorLabel.textContent=error.message;}
+  finally{send.disabled=false;}
+});
 
-function loadReport(page='', platform='') {
+frame.addEventListener('load', () => { loading.hidden = true; });
+frame.addEventListener('error', () => {
+  loading.textContent = '报告加载失败，请刷新页面重试。';
+  loading.hidden = false;
+});
+
+function loadReport(page='', platform='', issue=null) {
   loadId = crypto.getRandomValues(new Uint32Array(4)).join('-');
-  const params = new URLSearchParams({load_id:loadId});
+  const params = new URLSearchParams({load_id:loadId,feedback:'1'});
+  if(issue)for(const key of ['issue_key','issue_index','issue_side'])params.set(key,issue.get(key));
   if (platform) params.set('app_platform',platform);
   status.replaceChildren();
+  loading.textContent = '正在加载分析报告…';
+  loading.hidden = false;
   frame.src = API + `/artifacts/${encodeURIComponent(artifact)}/online?${params}` + (page ? '#'+page : '');
 }
 
@@ -16,6 +68,14 @@ window.addEventListener('message',async event => {
   if (event.source !== frame.contentWindow || event.origin !== 'null') return;
   const data = event.data;
   if (!data || data.load_id !== loadId) return;
+  if(data.type==='perfsage.frame-feedback' && data.frame && typeof data.label==='string'){
+    openFeedback(data.frame,data.label);
+    return;
+  }
+  if(data.type==='perfsage.frame-unavailable'){
+    result.textContent='原帧已无法定位，请核对报告版本。';
+    return;
+  }
   if (data.type === 'perfsage.report-platform') {
     // The parent must navigate the sandbox so the Strict session cookie is sent.
     if (['harmony','guest'].includes(data.platform) && ['overview','frame'].includes(data.page)) {
@@ -47,4 +107,10 @@ window.addEventListener('message',async event => {
     if (data.load_id === loadId) status.textContent = '证据加载失败，请稍后重试。';
   }
 });
-loadReport();
+const issue = new URLSearchParams(location.hash.slice(1));
+if(issue.has('issue_key') && issue.get('revision')===revision){
+  loadReport('frame',issue.get('section'),issue);
+}else{
+  if(issue.has('issue_key'))result.textContent='报告已更新，无法定位原帧。';
+  loadReport();
+}

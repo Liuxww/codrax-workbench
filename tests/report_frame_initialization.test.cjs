@@ -12,7 +12,8 @@ const assets=['frame_trace_evidence.js','resource_tables.js','report.js','local_
 const traceWindow={start_ns:0,end_ns:1000000,tracks:[]};
 const compressedWindow=gzipSync(JSON.stringify(traceWindow)).toString('base64');
 async function checkReport(){
-for(const initial of ['#frame','#overview'])for(const matched of [false,true])for(const sandboxed of [false,true])for(const readyState of ['loading','complete']){
+for(const initial of ['#frame','#overview'])for(const matched of [false,true])for(const sandboxed of [false,true])for(const readyState of ['loading','complete'])
+for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? [false,true] : [false])){
   const nodes=new Map(['frFilterApplication','frFilterTestCase','frFilterAtomicOperation','frFilterRootCause',
     'frFilterMatchStatus','frFilterBaselineStatus','frFilterMechanism','frSearch','frFirstCauseOnly','frameSort','frameList',
     'frameResultCount','frTraceEvidenceOnly','frTraceEvidenceCount','frCodraxAnalysisOnly','frCodraxAnalysisCount','framePager',
@@ -40,7 +41,9 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   nodes.set('baseline-window',{type:'application/gzip',get textContent(){traceReads++;return compressedWindow;}});
   const document={getElementById:id=>nodes.get(id)||null,querySelectorAll:q=>q==='[data-page-target]'?[tab]:[],
     querySelector:()=>null,addEventListener(name,handler){if(name==='DOMContentLoaded')domReady.push(handler);},readyState};
-  const context=vm.createContext({document,location:{hash:initial},history:{replaceState(){
+  const messages=[];
+  const context=vm.createContext({document,URLSearchParams,parent:{postMessage:data=>messages.push(data)},
+    location:{hash:initial,search:sandboxed?'?feedback=1&load_id=online'+(jump?'&issue_side=baseline&issue_index=21&issue_key=unpaired-21':''):''},history:{replaceState(){
     if(sandboxed)throw Object.assign(new Error('Sandboxed document has an opaque origin'),{name:'SecurityError'});
   }},window:{addEventListener(){}},REPORT_DATA:{overview:{issue_list:[
     {root_cause:'CPU busy',app_name:'app',representative_frame_keys:['saved-frame'],main_atom_operations:[
@@ -65,6 +68,13 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   assert.match(baselineTimeline,/基线版本/);
   assert.doesNotMatch(baselineTimeline,/目标版本/);
   domReady.forEach(handler=>handler());
+  if(jump){
+    assert.equal(nodes.get('frViewSide').value,'baseline');
+    assert.equal(nodes.get('frSearch').value,'unpaired-21');
+    assert.equal(nodes.get('frameResultCount').textContent,1);
+    assert.match(nodes.get('frameList').innerHTML,/baselineFrame 21/);
+    continue;
+  }
   if(initial==='#overview')tab.listeners.click();
   assert.equal(nodes.get('frameResultCount').textContent,1);
   assert.equal(nodes.get('frCodraxAnalysisCount').textContent,1);
@@ -234,6 +244,16 @@ for(const initial of ['#frame','#overview'])for(const matched of [false,true])fo
   assert.match(baselineDetail,/data-frame-thumbnail="0" aria-expanded="false"/);
   assert.doesNotMatch(baselineDetail,/<svg/);
   pagination.next.listeners.click();
+  assert.equal(nodes.get('frameList').innerHTML.includes('反馈此帧'),sandboxed);
+  if(sandboxed){
+    await nodes.get('frameList').listeners.click({target:{closest:s=>s==='[data-feedback-card]'?{dataset:{feedbackCard:'1'}}:null}});
+    const message=messages.at(-1);
+    assert.equal(message.type,'perfsage.frame-feedback');
+    assert.equal(message.load_id,'online');
+    assert.equal(message.frame.side,'baseline');
+    assert.equal(message.frame.index,21);
+    assert.equal(message.frame.key,'unpaired-21');
+  }
   assert.equal((nodes.get('frameList').innerHTML.match(/class="frame-card"/g)||[]).length,5);
   assert.doesNotMatch(nodes.get('frameList').innerHTML,/data-frame-thumbnail|<svg/);
   pagination.prev.listeners.click();

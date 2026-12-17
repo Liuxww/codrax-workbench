@@ -195,6 +195,49 @@ def test_online_reuses_sealed_projection_and_caches_refresh_after_viewer_change(
     assert len(calls)==2
 
 
+@pytest.mark.parametrize('platform',['harmony','guest','aosp'])
+def test_final_online_projection_survives_restart_and_preserves_download(service,monkeypatch,platform):
+    from pathlib import Path
+    from perfsage.workbench import artifacts
+    from perfsage.workbench.artifact_reads import ArtifactReadCache
+    store,result=registered(service)
+    client=service[1]
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET request=? WHERE id='job'",(encode(dict(kind='trace',frame_platform=platform)),))
+    calls=[]
+    def render(path,source,kind,projection,gap_status,**kwargs):
+        calls.append(source)
+        data=projection(dict(trace_url='https://example.org/target',baseline_trace_url='https://example.org/base',
+                             trace_path='file:///local.ftrace'))
+        yield '<html>'+encode(data)+'</html>'
+    monkeypatch.setattr(artifacts,'_report_chunks',render)
+    assert publish_job(store,'job',result,attempt=1,outcome_status='completed',progressive=True)
+    with store.db() as db:
+        artifact=db.execute("SELECT * FROM artifacts WHERE name='report.html'").fetchone()
+    url='/api/workbench/v1/artifacts/'+artifact['id']
+    assert len(calls)==1
+    store.online_report_reads=ArtifactReadCache()
+    online=client.get(url+'/online')
+    assert online.status_code==200 and len(calls)==1
+    assert 'file:' not in online.text and 'untrusted' not in online.text
+    assert 'https://example.org/target' in online.text and 'https://example.org/base' in online.text
+    assert client.get(url+'/download').content==Path(result['artifacts']['report.html']).read_bytes()
+    cache,=Path(artifact['path']).parent.glob('*-query/online-*.html')
+    cache.write_text('corrupt',encoding='utf-8')
+    assert client.get(url+'/online').content==online.content and len(calls)==2
+    cache.unlink()
+    assert client.get(url+'/online').content==online.content and len(calls)==3
+    store.online_report_reads=ArtifactReadCache()
+    assert client.get(url+'/online').content==online.content and len(calls)==3
+    with store.db(write=True) as db:
+        db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(encode('https://viewer/'),))
+    refreshed=client.get(url+'/online')
+    assert 'https://viewer/https://example.org/target' in refreshed.text
+    assert 'https://viewer/https://example.org/base' in refreshed.text and len(calls)==4
+    store.online_report_reads=ArtifactReadCache()
+    assert client.get(url+'/online').content==refreshed.content and len(calls)==4
+
+
 @pytest.mark.parametrize('failure',['render','index','cancel'])
 def test_projected_publication_failure_keeps_generated_html_and_cleans_scratch(service,monkeypatch,failure):
     from pathlib import Path
@@ -318,6 +361,8 @@ def test_direct_online_sandbox_and_download_is_attachment(service,monkeypatch):
     assert 'attachment' in client.get(url+'/download').headers['content-disposition']
     assert 'codrax-report.html' in client.get(url+'/download').headers['content-disposition']
     assert client.get(url+'/../../service.sqlite').status_code==404
+    error=client.get('/api/workbench/v1/artifacts/missing/online',headers={'Sec-Fetch-Dest':'iframe'})
+    assert error.status_code==404 and '报告加载失败' in error.text and 'sandbox' in error.headers['content-security-policy']
     assert client.get('/api/workbench/v1/jobs/job/evidence/unregistered').status_code==404
     path=Path(result['artifacts']['report.html'])
     stamp=path.stat()

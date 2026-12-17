@@ -8,10 +8,25 @@
   <link rel="stylesheet" href="/web/style.css?v={release}">
   <script type="module" src="/web/report.js?v={release}"></script>
 </head>
-<body class="report-page" data-artifact="{artifact}" data-job="{job}" data-project="{project}">
+<body class="report-page" data-artifact="{artifact}" data-job="{job}" data-project="{project}" data-revision="{revision}">
   <div class="feedback-bar">
     <a href="/">← 返回工作台</a>
+    <span id="feedback-result" role="status"></span>
+    <button id="report-feedback">反馈报告问题</button>
+    <a href="/?issue_project={project}#issues" target="_blank" rel="noopener">问题管理 ↗</a>
   </div>
+  <dialog id="feedback-dialog" aria-labelledby="feedback-title">
+    <form id="feedback-form">
+      <h2 id="feedback-title">反馈问题</h2>
+      <p id="feedback-context"></p>
+      <label>提交人（必填）<input id="feedback-submitter" required maxlength="80" placeholder="请填写本人姓名或工号"></label>
+      <label>问题类型<select id="feedback-category" required><option value="">请选择</option>{categories}</select></label>
+      <label>问题描述<textarea id="feedback-description" rows="6" required maxlength="4000" placeholder="实际看到什么？预期结果是什么？"></textarea></label>
+      <span id="feedback-error" role="alert"></span>
+      <div class="row"><button type="button" id="feedback-cancel">取消</button><button class="primary" id="feedback-send">提交反馈</button></div>
+    </form>
+  </dialog>
+  <div id="report-loading" role="status">正在加载分析报告…</div>
   <iframe id="report-frame" title="分析报告" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"></iframe>
   <div id="evidence-status" role="status"></div>
 </body>

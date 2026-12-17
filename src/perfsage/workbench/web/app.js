@@ -450,6 +450,9 @@ function signedOut() {
   $('assistant-messages').replaceChildren(); $('assistant-input').value = ''; state.assistantHistory=[];
   resetSkillChoice();setActiveSkill();
   $('catalog-personal-skills').replaceChildren();
+  $('issue-list').replaceChildren();
+  $('issue-project').replaceChildren();
+  $('issue-search').value='';
   $('catalog-search').value='';
   assistantConversations.length=0;state.assistantAttachments=[];state.assistantJobNodes=[];state.assistantConversation=null;$('assistant-attachments').replaceChildren();$('assistant-conversations').replaceChildren();
   state.user = null; state.csrf = ''; state.project = null; state.generation += 1;
@@ -469,9 +472,9 @@ function tab(name,userInitiated=false) {
   state.activeTab=name;
   $('workspace').dataset.page=name;
   for (const item of document.querySelectorAll('[data-tab]')) item.setAttribute('aria-selected', String(item.dataset.tab === name));
-    $('page-title').textContent = {jobs:'任务管理',datasets:'数据接入',analysis:'新建分析',codrax:'Agent监控',cluster:'集群监控',assistant:'workbench 对话',customize:'插件'}[name];
-  $('new-analysis').hidden = ['analysis','assistant','customize'].includes(name);
-    for (const item of ['datasets','analysis','jobs','cluster','assistant','customize']) $('tab-' + item).hidden = item !== name;
+  $('page-title').textContent = {jobs:'任务管理',issues:'问题管理',datasets:'数据接入',analysis:'新建分析',codrax:'Agent监控',cluster:'集群监控',assistant:'workbench 对话',customize:'插件'}[name];
+  $('new-analysis').hidden = ['analysis','assistant','customize','issues'].includes(name);
+  for (const item of ['datasets','analysis','jobs','cluster','assistant','customize','issues']) $('tab-' + item).hidden = item !== name;
   if(name==='cluster') {loadClusterNodes();loadClusterPerformance();loadCodraxSlots();}
   if(name==='analysis' && state.datasetCursor) guarded(completeDatasetPages);
 }
@@ -496,6 +499,7 @@ async function enter(session) {
   $('empty-project').hidden = state.projects.length > 0; $('project-content').hidden = !state.projects.length;
   if (state.projects.length) await selectProject(workspace.id);
   tab('assistant'); await loadSavedConversations();
+  if(globalThis.location?.hash==='#issues')openWorkbenchTab('issues');
 }
 async function selectProject(id) {
   versionImportPending=null;for(const group of versionGroups) clearVersionGroup(group,true);
@@ -2903,6 +2907,83 @@ $('job-search').addEventListener('input',() => {clearTimeout(searchTimer);search
 $('job-status-filter').addEventListener('change',filterJobs);
 $('new-analysis').addEventListener('click',newManualAnalysis);
 $('import-data').addEventListener('click',() => openWorkbenchTab('datasets'));
+let issueCursor=null, issueRequest=0;
+async function openIssues(){
+  const generation=state.generation;
+  const projects=await request('/projects');
+  if(state.generation!==generation || state.activeTab!=='issues')return;
+  const select=$('issue-project');
+  const project=select.value||new URLSearchParams(location.search).get('issue_project')||state.project.id;
+  options(select,projects.items,p=>p.name,project);
+  select.hidden=projects.items.length<2;
+  await loadIssues();
+}
+function issueCard(issue,states){
+  const card=node('article',null,'panel issue-card');
+  const frame=issue.frame;
+  const header=node('div',null,'row');
+  const badge=node('span',issue.status,'issue-badge');
+  badge.dataset.status=issue.status;
+  header.append(badge,node('strong',issue.category),node('span','提交人 '+(issue.submitter||'未填写')),
+    node('span','登录账号 '+issue.author+' · '+new Date(issue.created*1000).toLocaleString(),'issue-meta'));
+  if(issue.current_revision===issue.revision){
+    const link=node('a',frame?'定位原帧 ↗':'查看报告 ↗');
+    link.href='/reports/'+encodeURIComponent(issue.artifact_id);
+    if(frame)link.hash=new URLSearchParams({revision:issue.revision,section:frame.section,
+      issue_key:frame.key,issue_index:frame.index,issue_side:frame.side});
+    link.target='_blank';link.rel='noopener';
+    header.append(link);
+  }else header.append(node('span',issue.current_revision?'报告已更新，原版本不可定位':'报告已不可用','issue-meta'));
+  card.append(header,node('p',issue.description,'issue-text'));
+  if(frame){
+    const scope=[frame.side==='baseline'?'基线帧':'目标帧',frame.label||frame.key,
+      frame.vsync!=null?'Vsync ID '+frame.vsync:'',frame.app,frame.case,frame.execution,frame.operation].filter(Boolean);
+    card.append(node('p',scope.join(' · '),'issue-scope'));
+    const detail=[frame.platform,frame.trace_name||frame.source,frame.cause,frame.baseline_vsync!=null?'关联基线 Vsync ID '+frame.baseline_vsync:''].filter(Boolean);
+    if(detail.length)card.append(node('p',detail.join(' · '),'issue-meta'));
+  }
+  card.append(node('p',issue.job_id+' · 报告版本 '+issue.revision.slice(0,10),'issue-meta'));
+  if(issue.handled_by)card.append(node('p',issue.handled_by+' · '+new Date(issue.updated*1000).toLocaleString()+' · '+(issue.resolution||issue.status),'issue-text'));
+  if(capability('analyze')){
+    const edit=node('details'),status=node('select'),note=node('textarea');
+    status.setAttribute('aria-label','处理状态');
+    for(const state of states)status.append(new Option(state,state));
+    status.value=issue.status;
+    note.placeholder='填写处理说明';note.value=issue.resolution;note.maxLength=4000;
+    note.setAttribute('aria-label','处理说明');
+    const save=button('保存处理结果',async()=>{
+      await request('/issues/'+encodeURIComponent(issue.id),{method:'POST',body:{status:status.value,resolution:note.value,updated:issue.updated}});
+      await loadIssues();
+      notice('处理结果已保存');
+    });
+    edit.append(node('summary','处理问题'),status,note,save);
+    card.append(edit);
+  }
+  return card;
+}
+async function loadIssues(more=false){
+  const token=++issueRequest,generation=state.generation;
+  const list=$('issue-list'),next=$('issues-more');
+  const params=new URLSearchParams({limit:'20',status:$('issue-status').value,category:$('issue-category').value,q:$('issue-search').value});
+  if(more)params.set('cursor',issueCursor);
+  next.hidden=true;
+  if(!more)list.textContent='正在读取问题…';
+  const data=await request('/projects/'+encodeURIComponent($('issue-project').value)+'/issues?'+params);
+  if(token!==issueRequest||generation!==state.generation)return;
+  for(const [id,values] of [['issue-status',data.states],['issue-category',data.categories]]){
+    const select=$(id);
+    if(select.options.length===1)for(const value of values)select.append(new Option(value,value));
+  }
+  if(!more)list.replaceChildren();
+  if(!more&&!data.items.length)list.append(node('p','暂无符合条件的问题。可在在线报告的帧卡上点击「反馈此帧」。','issue-meta'));
+  for(const issue of data.items)list.append(issueCard(issue,data.states));
+  issueCursor=data.next_cursor;
+  next.hidden=!issueCursor;
+}
+$('issue-filter').addEventListener('submit',event=>{event.preventDefault();guarded(()=>loadIssues());});
+for(const id of ['issue-project','issue-status','issue-category'])$(id).addEventListener('change',()=>guarded(()=>loadIssues()));
+$('issues-more').addEventListener('click',()=>guarded(()=>loadIssues(true)));
+
 async function refreshCurrentPage() {
   const control = $('refresh');
   if(control.disabled) return;
@@ -2910,6 +2991,7 @@ async function refreshCurrentPage() {
   try {
     switch(state.activeTab) {
       case 'jobs': await loadJobs(); break;
+      case 'issues': await openIssues(); break;
       case 'datasets': await loadDatasets(); await loadVersionDatasets(); break;
       case 'cluster': await Promise.all([loadClusterNodes(),loadClusterPerformance(),loadCodraxSlots()]); break;
       case 'analysis': await loadDatasets(); break;
@@ -2920,6 +3002,7 @@ async function refreshCurrentPage() {
 $('refresh').addEventListener('click',() => guarded(refreshCurrentPage));
 function openWorkbenchTab(name) {
   tab(name,true);
+  if(name==='issues')guarded(openIssues);
   const generation=state.generation;
   if(name==='jobs') guarded(()=>loadJobs(false,generation,true));
   if(name==='datasets') guarded(()=>readBatch([loadDatasets(false,generation,true),loadVersionDatasets(generation,true)]));

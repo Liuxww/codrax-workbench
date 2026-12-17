@@ -65,11 +65,14 @@ async function checkJobSearchPolling() {
 }
 async function checkReportPlatform() {
   const reportFrame=new Element('iframe'),status=new Element();
+  const controls={'report-frame':reportFrame,'evidence-status':status};
+  const control=id=>controls[id]??=new Element();
+  control('feedback-form').reset=()=>{};
   reportFrame.contentWindow={};
   const viewer={
-    URLSearchParams,crypto:require('node:crypto').webcrypto,
-    document:{body:{dataset:{artifact:'published',job:'job',project:'p'}},
-      getElementById:id=>id==='report-frame'?reportFrame:status,createElement:tag=>new Element(tag)},
+    URLSearchParams,crypto:require('node:crypto').webcrypto,location:{hash:''},
+    document:{body:{dataset:{artifact:'published',job:'job',project:'p',revision:'saved'}},
+      getElementById:control,createElement:tag=>new Element(tag)},
     window:{addEventListener:(key,handler)=>windowListeners[key]=handler},
     fetch:async url=>{
       assert.equal(url,'/api/workbench/v1/jobs/job/evidence/test%2Fid');
@@ -99,6 +102,29 @@ async function checkReportPlatform() {
   await receiveReportMessage({type:'perfsage.evidence',load_id:harmonyReportUrl.searchParams.get('load_id'),evidence_id:'test/id'});
   assert.match(text(status),/Trace/);
   assert.equal(status.children[1].href,'/api/workbench/v1/projects/p/assets/source/download');
+  const frame={side:'baseline',section:'harmony',index:12,key:'frame-12'};
+  const message={type:'perfsage.frame-feedback',frame,label:'基线帧 12',load_id:harmonyReportUrl.searchParams.get('load_id')};
+  receiveReportMessage({...message,load_id:'stale'});
+  assert(!control('feedback-dialog').open);
+  receiveReportMessage(message);
+  assert(control('feedback-dialog').open);
+  assert.equal(control('feedback-context').textContent,'基线帧 12');
+  let saved;
+  viewer.fetch=async (url,options)=>{
+    if(url.endsWith('/session'))return {ok:true,json:async()=>({csrf:'test'})};
+    assert.equal(url,'/api/workbench/v1/artifacts/published/issues');
+    assert.equal(options.headers['X-CSRF-Token'],'test');
+    saved=JSON.parse(options.body);
+    return {ok:true,json:async()=>({id:'issue'})};
+  };
+  control('feedback-description').value='核查';
+  control('feedback-category').value='帧匹配';
+  await control('feedback-form').listeners.submit({preventDefault(){}});
+  assert.equal(saved,undefined);
+  control('feedback-submitter').value=' 张三 ';
+  await control('feedback-form').listeners.submit({preventDefault(){}});
+  assert.deepEqual(saved,{revision:'saved',category:'帧匹配',description:'核查',submitter:'张三',frame});
+  assert(!control('feedback-dialog').open);
 }
 async function checkChatCopy() {
   const raw='## 标题\n\n**原文**\n- 中文';
@@ -174,7 +200,29 @@ async function main() {
     assert.deepEqual(get('dataset-selection').querySelectorAll('input:checked').map(item=>item.value),['data-0']);
     return;
   }
-  if(process.argv[3]==='--report-platform') return;
+  if(process.argv[3]==='--report-platform'){
+    context.Option=class extends Element {constructor(label,value){super('option');this.textContent=label;this.value=value;}};
+    run("state.project={id:'p',allowed_actions:['analyze']};state.activeTab='issues'");
+    const issue={id:'feedback',revision:'abc',current_revision:'abc',artifact_id:'report',created:123,
+      job_id:'job',category:'帧匹配',status:'待处理',author:'tester',description:'核对帧',updated:123,
+      submitter:'张三',frame:{section:'guest',side:'baseline',index:21,key:'same key',label:'doFrame 42'}};
+    route=async path=>({body:path==='/projects'?{items:[{id:'p',name:'Project'}]}:
+      {items:[issue],states:['待处理','已解决'],categories:['帧匹配']}});
+    await run('openIssues()');
+    const card=get('issue-list').children[0];
+    assert.match(text(card),/基线帧 · doFrame 42/);
+    assert.match(text(card),/提交人 张三.*登录账号 tester/);
+    const link=card.children[0].children.at(-1);
+    assert.equal(link.href,'/reports/report');
+    assert.equal(link.hash.get('issue_key'),'same key');
+    assert.equal(link.hash.get('issue_side'),'baseline');
+    const [summary,status,note,save]=card.children.at(-1).children;
+    status.value='已解决';note.value='已核对';
+    await save.listeners.click();
+    const update=calls.find(entry=>entry.path==='/issues/feedback');
+    assert.deepEqual(JSON.parse(update.body),{status:'已解决',resolution:'已核对',updated:123});
+    return;
+  }
   if(process.argv[3]==='--analysis-draft') {
     run("Object.assign(state,{user:{id:'u'},csrf:'csrf',project:{id:'p',allowed_actions:['analyze']},assistantConversation:'first',profiles:[{id:'profile'}],datasets:[{id:'data',status:'ready',assets:[],project_id:'p'}]});assistantConversations.push({id:'first',messages:[]},{id:'second',messages:[]})");
     const input=new Element('input');input.value='data';input.checked=true;get('dataset-selection').children=[input];

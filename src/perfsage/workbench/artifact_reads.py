@@ -14,7 +14,7 @@ class ArtifactReadCache:
         self._results = OrderedDict()
         self._pending = {}
 
-    def get(self, key, compute):
+    def get(self, key, compute, *, retain=True):
         with self._lock:
             if key in self._results:
                 self._results.move_to_end(key)
@@ -31,10 +31,11 @@ class ArtifactReadCache:
             future.set_exception(error)
             raise
         else:
-            with self._lock:
-                self._results[key] = result
-                if len(self._results) > self.max_entries:
-                    self._results.popitem(last=False)
+            if retain:
+                with self._lock:
+                    self._results[key] = result
+                    if len(self._results) > self.max_entries:
+                        self._results.popitem(last=False)
             future.set_result(result)
             return result
         finally:

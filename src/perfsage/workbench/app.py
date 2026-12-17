@@ -126,6 +126,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.exception_handler(WorkbenchError)
     async def error(request,exc):
+        if (request.path_params.get('operation')=='online' and request.headers.get('sec-fetch-dest')=='iframe'):
+            from .artifacts import ONLINE_REPORT_HEADERS
+            return HTMLResponse('<p>报告加载失败，请刷新页面或重新登录。请求编号 '+request.state.request_id+'</p>',
+                                status_code=exc.status,headers=ONLINE_REPORT_HEADERS)
         return JSONResponse({'error_code':exc.code,'message':exc.message,'retryable':exc.retryable,'request_id':request.state.request_id},status_code=exc.status)
 
     @app.exception_handler(sqlite3.OperationalError)
@@ -2471,6 +2475,30 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                             filename='Codrax-windows-template.xlsx')
     @app.get('/')
     def index():return HTMLResponse(index_html)
+    from . import report_issues
+
+    @app.post(API+'/artifacts/{artifact_id}/issues',status_code=201)
+    async def report_feedback(artifact_id:str,request:Request):
+        actor,row=resource(request,'artifacts',artifact_id,'report.read',True)
+        required=('revision','category','description','submitter')
+        data=await body(request,(*required,'frame'),required)
+        return await run_in_threadpool(report_issues.create,store,actor,row,data)
+
+    @app.get(API+'/projects/{project}/issues')
+    def issues(project:str,request:Request):
+        auth.authorize(user(request),project,'report.read')
+        limit,cursor=page(request)
+        rows=report_issues.listing(store,project,request.query_params,limit,cursor)
+        return dict(items=rows[:limit],next_cursor=next_cursor(rows,limit),
+                    categories=report_issues.CATEGORIES,states=report_issues.STATES)
+
+    @app.post(API+'/issues/{issue_id}')
+    async def handle_issue(issue_id:str,request:Request):
+        actor,row=resource(request,'report_issues',issue_id,'analyze',True)
+        keys=('status','resolution','updated')
+        data=await body(request,keys,keys)
+        return await run_in_threadpool(report_issues.update,store,actor,row,data)
+
     @app.get('/reports/{artifact_id}')
     def report_page(artifact_id:str,request:Request):
         from html import escape
@@ -2478,7 +2506,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if row['state']!='published' or row['media_type']!='text/html' or row['access']=='raw':
             raise WorkbenchError('not_found',404)
         return HTMLResponse(ui_assets['report.html'].decode().format(
-            release=release,artifact=escape(row['id']),job=escape(row['job_id']),project=escape(row['project_id'])))
+            release=release,artifact=escape(row['id']),job=escape(row['job_id']),project=escape(row['project_id']),
+            revision=escape(row['sha256']),categories=''.join('<option>'+escape(c)+'</option>' for c in report_issues.CATEGORIES)))
     @app.get('/help/user-guide')
     def user_guide(request:Request):
         user(request)

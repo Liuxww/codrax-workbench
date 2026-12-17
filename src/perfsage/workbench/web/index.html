@@ -29,6 +29,7 @@
         <nav aria-label="工作区">
           <button id="assistant-toggle" data-tab="assistant" aria-selected="true" aria-controls="assistant-panel"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 1-2Z"/><path d="M8 9h9M8 13h6"/></svg>对话</button>
           <button data-tab="jobs"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 9 1 1 2-2M14 9h3M8 15h3M14 15h3"/></svg>任务管理</button>
+          <button data-tab="issues" aria-controls="tab-issues"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v13H9l-5 4zM12 7v4m0 2v1"/></svg>问题管理</button>
           <button data-tab="datasets"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V3m-4 4 4-4 4 4M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>数据接入</button>
           <button data-tab="cluster"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="8" y="14" width="8" height="7" rx="2"/><path d="M6 10v2h12v-2M12 12v2"/></svg>集群监控</button>
           <button data-tab="customize" aria-controls="tab-customize"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 9V5m10 4V5M5 9h14v3a7 7 0 0 1-14 0V9Zm7 10v2"/></svg>插件</button>
@@ -41,6 +42,17 @@
       <div class="page-heading"><div><span class="eyebrow">codrax workbench</span><h1 id="page-title">任务管理</h1></div><div class="row"><button id="refresh">刷新</button><button id="new-analysis" class="primary">新建分析</button></div></div>
       <div hidden><select id="project-select"></select><button id="project-open" hidden>建立项目</button><div id="empty-project" hidden></div></div>
       <div id="project-content">
+        <section id="tab-issues" hidden aria-label="问题管理">
+          <form id="issue-filter" class="row">
+            <select id="issue-project" aria-label="问题所属项目"></select>
+            <input id="issue-search" type="search" placeholder="搜索任务、提交人、账号、用例、帧号或描述" aria-label="搜索问题" maxlength="160">
+            <select id="issue-status" aria-label="按状态筛选"><option value="">全部状态</option></select>
+            <select id="issue-category" aria-label="按类型筛选"><option value="">全部类型</option></select>
+            <button class="primary">查询</button>
+          </form>
+          <div id="issue-list" aria-live="polite"></div>
+          <button id="issues-more" type="button" hidden>加载更多</button>
+        </section>
         <section id="tab-customize" hidden aria-label="插件">
           <nav class="customize-tabs" aria-label="插件与技能">
             <button type="button" data-customize="skills" aria-controls="customize-skills">技能</button>

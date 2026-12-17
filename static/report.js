@@ -1459,6 +1459,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   let framePage=1;
   let filteredFrames=[];
   let visibleFrames=[];
+  const feedbackParams=globalThis.location?.search && globalThis.parent!==globalThis
+    ? new URLSearchParams(location.search) : null;
+  const feedbackLoad=feedbackParams?.get('feedback')==='1' && feedbackParams.get('load_id');
   const FRAME_PAGE_SIZE=20;
   if(frEvidence)frEvidence.checked=Boolean(frame.evidence_preview_only);
   const evidenceCount=document.getElementById('frTraceEvidenceCount');
@@ -2338,6 +2341,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           </div>
         </div>
         ${frameComparisonButton(i)}
+        ${typeof feedbackLoad!=='undefined' && feedbackLoad && i.frame_key ? `<button type="button" class="pager-btn" data-feedback-card="${index}">反馈此帧</button>` : ''}
       </div>
       <div class="frame-body">
         ${i.execution_check&&i.execution_check.status!=='执行证据不足，仅对比已对齐阶段'
@@ -2398,6 +2402,16 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }
   }
   frlist?.addEventListener('click',async event=>{
+    const feedback=event.target.closest('[data-feedback-card]');
+    if(feedback && feedbackLoad){
+      const item=visibleFrames[Number(feedback.dataset.feedbackCard)];
+      const side=frSide?.value||'target';
+      const section=document.querySelector('[data-app-platform][aria-pressed="true"]')?.dataset.appPlatform||'report';
+      parent.postMessage({type:'perfsage.frame-feedback',load_id:feedbackLoad,
+        frame:{section,side,index:items.indexOf(item),key:item.frame_key},
+        label:[side==='baseline'?'基线帧':'目标帧',frameDisplayName(item),item.test_scene_name,item.atom_scene_operation].filter(Boolean).join(' · ')},'*');
+      return;
+    }
     const tab=event.target.closest('[data-candidate-card]');
     if(tab){
       const item=visibleFrames[Number(tab.dataset.candidateCard)];
@@ -2556,7 +2570,17 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
   if(frm?.multiple)setOptions(frm,['matched','unmatched'],[],0,state=>state==='matched'?'已匹配':'未匹配');
   if(frb?.multiple)setOptions(frb,['jank','normal'],[],0,state=>state==='jank'?'基线丢帧':'基线未丢帧');
-  cascadeFrame();frameUiReady=true;if(initial==='frame')renderFrames();
+  cascadeFrame();frameUiReady=true;
+  if(feedbackLoad && feedbackParams.has('issue_key')){
+    const side=feedbackParams.get('issue_side');
+    const card=(side==='baseline'?frame.baseline_items:targetItems)?.[Number(feedbackParams.get('issue_index'))];
+    if(card && card.frame_key===feedbackParams.get('issue_key')){
+      focusReportFrame(card.frame_key,false,card,side);
+    }else{
+      parent.postMessage({type:'perfsage.frame-unavailable',load_id:feedbackLoad},'*');
+      renderFrames();
+    }
+  }else if(initial==='frame')renderFrames();
 
   function getIssueCopyText(i){
     const frames=(i.representative_frame_keys||[]).map(functionNameFromFrameKey).join("、");
