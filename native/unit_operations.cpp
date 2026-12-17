@@ -305,7 +305,7 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
         if(first_string(operation.scope,{"operation_name","atom_scene_operation"}).find("启动")!=std::string::npos)
             startup_sources.insert(operation.source_index);
     if(startup_sources.empty())return result;
-    struct Thread {std::string application;std::vector<I> frames,binds,lifecycle;std::map<I,I> bind_lines;int platform=0;};
+    struct Thread {std::string application;std::vector<I> frames,binds;std::map<I,I> bind_lines;int platform=0;};
     std::map<std::size_t,std::map<I,Thread>> threads;
     for(const auto& frame:plan.frames->rows) {
         check_cancelled(control);
@@ -324,14 +324,11 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
             const auto* pid=lease.store->process_id(thread.first);
             if(!pid||*pid!=thread.first)continue; // Main thread, never RenderThread or a host worker.
             auto& item=thread.second;
-            const auto found=lease.store->functions.find(thread.first);
-            if(found==lease.store->functions.end())continue;
-            for(const auto& call:found->second) {
+            for(const auto& call:lease.store->function_rows(thread.first)) {
                 check_cancelled(control);
                 if(call.name=="bindApplication"){item.binds.push_back(call.start);item.bind_lines.emplace(call.start,call.line);}
-                if(call.name=="activityStart"||call.name=="activityResume")item.lifecycle.push_back(call.start);
             }
-            std::sort(item.binds.begin(),item.binds.end());std::sort(item.lifecycle.begin(),item.lifecycle.end());
+            std::sort(item.binds.begin(),item.binds.end());
         }
     }
     for(const auto& operation:operations.operations) {
@@ -349,7 +346,7 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
             if(!evidence.null()) {
                 row["basis"]=evidence.at("basis");
                 row["startup_evidence"]=std::move(evidence);
-                row["platform"]="harmony";
+                if(str(row,"basis")=="harmony_application_lifecycle_and_process_birth")row["platform"]="harmony";
             }
             result.emplace_back(std::move(row));
         };
@@ -397,11 +394,49 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
             if(bind!=item.binds.end()&&*bind<end) {
                 emit(item.application,thread.first,"cold","bindApplication_observed",*bind,item.bind_lines.at(*bind));continue;
             }
-            const auto life=std::lower_bound(item.lifecycle.begin(),item.lifecycle.end(),start);
             const bool covered=lease.store->first<=start&&lease.store->last>=end&&
                 facts::trace_integrity_complete(*lease.store)&&lease.store->open_markers==0;
-            emit(item.application,thread.first,covered&&life!=item.lifecycle.end()&&*life<end?"hot":"unknown",
-                covered&&life!=item.lifecycle.end()&&*life<end?"complete_operation_without_bindApplication":"startup_capture_coverage_unverified");
+            const auto& calls=lease.store->function_rows(thread.first);
+            auto first=std::lower_bound(calls.begin(),calls.end(),start,[](const auto& call,I t){return call.start<t;});
+            const facts::Function *life=nullptr,*marker=nullptr,*stopped=nullptr;
+            for(auto it=first;covered&&it!=calls.end()&&it->start<end;++it) {
+                check_cancelled(control);
+                if(!it->closed||it->asynchronous||it->end>end)continue;
+                const std::string_view name=it->name;
+                if(name.substr(0,14)=="performCreate:"||name.substr(0,14)=="performResume:") {
+                    marker=&*it;
+                    break;
+                }
+                if(!life&&(name=="activityStart"||name=="activityResume"||name=="ActivityStart"||name=="ActivityResume"))
+                    life=&*it;
+            }
+            if(!marker&&!life) {
+                emit(item.application,thread.first,"unknown","startup_capture_coverage_unverified");continue;
+            }
+            if(!marker)marker=life;
+            const bool create=marker->name.rfind("performCreate:",0)==0&&marker->name.size()>14;
+            if(marker->name.rfind("performResume:",0)==0&&marker->name.size()>14) {
+                const auto component=marker->name.substr(14);
+                const auto stop="performStop:"+component;
+                const auto destroy="performDestroy:"+component;
+                const auto created="performCreate:"+component;
+                for(auto it=std::make_reverse_iterator(first);it!=calls.rend();++it) {
+                    check_cancelled(control);
+                    if(it->asynchronous)continue;
+                    if(it->name=="bindApplication"||it->name=="performDestroy"||it->name==destroy||
+                       it->name==created||it->name==marker->name)break;
+                    if(it->name==stop) {
+                        if(it->closed&&it->end<=start)stopped=&*it;
+                        break;
+                    }
+                }
+            }
+            V evidence=O{{"basis","android_main_thread_lifecycle"},{"activation_marker",marker->name},
+                {"activation_ns",marker->start},{"activation_source_line",marker->line}};
+            if(stopped)evidence["previous_stop_ns"]=stopped->start;
+            emit(item.application,thread.first,create?"warm":stopped?"hot":"warm_or_hot",
+                create?"activity_created_without_bind":stopped?"stopped_activity_resumed":"activity_instance_reuse_unverified",
+                -1,-1,std::move(evidence));
         }
         if(!emitted)emit(app,-1,"unknown","application_main_thread_unavailable");
     }
@@ -421,7 +456,8 @@ V compare_operation_startup_states(const V& records,const ControlView& control) 
         const auto name=first_string(scope,{"operation_name","atom_scene_operation"});
         if(name.find("启动")==std::string::npos)continue;
         const auto app=str(row,"application"),side=str(row,"side"),state=str(row,"state");
-        if((side!="target"&&side!="baseline")||(state!="cold"&&state!="hot"&&state!="unknown"))
+        if((side!="target"&&side!="baseline")||(state!="cold"&&state!="hot"&&state!="unknown"&&
+            state!="warm"&&state!="prelaunch"&&state!="warm_or_hot"))
             throw std::invalid_argument("invalid saved operation startup state");
         const auto identity=std::make_tuple(str(row,"source_id"),side,str(row,"execution_identity"),app);
         auto& saved=seen[identity];
@@ -445,6 +481,7 @@ V compare_operation_startup_states(const V& records,const ControlView& control) 
         std::map<std::string,std::string> states;
         for(const auto* side:{"target","baseline"}) {
             auto& c=counts[side];sides[side]=O{{"cold",c["cold"]},{"hot",c["hot"]},{"unknown",c["unknown"]}};
+            for(const auto* key:{"warm","prelaunch","warm_or_hot"})if(c.count(key))sides[side][key]=c.at(key);
             // First observed state wins ties; duplicate records have no vote.
             std::string selected="unknown";I most=0;
             for(const auto& row:entry.second.executions)if(str(row,"side")==side) {
@@ -454,8 +491,10 @@ V compare_operation_startup_states(const V& records,const ControlView& control) 
             states[side]=selected;
         }
         const auto t=states["target"],b=states["baseline"];
-        const std::string status=t=="unknown"||b=="unknown"?"unknown":t==b?"same":"different";
-        const auto label=[](const std::string& state){return state=="cold"?"冷启动":state=="hot"?"热启动（按点位口径）":"无法判定";};
+        const std::string status=t=="unknown"||b=="unknown"||t=="warm_or_hot"||b=="warm_or_hot"?
+            "unknown":t==b?"same":"different";
+        const auto label=[](const std::string& state){return state=="cold"?"冷启动":state=="hot"?"热启动（按点位口径）":
+            state=="warm"?"温启动":state=="prelaunch"?"温启动（预启动）":state=="warm_or_hot"?"温热无法区分":"无法判定";};
         std::string message=status=="same"?std::string("启动状态一致：均为")+label(t)+"。":
             std::string("启动状态")+(status=="different"?"不同":"待核对")+"：目标"+label(t)+"，基线"+label(b)+"。";
         if(status=="different")message+="启动条件存在差异，不能将丢帧差异全部直接归为版本性能退化。";

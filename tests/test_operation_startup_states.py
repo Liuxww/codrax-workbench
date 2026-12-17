@@ -41,7 +41,7 @@ def test_operation_light_scan_frame_prefix(tmp_path, platform, bind, expected, e
 
 def run_startup(tmp_path, *, side='target', bind='main', windowed=True,
                 name='点击启动应用', normal=False, truncated=False, second=False, platform='aosp',final=False,
-                binary=False,bind_time=.1,duplicate_main=False,worker_frame=False):
+                binary=False,bind_time=.1,duplicate_main=False,worker_frame=False,history=()):
     rows=[];events=[]
     def event(t, tid, pid, app, body):
         rows.append((t, f'{app}-{tid} ({pid}) [000] .... {t:.9f}: print: {body}\n'))
@@ -49,6 +49,7 @@ def run_startup(tmp_path, *, side='target', bind='main', windowed=True,
     def span(t, end, label, tid=100, pid=100, app='com.example.app'):
         event(t,tid,pid,app,f'B|{pid}|{label}')
         event(end,tid,pid,app,'E')
+    for item in history:span(*item)
     if not truncated:
         if platform=='harmony':span(0,.001,'captureStart',tid=9,pid=9,app='init')
         else:span(0,.001,'captureStart')
@@ -155,19 +156,30 @@ def test_catalogue_never_infers_a_binding_from_another_thread_or_after_the_frame
     assert sources[1]['startup_bind_evidence'][0]['state']=='cold_marker_observed'
 
 
-@pytest.mark.parametrize('bind_time,state',[(.05,'cold'),(1.2,'hot')])
+@pytest.mark.parametrize('bind_time,state',[(.05,'cold'),(1.2,'warm_or_hot')])
 def test_bind_uses_half_open_operation_bounds(tmp_path,bind_time,state):
     result,_=run_startup(tmp_path,bind_time=bind_time)
     assert result['analysis']['operation_startup_states'][0]['state']==state
 
 
-@pytest.mark.parametrize('bind,state',[('main','cold'),('existing','hot'),('none','unknown')])
+@pytest.mark.parametrize('bind,state',[('main','cold'),('existing','warm_or_hot'),('none','unknown')])
 def test_harmony_operation_startup_uses_lifecycle_and_process_birth(tmp_path,bind,state):
     result,_=run_startup(tmp_path,platform='harmony',bind=bind)
     row,=result['analysis']['operation_startup_states']
     assert row['platform']=='harmony' and row['main_thread_id']==100
     assert row['state']==state and row['bind_application_ns'] is None
     assert row['startup_evidence']['activation_marker'].startswith('H:JsUIAbility::')
+
+
+@pytest.mark.parametrize('attached,expected',[(False,'unknown'),(True,'cold')])
+def test_harmony_spawn_chain_without_kernel_birth(tmp_path,attached,expected):
+    history=[(.07,.08,'H:AppSpawnExecuteSpawningHook'),(.15,.17,'H:MainThread::HandleLaunchApplication')]
+    if attached:history.append((.10,.11,'H:MainThread::Attach'))
+    result,_=run_startup(tmp_path,platform='harmony',bind='none',history=history)
+    row,=result['analysis']['operation_startup_states']
+    assert row['state']==expected
+    assert 'process_start_ns' not in row['startup_evidence']
+    if attached:assert row['startup_evidence']['spawn_ns']==70_000_000
 
 
 def test_two_main_processes_with_same_application_name_remain_unknown(tmp_path):
@@ -187,7 +199,7 @@ def test_same_name_worker_frame_cannot_replace_main_thread(tmp_path):
 def test_foreign_or_worker_bind_does_not_make_application_cold(tmp_path,bind,binary):
     result,_=run_startup(tmp_path,bind=bind,binary=binary)
     row,=result['analysis']['operation_startup_states']
-    assert row['state']=='hot'
+    assert row['state']=='warm_or_hot'
     assert row['main_thread_id']==100 and row['bind_application_ns'] is None
 
 
@@ -203,7 +215,42 @@ def test_non_startup_operation_does_not_collect_states(tmp_path):
 
 def test_each_execution_uses_own_half_open_operation_window(tmp_path):
     result,_=run_startup(tmp_path,second=True)
-    assert [row['state'] for row in result['analysis']['operation_startup_states']]==['cold','hot']
+    assert [row['state'] for row in result['analysis']['operation_startup_states']]==['cold','warm_or_hot']
+
+
+@pytest.mark.parametrize('platform',['aosp','guest'])
+@pytest.mark.parametrize('binary',[False,True])
+@pytest.mark.parametrize('history,state',[
+    ([(.1,.11,'performCreate:Main')],'warm'),
+    ([(.01,.02,'performStop:Main'),(.32,.33,'performResume:Main')],'hot'),
+    ([(.01,.02,'performStop:Other'),(.32,.33,'performResume:Main')],'warm_or_hot'),
+    ([(.01,.02,'performStop:Main'),(.03,.04,'performDestroy:Main'),(.32,.33,'performResume:Main')],'warm_or_hot'),
+])
+def test_activity_instance_evidence(tmp_path,platform,binary,history,state):
+    result,_=run_startup(tmp_path,platform=platform,binary=binary,bind='none',history=history)
+    row,=result['analysis']['operation_startup_states']
+    assert row['state']==state
+    assert row['startup_evidence']['activation_marker'].startswith('perform')
+    assert ('previous_stop_ns' in row['startup_evidence'])==(state=='hot')
+
+
+@pytest.mark.parametrize('history,state',[
+    ([(.20,.21,'OnStart'),(.302,.304,'OnSceneCreated')],'warm'),
+    ([(.20,.21,'OnStart'),(.202,.204,'OnSceneCreated')],'prelaunch'),
+    ([(.022,.030,'OnStart'),(.024,.025,'OnSceneCreated'),(.038,.040,'OnBackground')],'prelaunch'),
+    ([(.022,.030,'OnForeground'),(.024,.025,'OnSceneCreated'),(.038,.040,'OnBackground')],'hot'),
+    ([(.022,.030,'OnForeground'),(.024,.025,'OnSceneCreated'),(.038,.040,'OnBackground'),(.041,.042,'OnStop')],'warm_or_hot'),
+    ([(.038,.040,'OnBackground')],'warm_or_hot'),
+])
+def test_harmony_scene_owner_and_previous_lifecycle(tmp_path,history,state):
+    result,_=run_startup(tmp_path,platform='harmony',bind='existing',
+                         history=[(a,b,'H:JsUIAbility::'+name) for a,b,name in history])
+    row,=result['analysis']['operation_startup_states']
+    assert row['state']==state
+    baseline=dict(row,side='baseline',source_id='b',state='hot')
+    comparison=compare([row,baseline])
+    assert comparison['counts']['target'][state]==1
+    assert comparison['status']=={'hot':'same','warm_or_hot':'unknown'}.get(state,'different')
 
 
 def compare(records):
@@ -211,7 +258,7 @@ def compare(records):
 
 
 @pytest.mark.parametrize('target,baseline,status',[
-    ('main','main','same'),('none','none','same'),('main','none','different'),('none','main','different')])
+    ('main','main','same'),('none','none','unknown'),('main','none','unknown'),('none','main','unknown')])
 def test_native_comparison_includes_baseline_without_jank(tmp_path,target,baseline,status):
     a,_=run_startup(tmp_path,bind=target)
     b,_=run_startup(tmp_path,side='baseline',bind=baseline,normal=True)
@@ -227,7 +274,7 @@ def test_tied_states_use_first_and_unknown_majority_remains_unknown(tmp_path):
     a,_=run_startup(tmp_path,second=True)
     b,_=run_startup(tmp_path,side='baseline')
     records=a['analysis']['operation_startup_states']+b['analysis']['operation_startup_states']
-    assert compare(records)['status']=='same'  # cold/hot tie uses first cold.
+    assert compare(records)['status']=='same'  # A tie uses the first cold record.
     records[-1]=dict(records[-1],state='unknown')
     assert compare(records)['status']=='unknown'
 
@@ -320,7 +367,12 @@ def test_saved_states_reach_checkpoint_summary_packet_and_render(tmp_path):
 
 
 @pytest.mark.parametrize('conflict',[False,True])
-def test_final_native_checkpoints_publish_startup_comparison_with_zero_jank_baseline(tmp_path,conflict):
+@pytest.mark.parametrize('baseline_state,history',[
+    ('hot',[(.01,.02,'performStop:Main'),(.32,.33,'performResume:Main')]),
+    ('warm',[(.1,.11,'performCreate:Main')]),
+    ('warm_or_hot',[]),
+])
+def test_final_native_checkpoints_publish_startup_comparison_with_zero_jank_baseline(tmp_path,conflict,baseline_state,history):
     from contextlib import nullcontext
     from perfsage.vnext import completed_frames
     from perfsage.vnext.frame_card_records import prepare
@@ -329,7 +381,7 @@ def test_final_native_checkpoints_publish_startup_comparison_with_zero_jank_base
     implementation=native_unit.implementation_identity()
     for side in ('target','baseline'):
         raw,manifest=run_startup(tmp_path,side=side,bind='main' if side=='target' else 'none',
-            normal=side=='baseline',final=True)
+            normal=side=='baseline',final=True,history=history if side=='baseline' else ())
         if conflict and side=='target':
             original,=raw['analysis']['operation_startup_states']
             raw['analysis']['operation_startup_states'].append(dict(original,state='hot',bind_application_ns=None))
@@ -342,8 +394,8 @@ def test_final_native_checkpoints_publish_startup_comparison_with_zero_jank_base
     try:
         row,=result['overview']['operation_comparison']['rows']
         assert row['baseline_count']==0
-        assert row['startup_state_comparison']['status']=='different'
-        assert row['startup_state_comparison']['counts']['baseline']['hot']==1
+        assert row['startup_state_comparison']['status']==('unknown' if baseline_state=='warm_or_hot' else 'different')
+        assert row['startup_state_comparison']['counts']['baseline'][baseline_state]==1
         assert row['startup_state_comparison']['counts']['target']['hot']==int(conflict)
         assert row['startup_state_comparison']['conflict_count']==int(conflict)
     finally:result['findings'].close()

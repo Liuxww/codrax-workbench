@@ -2752,13 +2752,16 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                         sides.append(f'{label}冷启动，{marker}')
                     else:
                         evidence = record.get('startup_evidence') or {}
-                        if record.get('reason') == 'complete_operation_without_bindApplication':
+                        if record['state']=='prelaunch':
+                            marker = '<code>OnStart</code> 内提前创建窗口'
+                        elif record.get('reason') == 'complete_operation_without_bindApplication':
                             marker = '完整操作窗口内已有主线程生命周期活动，未出现 <code>bindApplication</code>'
                         elif evidence.get('activation_marker'):
                             marker = f'已有进程出现 <code>{escape(evidence["activation_marker"])}</code>'
                         else:
                             marker = '已有进程进入启动生命周期'
-                        sides.append(f'{label}热启动，{marker}')
+                        from .summary_framewise import STARTUP_LABELS
+                        sides.append(f'{label}{STARTUP_LABELS[record["state"]]}，{marker}')
                 difference = '从启动前段分叉。'+'。'.join(sides)+'。'
                 flow_notes.append(f'<li data-conclusion-kind="execution-variation"><strong>启动类型不同</strong>。'
                                   f'{name}，{difference}{impact}</li>')

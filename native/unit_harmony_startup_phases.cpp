@@ -329,7 +329,7 @@ Value harmony_operation_startup_state(const facts::Store& store,I tid,I start,I 
     using facts::Object;
     const facts::Function* launch=nullptr;
     const facts::Function* activation=nullptr;
-    bool observed_on_start=false;
+    const Function *started=nullptr,*created=nullptr,*spawned=nullptr,*attached=nullptr;
     const auto& rows=store.function_rows(tid);
     const auto frame_birth=frame_prefix?incarnation_birth(store,tid,end,end):std::optional<I>{};
     const I lookup_start=frame_prefix?frame_birth.value_or(store.first):start;
@@ -338,11 +338,15 @@ Value harmony_operation_startup_state(const facts::Store& store,I tid,I start,I 
         check(control);
         if(!cursor->closed||cursor->asynchronous||cursor->end>end)continue;
         const bool on_start=cursor->name.find("JsUIAbility::OnStart")!=std::string::npos;
-        const bool foreground=cursor->name.find("JsUIAbility::OnForeground")!=std::string::npos;
-        if(kind(cursor->name)==application&&!launch)launch=&*cursor;
-        if((on_start||foreground)&&(!frame_prefix||on_start||cursor->start>=start||launch)&&!activation)
+        const bool on_foreground=cursor->name.find("JsUIAbility::OnForeground")!=std::string::npos;
+        const auto marker=kind(cursor->name);
+        if(marker==spawn&&!launch)spawned=&*cursor;
+        if(marker==attach&&!launch)attached=&*cursor;
+        if(marker==application&&!launch)launch=&*cursor;
+        if((on_start||on_foreground)&&(!frame_prefix||on_start||cursor->start>=start||launch)&&!activation)
             activation=&*cursor;
-        observed_on_start=observed_on_start||on_start;
+        if(on_start&&!started)started=&*cursor;
+        if(!created&&cursor->name.find("JsUIAbility::OnSceneCreated")!=std::string::npos)created=&*cursor;
     }
     Value result=Object{{"state","unknown"},{"reason","harmony_startup_lifecycle_unobserved"},
         {"basis","harmony_application_lifecycle_and_process_birth"}};
@@ -352,18 +356,71 @@ Value harmony_operation_startup_state(const facts::Store& store,I tid,I start,I 
     result["activation_source_line"]=activation->line;
     const auto birth=frame_prefix?frame_birth:
         incarnation_birth(store,tid,launch?launch->start:activation->start,activation->start);
-    if(!birth) {
-        result["reason"]="harmony_process_incarnation_unverified";
-        return result;
-    }
-    result["process_start_ns"]=*birth;
-    if(launch&&launch->start<=activation->start&&*birth>=lookup_start) {
+    if(birth)result["process_start_ns"]=*birth;
+    const auto contains=[](const Function* parent,const Function* child) {
+        return parent&&child&&parent->start<=child->start&&child->end<=parent->end;
+    };
+    if(!frame_prefix&&started==activation&&contains(started,created)) {
+        result["state"]="prelaunch";result["reason"]="harmony_scene_created_in_on_start";
+        result["scene_created_ns"]=created->start;
+    } else if(!birth) {
+        // Some SYS captures omit kernel birth events. Only use the complete
+        // main-thread chain inside this operation, never as a synthetic birth.
+        if(!frame_prefix&&spawned&&attached&&launch&&spawned->end<=attached->start&&
+           attached->start<=launch->start&&launch->start<=activation->start) {
+            result["state"]="cold";result["reason"]="harmony_spawn_attach_application_launch";
+            result["spawn_ns"]=spawned->start;result["attach_ns"]=attached->start;
+            result["application_launch_ns"]=launch->start;
+            result["application_launch_source_line"]=launch->line;
+        } else result["reason"]="harmony_process_incarnation_unverified";
+    } else if(launch&&launch->start<=activation->start&&*birth>=lookup_start) {
         result["state"]="cold";result["reason"]="harmony_new_process_with_application_launch";
         result["application_launch_ns"]=launch->start;
         result["application_launch_source_line"]=launch->line;
-    } else if(!launch&&!observed_on_start&&*birth<start&&store.first<=start&&store.last>=end&&
+    } else if(!launch&&*birth<start&&store.first<=start&&store.last>=end&&
               facts::trace_integrity_complete(store)&&store.open_markers==0) {
-        result["state"]="hot";result["reason"]="harmony_existing_process_foreground";
+        if(frame_prefix) {
+            if(!started){result["state"]="hot";result["reason"]="harmony_existing_process_foreground";}
+            return result;
+        }
+        // Only the first activation belongs to the launch under review. A later
+        // page creation in a long operation must not change its classification.
+        if(started==activation) {
+            result["state"]="warm";result["reason"]="harmony_existing_process_new_ability";
+            return result;
+        }
+        result["state"]="warm_or_hot";result["reason"]="harmony_ability_history_unverified";
+        // A prelaunched instance can also enter the background. Inspect the
+        // original scene creation in this process before attributing a return.
+        const Function *scene=nullptr,*background=nullptr,*previous_foreground=nullptr;
+        auto previous=std::lower_bound(rows.begin(),rows.end(),start,[](const auto& row,I t){return row.start<t;});
+        while(previous!=rows.begin()) {
+            const auto& call=*--previous;
+            if(call.start<*birth)break;
+            check(control);
+            if(!call.closed||call.asynchronous||call.end>start)continue;
+            const auto& name=call.name;
+            if(name.find("JsUIAbility::OnStop")!=name.npos||name.find("JsUIAbility::OnSceneDestroyed")!=name.npos)break;
+            if(!background&&name.find("JsUIAbility::OnBackground")!=name.npos)background=&call;
+            if(!scene&&name.find("JsUIAbility::OnSceneCreated")!=name.npos)scene=&call;
+            if(name.find("JsUIAbility::OnForeground")!=name.npos) {
+                if(!background)break;
+                if(!previous_foreground)previous_foreground=&call;
+                if(contains(&call,scene)) {
+                    result["state"]="hot";result["reason"]="harmony_created_scene_returned_from_background";
+                    result["background_ns"]=background->start;
+                    result["scene_created_ns"]=scene->start;
+                    break;
+                }
+            }
+            if(name.find("JsUIAbility::OnStart")!=name.npos) {
+                if(contains(&call,scene)&&!previous_foreground) {
+                    result["state"]="prelaunch";result["reason"]="harmony_precreated_scene_activated";
+                    result["scene_created_ns"]=scene->start;
+                }
+                break;
+            }
+        }
     } else {
         result["reason"]="harmony_startup_coverage_or_lifecycle_unverified";
     }

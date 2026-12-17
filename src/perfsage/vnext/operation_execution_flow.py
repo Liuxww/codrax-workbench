@@ -485,7 +485,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         for sid in (a, b):
             # The saved startup shortcut is keyed to the execution, not the
             # selected occurrence. Let the bounded event query handle repeats.
-            valid = [item for item in startup[sid] if not repeated and item.get('state') in ('cold','hot')
+            valid = [item for item in startup[sid] if not repeated and item.get('state') in ('cold','warm','prelaunch','hot')
                      and item.get('side') == sources[sid]['side']
                      and str((item.get('scope') or {}).get('test_case_execution_id')) == execution]
             states = {record['state'] for record in valid}

@@ -618,6 +618,7 @@
       "kind": "cpp",
       "members": [
         "operation_startup_states(catalogue, operations): MainThreadStartupStates; compare_operation_startup_states(saved): StartupComparison",
+        "MainThreadStartupStates.state: cold | warm | prelaunch | hot | warm_or_hot | unknown; startup_evidence: activation_marker, activation_ns, spawn_ns?, attach_ns?, scene_created_ns?, background_ns?, previous_stop_ns?",
         "StartupComparison: dedupe source/side/execution/application/state keeping first; conflict_count without publication failure; per-side majority, first state wins ties",
         "query(request): FactView",
         "resolve_fence_chains(markers, window, platform): DisjointStageScopes",

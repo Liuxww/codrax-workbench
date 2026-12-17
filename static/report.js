@@ -301,8 +301,23 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     if(reason&&!(item.reason==='operation_catalog_empty'&&item.index_status==='missing_catalog'))parts.push(reason);
     return parts.join(' · ');
   }
-  function operationCell(row){
-    return row.unbound_executions?.length?'未绑定操作':esc(row.atom_scene_operation);
+  function operationCell(row,hasBaseline){
+    if(row.unbound_executions?.length)return '未绑定操作';
+    const name=esc(row.atom_scene_operation);
+    const startup=row.startup_state_comparison;
+    if(!startup&&!row.atom_scene_operation?.includes('启动'))return name;
+    const sides=hasBaseline?['target','baseline']:['target'];
+    const marks=sides.map(side=>{
+      const counts=startup?.counts?.[side];
+      const states=[['cold','冷启动'],['warm','温启动'],['prelaunch','温启动（预启动）'],
+        ['hot','热启动'],['warm_or_hot','温热无法区分'],['unknown','无法判定']]
+        .filter(([key])=>counts?.[key]>0);
+      const label=states.map(([key,text])=>states.length===1?text:`${text} ${esc(counts[key])} 次`).join('、')||'无记录';
+      const kind=states.length===1?states[0][0]:'';
+      return `<span class="startup-mark ${kind}">${side==='target'?'目标':'基线'} · ${label}</span>`;
+    });
+    if(hasBaseline&&startup?.status==='different')marks.push('<span class="startup-difference">启动条件不同</span>');
+    return name+`<div class="operation-startup" title="按主线程生命周期点位推断。预启动依据鸿蒙 OnStart 内创建窗口的特征。多种状态分别列出记录数。">${marks.join('')}</div>`;
   }
   function initOperationComparison(){
     const body=document.getElementById('operationComparisonRows');
@@ -1209,8 +1224,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           ? (operationGenerating?'结论生成中':agent.synthesis_status==='partial'?'部分完成':agent.synthesis_status==='unavailable'?'未形成可靠归纳':'')
           : agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:analysisAvailable?'':missingAnalysis;
         const analysis=`${analysisAvailable?`<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`:''}${analysisStatus?` <span class="muted">${analysisStatus}</span>`:''}`;
-        if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${operationCell(row)}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
-        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${operationCell(row)}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
+        const operation=operationCell(row,hasBaseline);
+        if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${operation}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
+        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${operation}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
       }).join('')||`<tr><td colspan="${hasBaseline?7:5}">暂无操作记录</td></tr>`;
       pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
       pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});

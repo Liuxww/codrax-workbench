@@ -45,7 +45,8 @@ ROOT_STATISTIC_SECTIONS={
 }
 ROOT_STATISTIC_SECTION_BY_ID={identity:section for section,identities in ROOT_STATISTIC_SECTIONS.items() for identity in identities}
 OPERATION_EVIDENCE_VERSION='whole-operation/8'
-STARTUP_LABELS={'cold':'冷启动','hot':'热启动','unknown':'无法判定'}
+STARTUP_LABELS={'cold':'冷启动','warm':'温启动','prelaunch':'温启动（预启动）',
+                'hot':'热启动','warm_or_hot':'温热无法区分','unknown':'无法判定'}
 
 
 def scheduler_durations_ms(metrics):

@@ -42,7 +42,16 @@ _EVIDENCE_GAP = re.compile(
     r'沿用[^。！？；\n]*(?:根因|结论)|[将把][^。！？；\n]+归[到于因])')
 _STARTUP_LIMITS = {
     'operation_bounds_unavailable': '原生启动识别未取得操作起止点',
-    'startup_capture_coverage_unverified': '未看到 bindApplication，采集覆盖或主线程生命周期也不足以确认热启动',
+    'startup_capture_coverage_unverified': '未看到 bindApplication，采集覆盖或主线程生命周期不足以确认启动类型',
+    'activity_created_without_bind': '操作内观察到 Activity 创建，未观察到应用绑定',
+    'stopped_activity_resumed': '同类 Activity 在此前停止，本次恢复',
+    'activity_instance_reuse_unverified': '未能区分 Activity 重建与恢复',
+    'harmony_existing_process_new_ability': '已有进程中创建 UIAbility',
+    'harmony_spawn_attach_application_launch': '主线程出现完整的 AppSpawn、Attach、应用初始化和激活链',
+    'harmony_scene_created_in_on_start': '在 OnStart 内提前创建窗口',
+    'harmony_precreated_scene_activated': '在此前的 OnStart 内提前创建窗口，本次激活',
+    'harmony_created_scene_returned_from_background': '此前在前台创建窗口，退到后台后再次激活',
+    'harmony_ability_history_unverified': '无法根据窗口创建和前后台历史区分温启动和热启动',
     'harmony_startup_coverage_or_lifecycle_unverified': '采集覆盖或主线程生命周期不足以判断启动条件',
     'application_main_thread_unavailable': '未找到应用主线程',
     'application_main_thread_unverified': '应用主线程身份未核实',
@@ -92,7 +101,8 @@ paired_lock 正文写成自然语言结论。先说明两侧在什么位置遇�
 operation_reference 和 original_traces 只支持参考级观察。已有窗口或阶段的对照也不能自动升级为严格帧对。
 system_startup_references 是系统启动画面的阶段参考。时长仅属系统线程 doFrame，不能计入应用丢帧、断定应用根因或推断宿主与客体的调度关系。
 双方都录到的操作次数、丢帧数量、已调查帧数和严格帧对数量分别陈述。
-有 startup_state 证据时，确认冷热不同才写启动条件差异，说明已确认的两侧状态，不能直接归为性能根因。
+有 startup_state 证据时，确认启动类型不同才写启动条件差异，不能直接归为性能根因。
+操作级 warm 表示温启动，prelaunch 表示按窗口提前创建点位推断的预启动，warm_or_hot 表示温热无法区分。
 startup_frame_evidence 是按 Trace 记录头线程 ID 核查的帧前启动证据。总述只在它能解释差异或影响对照范围时说明发现。
 cold_marker_observed 表示安卓或卓易通客体的对应线程在帧前有 bindApplication，只能证明看到了冷启动点位。
 鸿蒙 cold 和 hot 分别表示同一进程实例内发现新进程启动或已有进程前台激活证据。unknown 表示未判定。

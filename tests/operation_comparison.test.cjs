@@ -38,6 +38,30 @@ function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[
  return {body,pager,dialog,answer,title,close,returnButton,restoreMessages,focused,focusedCards,focusedSides,clickFrameLink,showPage:context.showPage,message(data,source=answer.contentWindow){messages.message({data,source});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
 }
 const rows=Array.from({length:12},(_,i)=>({app_name:'App',test_scene_name:'Case',atom_scene_operation:i===0?'<img src=x>':'Op'+i,target_count:20-i,baseline_count:8,frame_count_delta:12-i}));
+test('startup marks follow saved target and baseline evidence, not the operation name',()=>{
+ const row={...rows[0],atom_scene_operation:'冷启动',startup_state_comparison:{
+   basis:'native_startup_state_evidence',status:'different',counts:{target:{hot:2},baseline:{cold:1}}}};
+ const html=fixture([row,rows[1]]).body.innerHTML;
+ assert.match(html,/冷启动<div class="operation-startup".*目标 · 热启动.*基线 · 冷启动.*启动条件不同.*<td>20<\/td><td>8<\/td>/);
+ assert.equal(html.match(/operation-startup/g).length,1);
+ assert.doesNotMatch(fixture([row],true,false).body.innerHTML,/基线|启动条件不同/);
+});
+test('warm and prelaunch marks stay distinct and uncertain returns do not imply a mismatch',()=>{
+ const row={...rows[1],startup_state_comparison:{status:'unknown',
+   counts:{target:{warm:2,prelaunch:1},baseline:{warm_or_hot:1}}}};
+ const html=fixture([row]).body.innerHTML;
+ assert.match(html,/目标 · 温启动 2 次、温启动（预启动） 1 次.*基线 · 温热无法区分/);
+ assert.doesNotMatch(html,/启动条件不同/);
+});
+test('Android and guest startup rows preserve mixed, unknown and missing records',()=>{
+ const row={...rows[1],atom_scene_operation:'启动应用',startup_state_comparison:{
+   basis:'bindApplication_marker_convention',status:'unknown',
+   counts:{target:{cold:2,hot:1,unknown:1},baseline:{unknown:2}}}};
+ assert.match(fixture([row]).body.innerHTML,/目标 · 冷启动 2 次、热启动 1 次、无法判定 1 次.*基线 · 无法判定/);
+ const missing={...row,startup_state_comparison:undefined};
+ assert.match(fixture([missing]).body.innerHTML,/目标 · 无记录.*基线 · 无记录/);
+ assert.doesNotMatch(fixture([{...row,unbound_executions:[{}]}]).body.innerHTML,/operation-startup/);
+});
 test('case sequences separate sides and cases, sort execution IDs and filter without frame counts',()=>{
  const codeBlock=code.slice(code.indexOf('  function initCaseSequences('),start);
  const row={test_case_name:'<用例>',test_case_execution_id:'internal-Z',display_execution_id:'2',side:'target',selection_id:'A&B',

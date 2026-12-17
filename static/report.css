@@ -125,6 +125,12 @@ button,input,select{font:inherit}
 .data-table th,.data-table td{padding:12px 14px;border-bottom:1px solid var(--border);text-align:left;font-size:13px}
 .data-table th{background:#f8fafc;color:var(--text-muted);font-weight:650;white-space:nowrap}
 .data-table tbody tr:hover{background:#fafcff}
+.operation-startup{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:5px;font-size:12px;line-height:1.5}
+.startup-mark{padding:2px 7px;border-radius:5px;background:#f1f4f8;color:var(--text-normal)}
+.startup-mark.cold{background:var(--primary-soft);color:#2455ac}
+.startup-mark.warm,.startup-mark.prelaunch{background:#fff3de;color:#875017}
+.startup-mark.hot{background:#e6f6f3;color:#12675b}
+.startup-difference{color:var(--warning-text);font-weight:600}
 .numeric{text-align:right!important}
 .empty-row{color:var(--text-muted);text-align:center!important;padding:28px!important}
 .filters-panel{margin-bottom:16px}
