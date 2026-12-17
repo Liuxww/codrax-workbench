@@ -2377,6 +2377,7 @@
       "kind": "python",
       "implementation": "workbench/report_query_session.py",
       "members": [
+        "analyze_frames uses report_frame_table.query_cards over the sealed report and ReportReferences for paired row citations, ranked pages and follow-up scope",
         "read_report(search, path, offset) delegates to workbench/report_document.py for authorized published HTML text, platform JSON and lazy evidence with exact excerpt replay",
         "operation ranking and exact excerpt rereads use the published report SHA256 and reserved comparison ordinals",
         "authorized per-turn sealed report query; existing read budget, cancellation and artifact identity",

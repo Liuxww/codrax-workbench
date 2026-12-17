@@ -358,7 +358,10 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             call['status'] = 'failed'
             raise _unavailable(error, '工具调用 ' + name, started) from error
         else:
-            call['status'] = 'interrupted' if name=='investigate_frame' and result.get('partial') else 'succeeded'
+            if name in ('read_analysis','read_report','regressed_operations','analyze_frames') and result.get('status') in ('clarification_required','invalid_query'):
+                call['status']='failed'
+            else:
+                call['status'] = 'interrupted' if name=='investigate_frame' and result.get('partial') else 'succeeded'
         finally:
             call['elapsed_seconds'] = round(asyncio.get_running_loop().time() - call_started, 3)
             # Cancellation must not block teardown behind a full display queue.
@@ -374,7 +377,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             trusted_plan = result
         if name in ('list_jobs','get_job','query_statistics') and not server:
             workspace_read=True
-        if name in ('read_report','regressed_operations','read_analysis'):
+        if name in ('read_report','regressed_operations','read_analysis','analyze_frames'):
             result = references.register(result, arguments.get('question',message),
                 findings=name=='read_analysis' or previous_number is not None, previous_number=previous_number)
             if name == 'read_analysis' and result.get('status') == 'ready':
@@ -516,6 +519,21 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             return await invoke('regressed_operations',handlers['regressed_operations'],dict(job_id=job_id))
         tools.append(StructuredTool.from_function(coroutine=regressed_operations))
     if 'read_analysis' in handlers:
+        async def analyze_frames(cause: str='', metric: str='impact_ms', operation: str='', application: str='',
+                                 platform: str='', source: str='', vsync_id: int | None=None,
+                                 side: Literal['target','baseline']='target',
+                                 group_by: Literal['operation','case','cause','application','source','platform']='operation',
+                                 sort: Literal['value','delta']='value', offset: int=0, job_id: str=''):
+            """按报告帧卡自主筛选、分组、降序排名、逐帧对照。cause 填首因原名或片段，留空查所有首因。文本条件按子串交集。metric=count 按 group_by 计帧数，默认 impact_ms 为该首因影响，duration_ms 整帧，其他指标从 available 按原名选择（单位 ms）。默认目标自动带确认基线和差值，baseline 单查基线。changes 只计双侧同指标有值。分组覆盖全部命中，明细按 next_offset 翻页。原样输出返回的 table_token 自动生成有引用的明细表。"""
+            if offset < 0:
+                return '{"status":"invalid_query","message":"offset 从 0 开始"}'
+            query=dict(cause=cause,metric=metric,operation=operation,application=application,
+                       platform=platform,source=source,vsync_id=vsync_id,side=side,group_by=group_by,
+                       sort=sort,offset=offset)
+            return await invoke('analyze_frames',handlers['read_report'],
+                                dict(job_id=job_id or (workspace or {}).get('selected_job_id',''),
+                                     question=message[:2048],document=dict(frames=query)))
+        tools.append(StructuredTool.from_function(coroutine=analyze_frames))
         async def read_analysis(job_id: str, section: Literal['overview','version','issues','list','causes','operations','operation','supply']='overview',
                                 operation_index: int=0, offset: int=0):
             """只读已发布分析。overview 汇总版本结论、主要问题、根因分布和操作。version 完整版本总结，issues 核心问题和代表帧，list 问题清单，causes 首因分布，supply 按平台、应用和版本侧核对全部已发布供给不足帧的限频、提频慢、核簇损失、限制来源和缺测，operations 操作目录，operation 按目录编号 operation_index 取操作小结。用 next_offset 翻页。"""
@@ -870,10 +888,12 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 prompt+='\n原任务仍运行时可查已发布阶段报告，说明是阶段结果。涉及供给不足或限频类型、批量帧或继续追问时先用 read_analysis(section="supply")，按需翻页。分层回答核簇损失与频率损失、限频与提频慢、限制来源。低频不等于限频，频率上限不证明温控或功耗策略，单列未知。各项帧可重叠。明确要求深入核实时按原授权使用工具，区分整组统计与仅单帧追查。'
                 prompt+='复用已返回的摘录，相互独立的查询可同轮发出。合并重复数据，保留用户要求的数字、样本、引用和证据缺口。'
                 prompt+='\n首因计数为零只写该侧首因未命中，不能说版本独有。不同来源的同号 VSync 分列来源编号，禁止合并为同一帧。只使用本轮工具给出的 reference 编号，逐个写成 [1][2]，不把排序、操作编号或帧号当引用。'
-                prompt+='\n仅在要求列出优先级时按建议顺序举证，开头与分项保持一致。不可由局部样本断言排他性或整体优劣，最高级仅可逐句引用有明确范围的报告原文并紧跟编号。'
+                prompt+='\n仅在要求列出优先级时按建议顺序举证，开头与分项保持一致。不可由局部样本断言排他性或整体优劣，最高级须有明确范围的原文或完整筛选排序结果并引用。'
                 prompt+='版本总结、报告问题和统计图可能使用不同分类。若是旧报告，优先按报告问题原名与测量值回答，统计图另按帧卡首因归类，禁止把两者解释为总分关系或从时长相同推定同一帧。卓易通须区分宿主和客体，可见一侧时不推断另一侧。'
                 prompt+='\n查询具体报告的主要问题、丢帧原因、优先级和版本差异优先用 read_analysis 的 overview，按需补读 version 和 operation。详细分析时讲清具体耗时、影响范围、典型帧与证据缺口。'
-                prompt+='先说具体场景、主要问题和影响，再给必要的目标与基线数字。不要讲可比性、可比范围、可比净差等统计概念。只在确有必要时说具体缺什么证据，不推断版本变差。代表帧只说明对应问题，不套用汇总耗时。按代表帧 observation_id 用 read_report 查询 VSync，不展示内部ID。'
+                prompt+='先说具体场景、主要问题和影响，再给必要的目标与基线数字。说明确认配对和缺测，不能单凭样本推断版本变差。代表帧只说明对应问题，不套用汇总耗时。按代表帧 observation_id 用 read_report 查询 VSync，不展示内部ID。'
+                prompt+='\n用户已指明一类问题，或按帧做分布、排序、差异、具体对象追问时，优先直接 analyze_frames，概览代表帧不能替代全组。沿用上轮调查的首因、平台、筛选和排序依据，重新查询；不要把问题影响换成整帧时长。首因未知先查分组，名称未命中放宽片段。'
+                prompt+='先核对 total、measured、confirmed、changes 和 available。按用户指定量选择原始指标，可再次传 metric 查询，区分帧状态与首因证据。只计算确认配对且同口径的差值。每行 evidence 属于本行，引用其 reference。需明细直接写工具的 table_token，如 {{F1}}，只列前三写 {{F1:3}}，系统会填入带引用的数值，禁止手抄表格。用文字解释发现、异常与证据局限。已满足就回答。仍缺的字段按 read_report 原文路径或授权工具继续调查。'
             if 'query_frame_trace' in handlers:
                 prompt+='\n先复用报告、预分析和已有诊断。报告不能回答具体问题时，按证据缺口自行选择只读 Trace 工具补查，不要求用户再说查 Trace，不等任务结束、不重跑。只读报告或用户禁止补查时不得打开原始数据。'
                 prompt+='查单帧报告或补查具体指标时，read_report 的 filters 用 observation_id 或 vsync_id、侧别等缩小范围并带 after=-1，按 next_after 查完同一范围，只传真实 observation_id。指定对象不唯一时先澄清，不随意抽取。'
@@ -963,6 +983,10 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                         # belong to explicit requests, which bypass this prefetch.
                         request=request.override(tools=[tool for tool in request.tools if tool.name not in
                             ('inspect_saved_frame','investigate_frame','verify_mechanism','inspect_trace')])
+                    if (workspace and not workspace['attachment_count'] and not needs_investigation(message)
+                            and (references.tables or any(re.search(r':-5[01][012]\d{10}$', key) for key in previous.values()))):
+                        request=request.override(tools=[tool for tool in request.tools
+                            if tool.name not in ('inspect_saved_frame','verify_mechanism','inspect_trace')])
                     reminder=''
                     if workspace and references.findings and not citation_repair:
                         # Keep the original audience and task visible after long tool results.
@@ -972,6 +996,8 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                             '保留必要引用。原始帧数不是用户卡顿次数。已记录影响是该侧的值，不能说比另一侧多花了这个值，也不能说每次都花这么久。'
                             '直接说哪个操作多了多少帧、先查哪里。局部变化不推广到整体或体感，不讲统计术语。跨样本累计耗时不归给单个操作，不能与操作原始条数拼接。'
                             '验收先看同口径实测和阈值，只有相对变化需要基线。')
+                    if references.tables:
+                        reminder+='按本轮所问的业务指标回答。首因自身耗时按 evidence 对应的原名取 metric，整帧 duration_ms 和帧状态不代表首因耗时。若影响和原始耗时口径不同，分别列出变化，不混用。只有累计值和次数时只能说单次平均，不能说每次都变慢。多帧数据请直接放入相应 table_token，不能只列数字省略帧号。'
                     closing=partial_frames or citation_repair or reviewed_relations or tool_count>=tool_limit or request.state.get('run_model_call_count',0)>=model_limit-1
                     if window_queries and not citation_repair and tool_count:
                         if any(s['text'].startswith(('帧内根因｜','依赖线程调度｜')) for s in references.sources.values()):
@@ -1018,7 +1044,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 result=references.finish(evidence_gate.render(text) if evidence_gate else text,
                                          repair_scope=repair_scope,
                                          require_report=bool(harness and not workspace),workspace_read=workspace_read or bool(workspace))
-                jargon=workspace and references.sources and _COMPARISON_JARGON.search(result['reply'])
+                jargon=workspace and not references.tables and references.sources and _COMPARISON_JARGON.search(result['reply'])
                 if jargon and repair_scope:
                     raise WorkbenchError('audience_mismatch',503,message='删去统计概念，直接说哪个场景发生了什么、两边各多少、建议先查哪里。保留引用，不能把差异直接归因于版本。')
                 if jargon:

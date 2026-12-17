@@ -1,0 +1,144 @@
+"""Query published frame cards. Keep each observation and its saved pairing together."""
+from collections import Counter
+from decimal import Decimal
+import mmap
+import re
+
+import ijson
+
+from .report_document import _blocks, _PRIVATE
+
+
+def _cards(data, side, check, charge):
+    collection = 'items' if side == 'target' else 'baseline_items'
+    for root, kind, start, end in _blocks(data, check):
+        if kind != 'json' or root not in ('report', 'guest', 'harmony'):
+            continue
+        charge(end - start)
+        batch = ijson.sendable_list()
+        parser = ijson.items_coro(batch, 'frame.' + collection + '.item')
+        index = 0
+        for pos in range(start, end, 65536):
+            check()
+            parser.send(data[pos:min(pos + 65536, end)])
+            for card in batch:
+                yield root, index, card
+                index += 1
+            batch.clear()
+        parser.close()
+
+
+def _measurements(frame, cause):
+    values = {item['name']: item['value'] for item in frame.get('metrics') or []
+              if item.get('unit', '').strip() == 'ms' and item.get('value') is not None}
+    if frame.get('frame_duration_ms') is not None:
+        values['duration_ms'] = frame['frame_duration_ms']
+    matching = [r for r in frame.get('analysis_results') or [] if r.get('root_cause') == cause]
+    evidence = matching[0].get('evidence', '') if len(matching) == 1 else ''
+    impacts = [r['impact_ns'] for r in frame.get('problem_causes') or []
+               if r.get('label') == cause and r.get('impact_ns') is not None]
+    if len(impacts) == 1:
+        values['impact_ms'] = Decimal(impacts[0]) / 1000000
+    # Preserve the report's own metric labels. Ambiguous or repeated labels cannot be paired.
+    fields = re.findall(r'(?:^|[，；：、])\s*([^，；：、\d]{1,40}?)\s+([0-9]+(?:\.\d+)?)\s*ms\b', evidence)
+    counts = Counter(key for key, _ in fields)
+    for key, value in fields:
+        if counts[key] == 1 and key not in values:
+            values[key] = Decimal(value)
+    return evidence, values
+
+
+def query_cards(path, report, query, excerpt_id, check, charge):
+    from ..vnext.result_store import ResultReadBudgetExceeded
+    result = dict(job_id=report['job_id'], sha256=report['sha256'], excerpts=[])
+    side = query.get('side', 'target')
+    if excerpt_id:
+        side = 'baseline' if excerpt_id.split(':')[1][2] == '1' else 'target'
+    metric = query.get('metric', 'impact_ms')
+    sort = query.get('sort', 'value')
+    offset = query.get('offset', 0)
+    group = query.get('group_by', 'operation')
+    groups = Counter()
+    examples = {}
+    available = set()
+    records = []
+    changes = Counter()
+    try:
+        with path.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            for root, index, card in _cards(data, side, check, charge):
+                key = f"{report['sha256']}:-5{int(side == 'baseline')}{('report','harmony','guest').index(root)}{index:010d}"
+                if excerpt_id and key != excerpt_id:
+                    continue
+                # The baseline-only tab renders its own rows in the target slot too.
+                frame = card['target']
+                causes = frame.get('analysis_results') or []
+                cause = (causes[0].get('root_cause') if causes else frame.get('root_cause')) or '未知'
+                platform = {'guest':'卓易通客体', 'harmony':'鸿蒙'}.get(root, frame.get('platform') or '未知')
+                fields = dict(cause=cause, platform=platform, operation=card.get('atom_scene_operation') or '未知',
+                              application=card.get('app_name') or '未知', case=card.get('test_scene_name') or '未知',
+                              source=frame.get('source_id') or '未知')
+                fields = {k:_PRIVATE.sub('[路径省略]', v) for k,v in fields.items()}
+                if any(query.get(k) and query[k].casefold() not in v.casefold() for k,v in fields.items()):
+                    continue
+                vsync = frame.get('vsync_id')
+                if query.get('vsync_id') is not None and query['vsync_id'] != vsync:
+                    continue
+                evidence, values = _measurements(frame, cause)
+                available.update(values)
+                value = values.get(metric)
+                metrics = {k:str(v) for k,v in values.items()}
+                match = card.get('baseline_match') or {}
+                baseline = card.get('baseline') if side == 'target' else None
+                paired = bool(baseline and match.get('matched') is True and not match.get('reference_only'))
+                other = delta = None
+                label = '目标' if side == 'target' else '基线'
+                text = f"{platform} {fields['application']} {fields['operation']}｜{cause}"
+                for name, item in [(label, frame)] + ([('确认基线', baseline)] if paired else []):
+                    if name == '确认基线':
+                        evidence, values = _measurements(item, cause)
+                        other = values.get(metric)
+                    text += (f"｜{name} {item.get('source_id')} VSync {item.get('vsync_id')} "
+                             + ' '.join(f'{k}={v}' for k,v in values.items()) + ' ms；' + evidence[:320])
+                if side == 'target' and not paired:
+                    text += '｜基线仅参考' if match.get('reference_only') else '｜无确认基线'
+                text = _PRIVATE.sub('[路径省略]', text)
+                if len(text) > 1600:
+                    return dict(result, status='incomplete', message='帧证据过长，请按原文路径核验。')
+                excerpt = dict(excerpt_id=key, text=text)
+                if excerpt_id:
+                    return dict(result, status='ready', excerpts=[excerpt])
+                group_key = (platform, fields[group])
+                groups[group_key] += 1
+                if value is not None and other is not None:
+                    delta = value - other
+                    changes['增加' if delta > 0 else '减少' if delta < 0 else '持平'] += 1
+                rank = delta if sort == 'delta' else value
+                row = dict(platform=platform, source=fields['source'], vsync=vsync, cause=fields['cause'],
+                           operation=fields['operation'], metrics=metrics,
+                           value=value, baseline_vsync=baseline.get('vsync_id') if paired else None,
+                           baseline=other, delta=delta, paired=paired)
+                if metric == 'count':
+                    examples.setdefault(group_key, (rank, row, excerpt))
+                else:
+                    records.append((rank, row, excerpt))
+    except (ValueError, ijson.JSONError, ResultReadBudgetExceeded) as error:
+        return dict(result, status='incomplete', message=f'未完整读取帧卡（{type(error).__name__}），不能据此判断缺失。')
+    if not groups:
+        return dict(result, status='no_match', message='没有匹配帧卡。可放宽条件、查首因分布或检索原文。')
+    grouped=groups.most_common()
+    if metric == 'count':
+        records=[examples[key] for key,_ in grouped]
+        grouped=grouped[offset:]
+    elif metric not in available and metric not in ('duration_ms','impact_ms'):
+        return dict(result, status='invalid_query', message='请按 available 中的原名重选指标。',available=sorted(available)[:40])
+    records.sort(key=lambda r: (r[0] is None, -(r[0] or 0)))
+    page = records[offset:offset+20]
+    if not page:
+        return dict(result, status='no_match', message='已超出结果范围。')
+    return dict(result, status='ready', excerpts=[r[2] for r in page],
+                frame_page=dict(query=query, metric=metric, total=sum(groups.values()), changes=dict(changes),
+                    measured=sum(r[1]['value'] is not None for r in records),
+                    confirmed=sum(r[1]['paired'] for r in records), available=sorted(available)[:40],
+                    groups=[(p,k,n) for (p,k),n in grouped[:20]], group_count=len(groups),
+                    next_offset=offset+20 if offset+20<len(records) else None,
+                    rows=[{k:str(v) if isinstance(v,Decimal) else v for k,v in r[1].items()} for r in page]))

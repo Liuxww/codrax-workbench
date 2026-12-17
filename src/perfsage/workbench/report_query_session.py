@@ -113,12 +113,17 @@ class ReportQuerySession:
                 and question.strip() and not ReportExcerpts(question).terms and not is_summary_question(question)):
             # Literal identifiers such as 1.1.1.1 produce no FTS terms.
             document=dict(search=question.strip())
-        if document is not None or reference and reference['document']:
+        if document is not None or reference and (reference['document'] or reference['card']):
             from .artifact_reads import verified_file
             from .report_document import read_document
             self.reports.setdefault(job_id,dict(identity=identity))
             path,stamp=verified_file(self.store,artifact)
-            result=read_document(path,artifact,document or {},excerpt_id,self._check)
+            if (document and 'frames' in document) or (reference and reference['card']):
+                from .report_frame_table import query_cards
+                result=query_cards(path,artifact,(document or {}).get('frames',{}),excerpt_id,
+                                   self._check,self._charge_result)
+            else:
+                result=read_document(path,artifact,document or {},excerpt_id,self._check)
             # Legacy full-text hits use the sealed HTML, including copies in operation summaries.
             # Preserve its citation locators and repair only exact, unambiguous worker quotations.
             if any('优先级 0，Runnable' in item['text'] for item in result['excerpts']):

@@ -62,6 +62,7 @@ def _comparison_issue(reply, evidence):
 class ReportReferences:
     def __init__(self):
         self.sources={}
+        self.tables={}
         self.jobs=[]
         self.question=''
         self.findings=False
@@ -71,7 +72,8 @@ class ReportReferences:
         self.findings |= findings
         job=result['job_id']
         if job not in self.jobs:self.jobs.append(job)
-        self.question=result.get('question',question)[:2048]
+        if not self.tables:
+            self.question=result.get('question',question)[:2048]
         excerpts=[]
         for row in result.get('excerpts',[]):
             identity=row.get('excerpt_id') or hashlib.sha256(row['text'].encode()).hexdigest()
@@ -80,13 +82,83 @@ class ReportReferences:
                 self.sources[key]=dict(reference=previous_number or len(self.sources)+1,job_id=job,excerpt_id=identity,
                     sha256=result.get('sha256',''),text=row['text'],anchor=row.get('anchor',''))
             excerpts.append(dict(row,reference=self.sources[key]['reference']))
+        if 'frame_page' in result and excerpts:
+            page=result['frame_page']
+            token='{{F%d}}' % (len(self.tables)+1)
+            self.tables[token]=page
+            page['table_token']=token
+            query=page['query']
+            for row,item in zip(page['rows'],excerpts,strict=True):
+                row['reference']=item['reference']
+                row['evidence']=item['text']
+            scope='，'.join(f'{k}={v}' for k,v in query.items() if v and k!='offset')
+            first=page['rows'][0]
+            page['scope']=(f"调查范围 {scope}，本页首行 {first['platform']} {first['operation']} "
+                           f"VSync {first['vsync']}，首因 {first['cause']}。")
+            page['extra']=[key for key in page['available'] if key!=page['metric'] and
+                           re.search(r'(?<![a-zA-Z])'+re.escape(key)+r'(?![a-zA-Z])',question,re.I)]
+            if len(self.tables)==1 or (query.get('cause') and not next(iter(self.tables.values()))['query'].get('cause')):
+                self.question=(page['scope']+question)[:2048]
+            return dict(result,excerpts=[])
         return dict(result,excerpts=excerpts)
+
+    def _render_table(self, match):
+        page=self.tables.get('{{F'+match[1]+'}}')
+        if not page or not re.fullmatch(r'[1-9]|1\d|20',match[2] or '20'):
+            raise WorkbenchError('invalid_report_citation',503,message='请原样使用本轮返回的表格标记。')
+        rows=page['rows'][:int(match[2] or 20)]
+        if page['metric']=='count':
+            groups=page['groups'][:len(rows)]
+            lines=[f"共 {page['total']} 帧，以下为 {page['group_count']} 组中的 {len(groups)} 组。",
+                   '', '| 平台 | 分组 | 帧数 | 示例帧 |','|---|---|---|---|']
+            lines.extend(f"| {p} | {k.replace('|','｜')} | {n} | [{r['reference']}] |"
+                         for (p,k,n),r in zip(groups,rows,strict=True))
+            return '\n\n'+'\n'.join(lines)+'\n\n'
+        target=page['query']['side']=='target'
+        header=('目标帧 | 目标值 | 确认基线帧 | 基线值 | 差值' if target else '基线帧 | 基线值')
+        extra=list(page['extra'])
+        for other in self.tables.values():
+            key=other['metric']
+            if key!=page['metric'] and key not in extra and any(
+                    r['reference']==s['reference'] and key in r['metrics'] for r in rows for s in other['rows']):
+                extra.append(key)
+        title={'impact_ms':'首因影响时长','duration_ms':'整帧时长'}.get(page['metric'],page['metric'])
+        lines=[f"列出 {len(rows)} 帧，共命中 {page['total']} 帧。{title}及附加指标均用 ms，— 表示缺少确认配对或量测。"]
+        if page['query'].get('group_by','operation')=='operation' and 1<len(page['groups'])<=5:
+            lines.append('操作分布（帧）'+ '、'.join(f'{op} {count}' for _,op,count in page['groups']))
+        header+=''.join(' | '+key for key in extra)
+        lines.extend(['',f'| {header} | 操作 | 证据 |','|'+'---|'*((7 if target else 4)+len(extra))])
+        def display(value):
+            return '—' if value is None else f'{float(value):.3f}'.rstrip('0').rstrip('.')
+        for row in rows:
+            frame=str(row['vsync'] if row['vsync'] is not None else '未知')
+            if sum(r['vsync']==row['vsync'] for r in rows)>1:
+                frame+=f"（{row['platform']} {row['source']}）"
+            cells=[frame,display(row['value'])]
+            if target:
+                cells.extend([str(row['baseline_vsync']) if row['baseline_vsync'] is not None else '—',
+                              display(row['baseline']),display(row['delta'])])
+            cells.extend(display(row['metrics'].get(k)) for k in extra)
+            cells.append(row['operation'].replace('|','｜').replace('\n',' '))
+            lines.append('| '+' | '.join(cells)+f" | [{row['reference']}] |")
+        return '\n\n'+'\n'.join(lines)+'\n\n'
 
     def finish(self,reply,*,require_report=False,workspace_read=False,repair_scope=False):
         # Normalize explicit citation syntax only; the number must still resolve
         # to an excerpt actually retrieved in this turn. Never guess a replacement.
         reply=re.sub(r'\[\s*(?:n\s*=|ref(?:erence)?\s*[:=])\s*(\d+)\s*\]',
                      lambda match:'[%d]'%int(match.group(1)),reply,flags=re.I)
+        tokens=r'\{\{F(\d+)(?::(\d+))?\}\}'
+        if self.tables and not re.search(tokens,reply):
+            # Keep grouped citations attached to their actual rows even if the
+            # model summarized several measurements without naming the frames.
+            refs={int(n) for n in re.findall(r'\[(\d+)\]',reply)}
+            for token,page in self.tables.items():
+                rows=page['rows']
+                if len(rows)>1 and all(row['reference'] in refs for row in rows):
+                    reply+=token
+                    break
+        reply=re.sub(tokens,self._render_table,reply)
         cited={int(ref) for ref in re.findall(r'\[(\d+)\]',reply)}
         allowed={source['reference'] for source in self.sources.values()}
         if workspace_read and not self.jobs and cited:
@@ -172,10 +244,16 @@ class ReportReferences:
                     if repair_scope:
                         raise WorkbenchError('unsupported_performance_scope',503,message='局部指标不能证明整体表现不变。')
                     sentence=sentence[:match.start()]+'整体表现仍需核实'+sentence[match.end():]
+                supported_rank=any(not page['query'].get('offset') and page['measured']==page['total']
+                    and page['rows'][0]['reference'] in refs and page['query']['sort']=='value'
+                    and re.search(r'VSync\s*'+re.escape(str(page['rows'][0]['vsync']))+r'(?!\d)',sentence,re.I)
+                    for page in self.tables.values())
                 if not any(claim in evidence[n] for n in refs):
                     # At the model limit keep measurements, recommendations and citations intact.
                     ranks=list(re.finditer(r'唯一|独有|仅次于|最(?:重(?!要)|严重|大|高|长|慢|广|集中|突出|差)|排名第一',sentence))
                     for rank in reversed(ranks):
+                        if supported_rank and rank.group() in ('最大','最高','最严重','最长','排名第一'):
+                            continue
                         if negated.search(sentence[:rank.start()]):
                             continue
                         if repair_scope:
@@ -197,7 +275,7 @@ class ReportReferences:
         return result
 
 
-EXCERPT_ID = re.compile(r'[a-f0-9]{64}:(?:-?\d{1,10}|(?P<document>-4\d{24}))')
+EXCERPT_ID = re.compile(r'[a-f0-9]{64}:(?:-?\d{1,10}|(?P<document>-4\d{24})|(?P<card>-5[01][012]\d{10}))')
 MAX_REFERENCE = 24 * WINDOW_TOOL_LIMIT
 
 
