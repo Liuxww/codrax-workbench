@@ -5,6 +5,52 @@ from test_native_frame_matching_m02 import actual_m02_candidate,isolated_marker_
 from test_native_cleanup_matching_sync import execute,frame,match_for
 
 
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+@pytest.mark.parametrize('before',[False,True])
+@pytest.mark.parametrize('reverse',[False,True])
+def test_near_far_pair_is_rejected_even_when_only_candidate(tmp_path,platform,before,reverse):
+    harmony=platform=='harmony'
+    event='H:JsUIAbility::OnForeground' if harmony else 'ActivityResume'
+    direction=-1 if before else 1
+    target,baseline=(.85,.04) if reverse else (.04,.85)
+    kind='harmony' if harmony else 'aosp'
+    result=execute(tmp_path,
+        [frame(41,2.2+direction*target,.06,platform=kind)],
+        [frame(91,2.+direction*baseline,.06,platform=kind)],
+        target_calls=[(100,event,2.2,2.201)],baseline_calls=[(100,event,2.,2.001)],
+        selected_platform=platform,application_name='com.example.app')
+    matching=result['analysis']['comparison_contract']['frame_matching']
+    assert matching['counts']['unmatched']==1
+    assert not matching['baseline_references']
+
+
+@pytest.mark.parametrize('reverse',[False,True])
+def test_long_ordinary_cannot_displace_event_aligned_frame(tmp_path,reverse):
+    target,far=(.344477,.111275) if reverse else (.111275,.344477)
+    close=target+.007
+    calls=[(100,'ActivityResume',1.,1.001)]
+    result=execute(tmp_path,[frame(41,1.+target,.08)],
+        [frame(90,1.+far,.005),frame(91,1.+close,.005)],
+        target_calls=calls,baseline_calls=calls)
+    _,row,ref=match_for(result,41)
+    assert ref['frame_identity']==91
+    assert row['baseline_priority']==('long_ordinary' if reverse else 'ordinary')
+
+
+def test_near_event_time_outweighs_matching_paint(tmp_path):
+    result=execute(tmp_path,
+        [frame(40,1.11,.005),frame(41,1.16,.08,('PaintCart',))],
+        [frame(89,1.11,.005),frame(90,1.16,.08,('DifferentWork',)),
+         frame(91,1.35,.08,('PaintCart',))],
+        target_calls=[(100,'ActivityResume',1.1,1.101)],
+        baseline_calls=[(100,'ActivityResume',1.1,1.101)])
+    _,row,ref=match_for(result,41)
+    assert ref['frame_identity']==90
+    components=row['similarity_components']
+    assert components['key_event_priority_weight']>.7
+    assert components['ranking_similarity']>components['identity_score']
+
+
 def test_preanalysis_keeps_anchor_before_current_operation(tmp_path):
     result = execute(tmp_path,
         [frame(40, 1.15, .06), frame(41, 1.42, .004)],

@@ -79,6 +79,9 @@ context.analysisResultList=()=>'<p>pair only</p>';
 context.saved=saved;
 const snapshot=JSON.stringify(saved);
 assert(context.frameCard(saved,0,0).includes('P2 有雷达'));
+for(const [priority,label] of [['long_ordinary','P3 较长普通帧'],['ordinary','P4 普通帧']]){
+  assert(context.frameCard({...saved,baseline_match:{...saved.baseline_match,baseline_priority:priority}},0,0).includes(label));
+}
 const options=context.baselineOptions(saved,null);
 assert.equal(options.length,2);
 assert(options[0].original);

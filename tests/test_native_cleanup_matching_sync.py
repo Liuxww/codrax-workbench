@@ -46,7 +46,7 @@ def frame(identity,start,duration,markers=('BusinessPaint',),*,tid=100,name='com
 def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,baseline_operation='open',period_ms=16,
             baseline_calls=(),target_calls=(),frame_cards=False,selected_platform='all',operation_window_basis=None,
             application_name='shared.app', operation_windows=None, interval_threshold_ms=None, requested_application=None,
-            missing_render=()):
+            missing_render=(),refresh_hz=60.):
     sources=[];operations=[]
     for side,frames in [('target',target),('baseline',baseline)]:
         if frames is None:
@@ -69,6 +69,7 @@ def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,base
     if interval_threshold_ms is not None:config['jank_detection']['frame_interval_ms']=interval_threshold_ms
     if requested_application is not None:config['application_name']=requested_application
     config['jank_detection']['jank_frame_period_ms']=period_ms
+    config['jank_detection']['refresh_hz']=refresh_hz
     if windowed:config['frame_fact_window_ms']=500
     manifest=dict(run_id='matching-sync',config=config,sources=sources,metrics=[],local_scopes=operations,comparison_context={})
     request=_request(manifest,'matching-sync','matching-sync',native_unit.implementation_identity())
@@ -77,6 +78,34 @@ def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,base
         request.update(output_profile='report',final_frame_results=True,frame_cards_only=True)
         if windowed:request['frame_fact_window_ms']=config['frame_fact_window_ms']
     return native_unit.execute(request)
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+@pytest.mark.parametrize('hz,expected',[(60.,'ordinary'),(80.,'ordinary'),(90.,'long_ordinary')])
+def test_two_refresh_periods_use_adjacent_callback_ends(tmp_path,platform,hz,expected):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    # Start gap 40 ms, end gap 25 ms, current callback 5 ms.
+    result=execute(tmp_path,[frame(41,1.04,.08,platform=lane)],
+        [frame(900,1.,.02,platform=lane),frame(901,1.04,.005,platform=lane)],
+        selected_platform=platform,refresh_hz=hz)
+    _,row,_=match_for(result,41)
+    priority={c['frame_id']:c['baseline_priority'] for c in row['preanalysis_candidates']}
+    assert priority=={900:'ordinary',901:expected}
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+def test_long_ordinary_beats_short_ordinary_but_not_a_near_far_conflict(tmp_path,platform):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    event='H:JsUIAbility::OnForeground' if platform=='harmony' else 'ActivityResume'
+    calls=[(100,event,1.,1.001)]
+    result=execute(tmp_path,[frame(41,1.02,.08,platform=lane)],
+        [frame(900,1.02,.005,platform=lane),frame(901,1.05,.012,platform=lane),
+         frame(902,1.8,.005,platform=lane)],selected_platform=platform,
+        target_calls=calls,baseline_calls=calls)
+    _,row,ref=match_for(result,41)
+    assert ref['frame_identity']==901
+    assert row['baseline_priority']=='long_ordinary'
+    assert row['status']=='baseline_normal'
 
 
 def match_for(result,identity):
@@ -97,13 +126,14 @@ def match_for(result,identity):
 
 
 @pytest.mark.parametrize('windowed',[False,True])
-def test_jank_precedes_normal_resume_first_frame_on_production_path(tmp_path,windowed):
+@pytest.mark.parametrize('stamp,expected,priority',[(1.2,902,'jank'),(1.3,901,'ordinary')])
+def test_resume_distance_limits_jank_priority_on_production_path(tmp_path,windowed,stamp,expected,priority):
     result=execute(tmp_path,[frame(39,1.,.001,('ActivityResume',)),frame(41,1.01,.15,('TargetOnly',))],
-        [frame(899,1.,.001,('ActivityResume',)),frame(901,1.01,.005,('FirstOnly',)),frame(902,1.3,.2,('LongestOnly',))],windowed=windowed)
+        [frame(899,1.,.001,('ActivityResume',)),frame(901,1.01,.005,('FirstOnly',)),frame(902,stamp,.2,('LongestOnly',))],windowed=windowed)
     matching,row,reference=match_for(result,41)
-    assert reference['frame_identity']==902
-    assert row['baseline_priority']=='jank'
-    assert row['status']=='baseline_jank'
+    assert reference['frame_identity']==expected
+    assert row['baseline_priority']==priority
+    assert row['status']==('baseline_jank' if priority=='jank' else 'baseline_normal')
     assert matching['algorithm']=='exact_operation_frame_correspondence/9-harmony-radar-window'
     assert matching['matching_audit']['population']['matching_feature_scope']['anomaly_discovery_preserved']
     assert any(item.get('side')=='baseline' and item.get('metric_kind')=='jank' for item in result['analysis']['findings'])
@@ -261,15 +291,16 @@ def test_wrong_thread_is_not_used_and_its_own_anomaly_remains(tmp_path):
     assert scope['candidate_frames']<scope['directory_frames']
 
 
-@pytest.mark.parametrize('duration,expected',[(.04,901),(.2,902)])
-def test_uncalibrated_reference_uses_priority_then_position(tmp_path,duration,expected):
+@pytest.mark.parametrize('start,duration,expected,priority',[
+    (1.52,.01,901,'ordinary'),(1.8,.04,902,'long_ordinary'),(1.8,.2,901,'ordinary')])
+def test_uncalibrated_reference_uses_priority_then_position(tmp_path,start,duration,expected,priority):
     result=execute(tmp_path,[frame(41,1.5,.15,('TargetOnly',))],
-        [frame(901,1.5,.01,('UnrelatedShort',)),frame(902,1.8,duration,('UnrelatedLong',))])
+        [frame(901,1.5,.01,('UnrelatedShort',)),frame(902,start,duration,('UnrelatedLong',))])
     _,row,reference=match_for(result,41)
     assert reference['frame_identity']==expected
     assert row['quality']=='low'
     if expected==901:assert row['match_basis']=='same_operation_position'
-    else:assert row['baseline_priority']=='jank'
+    assert row['baseline_priority']==priority
     assert reference['correspondence_use']=='reference_only'
 
 

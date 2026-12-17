@@ -2229,7 +2229,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     return side==='target'?
       frameComparisonIndex.get(frameComparisonKey(item))?.map(changedCodraxBaseline).find(Boolean):null;
   }
-  const baselinePriorityLabel={jank:'P1 基线丢帧',radar_normal:'P2 有雷达，未达丢帧条件',ordinary:'P3 普通帧'};
+  const baselinePriorityLabel={jank:'P1 基线丢帧',radar_normal:'P2 有雷达，未达丢帧条件',long_ordinary:'P3 较长普通帧',ordinary:'P4 普通帧'};
   function baselineOptions(item,selection){
     const candidates=item.operation_frame_match?.candidates||[];
     const independent=item.operation_frame_match?.original_selection;

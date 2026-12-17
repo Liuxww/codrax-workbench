@@ -6,19 +6,19 @@ from test_native_frame_matching_m02 import (
 )
 
 
-def test_zero_identity_matches_longest_baseline_without_confidence_gate(tmp_path):
+def test_disjoint_jank_yields_to_ordinary_even_in_longest_fallback(tmp_path):
     _, _, document = one_pair(tmp_path,
         target=[(41, 1., .08, ('TargetOnly',))],
         baseline=[(901, 1., .01, ('ShortOnly',)),
                   (902, 1.5, .2, ('LongOnly',))])
     row, = document['rows']
-    assert row['status'] == 'baseline_jank'
-    assert row['baseline_frame_ref']['start_ns'] == 1500000000
+    assert row['status'] == 'baseline_normal'
+    assert row['baseline_frame_ref']['start_ns'] == 1000000000
     assert row['similarity_components']['identity_score'] == 0
     assert row['match_basis'] == 'longest_baseline_fallback'
     method = document['matching_audit']['groups'][0]['algorithm_detail']
     assert method['minimum_similarity'] == 0
-    assert method['assignment_policy'] == 'compatible_jank_then_radar_normal_then_ordinary_then_evidence'
+    assert method['assignment_policy'] == 'compatible_jank_then_radar_normal_then_long_ordinary_then_ordinary_then_evidence'
     assert not document['matching_audit']['unmatched_evidence']
 
 
@@ -31,14 +31,19 @@ def test_one_unrelated_candidate_still_matches(tmp_path, operations):
     assert len(document['baseline_references']) == 1
 
 
-def test_uncalibrated_equal_scores_do_not_prefer_longest_reference(tmp_path):
+@pytest.mark.parametrize('work',['TargetOnly','BaselineOnly'])
+def test_uncalibrated_equal_scores_do_not_prefer_longest_reference(tmp_path,work):
     # Reference selection uses behavior/position; duration is not identity.
     _, _, document = run_raw(tmp_path, [
-        ('target', 'target', [(41, 1., .08, ('TargetOnly',))]),
+        ('target', 'target', [(41, 1., .08, (work,))]),
         ('baseline-short', 'baseline', [(901, 1., .064, ('BaselineOnly',))]),
         ('baseline-long', 'baseline', [(902, 1., .1, ('BaselineOnly',))]),
     ], operations=True)
     row, = document['rows']
+    if work=='TargetOnly':
+        assert row['status']=='unmatched'
+        assert not document['baseline_references']
+        return
     assert row['status'] == 'baseline_jank'
     assert row['baseline_frame_ref']['source_id'] == 'baseline-short'
     assert row['baseline_frame_ref']['end_ns'] - row['baseline_frame_ref']['start_ns'] == 64000000
@@ -58,10 +63,14 @@ def test_exact_equal_candidates_are_deterministic_and_not_rejected(tmp_path):
     assert document['counts']['unmatched'] == 0
 
 
-def test_longest_fallback_does_not_starve_later_target(tmp_path):
+@pytest.mark.parametrize('work',['BaselineB','TargetB'])
+def test_longest_fallback_does_not_starve_later_target(tmp_path,work):
     _, _, document = one_pair(tmp_path, operations=True,
         target=[(41, 1., .08, ('TargetA',)), (42, 1.4, .08, ('TargetB',))],
-        baseline=[(901, 1., .01, ('BaselineA',)), (902, 1.4, .2, ('BaselineB',))])
+        baseline=[(901, 1., .01, ('BaselineA',)), (902, 1.4, .2, (work,))])
+    if work=='BaselineB':
+        assert document['counts']==dict(baseline_jank=0,baseline_normal=1,unmatched=1)
+        return
     assert document['counts'] == dict(baseline_jank=1, baseline_normal=1, unmatched=0)
     pairs = [(r['target_frame_ref']['start_ns'], r['baseline_frame_ref']['start_ns'])
              for r in document['rows']]

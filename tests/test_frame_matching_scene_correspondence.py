@@ -5,8 +5,8 @@ from test_native_cleanup_matching_sync import execute, frame, match_for
 
 
 @pytest.mark.parametrize('separator,radar_ms,expected,priority', [
-    (':', 0, 600, 'ordinary'), ('=', 0, 600, 'ordinary'),
-    (' ', 0, 600, 'ordinary'), ('', 0, 600, 'ordinary'),
+    (':', 0, 600, 'long_ordinary'), ('=', 0, 600, 'long_ordinary'),
+    (' ', 0, 600, 'long_ordinary'), ('', 0, 600, 'long_ordinary'),
     (':', 4, 400, 'radar_normal'), (':', 130, 400, 'jank'),
 ])
 def test_third_swipe_prefers_distinctive_preceding_call(tmp_path, separator, radar_ms, expected, priority):
