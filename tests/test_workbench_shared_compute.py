@@ -21,6 +21,71 @@ from test_workbench_version_flow import TRACE, group, internal_tool, run_prepare
 from test_workbench_scheduler import job, store
 
 
+@pytest.mark.parametrize('reason', ['owner_retired', 'pool_stopping', 'unexpected_eof', 'cancelled'])
+def test_compute_wait_close_reason(reason, caplog):
+    from perfsage.native_unit import NativeUnitCancelled
+    from perfsage.workbench.contracts import WorkbenchError
+    pool = ComputePool(1)
+    pool.start()
+    pool.register('waiting', (1, 'job'))
+    pool.update_unowned(1)
+    stop = Event()
+
+    def check():
+        if stop.is_set():
+            raise NativeUnitCancelled('task stopped')
+
+    def wait():
+        with ComputeClient(pool.address, 'waiting', 1).acquire(1, check):
+            pytest.fail('unexpected admission')
+
+    with ThreadPoolExecutor(1) as threads:
+        try:
+            future = threads.submit(wait)
+            deadline = monotonic() + 5
+            while not pool._call(lambda: 'waiting' in pool.compute.ready):
+                assert monotonic() < deadline
+                sleep(.01)
+            if reason == 'pool_stopping':
+                pool.close()
+            elif reason == 'unexpected_eof':
+                pool._call(lambda: pool.compute.ready['waiting'][0].writer.close())
+            else:
+                if reason == 'cancelled':
+                    stop.set()
+                pool.retire('waiting')
+            if reason == 'cancelled':
+                with pytest.raises(NativeUnitCancelled, match='task stopped'):
+                    future.result(5)
+            else:
+                with pytest.raises(WorkbenchError, match='reason=' + reason) as error:
+                    future.result(5)
+                assert error.value.code == 'compute_pool_' + (
+                    'disconnected' if reason == 'unexpected_eof' else reason.removeprefix('pool_'))
+                if reason != 'unexpected_eof':
+                    assert 'reason=' + reason in caplog.text
+        finally:
+            if pool.thread.is_alive():
+                pool.close()
+
+
+def test_compute_rejections_are_diagnostic(caplog):
+    from perfsage.workbench.contracts import WorkbenchError
+    pool = ComputePool(1)
+    pool.start()
+    pool.register('known', (1, 'job'))
+    try:
+        for token, width, reason in [('unknown', 1, 'unknown_owner'), ('known', 2, 'over_capacity'),
+                                     ('known', 0, 'invalid_required')]:
+            with pytest.raises(WorkbenchError, match='reason=' + reason):
+                with ComputeClient(pool.address, token, 1).acquire(width, lambda: None):
+                    pytest.fail('unexpected admission')
+            assert 'reason=' + reason in caplog.text
+        assert pool.compute.used == 0
+    finally:
+        pool.close()
+
+
 def test_shared_compute_returns_pending_and_disconnected_permits():
     pool = ComputePool(2)
     pool.start()

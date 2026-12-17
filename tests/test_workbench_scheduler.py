@@ -357,14 +357,15 @@ def test_engine_revision_ignores_hosting_files(monkeypatch):
     assert all('workbench' not in path.parts for path in calls)
 
 
-def test_memory_budget_only_blocks_admission_without_cancelling_active_work(store,monkeypatch):
+def test_memory_budget_only_blocks_admission_without_cancelling_active_work(store,monkeypatch,caplog):
     job(store,'active',status='running',attempt=1,engine_run_id='r')
     job(store,'queued')
     class Tree:
         class process:
             @staticmethod
             def poll():return None
-        def sample(self):return dict(uss_bytes=100,peak_uss_bytes=100,rss_bytes=120,
+        uss=100
+        def sample(self):return dict(uss_bytes=self.uss,peak_uss_bytes=100,rss_bytes=120,
             peak_rss_bytes=120,cpu_seconds=1,process_count=1,elapsed_seconds=1)
         def terminate(self):pytest.fail('memory telemetry must not stop active work')
     scheduler=Scheduler(store,dict(max_tree_rss_bytes=50))
@@ -382,6 +383,10 @@ def test_memory_budget_only_blocks_admission_without_cancelling_active_work(stor
         assert projection['resources']['memory_budget_bytes']==50
         assert 'resource_limit_kind' not in projection
         assert scheduler._queue('analysis')==[]
+        assert caplog.text.count('status=blocked uss_bytes=100 budget_bytes=50')==1
+        item['tree'].uss=40
+        scheduler._poll()
+        assert 'status=resumed uss_bytes=40 budget_bytes=50' in caplog.text
     finally:
         if item.get('stop_timer'):item['stop_timer'].cancel()
         scheduler.output_sampler.close();scheduler.result_cleanup.close()

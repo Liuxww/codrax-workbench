@@ -14,8 +14,19 @@ from threading import Thread
 from time import monotonic
 
 from ..failure_diagnostics import preserve_failure
+from .contracts import WorkbenchError
 
 LOG = logging.getLogger(__name__)
+
+# Successful replies are still decimal grants (including a zero input grant).
+REJECTIONS = {
+    'pool_stopping': 'compute_pool_stopping',
+    'owner_retired': 'compute_pool_owner_retired',
+    'unknown_owner': 'compute_pool_unknown_owner',
+    'invalid_required': 'compute_pool_invalid_request',
+    'invalid_resource': 'compute_pool_invalid_request',
+    'over_capacity': 'compute_pool_over_capacity',
+}
 
 
 @dataclass
@@ -42,6 +53,13 @@ class SlotQueue:
     @property
     def used(self):
         return sum(self.grants.values())
+
+    def reject_pending(self, token, reason, resource):
+        for request in self.ready.pop(token, ()):
+            LOG.warning('stage=%s_slot status=rejected reason=%s requested=%d used=%d capacity=%d unowned=%d',
+                        resource, reason, request.required, self.used, self.capacity, self.unowned)
+            request.writer.write(reason.encode('ascii') + b'\n')
+            request.writer.close()
 
     def dispatch(self, owners):
         free = self.capacity - self.unowned - self.used
@@ -93,6 +111,9 @@ class ComputePool:
         async with server:
             started.set_result(server.sockets[0].getsockname())
             await self.done.wait()
+            for resource, queue in (('compute', self.compute), ('download', self.downloads)):
+                for token in list(queue.ready):
+                    queue.reject_pending(token, 'pool_stopping', resource)
             for writer in self.writers:
                 writer.close()
 
@@ -120,9 +141,8 @@ class ComputePool:
         def retire_owner():
             owner = self.owners.pop(token)
             self.input_used -= owner.input_bytes
-            for queue in (self.compute, self.downloads):
-                for request in queue.ready.pop(token, ()):
-                    request.writer.close()
+            for resource, queue in (('compute', self.compute), ('download', self.downloads)):
+                queue.reject_pending(token, 'owner_retired', resource)
                 queue.grants.pop(token, None)
                 queue.dispatch(self.owners)
         self._call(retire_owner)
@@ -133,10 +153,28 @@ class ComputePool:
         input_grant = 0
         token = None
         released = False
+        required = resource = None
         try:
             token, required, *resource = json.loads(await asyncio.wait_for(reader.readline(), 5))
             owner = self.owners.get(token)
-            if owner is None or type(required) is not int or required < 1:
+            reason = None
+            if self.done.is_set():
+                reason = 'pool_stopping'
+            elif owner is None:
+                reason = 'unknown_owner'
+            elif type(required) is not int or required < 1:
+                reason = 'invalid_required'
+            elif resource not in ([], ['input'], ['download']):
+                reason = 'invalid_resource'
+            elif (not resource and required > self.capacity) or (
+                    resource == ['download'] and (required != 1 or not self.downloads.capacity)):
+                reason = 'over_capacity'
+            if reason:
+                LOG.warning('stage=serve_request status=rejected reason=%s resource=%r requested=%r '
+                            'compute_capacity=%d download_capacity=%d owners=%d',
+                            reason, resource or 'compute', required, self.capacity,
+                            self.downloads.capacity, len(self.owners))
+                writer.write(reason.encode('ascii') + b'\n')
                 return
             if resource == ['input']:
                 if not self.compute.unowned and required <= self.input_capacity - self.input_used:
@@ -144,16 +182,15 @@ class ComputePool:
                     owner.input_bytes += required
                     input_grant = required
                 writer.write(f'{input_grant}\n'.encode('ascii'))
-            elif (not resource and required <= self.capacity) or (
-                    resource == ['download'] and required == 1 and self.downloads.capacity):
+            else:
                 queue = self.downloads if resource else self.compute
                 request = Request(required, writer)
                 queue.ready.setdefault(token, deque()).append(request)
                 queue.dispatch(self.owners)
-            else:
-                return
             released = await reader.read(1) == b'\n'
-        except (OSError, ValueError, TypeError, asyncio.TimeoutError):
+        except (OSError, ValueError, TypeError, asyncio.TimeoutError) as error:
+            LOG.warning('stage=serve_request status=failed resource=%r requested=%r error=%r',
+                        resource, required, error)
             return
         finally:
             self.writers.remove(writer)
@@ -194,26 +231,42 @@ class ComputeClient:
 
     @contextmanager
     def _acquire(self, required, check, resource):
-        stage = 'download_slot' if resource == ['download'] else 'compute_slot'
+        stage = (resource[0] if resource else 'compute') + '_slot'
         check()
         started = monotonic()
-        with create_connection(self.address, timeout=5) as connection:
-            connection.sendall(json.dumps([self.token, required, *resource]).encode('ascii') + b'\n')
+        def failure(reason):
+            return WorkbenchError(REJECTIONS.get(reason, 'compute_pool_disconnected'), status=503,
+                                  message=f'Workbench compute pool stage={stage} reason={reason} '
+                                          f'requested={required} wait_s={monotonic()-started:.3f}')
+
+        try:
+            connection = create_connection(self.address, timeout=5)
+        except OSError as error:
+            check()
+            raise failure('connect_failed') from error
+        with connection:
             try:
+                connection.sendall(json.dumps([self.token, required, *resource]).encode('ascii') + b'\n')
                 while not select([connection], [], [], 1 if resource == ['download'] else .1)[0]:
                     check()
                 with connection.makefile('rb') as reply:
                     received = reply.readline()
                 check()
                 if not received:
-                    raise RuntimeError('Workbench compute pool closed the request')
+                    raise failure('unexpected_eof')
+                reason = received.decode('ascii').strip()
+                if reason in REJECTIONS:
+                    raise failure(reason)
                 slots = int(received)
-            except BaseException:
+            except BaseException as error:
                 # An intact connection can withdraw even when the grant raced the stop.
                 try:
                     connection.sendall(b'\n')
                 except OSError:
                     pass
+                if isinstance(error, OSError):
+                    check()
+                    raise failure('transport_failed') from error
                 raise
             waited = monotonic() - started
             if resource != ['input'] and waited >= .1:

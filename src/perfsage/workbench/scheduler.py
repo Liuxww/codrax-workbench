@@ -1,5 +1,6 @@
 """One persistent dispatcher, with engine-owned execution and service projections."""
 import json
+import logging
 import os
 import shutil
 from threading import Event,Thread,RLock,Lock,Timer
@@ -230,6 +231,11 @@ class Scheduler:
                 self._release_tree_capacity(item)
         samples={job_id:item['tree'].sample() for job_id,item in self.active.items()}
         total_uss=sum(sample['uss_bytes'] for sample in samples.values())
+        budget=self.limits['max_tree_rss_bytes']
+        if (self.observed_memory>=budget)!=(total_uss>=budget):
+            logging.getLogger(__name__).warning(
+                'stage=analysis_memory_admission status=%s uss_bytes=%d budget_bytes=%d active=%d',
+                'blocked' if total_uss>=budget else 'resumed',total_uss,budget,len(samples))
         self.observed_memory=total_uss
         self.memory_sample_complete=all(sample.get('memory_sample_complete',True) for sample in samples.values())
         total_rss=sum(sample['rss_bytes'] for sample in samples.values())

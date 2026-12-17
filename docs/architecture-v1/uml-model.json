@@ -297,6 +297,7 @@
       "members": [
         "register(attempt, submitted_at, task_id): void",
         "acquire(attempt, required): all requested execution_slots once available",
+        "admission reply: decimal grant or rejection reason. Client checks cancellation before reporting pool stop, retirement, rejection or transport failure",
         "acquire_download(attempt): one independently counted transfer slot; priority by (created, id) among waiting requests, no preemption",
         "release(grant): void",
         "compute release ACK is best effort after successful send; server accounting and subsequent admission remain authoritative",

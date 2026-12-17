@@ -69,6 +69,10 @@ scope.harmony_radar_hits 保留分类、上报毫秒、点位时间及每条命�
 ## 版本分析按传输共享下载名额（2026-12-14）
 
 工作台调度器沿用本机 ComputePool 的进程通信和 attempt 身份。计算、输入驻留和版本下载分别计量。
+申请成功仍返回十进制额度行，输入额度为零表示暂不可用。拒绝时返回一行原因，客户端优先执行原取消检查。
+停池和已排队任务退出分别报告 `compute_pool_stopping` 和 `compute_pool_owner_retired`。
+未注册、参数非法、超容量和意外断连分别报告 `compute_pool_unknown_owner`、`compute_pool_invalid_request`、
+`compute_pool_over_capacity`、`compute_pool_disconnected`。仅凭断连不判定取消或内存耗尽。
 分析任务按原有 `max_tasks`、内存、权限及数据集互斥条件启动，下载池已满时在文件传输前等待。
 同一版本数据集 ID 仍不能由两个任务同时使用。鸿蒙、卓易通、安卓沿用各自的输入筛选和取证范围。
 
