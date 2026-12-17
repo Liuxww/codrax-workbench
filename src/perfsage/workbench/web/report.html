@@ -9,6 +9,9 @@
   <script type="module" src="/web/report.js?v={release}"></script>
 </head>
 <body class="report-page" data-artifact="{artifact}" data-job="{job}" data-project="{project}">
+  <div class="feedback-bar">
+    <a href="/">← 返回工作台</a>
+  </div>
   <iframe id="report-frame" title="分析报告" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"></iframe>
   <div id="evidence-status" role="status"></div>
 </body>
