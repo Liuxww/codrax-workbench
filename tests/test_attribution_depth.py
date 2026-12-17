@@ -626,7 +626,7 @@ def test_mechanism_title_uses_contribution_not_root_count_and_version_keeps_scop
     item=dict(refs=['a'],title='只有目标有问题',text='仅在目标出现阻塞。',priority='P2')
     draft=dict(items=[item])
     apply_comparisons(draft,{'a':fact})
-    assert '2 对可比帧' in item['title'] and '12.000 ms' in item['title']
+    assert '2 对帧' in item['title'] and '12.000 ms' in item['title']
     assert '9 ms 对 3 ms' in item['text'] and '仅在目标' not in item['text']
     item.update(title='多次出现阻塞',refs=['a','b'])
     apply_version_priorities(draft,{'a':fact,'b':dict(fact,operation='other')},
@@ -963,7 +963,7 @@ def test_supply_pair_net_includes_counterexamples_and_deduplicates():
     positive=sample('a',[9_000_000,3_000_000])
     measured=issue_comparisons([positive,positive,sample('b',[2_000_000,4_000_000])])
     fact=operation_fact(next(iter(groups.values())),comparison=measured['cpu_supply'])
-    assert '2 对可比帧估算损失较基线累计增加 4.000 ms' in fact['headline']
+    assert '2 对帧估算损失较基线累计增加 4.000 ms' in fact['headline']
     assert '反向' in fact['pair_summary']['observation']
 
 

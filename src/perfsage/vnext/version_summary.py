@@ -290,26 +290,12 @@ def _scope_html(account, counts):
         change = f'净{"增" if delta > 0 else "减"} {abs(delta)} 帧' if delta else '丢帧数持平'
         parts.append(f'目标 {target} 帧，基线 {baseline} 帧，{change}。')
     if account:
-        known = account.get('comparable')
-        reviews=account.get('execution_reviews',())
-        excluded=sum(r['scope']=='excluded' for r in reviews)
-        limited=sum(r['scope']=='stages_only' for r in reviews)
+        for removal in account.get('removed',{}).values():
+            if removal['target'] or removal['baseline']:
+                parts.append(f"{removal['label']}，目标 {removal['target']} 帧，基线 {removal['baseline']} 帧。")
+        excluded=sum(r['scope']=='excluded' for r in account.get('execution_reviews',()))
         if excluded:
             parts.append(f'有 {excluded} 次操作疑似跑错应用，保留原始计数，排除双侧归因。')
-        if limited:
-            parts.append(f'有 {limited} 次操作仅对比已对齐阶段，未确认部分不能归为版本劣化。')
-        unknown = account.get('unverified')
-        if account.get('remaining') is not None and account['remaining'] != account.get('original'):
-            parts.append(f'扣除执行、步骤和采集范围不一致的部分后，差值为 {account["remaining"]:+d} 帧。')
-        if known:
-            parts.append(f'已确认可比范围内，目标 {known["target"]} 帧，基线 {known["baseline"]} 帧。')
-        else:
-            parts.append('尚未确认可比范围。')
-        behavior = account.get('behavior')
-        if behavior and (behavior['target'] or behavior['baseline']):
-            parts.append(f'应用行为不同的范围内，目标 {behavior["target"]} 帧，基线 {behavior["baseline"]} 帧。')
-        if unknown and (unknown['target'] or unknown['baseline']):
-            parts.append(f'可比性未核实范围内，目标 {unknown["target"]} 帧，基线 {unknown["baseline"]} 帧，不能据此判定版本变化。')
     return '<p>'+''.join(parts)+'</p>' if parts else ''
 
 
@@ -336,9 +322,9 @@ def _version_result_html(body, account, counts, rows=()):
     delta = known['target'] - known['baseline']
     partial = any(known[side]!=counts[side+'_frame_count'] for side in ('target','baseline'))
     if not delta:
-        lead = '可比范围内丢帧数持平' if known['target'] else '可比范围内未记录丢帧'
+        lead = ('双方都执行的操作中，' if partial else '') + ('两侧丢帧数持平' if known['target'] else '两侧均未记录丢帧')
     elif partial:
-        lead = f'可比范围内，目标版本{"多" if delta>0 else "少"} {abs(delta)} 帧'
+        lead = f'双方都执行的操作中，目标版本{"多" if delta>0 else "少"} {abs(delta)} 帧'
     else:
         lead = f'本版本丢帧净{"增" if delta>0 else "减"} {abs(delta)} 帧'
 
@@ -354,16 +340,7 @@ def _version_result_html(body, account, counts, rows=()):
             f'，{label}增加最多（+{top["delta"]} 帧）')
     lead += '。'
 
-    note = ''
-    if partial:
-        unknown = account.get('unverified') or {}
-        behavior = account.get('behavior') or {}
-        if (raw and not delta and unknown and unknown['target']-unknown['baseline']==raw
-                and account.get('remaining')==raw and not (behavior.get('target') or behavior.get('baseline'))):
-            note = (f'原始净{"增" if raw>0 else "减"}的 {abs(raw)} 帧全部来自可比性未核实的范围，'
-                    f'尚不能确认版本{"劣化" if raw>0 else "改善"}。')
-        else:
-            note = f'原始差值为 {raw:+d} 帧，部分样本不在已确认的可比范围内。'
+    note = f'全部记录中，目标与基线相差 {raw:+d} 帧。' if partial else ''
     details = '<details class="version-scope"><summary>查看丢帧统计范围</summary>'+scope+'</details>'
     return render_version_result(body+details, lead=lead, note=note)
 

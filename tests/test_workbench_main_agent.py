@@ -287,7 +287,7 @@ def test_goal_review_rejects_wrong_scope_and_stale_findings(platform):
     assert goals['measurement']['status']=='partial' and goals['measurement']['input_id']=='v1'
     assert goals['frame_cause']['status']==goals['experience']['status']=='insufficient'
     assert '持平仍可能存在局部变慢' in overview['agent_version_summary']['html']
-    assert any('可比样本丢帧净差 +0 帧' in text for _,_,_,text in project(None,dict(overview=overview)))
+    assert any('同次操作丢帧差值 +0 帧' in text for _,_,_,text in project(None,dict(overview=overview)))
     row['operation_statistics']['comparison_coverage']['common_executions']=0
     facts['M']['scope']='reference'
     assert assess()['measurement']['status']==assess()['comparable_jank']['status']=='insufficient'
@@ -409,7 +409,7 @@ def test_unprompted_comparison_measures_selected_operations(tmp_path,monkeypatch
     assert receipt['platform']==platform==calls[0]['platform']
     assert not receipt['custom'] and 'request' not in calls[0] and 'analysis_focus' not in overview
     assert all(c['stage_checks']['running_ns']['direction']=='unknown' for c in receipt['review']['operations'])
-    assert '未找到双侧可比阶段' in receipt['review']['observation']
+    assert '未找到共同阶段' in receipt['review']['observation']
     assert receipt['completion']=='open'
 
 
@@ -732,7 +732,7 @@ def test_v4_evaluates_the_goal_not_just_the_jank_metric(monkeypatch,platform):
     assert answers[1]['operations'][0]['local_signal']['source_id']=='S1'
     assert answers[1]['operations'][0]['local_signal']['thread_id']==11
     html=overview['agent_version_summary']['html']
-    for text in ('原始差值 +22 帧','排除 22 帧','共同执行 2 次','可比样本丢帧净差 +0 帧','不能排除局部变慢',
+    for text in ('原始差值 +22 帧','排除 22 帧','共同执行 2 次','同次操作丢帧差值 +0 帧','不能排除局部变慢',
                  '目标帧 899','无法确认应用或进程归属','无法确认体验变化','无法确认机制生效','WorkerThread_Sy'):
         assert text in html
     assert '后台线程应用' not in html and html.count('分析关注点')==1
@@ -882,7 +882,7 @@ def test_goal_and_opposite_tail_reach_both_summary_agents_without_extra_panel(mo
     for facts,questions in [(prepared['payload']['facts'],prepared['payload']['focus_questions']),*received]:
         assert '延后构建' in questions[0]['topic']
         counts,coverage,first,last=list(facts.values())[:4]
-        assert '可比样本丢帧净差 +0 帧' in counts['observation']
+        assert '同次操作丢帧差值 +0 帧' in counts['observation']
         assert '下降 1999 个，上升 1 个' in coverage['observation']
         assert (first['execution'],last['execution'])==(1,2000)
     overview=dict(operation_comparison=dict(rows=[row]),agent_version_summary=dict(status='succeeded',html='原文'))

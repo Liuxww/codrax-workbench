@@ -165,7 +165,7 @@ group 默认最多 8 个，列出同类候选。代码逐帧复核，失败候�
 如发现反证，逐帧提交 counter_evidence，内核负责核实。kind 只能取以下值：
 ''' + '\n'.join(f'{key} {label}' for key, label in COUNTER_EVIDENCE_LABELS.items()) + '''
 旧参考若带有与候选相同的 ref，表示同一帧，不能当作另一个重复的窗口更新。
-说明旧配对为何不符、新对照凭什么可比，引用输入中的实际点位。时间位置只辅助定位。
+说明旧配对为何不符、新帧如何对应，引用输入中的实际点位。时间位置只辅助定位。
 有 neighborhood 的帧走首选建议。比较目标和所有同级候选的前后绘帧间隔、关键点与动画变化。
 返回 {"frame":"r1","preference":{"ref":"c1","compared_to":"c2","evidence":"before_after_gaps"}}。
 ref 和 compared_to 从同一帧的 verified_group 中取。只有 verified_group 为空时才从 reference_group 里取。
@@ -326,7 +326,7 @@ def review_operation_frames(plan, settings, check):
                 origin = dict(original_selection=True) if saved.get('original_selection') else dict(rank=saved['rank'])
                 if found is None:
                     result['rejected'].append(dict(frame_id=saved['frame_id'], **origin,
-                        reason='可比阶段内未找到同一采集、线程、时间边界和已知判定的候选帧'))
+                        reason='共同阶段内未找到同一采集、线程、时间边界和已知判定的候选帧'))
                     continue
                 candidate_ref, candidate = found
                 result['preanalysis_progress'].append(dict(**origin, frame_id=saved['frame_id'],
@@ -486,7 +486,7 @@ def review_operation_frames(plan, settings, check):
             receipt = dict(execution_id=execution, side='target',
                 frame_id=(frame.get('frame_metrics') or {}).get('vsync_id',frame.get('vsync_id')),
                 observation_id=identity, admitted=[], rejected=[], decision='unreviewed',
-                model_reason='目标帧不在严格可比阶段内。' if execution else '缺少可核对的执行标识。')
+                model_reason='目标帧不在已核实的共同阶段内。' if execution else '缺少可核对的执行标识。')
             if 'preanalysis_candidates' in frame:
                 receipt['preanalysis_candidates'] = frame['preanalysis_candidates']
             rows.append(receipt)

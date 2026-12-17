@@ -976,6 +976,19 @@ app.py 和 codrax_inquiry.py，沿用当前原生窗口查询和运行配置。�
 鸿蒙、卓易通和 Android 均沿用选中侧的线程、时钟和框架，不跨宿主与客体归因。
 回退时切回上一套配对部署并重启服务，无需修改已存报告、任务或原生缓存。
 
+## 2026-12-17 版本与操作统计
+
+Python 按已有执行记录和双侧 Trace 窗口组织版本报告，取消按应用行为划分操作计数的步骤。
+原生帧匹配、时长、事件与根因分析仍按原职责执行。保存字段沿用旧名，旧报告不就地改写。
+用 test_version_partial_trace_account、test_version_two_step、test_operation_validity
+核对三平台与测试差异。发布同一份服务、模板和静态资源，回退时一起恢复到上个版本。
+
+## 2026-12-17 统一对话的任务指代与追问
+
+使用现有 workbench 依赖和 langchain 开关，更新服务端并重启即可，无需迁移会话或重新发布三平台报告。
+验证短号切换、双目标歧义、计划与候选工具用 tests/test_agent_chat.py 和 tests/test_workspace_agent_tools.py。
+回退时恢复上一版服务代码并重启，保留会话库。原始 Trace 处理和分析内核不变。
+
 ## 2026-12-12 统一对话自主选工具
 
 在原实验开关下，LangChain 和 DeepAgents 的自由对话共用工具和服务端授权范围。

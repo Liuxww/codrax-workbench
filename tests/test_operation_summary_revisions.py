@@ -1199,7 +1199,7 @@ def test_comparison_summary_passes_each_side_startup_evidence(monkeypatch):
             dict(side='target', state='cold', reason='bindApplication_observed'),
             dict(side='baseline', state='unknown', reason='原生启动识别未取得操作起止点'),
         ]
-        assert '双侧均有 Trace 覆盖的同次操作' in prompt
+        assert '执行 ID 和操作一致、双方有 Trace 且无测试差异时直接对照' in prompt
         assert evidence['facts']['F4'] == dict(kind='preanalysis_root', name='测量高负载',
             target=dict(affected='2 帧', recorded_impact='50.000 ms'),
             baseline=dict(affected='1 帧', recorded_impact='10.000 ms'), allowed_claims=['mechanism'])

@@ -921,7 +921,7 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
                 after=dict(type='integer',minimum=0,default=0),observation_id=dict(type='string')),
                 required=['stage','dimension'],additionalProperties=False)))
     if evidence.scans is not None:
-        scope = ('offset_ms 相对该帧所在可比阶段的起点。' if resources else '')
+        scope = ('offset_ms 相对该帧所在共同阶段的起点。' if resources else '')
         tools.append(tool('scan_operation_frames',
             '按完整已读帧定位同源同线程操作窗口，轻查原生帧序列、正常/丢帧分布。至多30秒，结果分页且仅内存复用，不重新分析根因。'+scope,
             evidence.scan_frames,{'type':'object','properties':{
@@ -1079,7 +1079,7 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
                                          if section.startswith('第三步 · 帧匹配复核')), '')
                 stage_instruction=('逐帧核对已交付的操作、事件及匹配证据。已有严格配对仅在证据充分时提交retain，'
                     '有旧候选但证据不足时保留原引用并降为reference_only。'
-                    '用reason写清可比范围、原始依据及断点。'
+                    '用reason写清具体步骤和采集区间、原始依据及断点。'
                     + ('\n\n## '+frame_review_guide+'\n\n' if frame_review_guide else ''))
                 request=request.override(tools=[],tool_choice='none',
                     model_settings={**{k:v for k,v in request.model_settings.items() if k!='tool_choice'},
@@ -1277,7 +1277,7 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
                 'retain只保留已有严格匹配；已有基线必须保留，证据不充分只能降为reference_only，不能撤掉基线变成无匹配。'
                 '原本没有基线才用no_correspondence/insufficient，不发明新基线。'
                 '单版本不复核基线。全部目标帧复核完后输出操作总结JSON。') if investigations.matching_review_enabled else (
-                '你负责根据已保存的操作事实生成总结JSON。沿用宿主已确定的帧对应、可比范围和数值，使用已提供的证据引用。')
+                '你负责根据已保存的操作事实生成总结JSON。沿用宿主已确定的帧对应、执行与采集记录和数值，使用已提供的证据引用。')
             investigation_prompt='\n'+matching_instructions+(
                 '宿主随后逐帧裁切Trace，通过标准--request调查，'
                 '所有原始回答由宿主拼接并绑定到帧页面，不由你重新改写或宣布已完成深查。\n'+operation_guide)

@@ -89,7 +89,7 @@ def test_version_wall_clock_operations_reach_jank_frames_in_real_pipeline(tmp_pa
         db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('ops','test',json.dumps(profile)))
     response=client.post(base+'/jobs',headers=headers,json=dict(dataset_ids=datasets,profile_id='ops',
         dataset_roles={datasets[0]:'target',datasets[1]:'baseline'},
-        kind='trace',mode='frame_duration',analysis_intensity='low',request_key='analyze'))
+        kind='trace',mode='frame_duration',test_case_names=['music'],analysis_intensity='low',request_key='analyze'))
     assert response.status_code==202,response.text
     job_id=response.json()['id']
     with app.state.store.db(write=True) as db:

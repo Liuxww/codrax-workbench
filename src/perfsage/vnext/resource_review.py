@@ -106,7 +106,7 @@ def operation_review(windows, *, single, leads=(), stages=()):
     total = len(windows)
     status = ('failed' if failed else 'unavailable' if not covered else 'partial'
               if missing or limits or any(n < total for n in covered.values()) else 'answered')
-    scope = '操作窗口' if single else '可比阶段'
+    scope = '操作窗口' if single else '共同阶段'
     if failed:
         limits.add('资源查询失败')
     lines = []
@@ -168,7 +168,7 @@ def operation_review(windows, *, single, leads=(), stages=()):
             text = f'执行 {highlight["execution"]}，{where}，{_duration(highlight)}比基线多了 {ms(highlight["delta"])}。'
         if any(m['metric']==metric and m['subject']==highlight['subject'] and m['direction']=='down'
                for m in examples.values()):
-            text += '另有可比窗口的时间缩短，不能据此判断整个操作变慢。'
+            text += '另有窗口的时间缩短，不能据此判断整个操作变慢。'
         elif metric == 'running_ns':
             text += '应先核对这段时间主线程多做了哪些工作。'
         elif metric == 'explicit_application_span_ns':
@@ -320,7 +320,7 @@ def with_paired_evidence(review, analysis, operation_id):
 
 def missing_window_reason(flow):
     if flow.get('scope_catalog_status') == 'not_installed':
-        return '导入时操作目录工具不可用，未生成可比操作窗口，未执行阶段资源对比。'
+        return '导入时操作目录工具不可用，未生成操作窗口，未执行阶段资源对比。'
     return '目标与基线没有对齐的操作阶段，未执行阶段资源对比。'
 
 
@@ -342,7 +342,7 @@ def version_review(checks, rows):
             limits=review.get('limits', []))
         if status != 'answered':
             check['gaps'].append('system_resources')
-        observed |= (status != 'failed' and review.get('scope') == '可比阶段'
+        observed |= (status != 'failed' and review.get('scope') in ('共同阶段','可比阶段')
                      and 'application_cpu' in review.get('covered', {}) and 'highlight' in review)
         if review.get('frame_attribution') or review.get('highlight'):
             name = row['atom_scene_operation']
@@ -394,7 +394,7 @@ def version_review(checks, rows):
         return f'{who}有个别执行的等待占比偏高。建议核对{what}时是否发生了丢帧。'
     duration = _duration(first)
     if len(group)>1 and all(m['delta']==first['delta'] for _,m in group):
-        return f'优先排查{who}。在各自的可比阶段，{duration}均比基线多了 {ms(first["delta"])}。'
+        return f'优先排查{who}。在各自的对应阶段，{duration}均比基线多了 {ms(first["delta"])}。'
     if len(group)>1:
-        return f'{who}的{duration}均有增加，其中{name}在一个可比阶段多了 {ms(first["delta"])}。'
-    return f'{name}有一个可比阶段，{duration}比基线多了 {ms(first["delta"])}。'
+        return f'{who}的{duration}均有增加，其中{name}在一个阶段多了 {ms(first["delta"])}。'
+    return f'{name}有一个阶段，{duration}比基线多了 {ms(first["delta"])}。'

@@ -25,7 +25,7 @@
     {% if wm.pair_comparisons %}<details><summary>已保存的典型双侧工作差异</summary>
       <p class="muted">只呈现原生保存的有界比较，不从这些典型样本推算总体。歧义项不自动关联到帧卡片。</p>
       {% for pair in wm.pair_comparisons %}<section><h4>{{ pair.comparison_ref or '比较引用未记录' }} · {{ pair.status }}</h4>
-        <p>单元：{{ pair.unit_ref or '单元身份未记录' }}；目标引用：{{ pair.target_reference_status or '单元内引用' }}；可比性：{{ pair.comparability.get('status','未记录') if pair.comparability is mapping else '未记录' }}</p>
+        <p>单元：{{ pair.unit_ref or '单元身份未记录' }}；目标引用：{{ pair.target_reference_status or '单元内引用' }}</p>
         <pre>{{ {'observations':pair.get('observation_refs'),'sources':pair.get('source_refs'),'measurements':pair.get('measurement_refs')} | tojson(indent=2) }}</pre>
         {% if pair.work_differences %}<div class="table-wrap"><table class="data-table"><thead><tr><th>工作 / 线程角色</th><th>目标次数</th><th>基线次数</th><th>次数差值</th><th>次数差状态</th><th>目标单次 Running CPU</th><th>基线单次 Running CPU</th><th>单次 CPU 差值</th><th>CPU成本差状态</th></tr></thead><tbody>
         {% for work in pair.work_differences %}<tr><td>{{ work.name }} / {{ work.thread_role }}</td><td>{{ measured(work.target_calls) }}</td><td>{{ measured(work.baseline_calls) }}</td><td>{{ measured(work.call_delta) }}</td><td>{{ work.count_delta_status or '未记录' }}</td><td>{{ measured_ms(work.target_cpu_per_call_ns) }}</td><td>{{ measured_ms(work.baseline_cpu_per_call_ns) }}</td><td>{{ measured_ms(work.cpu_per_call_delta_ns) }}</td><td>{{ work.cpu_per_call_delta_status or '未记录' }}</td></tr>{% endfor %}

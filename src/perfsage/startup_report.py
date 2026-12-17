@@ -613,7 +613,7 @@ def render_startup_report(result):
             '<p class="sub">'+first_label+' '+fmt(row['durations_ms'].get('first_frame'),' ms')+
             (' · 观察区间 '+fmt(row['durations_ms']['complete'],' ms') if (row.get('milestone_evidence') or {}).get('complete')=='external_Excel_interval_end'
              else ' · 启动完成 '+fmt(row['durations_ms']['complete'],' ms') if 'complete' in row['durations_ms'] else ' · 完成时间未提供')+'</p>'+
-            '<h3>'+first_label+('暂无可比基线统计' if delta is None else '比基线组均值'+('增加 '+fmt(delta,' ms') if delta>0 else '减少 '+fmt(-delta,' ms') if delta<0 else '持平'))+'</h3>'+
+            '<h3>'+first_label+('暂无基线统计' if delta is None else '比基线组均值'+('增加 '+fmt(delta,' ms') if delta>0 else '减少 '+fmt(-delta,' ms') if delta<0 else '持平'))+'</h3>'+
             '<h3>启动阶段统计</h3>'+table(['启动指标','耗时'],_stage_metrics(row))+
             _paired_startup_html(row)+conclusions+flow_table+_harmony_process_html(row)+''.join(budgets)+'<h3>本次目标时序</h3>'+timeline(row,scale,fs,'target')+reference_html+(timeline(ref,scale,[],'baseline') if ref else '')+
             '<div class="startup-timeline-legend"><span style="--c:#c63d35">差异片段</span><span style="--c:#2f6fed">目标执行阶段</span>'+

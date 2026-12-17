@@ -72,7 +72,7 @@ def _comparison_summary(result,metric_kind):
                 else ledgers.get('normalized'))
     exposure=contract.get('exposure') or {}
     labels={'paired':'可信配对','stratified_normalized':'分层规范化',
-            'raw_counts_only':'仅原始计数','not_comparable':'不可比较',
+            'raw_counts_only':'仅原始计数','not_comparable':'缺少对应记录',
             'multiple_metric_kinds':'多指标分别比较'}
     def side(name):
         distribution=ledger.get(name+'_distribution') or {}

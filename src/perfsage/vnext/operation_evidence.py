@@ -324,7 +324,7 @@ def render(result, operation=None):
             statements.append(f'{subject}比基线更长，{impact_text}，额外耗时{qualifier} {ms(minimum)}。')
         for observation in observations:
             if observation['metric'] == 'operation_ns':
-                subject = ('可比区间耗时中位数' if observation.get('basis') == 'aligned_operation_events'
+                subject = ('对应区间耗时中位数' if observation.get('basis') == 'aligned_operation_events'
                            else '操作耗时中位数')
             elif not mechanism:
                 subject = ('最慢异常帧耗时' if observation['status'] == 'tail_observation'
@@ -343,7 +343,7 @@ def render(result, operation=None):
         html.append(f'<p>共比较目标版 {counts["target"]} 次、基线版 {counts["baseline"]} 次执行。</p>')
         for observation in observations:
             metric = next(row for row in cohort['metrics'] if row['metric'] == observation['metric'])
-            subject = ('可比区间耗时' if observation.get('basis') == 'aligned_operation_events'
+            subject = ('对应区间耗时' if observation.get('basis') == 'aligned_operation_events'
                        else '操作耗时' if observation['metric'] == 'operation_ns' else '异常帧耗时')
             html.append(f'<p>筛查指标为{subject}，'
                 f'目标 {ms(observation["target_ns"])}，基线 {ms(observation["baseline_ns"])}，'

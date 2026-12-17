@@ -44,7 +44,7 @@ def _comparison_text(overview):
         if counts['common_executions'] == 0:
             line += '。无同执行对照'
         elif comparable is not None and (counts['excluded_frames'] or 0) > 0:
-            line += f'，可比执行 {comparable:+d} 帧'
+            line += f'，同次操作 {comparable:+d} 帧'
         lines.append(line + '。')
     return '\n'.join(lines)
 

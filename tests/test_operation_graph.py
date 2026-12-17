@@ -501,7 +501,7 @@ def test_chart_context_distinguishes_volume_from_per_call_increase():
     facts['T3']=dict(function='measure',nested_changes=[dict(function='inner')])
     rows=_chart_context(dict(refs=['T3','T2','T1']),facts,{})['量测']
     assert '单次均值是否上升' not in rows['T1'] and 'mean_ms' not in rows['T1']
-    assert '不可比' in rows['T2']['对照']
+    assert '缺少单次耗时' in rows['T2']['对照']
     assert 'T3' not in rows
 
 

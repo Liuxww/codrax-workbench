@@ -206,7 +206,7 @@ def issue_comparisons(pairs):
         if point and point not in label:
             label+=f'（{point}）'
         unit='等待贡献' if state in ('sleep','d','io') else '耗时贡献'
-        title=f'{label}，{n} 对可比帧{unit}较基线增加 {total/1e6:.3f} ms'
+        title=f'{label}，{n} 对帧{unit}较基线增加 {total/1e6:.3f} ms'
         if n>1:
             title+='（仅累计正差）'
         detail=title+'。'
@@ -223,7 +223,7 @@ def issue_comparisons(pairs):
         target,base=map(sum,zip(*(m['amounts'] for m in values)))
         delta=target-base
         summary=dict(pairs=len(values),metric=values[0]['metric'],delta_ns=delta,
-            observation=f'{len(values)} 对可比帧，目标 {target/1e6:.3f} ms，基线 {base/1e6:.3f} ms，累计差 {delta/1e6:+.3f} ms')
+            observation=f'{len(values)} 对帧，目标 {target/1e6:.3f} ms，基线 {base/1e6:.3f} ms，累计差 {delta/1e6:+.3f} ms')
         if any(m.get('point') for m in values):
             summary['point']=next(m['point'] for m in values if m.get('point'))
         if group=='cpu_supply':
@@ -1968,7 +1968,7 @@ def _render_frame_cpu(rows):
         'comparable_group': '一对多',
         'single_control': '单个同类样本',
         'shared_points': '仅共有点位',
-        'unavailable': '缺少可比证据',
+        'unavailable': '缺少对应记录',
     }
     grouped = defaultdict(list)
     for row in rows:
@@ -2109,7 +2109,7 @@ def _frame_cpu_highlights(rows):
                          f'该点位实际占用 CPU 目标 {cpu_example["target_cpu"]}，基线 {cpu_example["baseline_cpu"]}。')
         highlights.append(Candidate(source,len(pairs),None,delta,
             f'<li data-conclusion-kind="{source}"><strong>{label}占用更多主线程 CPU。</strong>'
-            f'{len(pairs)} 个一对一可比的目标丢帧样本累计多 {delta/1e6:.3f} ms'
+            f'{len(pairs)} 个已一一对应的目标丢帧样本累计多 {delta/1e6:.3f} ms'
             f'（目标 {target/1e6:.3f} ms，基线 {baseline/1e6:.3f} ms）。</li>',
             frames=frozenset(row['identity'] for row,_ in pairs),
             label=f'{name} 占用更多主线程 CPU',metric=name,evidence_note=evidence_note,cpu_example=cpu_example))
@@ -2123,7 +2123,7 @@ def _frame_cpu_highlights(rows):
         source = 'frame-cpu-shared-point'
         label = '录制视图绘制（<code>Record View#draw()</code>）' if name=='Record View#draw()' else f'<code>{escape(name)}</code>'
         html = (f'<li data-conclusion-kind="{source}"><strong>{label}占用更多主线程 CPU。</strong>'
-                f'{len(evidence)} 个仅共有点位可比的目标丢帧中，{len(slower)} 个在该点位都高于各自全部基线参考帧，'
+                f'{len(evidence)} 个仅核对共有点位的目标丢帧中，{len(slower)} 个在该点位都高于各自全部基线参考帧，'
                 f'按逐帧最小差额合计多 {lower/1e6:.3f} ms。目标帧 {escape(str(row["frame_id"]))} '
                 f'比 {count} 个基线参考帧多 {span}。'
                 '<details><summary>对照范围</summary><p>整帧对应仍待核实。</p></details></li>')
@@ -2410,7 +2410,7 @@ def _net_frame_summary(ledger):
     unresolved = len(ledger['gaps']['target_transitions_without_causal_attribution'])
     lines = []
     if net is not None and comparable is not None and net!=comparable:
-        lines.append(f'可比范围内净差 {comparable:+d} 帧，其余差异未纳入逐帧对账。')
+        lines.append(f'逐帧核对的记录相差 {comparable:+d} 帧，其余差异未纳入逐帧对账。')
     if new or recovered:
         states = []
         if new:
@@ -2502,10 +2502,6 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
     operation, coverage = operation or {}, coverage or {}
     comparison_prose = bool(operation) and operation.get('has_baseline',True) and execution_flow is not None
     coverage_note = ''
-    if comparison_prose:
-        from .summary_framewise import operation_phase_coverage_notes
-        if notes := operation_phase_coverage_notes(execution_flow):
-            coverage_note = f'<p class="operation-phase-coverage">{escape("".join(notes))}</p>'
     review_fact,review_details,has_review_reference = _reference_review_summary(reference_review)
     shared_executions = coverage.get('common_executions')
     no_shared = shared_executions == 0
@@ -2654,7 +2650,8 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 recorded_sides.update(_SIDES)
             both_recorded = all(side in recorded_sides for side in _SIDES)
             recorded_on_both |= both_recorded
-            operation_comparable = operation_trace_comparable(item)
+            operation_comparable = (operation_trace_comparable(item)
+                                    and (item.get('execution_review') or {}).get('scope')!='excluded')
             covered_operations += operation_comparable
             for side, gaps in item.get('coverage_gaps', {}).items():
                 label = '目标' if side == 'target' else '基线'
@@ -2763,15 +2760,15 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                             marker = '已有进程进入启动生命周期'
                         sides.append(f'{label}热启动，{marker}')
                 difference = '从启动前段分叉。'+'。'.join(sides)+'。'
-                flow_notes.append(f'<li data-conclusion-kind="execution-variation"><strong>测试流程存在差异</strong>。'
+                flow_notes.append(f'<li data-conclusion-kind="execution-variation"><strong>启动类型不同</strong>。'
                                   f'{name}，{difference}{impact}</li>')
             if operation_comparable or item['status'] != 'different' or item.get('behavior') or duration_detail:
                 reason = reasons.get(item.get('reason'), '其余区间的应用行为待核实')
                 stage, stage_counts, durations = '—', '—', '—'
                 if operation_comparable:
-                    stage = '操作级可比'
+                    stage = '双方均有操作记录'
                 if item['status'] == 'timing_comparable':
-                    stage = '操作级可比，时长已核对' if operation_comparable else '已核对操作时长'
+                    stage = '已核对操作时长'
                 if item['status'] == 'comparable':
                     admitted = item['comparable_counts']
                     stage_counts = f'{admitted["target"]} / {admitted["baseline"]}'
@@ -2880,8 +2877,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             counts = {side: sum(item['counts'][side] for item in items) for side in _SIDES}
             delta = counts['target'] - counts['baseline']
             frame_delta = f'目标{"多" if delta > 0 else "少"} {abs(delta)} 帧' if delta else '两侧相同'
-            title = ('疑似测试执行差异' if execution_flow.get('basis')=='operation_behavior/1'
-                     else '测试执行有差异')
+            title = '操作耗时变化'
             repeated = any('occurrence' in item for item in items)
             unit = '组操作对照' if repeated else '对执行'
             scope = '这些操作窗口' if repeated else '这些执行'
@@ -2913,7 +2909,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         if execution_flow['windows']:
             flow_notes.extend(execution_notes)
         if covered_operations:
-            out.append(f'<p>操作级可比 {covered_operations} 次。同次操作两侧均有录制覆盖。</p>')
+            out.append(f'<p>两侧均记录了 {covered_operations} 次相同操作。</p>')
         if not execution_flow['windows']:
             if flow_notes:
                 out.extend(('<ol>', *flow_notes, '</ol>'))
@@ -2941,7 +2937,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             if side_notes:
                 observations.append('；'.join(side_notes))
             reason = '、'.join(coverage_reasons)
-            scope = '尚未确认可比区间' if execution_flow.get('behavior_followup_pending') else '当前没有可比区间'
+            scope = '阶段耗时待核对' if execution_flow.get('behavior_followup_pending') else '缺少对应的阶段耗时'
             if has_review_reference:
                 scope = '已有局部参照，尚未核实造成丢帧差异的原因'
             elif any({capture['side'] for capture in item.get('operation_captures',())
@@ -3248,7 +3244,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             ledger_details += f'<p>{note}</p>'
         ledger_details += cpu_details
         ledger_details += ('<details><summary>丢帧对账</summary>'
-            f'<p>可比范围内目标 {comparable["target"]} 帧，基线 {comparable["baseline"]} 帧。'
+            f'<p>逐帧核对了目标 {comparable["target"]} 帧，基线 {comparable["baseline"]} 帧。'
             f'唯一核实的配对中，双侧均丢帧 {len(paired_transitions["shared_jank"])} 对，'
             f'仅目标丢帧 {len(paired_transitions["target_only_jank"])} 对，仅基线丢帧 {len(paired_transitions["baseline_only_jank"])} 对。'
             f'已核实归因 {len(ranked_evidence["attributed_target_frames"])} 帧，'
@@ -3276,7 +3272,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                     points.append('<tr>'+''.join(f'<td>{escape(cell)}</td>' for cell in cells)+'</tr>')
         if points:
             headers = ('本侧帧','对侧参考帧','已对齐点位','本侧','对侧','差额')
-            ledger_details += ('<details><summary>仅共有点位可比</summary>'
+            ledger_details += ('<details><summary>共有点位的耗时</summary>'
                 '<p>以下仅比较能核实起止的点位。整帧对应及丢帧变化待核实。</p><table><thead><tr>'
                 +''.join(f'<th scope="col">{header}</th>' for header in headers)
                 +'</tr></thead><tbody>'+''.join(points)+'</tbody></table></details>')

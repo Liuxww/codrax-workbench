@@ -2892,7 +2892,7 @@
       "members": [
         "C++ operation_frame_profiles borrows bound catalogue rows before hydration and emits per-source, execution and platform samples",
         "native-operation-screen-request/1 compares unique peer executions and returns review signals without failure verdicts",
-        "Python operation_validity binds reviewed evidence to the operation occurrence and limits derived pairs while retaining original matches and single-side facts",
+        "Python operation_validity records app events and startup observations without excluding operations. Wrong application evidence is bound to its occurrence.",
         "Project saved operation and longest saved abnormal frame per execution and platform through the native comparison",
         "Use saved scheduler facts when their coverage proves the direction; otherwise borrow and export only the selected missing frame contexts",
         "Publish structured conclusions and scope evidence to the operation details dialog",
@@ -3122,7 +3122,7 @@
         "version_operation_findings selects independently supported judgments before budgeting and remaps references only to delivered facts",
         "with_investigation_coverage separates execution intervals, measured pairs, descriptive evidence, roots and final citations",
         "synthesize_version reuses saved evidence and retains verified scope plus an internal failure receipt on model failure",
-        "Step 1 reconciles saved execution IDs, ordered script steps and Trace coverage against raw counts; publishes overview.version_execution_account",
+        "Step 1 reconciles execution IDs, operation occurrences and two recorded Trace windows. Application behavior does not filter counts in overview.version_execution_account. Stage timings use their own evidence.",
         "Step 2 uses saved operation findings and their evidence; bounded fact-only scans in admitted stages are optional on the interactive path",
         "large inputs and explicit version-only retry use saved evidence; low intensity skips version synthesis",
         "descending impact; distinguish regression, common issues, execution differences and unknowns",

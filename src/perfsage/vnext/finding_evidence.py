@@ -36,9 +36,9 @@ def count_summary(row, counts):
             parts.append(f'共同执行 {common} 次，')
         delta=counts['comparable_delta']
         direction='减少' if delta<0 else '增加' if delta>0 else '持平'
-        parts.append(f"可比样本丢帧净差 {delta:+d} 帧，丢帧数{direction}。")
+        parts.append(f"同次操作丢帧差值 {delta:+d} 帧，丢帧数{direction}。")
     else:
-        parts.append('无同执行对照，无法判断可比净差。' if common==0 else '未核实可比丢帧净差。')
+        parts.append('双方没有相同的执行 ID。' if common==0 else '缺少同次操作的计数。')
     return ''.join(parts)
 
 

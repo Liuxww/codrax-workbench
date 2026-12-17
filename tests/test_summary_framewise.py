@@ -911,10 +911,10 @@ def test_operation_report_keeps_jank_outside_verified_stages(tmp_path,platform):
     assert '目标 5 帧</strong> · <strong>基线 2 帧' in html
     assert '原始差值 +3' in html
     assert 'data-codrax-observation="f0"' in html
-    assert '已核实可比阶段内，目标 0 帧，基线 1 帧。' in markdown
+    assert '本次核对的阶段内，目标 0 帧，基线 1 帧。' in markdown
     outside_notice = '有目标丢帧落在已核实可比阶段之外的执行 ID：7.2.1.72。'
     assert outside_notice not in html and outside_notice not in markdown
-    assert '有目标丢帧且缺少已核实可比阶段的执行 ID：7.2.1.73。' in html
+    assert '缺少已核实可比阶段' not in html
     saved_summary = f'<section><h2>操作总结</h2><p>{outside_notice}</p></section>'
     row = dict(operation_evidence=dict(summary_html=saved_summary, execution_flow=flow,
                                       operation_summary=dict(overview=dict(text='总述'), items=[])),

@@ -263,7 +263,7 @@ def test_frame_cpu_prioritizes_measured_candidate_groups_and_replicated_shared_p
         reference('ref1',4_000_000),reference('ref2',3_000_000),reference('mixed',1_500_000)])
     candidate, shared = checks
     assert candidate.target_count==1 and '2 个基线候选均值 3.000 ms' in candidate.html
-    assert shared.target_count==2 and '3 个仅共有点位可比的目标丢帧中，2 个' in shared.html
+    assert shared.target_count==2 and '3 个仅核对共有点位的目标丢帧中，2 个' in shared.html
     assert '合计多 3.000 ms' in shared.html
     assert all(item.verified_delta is None for item in checks)
 
@@ -295,7 +295,7 @@ def test_shared_point_reference_reaches_details_without_counting_a_frame_pair():
     assert ledger['gaps']['no_unique_pair']==['target']
     summary,details=render_sections(operation=operation,ranked_evidence=ledger)
     assert 'Record View#draw()' not in summary
-    assert '仅共有点位可比' in details and 'Record View#draw()' in details and '+1.500 ms' in details
+    assert '共有点位的耗时' in details and 'Record View#draw()' in details and '+1.500 ms' in details
 
 
 def test_saved_sleep_root_requires_same_blocker_and_wait():

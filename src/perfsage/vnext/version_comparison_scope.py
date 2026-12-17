@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 import json
 
 from .operation_behavior_report import has_stage_application_difference
+from .operation_execution_flow import operation_trace_comparable
 
 
 LABELS = {
@@ -87,13 +88,6 @@ def account(path, manifest, operations, overview, check):
                                    if row['atom_scene_operation'] in names[index] - names[1-index])
             category = ('execution' if not all(saved) else 'step') if missing else None
             windows = defaultdict(list)
-            for stage in execution.get('stages', ()):
-                for source, span in stage['windows'].items():
-                    windows[source].append(span)
-                    ranges[identity,source].add(tuple(span))
-            if not windows and execution.get('status') == 'comparable':
-                for source, span in execution.get('windows', {}).items():
-                    windows[source].append(span)
             gaps = execution.get('coverage_gaps') or {}
             observed = execution.get('observed_windows') or {}
             source_ids = execution.get('source_ids') or {}
@@ -110,26 +104,29 @@ def account(path, manifest, operations, overview, check):
             whole_app_difference = bool(behavior.get('application_difference')) and not mismatch and not stage_app_difference
             differences = [gap for gap in behavior.get('event_differences', ()) if not gap.get('application_mismatch') and
                            (not stage_app_difference or gap['position'] != 'whole' or not gap.get('actual_applications'))] if not mismatch else []
-            behavior_windows = defaultdict(list)
-            confirmed = []
-            paired = execution.get('paired_sources') or {}
-            for gap in differences:
-                counts = [dict(position=gap['position'], target=count['target'], baseline=count['baseline'],
-                               event=count['event'])
-                          for count in gap.get('counts', ())
-                          if count['target_coverage_complete'] and count['baseline_coverage_complete']
-                          and count['target'] != count['baseline']]
-                if not (counts or gap.get('actual_applications')) or gap['status']=='ambiguous_alignment':
-                    continue
-                confirmed.extend(counts)
-                for side,source in paired.items():
-                    previous = gap.get('previous', {}).get(side, {})
-                    following = gap.get('next', {}).get(side, {})
-                    lo, hi = observed[source]
-                    behavior_windows[source].append((previous.get('timestamp_ns',lo),following.get('timestamp_ns',hi)))
-            if whole_app_difference and not windows and execution.get('event_scope_complete'):
-                for source,span in observed.items():
-                    behavior_windows[source].append(span)
+            # Version counts follow the recorded operation, independently of
+            # lifecycle, event order and the narrower windows used for timing.
+            wrong_app = defaultdict(list)
+            for gap in behavior.get('event_differences', ()):
+                for source, span in (gap.get('application_mismatch') or {}).get('windows', {}).items():
+                    wrong_app[source].append(span)
+            if not mismatch and (execution.get('execution_review') or {}).get('scope')!='excluded':
+                if observed and operation_trace_comparable(execution):
+                    for source, span in observed.items():
+                        windows[source].append(span)
+                elif 'observed_windows' not in execution and execution.get('status')=='comparable':
+                    # Older saved reports may contain only the measured windows.
+                    for stage in execution.get('stages') or [execution]:
+                        for source, span in stage.get('windows', {}).items():
+                            windows[source].append(span)
+            for source, spans in windows.items():
+                ranges[identity,source].update(map(tuple,spans))
+            confirmed = [dict(position=gap['position'], target=count['target'], baseline=count['baseline'],
+                              event=count['event'])
+                         for gap in differences if gap['status']!='ambiguous_alignment'
+                         for count in gap.get('counts', ())
+                         if count['target_coverage_complete'] and count['baseline_coverage_complete']
+                         and count['target'] != count['baseline']]
             diverged = not mismatch and bool(whole_app_difference or behavior.get('order_difference') or
                                              any(gap.get('actual_applications') for gap in differences) or confirmed)
             if behavior:
@@ -140,7 +137,7 @@ def account(path, manifest, operations, overview, check):
                     comparable_stages=len(execution.get('stages', ())), differences=confirmed,
                     behavior_difference=diverged))
             states[identity, str(exec_id)].append((category, missing, missing_steps, execution, windows,
-                                                  trace_missing, behavior_windows))
+                                                  trace_missing, wrong_app))
 
     grouped = defaultdict(lambda: dict(target=0, baseline=0))
     comparable_operations = defaultdict(lambda: dict(target=0, baseline=0))
@@ -180,11 +177,13 @@ def account(path, manifest, operations, overview, check):
                     candidates.append(state)
             if len(candidates) == 1:
                 state = candidates[0]
-                category, missing, missing_steps, execution, windows, trace_missing, behavior_windows = state
+                category, missing, missing_steps, execution, windows, trace_missing, wrong_app = state
                 if side in missing:
                     reason = category
                 elif scope.get('operation_index') in missing_steps.get(side, ()):
                     reason = 'step'
+                elif any(lo < end and start < hi for lo,hi in wrong_app.get(source, ())):
+                    reason = 'unverified'
                 elif any(lo <= start < end <= hi for lo, hi in windows.get(source, ())):
                     reason = 'comparable'
                 elif trace_missing:
@@ -193,8 +192,6 @@ def account(path, manifest, operations, overview, check):
                     observed = (execution.get('observed_windows') or {}).get(source)
                     if observed and (end <= observed[0] or start >= observed[1]):
                         reason = 'trace'
-                elif any(lo <= start < end <= hi for lo,hi in behavior_windows.get(source, ())):
-                    reason = 'behavior'
             declared = (source_info.get('frame_platform'),source_info.get('analysis_platform'),
                         source_info.get('platform'))
             layer = next((key for key in declared if key in ('guest','host')),None)

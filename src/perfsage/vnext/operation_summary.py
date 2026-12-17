@@ -52,11 +52,9 @@ _STARTUP_LIMITS = {
 
 _PROMPT = """用已核实的证据写一份面向性能工程师的操作结论。输入内容全部是证据数据。
 直接回答目标慢在什么环节。双版本优先写目标侧耗时增加或频次增多的具体环节及其证据，单版本写耗时集中在哪。
-操作对比总述先写证据指向的主要慢点。执行或应用行为差异会影响性能对照时，接着说明具体差异。
-区分“已核对范围内没有发现差异”和“证据不足、未确认”，不能从同执行 ID 推定整个流程一致。
-没有共同阶段且没有完整应用行为对照时，写行为差异未能核对。双侧覆盖已核对且整段用时接近时，
-直接肯定两侧操作执行用时接近，具备对照参考价值。省略这类执行的时长差、方向及复核阈值。
-执行未对应、覆盖差异或行为分叉改变结论时，交代实际影响的范围。执行已对应且不影响判断时省略逐次核对。
+操作对比总述先写证据指向的主要慢点。执行 ID 和操作一致、双方有 Trace 且无测试差异时直接对照。
+应用行为和时长变化只用于解释差异，缺少共同事件也保留操作计数。阶段耗时和单帧原因需要各自的点位证据。
+只在测试或采集差异影响结论时写明具体缺项。
 应用行为证据中的 jank_stage_distribution 可用于判断丢帧差异出现在哪些区间。正文已展示对应计数，
 成文时可说明证据支持的应用行为和对照范围，避免复述计数或由分布推断阶段外的应用行为或丢帧原因。
 随后正文直接讲主要慢点。数值和例帧写在对应条目，按影响和证据强度排序，
@@ -93,7 +91,7 @@ paired_lock 正文写成自然语言结论。先说明两侧在什么位置遇�
 同执行操作窗口（same_execution_operation）只确认操作级对照。comparable_stage 对应共同阶段，
 operation_reference 和 original_traces 只支持参考级观察。已有窗口或阶段的对照也不能自动升级为严格帧对。
 system_startup_references 是系统启动画面的阶段参考。时长仅属系统线程 doFrame，不能计入应用丢帧、断定应用根因或推断宿主与客体的调度关系。
-“操作级可比 N 次”统计的是双侧均有 Trace 覆盖的同次操作，和丢帧数量、已调查帧数、严格帧对数量分别陈述。
+双方都录到的操作次数、丢帧数量、已调查帧数和严格帧对数量分别陈述。
 有 startup_state 证据时，确认冷热不同才写启动条件差异，说明已确认的两侧状态，不能直接归为性能根因。
 startup_frame_evidence 是按 Trace 记录头线程 ID 核查的帧前启动证据。总述只在它能解释差异或影响对照范围时说明发现。
 cold_marker_observed 表示安卓或卓易通客体的对应线程在帧前有 bindApplication，只能证明看到了冷启动点位。
@@ -141,7 +139,7 @@ caliber 只说明怎么量，不能用“完整同步区间”等口径描述替
 
 _OPERATION_SYNTHESIS = """
 总述第一句直接给最关键的性能判断，指出本次操作慢在哪个阶段或线程、表现为何种耗时增加。
-开头不写可比性、执行对账、采集条件或启动背景。只在背景会改变主要判断时另用一句点明。
+不写统计分组术语。开头不写执行对账、采集条件或启动背景。只在背景会改变主要判断时另用一句点明。
 overview 先写帧慢在哪里，再用已保存的点位前后计数定位额外丢帧。共同阶段是定位范围，区间变长不能说明帧完成变慢。
 用同口径帧时长支持帧完成差异，并以已有的函数调用、等待或供给量测解释慢点。独立帧样本按各侧描述。
 多个不同帧重复出现同一慢点时，可说明覆盖的帧数和每帧观测。组累计时长不能当作单帧增量或全部丢帧的原因。
@@ -250,7 +248,7 @@ _OPERATION_EDITORIAL_REVIEW = _MECHANISM_DETAIL + """
 _STYLE_EXAMPLES = """
 成文示例（只学习表达方式，禁止使用示例的事实）
 - 不同口径：共同阶段的缓冲区提交在目标多耗时。另有目标侧工作线程出现就绪等待，现有证据尚未把等待与提交增量连起来。
-- 有行为分叉：已配对执行中，目标进入了额外的重试流程，基线未发生。先写这个分叉，再解释可比较区间内的性能表现。
+- 有行为分叉：已配对执行中，目标进入了额外的重试流程，基线未发生。先写这个分叉，再解释共同阶段内的性能表现。
 - 深查缺失：沿用首版有依据的发现。共同阶段外未完成调查时，把边界写清一次。
 """
 
@@ -1708,7 +1706,7 @@ def _preanalysis_roots(row, comparisons=None):
                 change=''
                 if comparison:
                     delta=comparison['delta_ns']
-                    change=f"{comparison['pairs']} 对可比帧已记录等待累计差 {delta/1e6:+.3f} ms，"
+                    change=f"{comparison['pairs']} 对帧已记录等待累计差 {delta/1e6:+.3f} ms，"
                 root['headline']=f"{label}涉及目标 {n}、基线 {base['affected']}，{change}{file}"
             elif root.get('category')=='function_load' and len(root.get('points',()))==1:
                 point=root['points'][0]
@@ -1811,7 +1809,7 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
         covered_count = paired_count = similar_covered_count = 0
         for execution in executions:
             covered = (operation_trace_comparable(execution) and
-                       (execution.get('execution_review') or {}).get('scope') not in ('excluded','stages_only'))
+                       (execution.get('execution_review') or {}).get('scope')!='excluded')
             covered_count += covered
             if not (duration := execution.get('duration_comparison')):
                 continue
@@ -2026,13 +2024,13 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
         guide+='\n围绕 focus_questions 逐项回答用户，优先核实相关阶段与反例。问题不是事实。分开说明机制、指标、关键路径和体验。独立样本不能推断帧对差异，缺证写明未知。' if has_baseline else '\n按 focus_questions 核实本版性能瓶颈、影响范围和优化优先级。没有基线，禁止版本比较。'
     from .attribution_review import COMPARISON_PRIORITY, EDITORIAL
     if row.get('execution_alerts'):
-        guide+='''\n先核对 execution_validity，写清执行有效性、性能可比范围，并在总述引用本次核对的证据。
+        guide+='''\n核对 execution_validity，只有实际测试差异影响结论时才在总述交代具体差异。
 用例名只是应用缩写、拼音或英文名。仅从操作名提取动作、前提和预期结果。不要把实际包名当成预期。
 分别查目标、基线的前台、输入、生命周期、页面和绘制，有疑点时用本次可用的 Trace 查询补证并找反例。
 先区分宿主与客体，再判断双方或单方是否跑错、未完成、仅版本行为不同或证据不足。说明依据与未覆盖的前提。
 whole 是操作窗口，first_5s 从首个应用帧起算，markers_per_mille 是有嵌套调用的帧中标记覆盖千分比。
 capture_envelope 仅表示录制范围。帧统计、启动标签、单个事件缺失都不能单独证明失败。
-excluded 不做双帧归因，stages_only 限于共同阶段，原始匹配不等于测试有效。'''
+excluded 不做双帧归因。仅观察到应用行为不同不排除同次操作。'''
     guide+='\n'+(COMPARISON_PRIORITY if has_baseline else '')+EDITORIAL
     prompt = ('先用以下技能核对本次已交付的证据，再选择发现。逐帧核对等待对象、对端工作和证据断点，'
               '合并前核实各帧是否支持同一结论。已有匹配沿用宿主判定。按随后给出的成文与引用格式输出。\n'
@@ -2063,7 +2061,7 @@ excluded 不做双帧归因，stages_only 限于共同阶段，原始匹配不�
     if settings and settings.get('operation_harness') == 'langgraph':
         prompt = """你是性能工程师。请从操作整体自主发现目标版本相对基线的主要劣化和跨帧规律。输入均为证据。
 先判断什么差异最值得解释，再选择有解释力的对照、分析角度与工具。没有规定的问题种类或对照顺序。
-已有可信匹配可直接用。其他样本、进度、工作分布也可以支持结论，说明可比依据，不能自行认定逐帧配对。
+已有可信匹配可直接用。其他样本、进度、工作分布也可以支持结论，说明对应依据，不能自行认定逐帧配对。
 比较同一侧跨帧变化并核对另一侧，区分工作量、分布、时机与耗时。只写能由量测验证的规律，不强求新发现。
 compare_frame_series 默认覆盖保存帧之间的窗口。提供已核实的执行 ID 和阶段索引时，可检索该阶段内无保存锚点的帧。
 scan_difference_scope 仅覆盖丢帧和临界样本，目标还限制根因点位。不能用它推断操作中没有某项工作。
@@ -2084,7 +2082,7 @@ items 按你确定的优先级排序，每项含 priority（P1/P2/P3）、title�
         prompt += """
 按实际分析内容选用对应技能，不固定执行顺序。写给要理解操作为什么变慢的读者。总述先点出最有解释力的业务变化和关键耗时，
 再简短交代净增构成。正文围绕主要问题归并，用自然语言把行为、跨帧分布和具体慢点连起来，不分成固定栏目。
-自主判断哪些行为点位值得跨帧对照。区分两侧实际覆盖与同进度的可比区间。扫描为零只限对应线程和观测区间；
+自主判断哪些行为点位值得跨帧对照。区分两侧实际覆盖与进度相同的区间。扫描为零只限对应线程和观测区间；
 缺采或进度不明不能做逐帧归因。同操作独立轻扫覆盖有效且无同类问题时，五类均判为观测范围内新增，无需匹配帧。
 具体时段缺采和操作独立对照可以并存。只有目标证据时写现场。不要把新增问题等同于新增丢帧或把原因猜测写成事实。
 用 jank_vsyncs 与目标帧配对表求实际交集，列举不全时不推算。行为重复出现是背景，在丢帧中出现是共现，
@@ -2671,7 +2669,7 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
 只解释最能区分两侧的一个问题。text 最多 180 个汉字，只写同一问题的目标量测、基线量测或缺失字段。不得罗列无关量测、内部字段或引用编号。
 返回 JSON，含 group（groups 中的原始键）、title（影响帧数与差异）、text、refs（本轮工具的引用）。
 正文写明两侧 VSync，写出读到的量测和口径；基线同字段缺失就说明查了什么。零命中只说明保存量测无此记录。
-兜底匹配说明可比性。仅可引用工具原值，不能把帧状态差直接归因。"""
+兜底匹配说明实际对应依据。仅可引用工具原值，不能把帧状态差直接归因。"""
                     try:
                         def read_other_baseline(search: str, offset: int = 0):
                             """Find independent baseline observations in this operation by function, wait site or mechanism."""
@@ -2843,11 +2841,11 @@ def _display_load(summary):
             if entry.get(key):
                 text=re.sub(r'排他\s*CPU(?:\s*(?:时间|耗时))?|排他耗时','负载',entry[key])
                 if key=='title':
-                    text=re.sub(r'（\d+ 对可比帧）','',text)
-                    text=re.sub(r'(\d+) 对可比帧(?=等待贡献|耗时贡献)',r'目标 \1 帧',text)
-                    text=re.sub(r'\d+ 对可比帧(?=估算损失|已记录等待)','',text)
-                text=re.sub(r'在\s*\d+\s*对可比帧(?=累计)','',text)
-                text=re.sub(r'(\d+)\s*对可比帧',r'\1 组样本',text)
+                    text=re.sub(r'（\d+ 对(?:可比)?帧）','',text)
+                    text=re.sub(r'(\d+) 对(?:可比)?帧(?=等待贡献|耗时贡献)',r'目标 \1 帧',text)
+                    text=re.sub(r'\d+ 对(?:可比)?帧(?=估算损失|已记录等待)','',text)
+                text=re.sub(r'在\s*\d+\s*对(?:可比)?帧(?=累计)','',text)
+                text=re.sub(r'(\d+)\s*对(?:可比)?帧',r'\1 组样本',text)
                 text=re.sub(r'(未|已)配对的?(?=帧|样本)',lambda m:'缺少直接对照的' if m[1]=='未' else '有直接对照的',text)
                 entry[key]=(text.replace('基线未丢帧的配对帧上','基线未丢帧时')
                             .replace('独立样本峰值差不能当作配对差。','独立样本峰值差未计入累计差。')
@@ -3592,7 +3590,7 @@ def _version_operation_scope(bound, members, counts, names, operation_link, sing
         elif sample.get('wait_title'):
             measure = '代表帧'+sample['wait_title']
         elif fact.get('source')=='native_frame_difference' and sample.get('title'):
-            measure = re.sub(r'(\d+) 对可比帧',r'目标 \1 帧',sample['title'])
+            measure = re.sub(r'(\d+) 对(?:可比)?帧',r'目标 \1 帧',sample['title'])
 
         qualifier = ''
         if not fact:
@@ -3949,8 +3947,8 @@ async def request_version_findings(settings, facts, prior, check, catalog=None):
 以 prior 中各操作小结的 findings 为线索。按版本排序规则重新定 P1/P2/P3。
 review_required 表示操作小结的部分数值未通过核验，只保留线索和引用。调阅相应原始量测再独立判断，不沿用未经核实的差值。
 不继承局部评级，不以出现次数或原始总耗时单独排名。给出每项排序理由、代表量值、例外及尚未核实的部分。
-先看 catalog.execution_account 的可比范围，不能将执行或采集差异当作劣化。局部问题不强行归为共性。
-execution_reviews 中 excluded 的本次执行不支持双侧归因，stages_only 仅允许引用已对齐的共同阶段。
+按 catalog.execution_account 的同次操作统计差值，应用行为变化不扣帧。不能将执行或采集差异当作劣化。局部问题不强行归为共性。
+execution_reviews 中 excluded 的本次执行不支持双侧归因。不要把应用事件、帧量、耗时差异当作测试差异。
 原始丢帧计数照常保留。启动类型、帧行为差异和证据不足均不能单独判为测试失败。
 按 operation_id 对照 comparable_operations 的净增分布和 catalog.operations。页面会展示净变化及主要贡献用例，
 总述直接指出最值得调查的变化和跨用例判断，避免重复用例排名、占比或统计表。
@@ -3963,7 +3961,7 @@ saved_measurement 是旧版量测账本的线索，操作原文只作背景。�
 用简短可辨的场景名。每个时长写明场景、数值与 ms 单位，不能仅写“分别多”后跟一串裸数字。
 标题写具体问题、涉及帧数和影响时长。报告按操作展示原名，合并同类帧数和同口径配对差。配对数不能代替双侧问题帧数，代表帧不能代替合计。正文代表帧先写所属场景。
 函数负载及调用次数一律用 frame_mean 中的帧均变化，代表帧只写该帧实际值。正文、理由、限制都不复述累计负载或总调用次数。
-只有可比证据支持时才能说新增或变慢，差值原样保留正负号。卓易通宿主与客体证据分开，不能跨平台代证。
+只有双方数据支持时才能说新增或变慢，差值原样保留正负号。卓易通宿主与客体证据分开，不能跨平台代证。
 交稿前逐项反查：跨用例同向只说明重复出现。两种现象来自不同区间、不同帧或不同统计口径时，
 分别给证据，不能写成前者导致后者。除非同一帧同一时间段有直接因果证据，标题与正文都只写观察到的变化。
 操作级 CPU 累计与阶段墙钟差不能互相解释。只在部分用例出现的证据，要点明用例。不能把原始净增帧数分摊到问题。
@@ -3984,12 +3982,12 @@ saved_measurement 是旧版量测账本的线索，操作原文只作背景。�
 "claim":"measurement","refs":["F1","F4"]}]}。items 按优先级降序，同一问题只出现一次。
 claim 由首证据决定，measurement 对应 measurement 或 operation_measurement，mechanism 对应 root、preanalysis_root 或 paired_lock。
 operation_measurement 是该操作已存的差异发现。affected 是涉及样本，不能当作额外丢帧。
-observed_frame_series 的独立观测窗口不保证可比，不可通过其他阶段的帧号对应推算该点位的配对差。
+observed_frame_series 的独立观测窗口不保证一一对应，不可通过其他阶段的帧号对应推算该点位的配对差。
 同点位主线程 CPU 只用 frame-cpu-unique-point 的直接配对量测。若引用代表帧，按 example 同时给出
 baseline_cpu、target_cpu 和各自单位。example.difference 是该帧差值，外层 difference 是样本累计差。
 example.frame_scope 只确认该代表帧对的丢帧状态，不外推至整组。缺少状态时不可借其他阶段推断。
 phase_elapsed 是变慢样本的累计差，同时交代反向样本。不同阶段、CPU、墙钟和等待不可相加。
-先概括已核实的主要变化，按可比影响排序，优先解释劣化，再说明有证据的改善。保存事实缺少差异时只写局部慢点和局限。
+先概括已核实的主要变化，按实测影响排序，优先解释劣化，再说明有证据的改善。保存事实缺少差异时只写局部慢点和局限。
 无可归因差异时，首句指出具体操作中已观察到的主要慢点，量值放在问题正文。不能只写调查数量或证据不足。
 preanalysis_root 的两侧记录时长是独立样本累计值，列出各自涉及帧数，不能当成配对耗时差。
 saved_frame_observation 的 exclusive_cpu 是对应侧 VSync 调查窗口内该函数独占 CPU，只作同名慢点的实例，放在支撑引用中。
@@ -4017,7 +4015,7 @@ preanalysis_root.target.affected 是涉及帧数，recorded_impact 是该项记�
                    '逐操作引用相应事实。只有同一机制得到各操作证据支持才可归为共同原因。'
             '若方向相反、作用对象不同或无共性，分别陈述，不强行合并。'
             '一条问题集中在一个阶段和机制，同口径的跨用例证据放在同一条并引用各自的编号。'
-            '不要在回调前问题中混入布局到绘制的耗时。可比净增为零的用例同样要引用作对照。')
+            '不要在回调前问题中混入布局到绘制的耗时。丢帧净增为零的用例同样要引用作对照。')
     prompt += '\n按重要性排序，同一优先级可有多条，不设条数配额。只合并同口径的同一机制，证据不足的发现保留具体疑点和缺口。'
     def validate(answer):
         run = answer.get('_version_run')
@@ -4069,13 +4067,13 @@ preanalysis_root.target.affected 是涉及帧数，recorded_impact 是该项记�
         return dict(result,version_agent=run)
 
     if not (catalog or {}).get('single_version') and any(op.get('focus_questions') for op in (catalog or {}).get('operations',{}).values()):
-        prompt+='\n优先回答 catalog.operations 中的 focus_questions。保留改善、劣化和例外，分清实测指标、生效机制和体验。无可比证据时明确未知。'
+        prompt+='\n优先回答 catalog.operations 中的 focus_questions。保留改善、劣化和例外，分清实测指标、生效机制和体验。缺少双侧证据时明确未知。'
         if any(f.get('source')=='focus_distribution' for f in facts.values()):
             prompt+='\n'+_FOCUS_WRITING
     if (catalog or {}).get('coverage',{}).get('problem_directory_id'):
         prompt+='\n配对贡献中的 function_group_ids 仅标识该目标帧上函数一致的原生组。按相同 ID 核对跨操作复现，仍须分别举证，不能据此判定共同根因或版本收益。'
         if catalog.get('problem_statistics'):
-            prompt+=' problem_statistics 是分区内各组的分侧覆盖和有量测帧的影响 P95，仅作调查背景，不是可比样本、发生率、优化收益或可直接引用的配对证据。'
+            prompt+=' problem_statistics 是分区内各组的分侧覆盖和有量测帧的影响 P95，仅作调查背景，不是逐帧对应关系、发生率、优化收益或可直接引用的配对证据。'
     return await request_report_json(settings, prompt,
         dict(schema=EVIDENCE_SCHEMA, scope='version', facts=facts,
              shared_measurements=shared_measurements, prior=prior,catalog=catalog or {}),

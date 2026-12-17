@@ -52,8 +52,7 @@ def test_fallback_preserves_scope_and_failure(tmp_path,monkeypatch,cause):
     assert summary['synthesis_reason']==cause
     assert summary['investigated_operation_count']==1
     assert '目标 12 帧，基线 9 帧' in summary['html']
-    assert '已确认可比范围内，目标 5 帧，基线 5 帧' in summary['html']
-    assert '未核实范围内，目标 7 帧，基线 4 帧' in summary['html']
+    assert '可比' not in summary['html']
     assert '未核实的描述' not in summary['html']
     assert 'data-version-operation-row="0"' in summary['html']
     saved=json.loads(next(tmp_path.glob('version-investigation-*/completed.json')).read_text(encoding='utf8'))
@@ -258,7 +257,7 @@ def test_warning_keeps_independently_verified_slow_points(tmp_path,monkeypatch):
     body=result['html']
     assert body.index('测量高负载') < body.index('目标 12 帧')
     for text in ('6 帧','841.375 ms','5 帧','658.509 ms','182.866 ms','VSync 148288',
-                 '独占 CPU 168.803 ms','估算','21.027 ms','不能据此判定版本变化'):
+                 '独占 CPU 168.803 ms','估算','21.027 ms','全部记录中，目标与基线相差 +3 帧'):
         assert text in body
     assert '缺少可确认' not in body and '未核实的描述' not in body and '基线 0' not in body
     first=result['operation_citations'][0]
@@ -309,7 +308,7 @@ def test_window_comparison_retains_outliers_and_deduplicates_saved_intervals(tmp
     frames.extend([deepcopy(frames[0]),second])
     result=publish(tmp_path,monkeypatch,[row])
     body=result['html']
-    assert '可比范围内丢帧数持平' in body and '尚不能确认版本劣化' in body
+    assert '两侧丢帧数持平' in body and '全部记录中' in body and '可比' not in body
     assert '目标 2 个窗口中，1 个高于基线参考最高值 127.907 ms' in body
     assert body.count('VSync 72982')==body.count('VSync 148288')==1
     assert 'VSync 189272' in body and '24.763 ms' in body

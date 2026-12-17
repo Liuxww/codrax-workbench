@@ -489,9 +489,6 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
             initial.append(valid[0] if len(states) == 1 else None)
         if all(initial) and initial[0]['state'] != initial[1]['state']:
             decision['startup'] = initial
-            if not high_level_behavior and not decision.get('duration_comparison', {}).get('suspected'):
-                decision.update(status='different', reason='startup_state')
-                continue
         if plan_capture is not None:
             plan_capture({sid:decision['observed_windows'][sid] for sid in (a,b)})
             continue
@@ -697,7 +694,7 @@ def has_reference_windows(flow):
 def operation_trace_comparable(execution):
     """Identify a covered operation pair from the saved execution facts."""
     if (execution.get('execution_id') is None or execution.get('missing_side')
-            or execution.get('reason') == 'operation_occurrence_unmatched'):
+            or execution.get('reason') in ('operation_occurrence_unmatched','identical_capture')):
         return False
     observed = execution.get('observed_windows', {})
     if paired := execution.get('paired_sources'):
@@ -866,7 +863,7 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
         for execution in flow['executions']:
             operation_comparable = operation_trace_comparable(execution)
             mismatch = (execution.get('reason') == 'application_mismatch' or
-                        (execution.get('execution_review') or {}).get('scope')=='stages_only')
+                        (execution.get('execution_review') or {}).get('scope')=='excluded')
             if mismatch and not operation_comparable:
                 continue
             observed = execution.get('observed_windows', {})

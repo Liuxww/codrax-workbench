@@ -781,11 +781,11 @@ async def _langchain_phase(phase, endpoint, evidence, context, directory):
         # More scanning cannot upgrade this explicitly designated reference into
         # an authoritative native match. Review its stated evidence and limits.
         tools = [tool for tool in tools if tool.name == 'submit_result']
-        guide += '\n当前是人工指定的跨执行参考对，必要事实已完整预载；直接复核可比依据和限制，不搜索严格配对或帧内根因。'
+        guide += '\n当前是人工指定的跨执行参考对，必要事实已完整预载；直接复核对应依据和限制，不搜索严格配对或帧内根因。'
     (Path(directory)/(phase+'-guide.md')).write_text(guide, encoding='utf8')
     budget.calls.append(dict(phase=phase, event='guide_loaded',
                              sha256=hashlib.sha256(guide.encode('utf8')).hexdigest()))
-    question = ('只复核已交付帧对的可比依据、对应关系和限制，简短提交复核意见；不分析耗时根因。'
+    question = ('只复核已交付帧对的对应依据、对应关系和限制，简短提交复核意见；不分析耗时根因。'
                 if phase == 'matching' else evidence.packet['question'])
     if phase == 'screening_review':
         question = '独立复核快速层的无需深查意见：是否有无证据断言或遗漏影响主要差异的重要未知？不调查根因，决定是否放行筛选。原问题：'+question

@@ -133,7 +133,7 @@ def project(reader,saved):
                 "各类可重叠，不能相加或作为丢帧数。参考差异不能用于版本归因。",True)
         comparison=overview.get('version_comparison') or {}
         if 'target_frame_count' in comparison:
-            add('causes',f"原始丢帧数（非可比净差）目标 {comparison['target_frame_count']}，基线 {comparison.get('baseline_frame_count','未知')}",True)
+            add('causes',f"原始丢帧数目标 {comparison['target_frame_count']}，基线 {comparison.get('baseline_frame_count','未知')}",True)
         distribution=overview.get('root_cause_distribution') or []
         basis=overview.get('problem_aggregation_basis')
         title={'displayed_first_conclusion':'首条结论分布',

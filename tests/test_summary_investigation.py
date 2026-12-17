@@ -428,7 +428,7 @@ def test_actual_langchain_loop_reads_evidence_and_repairs_bad_citation(tmp_path,
     assert ('# 双版本操作总结技能' in system_prompts[0]) == comparison
     if comparison:
         assert '同一用例和相同执行 ID' in system_prompts[0]
-        assert '保留每个已确认的可比阶段' in system_prompts[0]
+        assert '保留每个已确认的共同阶段' in system_prompts[0]
     assert result['answer']==valid and result['display_answer']['summary']==valid['summary']
     receipt=json.loads((tmp_path/'response.json').read_text('utf-8'))
     count=4 if invalid=='limitations' else 5

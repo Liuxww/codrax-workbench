@@ -630,7 +630,7 @@ def test_comparison_investigation_preserves_published_quick_analysis(tmp_path,mo
     assert first['operation_evidence']['summary_html']==original['operation_evidence']['summary_html']
     assert 'investigation_html' not in original['operation_evidence']
     if not aligned and not reference and not resume:
-        assert '操作级可比 1 次' in original['operation_evidence']['summary_html']
+        assert '两侧均记录了 1 次相同操作' in original['operation_evidence']['summary_html']
         assert '共同阶段和逐帧对应尚未核实' in original['operation_evidence']['summary_html']
     assert first['operation_evidence']['codrax_ranked_comparisons'][0]['example']['metric']=='layout'
     assert first['operation_evidence']['operation_summary']['last_attempt']['investigation']['with_structured_evidence']==1

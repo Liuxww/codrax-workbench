@@ -1171,7 +1171,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const rawLabel=rawDelta==null?'—':rawDelta>0?'+'+rawDelta:String(rawDelta);
         const comparableDelta=coverage?.comparable_frame_count_delta;
         const coverageNote=adjusted
-          ? `可比执行差值 ${comparableDelta>=0?'+':''}${comparableDelta}，排除测试用例执行差异 ${coverage.excluded_test_execution_frames} 帧`
+          ? `同次操作差值 ${comparableDelta>=0?'+':''}${comparableDelta}，排除测试用例执行差异 ${coverage.excluded_test_execution_frames} 帧`
           : noSharedExecution?'无同执行对照':'';
         const coverageLabel=coverageNote?`<br><span class="muted">（${esc(coverageNote)}）</span>`:'';
         const threshold=row.threshold_sensitivity??row.radar_threshold_sensitivity;
@@ -2289,7 +2289,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const badge=singleDataset?"":
       selectedBaseline||referenceOnly?'<span class="status-badge status-unmatched">基线仅供参考</span>':
       verified?.basis==='single_control'?'<span class="status-badge">单样本对照</span>':
-      verified?.basis==='comparable_group'?'<span class="status-badge">可比组 · '+candidates.length+' 帧</span>':matched
+      verified?.basis==='comparable_group'?'<span class="status-badge">对照组 · '+candidates.length+' 帧</span>':matched
       ? `<span class="status-badge status-matched">已匹配${candidates.length>1?' · 一对多':score!=null?` · ${(Number(score)*100).toFixed(1)}%`:""}</span>`
       : `<span class="status-badge status-unmatched">未匹配基线</span>`;
 

@@ -350,7 +350,7 @@ def operation_fact(profile,pair_examples=None,comparison=None,independent=None):
                    f"较基线累计减少 {-delta/1e6:.3f} ms" if delta<0 else '与基线持平')
         title=issue_title(profile)
         paired.update(pair_summary=comparison,headline=title.replace('CPU 供给不足',
-            f"CPU 供给不足，{comparison['pairs']} 对可比帧估算损失{direction}"))
+            f"CPU 供给不足，{comparison['pairs']} 对帧估算损失{direction}"))
     return dict(kind='measurement',source='supply_breakdown',scope='single_side',side='target',**paired,
                 metric='供给不足',affected=f"{profile['frames']} 帧",components=list(profile['affected']),profile=profile,
                 caliber='目标侧已保存丢帧中的供给不足，估算分项有重叠',

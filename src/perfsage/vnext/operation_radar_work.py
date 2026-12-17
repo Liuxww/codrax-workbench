@@ -12,10 +12,10 @@ from .summary_sources import map_summary_queries
 from . import operation_sleep
 
 _MISSING = {
-    'radar_window_crosses_stage':'雷达窗起止跨出可比阶段',
+    'radar_window_crosses_stage':'雷达窗跨越阶段边界',
     'detector_window_unavailable':'缺少与应用回调绑定的雷达窗起止',
     'trace_loss_observed':'Trace 记录有丢失',
-    'unique_admitted_stage_unavailable':'缺少唯一可比阶段',
+    'unique_admitted_stage_unavailable':'未找到唯一对应阶段',
     'frame_or_detector_unavailable':'未找到与帧边界对应的原生回执',
     'native_radar_window_unavailable':'原生库未提供雷达窗回执',
     'source_investigation_failed':'Trace 取证失败',

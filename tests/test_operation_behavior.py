@@ -406,7 +406,7 @@ def test_summary_keeps_application_behavior_difference_without_comparable_frames
     observation = f'<code>{focus}</code>'
     assert observation in details and observation not in summary
     assert '目标观测到 2 次，基线侧采集证据不足' in details
-    assert '没有可比区间' in summary
+    assert '缺少对应的阶段耗时' in summary
 
 
 @pytest.mark.parametrize('layer',['android','guest','harmony'])

@@ -209,7 +209,7 @@ def test_step_three_keeps_off_stage_references_rejection_reasons_and_aliased_row
     assert [row['observation_id'] for row in rows]==['second','baseline-peer','baseline-peer-alias','first']
     indexed = {row['observation_id']:row for row in rows}
     first, second = indexed['first'], indexed['second']
-    assert first['decision']=='unreviewed' and first['model_reason']=='目标帧不在严格可比阶段内。'
+    assert first['decision']=='unreviewed' and first['model_reason']=='目标帧不在已核实的共同阶段内。'
     assert [(frame['frame_id'],frame['state']) for frame in first['preanalysis_candidates']]==[(1,0),(2,0)]
     assert first['saved_operation_references']==plan.saved_operation_references['first']
     assert first['admitted']==[]
@@ -217,7 +217,7 @@ def test_step_three_keeps_off_stage_references_rejection_reasons_and_aliased_row
     assert first['operation_reference_windows']=={'t':[100_000,200_000]}
     assert first['operation_reference_review']['reason']=='baseline_recording_unavailable_at_frame'
     assert second['decision']=='single_control' and second['admitted'][0]['preanalysis_rank']==2
-    assert second['rejected']==[dict(frame_id=1,rank=1,reason='可比阶段内未找到同一采集、线程、时间边界和已知判定的候选帧')]
+    assert second['rejected']==[dict(frame_id=1,rank=1,reason='共同阶段内未找到同一采集、线程、时间边界和已知判定的候选帧')]
     assert second['operation_references']==[dict(source_id='b',thread_id=22,frame_id=2,
                                                 start_ns=340_000,end_ns=345_000,state=0)]
     assert second['operation_reference_windows']=={}

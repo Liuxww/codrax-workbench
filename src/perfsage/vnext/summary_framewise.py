@@ -1631,19 +1631,6 @@ def case_operation_coverage_notes(coverage, format_id=str):
     return notes
 
 
-def operation_phase_coverage_notes(flow):
-    unmatched = {}
-    for row in (flow or {}).get('executions', ()):
-        observed = (row.get('counts') or {}).get('target', 0)
-        comparable = row.get('comparable_counts')
-        if comparable is None and observed:
-            unmatched[row['execution_id']] = None
-    if not unmatched:
-        return []
-    labels = '、'.join(str(identity) if identity is not None else '身份未保存' for identity in unmatched)
-    return [f'有目标丢帧且缺少已核实可比阶段的执行 ID：{labels}。']
-
-
 def comparison_coverage(plan,*,single_version_view=False,include_markdown=True,include_html=True):
     """Project saved execution coverage, without scanning Trace or inferring causes."""
     has_baseline=plan.operation.get('has_baseline',True)
@@ -2321,11 +2308,10 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
                 differences.append('原始差值 %+d'%coverage['raw_frame_count_delta'])
     total_items=['<strong>'+escape(value)+'</strong>' for value in totals]
     total_items.extend('<strong style="color:#b91c1c">'+escape(value)+'</strong>' for value in differences)
-    phase_notes=operation_phase_coverage_notes(getattr(plan,'report_execution_flow',None))
+    phase_text=''
     if is_partial:
-        phase_notes.insert(0,'已核实可比阶段内，目标 %d 帧，基线 %d 帧。'%(
-            plan.operation['target_count'],plan.operation['baseline_count']))
-    phase_text=''.join(phase_notes)
+        phase_text='本次核对的阶段内，目标 %d 帧，基线 %d 帧。'%(
+            plan.operation['target_count'],plan.operation['baseline_count'])
     phase_html=f'<p class="operation-phase-coverage">{escape(phase_text)}</p>' if phase_text else ''
     totals_html='<div class="operation-statistics-totals">'+' · '.join(total_items)+'</div>'
     startup_comparison=_startup_comparison_text(plan.operation)

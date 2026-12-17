@@ -82,7 +82,7 @@ def test_behavior_review_without_jank_growth_keeps_counts(platform,delta):
     [row]=select(dict(operation_comparison=comparison))
     assert row['frame_count_delta']==delta
     assert row['execution_alerts'][0]['status']=='needs_review'
-    assert '执行待核实' in review_labels(row)[0]['status']
+    assert '两侧记录差异' == review_labels(row)[0]['status']
     assert 'source_id' not in review_facts(row)[0]['examples'][0]['target']
 
 
@@ -95,7 +95,7 @@ def test_application_conflict_without_jank_or_complete_census():
     assert not c['rows'] and c['unassigned_execution_alerts']
 
 
-def test_startup_divergence_restricts_derived_comparisons_to_same_stage():
+def test_observed_startup_does_not_restrict_operation_pairs():
     t,b=[profile(side,framework_startup=dict(label=label)) for side,label in
          [('target','completed-cold'),('baseline','completed-warm')]]
     [alert]=screen(t,b)
@@ -110,9 +110,9 @@ def test_startup_divergence_restricts_derived_comparisons_to_same_stage():
     flow=dict(executions=[item,untouched])
     bind_reviews(plan,flow['executions'])
     restrict_pairs(plan,flow)
-    assert item['execution_review']==dict(validity='different_startup',scope='stages_only')
-    assert 'reference_windows' not in item and 'execution_review' not in untouched
-    assert flow['restricted_pairs']=={'t1':['b1'],'t2':[]}
+    assert item['execution_review']==dict(validity='different_startup',scope='observed')
+    assert 'reference_windows' in item and 'execution_review' not in untouched
+    assert 'restricted_pairs' not in flow
     assert plan.candidates['t2']=='b1'
 
 
@@ -163,4 +163,4 @@ def test_alert_reaches_model_report_and_exact_frame_without_network():
     assert check['refs']==['i'] and 'layout 60%' in check['detail'] and '首帧起 5 秒' in check['detail']
     assert 'execution_alerts' in row
     text=_scope_html(dict(execution_reviews=[dict(scope='excluded'),dict(scope='stages_only')]),{})
-    assert '排除双侧归因' in text and '仅对比已对齐阶段' in text
+    assert '排除双侧归因' in text and '仅对比已对齐阶段' not in text

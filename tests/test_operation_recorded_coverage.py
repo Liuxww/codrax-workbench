@@ -50,7 +50,7 @@ def test_other_files_outside_do_not_disqualify_recorded_execution(strict):
     assert '计时或采集覆盖不完整' not in summary and '操作窗口在 Trace 覆盖范围之外' not in summary
     assert '分段间隙 6 秒' in details
     if not strict:
-        assert '同次操作两侧均有录制覆盖' in summary
+        assert '两侧均记录了 2 次相同操作' in summary
 
 
 @pytest.mark.parametrize('target,baseline,missing',[(FULL,OUTSIDE,{'baseline'}),

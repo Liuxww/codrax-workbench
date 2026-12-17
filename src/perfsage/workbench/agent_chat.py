@@ -83,16 +83,22 @@ TRACE_DEEP_DIVE_INSTRUCTIONS = (
 )
 
 
+_COMPARISON_JARGON = re.compile(r'可比(?!较)|匹配范围')
+
+
 def _stage_findings(name, result):
     """Project public tool evidence only. Never stream the model's draft as a finding."""
     if name in ('read_analysis', 'regressed_operations') and result.get('status') == 'ready':
-        rows = result['excerpts']
+        rows = [row for row in result['excerpts'] if not _COMPARISON_JARGON.search(row['text'])]
+        if not rows:return
         if name == 'regressed_operations':
             yield '操作对比', rows[0]['text'], rows[0]['reference']
             return
         # Keep platform labels and the report's own ordering within each section.
-        overview = next((r for r in rows if '版本总结｜' in r['text']), None)
         issue = next((r for r in rows if '核心问题｜' in r['text']), None)
+        prefix = issue['text'].partition('核心问题｜')[0] if issue else ''
+        overview = next((r for r in rows if r['text'].startswith(prefix+'版本总结｜')
+                         and '见操作小结' not in r['text']), None)
         for row in [r for r in (overview, issue) if r] or rows[:1]:
             yield '报告摘录', row['text'].partition('。代表帧 observation_id ')[0], row['reference']
     elif name == 'query_statistics' and result.get('rows'):
@@ -364,8 +370,16 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             result = references.register(result, arguments.get('question',message),
                 findings=name=='read_analysis' or previous_number is not None, previous_number=previous_number)
             if name == 'read_analysis' and result.get('status') == 'ready':
+                # Old summaries split counts by app events. Keep original citation
+                # identities and pagination, but don't feed that split into a new overview.
+                if arguments['section']=='overview':
+                    current=[row for row in result['excerpts'] if not (
+                        '版本总结｜' in row['text'] and _COMPARISON_JARGON.search(row['text']))]
+                    if current:
+                        result=dict(result,excerpts=current)
                 result = dict(result, interpretation=(
-                    '版本总结中的可比样本、核心问题的覆盖帧、各操作的原始条数来自不同统计，彼此没有包含关系的证明。不要把问题帧数放进可比样本内。'
+                    '同一执行 ID、同一操作、双方有 Trace 且无测试差异时直接对照。应用事件、耗时或帧内行为不同不排除该操作。'
+                    '旧报告按共同阶段统计的数字不能替代操作总数。不要把核心问题覆盖帧数和操作计数拼接。'
                     '核心问题中“已记录影响”为该问题已量化的累计值。并列的耗时与调用次数不表示每次耗时，不能相乘。'
                     '代表帧只举例，不能把样本范围说成全部帧的范围。原始丢帧条数不能代替总帧数、连续漏刷次数或启动时长。'
                     '总结提到帧对、同帧量测不保证对应可靠。用作配对证据前须核实原选帧对应等级，未确认时仅作参考。'
@@ -844,7 +858,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 prompt+='\n仅在要求列出优先级时按建议顺序举证，开头与分项保持一致。不可由局部样本断言排他性或整体优劣，最高级仅可逐句引用有明确范围的报告原文并紧跟编号。'
                 prompt+='版本总结、报告问题和统计图可能使用不同分类。若是旧报告，优先按报告问题原名与测量值回答，统计图另按帧卡首因归类，禁止把两者解释为总分关系或从时长相同推定同一帧。卓易通须区分宿主和客体，可见一侧时不推断另一侧。'
                 prompt+='\n查询具体报告的主要问题、丢帧原因、优先级和版本差异优先用 read_analysis 的 overview，按需补读 version 和 operation。详细分析时讲清具体耗时、影响范围、典型帧与证据缺口。'
-                prompt+='区分可比净差、部分样本累计变慢和原始帧数差。首因分布反映覆盖，不能证明版本退化。没有保存结论就说明缺口。代表帧只说明对应问题，不套用汇总耗时。按代表帧 observation_id 用 read_report 查询 VSync，不展示内部ID。'
+                prompt+='先说具体场景、主要问题和影响，再给必要的目标与基线数字。不要讲可比性、可比范围、可比净差等统计概念。只在确有必要时说具体缺什么证据，不推断版本变差。代表帧只说明对应问题，不套用汇总耗时。按代表帧 observation_id 用 read_report 查询 VSync，不展示内部ID。'
             if 'query_frame_trace' in handlers:
                 prompt+='\n先复用报告、预分析和已有诊断。报告不能回答具体问题时，按证据缺口自行选择只读 Trace 工具补查，不要求用户再说查 Trace，不等任务结束、不重跑。只读报告或用户禁止补查时不得打开原始数据。'
                 prompt+='用户指定单帧时，read_report 的 filters 用 observation_id 或 vsync_id、侧别等缩小范围并带 after=-1，按 next_after 查完同一范围，只传真实 observation_id。指定对象不唯一时先澄清，不随意抽取。'
@@ -933,7 +947,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                             '回到本轮原话，按指定对象和篇幅回答。未要求展开时用两三句讲直接结论，'
                             '不列清单和技术细节。只选一个重点时其余省略。对外转述用接收者听得懂的日常用语。'
                             '保留必要引用。原始帧数不是用户卡顿次数。已记录影响是该侧的值，不能说比另一侧多花了这个值，也不能说每次都花这么久。'
-                            '可比样本内的净差不能描述为总数或体感。跨样本累计耗时不归给单个操作，不能与操作原始条数拼接。只说一个重点时保留样本范围，舍去其余统计。'
+                            '直接说哪个操作多了多少帧、先查哪里。局部变化不推广到整体或体感，不讲统计术语。跨样本累计耗时不归给单个操作，不能与操作原始条数拼接。'
                             '验收先看同口径实测和阈值，只有相对变化需要基线。')
                     closing=partial_frames or citation_repair or reviewed_relations or tool_count>=tool_limit or request.state.get('run_model_call_count',0)>=model_limit-1
                     if window_queries and not citation_repair and tool_count:
@@ -971,9 +985,22 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                     if repair_scope:
                         raise WorkbenchError('unsupported_performance_scope',503,message='不要把丢帧条数折算成时长。去掉换算例子，说明记录可能分散，需要每次实际时长。')
                     text='单看丢帧条数无法确定卡了多久。这些记录可能分散在不同时刻，要看每次画面实际停了多久。'
-                return references.finish(evidence_gate.render(text) if evidence_gate else text,
+                result=references.finish(evidence_gate.render(text) if evidence_gate else text,
                                          repair_scope=repair_scope,
                                          require_report=bool(harness and not workspace),workspace_read=workspace_read or bool(workspace))
+                jargon=workspace and references.sources and _COMPARISON_JARGON.search(result['reply'])
+                if jargon and repair_scope:
+                    raise WorkbenchError('audience_mismatch',503,message='删去统计概念，直接说哪个场景发生了什么、两边各多少、建议先查哪里。保留引用，不能把差异直接归因于版本。')
+                if jargon:
+                    excerpts=[]
+                    for job in references.jobs:
+                        report=dict(status='ready',excerpts=[s for s in references.sources.values() if s['job_id']==job])
+                        prefix=job[-8:]+' ' if len(references.jobs)>1 else ''
+                        excerpts.extend(f'{prefix}{finding}[{number}]' for _,finding,number in _stage_findings('read_analysis',report))
+                    if not excerpts:
+                        return references.finish('现有记录不足以判断哪个操作变慢了。')
+                    return references.finish('已读取报告，以下为本轮核验的摘录。\n\n'+'\n\n'.join(excerpts))
+                return result
             class CitationCheck(AgentMiddleware):
                 @hook_config(can_jump_to=['model'])
                 async def aafter_model(self,state,runtime):

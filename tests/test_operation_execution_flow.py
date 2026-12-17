@@ -331,9 +331,9 @@ def test_duration_hint_still_hands_off_to_events_and_preserves_original_counts()
     assert shared['status'] == 'comparable'
     assert unverified['reason'] == 'execution_coverage_unverified'
     summary, details = render_sections(operation=plan.operation, execution_flow=flow)
-    assert '测试执行有差异' in summary and '目标操作用时比基线长 3.000 秒' in summary
+    assert '操作耗时变化' in summary and '目标操作用时比基线长 3.000 秒' in summary
     assert '目标 1 帧、基线 1 帧（两侧相同）' in summary
-    assert summary.index('（2 比 1）') < summary.index('测试执行有差异')
+    assert summary.index('（2 比 1）') < summary.index('操作耗时变化')
     assert '+3.000 秒' in details
     assert '（2 比 1）' in summary
     assert limit_to_comparable_flow(plan, flow).operation['target_count'] == 1
@@ -603,7 +603,7 @@ def test_saved_frame_card_sources_keep_platform_for_fragment_coverage():
                          analysis_platform='guest', trace_start_ns=1000, trace_end_ns=3001)
 
 
-def test_cold_hot_stops_at_startup_even_with_saved_aligned_frames():
+def test_observed_cold_hot_keeps_operation_and_queries_events():
     plan = make_plan()
     plan.operation['startup_state_comparison'] = dict(executions=[
         dict(source_id='shared-target', side='target', state='cold', bind_application_ns=1000,
@@ -611,14 +611,18 @@ def test_cold_hot_stops_at_startup_even_with_saved_aligned_frames():
         dict(source_id='shared-baseline', side='baseline', state='hot',
              reason='complete_operation_without_bindApplication',
              scope=dict(start_us=101,test_case_execution_id='shared'))])
-    def unexpected(*args):
-        raise AssertionError('cold/hot execution should stop before event query')
-    flow = review_execution_flow(plan, unexpected)
+    calls=[]
+    def align(a,b,windows):
+        calls.append((a,b))
+        return dict(anchors=[],matched_events=[],event_differences=[],
+                    application_observed={'target':True,'baseline':True})
+    flow = review_execution_flow(plan, align)
+    assert calls==[('shared-target','shared-baseline')]
     assert flow['windows']=={}
-    assert flow['executions'][0]['reason']=='startup_state'
+    assert flow['executions'][0]['reason']=='aligned_stage_unavailable'
     summary, table = render_sections(operation=plan.operation, execution_flow=flow)
     assert all(value in summary for value in ('从启动前段分叉','目标冷启动','基线热启动','0.00 ms','bindApplication',
-                                               '同次操作两侧均有录制覆盖','共同阶段和逐帧对应尚未核实','基线侧执行记录不完整'))
+                                               '两侧均记录了 1 次相同操作','共同阶段和逐帧对应尚未核实','基线侧执行记录不完整'))
     assert 'target-only' in table and '1 / —' in table
     assert '<code>shared</code></td>' in table
     assert '操作时长目标 0.000 秒、基线 0.000 秒，相差 +0.000 秒。' in table

@@ -80,6 +80,7 @@ def test_two_step_uses_saved_ranges_and_publishes_account(tmp_path, monkeypatch)
                           coverage_gaps={'baseline': {'operation': 'trace_missing'}})],
         'behavior': [dict(execution_id='matched', status='different', event_scope_complete=True,
                           observed_windows={'target': [0, 20], 'baseline': [0, 20]},
+                          source_ids={'target':['target'],'baseline':['baseline']},
                           behavior=dict(application_difference=True))],
     }.items():
         operation_id = stable_id('operation', ('app', 'case', name))
@@ -111,8 +112,8 @@ def test_two_step_uses_saved_ranges_and_publishes_account(tmp_path, monkeypatch)
     updated = version_summary.add_investigation(context, result, (path, len(frames) + 1), settings)
     account = updated['overview']['version_execution_account']
     assert [row['delta'] for row in account['removed'].values()] == [1, 1, 1]
-    assert account['comparable']['delta'] == 0
-    assert account['behavior']['delta'] == 1
+    assert account['comparable']['delta'] == 1
+    assert account['behavior']['delta'] == 0
     assert '卓易通客体' in account['platform_coverage']
     assert updated['overview']['agent_version_summary']['transport'] == 'saved-operation-findings/1'
     assert updated['overview']['agent_version_summary']['editor_receipt']['status'] == 'deterministic'

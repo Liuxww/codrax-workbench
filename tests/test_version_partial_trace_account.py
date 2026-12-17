@@ -32,16 +32,38 @@ def test_other_segment_outside_trace_does_not_exclude_a_covered_execution(
                     baseline_frame_count=int(baseline_covered) if count_available else None,
                     frame_count_delta=(1-int(baseline_covered)) if count_available else None)
     result, ranges = account(path, manifest, {'op': operation}, overview, lambda: None)
-    assert not ranges and result['comparable'] is None
+    assert bool(ranges)==baseline_covered
+    if not baseline_covered or not count_available:assert result['comparable'] is None
     if not count_available:
         assert result['status'] == 'unverified' and result['remaining'] is None and not result['removed']
     elif baseline_covered:
         assert result['removed']['trace']['target'] == result['removed']['trace']['baseline'] == 0
-        assert result['unverified'] == {'target': 1, 'baseline': 1, 'delta': 0}
+        assert result['comparable'] == {'target': 1, 'baseline': 1, 'delta': 0}
     elif unchecked:
         assert result['removed']['trace']['target'] == 0 and result['unverified']['target'] == 1
     else:
         assert result['removed']['trace']['target'] == 1
+
+
+@pytest.mark.parametrize('layer',['harmony','guest','aosp'])
+@pytest.mark.parametrize('events',[{},dict(application_difference=True,order_difference=True)])
+def test_operation_counts_do_not_depend_on_application_events(tmp_path,layer,events):
+    windows={'t':(10,100),'b':(110,200)}
+    execution=dict(execution_id='A',status='unverified',observed_windows=windows,
+        paired_sources=dict(target='t',baseline='b'),behavior=events,
+        stages=[dict(windows={'t':(10,20),'b':(110,120)})] if events else [])
+    operation=dict(atom_scene_operation='打开',test_scene_name='case',
+        operation_evidence=dict(execution_flow=dict(executions=[execution])))
+    frames=[dict(metric_kind='jank',side=side,source_id=source,operation_id='open',
+        start_ns=start,end_ns=start+10,count=count,scope=dict(platform=layer,test_case_execution_id='A'))
+        for side,source,start,count in [('target','t',90,5),('baseline','b',190,3)]]
+    path=tmp_path/'frames.jsonl'
+    path.write_text('\n'.join(map(json.dumps,[{},*frames])),encoding='utf8')
+    overview=dict(target_frame_count=5,baseline_frame_count=3,frame_count_delta=2)
+    result,ranges=account(path,{},dict(open=operation),overview,lambda:None)
+    assert result['comparable']==dict(target=5,baseline=3,delta=2)
+    assert ranges['open','t']=={(10,100)}
+    assert result['unverified']==result['behavior']==dict(target=0,baseline=0,delta=0)
 
 
 def test_application_mismatch_does_not_turn_a_phase_into_a_whole_operation_difference(tmp_path):

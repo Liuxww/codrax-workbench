@@ -32,7 +32,7 @@ def _comparison_issue(reply, evidence):
                 continue
             if re.search(amount + r'.{0,10}(?:都|全|均|集中|归于|来自)|(?:应用|场景|线程|进程).{0,12}(?:多|增加|新增).{0,6}' + amount,clause):
                 return '仅目标侧采集的记录分属多个线程，请按原文分别列出。缺同场景基线，不能归因到单个对象或版本变化。', {ref}
-    comparable = {n for n, text in evidence.items() if '可比' in text and '净差' in text}
+    comparable = {n for n, text in evidence.items() if '同次操作丢帧差值' in text or ('可比' in text and '净差' in text)}
     issues = {n for n, text in evidence.items() if '核心问题｜' in text or '首条结论分布' in text}
     samples = {n for n, text in evidence.items() if '样本' in text and '累计' in text}
     raw = {n for n, text in evidence.items() if '原始差值' in text or '原始帧数' in text}
@@ -42,18 +42,18 @@ def _comparison_issue(reply, evidence):
         refs = {int(n) for n in re.findall(r'\[(\d+)\]', sentence)}
         if (comparable and refs & issues and re.search(r'(?:可比|匹配)(?:较)?(?:的)?(?:范围|样本|帧|数据|场景).{0,8}[中内里]',sentence)
                 and not re.search(r'全报告|另[外一]|原始|不同范围|不属于',sentence)):
-            return '问题覆盖帧数来自报告统计，不能作为可比样本的子集。只保留已核实的一项发现及其范围。', comparable
+            return '不能把全报告的问题帧数归给一次操作。只保留有证据支持的发现。', comparable
         if comparable and (not refs or refs & comparable):
             for clause in re.split(r'[，；]', sentence):
                 if re.search(r'不能|无法|不足以|不代表|不等于|尚不能',clause):
                     continue
-                if ('可比' not in clause and '匹配' not in clause and
+                if ('同次操作' not in clause and '可比' not in clause and '匹配' not in clause and
                         re.search(r'丢帧总(?:数|量).{0,12}(?:持平|一样|未变|不变|没(?:有)?(?:增加|变多))',clause)):
-                    return '仅能说明可比样本的丢帧净差，不能推广到全量。', comparable
+                    return '只说该操作多了或少了几帧，不能推广到全量。', comparable
                 if re.search(r'(?:并)?不是更卡|没(?:有)?(?:更卡|变卡)|体验(?:没变|不变|持平)',clause):
                     return '丢帧净差不能证明实际体验是否变卡。', comparable
                 if re.search(r'没(?:有)?证据.{0,18}(?:变慢|变差|更差|更慢|劣化|变坏|退化)|(?:启动|操作|版本|局部|性能).{0,6}(?:没(?:有)?|未)(?:变慢|变差|劣化|退化)|(?:可以|足以|能够|已经|已)排除.{0,6}(?:变慢|耗时增加|劣化|退化)',clause):
-                    return '只说明可比样本的丢帧净差，不能排除局部耗时增加。', comparable
+                    return '只说明该操作的丢帧变化，不能排除局部耗时增加。', comparable
         if (refs & samples and refs & raw and re.search(r'\d\s*(?:毫秒|ms)',sentence)
                 and not re.search(r'原始|另[一外]|不同口径|不能|无法',sentence)):
             return '样本累计耗时和操作原始帧数没有直接对应关系。只讲一项，或分句标注各自范围和引用。', refs & samples
@@ -129,7 +129,7 @@ class ReportReferences:
                 # At the call limit quote the relevant scoped finding instead of guessing a new association.
                 cited=numbers
                 reply='\n'.join(evidence[n].removeprefix('版本总结｜')+f'[{n}]' for n in sorted(cited))
-            if (cited and all(evidence[n].startswith('原始丢帧数（非可比净差）') for n in cited)
+            if (cited and all(evidence[n].startswith('原始丢帧数') for n in cited)
                     and re.search(r'\d\s*(?:ms|毫秒)',reply)):
                 if repair_scope:
                     raise WorkbenchError('invalid_report_citation',503,message='原始丢帧数不含耗时，请改用对应问题的摘录。')

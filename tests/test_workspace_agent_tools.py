@@ -100,7 +100,7 @@ def test_saved_findings_tool(client,investigation,fake_model):
     job=investigation['job']
     store=investigation['store']
     saved=ResultReader(path).read()
-    saved['overview']=dict(agent_version_summary=dict(html='<p>可比净差为零</p>'),
+    saved['overview']=dict(agent_version_summary=dict(html='<p>可比净差为零</p><p>同次操作丢帧数持平</p>'),
         operation_comparison=dict(rows=[dict(atom_scene_operation='启动',target_count=4,baseline_count=2,
             operation_evidence=dict(summary_html='<p>绘制等待增加</p>'))]))
     write_result(path,saved)
@@ -112,17 +112,19 @@ def test_saved_findings_tool(client,investigation,fake_model):
              AI(content='',tool_calls=[dict(id='specific',name='read_analysis',args=dict(job_id=job,section='operation',operation_index=1))]),
              AI(content='',tool_calls=[dict(id='unselected',name='read_frame_diagnosis',
                 args=dict(observation_id='observation-500',reason='仅核对已有候选'))]),
-             AI(content='可比净差为零[1]。绘制等待增加[3]。')])
+             AI(content='可比净差为零[1]。绘制等待增加[4]。'),
+             AI(content='同次操作丢帧数持平[2]。绘制等待增加[4]。')])
     response=client.post(API+'/chat',json=dict(message='主要问题是什么？',selected_job_id=job))
     events=[json.loads(line) for line in response.text.splitlines()]
     findings=[e for e in events if e.get('phase')=='finding']
     assert len(findings)==2,findings
-    assert '可比净差为零' in findings[0]['message'] and '绘制等待增加' in findings[1]['message']
+    assert '同次操作丢帧数持平' in findings[0]['message'] and '绘制等待增加' in findings[1]['message']
+    assert all('可比' not in e['message'] for e in findings)
     assert all(job[-8:] in e['title'] for e in findings)
     assert any(e.get('phase')=='waiting_model' for e in events[events.index(findings[0])+1:events.index(findings[1])])
     assert events[-1]['type']=='result',events[-1]
     result=events[-1]['result']
-    assert result.get('reply')=='可比净差为零[1]。绘制等待增加[3]。',result
+    assert result.get('reply')=='同次操作丢帧数持平[2]。绘制等待增加[4]。',result
     validate_sources(result['sources'])
     session=ReportQuerySession(store,lambda *args:None)
     try:

@@ -2,20 +2,20 @@
 from .finding_evidence import evidence_id, operation_counts, resolve_source
 
 CRITERIA = {
-    'count':'核实同执行可比丢帧净差',
-    'measurement':'核实所问指标的双侧量值和可比阶段覆盖',
-    'performance':'分别核对可比丢帧、阶段耗时、反向样本和改动触发证据',
+    'count':'核实同次操作丢帧差值',
+    'measurement':'核实所问指标的双侧量值和共同阶段覆盖',
+    'performance':'分别核对同次操作丢帧、阶段耗时、反向样本和改动触发证据',
     'mechanism':'核实同一对象的触发条件、实际执行和反例',
     'ownership':'核实线程到所属进程和应用的映射',
     'experience':'核实同场景用户可感知延迟的直接证据',
-    'local':'核对各可比阶段和局部反例',
+    'local':'核对各共同阶段和局部反例',
     'unspecified':'明确判断指标及对照范围',
 }
 GAPS = {
     'missing_operation':'未定位到操作',
     'deferred':'调查名额不足',
     'no_comparison':'缺少同执行对照',
-    'coverage':'可比阶段量测不完整',
+    'coverage':'共同阶段量测不完整',
     'marker':'缺少同范围点位对照',
     'trigger':'缺少改动与实际执行的直接关联',
     'ownership':'缺少线程和进程归属证据',
@@ -314,7 +314,7 @@ def review_defaults(receipt, rows, version):
                 elif 'operation_trace_truncated' in reasons:
                     check['coverage_reason']='操作窗口超出 Trace 采集范围'
                 else:
-                    check['coverage_reason']='未找到双侧可比阶段'
+                    check['coverage_reason']='未找到共同阶段'
             elif coverage.get('gaps'):
                 check['coverage_reason']={
                     'trace_loss_observed':'采集有事件丢失',
@@ -340,7 +340,7 @@ def review_defaults(receipt, rows, version):
         audit['counterexamples']=risks
         values=[c['comparable_delta'] for c in checks if c['comparable_delta'] is not None]
         text=(f'共同执行的丢帧数增加 {sum(d>0 for d in values)} 项，减少 {sum(d<0 for d in values)} 项，'
-              f'持平 {values.count(0)} 项，缺少可比计数 {len(checks)-len(values)} 项。')
+              f'持平 {values.count(0)} 项，缺少双侧计数 {len(checks)-len(values)} 项。')
         for item in risks[:2]:
             row=rows[item['operation_id']]
             name=' / '.join(dict.fromkeys((row['app_name'],row['test_scene_name'],row['atom_scene_operation'])))
@@ -349,7 +349,7 @@ def review_defaults(receipt, rows, version):
             context=('丢帧数持平，但' if delta==0 else '丢帧数减少，但' if delta is not None and delta<0
                      else '各阶段变化方向不一，')
             text+=(f'{name}的{context}执行 {item["execution"]} 的阶段 {item["stage_index"]} '
-                   f'主线程{label}时间变化为 {item["difference"]}，量测覆盖 {item["measured"]}/{item["comparable"]} 个可比阶段。')
+                   f'主线程{label}时间变化为 {item["difference"]}，量测覆盖 {item["measured"]}/{item["comparable"]} 个共同阶段。')
         incomplete=sum('coverage' in c['gaps'] for c in checks)
         if incomplete:
             text+=f'{incomplete} 项阶段量测不完整。'
@@ -517,7 +517,7 @@ def assess(overview, focus, rows):
                 signals=[]
                 for metric,check in item['checks'].items():
                     if metric=='jank' and check['delta'] is not None:
-                        signals.append(f"可比丢帧净差 {check['delta']:+d} 帧")
+                        signals.append(f"同次操作丢帧差值 {check['delta']:+d} 帧")
                     elif check.get('measured'):
                         label={'running_ns':'主线程运行','runnable_ns':'主线程调度等待','app_io_wait_ns':'主线程 IO 等待'}[metric]
                         direction={'mixed':'有升有降','down':'有下降、未见上升','up':'有上升、未见下降','flat':'持平'}[check['direction']]

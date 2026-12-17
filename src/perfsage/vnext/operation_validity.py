@@ -31,10 +31,8 @@ def attach_screen(comparison,reviews,records=()):
 
 def review_labels(row):
     labels={'suspected_wrong_app':'疑似跑错应用，排除本次双帧归因',
-            'different_startup':'启动类型不同，仅对比已对齐阶段',
-            'insufficient_evidence':'执行证据不足，仅对比已对齐阶段',
-            'behavior_difference':'操作行为不同，仅对比已对齐阶段',
-            'aligned_behavior':'已观察到共同操作行为，保留版本差异'}
+            'different_startup':'两侧记录到的启动类型不同',
+            'execution_observation':'执行观测差异'}
     signals={'application':'应用','duration':'操作时长','frames':'帧量','length':'帧长',
              'interval':'帧间隔','behavior':'帧内行为','startup':'框架启动类型'}
     executions=((row.get('operation_evidence') or {}).get('execution_flow') or {}).get('executions',())
@@ -44,8 +42,8 @@ def review_labels(row):
         review=next((item['execution_review'] for item in executions if 'execution_review' in item
                      and str(item['execution_id'])==t['execution_id']
                      and tuple(item.get('operation_windows',{}).get(t['source_id'],()))==(t['start_ns'],t['end_ns'])),{})
-        status=labels.get(review.get('validity'),'启动类型不同，执行待核实' if 'startup' in alert['signals']
-                          else '执行待核实，不能仅凭差异判断测试失败')
+        status=labels.get(review.get('validity'),'两侧记录到的启动类型不同' if 'startup' in alert['signals']
+                          else '两侧记录差异')
         reason='、'.join(signals[k] for k in alert['signals'])
         def detail(p):
             stats=p['whole']
@@ -85,21 +83,14 @@ def bind_reviews(plan,decisions):
                     for p in (a['target'],a['baseline']))]
         if not alerts and not item.get('application_mismatch'):
             continue
-        behavior=item.get('behavior') or {}
+        # Profiles describe what ran. Only an independently identified wrong
+        # application changes the test identity, not timing or app events.
         if item.get('application_mismatch'):
             validity,scope='suspected_wrong_app','excluded'
-        elif any('startup' in a['signals'] for a in alerts):
-            validity,scope='different_startup','stages_only'
-        elif not behavior or not item.get('event_scope_complete'):
-            validity,scope='insufficient_evidence','stages_only'
-        elif behavior.get('application_difference') or behavior.get('order_difference') or behavior.get('event_differences'):
-            validity,scope='behavior_difference','stages_only'
-        elif item.get('stages') or item.get('windows'):
-            validity,scope='aligned_behavior','observed'
-        else:
-            validity,scope='insufficient_evidence','stages_only'
-        if scope!='observed':
             item.pop('reference_windows',None)
+        else:
+            startup=any('startup' in a['signals'] for a in alerts)
+            validity,scope=('different_startup' if startup else 'execution_observation'),'observed'
         item['execution_review']=dict(validity=validity,scope=scope)
 
 
@@ -108,17 +99,10 @@ def restrict_pairs(plan,flow):
     restricted={}
     for item in flow['executions']:
         review=item.get('execution_review')
-        if not review or review['scope']=='observed':
+        if not review or review['scope']!='excluded':
             continue
-        def inside(ref,stage):
-            frame=plan.rows.get(ref)
-            if not frame:return False
-            span=stage['windows'].get(frame['source_id'])
-            return span and span[0]<=frame['start_ns']<frame['end_ns']<=span[1]
         for identity in item.get('frame_refs',{}).get('target',()):
-            candidate=plan.candidates.get(identity)
-            admitted=any(inside(identity,s) and inside(candidate,s) for s in item.get('stages',()))
-            restricted[identity]=[candidate] if admitted else []
+            restricted[identity]=[]
     if restricted:
         flow['restricted_pairs']=restricted
 

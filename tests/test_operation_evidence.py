@@ -429,7 +429,7 @@ def test_operation_ledger_is_gated_to_investigating_summary(tmp_path, monkeypatc
     evidence = stopped['overview']['operation_comparison']['rows'][0]['operation_evidence']
     assert calls == [True] and resource_calls == [flow['stages']]
     html = evidence['summary_html']
-    assert 'ledger' not in evidence and '没有可比区间' in html
+    assert 'ledger' not in evidence and '缺少对应的阶段耗时' in html
     assert '操作窗口或 Trace 覆盖未核实' in html
     assert '已保存的丢帧记录中，目标 1 帧' in html
     assert '目标侧观测到I/O 阻塞（1 帧）' in html
@@ -451,7 +451,7 @@ def test_no_comparable_window_keeps_capture_reason_and_moves_routine_checks_to_d
     assert '目标侧观测到CPU 供给不足（1 帧）' in summary
     assert '基线侧操作窗口在 Trace 覆盖范围之外' in summary
     assert '无法判断哪些丢帧由版本变化引起' in summary
-    assert '有目标丢帧且缺少已核实可比阶段的执行 ID：test-1。' in summary
+    assert '缺少已核实可比阶段' not in summary
     assert 'test-1' in details
     for text in ('实际运行的应用待核实', '未发现明显操作时长差异'):
         assert text not in summary and text in details

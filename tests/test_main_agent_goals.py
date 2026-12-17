@@ -99,7 +99,7 @@ def test_review_keeps_verified_frame_wait_separate_from_stage_coverage():
     assert item['checks']['runnable_ns']['measured']==0
     assert item['citations']==dict(operation_refs=['F'],version_refs=[])
     assert '202' in saved['gap'] and '172' in saved['gap'] and '+15.000 ms' in saved['gap']
-    assert '可比阶段量测不完整' in saved['gap']
+    assert '共同阶段量测不完整' in saved['gap']
     version=dict(overview=dict(text='参考窗口',refs=['V']),items=[])
     version['finding_ir']=bind_findings(version,dict(V=pair),'v',sources=dict(V=version_source(row,pair)))
     overview['agent_version_summary']=version

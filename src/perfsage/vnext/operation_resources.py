@@ -1046,7 +1046,7 @@ def render_runnable(packet):
         return ''
     contents = ''.join(f'<tr><td>{label}</td>'+''.join('<td>'+escape(cell)+'</td>' for cell in cells)+'</tr>'
                        for label, *cells in rows)
-    return ('<h4>可比帧的 Runnable 与抢占</h4><p>连续等待达到 2 ms 才展开取证。'
+    return ('<h4>帧内 Runnable 与抢占</h4><p>连续等待达到 2 ms 才展开取证。'
             '各核占用可重叠。等待差额按帧统计，新增丢帧归因需判定证据。</p>'
             '<div class="root-cause-table-wrap"><table class="root-cause-table"><thead><tr>'
             '<th>帧</th><th>等待汇总</th><th>长等待与直接抢占</th><th>等待期间的占核</th>'
@@ -1180,7 +1180,7 @@ def render_file_io(packet):
     table = ''.join(f'<tr><td>{label}</td>'+''.join('<td>'+escape(cell)+'</td>' for cell in cells)+'</tr>'
                     for label, *cells in rows)
     foot = '。'.join(f'{label}，涉及 {len(identities)} 个对照组' for label, identities in gaps.items())
-    return ('<h4>可比帧的文件 I/O</h4><p>依次列出页缓存新增量（按 4 KiB 折算）、关联块读取量、'
+    return ('<h4>帧内文件 I/O</h4><p>依次列出页缓存新增量（按 4 KiB 折算）、关联块读取量、'
             '块请求下发至完成的并集时长及线程等待。丢帧判定的贡献需另行核实。</p>'
             +(('<div class="root-cause-table-wrap"><table class="root-cause-table"><thead><tr>'
                '<th>帧</th><th>文件</th><th>焦点帧或目标观测</th><th>候选帧或基线观测</th><th>差异</th>'
@@ -1420,7 +1420,7 @@ def render_background_summary(packet, ledger=None, *, execution_flow=None, summa
         cpu, ready = (sum(t-b for _,(t,b) in rows) for rows in (running,runnable))
         scopes = list(dict.fromkeys(scope_labels.get(scope) for scope,_ in running))
         if cpu>0 and all(scopes) and worth_highlight(len(running),cpu):
-            text = ('<li><strong>可比阶段内主线程执行时间增加。</strong>'
+            text = ('<li><strong>同一阶段内主线程执行时间增加。</strong>'
                     f'{ "、".join(scopes)}，主线程累计多运行 {cpu/1e9:.3f} s，'
                     f'等 CPU 累计{"多" if ready>=0 else "少"} {abs(ready)/1e6:.3f} ms。'
                     '这些是阶段累计值，结合操作时长和帧级证据判断影响。</li>')
@@ -1540,7 +1540,7 @@ def render_background_summary(packet, ledger=None, *, execution_flow=None, summa
     unresolved = '、'.join(DIMENSIONS[family] for family in ('system_cpu','frequency_thermal')
                           if family in observed and family not in comparable)
     if unresolved:
-        qualifier += f'{unresolved}已有采集记录，双侧采集层与可比口径待核实。'
+        qualifier += f'{unresolved}已有采集记录，双侧采集层与指标定义待核实。'
     return ('<div class="operation-resource-summary"><h3>系统资源与运行背景</h3><ul>'
             + ''.join(frame_lines + lines) + f'</ul><p>{qualifier}这些差异对丢帧的贡献待核实。</p></div>')
 
