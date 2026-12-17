@@ -119,6 +119,28 @@ class ReportQuerySession:
             self.reports.setdefault(job_id,dict(identity=identity))
             path,stamp=verified_file(self.store,artifact)
             result=read_document(path,artifact,document or {},excerpt_id,self._check)
+            # Legacy full-text hits use the sealed HTML, including copies in operation summaries.
+            # Preserve its citation locators and repair only exact, unambiguous worker quotations.
+            if any('优先级 0，Runnable' in item['text'] for item in result['excerpts']):
+                from ..vnext.result_store import ResultReader,ResultReadBudgetExceeded
+                from ..vnext.report_conclusions import PreanalysisDetails
+                state=self.reports[job_id]
+                if 'priority_scan' not in state:
+                    with self.store.db() as db:
+                        source=db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='analysis.json' "
+                                          "AND state='published'",(job_id,)).fetchone()
+                    scan=PreanalysisDetails({})
+                    if source:
+                        saved,_=verified_file(self.store,source)
+                        try:
+                            reader=ResultReader(saved,max_indexed_bytes=MAX_REPORT_BYTES,charge_read=self._charge_result)
+                            for row in reader.iter_findings(result_fields=(),include_frame_trace=False):
+                                self._check()
+                                scan.add(row)
+                        except ResultReadBudgetExceeded as error:
+                            return dict(status='budget_exceeded',job_id=job_id,excerpts=[],message=str(error))
+                    state['priority_scan']=scan
+                result=state['priority_scan'].restore_priority_labels(result)
             with self.store.db() as db:
                 current=db.execute("SELECT id,path,sha256 FROM artifacts WHERE job_id=? AND name='report.html' AND state='published'",(job_id,)).fetchone()
             after=path.stat()

@@ -12,7 +12,7 @@ from test_native_parallel_1_sources_scopes import _config, _source
 from test_sys_native_facts import capture
 
 
-def execute_case(tmp_path,format,window,mode):
+def execute_case(tmp_path,format,window,mode,*,platform='guest',priority=130):
     names={100:'com.example.app',200:'holder',300:'upstream',902:'unrelated'}
     cpus={100:0,200:1,300:2,902:3};events=[]
     divergent=mode in ('namespace','collision','ambiguous','cache')
@@ -52,7 +52,7 @@ def execute_case(tmp_path,format,window,mode):
         emit(65,200,'sched_switch: prev_comm=idle prev_pid=0 prev_prio=130 prev_state=R ==> next_comm=holder next_pid=200 next_prio=130')
     # Use frame 41's end for this main-thread-only fixture. A positive
     # jank_event_sync would require a corresponding RenderThread drawFrame.
-    events.sort()
+    events=sorted((ms,i,tid,body.replace('prio=130',f'prio={priority}')) for ms,i,tid,body in events)
     if format=='text_ftrace':
         path=tmp_path/'lock.ftrace'
         path.write_text(''.join(f'{names.get(tid,"idle")}-{tid} (100) [{cpus.get(tid,0):03}] .... {2+ms/1000:.9f}: {body}\n' for ms,_,tid,body in events),encoding='utf8')
@@ -64,7 +64,7 @@ def execute_case(tmp_path,format,window,mode):
             rows.append((round(1_000_000_000+ms*1_000_000),kind,tid,fields));processors.append(cpus.get(tid,0))
         path=capture(tmp_path/'lock.sys',rows,names=names,processes={tid:100 for tid in names},cpus=processors)
     source=_source('owner',path,format=format,platform='all',sha256=hashlib.sha256(path.read_bytes()).hexdigest())
-    config=_config();config['frame_platform']='guest'
+    config=_config();config['frame_platform']=platform
     if mode=='budget':config['budgets']['max_investigation_nodes']=0
     manifest=dict(run_id='owner',config=config,sources=[source],metrics=[],local_scopes=[],comparison_context={})
     request=_request(manifest,'owner','owner',native_unit.implementation_identity(),output_profile='report')
@@ -89,6 +89,16 @@ def execute_case(tmp_path,format,window,mode):
         assert compared[0]==compared[1]
     frame=next(f for f in result['analysis']['findings'] if f['scope'].get('do_frame_vsync_id')==42)
     return frame,result,manifest
+
+
+@pytest.mark.parametrize('platform',['guest','aosp'])
+@pytest.mark.parametrize('priority',[0,37])
+def test_dependency_priority_label(tmp_path,platform,priority):
+    frame,_,_=execute_case(tmp_path,'text_ftrace',None,'runnable',platform=platform,priority=priority)
+    lock=next(c for c in frame['native_frame_explanations'] if c.get('lock_group'))
+    root=lock['blocking_chain'][0]['root_cause']
+    assert root['priority_detail']['selected_priority']==priority
+    assert f'优先级 {priority}，Runnable' in lock['evidence']
 
 
 @pytest.mark.parametrize('format',['text_ftrace','openharmony_sys'])

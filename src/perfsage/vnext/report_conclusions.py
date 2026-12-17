@@ -110,6 +110,32 @@ def admitted_differences(page):
     return [row for row in rows if row.get('rank')==rank] if rank else []
 
 
+def saved_priority_evidence(cause):
+    """Repair legacy native dependency labels from the same worker and wait only."""
+    evidence=cause.get('evidence') or ''
+    if '优先级 0，Runnable' not in evidence:return evidence
+    from ..analysis.results import wait_evidence_text
+    for peer in cause.get('blocking_chain') or ():
+        tid=peer.get('thread_id')
+        marker=f'（TID {tid}'
+        start=evidence.find(marker+'，')
+        if start<0:start=evidence.find(marker+'）')
+        if start<0:continue
+        end=evidence.find('（TID ',start+1)
+        if end<0:end=len(evidence)
+        section=evidence[start:end]
+        root=peer.get('root_cause') or {}
+        for verdict in (root,*((peer.get('result') or {}).get('hypotheses') or ())):
+            detail=verdict.get('priority_detail')
+            if (not detail or verdict.get('thread_id')!=tid or verdict.get('status')!='supported'
+                    or detail.get('target_priority') is not None):continue
+            label=wait_evidence_text(dict(priority_detail=detail,observed_ns=verdict.get('observed_ns',0)))
+            old='优先级 0，'+label.split('，',1)[1]
+            section=section.replace(old,label)
+        evidence=evidence[:start]+section+evidence[end:]
+    return evidence
+
+
 def project_saved_conclusions(page):
     """Apply existing placeholder cleanup to saved cards without changing chart ranks."""
     def clean(rows):
@@ -123,6 +149,15 @@ def project_saved_conclusions(page):
         if not isinstance(frame,dict):continue
         rows=frame.get('analysis_results') or []
         cleaned=clean(rows)
+        repairs={row['evidence']:saved_priority_evidence(row) for row in cleaned
+                 if isinstance(row.get('evidence'),str) and '优先级 0，Runnable' in row['evidence']}
+        if repairs:
+            def restore(row):
+                text=row.get('evidence')
+                return dict(row,evidence=repairs[text]) if isinstance(text,str) and text in repairs else row
+            cleaned=[restore(row) for row in cleaned]
+            if frame.get('problem_causes'):
+                frame=dict(frame,problem_causes=[restore(row) for row in frame['problem_causes']])
         if cleaned==rows:continue
         frame=dict(frame,analysis_results=cleaned)
         if cleaned and is_unresolved_placeholder(frame.get('root_cause')):
@@ -449,6 +484,7 @@ class PreanalysisDetails:
     """Collect only frame identities already referenced by operation answers."""
     def __init__(self,overview):
         self.requested=set();self.saved={}
+        self.priority_labels={}
         for operation in (overview.get('operation_comparison') or {}).get('rows') or []:
             for frame in (operation.get('agent_analysis') or {}).get('frame_comparisons') or []:
                 for item in [frame['target_frame']]+(frame.get('baseline_frames') or []):
@@ -460,12 +496,31 @@ class PreanalysisDetails:
         target=card.get('target') or {}
         baseline=card.get('baseline') or {}
         for frame,entry in ((row,target),(dict(baseline,side='baseline'),baseline)):
+            # Operation summaries quote whole evidence strings without their worker records.
+            for cause in entry.get('analysis_results') or ():
+                old=cause.get('evidence') or ''
+                if '优先级 0，Runnable' in old:
+                    self.priority_labels.setdefault(old,set()).add(saved_priority_evidence(cause))
             key=_identity(frame)
             if key in self.requested and entry:
                 self.saved.setdefault(key,(entry.get('analysis_results') or [],entry.get('special_frame_tags') or [],
                                            (entry.get('frame_analysis') or {}).get('participants') or []))
 
+    def restore_priority_labels(self,value):
+        repairs={old:next(iter(labels)) for old,labels in self.priority_labels.items()
+                 if len(labels)==1 and old not in labels}
+        if repairs:
+            def restore(value):
+                if isinstance(value,dict):return {k:restore(v) for k,v in value.items()}
+                if isinstance(value,list):return [restore(v) for v in value]
+                if isinstance(value,str) and '优先级 0，Runnable' in value:
+                    for old,new in repairs.items():value=value.replace(old,new)
+                return value
+            return restore(value)
+        return value
+
     def project(self,overview,candidates=None):
+        overview=self.restore_priority_labels(overview)
         comparison=overview.get('operation_comparison') or {};operations=[]
         for operation in comparison.get('rows') or []:
             analysis=operation.get('agent_analysis') or {};html=analysis.get('html') or '';blocks=[];seen=set()

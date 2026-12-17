@@ -42,8 +42,31 @@ class TraceEvidence:
     def pending_contrasts(self):
         return sorted({field for scan in self.scans.values() for field in scan['contrasts']})
 
-    def sampling_review(self, draft='', sources=()):
+    def sampling_review(self, draft='', sources=(), question=''):
         refs={int(n) for n in re.findall(r'\[(\d+)\]',draft)}
+        # Ask for a scoped explanation, never manufacture a cause when the investigation is incomplete.
+        if re.search(r'直接归因于|同属.{0,8}线程池|确实主要由',draft) and any(
+                s['reference'] in refs and s['text'].startswith(('帧内根因｜','依赖线程调度｜')) for s in sources):
+            return ('请核对归因强度。保留主要竞争线程和实测时长，时间重叠只能支持竞争解释。'
+                    '名称不能证明线程池归属；唤醒关联不能证明持锁或解释全部等待。直接给出修正后的回答。')
+        if re.search(r'原因(?:仍然|仍|尚|目前)?(?:未知|不明)|无法(?:判断|确定|确认).*原因',draft):
+            for source in sources:
+                if source['reference'] in refs and source['text'].startswith(('帧内根因｜','依赖线程调度｜')):
+                    return (f"复核报告 [{source['reference']}] 中所问对象的直接证据。先解释已观测到的机制、"
+                            "主要贡献者和各自时长，再明确哪一步没有记录。不要把更深层的未知写成整个原因未知。"
+                            "如果记录确实不足以解释，保留未知并指出具体缺口。")
+        for source in sources:
+            if source['reference'] in refs or not source['text'].startswith('依赖线程调度｜'):
+                continue
+            for name,tid in re.findall(r'^(.+?)（TID (\d+)）',source['text'],re.M):
+                # A pool name can omit its numeric suffix. Never match a different numbered worker.
+                pool=re.sub(r'-\d+$','',name)
+                if ((pool and pool!='线程' and re.search(re.escape(pool)+r'(?![\w-])',question,re.I|re.ASCII))
+                        or (name!='线程' and re.search(re.escape(name)+r'(?![\w-])',question,re.I|re.ASCII))
+                        or re.search(rf'\bTID\s*{tid}(?!\d)',question,re.I|re.ASCII)):
+                    return (f"用户点名的线程在报告 [{source['reference']}] 有独立调度记录。"
+                            "核对所问线程和区间，先解释它等 CPU 时的同核占用。帧线程快查无法替代。"
+                            "保留已证实的调度延迟，持锁身份另述。")
         if not self.matches and not self.rows and any(
                 s['reference'] in refs and re.search('同一?帧|配对|帧对',s['text']) for s in sources):
             return ('草稿涉及帧对应。总结里的帧对可能只是低分参考。若判断依赖已确认对应，'
@@ -325,7 +348,7 @@ class TraceEvidence:
                 if repair:
                     raise WorkbenchError('unsupported_performance_scope',503,message=reason)
                 omitted = True
-                verified.extend(lines[t[0]] for t in TOKEN.finditer(block) if t[0] in lines)
+                verified.extend(t[0] for t in TOKEN.finditer(block) if t[0] in lines)
             elif TOKEN.search(block) or re.search(r'\[\d+\]',block):
                 verified.append(block)
         if omitted:
@@ -334,4 +357,15 @@ class TraceEvidence:
             if not verified:
                 return '当前证据不足，无法核对引用。'
             text = '部分解释与所引样本不一致，已略去。以下仅保留可核对的部分。\n'+'\n'.join(dict.fromkeys(verified))
-        return TOKEN.sub(lambda m:lines[m[0]].rstrip('。') if text[m.end():m.end()+1] in ('。','，','；','、') else lines[m[0]],text)
+        # Quick placeholders expand to a complete cited block. Check every use
+        # above, then show the block once even if several tools returned it.
+        shown=set()
+        def expand(match):
+            token=match[0]
+            if token in self.quick_refs:
+                if token in shown:
+                    return ''
+                shown.add(token)
+            return lines[token].rstrip('。') if text[match.end():match.end()+1] in ('。','，','；','、') else lines[token]
+        rendered=TOKEN.sub(expand,text)
+        return re.sub(r'(?m)^[ \t]*。[ \t]*$','',rendered).strip() if shown else rendered

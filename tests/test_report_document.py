@@ -18,6 +18,31 @@ def embedded(data):
     return '<script>const REPORT_DATA = '+json.dumps(data,ensure_ascii=False)+';</script>'
 
 
+def test_legacy_priority_document_search_and_citation(reports):
+    import hashlib
+    from perfsage.vnext.result_store import write_result
+    app,_,_,project,*_=reports
+    store=app.state.store
+    old='worker（TID 42，等待结束处唤醒推导）：CPU调度延迟；优先级 0，Runnable 2.00 ms'
+    job,path=publish(store,project,'e',embedded(dict(frame=dict(evidence=old),overview=dict(text='摘要'+old))))
+    root=dict(thread_id=42,status='supported',observed_ns=2000000,priority_detail=dict(selected_priority=27))
+    cause=dict(evidence=old,blocking_chain=[dict(thread_id=42,root_cause=root)])
+    source=path.with_suffix('.json')
+    write_result(source,dict(findings=[dict(observation_id='obs',frame_card=dict(target=dict(analysis_results=[cause])))]))
+    with store.db(write=True) as db:
+        db.execute('INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',
+                   ('artifact-analysis',job,project['id'],'analysis.json',str(source),'application/json','report',
+                    hashlib.sha256(source.read_bytes()).hexdigest()))
+    query=ReportQuerySession(store,lambda *_:None)
+    try:
+        hits=query.read(job,'worker',document=dict(search='worker'))['excerpts']
+        assert len(hits)==2
+        for item in hits:
+            assert '优先级 27，Runnable' in item['text']
+            assert query.read(job,'引用',item['excerpt_id'])['excerpts']==[item]
+    finally:query.close()
+
+
 def test_document_search_table_new_fields_and_reference(reports):
     app,_,_,project,*_=reports
     table='<table><tr><th>执行</th><th>已观测丢帧（目标 / 基线）</th></tr><tr><td>1.1.1.1</td><td>5 / 2</td></tr></table>'

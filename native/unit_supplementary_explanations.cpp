@@ -2047,16 +2047,22 @@ std::string wait_evidence(const V &value) {
            "%，影响时长 " +
            fixed(double(integer(supply, "impact_duration_ns")) / 1e6) + " ms";
   const auto &priority = f(value, "priority_detail");
-  if (!priority.null())
-    return "优先级 " +
-           std::to_string(
-               integer(priority, "target_priority",
-                       integer(priority, "blocker_thread_priority"))) +
+  if (!priority.null()) {
+    std::string label = "未记录";
+    for (const auto *key : {"target_priority", "selected_priority", "blocker_thread_priority"}) {
+      const auto &number = f(priority, key);
+      if (!number.null()) {
+        label = std::to_string(number.integer());
+        break;
+      }
+    }
+    return "优先级 " + label +
            "，Runnable " +
            fixed(double(integer(priority, "runnable_ns",
                                 integer(value, "observed_ns"))) /
                  1e6) +
            " ms";
+  }
   const auto &sleep = f(value, "sleep_detail");
   if (!sleep.null())
     return text(sleep, "cause") + "；" + wait_evidence(f(sleep, "root_cause"));

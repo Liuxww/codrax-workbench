@@ -19,6 +19,9 @@ from .report_answers import ReportExcerpts, is_summary_question
 NAME = 'report-query.sqlite3'
 SCHEMA = 'codrax-report-query/1'
 FINDING_BASE = 1_000_000_000
+# Virtual excerpts reuse the published finding offset without rebuilding old indexes.
+DEPENDENCY_BASE = 4_000_000_000
+FRAME_CAUSES_BASE = 5_000_000_000
 FRAME_IDENTITY = 'trace-vsync/1'
 FRAME_CARD_IDENTITY = 'saved-frame-card/1'
 
@@ -294,6 +297,105 @@ def validate_filters(value):
     return value
 
 
+def _frame_causes(row,vsync):
+    """Cite published causes in report order, retaining native measurement boundaries."""
+    from .frame_lock_answer import _milliseconds
+    from ..vnext.report_conclusions import saved_priority_evidence
+    from ..vnext.supply_breakdown import supply_sample
+    card=(row.get('frame_card') or {}).get('target') or {}
+    lines=[]
+    windows=[]
+    for cause in card.get('analysis_results') or row.get('native_frame_explanations') or ():
+        title=cause.get('root_cause')
+        if not title or not cause.get('evidence'):continue
+        status=cause.get('status') or cause.get('impact_admission')
+        line=f"{title}（{status}）" if status else title
+        line+=' '+str(saved_priority_evidence(cause))
+        info=cause.get('investigation_detail') or {}
+        waits=info.get('wait_intervals') or ()
+        if waits:
+            line+=' 等待区间（ns）'+'、'.join(f"[{w['start_ns']}, {w['end_ns']})" for w in waits[:5])
+            if len(waits)>5:line+='（仅列前五段）'
+        if cause.get('lock_group') and cause.get('wait_intervals_ns'):
+            windows.append(f"第 {len(lines)+1} 条锁等待明细（ns，按保存端点，区间数不作事件次数）"+
+                           '、'.join(f"[{w['start_ns']}, {w['end_ns']})" for w in cause['wait_intervals_ns'][:40]))
+            if len(cause['wait_intervals_ns'])>40:windows[-1]+='（仅列前四十段）'
+        if cause.get('evidence_details'):
+            line+=' '+str(cause['evidence_details'])
+        for core in info.get('top_occupants_by_cpu',()):
+            if core['threads']:
+                line+=f" CPU {core['cpu']} 占用样例 "+'、'.join(
+                    f"{t['thread_name']}（TID {t['thread_id']}）{_milliseconds(t['occupied_ns'])}"
+                    for t in core['threads'][:3])
+        if info.get('causal_limit'):line+=' '+info['causal_limit']
+        for peer in cause.get('blocking_chain') or ():
+            root=peer.get('root_cause') or {}
+            if (root.get('mechanism')!='cpu_supply' or root.get('status')!='supported'
+                    or root.get('source_id')!=row['source_id'] or root.get('side')!=row['side']
+                    or root.get('thread_id')!=peer.get('thread_id')):continue
+            amounts=supply_sample(root.get('supply_counterfactual') or {},())['amounts']
+            if amounts:
+                line+=f" 依赖 TID {peer['thread_id']} 供给损失分项估算 "+'、'.join(
+                    label+' '+_milliseconds(ns) for label,ns in amounts.items())
+        lines.append(re.sub(r'https?://\S+|[A-Za-z]:[\\/]\S+|(?:/[^\s/]+){2,}', '[路径省略]',line))
+    if not lines:return ''
+    side={'target':'目标侧','baseline':'基线侧'}.get(row['side'],'版本侧未知')
+    text=f"帧内根因｜VSync {vsync}，{side}，帧线程 TID {row['thread_id']}。按报告原顺序，影响不可直接相加。\n"+'\n'.join([*lines,*windows])
+    return text if len(text)<=1600 else text[:1580]+'…（后续内容省略）'
+
+
+def _dependency_schedule(row, vsync):
+    """Project saved native dependency windows only. Never substitute the frame's own state."""
+    from .frame_lock_answer import _milliseconds
+    card=(row.get('frame_card') or {}).get('target') or {}
+    lines=[]
+    for cause in card.get('analysis_results') or row.get('native_frame_explanations') or ():
+        for peer in cause.get('blocking_chain') or ():
+            root=peer.get('root_cause') or {}
+            result=peer.get('result') or {}
+            tid=peer.get('thread_id')
+            if (root.get('status')!='supported' or root.get('mechanism')!='cpu_scheduling_delay'
+                    or root.get('source_id')!=row['source_id'] or root.get('side')!=row['side']
+                    or root.get('thread_id')!=tid or result.get('thread_id')!=tid):
+                continue
+            states=result.get('states_ns') or {}
+            if not states.get('runnable') or not peer.get('intervals'):
+                continue
+            windows='、'.join(f"[{i['start_ns']}, {i['end_ns']})" for i in peer['intervals'])
+            relation='唤醒关联' if peer.get('owner_source')=='wakeup_edge' else '依赖'
+            lock=cause.get('lock_group') or ()
+            label=lock[1] if len(lock)>1 else cause.get('root_cause','')
+            line=(f"{peer.get('thread_name') or '线程'}（TID {tid}）{label}，{relation}窗 {windows} ns，"
+                  f"Runnable {_milliseconds(states['runnable'])}")
+            if 'running' in states:
+                line+=f"，Running {_milliseconds(states['running'])}"
+            if peer.get('owner_source')=='wakeup_edge':
+                waiters=dict.fromkeys(owner['waiting_thread_id'] for owner in cause.get('lock_owners') or ()
+                    if owner.get('thread_id')==tid and owner.get('owner_source')=='wakeup_edge'
+                    and owner.get('waiting_thread_id'))
+                if waiters:
+                    line+=f"。等待结束时 TID {tid} 是唤醒方，唤醒了"+'、'.join(f'TID {w}' for w in waiters)
+            resources=(result.get('resource_context') or {}).get('resource_measurements') or {}
+            contention=resources.get('runnable_contention') or {}
+            occupants=(resources.get('summary') or {}).get('runnable_same_cpu_running_ns')
+            if occupants and contention.get('thread_id')==tid:
+                top=sorted(occupants.items(),key=lambda item:-item[1])[:3]
+                line+='，同核运行'+('（部分覆盖）' if contention.get('status')!='observed' else '')+' '
+                line+='、'.join(f'{name} {_milliseconds(ns)}' for name,ns in top)
+            else:
+                line+='，缺少同核占用明细'
+            lines.append(re.sub(r'https?://\S+|[A-Za-z]:[\\/]\S+|(?:/[^\s/]+){2,}', '[路径省略]',line))
+    if not lines:return ''
+    side={'target':'目标侧','baseline':'基线侧'}.get(row['side'],'版本侧未知')
+    text=(f"依赖线程调度｜VSync {vsync}，{side}，帧线程 TID {row['thread_id']}。"
+          "同核指等待 CPU 时最后运行的核，列重叠最长的至多三项，不能证明独占或直接抢占。唤醒关系不确认持锁身份。")
+    for line in dict.fromkeys(lines):
+        if len(text)+len(line)>1580:
+            return text+'\n其余明细已省略。'
+        text+='\n'+line
+    return text
+
+
 def _source_binding(db, source_id, side):
     source=db.execute('SELECT sha256,trace_name,ambiguous,identity_kind FROM source_catalog WHERE source_id=? '
         'AND side IN (?,?) ORDER BY side=? DESC LIMIT 1',(source_id,side or '','',side or '')).fetchone()
@@ -495,8 +597,12 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
             return dict(status='index_upgrade_required',job_id=job['id'],excerpts=[],
                 message='该报告旧索引尚未保存vsync ID，请离线补建索引；未读取或重新分析Trace。')
         clauses=[];arguments=[]
+        requested=int(excerpt_id.split(':')[1]) if excerpt_id else None
+        projections={DEPENDENCY_BASE:_dependency_schedule,FRAME_CAUSES_BASE:_frame_causes}
+        projection=next((base for base in projections if requested is not None and base<=requested<base+FINDING_BASE),None)
         if excerpt_id:
-            clauses.append('e.ordinal=?');arguments.append(int(excerpt_id.split(':')[1]))
+            clauses.append('e.ordinal=?')
+            arguments.append(requested-projection+FINDING_BASE if projection else requested)
         if filters:
             clauses.append('e.ordinal>=?');arguments.append(FINDING_BASE)
             clauses.append('e.ordinal<?');arguments.append(causes.CAUSE_BASE)
@@ -577,6 +683,25 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         else:citation_rows=frame_rows
         excerpts=[dict(reference=i,text=text,anchor=anchor,excerpt_id=report['sha256']+':'+str(ordinal))
                   for i,(ordinal,text,anchor) in enumerate(citation_rows,1)]
+        # A saved dependency is a separate citation, never a new selectable frame.
+        single=filters and filters.get('after')==-1 and ('vsync_id' in filters or 'observation_id' in filters)
+        if projection:
+            excerpts=[]
+        result_path=paths.get('analysis.json') or paths.get('result.json')
+        if (single or projection) and len(found)==1 and frame_identity and result_path:
+            from .agent_queries import MAX_REPORT_BYTES
+            ordinal=frame_rows[0][0]
+            observation,vsync=db.execute('SELECT observation_id,vsync_id FROM entries WHERE ordinal=?',(ordinal,)).fetchone()
+            reader=ResultReader(result_path,max_indexed_bytes=MAX_REPORT_BYTES,charge_read=charge_read)
+            if reader.index_start is not None:
+                position=ordinal-FINDING_BASE
+                saved=reader.finding_at(position,result_fields=(),evidence_paths=())
+                if saved['observation_id']!=observation:raise WorkbenchError('artifact_changed',409)
+                for base,project in projections.items():
+                    if projection and projection!=base:continue
+                    if detail:=project(saved,vsync):
+                        excerpts.append(dict(reference=len(excerpts)+1,text=detail,anchor='',
+                                             excerpt_id=f"{report['sha256']}:{base+position}"))
         observations=[]
         # Page identities come from indexed columns, independently of the
         # bounded preview text (which may end in the middle of a JSON field).

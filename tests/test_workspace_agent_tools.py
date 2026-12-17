@@ -245,6 +245,53 @@ def test_frame_views_reuse_one_scan_without_cli(client,investigation,fake_model,
     assert len(scans)==1 and not scans[0].exists() and not case['record'].exists()
 
 
+def test_single_frame_includes_citable_dependency_scheduling(client,investigation,fake_model):
+    import hashlib
+    from perfsage.vnext.result_store import read_result,write_result
+    from perfsage.workbench.report_index import backfill
+    from perfsage.workbench.report_query_session import ReportQuerySession
+    job,store,path=(investigation[k] for k in ('job','store','analysis'))
+    data=read_result(path)
+    frame=data['findings'][0]
+    root=dict(status='supported',mechanism='cpu_scheduling_delay',thread_id=456,
+              source_id=frame['source_id'],side='target')
+    resources=dict(runnable_contention=dict(thread_id=456,status='observed'),
+                   summary=dict(runnable_same_cpu_running_ns={'worker (TID 42)':3100000}))
+    peer=dict(thread_id=456,thread_name='#pool-109',owner_source='wakeup_edge',root_cause=root,
+              intervals=[dict(start_ns=1000000000,end_ns=1008501000)],
+              result=dict(thread_id=456,states_ns=dict(running=39000,runnable=8462000),
+                          resource_context=dict(resource_measurements=resources)))
+    frame['native_frame_explanations'].append(dict(root_cause='ART 锁竞争',lock_group=['art','InternTable lock'],
+        blocking_chain=[peer,dict(peer,thread_name='wrong-side',root_cause=dict(root,side='baseline'))]))
+    write_result(path,data)
+    with store.db(write=True) as db:
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+                   (hashlib.sha256(path.read_bytes()).hexdigest(),job))
+    backfill(store,job)
+    session=ReportQuerySession(store,lambda *args:None)
+    try:
+        page=session.read(job,'单帧',filters=dict(vsync_id=500,after=-1))
+        assert len(page['frame_candidates'])==1
+        anchor,dependency,causes=page['excerpts']
+        assert '已有调度供给记录' in causes['text']
+        assert session.read(job,'引用',causes['excerpt_id'])['excerpts'][0]['text']==causes['text']
+        assert json.loads(anchor['text'])['thread_id']==123
+        text=dependency['text']
+        assert all(s in text for s in ('#pool-109','TID 456','8.462 ms','0.039 ms','唤醒','InternTable','worker (TID 42)','3.1 ms'))
+        assert 'wrong-side' not in text
+        assert [e['text'] for e in session.read(job,'引用',dependency['excerpt_id'])['excerpts']]==[text]
+    finally:
+        session.close()
+    install,AI=fake_model
+    install([AI(content='同核有其他线程[2]，目前原因未知。'),
+             AI(content='#pool-109 等 CPU 8.462 ms，同核 worker 运行 3.1 ms[2]。')])
+    response=client.post(API+'/chat?stream=false',json=dict(message='doFrame 500的#pool线程CPU调度延迟是什么原因导致的',selected_job_id=job))
+    assert response.status_code==200,response.text
+    assert response.json()['sources'][0]['text']==text
+    assert [c['tool'] for c in response.json()['tool_calls']]==['read_report']
+    assert '8.462 ms' in response.json()['reply'] and not investigation['record'].exists()
+
+
 def test_unadmitted_quick_view_can_recover_by_reading_the_frame(client,investigation,fake_model,monkeypatch):
     from perfsage.workbench.frame_trace_queries import TraceScope
     install,AI=fake_model

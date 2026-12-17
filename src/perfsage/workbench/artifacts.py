@@ -1,6 +1,7 @@
 """Publish confirmed artifacts and serve a sandboxed report projection."""
 import hashlib
 import logging
+import mmap
 import json
 import re
 import sqlite3
@@ -23,6 +24,7 @@ from ..memory_observation import MemoryObservation
 LOG=logging.getLogger(__name__)
 ONLINE_REPORT_KEY='online-report-projection:'
 TRACE_LINK_ENCODING='obs-query-v2:'
+TRACE_PRIORITY_ENCODING=TRACE_LINK_ENCODING+'priority-v1:'
 # Match the report iframe so a viewer opened in a new tab gets its own origin.
 ONLINE_REPORT_HEADERS={'Content-Security-Policy':"sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'}
 
@@ -435,6 +437,7 @@ def public_artifact(job,row):
 def artifact_response(store,row,operation,load_id=None):
     if row['state']!='published' or operation not in ('online','download'):raise WorkbenchError('not_found',404)
     # Select and pin the same publication before the collector can detach it.
+    refresh_priority=False
     with store.db() as db:
         with read_guard:
             db.execute('BEGIN')
@@ -446,7 +449,9 @@ def artifact_response(store,row,operation,load_id=None):
             if row['media_type']=='text/html':
                 saved=db.execute('SELECT value FROM settings WHERE key=?',(ONLINE_REPORT_KEY+row['job_id'],)).fetchone()
                 receipt=json.loads(saved[0]) if saved else None
-                if operation=='online' or not receipt or not receipt[0].startswith(TRACE_LINK_ENCODING):
+                refresh_priority=(operation=='download' and json.loads(job['request']).get('kind','trace')=='trace'
+                                  and (not receipt or not receipt[0].startswith(TRACE_PRIORITY_ENCODING)))
+                if operation=='online' or refresh_priority or not receipt or not receipt[0].startswith(TRACE_LINK_ENCODING):
                     source_row=db.execute("SELECT * FROM artifacts WHERE job_id=? AND state='published' "
                                           "AND name IN ('analysis.json','result.json') ORDER BY name LIMIT 1",(row['job_id'],)).fetchone()
                     if source_row:pin(source_row['path'])
@@ -463,8 +468,11 @@ def artifact_response(store,row,operation,load_id=None):
     if operation=='download' and row['media_type']=='application/json':
         from ..vnext.result_store import read_result
         return JSONResponse(projection(read_result(path)),headers={'Content-Disposition':'attachment; filename="'+row['name']+'"'})
-    # Only upgrade old downloads with affected locators and a retained source.
-    if download and (not needs_obs_query_refresh(link_inputs) or not Path(source_row['path']).is_file()):
+    # Upgrade old downloads only when the sealed analysis is still available.
+    if refresh_priority and path.stat().st_size:
+        with path.open('rb') as stream, mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ) as html:
+            refresh_priority=html.find('优先级 0，Runnable'.encode())>=0
+    if download and (not (refresh_priority or needs_obs_query_refresh(link_inputs)) or not Path(source_row['path']).is_file()):
         return download
     if row['media_type']!='text/html':raise WorkbenchError('online_report_required')
     if not source_row:raise WorkbenchError('report_projection_unavailable',409)
@@ -489,7 +497,8 @@ def _online_projection_identity(request,link_inputs,gap_status):
     version=3 if kind=='fence-gap' else 1
     if kind=='trace':
         version=12 if request.get('frame_platform')=='auto' else 11
-    return TRACE_LINK_ENCODING+request_digest((f'workbench-online-report/{version}',kind,link_inputs,gap_status))
+    prefix=TRACE_PRIORITY_ENCODING if kind=='trace' else TRACE_LINK_ENCODING
+    return prefix+request_digest((f'workbench-online-report/{version}',kind,link_inputs,gap_status))
 
 
 def _online_gap_status(store,job_id):

@@ -160,6 +160,9 @@ def test_receive_vsync_preserves_blocker_root(tmp_path, format, window, deferred
                        for row in card['frame_card']['target']['analysis_results'])
         return
     assert root['mechanism'] == expected and root['status'] == 'supported', cause
+    if scenario in ('scheduling','unknown_priority'):
+        priority=root['local_root_cause']['priority_detail']['selected_priority']
+        assert priority == root['priority_relation']['blocker_priority'] == (53 if scenario=='scheduling' else None)
     assert cause['mechanism'] == 'sleep_dependency' and cause['status'] == 'supported', cause
     card, = prepare(result, manifest)['analysis']['findings']
     assert any(label in row['root_cause']

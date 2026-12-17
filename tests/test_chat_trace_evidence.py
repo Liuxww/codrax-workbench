@@ -6,6 +6,98 @@ from perfsage.workbench.contracts import WorkbenchError
 from perfsage.workbench.trace_evidence import TraceEvidence
 
 
+def test_quick_measurement_is_expanded_once_even_after_scope_repair():
+    e=TraceEvidence()
+    first=e.record_quick(34,dict(scheduler='VSync 879，TID 11430，runnable 5.834 ms。'))
+    other=e.record_quick(35,dict(scheduler='VSync 880，TID 11430，runnable 5.834 ms。'))
+    for draft in (first+'\n\n'+first+'。', first+'\n\n不支持 999 ms '+first):
+        rendered=e.render(draft+'\n'+other,[],False)
+        assert rendered.count('报告选帧 [34]')==rendered.count('报告选帧 [35]')==1
+        assert '999 ms' not in rendered
+
+
+def test_saved_cause_review_does_not_override_missing_evidence():
+    e=TraceEvidence()
+    sources=[dict(reference=3,text='帧内根因｜VSync 77，供给不足')]
+    assert '复核报告 [3]' in e.sampling_review('存在供给损失[3]，目前原因未知。',sources)
+    assert not e.sampling_review('供给损失主要来自核簇，温控上限未记录[3]。',sources)
+    assert not e.sampling_review('原因未知[4]。',sources)
+
+
+def test_dependency_question_reviews_anchor_only_answer():
+    e=TraceEvidence()
+    quick=e.record_quick(1,dict(scheduler='VSync 879，TID 11430，runnable 5.834 ms。'))
+    sources=[dict(reference=2,text='依赖线程调度｜VSync 879\n#tp-default-109（TID 11627）Runnable 8.462 ms')]
+    question='doFrame 879的#tp-default线程CPU调度延迟是什么原因导致的'
+    assert '[2]' in e.sampling_review('无法判断。'+quick,sources,question)
+    assert not e.sampling_review('该线程等待调度[2]。',sources,question)
+    assert not e.sampling_review(quick,sources,'主线程运行多久')
+    assert not e.sampling_review(quick,sources,'#tp-default-110 的调度延迟')
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+def test_saved_causes_keep_order_and_scoped_measurements(platform):
+    from perfsage.workbench.report_index import _frame_causes
+    occupant=dict(thread_name='runner',thread_id=56,occupied_ns=4000000)
+    root=dict(status='supported',mechanism='cpu_supply',thread_id=12,source_id='s',side='target',
+              supply_counterfactual=dict(cluster_saved_ns=1000000))
+    causes=[dict(root_cause='锁等待',evidence='关联线程',
+                 blocking_chain=[dict(thread_id=12,root_cause=root)],
+                 investigation_detail=dict(wait_intervals=[dict(start_ns=10,end_ns=20)])),
+            dict(root_cause='高算力核被占用',evidence='估算',investigation_detail=dict(
+                top_occupants_by_cpu=[dict(cpu=6,threads=[occupant])],causal_limit='不代表整帧收益'))]
+    row=dict(side='target',source_id='s',thread_id=10,frame_card=dict(target=dict(platform=platform,analysis_results=causes)))
+    detail=_frame_causes(row,88)
+    assert detail.index('锁等待')<detail.index('高算力核被占用')
+    assert all(s in detail for s in ('[10, 20)','核簇损失 1 ms','CPU 6','runner','4 ms','不代表整帧收益'))
+    assert '核簇损失' not in _frame_causes(dict(row,side='baseline'),88)
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+def test_saved_worker_priority_in_frame_summary_and_chat(platform):
+    from perfsage.vnext.report_conclusions import project_saved_conclusions,PreanalysisDetails
+    from perfsage.workbench.report_index import _frame_causes
+    old='；'.join(f'关联线程（TID {tid}，等待结束处唤醒推导）：CPU调度延迟；优先级 0，Runnable 2.00 ms'
+                 for tid in (11,12,13))
+    peers=[dict(thread_id=tid,root_cause=dict(thread_id=tid,status='supported',observed_ns=2000000,
+                priority_detail=dict(selected_priority=p))) for tid,p in ((11,31),(12,0),(13,None))]
+    cause=dict(root_cause='锁竞争',evidence=old,blocking_chain=peers)
+    page=dict(target=dict(platform=platform,analysis_results=[cause],problem_causes=[dict(evidence=old)]))
+    row=dict(frame_card=page,side='target',thread_id=1,source_id='s')
+    frame=project_saved_conclusions(page)['target']
+    expected=old.replace('优先级 0','优先级 31',1).replace('TID 13，等待结束处唤醒推导）：CPU调度延迟；优先级 0',
+        'TID 13，等待结束处唤醒推导）：CPU调度延迟；优先级 未记录')
+    assert frame['analysis_results'][0]['evidence']==frame['problem_causes'][0]['evidence']==expected
+    assert expected in _frame_causes(row,1)
+    overview=dict(agent_version_summary=dict(text='引用'+old))
+    scan=PreanalysisDetails(overview)
+    scan.add(row)
+    assert scan.project(overview)['agent_version_summary']['text']=='引用'+expected
+    assert cause['evidence']==old
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+def test_saved_scheduling_respects_thread_source_and_missing_coverage(platform):
+    from perfsage.workbench.report_index import _dependency_schedule
+    root=dict(status='supported',mechanism='cpu_scheduling_delay',source_id='s1',side='target',thread_id=42)
+    resources=dict(runnable_contention=dict(thread_id=42,status='partial'),
+                   summary=dict(runnable_same_cpu_running_ns={'worker':500000}))
+    peer=dict(thread_name='worker-7',thread_id=42,root_cause=root,intervals=[dict(start_ns=10,end_ns=2000010)],
+              result=dict(thread_id=42,states_ns=dict(runnable=2000000),resource_context=dict(resource_measurements=resources)))
+    target=dict(platform=platform,analysis_results=[dict(root_cause='等待',blocking_chain=[peer])])
+    row=dict(frame_card=dict(target=target),source_id='s1',side='target',thread_id=1)
+    assert '部分覆盖' in _dependency_schedule(row,88)
+    peer['owner_source']='wakeup_edge'
+    target['analysis_results'][0]['lock_owners']=[dict(owner_source='wakeup_edge',thread_id=42,waiting_thread_id=1)]
+    assert 'TID 42 是唤醒方，唤醒了TID 1' in _dependency_schedule(row,88)
+    resources['runnable_contention']['thread_id']=1
+    assert '缺少同核占用明细' in _dependency_schedule(row,88)
+    assert not _dependency_schedule(dict(row,source_id='s2'),88)
+    assert not _dependency_schedule(dict(row,side='baseline'),88)
+    root['status']='unknown'
+    assert not _dependency_schedule(row,88)
+
+
 @pytest.mark.parametrize('platform',['guest','aosp','harmony'])
 def test_native_group_direction_and_review(platform):
     evidence=TraceEvidence()
