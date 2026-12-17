@@ -887,7 +887,8 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             if(metadata_only==1) {
                 const bool marker=format.marker;
                 const bool metadata_event=decode_plan.supplement&&(!marker||decode_plan.present);
-                const bool metadata_marker=marker&&(e.body.rfind("S|",0)==0||e.body.rfind("F|",0)==0||
+                const bool metadata_marker=marker&&((e.name=="sh"&&e.body.rfind("B|66666|TestScenarios_",0)==0)||
+                    e.body.rfind("S|",0)==0||e.body.rfind("F|",0)==0||
                     e.body.rfind("C|",0)==0||sys_trim(e.body).rfind("trace_event_clock_sync:",0)==0);
                 if(!metadata_event&&!metadata_marker)continue;
             }

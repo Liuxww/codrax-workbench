@@ -197,6 +197,8 @@ def prepare(outcome,manifest):
         page_metadata['frame_count_summary']=analysis['frame_count_summary']
     if 'detected_frame_counts_by_platform' in analysis:
         page_metadata['detected_frame_counts_by_platform']=analysis['detected_frame_counts_by_platform']
+    if 'scenario_catalog' in analysis:
+        page_metadata['scenario_catalog']=analysis['scenario_catalog']
     if 'operation_startup_states' in analysis:
         page_metadata['operation_startup_states']=analysis['operation_startup_states']
     if 'operation_frame_profiles' in analysis:

@@ -1,4 +1,5 @@
 #include "unit_operations_detail.h"
+#include "unit_business.h"
 #include "package_identity.h"
 #include "unit_execution_progress.h"
 #include "unit_frame_matching.h"
@@ -488,6 +489,8 @@ std::string directory_key(std::string path) {
 }
 std::optional<std::int64_t> normalized_bound_ns(const V& row,const V* source,
         const char* field) {
+    if(str(row,"catalog_origin")=="trace_scenarios/1")
+        return int_at(row,std::string(field)=="start_us"?"start_ns":"end_ns");
     const auto* raw=get(row,field);if(!raw)return std::nullopt;
     const auto* integer=std::get_if<std::int64_t>(&raw->data);
     const auto value=number(raw);if(!value)return std::nullopt;
@@ -608,6 +611,155 @@ std::string startup_identity(const V& observation) {
         else if(window&&has(*window,key))identity[key]=copy(get(*window,key));
     }
     return identity_fields(V(std::move(identity))).json();
+}
+
+// Resolve once while the complete catalogue is live. Detailed frame windows
+// need only the resolved intervals, never another read of the marker events.
+V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlView& control) {
+    const auto& entries=sources.entries;
+    if(std::none_of(entries.begin(),entries.end(),[](const auto& e){
+        return e.store&&!e.store->metadata.at("scenario_markers").null();
+    }))return {};
+    using Group=std::vector<std::size_t>;
+    std::map<std::pair<std::string,std::string>,Group> groups;
+    for(std::size_t i=0;i<entries.size();++i)if(entries[i].store)
+        groups[{source_side(sources,i),physical_execution_identity(entries[i].descriptor,V::object())}].push_back(i);
+    const auto& original=input.at("local_scopes").items();
+    std::set<std::size_t> replaced;
+    std::set<std::size_t> marker_sources;
+    const auto owns_step=[&](std::size_t i,const V& row) {
+        const auto& desc=entries[i].descriptor;
+        return str(row,"side")==source_side(sources,i)&&
+            (!has(row,"source_id")||str(row,"source_id")==source_id(sources,i))&&
+            str(row,"test_case_name")==str(desc,"test_case_name")&&
+            str(row,"test_case_execution_id")==str(desc,"test_case_execution_id")&&
+            (!has(row,"data_directory")||!has(desc,"data_directory")||
+             directory_key(str(row,"data_directory"))==directory_key(str(desc,"data_directory")));
+    };
+    A scopes,incomplete,conflicts;
+    for(const auto& [key,members]:groups) {
+        // Same device clock is proven only when the wall-minus-trace offset
+        // intervals have a common intersection. Never sort by capture filename.
+        I low=std::numeric_limits<I>::min(),high=std::numeric_limits<I>::max();
+        bool aligned=true;
+        for(auto i:members) {
+            const auto& clock=entries[i].descriptor.at("clock_alignment");
+            if(str(clock,"status")!="aligned"){aligned=false;break;}
+            const I offset=clock.at("offset_ns").integer();
+            low=std::max(low,offset);
+            high=std::min(high,offset+clock.at("uncertainty_ns").integer());
+        }
+        std::vector<Group> domains;
+        if(aligned&&low<=high)domains.push_back(members);
+        else for(auto i:members)domains.push_back({i});
+        for(const auto& domain:domains) {
+            check_cancelled(control);
+            std::map<I,V> starts;
+            std::multimap<I,V> ends;
+            std::vector<std::pair<I,I>> observed;
+            for(auto i:domain) {
+                const auto& store=*entries[i].store;
+                observed.emplace_back(store.first,store.last);
+                const auto* points=array(get(store.metadata,"scenario_markers"));
+                if(!points)continue;
+                for(auto point:*points) {
+                    point["source_id"]=source_id(sources,i);
+                    const I t=point.at("timestamp_ns").integer();
+                    if(str(point,"type")=="start")starts.emplace(t,std::move(point));
+                    else ends.emplace(t,std::move(point));
+                }
+            }
+            if(starts.empty())continue;
+            marker_sources.insert(domain.begin(),domain.end());
+            std::sort(observed.begin(),observed.end());
+            struct Step {std::size_t index;I start,end;};
+            std::vector<Step> steps;
+            for(std::size_t n=0;n<original.size();++n) {
+                const auto& row=original[n];
+                if(str(row,"side")!=key.first||str(row,"operation_name").empty())continue;
+                for(auto i:domain) {
+                    if(!owns_step(i,row))continue;
+                    const auto& desc=entries[i].descriptor;
+                    replaced.insert(n);
+                    auto a=normalized_bound_ns(row,&desc,"start_us"),b=normalized_bound_ns(row,&desc,"end_us");
+                    if(a&&b)steps.push_back({n,*a,*b});
+                    break;
+                }
+            }
+            I ordinal=0;
+            for(auto it=starts.begin();it!=starts.end();++it) {
+                check_cancelled(control);
+                const auto& [begin,point]=*it;
+                const auto name=str(point,"operation_name");
+                const auto next=std::next(it);
+                ++ordinal;
+                V proof=O{{"start",point}};
+                std::optional<I> finish;
+                if(next!=starts.end()) {
+                    finish=next->first;
+                    proof["next_start"]=next->second;
+                }
+                for(auto e=ends.upper_bound(begin);e!=ends.end()&&(!finish||e->first<=*finish);++e) {
+                    if(str(e->second,"marker_identity")!=str(point,"marker_identity")||
+                       str(e->second,"operation_name")!=name)continue;
+                    proof["end"]=e->second;
+                    if(!finish)finish=e->first;
+                    break;
+                }
+                std::set<I> fallback;
+                for(const auto& [n,a,b]:steps) {
+                    const auto& step=original[n];
+                    if(a>=begin&&finish&&a<*finish&&(a!=begin||b!=*finish||str(step,"operation_name")!=name))
+                        conflicts.emplace_back(O{{"start",point},{"step",step}});
+                    if(!finish&&str(step,"operation_name")==name&&a<=begin&&begin<b)fallback.insert(b);
+                }
+                if(!finish&&fallback.size()==1) {
+                    finish=*fallback.begin();
+                    proof["stepinfo_end_ns"]=*finish;
+                }
+                if(!finish){incomplete.push_back(point);continue;}
+                I covered=begin;
+                for(const auto& [a,b]:observed) {
+                    if(a>covered)break;
+                    covered=std::max(covered,b);
+                }
+                proof["capture_gap"]=I(covered<*finish);
+                for(auto i:domain) {
+                    const auto& entry=entries[i];
+                    if(entry.store->last<begin||entry.store->first>=*finish)continue;
+                    const auto& desc=entry.descriptor;
+                    O row{{"catalog_origin","trace_scenarios/1"},{"side",key.first},{"source_id",source_id(sources,i)},
+                        {"test_case_name",str(desc,"test_case_name")},{"test_case_execution_id",str(desc,"test_case_execution_id")},
+                        {"operation_index",ordinal},{"operation_name",name},{"time_domain","trace"},
+                        {"start_ns",begin},{"end_ns",*finish},{"start_us",begin%1000?V(begin/1000.0):V(begin/1000)},
+                        {"end_us",*finish%1000?V(*finish/1000.0):V(*finish/1000)},
+                        {"operation_window_basis",next!=starts.end()?"next_start":fallback.size()==1?"stepinfo_end":"marker_end"},
+                        {"marker_evidence",proof}};
+                    if(has(desc,"data_directory"))row["data_directory"]=desc.at("data_directory");
+                    scopes.emplace_back(std::move(row));
+                }
+            }
+        }
+    }
+    if(scopes.empty()&&incomplete.empty())return {};
+    // A directory StepInfo can also own an unaligned capture with no Start.
+    // Preserve that capture's original scopes without binding them a second time.
+    for(auto n:replaced) {
+        const auto& row=original[n];
+        if(has(row,"source_id"))continue;
+        for(std::size_t i=0;i<entries.size();++i) {
+            if(marker_sources.count(i)||!owns_step(i,row))continue;
+            scopes.push_back(row);
+            scopes.back()["source_id"]=source_id(sources,i);
+        }
+    }
+    A effective,removed;
+    for(std::size_t i=0;i<original.size();++i)
+        if(replaced.count(i))removed.emplace_back(I(i));else effective.push_back(original[i]);
+    effective.insert(effective.end(),scopes.begin(),scopes.end());
+    input["local_scopes"]=std::move(effective);
+    return O{{"scopes",std::move(scopes)},{"removed",std::move(removed)},
+             {"incomplete",std::move(incomplete)},{"conflicts",std::move(conflicts)}};
 }
 
 OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan& plan,

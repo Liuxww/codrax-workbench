@@ -1,0 +1,152 @@
+"""Operation boundaries must survive catalogue release and report checkpoints."""
+import hashlib
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from perfsage import native_unit
+from perfsage.vnext.checkpoint_codec import decode
+from perfsage.vnext.native_execution import _request
+from test_native_frame_matching_parity import _trace
+from test_native_parallel_1_sources_scopes import _config, _source
+
+
+def marker(t, name, kind='Start', thread='sh', pid=66666):
+    return (f'{thread}-777 (777) [001] .... {t:.9f}: print: B|{pid}|'
+            f'TestScenarios_{kind}_PerformanceDynamic#Different#0010_0002&{name}\n'
+            f'{thread}-777 (777) [001] .... {t+.000001:.9f}: print: E|{pid}\n')
+
+
+def capture(tmp_path, sid, points, *, at=2, execution='007', side='target', aligned=True):
+    path=tmp_path/(sid+'.ftrace')
+    _trace(path, [(1, at, .08, ['measure'])])
+    lines=(path.read_text(encoding='utf8')+''.join(points)).splitlines(True)
+    path.write_text(''.join(sorted(lines,key=lambda line:float(line.split(':')[0].split()[-1]))),encoding='utf8')
+    return _source(sid,path,side=side,execution_id=execution,data_directory=str(tmp_path),
+                   sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                   clock_alignment=dict(status='aligned',offset_ns=1000000000,uncertainty_ns=0) if aligned else None)
+
+
+def analyze(tmp_path,sources,steps=(),windowed=True):
+    config=_config()
+    config['thresholds']['frame_duration_ms']=33.3
+    manifest=dict(run_id='scenario',config=config,sources=sources,metrics=[],local_scopes=list(steps),comparison_context={})
+    req=_request(manifest,'scenario','scenario',native_unit.implementation_identity(),output_profile='report')
+    req.update(final_frame_results=True,frame_cards_only=True,
+               input_assets=[dict(s,cache_directory=str(tmp_path/'facts'/s['source_id'])) for s in sources])
+    if windowed:
+        req['frame_fact_window_ms']=200
+    with native_unit.execute_owned(req) as result:
+        stream=io.BytesIO()
+        result.write_checkpoint(stream.write,cancelled=lambda:False)
+    return decode(json.loads(stream.getvalue()))['analysis']
+
+
+@pytest.mark.parametrize('windowed',[True,False])
+def test_scenario_priority_far_from_frame_and_end_does_not_cut(tmp_path,windowed):
+    name='首页-3、浏览，上下滑动5次'
+    s=capture(tmp_path,'one',[marker(1,name),marker(1.2,name,'End'),marker(1.4,'wrong',thread='shx'),
+                              marker(1.5,'wrong',pid=66667),marker(3,'B'),marker(4,'B','End')])
+    step=dict(side='target',test_case_name='QQ 启动',test_case_execution_id='007',operation_name='external',
+              start_us=1500000,end_us=2300000,time_domain='trace',operation_index=1)
+    result=analyze(tmp_path,[s],[step],windowed)
+    catalog=result['scenario_catalog']
+    a,b=catalog['scopes']
+    assert catalog['removed']==[0] and catalog['conflicts']
+    assert (a['operation_name'],a['start_ns'],a['end_ns'])==(name,1000000000,3000000000)
+    assert a['marker_evidence']['end']['timestamp_ns']==1200000000
+    assert b['operation_window_basis']=='marker_end'
+    frame,=result['findings']
+    assert frame['scope']['operation_name']==name
+    assert frame['scope']['test_case_execution_id']=='007'
+    assert frame['scope']['test_case_name']=='QQ 启动'
+
+
+def test_boundary_repeated_name_and_unclosed_tail(tmp_path):
+    s=capture(tmp_path,'one',[marker(1,'A'),marker(2,'A'),marker(3,'last')])
+    result=analyze(tmp_path,[s])
+    assert [r['operation_index'] for r in result['scenario_catalog']['scopes']]==[1,2]
+    assert result['scenario_catalog']['incomplete'][0]['operation_name']=='last'
+    assert str(result['findings'][0]['scope']['operation_index'])=='2'
+
+
+def test_last_stepinfo_and_no_start(tmp_path):
+    step=dict(side='target',test_case_name='QQ 启动',test_case_execution_id='007',operation_name='A',
+              start_us=950000,end_us=2600000,time_domain='trace',operation_index=1)
+    s=capture(tmp_path,'one',[marker(1,'A')])
+    result=analyze(tmp_path,[s],[step])
+    a,=result['scenario_catalog']['scopes']
+    assert (a['operation_window_basis'],a['end_ns'])==('stepinfo_end',2600000000)
+    end=capture(tmp_path,'end',[marker(1,'A','End')])
+    result=analyze(tmp_path,[end],[step])
+    assert 'scenario_catalog' not in result
+    assert result['findings'][0]['scope']['operation_name']=='A'
+
+
+@pytest.mark.parametrize('other',[{},dict(side='baseline'),dict(execution='008'),dict(aligned=False)])
+def test_cross_source_start_boundary_requires_same_execution_side_and_clock(tmp_path,other):
+    a=capture(tmp_path,'first',[marker(1,'A')],at=1.1)
+    b=capture(tmp_path,'second',[marker(3,'B'),marker(4,'B','End')],**other)
+    result=analyze(tmp_path,[b,a])
+    catalog=result['scenario_catalog']
+    owners={r['source_id'] for r in catalog['scopes'] if r['operation_name']=='A'}
+    assert owners==(set() if other else {'first','second'})
+    if not other:
+        assert {r['scope']['operation_name'] for r in result['findings']}=={'A'}
+
+
+def test_scenario_report_uses_effective_catalog_without_stepinfo(tmp_path):
+    from perfsage.vnext import tasks
+    from perfsage.vnext.result_store import read_result
+
+    folder=tmp_path/'PerformanceDynamic_DHDoujisu_0010_007'/'hitrace'
+    folder.mkdir(parents=True)
+    s=capture(folder,'one',[marker(1,'A'),marker(3,'B'),marker(4,'B','End')])
+    cfg=_config()
+    cfg.update(workers=1,frame_fact_window_ms=200)
+    cfg['thresholds']['frame_duration_ms']=33.3
+    task=tasks.submit_trace_task(tmp_path/'jobs','scenario',[s['path']],configuration=cfg)
+    saved=tasks.execute_task(tmp_path/'jobs',task['run_id'])
+    assert saved['status']=='completed',saved
+    result=read_result(Path(saved['artifacts']['analysis.json']))
+    assert [s['operation_name'] for s in result['effective_operation_scopes']]==['A','B']
+    overview=result['overview']
+    execution,=overview['operation_execution_coverage']['operation_index_coverage']
+    assert execution['test_case_name']=='PerformanceDynamic_DHDoujisu_0010'
+    assert execution['test_case_execution_id']=='007'
+    assert execution['operation_indices']==[1,2]
+    row,=overview['operation_comparison']['rows']
+    assert row['atom_scene_operation']=='A' and row['target_count']==1
+
+
+def test_unaligned_capture_keeps_its_own_stepinfo(tmp_path):
+    a=capture(tmp_path,'first',[marker(1,'A'),marker(3,'A','End')])
+    b=capture(tmp_path,'second',[],aligned=False)
+    step=dict(side='target',test_case_name='QQ 启动',test_case_execution_id='007',operation_name='external',
+              start_us=1500000,end_us=2300000,time_domain='trace',operation_index=1)
+    result=analyze(tmp_path,[a,b],[step])
+    assert {r['source_id']:r['scope']['operation_name'] for r in result['findings']}=={
+        'first':'A','second':'external'}
+
+
+@pytest.mark.parametrize('platform',['harmony','guest','aosp'])
+def test_binary_marker_uses_emitter_name_and_not_application_pid(tmp_path,platform):
+    from test_sys_native_facts import capture as binary, sw
+    path=binary(tmp_path/'markers.sys',[
+        (0,'sched_switch',1,sw(0,1)),
+        (100,'print',777,dict(buf='B|66666|TestScenarios_Start_id&A&B')),
+        (200,'print',777,dict(buf='E')),
+        (1000000,'print',1,dict(buf='B|1|Choreographer#doFrame 1')),
+        (81000000,'print',1,dict(buf='E')),
+        (91000000,'print',777,dict(buf='B|66666|TestScenarios_End_id&A&B')),
+        (92000000,'print',777,dict(buf='E')),
+        (100000000,'sched_switch',1,sw(1,0,'S'))],
+        names={1:'com.example.app',777:'sh'},processes={1:1,777:777})
+    source=_source('sys',path,execution_id='007',format='openharmony_sys',platform=platform,
+                   sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    result=analyze(tmp_path,[source])
+    row,=result['scenario_catalog']['scopes']
+    assert row['operation_name']=='A&B'
+    assert row['marker_evidence']['start']['tid']==777

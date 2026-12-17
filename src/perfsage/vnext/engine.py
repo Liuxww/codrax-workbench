@@ -136,6 +136,8 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
                 render_run(run,publication_guard=publication_guard,cancelled=cancelled or (lambda:False))
             return read_json(existing_path)
     if resume_stage and summary_resume is None:raise ValueError('saved version summary retry proof is unavailable')
+    if summary_resume and 'effective_operation_scopes' in summary_resume[0]:
+        manifest=dict(manifest,local_scopes=summary_resume[0]['effective_operation_scopes'])
     catalog=Catalog(run.parent/'catalog.sqlite');catalog.stage(manifest['run_id'],'analyze','running')
     started=perf_counter()
     context = AnalysisContext(

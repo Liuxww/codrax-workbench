@@ -673,6 +673,24 @@ void Builder::event(Event& e){
         }
         if(action=='B'){
             if(count!=3||!parse_integer(parts[1],pid)||pid<0)throw std::runtime_error("invalid marker begin");
+            // Read the marker itself, independent of the B/E call stack and frame windows.
+            if(pid==66666 && e.name=="sh" && parts[1]=="66666") {
+                const auto name=parts[2];
+                constexpr std::string_view start="TestScenarios_Start_",end="TestScenarios_End_";
+                const bool opening=name.rfind(start,0)==0;
+                const auto prefix=opening?start:end;
+                const auto split=name.find('&');
+                if((opening||name.rfind(end,0)==0)&&split!=name.npos&&split>prefix.size()&&
+                   !trim_view(name.substr(split+1)).empty()) {
+                    auto& points=store.metadata["scenario_markers"];
+                    if(points.null())points=Value::array();
+                    points.push(Object{
+                        {"timestamp_ns",t},{"tid",tid},{"source_line",l},{"type",opening?"start":"end"},
+                        {"marker_identity",std::string(name.substr(prefix.size(),split-prefix.size()))},
+                        {"operation_name",std::string(name.substr(split+1))}});
+                }
+                if(scheduler_constraints_only)return; // SYS supplement omits the closing E.
+            }
             auto& stack=stacks[tid];if(stack.size()>=128){issue(l,"marker_nesting_budget_reset");stack.clear();}
             // Ignore the unnamed call, not its nesting: its E must never
             // close a named ancestor. No Function or capture-loss is emitted.

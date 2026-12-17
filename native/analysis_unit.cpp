@@ -536,7 +536,7 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
         for(const auto* key:{"status","execution_status","run_id","analysis_fingerprint","sources","findings",
                 "groups","comparison_contract","jank_detection","analysis_mode","analysis_execution_contract",
                 "problem_aggregation_version","overview_conclusion_basis","frame_result_schema","frame_card_schema",
-            "frame_results_reused","analysis_pruning","operation_startup_states","operation_threshold_counts","operation_frame_profiles",
+            "frame_results_reused","analysis_pruning","scenario_catalog","operation_startup_states","operation_threshold_counts","operation_frame_profiles",
                 "detected_frame_counts_by_platform"})
             if(!analysis.at(key).null())page.emplace(key,std::move(analysis[key]));
         if(!analysis.at("frame_count_summary").null())page.emplace("frame_count_summary",std::move(analysis["frame_count_summary"]));
@@ -634,14 +634,10 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     std::vector<WindowSourceIndex> mapped_indexes;
     if(request.at("kind").text()=="trace" && config.at("frame_platform").text()=="auto" &&
        config.at("frame_platform_by_side").null())config["_auto_frame_groups"]=I(1);
-    const bool operation_thresholds=request.at("kind").text()=="trace"&&
-        !manifest.at("local_scopes").items().empty();
     const auto threshold_mode=config.at("jank_detection").at("mode").text();
     const auto& input_sources=manifest.at("sources").items();
     const bool has_baseline=std::any_of(input_sources.begin(),input_sources.end(),
         [](const Value& row){return row.at("side").text()=="baseline";});
-    if(operation_thresholds&&(threshold_mode=="frame_interval"||threshold_mode=="jank_event_sync"))
-        config["jank_detection"]["_operation_threshold_counts"]=I(1);
     Value load_policy=config;
     load_policy["_frame_application_platforms"]=Value();
     if(windowed) {
@@ -656,6 +652,12 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     }
     enter(windowed?"frame_catalogue_scan":"load_sources");
     auto sources=load_sources(manifest.at("sources"),request.at("input_assets"),load_policy,control);check(control);
+    Value scenario_catalog;
+    if(request.at("kind").text()=="trace"&&planning_mode.null())
+        scenario_catalog=operation_analysis::resolve_scenario_operations(sources,range_input,control);
+    const bool operation_thresholds=request.at("kind").text()=="trace"&&!range_input.at("local_scopes").items().empty();
+    if(operation_thresholds&&(threshold_mode=="frame_interval"||threshold_mode=="jank_event_sync"))
+        config["jank_detection"]["_operation_threshold_counts"]=I(1);
     if(windowed) {
         memory.mark("frame_catalogue_loaded");
         enter("frame_catalogue_plan");
@@ -1060,6 +1062,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     Value analysis=std::move(population.analysis_fields);object(analysis,"population analysis fields");
     if(const auto* counts=operation_analysis::get(plan.frame_inventory,"detected_frame_counts_by_platform"))
         analysis["detected_frame_counts_by_platform"]=*counts;
+    if(!scenario_catalog.null())analysis["scenario_catalog"]=std::move(scenario_catalog);
     if(!startup_states.items().empty())analysis["operation_startup_states"]=std::move(startup_states);
     if(!operation_profiles.items().empty())analysis["operation_frame_profiles"]=std::move(operation_profiles);
     if(!threshold_projection.at("counts").items().empty())

@@ -357,6 +357,9 @@ def resume_frame_investigation(context,result,rows,*,cancelled):
 
 def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_version=True):
     """Persist native review receipts and publish; never recompute a review."""
+    if 'effective_operation_scopes' in result:
+        from dataclasses import replace
+        context=replace(context,manifest=dict(context.manifest,local_scopes=result['effective_operation_scopes']))
     from .frame_card_records import SCHEMA
     if result.get('frame_card_schema')==SCHEMA:
         rows=result['findings']

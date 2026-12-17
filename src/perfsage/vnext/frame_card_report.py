@@ -116,7 +116,7 @@ def _project_case(source,index):
             unit=source.references[index]['unit_identity'],phase='read_metadata',records=0) as progress:
         meta,records=source.read_case(index,['status','sources','overview_conclusion_basis','frame_card_schema',
             'frame_count_summary','detected_frame_counts_by_platform','operation_startup_states','operation_frame_profiles',
-            'operation_threshold_counts','operation_radar_threshold_counts'])
+            'operation_threshold_counts','operation_radar_threshold_counts','scenario_catalog'])
         if meta.get('frame_card_schema')!=SCHEMA:
             raise NativeUnitRejected('committed case does not contain final frame-page records')
         progress.observe(dict(phase='read_records'))
@@ -238,6 +238,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             detected_platform_frames=Counter()
             platform_apps=defaultdict(lambda:defaultdict(lambda:[0,0]))
             startup_states=[]
+            scenario_catalogs=[]
             operation_profiles=[]
             threshold_counts=[]
             def count_jank(side,count,application,scope):
@@ -272,6 +273,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     detected_platform_frames.update(meta.get('detected_frame_counts_by_platform') or {})
                     records.baseline_summaries.update(baseline_summaries)
                     states.append(meta['status'])
+                    if meta.get('scenario_catalog'):
+                        scenario_catalogs.append(meta['scenario_catalog'])
                     startup_states.extend(meta.get('operation_startup_states') or [])
                     operation_profiles.extend(meta.get('operation_frame_profiles') or [])
                     threshold_counts.extend(meta.get('operation_threshold_counts') or
@@ -303,6 +306,13 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 original=expected.get(item.get('source_id')) or item
                 if original.get('source_id') not in owned:sources.append(dict(original,**item));owned.add(original.get('source_id'))
             has_baseline=any(row.get('side')=='baseline' for row in manifest.get('sources',[]))
+            if scenario_catalogs:
+                # Each unit receives the same frozen StepInfo array. Apply native
+                # decisions once, before coverage, trace links and report projection.
+                removed={i for catalog in scenario_catalogs for i in catalog['removed']}
+                scopes=[row for i,row in enumerate(manifest.get('local_scopes',())) if i not in removed]
+                scopes.extend(row for catalog in scenario_catalogs for row in catalog['scopes'])
+                manifest=dict(manifest,local_scopes=scopes)
             coverage=operation_execution_coverage(manifest.get('sources',()),manifest.get('local_scopes') or (),
                                                   include_sequences=True)
             executions=execution_lookup(coverage)
@@ -396,6 +406,9 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             observation.mark('assemble_overviews')
             return dict(schema='perfsage-vnext-analysis/1',frame_card_schema=SCHEMA,status=status,
                 run_id=manifest['run_id'],analysis_fingerprint=fingerprint,sources=sources,
+                **(dict(effective_operation_scopes=manifest['local_scopes'],
+                        operation_marker_review={key:[item for c in scenario_catalogs for item in c[key]]
+                                                 for key in ('incomplete','conflicts')}) if scenario_catalogs else {}),
                 frame_problem_index=problem_index,
                 coverage=dict(invalid_traces=sum(bool(row.get('skipped_invalid')) for row in sources)),
                 report_layout=data['report_layout'],overview=data['overview'],frame_page_overview=data['frame']['overview'],
@@ -563,7 +576,7 @@ class FrameReportScan:
 
 
 REPORT_FIELDS=('report_layout','overview','frame_page_overview','baseline_frame_cards_available',
-               'status','sources','platform_reports')
+               'status','sources','platform_reports','effective_operation_scopes')
 
 
 def render_chunks(path,transform=None,projection=None,*,gap_collection_status=None,frame_scan=None,run_dir=None):
@@ -581,6 +594,8 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
         if (need_links or need_sequences) and manifest.is_file():
             from .run_store import read_json
             saved=read_json(manifest)
+            if 'effective_operation_scopes' in meta:
+                saved['local_scopes']=meta['effective_operation_scopes']
             if need_links:
                 from .baseline_trace_links import save_source_operations
                 save_source_operations(sources,saved)

@@ -122,7 +122,10 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
     runs = defaultdict(lambda: defaultdict(list))
     catalog_directories = {(row['side'], row['data_directory']) for row in (catalog_status or {}).get('sources', ())
                            if row['status'] == 'succeeded'}
-    catalog_complete = {side: (any(row_side == side for row_side, _ in catalog_directories)
+    marker_sources={scope['source_id'] for scope in plan.operation_scopes
+                    if scope.get('catalog_origin')=='trace_scenarios/1' and scope.get('test_case_name')==case}
+    catalog_complete = {side: ((any(row_side == side for row_side, _ in catalog_directories)
+                                or any(sid in marker_sources and s.get('side')==side for sid,s in sources.items()))
                                and any(row_side == side for _, row_side in catalog))
                         for side in _SIDES}
     scopes_by_source = {}
@@ -138,7 +141,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         identity = dict(test_case_name=case, test_case_execution_id=execution)
         scopes_by_source[sid] = [scope for scope in catalog[execution, side]
                                  if _source_matches(scope, source, identity=identity)]
-        if not scopes_by_source[sid] or (side, source.get('data_directory')) not in catalog_directories:
+        if not scopes_by_source[sid] or (sid not in marker_sources and (side, source.get('data_directory')) not in catalog_directories):
             catalog_complete[side] = False
     for execution, _ in catalog:
         runs[execution]
@@ -610,7 +613,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         if not (high_level_behavior or multiple):
             windows.update(item.get('windows', {}))
     result = dict(executions=decisions, windows=windows, catalog_coverage=catalog_complete)
-    if not windows and catalog_status and catalog_status.get('operation_files'):
+    if not windows and catalog_status and catalog_status.get('operation_files') and not marker_sources:
         result['scope_catalog_status'] = catalog_status['status']
     if all(catalog_complete.values()):
         result['case_operation_coverage'] = {

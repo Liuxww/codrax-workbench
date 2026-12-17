@@ -2205,6 +2205,8 @@ void supplement_export_metadata(Store& store,const Value& descriptor,const Value
             {"source_id",descriptor.at("source_id")}};
     }
     // Timing anchors come from actual decoded events, never the SQLite row ID.
+    if(!raw.metadata.at("scenario_markers").null())
+        store.metadata["scenario_markers"]=std::move(raw.metadata["scenario_markers"]);
     store.metadata["first_observed_event_ns"]=raw.first;
     store.metadata["raw_metadata_supplement"]=Object{{"schema","native-export-metadata-supplement/1"},
         {"identity",supplement},{"source_ref_kind","source_line"},{"families",std::move(families)},
