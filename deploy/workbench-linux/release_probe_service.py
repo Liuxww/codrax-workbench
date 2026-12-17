@@ -67,8 +67,9 @@ if kind in ('frame_difference_analysis','single_frame_analysis','trace_differenc
   else:
    scope=f"线程号 {anchor['tid']}，时间范围 [{anchor['start_ns']}, {anchor['end_ns']}) ns。"
    assert scope in a.request, scope
-  version_single=packet['operation']['test_scene_name'] in ('music','scroll') and not packet['operation']['has_baseline']
-  if version_single:
+  # The matched baseline is itself jank. Frame decisions investigate the target alone.
+  target_only=kind=='single_trace_interval_analysis' and packet['operation']['test_scene_name'] in ('acceptance','music','scroll')
+  if target_only:
    assert selected==[packet['frame']] and [clip['side'] for clip in packet['clips']]==['target']
    assert '仅分析指定的目标帧' in packet['question']
    assert '帧匹配预分析参考' not in text
@@ -79,8 +80,8 @@ if kind in ('frame_difference_analysis','single_frame_analysis','trace_differenc
    side='目标' if clip['side']=='target' else '基线'
    if a.workbench_frame:assert handoff[clip['side']]['path']==clip['path']
    else:assert f"{side} Trace 裁片：{clip['path']}" in a.request
-   if version_single:
-    # In these two fixtures the saved measurement and doFrame anchor coincide.
+   if target_only:
+    # The saved measurement and doFrame anchor coincide.
     assert clip['export_start_ns']==clip['start_ns']==anchor['start_ns']
     assert clip['export_end_ns']==clip['end_ns']==anchor['end_ns']
    else:
@@ -340,29 +341,44 @@ def synthetic_summary_message(message):
         answer={'0':dict(decision='P1',reason='代表帧有测量负载',role='core',
                          business='界面测量耗时较高',mechanism='测量负载')}
         return dict(role='assistant',content=json.dumps(answer)),'single-select'
-    if isinstance(initial,dict) and initial.get('scope')=='version' and initial['catalog'].get('single_version'):
+    if isinstance(initial,dict) and initial.get('scope')=='version' and 'catalog' in initial:
+        single=initial['catalog'].get('single_version')
         if 'draft' in initial:
             answer=dict(revised=None,decisions=[[key,1,'均观察到测量负载'] for key in initial['checklist']])
             phase='version-audit'
         elif 'facts' in initial:
             refs=[key for key,fact in initial['facts'].items() if fact['kind']=='preanalysis_root']
-            assert len(refs)==2
-            answer=dict(overview='SYNTHETIC_DIRECT_SUMMARY 两项操作均观察到测量负载。',overview_refs=refs,
-                        items=[dict(priority='P1',title='界面测量负载',text='两项操作均有界面测量负载。',
-                                    claim='mechanism',reason='涉及两项操作',limit='未确认共同原因',refs=refs)])
+            assert sorted(initial['facts'][ref]['operation'] for ref in refs)==sorted(initial['catalog']['operations'])
+            if single:
+                assert len(refs)==2
+                answer=dict(overview='SYNTHETIC_DIRECT_SUMMARY 两项操作均观察到测量负载。',overview_refs=refs,
+                            items=[dict(priority='P1',title='界面测量负载',text='两项操作均有界面测量负载。',
+                                        claim='mechanism',reason='涉及两项操作',limit='未确认共同原因',refs=refs)])
+            else:
+                answer=dict(overview='SYNTHETIC_DIRECT_SUMMARY 双侧均观察到测量负载。',overview_refs=refs,
+                            items=[dict(priority='P3',title='界面测量负载',text='目标侧测量负载较高。',
+                                        claim='mechanism',reason='两侧均有测量负载',limit='丢帧数持平',refs=refs)])
             phase='version-write'
         else:
             refs=[key for key,fact in initial['index'].items() if fact['kind']=='preanalysis_root']
             answer=dict(groups=[dict(question='界面测量负载是否重复出现',refs=refs)])
             phase='version-plan'
         return dict(role='assistant',content=json.dumps(answer)),phase
+    if isinstance(initial,dict) and initial.get('scope')=='operation_comparison' and 'findings' in initial:
+        assert initial['issue_order']==list(initial['findings'])==['1']
+        answer=dict(priorities={'1':'P3'},overview=[dict(finding_id='1',text=initial['draft_overview']+' 界面测量负载增加。')])
+        return dict(role='assistant',content=json.dumps(answer)),'operation-priority'
     if isinstance(initial,dict) and initial.get('phase') in ('first','revised'):
         from perfsage.vnext.operation_summary_evidence import EVIDENCE_SCHEMA
 
         assert [row['role'] for row in messages]==['system','user']
-        assert message['response_format']=={'type':'json_object'} and not message.get('tools')
         phase=initial['phase']
         fields={'schema','scope','phase','facts','investigation','omitted_facts'}
+        if 'evidence_lookup' in initial:
+            assert message['tools']
+            fields.update(('frame_followup','evidence_lookup','focus_questions'))
+        else:
+            assert message['response_format']=={'type':'json_object'} and not message.get('tools')
         if phase=='revised' and 'first_summary' in initial:
             fields.add('first_summary')
             assert set(initial['first_summary'])=={'overview','items'}, 'invalid first_summary fields'
@@ -671,10 +687,10 @@ class ServiceProbe:
         # Observe the real boundary; never replace native computation/results.
         with patch.object(native_unit,'execute',observe(native_unit.execute)),\
              patch.object(native_unit,'execute_owned',observe(native_unit.execute_owned)):
-            # Equal counts select no operations for synthesis, so final review
-            # also reports the retained statistical draft as preliminary.
-            gaps=dict.fromkeys(('comparison','sys-comparison','version-pair'),
-                               ('no_operations','version_preliminary'))
+            # Equal counts still enter operation review. The fixtures lack aligned
+            # stages, verified mechanisms and system resource samples.
+            paired=('coverage','mechanism_unresolved','system_resources')
+            gaps={'comparison':paired,'sys-comparison':paired,'version-pair':paired*2}
             # Protocol-only replies leave both selected frames without a verified
             # mechanism or bottleneck. Neither case has system resource samples.
             gaps['version-single']=['bottleneck','mechanism_unresolved','system_resources']*2
@@ -805,7 +821,6 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 verify_trace_result(analysis,2,2 if paired else 0)
                 summary=analysis['overview']['agent_version_summary']
                 assert summary['status']=='succeeded',summary
-                from perfsage.vnext.summary_agent import SCHEMA as SUMMARY_AGENT_SCHEMA
                 operation_rows=analysis['overview'].get('operation_comparison',{}).get('rows',[])
                 if not paired:
                     from perfsage.vnext.single_version_summary import SCHEMA as SINGLE_VERSION_SCHEMA
@@ -841,43 +856,28 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 frames=[frame for operation in operations for frame in operation.get('frame_comparisons',[])]
                 assert all(frame['status']=='succeeded' for frame in frames),frames
                 assert evidence['summary_tool_calls']==0,evidence  # Native matching bypasses model fact review.
-                if operations:
-                    assert summary['transport']==SUMMARY_AGENT_SCHEMA
-                    assert evidence['summary_investigations']==1,evidence
-                    from perfsage.vnext.summary_agent import OPERATION_ROLLUP_POLICY
-                    from perfsage.vnext.contracts import stable_id
-                    assert summary['operation_rollup_policy']==OPERATION_ROLLUP_POLICY
-                    assert set(evidence['summary_operation_ids'])=={stable_id('operation',(
-                        row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
-                        for row in operation_rows if row.get('agent_analysis')},evidence
-                else:
-                    counts=analysis['overview']['version_comparison']
-                    assert paired and (counts['target_frame_count'],counts['baseline_frame_count'],counts['frame_count_delta'])==(2,2,0)
-                    assert len(operation_rows)==2 and all(row['frame_count_delta']==0 for row in operation_rows)
-                    assert analysis['overview']['operation_summary_completed_stages']==[1,2,6]
-                    assert summary['transport']=='saved-operation-findings/1',summary
-                    assert summary['generation_mode']=='deterministic_saved_operations',summary
-                    assert summary['input_coverage']=='saved_operation_findings',summary
-                    assert summary['investigated_operation_count']==0 and summary['operation_count']==2
-                    assert '测试执行、采集覆盖和应用行为差异' in summary['html'],summary
-                    assert evidence['summary_model_calls']==0 and evidence['summary_phases']==[],evidence
-                    assert evidence['summary_investigations']==0 and evidence['summary_operation_ids']==[],evidence
-                    assert evidence['agent_modes']==[] and evidence['agent_request_kinds']==[],evidence
-                    assert not frames and 'SYNTHETIC_' not in summary['html']
-                    # Equal frame counts leave both operations outside the selected behavior scans.
-                    assert all('startup_frame_evidence' not in row['operation_evidence']
-                               for row in operation_rows),operation_rows
+                counts=analysis['overview']['version_comparison']
+                assert (counts['target_frame_count'],counts['baseline_frame_count'],counts['frame_count_delta'])==(2,2,0)
+                assert len(operations)==len(operation_rows)==len(frames)==2
+                assert all(row['frame_count_delta']==0 for row in operation_rows)
+                assert analysis['overview']['operation_summary_completed_stages']==[1,2,6]
+                assert summary['transport']=='langgraph-version-review/1',summary
+                assert summary['generation_mode']=='langchain_verified_operations',summary
+                assert summary['input_coverage']=='saved_operation_findings',summary
+                assert summary['investigated_operation_count']==summary['operation_count']==2
+                assert evidence['summary_phases'][-3:]==['version-plan','version-write','version-audit'],evidence
                 intervals={frame.get('investigation_id') or frame['comparison_id']:frame for frame in frames}
                 assert evidence['agent_modes']==['frame_standard']*len(intervals),evidence
                 assert evidence['agent_request_kinds']==['single_trace_interval_analysis']*len(intervals),evidence
                 assert not any(str(phase).startswith('matching-') for phase in evidence['summary_phases'])
-                assert sum(str(phase).startswith('operation-read-') for phase in evidence['summary_phases'])>=len(operations)
+                assert evidence['summary_phases'].count('operation-revised')==len(operations),evidence
                 targets=[row for row in analysis['findings'] if row['side']=='target']
                 assert {row['frame_card']['test_scene_name'] for row in targets}=={'music','scroll'}
-                # Case leases are released before the frame-prefix scans and interval exports.
+                # Each operation reads both sides for point pairing and again for
+                # investigation. Only the target is measured in the selected interval.
                 startup_downloads=sum(len({item['source_id'] for item in row['operation_evidence'].get(
                     'startup_frame_evidence',())}) for row in operation_rows)
-                summary_downloads=startup_downloads+sum(len(frame.get('clips') or []) for frame in intervals.values())
+                summary_downloads=startup_downloads+2*count+len(intervals)
                 downloads=sum(row['action']=='download' for row in calls)-before
                 assert downloads==count+summary_downloads,dict(downloads=downloads,
                     native_downloads=count,startup_downloads=startup_downloads,summary_downloads=summary_downloads)

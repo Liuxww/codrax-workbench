@@ -359,9 +359,21 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     from perfsage.vnext.result_store import read_result
     for name in ('trace_comparison','sys_trace_comparison','version_comparison'):
         overview=read_result(Path(scenarios[name]['evidence']['result']),('overview',))['overview']
-        assert overview['agent_version_summary']['preliminary'] is True
-        goals=overview['main_agent']['review']['open_goals']
-        assert sorted(item['goal'] for item in goals)==['no_operations','version_preliminary']
+        count=2 if name=='version_comparison' else 1
+        summary=overview['agent_version_summary']
+        assert summary['generation_mode']=='langchain_verified_operations'
+        assert summary['investigated_operation_count']==summary['operation_count']==count
+        checks=overview['main_agent']['review']['operations']
+        assert len(checks)==count
+        for check in checks:
+            assert check['investigation']=='succeeded'
+            assert check['summary_attempt']['status']=='succeeded'
+            assert check['comparable_delta']==0
+            assert sorted(check['gaps'])==['coverage','mechanism_unresolved','system_resources']
+        evidence=scenarios[name]['evidence']
+        assert evidence['agent_request_kinds']==['single_trace_interval_analysis']*count
+        assert evidence['summary_phases'].count('operation-revised')==count
+        assert evidence['summary_phases'][-3:]==['version-plan','version-write','version-audit']
     overview=read_result(Path(scenarios['version_target']['evidence']['result']),('overview',))['overview']
     checks=overview['main_agent']['review']['operations']
     assert len(checks)==2
@@ -371,14 +383,11 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
         assert sorted(check['gaps'])==['bottleneck','mechanism_unresolved','system_resources']
     for name,modes in (('agent_low',[]),('agent_medium',[]),('agent_high',['frame_standard']),
                        ('startup_window',['startup']),('startup_discovery',['startup']),
-                       ('fence_window',[]),('version_target',['frame_standard']*2),('version_comparison',[])):
+                       ('fence_window',[]),('version_target',['frame_standard']*2),('version_comparison',['frame_standard']*2)):
         assert scenarios[name]['evidence']['agent_modes']==modes
     assert scenarios['fence_window']['evidence']['summary_model_calls']>=1
-    # Equal counts select no operation. Saved-only version rollup has no
-    # operation answers to synthesize and publishes the statistical overview.
     assert scenarios['version_target']['evidence']['summary_model_calls']>0
-    assert scenarios['version_comparison']['evidence']['summary_model_calls']==0
-    assert scenarios['version_comparison']['evidence']['summary_investigations']==0
+    assert scenarios['version_comparison']['evidence']['summary_model_calls']>0
     from release_probe_service import SERVICE_SCENARIOS
     assert all(row['evidence']['job_id'] for row in report['scenarios'][:len(SERVICE_SCENARIOS)])
     from perfsage.workbench.storage import Store
