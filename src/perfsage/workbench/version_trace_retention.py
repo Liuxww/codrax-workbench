@@ -20,7 +20,7 @@ def _key(value):
 
 
 def _root(store):
-    return store.root / 'version-trace-recovery'
+    return Path(_native_path(store.root / 'version-trace-recovery'))
 
 
 def gate(store, job_id):
@@ -89,7 +89,9 @@ def _eligible(row):
         return True
     if row['status'] not in ('partial', 'failed', 'cancelled'):
         return False
-    hours = int(os.environ.get('CODRAX_TRACE_RECOVERY_HOURS', '72'))
+    # Reacquire missing units from the frozen plan. Keep explicit operator
+    # overrides for installations that still require a recovery grace period.
+    hours = int(os.environ.get('CODRAX_TRACE_RECOVERY_HOURS', '0'))
     return hours >= 0 and time.time() - row['updated'] >= hours * 3600
 
 

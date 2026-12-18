@@ -10,6 +10,24 @@ def published(root):
     (root/'result.json').write_text('{}')
 
 
+@pytest.mark.parametrize('external',[False,True])
+def test_inventory_is_temporary_but_final_selection_survives(tmp_path,external):
+    from perfsage.runtime_storage import artifact_directory
+    run=tmp_path/'run'
+    published(run)
+    storage={'checkpoints':str(tmp_path/'checkpoints')} if external else {}
+    (run/'import.json').write_text(json.dumps({'_runtime_storage':storage}))
+    plan=run/'native-fragment-plan.json'
+    plan.write_text('{}')
+    inventory=artifact_directory(run,'native-planning-results')
+    inventory.mkdir(parents=True)
+    (inventory/'catalogue.json').write_text('{}')
+    clean_completed_run(run,'running')
+    assert inventory.is_dir()
+    clean_completed_run(run,'completed')
+    assert not inventory.exists() and plan.read_text()=='{}'
+
+
 def test_only_terminal_export_releases_owned_frame_payload(tmp_path):
     from perfsage.vnext.result_writer import write_frame_preview
     from perfsage.vnext.result_store import ResultReader,write_result

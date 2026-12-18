@@ -2129,7 +2129,10 @@ std::shared_ptr<void> build_system_store(const perfsage::MappedInput& mapped,con
     const bool window_decode=!selected.null()||complete_summary;
     const auto window_build=policy.at("_operation_preemption").integer()==1?
         perfsage_sys_operation_scheduler_build:perfsage_sys_window_facts_build;
-    const auto rc=index?perfsage_sys_indexed_facts_build(mapped.data,mapped.size,max_bytes,max_events,max_line,
+    // A borrowed raw buffer also has an index owner. Mode 2 is catalogue-only
+    // and must never replace full SYS decoding for non-window requests.
+    const auto rc=index&&(window_decode||policy.at("_frame_catalogue_only").integer())?
+        perfsage_sys_indexed_facts_build(mapped.data,mapped.size,max_bytes,max_events,max_line,
         control.cancelled,names,name_count,fields,assume_continuous?1:0,&handle,
         !window_decode?2:policy.at("_operation_preemption").integer()==1?4:3,
         bounds.data(),bounds.size()/2,index->sys):!metadata_only&&window_decode?window_build(
@@ -2806,7 +2809,8 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             entry.descriptor["clock_alignment"]=std::move(alignment);
             std::string recovery_error;
             if(recovered)entry.recovery_asset=*asset.value;
-            else if(mutable_store&&!parser_policy.at("_frame_catalogue_only").integer()&&parser_policy.at("_frame_fact_ranges").null()) {
+            else if(mutable_store&&!asset.value->at("cache_directory").null()&&
+                    !parser_policy.at("_frame_catalogue_only").integer()&&parser_policy.at("_frame_fact_ranges").null()) {
                 try {
                     recovery_error=persist_recovery(*mutable_store,entry.descriptor,*asset.value,
                         expected_identity,control,entry.recovery_asset);

@@ -465,18 +465,23 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         prefetch=(stack.enter_context(prefetch_factory(jobs,workers,check,lambda job:acquisition_needed[id(job)]))
                   if prefetch_factory is not None else None)
         ordered_followup=tools is not None or on_unit is not None or on_checkpoint is not None
-        if lifecycle is None and any((row.get('file_identity') or {}).get('kind')=='immutable_shared/1'
-                                     for job in jobs for row in job['batch']['sources']):
+        def raw_result_job(job):
+            sources=job['batch']['sources']
+            return (tools is None and (direct or stage=='fragment_inventory') and sources
+                    and all(row.get('size_bytes') and native_raw_format(row) in ('openharmony_sys','text_ftrace')
+                            for row in sources))
+        def prepare_private_input(job):
+            sources=job['batch']['sources']
+            return (not any(row.get('acquisition_ref') for row in sources)
+                    and (raw_result_job(job) or any((row.get('file_identity') or {}).get('kind')=='immutable_shared/1'
+                                                   for row in sources)))
+        if lifecycle is None and any(map(prepare_private_input,jobs)):
             from .case_working_set import WorkingSetPrefetch
-            def needs_shared_copy(job):
-                sources=job['batch']['sources']
-                return (not any(row.get('acquisition_ref') for row in sources)
-                    and any((row.get('file_identity') or {}).get('kind')=='immutable_shared/1' for row in sources)
-                    and needs_preparation(job))
             shared_prefetch=WorkingSetPrefetch(
-                run,jobs,workers if parallel else 1,check,needs_shared_copy,
+                run,jobs,workers if parallel else 1,check,lambda job:prepare_private_input(job) and needs_preparation(job),
                 ordered=not parallel or workers==1 or ordered_followup)
-            window_jobs=[job for job in jobs if job['request'].get('frame_fact_window_ms') and shared_prefetch.contains_job(job)]
+            window_jobs=[job for job in jobs if shared_prefetch.contains_job(job)
+                         and (job['request'].get('frame_fact_window_ms') or raw_result_job(job))]
             if window_jobs and run_storage(run).get('window_input_mode')=='mapped':
                 LOG.warning('stage=window_input_admission mode=mapped buffered_units=0 mapped_units=%d',len(window_jobs))
             elif window_jobs:
@@ -494,8 +499,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     weight=sum(size for size in sizes if size is not None and 0<size<=maximum)
                     if 0<weight<=window_capacity:
                         window_reservations[id(job)]=weight
-                        if (direct and tools is None and all(size and 0<size<=maximum for size in sizes)
-                                and _supports_frame_fact_windows(job['request'],sources)
+                        if (raw_result_job(job) and all(size and 0<size<=maximum for size in sizes)
                                 and (not any(row.get('format')=='openharmony_sys' for row in sources)
                                      or executable(config.get('trace_streamer')) is None)):
                             shared_prefetch.prefer_buffer(job)

@@ -69,6 +69,17 @@ class VersionTraceRecovery(unittest.TestCase):
         retention.reconcile(self.store)
         self.assertFalse(path.exists())
 
+    def test_default_releases_terminal_downloads_without_grace_period(self):
+        os.environ.pop('CODRAX_TRACE_RECOVERY_HOURS')
+        for status in ('failed','partial','cancelled'):
+            _, path = self.admit(status)
+            self.db.execute("UPDATE jobs SET status='running'")
+            retention.reconcile(self.store,job=self.job)
+            self.assertTrue(path.exists())
+            self.db.execute('UPDATE jobs SET status=?',(status,))
+            retention.reconcile(self.store,job=self.job)
+            self.assertFalse(path.exists())
+
     def test_normal_release_and_retry(self):
         entry, path = self.admit()
         with patch.object(Path,'unlink',side_effect=PermissionError('busy')):

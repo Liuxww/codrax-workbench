@@ -14,7 +14,8 @@ LOG=logging.getLogger(__name__)
 WORK_DIRECTORIES=('c','stage-cache','trace_cache','trace-parse-cache','trace-downloads',
                   'codrax-workspaces','converted-traces','extracted-traces','codrax','codrax-text-traces',
                   'case-inputs','case-checkpoints','case-caches','io-conversion','local-tools',
-                  'compact-indices','official-traces','native-facts','native-tool-checkpoints','tmp','temp')
+                  'compact-indices','official-traces','native-facts','native-tool-checkpoints',
+                  'native-planning-results','native-fragment-planning','tmp','temp')
 WORK_FILES=('fact-query-cache.sqlite','analysis-cache.sqlite','codrax-cache.sqlite',
             'io-conversion-cache.sqlite','startup-checkpoints.json')
 COMPLETED_FRAME_WORK=('completed-frames','completed-frames.sqlite',
@@ -157,7 +158,7 @@ def existing_working_targets(root):
         targets.extend(_operation_summary_targets(root))
         targets.extend(_retired_frame_files(root,(item.name for item in entries.values())))
     from .runtime_storage import artifact_directories
-    external=['case-inputs']
+    external=['case-inputs','native-planning-results']
     if analysis is not None and analysis.is_file() and os.path.normcase('case-receipts.json') not in entries:
         external.append('completed-frames')
     for name in external:

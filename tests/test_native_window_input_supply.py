@@ -9,6 +9,53 @@ from perfsage.vnext import case_working_set, native_execution, source_preparatio
 
 
 @pytest.mark.parametrize('kind',['sys','text'])
+def test_full_analysis_uses_private_bytes_and_committed_results(tmp_path,monkeypatch,kind):
+    monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS',str(tmp_path/'markers.sqlite'))
+    if kind=='sys':
+        from test_native_window_facts import request
+        job=request(tmp_path,True)
+    else:
+        from test_native_text_window_facts import request
+        job=request(tmp_path,True,False)
+    sources=job['manifest']['sources']
+    for source in sources:
+        source['size_bytes']=Path(source['path']).stat().st_size
+    config=dict(job['manifest']['config'],codrax={'enabled':False},
+                io_conversion={'enabled':False},trace_streamer={'enabled':False})
+    config.pop('frame_fact_window_ms',None)
+    run=tmp_path/'results'
+    run.mkdir()
+    def unexpected_copy(*args,**kwargs):
+        pytest.fail('buffered raw inputs must not create staging files')
+    monkeypatch.setattr(case_working_set,'_stage_source',unexpected_copy)
+    execute=native_unit.execute
+    calls=[]
+    def compute(request,**kwargs):
+        assert all('cache_directory' not in a for a in request['input_assets'])
+        assert [len(b) for b in kwargs['window_inputs']]==[s['size_bytes'] for s in sources]
+        outcome=execute(request,**kwargs)
+        assert outcome['analysis']['status']=='succeeded'
+        # Identical detection counts can mask catalogue-only SYS decoding.
+        # Compare the full evidence against an ordinary mapped source.
+        mapped=execute(request,cancelled=kwargs['cancelled'])
+        for result in (outcome,mapped):
+            for finding in result['analysis']['findings']:
+                for record in (finding,finding.get('result',{})):
+                    metrics=record.get('resource_context',{}).get('resource_measurements',{})
+                    metrics.get('runnable_contention',{}).pop('elapsed_ns',None)
+        assert mapped['analysis']==outcome['analysis']
+        calls.append(request['unit_identity'])
+        return outcome
+    monkeypatch.setattr(native_unit,'execute',compute)
+    for resume in (False,True):
+        refs=native_execution._execute_jobs(run,[dict(request=job,batch=dict(sources=sources))],
+            config,1,nullcontext,lambda:False,resume=resume)
+        assert len(refs)==1
+    assert calls==[job['unit_identity']]
+    assert not list(run.rglob('*.psfacts'))
+
+
+@pytest.mark.parametrize('kind',['sys','text'])
 def test_window_uses_local_readonly_input_before_admission(tmp_path,monkeypatch,kind):
     monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS',str(tmp_path/'markers.sqlite'))
     if kind=='sys':

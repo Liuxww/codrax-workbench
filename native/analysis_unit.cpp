@@ -1660,9 +1660,14 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         check(control);auto request=parse_json({bytes,size});check(control);
         std::vector<WindowSourceIndex> window_indexes;
         if(window_inputs) {
-            if(request.at("schema").text()!="native-analysis-unit-request/1"||request.at("frame_fact_window_ms").null()||
+            // Full-frame and fragment inventory passes consume the same bounded
+            // raw input as window scans, without enabling windowed analysis.
+            const auto* final_frames=std::get_if<bool>(&request.at("final_frame_results").data);
+            if(request.at("schema").text()!="native-analysis-unit-request/1"||
+               (request.at("frame_fact_window_ms").null()&&!(final_frames&&*final_frames)&&
+                request.at("planning_mode").text()!="fragment_inventory")||
                window_input_count!=request.at("manifest").at("sources").items().size())
-                throw std::invalid_argument("prepared window inputs require frame windows and manifest source order");
+                throw std::invalid_argument("prepared raw inputs require a frame or inventory request in manifest source order");
             window_indexes.resize(window_input_count);
             for(std::size_t i=0;i<window_input_count;++i)if(window_inputs[i].data)
                 window_indexes[i].raw=std::make_shared<const MappedInput>(window_inputs[i].data,

@@ -101,7 +101,8 @@ def _prepare_sources(run, unit_id, sources, *, max_trace_bytes, event_names, tra
         asset={key: row[key] for key in ('source_id', 'path', 'format', 'sha256', 'status', 'error',
                                        'error_code', 'retryable', 'acquisition_attempts',
                                        'file_identity', 'local_copy_identity') if key in row}
-        asset['cache_directory']=str(run/'native-facts'/row['source_id'])
+        # New jobs replay missing work from the source. Only legacy requests
+        # that explicitly supply a cache directory persist a native Store.
         if asset.get('format')=='unverified_trace':asset['format']=native_raw_format(asset)
         if row.get('status') in ('observed','discovered') and row.get('format') in (
                 'zip_text_ftrace','zip_html_systrace','html_systrace','gzip_text_ftrace'):

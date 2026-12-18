@@ -545,7 +545,7 @@ def test_padding_cannot_make_a_foreign_event_interval_own_the_frame(tmp_path):
     assert all('f0' not in group['target_ids'] for group in selected)
 
 
-def stub_codrax(monkeypatch,*,missing=0,fail_export=False,answers=()):
+def stub_codrax(monkeypatch,*,missing=0,fail_export=False,answers=(),captured=None):
     exports=[];calls=[];commands=[]
     def export(source,path,start_ns,end_ns,**options):
         exports.append((source['source_id'],start_ns,end_ns))
@@ -554,6 +554,9 @@ def stub_codrax(monkeypatch,*,missing=0,fail_export=False,answers=()):
         Path(path).write_text('bounded interval',encoding='utf-8')
         return dict(start_ns=start_ns,end_ns=end_ns,complete=True)
     def invoke(endpoint,directory,packet,timeout,cancelled,*,argument_builder,**options):
+        if captured is not None:
+            for clip in packet['clips']:
+                captured[clip['path']]=Path(clip['path']).read_bytes()
         calls.append(packet)
         assert timeout is None
         commands.append(argument_builder(endpoint,packet,directory/'report.html',directory/'report.md',directory/'request.json'))
@@ -586,6 +589,7 @@ def test_successful_interval_commits_before_cache_release_and_can_resume(tmp_pat
     first=plan.run(None,lambda:False)
     [receipt]=(plan.directory/'intervals').glob('*/completed.json')
     assert first[0]['status']=='succeeded' and receipt.is_file()
+    assert not (receipt.parent/'target.ftrace').exists()
     assert not list(receipt.parent.rglob('detail.json'))
     assert 'frames' not in json.loads((plan.directory/'frame-progress.json').read_bytes())
     calls.clear()
@@ -641,7 +645,8 @@ def test_sys_window_with_an_undecodable_event_reaches_interval_agent(tmp_path,mo
     ])
     source.write_bytes(source.read_bytes().replace(b'value; offset:8;',b'value; offset:9;'))
     plan.sources['s'].update(path=str(source),format='openharmony_sys')
-    _,calls,_=stub_codrax(monkeypatch)
+    captured={}
+    _,calls,_=stub_codrax(monkeypatch,captured=captured)
     monkeypatch.setattr(module,'export_window',export_window)
 
     result=plan.run(None,lambda:False)
@@ -650,7 +655,8 @@ def test_sys_window_with_an_undecodable_event_reaches_interval_agent(tmp_path,mo
     clip,=packet['clips']
     assert clip['export_receipt']['malformed_events']==1
     assert '跳过 1 条无法解码的事件' in packet['question']
-    assert 'B|10|draw' in Path(clip['path']).read_text('utf-8')
+    assert b'B|10|draw' in captured[clip['path']]
+    assert not Path(clip['path']).exists()
 
 
 def test_shared_interval_exports_once_but_dispatches_each_frame(tmp_path,monkeypatch):
@@ -670,6 +676,7 @@ def test_shared_interval_exports_once_but_dispatches_each_frame(tmp_path,monkeyp
     assert sorted(packet['frames'] for packet in calls)==[['f0'],['f1']]
     assert {clip['source_id'] for clip in calls[0]['clips']}=={'s','b'}
     assert [clip['path'] for clip in calls[0]['clips']]==[clip['path'] for clip in calls[1]['clips']]
+    assert not list((plan.directory/'intervals').rglob('*.ftrace'))
     for args in commands:
         assert '--request' in args and '--htrace' not in args
         assert not any('frame-comparison' in arg for arg in args)
@@ -762,7 +769,8 @@ def test_frame_dispatch_exports_all_known_windows_once_per_source(tmp_path,monke
         Path(plan.sources[sid]['path']).write_text('# tracer: nop\n'+''.join(
             f'worker-{thread} [000] .... {prefix}.{offset:06d}: tracing_mark_write: B|{thread}|draw\n'
             for offset in (100_000,300_000,900_000)),encoding='utf8')
-    _,calls,_=stub_codrax(monkeypatch)
+    captured={}
+    _,calls,_=stub_codrax(monkeypatch,captured=captured)
     monkeypatch.setattr(module,'export_windows',export_windows)
     monkeypatch.setattr(module,'export_window',lambda *a,**kw:pytest.fail('unexpected individual export'))
     caplog.set_level('INFO',logger='perfsage.native_trace_text')
@@ -778,7 +786,8 @@ def test_frame_dispatch_exports_all_known_windows_once_per_source(tmp_path,monke
             reference=tmp_path/f"reference-{i}-{clip['side']}.ftrace"
             receipt=export_window(plan.sources[clip['source_id']],reference,clip['export_start_ns'],clip['export_end_ns'])
             assert clip['export_receipt']==receipt
-            assert Path(clip['path']).read_bytes()==reference.read_bytes()
+            assert captured[clip['path']]==reference.read_bytes()
+            assert not Path(clip['path']).exists()
     assert plan.run(None,lambda:False)==result and len(calls)==2
 
 

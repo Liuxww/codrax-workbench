@@ -2563,6 +2563,7 @@
       "kind": "python",
       "implementation": "src/perfsage/vnext/completed_frames.py; standard-library SQLite",
       "members": [
+        "Recovery reads committed results. New raw assets omit cache_directory, so native Store stays in memory. Explicit legacy fact assets remain readable.",
         "frame_result_order(identity,ordinal) streams ordered cards. Commit case_summary_v1 with completed_unit for eligible frames. Invalidate on replacement. Project only summary fields for display and collect inode requests only for mapped inputs.",
         "save: encode/hash outside publication gate; commit at most 500 rows or 4 MiB per SQLite NORMAL/WAL transaction; oversized single row alone; completion header last; user accepts power-loss rollback and rerun",
         "database_path(run, request): completed-frames/sha256(unit_identity).sqlite; unit writer gate spans save/close; task publication fence only commits header; final checkpoint outside task fence; legacy shared DB read only",

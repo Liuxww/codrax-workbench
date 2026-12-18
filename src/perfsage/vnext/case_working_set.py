@@ -250,12 +250,7 @@ class WorkingSetPrefetch(SourcePrefetch):
             raise SourceCapacityError(f'shared copy storage retained by failed units or insufficient space on device {device}, available={self.free[device]}')
 
     def prefer_buffer(self,job):
-        """Local raw sources can use their private window buffers as the working copy."""
-        device=self.devices[self.directories[id(job)]]
-        for source in job['batch']['sources']:
-            identity=source.get('file_identity') or {}
-            if identity.get('kind')!=KIND or _mount_key(source,self.servers)!=('device',device):
-                return
+        """The private read buffer replaces the staging file, including on remote mounts."""
         self.buffer_candidates.add(id(job))
 
     def read_buffers(self,job,*,reservation,max_trace_bytes,cancelled):

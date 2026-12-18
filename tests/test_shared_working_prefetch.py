@@ -359,14 +359,14 @@ def test_direct_shared_snapshot_never_maps_the_original(tmp_path,monkeypatch,mod
 
     def kernel(request,*,cancelled,window_inputs=None):
         assets=request['input_assets']
-        if mode=='same_device':
+        if mode in ('same_device','other_device'):
             assert all(bytes(b)==Path(s['path']).read_bytes() for s,b in zip(sources,window_inputs))
             assert pool._call(lambda:pool.input_used)==weight
             assert not (run/'case-inputs/u0').exists()
         else:
             assert all(run/'case-inputs/u0' in Path(a['path']).parents for a in assets)
             assert all(a.get('local_copy_identity') for a in assets)
-            if mode!='other_device':assert window_inputs is None
+            assert window_inputs is None
         result=_outcome(request)
         result['analysis'].update(findings=[],frame_result_schema='completed-frame-results/1')
         return result
@@ -380,7 +380,7 @@ def test_direct_shared_snapshot_never_maps_the_original(tmp_path,monkeypatch,mod
         assert refs[0]['frames']==0
         assert pool._call(lambda:pool.input_used)==0
         if mode=='budget_denied':assert not reads
-        if mode in ('same_device','outgrown'):assert len(reads)==1 and reads[0].startswith('shared-copy')
+        if mode in ('same_device','other_device','outgrown'):assert len(reads)==1 and reads[0].startswith('shared-copy')
         assert all(Path(s['path']).is_file() for s in sources)
     finally:
         pool.close()

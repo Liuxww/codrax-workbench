@@ -1,7 +1,7 @@
 """Review saved pairings, run Codrax requests per target frame, retain prose."""
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from copy import copy
 from hashlib import sha256
 from html import escape
@@ -862,6 +862,7 @@ class FramewisePlan:
         operation_observation=None
         attempts=[]
         scratch=None
+        private_exports=[]
         try:
             check()
             clips=[]
@@ -888,6 +889,7 @@ class FramewisePlan:
                         options=dict(compute_admission=admission) if admission is not None else {}
                         exported=export_window(sources[window['source_id']],path,window['export_start_ns'],window['export_end_ns'],
                             cancelled=check,**options)
+                        private_exports.append(path)
                     original=self.sources[window['source_id']]
                     clips.append(dict(window,path=str(path.resolve()),export_receipt=exported,
                         trace_name=original.get('trace_name') or Path(original.get('path') or window['source_id']).name))
@@ -1084,6 +1086,8 @@ class FramewisePlan:
         except Exception as error:
             result=self._interval_record(group,'timed_out' if isinstance(error,TimeoutError) else 'failed',
                 error_type=type(error).__name__,error=str(error),attempts=attempts)
+        finally:
+            for path in private_exports:path.unlink(missing_ok=True)
         result.update(cache_identity=cache_identity,elapsed_seconds=sum(item['elapsed_seconds'] for item in attempts),
             interval_wall_seconds=monotonic()-tick,request_mode=request_mode,
             prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256)
@@ -1250,7 +1254,9 @@ class FramewisePlan:
         if results:publish(force=not groups)
         if not groups:return [results[i] for i in targets]
         if not self.endpoints:raise ValueError('no configured Codrax executables')
-        with ThreadPoolExecutor(max_workers=len(self.endpoints)*SUMMARY_ENDPOINT_CONCURRENCY) as pool:
+        # One export may serve several groups. Drain all readers before
+        # releasing the shared files, including on cancellation.
+        with ExitStack() as exports, ThreadPoolExecutor(max_workers=len(self.endpoints)*SUMMARY_ENDPOINT_CONCURRENCY) as pool:
             pending={}
             def dispatch(group,**kwargs):
                 check_cancelled(cancelled)
@@ -1262,6 +1268,8 @@ class FramewisePlan:
                 check_cancelled(cancelled)
                 materials,batches=({}, {}) if self.frame_budget and self.frame_budget.reason else (
                     self._submit_clip_batches(pool,batch,deadline,cancelled))
+                for path in {path for sides in batches.values() for _,_,path in sides.values()}:
+                    exports.callback(path.unlink,missing_ok=True)
                 investigation_count+=len(batch)
                 for group in batch:
                     key=group['id']
