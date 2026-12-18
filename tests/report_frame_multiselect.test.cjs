@@ -94,12 +94,14 @@ async function main(){
     await count(0);
     await (await open('frFilterAtomicOperation')).getByRole('button',{name:'清空原子操作筛选'}).click();
     await count(2);
-    await load(true);
+    await load(true,[{...items[0],frame_application_label:'Alpha 客户端（推断）'},...items.slice(1)]);
     const apps=await open('frFilterApplication');
     const search=apps.getByRole('searchbox');
     await search.fill('  aLP 客户  ');
     await check(apps,'Alpha 客户端');
     await count(2);
+    assert.equal(await page.locator('.context-line').filter({hasText:'Alpha 客户端（推断）'}).count(),1);
+    assert.doesNotMatch(await apps.textContent(),/推断|应用未识别/);
     await search.fill('BET 客户');
     assert.equal(await apps.getByRole('checkbox',{name:'Alpha 客户端'}).count(),0);
     await count(2);

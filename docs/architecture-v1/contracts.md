@@ -676,11 +676,12 @@ input 和 linked_render。只有唯一绑定操作内一个主线程至少占同
 用它补全观测线程名和帧归属，记录 `frame_application.name_source=same_case_jank`、
 `recorded_name=main` 和 `status=inferred`。普通帧、剔除项、系统及桌面线程不提供名称。
 缺少用例名、无候选或名称冲突时沿用原规则。原始 Trace、TID、操作键和执行批次不变。
-分析指纹为 `exact-operation-thread-event-routing/22-same-case-jank-name`。
 
-推断对应只作 reference_only，保留原始帧号、调查与统计分母。报告的应用分布和帧卡标明
-推断或未识别。分析指纹更新至 exact-operation-thread-event-routing/20-operation-frame-owner，
-不更改 Trace 解析版本，历史报告保持原样。
+鸿蒙、卓易通和安卓在目标侧、基线侧或双侧使用推断应用名时，沿用原有应用兼容性检查、
+候选排序和帧对应确认条件。名称来源不单独触发 `reference_only`，证据不足时仍只作参考。
+应用分布、筛选和搜索使用补全后的名称，仅在帧卡 ID 下方标注“（推断）”。
+分析指纹为 `exact-operation-thread-event-routing/23-inferred-name-matching`，
+Trace 解析版本和历史报告保持原样。
 
 ## 2026-12-12 帧预分析主要耗时
 

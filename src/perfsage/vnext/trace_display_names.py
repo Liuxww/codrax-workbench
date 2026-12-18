@@ -4,6 +4,7 @@ import re
 
 from ..trace_thread_names import display_thread_name, recover_thread_names
 from .lock_owner_trace import mark_lock_owner_relations
+from .platform_scope import inferred_application
 
 
 def recover_application_labels(findings,sources,*,allow_recovery=True):
@@ -32,7 +33,7 @@ def recover_application_labels(findings,sources,*,allow_recovery=True):
         scope=row.get('scope') or {}
         if any(valid(scope.get(key)) for key in ('application','app','app_name')):
             output.append(row);continue
-        name=None if scope.get('frame_application') else resolved.get((row.get('source_id'),row.get('thread_id')))
+        name=inferred_application(scope) if scope.get('frame_application') else resolved.get((row.get('source_id'),row.get('thread_id')))
         if not name:name='应用未识别（线程 TID %s）'%row.get('thread_id','未知')
         scope=dict(scope)
         for key in ('application','app','app_name'):

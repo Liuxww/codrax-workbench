@@ -18,6 +18,7 @@ from ..analysis.rules import normalize_caller_symbol, normalize_thread_name
 from ..analysis.results import _hypothesis_title, _display_hypothesis
 from ..analysis.model_candidates import is_llm_candidate, llm_candidates, separate_llm_candidates
 from .experience_impact import normalize_experience
+from .platform_scope import inferred_application
 from .trace_display_names import resolve_frame_trace_names,recover_application_labels
 from ..analysis.lock_owners import JAVA_LOCK_KINDS
 from ..analysis.report_kernel import java_lock_owners
@@ -29,7 +30,7 @@ def _scope(finding):
     raw=finding.get('scope') or {}
     def take(*names):
         return next((str(raw[name]) for name in names if raw.get(name) not in (None,'')), '')
-    return dict(app_name=take('application','app','app_name'),
+    return dict(app_name=inferred_application(raw) or take('application','app','app_name'),
                 test_scene_name=take('test_case','case','test_scene_name','case_name','test_case_name'),
                 atom_scene_operation=take('operation','operation_name','atom_scene_operation'),
                 operation_ordinal=raw.get('operation_ordinal',raw.get('operation_index')))
@@ -969,7 +970,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         scope = _scope(finding)
         if (finding.get('scope') or {}).get('frame_application'):
             from .platform_scope import frame_application_label
-            scope['frame_application_label']=frame_application_label(finding['scope'],scope['app_name'])
+            scope['frame_application_label']=frame_application_label(finding['scope'],scope['app_name'],card_title=True)
         from .paired_frame_report import frame_comparison
         comparison = frame_comparison(finding.get('comparison'))
         baseline = by_id.get(comparison.get('baseline_observation_id'))

@@ -33,6 +33,8 @@ def test_main_uses_only_surviving_case_jank_names(tmp_path, platform):
     from perfsage.vnext.frame_card_records import prepare
     rows=prepare(result,dict(run_id='matching-sync'))['analysis']['findings']
     page=next(f['frame_card'] for f in rows if f['thread_id']==100)
+    from perfsage.vnext.external_report import _frame_summary
+    assert _frame_summary(page)['app_name']=='com.real.shop'
     assert page['frame_application_label']=='com.real.shop（推断）'
     chart=(page.get('trace_evidence') or {}).get('target') or {}
     for track in chart.get('tracks',[]):
@@ -67,8 +69,45 @@ def test_owner_uses_all_frames_and_preserves_actual_names(tmp_path, platform, na
     _, row, reference = match_for(result, 101)
     assert row['target_thread_identity']['thread_name']==name
     assert row['correspondence_use']=='reference_only'
+    assert '出帧应用为推断' not in row['reason_summary']
     assert reference['thread_id']==300
     assert 'frame_application' not in reference['scope']
+
+
+@pytest.mark.parametrize('platform', ['aosp','guest','harmony'])
+@pytest.mark.parametrize('target,baseline', [
+    ('com.real.shop','com.real.shop'), ('main','com.real.shop'),
+    ('com.real.shop','main'), ('main','main')])
+def test_paired_events_confirm_same_application_regardless_of_name_source(tmp_path,platform,target,baseline):
+    family='harmony' if platform=='harmony' else 'aosp'
+    event='H:JsUIAbility::OnForeground' if family=='harmony' else 'ActivityResume'
+    result=execute(tmp_path,producer(target,platform=family),producer(baseline,300,family,slow=False),
+                   application_name='com.real.shop',selected_platform=platform,
+                   target_calls=[(100,event,.95,.96)],baseline_calls=[(300,event,.95,.96)])
+    _,row,reference=match_for(result,101)
+    if target=='main':
+        assert owner(result)['status']=='inferred'
+    if baseline=='main':
+        assert reference['scope']['frame_application']['status']=='inferred'
+    assert reference['frame_identity']==301
+    assert row['correspondence_use']=='matched'
+
+
+@pytest.mark.parametrize('platform', ['aosp','guest','harmony'])
+@pytest.mark.parametrize('app', ['com.real.shop','com.other.app'])
+def test_inferred_case_name_matches_only_compatible_app(tmp_path,platform,app):
+    family='harmony' if platform=='harmony' else 'aosp'
+    event='H:JsUIAbility::OnForeground' if family=='harmony' else 'ActivityResume'
+    target=producer('main',platform=family,input_event=False)+producer('com.real.shop',200,family)
+    result=execute(tmp_path,target,producer(app,300,family,slow=False,input_event=False),
+                   selected_platform=platform,target_calls=[(100,event,.95,.96)],baseline_calls=[(300,event,.95,.96)])
+    assert owner(result)['name_source']=='same_case_jank'
+    _,row,reference=match_for(result,101)
+    if app=='com.real.shop':
+        assert row['correspondence_use']=='matched'
+        assert reference['frame_identity']==301
+    else:
+        assert reference is None
 
 
 @pytest.mark.parametrize('competitor', [False, True])
@@ -152,10 +191,22 @@ def test_known_peer_prevents_assigning_its_application_to_another_producer(tmp_p
     assert owner(result)['status']=='unknown'
 
 
+def test_inferred_frame_uses_same_application_as_named_peer():
+    from perfsage.vnext.legacy_report_adapter import _aggregate_applications
+    from perfsage.vnext.trace_display_names import recover_application_labels
+    owner=dict(status='inferred',application='com.real.shop')
+    rows=[dict(side='target',metric_kind='jank',observation_id=i,thread_id=i,scope=scope)
+          for i,scope in enumerate([dict(frame_application=owner),dict(application='com.real.shop')])]
+    projected=recover_application_labels(rows,[],allow_recovery=False)
+    assert projected[0]['scope']['application']=='com.real.shop'
+    assert _aggregate_applications([],projected,'jank',{})==[
+        dict(app_name='com.real.shop',target_count=2,baseline_count=0)]
+
+
 def test_report_distribution_keeps_unknown_and_inferred_frames_separate(tmp_path):
     from perfsage.vnext.legacy_report_adapter import _aggregate_applications
     result=execute(tmp_path,producer('opaque')+producer('hidden',200,count=2,input_event=False),None,
                    application_name='com.real.shop')['analysis']
     distribution=_aggregate_applications(result['metrics'],result['findings'],'jank',{})
     assert {r['app_name'].split(' · ')[-1]:r['target_count'] for r in distribution}=={
-        'com.real.shop（推断）':1, '应用未识别':1}
+        'com.real.shop':1, '应用未识别':1}

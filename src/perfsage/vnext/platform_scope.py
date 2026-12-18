@@ -4,13 +4,18 @@ from ..startup_identity import is_container_infrastructure
 PLATFORMS = ('all', 'aosp', 'harmony', 'guest', 'auto')
 
 
-def frame_application_label(scope, application):
+def inferred_application(scope):
+    owner = scope.get('frame_application')
+    return owner['application'] if owner and owner['status'] == 'inferred' else None
+
+
+def frame_application_label(scope, application, *, card_title=False):
     """Keep operation keys stable while labelling the observed frame producer."""
     owner = scope.get('frame_application')
     if not owner:
         return application
-    if owner['status'] == 'inferred':
-        return f"{owner['application']}（推断）"
+    if name := inferred_application(scope):
+        return name + ('（推断）' if card_title else '')
     return '应用未识别'
 
 

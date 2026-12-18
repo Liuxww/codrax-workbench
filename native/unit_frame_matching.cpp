@@ -1794,8 +1794,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             const bool svd_reference=v.components.count("frame_svd_reference");
             const bool competition_reference=v.components.count("target_competition_reference");
             const bool trajectory_reference=v.components.count("local_trajectory_reference");
-            const bool confirmed=!get(a[i].frame,"_frame_application")&&!get(b[j].frame,"_frame_application")&&
-                !episode_reference&&!svd_reference&&!competition_reference&&!trajectory_reference&&
+            const bool confirmed=!episode_reference&&!svd_reference&&!competition_reference&&!trajectory_reference&&
                 !located_ambiguity&&selected_calibrated&&!truthy(get(a[i].frame,"_reference_only_population"))&&
                 v.components.at("scene_conflict")==0.&&!anchor_ambiguous&&
                 (local_score>0.||key_event_priority(a[i].frame,b[j].frame)==3);
@@ -1803,8 +1802,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             if(!confirmed) {
                 match["quality"]="low";
                 if(v.components.count("reference_location_only"))match["match_basis"]="same_operation_position";
-                match["reason_summary"]=get(a[i].frame,"_frame_application")||get(b[j].frame,"_frame_application")?
-                    "出帧应用为推断，保留同操作参考帧":located_ambiguity?"多个候选的行为接近，按时间或进度选择参考帧":
+                match["reason_summary"]=located_ambiguity?"多个候选的行为接近，按时间或进度选择参考帧":
                     trajectory_reference?"同位置附近的连续点位变化更相似，供参考":
                     competition_reference?"相对于同一操作的其他目标帧更接近，供参考":
                     svd_reference?"帧前点位和跨帧变化的低维行为模式更接近，仅供参考":
