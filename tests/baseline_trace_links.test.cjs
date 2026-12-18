@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('static/report.js', 'utf8');
-const context = vm.createContext({esc: String});
+const context = vm.createContext({esc: String, executionByFrame: new Map()});
 const between = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 vm.runInContext(between('  function unmatchedPanel(', '\n  }') + '\n  }', context);
 vm.runInContext(between('  function baselineTraceButtons(', '  function cpuStageContext('), context);
