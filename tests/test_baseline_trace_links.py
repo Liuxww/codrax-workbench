@@ -21,6 +21,33 @@ def test_unmatched_native_operation_context_supplies_trace_without_baseline_find
     assert 'baseline_traces' not in links.project(card, row)
 
 
+@pytest.mark.parametrize('platform', ['harmony', 'guest', 'android'])
+def test_unmatched_cards_share_verified_sources_before_render_and_refresh(platform):
+    from perfsage.vnext.frame_card_report import FrameReportScan
+    from test_report_baseline_view import data
+
+    result = dict(data(), sources=[dict(source_id=s, side=side, platform=platform, path=f'/{s}.sys')
+        for s, side in [('t', 'target'), ('b1', 'baseline'), ('b2', 'baseline')]])
+    scan = FrameReportScan(result, index_rows=True)
+    scope = dict(test_case_name='case', test_case_execution_id='1', operation_name='op')
+    row = dict(source_id='t', side='target', scope=scope, observation_id='first',
+               frame_card=dict(baseline_match=dict(matched=False)))
+    scan.add(0, row)
+    for index, sid in enumerate(('b1','b2'), 1):
+        context = dict(basis='same_execution_operation', execution_id='1', operation_key='key',
+                       target=dict(source_id='t'), baseline=dict(source_id=sid))
+        scan.add(index, dict(row, observation_id=sid,
+            frame_card=dict(baseline_match=dict(matched=False, codrax_context=context))))
+    refreshed = FrameReportScan(result)
+    refreshed.refresh(scan.publication_index(), None, lambda: None)
+    for view in (scan, refreshed):
+        projected = view.baseline_links.project(row['frame_card'], row)
+        assert [t['source_id'] for t in projected.get('baseline_traces', [])] == ['b1','b2']
+        assert projected['baseline_match'] == dict(matched=False)
+        other = dict(row, scope=dict(scope, test_case_execution_id='2'))
+        assert 'baseline_traces' not in view.baseline_links.project(row['frame_card'], other)
+
+
 def test_saved_operation_aliases_and_card_fields_do_not_link_unknown_operations():
     links = BaselineTraceLinks(dict(sources=[dict(source_id='b', side='baseline', path='/b.sys')]))
     links.add(links.key(dict(scope=dict(test_case_execution_id='1', test_scene_name='case', operation='op'))), 'b')
@@ -111,3 +138,20 @@ def test_target_links_use_aligned_capture_time_across_clock_resets():
     links=BaselineTraceLinks(dict(sources=sources))
     row=dict(source_id='new',scope=dict(test_case_name='case',test_case_execution_id='1',operation_name='scroll'))
     assert [t['source_id'] for t in links.project(dict(target={}),row)['target_traces']]==['old','new']
+
+
+@pytest.mark.parametrize('platform', ['harmony', 'guest', 'android'])
+def test_absent_baseline_trace_requires_known_coverage(platform):
+    source = dict(source_id='b', side='baseline', platform=platform,
+                  test_case_name='case', test_case_execution_id='1')
+    row = dict(scope=dict(test_case_name='case', test_case_execution_id='1', operation_name='op'))
+    card = dict(baseline_match=dict(matched=False))
+
+    def project(**fields):
+        return BaselineTraceLinks(dict(sources=[dict(source, **fields)])).project(card, row)
+
+    assert project(test_case_execution_id='2')['baseline_trace_missing']
+    assert project(report_operations=[('case','1','another')])['baseline_trace_missing']
+    assert project(report_operations=[('case','1','op')]) == card  # Known capture without URL.
+    assert project() == card  # Same execution, unknown operation coverage.
+    assert project(test_case_execution_id=None) == card

@@ -468,11 +468,14 @@ class FrameReportScan:
             if scoped:scoped.add(index,row)
             return
         side=row.get('side')
+        card=row.get('frame_card')
         if side in ('target','baseline'):
             key=self.baseline_links.key(row)
             self.baseline_links.add(key,row.get('source_id'))
             if self.frame_offsets is not None:self.trace_members[key,row.get('source_id')]=None
-        card=row.get('frame_card')
+            if side=='target' and card and (sid:=self.baseline_links.aligned_source(card,row,key)):
+                self.baseline_links.add(key,sid)
+                if self.frame_offsets is not None:self.trace_members[key,sid]=None
         if self.frame_offsets is not None:
             pair=(card or {}).get('baseline')
             self.frame_offsets.append((index,(row.get('source_id'),row.get('thread_id'),row.get('end_ns')),

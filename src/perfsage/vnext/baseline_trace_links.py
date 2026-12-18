@@ -55,9 +55,16 @@ class BaselineTraceLinks:
                             if s.get('side') in ('target', 'baseline') and s.get('path')}
         self.urls = defaultdict(dict)
         self.target_urls = defaultdict(dict)
+        self.baseline_operations = set()
+        self.uncatalogued_executions = set()
         self.starts = {}
         self.wall_starts = {}
         for sid, source in self.sources.items():
+            if source.get('side') == 'baseline' and not source.get('report_operations'):
+                identity = from_source(source) or source
+                case = identity.get('test_case_name')
+                execution = identity.get('test_case_execution_id')
+                self.uncatalogued_executions.add((case, str(execution)) if case and execution else None)
             try:
                 start, _ = _source_bounds(source)
             except ValueError:
@@ -91,12 +98,13 @@ class BaselineTraceLinks:
                 None if operation == '未提供操作' else operation)
 
     def add(self, key, sid):
+        if self.sources.get(sid, {}).get('side') == 'baseline':
+            self.baseline_operations.add(key)
         if all(key) and (url := self.source_urls.get(sid)):
             links = self.target_urls if self.sources[sid]['side'] == 'target' else self.urls
             links[key][sid] = url
 
-    def project(self, card, row):
-        key = self.key(row)
+    def aligned_source(self, card, row, key):
         # Native alignment can identify a capture even when no baseline frame was selected.
         context = (card.get('baseline_match') or {}).get('codrax_context') or {}
         sid = (context.get('baseline') or {}).get('source_id')
@@ -105,20 +113,27 @@ class BaselineTraceLinks:
         if (verified and context.get('operation_key') and all(key)
                 and str(context.get('execution_id')) == key[1]
                 and (context.get('target') or {}).get('source_id') == row.get('source_id')
-                and self.sources.get(sid, {}).get('side') == 'baseline' and self.source_urls.get(sid)):
-            aligned = {sid: self.source_urls[sid]}
-        else:
-            aligned = {}
+                and self.sources.get(sid, {}).get('side') == 'baseline'):
+            return sid
+
+    def project(self, card, row):
+        key = self.key(row)
+        aligned = self.aligned_source(card, row, key)
         fields = {}
         for side, links in (('target', self.target_urls), ('baseline', self.urls)):
             urls = links.get(key)
-            if side == 'baseline' and aligned:
-                urls = {**(urls or {}), **aligned}
+            if side == 'baseline' and aligned in self.source_urls and aligned not in (urls or {}):
+                urls = {**(urls or {}), aligned: self.source_urls[aligned]}
             if not urls:
                 continue
             starts = self.wall_starts if all(sid in self.wall_starts for sid in urls) else self.starts
             ordered = sorted(urls, key=lambda sid: starts.get(sid, float('inf')))
             fields[side + '_traces'] = [dict(source_id=sid, trace_url=urls[sid]) for sid in ordered]
+        if (all(key) and not aligned and key not in self.baseline_operations
+                and None not in self.uncatalogued_executions and key[:2] not in self.uncatalogued_executions
+                and (self.baseline_operations or self.uncatalogued_executions)
+                and not (card.get('baseline_match') or {}).get('matched') and not card.get('baseline')):
+            fields['baseline_trace_missing'] = True
         if 'target_traces' in fields and row.get('source_id') and card.get('target') is not None:
             fields['target'] = dict(card['target'], source_id=row['source_id'])
         return dict(card, **fields) if fields else card

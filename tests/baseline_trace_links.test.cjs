@@ -10,6 +10,8 @@ const urls = ['https://viewer.example/one', 'https://viewer.example/two'];
 const traces = urls.map((trace_url,index) => ({trace_url,source_id:['a','b'][index]}));
 const html = context.unmatchedPanel({matched:false, reason:'没有对应帧'}, [...traces, traces[0]]);
 assert(html.includes('没有对应帧'));
+assert(!html.includes('当前报告未提供'));
+assert.match(context.unmatchedPanel({matched:false}), /当前报告未提供同一用例、同一执行 ID、同一操作的基线 Trace 链接/);
 Object.assign(context, {frameDisplayName:()=>'81', frameComparisonButton:()=>'', frameMechanismBadges:()=>'',
   frameInformation:()=>'', schedulerMetrics:()=>'', kv:()=>'', frameIdentityLabel:()=>81,
   frame:{candidate_details:{}}, pairedFrameAnalysis:()=>'', analysisResultList:()=>'', targetFrameAnalysis:()=>'', cpuStageContext:()=>''});
@@ -144,3 +146,8 @@ const scope={app_name:'app',test_scene_name:'scene',atom_scene_operation:'未提
 const observation={observation_id:'saved'};
 assert.equal(context.scopeKey(observation,scope),context.scopeKey({...scope,frame_key:'saved',atom_scene_operation:''}));
 assert.notEqual(context.scopeKey(observation,scope),context.scopeKey({...scope,frame_key:'saved',atom_scene_operation:'other'}));
+const absent = context.frameCard({target:{}, baseline:null, baseline_match:{matched:false,reason:'没有对应帧'},
+  baseline_trace_missing:true},0);
+assert.match(absent,/未找到可靠匹配帧[\s\S]*没有对应帧[\s\S]*基线中没有同一执行 ID、同一操作的 Trace。/);
+assert(!absent.includes('当前报告未提供'));
+assert(!context.unmatchedPanel({},traces,true).includes('基线中没有'));

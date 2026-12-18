@@ -1742,7 +1742,7 @@ function durationRange(bounds){
       </div>
       </article>`;
   }
-  function unmatchedPanel(match,operationTraces=[]){
+  function unmatchedPanel(match,operationTraces=[],traceMissing=false){
     return `<article class="version-panel baseline">
       <div class="version-panel-header">
         <strong>基线版本</strong>
@@ -1753,6 +1753,9 @@ function durationRange(bounds){
         <div class="unmatched-icon">!</div>
         <div class="unmatched-title">未找到可靠匹配帧</div>
         <div class="unmatched-reason">${esc(match?.reason||"没有满足匹配条件的基线帧")}</div>
+        ${operationTraces.some(trace=>trace.trace_url)?'':traceMissing
+          ?'<div class="unmatched-reason"><strong>基线中没有同一执行 ID、同一操作的 Trace。</strong></div>'
+          :'<div class="unmatched-reason">当前报告未提供同一用例、同一执行 ID、同一操作的基线 Trace 链接。</div>'}
       </div>
     </article>`;
   }
@@ -2283,7 +2286,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
   function candidateTabs(item,index,options,matchedFrame){
     const selected=candidateIndex(item),option=options[selected];
-    const panel=option.unmatched?unmatchedPanel(item.baseline_match,item.baseline_traces)
+    const panel=option.unmatched?unmatchedPanel(item.baseline_match,item.baseline_traces,item.baseline_trace_missing)
       :versionPanel("baseline",option.detail.baseline,option.title,false,item.baseline_traces,matchedFrame);
     if(options.length===1)return panel;
     return `<div class="baseline-candidate-pane">
@@ -2341,7 +2344,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           <ul>${candidates.map(candidate=>`<li>帧 ID ${esc(candidate.frame_id)} · ${({normal:'正常',jank:'丢帧'})[candidate.status]||'状态待核实'}</li>`).join('')}</ul></section>`
       : matched && i.baseline
       ? versionPanel("baseline",i.baseline,"基线版本",false,i.baseline_traces,matchedFrame)
-      : unmatchedPanel(i.baseline_match,i.baseline_traces);
+      : unmatchedPanel(i.baseline_match,i.baseline_traces,i.baseline_trace_missing);
 
     return `<article class="frame-card" data-frame-index="${idx}">
       <div class="frame-header">

@@ -51,6 +51,13 @@ def project_report(path,*,frame_rows=None,verified_source_sha256=None):
     with JsonRows(summary=_frame_summary,directory=Path(path).parent) as frames,JsonRows(directory=Path(path).parent) as raw_frames:
         def project(findings,by_id,members,profile,unmatched,history):
             batch=[]
+            def append_frame(item):
+                row=by_id[item['frame_key']]
+                key=baseline_links.key(row)
+                if sid:=baseline_links.aligned_source(item,row,key):
+                    baseline_links.add(key,sid)
+                raw_frames.append_row(item)
+
             def flush():
                 audit={};mechanisms={}
                 for target,_ in batch:
@@ -70,7 +77,7 @@ def project_report(path,*,frame_rows=None,verified_source_sha256=None):
                     projected={key:dict(row,scope=by_id[key].get('scope') or {}) if key in by_id else row
                                for key,row in pair.items()}
                     items=_project_frames([target],projected,members,profile,unmatched,mechanisms,audit)
-                    for item in items:raw_frames.append_row(item)
+                    for item in items:append_frame(item)
                 batch.clear()
             for position,summary in enumerate(findings):
                 identity=summary['observation_id']
@@ -80,7 +87,7 @@ def project_report(path,*,frame_rows=None,verified_source_sha256=None):
                     # Flush preceding uncached positions before replay so that
                     # physical finding order and duplicate identities remain exact.
                     if batch:flush()
-                    for item in prepared:raw_frames.append_row(item)
+                    for item in prepared:append_frame(item)
                     continue
                 from .paired_frame_report import frame_comparison
                 comparison=frame_comparison(summary.get('comparison'))
