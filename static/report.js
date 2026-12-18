@@ -283,9 +283,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   initCaseSequences();
 
   function executionCoverageLabel(item){
-    const side=item.side==='baseline'?'基线':'目标';
-    const id='display_execution_id' in item?item.display_execution_id:item.execution_id??item.test_case_execution_id;
-    const parts=[side+(item.capture_label?'原始采集 '+item.capture_label:id?'执行 '+id:'执行 ID 未知')];
+    const parts=['未绑定操作'];
     if(item.selection_id)parts.push('组 '+item.selection_id);
     if(item.frame_count!=null)parts.push(item.frame_count+' 帧');
     if(item.index_status==='missing_catalog')parts.push('缺少操作列表');
@@ -1549,7 +1547,12 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     for(const [select,key] of [[fra,'app_name'],[frc,'test_scene_name'],[fro,'atom_scene_operation']]){
       // Keep active filters removable even when the intersection is empty.
       const current=selectedFrameValues(select);
-      setOptions(select,uniq(rows.map(row=>row[key]).concat(current)),current);
+      const values=uniq(rows.map(row=>row[key]).concat(current));
+      if(select===fro){
+        const ordinal=name=>Number(/(\d+)\s*、/.exec(name)?.[1]??Number.MAX_SAFE_INTEGER);
+        values.sort((a,b)=>ordinal(a)-ordinal(b));
+      }
+      setOptions(select,values,current);
       const selected=new Set(current);
       if(selected.size)rows=rows.filter(row=>selected.has(row[key]));
     }
@@ -2300,6 +2303,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     </div>`;
   }
   function frameCard(i,idx,index,side){
+    const execution=i.display_execution_id??i.unbound_operation?.display_execution_id;
+    const capture=i.capture_label??i.unbound_operation?.capture_label;
+    const executionLabel=execution!=null?'执行 ID '+execution:capture?'执行 ID 未提供（原始采集 '+capture+'）':'执行 ID 未提供';
     const singleDataset=Boolean(i?.baseline_match?.not_applicable&&!i.baseline_traces?.some(trace=>trace.trace_url));
     const matched=Boolean(i?.baseline_match?.matched||i?.baseline_match?.reference_only);
     const score=i?.baseline_match?.score;
@@ -2356,7 +2362,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
               ${frameMechanismBadges(activeBaseline?.baseline||i.baseline, '基线 · ')}
           </div>
           <div class="context-line">
-            ${esc(i.frame_application_label||i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.unbound_operation?'未绑定操作 · '+executionCoverageLabel(i.unbound_operation):i.atom_scene_operation||"未知原子操作")}
+            ${esc(i.frame_application_label||i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(executionLabel)} · ${esc(i.unbound_operation?executionCoverageLabel(i.unbound_operation):i.atom_scene_operation||"未知原子操作")}
           </div>
         </div>
         ${frameComparisonButton(i)}

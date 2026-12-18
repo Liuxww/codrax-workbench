@@ -73,7 +73,10 @@ def test_frame_page_counts_reviewed_reference_as_matched(tmp_path):
 @pytest.mark.parametrize('available',[False,True])
 def test_saved_cards_publish_independent_baseline_inventory(tmp_path,available):
     source=data()
-    rows=[dict(observation_id=side,side=side,metric_kind='jank',count=count,frame_card=card(side))
+    source['overview']['operation_execution_coverage']=dict(operation_index_coverage=[
+        dict(side=side,source_ids=[side],test_case_execution_id='internal',display_execution_id=label)
+        for side,label in [('target','T-17'),('baseline','B-21')]])
+    rows=[dict(observation_id=side,source_id=side,side=side,metric_kind='jank',count=count,frame_card=card(side))
         for side,count in [('target',1),('baseline',3)]]
     rows.append(dict(observation_id='normal',side='baseline',metric_kind='jank_reference',count=0,frame_card=card('normal')))
     value=dict(frame_card_schema=SCHEMA,report_layout=source['report_layout'],overview=source['overview'],
@@ -86,10 +89,12 @@ def test_saved_cards_publish_independent_baseline_inventory(tmp_path,available):
     shown=payload(''.join(render_chunks(path,projection=project)))['frame']
     assert len(shown['items'])==1
     assert shown['items'][0]['frame_key']=='target'
+    assert shown['items'][0]['display_execution_id']=='T-17'
     assert shown['baseline_items_available'] is available
     if available:
         assert [row['frame_key'] for row in shown['baseline_items']]==['baseline']
         baseline=shown['baseline_items'][0]
+        assert baseline['display_execution_id']=='B-21'
         assert baseline['frame_count']==3
         assert baseline['target']['analysis_results'][0]['evidence']=='saved baseline'
         assert baseline['target']['trace_url']=='scrubbed'

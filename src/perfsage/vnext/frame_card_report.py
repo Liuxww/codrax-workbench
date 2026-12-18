@@ -86,10 +86,13 @@ class SavedFrameCards(JsonRows):
         if isinstance(index,slice):return [self[i] for i in range(*index.indices(len(self)))]
         row=self.reader.finding_at(self.positions[index])
         card=dict(row['frame_card'],frame_count=row.get('count',1))
+        execution=self.executions.get((row['side'],row.get('source_id'))) if self.executions else None
+        if execution:
+            for field in ('display_execution_id','capture_label'):
+                if execution.get(field) is not None:card[field]=execution[field]
         if self.executions is not None and card.get('atom_scene_operation') in (None,'','未提供操作'):
             from .operation_count_projection import operation_key
             if operation_key(row)[2]=='未提供操作':
-                execution=self.executions.get((row['side'],row.get('source_id')))
                 card['unbound_operation']=unbound_operation(row,execution)
         if self.baseline_links:
             card=self.baseline_links.project(card,row)

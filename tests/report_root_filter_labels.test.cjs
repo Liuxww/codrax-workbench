@@ -28,4 +28,13 @@ for(const root of ['IO wait',long,other]){
 context.frr.value='';context.cascadeFrame();context.renderFrames();
 assert.equal(context.frcount.textContent,3);
 assert.equal(context.frr.title,'');
+const operations=['首页-10、滑动2次','详情-2、等待10秒','首页-3、浏览，上下滑动5次','1、启动','未提供操作'];
+context.items=[...operations,operations[1]].map(atom_scene_operation=>({atom_scene_operation,target:{analysis_results:[]}}));
+context.cascadeFrame();
+assert.deepEqual([...context.fro.innerHTML.matchAll(/<option value="([^"]+)"/g)].map(m=>m[1]),
+  [operations[3],operations[1],operations[2],operations[0],operations[4]]);
+context.fro.value=operations[1];
+context.cascadeFrame();
+context.renderFrames();
+assert.equal(context.frcount.textContent,2);
 console.log('Long root labels stay bounded while short roots and exact filtering remain available');
