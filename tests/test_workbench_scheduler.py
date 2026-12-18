@@ -317,6 +317,43 @@ def test_server_default_capacity_and_explicit_override(monkeypatch):
     assert runtime_limits(dict(workers=8))['workers']==8
 
 
+def test_second_worker_waits_for_bootstrap_headroom_and_resumes(store,monkeypatch,caplog):
+    from perfsage.workbench import scheduler as dispatcher
+    mib=1024**2
+    job(store,'active',status='running',attempt=1,engine_run_id='r')
+    job(store,'queued')
+    class Tree:
+        class process:
+            @staticmethod
+            def poll():return None
+        uss=8*mib
+        def sample(self):
+            return dict(uss_bytes=self.uss,peak_uss_bytes=self.uss,rss_bytes=self.uss,
+                peak_rss_bytes=self.uss,cpu_seconds=1,process_count=1,elapsed_seconds=1)
+    scheduler=Scheduler(store,dict(max_tree_rss_bytes=256*mib)).start(background=False)
+    tree=Tree()
+    scheduler.active['active']=dict(tree=tree,kind='analysis',project='p1',user='u1',workers=1)
+    launched=[]
+    monkeypatch.setattr(scheduler,'_launch',lambda row,width:launched.append(row['id']))
+    free=100*mib
+    monkeypatch.setattr(dispatcher,'available_memory',lambda *,parallel:free)
+    try:
+        scheduler.tick()
+        assert not launched and scheduler.starting_bytes==56*mib
+        assert 'stage=analysis_start_memory status=blocked' in caplog.text
+        free=63*mib
+        tree.uss=70*mib
+        scheduler.tick()
+        assert not launched and scheduler.starting_bytes==0
+        free=64*mib
+        scheduler.tick()
+        assert launched==['queued']
+        assert 'stage=analysis_start_memory status=released' in caplog.text
+    finally:
+        scheduler.active.clear()
+        scheduler.stop()
+
+
 def test_memory_headroom_blocks_new_analysis_only(store):
     job(store,'a')
     scheduler=Scheduler(store,dict(workers=16,max_tree_rss_bytes=100))
@@ -482,6 +519,8 @@ def test_summary_and_final_publication_keep_running_past_native_time_budget(stor
 def test_slow_summaries_release_single_worker_but_keep_lifecycle(store,monkeypatch,progress_source,exit_status):
     from unittest.mock import Mock
     from perfsage.workbench.job_progress import ProgressWriter
+    # These fake trees use 100 bytes per process tree and a 1000-byte budget.
+    monkeypatch.setattr('perfsage.workbench.scheduler.ANALYSIS_START_BYTES',100)
     monkeypatch.setattr('perfsage.workbench.scheduler.Timer',Mock())
     class Tree:
         code=None

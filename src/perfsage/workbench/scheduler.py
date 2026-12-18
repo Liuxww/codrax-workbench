@@ -7,6 +7,7 @@ from threading import Event,Thread,RLock,Lock,Timer
 import weakref
 import time
 from .contracts import runtime_limits,WorkbenchError
+from .memory_budget import available_memory
 from .storage import encode,identity
 from .processes import DispatcherLock,ProcessTree,worker_command,process_alive
 from .worker import authorized,execution_workspace,reconcile_mapping,save_projection,validate_request,publication_summary
@@ -33,6 +34,11 @@ def _tree_stopped(tree):
     return not hasattr(tree,'stopped') or tree.stopped()
 
 
+# Linux measurements before the first compute grant: ~55 MiB worker USS
+# (including ~35 MiB private native mappings) plus ~9 MiB heartbeat.
+ANALYSIS_START_BYTES=64*1024**2
+
+
 class Scheduler:
     def __init__(self,store,limits=None,*,summary_model=None,before_recovery=None):
         self.store=store;self.limits=runtime_limits(limits);self.active={}
@@ -43,6 +49,8 @@ class Scheduler:
         self.guard=RLock();self.started=False;self.last_project=None;self.last_user={}
         self.tick_guard=Lock()
         self.observed_memory=0
+        self.starting_bytes=0
+        self.memory_waiting=False
         self.memory_sample_complete=True
         self.compute_pool=None
         self.release_root=None
@@ -76,7 +84,6 @@ class Scheduler:
                 from .version_lifecycle import mark_unmarked
                 mark_unmarked(self.store)
                 from .compute_pool import ComputePool
-                from .memory_budget import available_memory
                 input_capacity=min(self.limits['max_tree_rss_bytes'],available_memory())//2
                 self.compute_pool=ComputePool(self.limits['workers'],input_capacity=input_capacity,
                                               download_capacity=self.limits['download_workers'])
@@ -238,6 +245,9 @@ class Scheduler:
                 'stage=analysis_memory_admission status=%s uss_bytes=%d budget_bytes=%d active=%d',
                 'blocked' if total_uss>=budget else 'resumed',total_uss,budget,len(samples))
         self.observed_memory=total_uss
+        # Charge only the part of startup not already in the live sample.
+        self.starting_bytes=sum(max(0,ANALYSIS_START_BYTES-sample['uss_bytes'])
+            for key,sample in samples.items() if self.active[key]['kind']=='analysis' and not stopped[key])
         self.memory_sample_complete=all(sample.get('memory_sample_complete',True) for sample in samples.values())
         total_rss=sum(sample['rss_bytes'] for sample in samples.values())
         # Arm every over-budget owner first. Failure/slow IO for one job must
@@ -560,6 +570,10 @@ class Scheduler:
             if not self.started:return
             self.gap_collection.kick()
             self._poll()
+            parallel_bytes=None
+            if self.active:
+                parallel_bytes=min(available_memory(parallel=True),
+                    max(0,self.limits['max_tree_rss_bytes']-self.observed_memory))
             if not self.stop_event.is_set():self.result_cleanup.tick()
             self.cancel_sampler.sample('cancel',())
             if self.stop_event.is_set():return
@@ -567,6 +581,7 @@ class Scheduler:
             while True:
                 rows=self._queue('prepare')
                 if not rows:break
+                if parallel_bytes==0:break
                 with self.store.db() as db:
                     recovery=db.execute("SELECT * FROM jobs WHERE kind='prepare' AND status='recovery_required' AND pid IS NOT NULL").fetchall()
                 reserved=sum(allocated_workers(row,prepare_capacity) for row in recovery
@@ -587,10 +602,20 @@ class Scheduler:
                 # width. Older workers without a recorded width reserve all IO.
                 downloads=sum(json.loads(row['projection'] or '{}').get(
                     'allocated_download_workers',self.limits['download_workers']) for row in live)
-                self.compute_pool.update_unowned(sum(unowned_workers(row,capacity) for row in live),downloads)
+                self.compute_pool.update_unowned(sum(unowned_workers(row,capacity) for row in live),downloads,
+                    parallel_bytes=parallel_bytes)
             # Refresh process memory on the next turn before starting another
             # analysis process. Running processes do not reserve compute here.
             rows=self._queue('analysis')
+            waiting=bool(rows and parallel_bytes is not None and
+                         parallel_bytes < self.starting_bytes+ANALYSIS_START_BYTES)
+            if waiting!=self.memory_waiting:
+                logging.getLogger(__name__).warning(
+                    'stage=analysis_start_memory status=%s parallel_bytes=%s starting_bytes=%d '
+                    'worker_bytes=%d uss_bytes=%d', 'blocked' if waiting else 'released',
+                    parallel_bytes,self.starting_bytes,ANALYSIS_START_BYTES,self.observed_memory)
+                self.memory_waiting=waiting
+            if waiting:return
             if rows:
                 chosen=rows[0]
                 workers=worker_demand(self.store,chosen,json.loads(chosen['request']),capacity)

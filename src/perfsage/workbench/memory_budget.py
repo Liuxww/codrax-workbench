@@ -2,10 +2,14 @@
 from pathlib import Path
 
 
-def available_memory(*, host_available=None, cgroup_root=Path('/sys/fs/cgroup'), membership=Path('/proc/self/cgroup')):
+def available_memory(*, host_available=None, cgroup_root=Path('/sys/fs/cgroup'), membership=Path('/proc/self/cgroup'),
+                     parallel=False):
     if host_available is None:
         import psutil
-        host_available=psutil.virtual_memory().available
+        host=psutil.virtual_memory()
+        host_available=host.available
+        if parallel:
+            host_available-=host.total//10
     available=int(host_available)
     try:members=membership.read_text().splitlines()
     except OSError:members=[]
@@ -22,14 +26,20 @@ def available_memory(*, host_available=None, cgroup_root=Path('/sys/fs/cgroup'),
         current=root/relative.lstrip('/')
         if '..' in Path(relative).parts:continue
         while True:
-            try:
-                limit=int((current/limit_name).read_text().strip())
-                usage=int((current/usage_name).read_text().strip())
-                if 0<limit<2**60 and usage>=0:available=min(available,max(1,limit-usage))
-            except (OSError,ValueError):pass # "max" and v1 unlimited sentinels
+            # memory.high can throttle and swap long before memory.max. Keep
+            # that soft boundary out of the hard budget for in-flight work.
+            names=(limit_name,'memory.high') if parallel and hierarchy=='0' else (limit_name,)
+            for name in names:
+                try:
+                    limit=int((current/name).read_text().strip())
+                    usage=int((current/usage_name).read_text().strip())
+                except (OSError,ValueError):
+                    continue  # "max" and absent controllers
+                if 0<limit<2**60 and usage>=0:
+                    available=min(available,(limit*9//10 if parallel else limit)-usage)
             if current==root:break
             current=current.parent
-    return max(1,available)
+    return max(0 if parallel else 1,available)
 
 
 def default_memory_budget():

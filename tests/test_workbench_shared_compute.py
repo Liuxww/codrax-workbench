@@ -69,6 +69,79 @@ def test_compute_wait_close_reason(reason, caplog):
                 pool.close()
 
 
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux TCP_DEFER_ACCEPT')
+def test_worker_descheduled_after_connect_does_not_start_header_deadline(monkeypatch, caplog):
+    from perfsage.workbench import compute_pool
+    pool = ComputePool(1)
+    pool.start()
+    pool.register('slow', (1, 'first'))
+
+    def descheduled(address, timeout):
+        connection = create_connection(address, timeout=timeout)
+        # A connected worker can lose the CPU before sendall.
+        sleep(5.45)
+        assert pool._call(lambda: not pool.writers)
+        return connection
+
+    try:
+        monkeypatch.setattr(compute_pool, 'create_connection', descheduled)
+        with ComputeClient(pool.address, 'slow', 1).acquire(1, lambda: None) as slots:
+            assert slots == 1
+        assert 'status=slow_send' in caplog.text
+        assert pool._call(lambda: pool.compute.used) == 0
+    finally:
+        pool.close()
+
+
+def test_incomplete_header_keeps_original_deadline(caplog):
+    pool = ComputePool(1)
+    pool.start()
+    pool.register('ready', (1, 'job'))
+    try:
+        with create_connection(pool.address, timeout=8) as slow:
+            slow.sendall(b'["slow",')
+            with ComputeClient(pool.address, 'ready', 1).acquire(1, lambda: None) as slots:
+                assert slots == 1
+                with slow.makefile('rb') as reply:
+                    assert reply.readline() == b'request_timeout\n'
+            assert 'reason=request_timeout' in caplog.text
+            assert str(slow.getsockname()[1]) in caplog.text
+            assert pool._call(lambda: pool.compute.used) == 0
+    finally:
+        pool.close()
+
+
+def test_pressure_drains_compute_and_limits_new_buffers_without_stalling_downloads():
+    pool = ComputePool(4, input_capacity=100, download_capacity=1)
+    pool.start()
+    pool.register('a', (1, 'first'))
+    pool.register('b', (2, 'second'))
+    first = ComputeClient(pool.address, 'a', 4)
+    second = ComputeClient(pool.address, 'b', 4)
+    try:
+        with create_connection(pool.address, timeout=5) as waiting:
+            with first.acquire(1, lambda: None), first.reserve_input(20, lambda: None):
+                pool.update_unowned(0, parallel_bytes=0)
+                waiting.sendall(b'["b", 2]\n')
+                with second.reserve_input(1, lambda: None) as grant:
+                    assert grant == 0
+                with second.acquire_download(lambda: None) as grant:
+                    assert grant == 1
+                assert not select([waiting], [], [], .1)[0]
+                assert pool._call(lambda: pool.input_used) == 20
+            assert waiting.recv(16) == b'2\n'
+            pool.update_unowned(0, parallel_bytes=40)
+            with first.acquire(2, lambda: None), first.reserve_input(21, lambda: None) as grant:
+                assert grant == 0
+            with first.reserve_input(20, lambda: None) as grant:
+                assert grant == 20
+            waiting.sendall(b'\n')
+            assert waiting.recv(1) == b'\n'
+        assert pool._call(lambda: (pool.input_used, pool.compute.used)) == (0, 0)
+    finally:
+        pool.close()
+
+
 def test_compute_rejections_are_diagnostic(caplog):
     from perfsage.workbench.contracts import WorkbenchError
     pool = ComputePool(1)

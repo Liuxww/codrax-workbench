@@ -294,6 +294,8 @@
         "quarantine(worker, unresolved_grants): void",
         "all Workbench analysis attempts share limits.workers through a local ComputePool",
         "admit oldest eligible analysis per turn; re-sample memory before subsequent launch",
+        "additional analysis needs 64 MiB startup headroom plus unsampled startup growth of active analysis trees",
+        "parallel headroom uses live host and ancestor cgroup pressure limits plus remaining tree USS budget",
         "Workbench preparation has independent prepare_workers IO budget (default 8); active and live recovery grants reserve only their own kind; common memory and path exclusion gates remain",
         "Workbench stop timer armed before catalog IO; nonblocking tree-exit polling retains worker grants and observed descendants until exit proof",
         "Workbench engine cancellation delivery and queued recovery mapping checks use separate bounded background executors",
@@ -306,6 +308,8 @@
       "kind": "service",
       "members": [
         "register(attempt, submitted_at, task_id): void",
+        "Linux deferred accept, single 5 s header read before admission, request_timeout on expiry",
+        "update_unowned(slots, downloads, parallel_bytes): bound additional input grants and drain one full request at a time at zero headroom",
         "acquire(attempt, required): all requested execution_slots once available",
         "admission reply: decimal grant or rejection reason. Client checks cancellation before reporting pool stop, retirement, rejection or transport failure",
         "acquire_download(attempt): one independently counted transfer slot; priority by (created, id) among waiting requests, no preemption",

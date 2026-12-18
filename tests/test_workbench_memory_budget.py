@@ -16,6 +16,25 @@ def test_parser_capacity_follows_only_worker_capacity():
     assert runtime_limits({'workers':16,'max_parse_workers':4})['max_parse_workers']==16
 
 
+def test_parallel_headroom_observes_parent_high_without_changing_hard_budget(tmp_path):
+    membership=tmp_path/'membership'
+    membership.write_text('0::/slice/service\n')
+    child=tmp_path/'slice'/'service'
+    child.mkdir(parents=True)
+    (child/'memory.high').write_text('max')
+    (child.parent/'memory.high').write_text('200')
+    (child.parent/'memory.max').write_text('500')
+    current=child.parent/'memory.current'
+    current.write_text('120')
+    args=dict(host_available=600,cgroup_root=tmp_path,membership=membership)
+    assert available_memory(**args)==380
+    assert available_memory(**args,parallel=True)==60
+    current.write_text('188')
+    assert available_memory(**args,parallel=True)==0
+    current.write_text('100')
+    assert available_memory(**args,parallel=True)==80
+
+
 def test_nested_cgroup_v2_parent_headroom(tmp_path):
     membership=tmp_path/'membership';membership.write_text('0::/slice/service\n')
     root=tmp_path/'cgroup';child=root/'slice'/'service';child.mkdir(parents=True)

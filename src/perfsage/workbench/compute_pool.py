@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import logging
+import socket
 from select import select
 from socket import create_connection
 from socket import timeout as SocketTimeout
@@ -20,6 +21,7 @@ LOG = logging.getLogger(__name__)
 
 # Successful replies are still decimal grants (including a zero input grant).
 REJECTIONS = {
+    'request_timeout': 'compute_pool_request_timeout',
     'pool_stopping': 'compute_pool_stopping',
     'owner_retired': 'compute_pool_owner_retired',
     'unknown_owner': 'compute_pool_unknown_owner',
@@ -49,6 +51,7 @@ class SlotQueue:
         self.ready = {}
         self.grants = Counter()
         self.unowned = 0
+        self.memory_pressure = False
 
     @property
     def used(self):
@@ -64,6 +67,10 @@ class SlotQueue:
     def dispatch(self, owners):
         free = self.capacity - self.unowned - self.used
         while self.ready and free > 0:
+            # Let one whole request drain even under pressure. Never shrink
+            # its required width or revoke grants from running workers.
+            if self.memory_pressure and self.used:
+                return
             token = min(self.ready, key=lambda key: owners[key].priority)
             requests = self.ready[token]
             request = requests[0]
@@ -89,6 +96,7 @@ class ComputePool:
         self.compute = SlotQueue(capacity)
         self.downloads = SlotQueue(download_capacity)
         self.input_capacity = input_capacity
+        self.input_limit = input_capacity
         self.owners = {}
         self.writers = set()
         self.input_used = 0
@@ -105,6 +113,10 @@ class ComputePool:
         self.done = asyncio.Event()
         try:
             server = await asyncio.start_server(self._serve_request, '127.0.0.1', 0, limit=256)
+            # A worker can be descheduled between connect and sendall. On
+            # Linux let the kernel wake accept on data, before timing a line.
+            if hasattr(socket, 'TCP_DEFER_ACCEPT'):
+                server.sockets[0].setsockopt(socket.IPPROTO_TCP, socket.TCP_DEFER_ACCEPT, 5)
         except OSError as error:
             started.set_exception(error)
             return
@@ -129,9 +141,12 @@ class ComputePool:
     def register(self, token, priority):
         self._call(self.owners.__setitem__, token, Owner(priority))
 
-    def update_unowned(self, slots, downloads=0):
+    def update_unowned(self, slots, downloads=0, *, parallel_bytes=None):
         def update():
             self.compute.unowned = slots
+            self.compute.memory_pressure = parallel_bytes == 0
+            self.input_limit = (self.input_capacity if parallel_bytes is None else
+                                min(self.input_capacity, self.input_used + parallel_bytes // 2))
             self.downloads.unowned = downloads
             self.compute.dispatch(self.owners)
             self.downloads.dispatch(self.owners)
@@ -155,7 +170,19 @@ class ComputePool:
         released = False
         required = resource = None
         try:
-            token, required, *resource = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            started = monotonic()
+            try:
+                line = await asyncio.wait_for(reader.readline(), 5)
+            except asyncio.TimeoutError:
+                LOG.warning('stage=serve_request status=rejected reason=request_timeout '
+                            'peer=%s read_start=%.6f read_s=%.3f used=%d capacity=%d waiting_owners=%d',
+                            writer.get_extra_info('peername'), started, monotonic() - started,
+                            self.compute.used, self.capacity, len(self.compute.ready))
+                writer.write(b'request_timeout\n')
+                return
+            if not line:
+                return
+            token, required, *resource = json.loads(line)
             owner = self.owners.get(token)
             reason = None
             if self.done.is_set():
@@ -177,7 +204,7 @@ class ComputePool:
                 writer.write(reason.encode('ascii') + b'\n')
                 return
             if resource == ['input']:
-                if not self.compute.unowned and required <= self.input_capacity - self.input_used:
+                if not self.compute.unowned and required <= self.input_limit - self.input_used:
                     self.input_used += required
                     owner.input_bytes += required
                     input_grant = required
@@ -234,19 +261,29 @@ class ComputeClient:
         stage = (resource[0] if resource else 'compute') + '_slot'
         check()
         started = monotonic()
+        sent = None
         def failure(reason):
+            transport = '' if sent is None else (
+                f' peer={connection.getsockname()} connect_s={connected-started:.6f}'
+                f' send_s={sent-connected:.6f} sent_at={sent:.6f}')
             return WorkbenchError(REJECTIONS.get(reason, 'compute_pool_disconnected'), status=503,
                                   message=f'Workbench compute pool stage={stage} reason={reason} '
-                                          f'requested={required} wait_s={monotonic()-started:.3f}')
+                                          f'requested={required} wait_s={monotonic()-started:.3f}{transport}')
 
         try:
+            payload = json.dumps([self.token, required, *resource]).encode('ascii') + b'\n'
             connection = create_connection(self.address, timeout=5)
         except OSError as error:
             check()
             raise failure('connect_failed') from error
         with connection:
             try:
-                connection.sendall(json.dumps([self.token, required, *resource]).encode('ascii') + b'\n')
+                connected = monotonic()
+                connection.sendall(payload)
+                sent = monotonic()
+                if sent - started >= .1:
+                    LOG.warning('stage=%s status=slow_send peer=%s connect_s=%.6f send_s=%.6f sent_at=%.6f',
+                                stage, connection.getsockname(), connected - started, sent - connected, sent)
                 while not select([connection], [], [], 1 if resource == ['download'] else .1)[0]:
                     check()
                 with connection.makefile('rb') as reply:
