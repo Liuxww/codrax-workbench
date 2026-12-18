@@ -486,7 +486,7 @@ def test_failed_analysis_scenario_never_stops_old_service(tmp_path):
             path.write_text(json.dumps(report))
     with pytest.raises(ValueError,match='scenario coverage'):
         update.perform(project,project/'runtime/build/matrix-failure',venv,workspace,
-            project/'runtime/backups',failed_probe,check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+            project/'runtime/backups',failed_probe,check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     assert ['systemctl','stop','perfsage'] not in calls
     assert unit.read_text()==original
 

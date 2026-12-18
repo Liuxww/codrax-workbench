@@ -247,7 +247,7 @@ def verify_probe_coverage(accepted):
         raise ValueError('candidate acceptance scenario coverage incomplete or failed')
 
 
-def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None,backup_enabled=False):
+def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None,backup_enabled=False,online_anchor=None):
     project=Path(project).resolve();release=project/'runtime/releases'/stage.name
     if (project/'runtime').is_symlink() or release.parent.is_symlink():
         raise ValueError('runtime/releases must remain inside this installation, without directory links')
@@ -255,6 +255,13 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None,
     release.parent.chmod(0o755) # root's restrictive umask must not hide releases from the service.
     snapshot(project,release)
     retire_sources(release,stage)
+    if online_anchor:
+        from online_update import incompatible_file
+        previous=json.loads((online_anchor/'release.json').read_text(encoding='utf8'))['files']
+        trees=tuple(tree+'/' for tree in TREES)
+        sources={k:v for k,v in previous.items() if k.startswith(trees) or k in FILES}
+        reason=incompatible_file(sources,inventory(release))
+        if reason:raise ValueError(f'{reason} 不兼容，请使用 --full 完整更新。')
     env=source_environment(release,dict(os.environ,PYTHONDONTWRITEBYTECODE='1',
         TMPDIR=str(stage/'tmp'),TMP=str(stage/'tmp'),TEMP=str(stage/'tmp'),PIP_CACHE_DIR=str(project/'runtime/build/pip-cache')))
     # Never let a deployment shell redirect the candidate to an unrelated DLL.

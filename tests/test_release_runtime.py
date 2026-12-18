@@ -20,7 +20,7 @@ def test_update_overrides_stale_model_environment_for_service_and_children(tmp_p
     unit.write_text(unit.read_text()+'EnvironmentFile=-"'+model.as_posix()+'"\n[Install]\nWantedBy=multi-user.target\n')
     calls=[]
     update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands(calls),
-        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     candidate=project/'runtime/releases/v1'
     assert unit.read_text().index('native-runtime.env')<unit.read_text().index('[Install]')
     # EnvironmentFile values override Environment=, even when Environment= is
@@ -43,7 +43,7 @@ def test_update_overrides_stale_model_environment_for_service_and_children(tmp_p
     # configuration remains byte-for-byte unchanged.
     original=model.read_bytes()
     update.perform(project,project/'runtime/build/v2',venv,workspace,project/'runtime/backups',commands([]),
-        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     text=unit.read_text()
     assert text.count('native-runtime.env')==1
     assert (project/'runtime/releases/v2/native-runtime.env').as_posix() in text
@@ -54,7 +54,7 @@ def test_pinned_environment_supports_project_path_with_spaces(tmp_path):
     project,venv,workspace,unit=installation(tmp_path/'path with spaces')
     calls=[]
     update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands(calls),
-        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     import shlex
     candidate=project/'runtime/releases/v1'
     values={name:shlex.split(value)[0] for name,value in
@@ -95,12 +95,12 @@ def test_master_overlay_retires_removed_native_modules_before_compilation(tmp_pa
     if compile_failure:
         with pytest.raises(RuntimeError,match='controlled compiler failure'):
             update.perform(project,stage,venv,workspace,project/'runtime/backups',inspect,
-                           check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+                           check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
         assert ['systemctl','stop','perfsage'] not in calls
         assert unit.read_bytes()==original_unit
     else:
         update.perform(project,stage,venv,workspace,project/'runtime/backups',inspect,
-                       check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+                       check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     assert compiled==[True]
     assert trace.read_bytes()==b'private input'
 
@@ -128,12 +128,12 @@ def test_master_overlay_retires_every_deleted_runtime_file_and_preserves_install
     if compile_failure:
         with pytest.raises(RuntimeError,match='compiler failure'):
             update.perform(project,stage,venv,workspace,project/'runtime/backups',inspect,
-                           check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+                           check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
         assert ['systemctl','stop','perfsage'] not in calls
         assert unit.read_bytes()==original
     else:
         update.perform(project,stage,venv,workspace,project/'runtime/backups',inspect,
-                       check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+                       check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     assert all((project/name).read_bytes()==('old '+name).encode() for name in paths)
     assert trace.read_bytes()==b'private trace'
     assert config.read_bytes()==b'PRIVATE_SETTING=preserve\n'
@@ -197,7 +197,7 @@ def test_update_excludes_legacy_deployment_runtime_before_scanning_links(tmp_pat
     monkeypatch.setattr(release,'_digest',guard)
     calls=[]
     update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands(calls),
-        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     candidate=project/'runtime/releases/v1'
     assert not (candidate/'deploy/workbench-linux/runtime').exists()
     assert (candidate/'deploy/workbench-linux/release_probe.py').is_file()
@@ -247,7 +247,7 @@ def test_candidate_failure_preserves_old_pair_and_rolls_back_switched_unit(tmp_p
     monkeypatch.setattr(update.os,'replace',publish)
     with pytest.raises((OSError,ValueError)):
         update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',
-            runner,check=lambda _:[],ready=ready,backup_enabled=False)
+            runner,check=lambda _:[],ready=ready,backup_enabled=False,full=True)
     assert unit.read_bytes()==original and old.read_bytes()==b'old library'
     if failure in ('install','compile','probe'):assert ['systemctl','stop','perfsage'] not in calls
     else:
@@ -259,7 +259,7 @@ def test_successful_update_runs_fixed_source_and_preserves_operator_paths(tmp_pa
     unit.write_text(unit.read_text()+'ExecStartPre=/operator/check\nTimeoutStopSec=120s\n')
     calls=[];stage=project/'runtime/build/v1'
     update.perform(project,stage,venv,workspace,project/'runtime/backups',commands(calls),
-        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     candidate=project/'runtime/releases/v1';text=unit.read_text()
     assert str(candidate/'venv/bin/python').replace('\\','/') in text
     assert str(workspace).replace('\\','/') in text
@@ -356,14 +356,14 @@ def test_failed_rollback_retains_the_candidate_start_failure(tmp_path):
     def ready(_):raise primary
     with pytest.raises(ValueError) as caught:
         update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',runner,
-            check=lambda _:[],ready=ready,backup_enabled=False)
+            check=lambda _:[],ready=ready,backup_enabled=False,full=True)
     assert caught.value is primary and isinstance(caught.value.__cause__,OSError)
 
 
 def test_fixed_to_fixed_health_failure_restores_the_complete_previous_generation(tmp_path):
     project,venv,workspace,unit=installation(tmp_path)
     update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands([]),
-        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     original=unit.read_bytes();old=project/'runtime/releases/v1';files=release.inventory(old)
     (project/'static/report.css').write_text('next version')
     health=[];calls=[]
@@ -372,7 +372,7 @@ def test_fixed_to_fixed_health_failure_restores_the_complete_previous_generation
         if len(health)==1:raise ValueError('new generation unhealthy')
     with pytest.raises(ValueError,match='new generation unhealthy'):
         update.perform(project,project/'runtime/build/v2',venv,workspace,project/'runtime/backups',commands(calls),
-            check=lambda _:[],ready=ready,backup_enabled=False)
+            check=lambda _:[],ready=ready,backup_enabled=False,full=True)
     assert unit.read_bytes()==original and health[-1]==original
     assert release.verify_release(old)['files']==files
     assert (old/'static/report.css').read_text()=='body{}'

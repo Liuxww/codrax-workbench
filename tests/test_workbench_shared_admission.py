@@ -176,7 +176,7 @@ def test_update_warns_and_continues_for_stale_registrations(shared,tmp_path,caps
         run(args,env)
     capsys.readouterr()
     update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',
-                   runner,ready=lambda _:None,backup_enabled=False)
+                   runner,ready=lambda _:None,backup_enabled=False,full=True)
     output=capsys.readouterr()
     impact=json.loads(next(line for line in output.out.splitlines() if line.startswith('{"datasets"')))
     reason='import_root_disabled' if change=='disabled' else 'import_root_changed'

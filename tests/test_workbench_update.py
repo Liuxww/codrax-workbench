@@ -84,11 +84,11 @@ def test_fixed_candidate_precedes_stop_and_failure_retains_old_runtime(tmp_path,
         if failure=='health' and len(health)==1:raise ValueError('unhealthy backend')
     if failure:
         with pytest.raises((ValueError,subprocess.CalledProcessError)):
-            module.perform(tmp_path,stage,venv,workspace,tmp_path/'backups',run,check=lambda _:[],ready=ready,backup_enabled=backup_enabled)
+            module.perform(tmp_path,stage,venv,workspace,tmp_path/'backups',run,check=lambda _:[],ready=ready,backup_enabled=backup_enabled,full=True)
         assert unit.read_text()==original
         if failure in ('install','compile','load','missing_library'):assert ['systemctl','stop','perfsage'] not in calls
     else:
-        module.perform(tmp_path,stage,venv,workspace,tmp_path/'backups',run,check=lambda _:[],ready=ready,backup_enabled=backup_enabled)
+        module.perform(tmp_path,stage,venv,workspace,tmp_path/'backups',run,check=lambda _:[],ready=ready,backup_enabled=backup_enabled,full=True)
         stop=calls.index(['systemctl','stop','perfsage'])
         assert next(i for i,v in enumerate(calls) if 'perfsage.vnext.build_native' in v)<stop
         assert (tmp_path/'runtime/releases/update/build/libperfsage_vnext.so').read_bytes()==b'new library'
@@ -150,11 +150,11 @@ def test_active_tasks_prevent_even_build(tmp_path,backup_enabled):
     venv=tmp_path/'venv';(venv/'bin').mkdir(parents=True);(venv/'bin/python').touch()
     workspace=tmp_path/'service';workspace.mkdir();(workspace/'service.sqlite').touch()
     with pytest.raises(ValueError,match='tasks exist'):
-        module.perform(tmp_path,tmp_path/'stage',venv,workspace,tmp_path/'backups',lambda *args:pytest.fail('command executed'),check=lambda db:[('job','running')],backup_enabled=backup_enabled)
+        module.perform(tmp_path,tmp_path/'stage',venv,workspace,tmp_path/'backups',lambda *args:pytest.fail('command executed'),check=lambda db:[('job','running')],backup_enabled=backup_enabled,full=True)
 
 
 @pytest.mark.parametrize('breaking',[False,True])
-def test_active_dispatcher_only_accepts_compatible_release(tmp_path,monkeypatch,breaking):
+def test_active_dispatcher_only_accepts_compatible_release(tmp_path,monkeypatch,breaking,capsys):
     source_project(tmp_path)
     runtime=tmp_path/'runtime'
     workspace=runtime/'data'
@@ -180,12 +180,13 @@ def test_active_dispatcher_only_accepts_compatible_release(tmp_path,monkeypatch,
     calls=[]
     def update():
         module.perform(tmp_path,tmp_path/'stage',runtime/'venv',workspace,runtime/'backups',
-                       lambda command,env:calls.append(command),check=lambda db:[('busy','running')])
+                       lambda command,env:calls.append(command),check=lambda db:[] if breaking else [('busy','running')])
     if breaking:
-        with pytest.raises(ValueError,match='service was not stopped'):update()
+        with pytest.raises(ValueError,match='storage.py'):update()
         assert not switched
     else:
         update()
+        assert "热更新成功" in capsys.readouterr().out
         assert switched==[(anchor,candidate)]
     assert not any('stop' in cmd or 'backup' in cmd for cmd in calls)
 
@@ -205,7 +206,7 @@ def test_candidate_has_own_dependencies_and_keeps_operator_unit_options(tmp_path
         runtime_command(args,env)
         if 'perfsage.vnext.build_native' in args:native_candidate(Path(env['PYTHONPATH']).parent,args[-1],b'new library')
     module.perform(tmp_path,tmp_path/'stage',venv,workspace,backup,
-                   run,check=lambda db:[],ready=lambda path:None)
+                   run,check=lambda db:[],ready=lambda path:None,full=True)
     assert any('install' in row for row in calls) # new generation owns its dependencies
     assert next(i for i,row in enumerate(calls) if 'compileall' in row) < calls.index(['systemctl','stop','perfsage'])
     assert any('perfsage.vnext.build_native' in row for row in calls)
@@ -231,12 +232,13 @@ def test_tasks_arriving_during_update_prevent_install(tmp_path,arrival,backup_en
         if 'wheel' in values:
             wheels=stage/'wheels';wheels.mkdir();(wheels/'perfsage-test.whl').touch()
     with pytest.raises(ValueError,match='Tasks arrived'):
-        module.perform(tmp_path,stage,venv,workspace,tmp_path/'backups',run,check=check,backup_enabled=backup_enabled)
+        module.perform(tmp_path,stage,venv,workspace,tmp_path/'backups',run,check=check,backup_enabled=backup_enabled,full=True)
     assert not any('backup' in row or 'start' in row for row in calls)
     assert (['systemctl','stop','perfsage'] in calls)==(arrival==3)
 
 
-def test_no_backup_cli_skips_backup_directory_and_passes_option(tmp_path,monkeypatch):
+@pytest.mark.parametrize('failure',[False,True])
+def test_no_backup_cli_skips_backup_directory_and_passes_option(tmp_path,monkeypatch,capsys,failure):
     source_project(tmp_path)
     venv=tmp_path/'runtime/venv';(venv/'bin').mkdir(parents=True);(venv/'bin/python').touch()
     workspace=tmp_path/'runtime/data';workspace.mkdir();(workspace/'service.sqlite').touch()
@@ -250,11 +252,31 @@ def test_no_backup_cli_skips_backup_directory_and_passes_option(tmp_path,monkeyp
     monkeypatch.setitem(sys.modules,'grp',SimpleNamespace(getgrnam=lambda _:pytest.fail('backup ownership lookup')))
     monkeypatch.setattr(module,'source_root',lambda _:tmp_path)
     monkeypatch.setattr(module,'ensure_project_registration',lambda *args:None)
+    if failure:
+        monkeypatch.setattr(module.sys,'argv',['update.py'])
+        assert module.main()==1
+        output=capsys.readouterr()
+        assert '无法热更新' in output.err and '--full' in output.err
+        assert '热更新成功' not in output.out
+        assert not (tmp_path/'runtime/releases').exists()
+        return
     monkeypatch.setattr(module,'perform',lambda *args,**kwargs:calls.append((args,kwargs)))
     assert module.main()==0
     assert len(calls)==1 and calls[0][1]['backup_enabled'] is False
     assert not (tmp_path/'runtime/backups').exists()
     assert not (workspace/'tmp').exists()
+
+
+def test_incompatible_source_exits_before_build(tmp_path):
+    import json
+    from release_runtime import inventory,snapshot
+    source_project(tmp_path)
+    anchor=tmp_path/'runtime/releases/old'
+    snapshot(tmp_path,anchor)
+    (anchor/'release.json').write_text(json.dumps({'files':inventory(anchor)}))
+    (tmp_path/'src/perfsage/workbench/cli.py').write_text('# changed')
+    with pytest.raises(ValueError,match='cli.py'):
+        module.prepare_release(tmp_path,tmp_path/'stage',lambda *_:pytest.fail('build started'),online_anchor=anchor)
 
 
 def test_root_update_help_exposes_no_backup():

@@ -142,9 +142,14 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
         return value
     original_config=configuration()
     old_root,old_venv=launch_identity(original,repo,venv)
-    online=(not initial and not full and old_root.parent==repo/'runtime/releases'
-            and (old_root/'deployment.sha256').is_file()
-            and (old_root/'src/perfsage/workbench/online_release.py').is_file())
+    online=not initial and not full
+    if online:
+        if (old_root.parent!=repo/'runtime/releases' or not (old_root/'deployment.sha256').is_file()
+                or not (old_root/'src/perfsage/workbench/online_release.py').is_file()):
+            raise ValueError('当前版本不支持热更新，请使用 --full 完整更新。')
+        if config_digest(repo/'runtime')!=(old_root/'deployment.sha256').read_text():
+            raise ValueError('部署配置已变更，请使用 --full 完整更新。')
+        backup_enabled=False
     if not online and active():raise ValueError('Active or queued tasks exist; wait for completion before updating.')
     if not (old_venv/'bin/python').is_file() or (not initial and not (workspace/'service.sqlite').is_file()):
         raise ValueError('Existing systemd installation required; this is not an initial installer.')
@@ -156,7 +161,7 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
     # Candidate dependencies, native build and nonempty acceptance all precede
     # service stop. The active generation is never modified during preparation.
     release,candidate_env=prepare_release(repo,stage,runner,wheelhouse,baseline_python=Path(sys.executable),
-                                          backup_enabled=backup_enabled and not online)
+                                          backup_enabled=backup_enabled,online_anchor=old_root if online else None)
     updated=release_unit(original,repo,venv,workspace,release)
     candidate_unit=stage/'perfsage.service';candidate_unit.write_text(updated,encoding='utf8')
     runner(['systemd-analyze','verify',candidate_unit],candidate_env)
@@ -165,17 +170,14 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
         reason=incompatible(old_root,release)
         if config_digest(repo/'runtime')!=(release/'deployment.sha256').read_text():
             raise ValueError('Deployment configuration changed during preparation.')
-        if not reason:
-            if unit.read_text(encoding='utf8')!=original:raise ValueError('Service unit changed during preparation.')
-            runner(['systemctl','is-active','perfsage'],env)
-            (stage/'perfsage.service.before').write_text(original,encoding='utf8')
-            shutil.copytree(repo/'runtime/config',stage/'config.before',symlinks=True)
-            return publish_online(old_root,release,workspace,ready)
-        print('Full update required: '+reason,flush=True)
-        if backup_enabled:
-            runner(['sudo','-u','perfsage','env',*[key+'='+value for key,value in native_environment(release).items()],
-                    *command(release/'venv','--workspace',workspace,'check-deployment','--warn-stale-registrations',
-                             '--check-full-backup','--deployment',config)],candidate_env)
+        if reason:raise ValueError(f'{reason} 不兼容，请使用 --full 完整更新。')
+        if unit.read_text(encoding='utf8')!=original:raise ValueError('Service unit changed during preparation.')
+        runner(['systemctl','is-active','perfsage'],env)
+        (stage/'perfsage.service.before').write_text(original,encoding='utf8')
+        shutil.copytree(repo/'runtime/config',stage/'config.before',symlinks=True)
+        publish_online(old_root,release,workspace,ready)
+        print('热更新成功',flush=True)
+        return
     if active():raise ValueError('Tasks arrived during preparation; service was not stopped.')
     if unit.read_text(encoding='utf8')!=original:
         raise ValueError('Service unit changed during preparation; service was not stopped.')
@@ -294,7 +296,7 @@ def main():
         wheelhouse=Path(args.wheelhouse).resolve() if args.wheelhouse else None
         if wheelhouse and not wheelhouse.is_dir():raise ValueError('Offline wheelhouse does not exist.')
         service_tmp=runtime/'data/tmp'
-        if not args.no_backup:
+        if args.full and not args.no_backup:
             for directory in (backup_dir,service_tmp):
                 if directory.is_symlink():raise ValueError('Service runtime directory must not be a link: '+str(directory))
                 directory.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -313,7 +315,7 @@ def main():
                 if process.wait():raise subprocess.CalledProcessError(process.returncode,command)
         perform(repo,stage,runtime/'venv',runtime/'data',backup_dir,run,wheelhouse=wheelhouse,backup_enabled=not args.no_backup,full=args.full)
     except (OSError,ValueError,KeyError,sqlite3.Error,subprocess.CalledProcessError) as error:
-        print('Update stopped: '+str(error)+'\nUpdate files: '+str(stage)+'\n'+
+        print(('Update stopped: ' if args.full else '无法热更新：')+str(error)+'\nUpdate files: '+str(stage)+'\n'+
               ('Service stop/switch was attempted; inspect systemd status and the error before restarting.' if locals().get('stopped') else
                'No service was stopped by this update.'),file=sys.stderr)
         return 1

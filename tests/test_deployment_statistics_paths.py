@@ -111,5 +111,5 @@ def test_legacy_statistics_are_preserved_before_update_backup(tmp_path):
             seen.append(True)
         run(args,env)
     update.perform(project,project/'runtime/build/with-statistics',venv,workspace,project/'runtime/backups',runner,
-        check=lambda _:[],ready=lambda _:None)
+        check=lambda _:[],ready=lambda _:None,full=True)
     assert seen==[True]

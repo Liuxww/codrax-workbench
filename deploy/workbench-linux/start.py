@@ -107,7 +107,7 @@ def start(args):
                 with (stage/'build.log').open('a',encoding='utf8') as log:
                     run(command,env=environment,cwd=stage/'tmp',stdout=log,stderr=subprocess.STDOUT)
             perform(project,stage,venv,runtime/'data',runtime/'backups',release_run,
-                    wheelhouse=wheelhouse,ready=wait_ready,backup_enabled=False,initial=not existing or native_pending.exists())
+                    wheelhouse=wheelhouse,ready=wait_ready,backup_enabled=False,full=True,initial=not existing or native_pending.exists())
             if native_pending.exists():native_pending.unlink()
             print('Website: '+url)
             return

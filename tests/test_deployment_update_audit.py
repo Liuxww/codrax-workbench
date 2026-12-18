@@ -83,7 +83,7 @@ def test_snapshot_excludes_old_native_artifacts_without_reading_or_removing_them
 def test_candidate_dependencies_do_not_pin_obsolete_environment(tmp_path):
     project,venv,workspace,unit=installation(tmp_path);calls=[]
     update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands(calls),
-        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     install=next(row for row in calls if 'install' in row)
     assert 'jsonschema==4.17.3' not in install
     assert 'jsonschema>=4' in install
@@ -99,7 +99,7 @@ def test_candidate_dependencies_do_not_pin_obsolete_environment(tmp_path):
 def test_missing_service_temp_parent_is_owned_by_service_before_probe(tmp_path):
     project,venv,workspace,unit=installation(tmp_path);calls=[]
     update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands(calls),
-        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     probe=next(i for i,row in enumerate(calls) if any(v.endswith('release_probe.py') for v in row))
     owners=[row for row in calls[:probe] if row[:2]==['chown','perfsage:perfsage']]
     assert any(str(workspace/'tmp') in row[2:] for row in owners)
@@ -108,11 +108,11 @@ def test_missing_service_temp_parent_is_owned_by_service_before_probe(tmp_path):
 def test_fixed_update_does_not_require_retired_legacy_venv(tmp_path):
     project,venv,workspace,unit=installation(tmp_path)
     update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands([]),
-        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     assert venv.resolve().parent==project/'runtime'
     shutil.rmtree(venv)
     update.perform(project,project/'runtime/build/v2',venv,workspace,project/'runtime/backups',commands([]),
-        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     assert '/releases/v2/' in unit.read_text()
 
 
@@ -149,7 +149,7 @@ def test_service_unit_drift_during_build_does_not_stop_service(tmp_path):
             unit.write_text(unit.read_text()+'# operator changed during build\n')
     with pytest.raises(ValueError,match='unit changed'):
         update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',runner,
-            check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+            check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     assert ['systemctl','stop','perfsage'] not in calls
     assert '# operator changed during build' in unit.read_text()
 
@@ -213,7 +213,7 @@ def test_workspace_preflight_fails_before_stop(tmp_path,problem):
     reason={'layout':'storage layout changed','backup':'多盘存储','invalid':'invalid_shared_directories'}[problem]
     with pytest.raises((ValueError,WorkbenchError),match=reason):
         update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',
-                       runner,ready=lambda _:None,backup_enabled=problem=='backup')
+                       runner,ready=lambda _:None,backup_enabled=problem=='backup',full=True)
     assert ['systemctl','stop','perfsage'] not in calls
     assert store.runtime_storage()['results']==str(tmp_path/'results')
 
@@ -229,7 +229,7 @@ def test_configuration_validation_failure_precedes_service_stop(tmp_path):
         run(args,env)
     with pytest.raises(subprocess.CalledProcessError):
         update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',runner,
-            check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+            check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     assert ['systemctl','stop','perfsage'] not in calls
 
 
@@ -258,7 +258,7 @@ def test_config_drift_during_build_does_not_stop_service(tmp_path):
         if any(str(v).endswith('release_probe.py') for v in args):config.write_text('{"agent_chat":{"enabled":true}}')
     with pytest.raises(ValueError,match='configuration changed'):
         update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',runner,
-            check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+            check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     assert ['systemctl','stop','perfsage'] not in calls
 
 
@@ -269,7 +269,7 @@ def test_service_unit_drift_during_backup_is_not_overwritten(tmp_path):
         if 'backup' in list(map(str,args)):unit.write_text(unit.read_text()+'# late operator change\n')
     with pytest.raises(ValueError,match='unit changed'):
         update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',runner,
-            check=lambda _:[],ready=lambda _:None)
+            check=lambda _:[],ready=lambda _:None,full=True)
     assert '# late operator change' in unit.read_text()
     assert ['systemctl','start','perfsage'] not in calls
 
@@ -281,7 +281,7 @@ def test_systemd_unit_validation_precedes_service_stop(tmp_path):
         run(args,env)
     with pytest.raises(ValueError,match='unit syntax rejected'):
         update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',runner,
-            check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+            check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     assert ['systemctl','stop','perfsage'] not in calls
 
 
@@ -293,7 +293,7 @@ def test_unwritable_backup_destination_is_rejected_before_build_or_stop(tmp_path
         run(args,env)
     with pytest.raises(PermissionError,match='backup directory'):
         update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',runner,
-            check=lambda _:[],ready=lambda _:None)
+            check=lambda _:[],ready=lambda _:None,full=True)
     assert not calls
 
 
@@ -304,7 +304,7 @@ def test_single_path_directives_use_literal_paths_on_systemd_249(tmp_path,quote)
     unit.write_text(unit.read_text()+f'EnvironmentFile=-{quote}{model}{quote}\n'
                     f'WorkingDirectory={quote}{workspace.as_posix()}{quote}\n')
     update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands(calls),
-        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     assert 'EnvironmentFile=-'+model+'\n' in unit.read_text()
     assert 'WorkingDirectory='+workspace.as_posix()+'\n' in unit.read_text()
 
@@ -313,7 +313,7 @@ def test_final_native_environment_follows_repeated_service_sections(tmp_path):
     project,venv,workspace,unit=installation(tmp_path)
     unit.write_text(unit.read_text()+'[Install]\nWantedBy=multi-user.target\n[Service]\nEnvironmentFile=-/late/operator.env\n')
     update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands([]),
-        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     text=unit.read_text()
     assert text.index('native-runtime.env')>text.index('EnvironmentFile=-/late/operator.env')
 
@@ -321,7 +321,7 @@ def test_final_native_environment_follows_repeated_service_sections(tmp_path):
 def test_offline_migration_precedes_service_health_deadline(tmp_path):
     project,venv,workspace,unit=installation(tmp_path);calls=[];run=commands(calls)
     update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',run,
-        check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+        check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     tokens=[list(map(str,args)) for args in calls]
     doctor=next(i for i,args in enumerate(tokens) if 'doctor' in args)
     assert tokens.index(['systemctl','stop','perfsage'])<doctor<tokens.index(['systemctl','start','perfsage'])
@@ -338,7 +338,7 @@ def test_migration_drift_preserves_operator_changes_and_does_not_start_candidate
             else:config.write_text('{"operator":true}')
     with pytest.raises(ValueError,match='migration'):
         update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',runner,
-            check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+            check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     assert ['systemctl','start','perfsage'] not in calls
     assert ('operator migration edit' in unit.read_text()) if changed=='unit' else ('operator' in config.read_text())
 
@@ -364,7 +364,7 @@ def test_releases_parent_is_traversable_even_with_restrictive_umask(tmp_path,mon
     previous=os.umask(0o077)
     try:
         update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands([]),
-            check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+            check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     finally:os.umask(previous)
     assert (project/'runtime/releases',0o755) in calls
 
@@ -382,7 +382,7 @@ def test_oversized_deployment_configuration_fails_before_commands(tmp_path):
     (project/'runtime/config/deployment.json').write_bytes(b' '*65537)
     with pytest.raises(ValueError,match='exceeds 65536'):
         update.perform(project,project/'runtime/build/v1',venv,workspace,project/'runtime/backups',commands(calls),
-            check=lambda _:[],ready=lambda _:None,backup_enabled=False)
+            check=lambda _:[],ready=lambda _:None,backup_enabled=False,full=True)
     assert not calls
 
 
