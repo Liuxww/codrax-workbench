@@ -2876,7 +2876,7 @@ Python的independent_frame_page复用完整单帧报告装配，独立基线卡�
 共享输入的 WorkingSetPrefetch 复用 SourcePrefetch 的有界准入、ready、retire、
 停止与生产者排空，不另维护一套批次补位循环。复制仍使用现有八线程文件池，
 最多驻留 2×计算通道数个单元，并受启动时本地可用字节限制；两种边界同时生效。
-版本临时 Trace 继续 residency_limit=None，不新增磁盘配额或更改下载协议。
+版本临时 Trace 的跨进程容量由 VersionSourceLifecycle 控制，下载协议保持不变。
 
 复制沿用 8 MiB 流式读取、源身份/大小校验及临时文件原子改名；单元准备直接
 消费已验证副本，不重复复制。复制等待不占用原生计算槽位，不预解析大型事实。
@@ -3270,26 +3270,23 @@ codrax agent CLI，单文件传 `--htrace`；多文件在提示词逐个列出�
 及报告摘要。取消或超时终止进程树，临时窗口文本在调用结束后清理，诊断与报告保留。
 旧启动报告仍可读取，但不作为新交接任务的检查点复用。
 
-## 2026-10-30 版本 Trace 按 unit 下载与清理（demo 简化）
+## 2026-12-18 版本 Trace 下载与释放
 
-用户明确自行监控磁盘空间。版本分析的临时 Trace 不做空间预留、项目字节配额、
-下载扩容、退款或退出结算；删除 UnitCapacity，不再写 input_capacity 账本。
-已知大小只用于内容完整性验证，未知大小不按上传上限或 250 MiB 建立容量预留。
-此约定替代此前对版本临时 Trace 的容量管理设计；普通上传及辅助文件接入保持原约定。
+同一工作台数据根目录下的版本分析任务共享 CODRAX_TRACE_RESIDENT_BYTES，默认 200 GiB。
+鸿蒙、卓易通和安卓共用下载入口。普通上传、共享目录副本和报告不计入此额度。
+SourcePrefetch 按顺序在下载前申请整个单元的额度，等待时不占用下载或计算槽位。
+已下载未消费的单元继续占用额度，未释放单元数上限为两倍的计算与下载并发较大值。
+residency_limit=None 仅关闭通用调度层的重复计费。跨进程申请由 TraceBudget 使用
+PublicationGate 和原子文件完成，不写业务 SQL，不扫描整个项目。
 
-规划只保存来源元数据，不扫描其他项目输入占用。residency_limit=None 表示版本
-临时 Trace 不按磁盘字节准入；既有 SourcePrefetch 用标准库线程池和 Condition，
-最多保留 2×workers 个待消费 unit，完成后按原顺序 retire 补位，不能一次预下载整个版本。
-计算和下载线程仍服从既有 worker 配额，内存保护不变。
+已知大小按声明值申请，未知大小每份暂估 250 MiB。响应头或流写入超过预估时先申请增量，
+额度不足且有其他单元时返回 capacity_exceeded，避免占住传输槽等待。
+单个超限单元只允许独占下载，并检查 CODRAX_TRACE_MIN_FREE_BYTES（默认 1 GiB）。
+下载完成按文件实际长度结算。成功提交后沿用 attempt、取消及路径校验并执行 remove_owned，
+删除后才返还已占用字节。失败或取消后按保留文件计费，恢复只补申请缺失输入。
+若仅剩不可释放的恢复文件且额度不足，明确报错，保留文件。旧版本未登记的历史目录
+仍由原清理机制处理。TraceBudget 不删除任何 Trace。
 
-下载前只准备 job/unit 独占目录，不获取服务数据库写锁。TraceFileSink 的 header/body
-写入、摘要校验、fsync 和原子改名均不访问容量账本；HTTP Content-Length 不触发
-容量预留，不套用上传/项目空间上限。取消、短响应、声明大小/摘要不符和磁盘错误
-继续按原失败协议处理，失败文件不发布。分析解析预算与根因规则不变。
-
-临时 Trace 在 unit 成功且结果可靠提交后删除，失败/取消保留恢复需要的输入；
-版本登记、操作与 inode 辅助数据继续保留。删除复用现有 PublicationGate 和
-remove_owned，读取并校验当前 attempt、取消状态和受控路径，不退款、不写容量账本。
 旧已登记 assets 的可用性更新沿用原兼容路径，不自动清空历史数据库或预留记录。
 现有 source_batches 继续保证共享来源只属于一个 unit，不另建引用计数和调度系统。
 
@@ -4297,8 +4294,8 @@ observation_id恢复原完整preanalysis，不选择候选。apply传输计划�
 
 VersionSourceLifecycle.prefetch(jobs,workers,check,needed) 是进程内可选获取能力，非
 业务规则扩展。SourcePrefetch 在独立线程中通过既有有界下载池获取原始输入和来源描述，
-不创建解析事实或改变分组。原始输入按既有 resident_batch_bytes 保守计重，所有在途与
-已就绪单元共用 residency_limit，额度到有序 retire 才归还；实际 UploadSink 项目容量、
+不创建解析事实或改变分组。版本输入由 TraceBudget 对在途与已就绪单元统一计费，
+通用调度器仍支持 resident_batch_bytes 和 residency_limit。实际 UploadSink 项目容量、
 单文件限制和校验保持。prepared_batches 仅对 ready 单元预约计算槽位，下载等待不占
 槽位。已保存单元不投机获取或预解码大检查点，恢复仍由原路径读取资产、预算和续点；
 工具恢复需要原始输入时仍通过既有 acquire 路径获取。取消停止预取、排空生产者，不删除

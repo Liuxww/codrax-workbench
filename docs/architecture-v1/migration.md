@@ -7389,3 +7389,13 @@ codrax agent 调查续跑。匹配原操作、输入和窗口的非空 HTML、Ma
 操作判定身份升级到 platform-main-thread-lifecycle/3。部署配套原生库、清单、Python 与静态报告资源，
 重新分析生成新状态，历史报告不补判。回退时成套恢复旧版本。验收区分鸿蒙窗口创建位置、安卓和
 卓易通客体 Activity 重建及恢复、温热证据不足、单版本与目标基线多次执行计数。
+
+## 2026-12-18 版本 Trace 限制并发任务的磁盘占用
+
+替代 10 月 30 日取消临时文件计费的约定。停止旧工作进程后统一升级，所有进程使用同一
+工作台数据根目录和相同的 CODRAX_TRACE_RESIDENT_BYTES（正整数字节，默认 214748364800）。
+无需迁移 SQL。工作台自动创建 version-trace-budget/units.json。已有文件在单元恢复时纳入，
+其余历史目录沿用原清理策略。查看 stage=trace_budget 的 admitted、waiting、downloaded 和
+retired 日志。reserved_bytes 包含预计下载量，resident_bytes 为已结算的实际文件字节。
+后续任务启动或遇到容量不足时复核已退出任务的残留文件。不得在任务运行中删除记账文件。
+回退时先停止工作进程再恢复旧代码。旧代码忽略记账文件，回退后不再限制积压总量。

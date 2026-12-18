@@ -9,6 +9,7 @@ from threading import Event,Lock
 from .contracts import WorkbenchError,request_digest
 from .storage import encode
 from .version_provider import create_provider
+from .version_trace_budget import TraceBudget, UNKNOWN
 from .version_units import execution_identity,capture_name
 from .input_inventory import input_kind
 from .prepared_metadata import version_contexts,attach_prepared_map
@@ -42,14 +43,18 @@ class VersionSourceLifecycle:
         self.pool=ThreadPoolExecutor(max_workers=self.download_workers)
         self.objects={};self.sources=[]
         self.residency_limit=None
+        self.budget=None
         self._ownership=ExitStack()
         self.download_bytes=self.released_bytes=0
         try:
-            self._ownership.enter_context(version_trace_retention.gate(store,job['id']).hold())
+            if store is not None:
+                self._ownership.enter_context(version_trace_retention.gate(store,job['id']).hold())
+                self.budget=TraceBudget(store,job['id'])
+                self._ownership.callback(self.budget.close)
             self._plan()
             logging.getLogger(__name__).warning(
-                'stage=version_case_pipeline trace_workers=%s download_workers=%s resident_bytes=%s sources=%s shared_downloads=%s',
-                allocation,self.download_workers,self.residency_limit,len(self.sources),download_admission is not None)
+                'stage=version_case_pipeline trace_workers=%s download_workers=%s resident_limit_bytes=%s sources=%s shared_downloads=%s',
+                allocation,self.download_workers,self.budget.limit if self.budget else self.residency_limit,len(self.sources),download_admission is not None)
         except BaseException:self.close();raise
 
     def close(self):
@@ -60,6 +65,7 @@ class VersionSourceLifecycle:
             if ownership is not None:
                 self._ownership=None
                 ownership.close()
+                if self.store is None:return
                 logging.getLogger(__name__).info(
                     'stage=trace_downloads job=%s attempt=%s downloaded_bytes=%d released_input_bytes=%d',
                     self.job['id'],self.job['attempt'],self.download_bytes,self.released_bytes)
@@ -77,11 +83,13 @@ class VersionSourceLifecycle:
             # A checkpoint replay or recovered native assets bypass acquire().
             # Recover ownership from the frozen batch, never from a checkpoint path.
             for pending in jobs:
-                if not needed(pending):
+                if self.budget and not needed(pending):
                     version_trace_retention.remember_existing(
                         self.store,self.job,self.objects,pending['batch']['sources'],self.trace_storage)
             prefetch=SourcePrefetch(jobs,workers,self.residency_limit,self._acquire_batch,check,needed,
-                                    download_workers=self.download_workers,prepare_workers=self.prepare_workers)
+                                    download_workers=self.download_workers,prepare_workers=self.prepare_workers,
+                                    reserve=self._reserve if self.budget else None,
+                                    retained=self._retained if self.budget else None)
             self.prefetcher=prefetch
             try:
                 with prefetch:yield prefetch
@@ -176,6 +184,35 @@ class VersionSourceLifecycle:
                     self.sources.append(row)
         if not any(row['side']=='target' for row in self.sources):raise WorkbenchError('test_case_unavailable',409)
 
+    def _unit_key(self,sources):
+        unit=stable_id('version-unit-inputs',[row['source_id'] for row in sources])
+        return version_trace_files.unit_name(self.job['id'],unit)
+
+    def _reserve(self,sources,check,*,direct=False):
+        key=self._unit_key(sources)
+        entries=[self.objects[row['acquisition_ref']] for row in sources if row.get('acquisition_ref')]
+        directories={}
+        weight=0
+        for entry in entries:
+            if entry.get('legacy_file'):continue
+            dataset=entry['dataset']['id']
+            if dataset not in directories:
+                directories[dataset]=version_trace_files.cache_directory(
+                    self.store,self.job['project_id'],dataset,storage=self.trace_storage)/key
+            # A resumed unit can contain both completed files and stale partials.
+            # Count every existing byte plus the inputs still to be transferred.
+            planned=dict(entry,unit_directory=directories[dataset])
+            if version_trace_files.completed_file(version_trace_files.object_directory(self.store,planned)):
+                continue
+            weight+=entry['item']['size'] or UNKNOWN
+            if not entry['item']['size']:
+                entry['extend_budget']=lambda delta:self.budget.extend(key,delta)
+        if not directories:return 0
+        return self.budget.reserve(key,directories.values(),weight,check,direct=direct)
+
+    def _retained(self,sources):
+        self.budget.settle(self._unit_key(sources),retired=True)
+
     def _admit_batch(self,sources):
         entries=[self.objects[row['acquisition_ref']] for row in sources if row.get('acquisition_ref')]
         if not entries:return
@@ -226,6 +263,11 @@ class VersionSourceLifecycle:
         if self.prefetcher is not None and self.prefetcher.contains(sources):
             check();self.validate(sources)
             return self.prefetcher.acquired(sources)
+        if getattr(self,'budget',None):
+            def check_direct():
+                check()
+                if self._cancelled():raise WorkbenchError('cancelled',409)
+            self._reserve(sources,check_direct,direct=True)
         return self._acquire_batch(sources,check)
 
     def _acquire_batch(self,sources,check):
@@ -250,7 +292,9 @@ class VersionSourceLifecycle:
                 if prefetch is not None:prefetch.source_finished(row)
         futures=[self.pool.submit(acquire_source,row) if row.get('acquisition_ref') else None for row in sources]
         # Completion order never changes input order or the case budget ledger.
-        return [future.result() if future else row for row,future in zip(sources,futures)]
+        results=[future.result() if future else row for row,future in zip(sources,futures)]
+        if getattr(self,'budget',None):self.budget.settle(self._unit_key(sources))
+        return results
 
     def release(self,sources):
         entries=[]
@@ -271,6 +315,7 @@ class VersionSourceLifecycle:
                     entry=recovered
             entries.append(entry)
         version_trace_files.release(self.store,self.job,entries)
+        if getattr(self,'budget',None):self._retained(sources)
         for entry in entries:
             if entry.get('unit_directory'):continue
             from .version_release import release_item

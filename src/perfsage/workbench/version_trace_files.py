@@ -100,26 +100,35 @@ class TraceFileSink:
         directory.mkdir(parents=True,exist_ok=True)
         self.directory,self.item,self.limits=directory,item,limits
         self.max_bytes=None
-        self.reserve=int(os.environ.get('CODRAX_TRACE_MIN_FREE_BYTES',str(1024**3)))
+        self.extend_budget=None
+        self.min_free=int(os.environ.get('CODRAX_TRACE_MIN_FREE_BYTES',str(1024**3)))
         self.next_check=self._check_space(item.get('size') or 0)
         descriptor,name=tempfile.mkstemp(suffix='.part',dir=directory)
         self.temporary=Path(name);self.stream=os.fdopen(descriptor,'wb')
         self.size=0;self.digest=hashlib.sha256();self.closed=False
 
     def _check_space(self,needed):
-        if self.reserve>0:
+        if self.min_free>0:
             free=shutil.disk_usage(self.directory).free
-            if free < self.reserve+needed:
+            if free < self.min_free+needed:
                 raise WorkbenchError('capacity_exceeded',507,
-                    message=f'版本 Trace 下载空间不足 free={free} reserve={self.reserve} required={needed}')
+                    message=f'版本 Trace 下载空间不足 free={free} reserve={self.min_free} required={needed}')
 
-            return min(16*1024**2,free-self.reserve)
+            return min(16*1024**2,free-self.min_free)
         return float('inf')
+
+    def reserve(self,total):
+        """HTTP Content-Length and streaming bodies use the same high-water mark."""
+        if self.extend_budget and total>self.covered:
+            self.extend_budget(total-self.covered)
+            self.covered=total
 
     def write(self,block):
         if self.closed:raise WorkbenchError('upload_closed',409)
         if self.item.get('size') and self.size+len(block)>self.item['size']:
             raise WorkbenchError('version_content_changed',409)
+        if self.extend_budget and self.size+len(block)>self.covered:
+            self.reserve(max(self.size+len(block),self.covered+16*1024**2))
         if self.size+len(block)>self.next_check:
             self.next_check=self.size+self._check_space(len(block))
         try:received=self.stream.write(block)
@@ -154,9 +163,14 @@ def acquire(store,entry,provider,cancelled,*,download_admission=None):
     cached=entry.get('legacy_file') or completed_file(object_directory(store,entry))
     if cached:return cached
     item,group=entry['item'],entry['group']
+    from .version_trace_budget import UNKNOWN
+    covered=UNKNOWN
     for attempt in range(1,TRANSFER_ATTEMPTS+1):
         if cancelled():raise WorkbenchError('cancelled',409)
         sink=TraceFileSink(object_directory(store,entry),item,entry['request']['limits'])
+        if entry.get('extend_budget'):
+            sink.extend_budget=entry['extend_budget']
+            sink.covered=covered
         try:
             with download_slot(download_admission,cancelled):
                 transfer_into(provider,group,item,sink,cancelled)
@@ -172,4 +186,5 @@ def acquire(store,entry,provider,cancelled,*,download_admission=None):
                 raise _disk_error(error) from error
             if isinstance(error,WorkbenchError):error.acquisition_attempts=attempt
             if not source_failure(error) or not error.retryable or attempt==TRANSFER_ATTEMPTS:raise
+            if sink.extend_budget:covered=sink.covered
             _retry_pause(cancelled,attempt)

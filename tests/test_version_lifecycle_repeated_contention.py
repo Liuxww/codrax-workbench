@@ -13,9 +13,13 @@ from perfsage.vnext.case_scheduler import prepared_batches
 from perfsage.vnext.configuration import load_configuration
 
 
+@pytest.mark.parametrize('constrained',[False,True])
 @pytest.mark.parametrize('known',[True,False])
-def test_two_paired_version_runs_release_all_sqlite_and_input_ownership(environment,monkeypatch,known):
+def test_two_paired_version_runs_release_all_sqlite_and_input_ownership(environment,monkeypatch,known,constrained):
     store,_=environment
+    # One paired unit at a time. Both known and estimated inputs must keep
+    # progressing without charging the two sides separately.
+    if constrained:monkeypatch.setenv('CODRAX_TRACE_RESIDENT_BYTES', str(2*len(TRACE)))
     limits=dict(LIMITS,max_project_bytes=8*1024**3)
     config=load_configuration();config['workers']=4
     request=dict(dataset_ids=['target','baseline'],configuration=config)
@@ -67,6 +71,9 @@ def test_two_paired_version_runs_release_all_sqlite_and_input_ownership(environm
                     for _,sources in completed:
                         assert all(source['status']=='observed' for source in sources)
                         paths.extend(Path(source['path']) for source in sources)
+                        if constrained:
+                            assert sum(path.stat().st_size for path in paths if path.exists()) == 2*len(TRACE)
+                            assert len(prefetch.futures) == 1
             assert len(paths)==32 and not any(path.exists() for path in paths)
         finally:
             owner.close();active[0]=False

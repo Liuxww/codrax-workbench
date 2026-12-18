@@ -13,9 +13,11 @@ LOG=logging.getLogger('perfsage.vnext')
 
 
 class SourcePrefetch:
-    def __init__(self,jobs,workers,byte_capacity,acquire,check,needed,*,download_workers=None,prepare_workers=8):
+    def __init__(self,jobs,workers,byte_capacity,acquire,check,needed,*,download_workers=None,prepare_workers=8,
+                 reserve=None,retained=None):
         if download_workers is not None and (type(download_workers) is not int or download_workers<1):
             raise ValueError('download_workers must be a positive integer')
+        self.reserve,self.retained=reserve,retained
         self.jobs=jobs;self.capacity=byte_capacity;self.acquire=acquire
         self.download_workers=download_workers
         # Feed the frozen preparation pool without reserving transfer slots.
@@ -75,7 +77,8 @@ class SourcePrefetch:
         pending.cancel()
 
     def _window_full(self):
-        if self.download_workers is None:return len(self.futures)>=self.max_pending
+        if len(self.futures)>=self.max_pending:return True
+        if self.download_workers is None:return False
         # Completed inputs retain their byte ownership, not a download turn.
         # Concentrate transfers on a small prefix, widening it for small units
         # so the independent download lease can still be filled.
@@ -94,12 +97,20 @@ class SourcePrefetch:
         try:
             for job in self.jobs:
                 if not self.needed(job):continue
-                sources=job['batch']['sources'];weight=self._weight(job)
+                sources=job['batch']['sources']
+                weight=self._weight(job) if self.reserve is None else None
                 waiting=None
                 while True:
                     # Cancellation can read the control database. Never do it
                     # while holding the prefetch state lock.
                     self.check()
+                    if weight is None:
+                        with self.guard:
+                            if self.stop.is_set():return
+                            if self._window_full():
+                                self.guard.wait(.1)
+                                continue
+                        weight=self.reserve(sources,self._check)
                     with self.guard:
                         if self.stop.is_set():return
                         window_full=self._window_full()
@@ -157,10 +168,16 @@ class SourcePrefetch:
     def release(self,job):
         with self.guard:
             weight=self.weights.get(id(job),0)
+            future=self.futures.get(id(job))
         # The consumer owns retirement after prepare has exited. A shared
         # working-copy retirement can wait for writers or delete files; keep
         # those operations outside the prefetch admission lock.
         retired=self._retire(job,weight)
+        # A failed batch may still have sibling writers. The acquisition owner
+        # settles those reservations only after draining the transfer pool.
+        if (self.retained is not None and weight and future is not None and
+                future.done() and not future.cancelled() and future.exception() is None):
+            self.retained(job['batch']['sources'])
         with self.guard:
             self._adjust_resident(job,-retired)
             self.weights.pop(id(job),None)

@@ -370,7 +370,7 @@
     "BatchSourceLifecycle": {
       "kind": "interface",
       "members": [
-        "residency_limit: Optional[int]; demo version inputs use None (worker-bounded, no disk quota)",
+        "residency_limit: Optional[int]; version inputs use None with separate cross-process TraceBudget",
         "validate(sources): void",
         "acquire(sources, check): SourceList",
         "release(sources): void",
@@ -386,14 +386,15 @@
         "raw IO independent of compute slots; byte backpressure; no parsed facts or scope selection",
         "shared and version adapters reuse admission / ready / retire / drain; both unit count and byte headroom bound prefetch",
         "same 2*compute-workers frontier and byte bound; coordinator pool covers that frontier, independent leased source pool bounds actual downloads; cancellation/control reads outside state lock; unordered no-tool ready bypass also works at capacity one",
+        "reserve(sources, check) before submit outside guard. retained(sources) after consumption accounts for failed units. All unresolved and ready futures count toward max_pending.",
         "Version-only download frontier: max(8, min(prepare_workers, download_workers)) unfinished units, widen when pending transfers cannot fill the download lease. source_finished releases transfer turns only. Shared-copy residency unchanged."
       ]
     },
     "VersionSourceLifecycle": {
       "kind": "service",
       "members": [
-        "task plan: frozen selections and legacy assets only; file-only unit directory preparation; no disk reservation or project-wide space census",
-        "residency_limit: Optional[int]; demo version inputs use None (worker-bounded, no disk quota)",
+        "task plan: frozen selections and legacy assets only; file-only unit directory preparation; reserve pending bytes per unit without a project-wide census",
+        "residency_limit: Optional[int]; version inputs use None with separate cross-process TraceBudget",
         "validate(sources): void",
         "acquire(sources, check): SourceList",
         "release(sources): void",
@@ -401,9 +402,9 @@
         "prefetch(jobs, workers, check, needed): scoped SourcePrefetch with frozen preparation and transfer widths. Checkpoint recovery acquires on demand.",
         "admit with planned trace storage once per dataset in the unit. acquired_ref plus unit_download allows direct reads of private completed files until release, including across disks.",
         "acquire receives one admitted case source list; ordered results, bounded frozen download pool",
-        "release deletes successful committed unit's managed version Trace inputs; preserve failed/cancelled recovery bytes and auxiliary metadata; reuse PublicationGate/remove_owned; no capacity refund",
+        "release deletes successful committed unit's managed version Trace inputs; preserve failed/cancelled recovery bytes and auxiliary metadata; reuse PublicationGate/remove_owned; refund only bytes confirmed removed",
         "published analysis Trace: reuse completion filename SHA256 via scan(verified_sha256); acquired_ref skips repeated original-content checks and copy hashing; transfer validation and parser failures remain",
-        "analysis Trace: .part -> atomic complete file; demo downloads reserve no disk capacity and write no capacity SQL during unit setup, header/body transfer, temporary unlink or task exit; declared size/digest/cancellation/disk errors still checked; UnitCapacity removed",
+        "analysis Trace: .part -> atomic complete file; TraceBudget records shared reservations outside SQL during unit setup, header/body transfer, temporary unlink or task exit; declared size/digest/cancellation/disk errors still checked; UnitCapacity removed",
         "shared_downloads: allocated_download_workers limits local submission width; each transfer borrows one of limits.download_workers globally; cache hits, retry delays and scanning use none",
         "prefetch passes the local download width; each source completion/failure notifies its captured prefetch session, without provider protocol changes or IO under prefetch state lock."
       ]
