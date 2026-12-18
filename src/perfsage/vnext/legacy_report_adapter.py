@@ -1259,7 +1259,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             chart=(trace_evidence or {}).get(side)
             if not chart or not row:continue
             owner=(row.get('scope') or {}).get('frame_application') or {}
-            if owner.get('name_source')=='same_case_jank':
+            if owner.get('name_source') in ('same_case_jank','baseline_case_jank'):
                 tid=str(row['thread_id'])
                 trace_evidence[side]=dict(chart,tracks=[
                     dict(track,thread_name=owner['application']) if str(track.get('thread_key'))==tid

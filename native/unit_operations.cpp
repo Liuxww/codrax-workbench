@@ -1181,13 +1181,14 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
             scalar_key(get(op.scope,"operation_index")),str(op.scope,"application"),platform};
     };
     std::map<Series,std::set<std::string>> named_runs;
-    std::map<std::tuple<std::size_t,std::uint8_t,I>,std::string> case_names;
+    std::map<std::tuple<std::size_t,std::uint8_t,I>,std::pair<std::string,std::string>> case_names;
     if(!threshold_samples)for(const auto& scope:plan.scopes) {
         if(scope.purpose!="jank")continue;
         const auto& metadata=metric_payload(scope.observation).at("scope");
         const auto& owner=metadata.at("frame_application");
-        if(str(owner,"name_source")=="same_case_jank")
-            case_names[{scope.source_index,str(metadata,"platform")=="openharmony"?2:1,scope.tid}]=str(owner,"application");
+        const auto source=str(owner,"name_source");
+        if(source=="same_case_jank"||source=="baseline_case_jank")
+            case_names[{scope.source_index,str(metadata,"platform")=="openharmony"?2:1,scope.tid}]={str(owner,"application"),source};
     }
     for(const auto& [family,population]:populations) {
         check_cancelled(control);
@@ -1228,8 +1229,8 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
                 if(peer!=case_names.end()) {
                     auto& owner=operation.frame_owners.at({family.second,tid});
                     owner["status"]="inferred";
-                    owner["application"]=peer->second;
-                    owner["name_source"]="same_case_jank";
+                    owner["application"]=peer->second.first;
+                    owner["name_source"]=peer->second.second;
                 }
             }
         }

@@ -45,8 +45,35 @@ def test_main_uses_only_surviving_case_jank_names(tmp_path, platform):
 def test_main_cannot_borrow_from_normal_filtered_or_other_platform_frames(tmp_path):
     target=producer('main',input_event=False)+producer('com.normal',200,slow=False)
     target+=producer('wmshell.splashscreen',300)+producer('com.host',400,'harmony')
-    result=execute(tmp_path,target,producer('com.baseline',500))
+    result=execute(tmp_path,target,producer('com.baseline',500,slow=False))
     assert owner(result)['status']=='unknown'
+
+
+@pytest.mark.parametrize('platform', ['aosp','guest','harmony'])
+def test_main_uses_unique_baseline_jank_as_fallback(tmp_path, platform):
+    family='harmony' if platform=='harmony' else 'aosp'
+    result=execute(tmp_path,producer('main',platform=family,input_event=False),
+                   producer('com.shop',300,family)+producer('com.fast',400,family,slow=False),
+                   selected_platform=platform,frame_cards=True)
+    evidence=owner(result)
+    assert evidence['name_source']=='baseline_case_jank'
+    assert evidence['recorded_name']=='main'
+    assert evidence['application']=='com.shop'
+    assert evidence['status']=='inferred'
+    from perfsage.vnext.frame_card_records import prepare
+    rows=prepare(result,dict(run_id='matching-sync'))['analysis']['findings']
+    page=next(f['frame_card'] for f in rows if f['thread_id']==100)
+    assert page['frame_application_label']=='com.shop（推断）'
+
+
+def test_baseline_jank_cannot_override_local_or_resolve_ambiguity(tmp_path):
+    target=producer('main',input_event=False)
+    baseline=producer('com.other',400)
+    assert owner(execute(tmp_path/'many',target,baseline+producer('com.two',500)))['status']=='unknown'
+    assert owner(execute(tmp_path/'host',target,producer('com.host',400,'harmony')))['status']=='unknown'
+    target+=producer('com.local',200)
+    assert owner(execute(tmp_path/'local',target,baseline))['application']=='com.local'
+    assert owner(execute(tmp_path/'conflict',target+producer('com.two',300),baseline))['status']=='unknown'
 
 
 def test_conflicting_case_jank_names_do_not_replace_main(tmp_path):

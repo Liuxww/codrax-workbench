@@ -5905,13 +5905,20 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         business_scope["application_identity_source"]="trace_main_thread_name";
     }
     for(const auto& [key,scope]:unnamed) {
-        const auto peers=jank_names.find(key);
+        auto peers=jank_names.find(key);
+        const char* source="same_case_jank";
+        if(peers==jank_names.end()&&std::get<0>(key)=="target") {
+            auto baseline=key;
+            std::get<0>(baseline)="baseline";
+            peers=jank_names.find(baseline);
+            source="baseline_case_jank";
+        }
         if(peers==jank_names.end()||peers->second.size()!=1)continue;
         const auto& name=*peers->second.begin();
         auto& observation=scope->observation;
         auto& metric=object(observation.at("metric"))?observation["metric"]:observation;
         metric["scope"]["frame_application"]=Object{{"status","inferred"},{"application",name},
-            {"recorded_name","main"},{"name_source","same_case_jank"}};
+            {"recorded_name","main"},{"name_source",source}};
         observation["thread_name"]=name;
     }
     // A residency callback can evict an index when its lease ends. Only
