@@ -25,8 +25,9 @@ class ReportQuerySession:
     RANKING_BASE = -1_000_000_000
     FINDINGS_BASE = -2_000_000_000
 
-    def __init__(self, store, authorize, selected_job_id=None, question=''):
+    def __init__(self, store, authorize, selected_job_id=None, question='', *, bind_trace=False):
         self.store, self.authorize = store, authorize
+        self.frame_cache = {} if bind_trace else None
         self.selected_job_id, self.question = selected_job_id, question
         self.bytes_read = self.index_bytes = 0
         self.reports = {}
@@ -171,7 +172,8 @@ class ReportQuerySession:
         if job_id==self.selected_job_id and self.question:
             query=report_followup_query(question,[dict(role='user',content=self.question)])
         indexed=query_published(self.store,dict(job),artifact,query,excerpt_id,filters,self.cancelled.is_set,
-                                self.authorize,resolve_path,self._charge_result)
+                                self.authorize,resolve_path,self._charge_result,
+                                frame_cache=self.frame_cache if job_id==self.selected_job_id else None)
         if indexed is not None:
             state=self.reports.setdefault(job_id,dict(identity=identity))
             state['truncated']=indexed.get('truncated',False)

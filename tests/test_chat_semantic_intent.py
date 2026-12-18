@@ -133,6 +133,26 @@ def response(intent='report', focus='解释依据', target=None, question=''):
     return dict(intent=intent, focus=focus, target_job_id=target, clarification=question, create_analysis=False,application_name=None)
 
 
+def test_saved_frame_coordinates_are_grounded_in_current_request(monkeypatch):
+    job='job-'+'a'*32
+    message='换个看，基线里的 501 号，帮我查清它的问题'
+    context=dict(selected_job_id=job)
+    args=dict(response('saved_trace',message,job),vsync_id=501,side='baseline')
+    install_model(monkeypatch,args)
+    decision=asyncio.run(real_classify(MODEL,message,[],context))
+    assert decision==Decision('saved_trace',message,job,vsync_id=501,side='baseline')
+    packet=chat_intent.packet(message,[],context)
+    for invalid in (dict(args,vsync_id=50),dict(args,intent='report'),dict(args,target_job_id=None),
+                    dict(response('saved_trace',message,job),side='baseline')):
+        with pytest.raises(ValueError,match='ungrounded saved frame'):
+            chat_intent.validate(invalid,packet)
+    numeric='job-'+'b'*24+'12345678'
+    question='请深入调查报告 12345678'
+    with pytest.raises(ValueError,match='ungrounded saved frame'):
+        chat_intent.validate(dict(response('saved_trace',question,numeric),vsync_id=12345678),
+                             chat_intent.packet(question,[],dict(selected_job_id=numeric)))
+
+
 def test_only_autonomous_report_intent_can_request_more_than_one_frame():
     message='在当前报告选出两帧分别核验'
     job='job-'+'a'*32

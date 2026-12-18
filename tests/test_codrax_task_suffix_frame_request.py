@@ -20,6 +20,45 @@ def test_eight_digit_vsync_is_not_another_task_suffix():
     assert select_report(without_vsync_ids(message),dict(jobs=[dict(id=job),dict(id=other)]))['job_id']==job
 
 
+@pytest.mark.parametrize('missing', ['digest', 'thread_id', 'end_ns', 'conflict', 'recoverable'])
+def test_suffix_frame_requires_verified_saved_scope(investigation,missing,caplog):
+    case=investigation
+    value=read_result(case['analysis'])
+    source=value['sources'][0]
+    frame=value['findings'][0]
+    if missing in ('digest','recoverable'):
+        digest=source.pop('sha256')
+        if missing=='recoverable':
+            frame.update(frame_result_complete=True,completion_source_sha256=digest)
+    elif missing=='conflict':
+        frame.update(frame_result_complete=True,completion_source_sha256=source['sha256'])
+        value['sources'].append(dict(source,sha256='0'*64))
+    else:
+        frame.pop(missing)
+    write_result(case['analysis'],value)
+    with case['store'].db(write=True) as db:
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+                   (hashlib.sha256(case['analysis'].read_bytes()).hexdigest(),case['job']))
+    backfill(case['store'],case['job'])
+    message=f"请用 codrax agent 深入分析报告 {case['job'][-8:]} 的 VSYNC 500"
+    response=case['client'].post('/api/workbench/v1/chat?stream=false',headers=case['headers'],json=dict(message=message))
+    assert response.status_code==200,response.text
+    if missing=='recoverable':
+        assert case['record'].exists(),response.text
+        call=json.loads(case['record'].read_text('utf-8').splitlines()[0])
+        handoff=json.loads(call['prompt'].rsplit('\n',1)[1])
+        assert handoff['trace']['identity']==dict(kind='content_sha256',key=digest)
+        assert handoff['frame']['vsync_id']==500
+    else:
+        assert not case['record'].exists()
+        reply=response.json()['reply']
+        assert f"stage=frame_binding status=insufficient job_suffix={case['job'][-8:]} vsync_id=500" in caplog.text
+        assert '500' in reply
+        assert ('线程' in reply)==(missing=='thread_id')
+        assert ('时间窗' in reply)==(missing=='end_ns')
+        assert ('Trace 身份' in reply)==(missing in ('digest','conflict'))
+
+
 def compact_frames(case):
     value=read_result(case['analysis'])
     first=value['findings'][0]

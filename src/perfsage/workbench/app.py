@@ -620,9 +620,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 context=await run_in_threadpool(resource_context,store,selected,[],identity)
                 for handle in handles:
                     matches=[row['id'] for row in context['jobs'] if handle in (row['id'],row['id'][-8:])]
+                    if not matches and handle.isdecimal():
+                        # Numeric coordinates can also have the width of a job suffix.
+                        continue
                     if len(matches)!=1:
                         raise WorkbenchError('invalid_agent_query',message='请使用可唯一定位的任务完整 ID。')
                     explicit.update(matches)
+                if handles and not explicit:
+                    raise WorkbenchError('invalid_agent_query',message='请使用可唯一定位的任务完整 ID。')
                 if not handles:
                     named={row['id'] for row in context['jobs'] if any(literal_named(name,identity) for name in row.get('trace_names',[]) if name)}
                     if len(named)==1:explicit=named
@@ -943,7 +948,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         from .codrax_inquiry import CONTINUATION
         mechanism=bool(decision and decision.intent=='verify_mechanism')
         selecting=bool(decision and (decision.intent in ('select_frame','verify_mechanism') or
-            skill and decision.intent=='saved_trace' and requested_vsync(focus) is None))
+            skill and decision.intent=='saved_trace' and decision.vsync_id is None and requested_vsync(focus) is None))
         method_id=None
         method=None
         previous=value.get('inquiry_context') or {}
@@ -953,7 +958,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             method_id=personal_skills.freeze(actor['id'],selected_job,skill,message)
         elif (previous.get('method_id') and previous.get('job_ids')==[selected_job] and CONTINUATION.search(message)
               and (workspace_turn and re.search(r'Skill|方法|规则|标准',message,re.I) or decision and (
-                   decision.intent=='saved_trace' and requested_vsync(focus) is None
+                   decision.intent=='saved_trace' and decision.vsync_id is None and requested_vsync(focus) is None
                    or decision.intent in ('select_frame','verify_mechanism','report') and re.search(r'Skill|方法|规则|标准',message,re.I)))):
             actor,_=resource(request,'jobs',selected_job,'report.read')
             method_id=previous['method_id']

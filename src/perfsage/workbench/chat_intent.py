@@ -18,6 +18,8 @@ SCHEMA = dict(type='object', additionalProperties=False,
     required=['intent', 'focus', 'target_job_id', 'clarification', 'create_analysis', 'application_name'], properties=dict(
         intent=dict(type='string', enum=list(INTENTS)),
         focus=dict(type='string', maxLength=4096),
+        vsync_id=dict(type='integer',minimum=0,maximum=2**63-1),
+        side=dict(type='string',enum=['target','baseline']),
         mechanism_check=dict(type='string', enum=['lock_wait','general']),
         draft_action=dict(type='string',enum=['prepare','edit','submit','discard']),
         target_job_id=dict(anyOf=[dict(type='null'), dict(type='string', pattern=rf'^{JOB_ID}$')]),
@@ -33,6 +35,7 @@ operation：创建/提交已有类型的分析任务、导入、任务管理、�
 report：解释已发布报告的结果、根因判定依据、证据来源、优化建议或文字含义；只读保存事实。
 performance：用户要调查原始 Trace 中应用的性能问题，且不是创建已有类型的分析任务。
 saved_trace：用户要重新核验已保存帧/根因的实际因果，继续查原始 Trace，而不只是解释报告怎么判定。
+指定唯一原始帧号时，saved_trace 填写本轮给出的整数 vsync_id，明确限定版本侧时同时填 side。区分任务尾号、展示序号和原始帧号，不能推测。继续上一帧或按根因调查时省略这两个字段。
 select_frame：用户要求在某份已有报告中按自己的标准或所选个人 Skill 比较候选、选出帧并进一步调查。用户说“按这个 Skill 查”时结合 selected_skill 判断。若只要解释报告或禁止深入，则选 report；继续调查上一轮已确定的具体帧选 saved_trace。
 verify_mechanism：用户给出性能机制或假设，要在所选报告中抽一帧核实它是否实际发生，未指定具体帧。即使用户只描述原理并问这里是否存在，也选本意图。抽查允许从候选中探索取样。用户要求预分析先命中某个条件才准调查、指定排序标准、或要求全范围比较时用 select_frame。只问原理本身用 conversation；要求只看报告、只选帧、不要深查时用 report。
 verify_mechanism 同时填写 mechanism_check。若用户要核实帧关键线程是否争用锁、持锁方或锁是否拖慢该帧，用 lock_wait；若还要求核查其他独立机制，用 general。其他意图省略此字段。否定深查或引用别人提出的机制不授权取证。
@@ -84,6 +87,8 @@ class Decision:
     mechanism_check: str = None
     draft_action: str = None
     frame_limit: int = 1
+    vsync_id: int = None
+    side: str = None
 
 
 def packet(message, history, context):
@@ -122,7 +127,15 @@ def validate(value, request):
     if target is not None and target not in request['allowed_job_ids']:
         raise ValueError('ungrounded intent target')
     literal_targets=set(re.findall(rf'{JOB_ID}(?![a-f0-9])',focus))
-    if intent == 'report':
+    vsync=value.get('vsync_id')
+    if vsync is not None or 'side' in value:
+        if intent!='saved_trace' or not target or type(vsync) is not int:
+            raise ValueError('ungrounded saved frame')
+        # The report identifier cannot itself ground a frame coordinate.
+        coordinates=re.sub(rf'(?<![A-Za-z0-9_-])(?:{target}|{target[-8:]})(?![A-Za-z0-9_])',' ',focus,count=1)
+        if not re.search(rf'(?<![0-9.-])0*{vsync}(?![A-Za-z0-9_])',coordinates):
+            raise ValueError('ungrounded saved frame')
+    if intent == 'report' or vsync is not None:
         from .agent_frame_scope import without_vsync_ids
         handles = job_handles(without_vsync_ids(focus))
         for handle in handles:
@@ -158,7 +171,7 @@ def validate(value, request):
         raise ValueError('missing mechanism check')
     return Decision(intent, focus, target, value['clarification'], value['create_analysis'], application,
                     value.get('mechanism_check') if intent=='verify_mechanism' else None,draft,
-                    value.get('frame_limit',1) if intent=='select_frame' else 1)
+                    value.get('frame_limit',1) if intent=='select_frame' else 1,vsync,value.get('side'))
 
 
 async def classify(model, message, history, context):

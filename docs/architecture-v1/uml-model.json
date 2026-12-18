@@ -2347,6 +2347,7 @@
         "investigate_frame passes a server-owned investigation_deadline and reserves synthesis and citation repair within the turn. A timed-out tool returns partial evidence and ends tool selection.",
         "optional report_harness (langchain/deepagents): unified free text skips classification and prefetch; reply(workspace) selects tools or answers directly; investigate_frame returns evidence under the server frame_limit",
         "terminal tools inspect_trace, inspect_saved_frame, verify_mechanism and use_mcp release the current graph before scoped investigation",
+        "inspect_saved_frame(vsync_id?, side?) and saved_trace share chat_intent.Decision. codrax_inquiry queries the authorized report with the given coordinates. Candidate selection uses the report digest and observation_id.",
         "personal report inquiry: account-owned frozen Skill + current question; read bounded saved candidate pages and hand one grounded observation, reason and question to CodraxInquiry",
         "reply(config, model, message, history, mode, authorized_handlers): async events",
         "needs_investigation(message, attachment_ids, selected_job_id): current-turn opt-in; shared report-explanation predicate and negative MCP instructions stay local, history never enables external tools",
@@ -2393,6 +2394,7 @@
         "read_analysis(section=supply) reuses the sealed per-layer, application and side supply_summary projection or reads a bounded historical result.",
         "report_findings.compact_overview stores selected fields in report_overview for large results. query_published(compact=True) reads the sealed projection for Q&A and operation rankings.",
         "build/query_published: reuse saved final-card display_row identity; source/thread/side/original ns scope preserved",
+        "Single-frame and batch Trace binding share _trace_scope. Only a non-conflicting completed frame can supply an omitted source digest. Single-frame binding skips peer review.",
         "saved-frame-card/1 capability; legacy misses request explicit maintenance; foreground remains read-only",
         "reindex-report: existing backfill/publication gates and source digests; index only, no Store.initialize, recovery or Trace analysis"
       ]
@@ -2405,6 +2407,7 @@
         "read_report(search, path, offset) delegates to workbench/report_document.py for authorized published HTML text, platform JSON and lazy evidence with exact excerpt replay",
         "operation ranking and exact excerpt rereads use the published report SHA256 and reserved comparison ordinals",
         "authorized per-turn sealed report query; existing read budget, cancellation and artifact identity",
+        "bind_trace=True resolves a unique saved observation for the selected job using task-scoped shared file identities and the recorded platform.",
         "verify_mechanism: one query for up to three saved frame excerpts from authorized source identities and sides, with explicit exploratory fallback in report order",
         "legacy attribution: bounded overview prefix cached only this turn; no reindex, Trace read or saved-statistics change"
       ]

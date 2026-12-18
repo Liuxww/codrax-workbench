@@ -208,6 +208,38 @@ def test_saved_frame_handoff(client,investigation,monkeypatch,fake_model,stream)
     assert result==dict(provider='codrax',reply='已核验指定帧')
 
 
+def test_agent_frame_coordinates_disambiguate_only_with_selected_side(client,investigation,fake_model):
+    import hashlib
+    from perfsage.vnext.result_store import read_result,write_result
+    from perfsage.workbench.report_index import backfill
+    job,store,path=(investigation[k] for k in ('job','store','analysis'))
+    data=read_result(path)
+    frame=data['findings'][0]
+    frame['scope']['vsync_id']=87654321
+    data['findings'].append(dict(frame,side='baseline',observation_id='another-side'))
+    data['sources'].append(dict(data['sources'][0],side='baseline'))
+    write_result(path,data)
+    with store.db(write=True) as db:
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+                   (hashlib.sha256(path.read_bytes()).hexdigest(),job))
+    backfill(store,job)
+    install,AI=fake_model
+    for side in (None,'target'):
+        args=dict(vsync_id=87654321)
+        if side:args['side']=side
+        install([AI(content='',tool_calls=[dict(id='frame',name='inspect_saved_frame',args=args)])])
+        message=f"{job[-8:]} 里{'新版的' if side else ''} 87654321 号，帮我深入查一下"
+        response=client.post(API+'/chat?stream=false',json=dict(message=message))
+        assert response.status_code==200,response.text
+        if not side:
+            assert '多条' in response.json()['reply'] and not investigation['record'].exists()
+    calls=investigation['record'].read_text('utf-8').splitlines()
+    assert len(calls)==1
+    handoff=json.loads(json.loads(calls[0])['prompt'].rsplit('\n',1)[1])
+    assert handoff['frame']['vsync_id']==87654321 and handoff['frame']['side']=='target'
+    assert handoff['frame']['observation_id']==frame['observation_id']
+
+
 def test_mixed_investigation_must_be_reselected_before_execution(client,investigation,fake_model):
     install,AI=fake_model
     install([AI(content='',tool_calls=[dict(id='first',name='verify_mechanism',args={'mechanism_check':'lock_wait'}),
@@ -639,7 +671,7 @@ def test_frame_scope_honors_review_and_never_promotes_references(investigation,m
         session.close()
 
 
-def test_trace_scope_recovers_only_exact_legacy_shared_keys(service,investigation,tmp_path):
+def test_trace_scope_recovers_only_exact_legacy_shared_keys(service,investigation,tmp_path,client,fake_model):
     import hashlib
     from perfsage.vnext.result_store import ResultReader,write_result
     from perfsage.workbench.codrax_inquiry import authorize_frame
@@ -649,14 +681,14 @@ def test_trace_scope_recovers_only_exact_legacy_shared_keys(service,investigatio
     from perfsage.workbench.report_query_session import ReportQuerySession
     from perfsage.workbench.shared_directories import configure
     from perfsage.workbench.contracts import WorkbenchError
-    _,client,headers,project,_=service
+    _,browser,headers,project,_=service
     job,store,path=(investigation[k] for k in ('job','store','analysis'))
     mount=tmp_path/'hitrace'
     mount.mkdir()
     trace=mount/'original.ftrace'
     trace.write_bytes(investigation['trace'].read_bytes())
     configure(store,[dict(id='lab',label='Lab',path=str(mount))])
-    response=client.post(API+'/projects/'+project['id']+'/datasets',headers=headers,
+    response=browser.post(API+'/projects/'+project['id']+'/datasets',headers=headers,
         json=dict(sources=[dict(root_id='mounted-lab',relative_path='.',kind='trace',side='target')]))
     assert response.status_code==202,response.text
     dataset=response.json()['id']
@@ -673,11 +705,12 @@ def test_trace_scope_recovers_only_exact_legacy_shared_keys(service,investigatio
         data['sources'].append(dict(source_id=name,side='target',path=str(stored_path),sha256=key,
             test_case_execution_id='round1',application_platform_detection=dict(
                 android_runtime_observed=True,android_application_environment='guest')))
-        data['findings'].append(dict(row,observation_id=name,source_id=name))
+        data['findings'].append(dict(row,observation_id=name,source_id=name,
+            scope=dict(row['scope'],vsync_id=500 if name=='same' else 501)))
     write_result(path,data)
     with store.db(write=True) as db:
         db.execute('UPDATE jobs SET dataset_id=?,request=? WHERE id=?',
-                   (dataset,json.dumps(dict(dataset_ids=[dataset],frame_platform='auto')),job))
+                   (dataset,json.dumps(dict(dataset_ids=[dataset],frame_platform='auto',profile_id=investigation['profile'])),job))
         db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
                    (hashlib.sha256(path.read_bytes()).hexdigest(),job))
         saved=dict(db.execute('SELECT * FROM jobs WHERE id=?',(job,)).fetchone())
@@ -700,6 +733,16 @@ def test_trace_scope_recovers_only_exact_legacy_shared_keys(service,investigatio
         assert error.value.code=='source_changed'
     finally:
         session.close()
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(id='trace',name='inspect_saved_frame',args=dict(vsync_id=500))])])
+    response=client.post(API+'/chat?stream=false',json=dict(
+        message=f'请深入分析报告 {job[-8:]}，帧号 500'))
+    assert response.status_code==200 and investigation['record'].exists(),response.text
+    call=json.loads(investigation['record'].read_text('utf-8').splitlines()[0])
+    handoff=json.loads(call['prompt'].rsplit('\n',1)[1])
+    assert handoff['trace']['identity']==source['source_identity']
+    assert handoff['trace']['frame_platform']=='guest'
+    assert handoff['frame']['observation_id']=='same'
 
 
 def test_cause_candidate_pages_keep_each_frame_and_its_evidence(investigation):

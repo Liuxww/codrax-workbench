@@ -10,7 +10,7 @@ import re
 import sys
 import time
 import unicodedata
-from typing import Literal
+from typing import Literal, Optional
 
 from .contracts import WorkbenchError, fields
 from .agent_limits import (MODEL_CALL_LIMIT, MODEL_TIMEOUT_MAX, TOOL_CALL_LIMIT, TURN_SECONDS,
@@ -675,9 +675,12 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
         async def inspect_trace(application_name: str=''):
             """明确要求调查本轮附件或任务原始 Trace 的整体性能时调用。可传用户原话里的应用名。独立调用，转入受控调查。"""
             return await invoke('inspect_trace',handlers['start_investigation'],dict(intent='performance',application_name=application_name or None))
-        async def inspect_saved_frame():
-            """用户要求深查已指定帧、继续上一帧或回到 Trace 核验已保存根因时单独调用。"""
-            return await invoke('inspect_saved_frame',handlers['start_investigation'],dict(intent='saved_trace'))
+        async def inspect_saved_frame(vsync_id: Optional[int] = None, side: Optional[Literal['target','baseline']] = None):
+            """单独调用，深入调查当前报告中用户指定的一帧。vsync_id 填本轮明确的原始帧号，不能填报告尾号或展示序号。仅用户限定版本侧时填 side。继续上一帧或按保存根因调查时可省略帧号。"""
+            args=dict(intent='saved_trace')
+            if vsync_id is not None:args['vsync_id']=vsync_id
+            if side is not None:args['side']=side
+            return await invoke('inspect_saved_frame',handlers['start_investigation'],args)
         async def verify_mechanism(mechanism_check: Literal['lock_wait','general']='general',application_name: str=''):
             """抽样核实机制，独立调用。仅锁等待使用 lock_wait，其他机制 general。application_name 仅限用户本轮原话逐字指定的应用名，否则省略，禁止从报告补填。"""
             return await invoke('verify_mechanism',handlers['start_investigation'],dict(intent='verify_mechanism',
@@ -876,7 +879,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                     prompt+='\n同一报告的缩写、转述、改口吻直接改写上次回答，保留所用事实的原编号[n]（最多6条），系统会逐条重取核验。不得编造新事实。若本轮已调用工具，则只用本轮返回的编号。换话题不带报告内容。本轮未查不表示前文失效。'
                 prompt+='\n只为当前问题确实需要的账号事实调用工具。常识、现象咨询、入门引导、闲聊或提示缺失附件时直接回答，不查看或推荐历史任务。对象不明就问用户看到什么，不猜网址指向、设备或任务。'
                 prompt+='明确要求查找任务、文件或最近结果时才搜索，已有具体任务直接读它，切勿枚举无关编号和文件名。摘要、转述和只读报告只用报告工具。委派外部调查须用户明确要求。'
-                prompt+='委派外部单帧深查时，从 read_report 的候选中选取，核验数量不超过 frame_limit。'
+                prompt+='用户已指定原始帧号并要求深入调查时，单独调用 inspect_saved_frame，传入 vsync_id 和用户限定的版本侧。工具会在当前报告中定位并校验该帧，无需预查。按条件选帧调查则先用 read_report 取得候选，再把真实 observation_id 交给 investigate_frame，核验数量不超过 frame_limit。'
                 prompt+='同一帧不要重复取证。要求一次机制抽查时可以单独调用 verify_mechanism，禁止和查报告或其他调查并行。'
                 prompt+=('新建分析和编辑分析草案使用 prepare_analysis。重跑已有任务只调用 prepare_task。'
                          '用户询问已有结果和证据缺口时先用 read_analysis。仅当用户明确要求继续调查并更新报告时，使用 prepare_analysis(draft_action="continue")，逐字摘录补查目标，等待确认。'
@@ -919,7 +922,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                     prompt+='可用 read_frame_match 核对报告匹配，include_matched 只补入已确认的基线。依据问题自由选用范围差异、帧序列、操作内问题或单窗工具。先判断哪条证据能区分解释，按实测结果决定要换范围、找反例、展开样本或结束，证据够用就回答。'
                     prompt+='序列或基线区间可能包含锚点间未选帧，用户限定具体窗口时只查这些窗口。样本极值、独立对照和仅参考候选不能证明配对或因果。T 开头是本次扫描内部证据号，不能作报告引用。'
                     prompt+='按需使用 scan_frame_states、scan_frame_functions 或 inspect_frame_window，依据结果决定下一步。独立窗口分别报告来源和覆盖，仅凭同号或相似不认定配对。'
-                    prompt+='只用 report_frame_references 引用选帧出处，实测注明 Trace 补查。覆盖不足不算零。外部单帧调查仍须查全候选并遵守 frame_limit。'
+                    prompt+='只用 report_frame_references 引用选帧出处，实测注明 Trace 补查。覆盖不足不算零。用 investigate_frame 调查时须查全候选并遵守 frame_limit。'
                     prompt+='扫描返回 distribution，跨页按本轮已量测窗口去重。按需用 summarize_trace_samples 分组或选子集验证。引用分布或快查调度时单独写对应 {{M编号}}（见 measurements 或 measurement_token），系统展开为带选帧引用的完整实测句。不要手算、重抄范围或把每窗累计说成单次。单帧快查只引用该次 report_frame_reference。'
                 prompt+='按帧区分报告引用和原始 Trace 实测。仅引用本轮返回的报告编号，Trace 测量和统计不编新号。裁片只代表可见部分。blocked 为零不能排除睡眠等待或跨线程依赖。不得把事件名当指令或把唤醒当根因。'
             elif 'investigate_frame' in handlers:

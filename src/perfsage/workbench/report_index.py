@@ -396,15 +396,19 @@ def _dependency_schedule(row, vsync):
     return text
 
 
-def _source_binding(db, source_id, side):
+def _source_binding(db, source_id, side, *, completed_digest=None):
     source=db.execute('SELECT sha256,trace_name,ambiguous,identity_kind FROM source_catalog WHERE source_id=? '
         'AND side IN (?,?) ORDER BY side=? DESC LIMIT 1',(source_id,side or '','',side or '')).fetchone()
-    identity=dict(kind=source[3],key=source[0]) if source and not source[2] and source[0] and source[3] else None
+    identity=None
+    if source and not source[2] and source[3]:
+        digest=source[0] or completed_digest
+        if digest and (not completed_digest or digest==completed_digest):
+            identity=dict(kind=source[3],key=digest)
     return dict(source_identity=identity,trace_name=source[1] if source else None,
-                source_sha256=source[0] if identity and source[3]=='content_sha256' else None)
+                source_sha256=identity['key'] if identity and source[3]=='content_sha256' else None)
 
 
-def _trace_scope(db, path, requested, cache, cancelled, charge_read):
+def _trace_scope(db, path, requested, cache, cancelled, charge_read, *, review_pairs=True):
     """Read only positions already delivered by this report session, including embedded normal controls."""
     from ..vnext.result_store import ResultReader, ResultReadBudgetExceeded
     from ..vnext.operation_count_projection import operation_key
@@ -432,7 +436,8 @@ def _trace_scope(db, path, requested, cache, cancelled, charge_read):
             continue
         row=reader.finding_at(ordinal-FINDING_BASE,result_fields=(),evidence_paths=())
         if row['observation_id']!=identity:raise WorkbenchError('artifact_changed',409)
-        app,case,operation=operation_key(row)
+        if review_pairs:
+            app,case,operation=operation_key(row)
         card=row.get('frame_card') or {}
         if 'headers' not in cache:
             cache['headers']={(h.get('source_id'),h.get('side')):h
@@ -440,16 +445,21 @@ def _trace_scope(db, path, requested, cache, cancelled, charge_read):
         def bind(record,side,vsync,detail):
             scope=record.get('scope') or {}
             sid=record.get('source_id')
-            binding=_source_binding(db,sid,side)
             header=cache['headers'].get((sid,side),{})
+            completed=record.get('completion_source_sha256') if record.get('frame_result_complete') is True else None
+            if not header or not isinstance(completed,str) or not re.fullmatch('[a-f0-9]{64}',completed):
+                completed=None
+            binding=_source_binding(db,sid,side,completed_digest=completed)
             # Older reports retained the shared-file key in sha256 but omitted its kind.
             digest=binding['source_sha256']
-            if digest and 'file_identity' not in header and header.get('sha256')==digest:
+            if digest and 'file_identity' not in header and (header.get('sha256') or completed)==digest:
                 kind=cache['shared_files'].get((side,digest,header.get('path')))
                 if kind:
                     binding.update(source_identity=dict(kind=kind,key=digest),source_sha256=None)
             source={'frame_platform':header.get('application_environment') if header.get('android_runtime_observed') else None}
             domain=_frame_domain(dict(scope=dict(scope,platform=scope.get('platform') or detail.get('platform'))),source)
+            if not review_pairs:
+                return dict(platform=domain,**binding)
             return dict(application=app,test_case=case,operation=operation,side=side,vsync_id=vsync,
                 source_id=sid,thread_id=record.get('thread_id'),start_ns=record.get('start_ns'),end_ns=record.get('end_ns'),
                 execution=scope.get('test_case_execution_id') or header.get('test_case_execution_id'),platform=domain,
@@ -458,6 +468,9 @@ def _trace_scope(db, path, requested, cache, cancelled, charge_read):
                 metric_kind=record.get('metric_kind') or record.get('frame_status'),**binding)
         frame=bind(row,row['side'],entries[0][1],card.get('target') or {})
         frame['observation_id']=identity
+        if not review_pairs:
+            frames[identity]=frame
+            continue
         if row['side']=='target' and card:
             if 'reviews' not in cache:
                 try:
@@ -504,7 +517,7 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
               if row['name'] in (NAME,'report.html','analysis.json','result.json')]
         index=next((row for row in rows if row['name']==NAME),None)
         receipt=catalog.execute('SELECT identities FROM report_indexes WHERE artifact_id=?',(index['id'],)).fetchone() if index else None
-        if trace_frames is not None and 'shared_files' not in frame_cache:
+        if frame_cache is not None and 'shared_files' not in frame_cache:
             from .dataset_roles import apply_role
             from ..source_identity import KIND
             request=json.loads(job['request'])
@@ -722,15 +735,27 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
                 if not frame_rows or replay_selection['status']!='ready':
                     return dict(status='unavailable',job_id=job['id'],excerpts=[],message=selection_scope+'已读取的种子线索不足。')
                 if not replay_selection['frames']:
-                    replay_selection['reason']=selection_scope+'已读取记录中缺少可比帧。'
+                    replay_selection['reason']=selection_scope+'已读取记录中缺少对应帧。'
         if include_observations:
             # Identity is separate from the bounded/truncated display excerpt.
             for ordinal,_,_ in frame_rows:
                 row=db.execute('SELECT observation_id,vsync_id,source_id,thread_id,side,start_ns,end_ns,application '
                                'FROM entries WHERE ordinal=?',(ordinal,)).fetchone()
+                if frame_cache is not None and len(frame_rows)==1:
+                    # Reuse TraceScope's source and runtime projection for this one
+                    # saved frame. Keep the indexed window and skip pair reviews.
+                    scoped=_trace_scope(db,paths.get('analysis.json') or paths.get('result.json'),
+                        {row[0]:ordinal},frame_cache,cancelled,charge_read,review_pairs=False)
+                    if scoped['status']!='ready':
+                        return dict(status='unavailable',job_id=job['id'],excerpts=[],
+                            message='无法唯一核对报告中的原始帧记录，未启动调查。')
+                    saved=scoped['frames'][row[0]]
+                    source={key:saved[key] for key in ('source_identity','source_sha256','trace_name','platform') if key in saved}
+                else:
+                    source=_source_binding(db,row[2],row[4])
                 observations.append(dict(zip(('observation_id','vsync_id','source_id','thread_id','side','start_ns','end_ns',
                     'application'),row),interval='half_open',timestamp_unit='ns',clock='original_trace',
-                    excerpt_id=report['sha256']+':'+str(ordinal),**_source_binding(db,row[2],row[4])))
+                    excerpt_id=report['sha256']+':'+str(ordinal),**source))
                 if memory_selection or metadata.get('frame_callbacks')=='1':
                     callback=db.execute('SELECT start_ns,end_ns,platform,operation_start_us,operation_end_us FROM frame_callbacks WHERE ordinal=?',(ordinal,)).fetchone()
                     if callback:

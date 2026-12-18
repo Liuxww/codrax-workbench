@@ -34,8 +34,8 @@ def test_main_problem_reads_saved_overview_after_large_frame_payload(reports,mon
 
     import perfsage.workbench.report_index as index
     sealed=index.query_published
-    def legacy(*args):
-        result=sealed(*args)
+    def legacy(*args,**kwargs):
+        result=sealed(*args,**kwargs)
         result['overview_index_legacy']=True
         result['excerpts']=[row for row in result['excerpts'] if ':-' not in row['excerpt_id']]
         return result
@@ -58,7 +58,7 @@ def test_legacy_main_application_projection_reads_only_bounded_saved_overview(re
     body='<script>const REPORT_DATA = '+json.dumps(dict(overview=dict(core_issues=[row])))+';</script>'
     job,path=publish(app.state.store,project,'d',body)
     original=path.read_bytes()
-    def sealed(*args):
+    def sealed(*args,frame_cache=None):
         return dict(status='ready',excerpts=[dict(reference=1,excerpt_id='a'*64+':-2',
             text='概览核心问题：根因：布局；应用：photos；影响帧数：4；占比（%）：57.1')])
     monkeypatch.setattr(index,'query_published',sealed)
@@ -77,7 +77,7 @@ def test_saved_overview_prefix_budget_exhaustion_does_not_claim_full_attribution
     import perfsage.workbench.report_index as index
     app,_,_,project,_,_,_=reports
     job,path=publish(app.state.store,project,'d','x'*70000)
-    monkeypatch.setattr(index,'query_published',lambda *args:dict(status='ready',excerpts=[dict(
+    monkeypatch.setattr(index,'query_published',lambda *args,frame_cache=None:dict(status='ready',excerpts=[dict(
         reference=1,excerpt_id='a'*64+':-2',text='概览核心问题：根因：布局；应用：photos；影响帧数：4')]))
     query=ReportQuerySession(app.state.store,lambda *args:None);query.MAX_INDEX_BYTES=4096
     try:

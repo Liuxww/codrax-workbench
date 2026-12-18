@@ -127,10 +127,19 @@ def authorize_frame(store, authorize, job, frame, cancelled, *, batch_sources=No
     identity = frame.get('source_identity')
     if not identity and frame.get('source_sha256'):
         identity = dict(kind='content_sha256', key=frame['source_sha256'])
-    if (not identity or type(frame.get('start_ns')) is not int or type(frame.get('end_ns')) is not int
-            or not 0 <= frame['start_ns'] < frame['end_ns'] < 2**63
-            or type(frame.get('thread_id')) is not int or frame['thread_id'] <= 0):
-        return dict(clarification='该记录缺少可校验的 Trace 身份、线程或时间窗，无法交接；未重新分析 Trace。')
+    missing=[]
+    if not identity:
+        missing.append('Trace 身份')
+    if type(frame.get('thread_id')) is not int or frame['thread_id'] <= 0:
+        missing.append('线程 ID')
+    if (type(frame.get('start_ns')) is not int or type(frame.get('end_ns')) is not int
+            or not 0 <= frame['start_ns'] < frame['end_ns'] < 2**63):
+        missing.append('时间窗')
+    if missing:
+        LOG.warning('codrax_inquiry_stage stage=frame_binding status=insufficient job_suffix=%s vsync_id=%s side=%s missing=%s',
+                    job['id'][-8:],frame.get('vsync_id'),frame.get('side'),','.join(missing))
+        label=f"VSYNC {frame['vsync_id']}" if frame.get('vsync_id') is not None else '所选记录'
+        return dict(clarification=f"已定位报告 {job['id'][-8:]} 的 {label}，但无法核验{'、'.join(missing)}，未启动 Trace 调查。")
     # Many windows can belong to a single file. Reuse the grant only inside this dispatch.
     key=identity['kind'],identity['key']
     if batch_sources is not None and key in batch_sources:
@@ -148,48 +157,53 @@ def authorize_frame(store, authorize, job, frame, cancelled, *, batch_sources=No
     return dict(frame=frame, source=selection['trace_source'],frame_platform=platform)
 
 
-def _prepare(store, authorize, job, message, history, context, cancelled, *, selected_frame=None, replay=None,
+def _prepare(store, authorize, job, message, history, context, cancelled, *, selected_frame=None, saved_filters=None, replay=None,
              reuse_diagnosis=False, diagnosis_only=False):
     from .agent_frame_scope import frame_filters, requested_vsync, resolve_frame, clarification, selection_notice, VSYNC_REQUEST, POINTED_FRAME_REQUEST
     from .report_query_session import ReportQuerySession
     from .report_references import ReportReferences
     from .report_answers import report_followup_query
-    question = report_followup_query(message, history)
-    observation = None
-    previous = context.get('question', '') if context else ''
-    if context and job['id'] not in context.get('job_ids', []):
+    if selected_frame or saved_filters:
+        # Structured selections are scoped to the current report. Do not reinterpret
+        # the question, a previous observation or a saved cause as a different frame.
         question = message
-    if previous and job['id'] in context.get('job_ids', []) and CONTINUATION.search(message):
-        question = previous + '\n' + message
-        if previous.startswith(SAVED_SCOPE):
-            try:
-                observation = json.JSONDecoder().raw_decode(previous[len(SAVED_SCOPE):])[0]
-            except ValueError:
-                pass
-    explicit_vsync = requested_vsync(message)
-    if not selected_frame and explicit_vsync is None and (VSYNC_REQUEST.search(message) or POINTED_FRAME_REQUEST.search(message)
-                                   or re.search(r'第\s*\d+\s*帧', message)):
-        return dict(clarification='请指定一个原始 vsync ID 或一个已保存时间窗；本轮不猜测展示帧序号，也不从多个帧中任选一个。')
-    if not selected_frame and len(re.findall(r'\[\s*\d+\s*[,，]\s*\d+\s*\)\s*(?:ns|纳秒)', message, re.I)) > 1:
-        return dict(clarification='本轮只调查一个已保存时间窗，请先选定一个窗口。')
-    if frame_filters(message, explicit_vsync):
-        question = message
+        filters = dict(observation_id=selected_frame['observation_id']) if selected_frame else saved_filters
+        vsync = filters.get('vsync_id')
+    else:
+        question = report_followup_query(message, history)
         observation = None
-    vsync = requested_vsync(question)
-    filters = frame_filters(question, vsync)
-    if observation is not None:
-        filters['observation_id'] = observation
-    # The saved cause index resolves natural questions (e.g. why supply is low)
-    # against existing cause aliases, without adding new business rules or data.
-    filters['cause'] = question[:2048]
-    if selected_frame:
-        filters = dict(observation_id=selected_frame['observation_id'])
-    if replay:
-        filters = dict(vsync_id=explicit_vsync) if explicit_vsync is not None else (
-            dict(observation_id=observation) if observation else dict(replay_threshold_ns=replay['threshold_ns']))
-        if 'replay_threshold_ns' in filters and replay['bounds']:
-            filters.update(start_ns=replay['bounds'][0],end_ns=replay['bounds'][1])
-    with_query = ReportQuerySession(store, authorize, job['id'])
+        previous = context.get('question', '') if context else ''
+        if context and job['id'] not in context.get('job_ids', []):
+            question = message
+        if previous and job['id'] in context.get('job_ids', []) and CONTINUATION.search(message):
+            question = previous + '\n' + message
+            if previous.startswith(SAVED_SCOPE):
+                try:
+                    observation = json.JSONDecoder().raw_decode(previous[len(SAVED_SCOPE):])[0]
+                except ValueError:
+                    pass
+        explicit_vsync = requested_vsync(message)
+        if explicit_vsync is None and (VSYNC_REQUEST.search(message) or POINTED_FRAME_REQUEST.search(message)
+                                       or re.search(r'第\s*\d+\s*帧', message)):
+            return dict(clarification='请指定一个原始 vsync ID 或一个已保存时间窗；本轮不猜测展示帧序号，也不从多个帧中任选一个。')
+        if len(re.findall(r'\[\s*\d+\s*[,，]\s*\d+\s*\)\s*(?:ns|纳秒)', message, re.I)) > 1:
+            return dict(clarification='本轮只调查一个已保存时间窗，请先选定一个窗口。')
+        if frame_filters(message, explicit_vsync):
+            question = message
+            observation = None
+        vsync = requested_vsync(question)
+        filters = frame_filters(question, vsync)
+        if observation is not None:
+            filters['observation_id'] = observation
+        # The saved cause index resolves natural questions (e.g. why supply is low)
+        # against existing cause aliases, without adding new business rules or data.
+        filters['cause'] = question[:2048]
+        if replay:
+            filters = dict(vsync_id=explicit_vsync) if explicit_vsync is not None else (
+                dict(observation_id=observation) if observation else dict(replay_threshold_ns=replay['threshold_ns']))
+            if 'replay_threshold_ns' in filters and replay['bounds']:
+                filters.update(start_ns=replay['bounds'][0],end_ns=replay['bounds'][1])
+    with_query = ReportQuerySession(store, authorize, job['id'], bind_trace=not diagnosis_only)
     try:
         report = with_query.read(job['id'], question[:2048], filters=filters)
         named_cause = 'cause' in filters and report.get('status') != 'not_found'
@@ -198,8 +212,9 @@ def _prepare(store, authorize, job, message, history, context, cancelled, *, sel
         if not replay and not named_cause and not selected_frame:
             # A frame/window can be investigated without naming a saved cause.
             # Never silently take the first frame from a multi-frame task.
-            filters = {key: value for key, value in filters.items() if key != 'cause'} or {'after': -1}
-            report = with_query.read(job['id'], question[:2048], filters=filters)
+            if not saved_filters:
+                filters = {key: value for key, value in filters.items() if key != 'cause'} or {'after': -1}
+                report = with_query.read(job['id'], question[:2048], filters=filters)
             if vsync is not None and report.get('status') == 'ready' and not report.get('excerpts'):
                 LOG.warning('codrax_inquiry_stage stage=frame_lookup status=not_found job_id=%s vsync_id=%s refinements=%s',
                             job['id'], vsync, ','.join(sorted(filters)))
@@ -226,7 +241,7 @@ def _prepare(store, authorize, job, message, history, context, cancelled, *, sel
                 filters = dict(filters, observation_id=identities.pop())
                 filters.pop('after', None)
                 report = with_query.read(job['id'], question[:2048], filters=filters)
-        refined = dict(filters) if selected_frame else frame_filters(question, vsync, report)
+        refined = dict(filters) if selected_frame or saved_filters else frame_filters(question, vsync, report)
         if 'observation_id' in filters:
             refined['observation_id'] = filters['observation_id']
         if named_cause:
@@ -833,6 +848,11 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
     from .dialogue_disclosure import public_answer, public_history
     message, history = value['message'], value.get('history', [])
     focus=decision.focus if decision else message
+    saved_filters=None
+    if decision and decision.vsync_id is not None:
+        saved_filters=dict(vsync_id=decision.vsync_id)
+        if decision.side:
+            saved_filters['side']=decision.side
     if decision is None and stop_requested(message) and not public_answer(message, history):
         return _reply('请点击当前调查的“停止等待”按钮停止本轮调查；这不会取消原分析任务。', stream)
     from . import performance_inquiry
@@ -853,7 +873,9 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
     else:
         from .agent_queries import resources
         from .agent_frame_scope import select_report, without_vsync_ids
-        if selected_frame or replay:
+        if saved_filters:
+            selection = dict(status='selected',job_id=decision.target_job_id)
+        elif selected_frame or replay:
             selection = dict(status='selected',job_id=value['selected_job_id'])
         else:
             context = await run_in_threadpool(resources, store, authorize, value.get('selected_job_id'),
@@ -914,6 +936,7 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
                 lambda: performance_inquiry.prepare(store, authorize, selection, focus, cancelled.is_set,
                     **({'application_name':decision.application_name} if decision and decision.application_name is not None else {})) if generic
                     else _prepare(store, authorize, job, focus, history, value.get('inquiry_context'), cancelled.is_set,
+                                  **({'saved_filters':saved_filters} if saved_filters else {}),
                                   **({'selected_frame':selected_frame} if selected_frame else {}),**({'replay':replay} if replay else {}),
                                   **({'reuse_diagnosis':True} if reuse_diagnosis else {})),
                 deadline, check_session, cancelled.is_set))
