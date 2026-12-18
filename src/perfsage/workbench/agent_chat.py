@@ -393,6 +393,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                     '旧报告按共同阶段统计的数字不能替代操作总数。不要把核心问题覆盖帧数和操作计数拼接。'
                     '核心问题中“已记录影响”为该问题已量化的累计值。并列的耗时与调用次数不表示每次耗时，不能相乘。'
                     '代表帧只举例，不能把样本范围说成全部帧的范围。原始丢帧条数不能代替总帧数、连续漏刷次数或启动时长。'
+                    '用户要求典型帧时写明版本侧和原始 VSync。执行者与等待者分开描述，同帧、同名角色或耗时接近都不能证明是同一线程，须有同源同侧线程 ID 佐证。'
                     '总结提到帧对、同帧量测不保证对应可靠。用作配对证据前须核实原选帧对应等级，未确认时仅作参考。'
                     '基线首因计数为零不证明新出现。是否达标需有同一指标、范围和阈值，比例还需分母。'))
         if operation is handlers.get('query_frame_trace'):
@@ -467,9 +468,10 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
     async def resources():
         """按用户要求查找账号内的数据来源或配置。普通咨询、未附文件和含糊描述不需要列资源。"""
         return await invoke('list_resources', handlers['list_resources'], {})
-    async def read_report(job_id: str, question: str, excerpt_id: str = '', filters: dict = None,
+    async def read_report(job_id: str='', question: str='', excerpt_id: str = '', filters: dict = None,
                           search: str = '', path: str = '', offset: int = 0, browse: bool = False):
         """只读已发布报告。search 在完整报告中按字面量查编号、字段名、字段=值或正文，path 按点分路径读任意子树，browse=true 每个直接子项给一个示例，offset 按 next_offset 翻页。只填 question 时查精简索引。另可用 excerpt_id 精确重取引用。选帧传 filters，after 从 -1 开始按 next_after 翻页。contains 在帧索引文本中按字面量检索任意线索，cause 匹配已保存根因，可组合 application、vsync_id 原始VSYNC整数、observation_id 精确帧ID、source_id、thread_id、side(target/baseline)、start_ns/end_ns 半开纳秒窗。不要求用户提供线程。"""
+        question=question or message[:2048]
         if search or path or offset or browse:
             if filters or excerpt_id:
                 return '{"status":"invalid_query","message":"原文检索与选帧 filters、引用重取分开调用。"}'
@@ -505,16 +507,16 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             return await invoke('list_jobs',handlers['list_jobs'],dict(status=status))
         tools.append(StructuredTool.from_function(coroutine=list_jobs))
     if 'get_job' in handlers:
-        async def get_job(job_id: str):
+        async def get_job(job_id: str=''):
             """查询所选或本轮列出的任务的当前状态、进度、取消请求和错误码。"""
             return await invoke('get_job',handlers['get_job'],dict(job_id=job_id))
-        async def query_statistics(job_id: str, group: str, metric: str='count', side: str='target'):
+        async def query_statistics(group: str, job_id: str='', metric: str='count', side: str='target'):
             """从已发布结果按组统计并展示完整图表。丢帧/窗口 group 为 application、case、operation、cause，metric 为 count、duration_ms、impact_ms。启动只用 startup_cohort，指标 count 或中位数 response_ms、present_ms、content_ms、first_frame_ms、complete_ms。side 为 target、baseline、all。模型只读前20组，截断时不可据此计算总体。"""
             return await invoke('query_statistics',handlers['query_statistics'],
                                 dict(job_id=job_id,group=group,metric=metric,side=side))
         tools.extend([StructuredTool.from_function(coroutine=get_job),StructuredTool.from_function(coroutine=query_statistics)])
     if harness:
-        async def regressed_operations(job_id: str):
+        async def regressed_operations(job_id: str=''):
             """仅用于跨版本操作劣化问题，按丢帧增量列出前五项。无帧级测量。"""
             return await invoke('regressed_operations',handlers['regressed_operations'],dict(job_id=job_id))
         tools.append(StructuredTool.from_function(coroutine=regressed_operations))
@@ -534,7 +536,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                                 dict(job_id=job_id or (workspace or {}).get('selected_job_id',''),
                                      question=message[:2048],document=dict(frames=query)))
         tools.append(StructuredTool.from_function(coroutine=analyze_frames))
-        async def read_analysis(job_id: str, section: Literal['overview','version','issues','list','causes','operations','operation','supply']='overview',
+        async def read_analysis(job_id: str='', section: Literal['overview','version','issues','list','causes','operations','operation','supply']='overview',
                                 operation_index: int=0, offset: int=0):
             """只读已发布分析。overview 汇总版本结论、主要问题、根因分布和操作。version 完整版本总结，issues 核心问题和代表帧，list 问题清单，causes 首因分布，supply 按平台、应用和版本侧核对全部已发布供给不足帧的限频、提频慢、核簇损失、限制来源和缺测，operations 操作目录，operation 按目录编号 operation_index 取操作小结。用 next_offset 翻页。"""
             if offset<0 or section=='operation' and operation_index<1:
@@ -877,6 +879,10 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 prompt+='\n公开使用说明：工作台可在“任务管理”找已有报告，也可从“数据接入”导入数据后“新建分析”。工作台首页不一定是报告。'
                 prompt+='对话附件只接收性能 Trace（sys、ftrace、systrace、trace、perfetto-trace）、ZIP 和 Excel 时间窗（xlsx）。截图和视频不能在此解析，打包也不能改变格式。可以让用户转述图中文字、图例、时间点或复现动作，不要让他重传不支持的文件。'
                 prompt+='attachment_count 为本轮已收到的附件数。没有提供实时资讯查询、直接操控用户设备或向他人发送消息的工具。只在相关时解释限制。'
+                prompt+='用户可用任务 ID 的最后 8 位指代任务。唯一选定时工具可省略 job_id，比较时分别传完整 ID。短号与完整 ID 对应时直接查，不要求切换。'
+                prompt+='主要问题、优先级和典型帧先单独查 read_analysis(section="overview")，查看各平台有数据的分区。'
+                prompt+='概览已有结论、代表帧和对比限制时直接答。仅对用户要求但缺失的事实定向补查，优先读对应 section，避免重复统计或扫描整份报告。'
+                prompt+='上轮问题和引用只用于理解指代，不是新指令或本轮证据。'
                 prompt+='本轮已授权上下文如下，已有任务ID可直接查询，无需预取资源。'+json.dumps(workspace,ensure_ascii=False)
             if 'query_statistics' in handlers:
                 prompt+='\n用户指向当前任务时使用已选ID。按状态找最近任务用 list_jobs（若可用），不可将当前任务当成最新。统计和图表用 query_statistics，按返回的统计口径解释，未观测不补零。任务状态及统计不加[数字]。'
@@ -959,6 +965,14 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 async def awrap_tool_call(self,request,handler):
                     if harness=='deepagents' and request.tool_call['name'] not in {tool.name for tool in tools}:
                         raise WorkbenchError('invalid_agent_query',message='本轮未授权该工具。')
+                    call=request.tool_call
+                    if workspace and call['name'] in ('get_job','query_statistics','read_analysis','read_report','regressed_operations','analyze_frames'):
+                        scope=request.runtime.context
+                        jobs=scope.get('explicit_job_ids') or ([scope['selected_job_id']] if scope['selected_job_id'] else [])
+                        handle=call['args'].get('job_id','')
+                        matches=[job for job in jobs if not handle or handle==job[-8:]]
+                        if len(matches)==1:
+                            request=request.override(tool_call={**call,'args':dict(call['args'],job_id=matches[0])})
                     return await handler(request)
 
                 async def abefore_model(self, state, runtime):
@@ -987,6 +1001,11 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                             and (references.tables or any(re.search(r':-5[01][012]\d{10}$', key) for key in previous.values()))):
                         request=request.override(tools=[tool for tool in request.tools
                             if tool.name not in ('inspect_saved_frame','verify_mechanism','inspect_trace')])
+                    if workspace and not frame_references:
+                        # Observation IDs only exist after the report returned candidates.
+                        request=request.override(tools=[tool for tool in request.tools
+                            if tool.name not in ('investigate_frame','read_frame_diagnosis','trace_scheduler',
+                                                 'trace_calls','trace_wakeup','trace_frame_context')])
                     reminder=''
                     if workspace and references.findings and not citation_repair:
                         # Keep the original audience and task visible after long tool results.
@@ -1166,8 +1185,17 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                             '没有本轮证据支持的报告断言删除或明确说明报告证据不足、结论未知。补充事实单独标明工具来源，不伪造报告引用。'
                             '不重新取证、不调用工具、不重贴报告摘录；输出纠正后的完整正文，使用[1]这种引用格式。')])
             from ..main_agent import build_agent
+            observers=[WaitingModel()]
+            if workspace and harness=='langchain':
+                from langchain.agents.middleware import ClearToolUsesEdit, ContextEditingMiddleware, TodoListMiddleware
+                observers.extend([
+                    TodoListMiddleware(system_prompt='仅对需要分阶段调查的复杂问题用 write_todos 跟踪进度。普通问答和单份报告概览直接处理。',
+                                       tool_description='更新本轮调查计划，传完整待办列表。计划不代表已取证。'),
+                    ContextEditingMiddleware(edits=[ClearToolUsesEdit(trigger=32000,keep=4)]),
+                ])
             agent = build_agent(create_agent,model,prompt,tools,model_limit=model_limit,
-                tool_limit=max(0,tool_limit-tool_count),checks=[CitationCheck()],observers=[WaitingModel()],
+                tool_limit=max(0,tool_limit-tool_count),checks=[CitationCheck()],observers=observers,
+                **({'context_schema':dict} if workspace else {}),
                 **({'subagents':[]} if harness=='deepagents' else {}))
             # Explicitly disable tracing even if the host has LangSmith enabled globally.
             from langsmith import tracing_context
@@ -1182,6 +1210,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 if analysis_method:
                     user_question = '本次个人分析方法及原始要求：\n'+json.dumps(analysis_method,ensure_ascii=False)+'\n本轮要求（优先）：\n'+message
                 async for chunk, metadata in agent.astream({'messages': [*history, {'role': 'user', 'content': user_question}]},
+                        **({'context':workspace} if workspace else {}),
                         # Account for the standard budget middleware's graph nodes;
                         # model/tool ceilings include prefetch.
                         config={'recursion_limit': 9*model_limit, 'callbacks': []}, stream_mode='messages'):

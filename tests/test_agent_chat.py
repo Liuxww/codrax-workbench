@@ -480,6 +480,61 @@ def test_task_drafts_match_original_assistant_without_execution(service,fake_mod
         assert db.execute('SELECT count(*) FROM jobs').fetchone()[0]==0
 
 
+@pytest.mark.parametrize('tool,handle,collision',[
+    ('read_report','8385012e',False), ('read_analysis','8385012e',False),
+    ('read_report','d0d09b8d',False), ('read_report','8385012e',True),
+    ('read_analysis','',False), ('read_report','',True),
+])
+def test_workspace_report_tool_resolves_only_unique_authorized_suffix(fake_model,tool,handle,collision):
+    job='job-20261216_233715_6d108385012e'
+    jobs=[job,'job-20261216_233716_12348385012e'] if collision else [job]
+    question='查询任务报告详情'
+    seen=[]
+    async def read(job_id,**kwargs):
+        seen.append(job_id)
+        return dict(status='clarification_required',message='请核对任务',excerpts=[])
+    install,AI=fake_model
+    args=dict(job_id=handle) if handle else {}
+    if tool=='read_report':args['question']=question
+    install([AI(content='',tool_calls=[dict(name=tool,args=args,id='read')]),AI(content='请核对任务。')])
+    async def run():
+        handlers=dict(read_report=read,read_analysis=read,regressed_operations=read,start_investigation=None)
+        return [e async for e in agent_chat.reply(dict(enabled=True,report_harness='langchain',mcp_servers={}),
+            MODEL,question,[],'task',handlers,lambda:None,workspace=dict(selected_job_id=None if collision else job,
+            explicit_job_ids=jobs,attachment_count=0,mcp_available=False))]
+    events=asyncio.run(run())
+    assert seen==[job if handle in ('8385012e','') and not collision else handle]
+    assert [e['call']['status'] for e in events if e['type']=='tool_call']==['running','failed']
+
+
+def test_workspace_plan_and_candidate_tools(fake_model,monkeypatch):
+    install,AI=fake_model
+    model=install([
+        AI(content='',tool_calls=[dict(name='write_todos',args=dict(todos=[
+            dict(content='确认候选',status='in_progress')]),id='plan')]),
+        AI(content='',tool_calls=[dict(name='read_report',args={},id='select')]),
+        AI(content='已查到候选帧。[1]')])
+    offered=[]
+    def bind(self,tools,**kwargs):
+        offered.append({tool.name for tool in tools})
+        return self
+    monkeypatch.setattr(type(model),'bind_tools',bind)
+    job='job-20261216_233715_6d108385012e'
+    async def read(job_id,question):
+        assert (job_id,question)==(job,'核对候选')
+        key='a'*64+':1'
+        return dict(status='ready',job_id=job,excerpts=[dict(excerpt_id=key,text='候选帧')],
+                    frame_candidates=[dict(observation_id='frame',excerpt_id=key)])
+    async def run():
+        handlers=dict(read_report=read,regressed_operations=read,start_investigation=None,investigate_frame=None)
+        return [e async for e in agent_chat.reply(dict(enabled=True,report_harness='langchain',mcp_servers={}),
+            MODEL,'核对候选',[],'task',handlers,lambda:None,workspace=dict(selected_job_id=job,
+            explicit_job_ids=[],attachment_count=0,mcp_available=False))]
+    asyncio.run(run())
+    assert 'write_todos' in offered[0]
+    assert ['investigate_frame' in names for names in offered]==[False,False,True]
+
+
 @pytest.mark.parametrize('outcome', ['final', 'timeout', 'revoked'])
 def test_hidden_report_chunks_do_not_query_session_per_token(fake_model,monkeypatch,outcome):
     from langchain_core.messages import AIMessageChunk

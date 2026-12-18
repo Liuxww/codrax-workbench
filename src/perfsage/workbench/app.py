@@ -1360,12 +1360,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     source=select_lock_frame()
                 elif lightweight:
                     # Raw Trace access stays behind the authorized inquiry dispatcher.
+                    prior=inquiry_context if inquiry_context and set(inquiry_context['job_ids'])==job_scope else {}
                     source=agent_runtime.reply(dict(turn_config,mcp_servers={}),assistant_model,message,history,mode,handlers,check_session,
                         **({'workspace':dict(selected_job_id=selected_job,explicit_job_ids=sorted(report_targets),
                             attachment_count=len(attachment_ids),frame_limit=frame_limit,scan_limit=scan_limit,
                             has_analysis_draft=value.get('has_analysis_draft',False),
                             mcp_available=bool(servers and not method and re.search('mcp',message,re.I)),
-                            references=(inquiry_context or {}).get('references',[]))} if workspace_turn else {}),
+                            previous_question=prior.get('question',''),references=prior.get('references',[]))} if workspace_turn else {}),
                         **({'report_only':True,'intent_focus':decision.focus} if decision else {}),
                         **({'mechanism_sample':True} if mechanism else {}),
                         **({'analysis_method':method} if method else {}))
