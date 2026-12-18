@@ -24,12 +24,14 @@ class History(unittest.TestCase):
                 PRAGMA journal_mode=WAL;
                 CREATE TABLE datasets(id,project_id,status,request);
                 CREATE TABLE jobs(id,kind,dataset_id,request,status,updated,explicit_resume,
-                                  pid,start_identity,engine_run_id,created);
+                                  pid,start_identity,engine_run_id,created,projection);
                 CREATE TABLE assets(storage_path);
-                CREATE TABLE artifacts(path);
+                CREATE TABLE artifacts(path,media_type,state);
+                CREATE TABLE input_capacity_reservations(part_path);
+                CREATE TABLE attempts(job_id,number);
                 INSERT INTO datasets VALUES('d','p','ready','{"version_groups":[{}]}');
                 INSERT INTO jobs VALUES('j','analysis',NULL,'{"dataset_ids":["d"]}',
-                                        'completed',0,0,NULL,NULL,NULL,1);
+                                        'completed',0,0,NULL,NULL,NULL,1,'{}');
             """)
         self.directory = files.cache_directory(self,'p','d')
         self.unit = self.directory / files.unit_name('j','old')
@@ -189,7 +191,7 @@ class History(unittest.TestCase):
     def test_other_job_waiting_on_same_dataset(self):
         with self.db(True) as db:
             db.execute("""INSERT INTO jobs VALUES('other','analysis',NULL,'{"dataset_ids":["d"]}',
-                          'recovery_required',0,0,NULL,NULL,NULL,2)""")
+                          'recovery_required',0,0,NULL,NULL,NULL,2,'{}')""")
         history.sweep_history(self)
         self.assertTrue(self.raw.exists())
 

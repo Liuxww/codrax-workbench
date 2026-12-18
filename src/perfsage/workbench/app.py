@@ -1530,6 +1530,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             raise WorkbenchError('codrax_unavailable',503)
         return dict(result,job_id=job_id,observation_id=identity,report_sha256=stamp) if isinstance(result,dict) else result
 
+    from .maintenance import register_maintenance
+    register_maintenance(app,store,auth,user,result_archives)
+    if scheduler is not None and hasattr(scheduler,'result_cleanup'):
+        scheduler.result_cleanup.archives=result_archives
+
     @app.get(API+'/admin/resources')
     def resources(request:Request):
         auth.require_account(user(request))

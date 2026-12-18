@@ -67,7 +67,7 @@ def _eligible(row):
     return hours >= 0 and time.time() - row['updated'] >= hours * 3600
 
 
-def _collect(store, folder, stopped, expected=None):
+def _collect(store, folder, stopped, expected=None, report=None):
     from ..vnext.case_working_set import remove_owned
     from ..result_retention import _owned_files
     if folder.is_symlink() or not folder.is_dir():
@@ -83,7 +83,7 @@ def _collect(store, folder, stopped, expected=None):
             LOG.warning('stage=trace_retention status=invalid_receipt receipt=%s', first.name)
     if job_id is None:
         # An active downloader may be about to atomically publish its first receipt.
-        if expected:
+        if expected and report is None:
             try:
                 with gate(store, expected['id']).hold(timeout_seconds=0):
                     folder.rmdir()
@@ -107,6 +107,7 @@ def _collect(store, folder, stopped, expected=None):
             require_engine_stopped(store, dict(row))
         records = list(folder.glob('*.json'))
         if not _eligible(row):
+            if report:report.skip('traces','active_or_retained')
             if expected:
                 LOG.info('stage=trace_retention job=%s status=%s pending_units=%d',
                          job_id, row['status'], len(records))
@@ -131,24 +132,30 @@ def _collect(store, folder, stopped, expected=None):
                     native = Path(_native_path(target))
                     if native.exists():
                         files = _owned_files(Path(_native_path(root)), native)
-                        total = sum(p.stat().st_size for p in files if p.is_file())
+                        files = [p for p in files if p.is_file()]
+                        total = sum(p.stat().st_size for p in files)
+                        if report and not report.plan('traces', files):
+                            continue
                         remove_owned(root, target)
+                        if report:report.done('traces', len(files), total)
                         size += total
                         removed += 1
-                    path.unlink(missing_ok=True)
+                    if not report or not report.dry_run:
+                        path.unlink(missing_ok=True)
             except Exception:
+                if report:report.errors['traces']+=1
                 LOG.exception('stage=trace_retention job=%s receipt=%s status=deferred', job_id, path.name)
         pending = sum(1 for _ in folder.glob('*.json'))
         LOG.info('stage=trace_retention job=%s removed_units=%d removed_bytes=%d pending_units=%d',
                  job_id, removed, size, pending)
-        if not pending:
+        if not pending and (not report or not report.dry_run):
             try:
                 folder.rmdir()
             except OSError:
                 pass
 
 
-def reconcile(store, *, job=None, stopped=None):
+def reconcile(store, *, job=None, stopped=None, report=None):
     """Best effort after worker shutdown and during existing idle maintenance."""
     root = _root(store)
     try:
@@ -161,12 +168,14 @@ def reconcile(store, *, job=None, stopped=None):
             if not re.fullmatch('[0-9a-f]{64}', folder.name):
                 continue
             try:
-                _collect(store, folder, stopped, job)
+                _collect(store, folder, stopped, job, report)
             except TimeoutError:
                 LOG.debug('stage=trace_retention owner=%s status=busy', folder.name)
             except Exception:
+                if report:report.errors['traces']+=1
                 LOG.exception('stage=trace_retention owner=%s status=deferred', folder.name)
     except Exception:
+        if report:report.errors['traces']+=1
         LOG.exception('stage=trace_retention status=sweep_pending')
 
 
@@ -177,8 +186,8 @@ def midnight_date():
         return time.strftime('%Y-%m-%d', now)
 
 
-def nightly_cleanup(store, day, *, stopped=None):
-    from .version_trace_history import sweep_history
+def nightly_cleanup(store, day, *, stopped=None, archives=None):
+    from .maintenance import run_cleanup
     if not day or day != midnight_date() or (stopped and stopped()):
         return
     root = _root(store)
@@ -191,8 +200,7 @@ def nightly_cleanup(store, day, *, stopped=None):
                 return
             atomic_json(stamp, day)
             LOG.info('stage=trace_retention date=%s status=started', day)
-            reconcile(store, stopped=stopped)
-            if not stopped or not stopped():
-                sweep_history(store, stopped=stopped)
+            result = run_cleanup(store, archives, dry_run=False, stopped=stopped)
+            LOG.info('stage=storage_cleanup date=%s result=%s', day, result)
     except TimeoutError:
         LOG.info('stage=trace_retention date=%s status=busy', day)

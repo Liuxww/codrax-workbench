@@ -135,7 +135,7 @@ def cleanup_completed(store,*,stopped=None):
 class ResultCleanup:
     def __init__(self,store):
         self.store=store;self.thread=None;self.next_check=0;self.stopped=False
-        self.trace_day=None;self.trace_thread=None
+        self.trace_day=None;self.trace_thread=None;self.archives=None
     def tick(self):
         if self.stopped:return
         # Midnight work must not drift with the 60s idle sweep or wait for global idle.
@@ -145,7 +145,7 @@ class ResultCleanup:
             self.trace_day=day
             def nightly():
                 from .version_trace_retention import nightly_cleanup
-                try:nightly_cleanup(self.store,day,stopped=lambda:self.stopped)
+                try:nightly_cleanup(self.store,day,archives=self.archives,stopped=lambda:self.stopped)
                 except Exception:LOG.exception('stage=trace_retention status=nightly_failed')
             self.trace_thread=Thread(target=nightly,name='trace-retention',daemon=True)
             self.trace_thread.start()

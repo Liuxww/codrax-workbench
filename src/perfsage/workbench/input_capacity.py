@@ -281,7 +281,7 @@ def external_alive(row):
     except (OSError,psutil.Error):return True  # Unknown ownership cannot release bytes.
 
 
-def recover_stopped_writers(store,project=None):
+def recover_stopped_writers(store,project=None,*,maintenance=None):
     """Use the existing process identity; never expire live owners by age.
 
     Persistent HTTP/legacy promises survive restart. Ephemeral crashed download
@@ -298,7 +298,13 @@ def recover_stopped_writers(store,project=None):
         try:
             marker=cancellation_marker(row['part_path'])
             cancelled=marker.is_file() and marker.stat().st_size==0
-            if row['persistent'] and not row['cleanup_requested'] and not cancelled and row['external_owner']!=2:continue
+            if maintenance and row['owner_pid'] and (not row['owner_identity'] or
+                    process_alive(row['owner_pid'],row['owner_identity'])):
+                maintenance.skip('uploads','live_writer')
+                continue
+            if row['persistent'] and not row['cleanup_requested'] and not cancelled and row['external_owner']!=2:
+                if maintenance:maintenance.skip('uploads','resumable_upload')
+                continue
             if row['external_owner']==2:
                 if cancelled or not external_alive(row):
                     import logging
@@ -321,6 +327,14 @@ def recover_stopped_writers(store,project=None):
                     if path.is_dir() and db.execute('SELECT 1 FROM input_capacity_refs WHERE path>=? AND path<? LIMIT 1',
                         (key(path)+os.sep,key(path)+chr(ord(os.sep)+1))).fetchone():
                         raise ValueError('capacity recovery tree contains registered assets')
+            if maintenance:
+                from ..result_retention import _owned_files
+                files=[p for path in targets if path.exists() for p in _owned_files(directory,path) if p.is_file()]
+                if not files or max(p.stat().st_mtime for p in files)>maintenance.now-86400:
+                    maintenance.skip('uploads','recent_or_empty')
+                    continue
+                size=sum(p.stat().st_size for p in files)
+                if not maintenance.plan('uploads',files):continue
             for path in targets:
                 if row['cleanup_path'] and key(path)==row['cleanup_path']:
                     if not path.name.startswith('zip-'):raise ValueError('unowned capacity recovery tree')
@@ -332,8 +346,10 @@ def recover_stopped_writers(store,project=None):
                     release(db,row['part_path'])
                     for path in targets:release(db,path)
             marker.unlink(missing_ok=True)
+            if maintenance:maintenance.done('uploads',len(files),size)
         except (OSError,ValueError,WorkbenchError,psutil.Error):
             import logging
+            if maintenance:maintenance.errors['uploads']+=1
             logging.getLogger(__name__).exception('stage=input_capacity_recovery status=cleanup_pending part=%s',row['part_path'])
 
 

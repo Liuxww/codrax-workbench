@@ -166,7 +166,7 @@ def existing_working_targets(root):
     return targets
 
 
-def clean_completed_run(run, status, *, protected_paths=()):
+def clean_completed_run(run, status, *, protected_paths=(), maintenance=None):
     """Serialize cleanup against native execution/continuation before selecting facts."""
     root=Path(run).absolute()
     if root.resolve()!=root or root.is_symlink() or str(status).lower() not in ('succeeded','completed','pass'):return None
@@ -178,13 +178,13 @@ def clean_completed_run(run, status, *, protected_paths=()):
         # Workbench may already own its publication gate. Never wait for an
         # executor which owns native-execution and needs that gate to publish.
         with PublicationGate(root.parent,root.name,filename='native-execution.lock').hold(timeout_seconds=0):
-            return _clean_completed_run(root,status,protected_paths=protected_paths)
+            return _clean_completed_run(root,status,protected_paths=protected_paths,maintenance=maintenance)
     except TimeoutError:
         LOG.warning('stage=result_retention status=execution_busy root=%s',root)
         return None
 
 
-def _clean_completed_run(run, status, *, protected_paths=()):
+def _clean_completed_run(run, status, *, protected_paths=(),maintenance=None):
     """No external inputs, shared caches, reports or metadata are deleted."""
     root=Path(run).absolute()
     if root.resolve()!=root or root.is_symlink():return None
@@ -242,15 +242,20 @@ def _clean_completed_run(run, status, *, protected_paths=()):
         try:
             owner=root if root in target.parents else target.parent
             paths=_owned_files(owner,target)
+            if maintenance and not maintenance.plan('completed_work',[p for p in paths if p.is_file()]):
+                continue
             for path in sorted(paths,key=lambda p:len(p.parts),reverse=True):
                 if path.is_dir():path.rmdir()
                 else:
                     size=path.stat().st_size
                     path.unlink();removed_bytes+=size
+                    if maintenance:maintenance.done('completed_work',1,size)
             removed.append(str(target.relative_to(root)).replace('\\','/') if owner==root else 'external-'+target.name)
         except (OSError,ValueError) as exc:
+            if maintenance:maintenance.errors['completed_work']+=1
             errors.append(dict(name=target.name,error_type=type(exc).__name__))
             LOG.warning('stage=result_retention status=cleanup_pending path=%s error=%s',target,exc)
+    if maintenance and maintenance.dry_run:return None
     receipt=dict(policy='results_only',removed_bytes=removed_bytes,removed=removed,
                  status='pending' if errors else 'completed',errors=errors,
                  external_inputs_deleted=False)

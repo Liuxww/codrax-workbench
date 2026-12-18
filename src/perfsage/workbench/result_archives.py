@@ -78,10 +78,12 @@ class ResultArchives:
             with self.store.db(write=True) as db:
                 current=db.execute('SELECT * FROM jobs WHERE id=?',(job['id'],)).fetchone()
                 previous=summary(db,job['id'])['state']
+                if actor.get('maintenance') and (dict(current)!=job or previous!='local'):
+                    raise WorkbenchError('action_unavailable',409)
                 if current['status'] not in ('completed','partial') or previous in ACTIVE:raise WorkbenchError('action_unavailable',409)
                 db.execute('INSERT INTO result_archives(job_id,state,updated) VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET state=excluded.state,error_code=NULL,finished_bytes=0,updated=excluded.updated',(job['id'],state,time.time()))
-                audit(db,actor['id'],'result.'+action,job['id'],job['project_id'])
-            self.pool.submit(self._run,dict(job),action,dict(actor))
+                audit(db,None if actor.get('automatic') else actor['id'],'result.'+action,job['id'],job['project_id'])
+            return self.pool.submit(self._run,dict(job),action,dict(actor))
         except BaseException:
             self.capacity.release();raise
 
@@ -204,7 +206,7 @@ class ResultArchives:
                 current=db.execute('SELECT * FROM artifacts WHERE id=?',(previous['id'],)).fetchone()
                 if current is None or dict(current)!=previous:raise WorkbenchError('artifact_changed',409)
                 db.execute('UPDATE artifacts SET sha256=? WHERE id=?',(digest,previous['id']))
-                audit(db,actor['id'],'result.snapshot_refreshed',job['id'],job['project_id'],
+                audit(db,None if actor.get('automatic') else actor['id'],'result.snapshot_refreshed',job['id'],job['project_id'],
                     dict(previous_sha256=previous['sha256'],sha256=digest))
             else:
                 db.execute('INSERT OR IGNORE INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',
@@ -215,10 +217,16 @@ class ResultArchives:
         with self.store.db(write=True) as db:
             self._authorized(db,job,actor)
             current=[dict(row) for row in db.execute("SELECT * FROM artifacts WHERE job_id=? AND state='published' ORDER BY name",(job['id'],))]
+            if actor.get('maintenance'):
+                state=db.execute('SELECT * FROM jobs WHERE id=?',(job['id'],)).fetchone()
+                if not state or dict(state)!=job or db.execute(
+                        "SELECT 1 FROM jobs WHERE project_id=? AND status NOT IN ('completed','partial','failed','cancelled') LIMIT 1",
+                        (job['project_id'],)).fetchone():
+                    raise WorkbenchError('task_data_in_use',409)
             if current!=rows:raise WorkbenchError('artifact_changed',409)
             db.execute("UPDATE result_archives SET state='archiving',object_key=?,manifest=?,finished_bytes=?,total_bytes=?,error_code=NULL,updated=? WHERE job_id=?",(key,encode(manifest),total,total,time.time(),job['id']))
             db.execute("UPDATE artifacts SET state='archived' WHERE job_id=?",(job['id'],))
-            audit(db,actor['id'],'result.archived',job['id'],job['project_id'],dict(bytes=total))
+            audit(db,None if actor.get('automatic') else actor['id'],'result.archived',job['id'],job['project_id'],dict(bytes=total))
         # Commit the verified remote identity first. Never delete user inputs,
         # whole run directories, databases, or files not in the artifact registry.
         self._remove_local(job,rows)

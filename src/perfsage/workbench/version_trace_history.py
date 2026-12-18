@@ -101,7 +101,7 @@ def _version(db):
     return db.execute('PRAGMA data_version').fetchone()[0]
 
 
-def _sweep_dataset(store, row, root, tracked, cutoff, stopped, snapshot, protected):
+def _sweep_dataset(store, row, root, tracked, cutoff, stopped, snapshot, protected, report):
     dataset = row['id']
     prefix = _key(dataset) + '-'
     units = [p for p in root.iterdir() if UNIT.fullmatch(p.name) and
@@ -118,6 +118,7 @@ def _sweep_dataset(store, row, root, tracked, cutoff, stopped, snapshot, protect
         if not jobs or any(not _eligible(j) or j['explicit_resume'] or
                            (j['pid'] and (not j['start_identity'] or process_alive(j['pid'], j['start_identity'])))
                            for j in jobs):
+            if report:report.skip('traces','active_or_unverified_dataset')
             return
         # Same order as a worker. Never block an active owner or a dataset release.
         for job in jobs:
@@ -141,9 +142,12 @@ def _sweep_dataset(store, row, root, tracked, cutoff, stopped, snapshot, protect
             try:
                 plan = _inspect(root, unit, cutoff, protected)
                 if not plan:
+                    if report:report.skip('traces','protected_or_recent')
                     continue
                 files, whole = plan
                 if not all(_unchanged(path, info) for path, info in files):
+                    continue
+                if report and not report.plan('traces', [p for p, _ in files]):
                     continue
                 detached = root / ('.expired-' + unit.name) if unit.name.startswith('unit-') else unit
                 # Reject concurrent submissions, resume requests and new aliases.
@@ -161,13 +165,15 @@ def _sweep_dataset(store, row, root, tracked, cutoff, stopped, snapshot, protect
                             path.unlink()
                 if whole:
                     _remove_detached(detached, files)
+                if report:report.done('traces',len(files),sum(s.st_size for _,s in files))
                 LOG.info('stage=trace_history dataset=%s unit=%s removed_files=%d removed_bytes=%d',
                          dataset, unit.name, len(files), sum(s.st_size for _, s in files))
             except (OSError, ValueError):
+                if report:report.errors['traces']+=1
                 LOG.warning('stage=trace_history unit=%s status=preserved', unit.name, exc_info=True)
 
 
-def sweep_history(store, *, stopped=None):
+def sweep_history(store, *, stopped=None, report=None):
     with store.db() as db:
         rows = list(db.execute('SELECT id,project_id ' + _RETAINED_VERSION_DATASETS))
     storage = store.runtime_storage()
@@ -188,8 +194,10 @@ def sweep_history(store, *, stopped=None):
                     if previous is not registered:
                         protected = _protected(registered, opened)
                         previous = registered
-                    _sweep_dataset(store, row, root, tracked, cutoff, stopped, snapshot, protected)
+                    _sweep_dataset(store, row, root, tracked, cutoff, stopped, snapshot, protected, report)
             except TimeoutError:
+                if report:report.skip('traces','busy')
                 LOG.info('stage=trace_history dataset=%s status=busy', row['id'])
             except Exception:
+                if report:report.errors['traces']+=1
                 LOG.exception('stage=trace_history dataset=%s status=preserved', row['id'])
