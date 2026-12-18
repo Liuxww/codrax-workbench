@@ -256,7 +256,7 @@ def test_report_lists_regressed_operations_from_published_counts(service, monkey
     answer = result['plan']['reply']
     assert result['plan']['report_job_id'] == job
     assert answer.index('打开详情') < answer.index('下拉刷新')
-    assert all(text in answer for text in ('基线 5 帧', '目标 19 帧', '+14 帧', '可比执行 +10 帧', '+3 帧'))
+    assert all(text in answer for text in ('基线 5 帧', '目标 19 帧', '+14 帧', '同次操作 +10 帧', '+3 帧'))
     assert '返回首页' not in answer
 
 

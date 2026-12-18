@@ -711,14 +711,20 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
         focus=intent_focus or message
         vsync=requested_vsync(focus) if mode=='inquiry' and not report_only else None
         cause=requested_cause(focus) if mode=='inquiry' and not report_only else None
-        from .report_answers import is_report_question
+        from .report_answers import is_report_question, is_summary_question
         # Workspace turns run in task mode, independently of the MCP inquiry path.
         pointed=requested_vsync(message) if (workspace and window_queries and workspace.get('selected_job_id')
                 and not analysis_method and not workspace['attachment_count'] and not needs_investigation(message)) else None
         if pointed is not None:
             from .agent_frame_scope import frame_filters
             phase='报告查询'
-            initial_report=json.loads(await read_report(workspace['selected_job_id'],message[:2048],filters=frame_filters(message,pointed)))
+            initial_report=json.loads(await read_report(workspace['selected_job_id'],filters=frame_filters(message,pointed)))
+        elif (workspace and len(workspace.get('explicit_job_ids',()))==1 and 'read_analysis' in handlers
+                and not workspace['attachment_count'] and not analysis_method
+                and is_summary_question(message) and is_report_question(message)):
+            # A previous assistant refusal is not a permission decision for this turn.
+            phase='报告查询'
+            initial_report=json.loads(await read_analysis(workspace['explicit_job_ids'][0]))
         identity_message=without_vsync_ids(focus) if mode=='inquiry' else focus
         identities=re.findall(rf'(?<![A-Za-z0-9]){JOB_ID}(?![a-f0-9])|(?<![A-Za-z0-9])[a-f0-9]{{8}}(?![A-Za-z0-9])',identity_message)
         explicit_report=not workspace and len(set(identities))==1 and (report_only or is_report_question(message) or vsync is not None or cause is not None)
@@ -1017,6 +1023,11 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                             '验收先看同口径实测和阈值，只有相对变化需要基线。')
                     if references.tables:
                         reminder+='按本轮所问的业务指标回答。首因自身耗时按 evidence 对应的原名取 metric，整帧 duration_ms 和帧状态不代表首因耗时。若影响和原始耗时口径不同，分别列出变化，不混用。只有累计值和次数时只能说单次平均，不能说每次都变慢。多帧数据请直接放入相应 table_token，不能只列数字省略帧号。'
+                    if workspace and references.sources:
+                        # Carry the server's resolved identity through citation repair too.
+                        for job in workspace.get('explicit_job_ids',()):
+                            if job in references.jobs:
+                                reminder+=f'已核验并读取任务 {job[-8:]}（完整 ID {job}）的报告。尾号用于定位任务，无需在报告正文中搜索或证明尾号。'
                     closing=partial_frames or citation_repair or reviewed_relations or tool_count>=tool_limit or request.state.get('run_model_call_count',0)>=model_limit-1
                     if window_queries and not citation_repair and tool_count:
                         if any(s['text'].startswith(('帧内根因｜','依赖线程调度｜')) for s in references.sources.values()):
@@ -1066,7 +1077,10 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 jargon=workspace and not references.tables and references.sources and _COMPARISON_JARGON.search(result['reply'])
                 if jargon and repair_scope:
                     raise WorkbenchError('audience_mismatch',503,message='删去统计概念，直接说哪个场景发生了什么、两边各多少、建议先查哪里。保留引用，不能把差异直接归因于版本。')
-                if jargon:
+                if jargon or (workspace and initial_report and initial_report.get('excerpts') and not result.get('sources')):
+                    if repair_scope:
+                        raise WorkbenchError('invalid_report_citation',503,message='已读取所指报告。根据本轮概览回答并引用编号，历史答复不代表当前权限。')
+                    # Reuse the verified public projection if the single repair still omits evidence.
                     excerpts=[]
                     for job in references.jobs:
                         report=dict(status='ready',excerpts=[s for s in references.sources.values() if s['job_id']==job])

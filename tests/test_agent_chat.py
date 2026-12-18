@@ -507,6 +507,53 @@ def test_workspace_report_tool_resolves_only_unique_authorized_suffix(fake_model
     assert [e['call']['status'] for e in events if e['type']=='tool_call']==['running','failed']
 
 
+@pytest.mark.parametrize('second',['布局高负载[1]','无法读取该报告，请切换任务。'])
+def test_workspace_repeated_summary_reads_before_answer(fake_model,second):
+    install,AI=fake_model
+    denial='8385012e 不在本轮授权查询的范围内，所以我无法读取它的报告。'
+    install([AI(content=denial),AI(content=second)])
+    question='8385012e的主要问题是什么'
+    job='job-20261216_233715_6d108385012e'
+    seen=[]
+    async def read(job_id,section,**kwargs):
+        seen.append((job_id,section))
+        return dict(status='ready',job_id=job_id,excerpts=[dict(excerpt_id='a'*64+':1',text='核心问题｜布局高负载')])
+    async def run():
+        handlers=dict(read_report=read,read_analysis=read,regressed_operations=read,start_investigation=None)
+        history=[dict(role='user',content=question),dict(role='assistant',content=denial)]
+        return [e async for e in agent_chat.reply(dict(enabled=True,report_harness='langchain',mcp_servers={}),
+            MODEL,question,history,'task',handlers,lambda:None,workspace=dict(selected_job_id=job,
+            explicit_job_ids=[job],attachment_count=0,mcp_available=False))]
+    events=asyncio.run(run())
+    assert seen==[(job,'overview')]
+    result=next(e['result'] for e in events if e['type']=='result')
+    assert result['report_job_id']==job and result['sources'][0]['job_id']==job
+    assert '布局高负载' in result['reply'] and '无法读取' not in result['reply']
+
+
+def test_workspace_report_identity_survives_citation_repair(fake_model,monkeypatch):
+    install,AI=fake_model
+    model=install([AI(content='',tool_calls=[dict(name='read_analysis',args={},id='overview')]),
+                   AI(content='布局高负载[99]'),AI(content='布局高负载[1]')])
+    job='job-20261216_233715_6d108385012e'
+    prompts=[]
+    generate=type(model)._generate
+    def capture(self,messages,*args,**kwargs):
+        prompts.append(messages[-1].content)
+        return generate(self,messages,*args,**kwargs)
+    monkeypatch.setattr(type(model),'_generate',capture)
+    async def read(job_id,**kwargs):
+        return dict(status='ready',job_id=job_id,excerpts=[dict(excerpt_id='a'*64+':1',text='布局高负载')])
+    async def run():
+        handlers=dict(read_report=read,read_analysis=read,regressed_operations=read,start_investigation=None)
+        return [e async for e in agent_chat.reply(dict(enabled=True,report_harness='langchain',mcp_servers={}),
+            MODEL,'8385012e的报告详情',[],'task',handlers,lambda:None,workspace=dict(selected_job_id=job,
+            explicit_job_ids=[job],attachment_count=0,mcp_available=False))]
+    asyncio.run(run())
+    assert len(prompts)==3
+    assert all(f'8385012e（完整 ID {job}）' in prompt for prompt in prompts[1:])
+
+
 def test_workspace_plan_and_candidate_tools(fake_model,monkeypatch):
     install,AI=fake_model
     model=install([

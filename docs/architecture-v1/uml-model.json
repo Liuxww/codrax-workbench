@@ -2302,6 +2302,7 @@
         "analysis_focus.plan -> group_context: read bounded operation membership samples and bind problem_directory_id on resume. review counts distinct groups in selected operations",
         "main_agent.build_agent composes a shared bounded LangChain loop with entry-specific tools. prepare_analysis carries verbatim analysis_intent into a confirmed draft.",
         "Workspace ToolRuntime.context binds authorized job IDs and same-scope inquiry_context. Candidate tools follow report evidence. LangChain manages turn-local todos and context editing.",
+        "Single explicit report summaries read the authorized overview before generation. Uncited replies after correction use verified stage findings.",
         "analysis_focus.plan reads only this task's operation catalogue and freezes selected and deferred operation identities against analysis_intent_id.",
         "Single-version named cases and comparisons share analysis_intent. An optional first-line application selector binds application_name separately.",
         "version-goal/14 binds new unprompted version jobs. Explicit and continuation jobs retain version-goal/7. analysis_focus.refine exposes read_operation_evidence and list_candidates within one platform. Comparison jobs may fill vacant deep slots only from delivered candidates.",
