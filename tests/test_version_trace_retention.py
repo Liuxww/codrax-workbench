@@ -21,8 +21,9 @@ class VersionTraceRecovery(unittest.TestCase):
         self.db = sqlite3.connect(':memory:')
         self.db.row_factory = sqlite3.Row
         self.addCleanup(self.db.close)
-        self.db.execute('CREATE TABLE jobs(id,status,attempt,updated,project_id,request,cancel_requested)')
-        self.db.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?,0)',
+        self.db.execute('CREATE TABLE jobs(id,status,attempt,updated,project_id,request,cancel_requested,'
+                        'explicit_resume,pid,start_identity,engine_run_id)')
+        self.db.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?,0,0,NULL,NULL,NULL)',
                         ('job','running',1,time.time(),'project',json.dumps(dict(dataset_ids=['target','base']))))
         self.store = SimpleNamespace(root=self.root,db=lambda:self.db,
                                      runtime_storage=lambda:dict(traces=str(self.root/'disk')))
@@ -189,18 +190,6 @@ class VersionTraceRecovery(unittest.TestCase):
                                        committed=True,release_safe=True),owner)
         self.assertFalse(raw.exists())
         self.assertEqual((owner.download_bytes,owner.released_bytes),(3,3))
-
-    def test_inventory_never_deletes_unknown_units(self):
-        self.db.execute('CREATE TABLE datasets(id,project_id,request)')
-        self.db.execute('INSERT INTO datasets VALUES(?,?,?)',
-                        ('target','project',json.dumps(dict(version_groups=[{}]))))
-        _, first = self.admit()
-        _, unknown = self.admit('old')
-        retention.forget(self.store,'job','target',unknown.name)
-        with self.assertLogs(retention.LOG,level='WARNING') as logs:
-            retention.audit_untracked(self.store)
-        self.assertIn('untracked_units=1',logs.output[0])
-        self.assertTrue(first.exists() and unknown.exists())
 
     def test_bad_receipt_does_not_block_other_units(self):
         _, bad = self.admit('broken')

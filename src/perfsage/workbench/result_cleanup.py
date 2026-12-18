@@ -104,10 +104,6 @@ def cleanup_completed(store,*,stopped=None):
     # or dataset publication gate must never hold the dispatcher guard.
     from .version_lifecycle import cleanup_finished
     cleanup_finished(store,stopped=stopped)
-    from .version_trace_retention import reconcile, audit_untracked
-    reconcile(store,stopped=stopped)
-    try:audit_untracked(store,stopped=stopped)
-    except Exception:LOG.exception("stage=trace_inventory status=deferred")
     if stopped and stopped():return
     _remove_detached(store)
     plans=completed_run_plans(store)
@@ -137,9 +133,23 @@ def cleanup_completed(store,*,stopped=None):
 
 
 class ResultCleanup:
-    def __init__(self,store):self.store=store;self.thread=None;self.next_check=0;self.stopped=False
+    def __init__(self,store):
+        self.store=store;self.thread=None;self.next_check=0;self.stopped=False
+        self.trace_day=None;self.trace_thread=None
     def tick(self):
-        if self.stopped or self.thread and self.thread.is_alive() or time.monotonic()<self.next_check:return
+        if self.stopped:return
+        # Midnight work must not drift with the 60s idle sweep or wait for global idle.
+        from .version_trace_retention import midnight_date
+        day=midnight_date()
+        if day and day!=self.trace_day:
+            self.trace_day=day
+            def nightly():
+                from .version_trace_retention import nightly_cleanup
+                try:nightly_cleanup(self.store,day,stopped=lambda:self.stopped)
+                except Exception:LOG.exception('stage=trace_retention status=nightly_failed')
+            self.trace_thread=Thread(target=nightly,name='trace-retention',daemon=True)
+            self.trace_thread.start()
+        if self.thread and self.thread.is_alive() or time.monotonic()<self.next_check:return
         def sweep():
             try:cleanup_completed(self.store,stopped=lambda:self.stopped)
             except Exception:LOG.exception('stage=result_retention status=sweep_pending')
@@ -148,3 +158,4 @@ class ResultCleanup:
     def close(self):
         self.stopped=True
         if self.thread:self.thread.join(timeout=5)
+        if self.trace_thread:self.trace_thread.join(timeout=5)

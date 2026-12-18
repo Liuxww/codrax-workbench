@@ -95,10 +95,16 @@ def _collect(store, folder, stopped, expected=None):
     # A resuming worker crosses this same gate before planning or opening inputs.
     with gate(store, job_id).hold(timeout_seconds=0):
         with store.db() as db:
-            row = db.execute('SELECT status,attempt,updated,project_id,request FROM jobs WHERE id=?',
-                             (job_id,)).fetchone()
+            row = db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
         if not row or (expected and row['attempt'] != expected['attempt']):
             return
+        if expected is None:
+            from .deletion_safety import require_engine_stopped
+            from .processes import process_alive
+            if row['explicit_resume'] or (row['pid'] and (not row['start_identity']
+                    or process_alive(row['pid'], row['start_identity']))):
+                return
+            require_engine_stopped(store, dict(row))
         records = list(folder.glob('*.json'))
         if not _eligible(row):
             if expected:
@@ -164,32 +170,29 @@ def reconcile(store, *, job=None, stopped=None):
         LOG.exception('stage=trace_retention status=sweep_pending')
 
 
-def audit_untracked(store, *, stopped=None):
-    """Hourly idle inventory only. Directory age cannot establish ownership."""
-    from .version_lifecycle import _RETAINED_VERSION_DATASETS
+def midnight_date():
+    """Use the service host's local calendar, including timezone transitions."""
+    now = time.localtime()
+    if now.tm_hour == 0 and now.tm_min == 0:
+        return time.strftime('%Y-%m-%d', now)
+
+
+def nightly_cleanup(store, day, *, stopped=None):
+    from .version_trace_history import sweep_history
+    if not day or day != midnight_date() or (stopped and stopped()):
+        return
     root = _root(store)
     if root.is_symlink():
         return
-    stamp = root / 'inventory'
-    if stamp.exists() and time.time() - stamp.stat().st_mtime < 3600:
-        return
-    with store.db() as db:
-        rows = list(db.execute('SELECT id,project_id ' + _RETAINED_VERSION_DATASETS))
-    storage = store.runtime_storage()
-    tracked = {path.stem for path in root.glob('*/*.json')}
-    for row in rows:
-        if stopped and stopped():
-            return
-        dataset = row['id']
-        directory = cache_directory(store, row['project_id'], dataset, storage=storage)
-        if not directory.is_dir() or directory.is_symlink():
-            continue
-        prefix = _key(dataset) + '-'
-        count = sum(1 for path in directory.iterdir()
-                    if re.fullmatch('unit-[0-9a-f]{24}', path.name)
-                    and prefix + path.name not in tracked)
-        if count:
-            LOG.warning('stage=trace_inventory dataset=%s untracked_units=%d action=preserve', dataset, count)
-    root.mkdir(parents=True, exist_ok=True)
-    if not stamp.is_symlink():
-        stamp.touch()
+    try:
+        with PublicationGate(root, 'nightly').hold(timeout_seconds=0):
+            stamp = root / 'nightly' / 'last-run.json'
+            if stamp.is_symlink() or (stamp.exists() and json.loads(stamp.read_text()) >= day):
+                return
+            atomic_json(stamp, day)
+            LOG.info('stage=trace_retention date=%s status=started', day)
+            reconcile(store, stopped=stopped)
+            if not stopped or not stopped():
+                sweep_history(store, stopped=stopped)
+    except TimeoutError:
+        LOG.info('stage=trace_retention date=%s status=busy', day)
