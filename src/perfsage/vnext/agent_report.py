@@ -2,8 +2,10 @@
 import logging
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 
 from perfsage.report_recovery import atomic_json,atomic_text
@@ -88,7 +90,10 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
             raise TimeoutError('%s agent capacity wait exceeded %.1f seconds'%(task_name,timeout))
         return False
     from contextlib import nullcontext
-    with (nullcontext() if endpoint_admitted else endpoint_slot(endpoint,endpoint_concurrency or ENDPOINT_CONCURRENCY,waiting_check)):
+    slot=nullcontext() if endpoint_admitted else endpoint_slot(endpoint,endpoint_concurrency or ENDPOINT_CONCURRENCY,waiting_check)
+    # CreateProcess limits the working directory even for extended-length file paths.
+    long_cwd=os.name=='nt' and len(str(directory).encode('utf-16-le'))>=260*2
+    with slot, (TemporaryDirectory(prefix='codrax-') if long_cwd else nullcontext(directory)) as cwd:
         try:
             remaining=None if timeout is None else timeout-(time.monotonic()-started)
             if remaining is not None and remaining<=0:
@@ -106,7 +111,7 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
                 waiting=False
             started=time.monotonic()
             identity.update(timeout_seconds=timeout,timeout_timezone='UTC+08:00')
-            tree=ProcessTree([endpoint['path']]+args,log_path=log_path,cwd=directory,env=invocation_environment())
+            tree=ProcessTree([endpoint['path']]+args,log_path=log_path,cwd=cwd,env=invocation_environment())
             log('started')
             tree.process.stdin.close()
             with running(directory,endpoint,tree.pid):

@@ -1,11 +1,38 @@
 """Actual child invocation logs identify concurrent report tasks without argv."""
 import logging
+from pathlib import Path
 import re
 import sys
 
 import pytest
 
 from perfsage.vnext.agent_report import invoke_report
+
+
+@pytest.mark.skipif(sys.platform!='win32',reason='Windows child working directory limit')
+@pytest.mark.parametrize('exit_code',[0,7])
+def test_long_report_directory_keeps_outputs_and_cleans_child_cwd(tmp_path,exit_code):
+    directory=Path('\\\\?\\'+str(tmp_path))/('操作'*50)/('区间'*55)/'attempt-1'
+    directory.mkdir(parents=True)
+    assert len(str(directory))>=260
+    def arguments(endpoint,packet,html,md,request):
+        return ['-c', '''import json,sys
+from pathlib import Path
+html,md,request=map(Path,sys.argv[1:4])
+Path('scratch').touch()
+html.write_text(json.loads(request.read_bytes())['message'],encoding='utf8')
+md.write_text(str(Path.cwd()),encoding='utf8')
+sys.exit(int(sys.argv[4]))''',str(html),str(md),str(request),str(exit_code)]
+    args=(dict(id='long-path',path=sys.executable),directory,dict(message='调查完成'),30,lambda:False)
+    if exit_code:
+        with pytest.raises(RuntimeError,match='exited with code 7'):
+            invoke_report(*args,argument_builder=arguments,task_name='interval')
+    else:
+        report=invoke_report(*args,argument_builder=arguments,task_name='interval')
+        assert Path(report['html_path'])==directory/'report.html'
+    assert (directory/'report.html').read_text('utf8')=='调查完成'
+    assert (directory/'agent.log').is_file()
+    assert not Path((directory/'report.md').read_text('utf8')).exists()
 
 
 @pytest.mark.parametrize('outcome',['success','exit_failure','missing_report'])
