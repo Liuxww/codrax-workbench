@@ -75,24 +75,33 @@ def active_jobs(database):
     finally:connection.close()
 
 
-def wait_ready(workspace,*,open_url=None,clock=time.monotonic,sleep=time.sleep,seconds=60,expected_release=None,expected_runtime=None):
+def wait_ready(workspace,*,open_url=None,clock=time.monotonic,sleep=time.sleep,seconds=60,expected_release=None,expected_runtime=None,preparing_from=None):
     config=json.loads((workspace.parent/'config/deployment.json').read_text(encoding='utf-8-sig'))
     hosts=config.get('allowed_hosts',[])
     if not hosts:raise ValueError('Deployment allowed_hosts missing; cannot verify service health.')
     request=urllib.request.Request('http://127.0.0.1:8765/health',headers={'Host':hosts[0]})
     # Probe loopback directly, bypassing proxy environment settings.
     opener=open_url or urllib.request.build_opener(urllib.request.ProxyHandler({})).open
-    deadline=clock()+seconds
+    started=clock()
+    # The warmup budget applies only while the previous release still answers.
+    deadline=started+(180 if preparing_from else seconds)
     while clock()<deadline:
+        serving_old=False
         try:
             with opener(request,timeout=min(3,max(0.1,deadline-clock()))) as response:
                 value=json.loads(response.read(1025))
             if (value.get('status')=='ok' and isinstance(value.get('release'),str) and value['release'] and
                     (expected_release is None or value['release']==expected_release) and
                     (expected_runtime is None or value.get('runtime_release')==expected_runtime)):return
+            serving_old=value.get('status')=='ok' and value.get('runtime_release')==preparing_from
         except (OSError,ValueError,AttributeError):pass
+        if preparing_from and not serving_old:
+            preparing_from=None
+            deadline=clock()+seconds
         sleep(min(1,max(0,deadline-clock())))
-    raise ValueError('Backend did not become healthy; inspect runtime/logs/service.log (502 is not an update success).')
+    if preparing_from:
+        raise ValueError(f'Web preparation timed out after 180s for {expected_runtime}; {preparing_from} still serving.')
+    raise ValueError(f'Backend did not become healthy within {seconds}s for {expected_runtime}; inspect runtime/logs/service.log (502 is not an update success).')
 
 
 def perform(repo,*args,**kwargs):

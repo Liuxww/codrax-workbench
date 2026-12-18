@@ -24,21 +24,37 @@ class Report:
                                 removed_bytes=0,skipped=Counter()) for name in selected}
         self.errors = Counter()
         self.opened = set()
-        import psutil
-        for proc in psutil.process_iter():
-            try:
-                self.opened.update(os.path.normcase(item.path) for item in proc.open_files())
-            except (psutil.NoSuchProcess,psutil.AccessDenied):
-                continue
+        if os.name != 'nt':
+            import psutil
+            for proc in psutil.process_iter():
+                try:
+                    self.opened.update(os.path.normcase(item.path) for item in proc.open_files())
+                except (psutil.NoSuchProcess,psutil.AccessDenied):
+                    continue
 
     def skip(self, category, reason):
         self.items[category]['skipped'][reason] += 1
 
     def plan(self, category, paths):
-        if any(os.path.normcase(str(p.absolute())) in self.opened for p in paths):
-            self.skip(category,'open_file')
-            return False
-        size = sum(p.stat().st_size for p in paths)
+        size = 0
+        for p in paths:
+            if os.name == 'nt':
+                # Share mode zero conflicts with live read/write/delete handles.
+                # Probe only cleanup candidates, including for preview.
+                import _winapi
+                try:
+                    handle = _winapi.CreateFile(str(p), _winapi.GENERIC_READ, 0, 0,
+                                                _winapi.OPEN_EXISTING, 0, 0)
+                except OSError as error:
+                    if error.winerror != 32:  # ERROR_SHARING_VIOLATION
+                        raise
+                    self.skip(category,'open_file')
+                    return False
+                _winapi.CloseHandle(handle)
+            elif os.path.normcase(str(p.absolute())) in self.opened:
+                self.skip(category,'open_file')
+                return False
+            size += p.stat().st_size
         item = self.items[category]
         item['candidate_files'] += len(paths)
         item['candidate_bytes'] += size

@@ -122,6 +122,29 @@ def test_health_probe_waits_for_actual_backend(tmp_path,healthy):
     assert len(calls)>=2
 
 
+@pytest.mark.parametrize('scenario,elapsed',[('ready',76),('stuck',180),('offline',135)])
+def test_online_preparation_requires_healthy_previous_web(tmp_path,scenario,elapsed):
+    import io,json
+    workspace=tmp_path/'data';workspace.mkdir()
+    config=tmp_path/'config';config.mkdir()
+    (config/'deployment.json').write_text(json.dumps({'allowed_hosts':['7.1.2.3']}))
+    now=[0]
+    def sleep(seconds):now[0]+=seconds
+    def open_url(request,timeout):
+        if now[0]<75 or scenario=='stuck':
+            return io.BytesIO(b'{"status":"ok","release":"same","runtime_release":"old"}')
+        if now[0]==75 or scenario=='offline':raise OSError('connection refused')
+        return io.BytesIO(b'{"status":"ok","release":"same","runtime_release":"new"}')
+    def probe():
+        module.wait_ready(workspace,open_url=open_url,clock=lambda:now[0],sleep=sleep,
+                          expected_release='same',expected_runtime='new',preparing_from='old')
+    if scenario=='ready':probe()
+    else:
+        message='preparation timed out' if scenario=='stuck' else 'healthy within 60s'
+        with pytest.raises(ValueError,match=message):probe()
+    assert now[0]==elapsed
+
+
 @pytest.mark.parametrize('backup_enabled',[True,False])
 def test_active_tasks_prevent_even_build(tmp_path,backup_enabled):
     venv=tmp_path/'venv';(venv/'bin').mkdir(parents=True);(venv/'bin/python').touch()

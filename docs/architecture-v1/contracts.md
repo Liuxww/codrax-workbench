@@ -12674,4 +12674,6 @@ frame_duration_features 对鸿蒙有效上报记录 matching_start_ns、matching
 
 ## Linux 在线更新契约
 
+候选 Web 在旧 Web 继续服务时构造应用，通过进程间套接字通知调度进程。旧 Web 退出后，调度进程才允许候选启动 HTTP 生命周期，避免两个消费者同时处理请求。旧版本健康期间预热上限为 180 秒，首次探测不到健康旧版本后按 60 秒检查新版本。预热失败或试运行撤销时保留旧服务。
+
 固定版本的 Linux systemd 服务由主进程持有唯一 Scheduler、ComputePool 和恢复责任。Web 子进程只处理 HTTP 和原有请求队列，撤销意图落库后通过 SIGUSR1 唤醒调度器。更新器使用部署锁串行发布，试运行文件的独占锁只在更新进程存活时有效。Web 的 UI 和运行版本均通过检查后，原子替换已确认选择。Worker 在 begin_attempt 事务中记录 jobs.projection.worker_release，恢复沿用原解释器、源码与原生库。缺失版本转 recovery_required。鸿蒙、卓易通和安卓共用该调度路径，采集、证据归属和根因规则不变。

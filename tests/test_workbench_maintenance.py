@@ -173,6 +173,18 @@ class Maintenance(unittest.TestCase):
             self.assertEqual(stale.exists(),preview)
             self.assertTrue(keep.exists())
 
+    @unittest.skipUnless(os.name=='nt','Windows sharing semantics')
+    def test_windows_checks_only_candidates_and_preserves_busy_group(self):
+        with patch('psutil.process_iter',side_effect=AssertionError('system process scan')):
+            report=maintenance.Report(['worker_logs'],True)
+            other=self.file(self.root/'another.log')
+            with self.log.open('rb'):
+                self.assertFalse(report.plan('worker_logs',[other,self.log]))
+            self.assertEqual(report.result()['candidate_files'],0)
+            self.assertEqual(report.result()['skipped'],1)
+            self.assertFalse(report.plan('worker_logs',[other,self.log]))
+            self.assertEqual(report.result()['candidate_files'],2)
+
     def test_busy_file_and_delete_failure_are_not_counted(self):
         with self.log.open('rb'):
             result=maintenance.run_cleanup(self.store,dry_run=False,categories=['worker_logs'])

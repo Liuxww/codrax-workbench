@@ -12,10 +12,34 @@ Value facts(I running=0,I runnable=0,I sleep=0,I d=0,I io=0){
 Value function(const char* name,I amount){return Object{{"name",name},{"exclusive_running_ns",amount},
     {"equivalent_exclusive_running_ns",amount},{"uncovered_exclusive_running_ns",amount},
     {"measurement_complete",true},{"eligible_calls",1},{"calls",1}};}
-const Value& first(const Value& v){assert(v.at("causes").items().size()==1);return v.at("causes").items().front();}
+const Value& first(const Value& v){
+    // Local-only measurements must remain visible, without claiming a main cause.
+    assert(v.at("causes").items().empty());
+    const auto& observations=v.at("local_observations").items();
+    assert(observations.size()==1&&observations.front().at("status").text()=="observation");
+    assert(observations.front().at("impact_admission").text()=="not_admitted");
+    return observations.front();
+}
 }
 int main(){
     ControlView control{};
+    // Positive control: both phases contain the same measured function.
+    auto measured=[](I duration,I running){
+        auto side=facts(duration);
+        side["difference_window"]=Object{{"phases",Array{Object{{"start_ns",0},{"end_ns",duration},
+            {"states_ns",side.at("states_ns")},{"unknown_ns",0},{"unmarked_running_ns",0}}}}};
+        auto fn=function("child",running);
+        fn["start_ns"]=0;fn["end_ns"]=running;
+        side["functions"]=Array{fn};
+        return side;
+    };
+    auto paired=frame_difference(measured(20,15),measured(15,10),control);
+    assert(paired.at("causes").items().size()==1);
+    const auto& cause=paired.at("causes").items().front();
+    assert(cause.at("function").text()=="child"&&cause.at("impact_duration_ns").integer()==5);
+    assert(cause.at("baseline_contribution_ns").integer()==10);
+    auto absent=measured(15,10);absent["functions"]=Array{};
+    assert(frame_difference(measured(20,15),absent,control).at("causes").items().empty());
     auto target=facts(1000),base=facts(995);
     target["functions"]=Array{function("Choreographer#doFrame 41",1000),function("large_common",900),function("added",5)};
     base["functions"]=Array{function("large_common",900)};

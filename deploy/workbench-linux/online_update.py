@@ -49,9 +49,9 @@ def publish_online(anchor, candidate, workspace, ready):
     trial = state.with_suffix('.trial')
     pending = state.with_suffix('.new')
 
-    def health(root):
+    def health(root, **options):
         identity = json.loads((root / 'interpreter.json').read_text())
-        ready(workspace, expected_release=identity['ui_release'], expected_runtime=root.name)
+        ready(workspace, expected_release=identity['ui_release'], expected_runtime=root.name, **options)
 
     old = anchor.parent / previous['active']
     health(old)
@@ -64,7 +64,7 @@ def publish_online(anchor, candidate, workspace, ready):
             pending.chmod(0o644)
             fcntl.flock(stream, fcntl.LOCK_EX)
             os.replace(pending, trial)
-            health(candidate)
+            health(candidate, preparing_from=old.name)
             pending.write_text(json.dumps(dict(active=candidate.name, previous=old.name,
                 history=previous.get('history', []) + [candidate.name])))
             pending.chmod(0o644)

@@ -3,9 +3,12 @@ import json
 import os
 from pathlib import Path
 import shlex
+import select
 import signal
+import socket
 import subprocess
 import sys
+import time
 from threading import Event
 
 
@@ -57,12 +60,39 @@ def supervise(anchor, workspace, deployment, host, port):
         while not stopped.is_set():
             target = selection(anchor, web=True)
             if current != target:
-                if child is not None:
-                    child.terminate()
-                    child.wait()
                 python, env = launch(target)
-                child = subprocess.Popen([python, '-m', __name__, str(workspace),
-                                          str(deployment), host, str(port)], env=env)
+                args = [python, '-m', __name__, str(workspace), str(deployment), host, str(port)]
+                if child is None:
+                    child = subprocess.Popen(args, env=env)
+                else:
+                    # Construct the candidate while the old listener is still serving.
+                    # Only one Web lifespan may consume analysis_requests at a time.
+                    started = time.monotonic()
+                    control, peer = socket.socketpair()
+                    with control, peer:
+                        fd = peer.fileno()
+                        candidate = subprocess.Popen([*args, str(fd)], env=env, pass_fds=(fd,))
+                        peer.close()
+                        try:
+                            while not stopped.is_set() and selection(anchor, web=True) == target:
+                                if not select.select([control], [], [], .25)[0]:
+                                    continue
+                                if control.recv(1) != b'R':
+                                    print(f'Web preparation failed release={target.name} exit={candidate.wait()}',flush=True)
+                                    break
+                                print(f'Web prepared release={target.name} elapsed_s={time.monotonic()-started:.3f}',flush=True)
+                                child.terminate()
+                                child.wait()
+                                control.sendall(b'G')
+                                child = candidate
+                                break
+                        finally:
+                            if child is not candidate:
+                                candidate.terminate()
+                                candidate.wait()
+                    if child is not candidate:
+                        stopped.wait(.25)
+                        continue
                 current = target
                 print(f'Web release={current.name} pid={child.pid} scheduler={os.getpid()}', flush=True)
             elif child.poll() is not None:
@@ -91,10 +121,15 @@ if __name__ == '__main__':
     from .deployment import load_deployment
     from ..runtime.cluster_monitor import from_environment
 
-    workspace, config, host, port = sys.argv[1:]
+    workspace, config, host, port, *handoff = sys.argv[1:]
     settings = load_deployment(Path(config), int(port))
     settings.pop('codrax', None)
     settings.pop('shared_directories', None)
     app = create_app(Path(workspace), scheduler=RemoteScheduler(),
                      cluster_monitor=from_environment(), **settings)
+    if handoff:
+        with socket.socket(fileno=int(handoff[0])) as control:
+            control.sendall(b'R')
+            if control.recv(1) != b'G':
+                sys.exit(1)
     uvicorn.run(app, host=host, port=int(port), proxy_headers=False, access_log=False)

@@ -143,7 +143,12 @@ void verify_marker_field_ownership(){
         assert(builder.store.open_markers==1);
         assert(builder.store.metadata.at("ignored_empty_marker_count").integer()==1);
         const auto& raw=builder.store.metadata.at("async_marker_endpoints").items();
-        assert(raw.size()==2&&raw[0].at("body").text()==start&&raw[1].at("body").text()==end);
+        if(builder.catalogue_only) {
+            assert(raw.empty());
+            assert(builder.store.metadata.at("catalogue_async_endpoint_count").integer()==2);
+        } else {
+            assert(raw.size()==2&&raw[0].at("body").text()==start&&raw[1].at("body").text()==end);
+        }
         const auto& instant=builder.store.metadata.at("instant_markers").items();
         assert(instant.size()==1&&instant[0].at("name").text()=="counter|extra");
         assert(builder.store.metadata.at("clock_sync_points").items().size()==1);

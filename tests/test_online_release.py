@@ -72,7 +72,8 @@ def test_retire_only_unreferenced_history(releases, tmp_path):
 def test_trial_never_admits_new_workers_before_health(releases, tmp_path, fail):
     a,b,*_ = releases
     seen = []
-    def ready(_,expected_release,expected_runtime):
+    def ready(_,expected_release,expected_runtime,preparing_from=None):
+        assert preparing_from==(a.name if expected_runtime==b.name else None)
         assert selection(a)==a
         assert selection(a,web=True).name==expected_runtime
         seen.append(expected_runtime)
