@@ -154,9 +154,12 @@ def test_http_task_and_report_turns_never_launch_codrax(investigation, service, 
     async def report(config, model, message, history, mode, handlers, check_session, **kwargs):
         assert config['mcp_servers'] == {}
         assert set(handlers) == {'list_resources', 'read_report'}
-        result = await handlers['read_report'](case['job'], message)
+        # The mock answers from the fixture's saved finding. Generic questions
+        # about what a report means need not match any full-text index terms.
+        result = await handlers['read_report'](case['job'], '供给不足')
         assert result['status'] == 'ready', result
         assert result['job_id'] == case['job'] and result['sha256']
+        assert any('供给不足' in row['text'] for row in result['excerpts'])
         calls.append('report')
         yield dict(type='result', result=dict(provider='langchain', reply='已有报告结论为供给不足；未保存的判定依据仍为未知。'))
 

@@ -25,7 +25,7 @@ def frames(reports):
     def frame(name,vsync,source='source-a',side='target',thread=7,cause='保存的布局结论'):
         return dict(observation_id=name,source_id=source,side=side,thread_id=thread,start_ns=20,end_ns=40,
             scope={'application':'synthetic','vsync_id':vsync},metric_kind='jank',
-            hypotheses=[dict(status='supported',source='codrax',cause=cause,
+            hypotheses=[dict(status='supported',source='window_observation',summary=cause,
                 trace_markers=[dict(thread_id=thread,start_ns=20,end_ns=40,name='布局')])],
             result={'status':'ok','functions':[{'name':'must not hydrate'}]})
     rows=[frame('unique',2651),frame('duplicate-a',77),frame('duplicate-b',77,'source-b',thread=99),
