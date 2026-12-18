@@ -37,6 +37,45 @@ def task(service,dataset=None,key='delete-test'):
     return row,dataset,asset,directory
 
 
+def test_expired_inputs(service,tmp_path):
+    app,client,headers,project,_=service
+    store=app.state.store
+    first,dataset,asset,directory=task(service,key='expired')
+    from perfsage.workbench.version_trace_files import cache_directory,unit_name
+    from perfsage.workbench.version_trace_retention import remember
+    cache=cache_directory(store,project['id'],dataset)
+    private=cache/unit_name(first['id'],'batch')
+    kept=cache/unit_name('job-retained','batch')
+    for unit in (private,kept):
+        unit.mkdir(parents=True)
+        (unit/'copy.ftrace').write_bytes(CONTENT)
+    remember(store,first,dataset,'batch',private)
+    external=tmp_path/'original.ftrace'
+    external.write_bytes(CONTENT)
+    second=dict(first,id='job-retained',engine_run_id='run-retained',
+                engine_request_id='engine-retained',request_key='retained')
+    with store.db(write=True) as db:
+        db.execute('INSERT INTO jobs('+','.join(second)+') VALUES('+','.join('?' for _ in second)+')',
+                   list(second.values()))
+        db.execute("UPDATE jobs SET status='cancelled',updated=0 WHERE id=?",(first['id'],))
+        db.execute("""INSERT INTO assets(id,dataset_id,project_id,name,storage_path,size,side,root_id)
+                      VALUES('external',?,?,?,?,?,'target','mounted')""",
+                   (dataset,project['id'],external.name,str(external),len(CONTENT)))
+    url=API+'/maintenance/cleanup?categories=cancelled_jobs&dry_run=false'
+    login=client.post(API+'/login',json={'username':'admin','password':'synthetic-password-1234'},
+                      headers={'Origin':'http://testserver'})
+    headers=dict(headers,**{'X-CSRF-Token':login.json()['csrf']})
+    result=client.post(url,headers=headers).json()
+    assert result['categories']['cancelled_jobs']['removed_jobs']==1,result
+    assert not directory.exists() and asset.exists()
+    assert not private.exists() and (kept/'copy.ftrace').read_bytes()==CONTENT
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET status='cancelled',updated=0 WHERE id=?",(second['id'],))
+    result=client.post(url,headers=headers).json()
+    assert result['categories']['cancelled_jobs']['removed_jobs']==1,result
+    assert not asset.exists() and external.read_bytes()==CONTENT
+
+
 def test_delete_clears_owned_data_and_run_catalog_but_not_other_runs(service):
     app,client,headers,project,_=service;store=app.state.store
     job,dataset,asset,directory=task(service)

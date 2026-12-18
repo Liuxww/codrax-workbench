@@ -77,8 +77,11 @@ def _plan(store,db,job,archives):
         root=next((root for root in (project,engine,*external,*summary_roots) if root in path.parents),None)
         if root is None:raise WorkbenchError('unsafe_deletion_path',409)
         add(path,root)
+    from .version_trace_files import cache_directories,trace_project_directory
+    from .version_trace_retention import owned_downloads
+    for directory in owned_downloads(store,job,_ids(job)-set(datasets)):
+        add(directory,project if project in directory.parents else trace_project_directory(store,job['project_id']))
     for dataset in datasets:
-        from .version_trace_files import cache_directories,trace_project_directory
         for directory in cache_directories(store,job['project_id'],dataset):
             if directory.exists():add(directory,project if project in directory.parents else trace_project_directory(store,job['project_id']))
         prepared=db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset,)).fetchone()
@@ -97,7 +100,14 @@ def _plan(store,db,job,archives):
     if logs.exists():
         for path in logs.iterdir():
             if re.fullmatch(re.escape(job['id'])+r'-\d+\.log',path.name):add(path,logs)
-    remote=archives.deletion_directory(job)
+    from .version_trace_retention import receipt_directory
+    receipts=receipt_directory(store,job['id'])
+    if receipts.exists():add(receipts,receipts.parent)
+    from .job_progress import progress_directory
+    for (number,) in db.execute('SELECT number FROM attempts WHERE job_id=?',(job['id'],)):
+        progress=progress_directory(store.root,job['id'],number)
+        if progress.exists():add(progress,store.root/'progress')
+    remote=archives.deletion_directory(job) if archives else None
     if remote:add(remote,archives.root)
     # A registered artifact in a run is removed with the run, only once.
     unique={item['path']:item for item in targets}
@@ -127,7 +137,8 @@ def _clear_engine(store,job,run):
 def _validate_plan(store,job,archives,plan):
     """A restored retry plan may not delete paths in the old workspace."""
     project=store.project_dir(job['project_id'])
-    roots={project,execution_workspace(store,job),store.root/'logs',
+    roots={project,execution_workspace(store,job),store.root/'logs',store.root/'progress',
+           store.root/'version-trace-recovery',
            *snapshot_roots(store,job['project_id'],store.runtime_storage())}
     if job['engine_run_id']:
         from .worker import execution_run
@@ -138,7 +149,7 @@ def _validate_plan(store,job,archives,plan):
         storage=json.loads(job['projection'] or '{}').get('runtime_storage')
         for name in ('case-inputs','completed-frames'):
             roots.update(p.parent for p in artifact_directories(run,name,storage=storage))
-    if archives.root is not None:roots.add(archives.root)
+    if archives and archives.root is not None:roots.add(archives.root)
     from .version_trace_files import trace_project_directory
     roots.add(trace_project_directory(store,job['project_id']))
     for item in plan['targets']:
@@ -150,16 +161,26 @@ def _validate_plan(store,job,archives,plan):
 
 
 
-def delete_job(store,job_id,actor,archives):
+def delete_job(store,job_id,actor,archives,*,maintenance=None,expected=None):
     """Reserve cleanup under a short SQL transaction; retry failed filesystem work."""
     from ..vnext.task_publication import PublicationGate
     if not re.fullmatch(r'[A-Za-z0-9_-]+',job_id):raise WorkbenchError('not_found',404)
-    with PublicationGate(store.root/'task-deletions',job_id).hold(),ExitStack() as gates:
+    with ExitStack() as gates:
+        lock=PublicationGate(store.root/'task-deletions',job_id)
+        gates.enter_context(lock.hold(timeout_seconds=0) if maintenance else lock.hold())
+        if maintenance:
+            from .version_trace_retention import gate
+            gates.enter_context(gate(store,job_id).hold(timeout_seconds=0))
         with store.db() as db:
             row=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
             if not row:raise WorkbenchError('not_found',404)
             job=dict(row)
-            archive=db.execute('SELECT state FROM result_archives WHERE job_id=?',(job_id,)).fetchone()
+            if maintenance and (job['status']!='cancelled' or job['updated']!=expected['updated']
+                                or job['attempt']!=expected['attempt']):
+                raise WorkbenchError('state_conflict',409)
+            archive=db.execute('SELECT state,object_key FROM result_archives WHERE job_id=?',(job_id,)).fetchone()
+            if not archives and archive and archive['object_key']:
+                raise WorkbenchError('archive_unavailable',409)
             if not deletable(job,archive['state'] if archive else 'local'):
                 raise WorkbenchError('task_must_stop_before_delete',409)
             if job['pid'] and (not job['start_identity'] or process_alive(job['pid'],job['start_identity'])):
@@ -174,10 +195,20 @@ def delete_job(store,job_id,actor,archives):
             plan=projection.get('deletion_plan') or _plan(store,db,job,archives)
         _validate_plan(store,job,archives,plan)
         _require_engine_stopped(store,job)
+        if maintenance:
+            files=[]
+            for item in plan['targets']:
+                path=Path(item['path'])
+                if path.is_file():files.append(path)
+                elif path.is_dir():files.extend(p for p in path.rglob('*') if p.is_file())
+            stats=maintenance.items['cancelled_jobs']
+            before=stats['candidate_bytes']
+            if not maintenance.plan('cancelled_jobs',files):return
         with store.db(write=True) as db:
-            current=db.execute('SELECT status,attempt FROM jobs WHERE id=?',(job_id,)).fetchone()
+            current=db.execute('SELECT status,attempt,updated FROM jobs WHERE id=?',(job_id,)).fetchone()
             archive=db.execute('SELECT state FROM result_archives WHERE job_id=?',(job_id,)).fetchone()
             if (not current or current['status']!=job['status'] or current['attempt']!=job['attempt']
+                    or maintenance and current['updated']!=job['updated']
                     or archive and archive['state'] in ('archiving','restoring')):
                 raise WorkbenchError('state_conflict',409)
             if db.execute("SELECT 1 FROM jobs WHERE id!=? AND status NOT IN "
@@ -195,12 +226,16 @@ def delete_job(store,job_id,actor,archives):
                     'WHERE e.job_id!=? AND a.dataset_id=? LIMIT 1',(job_id,dataset)).fetchone():
                     raise WorkbenchError('task_data_in_use',409)
             # A concurrent upload reuse may have acquired the same physical file.
-            protected={row[0] for row in db.execute('SELECT DISTINCT storage_path FROM assets WHERE available=1 AND dataset_id NOT IN ('+
-                ','.join('?' for _ in plan['datasets'])+')',plan['datasets'])} if plan['datasets'] else set()
-            plan=dict(plan,targets=[item for item in plan['targets'] if item['path'] not in protected])
+            from ..result_retention import protected_index
+            protected=protected_index(row[0] for row in db.execute(
+                'SELECT storage_path FROM assets WHERE root_id IS NOT NULL OR (available=1 AND dataset_id NOT IN ('+
+                ','.join('?' for _ in plan['datasets'])+')) UNION ALL SELECT path FROM artifacts WHERE job_id!=?',
+                [*plan['datasets'],job_id]))
+            if any(protected.blocks(Path(item['path'])) for item in plan['targets']):
+                raise WorkbenchError('task_data_in_use',409)
             projection['deletion_plan']=plan
             db.execute("UPDATE jobs SET status='cancelled',cancel_requested=1,error_code='task_deletion_pending',projection=?,updated=? WHERE id=?",
-                       (encode(projection),time.time(),job_id))
+                       (encode(projection),job['updated'] if maintenance else time.time(),job_id))
             for dataset in plan['datasets']:
                 db.execute("UPDATE datasets SET status='deleting' WHERE id=?",(dataset,))
                 db.execute('UPDATE assets SET available=0 WHERE dataset_id=?',(dataset,))
@@ -225,10 +260,14 @@ def delete_job(store,job_id,actor,archives):
                     db.execute("UPDATE datasets SET request='{}',manifest=NULL,error_code=NULL WHERE id=?",(dataset,))
                     db.execute('DELETE FROM dataset_manifest_summaries WHERE dataset_id=?',(dataset,))
                 db.execute('DELETE FROM jobs WHERE id=?',(job_id,))
-                audit(db,actor['id'],'job.deleted',job_id,job['project_id'],
+                audit(db,actor['id'] if actor else None,'job.deleted',job_id,job['project_id'],
                       dict(cleaned_datasets=len(plan['datasets']),preserved_external_sources=True))
+            if maintenance:
+                stats['removed_jobs']+=1
+                maintenance.done('cancelled_jobs',len(files),stats['candidate_bytes']-before)
             return dict(id=job_id,deleted=True)
         except Exception as exc:
             with store.db(write=True) as db:
-                db.execute("UPDATE jobs SET error_code='task_deletion_failed',updated=? WHERE id=?",(time.time(),job_id))
+                db.execute("UPDATE jobs SET error_code='task_deletion_failed',updated=? WHERE id=?",
+                           (job['updated'] if maintenance else time.time(),job_id))
             raise WorkbenchError('task_deletion_failed',409) from exc

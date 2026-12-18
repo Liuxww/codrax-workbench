@@ -34,6 +34,7 @@ class Maintenance(unittest.TestCase):
             for statement in storage.TABLES:db.execute(statement)
             db.execute('CREATE TABLE result_archives(job_id TEXT PRIMARY KEY,state TEXT,object_key TEXT,manifest TEXT,finished_bytes INTEGER DEFAULT 0,total_bytes INTEGER DEFAULT 0,error_code TEXT,updated REAL)')
             db.execute('CREATE TABLE input_capacity_reservations(part_path TEXT)')
+            db.execute('CREATE TABLE input_capacity_paths(path TEXT,disk_bytes INTEGER)')
             db.execute("INSERT INTO users(id,username,password_hash,admin) VALUES('user','user','test',1)")
             db.execute("INSERT INTO projects(id,name,created) VALUES('project','sample',0)")
             db.execute("""INSERT INTO jobs(id,creator,project_id,kind,request_key,request_digest,
@@ -64,6 +65,50 @@ class Maintenance(unittest.TestCase):
         stamp=time.time()-days*DAY
         os.utime(path,(stamp,stamp))
         return path
+
+    def test_cancelled_retention_preview_and_manual_cleanup(self):
+        with self.store.db(write=True) as db:
+            db.execute("UPDATE jobs SET status='cancelled',updated=?",(time.time()-10*DAY,))
+        self.assertEqual(self.client.post(self.url+'?dry_run=false').json()['removed_files'],0)
+        with self.store.db(write=True) as db:
+            db.execute("UPDATE jobs SET updated=0")
+        url=self.url+'?categories=cancelled_jobs'
+        preview=self.client.post(url).json()
+        self.assertEqual(preview['candidate_bytes'],12,preview)
+        self.assertTrue(self.raw.exists())
+        result=self.client.post(url+'&dry_run=false').json()
+        self.assertEqual(result['removed_bytes'],12,result)
+        self.assertEqual(result['categories']['cancelled_jobs']['removed_jobs'],1)
+        self.assertFalse(any(p.exists() for p in (self.metric,self.log,self.run)))
+        with self.store.db() as db:
+            self.assertIsNone(db.execute('SELECT id FROM jobs').fetchone())
+        self.assertEqual(self.client.post(url+'&dry_run=false').json()['removed_files'],0)
+
+    def test_cancelled_nightly_uses_current_attempt_finish(self):
+        from perfsage.workbench.version_trace_retention import nightly_cleanup
+        with self.store.db(write=True) as db:
+            db.execute("UPDATE jobs SET status='cancelled'")
+            db.execute("UPDATE attempts SET status='cancelled',finished=?",(time.time(),))
+        with patch('perfsage.workbench.version_trace_retention.midnight_date',return_value='2026-12-17'):
+            nightly_cleanup(self.store,'2026-12-17')
+        self.assertTrue(self.raw.exists())
+        with self.store.db(write=True) as db:
+            db.execute("UPDATE attempts SET finished=?",(time.time()-15*DAY,))
+        with patch('perfsage.workbench.version_trace_retention.midnight_date',return_value='2026-12-18'):
+            nightly_cleanup(self.store,'2026-12-18')
+        self.assertFalse(self.run.exists())
+
+    def test_cancelled_boundary_and_retry(self):
+        url=self.url+'?categories=cancelled_jobs&dry_run=false'
+        now=int(time.time())
+        with self.store.db(write=True) as db:
+            db.execute("UPDATE jobs SET status='cancelled',updated=?",(now-14*DAY,))
+        with patch('perfsage.workbench.maintenance.time.time',return_value=now):
+            self.assertEqual(self.client.post(url).json()['removed_files'],0)
+        with patch('perfsage.workbench.job_deletion.shutil.rmtree',side_effect=PermissionError('busy')):
+            self.assertEqual(self.client.post(url).json()['errors'],{'cancelled_jobs':1})
+        self.assertTrue(self.raw.exists())
+        self.assertEqual(self.client.post(url).json()['categories']['cancelled_jobs']['removed_jobs'],1)
 
     def test_docs_auth_and_default_preview(self):
         spec=self.client.get('/openapi.json').json()['paths'][self.url]['post']
@@ -163,7 +208,6 @@ class Maintenance(unittest.TestCase):
             db.execute('DROP TABLE input_capacity_reservations')
             db.execute('CREATE TABLE input_capacity_reservations(part_path,project_id,destination,owner_pid,owner_identity,persistent,cleanup_path,cleanup_requested,external_owner)')
             db.execute('CREATE TABLE input_capacity_refs(path)')
-            db.execute('CREATE TABLE input_capacity_paths(path,disk_bytes)')
             for path,persistent in ((stale,0),(keep,1)):
                 db.execute("INSERT INTO input_capacity_reservations VALUES(?,'project',NULL,NULL,NULL,?,NULL,0,0)",
                            (str(path),persistent))

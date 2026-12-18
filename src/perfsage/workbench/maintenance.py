@@ -13,7 +13,7 @@ from .contracts import API_PREFIX, WorkbenchError
 from .storage import audit
 
 LOG = logging.getLogger(__name__)
-CATEGORIES = ('traces','uploads','completed_work','failed_work','worker_logs','agent_metrics','archive')
+CATEGORIES = ('traces','uploads','completed_work','failed_work','cancelled_jobs','worker_logs','agent_metrics','archive')
 
 
 class Report:
@@ -56,6 +56,7 @@ class Report:
                 return False
             size += p.stat().st_size
         item = self.items[category]
+        if category=='cancelled_jobs':item['candidate_jobs']+=1
         item['candidate_files'] += len(paths)
         item['candidate_bytes'] += size
         return not self.dry_run
@@ -102,9 +103,10 @@ def run_cleanup(store, archives=None, *, dry_run=True, categories=CATEGORIES, st
     from .version_trace_retention import reconcile
     from .version_trace_history import sweep_history
     from .input_capacity import recover_stopped_writers
-    from .maintenance_jobs import clean_jobs
+    from .maintenance_jobs import clean_jobs, clean_cancelled
     report = Report(categories,dry_run)
-    actions = [('traces',lambda:reconcile(store,stopped=stopped,report=report)),
+    actions = [('cancelled_jobs',lambda:clean_cancelled(store,archives,report,stopped,actor)),
+               ('traces',lambda:reconcile(store,stopped=stopped,report=report)),
                ('traces',lambda:sweep_history(store,stopped=stopped,report=report)),
                ('uploads',lambda:recover_stopped_writers(store,maintenance=report)),
                ('completed_work',lambda:_completed(store,report,stopped))]
@@ -210,7 +212,9 @@ def register_maintenance(app,store,auth,user,archives):
 
     @app.post(API_PREFIX+'/maintenance/cleanup',tags=['存储维护'],summary='预览或执行存储清理',
               description='管理员从 GET /api/workbench/v1/session 获取 csrf。默认仅预览。设置 dry_run=false 会删除过期数据。'
-                          'categories 填 all 或逗号分隔的 '+', '.join(CATEGORIES)+'。配置归档后，归档报告需要加载后查看。')
+                          'categories 填 all 或逗号分隔的 '+', '.join(CATEGORIES)+'。'
+                          'all 和 cancelled_jobs 会永久删除取消超过 14 天的任务、结果及独占的托管数据，保留共享输入和外部原件。'
+                          '配置归档后，归档报告需要加载后查看。')
     def cleanup(request:Request,dry_run:bool=True,categories:str='all',
                 csrf:str=Header(...,alias='X-CSRF-Token')):
         return execute(authorize(request,True),dry_run,categories)

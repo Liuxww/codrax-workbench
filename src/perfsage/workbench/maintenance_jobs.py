@@ -108,6 +108,32 @@ def _archive(store,db,archives,job,report,actor):
         report.errors['archive']+=1
 
 
+def clean_cancelled(store,archives,report,stopped,actor):
+    from .contracts import WorkbenchError
+    from .job_deletion import delete_job
+    category='cancelled_jobs'
+    report.items[category].update(candidate_jobs=0,removed_jobs=0)
+    # A queued resume can be cancelled before a new attempt is allocated.
+    with store.db() as db:
+        jobs=db.execute("""SELECT j.id,j.updated,j.attempt FROM jobs j
+            LEFT JOIN attempts a ON j.explicit_resume=0 AND a.job_id=j.id
+                AND a.number=j.attempt AND a.status='cancelled'
+            WHERE j.status='cancelled' AND COALESCE(a.finished,j.updated) < ?
+            ORDER BY j.updated,j.id""",(report.now-14*DAY,)).fetchall()
+    for job in jobs:
+        if stopped and stopped():return
+        try:
+            delete_job(store,job['id'],actor,archives,maintenance=report,expected=job)
+        except TimeoutError:
+            report.skip(category,'busy')
+        except WorkbenchError as error:
+            if error.code in ('task_data_in_use','task_must_stop_before_delete','state_conflict','not_found'):
+                report.skip(category,error.code)
+            else:report.failed(category)
+        except Exception:
+            report.failed(category)
+
+
 def clean_jobs(store,archives,report,stopped,actor):
     categories=[k for k in AGE if k in report.items]
     if 'archive' in categories and not (archives and archives.root):
@@ -126,7 +152,8 @@ def clean_jobs(store,archives,report,stopped,actor):
                 if stopped and stopped():return
                 if job['updated']>report.now-AGE[category]*DAY:continue
                 if category=='archive' and (job['kind']!='analysis' or job['status']!='completed'):continue
-                if category=='failed_work' and (job['status'] not in ('failed','cancelled') or not job['engine_run_id']):continue
+                if job['status']=='cancelled':continue  # Retain the entire job for 14 days.
+                if category=='failed_work' and (job['status']!='failed' or not job['engine_run_id']):continue
                 try:
                     with ExitStack() as locks:
                         for lock in (PublicationGate(store.root/'task-deletions',key),gate(store,key)):

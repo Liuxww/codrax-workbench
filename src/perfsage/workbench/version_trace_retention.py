@@ -27,8 +27,34 @@ def gate(store, job_id):
     return PublicationGate(store.root / 'version-trace-locks', _key(job_id))
 
 
+def receipt_directory(store, job_id):
+    return _root(store) / _key(job_id)
+
+
 def _receipt(store, job_id, dataset, name):
-    return _root(store) / _key(job_id) / (_key(dataset) + '-' + name + '.json')
+    return receipt_directory(store, job_id) / (_key(dataset) + '-' + name + '.json')
+
+
+def _verified_target(store, job, path, data):
+    dataset=data['dataset']
+    name=unit_name(job['id'],data['unit'])
+    target=cache_directory(store,job['project_id'],dataset)/name
+    if (data['job']!=job['id'] or data['attempt']>job['attempt']
+            or path!=_receipt(store,job['id'],dataset,name)
+            or data['location']!=_key(str(target.absolute()))):
+        raise ValueError('unverified version unit receipt')
+    return target
+
+
+def owned_downloads(store, job, shared_datasets):
+    """Reconstruct only this job's private units inside retained datasets."""
+    if not shared_datasets:return
+    for path in receipt_directory(store,job['id']).glob('*.json'):
+        data=json.loads(path.read_text(encoding='utf-8'))
+        dataset=data['dataset']
+        if dataset not in shared_datasets:continue
+        target=_verified_target(store,job,path,data)
+        if target.exists():yield target
 
 
 def remember(store, job, dataset, unit, directory):
@@ -120,15 +146,11 @@ def _collect(store, folder, stopped, expected=None, report=None):
             try:
                 data = json.loads(path.read_text(encoding='utf-8'))
                 dataset = data['dataset']
-                name = unit_name(job_id, data['unit'])
-                if (data['job'] != job_id or data['attempt'] > row['attempt']
-                        or dataset not in datasets or path != _receipt(store, job_id, dataset, name)):
+                if dataset not in datasets:
                     raise ValueError('unverified version unit receipt')
                 with PublicationGate(store.root / 'dataset-deletions', dataset).hold(timeout_seconds=0):
-                    root = cache_directory(store, row['project_id'], dataset)
-                    target = root / name
-                    if data['location'] != _key(str(target.absolute())):
-                        raise ValueError('trace storage changed')
+                    target = _verified_target(store,row,path,data)
+                    root = target.parent
                     native = Path(_native_path(target))
                     if native.exists():
                         files = _owned_files(Path(_native_path(root)), native)
