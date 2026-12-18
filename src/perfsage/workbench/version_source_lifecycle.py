@@ -1,6 +1,8 @@
 """Version acquisition owner composed into the existing bounded case pipeline."""
 from .case_selection import selected_cases
 import json
+import logging
+from contextlib import ExitStack
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event,Lock
@@ -11,7 +13,7 @@ from .version_units import execution_identity,capture_name
 from .input_inventory import input_kind
 from .prepared_metadata import version_contexts,attach_prepared_map
 from .version_transfer import source_failure
-from . import version_trace_files
+from . import version_trace_files, version_trace_retention
 from ..vnext.contracts import stable_id
 from ..vnext.importer import scan
 
@@ -40,16 +42,28 @@ class VersionSourceLifecycle:
         self.pool=ThreadPoolExecutor(max_workers=self.download_workers)
         self.objects={};self.sources=[]
         self.residency_limit=None
+        self._ownership=ExitStack()
+        self.download_bytes=self.released_bytes=0
         try:
+            self._ownership.enter_context(version_trace_retention.gate(store,job['id']).hold())
             self._plan()
-            import logging
             logging.getLogger(__name__).warning(
                 'stage=version_case_pipeline trace_workers=%s download_workers=%s resident_bytes=%s sources=%s shared_downloads=%s',
                 allocation,self.download_workers,self.residency_limit,len(self.sources),download_admission is not None)
         except BaseException:self.close();raise
 
     def close(self):
-        self.stop.set();self.pool.shutdown(wait=True)
+        self.stop.set()
+        try:self.pool.shutdown(wait=True)
+        finally:
+            ownership=getattr(self,'_ownership',None)
+            if ownership is not None:
+                self._ownership=None
+                ownership.close()
+                logging.getLogger(__name__).info(
+                    'stage=trace_downloads job=%s attempt=%s downloaded_bytes=%d released_input_bytes=%d',
+                    self.job['id'],self.job['attempt'],self.download_bytes,self.released_bytes)
+                version_trace_retention.reconcile(self.store,job=self.job)
 
     def _cancelled(self):
         return (self.stop.is_set() or self.cancelled() or
@@ -60,6 +74,12 @@ class VersionSourceLifecycle:
         from ..vnext.source_prefetch import SourcePrefetch
         @contextmanager
         def session():
+            # A checkpoint replay or recovered native assets bypass acquire().
+            # Recover ownership from the frozen batch, never from a checkpoint path.
+            for pending in jobs:
+                if not needed(pending):
+                    version_trace_retention.remember_existing(
+                        self.store,self.job,self.objects,pending['batch']['sources'],self.trace_storage)
             prefetch=SourcePrefetch(jobs,workers,self.residency_limit,self._acquire_batch,check,needed,
                                     download_workers=self.download_workers,prepare_workers=self.prepare_workers)
             self.prefetcher=prefetch
@@ -187,6 +207,8 @@ class VersionSourceLifecycle:
         entry=self.objects[row['acquisition_ref']]
         asset=version_trace_files.acquire(self.store,entry,provider,self._cancelled,
                                           download_admission=self.download_admission)
+        if entry.get('fresh_bytes'):
+            with self.lock:self.download_bytes=getattr(self,'download_bytes',0)+entry.pop('fresh_bytes')
         check()
         scanned=self._scan(asset['storage_path'],row['side'],verified_sha256=asset['sha256'])
         actual=dict(row,**{key:value for key,value in scanned.items() if key not in ('source_id','side')})
@@ -255,5 +277,6 @@ class VersionSourceLifecycle:
             key=encode([entry['group']['selection_id'],entry['item']['id']])
             release_item(self.store,entry['dataset']['id'],key,self.job)
         with self.lock:
+            self.released_bytes=getattr(self,'released_bytes',0)+sum(row.get('size_bytes') or 0 for row in sources if row.get('unit_download'))
             self.completed+=1
             self.progress('analysis',released_case_batches=self.completed,execution_progress=dict(stage='case_release',finished=self.completed,unit='cases'))

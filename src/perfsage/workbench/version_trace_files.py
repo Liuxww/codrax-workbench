@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import shutil
 
 from .contracts import WorkbenchError
 from ..stage_cache_vnext import _native_path
@@ -44,6 +45,10 @@ def completed_file(directory):
     return None
 
 
+def unit_name(job_id,unit_id):
+    return 'unit-'+hashlib.sha256((job_id+':'+unit_id).encode()).hexdigest()[:24]
+
+
 def admit(store,job,entries,*,unit_id=None,storage=None):
     """Prepare deterministic unit directories without reserving disk space."""
     if not entries:return
@@ -57,7 +62,9 @@ def admit(store,job,entries,*,unit_id=None,storage=None):
         if data['id'] not in directories:
             directory=cache_directory(store,data['project_id'],data['id'],storage=storage)
             if unit_id is not None:
-                directory=directory/('unit-'+hashlib.sha256((job['id']+':'+unit_id).encode()).hexdigest()[:24])
+                directory=directory/unit_name(job['id'],unit_id)
+                from .version_trace_retention import remember
+                remember(store,job,data['id'],unit_id,directory)
             Path(_native_path(directory)).mkdir(parents=True,exist_ok=True)
             directories[data['id']]=str(directory)
         entry['unit_directory' if unit_id is not None else 'cache_directory']=directories[data['id']]
@@ -82,6 +89,8 @@ def release(store,job,entries):
                 if directory.parent!=root or not directory.name.startswith('unit-'):
                     raise WorkbenchError('input_changed',409)
                 remove_owned(root,directory)
+                from .version_trace_retention import forget
+                forget(store,job['id'],dataset,directory.name)
 
 
 class TraceFileSink:
@@ -90,15 +99,29 @@ class TraceFileSink:
         directory=Path(_native_path(directory))
         directory.mkdir(parents=True,exist_ok=True)
         self.directory,self.item,self.limits=directory,item,limits
-        self.max_bytes=None  # Demo version downloads have no disk-space quota.
+        self.max_bytes=None
+        self.reserve=int(os.environ.get('CODRAX_TRACE_MIN_FREE_BYTES',str(1024**3)))
+        self.next_check=self._check_space(item.get('size') or 0)
         descriptor,name=tempfile.mkstemp(suffix='.part',dir=directory)
         self.temporary=Path(name);self.stream=os.fdopen(descriptor,'wb')
         self.size=0;self.digest=hashlib.sha256();self.closed=False
+
+    def _check_space(self,needed):
+        if self.reserve>0:
+            free=shutil.disk_usage(self.directory).free
+            if free < self.reserve+needed:
+                raise WorkbenchError('capacity_exceeded',507,
+                    message=f'版本 Trace 下载空间不足 free={free} reserve={self.reserve} required={needed}')
+
+            return min(16*1024**2,free-self.reserve)
+        return float('inf')
 
     def write(self,block):
         if self.closed:raise WorkbenchError('upload_closed',409)
         if self.item.get('size') and self.size+len(block)>self.item['size']:
             raise WorkbenchError('version_content_changed',409)
+        if self.size+len(block)>self.next_check:
+            self.next_check=self.size+self._check_space(len(block))
         try:received=self.stream.write(block)
         except OSError as error:
             from .inputs import _disk_error
@@ -127,6 +150,7 @@ def acquire(store,entry,provider,cancelled,*,download_admission=None):
     """No database access, per-file publication gate or completion journal."""
     from .version_transfer import TRANSFER_ATTEMPTS,_retry_pause,download_slot,source_failure,transfer_into
     if cancelled():raise WorkbenchError('cancelled',409)
+    entry.pop('fresh_bytes',None)
     cached=entry.get('legacy_file') or completed_file(object_directory(store,entry))
     if cached:return cached
     item,group=entry['item'],entry['group']
@@ -137,7 +161,9 @@ def acquire(store,entry,provider,cancelled,*,download_admission=None):
             with download_slot(download_admission,cancelled):
                 transfer_into(provider,group,item,sink,cancelled)
             if cancelled():raise WorkbenchError('cancelled',409)
-            return sink.finish()
+            result=sink.finish()
+            entry['fresh_bytes']=result['size']
+            return result
         except BaseException as error:
             from ..failure_diagnostics import preserve_failure
             with preserve_failure(error,'version_file_cleanup'):sink.abort()

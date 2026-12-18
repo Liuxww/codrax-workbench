@@ -104,6 +104,10 @@ def cleanup_completed(store,*,stopped=None):
     # or dataset publication gate must never hold the dispatcher guard.
     from .version_lifecycle import cleanup_finished
     cleanup_finished(store,stopped=stopped)
+    from .version_trace_retention import reconcile, audit_untracked
+    reconcile(store,stopped=stopped)
+    try:audit_untracked(store,stopped=stopped)
+    except Exception:LOG.exception("stage=trace_inventory status=deferred")
     if stopped and stopped():return
     _remove_detached(store)
     plans=completed_run_plans(store)

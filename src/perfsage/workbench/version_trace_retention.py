@@ -1,0 +1,195 @@
+"""Recovery receipts for private downloads. Never accept a deletion path from a receipt."""
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import time
+
+from ..report_recovery import atomic_json
+from ..stage_cache_vnext import _native_path
+from ..vnext.task_publication import PublicationGate
+from .version_trace_files import cache_directory, unit_name
+
+LOG = logging.getLogger(__name__)
+
+
+def _key(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _root(store):
+    return store.root / 'version-trace-recovery'
+
+
+def gate(store, job_id):
+    return PublicationGate(store.root / 'version-trace-locks', _key(job_id))
+
+
+def _receipt(store, job_id, dataset, name):
+    return _root(store) / _key(job_id) / (_key(dataset) + '-' + name + '.json')
+
+
+def remember(store, job, dataset, unit, directory):
+    """Record intent before transfer, once per dataset/unit, without service SQL."""
+    name = unit_name(job['id'], unit)
+    if directory.name != name:
+        raise ValueError('version unit identity changed')
+    path = _receipt(store, job['id'], dataset, name)
+    atomic_json(path, dict(job=job['id'], attempt=job['attempt'], dataset=dataset,
+                           unit=unit, location=_key(str(directory.absolute()))))
+
+
+def remember_existing(store, job, objects, sources, storage):
+    """Adopt pre-upgrade downloads only from a matching, frozen batch."""
+    from ..vnext.contracts import stable_id
+    unit = stable_id('version-unit-inputs', [row['source_id'] for row in sources])
+    name = unit_name(job['id'], unit)
+    datasets = {objects[row['acquisition_ref']]['dataset']['id']
+                for row in sources if row.get('acquisition_ref')}
+    for dataset in datasets:
+        root = cache_directory(store, job['project_id'], dataset, storage=storage)
+        if Path(_native_path(root / name)).is_dir():
+            remember(store, job, dataset, unit, root / name)
+
+
+def forget(store, job_id, dataset, name):
+    _receipt(store, job_id, dataset, name).unlink(missing_ok=True)
+
+
+def _eligible(row):
+    if row['status'] == 'completed':
+        return True
+    if row['status'] not in ('partial', 'failed', 'cancelled'):
+        return False
+    hours = int(os.environ.get('CODRAX_TRACE_RECOVERY_HOURS', '72'))
+    return hours >= 0 and time.time() - row['updated'] >= hours * 3600
+
+
+def _collect(store, folder, stopped, expected=None):
+    from ..vnext.case_working_set import remove_owned
+    from ..result_retention import _owned_files
+    if folder.is_symlink() or not folder.is_dir():
+        return
+    job_id = None
+    for first in folder.glob('*.json'):
+        try:
+            candidate = json.loads(first.read_text(encoding='utf-8'))['job']
+            if folder.name == _key(candidate):
+                job_id = candidate
+                break
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            LOG.warning('stage=trace_retention status=invalid_receipt receipt=%s', first.name)
+    if job_id is None:
+        # An active downloader may be about to atomically publish its first receipt.
+        if expected:
+            try:
+                with gate(store, expected['id']).hold(timeout_seconds=0):
+                    folder.rmdir()
+            except OSError:
+                pass
+        return
+    if expected and expected['id'] != job_id:
+        return
+    # A resuming worker crosses this same gate before planning or opening inputs.
+    with gate(store, job_id).hold(timeout_seconds=0):
+        with store.db() as db:
+            row = db.execute('SELECT status,attempt,updated,project_id,request FROM jobs WHERE id=?',
+                             (job_id,)).fetchone()
+        if not row or (expected and row['attempt'] != expected['attempt']):
+            return
+        records = list(folder.glob('*.json'))
+        if not _eligible(row):
+            if expected:
+                LOG.info('stage=trace_retention job=%s status=%s pending_units=%d',
+                         job_id, row['status'], len(records))
+            return
+        datasets = set(json.loads(row['request']).get('dataset_ids', []))
+        removed = size = 0
+        for path in records:
+            if stopped and stopped():
+                break
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+                dataset = data['dataset']
+                name = unit_name(job_id, data['unit'])
+                if (data['job'] != job_id or data['attempt'] > row['attempt']
+                        or dataset not in datasets or path != _receipt(store, job_id, dataset, name)):
+                    raise ValueError('unverified version unit receipt')
+                with PublicationGate(store.root / 'dataset-deletions', dataset).hold(timeout_seconds=0):
+                    root = cache_directory(store, row['project_id'], dataset)
+                    target = root / name
+                    if data['location'] != _key(str(target.absolute())):
+                        raise ValueError('trace storage changed')
+                    native = Path(_native_path(target))
+                    if native.exists():
+                        files = _owned_files(Path(_native_path(root)), native)
+                        total = sum(p.stat().st_size for p in files if p.is_file())
+                        remove_owned(root, target)
+                        size += total
+                        removed += 1
+                    path.unlink(missing_ok=True)
+            except Exception:
+                LOG.exception('stage=trace_retention job=%s receipt=%s status=deferred', job_id, path.name)
+        pending = sum(1 for _ in folder.glob('*.json'))
+        LOG.info('stage=trace_retention job=%s removed_units=%d removed_bytes=%d pending_units=%d',
+                 job_id, removed, size, pending)
+        if not pending:
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
+
+
+def reconcile(store, *, job=None, stopped=None):
+    """Best effort after worker shutdown and during existing idle maintenance."""
+    root = _root(store)
+    try:
+        if not root.is_dir() or root.is_symlink():
+            return
+        folders = [root / _key(job['id'])] if job else root.iterdir()
+        for folder in folders:
+            if stopped and stopped():
+                break
+            if not re.fullmatch('[0-9a-f]{64}', folder.name):
+                continue
+            try:
+                _collect(store, folder, stopped, job)
+            except TimeoutError:
+                LOG.debug('stage=trace_retention owner=%s status=busy', folder.name)
+            except Exception:
+                LOG.exception('stage=trace_retention owner=%s status=deferred', folder.name)
+    except Exception:
+        LOG.exception('stage=trace_retention status=sweep_pending')
+
+
+def audit_untracked(store, *, stopped=None):
+    """Hourly idle inventory only. Directory age cannot establish ownership."""
+    from .version_lifecycle import _RETAINED_VERSION_DATASETS
+    root = _root(store)
+    if root.is_symlink():
+        return
+    stamp = root / 'inventory'
+    if stamp.exists() and time.time() - stamp.stat().st_mtime < 3600:
+        return
+    with store.db() as db:
+        rows = list(db.execute('SELECT id,project_id ' + _RETAINED_VERSION_DATASETS))
+    storage = store.runtime_storage()
+    tracked = {path.stem for path in root.glob('*/*.json')}
+    for row in rows:
+        if stopped and stopped():
+            return
+        dataset = row['id']
+        directory = cache_directory(store, row['project_id'], dataset, storage=storage)
+        if not directory.is_dir() or directory.is_symlink():
+            continue
+        prefix = _key(dataset) + '-'
+        count = sum(1 for path in directory.iterdir()
+                    if re.fullmatch('unit-[0-9a-f]{24}', path.name)
+                    and prefix + path.name not in tracked)
+        if count:
+            LOG.warning('stage=trace_inventory dataset=%s untracked_units=%d action=preserve', dataset, count)
+    root.mkdir(parents=True, exist_ok=True)
+    if not stamp.is_symlink():
+        stamp.touch()
