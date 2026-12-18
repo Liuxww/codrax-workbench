@@ -92,7 +92,7 @@ def test_final_report_card_id_reaches_cli_without_analysis(investigation):
     response=case['client'].post('/api/workbench/v1/chat?stream=false',headers=case['headers'],json=dict(message=message))
     assert response.status_code==200,response.text
     call=json.loads(case['record'].read_text('utf-8').splitlines()[0])
-    handoff=json.loads(call['prompt'].split('\n',1)[1])
+    handoff=json.loads(call['prompt'].rsplit('\n',1)[1])
     assert handoff['report']['job_id']==case['job'] and handoff['frame']['vsync_id']==500
     assert handoff['frame']['thread_id']==123
     assert handoff['frame_window_seconds']==dict(time_start=1.0,time_end=1.04)
@@ -177,7 +177,7 @@ def test_user_sentence_resolves_suffix_and_reports_missing_frame(investigation, 
     assert response.status_code==200,response.text
     if scenario=='present':
         call=json.loads(case['record'].read_text('utf-8').splitlines()[0])
-        handoff=json.loads(call['prompt'].split('\n',1)[1])
+        handoff=json.loads(call['prompt'].rsplit('\n',1)[1])
         assert handoff['report']['job_id']==case['job']
         assert handoff['frame']['vsync_id']==500
         assert (handoff['frame']['start_ns'],handoff['frame']['end_ns'])==(1000000000,1040000000)

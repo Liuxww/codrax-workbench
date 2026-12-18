@@ -648,6 +648,9 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                         if event['type']=='error':
                             raise WorkbenchError(event['error_code'],event.get('status_code',503),message=event['message'])
                         if event['type']=='result':
+                            if event['result'].get('partial_reason'):
+                                return dict(source='工作台单帧核验',observation_id=observation_id,partial=True,
+                                            limitation='整帧原因未确认，只能引用工作台原窗量测。',answer=event['result']['reply'])
                             if event['result'].get('partial'):
                                 answer=event['result']['reply']
                                 break

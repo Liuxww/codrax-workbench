@@ -35,6 +35,47 @@ def test_nested_frame_measures_exclusive_states_not_name_span(monkeypatch,tmp_pa
     answer=inquiry._frame_measurements(prepared,tmp_path/'clip.ftrace',False,lambda:False)
     assert '32.628' not in answer and '2.451 ms' in answer
     assert '报告窗口 40 ms' in answer and '调度覆盖 30 ms' in answer and '不完整' in answer
+    assert '未覆盖 10 ms' in prepared['scheduler_summary']
+
+
+@pytest.mark.parametrize('claim', [
+    '主线程在 163.961ms 保存窗口中约 93ms 处于休眠。',
+    '保存窗口为 [2494.636039, 2494.800000)s，睡眠 92.941 ms。',
+    '整帧耗时 163.961 ms，睡眠 92.941 ms。',
+])
+def test_subwindow_cannot_replace_saved_frame_in_reply(claim):
+    frame=dict(vsync_id=1689,thread_id=56888,start_ns=2494636039000,end_ns=2495032425000)
+    prepared=dict(frame=frame,reference_result=dict(reply='[1]'),notice='',
+                  scheduler_summary='裁片调度覆盖 375.101 ms。')
+    result=inquiry._inquiry_result(prepared,claim,None)
+    assert '163.961' not in result['reply'] and '2494.800000' not in result['reply']
+    assert result['partial'] and '396.386 ms' in result['reply'] and '报告证据 #1' in result['reply']
+    detail='保存窗口为 [2494.636039, 2495.032425)s。局部补查 [2494.636039, 2494.800000)s，睡眠 92.941 ms。'
+    result=inquiry._inquiry_result(prepared,detail,None)
+    assert not result.get('partial') and detail in result['reply']
+    assert result['reply'].index('裁片调度覆盖 375.101 ms') < result['reply'].index(detail)
+
+
+@pytest.mark.parametrize('role,start,end,conflict', [
+    ('requested_scope_principal',1.0,1.04,False),
+    ('supporting_exploration',1.0,1.02,False),
+    ('supporting_exploration',0.99,1.01,False),
+    ('requested_scope_principal',1.0,1.02,True),
+    ('requested_scope_principal',1.01,1.05,True),
+])
+def test_frame_window_checks_principal_receipt_without_limiting_exploration(investigation,role,start,end,conflict):
+    root=dict(rank=1,category='compute_supply_shortage',thread_name='app-123',artifact_label='frame-context.ftrace',
+              window_scope=dict(role=role,query_window_start_ts=start,query_window_end_ts=end),
+              impact_seconds=0.005,impact_caliber='effective_attribution',causal_qualifier='not_applicable',
+              summary='供给不足',evidence=['TID 123 frequency evidence'])
+    investigation['record'].with_suffix('.receipt').write_text(
+        json.dumps(dict(schema_version=2,status='available',root_causes=[root])),encoding='utf8')
+    response=invoke(investigation)
+    assert response.status_code==200,response.text
+    result=response.json()
+    assert (result.get('partial_reason')=='window_conflict')==conflict
+    assert ('补充证据表明' in result['reply'])!=conflict
+    assert '[1, 1.04) s（40 ms）' in result['reply']
 
 
 @pytest.fixture
@@ -88,8 +129,9 @@ if a.behavior in ('progress','progress-handshake'):
 if a.behavior=='fail':
     print('Error: synthetic decode rejected input; api_key=synthetic-secret',flush=True)
     sys.exit(7)
-Path(a.root_causes_out).write_text('{}')
-if a.behavior!='incomplete':
+receipt=Path(a.record).with_suffix('.receipt')
+Path(a.root_causes_out).write_text(receipt.read_text('utf8') if receipt.exists() else '{}')
+if a.behavior not in ('incomplete','capacity'):
     fence=chr(96)*3
     Path(a.report_md).write_text('# Question\\n\\n'+fence+'text codrax-user-request\\n'+a.request+'\\n'+fence+
         '\\n\\n# Answer\\n\\n原报告结论为供给不足。补充证据表明应核实CPU频点和Runnable等待，尚不能确认具体原因。',encoding='utf-8')
@@ -251,6 +293,15 @@ def test_general_performance_without_source_requests_selection(investigation):
     assert not case['record'].exists()
 
 
+def test_missing_and_oversized_inquiry_replies_are_distinguishable(tmp_path):
+    path=tmp_path/'answer.md'
+    with pytest.raises(inquiry.WorkbenchError,match='未生成最终答复文件'):
+        inquiry._answer(path)
+    path.write_bytes(b'a'*(512*1024+1))
+    with pytest.raises(inquiry.WorkbenchError,match='524289.*512 KiB'):
+        inquiry._answer(path)
+
+
 def test_chat_returns_compact_answer_from_large_cli_report(investigation):
     case = investigation
     behavior(case, 'appendices', timeout=60)
@@ -350,6 +401,9 @@ def test_existing_cause_handoff_exports_frame_context_without_task_mutations(inv
     assert handoff['frame']['clock'] == 'original_trace'
     assert handoff['frame']['vsync_id'] == 500
     assert handoff['trace']['frame_platform'] == 'aosp'
+    assert 'TID 123 在原 Trace 绝对时间窗 [1, 1.04) s（40 ms）' in call['prompt']
+    assert '报告窗口 40 ms' in handoff['frame_measurements']
+    assert '裁片调度覆盖' in result['reply']
     assert 'query_parameters' not in handoff['trace']
     assert 'trace_flavor' not in call['prompt']
     assert '每次trace_query必须显式传入' not in call['prompt']
@@ -482,6 +536,26 @@ def test_slow_preparation_stream_keeps_status_without_starting_cli(investigation
     assert len([e for e in events if e['type'] == 'status' and e['phase'] == 'locating_data']) >= 2
     assert events[-1]['type'] == 'result'
     assert not case['record'].exists() and not case['app'].state.codrax_dispatch._waiting
+
+
+def test_known_capacity_refusal_keeps_only_original_frame_measurements(investigation,monkeypatch):
+    bind=inquiry.authorize_frame
+    def shared(*args,**kwargs):
+        selected=bind(*args,**kwargs)
+        selected['source']=dict(selected['source'],format='unverified_trace')
+        return selected
+    monkeypatch.setattr(inquiry,'authorize_frame',shared)
+    behavior(investigation,'capacity',timeout=60)
+    reason='final_answer_request_exceeds_capacity'
+    investigation['record'].with_suffix('.receipt').write_text(
+        json.dumps(dict(artifact_schema_version=1,status='unavailable',reason_code=reason)),encoding='utf8')
+    response=invoke(investigation)
+    assert response.status_code==200,response.text
+    result=response.json()
+    assert result['partial'] and result['partial_reason']==reason
+    assert '未生成最终答复' in result['reply'] and '裁片调度覆盖' in result['reply']
+    assert '[1, 1.04) s（40 ms）' in result['reply'] and '原报告依据' in result['reply']
+    assert len(investigation['record'].read_text('utf8').splitlines())==1
 
 
 @pytest.mark.parametrize('name,timeout,code', [('fail', 5, 'codrax_failed'), ('incomplete', 5, 'codrax_incomplete'),

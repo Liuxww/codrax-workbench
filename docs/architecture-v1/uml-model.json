@@ -2433,6 +2433,8 @@
         "ReportQuerySession saved scope + trace_grants identity/permission; shared native ftrace export with 200 ms on each side; original-clock frame and thread; no raw fallback",
         "single text ftrace export proves total timestamp order during a full scan, then seeks on a current file identity with a bounded in-process proof cache; absent proof and SYS retain their existing routes",
         "frame_window_seconds: saved ns bounds / 1e9 for trace_query time_start/time_end; original ns identity and report statistics unchanged",
+        "Saved-frame inquiry binds the request to the recorded TID and original half-open interval. Optional frame_measurements carry native coverage. read_investigation supplies principal query scopes. A conflicting principal interval or explicit frame declaration yields partial_reason=window_conflict. Supporting queries keep their own intervals.",
+        "A final_answer_request_exceeds_capacity receipt with no transcript and available original-window measurements returns those measurements as partial, preserving the reason and report references.",
         "existing conclusion and evidence passed for deeper why-explanation; contradictions remain unconfirmed; no report/statistics overwrite",
         "task-associated profile.codrax.executables; own provider configuration; shared endpoint_slot(directory=workspace/codrax-capacity) + ProcessTree ownership",
         "per-turn temporary files reaped after CLI descendants; bounded answer; provider codrax retains report sources and inquiry context",

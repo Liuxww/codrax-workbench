@@ -270,7 +270,7 @@ def test_stop_during_frame_investigation_closes_nested_stream(fake_model,harness
     asyncio.run(asyncio.wait_for(run(),15))
 
 
-@pytest.mark.parametrize('outcome', ['complete','partial','queue_timeout','empty_summary','denied'])
+@pytest.mark.parametrize('outcome', ['complete','partial','queue_timeout','empty_summary','denied','window_conflict'])
 def test_nested_frame_delivery(fake_model, outcome):
     import time
     install, AI = fake_model
@@ -282,6 +282,8 @@ def test_nested_frame_delivery(fake_model, outcome):
             yield dict(type='error',error_code='forbidden',message='授权已失效',status_code=403)
         elif outcome == 'queue_timeout':
             yield dict(type='error',error_code='codrax_timeout',message='排队超时',status_code=504)
+        elif outcome == 'window_conflict':
+            yield dict(type='result',result=dict(reply='原窗调度覆盖 18 ms',partial=True,partial_reason=outcome))
         else:
             yield dict(type='result',result=dict(reply='调度覆盖 18 ms',partial=outcome!='complete'))
     async def investigate(*,investigation_deadline,**selection):
@@ -299,7 +301,7 @@ def test_nested_frame_delivery(fake_model, outcome):
     reply=events[-1]['result']['reply']
     calls=[event['call'] for event in events if event['type']=='tool_call']
     assert calls[-1]['status']==('succeeded' if outcome=='complete' else 'interrupted')
-    assert ('超时' in reply)==(outcome!='complete')
+    assert ('超时' in reply)==(outcome not in ('complete','window_conflict'))
     if outcome=='empty_summary':
         assert '调度覆盖 18 ms' in reply
     else:
