@@ -1,0 +1,204 @@
+"""Serve a smaller view of an already authorized, projected Trace HTML file.
+
+Keep the published bytes immutable. Only the workbench iframe opts in. Unknown
+templates keep their self-contained HTML and never acquire a partial view.
+"""
+from dataclasses import dataclass
+import hashlib
+import mmap
+import os
+import re
+import zlib
+
+from fastapi.responses import FileResponse, StreamingResponse
+
+from .contracts import WorkbenchError
+
+
+SECTION = b'<template data-platform-report="'
+END = b'</template>'
+PAYLOAD = b'<script type="application/json" data-platform-payload>'
+SINGLE = b'<script>const REPORT_DATA = '
+SCRIPT = b'<script>/* Frame-key-bound evidence, not a standalone Trace explorer. */'
+CLOSE = b'</script>'
+BLOCK = re.compile(rb'<script type="application/(gzip|json)" id="(codrax-(?:answer|trace-window|frame-evidence|baseline-evidence)-[0-9]+)">')
+MISSING = "if(!node)throw new Error('报告证据数据缺失');".encode()
+# Reuse the saved reader's decompressor, recursive window resolution and LRU.
+# The opaque sandbox cannot fetch. Only its authenticated parent reads parts.
+BRIDGE = """
+    if(!node){
+      const load_id=new URLSearchParams(location.search).get('load_id');
+      const token='__TOKEN__';
+      const result=new Promise((resolve,reject)=>{
+        function finish(){
+          clearTimeout(timer);
+          window.removeEventListener('message',receive);
+        }
+        function receive(event){
+          const reply=event.data;
+          if(event.source!==parent||reply?.type!=='perfsage.report-part-result'||
+             reply.load_id!==load_id||reply.key!==key||reply.token!==token)return;
+          finish();
+          if(typeof reply.body==='string')resolve(reply);
+          else reject(new Error('报告证据加载失败，请刷新页面重试'));
+        }
+        const timer=setTimeout(()=>{
+          finish();
+          reject(new Error('报告证据加载超时，请重试'));
+        },60000);
+        window.addEventListener('message',receive);
+        parent.postMessage({type:'perfsage.report-part',load_id,key,token},'*');
+      }).then(reply=>reply.packed?decompressEvidence(reply.body):decode(JSON.parse(reply.body)));
+      lazyEvidence.set(key,result);
+      while(lazyEvidence.size>8)lazyEvidence.delete(lazyEvidence.keys().next().value);
+      result.catch(()=>{if(lazyEvidence.get(key)===result)lazyEvidence.delete(key);});
+      return result;
+    }
+""".encode()
+
+
+@dataclass(frozen=True)
+class View:
+    ranges: tuple
+    start: int
+    end: int
+
+
+def _layout(html, platform):
+    # Search from both ends so the first view can skip even very large windows.
+    script = html.rfind(SCRIPT)
+    if script < 0:
+        return None
+    hook = html.find(MISSING, script)
+    if hook < 0 or html.find(b'function savedEvidence(key,decode=value=>value)',script,hook) < 0:
+        return None
+    first = html.find(SECTION, 0, min(script, 2*1024*1024))
+    if first < 0:
+        payload = html.find(SINGLE, 0, script)
+        if payload < 0:
+            return None
+        before = ()
+        begin = 0
+        tail = script
+        limit = script
+    else:
+        last = html.rfind(SECTION, first, script)
+        begin = first
+        if platform in ('harmony','guest'):
+            marker = SECTION + platform.encode() + b'">'
+            if html[last:last+len(marker)] == marker:
+                begin = last
+        payload = html.find(PAYLOAD, begin, script)
+        limit = html.find(END, payload, script)
+        final = html.rfind(END, last, script)
+        if payload < 0 or limit <= payload or final < limit:
+            return None
+        before = ((0,first),)
+        tail = final
+    close = html.find(CLOSE, payload, limit)
+    if close < 0:
+        return None
+    start = close + len(CLOSE)
+    end = start
+    if BLOCK.match(html,start,limit):
+        end = html.rfind(CLOSE,start,limit) + len(CLOSE)
+        if end <= start or limit-end > 128 or html[end:limit].strip():
+            return None
+    elif limit-start > 128 or html[start:limit].strip():
+        return None
+    # Preserve the selected template's closing tag and the shared navigation.
+    return View(before+((begin,start),(end,limit),(tail,hook),(hook+len(MISSING),len(html))),start,end)
+
+
+def _parts(html, view):
+    entries = {}
+    pos = view.start
+    while pos < view.end:
+        block = BLOCK.match(html,pos,view.end)
+        if not block:
+            raise WorkbenchError('artifact_changed',409)
+        stop = html.find(CLOSE,block.end(),view.end)
+        if stop < 0:
+            raise WorkbenchError('artifact_changed',409)
+        entries[block[2].decode()] = (block.end(), stop, block[1]==b'gzip')
+        pos = stop + len(CLOSE)
+    return entries
+
+
+def _stamp(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _stream(path, stamp, pieces, compress):
+    encoder = zlib.compressobj(1,wbits=31) if compress else None
+    with path.open('rb') as stream:
+        if _stamp(os.fstat(stream.fileno())) != stamp:
+            raise WorkbenchError('artifact_changed',409)
+        for piece in pieces:
+            if isinstance(piece, bytes):
+                yield encoder.compress(piece) if encoder else piece
+                continue
+            start,end = piece
+            stream.seek(start)
+            while start < end:
+                chunk = stream.read(min(256*1024,end-start))
+                if not chunk:
+                    raise WorkbenchError('artifact_changed',409)
+                start += len(chunk)
+                data = encoder.compress(chunk) if encoder else chunk
+                if data:
+                    yield data
+        if encoder:
+            yield encoder.flush()
+
+
+def _accepts_gzip(header):
+    for item in header.lower().split(','):
+        name, *params = item.strip().split(';')
+        if name.strip() == 'gzip':
+            return not params or bool(re.fullmatch(r'\s*q\s*=\s*(?:1(?:\.0*)?|0\.\d*[1-9]\d*)\s*',params[0]))
+    return False
+
+
+def online_view(store,path,request,headers):
+    params = request.query_params
+    part = params.get('part')
+    platform = params.get('app_platform','')
+    if platform not in ('harmony','guest'):
+        platform = ''
+    with path.open('rb') as stream:
+        stamp = _stamp(os.fstat(stream.fileno()))
+        token = hashlib.sha256(repr((str(path),stamp,platform)).encode()).hexdigest()
+        if part is not None and params.get('view') != token:
+            raise WorkbenchError('artifact_changed',409)
+        view = None
+        if stamp[2]:
+            with mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ) as html:
+                cache = store.online_report_reads
+                view = cache.get(('layout',token),lambda:_layout(html,platform))
+                if part is not None and view:
+                    parts = cache.get(('parts',token),lambda:_parts(html,view))
+                    entry = parts.get(part)
+                    if not entry:
+                        raise WorkbenchError('not_found',404)
+    if not view:
+        if part is not None:
+            raise WorkbenchError('not_found',404)
+        return FileResponse(path,media_type='text/html',headers=headers)
+    headers = dict(headers, Vary='Accept-Encoding')
+    headers['Content-Security-Policy'] += "; frame-ancestors 'self'"
+    compress = _accepts_gzip(request.headers.get('accept-encoding',''))
+    if part is None:
+        pieces = (*view.ranges[:-1],BRIDGE.replace(b'__TOKEN__',token.encode()),view.ranges[-1])
+        media = 'text/html'
+    else:
+        start,end,packed = entry
+        pieces = ((start,end),)
+        media = 'text/plain'
+        headers['X-Report-Part'] = 'gzip' if packed else 'json'
+        compress = compress and not packed and end-start > 1024
+    if compress:
+        headers['Content-Encoding'] = 'gzip'
+    else:
+        headers['Content-Length'] = str(sum(len(p) if isinstance(p,bytes) else p[1]-p[0] for p in pieces))
+    return StreamingResponse(_stream(path,stamp,pieces,compress),media_type=media,headers=headers)

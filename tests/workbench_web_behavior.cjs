@@ -82,6 +82,7 @@ async function checkReportPlatform() {
   vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'report.js'),'utf8'),viewer);
   const firstReportUrl=new URL(reportFrame.src,'http://testserver');
   assert.equal(firstReportUrl.pathname,'/api/workbench/v1/artifacts/published/online');
+  assert.equal(firstReportUrl.searchParams.get('viewer'),'compact');
   const switchPlatform={type:'perfsage.report-platform',load_id:firstReportUrl.searchParams.get('load_id'),platform:'guest',page:'frame'};
   const receiveReportMessage=(data,source=reportFrame.contentWindow,origin='null')=>windowListeners.message({source,origin,data});
   receiveReportMessage(switchPlatform,{});
@@ -95,6 +96,27 @@ async function checkReportPlatform() {
   assert.equal(guestReportUrl.searchParams.get('app_platform'),'guest');
   assert.notEqual(guestReportUrl.searchParams.get('load_id'),switchPlatform.load_id);
   assert.equal(guestReportUrl.hash,'#frame');
+  const part={type:'perfsage.report-part',key:'codrax-frame-evidence-12',token:'a'.repeat(64),
+    load_id:guestReportUrl.searchParams.get('load_id')};
+  const originalFetch=viewer.fetch;
+  let partUrl,reply;
+  reportFrame.contentWindow.postMessage=data=>{reply=data;};
+  viewer.fetch=async url=>{
+    partUrl=new URL(url,'http://testserver');
+    return {ok:true,headers:{get:()=> 'json'},text:async()=> '{"id":12}'};
+  };
+  await receiveReportMessage({...part,key:'../other'});
+  await receiveReportMessage({...part,load_id:'stale'});
+  await receiveReportMessage({...part,token:'invalid'});
+  assert.equal(partUrl,undefined);
+  await receiveReportMessage(part);
+  assert.equal(partUrl.pathname,firstReportUrl.pathname);
+  assert.equal(partUrl.searchParams.get('app_platform'),'guest');
+  assert.equal(partUrl.searchParams.get('part'),part.key);
+  assert.equal(partUrl.searchParams.get('view'),part.token);
+  assert.equal(reply.body,'{"id":12}');
+  assert.equal(reply.type,'perfsage.report-part-result');
+  viewer.fetch=originalFetch;
   receiveReportMessage({...switchPlatform,load_id:guestReportUrl.searchParams.get('load_id'),platform:'harmony',page:'overview'});
   const harmonyReportUrl=new URL(reportFrame.src,'http://testserver');
   assert.equal(harmonyReportUrl.searchParams.get('app_platform'),'harmony');

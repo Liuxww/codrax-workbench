@@ -3,7 +3,7 @@ const {artifact,job,project} = document.body.dataset;
 const frame = document.getElementById('report-frame');
 const status = document.getElementById('evidence-status');
 const loading = document.getElementById('report-loading');
-let loadId;
+let loadId, reportPlatform;
 const revision = document.body.dataset.revision;
 const dialog = document.getElementById('feedback-dialog');
 const form = document.getElementById('feedback-form');
@@ -55,7 +55,8 @@ frame.addEventListener('error', () => {
 
 function loadReport(page='', platform='', issue=null) {
   loadId = crypto.getRandomValues(new Uint32Array(4)).join('-');
-  const params = new URLSearchParams({load_id:loadId,feedback:'1'});
+  reportPlatform = platform;
+  const params = new URLSearchParams({load_id:loadId,feedback:'1',viewer:'compact'});
   if(issue)for(const key of ['issue_key','issue_index','issue_side'])params.set(key,issue.get(key));
   if (platform) params.set('app_platform',platform);
   status.replaceChildren();
@@ -68,6 +69,24 @@ window.addEventListener('message',async event => {
   if (event.source !== frame.contentWindow || event.origin !== 'null') return;
   const data = event.data;
   if (!data || data.load_id !== loadId) return;
+  if(data.type==='perfsage.report-part'){
+    const {key,token,load_id}=data;
+    if(typeof key!=='string'||!/^codrax-(answer|trace-window|frame-evidence|baseline-evidence)-[0-9]+$/.test(key)||
+       typeof token!=='string'||!/^[a-f0-9]{64}$/.test(token))return;
+    const params=new URLSearchParams({viewer:'compact',view:token,part:key});
+    if(reportPlatform)params.set('app_platform',reportPlatform);
+    const reply={type:'perfsage.report-part-result',load_id,key,token};
+    try{
+      const response=await fetch(API+'/artifacts/'+encodeURIComponent(artifact)+'/online?'+params);
+      const format=response.headers.get('X-Report-Part');
+      if(response.ok&&['json','gzip'].includes(format)){
+        reply.body=await response.text();
+        reply.packed=format==='gzip';
+      }
+    }catch{ /* Send an empty response so the reader can retry. */ }
+    if(load_id===loadId)frame.contentWindow.postMessage(reply,'*');
+    return;
+  }
   if(data.type==='perfsage.frame-feedback' && data.frame && typeof data.label==='string'){
     openFeedback(data.frame,data.label);
     return;

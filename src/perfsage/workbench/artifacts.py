@@ -480,7 +480,7 @@ def _save_online(db,job_id,staged,target):
                (ONLINE_CACHE_KEY+job_id,encode([target.name,file_identity(target)])))
 
 
-def artifact_response(store,row,operation,load_id=None):
+def artifact_response(store,row,operation,load_id=None,*,viewer=None):
     if row['state']!='published' or operation not in ('online','download'):raise WorkbenchError('not_found',404)
     # Select and pin the same publication before the collector can detach it.
     refresh_priority=False
@@ -528,8 +528,14 @@ def artifact_response(store,row,operation,load_id=None):
     request=json.loads(job['request'])
     kind=request.get('kind','trace')
     projection_id=_online_projection_identity(request,link_inputs)
+    def serve_report(report):
+        if viewer is not None and operation=='online' and kind=='trace':
+            from .online_view import online_view
+            return online_view(store,report,viewer,ONLINE_REPORT_HEADERS)
+        return FileResponse(report,media_type='text/html',headers=ONLINE_REPORT_HEADERS)
+
     if receipt==[projection_id,row['sha256'],source_row['sha256']]:
-        return FileResponse(path,media_type='text/html',headers=ONLINE_REPORT_HEADERS)
+        return serve_report(path)
     if operation=='online' and kind=='trace':
         from .report_index import file_identity
         target=_online_path(path,projection_id,row['sha256'],source_row['sha256'])
@@ -542,7 +548,7 @@ def artifact_response(store,row,operation,load_id=None):
                     with store.db(write=True) as db:
                         _save_online(db,row['job_id'],staged,target)
             store.online_report_reads.get(('refresh',target),refresh,retain=False)
-        return FileResponse(target,media_type='text/html',headers=ONLINE_REPORT_HEADERS)
+        return serve_report(target)
     gap_status=_online_gap_status(store,row['job_id']) if kind=='trace' else None
     report=store.online_report_reads.get((report_stamp,source_stamp,projection_id),lambda:OnlineReport(
         store.root/'tmp',_report_chunks(path,source,kind,projection,gap_status,

@@ -2399,10 +2399,19 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.get(API+'/artifacts/{artifact_id}/{operation}')
     def artifact_get(artifact_id:str,operation:str,request:Request):
+        started=time.monotonic()
         actor,row=resource(request,'artifacts',artifact_id,'report.read')
         from .artifacts import artifact_response
         if row['access']=='raw':auth.authorize(actor,row['project_id'],'raw_trace.read')
+        authorized=time.monotonic()
         with store.db(write=True) as db:audit(db,actor['id'],'artifact.'+operation,artifact_id,row['project_id'])
+        if operation=='online' and request.query_params.get('viewer')=='compact':
+            audited=time.monotonic()
+            response=artifact_response(store,row,operation,request.query_params.get('load_id'),viewer=request)
+            response.headers['Server-Timing']=(
+                f'auth;dur={(authorized-started)*1000:.1f}, audit;dur={(audited-authorized)*1000:.1f}, '
+                f'prepare;dur={(time.monotonic()-audited)*1000:.1f}')
+            return response
         return artifact_response(store,row,operation,request.query_params.get('load_id'))
 
     @app.get(API+'/jobs/{job_id}/evidence/{evidence_id}')
