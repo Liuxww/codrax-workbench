@@ -36,6 +36,7 @@ def _analysis_fingerprint(manifest,backend):
             function_load_grouping='ignore-numeric-values/1',
             function_load_measurement='equivalent-exclusive-running/1',
             frame_detail_demand='target-frame-demand/2',
+            frame_event_ordinal='paired-callback-300ms-12-frames/1',
             operation_binding='comparison-frame-bindings/6-containing-radar-frame',
             baseline_jank_window='counter-marker-to-same-frame-render-end/3',
             aosp_frame_window='counter-marker-render-end-or-on-vsync-previous-end/3',

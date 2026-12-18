@@ -362,8 +362,9 @@ FrameDocument embedding_document(const std::vector<Prepared>& frames,
 V normalized_trace_context(V,bool);
 struct Similarity {
     bool aligned_operation=false;
-    bool valid=false,window_phase_supported=false,crosses_paired_event=false;Components components;double score=0.;A reasons;
+    bool valid=false,window_phase_supported=false,crosses_paired_event=false,early_ordinal_match=false;Components components;double score=0.;A reasons;
     double key_event_weight=0.,key_event_similarity=0.;
+    double ordinal_weight=0.;
 };
 struct Boundary {std::string name,basis,kind;V identity;bool semantic=false;double target=0.,baseline=0.;int explicit_weight=0;std::string meaning;};
 struct Segments {std::vector<Boundary> boundaries;std::vector<std::size_t> target,baseline;};
@@ -687,8 +688,8 @@ int key_event_priority(const V& a,const V& b) {
     int priority=0;if(!left||!right)return priority;
     for(const auto& x:*left)for(const auto& y:*right) {
         if(str(x,"identity")!=str(y,"identity"))continue;
-        if(truthy(get(x,"first_after"))&&truthy(get(y,"first_after")))priority=3;
         const auto dx=value(x,"offset_us"),dy=value(y,"offset_us");
+        if(dx<=300000.&&dy<=300000.&&truthy(get(x,"first_after"))&&truthy(get(y,"first_after")))priority=3;
         if(std::abs(dx)<=1000000.&&std::abs(dy)<=1000000.&&dx*dy>=0&&std::abs(dx-dy)<=250000.)priority=std::max(priority,2);
     }
     return priority;
@@ -979,7 +980,8 @@ static double candidate_ranking_score(const Similarity& fact,bool event_priority
     const auto window=fact.components.find("full_window_similarity");
     if(window!=fact.components.end())score=(1.-full_window_weight)*score+full_window_weight*window->second;
     if(!event_priority)return score;
-    return score+fact.key_event_weight*(fact.key_event_similarity-score);
+    score+=fact.key_event_weight*(fact.key_event_similarity-score);
+    return score+fact.ordinal_weight*(1.-score);
 }
 enum class BaselinePriority { jank, radar_normal, long_ordinary, ordinary };
 static const char* priority_name(BaselinePriority priority) {
@@ -994,7 +996,7 @@ static const char* priority_name(BaselinePriority priority) {
 
 // After P1 and P2, preserve total coverage before preferring longer ordinary frames.
 // Contradictory scenes retain the existing reference fallback, without a bonus.
-using AssignmentScore=std::array<double,12>;
+using AssignmentScore=std::array<double,13>;
 static AssignmentScore frame_assignment_gain(const Similarity& fact,I duration,BaselinePriority priority,
         bool radar_mode,bool longest,bool event_priority,bool timed) {
     const auto feature=[&](const char* name,double fallback=0.){const auto it=fact.components.find(name);return it==fact.components.end()?fallback:it->second;};
@@ -1010,7 +1012,7 @@ static AssignmentScore frame_assignment_gain(const Similarity& fact,I duration,B
         const double tier=feature("selection_tier")==3.&&conflict==0.?1.:0.;
         const double score=candidate_ranking_score(fact,true);
         if(fact.aligned_operation)
-            return {p1,p2,1.,p3,-conflict,tier,double(fact.window_phase_supported),
+            return {p1,p2,1.,p3,-conflict,tier,double(fact.early_ordinal_match),double(fact.window_phase_supported),
                 p1||p2?score:0.,-feature("position_outside_window"),feature("reference_location_only"),
                 score,double(radar_mode||longest?duration:0)};
         return {p1,p2,1.,p3,-conflict,tier,score,-feature("event_position_cost",1.),double(duration)};
@@ -1249,6 +1251,18 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             }
             row[j].key_event_weight=signal.weight;
             row[j].key_event_similarity=signal.similarity;
+            if(same_predecessor&&!conflicts&&!row[j].crosses_paired_event) {
+                const auto x=int_at(*left,"frame_ordinal"),y=int_at(*right,"frame_ordinal");
+                if(x&&y) {
+                    // The weaker side sets the band. Only the first three callbacks
+                    // get a separate ordering tier; later evidence is a soft preference.
+                    const auto last=std::max(*x,*y),gap=std::abs(*x-*y);
+                    const double elapsed=std::max(value(*left,"elapsed_us"),value(*right,"elapsed_us"));
+                    if(last<=3&&elapsed<=100000.&&!gap)row[j].early_ordinal_match=true;
+                    else if(last<=6&&elapsed<=200000.&&gap<=1)row[j].ordinal_weight=gap?.10:.25;
+                    else if(!gap)row[j].ordinal_weight=.08;
+                }
+            }
         }
         // Weighted Dice over distinct (thread role, point) pairs. Missing
         // evidence on either side leaves the original score intact.
@@ -1964,8 +1978,16 @@ void apply_operation_events(A& rows,const std::vector<OperationEvent>& events) {
     const auto find=[&](const std::string& kind,double stamp)->const OperationEvent* {
         const auto found=index.find({event_kind(kind),I(std::llround(stamp))});return found==index.end()?nullptr:found->second;
     };
+    // Logical thread rows are chronological and include non-jank callbacks.
+    // A new, even unpaired, event ends the previous counting interval.
+    auto upcoming=events.begin();
+    int ordinal=0;
     for(auto& row:rows) {
         const auto stamp=value(row,"_operation_offset_us");
+        while(upcoming!=events.end()&&upcoming->stamp<=stamp) {
+            ++upcoming;
+            ordinal=0;
+        }
         const bool trusted_bounds=!get(row,"_matching_operation_bounds_trusted")||truthy(get(row,"_matching_operation_bounds_trusted"));
         O position;
         const auto next=std::upper_bound(paired.begin(),paired.end(),stamp,[](double t,const auto* event){return t<event->stamp;});
@@ -1974,6 +1996,9 @@ void apply_operation_events(A& rows,const std::vector<OperationEvent>& events) {
             position["before_meaning"]=event->meaning;
             if(event->work_aligned)position["before_work_aligned"]=true;
             if(event->ambiguous)position["before_ambiguous"]=true;
+            if(!event->ambiguous&&event==&*std::prev(upcoming)&&stamp>event->stamp&&
+               stamp-event->stamp<=300000.&&ordinal<12)
+                position["frame_ordinal"]=++ordinal;
         } else if(truthy(get(row,"_matching_operation_time_bound"))&&trusted_bounds&&stamp>=0) {
             position["before_id"]=0;position["elapsed_us"]=stamp;
         }
@@ -3884,7 +3909,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         if(cleanup_policy) {
             output.document["algorithm"]="exact_operation_frame_correspondence/9-harmony-radar-window";
             output.document["routing_policy"]="logical-event-aligned-frame-matching/3";
-            output.document["matching_priority_policy"]="compatible_jank_then_radar_normal_then_long_ordinary_then_ordinary_then_evidence/14";output.document["score_policy"]="observed_similarity_times_feature_coverage/1";
+            output.document["matching_priority_policy"]="compatible_jank_then_radar_normal_then_long_ordinary_then_ordinary_then_evidence/15";output.document["score_policy"]="observed_similarity_times_feature_coverage/1";
             output.document["frame_duration_policy"]="trace_jank_or_actual_duration/2";
             output.document["thread_policy"]="target_tid_baseline_exact_name_and_type/1";
         }

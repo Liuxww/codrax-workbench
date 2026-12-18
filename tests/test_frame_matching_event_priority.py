@@ -6,6 +6,58 @@ from test_native_cleanup_matching_sync import execute,frame,match_for
 
 
 @pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+def test_paired_event_prefers_second_callback_over_closer_third(tmp_path,platform):
+    kind='harmony' if platform=='harmony' else 'aosp'
+    calls=[(100,'H:JsUIAbility::OnForeground' if kind=='harmony' else 'ActivityResume',1.,1.001)]
+    result=execute(tmp_path,
+        [frame(40,1.01,.005,platform=kind),frame(41,1.07,.06,platform=kind)],
+        [frame(89,1.01,.005,platform=kind),frame(90,1.04,.005,platform=kind),
+         frame(91,1.07,.005,platform=kind)],
+        target_calls=calls,baseline_calls=calls,selected_platform=platform,application_name='com.example.app')
+    _,row,ref=match_for(result,41)
+    assert ref['frame_identity']==90
+    for side in ('target','baseline'):
+        assert row['selection_evidence'][side+'_event_position']['frame_ordinal']==2
+
+
+@pytest.mark.parametrize('count,offset,expected',[(12,.3,12),(13,.3,None),(3,.300001,None)])
+def test_callback_ordinal_stops_at_either_limit(tmp_path,count,offset,expected):
+    calls=[(100,'ActivityResume',1.,1.001)]
+    prefix=[frame(i,1.+i*.01,.004) for i in range(1,count)]
+    result=execute(tmp_path,prefix+[frame(41,1.+offset,.06)],prefix+[frame(91,1.+offset,.005)],
+                   target_calls=calls,baseline_calls=calls)
+    _,row,ref=match_for(result,41)
+    assert ref['frame_identity']==91
+    for side in ('target','baseline'):
+        assert row['selection_evidence'][side+'_event_position'].get('frame_ordinal')==expected
+
+
+@pytest.mark.parametrize('count,priority',[(1,'radar_normal'),(9,'jank')])
+def test_click_ordinal_preserves_baseline_priority(tmp_path,count,priority):
+    calls=[(100,'ACTION_DOWN',.99,.991),(100,'ACTION_UP',1.,1.001)]
+    target=frame(41,1.04,.01,('BusinessPaint','jank_event_sync: jank_frames=9'))
+    radar=frame(91,1.07,.01,('BusinessPaint',f'jank_event_sync: jank_frames={count}'))
+    result=execute(tmp_path,[frame(40,1.01,.005),target],
+                   [frame(89,1.01,.005),frame(90,1.04,.005),radar],
+                   mode='jank_event_sync',target_calls=calls,baseline_calls=calls,selected_platform='aosp')
+    _,row,ref=match_for(result,41)
+    assert ref['frame_identity']==91
+    assert row['baseline_priority']==priority
+    assert row['selection_evidence']['target_event_position']['frame_ordinal']==2
+    assert row['selection_evidence']['baseline_event_position']['frame_ordinal']==3
+
+
+def test_callback_ordinal_restarts_after_next_click(tmp_path):
+    calls=[(100,'ActivityResume',.95,.951),(100,'ACTION_DOWN',1.04,1.041),(100,'ACTION_UP',1.05,1.051)]
+    prefix=[frame(10,1.,.004),frame(11,1.03,.004),frame(12,1.06,.004)]
+    result=execute(tmp_path,prefix+[frame(41,1.09,.06)],prefix+[frame(91,1.09,.005)],
+                   target_calls=calls,baseline_calls=calls)
+    _,row,_=match_for(result,41)
+    for side in ('target','baseline'):
+        assert row['selection_evidence'][side+'_event_position']['frame_ordinal']==2
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
 @pytest.mark.parametrize('before',[False,True])
 @pytest.mark.parametrize('reverse',[False,True])
 def test_near_far_pair_is_rejected_even_when_only_candidate(tmp_path,platform,before,reverse):
