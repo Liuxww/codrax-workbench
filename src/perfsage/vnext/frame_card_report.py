@@ -586,19 +586,19 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
     meta=reader.read(REPORT_FIELDS)
     if frame_scan is None:
         sources=meta.get('sources') or []
-        need_links=not any('report_operations' in s for s in sources if s.get('side')=='target')
+        missing_links=[s for s in sources if s.get('side') in ('target','baseline') and not s.get('report_operations')]
         coverage=meta['overview'].get('operation_execution_coverage') or {}
         executions=coverage.get('operation_index_coverage') or []
         need_sequences=not executions or 'display_execution_id' not in executions[0]
         manifest=(run_dir or reader.path.parent)/'import.json'
-        if (need_links or need_sequences) and manifest.is_file():
+        if (missing_links or need_sequences) and manifest.is_file():
             from .run_store import read_json
             saved=read_json(manifest)
             if 'effective_operation_scopes' in meta:
                 saved['local_scopes']=meta['effective_operation_scopes']
-            if need_links:
+            if missing_links:
                 from .baseline_trace_links import save_source_operations
-                save_source_operations(sources,saved)
+                save_source_operations(missing_links,saved)
             if need_sequences and saved.get('local_scopes'):
                 coverage=operation_execution_coverage(saved['sources'],saved['local_scopes'],include_sequences=True)
                 for view in (meta,*(meta.get('platform_reports') or {}).values()):

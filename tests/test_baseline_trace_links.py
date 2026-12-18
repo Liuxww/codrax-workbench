@@ -4,6 +4,57 @@ from perfsage.vnext.baseline_trace_links import BaselineTraceLinks, save_source_
 
 
 @pytest.mark.parametrize('platform', ['harmony', 'guest', 'android'])
+def test_unmatched_native_operation_context_supplies_trace_without_baseline_findings(platform):
+    sources = [dict(source_id=sid, side=side, path=f'/{sid}.sys', platform=platform)
+               for sid, side in [('t', 'target'), ('b', 'baseline')]]
+    links = BaselineTraceLinks(dict(sources=sources))
+    row = dict(source_id='t', scope=dict(test_case_name='case', test_case_execution_id='1', operation_name='op'))
+    context = dict(basis='same_execution_operation', execution_id='1', operation_key='key',
+                   target=dict(source_id='t'), baseline=dict(source_id='b'), baseline_frame_confirmed=False)
+    card = dict(baseline_match=dict(matched=False, codrax_context=context))
+    projected = links.project(card, row)
+    assert [t['source_id'] for t in projected['baseline_traces']] == ['b']
+    assert projected['baseline_match'] == card['baseline_match']
+    context.update(execution_id='2')
+    assert 'baseline_traces' not in links.project(card, row)
+    context.update(execution_id='1', basis='original_traces', source_pair_basis='explicit_source_pair')
+    assert 'baseline_traces' not in links.project(card, row)
+
+
+def test_saved_operation_aliases_and_card_fields_do_not_link_unknown_operations():
+    links = BaselineTraceLinks(dict(sources=[dict(source_id='b', side='baseline', path='/b.sys')]))
+    links.add(links.key(dict(scope=dict(test_case_execution_id='1', test_scene_name='case', operation='op'))), 'b')
+    card = dict(test_scene_name='case', atom_scene_operation='op')
+    row = dict(scope=dict(test_case_execution_id='1'), frame_card=card)
+    assert links.project(card, row)['baseline_traces'][0]['source_id'] == 'b'
+    card['atom_scene_operation'] = '未提供操作'
+    assert not links.key(row)[2]
+
+
+def test_redraw_recovers_missing_segment_with_partial_saved_membership(tmp_path):
+    from perfsage.vnext.frame_card_records import SCHEMA
+    from perfsage.vnext.frame_card_report import render_chunks
+    from perfsage.vnext.result_store import write_result
+    from test_report_baseline_view import card, data, payload
+
+    sources = [dict(source_id=sid, side=side, path=f'/{sid}.sys')
+               for sid, side in [('t', 'target'), ('b1', 'baseline'), ('b2', 'baseline')]]
+    for source in sources[:2]:
+        source['report_operations'] = [('case', '1', 'op')]
+    scope = dict(test_case_name='case', test_case_execution_id='1', operation_name='op')
+    write_result(tmp_path/'import.json', dict(sources=sources, local_scopes=[
+        dict(scope, side='baseline', source_id='b2', start_us=1, end_us=5)]))
+    view = data()
+    row = dict(observation_id='target', source_id='t', side='target', metric_kind='jank', scope=scope,
+               frame_card=dict(card('target'), baseline_match=dict(matched=False)))
+    path = tmp_path/'analysis.json'
+    write_result(path, dict(frame_card_schema=SCHEMA, report_layout=view['report_layout'],
+        overview=view['overview'], frame_page_overview=view['frame']['overview'], sources=sources, findings=[row]))
+    item = payload(''.join(render_chunks(path)))['frame']['items'][0]
+    assert [t['source_id'] for t in item['baseline_traces']] == ['b1', 'b2']
+
+
+@pytest.mark.parametrize('platform', ['harmony', 'guest', 'android'])
 def test_unmatched_frame_links_each_capture_of_same_execution_and_operation(platform):
     def source(sid, execution, start, end):
         return dict(source_id=sid, path=f'/inputs/Case_{execution}/hitrace/{sid}.sys',

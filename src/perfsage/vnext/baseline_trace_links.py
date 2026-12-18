@@ -2,7 +2,7 @@
 from collections import defaultdict
 
 from .case_identity import from_source
-from .legacy_report_adapter import _trace_url
+from .legacy_report_adapter import _scope, _trace_url
 from .local_tools import _index_scope_records
 from .summary_trace_intervals import _source_bounds
 
@@ -80,8 +80,15 @@ class BaselineTraceLinks:
         scope = row.get('scope') or {}
         source = self.sources.get(row.get('source_id'), {})
         execution = scope.get('test_case_execution_id') or source.get('test_case_execution_id')
-        return (scope.get('test_case_name') or source.get('test_case_name'), str(execution or ''),
-                scope.get('operation_name'))
+        case = scope.get('test_case_name') or source.get('test_case_name')
+        operation = scope.get('operation_name')
+        if not case or not operation:
+            display = _scope(row)
+            card = row.get('frame_card') or {}
+            case = case or display['test_scene_name'] or card.get('test_scene_name')
+            operation = operation or display['atom_scene_operation'] or card.get('atom_scene_operation')
+        return (None if case == '未提供用例' else case, str(execution or ''),
+                None if operation == '未提供操作' else operation)
 
     def add(self, key, sid):
         if all(key) and (url := self.source_urls.get(sid)):
@@ -90,9 +97,23 @@ class BaselineTraceLinks:
 
     def project(self, card, row):
         key = self.key(row)
+        # Native alignment can identify a capture even when no baseline frame was selected.
+        context = (card.get('baseline_match') or {}).get('codrax_context') or {}
+        sid = (context.get('baseline') or {}).get('source_id')
+        verified = (context.get('basis') in ('same_execution_operation', 'paired_key_events')
+                    or context.get('source_pair_basis') == 'same_execution_operation_identity')
+        if (verified and context.get('operation_key') and all(key)
+                and str(context.get('execution_id')) == key[1]
+                and (context.get('target') or {}).get('source_id') == row.get('source_id')
+                and self.sources.get(sid, {}).get('side') == 'baseline' and self.source_urls.get(sid)):
+            aligned = {sid: self.source_urls[sid]}
+        else:
+            aligned = {}
         fields = {}
         for side, links in (('target', self.target_urls), ('baseline', self.urls)):
             urls = links.get(key)
+            if side == 'baseline' and aligned:
+                urls = {**(urls or {}), **aligned}
             if not urls:
                 continue
             starts = self.wall_starts if all(sid in self.wall_starts for sid in urls) else self.starts
