@@ -37,10 +37,11 @@ def summary(db,job_id):
 
 
 class ResultArchives:
-    def __init__(self,store,root=None):
+    def __init__(self,store,root=None,*,recover=True):
         self.store=store;self.root=validate_root(root,store.root)
         self.pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='result-archive')
         self.capacity=BoundedSemaphore(1)
+        if not recover:return
         # A single console service owns this workspace; interrupted transfers
         # retain their verified source and may be retried, never assumed complete.
         with store.db(write=True) as db:

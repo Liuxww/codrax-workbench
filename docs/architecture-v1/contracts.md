@@ -12671,3 +12671,7 @@ frame_duration_features 对鸿蒙有效上报记录 matching_start_ns、matching
 安卓和卓易通客体使用 doFrame 关联的有效计数，零和等于计数阈值均属未超阈值。鸿蒙和卓易通宿主按应用与 RenderService 分开。UI 卡顿要求 filterType 为 0，RS 卡顿保留现有回调和渲染周期归属，卡顿超过 100 ms 才命中。动效按原场景、标识及半开窗口选取最长帧，要求上报和实测均超过 33 ms 才命中。有效报告未达到条件时只标记归属帧。重复命中取最高档。无可用帧归属的报告不按时间就近借用。
 
 同一有序分配内先最大化场景兼容的 P1 数，再最大化兼容的 P2 数，最后最大化总覆盖，以普通帧补齐其余位置。明确场景冲突或分处同一配对事件两侧的候选不享受优先，保留原有参考和同档择优规则。优先级不进入相似度，局部调整限于同档及相同事件边界条件。跨线程保留进程和整组线程约束，有可分配候选时先比线程角色，再比三级结果。候选的 rank 是局部顺序，最终分配还受时序和占用限制。frame_matching.rows、preanalysis_candidates 和报告 baseline_match 可携带 baseline_priority，历史产物缺失时不补推。原始两侧丢帧计数和净差不从配对结果重算。
+
+## Linux 在线更新契约
+
+固定版本的 Linux systemd 服务由主进程持有唯一 Scheduler、ComputePool 和恢复责任。Web 子进程只处理 HTTP 和原有请求队列，撤销意图落库后通过 SIGUSR1 唤醒调度器。更新器使用部署锁串行发布，试运行文件的独占锁只在更新进程存活时有效。Web 的 UI 和运行版本均通过检查后，原子替换已确认选择。Worker 在 begin_attempt 事务中记录 jobs.projection.worker_release，恢复沿用原解释器、源码与原生库。缺失版本转 recovery_required。鸿蒙、卓易通和安卓共用该调度路径，采集、证据归属和根因规则不变。

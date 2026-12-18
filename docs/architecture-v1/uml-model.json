@@ -6,6 +6,15 @@
     "kernel": "C++"
   },
   "classes": {
+    "WorkbenchOnlineRelease": {
+      "kind": "orchestration",
+      "members": [
+        "publish_online: locked Web trial, verify UI and runtime identity, atomically commit selection",
+        "supervise: one Linux dispatcher and ComputePool retain ownership across Web replacements",
+        "worker_release: bind interpreter, Python sources and native library to jobs.projection.worker_release",
+        "retire_online: offline only, preserve dispatcher, current, previous and referenced generations"
+      ]
+    },
     "WorkbenchTraceOverview": {
       "kind": "orchestration",
       "members": [

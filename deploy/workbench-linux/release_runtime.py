@@ -270,6 +270,11 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None,
     # as constraints that prevent legitimate dependency upgrades.
     runner([python,'-c',DEPENDENCY_LOCK,release/'requirements.lock'],env)
     build_native(release,stage,python,env,runner,cache_dir=project/'runtime/build/native-cache')
+    # Compile before sealing so a read-only service need not parse all modules
+    # while the old Web listener is down. The inventory covers these files too.
+    runner([python,'-m','compileall','-q',release/'src/perfsage'],env)
+    from online_update import config_digest
+    (release/'deployment.sha256').write_text(config_digest(project/'runtime'))
     seal(release,python,env,runner)
     # Run as the actual service account. Config/data remain outside the release.
     scratch=project/'runtime/data/tmp'/(stage.name+'-acceptance')

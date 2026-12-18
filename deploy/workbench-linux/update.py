@@ -16,6 +16,7 @@ import tempfile
 from contextlib import closing
 from source_runtime import source_root, source_environment, source_unit, ensure_dependencies, command, retire_sources
 from native_deployment import build_native
+from online_update import config_digest,incompatible,publish_online,retire_online
 from release_runtime import prepare_release,release_unit,launch_identity,verify_release,deployment_lock,native_environment
 
 HERE=Path(__file__).resolve().parent
@@ -118,11 +119,11 @@ def migrate_marker_statistics(repo,workspace,runner,env):
     finally:temporary.unlink(missing_ok=True)
 
 
-def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelhouse=None,ready=wait_ready,*,backup_enabled=True,initial=False):
+def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelhouse=None,ready=wait_ready,*,backup_enabled=True,initial=False,full=False):
     if (repo/'runtime').is_symlink():raise ValueError('runtime must be a real directory inside the project.')
     def active():return check(workspace/'service.sqlite') if (workspace/'service.sqlite').exists() else []
-    if active():raise ValueError('Active or queued tasks exist; wait for completion before updating.')
     unit=repo/'runtime/config/perfsage.service'
+    if not unit.exists() and active():raise ValueError('Active or queued tasks exist; wait for completion before updating.')
     original=unit.read_text(encoding='utf8')
     config=repo/'runtime/config/deployment.json'
     def configuration():
@@ -132,6 +133,10 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
         return value
     original_config=configuration()
     old_root,old_venv=launch_identity(original,repo,venv)
+    online=(not initial and not full and old_root.parent==repo/'runtime/releases'
+            and (old_root/'deployment.sha256').is_file()
+            and (old_root/'src/perfsage/workbench/online_release.py').is_file())
+    if not online and active():raise ValueError('Active or queued tasks exist; wait for completion before updating.')
     if not (old_venv/'bin/python').is_file() or (not initial and not (workspace/'service.sqlite').is_file()):
         raise ValueError('Existing systemd installation required; this is not an initial installer.')
     stage.mkdir(parents=True,exist_ok=False,mode=0o700)
@@ -142,10 +147,26 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
     # Candidate dependencies, native build and nonempty acceptance all precede
     # service stop. The active generation is never modified during preparation.
     release,candidate_env=prepare_release(repo,stage,runner,wheelhouse,baseline_python=Path(sys.executable),
-                                          backup_enabled=backup_enabled)
+                                          backup_enabled=backup_enabled and not online)
     updated=release_unit(original,repo,venv,workspace,release)
     candidate_unit=stage/'perfsage.service';candidate_unit.write_text(updated,encoding='utf8')
     runner(['systemd-analyze','verify',candidate_unit],candidate_env)
+    if online:
+        verify_release(release)
+        reason=incompatible(old_root,release)
+        if config_digest(repo/'runtime')!=(release/'deployment.sha256').read_text():
+            raise ValueError('Deployment configuration changed during preparation.')
+        if not reason:
+            if unit.read_text(encoding='utf8')!=original:raise ValueError('Service unit changed during preparation.')
+            runner(['systemctl','is-active','perfsage'],env)
+            (stage/'perfsage.service.before').write_text(original,encoding='utf8')
+            shutil.copytree(repo/'runtime/config',stage/'config.before',symlinks=True)
+            return publish_online(old_root,release,workspace,ready)
+        print('Full update required: '+reason,flush=True)
+        if backup_enabled:
+            runner(['sudo','-u','perfsage','env',*[key+'='+value for key,value in native_environment(release).items()],
+                    *command(release/'venv','--workspace',workspace,'check-deployment','--warn-stale-registrations',
+                             '--check-full-backup','--deployment',config)],candidate_env)
     if active():raise ValueError('Tasks arrived during preparation; service was not stopped.')
     if unit.read_text(encoding='utf8')!=original:
         raise ValueError('Service unit changed during preparation; service was not stopped.')
@@ -153,6 +174,8 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
         raise ValueError('Deployment configuration changed during preparation; service was not stopped.')
     runner(['systemctl','stop','perfsage'],env)
     if active():raise ValueError('Tasks arrived before shutdown; service remains stopped. Resolve them before updating.')
+    if old_root.parent==repo/'runtime/releases':
+        retire_online(old_root,workspace/'service.sqlite')
     # Fail closed after stop: backup/install/build failure leaves the service stopped.
     # No old requests, profiles, nginx configuration or tool credentials change.
     service_tmp=workspace/'tmp'
@@ -221,7 +244,9 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
             if not initial and old_root!=repo:
                 runner(['systemctl','start','perfsage'],env)
                 runner(['systemctl','is-active','perfsage'],env)
-                healthy(old_root)
+                state=repo/'runtime/config'/('online-'+old_root.name)
+                prior=old_root.parent/json.loads(state.read_text())['active'] if state.exists() else old_root
+                healthy(prior)
             else:
                 print('Rollback restored the prior unit; service remains stopped because no verified prior fixed release exists. '
                       'Retained stage: '+str(stage),file=sys.stderr,flush=True)
@@ -234,6 +259,7 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--full',action='store_true',help='Require a stopped update, including the normal backup policy')
     parser.add_argument('--build-dir',help='Retained build directory under project/runtime/build; default runtime/build/updates')
     parser.add_argument('--wheelhouse',help='Offline dependencies including build requirements')
     parser.add_argument('--no-backup',action='store_true',help='Skip workspace data ZIP backup; retain small configuration/native rollback copies')
@@ -276,7 +302,7 @@ def main():
                 for line in process.stdout:
                     print(line,end='',flush=True);log.write(line);log.flush()
                 if process.wait():raise subprocess.CalledProcessError(process.returncode,command)
-        perform(repo,stage,runtime/'venv',runtime/'data',backup_dir,run,wheelhouse=wheelhouse,backup_enabled=not args.no_backup)
+        perform(repo,stage,runtime/'venv',runtime/'data',backup_dir,run,wheelhouse=wheelhouse,backup_enabled=not args.no_backup,full=args.full)
     except (OSError,ValueError,KeyError,sqlite3.Error,subprocess.CalledProcessError) as error:
         print('Update stopped: '+str(error)+'\nUpdate files: '+str(stage)+'\n'+
               ('Service stop/switch was attempted; inspect systemd status and the error before restarting.' if locals().get('stopped') else

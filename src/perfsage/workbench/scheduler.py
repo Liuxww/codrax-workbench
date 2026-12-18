@@ -45,6 +45,7 @@ class Scheduler:
         self.observed_memory=0
         self.memory_sample_complete=True
         self.compute_pool=None
+        self.release_root=None
         from .output_sampler import OutputSizeSampler
         self.output_sampler=OutputSizeSampler(self.limits['workers'],lambda roots:_output_size(roots))
         self.progress_sampler=OutputSizeSampler(2,
@@ -474,6 +475,17 @@ class Scheduler:
         self.mapping_sampler.discard((job['id'],job['attempt'],job['control_revision']))
         workers=workers if workers is not None else allocated_workers(job,self.limits['workers'])
         queue_projection={}
+        release=None
+        if self.release_root:
+            from .online_release import worker_release,launch
+            try:
+                release=worker_release(self.release_root,json.loads(job['projection'] or '{}'))
+            except ValueError:
+                logging.getLogger(__name__).exception('Cannot recover worker for job %s',job['id'])
+                with self.store.db(write=True) as db:
+                    reject_queued(db,job['id'],job['attempt'],'recovery_required','worker_release_missing')
+                return
+            queue_projection['worker_release']=release.name
         storage=self.store.runtime_storage()
         frozen_storage=json.loads(job['projection'] or '{}').get('runtime_storage')
         queue_projection['runtime_storage']=(frozen_storage if job['attempt'] and frozen_storage is not None else
@@ -513,7 +525,11 @@ class Scheduler:
                 if compute_owner:self.compute_pool.retire(token)
                 return
             log=self.store.root/'logs';log.mkdir(exist_ok=True)
-            tree=ProcessTree(worker_command(self.store,job['id'],attempt,token),
+            command=worker_command(self.store,job['id'],attempt,token)
+            options={}
+            if release:
+                command[0],options['env']=launch(release)
+            tree=ProcessTree(command,**options,
                              log_path=log/(job['id']+'-'+str(attempt)+'.log'),memory_bytes=self.limits['max_tree_rss_bytes'],
                              process_limit=self.process_limit)
             with self.store.db(write=True) as db:

@@ -205,6 +205,24 @@ def main(argv=None):
             configure(store,directories)
         scheduler=Scheduler(store,limits=settings['limits'],summary_model=settings.get('assistant_model'),
                             before_recovery=install_directories)
+        root=Path(__file__).resolve().parents[3]
+        if (sys.platform=='linux' and args.deployment and root.parent.name=='releases'
+                and root.parent.parent==store.root.parent and (root/'release.json').is_file()):
+            import signal
+            from .online_release import supervise
+            from .result_archives import ResultArchives
+            from .evolution_collection import configure as configure_gaps
+            configure_gaps(store,settings.get('evolution_gap_collection'))
+            archives=ResultArchives(store,settings.get('result_archive_root'))
+            scheduler.result_cleanup.archives=archives
+            scheduler.release_root=root
+            signal.signal(signal.SIGUSR1,lambda *_: scheduler.notify_revocation())
+            scheduler.start()
+            try:supervise(root,store.root,args.deployment,args.listen_ip,args.port)
+            finally:
+                scheduler.stop()
+                archives.pool.shutdown(wait=True)
+            return
         scheduler.start()
         try:
             from ..runtime.cluster_monitor import from_environment

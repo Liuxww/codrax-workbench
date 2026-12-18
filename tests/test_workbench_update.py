@@ -130,6 +130,43 @@ def test_active_tasks_prevent_even_build(tmp_path,backup_enabled):
         module.perform(tmp_path,tmp_path/'stage',venv,workspace,tmp_path/'backups',lambda *args:pytest.fail('command executed'),check=lambda db:[('job','running')],backup_enabled=backup_enabled)
 
 
+@pytest.mark.parametrize('breaking',[False,True])
+def test_active_dispatcher_only_accepts_compatible_release(tmp_path,monkeypatch,breaking):
+    source_project(tmp_path)
+    runtime=tmp_path/'runtime'
+    workspace=runtime/'data'
+    workspace.mkdir(parents=True)
+    (workspace/'service.sqlite').touch()
+    anchor=runtime/'releases/update-a'
+    candidate=runtime/'releases/update-b'
+    for root in (anchor,candidate):
+        (root/'venv/bin').mkdir(parents=True)
+        (root/'venv/bin/python').touch()
+        (root/'src/perfsage/workbench').mkdir(parents=True)
+        (root/'src/perfsage/workbench/online_release.py').touch()
+        (root/'deployment.sha256').write_text(module.config_digest(runtime))
+    (runtime/'config').mkdir()
+    (runtime/'config/perfsage.service').write_text('original')
+    monkeypatch.setattr(module,'launch_identity',lambda *_:(anchor,anchor/'venv'))
+    monkeypatch.setattr(module,'prepare_release',lambda *args,**kw:(candidate,{}))
+    monkeypatch.setattr(module,'release_unit',lambda *_:'candidate')
+    monkeypatch.setattr(module,'verify_release',lambda *_:None)
+    monkeypatch.setattr(module,'incompatible',lambda *_:'storage.py' if breaking else None)
+    switched=[]
+    monkeypatch.setattr(module,'publish_online',lambda old,new,*_:switched.append((old,new)))
+    calls=[]
+    def update():
+        module.perform(tmp_path,tmp_path/'stage',runtime/'venv',workspace,runtime/'backups',
+                       lambda command,env:calls.append(command),check=lambda db:[('busy','running')])
+    if breaking:
+        with pytest.raises(ValueError,match='service was not stopped'):update()
+        assert not switched
+    else:
+        update()
+        assert switched==[(anchor,candidate)]
+    assert not any('stop' in cmd or 'backup' in cmd for cmd in calls)
+
+
 def test_candidate_has_own_dependencies_and_keeps_operator_unit_options(tmp_path):
     from source_runtime import ensure_dependencies,source_environment
     source_project(tmp_path)
@@ -147,6 +184,7 @@ def test_candidate_has_own_dependencies_and_keeps_operator_unit_options(tmp_path
     module.perform(tmp_path,tmp_path/'stage',venv,workspace,backup,
                    run,check=lambda db:[],ready=lambda path:None)
     assert any('install' in row for row in calls) # new generation owns its dependencies
+    assert next(i for i,row in enumerate(calls) if 'compileall' in row) < calls.index(['systemctl','stop','perfsage'])
     assert any('perfsage.vnext.build_native' in row for row in calls)
     assert 'TimeoutStopSec=120s' in unit.read_text()
     assert ' -m perfsage.workbench.cli ' in unit.read_text()
