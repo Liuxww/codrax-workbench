@@ -676,21 +676,50 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
              directory_key(str(row,"data_directory"))==directory_key(str(desc,"data_directory")));
     };
     A scopes,incomplete,conflicts;
-    for(const auto& [key,members]:groups) {
-        // Same device clock is proven only when the wall-minus-trace offset
-        // intervals have a common intersection. Never sort by capture filename.
-        I low=std::numeric_limits<I>::min(),high=std::numeric_limits<I>::max();
-        bool aligned=true;
+    for(auto& [key,members]:groups) {
+        // A matching marker pair can span captures without wall-clock anchors.
+        // Establish the span before partitioning, including marker-free files.
+        std::stable_sort(members.begin(),members.end(),[&](auto a,auto b){
+            return entries[a].store->first<entries[b].store->first;
+        });
+        std::map<I,std::pair<std::size_t,const V*>> events;
+        for(auto i:members)
+            if(const auto* points=array(get(entries[i].store->metadata,"scenario_markers")))
+                for(const auto& point:*points)events.emplace(point.at("timestamp_ns").integer(),std::make_pair(i,&point));
+        std::map<std::size_t,I> bridges;
+        auto start=events.end();
+        for(auto it=events.begin();it!=events.end();++it) {
+            const auto& [i,point]=it->second;
+            if(str(*point,"type")=="start"){start=it;continue;}
+            if(start==events.end())continue;
+            const auto& [owner,opening]=start->second;
+            if(str(*opening,"marker_identity")!=str(*point,"marker_identity")||
+               str(*opening,"operation_name")!=str(*point,"operation_name"))continue;
+            if(owner!=i)bridges[owner]=it->first;
+            start=events.end();
+        }
+        // Capture names resolve to seconds. Allow a one-second separation
+        // between offset intervals locally, without changing event timestamps.
+        std::vector<Group> domains;
+        I low=0,high=0,bridge_end=-1;
+        bool aligned=false;
         for(auto i:members) {
             const auto& clock=entries[i].descriptor.at("clock_alignment");
-            if(str(clock,"status")!="aligned"){aligned=false;break;}
+            const bool known=str(clock,"status")=="aligned";
             const I offset=clock.at("offset_ns").integer();
-            low=std::max(low,offset);
-            high=std::min(high,offset+clock.at("uncertainty_ns").integer());
+            const I upper=offset+clock.at("uncertainty_ns").integer();
+            const bool compatible=aligned&&known&&
+                static_cast<long double>(std::max(low,offset))-std::min(high,upper)<=1000000000;
+            if(domains.empty()||(!compatible&&entries[i].store->first>bridge_end))
+                domains.emplace_back();
+            domains.back().push_back(i);
+            if(known) {
+                low=compatible?std::max(low,offset):offset;
+                high=compatible?std::min(high,upper):upper;
+            }
+            aligned=known;
+            if(auto span=bridges.find(i);span!=bridges.end())bridge_end=std::max(bridge_end,span->second);
         }
-        std::vector<Group> domains;
-        if(aligned&&low<=high)domains.push_back(members);
-        else for(auto i:members)domains.push_back({i});
         for(const auto& domain:domains) {
             check_cancelled(control);
             std::map<I,V> starts;
@@ -726,6 +755,36 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
                 }
             }
             I ordinal=0;
+            // Only the step already running at capture start may fill the
+            // prefix. A later marker takes precedence over the StepInfo end.
+            const I first_start=starts.begin()->first;
+            for(auto i:domain) {
+                const auto& entry=entries[i];
+                const I first=entry.store->first;
+                if(first>=first_start)continue;
+                const V* active=nullptr;
+                I begin=0;
+                for(auto n:replaced) {
+                    const auto& row=original[n];
+                    if(!owns_step(i,row))continue;
+                    const auto a=normalized_bound_ns(row,&entry.descriptor,"start_us");
+                    const auto b=normalized_bound_ns(row,&entry.descriptor,"end_us");
+                    if(!a||!b||*a>first||*b<=first)continue;
+                    if(active){active=nullptr;break;}
+                    active=&row;begin=*a;
+                }
+                if(!active)continue;
+                V row=*active;
+                row["source_id"]=source_id(sources,i);
+                row["catalog_origin"]="trace_scenarios/1";
+                row["operation_window_basis"]="stepinfo_to_first_start";
+                row["marker_evidence"]=O{{"next_start",starts.begin()->second},{"step",*active}};
+                row["time_domain"]="trace";
+                row["start_ns"]=begin;row["end_ns"]=first_start;
+                row["start_us"]=begin/1000.0;row["end_us"]=first_start/1000.0;
+                ordinal=std::max(ordinal,int_at(row,"operation_index").value_or(1));
+                scopes.push_back(std::move(row));
+            }
             for(auto it=starts.begin();it!=starts.end();++it) {
                 check_cancelled(control);
                 const auto& [begin,point]=*it;

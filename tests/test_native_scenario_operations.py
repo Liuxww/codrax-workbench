@@ -19,10 +19,10 @@ def marker(t, name, kind='Start', thread='sh', pid=66666):
             f'{thread}-777 (777) [001] .... {t+.000001:.9f}: print: E|{pid}\n')
 
 
-def capture(tmp_path, sid, points, *, at=2, execution='007', side='target', aligned=True):
+def capture(tmp_path, sid, points, *, at=2, execution='007', side='target', aligned=True, first=.9):
     path=tmp_path/(sid+'.ftrace')
     _trace(path, [(1, at, .08, ['measure'])])
-    lines=(path.read_text(encoding='utf8')+''.join(points)).splitlines(True)
+    lines=(path.read_text(encoding='utf8').replace('0.900000000:',f'{first:.9f}:')+''.join(points)).splitlines(True)
     path.write_text(''.join(sorted(lines,key=lambda line:float(line.split(':')[0].split()[-1]))),encoding='utf8')
     return _source(sid,path,side=side,execution_id=execution,data_directory=str(tmp_path),
                    sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -95,6 +95,51 @@ def test_cross_source_start_boundary_requires_same_execution_side_and_clock(tmp_
     assert owners==(set() if other else {'first','second'})
     if not other:
         assert {r['scope']['operation_name'] for r in result['findings']}=={'A'}
+
+
+@pytest.mark.parametrize('names', [('trace_20261218120000@a','trace_20261218120003@b'),
+                                   ('trace_20261218120000_a','trace_20261218120003_b')])
+def test_filename_seconds_and_later_missing_clock(tmp_path,names):
+    a=capture(tmp_path,names[0],[marker(1,'A')],at=1.1,aligned=False)
+    b=capture(tmp_path,names[1],[marker(4,'B')],first=2.9,at=3,aligned=False)
+    c=capture(tmp_path,'unknown',[],first=5,at=6,aligned=False)
+    result=analyze(tmp_path,[c,b,a])
+    assert {r['source_id'] for r in result['findings'] if r['scope'].get('operation_name')=='A'}==set(names)
+
+
+def test_matching_end_proves_continuity_across_two_captures(tmp_path):
+    a=capture(tmp_path,'a',[marker(1,'A')],at=1.1)
+    b=capture(tmp_path,'b',[],first=2,at=2.1,aligned=False)
+    c=capture(tmp_path,'c',[],first=3,at=3.1,aligned=False)
+    d=capture(tmp_path,'d',[marker(4.1,'A','End'),marker(5,'B')],first=4,at=4.5,aligned=False)
+    result=analyze(tmp_path,[d,b,c,a])
+    assert {r['source_id'] for r in result['findings'] if r['scope'].get('operation_name')=='A'}=={'a','b','c','d'}
+
+
+def test_stepinfo_carry_in_until_first_start(tmp_path):
+    b=capture(tmp_path,'b',[marker(4,'B'),marker(5,'B','End')],first=2,at=3)
+    step=dict(side='target',test_case_name='QQ 启动',test_case_execution_id='007',operation_name='A',
+              start_us=1000000,end_us=2500000,time_domain='trace',operation_index=1)
+    result=analyze(tmp_path,[b],[step])
+    assert result['findings'][0]['scope']['operation_name']=='A'
+    assert [(s['operation_name'],s['operation_index'],s['end_ns']) for s in result['scenario_catalog']['scopes']]==[
+        ('A',1,4000000000),('B',2,5000000000)]
+
+
+def test_mismatched_end_cannot_bridge_unaligned_sources(tmp_path):
+    a=capture(tmp_path,'a',[marker(1,'A')],at=1.1)
+    b=capture(tmp_path,'b',[marker(3,'other','End'),marker(4,'B')],first=2,at=2.1,aligned=False)
+    result=analyze(tmp_path,[a,b])
+    assert not result['scenario_catalog']['scopes']
+
+
+def test_ambiguous_stepinfo_cannot_fill_prefix(tmp_path):
+    b=capture(tmp_path,'b',[marker(4,'B')],first=2,at=3)
+    steps=[dict(side='target',test_case_name='QQ 启动',test_case_execution_id='007',operation_name=name,
+                start_us=1000000,end_us=3500000,time_domain='trace',operation_index=i)
+           for i,name in enumerate(['A','other'],1)]
+    result=analyze(tmp_path,[b],steps)
+    assert not result['scenario_catalog']['scopes']
 
 
 def test_scenario_report_uses_effective_catalog_without_stepinfo(tmp_path):
