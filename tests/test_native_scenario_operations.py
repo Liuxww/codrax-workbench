@@ -116,6 +116,41 @@ def test_matching_end_proves_continuity_across_two_captures(tmp_path):
     assert {r['source_id'] for r in result['findings'] if r['scope'].get('operation_name')=='A'}=={'a','b','c','d'}
 
 
+@pytest.mark.parametrize('previous', ['aligned', 'marker_pair', 'missing'])
+def test_capture_prefix_prefers_previous_start_over_shifted_stepinfo(tmp_path,previous):
+    # Only the previous capture has A_Start. Shifted StepInfo covers
+    # the capture start and the frame at 21219.351.
+    offset=1797512175463687343
+    points=[marker(21227,'B'),marker(21230,'B','End')]
+    if previous=='marker_pair':
+        points.insert(0,marker(21226.903,'A','End'))
+    current=capture(tmp_path,'current',points,first=21219.097,at=21219.351)
+    current['clock_alignment']['offset_ns']=offset
+    sources=[current]
+    if previous!='missing':
+        prior=capture(tmp_path,'prior',[marker(21200.615,'A')],first=21200,at=21201,
+                      aligned=previous=='aligned')
+        if previous=='aligned':
+            prior['clock_alignment']['offset_ns']=offset
+        sources.append(prior)
+    step=dict(side='target',test_case_name='QQ 启动',test_case_execution_id='007',operation_name='shifted',
+              start_us=offset//1000+21210000000,end_us=offset//1000+21226903000,
+              time_domain='unix',operation_index=1)
+    result=analyze(tmp_path,sources,[step])
+    prefix,second=[s for s in result['scenario_catalog']['scopes'] if s['source_id']=='current']
+    frame,=[f for f in result['findings'] if f['source_id']=='current']
+    expected='shifted' if previous=='missing' else 'A'
+    assert frame['scope']['operation_name']==prefix['operation_name']==expected
+    assert (prefix['operation_index'],second['operation_index'])==(1,2)
+    assert prefix['end_ns']==second['start_ns']==21227000000000
+    if previous=='missing':
+        assert prefix['operation_window_basis']=='stepinfo_to_first_start'
+    else:
+        assert prefix['operation_window_basis']=='next_start'
+        assert prefix['marker_evidence']['start']['source_id']=='prior'
+        assert prefix['marker_evidence']['next_start']['source_id']=='current'
+
+
 def test_stepinfo_carry_in_until_first_start(tmp_path):
     b=capture(tmp_path,'b',[marker(4,'B'),marker(5,'B','End')],first=2,at=3)
     step=dict(side='target',test_case_name='QQ 启动',test_case_execution_id='007',operation_name='A',
