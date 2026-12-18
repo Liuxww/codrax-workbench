@@ -41,6 +41,17 @@ def test_skipped_model_review_preserves_all_native_pair_fields(decision):
     assert frame==original
 
 
+def test_operation_behavior_rejection_survives_saved_review():
+    data=sample('retain')
+    frame=data['frame']['items'][0]
+    frame['baseline']=None
+    frame['baseline_match']=dict(matched=False,reason='操作内全量帧行为差异过大',
+                                 operation_behavior=dict(weighted_jaccard_distance=.75))
+    projected,=project_reviewed_frames(data)['frame']['items']
+    assert projected['baseline_match']==frame['baseline_match']
+    assert projected['baseline'] is None
+
+
 def test_ordinary_trace_frame_results_use_the_same_identity_projection():
     data=sample('reference_only')
     group=data['overview'].pop('operation_comparison')['rows'][0]

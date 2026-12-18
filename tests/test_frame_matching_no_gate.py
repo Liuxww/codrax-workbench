@@ -152,5 +152,6 @@ def test_missing_later_operation_instances_is_not_specific_to_swipes(tmp_path, o
     assert result['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=2)
     matched = [r for r in result['rows'] if r['status'] != 'unmatched']
     assert len(matched) == 1 and matched[0]['target_frame_ref']['start_ns'] == 1000000000
-    assert all(r['sub_reason'] == 'no_same_operation_baseline'
+    # Later steps share the same named pool. Only the first target can use its sole frame.
+    assert all(r['sub_reason'] == 'baseline_candidates_occupied' and '不能重复使用' in r['reason_summary']
                for r in result['rows'] if r['status'] == 'unmatched')

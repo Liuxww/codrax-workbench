@@ -46,14 +46,15 @@ def frame(identity,start,duration,markers=('BusinessPaint',),*,tid=100,name='com
 def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,baseline_operation='open',period_ms=16,
             baseline_calls=(),target_calls=(),frame_cards=False,selected_platform='all',operation_window_basis=None,
             application_name='shared.app', operation_windows=None, interval_threshold_ms=None, requested_application=None,
-            missing_render=(),refresh_hz=60.):
+            missing_render=(),refresh_hz=60.,baseline_execution='A'):
     sources=[];operations=[]
     for side,frames in [('target',target),('baseline',baseline)]:
         if frames is None:
             continue
         path=tmp_path/side/'case_A/hitrace'/f'{side}.ftrace'
         write_trace(path,frames,baseline_calls if side=='baseline' else target_calls,missing_render=missing_render)
-        source=_source(side,path,side=side,platform='all',test_case_name='case',test_case_execution_id='A')
+        execution='A' if side=='target' else baseline_execution
+        source=_source(side,path,side=side,platform='all',test_case_name='case',test_case_execution_id=execution)
         source.update(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),data_directory=str(path.parent.parent))
         sources.append(source)
         windows = operation_windows or [(1, 800000, 4000000)]
@@ -61,7 +62,7 @@ def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,base
             windows = windows[side]
         for index, start, end in windows:
             operations.append(dict(source_id=side,side=side,application_name=application_name,test_case_name='case',
-                test_case_execution_id='A',operation_index=index,operation_name='open' if side=='target' else baseline_operation,
+                test_case_execution_id=execution,operation_index=index,operation_name='open' if side=='target' else baseline_operation,
                 start_us=start,end_us=end,time_domain='trace'))
             if operation_window_basis:
                 operations[-1]['operation_window_basis']=operation_window_basis
@@ -315,10 +316,103 @@ def test_harmony_does_not_use_aosp_jank_count_for_duration(tmp_path):
     assert row['frame_duration_features']['baseline']['matching_duration_ns']==200000000
 
 
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+def test_same_named_operation_matches_across_step_numbers(tmp_path,platform):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    result=execute(tmp_path,[frame(41,1.,.08,platform=lane)],[frame(91,2.,.005,platform=lane)],
+        selected_platform=platform,application_name='com.example.app',
+        operation_windows={'target':[(5,800000,1400000)],'baseline':[(6,1800000,2400000)]})
+    _,row,ref=match_for(result,41)
+    assert ref and ref['scope']['operation_index']==6
+    assert row['codrax_context']['baseline']['source_id']=='baseline'
+    assert [c['frame_id'] for c in row['preanalysis_candidates']]==[91]
+
+
+def test_repeated_operation_pools_both_windows(tmp_path):
+    result=execute(tmp_path,[frame(41,1.,.08,('PaintCart',))],
+        [frame(90,1.,.004,('Other',)),frame(91,2.,.005,('PaintCart',))],
+        operation_windows={'target':[(5,800000,1400000)],
+                           'baseline':[(5,800000,1400000),(6,1800000,2400000)]})
+    matching,row,ref=match_for(result,41)
+    group,=matching['matching_audit']['groups']
+    assert group['baseline_frame_count']==2
+    assert {c['frame_id'] for c in row['preanalysis_candidates']}=={90,91}
+    assert ref['frame_identity']==91 and ref['scope']['operation_index']==6
+
+
+def test_same_name_cannot_borrow_another_execution(tmp_path):
+    result=execute(tmp_path,[frame(41,1.,.08)],[frame(91,1.,.005)],baseline_execution='B')
+    _,row,ref=match_for(result,41)
+    assert ref is None and row['status']=='unmatched' and not row.get('preanalysis_candidates')
+    assert '执行 ID' in row['reason_summary']
+
+
 def test_different_operation_does_not_receive_fallback(tmp_path):
     result=execute(tmp_path,[frame(41,1.5,.15)], [frame(901,1.5,.2)],baseline_operation='close')
     _,row,reference=match_for(result,41)
     assert reference is None and row['status']=='unmatched'
+    assert '同名操作' in row['reason_summary']
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+def test_full_operation_behavior_blocks_even_identical_jank_frame(tmp_path,platform):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    def population(first,marker):
+        return [frame(first+i,1+i*.12,.07 if i==4 else .006,
+                      ('SharedDraw' if i==4 else marker,),platform=lane) for i in range(10)]
+    names=('H:Pipeline::FlushLayout','H:Pipeline::FlushRender') if platform=='harmony' else ('CartLayout','PlayerDraw')
+    result=execute(tmp_path,population(100,names[0]),population(200,names[1]),
+                   selected_platform=platform,application_name='com.example.app',frame_cards=True)
+    _,row,ref=match_for(result,104)
+    assert row['status']=='unmatched' and ref is None and not row.get('preanalysis_candidates')
+    assert row['route_reason']=='operation_behavior_mismatch'
+    assert row['operation_behavior']['target_marker_frames']==10
+    assert row['operation_behavior']['baseline_marker_frames']==10
+    assert not row['codrax_context'].get('baseline')
+    from perfsage.vnext.frame_card_records import prepare
+    findings=prepare(result,dict(run_id='matching-sync'))['analysis']['findings']
+    card=next(r['frame_card'] for r in findings if r['observation_id']==row['target_observation_id'])
+    assert card['baseline_match']['reason']==row['reason_summary']
+    assert '全量帧行为差异' in row['reason_summary']
+
+
+def test_behavior_gate_ignores_frame_count_length_and_call_repetitions(tmp_path):
+    target=[frame(100+i,1+i*.12,.07 if i==3 else .03,('Paint','Paint')) for i in range(8)]
+    baseline=[frame(200+i,1+i*.08,.002,('Paint',)) for i in range(24)]
+    _,row,ref=match_for(execute(tmp_path,target,baseline),103)
+    assert ref and row['preanalysis_candidates']
+
+
+@pytest.mark.parametrize('n,changed,blocked',[(7,6,False),(10,3,False),(10,4,True)])
+def test_marker_coverage_threshold_and_insufficient_evidence(tmp_path,n,changed,blocked):
+    target=[frame(100+i,1+i*.1,.07 if i==0 else .005,('Paint','Layout')) for i in range(n)]
+    baseline=[frame(200+i,1+i*.1,.005,('Paint',) if i>=n-changed else ('Paint','Layout')) for i in range(n)]
+    _,row,ref=match_for(execute(tmp_path,target,baseline),100)
+    assert (row.get('route_reason')=='operation_behavior_mismatch') is blocked
+    assert (ref is None) is blocked
+
+
+def test_weighted_distance_can_block_without_a_large_single_marker_delta(tmp_path):
+    def markers(first,names):
+        return [frame(first+i,1+i*.1,.07 if i==0 else .005,('Paint',names[i%4])) for i in range(12)]
+    result=execute(tmp_path,markers(100,['Home','Cart','Search','Profile']),
+                   markers(200,['Player','Video','Music','Lyrics']))
+    _,row,ref=match_for(result,100)
+    assert ref is None
+    evidence=row['operation_behavior']
+    assert abs(evidence['target_per_mille']-evidence['baseline_per_mille'])==250
+    assert evidence['weighted_jaccard_distance']==pytest.approx(2/3)
+
+
+def test_behavior_gate_filters_only_incompatible_occurrence(tmp_path):
+    target=[frame(100+i,1+i*.1,.07 if i==3 else .005,('PaintCart',)) for i in range(9)]
+    baseline=[frame(200+i,1+i*.1,.005,('PaintVideo',)) for i in range(9)]
+    baseline.extend(frame(300+i,2+i*.1,.005,('PaintCart',)) for i in range(9))
+    result=execute(tmp_path,target,baseline,operation_windows={
+        'target':[(1,900000,1900000)],'baseline':[(1,900000,1900000),(2,1900000,2900000)]})
+    _,row,ref=match_for(result,103)
+    assert ref['scope']['operation_index']==2
+    assert all(c['frame_id']>=300 for c in row['preanalysis_candidates'])
 
 
 def test_near_event_beats_longer_same_priority_outside_one_second(tmp_path):

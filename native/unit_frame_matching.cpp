@@ -1897,14 +1897,16 @@ std::string canonical(std::string text) {return frame_marker_template(std::move(
 // every row for queries and publication; it does not define a logical thread.
 using ThreadSequence=std::tuple<I,I,I>;
 std::map<ThreadSequence,A> logical_threads(A rows) {
-    using Identity=std::tuple<I,I,std::string,std::string,bool,I>;
+    using Identity=std::tuple<I,I,std::string,std::string,bool,I,std::string>;
     std::map<Identity,std::map<I,A>> captures;
     for(auto& row:rows) {
         const auto source=int_at(row,"_matching_source_index").value_or(-1);
         const auto pid=int_at(row,"process_id").value_or(-1),tid=int_at(row,"thread_id").value_or(-1);
         const bool bound=truthy(get(row,"_matching_operation_time_bound"))&&pid>0;
         // Without a shared operation clock or PID, retain capture isolation.
-        captures[{pid,tid,str(row,"process_name"),str(row,"thread_name"),bound,bound?I(0):source}][source].push_back(std::move(row));
+        // Each occurrence keeps its own event sequence even when names repeat.
+        captures[{pid,tid,str(row,"process_name"),str(row,"thread_name"),bound,bound?I(0):source,
+            str(row,"_matching_occurrence")}][source].push_back(std::move(row));
     }
     std::map<ThreadSequence,A> result;I lane_id=0;
     for(auto& logical:captures) {
@@ -2330,6 +2332,23 @@ void align_operation_events(A& target,A& baseline,const ControlView& control) {
     apply_operation_events(target,a);apply_operation_events(baseline,b);
 }
 
+struct OperationMarkers {
+    I covered=0;
+    std::map<std::string,I> rates;
+    OperationMarkers(A& rows,const ControlView& control) {
+        // All normal and anomalous frames contribute. A missing profile is not a negative observation.
+        for(auto& row:rows) {
+            check_cancelled(control);
+            const auto* markers=object(get(row,"_operation_markers"));
+            if(!markers||markers->empty())continue;
+            ++covered;
+            for(const auto& marker:*markers)++rates[marker.first];
+            std::get<O>(row.data).erase("_operation_markers");
+        }
+        for(auto& entry:rates)entry.second=1000*entry.second/covered;
+    }
+};
+
 // Each scoring invocation owns one logical process/thread sequence per side.
 // Capture provenance is preserved; never join different execution identities.
 V match_thread_populations(A target,A baseline,const V& selected,const V& history,
@@ -2338,22 +2357,23 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
     const auto single_capture=[](const A& rows){return rows.empty()||std::all_of(rows.begin(),rows.end(),[&](const auto& row){return int_at(row,"_matching_source_index")==int_at(rows.front(),"_matching_source_index");});};
     const bool single_capture_pair=single_capture(target)&&single_capture(baseline);
     auto targets=logical_threads(std::move(target)),baselines=logical_threads(std::move(baseline));
-    if(single_capture_pair&&targets.size()==1&&baselines.size()==1&&matching_thread_compatible(targets.begin()->second.front(),baselines.begin()->second.front())) {
-        align_operation_events(targets.begin()->second,baselines.begin()->second,control);
-        auto result=match_frame_population_impl(targets.begin()->second,baselines.begin()->second,
-            selected,history,control,budget,longer,events,true,radar,&occupied);
-        result["algorithm"]["sequence_policy"]="logical-operation-process-thread/3-fixed-baseline";
-        result["algorithm"]["target_sequence_count"]=1;result["algorithm"]["baseline_sequence_count"]=1;
-        return result;
-    }
+    std::map<ThreadSequence,OperationMarkers> baseline_markers;
     std::set<std::string> wanted,assigned=occupied;
     for(const auto& row:*array(&selected))wanted.insert(string(&row));
     A matches,candidates,rejected;V algorithm=V::object();
+    const bool repeated=std::any_of(baselines.begin(),baselines.end(),[&](const auto& sequence){
+        return str(sequence.second.front(),"_matching_occurrence")!=str(baselines.begin()->second.front(),"_matching_occurrence");
+    });
     for(auto& target_sequence:targets) {
         check_cancelled(control);A requested;
         for(const auto& frame:target_sequence.second)if(wanted.count(key(frame)))requested.emplace_back(key(frame));
         if(requested.empty())continue;
+        const OperationMarkers target_markers(target_sequence.second,control);
+        V blocked_behavior;
+        I blocked_sequences=0;
+        bool occupied_sequence=false;
         using GroupRank=std::tuple<int,int,AssignmentScore,I,double>;
+        std::map<std::string,std::multimap<GroupRank,V,std::greater<GroupRank>>> ranked_windows;
         std::optional<GroupRank> best_rank;V best;
         bool best_truncated=false;std::size_t equivalents=0;
         std::map<std::string,A> near_keys;
@@ -2361,6 +2381,36 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
         for(auto& baseline_sequence:baselines) {
             check_cancelled(control);
             if(!matching_thread_compatible(target_sequence.second.front(),baseline_sequence.second.front()))continue;
+            const auto& base=baseline_markers.try_emplace(baseline_sequence.first,baseline_sequence.second,control).first->second;
+            if(target_markers.covered>=8&&base.covered>=8) {
+                std::map<std::string,std::pair<I,I>> rates;
+                for(const auto& [name,rate]:target_markers.rates)rates[name].first=rate;
+                for(const auto& [name,rate]:base.rates)rates[name].second=rate;
+                const auto diff=compare_marker_rates(rates);
+                if(diff.significant()) {
+                    if(!blocked_sequences++)blocked_behavior=O{
+                        {"target_marker_frames",target_markers.covered},{"baseline_marker_frames",base.covered},
+                        {"target_frames",I(target_sequence.second.size())},{"baseline_frames",I(baseline_sequence.second.size())},
+                        {"baseline_source",str(baseline_sequence.second.front(),"_vnext_source_id")},
+                        {"baseline_operation_index",str(baseline_sequence.second.front(),"_matching_occurrence")},
+                        {"marker",diff.marker},{"target_per_mille",diff.target_rate},{"baseline_per_mille",diff.baseline_rate},
+                        {"weighted_jaccard_distance",1.-double(diff.common)/diff.total}};
+                    continue;
+                }
+            }
+            if(!assigned.empty()&&std::all_of(baseline_sequence.second.begin(),baseline_sequence.second.end(),
+                    [&](const auto& frame){return assigned.count(key(frame));})) {
+                occupied_sequence=true;
+                continue;
+            }
+            if(single_capture_pair&&targets.size()==1&&baselines.size()==1) {
+                align_operation_events(target_sequence.second,baseline_sequence.second,control);
+                auto result=match_frame_population_impl(target_sequence.second,baseline_sequence.second,
+                    selected,history,control,budget,longer,events,true,radar,&occupied);
+                result["algorithm"]["sequence_policy"]="logical-operation-process-thread/3-fixed-baseline";
+                result["algorithm"]["target_sequence_count"]=1;result["algorithm"]["baseline_sequence_count"]=1;
+                return result;
+            }
             AuditBudget trial_budget;AssignmentScore score{};
             align_operation_events(target_sequence.second,baseline_sequence.second,control);
             auto trial=match_frame_population_impl(target_sequence.second,baseline_sequence.second,
@@ -2378,6 +2428,15 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
                     value(baseline_sequence.second.at(bi),"_operation_offset_us"));
             }
             const GroupRank rank{process_rank,trial.at("matches").items().empty()?0:role_rank,score,I(baseline_sequence.second.size()),-distance};
+            // Preserve sequence rank, then native frame rank within each occurrence.
+            if(repeated)for(const auto& detail:*array(get(trial,"candidates"))) {
+                auto& top=ranked_windows[str(detail,"target_frame_key")];
+                for(const auto& candidate:*array(get(detail,"candidates"))) {
+                    top.emplace(rank,O{{"baseline_frame_key",candidate.at("baseline_frame_key")},
+                        {"baseline_priority",candidate.at("baseline_priority")},{"score",candidate.at("score")}});
+                    if(top.size()>5)top.erase(std::prev(top.end()));
+                }
+            }
             const bool better=!best_rank||rank>*best_rank,equal=best_rank&&rank==*best_rank;
             if(!better&&!equal)continue;
             if(better){equivalents=0;near_keys.clear();near_counts.clear();}
@@ -2395,22 +2454,28 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
             if(better){best_rank=rank;best=std::move(trial);best_truncated=trial_budget.omitted!=0;}
         }
         if(!best_rank) {
+            const auto reason=occupied_sequence?"baseline_candidates_occupied":
+                blocked_sequences?"operation_behavior_mismatch":"compatible_thread_sequence_unavailable";
+            if(blocked_sequences)blocked_behavior["blocked_sequences"]=blocked_sequences;
             for(const auto& name:requested) {
                 candidates.emplace_back(O{{"target_frame_key",name},{"matching_route","blocked"},
-                    {"route_reason","compatible_thread_sequence_unavailable"},{"candidates",A{}}});
-                rejected.emplace_back(O{{"target_frame_key",name},{"reason","compatible_thread_sequence_unavailable"},{"candidates",A{}}});
+                    {"route_reason",reason},{"candidates",A{}}});
+                rejected.emplace_back(O{{"target_frame_key",name},{"reason",reason},{"candidates",A{}}});
+                if(blocked_sequences&&!occupied_sequence)rejected.back()["operation_behavior"]=blocked_behavior;
             }
             continue;
         }
         if(!truthy(&algorithm))algorithm=copy(get(best,"algorithm"));
         if(best_truncated)++budget.omitted;
-        // Keep the winning thread's ranked identities for operation review.
+        // A repeated operation can contribute candidates from several windows.
         // Detailed score components remain in the trial audit only.
         for(const auto& detail:*array(get(best,"candidates"))) {
             A shortlist;
-            if(const auto* ranked=array(get(detail,"candidates")))for(const auto& candidate:*ranked)
+            if(repeated) {
+                for(auto& item:ranked_windows.at(str(detail,"target_frame_key")))shortlist.push_back(std::move(item.second));
+            } else if(const auto* ranked=array(get(detail,"candidates")))for(const auto& candidate:*ranked)
                 shortlist.emplace_back(O{{"baseline_frame_key",copy(get(candidate,"baseline_frame_key"))},
-                    {"score",copy(get(candidate,"score"))}});
+                    {"baseline_priority",copy(get(candidate,"baseline_priority"))},{"score",copy(get(candidate,"score"))}});
             candidates.emplace_back(O{{"target_frame_key",copy(get(detail,"target_frame_key"))},
                 {"matching_route",copy(get(detail,"matching_route"))},{"route_reason",copy(get(detail,"route_reason"))},
                 {"candidates",std::move(shortlist)}});
@@ -2668,14 +2733,14 @@ MatchingDemand matching_demand(const SourceSet& sources,const ScopePlan& plan,
     for(std::size_t i=0;i<plan.frames->rows.size();++i) {
         check_cancelled(control);const auto& frame=plan.frames->rows[i];
         if(!requested.count({frame.source_index,frame.tid,frame.start_ns,frame.end_ns}))continue;
-        const auto operation=operations.operation_key(i);if(operation.empty())continue;
+        const auto operation=operations.match_key(i);if(operation.empty())continue;
         wanted_operations.insert(operation);roles[{operation,frame.frame_platform}][{frame.source_index,frame.tid}]=&identity(i);
         target_threads.emplace(frame.source_index,frame.tid,frame.frame_platform);
     }
     using BaselineRole=std::tuple<std::size_t,std::string,std::uint8_t,std::string>;
     std::map<BaselineRole,std::set<I>> baseline_threads;
     for(std::size_t i=0;i<plan.frames->rows.size();++i) {
-        check_cancelled(control);const auto& frame=plan.frames->rows[i];const auto operation=operations.operation_key(i);
+        check_cancelled(control);const auto& frame=plan.frames->rows[i];const auto operation=operations.match_key(i);
         if(side(frame.source_index)!="baseline"||!wanted_operations.count(operation))continue;
         const auto wanted=roles.find({operation,frame.frame_platform});if(wanted==roles.end())continue;
         const auto& own=identity(i);
@@ -2683,7 +2748,7 @@ MatchingDemand matching_demand(const SourceSet& sources,const ScopePlan& plan,
         baseline_threads[{frame.source_index,str(own,"thread_name"),frame.frame_platform,operation}].insert(frame.tid);
     }
     for(std::size_t i=0;i<plan.frames->rows.size();++i) {
-        check_cancelled(control);const auto& frame=plan.frames->rows[i];const auto operation=operations.operation_key(i);
+        check_cancelled(control);const auto& frame=plan.frames->rows[i];const auto operation=operations.match_key(i);
         if(!wanted_operations.count(operation))continue;
         if(side(frame.source_index)=="target")demand.candidates[i]=target_threads.count({frame.source_index,frame.tid,frame.frame_platform})!=0;
         else {
@@ -2716,7 +2781,8 @@ void attach_context_source(V& row,const SourceLease& source) {
     }
 }
 void attach_context_operation(V& row,const OperationRecord& operation) {
-    row["_matching_operation_key"]=operation.identity;
+    row["_matching_operation_key"]=operation.match_identity;
+    row["_matching_occurrence"]=scalar_key(get(operation.scope,"operation_index"));
     row["_matching_operation_bounds_trusted"]=str(operation.scope,"operation_window_basis")!="capture_envelope";
     if(operation.start_ns)row["_matching_operation_start_ns"]=*operation.start_ns;
     if(operation.end_ns)row["_matching_operation_end_ns"]=*operation.end_ns;
@@ -2788,6 +2854,15 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
         frame["function_cost"]=double(duration)/1000000.;
     }
     for(std::size_t i=0;i<result.size();++i){const auto& frame=plan.frames->rows[i];auto& f=result[i];const auto name=str(f,"function_name");if(names.at({frame.source_index,name})>1)f["function_name"]=name+" @"+std::to_string(frame.tid)+":"+std::to_string(frame.start_ns);if((plan.comparison_detail_required(i)&&(!detail_mask||detail_mask->at(i))))threads[{frame.source_index,frame.tid}].push_back(&f);}
+    // Normal target frames can be count-only for scoring. Collect just their
+    // marker presence on the same index as detailed frames, without enriching them.
+    using Thread=std::pair<std::size_t,I>;
+    std::map<Thread,std::vector<std::size_t>> marker_rows;
+    if(detail_mask)for(std::size_t i=0;i<result.size();++i)if(detail_mask->at(i)) {
+        const auto& frame=plan.frames->rows[i];
+        const Thread thread{frame.source_index,frame.tid};
+        marker_rows[thread].push_back(i);
+    }
     // Include count-only frames when finding the actual preceding frame.
     using Lane=std::tuple<std::size_t,I,int>;
     std::map<Lane,std::vector<std::size_t>> lanes;
@@ -2856,6 +2931,27 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
         const auto& source=sources.acquire(group.first.first);
         if(!source.store)return;
         const auto thread=index_thread(*source.store,group.first.second);
+        if(detail_mask)for(auto index:marker_rows.at(group.first)) {
+            check_cancelled(worker_control);
+            const auto& frame=plan.frames->rows[index];
+            auto it=std::lower_bound(thread.rows.begin(),thread.rows.end(),frame.start_ns,
+                [](const auto* call,I start){return call->start<start;});
+            O markers;
+            for(;it!=thread.rows.end()&&(*it)->start<frame.end_ns;++it) {
+                const auto& call=**it;
+                if(call.start<=frame.start_ns||call.end<=call.start||call.end>frame.end_ns)continue;
+                const auto& name=thread.names[std::size_t(it-thread.rows.begin())];
+                // Drop instance parameters, detector output and callback timing metadata.
+                if(name.rfind("jank_event_sync",0)==0||name.rfind("Choreographer#doFrame",0)==0)continue;
+                // H: and C++ namespace separators are part of the marker name.
+                auto end=name.find_first_of("@=[ (");
+                auto colon=name.find(':',name.rfind("H:",0)==0?2:0);
+                while(colon!=std::string::npos&&name[colon+1]==':')colon=name.find(':',colon+2);
+                const auto token=name.substr(0,std::min(end,colon));
+                if(!token.empty())markers.emplace(token,true);
+            }
+            result[index]["_operation_markers"]=std::move(markers);
+        }
         enrich(group.second,thread,worker_control,&previous_gap_starts);
         if(!operation_starts.empty())attach_preceding_bursts(group.second,thread,operation_starts,worker_control);
         A templates;std::set<std::string> entries;
@@ -3883,7 +3979,6 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     struct PriorityDiagnostic {std::size_t row;double weight,time,ranking;};
     std::vector<PriorityDiagnostic> priority_diagnostics;
     AuditBudget audit_budget;I omitted_groups=0,omitted_rejections=0,omitted_rows=0;bool nested_audit_truncated=false;
-    std::array<std::pair<std::size_t,std::size_t>,audit_records_limit> rejected_indices{};std::size_t rejected_index_count=0;
     V population_audit=audit_inventory(sources,plan,input,audit_budget,control);
     const bool source_audit_truncated=truthy(get(population_audit,"truncated"));
     const bool cleanup_policy=(str(input,"kind").empty()||str(input,"kind")=="trace")&&
@@ -4063,7 +4158,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         const auto* name=source.store?source.store->thread_name(frame.tid):nullptr;
         return name&&!name->empty()&&*name!="<...>"?*name+"\x1f"+std::to_string(frame.frame_platform):"unavailable:"+std::to_string(frame.source_index)+":"+std::to_string(frame.tid);
     };
-    for(std::size_t i=0;i<prepared.size();++i){const auto& frame=plan.frames->rows[i];identities[i]=operations.operation_key(i);if(const auto binding=operations.frame_operation_keys.find(i);binding!=operations.frame_operation_keys.end())attach_context_operation(prepared[i],operations.operations.at(binding->second));if(identities[i].empty()||(cleanup_policy&&!demand.candidates[i]))continue;const auto app=application_for(i);if(app.empty())continue;auto& group=groups[{app,identities[i],thread_for(i),frame_family(i)}];group.operation=true;const auto side=first_string(sources.entries.at(frame.source_index).descriptor,{"side","role"});if(side=="target")group.targets.insert(i);else if(side=="baseline")group.baselines.insert(i);}
+    for(std::size_t i=0;i<prepared.size();++i){const auto& frame=plan.frames->rows[i];identities[i]=operations.match_key(i);if(const auto binding=operations.frame_operation_keys.find(i);binding!=operations.frame_operation_keys.end())attach_context_operation(prepared[i],operations.operations.at(binding->second));if(identities[i].empty()||(cleanup_policy&&!demand.candidates[i]))continue;const auto app=application_for(i);if(app.empty())continue;auto& group=groups[{app,identities[i],thread_for(i),frame_family(i)}];group.operation=true;const auto side=first_string(sources.entries.at(frame.source_index).descriptor,{"side","role"});if(side=="target")group.targets.insert(i);else if(side=="baseline")group.baselines.insert(i);}
     std::vector<std::size_t> target_sources,baseline_sources;for(std::size_t i=0;i<sources.entries.size();++i){const auto side=first_string(sources.entries.at(i).descriptor,{"side","role"});if(side=="target")target_sources.push_back(i);if(side=="baseline")baseline_sources.push_back(i);}
     // The legacy explicit two-source fallback is a run-level contract. One
     // business-scoped metric/catalog row forbids inventing an unscoped pair
@@ -4101,29 +4196,29 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     std::stable_partition(group_order.begin(),group_order.end(),[&](const auto& group){return !groups.at(group).reference;});
     std::map<std::size_t,std::pair<std::string,std::string>> routes_by_scope;
     std::map<std::size_t,V> contexts_by_scope;
+    std::map<std::size_t,V> failures_by_scope;
     std::map<std::size_t,V> ranked_candidates_by_scope;
-    std::set<std::size_t> completed;std::size_t aligned=0;for(const auto& ordered_key:group_order){auto& entry=*groups.find(ordered_key);auto& members=entry.second;if(members.scopes.empty()||members.targets.empty()||members.baselines.empty())continue;A a,b;std::map<std::string,std::size_t> by_key;const auto populate=[&](const auto& indices,A& population){std::map<std::size_t,double> origins,operation_spans;bool aligned_clocks=true;double wall_origin=std::numeric_limits<double>::infinity();for(const auto i:indices){const auto& frame=plan.frames->rows[i];if(!members.operation)continue;const auto found=records.find({frame.source_index,operations.operation_key(i)});if(found==records.end()||!found->second->start_ns)continue;origins[frame.source_index]=double(*found->second->start_ns)/1000.;if(found->second->end_ns&&*found->second->end_ns>*found->second->start_ns)operation_spans[frame.source_index]=double(*found->second->end_ns-*found->second->start_ns)/1000.;const auto& clock=sources.entries.at(frame.source_index).descriptor.at("clock_alignment");aligned_clocks=aligned_clocks&&str(clock,"status")=="aligned"&&int_at(clock,"uncertainty_ns").value_or(-1)==0;wall_origin=std::min(wall_origin,origins[frame.source_index]+value(clock,"offset_ns")/1000.);}if(members.operation&&!aligned_clocks){wall_origin=std::numeric_limits<double>::infinity();for(const auto& o:origins)wall_origin=std::min(wall_origin,o.second);}if(!cleanup_policy)for(auto& o:origins)o.second=wall_origin-(aligned_clocks?value(sources.entries.at(o.first).descriptor.at("clock_alignment"),"offset_ns")/1000.:0.);
-        for(const auto i:indices){auto row=prepared[i];if(!run_business_scoped&&target_sources.size()==1&&baseline_sources.size()==1)row["_matching_explicit_source_pair"]=true;if(event_priority)row["_event_priority_matching"]=true;const auto& frame=plan.frames->rows[i];row["app_name"]=std::get<0>(entry.first);if(!cleanup_policy)row["process_name"]=std::get<0>(entry.first);row["_exact_operation_population"]=members.operation;if(members.reference)row["_reference_only_population"]=true;if(members.operation){const auto origin=origins.find(frame.source_index);if(origin==origins.end())continue;row["kernel_time"]=value(row,"kernel_time")-origin->second;row["_operation_offset_us"]=value(row,"kernel_time");row["_matching_operation_time_bound"]=true;if(const auto span=operation_spans.find(frame.source_index);span!=operation_spans.end())row["_matching_operation_duration_us"]=span->second;}by_key[key(row)]=i;population.push_back(std::move(row));}
-        std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return std::make_tuple(value(x,"kernel_time"),str(x,"_vnext_source_id"),int_at(x,"thread_id").value_or(0))<std::make_tuple(value(y,"kernel_time"),str(y,"_vnext_source_id"),int_at(y,"thread_id").value_or(0));});std::map<std::pair<std::size_t,I>,A> per_source;
+    std::set<std::size_t> completed;std::size_t aligned=0;for(const auto& ordered_key:group_order){auto& entry=*groups.find(ordered_key);auto& members=entry.second;if(members.scopes.empty()||members.targets.empty()||members.baselines.empty())continue;A a,b;std::map<std::string,std::size_t> by_key;const auto populate=[&](const auto& indices,A& population){std::map<std::size_t,double> origins,operation_spans;bool aligned_clocks=true;double wall_origin=std::numeric_limits<double>::infinity();for(const auto i:indices){const auto& frame=plan.frames->rows[i];if(!members.operation)continue;const auto window=operations.frame_operation_keys.at(i);const auto found=records.find({frame.source_index,operations.operation_key(i)});if(found==records.end()||!found->second->start_ns)continue;origins[window]=double(*found->second->start_ns)/1000.;if(found->second->end_ns&&*found->second->end_ns>*found->second->start_ns)operation_spans[window]=double(*found->second->end_ns-*found->second->start_ns)/1000.;const auto& clock=sources.entries.at(frame.source_index).descriptor.at("clock_alignment");aligned_clocks=aligned_clocks&&str(clock,"status")=="aligned"&&int_at(clock,"uncertainty_ns").value_or(-1)==0;wall_origin=std::min(wall_origin,origins[window]+value(clock,"offset_ns")/1000.);}if(members.operation&&!aligned_clocks){wall_origin=std::numeric_limits<double>::infinity();for(const auto& o:origins)wall_origin=std::min(wall_origin,o.second);}if(!cleanup_policy)for(auto& o:origins)o.second=wall_origin-(aligned_clocks?value(sources.entries.at(operations.operations.at(o.first).source_index).descriptor.at("clock_alignment"),"offset_ns")/1000.:0.);
+        for(const auto i:indices){auto row=prepared[i];if(!run_business_scoped&&target_sources.size()==1&&baseline_sources.size()==1)row["_matching_explicit_source_pair"]=true;if(event_priority)row["_event_priority_matching"]=true;row["app_name"]=std::get<0>(entry.first);if(!cleanup_policy)row["process_name"]=std::get<0>(entry.first);row["_exact_operation_population"]=members.operation;if(members.reference)row["_reference_only_population"]=true;if(members.operation){const auto window=operations.frame_operation_keys.at(i);const auto origin=origins.find(window);row["_matching_window"]=I(window);if(origin==origins.end())continue;row["kernel_time"]=value(row,"kernel_time")-origin->second;row["_operation_offset_us"]=value(row,"kernel_time");row["_matching_operation_time_bound"]=true;if(const auto span=operation_spans.find(window);span!=operation_spans.end())row["_matching_operation_duration_us"]=span->second;}by_key[key(row)]=i;population.push_back(std::move(row));}
+        std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return std::make_tuple(value(x,"kernel_time"),str(x,"_vnext_source_id"),int_at(x,"thread_id").value_or(0))<std::make_tuple(value(y,"kernel_time"),str(y,"_vnext_source_id"),int_at(y,"thread_id").value_or(0));});std::map<std::tuple<std::size_t,I,I>,A> per_source;
         for(auto& row:population) {
             const auto source=plan.frames->rows[by_key.at(key(row))].source_index;
-            per_source[{source,*int_at(row,"thread_id")}].push_back(std::move(row));
+            per_source[{source,*int_at(row,"thread_id"),int_at(row,"_matching_window").value_or(-1)}].push_back(std::move(row));
         }
         population.clear();
         for(auto& group:per_source) {
-            const auto source_index=group.first.first;
+            const auto [source_index,tid,window]=group.first;
             const auto store_lease=sources.acquire(source_index);
             if(store_lease.store&&!members.reference) {
                 const auto& descriptor=sources.entries.at(source_index).descriptor;
-                const auto operation=records.find({source_index,std::get<1>(entry.first)});
-                const V business=operation!=records.end()?operation->second->scope:
+                const V business=members.operation?operations.operations.at(window).scope:
                     copy(observation_scope(plan.scopes[members.scopes.front()].observation));
                 const auto events=provider_for(input,first_string(descriptor,{"source_id","id"}),
                     first_string(descriptor,{"side","role"}),business);
                 const auto& first=group.second.front();
-                const auto origin=members.operation?origins[source_index]:value(first,"kernel_time")-value(first,"_operation_offset_us");
+                const auto origin=members.operation?origins.at(window):value(first,"kernel_time")-value(first,"_operation_offset_us");
                 annotate_events(group.second,events,*store_lease.store,std::get<0>(entry.first),
-                    {group.first.second},origin,members.operation,plan.frames->harmony_animations.at(source_index));
+                    {tid},origin,members.operation,plan.frames->harmony_animations.at(source_index));
             }
             for(auto& row:group.second)population.push_back(std::move(row));
         }
@@ -4164,7 +4259,11 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         }
         if(const auto* failures=array(get(contract,"unmatched_evidence")))for(const auto& failure:*failures) {
             const auto found=scopes_by_key.find(str(failure,"target_frame_key"));
-            if(found!=scopes_by_key.end())if(const auto* context=get(failure,"codrax_context");context&&!context->null())contexts_by_scope[found->second]=*context;
+            if(found==scopes_by_key.end())continue;
+            auto& saved=failures_by_scope[found->second];
+            saved=O{{"reason",failure.at("reason")}};
+            if(const auto* behavior=get(failure,"operation_behavior"))saved["operation_behavior"]=*behavior;
+            if(const auto* context=get(failure,"codrax_context");context&&!context->null())contexts_by_scope[found->second]=*context;
         }
         if(cleanup_policy)if(const auto* candidates=array(get(contract,"candidates")))for(const auto& candidate:*candidates) {
             const auto scope=scopes_by_key.find(str(candidate,"target_frame_key"));
@@ -4197,7 +4296,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             if(rejected_audits.size()>=audit_records_limit||!audit_budget.admit(cost,6)){++omitted_rejections;continue;}
             auto detail=std::move(audit_item);detail["target_observation_id"]=observation_id(plan.scopes[scope->second].observation);detail["group_id"]=audit_group_id.empty()?V():V(audit_group_id);
             nested_audit_truncated|=truthy(get(detail,"truncated"));
-            rejected_indices[rejected_index_count++]={scope->second,rejected_audits.size()};rejected_audits.push_back(std::move(detail));
+            rejected_audits.push_back(std::move(detail));
         }
         A prior_batches,new_profiles;for(const auto& digest:seen_batches)prior_batches.emplace_back(digest);
         for(std::size_t profile_index=profile_begin;profile_index<marker_profiles.size();++profile_index) {
@@ -4291,9 +4390,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             if(!has(reference_scope,"application"))reference_scope["application"]=std::get<0>(entry.first);auto& object=std::get<O>(reference_scope.data);for(const auto* field:{"do_frame_vsync_id","vsync_id","frame_vsync_id","frame_ids"})object.erase(field);reference_scope["platform"]=prepared[base->second].at("_frame_platform");reference_scope[str(prepared[base->second],"_frame_platform")=="harmony"?"vsync_id":"do_frame_vsync_id"]=frame.frame_identity;V identity=O{{"observation_id",reference_id},{"metric_id",stable_integer_identity("frame-reference-metric",V(reference_id))},{"trace_id",std::filesystem::u8path(str(source.descriptor,"path")).stem().u8string()},{"sample_id",copy(get(metric_payload(plan.scopes[target->second].observation),"sample_id"))},{"metric_definition_id",copy(get(metric_payload(plan.scopes[target->second].observation),"metric_definition_id"))},{"source_id",sid},{"side","baseline"},{"purpose","baseline_frame_reference"},{"metric_kind","jank_reference"},{"count",detection_state==1?1:0},{"is_anomalous",detection_state==1},{"thread_id",frame.tid},{"frame_identity",frame.frame_identity},{"start_ns",frame.start_ns},{"end_ns",frame.end_ns},{"scope",reference_scope},{"match_status",status},{"analysis_depth","shallow"},{"top_function",str(prepared[base->second],"function_name")}};identity["operation_alignment"]=O{{"status",operations.operation_key(base->second).empty()?"unmatched":"matched"},{"reason",operations.alignment_reason(base->second)}};if(cleanup_policy){identity["selection_tier"]=copy(get(match,"selection_tier"));
                 identity["correspondence_use"]=str(match,"correspondence_use")=="reference_only"||str(match,"selection_tier")=="longest_fallback"?"reference_only":"matched";}ScopeRequest request;request.source_index=frame.source_index;request.tid=frame.tid;request.ranges={{frame.tid,frame.start_ns,frame.end_ns}};request.profile="shallow";request.identity=identity;apply_baseline_jank_window(request,prepared[base->second]);identity=request.identity;bool duplicate=false;for(const auto& prior:output.references)if(str(prior.identity,"observation_id")==reference_id)duplicate=true;if(!duplicate){output.references.push_back(std::move(request));references.push_back(std::move(identity));}}
     }
-    std::sort(rejected_indices.begin(),rejected_indices.begin()+std::ptrdiff_t(rejected_index_count));
     for(std::size_t s=0;s<plan.scopes.size();++s){const auto& scope=plan.scopes[s];if(observation_metric_kind(scope.observation,scope.purpose)!="jank"||first_string(sources.entries.at(scope.source_index).descriptor,{"side","role"})!="target"||completed.count(s))continue;V row=O{{"target_observation_id",observation_id(scope.observation)},{"status","unmatched"},{"reason",target_frames.count(s)?"frame_matcher_no_reliable_pair":"target_frame_not_located"}};auto rejection_cost=audit_object_cost({"sub_reason"});rejection_cost.add(audit_string_cost("insufficient_identity_or_position_evidence"));
-        if(audit_budget.admit(rejection_cost,6)){
         std::string diagnostic=!target_frames.count(s)?"target_frame_not_located":!baseline_observed?"baseline_population_unavailable":
             !baseline_frames_observed?"baseline_population_empty":"no_compatible_candidates";
         if(target_frames.count(s)){const auto f=target_frames.at(s);if(baseline_frames_observed&&!identities[f].empty()){
@@ -4309,9 +4406,57 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 }
             }
         }}
-        const auto found=std::lower_bound(rejected_indices.begin(),rejected_indices.begin()+std::ptrdiff_t(rejected_index_count),std::make_pair(s,std::size_t(0)));
-        if(found!=rejected_indices.begin()+std::ptrdiff_t(rejected_index_count)&&found->first==s)diagnostic=str(rejected_audits[found->second],"reason");
-        row["sub_reason"]=diagnostic;}else ++omitted_rows;
+        const auto failure=failures_by_scope.find(s);
+        if(failure!=failures_by_scope.end())diagnostic=str(failure->second,"reason");
+        if(cleanup_policy||audit_budget.admit(rejection_cost,6))row["sub_reason"]=diagnostic;else ++omitted_rows;
+        if(diagnostic=="operation_behavior_mismatch") {
+            const auto& evidence=failure->second.at("operation_behavior");
+            row["operation_behavior"]=evidence;
+            row["reason_summary"]="操作内全量帧行为差异过大，已排除 "+scalar_key(get(evidence,"blocked_sequences"))+
+                " 组基线序列。首组对比中，有标记的帧为目标 "+
+                scalar_key(get(evidence,"target_marker_frames"))+"、基线 "+scalar_key(get(evidence,"baseline_marker_frames"))+
+                "。“"+str(evidence,"marker")+"”覆盖率目标 "+fixed(value(evidence,"target_per_mille")/10.,1)+
+                "%、基线 "+fixed(value(evidence,"baseline_per_mille")/10.,1)+"%，加权 Jaccard 距离 "+
+                fixed(value(evidence,"weighted_jaccard_distance"),3)+"。拦截条件为覆盖率差至少 40 个百分点或距离超过 0.35。";
+        } else if(diagnostic=="no_same_operation_baseline"&&cleanup_policy) {
+            const auto f=target_frames.at(s);
+            const auto& target=operations.operations.at(operations.frame_operation_keys.at(f));
+            const auto& scope=target.scope;
+            const auto execution=first_string(scope,{"test_case_execution_id","execution_id"});
+            const auto name=first_string(scope,{"operation_name","atom_scene_operation","operation"});
+            int level=0;
+            for(const auto& base:operations.operations)if(base.side=="baseline") {
+                if(first_string(base.scope,{"test_case_name","test_case","test_scene_name"})!=
+                   first_string(scope,{"test_case_name","test_case","test_scene_name"}))continue;
+                level=std::max(level,1);
+                if(first_string(base.scope,{"test_case_execution_id","execution_id"})!=execution)continue;
+                level=std::max(level,2);
+                if(first_string(base.scope,{"operation_name","atom_scene_operation","operation"})!=name)continue;
+                level=std::max(level,3);
+                if(base.match_identity==target.match_identity){level=4;break;}
+            }
+            if(level==0)row["reason_summary"]="基线缺少相同测试用例";
+            else if(level==1)row["reason_summary"]="基线同用例下缺少相同执行 ID（"+execution+"）";
+            else if(level==2)row["reason_summary"]="基线同执行 ID 下缺少同名操作“"+name+"”";
+            else if(level==3)row["reason_summary"]="同次执行的应用或操作身份不一致";
+            else row["reason_summary"]="基线同次操作窗口内没有可用帧";
+        } else {
+            static const std::map<std::string,std::string> labels={
+                {"target_frame_not_located","无法在目标 Trace 中唯一定位该帧"},
+                {"baseline_population_unavailable","缺少可用的基线 Trace"},
+                {"baseline_population_empty","基线 Trace 未检测到帧"},
+                {"target_thread_name_unavailable","缺少目标线程名，无法确认线程对应关系"},
+                {"baseline_thread_or_frame_type_unavailable_or_ambiguous","基线同次操作中没有平台、帧类型和线程均兼容的帧"},
+                {"compatible_thread_sequence_unavailable","基线同次操作中没有兼容的线程序列"},
+                {"baseline_candidates_occupied","符合条件的基线帧已全部分配给其他目标帧，不能重复使用"},
+                {"order_or_candidate_ambiguity","候选帧未满足序列顺序和一对一分配要求"},
+                {"insufficient_identity_or_position_evidence","候选帧的行为身份或事件位置证据不足"}};
+            const auto label=labels.find(diagnostic);
+            if(label!=labels.end())row["reason_summary"]=label->second;
+            else if(cleanup_policy&&target_frames.count(s)&&identities[target_frames.at(s)].empty())
+                row["reason_summary"]="目标帧未能唯一归属到有效操作窗口";
+            else row["reason_summary"]="没有同时满足帧状态可用、未占用和事件对应条件的基线帧";
+        }
         if(cleanup_policy) {
             const auto route=routes_by_scope.find(s);
             row["matching_route"]=route==routes_by_scope.end()?"blocked":route->second.first;
@@ -4324,8 +4469,8 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             V baseline_seed;const V* material=nullptr;
             const auto operation=str(seed,"_matching_operation_key");
             const OperationRecord* candidate=nullptr;bool multiple=false;
-            if(!operation.empty())for(const auto& record:operations.operations)if(record.side=="baseline"&&record.identity==operation) {
-                if(candidate&&candidate->source_index!=record.source_index)multiple=true;
+            if(diagnostic!="operation_behavior_mismatch"&&!operation.empty())for(const auto& record:operations.operations)if(record.side=="baseline"&&record.match_identity==operation) {
+                if(candidate)multiple=true;
                 candidate=&record;
             }
             if(candidate&&!multiple){baseline_seed=context_source_seed(sources,candidate->source_index,candidate);material=&baseline_seed;}

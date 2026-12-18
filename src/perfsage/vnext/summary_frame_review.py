@@ -112,6 +112,9 @@ def review_index(overview):
 
 
 def project_frame_review(card, reviews):
+    # A rejected operation has no eligible frame pair for a later review to restore.
+    if (card.get('baseline_match') or {}).get('operation_behavior'):
+        return card
     key = (card.get('frame_key'),) + tuple(card.get(k) for k in _SCOPE)
     saved = reviews.get(key)
     if not saved:return card
@@ -126,7 +129,8 @@ def project_frame_review(card, reviews):
             same_frame = (candidate['frame_id']==original.get('vsync_id') and
                           candidate.get('thread_id')==original.get('thread_id') and
                           start is not None and original.get('start_ns',start+1)<=start<original.get('end_ns',start))
-        reason = match.get('reason') or ('已通过操作总结的帧匹配复核' if candidates else '操作总结复核未匹配到基线帧')
+        reason = match.get('reason') or ('已通过操作总结的帧匹配复核' if candidates else
+            (old_match.get('reason') if not old_match.get('matched') else None) or '操作总结复核未匹配到基线帧')
         baseline_match = dict(matched=bool(candidates),reference_only=False,reason=reason)
         if 'codrax_context' in old_match:
             context = old_match['codrax_context']

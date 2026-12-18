@@ -132,6 +132,18 @@ V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const 
     return rows;
 }
 
+MarkerDifference compare_marker_rates(const std::map<std::string,std::pair<I,I>>& rates) {
+    MarkerDifference diff;
+    for(const auto& [marker,pair]:rates) {
+        const auto [a,b]=pair;
+        if(std::abs(a-b)>std::abs(diff.target_rate-diff.baseline_rate)) {
+            diff.marker=marker;diff.target_rate=a;diff.baseline_rate=b;
+        }
+        diff.common+=std::min(a,b);diff.total+=std::max(a,b);
+    }
+    return diff;
+}
+
 V screen_operation_profiles(const V& records,const ControlView& control) {
     using Key=std::tuple<std::string,std::string,std::string,std::string,std::string>;
     std::map<Key,std::map<std::string,std::vector<const V*>>> pairs;
@@ -169,13 +181,7 @@ V screen_operation_profiles(const V& records,const ControlView& control) {
             std::map<std::string,std::pair<I,I>> rates;
             if(auto obj=object(get(x,"markers_per_mille")))for(auto& [k,v]:*obj)rates[k].first=v.integer();
             if(auto obj=object(get(y,"markers_per_mille")))for(auto& [k,v]:*obj)rates[k].second=v.integer();
-            I common=0,total=0;
-            for(auto& entry:rates) {
-                const auto [a,c]=entry.second;
-                if(std::abs(a-c)>=400)signals.insert("behavior");
-                common+=std::min(a,c);total+=std::max(a,c);
-            }
-            if(total&&common<0.65*total)signals.insert("behavior");
+            if(compare_marker_rates(rates).significant())signals.insert("behavior");
         }
         const auto tl=str(t.at("framework_startup"),"label"),bl=str(b.at("framework_startup"),"label");
         const bool different_launch=!tl.empty()&&!bl.empty()&&tl!=bl;
@@ -615,7 +621,7 @@ V enrich_operation_scope(V scope,const V* record,const V* source) {
 }
 }
 
-std::string operation_identity(const V& scope,const std::string& side) {
+std::string operation_identity(const V& scope,const std::string& side,bool for_matching) {
     O identity;
     (void)side; // Side describes a population; it is not operation identity.
     identity["application"]=scope_value(scope,{"application","application_name","app_name"});
@@ -633,7 +639,10 @@ std::string operation_identity(const V& scope,const std::string& side) {
     // not a new grouping dimension. The Python operation_key oracle and the
     // production contract both match case/execution/index/name across captures.
     // Keep the explicit ID for the pre-existing incomplete-identity route.
-    if(!name.empty()&&!index.empty())identity.erase("operation_id");
+    if(for_matching&&!name.empty()) {
+        identity.erase("operation_index");
+        identity.erase("operation_id");
+    } else if(!name.empty()&&!index.empty())identity.erase("operation_id");
     return identity_fields(V(std::move(identity))).json();
 }
 
@@ -1053,6 +1062,10 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
     const bool comparison=has_operation&&std::any_of(sources.entries.begin(),sources.entries.end(),[](const auto& source) {
         return first_string(source.descriptor,{"side","role"})=="baseline";
     });
+    if(comparison)for(auto& operation:result.operations) {
+        operation.match_identity=operation_identity(operation.scope,operation.side,true);
+        if(operation.match_identity.empty())operation.match_identity=operation.identity;
+    }
     if(frame_subset)frame_order=*frame_subset;
     else for(std::size_t i=0;i<frame_count;++i)
         if(threshold_samples||comparison||frame_at(i).detection_state>0)frame_order.push_back(i);

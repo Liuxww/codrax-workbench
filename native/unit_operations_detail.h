@@ -11,6 +11,7 @@ struct OperationRecord {
     std::string status;
     // Only uncertain producers need an override. Business identity remains unchanged.
     std::map<std::pair<std::uint8_t,I>,V> frame_owners{};
+    std::string match_identity{};
 };
 struct OperationBindings {
     // Uncatalogued containing frames have no directory index or threshold sample.
@@ -20,6 +21,10 @@ struct OperationBindings {
     std::string operation_key(std::size_t frame) const {
         const auto found=frame_operation_keys.find(frame);
         return found==frame_operation_keys.end()?std::string{}:operations.at(found->second).identity;
+    }
+    std::string match_key(std::size_t frame) const {
+        const auto found=frame_operation_keys.find(frame);
+        return found==frame_operation_keys.end()?std::string{}:operations.at(found->second).match_identity;
     }
     std::string alignment_reason(std::size_t frame) const {
         const auto found=frame_reasons.find(frame);
@@ -42,6 +47,14 @@ V compare_operation_startup_states(const V&,const ControlView&);
 V operation_frame_profiles(const SourceSet&,const ScopePlan&,const OperationBindings&,
     const std::map<std::size_t,V>&,const ControlView&);
 V screen_operation_profiles(const V&,const ControlView&);
+struct MarkerDifference {
+    I common=0,total=0,target_rate=0,baseline_rate=0;
+    std::string marker;
+    bool significant() const {
+        return std::abs(target_rate-baseline_rate)>=400 || (total&&common<0.65*total);
+    }
+};
+MarkerDifference compare_marker_rates(const std::map<std::string,std::pair<I,I>>&);
 void apply_frame_detail_demand(ScopePlan&,const SourceSet&,const V& comparison_input,const ControlView&);
 
 struct PopulationPlans {
@@ -53,7 +66,7 @@ struct PopulationPlans {
 PopulationPlans build_population_plans(const SourceSet&,const ScopePlan&,const EvidenceSet&,
     const ComparisonPlan&,const V& comparison_input,const V& validation_policy,const ControlView&);
 
-std::string operation_identity(const V& scope,const std::string& side);
+std::string operation_identity(const V& scope,const std::string& side,bool for_matching=false);
 std::string startup_identity(const V& observation);
 std::vector<std::size_t> matching_baseline_scopes(const ScopePlan&,std::size_t,
     const V& comparison_input,const std::vector<std::string>* operation_keys=nullptr);

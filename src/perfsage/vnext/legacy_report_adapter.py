@@ -1272,13 +1272,14 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                            baseline_match=(dict(matched=bool(baseline) and comparison.get('frame_correspondence_use')!='reference_only',
                                                 reference_only=bool(baseline) and comparison.get('frame_correspondence_use')=='reference_only',
                                                 reason=short_reason if baseline else
+                                                (comparison.get('frame_match') or {}).get('reason_summary') or
                                                 ('基线 Trace 采集未覆盖该时段'
                                                  if unmatched_frame_reasons.get(finding['observation_id']) == 'baseline_capture_not_covered'
                                                  else '无可信逐样本配对'),
                                                 score=comparison.get('frame_match_score'),
                                                 **({'codrax_context':codrax_context} if codrax_context is not None else {}),
                                                 **{key:value for key,value in (comparison.get('frame_match') or {}).items()
-                                                   if key in ('target_thread_identity','baseline_thread_identity','baseline_priority')})
+                                                   if key in ('target_thread_identity','baseline_thread_identity','baseline_priority','operation_behavior')})
                                            if profile['has_baseline'] else dict(not_applicable=True,
                                                **({'codrax_context':codrax_context} if codrax_context is not None else {}))),
                            difference_results=differences if mode == 'difference' else [],
