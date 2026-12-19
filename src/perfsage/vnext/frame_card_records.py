@@ -9,12 +9,16 @@ def drawing_timelines(analysis,by_id):
     """Bind the native stage evidence to the original pair, never a preview."""
     matching=(analysis.get('comparison_contract') or {}).get('frame_matching') or {}
     lanes={}
+    profiles={(p.get('source_id'),p.get('start_ns')):p['duration_ns']//1000
+              for p in analysis.get('operation_frame_profiles',()) if p.get('duration_ns')}
     for span in matching.get('drawing_stages',()):
         key=tuple(span.get(side+suffix) for side in ('target','baseline')
                   for suffix in ('_source','_tid','_origin_ns'))
         if span.get('target_points') and span.get('baseline_points'):
+            duration=span.get('operation_duration_us') or [
+                profiles.get((key[j],key[j+2])) for j in (0,3)]
             lanes[key]=dict(target=span['target_points'],baseline=span['baseline_points'],
-                            events=span.get('events',{}),intervals=[])
+                            operation_duration_us=duration,events=span.get('events',{}),intervals=[])
         if key in lanes:
             lanes[key]['intervals'].append({name:span[name] for name in
                 ('target','baseline','signal','click','missing') if name in span})

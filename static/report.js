@@ -2314,7 +2314,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const binding=item.drawing_timeline;
     const data=frame.drawing_series?.[binding?.series_id];
     if(!data)return '';
-    if(!drawingLanes.has(binding.series_id))drawingLanes.set(binding.series_id,['target','baseline'].map(key=>{
+    if(!drawingLanes.has(binding.series_id))drawingLanes.set(binding.series_id,['target','baseline'].map((key,j)=>{
       const frames=data[key].split(';').filter(Boolean).map(p=>p.split(',').map(Number));
       let cursor=0;
       const bands=data.intervals.flatMap((interval,group)=>interval[key].map(([a,z,,pair,stop],part)=>{
@@ -2326,15 +2326,19 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         const until=interval.missing?.find(m=>m.side===key&&a<m.start_us&&m.start_us<z)?.start_us??z;
         return {a,z,until,stop,count,local,group,part,pair,event:interval.signal==='event',eventStart:group>0&&part===0,rate:count*1e6/(z-a)};
       }));
-      return {frames,bands,maxUs:frames.reduce((max,p)=>Math.max(max,p[1]),0)};
+      const end=data.operation_duration_us?.[j]??bands.at(-1).z;
+      return {frames,bands,end,maxUs:frames.reduce((max,p)=>Math.max(max,p[1]),0)};
     }));
     const lanes=drawingLanes.get(binding.series_id);
-    const limit=Math.ceil(Math.max(...lanes.map(lane=>lane.bands.at(-1).z))/1e6);
-    const peak=Math.max(1,...lanes.flatMap(lane=>lane.bands.map(band=>band.rate)));
-    const x=(us,j=0)=>focus?513+458*(us-binding.positions[j])/1e6:55+916*us/(limit*1e6);
-    const edge=(us,j)=>Math.max(55,Math.min(971,x(us,j)));
-    const seconds=t=>(t/1e6).toFixed(2)+' s';
+    const limit=Math.max(...lanes.map(lane=>lane.end));
     const [t,b]=binding.positions;
+    // Keep the same clock for both lanes. Zoom changes the scroll width only.
+    const zoom=focus?Math.max(1,Math.min(6,limit/(Math.min(2e6,limit/2)+Math.abs(t-b)))):1;
+    const width=916*zoom,right=55+width,canvas=right+23;
+    const peak=Math.max(1,...lanes.flatMap(lane=>lane.bands.map(band=>band.rate)));
+    const x=us=>55+width*us/limit;
+    const edge=(us,j)=>x(Math.max(0,Math.min(lanes[j].end,us)));
+    const seconds=t=>(t/1e6).toFixed(2)+' s';
     const reference=item.baseline_match?.reference_only;
     const paired=b!=null&&(reference||item.baseline_match?.matched);
     const state=paired?(reference?'仅供参考':'确认匹配'):'未匹配';
@@ -2343,17 +2347,14 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const parts=[];
     const label=(at,y,text,anchor='middle')=>parts.push(`<text x="${at}" y="${y}" text-anchor="${anchor}">${esc(text)}</text>`);
     const line=(a,y,c,z,color,width=1,dash='none')=>parts.push(`<path d="M${a} ${y}L${c} ${z}" stroke="${color}" stroke-width="${width}" stroke-dasharray="${dash}"/>`);
-    if(focus)for(let i=-4;i<=4;i++){
-      const px=513+114.5*i;
-      line(px,18,px,336,i?'#e3e9ee':'#526474',1,i?'none':'4 3');
-      label(px,356,i?(i>0?'+':'')+i*250+' ms':'选帧',i===4?'end':i===-4?'start':'middle');
-    }else for(let i=0;i<=limit;i+=Math.ceil(limit/14)){
-      line(x(i*1e6),18,x(i*1e6),336,'#e3e9ee');
-      label(x(i*1e6),356,i+'s');
+    const step=Math.max(1,Math.ceil(limit/(14*zoom*100000)))*100000;
+    for(let us=0;us<limit;us+=step){
+      if(us&&right-x(us)<65)break;
+      line(x(us),18,x(us),336,'#e3e9ee');
+      label(x(us),356,Number((us/1e6).toFixed(1))+'s');
     }
+    label(right,356,seconds(limit),'end');
     const ranges=[];
-    label(1,-10,'帧长（ms）','start');
-    label(513,379,focus?'相对选帧时间（ms）':'操作时长（s）');
     for(const interval of data.intervals){
       const rows=[interval.target,interval.baseline];
       rows.forEach((spans,j)=>{
@@ -2383,21 +2384,17 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const shortStages=[];
     lanes.forEach(({bands,frames},j)=>{
       const y=117+j*171,color=j?'#087e75':'#1769a4';
-      label(1,y-101,j?'基线':'目标','start');
-      if(focus){
-        for(const [left,right] of [[55,edge(bands[0].a,j)],[edge(bands.at(-1).z,j),971]]){
-          if(right<=left)continue;
-          parts.push(`<rect x="${left}" y="${y-98}" width="${right-left}" height="98" fill="#edf1f4"/>`);
-          if(right-left>88)label((left+right)/2,y-44,'范围外');
-        }
-      }
+      const end=lanes[j].end;
+      const finish=x(end);
+      if(finish<right)parts.push(`<rect x="${finish}" y="${y-98}" width="${right-finish}" height="143" fill="white"/>`);
+      line(finish,y-98,finish,y+45,color,1.2,'3 3');
+      label(finish,y-103,seconds(end)+' 结束','end');
       for(const ms of [1,10,100,1000]){
         const at=y-height(ms*1000);
-        label(48,at+4,String(ms),'end');
-        line(55,at,971,at,'#e3e9ee');
+        line(55,at,finish,at,'#e3e9ee');
       }
-      const visible=focus?frames.filter(([at])=>Math.abs(at-binding.positions[j])<=1e6):frames;
-      const bars=visible.filter(([,,jank])=>!jank).map(([at,us])=>`M${x(at,j).toFixed(2)} ${y}v-${height(us).toFixed(1)}`).join('');
+      const visible=frames.filter(([at])=>at>=0&&at<end);
+      const bars=visible.filter(([,,jank])=>!jank).map(([at,us])=>`M${x(at).toFixed(2)} ${y}v-${height(us).toFixed(1)}`).join('');
       parts.push(`<path fill="none" stroke="${color}" opacity=".87" stroke-width="1.35" d="${bars}"/>`);
       for(const [index,{a,z,rate,count,stop,eventStart,local}] of bands.entries()){
         const start=edge(a,j),width=edge(z,j)-start;
@@ -2433,7 +2430,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           parts.push(`<rect x="${left}" y="${y+26}" width="${w}" height="19" fill="${fill}" fill-opacity=".10"/>
             ${w>=12?`<text x="${left+w/2}" y="${y+40}" text-anchor="middle" style="font-size:12px;font-weight:600;fill:${fill}">${w>=160?full:w>=82?compact:w>=53?narrow:narrow[0]}</text>`:''}`);
         }
-        if(index>0&&x(a,j)>=55){
+        if(index>0&&x(a)>=55){
           line(start,y-98,start,y+4,'white',3.5);
           line(start,y-98,start,y+4,eventStart?'#7050b0':'#354858',1.6,eventStart?'3 3':'7 3');
         }
@@ -2449,8 +2446,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const events=data.events?.[side]??data.intervals.filter(s=>s.click).map(s=>[s[side][0][0],'click','',0]);
       let labelEnd=55;
       for(const [stamp,kind,meaning,pair] of events){
-        const at=x(stamp,j);
-        if(at<55||at>971)continue;
+        const at=x(stamp);
+        if(stamp<0||stamp>=end)continue;
         const name=({MSG_WINDOW_FOCUS_CHANGED:'窗口焦点变化',MSG_DISPATCH_APP_VISIBILITY:'应用可见性变化'})[meaning]||
           ({click:'点击',gesture:'手势',swipe:'滑动',resume:'恢复',launch:'启动',bind:'应用绑定',
             start:'启动',pause:'暂停',stop:'停止',navigation:'导航',window_focus:'窗口焦点变化'})[kind]||'关键事件';
@@ -2462,7 +2459,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         parts.push(`<g data-drawing-event="${esc(kind)}"><title>${esc(detail+' · '+stampLabel)}</title>`);
         line(at,y-94,at,y,'#7050b0',1.3,'3 3');
         parts.push(`<path fill="#7050b0" d="M${at} ${y-94}l-4 -7h8Z"/></g>`);
-        const width=name.length*12,left=Math.min(at+6,975-width);
+        const width=name.length*12,left=Math.min(at+6,finish-width);
         if(left>=labelEnd){
           parts.push(`<text x="${left}" y="${y-90}" style="paint-order:stroke;stroke:white;stroke-width:3;fill:#7050b0">${esc(name)}</text>`);
           labelEnd=left+width+6;
@@ -2483,12 +2480,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     parts.push('</g>');
     const captions=[];
     const selected=(j,at,color,hollow)=>{
-      const px=x(at,j);
+      const px=x(at);
       const side=j?'baseline':'target',id=item[side]?.vsync_id??'';
       const [,us]=lanes[j].frames.find(([stamp])=>stamp===at);
       const bottom=117+j*171,top=bottom-height(us);
       const caption=(j?(hollow?'本次参考帧':'本次匹配帧'):'本次目标帧')+' '+frameIdentityLabel(item[side]);
-      const dir=px>513?-1:1,cy=bottom-66;
+      const dir=px>55+width/2?-1:1,cy=bottom-66;
       const angle=Math.atan2(top-cy,-dir*42);
       const dx=Math.cos(angle),dy=Math.sin(angle);
       const tipX=px-10*dx,tipY=top-10*dy;
@@ -2506,7 +2503,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const u=x(t);
     selected(0,t,'#bd402c',false);
     if(paired){
-      const v=x(b,1),color=reference?'#98620a':'#087e75',dash=reference?'4 3':'none';
+      const v=x(b),color=reference?'#98620a':'#087e75',dash=reference?'4 3':'none';
       line(u,163,v,184,color,2.8,dash);
       selected(1,b,color,reference);
       parts.push(`<circle cx="${v}" cy="184" r="3.5" stroke="${color}" fill="${reference?'white':color}"/>`);
@@ -2515,8 +2512,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const color='#bd402c',y=117+j*171;
       for(const [stamp,us,jank] of frames){
         if(!jank)continue;
-        const px=x(stamp,j);
-        if(px<55||px>971)continue;
+        const px=x(stamp);
+        if(stamp<0||stamp>=lanes[j].end)continue;
         const current=j?paired&&stamp===b:stamp===t;
         const frameAt=j?null:drawingPeers.get(binding.series_id)?.find(p=>p.drawing_timeline.positions[0]===stamp);
         parts.push(`<g data-drawing-jank="${j?'baseline':'target'}" opacity="${current?1:.4}"><title>${j?'基线':'目标'}丢帧${frameAt?' '+esc(frameIdentityLabel(frameAt.target)):''} · ${seconds(stamp)} · ${durationLabel(us)}</title>
@@ -2525,9 +2522,20 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       }
     });
     parts.push(...captions);
+    parts.push('<g data-drawing-axis><rect x="0" y="-26" width="54" height="362" fill="white"/>');
+    label(1,-10,'帧长（ms）','start');
+    for(const [y,side] of [[117,'目标'],[288,'基线']]){
+      label(1,y-101,side,'start');
+      for(const ms of [1,10,100,1000])label(48,y-height(ms*1000)+4,String(ms),'end');
+    }
+    label(497,379,'操作时长（s）');
+    parts.push('</g>');
     return `<section class="drawing-timeline">
       <header>操作内帧分布与阶段　${esc(data.execution_id||'')}　${state} · 目标 ${esc(frameIdentityLabel(item.target))} ${seconds(t)}${paired?' → '+(reference?'参考 ':'基线 ')+esc(frameIdentityLabel(item.baseline))+' '+seconds(b):''}
-      ${paired?`<button type="button" class="pager-btn" data-drawing-focus aria-pressed="${focus}">${focus?'查看全程':'聚焦选帧'}</button>`:''}</header>
+      ${paired?`<span class="drawing-views" role="group" aria-label="时间轴视图">
+        <button type="button" data-drawing-focus="full" aria-pressed="${!focus}">全程</button>
+        <button type="button" data-drawing-focus="focus" aria-pressed="${focus}">聚焦选帧</button>
+      </span>`:''}</header>
       ${paired&&selectedStages.every(i=>i>=0)?`<p><b>本次选帧　目标第${selectedStages[0]+1}段 ↔ 基线第${selectedStages[1]+1}段</b>　·　${selectedRelation}，帧对${state}</p>`:''}
       ${ranges.map(reason=>'<p class="drawing-conflict">'+esc(reason)+'</p>').join('')}
       <div class="drawing-key"><span style="color:#1769a4">▎目标 ${lanes[0].frames.length} 帧，共 ${lanes[0].bands.length} 段</span><span style="color:#087e75">▎基线 ${lanes[1].frames.length} 帧，共 ${lanes[1].bands.length} 段</span>
@@ -2536,10 +2544,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         <span style="color:#7050b0">▼ 关键事件</span>
         ${lanes.some(l=>l.bands.some((b,i)=>i&&!b.eventStart))?'<span>┆ 绘制行为分界</span>':''}
         <span style="color:#087e75">● 实线确认</span><span style="color:#98620a">○ 虚线参考</span></div>
-      <div class="drawing-scroll"><svg viewBox="0 -26 994 413" role="img" aria-label="操作内目标与基线的绘制帧长、阶段和原始选帧位置">${parts.join('')}</svg></div>
+      <div class="drawing-scroll"><svg viewBox="0 -26 ${canvas} 413" ${focus?`style="width:${canvas/994*100}%;min-width:${canvas/994*780}px" data-center="${(x(t)+x(b))/2/canvas}"`:''} role="img" aria-label="操作内目标与基线的绘制帧长、阶段和原始选帧位置">${parts.join('')}</svg></div>
       ${shortStages.length?'<p>'+esc(shortStages.join('　·　'))+'</p>':''}
       ${eventNotes.size?`<div class="drawing-events">${Array.from(eventNotes.values(),({detail,times})=>`<span><b>${esc(detail)}</b>　${esc(times.join(' / '))}</span>`).join('')}</div>`:''}
-      <p>帧长按帧卡分析窗口计算（对数刻度）　·　${focus?'两侧分别以选帧为零点，事件时间仍从操作起点计':'横轴为各自操作内时间'}${preview?'　·　预览保留原始选帧位置':''}</p>
+      <p>帧长按帧卡分析窗口计算（对数刻度）　·　横轴从各自操作起点计时${focus?'，可横向滚动查看全程':''}${preview?'　·　预览保留原始选帧位置':''}</p>
       ${item.baseline_match?.reason?'<p>'+esc(item.baseline_match.reason==='Same key event: first subsequent frame'?'两侧都是同一关键事件后的首帧。':item.baseline_match.reason)+'</p>':''}</section>`;
   }
   function frameCard(i,idx,index,side){
@@ -2701,11 +2709,21 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }
     const focus=event.target.closest('[data-drawing-focus]');
     if(focus){
+      if(focus.getAttribute('aria-pressed')==='true')return;
       const panel=focus.closest('[id^="frame-thumbnail-"]');
       const item=visibleFrames[Number(panel.id.slice('frame-thumbnail-'.length))];
       const option=baselineOptions(item,codraxBaseline(item,'target'))[candidateIndex(item)];
-      focus.closest('.drawing-timeline').outerHTML=drawingTimeline(item,option?.preview,focus.getAttribute('aria-pressed')==='false');
-      panel.querySelector('[data-drawing-focus]').focus({preventScroll:true});
+      focus.closest('.drawing-timeline').outerHTML=drawingTimeline(item,option?.preview,focus.dataset.drawingFocus==='focus');
+      const zoomed=panel.querySelector('.drawing-scroll svg[data-center]');
+      if(zoomed){
+        const scroll=zoomed.parentElement;
+        const axis=zoomed.querySelector('[data-drawing-axis]');
+        const pin=()=>axis.setAttribute('transform',`translate(${scroll.scrollLeft*zoomed.viewBox.baseVal.width/zoomed.clientWidth} 0)`);
+        scroll.addEventListener('scroll',pin,{passive:true});
+        scroll.scrollLeft=scroll.scrollWidth*Number(zoomed.dataset.center)-scroll.clientWidth/2;
+        pin();
+      }
+      panel.querySelector('[data-drawing-focus][aria-pressed="true"]').focus({preventScroll:true});
       return;
     }
     const button=event.target.closest('[data-frame-thumbnail]');

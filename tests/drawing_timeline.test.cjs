@@ -45,9 +45,16 @@ assert.match(full,/data-drawing-jank="target" opacity="1"/);
 assert.match(full,/data-drawing-jank="baseline" opacity="0.4"/);
 assert.doesNotMatch(full,/◆ 目标异常帧/);
 assert.equal(full.match(/width="9" height="9" fill="#bd402c"/g).length,2);
-assert.match(focus,/相对选帧时间（ms）/);
-assert.match(focus,/查看全程/);
-assert.equal(focus.match(/data-frame-id="\d+" transform="translate\(513 /g).length,2);
+assert.match(focus,/操作时长（s）/);
+assert.match(focus,/>0s</);
+assert.doesNotMatch(focus,/>-\d+ (ms|s)<|相对选帧时间/);
+assert.match(focus,/data-center=/);
+assert.match(full,/data-drawing-focus="full" aria-pressed="true">全程/);
+assert.match(focus,/data-drawing-focus="focus" aria-pressed="true">聚焦选帧/);
+assert.match(focus,/data-drawing-focus="full" aria-pressed="false">全程/);
+const selectedX=[...focus.matchAll(/data-frame-id="\d+" transform="translate\(([\d.]+) /g)].map(m=>Number(m[1]));
+assert.equal(selectedX.length,2);
+assert.ok(selectedX[0]<selectedX[1]);
 assert.equal(context.drawingTimeline(item,false),full);
 assert.equal(context.drawingLanes.size,1);
 const unpaired = context.drawingTimeline({...item,baseline_match:{matched:false},
@@ -107,4 +114,12 @@ assert.match(suffix,/data-drawing-stage="3" data-stage-status="部分可对比"/
 assert.match(suffix,/data-missing-stage="target" x="513"/);
 assert.match(suffix,/3.00 s 起不可对比/);
 assert.match(suffix,/持续绘制极短帧/);
-assert.doesNotMatch(context.drawingTimeline(item,false,true),/data-missing-stage=/);
+assert.match(context.drawingTimeline(item,false,true),/data-missing-stage=/);
+series.operation_duration_us=[7500000,6200000];
+context.drawingLanes.clear();
+for(const zoom of [true,false]){
+  const timed=context.drawingTimeline(item,false,zoom);
+  assert.match(timed,/>7.50 s 结束</);
+  assert.match(timed,/>6.20 s 结束</);
+  assert.doesNotMatch(timed,/>-\d+ (ms|s)<|范围外/);
+}

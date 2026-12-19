@@ -846,7 +846,7 @@ AuditCost audit_value_cost(const V& value,std::size_t depth=0) {
 struct AuditBudget {
     // Header/status counters, fixed stack index views and two serialization
     // buffers are prepaid before the first optional Value is constructed.
-    std::size_t memory=32*1024,strings=8*1024,omitted=0,timeline_bytes=0;
+    std::size_t memory=32*1024,strings=8*1024,omitted=0;
     void release(const AuditCost& cost,std::size_t copies=6) {
         memory-=cost.memory*copies+cost.wire*4;strings-=cost.strings*copies;
     }
@@ -2679,7 +2679,7 @@ DrawingAlignment align_drawing_changes(const A& longer,const DrawingStage& own,
     return result;
 }
 
-void align_operation_events(A& target,A& baseline,const ControlView& control,A& audit,AuditBudget& budget) {
+void align_operation_events(A& target,A& baseline,const ControlView& control,A& stages) {
     auto a=light_events(target),b=light_events(baseline);
     pair_operation_events(a,b,control);
     apply_operation_events(target,a);apply_operation_events(baseline,b);
@@ -2709,16 +2709,16 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,A& 
         if(x>bounds.back().first&&y>bounds.back().second&&x<ta&&y<tb)
             bounds.push_back({x,y,e.kind=="click"});
     }
-    // Two complete bins are required for a sustained peak. Avoid spending
-    // candidate audit space on unanchored windows with no measurable phase.
-    if(bounds.size()==1&&std::max(ta,tb)<1000000)return;
+    // A short window can still show its callbacks without claiming a phase match.
+    const bool short_window=bounds.size()==1&&std::max(ta,tb)<1000000;
+    if(short_window&&!truthy(get(target.front(),"_matching_operation_time_bound")))return;
     bounds.push_back({ta,tb});
     I pair=0;
     for(std::size_t k=1;k<bounds.size();++k) {
         const I l=bounds[k-1].first,r=bounds[k-1].second,u=bounds[k].first,v=bounds[k].second;
         // A sustained valley needs 1 s of drawing on either side of 2 s of
         // low activity. Preserve shorter aligned intervals as one event phase.
-        const bool refine=bounds.size()==2||std::max(u-l,v-r)>=4000000;
+        const bool refine=!short_window&&(bounds.size()==2||std::max(u-l,v-r)>=4000000);
         std::vector<DrawingStage> x{{l,u,0}},y{{r,v,0}};
         if(refine) {
             x=drawing_stages(target,l,u,true,control);
@@ -2969,11 +2969,12 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,A& 
                             (t-group_start)*s.aligned_duration/(group_end-group_start):double(t-group_start);
                     }
                 }
-                if(spans.size()<audit_records_limit)spans.emplace_back(A{s.begin,s.end,s.level,s.pair,s.blocked});
+                spans.emplace_back(A{s.begin,s.end,s.level,s.pair,s.blocked});
             }
             return spans;
         };
-        auto left=mark(target,x,0),right=mark(baseline,y,1);
+        auto left=short_window?A{A{l,u,0,0,false}}:mark(target,x,0);
+        auto right=short_window?A{A{r,v,0,0,false}}:mark(baseline,y,1);
         if(!cuts[0].empty()) {
             const auto regions=[&](A& rows,I start,I end,std::vector<I>& edges) {
                 std::sort(edges.begin(),edges.end());
@@ -2989,58 +2990,49 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,A& 
             };
             regions(target,l,u,cuts[0]);regions(baseline,r,v,cuts[1]);
         }
-        if(audit.size()<audit_records_limit) {
-            V item=O{{"target_source",str(target.front(),"_vnext_source_id")},{"baseline_source",str(baseline.front(),"_vnext_source_id")},
-                {"target_tid",copy(get(target.front(),"thread_id"))},{"baseline_tid",copy(get(baseline.front(),"thread_id"))},
-                {"click",bounds[k-1].click},{"signal",!refine?"event":density?"density":"load"},{"target",std::move(left)},{"baseline",std::move(right)}};
-            if(!missing.empty())item["missing"]=std::move(missing);
-            if(budget.admit(audit_value_cost(item),6)) {
-                // Keep one compact series per compared lane, outside the scoring
-                // matrix. Click intervals share this series. Never publish a
-                // partial lane as a complete distribution.
-                if(k==1&&budget.timeline_bytes<128*1024) {
-                    const auto points=[&](const A& frames){
-                        std::string text;
-                        const auto source=int_at(frames.front(),"_matching_source_index");
-                        for(const auto& frame:frames) {
-                            if(int_at(frame,"_matching_source_index")!=source)return std::string{};
-                            // Keep the callback position, but use the same window as the
-                            // card for all frames, including below-threshold radar hits.
-                            const I duration=str(frame,"_frame_window_basis")=="unavailable"?-1000:
-                                int_at(frame,"_matching_duration_ns").value_or(
-                                    *int_at(frame,"_vnext_end_ns")-*int_at(frame,"_vnext_start_ns"));
-                            text+=std::to_string(I(value(frame,"_operation_offset_us")))+","+
-                                std::to_string(duration/1000)+(int_at(frame,"_detection_state")==1?",1;":";");
-                            if(text.size()>32768)return std::string{};
-                        }
-                        return text;
-                    };
-                    auto t=points(target),base_points=points(baseline);
-                    if(!t.empty()&&!base_points.empty()&&budget.timeline_bytes+t.size()+base_points.size()<=128*1024) {
-                        budget.timeline_bytes+=t.size()+base_points.size();
-                        item["target_points"]=std::move(t);
-                        item["baseline_points"]=std::move(base_points);
-                        const auto markers=[&](const std::vector<OperationEvent>& events,I end) {
-                            A result;
-                            for(const auto& event:events) {
-                                if(event.stamp<0||event.stamp>=end)continue;
-                                result.emplace_back(A{I(std::llround(event.stamp)),event.kind,event.meaning,
-                                    event.pair>0&&!event.ambiguous?event.pair:I(0)});
-                            }
-                            return result;
-                        };
-                        V events=O{{"target",markers(a,ta)},{"baseline",markers(b,tb)}};
-                        if(budget.admit(audit_value_cost(events),6))item["events"]=std::move(events);
-                    }
+        V item=O{{"target_source",str(target.front(),"_vnext_source_id")},{"baseline_source",str(baseline.front(),"_vnext_source_id")},
+            {"target_tid",copy(get(target.front(),"thread_id"))},{"baseline_tid",copy(get(baseline.front(),"thread_id"))},
+            {"click",bounds[k-1].click},{"signal",short_window?"window":!refine?"event":density?"density":"load"},
+            {"target",std::move(left)},{"baseline",std::move(right)}};
+        if(!missing.empty())item["missing"]=std::move(missing);
+        // The report owns one complete timeline per chosen operation pair.
+        // Diagnostic truncation must not discard later operations in the unit.
+        if(k==1) {
+            const auto points=[](const A& frames){
+                std::string text;
+                const auto source=int_at(frames.front(),"_matching_source_index");
+                for(const auto& frame:frames) {
+                    if(int_at(frame,"_matching_source_index")!=source)return std::string{};
+                    const I duration=str(frame,"_frame_window_basis")=="unavailable"?-1000:
+                        int_at(frame,"_matching_duration_ns").value_or(
+                            *int_at(frame,"_vnext_end_ns")-*int_at(frame,"_vnext_start_ns"));
+                    text+=std::to_string(I(value(frame,"_operation_offset_us")))+","+
+                        std::to_string(duration/1000)+(int_at(frame,"_detection_state")==1?",1;":";");
                 }
-                for(const auto* side:{"target","baseline"}) {
-                    const auto& first=side==std::string_view("target")?target.front():baseline.front();
-                    item[std::string(side)+"_origin_ns"]=*int_at(first,"_vnext_start_ns")-
-                        I(value(first,"_operation_offset_us")*1000.);
+                return text;
+            };
+            item["target_points"]=points(target);
+            item["baseline_points"]=points(baseline);
+            const auto markers=[](const std::vector<OperationEvent>& events,I end) {
+                A result;
+                for(const auto& event:events) {
+                    if(event.stamp<0||event.stamp>=end)continue;
+                    result.emplace_back(A{I(std::llround(event.stamp)),event.kind,event.meaning,
+                        event.pair>0&&!event.ambiguous?event.pair:I(0)});
                 }
-                audit.push_back(std::move(item));
-            }
+                return result;
+            };
+            const I end_a=I(num_at(target.front(),"_matching_operation_duration_us").value_or(ta));
+            const I end_b=I(num_at(baseline.front(),"_matching_operation_duration_us").value_or(tb));
+            item["operation_duration_us"]=A{end_a,end_b};
+            item["events"]=O{{"target",markers(a,end_a)},{"baseline",markers(b,end_b)}};
         }
+        for(const auto* side:{"target","baseline"}) {
+            const auto& first=side==std::string_view("target")?target.front():baseline.front();
+            item[std::string(side)+"_origin_ns"]=*int_at(first,"_vnext_start_ns")-
+                I(value(first,"_operation_offset_us")*1000.);
+        }
+        stages.push_back(std::move(item));
     }
 }
 
@@ -3062,6 +3054,7 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
         check_cancelled(control);A requested;
         for(const auto& frame:target_sequence.second)if(wanted.count(key(frame)))requested.emplace_back(key(frame));
         if(requested.empty())continue;
+        A best_stages;
         bool occupied_sequence=false;
         using GroupRank=std::tuple<int,int,AssignmentScore,I,double>;
         std::map<std::string,std::multimap<GroupRank,V,std::greater<GroupRank>>> ranked_windows;
@@ -3077,8 +3070,10 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
                 occupied_sequence=true;
                 continue;
             }
-            align_operation_events(target_sequence.second,baseline_sequence.second,control,stages,budget);
+            A trial_stages;
+            align_operation_events(target_sequence.second,baseline_sequence.second,control,trial_stages);
             if(single_capture_pair&&targets.size()==1&&baselines.size()==1) {
+                stages.insert(stages.end(),std::make_move_iterator(trial_stages.begin()),std::make_move_iterator(trial_stages.end()));
                 auto result=match_frame_population_impl(target_sequence.second,baseline_sequence.second,
                     selected,history,control,budget,longer,events,true,radar,&occupied);
                 result["algorithm"]["sequence_policy"]="logical-operation-process-thread/3-fixed-baseline";
@@ -3124,7 +3119,7 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
                     for(const auto& candidate:*own)if(keys.size()<5)keys.push_back(candidate);
                 }else if(keys.size()<5)keys.emplace_back(str(match,"baseline_frame_key"));
             }
-            if(better){best_rank=rank;best=std::move(trial);best_truncated=trial_budget.omitted!=0;}
+            if(better){best_stages=std::move(trial_stages);best_rank=rank;best=std::move(trial);best_truncated=trial_budget.omitted!=0;}
         }
         if(!best_rank) {
             const auto reason=occupied_sequence?"baseline_candidates_occupied":"compatible_thread_sequence_unavailable";
@@ -3135,6 +3130,7 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
             }
             continue;
         }
+        stages.insert(stages.end(),std::make_move_iterator(best_stages.begin()),std::make_move_iterator(best_stages.end()));
         if(!truthy(&algorithm))algorithm=copy(get(best,"algorithm"));
         if(best_truncated)++budget.omitted;
         // A repeated operation can contribute candidates from several windows.

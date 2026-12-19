@@ -46,7 +46,7 @@ def frame(identity,start,duration,markers=('BusinessPaint',),*,tid=100,name='com
 def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,baseline_operation='open',period_ms=16,
             baseline_calls=(),target_calls=(),frame_cards=False,selected_platform='all',operation_window_basis=None,
             application_name='shared.app', operation_windows=None, interval_threshold_ms=None, requested_application=None,
-            missing_render=(),refresh_hz=60.,baseline_execution='A'):
+            missing_render=(),refresh_hz=60.,baseline_execution='A',operation_names=None):
     sources=[];operations=[]
     for side,frames in [('target',target),('baseline',baseline)]:
         if frames is None:
@@ -62,7 +62,8 @@ def execute(tmp_path,target,baseline,*,mode='frame_duration',windowed=False,base
             windows = windows[side]
         for index, start, end in windows:
             operations.append(dict(source_id=side,side=side,application_name=application_name,test_case_name='case',
-                test_case_execution_id=execution,operation_index=index,operation_name='open' if side=='target' else baseline_operation,
+                test_case_execution_id=execution,operation_index=index,
+                operation_name=operation_names[index] if operation_names else 'open' if side=='target' else baseline_operation,
                 start_us=start,end_us=end,time_domain='trace'))
             if operation_window_basis:
                 operations[-1]['operation_window_basis']=operation_window_basis
@@ -138,6 +139,36 @@ def test_resume_distance_limits_jank_priority_on_production_path(tmp_path,window
     assert matching['algorithm']=='exact_operation_frame_correspondence/9-harmony-radar-window'
     assert matching['matching_audit']['population']['matching_feature_scope']['anomaly_discovery_preserved']
     assert any(item.get('side')=='baseline' and item.get('metric_kind')=='jank' for item in result['analysis']['findings'])
+
+
+@pytest.mark.parametrize('size,count,radar',[(20,1,False),(130,10,False),(130,10,True),(2900,1,False)])
+def test_harmony_operation_charts_survive_short_long_and_batched_windows(tmp_path,size,count,radar):
+    from perfsage.vnext.frame_card_records import prepare
+    hits=(15,40,80,110)
+    marker='H:JANK_FRAME_UNFILTERED: skipppedFrameTime=150(ms), filterType=0, timestamp=1001000000(ns)'
+    def series(first):
+        return [frame(first+10000*k+i,1.+k*70+.02*i,.06 if i==5 else .004,
+                      (marker,) if radar and i in hits else ('BusinessPaint',),platform='harmony')
+                for k in range(count) for i in range(size) if i not in (6,7,8)]
+    duration=max(2000000,size*20000)
+    starts=[1000000+70000000*k for k in range(count)]
+    out=execute(tmp_path,series(100),series(500000),selected_platform='harmony',
+        mode='jank_event_sync' if radar else 'frame_duration',
+        application_name='com.example.app',frame_cards=True,
+        operation_windows=[(k,start,start+duration) for k,start in enumerate(starts,1)],
+        operation_names={k:f'open{k}' for k in range(1,count+1)})
+    report=prepare(out,dict(run_id='chart-coverage'))['analysis']
+    charts=report['drawing_series']
+    cards=[r['frame_card'] for r in report['findings'] if r['side']=='target' and r.get('frame_card')]
+    assert len(charts)==count
+    assert len(cards)==count*(len(hits) if radar else 1)
+    assert {card['drawing_timeline']['series_id'] for card in cards}==set(charts)
+    for card in cards:
+        lane=charts[card['drawing_timeline']['series_id']]
+        assert lane['operation_duration_us']==[duration,duration]
+        assert lane['target'].count(';')==lane['baseline'].count(';')==size-3
+        if size==20:
+            assert lane['intervals'][0]['signal']=='window'
 
 
 def test_equal_behavior_prefers_nearer_radar_reference_and_keeps_duration_features(tmp_path):

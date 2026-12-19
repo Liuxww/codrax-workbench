@@ -85,14 +85,18 @@ missing 分别记录 short_tail（极短帧侧）和 continued_tail（持续侧�
 missing 记录缺失方向、低谷起止及对侧实际观测范围 context_start_us、context_end_us。
 对侧范围只用于解释，不代表存在对应冲突区间，报告只在有差异的一侧画红框。
 总帧数、绝对帧长、点位覆盖率差异均不单独拦截。目标被拦截时以 operation_behavior_mismatch
-和 operation_behavior 的双侧相对区间解释，不允许汇总复核恢复。drawing_stages 在审计预算内记录
+和 operation_behavior 的双侧相对区间解释，不允许汇总复核恢复。drawing_stages 为正式报告数据，记录
 按目标和基线分列的 [起点 μs, 终点 μs, 活动级别, 对齐编号, 是否拦截]，级别 -1/0/1 为低/不明/活跃。
 每对逻辑线程序列的首个区间可携带 events（各侧的相对 μs、类型、语义、配对编号，0 表示无可靠配对），
 以及 target_points 和 baseline_points，按“相对起点 μs,帧长 μs[,1];”（仅检测为丢帧时追加 1）
 编码回调，以 target_origin_ns / baseline_origin_ns 定位原帧。横坐标保留回调位置，纵坐标采用帧卡的
 分析窗口时长，含有雷达点位但未丢帧的帧。安卓及卓易通客体窗口无法确定时以 -1 表示未知，
-鸿蒙无雷达窗口时沿用回调窗口。每侧上限 32 KiB，单元合计 128 KiB，
-混合来源或超限时不发布截断曲线。报告仅按来源、线程和实际回调时间唯一绑定 drawing_timeline，
+鸿蒙无雷达窗口时沿用回调窗口。每条目标线程序列只保留最终选定的对侧序列，混合来源不拼接曲线。
+图表不占用匹配诊断预算。没有内部分界且两侧绘制均短于 1 秒的操作，signal 为 window，
+仅展示实际回调，不据此判定阶段对应。首区间的 operation_duration_us 按目标、基线顺序保存
+各自操作时长，保留末次回调后的空白时间。无法取得操作边界时仅展示已有观测范围。
+全程与聚焦都使用各自操作起点为零，聚焦只改变显示比例和滚动位置。
+报告仅按来源、线程和实际回调时间唯一绑定 drawing_timeline，
 检查点和汇总结果通过 drawing_series 按双侧操作窗口共享曲线和阶段，报告将其放在 frame.drawing_series。
 帧卡 drawing_timeline 只保存 series_id 和 positions（目标、可选基线的相对微秒位置），
 按帧卡原始帧号和匹配状态标记确认、参考或未匹配，预览候选不改变原始选帧。
