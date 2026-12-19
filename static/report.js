@@ -1472,6 +1472,14 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   if(codraxCount)codraxCount.textContent=items.filter(frameHasCodraxAnalysis).length;
   let framePage=1;
   let filteredFrames=[];
+  const drawingPeers=new Map();
+  const drawingLanes=new Map();
+  for(const frame of targetItems){
+    const key=frame.drawing_timeline?.series_id;
+    if(!key)continue;
+    if(!drawingPeers.has(key))drawingPeers.set(key,[]);
+    drawingPeers.get(key).push(frame);
+  }
   let visibleFrames=[];
   const feedbackParams=globalThis.location?.search && globalThis.parent!==globalThis
     ? new URLSearchParams(location.search) : null;
@@ -2302,6 +2310,238 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       </div>
     </div>`;
   }
+  function drawingTimeline(item,preview,focus=false){
+    const binding=item.drawing_timeline;
+    const data=frame.drawing_series?.[binding?.series_id];
+    if(!data)return '';
+    if(!drawingLanes.has(binding.series_id))drawingLanes.set(binding.series_id,['target','baseline'].map(key=>{
+      const frames=data[key].split(';').filter(Boolean).map(p=>p.split(',').map(Number));
+      let cursor=0;
+      const bands=data.intervals.flatMap((interval,group)=>interval[key].map(([a,z,,pair,stop],part)=>{
+        while(cursor<frames.length&&frames[cursor][0]<a)cursor++;
+        const first=cursor;
+        while(cursor<frames.length&&frames[cursor][0]<z)cursor++;
+        const count=cursor-first;
+        const local=part>0&&pair>0&&pair===interval[key][part-1][3];
+        const until=interval.missing?.find(m=>m.side===key&&a<m.start_us&&m.start_us<z)?.start_us??z;
+        return {a,z,until,stop,count,local,group,part,pair,event:interval.signal==='event',eventStart:group>0&&part===0,rate:count*1e6/(z-a)};
+      }));
+      return {frames,bands,maxUs:frames.reduce((max,p)=>Math.max(max,p[1]),0)};
+    }));
+    const lanes=drawingLanes.get(binding.series_id);
+    const limit=Math.ceil(Math.max(...lanes.map(lane=>lane.bands.at(-1).z))/1e6);
+    const peak=Math.max(1,...lanes.flatMap(lane=>lane.bands.map(band=>band.rate)));
+    const x=(us,j=0)=>focus?513+458*(us-binding.positions[j])/1e6:55+916*us/(limit*1e6);
+    const edge=(us,j)=>Math.max(55,Math.min(971,x(us,j)));
+    const seconds=t=>(t/1e6).toFixed(2)+' s';
+    const [t,b]=binding.positions;
+    const reference=item.baseline_match?.reference_only;
+    const paired=b!=null&&(reference||item.baseline_match?.matched);
+    const state=paired?(reference?'仅供参考':'确认匹配'):'未匹配';
+    const selectedStages=lanes.map(({bands},j)=>bands.findIndex(s=>s.a<=binding.positions[j]&&binding.positions[j]<s.z));
+    let selectedRelation='阶段对应不确定';
+    const parts=[];
+    const label=(at,y,text,anchor='middle')=>parts.push(`<text x="${at}" y="${y}" text-anchor="${anchor}">${esc(text)}</text>`);
+    const line=(a,y,c,z,color,width=1,dash='none')=>parts.push(`<path d="M${a} ${y}L${c} ${z}" stroke="${color}" stroke-width="${width}" stroke-dasharray="${dash}"/>`);
+    if(focus)for(let i=-4;i<=4;i++){
+      const px=513+114.5*i;
+      line(px,18,px,336,i?'#e3e9ee':'#526474',1,i?'none':'4 3');
+      label(px,356,i?(i>0?'+':'')+i*250+' ms':'选帧',i===4?'end':i===-4?'start':'middle');
+    }else for(let i=0;i<=limit;i+=Math.ceil(limit/14)){
+      line(x(i*1e6),18,x(i*1e6),336,'#e3e9ee');
+      label(x(i*1e6),356,i+'s');
+    }
+    const ranges=[];
+    label(1,-10,'帧长（ms）','start');
+    label(513,379,focus?'相对选帧时间（ms）':'操作时长（s）');
+    for(const interval of data.intervals){
+      const rows=[interval.target,interval.baseline];
+      rows.forEach((spans,j)=>{
+        for(const [begin,z,,,stop] of spans){
+          const density=interval.signal==='density',side=j?'基线':'目标',other=j?'目标':'基线';
+          const context=interval.missing?.find(m=>m.side===(j?'baseline':'target')&&begin<=m.start_us&&m.start_us<z);
+          if(!stop&&!context)continue;
+          const a=context?.start_us??begin;
+          const peer=context&&lanes[1-j].bands.find(s=>s.a===context.context_start_us&&s.z===context.context_end_us);
+          const reason=context?.signal==='short_tail'?
+            side+' '+seconds(a)+' – '+seconds(z)+' 出现节奏转折后持续绘制极短帧，'+other+' '+seconds(context.context_start_us)+' – '+seconds(context.context_end_us)+' 未出现对应转折，两侧仅红底部分不可对比。':
+            context?.signal==='continued_tail'?'超出两侧共同绘制区间':context?.signal==='coverage'?
+            side+' '+seconds(a)+' – '+seconds(z)+' 仍在绘制，按最近的节奏变化（'+side+' '+seconds(context.anchor_us)+'、'+other+' '+seconds(context.context_start_us)+'）对齐后，已超出'+other+'观测范围，该段无法匹配。':
+            side+' '+seconds(a)+' – '+seconds(z)+(density?' 绘制稀疏':' 绘制负荷低')+'，'+other+
+            (peer?' '+seconds(peer.a)+' – '+seconds(peer.z)+' 持续绘制（均值 '+peer.rate.toFixed(1)+'Hz），':'')+
+            (density?'无对应稀疏段':'无对应低负荷段')+'，该段不能匹配。';
+          if(context?.signal!=='continued_tail')ranges.push(reason);
+          const start=edge(a,j),width=edge(z,j)-start;
+          if(width>0)parts.push(`<rect data-missing-stage="${j?'baseline':'target'}" x="${start}" y="${17+171*j}" width="${width}" height="126" fill="#bd402c" opacity=".12"><title>${reason}</title></rect>`);
+        }
+      });
+    }
+    const scale=92/Math.log1p(Math.max(1000,...lanes.map(lane=>lane.maxUs/1000)));
+    const height=us=>us<0?0:Math.log1p(us/1000)*scale;
+    const durationLabel=us=>us<0?'帧长无法确定':(us/1000).toFixed(2)+' ms';
+    const eventNotes=new Map();
+    const shortStages=[];
+    lanes.forEach(({bands,frames},j)=>{
+      const y=117+j*171,color=j?'#087e75':'#1769a4';
+      label(1,y-101,j?'基线':'目标','start');
+      if(focus){
+        for(const [left,right] of [[55,edge(bands[0].a,j)],[edge(bands.at(-1).z,j),971]]){
+          if(right<=left)continue;
+          parts.push(`<rect x="${left}" y="${y-98}" width="${right-left}" height="98" fill="#edf1f4"/>`);
+          if(right-left>88)label((left+right)/2,y-44,'范围外');
+        }
+      }
+      for(const ms of [1,10,100,1000]){
+        const at=y-height(ms*1000);
+        label(48,at+4,String(ms),'end');
+        line(55,at,971,at,'#e3e9ee');
+      }
+      const visible=focus?frames.filter(([at])=>Math.abs(at-binding.positions[j])<=1e6):frames;
+      const bars=visible.filter(([,,jank])=>!jank).map(([at,us])=>`M${x(at,j).toFixed(2)} ${y}v-${height(us).toFixed(1)}`).join('');
+      parts.push(`<path fill="none" stroke="${color}" opacity=".87" stroke-width="1.35" d="${bars}"/>`);
+      for(const [index,{a,z,rate,count,stop,eventStart,local}] of bands.entries()){
+        const start=edge(a,j),width=edge(z,j)-start;
+        if(!width)continue;
+        const density=rate.toFixed(1)+'Hz',name=count+' 帧 · '+density;
+        const ink=stop?'#bd402c':color,stage='第'+(index+1)+'段';
+        const range=seconds(a)+' – '+seconds(z);
+        const caption=stage+'　'+range+'　'+name;
+        const startReason=!index?'操作起点':eventStart?'对齐的关键事件':stop?'无对应阶段':
+          local?'本侧绘制行为变化，与前段共享匹配范围，已对齐的起点除外':'绘制行为变化';
+        const {group,part,pair,event,until}=bands[index];
+        const peers=lanes[1-j].bands;
+        const peer=peers.findIndex(s=>s.group===group&&!s.stop&&(event||pair>0&&s.pair===pair));
+        const shared=bands[index+1]?.local||peers[peer+1]?.local;
+        const onset=shared&&part>0&&peers[peer]?.part>0;
+        const comparable=!stop&&peer>=0&&!local&&(!shared||onset);
+        const status=stop?'不可对比':!comparable?'对应不确定':onset?'起点可对比':'可对比';
+        const symbol=stop?'×':comparable?'✓':'?';
+        const accent=stop?'#bd402c':comparable?'#087e75':'#526474';
+        const relation=comparable?' ↔ '+(j?'目标':'基线')+'第'+(peer+1)+'段':'';
+        const detail=symbol+' '+status+relation;
+        if(!j&&index===selectedStages[0]&&comparable&&peer===selectedStages[1])
+          selectedRelation=onset?'两段起点可对比':'两段可对比';
+        const note=until<z?'，'+seconds(until)+' 起不可对比':'';
+        parts.push(`<g data-drawing-stage="${index+1}" data-stage-status="${until<z?'部分可对比':status}"><title>${caption} · ${startReason} · ${detail}${note}</title>
+          <rect x="${start}" y="${y+4}" width="${width}" height="21" fill="${ink}" fill-opacity="${.08+.18*rate/peak}" stroke="${ink}"/>`);
+        const portions=[[a,until,accent,detail,comparable&&!onset?symbol+relation:symbol+' '+status,
+          comparable&&!onset?'✓ ↔ '+(peer+1)+'段':symbol]];
+        if(until<z)portions.push([until,z,'#bd402c','× '+seconds(until)+' 起不可对比','× 不可对比','×']);
+        for(const [from,to,fill,full,compact,narrow] of portions){
+          const left=edge(from,j),w=edge(to,j)-left;
+          if(w<=0)continue;
+          parts.push(`<rect x="${left}" y="${y+26}" width="${w}" height="19" fill="${fill}" fill-opacity=".10"/>
+            ${w>=12?`<text x="${left+w/2}" y="${y+40}" text-anchor="middle" style="font-size:12px;font-weight:600;fill:${fill}">${w>=160?full:w>=82?compact:w>=53?narrow:narrow[0]}</text>`:''}`);
+        }
+        if(index>0&&x(a,j)>=55){
+          line(start,y-98,start,y+4,'white',3.5);
+          line(start,y-98,start,y+4,eventStart?'#7050b0':'#354858',1.6,eventStart?'3 3':'7 3');
+        }
+        const text=width>278?caption:width>210?stage+'　'+range+'　'+density:
+          width>98?stage+'　'+density:width>46?stage:'';
+        if(width<=210)shortStages.push((j?'基线':'目标')+caption+(width<160?'　'+detail:'')+note);
+        if(local)shortStages.push((j?'基线':'目标')+stage+'（'+seconds(a)+' 起）与前段共享匹配范围，已对齐的起点除外');
+        if(text)label(start+width/2,y+19,text);
+        else if(width>=27)parts.push(`<text x="${start+width/2}" y="${y+18}" text-anchor="middle" style="font-size:${Math.min(11,(width-2)/stage.length)}px">${stage}</text>`);
+        parts.push('</g>');
+      }
+      const side=j?'baseline':'target';
+      const events=data.events?.[side]??data.intervals.filter(s=>s.click).map(s=>[s[side][0][0],'click','',0]);
+      let labelEnd=55;
+      for(const [stamp,kind,meaning,pair] of events){
+        const at=x(stamp,j);
+        if(at<55||at>971)continue;
+        const name=({MSG_WINDOW_FOCUS_CHANGED:'窗口焦点变化',MSG_DISPATCH_APP_VISIBILITY:'应用可见性变化'})[meaning]||
+          ({click:'点击',gesture:'手势',swipe:'滑动',resume:'恢复',launch:'启动',bind:'应用绑定',
+            start:'启动',pause:'暂停',stop:'停止',navigation:'导航',window_focus:'窗口焦点变化'})[kind]||'关键事件';
+        const detail=name+'（'+(meaning||kind)+'）';
+        const key=JSON.stringify([pair||side,detail]);
+        if(!eventNotes.has(key))eventNotes.set(key,{detail,times:[]});
+        const stampLabel=(j?'基线 ':'目标 ')+Math.round(stamp/1000)+' ms';
+        eventNotes.get(key).times.push(stampLabel);
+        parts.push(`<g data-drawing-event="${esc(kind)}"><title>${esc(detail+' · '+stampLabel)}</title>`);
+        line(at,y-94,at,y,'#7050b0',1.3,'3 3');
+        parts.push(`<path fill="#7050b0" d="M${at} ${y-94}l-4 -7h8Z"/></g>`);
+        const width=name.length*12,left=Math.min(at+6,975-width);
+        if(left>=labelEnd){
+          parts.push(`<text x="${left}" y="${y-90}" style="paint-order:stroke;stroke:white;stroke-width:3;fill:#7050b0">${esc(name)}</text>`);
+          labelEnd=left+width+6;
+        }
+      }
+    });
+    // Context belongs to the same two source windows, independent of filters.
+    parts.push('<g opacity=".45">');
+    if(!focus)for(const peer of drawingPeers.get(binding.series_id)||[]){
+      const [at,to]=peer.drawing_timeline.positions;
+      if(at===t)continue;
+      const px=x(at),match=peer.baseline_match||{};
+      if(to==null||(!match.matched&&!match.reference_only))continue;
+      const solid=match.matched&&!match.reference_only,color=solid?'#087e75':'#98620a';
+      line(px,163,x(to),184,color,1.4,solid?'none':'3 2');
+      parts.push(`<circle cx="${x(to)}" cy="184" r="3.5" stroke="${color}" fill="${solid?color:'white'}"><title>${solid?'确认':'参考'} ${esc(frameIdentityLabel(peer.baseline))} · ${seconds(to)}</title></circle>`);
+    }
+    parts.push('</g>');
+    const captions=[];
+    const selected=(j,at,color,hollow)=>{
+      const px=x(at,j);
+      const side=j?'baseline':'target',id=item[side]?.vsync_id??'';
+      const [,us]=lanes[j].frames.find(([stamp])=>stamp===at);
+      const bottom=117+j*171,top=bottom-height(us);
+      const caption=(j?(hollow?'本次参考帧':'本次匹配帧'):'本次目标帧')+' '+frameIdentityLabel(item[side]);
+      const dir=px>513?-1:1,cy=bottom-66;
+      const angle=Math.atan2(top-cy,-dir*42);
+      const dx=Math.cos(angle),dy=Math.sin(angle);
+      const tipX=px-10*dx,tipY=top-10*dy;
+      line(px,bottom,px,top,'white',6);
+      line(px,bottom,px,top,color,3);
+      line(px+dir*42,cy,tipX,tipY,'white',5);
+      line(px+dir*42,cy,tipX,tipY,color,2.5);
+      captions.push(`<path transform="translate(${tipX} ${tipY}) rotate(${angle*180/Math.PI})" fill="${color}" d="M0 0L-10 -5V5Z"/>
+        <rect x="${px+dir*42-(dir<0?206:0)}" y="${cy-12}" width="206" height="24" rx="5" fill="${color}" stroke="white" stroke-width="1.5"/>
+        <text x="${px+dir*145}" y="${cy+4.5}" text-anchor="middle" style="fill:white;font-size:13px;font-weight:700">${esc(caption)}</text>`);
+      parts.push(`<g data-drawing-point="${side}" data-frame-id="${esc(id)}" transform="translate(${px} ${top})">
+        <title>${esc(caption)} · ${seconds(at)} · ${durationLabel(us)}</title>
+        <circle r="8" fill="white"/><circle r="5.5" stroke="${color}" stroke-width="2.5" fill="${hollow?'white':color}"/></g>`);
+    };
+    const u=x(t);
+    selected(0,t,'#bd402c',false);
+    if(paired){
+      const v=x(b,1),color=reference?'#98620a':'#087e75',dash=reference?'4 3':'none';
+      line(u,163,v,184,color,2.8,dash);
+      selected(1,b,color,reference);
+      parts.push(`<circle cx="${v}" cy="184" r="3.5" stroke="${color}" fill="${reference?'white':color}"/>`);
+    }
+    lanes.forEach(({frames},j)=>{
+      const color='#bd402c',y=117+j*171;
+      for(const [stamp,us,jank] of frames){
+        if(!jank)continue;
+        const px=x(stamp,j);
+        if(px<55||px>971)continue;
+        const current=j?paired&&stamp===b:stamp===t;
+        const frameAt=j?null:drawingPeers.get(binding.series_id)?.find(p=>p.drawing_timeline.positions[0]===stamp);
+        parts.push(`<g data-drawing-jank="${j?'baseline':'target'}" opacity="${current?1:.4}"><title>${j?'基线':'目标'}丢帧${frameAt?' '+esc(frameIdentityLabel(frameAt.target)):''} · ${seconds(stamp)} · ${durationLabel(us)}</title>
+          <path stroke="${color}" stroke-width="3" d="M${px} ${y}v-${Math.max(1,height(us)-7)}"/>
+          <rect x="${px-4.5}" y="${y-7}" width="9" height="9" fill="${color}" stroke="white"/></g>`);
+      }
+    });
+    parts.push(...captions);
+    return `<section class="drawing-timeline">
+      <header>操作内帧分布与阶段　${esc(data.execution_id||'')}　${state} · 目标 ${esc(frameIdentityLabel(item.target))} ${seconds(t)}${paired?' → '+(reference?'参考 ':'基线 ')+esc(frameIdentityLabel(item.baseline))+' '+seconds(b):''}
+      ${paired?`<button type="button" class="pager-btn" data-drawing-focus aria-pressed="${focus}">${focus?'查看全程':'聚焦选帧'}</button>`:''}</header>
+      ${paired&&selectedStages.every(i=>i>=0)?`<p><b>本次选帧　目标第${selectedStages[0]+1}段 ↔ 基线第${selectedStages[1]+1}段</b>　·　${selectedRelation}，帧对${state}</p>`:''}
+      ${ranges.map(reason=>'<p class="drawing-conflict">'+esc(reason)+'</p>').join('')}
+      <div class="drawing-key"><span style="color:#1769a4">▎目标 ${lanes[0].frames.length} 帧，共 ${lanes[0].bands.length} 段</span><span style="color:#087e75">▎基线 ${lanes[1].frames.length} 帧，共 ${lanes[1].bands.length} 段</span>
+        <span style="color:#087e75">✓ 可对比</span><span>? 对应不确定</span><span style="color:#bd402c">× 不可对比${ranges.length?'（红底）':''}</span>
+        <span style="color:#bd402c">■ 丢帧（浅色为其他丢帧）</span>
+        <span style="color:#7050b0">▼ 关键事件</span>
+        ${lanes.some(l=>l.bands.some((b,i)=>i&&!b.eventStart))?'<span>┆ 绘制行为分界</span>':''}
+        <span style="color:#087e75">● 实线确认</span><span style="color:#98620a">○ 虚线参考</span></div>
+      <div class="drawing-scroll"><svg viewBox="0 -26 994 413" role="img" aria-label="操作内目标与基线的绘制帧长、阶段和原始选帧位置">${parts.join('')}</svg></div>
+      ${shortStages.length?'<p>'+esc(shortStages.join('　·　'))+'</p>':''}
+      ${eventNotes.size?`<div class="drawing-events">${Array.from(eventNotes.values(),({detail,times})=>`<span><b>${esc(detail)}</b>　${esc(times.join(' / '))}</span>`).join('')}</div>`:''}
+      <p>帧长按帧卡分析窗口计算（对数刻度）　·　${focus?'两侧分别以选帧为零点，事件时间仍从操作起点计':'横轴为各自操作内时间'}${preview?'　·　预览保留原始选帧位置':''}</p>
+      ${item.baseline_match?.reason?'<p>'+esc(item.baseline_match.reason==='Same key event: first subsequent frame'?'两侧都是同一关键事件后的首帧。':item.baseline_match.reason)+'</p>':''}</section>`;
+  }
   function frameCard(i,idx,index,side){
     const execution=i.display_execution_id??i.unbound_operation?.display_execution_id;
     const capture=i.capture_label??i.unbound_operation?.capture_label;
@@ -2396,7 +2636,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ${[['target',side==='baseline'?'基线帧':'目标帧'],['baseline','基线帧']].map(([side,label])=>{const frame=i[side],agent=frame?.agent_investigation;return (agent?`<p class="muted">${label} codrax agent：${esc(agent.status==='succeeded'?(agent.reason_code==='valid_model_root_cause_selection_unavailable'?'已完成调查，但未提交结构化根因':agent.reason_code?'已完成调查，结构化结果不可用':agent.result_status==='unknown'?'已完成调查，未确认目标帧根因':'已完成调查'):agent.status==='failed'?'调查失败':'状态未确认')}${agent.error?'；'+esc(agent.error):''}</p>${agent.answer_markdown?`<details class="analysis-result-group"><summary>${label} codrax agent 分析结果</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(agent.answer_markdown)}</pre></details>`:''}`:'')+(frame?.llm_candidates?.length?`<details class="analysis-result-group"><summary>${label}模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${frame.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:'');}).join('')}
           ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}
           ${cpuStageContext(i.target,'目标')}${cpuStageContext(activeBaseline?.baseline||i.baseline,'基线')}
-          ${i.trace_evidence||activeBaseline?`<button type="button" class="pager-btn" data-frame-thumbnail="${index}" aria-expanded="false"
+          ${i.trace_evidence||activeBaseline||i.drawing_timeline?`<button type="button" class="pager-btn" data-frame-thumbnail="${index}" aria-expanded="false"
             aria-controls="frame-thumbnail-${index}">展开 Trace 缩略图</button>
           <div id="frame-thumbnail-${index}" hidden></div>`:''}
       </div>
@@ -2406,9 +2646,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   async function renderFrameThumbnail(panel,item){
     const api=globalThis.PerfSageFrameTraceEvidence;
     const side=frSide?.value||'target';
-    const detail=baselineOptions(item,codraxBaseline(item,side))[candidateIndex(item)]?.detail;
+    const option=baselineOptions(item,codraxBaseline(item,side))[candidateIndex(item)];
+    const detail=option?.detail;
     panel.innerHTML='<div role="status">正在加载 Trace 证据…</div>';
     const trace=panel.firstElementChild;
+    if(side==='target')trace.insertAdjacentHTML('beforebegin',drawingTimeline(item,option?.preview));
+    if(!item.trace_evidence&&!detail){trace.remove();return;}
     try{
       const [evidence,baseline]=await Promise.all([api.resolveEvidence(item),
         detail?api.resolveEvidence(detail):null]);
@@ -2454,6 +2697,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       card.replaceWith(next);
       next.querySelector('[data-candidate-position][aria-pressed="true"]').focus({preventScroll:true});
       if(thumbnail)next.querySelector('[data-frame-thumbnail]')?.click();
+      return;
+    }
+    const focus=event.target.closest('[data-drawing-focus]');
+    if(focus){
+      const panel=focus.closest('[id^="frame-thumbnail-"]');
+      const item=visibleFrames[Number(panel.id.slice('frame-thumbnail-'.length))];
+      const option=baselineOptions(item,codraxBaseline(item,'target'))[candidateIndex(item)];
+      focus.closest('.drawing-timeline').outerHTML=drawingTimeline(item,option?.preview,focus.getAttribute('aria-pressed')==='false');
+      panel.querySelector('[data-drawing-focus]').focus({preventScroll:true});
       return;
     }
     const button=event.target.closest('[data-frame-thumbnail]');

@@ -1,6 +1,67 @@
 """Final frame-page records. No population model, investigation or Trace IO."""
+import hashlib
+import json
 
 SCHEMA='frame-card-checkpoint/1'
+
+
+def drawing_timelines(analysis,by_id):
+    """Bind the native stage evidence to the original pair, never a preview."""
+    matching=(analysis.get('comparison_contract') or {}).get('frame_matching') or {}
+    lanes={}
+    for span in matching.get('drawing_stages',()):
+        key=tuple(span.get(side+suffix) for side in ('target','baseline')
+                  for suffix in ('_source','_tid','_origin_ns'))
+        if span.get('target_points') and span.get('baseline_points'):
+            lanes[key]=dict(target=span['target_points'],baseline=span['baseline_points'],
+                            events=span.get('events',{}),intervals=[])
+        if key in lanes:
+            lanes[key]['intervals'].append({name:span[name] for name in
+                ('target','baseline','signal','click','missing') if name in span})
+    if not lanes:return {},{}
+    registry={}
+    lane_ids={}
+    references={r['observation_id']:r for r in matching.get('baseline_references',())}
+    timelines={}
+    for row in matching.get('rows',()):
+        identity=row.get('target_observation_id')
+        baseline_id=row.get('baseline_observation_id')
+        offsets=[]
+        for side,finding in (('target',by_id.get(identity)),('baseline',references.get(baseline_id))):
+            if not finding:break
+            scope=finding.get('scope') or {}
+            thread=row.get(side+'_thread_identity') or finding
+            stamp=(row.get(side+'_frame_ref') or {}).get('start_ns')
+            if stamp is None:stamp=scope.get('do_frame_start_ns',scope.get('receive_vsync_start_ns'))
+            if stamp is None and scope.get('vsync_id') is not None:
+                # A direct ReceiveVsync finding owns the callback itself.
+                stamp=finding.get('start_ns')
+            if stamp is None:break
+            offsets.append((thread.get('source_id'),thread.get('thread_id'),stamp))
+        if not offsets or (baseline_id and len(offsets)!=2):continue
+        choices=[]
+        for key,lane in lanes.items():
+            positions=[]
+            for j,(source,tid,stamp) in enumerate(offsets):
+                if (source,tid)!=key[j*3:j*3+2]:break
+                us=(stamp-key[j*3+2])//1000
+                series=lane['baseline' if j else 'target']
+                if not (series.startswith(f'{us},') or f';{us},' in series):break
+                positions.append(us)
+            if len(positions)==len(offsets):
+                choices.append((key,positions))
+        if len(choices)!=1:continue
+        key,positions=choices[0]
+        scope=by_id[identity].get('scope') or {}
+        execution=scope.get('test_case_execution_id')
+        window=(key,execution,scope.get('operation_name'))
+        if window not in lane_ids:
+            lane=dict(lanes[key],execution_id=execution)
+            payload=json.dumps((window,lane),separators=(',',':')).encode()
+            lane_ids[window]=hashlib.sha256(payload).hexdigest()
+            registry[lane_ids[window]]=lane
+        timelines[identity]=dict(series_id=lane_ids[window],positions=positions)
+    return registry,timelines
 
 
 def visible_card(page):
@@ -92,6 +153,7 @@ def prepare(outcome,manifest):
     baseline_pages={}
     pages=_project_frames(fresh,by_id,display,profile,unmatched,mechanisms,audit,baseline_pages=baseline_pages)
     indexed={page['frame_key']:page for page in pages}
+    drawing_series,timelines=drawing_timelines(analysis,by_id)
     from .paired_frame_report import frame_comparison
     records=[]
     for row in rows:
@@ -100,6 +162,8 @@ def prepare(outcome,manifest):
             continue
         identity=row['observation_id']
         page=row.get('frame_card') if 'frame_card' in row else indexed.get(identity)
+        if page and identity in timelines:
+            page['drawing_timeline']=timelines[identity]
         candidates=matches.get(identity,{}).get('preanalysis_candidates')
         if page and candidates:
             page['preanalysis_candidates']=candidates
@@ -193,6 +257,7 @@ def prepare(outcome,manifest):
         frame_card_schema=SCHEMA,frame_cards_prepared=True,run_id=manifest['run_id'],
         overview_conclusion_basis=analysis.get('overview_conclusion_basis'),
         sources=source_rows,findings=records)
+    if drawing_series:page_metadata['drawing_series']=drawing_series
     if 'frame_count_summary' in analysis:
         page_metadata['frame_count_summary']=analysis['frame_count_summary']
     if 'detected_frame_counts_by_platform' in analysis:

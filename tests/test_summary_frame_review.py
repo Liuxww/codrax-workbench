@@ -45,8 +45,9 @@ def test_operation_behavior_rejection_survives_saved_review():
     data=sample('retain')
     frame=data['frame']['items'][0]
     frame['baseline']=None
-    frame['baseline_match']=dict(matched=False,reason='操作内全量帧行为差异过大',
-                                 operation_behavior=dict(weighted_jaccard_distance=.75))
+    frame['baseline_match']=dict(matched=False,reason='目标低绘制阶段缺少对应基线',
+                                 operation_behavior=dict(start_us=2000000,end_us=5000000,
+                                                         other_start_us=0,other_end_us=7000000))
     projected,=project_reviewed_frames(data)['frame']['items']
     assert projected['baseline_match']==frame['baseline_match']
     assert projected['baseline'] is None

@@ -1566,10 +1566,16 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         source=saved_explanations
     else:source=explanation_source
     kwargs=dict(eligible_ids=frame_members,audit_out=explanation_audit)
+    drawing_series=result.get('drawing_series')
     if frame_projector is None:
         mechanism_results = source(analysis_findings, **kwargs)
         frames = _project_frames(findings, by_id, display_members, profile, unmatched_frame_reasons,
                                 mechanism_results, explanation_audit)
+        from .frame_card_records import drawing_timelines
+        drawing_series,timelines=drawing_timelines(result,by_id)
+        for page in frames:
+            if page['frame_key'] in timelines:
+                page['drawing_timeline']=timelines[page['frame_key']]
         from ..trace_thread_names import display_thread_name
         from .trace_display_names import pending_name_refs
         names={}
@@ -1595,6 +1601,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     report = _assemble_report(result=result, profile=profile, comparison_summary=comparison_summary,
                             totals=totals, frames=frames, group_cases=group_cases, roots=roots,
                             accounting=accounting)
+    if drawing_series:report['frame']['drawing_series']=drawing_series
     if profile['metric_kind']=='jank':
         from .problem_overview import aggregate,with_baseline_counts
         displayed_first=True

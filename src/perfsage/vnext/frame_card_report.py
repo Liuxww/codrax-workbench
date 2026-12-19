@@ -119,7 +119,7 @@ def _project_case(source,index):
             unit=source.references[index]['unit_identity'],phase='read_metadata',records=0) as progress:
         meta,records=source.read_case(index,['status','sources','overview_conclusion_basis','frame_card_schema',
             'frame_count_summary','detected_frame_counts_by_platform','operation_startup_states','operation_frame_profiles',
-            'operation_threshold_counts','operation_radar_threshold_counts','scenario_catalog'])
+            'operation_threshold_counts','operation_radar_threshold_counts','scenario_catalog','drawing_series'])
         if meta.get('frame_card_schema')!=SCHEMA:
             raise NativeUnitRejected('committed case does not contain final frame-page records')
         progress.observe(dict(phase='read_records'))
@@ -243,6 +243,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             startup_states=[]
             scenario_catalogs=[]
             operation_profiles=[]
+            drawing_series={}
             threshold_counts=[]
             def count_jank(side,count,application,scope):
                 column=0 if side=='target' else 1
@@ -280,6 +281,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         scenario_catalogs.append(meta['scenario_catalog'])
                     startup_states.extend(meta.get('operation_startup_states') or [])
                     operation_profiles.extend(meta.get('operation_frame_profiles') or [])
+                    drawing_series.update(meta.get('drawing_series') or {})
                     threshold_counts.extend(meta.get('operation_threshold_counts') or
                                             meta.get('operation_radar_threshold_counts') or [])
                     for item in meta.get('sources',[]):
@@ -413,6 +415,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         operation_marker_review={key:[item for c in scenario_catalogs for item in c[key]]
                                                  for key in ('incomplete','conflicts')}) if scenario_catalogs else {}),
                 frame_problem_index=problem_index,
+                **({'drawing_series':drawing_series} if drawing_series else {}),
                 coverage=dict(invalid_traces=sum(bool(row.get('skipped_invalid')) for row in sources)),
                 report_layout=data['report_layout'],overview=data['overview'],frame_page_overview=data['frame']['overview'],
                 baseline_frame_cards_available=True,
@@ -582,7 +585,7 @@ class FrameReportScan:
 
 
 REPORT_FIELDS=('report_layout','overview','frame_page_overview','baseline_frame_cards_available',
-               'status','sources','platform_reports','effective_operation_scopes')
+               'status','sources','platform_reports','effective_operation_scopes','drawing_series')
 
 
 def render_chunks(path,transform=None,projection=None,*,gap_collection_status=None,frame_scan=None,run_dir=None):
@@ -631,6 +634,7 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
                            executions=executions)
     data=dict(report_layout=meta['report_layout'],overview=meta['overview'],
         frame=dict(overview=meta['frame_page_overview'],items=[]))
+    if meta.get('drawing_series'):data['frame']['drawing_series']=meta['drawing_series']
     if frame_scan.legacy_difference:
         from .problem_overview import single_frame_distribution
         total=data['overview']['version_comparison']['target_frame_count']

@@ -1,0 +1,110 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync('static/report.js', 'utf8');
+const series = {
+  target: '200000,4000;1300000,60000,1;3000000,5000;',
+  baseline: '200000,6000;1600000,5000;2700000,7000,1;3000000,4000;',
+  events:{target:[[900000,'click','',1]],baseline:[[1350000,'click','',1]]},
+  intervals: [{signal:'density', click:false,
+    missing:[{side:'target',start_us:2000000,end_us:4000000,context_start_us:0,context_end_us:6000000}],
+    target:[[0,2000000,1,1,false],[2000000,4000000,-1,0,true],[4000000,6000000,1,0,false]],
+    baseline:[[0,6000000,1,1,false]]}]
+};
+const context = vm.createContext({esc:String, frame:{drawing_series:{op:series}},
+  drawingLanes:new Map(), drawingPeers:new Map()});
+vm.runInContext(source.slice(source.indexOf('  function frameIdentityLabel('),source.indexOf('  function frameDisplayName(')),context);
+vm.runInContext(source.slice(source.indexOf('  function drawingTimeline('),source.indexOf('  function frameCard(')),context);
+const item = {target:{vsync_id:11,frame_display_name:'doFrame 11'},baseline:{vsync_id:22,frame_display_name:'doFrame 22'},baseline_match:{matched:true},
+  drawing_timeline:{series_id:'op',positions:[1300000,1600000]}};
+const full = context.drawingTimeline(item,false);
+const focus = context.drawingTimeline(item,false,true);
+for(const html of [full,focus]){
+  assert.equal(html.match(/<svg /g).length,1);
+  assert.match(html,/绘制稀疏，基线 0.00 s – 6.00 s 持续绘制.*无对应稀疏段/);
+  assert.match(html,/帧长（ms）/);
+  assert.doesNotMatch(html,/data-missing-stage="baseline"/);
+  assert.equal(html.match(/data-drawing-event="click"/g).length,2);
+  assert.doesNotMatch(html,/已拦截|活跃|低活动|NaN/);
+  assert.match(html,/2 帧 · 1\.0Hz/);
+  assert.match(html,/4 帧 · 0\.7Hz/);
+  assert.doesNotMatch(html,/帧\/秒/);
+  assert.match(html,/本次目标帧 doFrame 11/);
+  assert.match(html,/本次匹配帧 doFrame 22/);
+}
+assert.match(full,/聚焦选帧/);
+assert.match(full,/操作时长（s）/);
+assert.match(full,/data-missing-stage="target"/);
+assert.equal(full.match(/data-drawing-stage=/g).length,4);
+assert.match(full,/目标 3 帧，共 3 段/);
+assert.match(full,/基线 4 帧，共 1 段/);
+assert.match(full,/第3段　4.00 s – 6.00 s/);
+assert.match(full,/data-drawing-jank="target"/);
+assert.match(full,/data-drawing-jank="baseline"/);
+assert.match(full,/data-drawing-jank="target" opacity="1"/);
+assert.match(full,/data-drawing-jank="baseline" opacity="0.4"/);
+assert.doesNotMatch(full,/◆ 目标异常帧/);
+assert.equal(full.match(/width="9" height="9" fill="#bd402c"/g).length,2);
+assert.match(focus,/相对选帧时间（ms）/);
+assert.match(focus,/查看全程/);
+assert.equal(focus.match(/data-frame-id="\d+" transform="translate\(513 /g).length,2);
+assert.equal(context.drawingTimeline(item,false),full);
+assert.equal(context.drawingLanes.size,1);
+const unpaired = context.drawingTimeline({...item,baseline_match:{matched:false},
+  drawing_timeline:{series_id:'op',positions:[3000000]}},false);
+assert.doesNotMatch(unpaired,/data-drawing-point="baseline"|聚焦选帧/);
+assert.match(context.drawingTimeline({...item,baseline_match:{reference_only:true}},true),/本次参考帧 doFrame 22/);
+series.events={target:[[0,'resume','',3],[518702,'navigation','MSG_WINDOW_FOCUS_CHANGED',4]],
+  baseline:[[0,'resume','',3],[467619,'navigation','MSG_WINDOW_FOCUS_CHANGED',4]]};
+const annotated=context.drawingTimeline(item,false);
+assert.doesNotMatch(annotated,/E[34]|同编号/);
+assert.equal(annotated.match(/>恢复<\/text>/g).length,2);
+assert.equal(annotated.match(/>窗口焦点变化<\/text>/g).length,2);
+assert.match(annotated,/恢复（resume）/);
+assert.match(annotated,/窗口焦点变化（MSG_WINDOW_FOCUS_CHANGED）<\/b>　目标 519 ms \/ 基线 468 ms/);
+series.intervals=[
+  {signal:'event',target:[[0,518702,0,0,false]],baseline:[[0,467619,0,0,false]]},
+  {signal:'density',target:[[518702,2000000,1,1,false],[2000000,6000000,-1,2,false]],
+    baseline:[[467619,6000000,1,1,false]]}
+];
+context.drawingLanes.clear();
+const split=context.drawingTimeline(item,false);
+assert.equal(split.match(/· 对齐的关键事件/g).length,2);
+assert.equal(split.match(/· 绘制行为变化/g).length,1);
+assert.match(split,/目标第1段　0.00 s – 0.52 s/);
+assert.match(split,/基线第1段　0.00 s – 0.47 s/);
+series.intervals[1].target[1][4]=true;
+series.intervals[1].missing=[{side:'target',signal:'coverage',start_us:2000000,end_us:6000000,
+  anchor_us:1500000,context_start_us:5500000,context_end_us:6000000}];
+context.drawingLanes.clear();
+const tail=context.drawingTimeline(item,false);
+assert.match(tail,/目标 2.00 s – 6.00 s 仍在绘制.*目标 1.50 s、基线 5.50 s.*超出基线观测范围/);
+assert.doesNotMatch(tail,/绘制稀疏|绘制负荷低/);
+series.intervals[1].target[1]=[2000000,6000000,1,1,false];
+delete series.intervals[1].missing;
+context.drawingLanes.clear();
+const local=context.drawingTimeline(item,false);
+assert.match(local,/目标第3段（2.00 s 起）与前段共享匹配范围/);
+assert.doesNotMatch(local,/data-missing-stage/);
+assert.match(full,/data-stage-status="不可对比"/);
+assert.match(full,/data-stage-status="对应不确定"/);
+assert.match(split,/可对比 ↔ 基线第1段/);
+series.intervals[1].target=[[518702,1000000,1,1,false],[1000000,6000000,1,2,false]];
+series.intervals[1].baseline=[[467619,1000000,1,1,false],[1000000,3000000,1,2,false],[3000000,6000000,1,2,false]];
+context.drawingLanes.clear();
+const partial=context.drawingTimeline(item,false);
+assert.match(partial,/目标第3段 ↔ 基线第3段/);
+assert.match(partial,/起点可对比 ↔ 基线第3段/);
+assert.match(partial,/data-drawing-stage="4" data-stage-status="对应不确定"/);
+series.intervals[1].baseline[2]=[3000000,6000000,1,0,true];
+series.intervals[1].missing=[
+  {signal:'short_tail',side:'baseline',start_us:3000000,end_us:6000000,context_start_us:3000000,context_end_us:6000000},
+  {signal:'continued_tail',side:'target',start_us:3000000,end_us:6000000,context_start_us:3000000,context_end_us:6000000}
+];
+context.drawingLanes.clear();
+const suffix=context.drawingTimeline(item,false);
+assert.match(suffix,/data-drawing-stage="3" data-stage-status="部分可对比"/);
+assert.match(suffix,/data-missing-stage="target" x="513"/);
+assert.match(suffix,/3.00 s 起不可对比/);
+assert.match(suffix,/持续绘制极短帧/);
+assert.doesNotMatch(context.drawingTimeline(item,false,true),/data-missing-stage=/);

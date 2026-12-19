@@ -144,10 +144,15 @@ def test_equal_behavior_prefers_nearer_radar_reference_and_keeps_duration_featur
     result=execute(tmp_path,[frame(41,1.5,.01,('BusinessPaint','jank_event_sync: jank_frames=8'))],
         [frame(901,1.5,.005,('BusinessPaint','jank_event_sync: jank_frames=6')),
          frame(902,1.7,.2,('BusinessPaint','jank_event_sync: jank_frames=2'))],mode='jank_event_sync')
-    _,row,reference=match_for(result,41)
+    doc,row,reference=match_for(result,41)
     assert reference['frame_identity']==901
     assert row['frame_duration_features']['target']['matching_duration_ns']==142600000
     assert row['frame_duration_features']['baseline']['matching_duration_ns']==104400000
+    stage=doc['drawing_stages'][0]
+    assert '700000,142600,1;' in stage['target_points']
+    assert '700000,104400;' in stage['baseline_points']
+    # Unselected radar frame: 2 periods plus the remaining 199.8 ms after the marker.
+    assert '900000,233000;' in stage['baseline_points']
     assert row['frame_duration_features']['baseline']['actual_duration_ns']==5000000
     assert row['status']=='baseline_normal'
     assert reference['end_ns']-reference['start_ns']==104400000
@@ -355,7 +360,7 @@ def test_different_operation_does_not_receive_fallback(tmp_path):
 
 
 @pytest.mark.parametrize('platform',['aosp','guest','harmony'])
-def test_full_operation_behavior_blocks_even_identical_jank_frame(tmp_path,platform):
+def test_identical_distribution_survives_different_markers(tmp_path,platform):
     lane='harmony' if platform=='harmony' else 'aosp'
     def population(first,marker):
         return [frame(first+i,1+i*.12,.07 if i==4 else .006,
@@ -364,16 +369,377 @@ def test_full_operation_behavior_blocks_even_identical_jank_frame(tmp_path,platf
     result=execute(tmp_path,population(100,names[0]),population(200,names[1]),
                    selected_platform=platform,application_name='com.example.app',frame_cards=True)
     _,row,ref=match_for(result,104)
-    assert row['status']=='unmatched' and ref is None and not row.get('preanalysis_candidates')
+    assert ref and row.get('route_reason')!='operation_behavior_mismatch'
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+def test_same_two_drawing_bursts_survive_tail_reweighting(tmp_path,platform):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    def bursts(first,gap,tail,period):
+        frames=[]
+        t=1.
+        for i in range(30):
+            duration=.06 if i==4 and first==100 else .035 if i in (2,4,6) else .005
+            frames.append(frame(first+i,t,duration,('OpeningLayout',),platform=lane))
+            t+=max(.016,duration+.001)
+        frames.extend(frame(first+30+i,t+gap+i*period,.004,('ContentDraw',),platform=lane)
+                      for i in range(tail))
+        return frames
+    result=execute(tmp_path,bursts(100,3.,60,.05),bursts(500,3.8,300,1/60),
+                   selected_platform=platform,application_name='com.example.app',
+                   operation_windows=[(1,800000,12000000)])
+    _,row,ref=match_for(result,104)
+    assert row.get('route_reason')!='operation_behavior_mismatch'
+    assert ref and 500<=ref['frame_identity']<530
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+@pytest.mark.parametrize('valley',[True,False])
+def test_continuous_short_phase_and_local_conflict(tmp_path,platform,valley):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    def series(first,low):
+        return [frame(first+i,.8+i*.1,.065 if first==100 and i in (5,34) else
+                      .001 if low and 20<=i<50 else .012,('Paint',),platform=lane)
+                for i in range(71)]
+    result=execute(tmp_path,series(100,True),series(300,valley),
+                   selected_platform=platform,application_name='com.example.app',
+                   operation_windows=[(1,800000,8000000)],frame_cards=True)
+    doc,row,ref=match_for(result,134)
+    assert [s[2] for s in doc['drawing_stages'][0]['target']]==[1,-1,1]
+    assert match_for(result,105)[2]
+    if valley:
+        assert ref and 320<=ref['frame_identity']<350
+        return
+    assert ref is None and not row.get('preanalysis_candidates')
     assert row['route_reason']=='operation_behavior_mismatch'
-    assert row['operation_behavior']['target_marker_frames']==10
-    assert row['operation_behavior']['baseline_marker_frames']==10
     assert not row['codrax_context'].get('baseline')
+    assert '低绘制阶段' in row['reason_summary']
     from perfsage.vnext.frame_card_records import prepare
     findings=prepare(result,dict(run_id='matching-sync'))['analysis']['findings']
     card=next(r['frame_card'] for r in findings if r['observation_id']==row['target_observation_id'])
     assert card['baseline_match']['reason']==row['reason_summary']
-    assert '全量帧行为差异' in row['reason_summary']
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+@pytest.mark.parametrize('valley',[True,False])
+def test_uncertain_shoulders_join_low_phase_before_pairing(tmp_path,platform,valley):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    def series(first,low):
+        rows=[]
+        counts=[10,10,4,4,1,1,4,4,10,10,10] if low else [10]*11
+        for n,count in enumerate(counts):
+            for k in range(count):
+                rows.append(frame(first+n*10+k,.8+n*.5+k*.5/count,
+                    .065 if n==4 and not k and low else .004,platform=lane))
+        return rows
+    result=execute(tmp_path,series(100,True),series(300,valley),selected_platform=platform,
+                   application_name='com.example.app',operation_windows=[(1,800000,6500000)],frame_cards=True)
+    doc,row,_=match_for(result,140)
+    stages=doc['drawing_stages'][0]
+    assert [s[2] for s in stages['target']]==[1,-1,1]
+    low=stages['target'][1]
+    assert low[:2]==[1000000,4000000]
+    assert not low[4] and row.get('route_reason')!='operation_behavior_mismatch'
+    if valley:assert low[3]==stages['baseline'][1][3]>0
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+@pytest.mark.parametrize('peer',['same','flat','repeat','shifted','one_bin'])
+def test_drawing_neighborhood_without_click_requires_distinct_local_change(tmp_path,platform,peer):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    def sample(first,variant):
+        rows=[]
+        for n in range(161):
+            at=n-(110 if variant=='shifted' else 80)
+            if variant!='flat' and -10<=at<(0 if variant=='one_bin' else 10) and at%4:continue
+            layout=at==0 or (variant=='repeat' and at==40)
+            markers=('VRI[Reader]-relayoutWindow#first=false','LayoutTitle','DrawArticle') if layout else ('Paint',)
+            start=.8+n*.025
+            if variant=='one_bin' and 0<at<10:
+                start=2.87+(at-1)*.02
+            rows.append(frame(first+n,start,.065 if at==0 and first==100 else .004,markers,platform=lane))
+        return rows
+    target=sample(100,'one_bin' if peer=='one_bin' else 'same')
+    result=execute(tmp_path,target,sample(300,peer),selected_platform=platform,
+        frame_cards=True,application_name='com.example.app',operation_windows=[(1,800000,5000000)])
+    _,row,_=match_for(result,180)
+    evidence=row['selection_evidence']['drawing_neighborhood']
+    assert evidence['confirmed']==(peer=='same')
+    assert row['correspondence_use']==('matched' if peer=='same' else 'reference_only')
+    if peer=='same':
+        assert row['selection_tier']=='drawing_neighborhood'
+        assert evidence['shape_error']==0 and evidence['stage_delta_us']==0
+    if peer=='shifted':assert evidence['stage_delta_us']==750000
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+@pytest.mark.parametrize('peer',['dense','shifted','partial'])
+def test_local_sparse_interval_uses_arrivals_and_protects_neighbors(tmp_path,platform,peer):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    def series(first):
+        rows=[]
+        for i in range(160):
+            # 20 -> 4 Hz with unchanged aggregate work. The baseline has
+            # a different initial phase and can end during the comparison.
+            if first==300 and peer=='partial' and i>=84:
+                break
+            sparse=(60<=i<120 if first==100 else i<20 or (peer=='shifted' and 80<=i<140))
+            if sparse and i%5 or i in (41,81,141):
+                continue
+            duration=.06 if i in (40,80,140) else .01 if sparse else .002
+            rows.append(frame(first+i,.8+i*.05,duration,('Paint',),platform=lane))
+        return rows
+    result=execute(tmp_path,series(100),series(300),selected_platform=platform,frame_cards=True,
+                   application_name='com.example.app',operation_windows=[(1,800000,9000000)])
+    doc,row,ref=match_for(result,180)
+    interval=doc['drawing_stages'][0]
+    assert interval['signal']=='density'
+    assert [(s[0],s[1]) for s in interval['target'] if s[2]<0]==[(3000000,6000000)]
+    if peer!='dense':
+        assert not any(s[4] for s in interval['target'])
+        assert row.get('route_reason')!='operation_behavior_mismatch'
+        if peer=='shifted':
+            valley=next(s for s in interval['target'] if s[2]<0)
+            counterpart=next(s for s in interval['baseline'] if s[3]==valley[3])
+            assert valley[3]>0 and counterpart[:2]==[4000000,7000000]
+        return
+    assert ref is None and row['route_reason']=='operation_behavior_mismatch'
+    assert row['operation_behavior']['signal']=='density'
+    # The peer has a dense run following its sparse prefix, not a
+    # second copy of the target valley at offsets 3–6 s.
+    context=interval['baseline'][-1]
+    assert row['operation_behavior']['context_start_us']==context[0]==1000000
+    assert row['operation_behavior']['context_end_us']==context[1]>7000000
+    assert interval['missing']==[dict(side='target',start_us=3000000,end_us=6000000,
+        context_start_us=context[0],context_end_us=context[1])]
+    assert not any(s[4] for s in interval['baseline'])
+    from perfsage.vnext.frame_card_records import prepare
+    prepared=prepare(result,dict(run_id='sparse-report'))['analysis']
+    records=prepared['findings']
+    pages={r['observation_id']:r['frame_card'] for r in records if r.get('frame_card')}
+    blocked=pages[row['target_observation_id']]['drawing_timeline']
+    assert blocked['positions']==[4000000]
+    assert set(blocked)=={'series_id','positions'}
+    assert list(prepared['drawing_series'])==[blocked['series_id']]
+    shared=prepared['drawing_series'][blocked['series_id']]
+    assert shared['intervals'][0]['target']==interval['target']
+    assert shared['intervals'][0]['missing']==interval['missing']
+    duration=pages[row['target_observation_id']]['target']['frame_duration_ms']
+    assert f'4000000,{round(duration*1000)},1;' in shared['target']
+    assert shared['target'].count(';')==len(series(100))
+    assert shared['baseline'].count(';')==len(series(300))
+    for identity in (140,240):
+        _,neighbor,chosen=match_for(result,identity)
+        assert chosen and neighbor['preanalysis_candidates']
+        chart=pages[neighbor['target_observation_id']]['drawing_timeline']
+        assert len(chart['positions'])==2
+        assert set(chart)=={'series_id','positions'}
+        assert chart['series_id']==blocked['series_id']
+        # A continuous peer run is split in proportion to the two
+        # surrounding bursts. There is no fabricated 3–6 s exclusion.
+        seam=context[0]+(context[1]-context[0])*3000000/(3000000+interval['target'][-1][1]-6000000)
+        assert all(((c['frame_id']-300)*50000<seam if identity==140 else (c['frame_id']-300)*50000>=seam)
+                   for c in neighbor['preanalysis_candidates'])
+
+
+@pytest.mark.parametrize('paired',[True,False])
+def test_only_paired_click_anchors_a_stage(tmp_path,paired):
+    def series(first):
+        return [frame(first+i,1+i*.1,.07 if i==14 else .008) for i in range(28)]
+    tap=[(100,'ACTION_DOWN',2.02,2.021),(100,'ACTION_UP',2.06,2.061)]
+    result=execute(tmp_path,series(100),series(200),target_calls=tap,
+                   baseline_calls=[(tid,name,a+.2,b+.2) for tid,name,a,b in tap] if paired else [])
+    doc,row,_=match_for(result,114)
+    assert row.get('route_reason')!='operation_behavior_mismatch'
+    assert sum(span['click'] for span in doc['drawing_stages'])==int(paired)
+    events=doc['drawing_stages'][0]['events']
+    click=next(e for e in events['target'] if e[1]=='click')
+    if paired:
+        other=next(e for e in events['baseline'] if e[1]=='click')
+        assert other[3]==click[3]>0 and other[0]-click[0]==200000
+        assert [span['signal'] for span in doc['drawing_stages']]==['event','event']
+    else:assert not click[3]
+
+
+@pytest.mark.parametrize('paired',[True,False])
+def test_window_focus_bounds_before_drawing_refinement(tmp_path,paired):
+    def series(first,offset):
+        return [frame(first+i,1+offset+i*.05,.065 if i==90 else .004)
+                for i in range(190) if not 60<=i<120 or i%5==0]
+    focus='MSG_WINDOW_FOCUS_CHANGED'
+    result=execute(tmp_path,series(100,0),series(400,.2),
+        target_calls=[(100,focus,1.5,1.501)],
+        baseline_calls=[(100,focus,1.7,1.701)] if paired else [],
+        selected_platform='guest',application_name='com.example.app',
+        operation_windows=[(1,800000,11000000)])
+    doc,row,_=match_for(result,190)
+    spans=doc['drawing_stages']
+    assert [s['signal'] for s in spans]==(['event','density'] if paired else ['density'])
+    assert [s[2] for s in spans[-1]['target']]==[1,-1,1]
+    if paired:
+        assert spans[0]['target'][0][:2]==[0,700000]
+        assert spans[0]['baseline'][0][:2]==[0,900000]
+        assert spans[1]['target'][0][0]==700000
+        assert spans[1]['baseline'][0][0]==900000
+        assert row['preanalysis_candidates']
+        assert all(c['frame_id']>=410 for c in row['preanalysis_candidates'])
+
+
+@pytest.mark.parametrize('anchors,peer_size',[(0,290),(1,290),(2,290),(2,340)])
+def test_tail_requires_repeated_aligned_cadence_changes(tmp_path,anchors,peer_size):
+    def series(first,size,shift):
+        stops=(75+shift,225+shift)[:anchors]
+        return [frame(first+i,.8+.02*i,.065 if i==375 else .004)
+                for i in range(size) if not any(end-6<i<end for end in stops)
+                and i not in (376,377,378)]
+    result=execute(tmp_path,series(100,450,0),series(600,peer_size,15),
+        selected_platform='guest',application_name='com.example.app',
+        operation_windows=[(1,800000,10000000)])
+    doc,row,ref=match_for(result,475)
+    span=doc['drawing_stages'][0]
+    if anchors<2:
+        assert not span.get('missing')
+        assert row.get('route_reason')!='operation_behavior_mismatch'
+        return
+    tail,=span['missing']
+    assert tail['signal']=='coverage' and tail['side']=='target'
+    assert tail['start_us']==span['baseline'][-1][1]-300000
+    assert [s[0] for s in span['target'][:-1]]==[0,1500000,4500000]
+    assert [s[0] for s in span['baseline']]==[0,1800000,4800000]
+    assert [s[3] for s in span['target'][:-1]]==[s[3] for s in span['baseline']]
+    assert span['target'][-1][0]==tail['start_us'] and span['target'][-1][4]
+    assert not any(s[4] for s in span['baseline'])
+    assert ref is None and row['route_reason']=='operation_behavior_mismatch'
+    assert '超出基线观测范围' in row['reason_summary']
+
+
+@pytest.mark.parametrize('short_tail',[True,False])
+def test_stretched_changes_preserve_independent_short_frame_tail(tmp_path,short_tail):
+    def series(first,second,short):
+        return [frame(first+i,1.+.02*i,.065 if i==100 else
+                      (.001 if short and i>=400 else .005),platform='harmony')
+                for i in range(550) if not any(end-6<i<end for end in (100,second))
+                and i not in (101,102,103)]
+    result=execute(tmp_path,series(100,250,short_tail),series(800,200,False),
+        selected_platform='harmony',application_name='com.example.app',
+        operation_windows=[(1,1000000,12500000)])
+    doc,row,ref=match_for(result,200)
+    span=doc['drawing_stages'][0]
+    assert [s[0] for s in span['target']]==[0,2000000,5000000]+([8000000] if short_tail else [])
+    assert [s[0] for s in span['baseline']]==[0,2000000,4000000]
+    assert span['target'][-1][3]==span['baseline'][-1][3]>0
+    assert not span.get('missing')
+    assert ref and all(900<=c['frame_id']<1000 for c in row['preanalysis_candidates'])
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+@pytest.mark.parametrize('reverse',[False,True])
+def test_partial_tail_keeps_prefix_and_excludes_both_suffixes(tmp_path,platform,reverse):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    def series(first,short):
+        changes=(100,250 if short else 200)
+        # Android and guest card windows follow radar periods, not callback cost.
+        def markers(i):
+            if lane=='harmony':
+                return ('BusinessPaint',)
+            periods=9 if i in (100,549) else 1 if short and i>=400 else 4
+            return ('BusinessPaint',f'jank_event_sync: jank_frames={periods}')
+        return [frame(first+i,1.+.02*i,.065 if i in (100,549) else
+                      .001 if short and i>=400 else .005,markers(i),platform=lane)
+                for i in range(550) if not any(end-6<i<end for end in changes)
+                and not (short and i in (398,399)) and i not in (101,102,103)]
+    result=execute(tmp_path,series(100,not reverse),series(800,reverse),
+        mode='frame_duration' if lane=='harmony' else 'jank_event_sync',
+        selected_platform=platform,application_name='com.example.app',
+        operation_windows=[(1,1000000,12500000)])
+    doc,row,ref=match_for(result,200)
+    assert ref and row['preanalysis_candidates']
+    span=doc['drawing_stages'][0]
+    split,steady=(span['baseline'],span['target']) if reverse else (span['target'],span['baseline'])
+    assert split[-1][4] and split[-1][0]==8000000
+    assert not steady[-1][4] and steady[-1][0]==4000000
+    assert [(r['signal'],r['start_us']) for r in span['missing']]==[
+        ('short_tail',8000000),('continued_tail',7000000)]
+    _,row,ref=match_for(result,649)
+    assert ref is None and row['route_reason']=='operation_behavior_mismatch'
+    assert '极短帧' in row['reason_summary']
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+@pytest.mark.parametrize('reverse',[False,True])
+def test_unpaired_valley_keeps_three_dense_pairs(tmp_path,platform,reverse):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    def series(first,split):
+        changes=[100] if split else [115,210]
+        return [frame(first+i,.8+.02*i,.065 if i in changes else .004,platform=lane)
+                for i in range(550 if split else 450)
+                if not any(end-6<i<end or end<i<end+4 for end in changes)
+                and not (split and 175<=i<350 and i%5)]
+    result=execute(tmp_path,series(100,not reverse),series(800,reverse),
+        selected_platform=platform,application_name='com.example.app',
+        operation_windows=[(1,800000,12000000)])
+    doc,row,ref=match_for(result,215 if reverse else 200)
+    span=doc['drawing_stages'][0]
+    split,steady=(span['baseline'],span['target']) if reverse else (span['target'],span['baseline'])
+    assert [s[0] for s in split]==[0,2000000,3500000,7000000]
+    assert [s[0] for s in steady]==[0,2300000,4200000]
+    assert split[2][4] and not any(s[4] for s in steady)
+    assert [s[3] for s in split if not s[4]]==[s[3] for s in steady]
+    assert ref and row['preanalysis_candidates']
+    low,high=(900,975) if reverse else (915,1010)
+    assert all(low<=c['frame_id']<high for c in row['preanalysis_candidates'])
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+def test_first_aligned_change_excludes_later_local_jank(tmp_path,platform):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    def series(first,changes,jank):
+        return [frame(first+i,1.+.02*i,.065 if i==jank else .012 if i in changes else .005,platform=lane)
+                for i in range(330) if not any(end-6<i<end for end in changes)
+                and not jank<i<jank+4]
+    result=execute(tmp_path,series(100,[100],100),series(600,[92,210],210),
+        selected_platform=platform,application_name='com.example.app',
+        operation_windows=[(1,1000000,8000000)])
+    doc,row,ref=match_for(result,200)
+    span=doc['drawing_stages'][0]
+    assert not span.get('missing')
+    assert span['target'][1][3]==span['baseline'][1][3]>0
+    assert ref and row['preanalysis_candidates']
+    assert all(692<=c['frame_id']<810 for c in row['preanalysis_candidates'])
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+def test_cadence_pairs_restrict_candidates_when_baseline_continues(tmp_path,platform):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    def series(first,size,shift):
+        return [frame(first+i,.8+.02*i,.065 if first==100 and i==225 else .004,platform=lane)
+                for i in range(size) if not any(end-6<i<end for end in (75+shift,225+shift))
+                and (first!=100 or i not in (226,227,228))]
+    result=execute(tmp_path,series(100,290,0),series(600,450,15),
+        selected_platform=platform,application_name='com.example.app',
+        operation_windows=[(1,800000,11000000)])
+    doc,row,ref=match_for(result,325)
+    span=doc['drawing_stages'][0]
+    tail,=span['missing']
+    assert tail['side']=='baseline' and tail['signal']=='coverage'
+    assert ref and row['preanalysis_candidates']
+    assert all(840<=c['frame_id']<905 for c in row['preanalysis_candidates'])
+
+
+def test_shifted_density_valley_keeps_independent_bounds(tmp_path):
+    def series(first,start,stop):
+        return [frame(first+i,.8+i*.05,.065 if i==90 else .004)
+                for i in range(200) if not start<=i<stop or i%5==0]
+    result=execute(tmp_path,series(100,60,120),series(400,80,160),
+                   selected_platform='guest',application_name='com.example.app',
+                   operation_windows=[(1,800000,11000000)],frame_cards=True)
+    doc,row,ref=match_for(result,190)
+    interval=doc['drawing_stages'][0]
+    left,right=interval['target'][1],interval['baseline'][1]
+    assert left[:2]==[3000000,6000000] and right[:2]==[4000000,8000000]
+    assert left[3]==right[3]>0 and not left[4] and not right[4]
+    assert ref and 480<=ref['frame_identity']<560
+    assert row.get('route_reason')!='operation_behavior_mismatch'
 
 
 def test_behavior_gate_ignores_frame_count_length_and_call_repetitions(tmp_path):
@@ -383,36 +749,33 @@ def test_behavior_gate_ignores_frame_count_length_and_call_repetitions(tmp_path)
     assert ref and row['preanalysis_candidates']
 
 
-@pytest.mark.parametrize('n,changed,blocked',[(7,6,False),(10,3,False),(10,4,True)])
-def test_marker_coverage_threshold_and_insufficient_evidence(tmp_path,n,changed,blocked):
+@pytest.mark.parametrize('n,changed',[(7,6),(10,3),(10,4),(10,10)])
+def test_marker_coverage_is_not_a_veto(tmp_path,n,changed):
     target=[frame(100+i,1+i*.1,.07 if i==0 else .005,('Paint','Layout')) for i in range(n)]
     baseline=[frame(200+i,1+i*.1,.005,('Paint',) if i>=n-changed else ('Paint','Layout')) for i in range(n)]
     _,row,ref=match_for(execute(tmp_path,target,baseline),100)
-    assert (row.get('route_reason')=='operation_behavior_mismatch') is blocked
-    assert (ref is None) is blocked
+    assert ref and row.get('route_reason')!='operation_behavior_mismatch'
 
 
-def test_weighted_distance_can_block_without_a_large_single_marker_delta(tmp_path):
+def test_weighted_marker_distance_is_not_a_veto(tmp_path):
     def markers(first,names):
         return [frame(first+i,1+i*.1,.07 if i==0 else .005,('Paint',names[i%4])) for i in range(12)]
     result=execute(tmp_path,markers(100,['Home','Cart','Search','Profile']),
                    markers(200,['Player','Video','Music','Lyrics']))
     _,row,ref=match_for(result,100)
-    assert ref is None
-    evidence=row['operation_behavior']
-    assert abs(evidence['target_per_mille']-evidence['baseline_per_mille'])==250
-    assert evidence['weighted_jaccard_distance']==pytest.approx(2/3)
+    assert ref and row.get('route_reason')!='operation_behavior_mismatch'
 
 
-def test_behavior_gate_filters_only_incompatible_occurrence(tmp_path):
+def test_marker_difference_keeps_both_occurrences(tmp_path):
     target=[frame(100+i,1+i*.1,.07 if i==3 else .005,('PaintCart',)) for i in range(9)]
-    baseline=[frame(200+i,1+i*.1,.005,('PaintVideo',)) for i in range(9)]
-    baseline.extend(frame(300+i,2+i*.1,.005,('PaintCart',)) for i in range(9))
+    # Keep both windows within the five displayed candidates, independent of ranking.
+    baseline=[frame(200+i,1+i*.1,.005,('PaintVideo',)) for i in range(2)]
+    baseline.extend(frame(300+i,2+i*.1,.005,('PaintCart',)) for i in range(2))
     result=execute(tmp_path,target,baseline,operation_windows={
         'target':[(1,900000,1900000)],'baseline':[(1,900000,1900000),(2,1900000,2900000)]})
     _,row,ref=match_for(result,103)
-    assert ref['scope']['operation_index']==2
-    assert all(c['frame_id']>=300 for c in row['preanalysis_candidates'])
+    assert ref['scope']['operation_index'] in (1,2)
+    assert {c['frame_id']//100 for c in row['preanalysis_candidates']}=={2,3}
 
 
 def test_near_event_beats_longer_same_priority_outside_one_second(tmp_path):

@@ -368,6 +368,23 @@ struct Similarity {
 };
 struct Boundary {std::string name,basis,kind;V identity;bool semantic=false;double target=0.,baseline=0.;int explicit_weight=0;std::string meaning;};
 struct Segments {std::vector<Boundary> boundaries;std::vector<std::size_t> target,baseline;};
+// Compare arrival shapes, not absolute throughput or callback durations.
+// A flat train of callbacks supplies no landmark even if both sides agree.
+std::array<double,8> drawing_neighborhood(const std::vector<Prepared>& rows,std::size_t index) {
+    const auto start=I(value(rows[index].frame,"_operation_offset_us"))-1000000;
+    std::array<double,8> bins{};
+    auto it=std::lower_bound(rows.begin(),rows.end(),start,[](const Prepared& row,I t){
+        return value(row.frame,"_operation_offset_us")<t;
+    });
+    for(;it!=rows.end();++it) {
+        const auto offset=I(value(it->frame,"_operation_offset_us"))-start;
+        if(offset>=2000000)break;
+        ++bins[offset/250000];
+    }
+    const auto peak=*std::max_element(bins.begin(),bins.end());
+    for(auto& bin:bins)bin/=peak;
+    return bins;
+}
 std::optional<double> cosine(const Vector& a,const Vector& b) {
     double aa=0.,bb=0.,ab=0.;for(const auto& p:a){aa+=p.second*p.second;const auto it=b.find(p.first);if(it!=b.end())ab+=p.second*it->second;}for(const auto& p:b)bb+=p.second*p.second;
     if(!aa||!bb)return {};return ab/std::sqrt(aa*bb);
@@ -829,7 +846,7 @@ AuditCost audit_value_cost(const V& value,std::size_t depth=0) {
 struct AuditBudget {
     // Header/status counters, fixed stack index views and two serialization
     // buffers are prepaid before the first optional Value is constructed.
-    std::size_t memory=32*1024,strings=8*1024,omitted=0;
+    std::size_t memory=32*1024,strings=8*1024,omitted=0,timeline_bytes=0;
     void release(const AuditCost& cost,std::size_t copies=6) {
         memory-=cost.memory*copies+cost.wire*4;strings-=cost.strings*copies;
     }
@@ -1148,6 +1165,15 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         }
         }
         if(aligned_operation)for(std::size_t j=0;j<b.size();++j) {
+            if(get(a[i].frame,"_drawing_conflict")||get(b[j].frame,"_drawing_conflict"))continue;
+            if(int_at(a[i].frame,"_drawing_region")!=int_at(b[j].frame,"_drawing_region"))continue;
+            if(int_at(a[i].frame,"_event_segment")!=int_at(b[j].frame,"_event_segment"))continue;
+            const auto stage=int_at(a[i].frame,"_drawing_pair"),other=int_at(b[j].frame,"_drawing_pair");
+            if(stage&&other&&stage!=other)continue;
+            // An aligned onset cannot borrow a later, one-sided subdivision
+            // merely because that subdivision contains a jank.
+            if(stage&&stage==other&&
+               int_at(a[i].frame,"_drawing_edge").value_or(0)*int_at(b[j].frame,"_drawing_edge").value_or(0)<0)continue;
             if(int_at(b[j].frame,"_detection_state").value_or(0)<0||
                (occupied&&occupied->count(key(b[j].frame))))continue;
             auto& v=row[j];
@@ -1284,6 +1310,15 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 row[j].valid=false;
                 row[j].components["disjoint_jank_behavior"]=1.;
             }
+        }
+        // When a single peer burst spans both shoulders, its jank priority
+        // must not promote a redraw over a supported relayout (or vice versa).
+        if(aligned_operation&&get(a[i].frame,"_drawing_region")&&
+           std::any_of(row.begin(),row.end(),[](const Similarity& v){
+               return v.valid&&v.window_phase_supported&&v.score>=.60&&v.components.at("scene_conflict")==0.;
+           })) {
+            for(auto& v:row)if(v.valid&&v.components.at("scene_conflict")>0.&&
+                               v.components.at("selection_tier")<2.)v.valid=false;
         }
         double best_score=0.;
         for(const auto& v:row)if(v.valid)best_score=std::max(best_score,v.score);
@@ -1794,10 +1829,58 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             const bool svd_reference=v.components.count("frame_svd_reference");
             const bool competition_reference=v.components.count("target_competition_reference");
             const bool trajectory_reference=v.components.count("local_trajectory_reference");
-            const bool confirmed=!episode_reference&&!svd_reference&&!competition_reference&&!trajectory_reference&&
-                !located_ambiguity&&selected_calibrated&&!truthy(get(a[i].frame,"_reference_only_population"))&&
+            const bool eligible=!get(a[i].frame,"_drawing_uncertain")&&!get(b[j].frame,"_drawing_uncertain")&&
+                !episode_reference&&!svd_reference&&!competition_reference&&!trajectory_reference&&
+                !located_ambiguity&&!truthy(get(a[i].frame,"_reference_only_population"))&&
                 v.components.at("scene_conflict")==0.&&!anchor_ambiguous&&
                 (local_score>0.||key_event_priority(a[i].frame,b[j].frame)==3);
+            bool confirmed=eligible&&selected_calibrated;
+            std::string drawing_reason;
+            const auto phase=int_at(a[i].frame,"_drawing_landmark");
+            if(eligible&&!selected_calibrated&&phase&&phase==int_at(b[j].frame,"_drawing_landmark")&&
+               v.window_phase_supported&&!v.crosses_paired_event&&local_score>=.60) {
+                const auto left_transition=int_at(a[i].frame,"_drawing_transition_us");
+                const auto right_transition=int_at(b[j].frame,"_drawing_transition_us");
+                const bool transition=left_transition&&right_transition;
+                const auto delta=transition?double(std::abs(*left_transition-*right_transition)):
+                    std::abs(value(a[i].frame,"_drawing_elapsed_us")-value(b[j].frame,"_drawing_elapsed_us"));
+                const auto x=drawing_neighborhood(a,i),y=drawing_neighborhood(b,j);
+                double error=0.;
+                for(std::size_t n=0;n<x.size();++n)error+=std::abs(x[n]-y[n]);
+                error/=x.size();
+                // Require a common change around the selected frame. One
+                // isolated gap before it cannot establish an event by itself.
+                const auto change=[](const auto& bins) {
+                    const double outer=(bins[0]+bins[1]+bins[2]+bins[5]+bins[6]+bins[7])/6.;
+                    const double before=bins[3]-outer,after=bins[4]-outer;
+                    if(before*after<=0.||std::min(std::abs(before),std::abs(after))<.15)return 0.;
+                    return (before+after)*.5;
+                };
+                const auto dx=change(x),dy=change(y);
+                double rival=0.;
+                for(std::size_t c=0;c<b.size();++c) {
+                    const auto& other=facts[k][c];
+                    if(c==j||!other.valid||!other.window_phase_supported||other.components.at("scene_conflict")!=0.)continue;
+                    rival=std::max(rival,other.components.at("identity_score"));
+                }
+                // One stage bin of drift; independent evidence must win
+                // over other same-scene choices, regardless of jank priority.
+                const std::string location=transition?"距绘制负荷转折点的时间相差 ":"阶段内位置相差 ";
+                if(delta>500000)drawing_reason=location+fixed(delta/1000.,0)+" ms，超过 500 ms";
+                else if(error>.18)drawing_reason="选帧前后绘制节奏差异 "+fixed(error*100,1)+"%，超过 18%";
+                else if(dx*dy<=0||std::min(std::abs(dx),std::abs(dy))<.25)
+                    drawing_reason="选帧前后没有共同的持续绘制节奏变化";
+                else if(v.components.at("identity_score")-rival<.05)drawing_reason="与同窗口其他候选的行为分数差距不足";
+                else confirmed=true;
+                match["selection_evidence"]["drawing_neighborhood"]=O{{"stage",*phase},{"stage_delta_us",delta},
+                    {"shape_error",error},{"target_change",dx},{"baseline_change",dy},{"alternative_identity",rival},
+                    {"position_basis",transition?"load_transition":"stage_progress"},{"confirmed",confirmed}};
+                if(confirmed) {
+                    match["reason_summary"]="同一绘制阶段，"+location+fixed(delta/1000.,0)+
+                        " ms，窗口行为一致，选帧前后绘制节奏差异 "+fixed(error*100,1)+"%";
+                    match["selection_tier"]="drawing_neighborhood";
+                }
+            }
             match["correspondence_use"]=confirmed?"matched":"reference_only";
             if(!confirmed) {
                 match["quality"]="low";
@@ -1811,6 +1894,16 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                     anchor_ambiguous?"相邻事件存在多种对齐，仅供参考":
                     v.components.count("reference_location_only")?"同操作位置接近，行为证据不足，仅供参考":
                     "当前帧对证据不足以确认对应，仅供参考";
+                if(eligible&&!selected_calibrated) {
+                    if(drawing_reason.empty()) {
+                        if(!phase||phase!=int_at(b[j].frame,"_drawing_landmark"))
+                            drawing_reason="没有对应的绘制阶段或选帧前后不足 1 秒";
+                        else if(!v.window_phase_supported||v.crosses_paired_event)
+                            drawing_reason="缺少同一窗口行为或跨越了配对事件";
+                        else drawing_reason="帧内行为相似度不足";
+                    }
+                    match["reason_summary"]=drawing_reason+"，仅供参考";
+                }
                 if(located_ambiguity) {
                     const bool by_event=v.components.at("reference_location_uses_event")>0.;
                     O location{{"basis",by_event?"paired_event_time_or_progress":"trusted_operation_progress"},
@@ -1868,9 +1961,17 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         {auto context=normalized_trace_context(aligned_trace_context(a[i].frame,&b[j].frame),str(match,"correspondence_use")=="matched");if(!context.null())match["codrax_context"]=std::move(context);}
         matches.push_back(std::move(match));}
     for(std::size_t k=0;k<selected_indices.size();++k){const auto i=selected_indices[k];if(used.count(i))continue;const auto* ranked=array(get(candidates[k],"candidates"));bool admitted=false;for(std::size_t j=0;j<b.size();++j)if(facts[k][j].valid)admitted=true;unmatched.emplace_back(O{{"target_frame_key",key(a[i].frame)},{"reason",b.empty()?"baseline_population_empty":!ranked||ranked->empty()?"no_compatible_candidates":admitted?"order_or_candidate_ambiguity":"insufficient_identity_or_position_evidence"},{"candidates",ranked?V(*ranked):V::array()}});
-        if(align_operations) {
+        if(const auto* conflict=get(a[i].frame,"_drawing_conflict")) {
+            unmatched.back()["reason"]="operation_behavior_mismatch";
+            unmatched.back()["operation_behavior"]=*conflict;
+            candidates[k]["matching_route"]="blocked";
+            candidates[k]["route_reason"]="operation_behavior_mismatch";
+        } else if(align_operations) {
             const V* material=nullptr;double best=std::numeric_limits<double>::infinity();
             for(const auto& baseline:b) {
+                if(get(baseline.frame,"_drawing_conflict"))continue;
+                if(int_at(a[i].frame,"_drawing_region")!=int_at(baseline.frame,"_drawing_region"))continue;
+                if(int_at(a[i].frame,"_event_segment")!=int_at(baseline.frame,"_event_segment"))continue;
                 const auto position=event_position_cost(a[i].frame,baseline.frame,sigma,tau);
                 const auto cost=position?position->cost:std::abs(value(a[i].frame,"_operation_offset_us")-value(baseline.frame,"_operation_offset_us"));
                 if(cost<best){best=cost;material=&baseline.frame;}
@@ -2326,38 +2427,631 @@ void pair_operation_events(std::vector<OperationEvent>& a,std::vector<OperationE
     I missing=0;for(auto& event:a)if(!event.pair)event.pair=--missing;
     for(auto& event:b)if(!event.pair)event.pair=--missing;
 }
-void align_operation_events(A& target,A& baseline,const ControlView& control) {
+struct DrawingStage {
+    I begin,end,level; // operation-relative us, -1 low, 0 uncertain, 1 active
+    I pair=0;
+    bool blocked=false;
+    I sustained=0;
+    std::array<double,4> cadence{};
+    double aligned_duration=0.;
+};
+
+std::vector<DrawingStage> drawing_stages(const A& frames,I start,I end,bool density,const ControlView& control) {
+    // A single stall cannot dominate a window. Use five subwindows, clipping
+    // each callback's contribution, and compare with this lane's sustained peak.
+    constexpr I width=500000;
+    std::map<I,std::array<I,5>> bins;
+    auto it=std::lower_bound(frames.begin(),frames.end(),start,[](const V& f,I t){
+        return value(f,"_operation_offset_us")<t;
+    });
+    for(;it!=frames.end();++it) {
+        check_cancelled(control);
+        const auto offset=I(value(*it,"_operation_offset_us"))-start;
+        if(offset>=end-start)break;
+        const auto us=(*int_at(*it,"_vnext_end_ns")-*int_at(*it,"_vnext_start_ns"))/1000;
+        auto& bin=bins[offset/width];
+        if(density)++bin[2];
+        else bin[offset%width/100000]+=std::clamp<I>(us,0,16000);
+    }
+    I peak=0,previous=0,last=-2;
+    for(auto& [index,slots]:bins) {
+        if(!density)std::sort(slots.begin(),slots.end());
+        if(index==last+1&&start+(index+1)*width<=end)peak=std::max(peak,std::min(previous,slots[2]));
+        previous=slots[2];last=index;
+    }
+    std::vector<DrawingStage> runs;
+    const auto append=[&](I l,I r,I level) {
+        if(l>=r)return;
+        if(!runs.empty()&&runs.back().level==level)runs.back().end=r;
+        else runs.push_back({l,r,level});
+    };
+    I cursor=start;
+    for(const auto& [index,slots]:bins) {
+        const auto left=start+index*width;
+        append(cursor,left,-1);
+        cursor=std::min(left+width,end);
+        append(left,cursor,slots[2]*4<=peak?-1:slots[2]*2>=peak?1:0);
+    }
+    append(cursor,end,-1);
+    std::vector<DrawingStage> result;
+    for(const auto& run:runs) {
+        // A single transitional bin between dense windows often contains
+        // the long opening callback. Keep its following burst on this side.
+        if(density&&run.level>0&&!result.empty()&&result.back().level>0&&
+           run.begin-result.back().end<=width) {
+            result.back().end=run.end;
+            continue;
+        }
+        // A brief entry burst is useful for alignment but cannot establish
+        // the sustained shoulder required to reject a later phase.
+        const bool entry=run.begin==start&&run.level>0&&runs.size()>1&&
+            runs[1].level<0&&runs[1].end-runs[1].begin>=2*width;
+        if(!run.level||peak<(density?5:5000)||(!entry&&run.end-run.begin<2*width))continue;
+        if(!result.empty()&&run.level==result.back().level&&run.begin-result.back().end<=width)
+            result.back().end=run.end;
+        else result.push_back(run);
+    }
+    if(result.empty())return {{start,end,0}};
+    // Absorb transition noise only within one bin; keep longer gaps uncertain.
+    std::vector<DrawingStage> stages;
+    cursor=start;
+    for(auto run:result) {
+        if(density&&run.level<0&&!stages.empty()&&run.begin-cursor<=width)
+            stages.back().end=run.begin;
+        else if(run.begin-cursor>width)stages.push_back({cursor,run.begin,0});
+        else run.begin=cursor;
+        stages.push_back(run);cursor=run.end;
+    }
+    if(end-cursor>width)stages.push_back({cursor,end,0});
+    else stages.back().end=end;
+    // Uncertain shoulders are transitions, not independent phases. Let
+    // low activity absorb both shoulders first, then bridge like phases.
+    // Never turn the extra time into evidence of a sustained conflict.
+    for(auto& s:stages)s.sustained=s.end-s.begin;
+    for(const I level:{-1,1}) {
+        std::vector<DrawingStage> coarse;
+        for(std::size_t i=0;i<stages.size();++i) {
+            auto s=stages[i];
+            if(!s.level&&i+2<stages.size()&&stages[i+1].level==level&&!stages[i+2].level) {
+                s.level=level;
+                s.sustained=stages[i+1].sustained;
+                s.end=stages[i+2].end;
+                i+=2;
+            }
+            if(s.level==level&&coarse.size()>=2&&!coarse.back().level&&coarse[coarse.size()-2].level==level)
+                coarse.pop_back();
+            if(!coarse.empty()&&s.level==level&&coarse.back().level==level) {
+                coarse.back().end=s.end;
+                coarse.back().sustained=std::max(coarse.back().sustained,s.sustained);
+            } else coarse.push_back(s);
+        }
+        stages=std::move(coarse);
+    }
+    return stages;
+}
+
+// Align repeated cadence changes inside a continuous drawing phase, then
+// estimate common coverage. A single gap or a steady rate cannot anchor it.
+struct DrawingAlignment {
+    I covered_until;
+    std::vector<std::pair<I,I>> changes;
+    std::array<std::vector<I>,2> local;
+    std::array<I,2> short_break{};
+};
+struct DrawingChange { I at; double gap; };
+std::vector<DrawingChange> drawing_breaks(A::const_iterator first,A::const_iterator last_frame,I start) {
+    std::vector<double> gaps;
+    for(auto it=first;it!=last_frame;++it)if(it!=first)
+        gaps.push_back(value(*it,"_operation_offset_us")-value(*std::prev(it),"_operation_offset_us"));
+    const auto period=median(gaps);
+    std::vector<DrawingChange> out;
+    if(period<=0)return out;
+    I last=start;
+    for(std::size_t i=0;i<gaps.size();++i) {
+        if(gaps[i]<=2*period)continue;
+        const I t=I(value(first[i+1],"_operation_offset_us"));
+        if(t-start<500000)continue;
+        // Start a burst at its first strong break, not at a later stall.
+        const DrawingChange change{t,gaps[i]/period};
+        if(out.empty()||t-last>500000)out.push_back(change);
+        else if(out.back().gap<4&&change.gap>out.back().gap)out.back()=change;
+        last=t;
+    }
+    return out;
+}
+DrawingAlignment align_drawing_changes(const A& longer,const DrawingStage& own,
+        const A& shorter,const DrawingStage& peer) {
+    DrawingAlignment result{own.end,{},{}};
+    const auto changes=[](const A& frames,const DrawingStage& stage,std::vector<I>& local,I& short_break) {
+        auto first=std::lower_bound(frames.begin(),frames.end(),stage.begin,[](const V& f,I t){
+            return value(f,"_operation_offset_us")<t;
+        });
+        auto out=drawing_breaks(first,frames.end(),stage.begin);
+        for(const auto& change:out)if(change.gap>=4)local.push_back(change.at);
+        // A continuous short-frame tail can keep exactly the same arrival
+        // rate. Compare consecutive half-second medians in the card window.
+        constexpr I bin=500000;
+        std::map<I,std::vector<double>> samples;
+        for(auto it=first;it!=frames.end();++it) {
+            if(str(*it,"_frame_window_basis")=="unavailable")continue;
+            const auto ns=int_at(*it,"_matching_duration_ns").value_or(
+                *int_at(*it,"_vnext_end_ns")-*int_at(*it,"_vnext_start_ns"));
+            if(ns>0)samples[I(value(*it,"_operation_offset_us"))/bin].push_back(double(ns));
+        }
+        std::map<I,double> typical;
+        for(auto& [index,values]:samples)if(values.size()>=5)
+            typical[index]=median(std::move(values));
+        for(const auto& [index,cost]:typical) {
+            const I at=index*bin;
+            if(at-stage.begin<2*bin||stage.end-at<4*bin)continue;
+            if(!typical.count(index-1)||!typical.count(index-2))continue;
+            const double before=std::min(typical.at(index-1),typical.at(index-2));
+            if(cost*2.5>before)continue;
+            bool sustained=true;
+            for(I j=1;j<4;++j)if(!typical.count(index+j)||typical.at(index+j)*2.5>before)sustained=false;
+            if(!sustained)continue;
+            I edge=at;
+            for(const auto& change:out)if(std::abs(change.at-at)<=bin) {
+                edge=change.at;
+                // A duration change alone is not a timing boundary. Require a
+                // cadence break and persistence through the last complete bin.
+                bool tail=true;
+                for(I j=index+4;j<stage.end/bin;++j)
+                    if(!typical.count(j)||typical.at(j)*2.5>before)tail=false;
+                if(tail)short_break=edge;
+                break;
+            }
+            if(std::none_of(local.begin(),local.end(),[&](I t){return std::abs(t-edge)<1000000;}))
+                local.push_back(edge);
+        }
+        std::sort(local.begin(),local.end());
+        return out;
+    };
+    const auto a=changes(longer,own,result.local[0],result.short_break[0]);
+    const auto b=changes(shorter,peer,result.local[1],result.short_break[1]);
+    std::vector<std::pair<I,I>> aligned;
+    std::size_t i=0,j=0;
+    I t=0,u=0;
+    for(int n=0;n<2;++n) {
+        while(i<a.size()&&a[i].gap<4)++i;
+        while(j<b.size()&&b[j].gap<4)++j;
+        if(i==a.size()||j==b.size())return result;
+        if(!n&&std::abs((a[i].at-own.begin)-(b[j].at-peer.begin))>1000000)return result;
+        if(n) {
+            const I x=a[i].at-t,y=b[j].at-u;
+            if(std::min(x,y)<1000000||std::max(x,y)>2*std::min(x,y))return result;
+        }
+        t=a[i++].at;u=b[j++].at;
+        aligned.emplace_back(t,u);
+        // A close first break establishes a shared onset even if the next
+        // break is unilateral. Coverage extrapolation still needs two.
+        if(!n&&std::abs((t-own.begin)-(u-peer.begin))<=500000)result.changes=aligned;
+    }
+    // Later, smaller changes can update a stable offset. A strong unmatched
+    // change on the short side makes extrapolation unsafe.
+    for(;j<b.size();++j) {
+        const I expected=t+(b[j].at-u);
+        while(i<a.size()&&a[i].at<expected-500000)++i;
+        if(i<a.size()&&a[i].at<=expected+500000&&a[i].at-t>=1000000&&b[j].at-u>=1000000) {
+            t=a[i++].at;u=b[j].at;
+            aligned.emplace_back(t,u);
+        } else if(b[j].gap>=4)return result;
+    }
+    const I remaining=peer.end-u,cut=t+remaining;
+    result.changes=std::move(aligned);
+    if(own.end-cut<2000000)return result;
+    // Verify the observed overlap on its own clock instead of imposing a
+    // maximum time since the last landmark. Compare normalized arrival gaps.
+    const auto rhythm=[](const A& frames,I start,I duration) {
+        std::vector<double> gaps;
+        I previous=start;
+        for(const auto& frame:frames) {
+            const I at=I(value(frame,"_operation_offset_us"));
+            if(at<=start)continue;
+            if(at>=start+duration)break;
+            gaps.push_back(double(at-previous));previous=at;
+        }
+        const auto period=median(gaps);
+        std::vector<double> bins(std::size_t(duration/500000),0.);
+        I offset=0;
+        for(auto gap:gaps) {
+            offset+=I(gap);
+            if(std::size_t(offset/500000)<bins.size())bins[offset/500000]+=period/500000.;
+        }
+        return bins;
+    };
+    const auto left=rhythm(longer,t,remaining),right=rhythm(shorter,u,remaining);
+    if(left.empty())return result;
+    double error=0.;
+    for(std::size_t n=0;n<left.size();++n) {
+        if(!left[n]||!right[n])return result;
+        error+=std::abs(left[n]-right[n]);
+    }
+    if(error/left.size()>.25)return result;
+    I last=cut;
+    for(const auto& frame:longer) {
+        const I at=I(value(frame,"_operation_offset_us"));
+        if(at<cut)continue;
+        if(at-last>500000)return result;
+        last=at;
+    }
+    if(last-cut>=2000000)result.covered_until=cut;
+    return result;
+}
+
+void align_operation_events(A& target,A& baseline,const ControlView& control,A& audit,AuditBudget& budget) {
     auto a=light_events(target),b=light_events(baseline);
     pair_operation_events(a,b,control);
     apply_operation_events(target,a);apply_operation_events(baseline,b);
-}
-
-struct OperationMarkers {
-    I covered=0;
-    std::map<std::string,I> rates;
-    OperationMarkers(A& rows,const ControlView& control) {
-        // All normal and anomalous frames contribute. A missing profile is not a negative observation.
+    const auto limit=[](A& rows){
         for(auto& row:rows) {
-            check_cancelled(control);
-            const auto* markers=object(get(row,"_operation_markers"));
-            if(!markers||markers->empty())continue;
-            ++covered;
-            for(const auto& marker:*markers)++rates[marker.first];
-            std::get<O>(row.data).erase("_operation_markers");
+            auto& fields=std::get<O>(row.data);
+            fields.erase("_drawing_pair");fields.erase("_drawing_conflict");fields.erase("_drawing_uncertain");
+            fields.erase("_drawing_region");fields.erase("_event_segment");
+            fields.erase("_drawing_edge");
+            fields.erase("_drawing_landmark");fields.erase("_drawing_elapsed_us");
+            fields.erase("_drawing_transition_us");
         }
-        for(auto& entry:rates)entry.second=1000*entry.second/covered;
+        const auto& last=rows.back();
+        return I(value(last,"_operation_offset_us"))+std::max<I>(1,
+            (*int_at(last,"_vnext_end_ns")-*int_at(last,"_vnext_start_ns"))/1000);
+    };
+    const auto ta=limit(target),tb=limit(baseline);
+    std::map<I,I> paired_times;
+    for(const auto& e:b)if(e.pair>0&&!e.ambiguous)paired_times[e.pair]=I(std::llround(e.stamp));
+    struct Boundary {I first,second;bool click=false;};
+    std::vector<Boundary> bounds{{0,0}};
+    for(const auto& e:a)if(e.pair>0&&!e.ambiguous&&paired_times.count(e.pair)) {
+        const auto x=I(std::llround(e.stamp)),y=paired_times.at(e.pair);
+        // Keep a closing event in the evidence, but do not emit a trailing
+        // phase when neither lane has another callback.
+        if(x>value(target.back(),"_operation_offset_us")&&y>value(baseline.back(),"_operation_offset_us"))continue;
+        if(x>bounds.back().first&&y>bounds.back().second&&x<ta&&y<tb)
+            bounds.push_back({x,y,e.kind=="click"});
     }
-};
+    // Two complete bins are required for a sustained peak. Avoid spending
+    // candidate audit space on unanchored windows with no measurable phase.
+    if(bounds.size()==1&&std::max(ta,tb)<1000000)return;
+    bounds.push_back({ta,tb});
+    I pair=0;
+    for(std::size_t k=1;k<bounds.size();++k) {
+        const I l=bounds[k-1].first,r=bounds[k-1].second,u=bounds[k].first,v=bounds[k].second;
+        // A sustained valley needs 1 s of drawing on either side of 2 s of
+        // low activity. Preserve shorter aligned intervals as one event phase.
+        const bool refine=bounds.size()==2||std::max(u-l,v-r)>=4000000;
+        std::vector<DrawingStage> x{{l,u,0}},y{{r,v,0}};
+        if(refine) {
+            x=drawing_stages(target,l,u,true,control);
+            y=drawing_stages(baseline,r,v,true,control);
+        }
+        // Compare like signals. A slow callback cannot conceal sparse arrivals.
+        // With no sustained sparse interval, retain the short-work detector.
+        const auto sparse=[](const auto& stages){
+            return std::any_of(stages.begin(),stages.end(),[](const DrawingStage& s){
+                return s.level<0&&s.end-s.begin>=1000000;
+            });
+        };
+        bool density=true;
+        std::array<I,2> transition{-1,-1};
+        if(refine&&!sparse(x)&&!sparse(y)) {
+            // Short callbacks can form a real valley without a cadence change.
+            // Do not replace density with every fluctuation in drawing cost.
+            auto p=drawing_stages(target,l,u,false,control),q=drawing_stages(baseline,r,v,false,control);
+            const auto valley=[](const auto& stages){
+                for(std::size_t i=1;i+1<stages.size();++i)
+                    if(stages[i].level<0&&stages[i].sustained>=2000000&&
+                       stages[i-1].level>0&&stages[i+1].level>0)return true;
+                return false;
+            };
+            if(valley(p)||valley(q)) {
+                density=false;x=std::move(p);y=std::move(q);
+            } else {
+                // A transitional prefix/suffix cannot establish a different
+                // drawing phase in a window with no sustained sparse run.
+                for(auto* stages:{&x,&y}) {
+                    if(std::any_of(stages->begin(),stages->end(),[](const auto& s){return s.level>0;}))
+                        *stages={{stages->front().begin,stages->back().end,1}};
+                }
+                // An independently observed change in work can locate nearby
+                // frames, but is not a second density phase or a rejection.
+                const auto onset=[](const auto& stages)->I {
+                    return stages.size()==2&&stages[0].level<0&&stages[1].level>0?
+                        stages[1].begin:I(-1);
+                };
+                transition={onset(p),onset(q)};
+            }
+        }
+        // Compare the shape within each phase on its own time scale.
+        const auto profile=[](const A& frames,auto& stages) {
+            auto it=std::lower_bound(frames.begin(),frames.end(),stages.front().begin,
+                [](const V& f,I t){return value(f,"_operation_offset_us")<t;});
+            for(auto& s:stages) {
+                for(;it!=frames.end();++it) {
+                    const auto t=I(value(*it,"_operation_offset_us"));
+                    if(t>=s.end)break;
+                    ++s.cadence[(t-s.begin)*4/(s.end-s.begin)];
+                }
+                const double peak=*std::max_element(s.cadence.begin(),s.cadence.end());
+                if(peak)for(auto& bin:s.cadence)bin/=peak;
+            }
+        };
+        profile(target,x);profile(baseline,y);
+        auto pairs=perfsage::ordered_pairs<3>(x.size(),y.size(),[&](std::size_t i,std::size_t j)->std::optional<std::array<double,3>>{
+            if(!x[i].level||x[i].level!=y[j].level)return std::nullopt;
+            // An idle prefix or suffix cannot explain a valley between two
+            // bursts. Preserve the order of the surrounding active phases.
+            if(x[i].level<0&&((i==0)!=(j==0)||(i+1==x.size())!=(j+1==y.size())))
+                return std::nullopt;
+            const bool preceding=i&&j?x[i-1].level==y[j-1].level:!i&&!j;
+            const bool following=i+1<x.size()&&j+1<y.size()?x[i+1].level==y[j+1].level:
+                i+1==x.size()&&j+1==y.size();
+            double error=0.;
+            for(std::size_t n=0;n<4;++n)error+=std::abs(x[i].cadence[n]-y[j].cadence[n]);
+            // Opening edges have an observed operation/click anchor. A trace
+            // ending during continuous drawing does not anchor the last burst.
+            return std::array<double,3>{1.,double(preceding+following+(!i&&!j))-error/4,
+                -std::abs(double(x[i].begin-l)/(u-l)-double(y[j].begin-r)/(v-r))};
+        },[&]{check_cancelled(control);});
+        for(const auto& [i,j]:pairs) {
+            x[i].pair=y[j].pair=++pair;
+            // Stretch only between observed boundaries, not a truncated tail.
+            if((i+1<x.size()&&j+1<y.size())||k+1<bounds.size())
+                x[i].aligned_duration=y[j].aligned_duration=.5*((x[i].end-x[i].begin)+(y[j].end-y[j].begin));
+        }
+        const bool complete=pairs.size()==x.size()&&pairs.size()==y.size();
+        std::array<std::vector<I>,2> cuts;
+        A missing;
+        // Refine a shared final burst only after coarse alignment. Never
+        // extrapolate through an unmatched valley or a closing event.
+        if(k+1==bounds.size()&&density&&complete&&x.back().level>0&&
+           std::min(u-x.back().begin,v-y.back().begin)>=4000000) {
+            const bool base=v-y.back().begin>u-x.back().begin;
+            auto& own=base?y:x;
+            auto& peer=base?x:y;
+            const auto alignment=align_drawing_changes(base?baseline:target,own.back(),
+                                                       base?target:baseline,peer.back());
+            if(!alignment.local[0].empty()||!alignment.local[1].empty()) {
+                const I end=own.back().end,other_end=peer.back().end;
+                const I cut=alignment.covered_until;
+                for(const auto& [at,other]:alignment.changes) {
+                    own.back().end=at;peer.back().end=other;
+                    own.back().aligned_duration=peer.back().aligned_duration=
+                        .5*((at-own.back().begin)+(other-peer.back().begin));
+                    ++pair;
+                    own.push_back({at,cut,1,pair});
+                    peer.push_back({other,other_end,1,pair});
+                }
+                if(cut<end) {
+                    own.push_back({cut,end,1,0,true});
+                    missing.emplace_back(O{{"side",base?"baseline":"target"},{"signal","coverage"},
+                        {"start_us",cut},{"end_us",end},{"anchor_us",alignment.changes.back().first},
+                        {"context_start_us",peer.back().begin},{"context_end_us",other_end}});
+                }
+                // Keep independent boundaries even if the other lane has no
+                // corresponding change. They share the enclosing candidate set.
+                const auto refine_local=[](auto& stages,const auto& local) {
+                    for(I at:local) {
+                        auto it=std::find_if(stages.begin(),stages.end(),[&](const auto& s){
+                            return !s.blocked&&s.begin<at&&at<s.end;
+                        });
+                        if(it==stages.end())continue;
+                        DrawingStage next=*it;
+                        next.begin=at;
+                        it->end=at;
+                        stages.insert(std::next(it),next);
+                    }
+                };
+                refine_local(own,alignment.local[0]);
+                refine_local(peer,alignment.local[1]);
+                // A unilateral sustained change ends the shared prefix. Keep
+                // the continuous peer's stage intact and exclude only its suffix.
+                if(cut==end&&alignment.changes.size()>=2) {
+                    for(int side=0;side<2;++side) {
+                        auto& split=side?peer:own;
+                        auto& steady=side?own:peer;
+                        const auto& anchor=alignment.changes.back();
+                        const I start=side?anchor.second:anchor.first,other=side?anchor.first:anchor.second;
+                        const I edge=alignment.short_break[side],at=other+(edge-start);
+                        if(edge-start<2000000||split.back().begin!=edge||steady.back().begin!=other||
+                           split.back().end-edge<2000000||steady.back().end-at<2000000)continue;
+                        split.back().blocked=true;
+                        split.back().pair=0;
+                        const bool baseline=base!=(side!=0);
+                        missing.emplace_back(O{{"side",baseline?"baseline":"target"},{"signal","short_tail"},
+                            {"start_us",edge},{"end_us",split.back().end},{"anchor_us",start},
+                            {"context_start_us",at},{"context_end_us",steady.back().end}});
+                        missing.emplace_back(O{{"side",baseline?"target":"baseline"},{"signal","continued_tail"},
+                            {"start_us",at},{"end_us",steady.back().end},{"anchor_us",other},
+                            {"context_start_us",edge},{"context_end_us",split.back().end}});
+                    }
+                }
+            }
+        }
+        const auto find_valleys=[&](auto& own,const auto& other,int side) {
+            for(std::size_t i=1;i+1<own.size();++i) {
+                auto& s=own[i];
+                // A missing valley has no counterpart. The entire continuing
+                // burst is context, never an inferred peer conflict interval.
+                I from=0,to=0;
+                if(s.level<0&&!s.pair&&s.sustained>=2000000&&
+                   s.sustained*5>=(s.end-s.begin)*4&&
+                   own[i-1].level>0&&own[i-1].sustained>=1000000&&
+                   own[i+1].level>0&&own[i+1].sustained>=1000000) {
+                    const auto& before=own[i-1];const auto& after=own[i+1];
+                    for(const auto& peer:other) {
+                        if(peer.level<=0||!peer.pair||peer.sustained!=peer.end-peer.begin)continue;
+                        if((before.pair&&peer.pair!=before.pair)||(after.pair&&peer.pair!=after.pair)||
+                           (!before.pair&&!after.pair))continue;
+                        const auto leading=before.end-before.begin,trailing=after.end-after.begin;
+                        if(peer.sustained<2000000||peer.sustained*5<(leading+trailing)*4)continue;
+                        from=peer.begin;to=peer.end;
+                        s.blocked=true;
+                        // Split candidate order at one seam, excluding the
+                        // missing phase from the progress calculation.
+                        cuts[side].push_back(s.end);
+                        cuts[1-side].push_back(from+I(double(to-from)*leading/(leading+trailing)));
+                        missing.emplace_back(O{{"side",side?"baseline":"target"},{"start_us",s.begin},
+                            {"end_us",s.end},{"context_start_us",from},{"context_end_us",to}});
+                        break;
+                    }
+                }
+            }
+        };
+        find_valleys(x,y,0);find_valleys(y,x,1);
+        // A missing valley can hide a common opening break and a subsequent
+        // restart. Replace the proportional seam with observed boundaries.
+        bool bridged=false;
+        if(density&&cuts[0].size()==1&&((x.size()==3&&y.size()==1)||(y.size()==3&&x.size()==1))) {
+            const bool base=x.size()==1;
+            auto& split=base?y:x;
+            auto& steady=base?x:y;
+            const auto strong=[](const A& rows,const DrawingStage& stage) {
+                const auto at=[&](I t){return std::lower_bound(rows.begin(),rows.end(),t,
+                    [](const V& f,I time){return value(f,"_operation_offset_us")<time;});};
+                std::vector<I> points;
+                for(auto change:drawing_breaks(at(stage.begin),at(stage.end),stage.begin))
+                    if(change.gap>=4&&stage.end-change.at>=500000)points.push_back(change.at);
+                return points;
+            };
+            const auto a=strong(base?baseline:target,split.front());
+            const auto b=strong(base?target:baseline,steady.front());
+            if(a.size()==1&&b.size()>=2&&b[1]-b[0]>=1000000&&
+               std::abs((a[0]-split.front().begin)-(b[0]-steady.front().begin))<=1000000) {
+                const auto first=++pair,middle=++pair,last=++pair;
+                split={{split.front().begin,a[0],1,first},{a[0],split[1].begin,1,middle},
+                       split[1],{split.back().begin,split.back().end,1,last}};
+                steady={{steady.front().begin,b[0],1,first},{b[0],b[1],1,middle},
+                        {b[1],steady.back().end,1,last}};
+                cuts={};
+                bridged=true;
+            }
+        }
+        const auto mark=[&](A& rows,std::vector<DrawingStage>& own,int side) {
+            A spans;
+            auto frame=std::lower_bound(rows.begin(),rows.end(),own.front().begin,[](const V& f,I t){
+                return value(f,"_operation_offset_us")<t;
+            });
+            I group_start=0,group_end=0;
+            for(std::size_t i=0;i<own.size();++i) {
+                auto& s=own[i];
+                if(i==0||own[i-1].pair!=s.pair) {
+                    group_start=s.begin;group_end=s.end;
+                    for(auto j=i+1;j<own.size()&&own[j].pair==s.pair;++j)group_end=own[j].end;
+                }
+                const auto range=std::find_if(missing.begin(),missing.end(),[&](const V& m){
+                    const auto start=int_at(m,"start_us");
+                    return str(m,"side")==(side?"baseline":"target")&&start>=s.begin&&start<s.end;
+                });
+                V conflict;
+                I stop=s.end;
+                if(range!=missing.end()) {
+                    conflict=*range;
+                    stop=*int_at(conflict,"start_us");
+                    if(!complete)conflict["signal"]=density?"density":"load";
+                }
+                for(;frame!=rows.end()&&value(*frame,"_operation_offset_us")<s.end;++frame) {
+                    const auto t=I(value(*frame,"_operation_offset_us"));
+                    if(bounds.size()>2)(*frame)["_event_segment"]=I(k);
+                    if(t>=stop)(*frame)["_drawing_conflict"]=conflict;
+                    else if((complete||bridged)&&own.size()>1)(*frame)["_drawing_pair"]=s.pair;
+                    // Open-ended phase differences cannot invalidate an
+                    // otherwise confirmed first or last callback.
+                    else if(!complete&&i>0&&i+1<own.size()&&!s.pair)(*frame)["_drawing_uncertain"]=true;
+                    if(complete&&s.pair&&group_start>own.front().begin) {
+                        if(s.begin>group_start)(*frame)["_drawing_edge"]=I(-1);
+                        else if(t-group_start<500000)(*frame)["_drawing_edge"]=I(1);
+                    }
+                    if(s.pair&&t-own.front().begin>=1000000&&own.back().end-t>=1000000) {
+                        (*frame)["_drawing_landmark"]=s.pair;
+                        if(transition[side]>=0&&std::abs(t-transition[side])<=500000)
+                            (*frame)["_drawing_transition_us"]=t-transition[side];
+                        (*frame)["_drawing_elapsed_us"]=s.aligned_duration?
+                            (t-group_start)*s.aligned_duration/(group_end-group_start):double(t-group_start);
+                    }
+                }
+                if(spans.size()<audit_records_limit)spans.emplace_back(A{s.begin,s.end,s.level,s.pair,s.blocked});
+            }
+            return spans;
+        };
+        auto left=mark(target,x,0),right=mark(baseline,y,1);
+        if(!cuts[0].empty()) {
+            const auto regions=[&](A& rows,I start,I end,std::vector<I>& edges) {
+                std::sort(edges.begin(),edges.end());
+                auto next=edges.begin();
+                auto frame=std::lower_bound(rows.begin(),rows.end(),start,[](const V& f,I t){
+                    return value(f,"_operation_offset_us")<t;
+                });
+                for(;frame!=rows.end()&&value(*frame,"_operation_offset_us")<end;++frame) {
+                    const auto time=value(*frame,"_operation_offset_us");
+                    while(next!=edges.end()&&*next<=time)++next;
+                    (*frame)["_drawing_region"]=I(next-edges.begin());
+                }
+            };
+            regions(target,l,u,cuts[0]);regions(baseline,r,v,cuts[1]);
+        }
+        if(audit.size()<audit_records_limit) {
+            V item=O{{"target_source",str(target.front(),"_vnext_source_id")},{"baseline_source",str(baseline.front(),"_vnext_source_id")},
+                {"target_tid",copy(get(target.front(),"thread_id"))},{"baseline_tid",copy(get(baseline.front(),"thread_id"))},
+                {"click",bounds[k-1].click},{"signal",!refine?"event":density?"density":"load"},{"target",std::move(left)},{"baseline",std::move(right)}};
+            if(!missing.empty())item["missing"]=std::move(missing);
+            if(budget.admit(audit_value_cost(item),6)) {
+                // Keep one compact series per compared lane, outside the scoring
+                // matrix. Click intervals share this series. Never publish a
+                // partial lane as a complete distribution.
+                if(k==1&&budget.timeline_bytes<128*1024) {
+                    const auto points=[&](const A& frames){
+                        std::string text;
+                        const auto source=int_at(frames.front(),"_matching_source_index");
+                        for(const auto& frame:frames) {
+                            if(int_at(frame,"_matching_source_index")!=source)return std::string{};
+                            // Keep the callback position, but use the same window as the
+                            // card for all frames, including below-threshold radar hits.
+                            const I duration=str(frame,"_frame_window_basis")=="unavailable"?-1000:
+                                int_at(frame,"_matching_duration_ns").value_or(
+                                    *int_at(frame,"_vnext_end_ns")-*int_at(frame,"_vnext_start_ns"));
+                            text+=std::to_string(I(value(frame,"_operation_offset_us")))+","+
+                                std::to_string(duration/1000)+(int_at(frame,"_detection_state")==1?",1;":";");
+                            if(text.size()>32768)return std::string{};
+                        }
+                        return text;
+                    };
+                    auto t=points(target),base_points=points(baseline);
+                    if(!t.empty()&&!base_points.empty()&&budget.timeline_bytes+t.size()+base_points.size()<=128*1024) {
+                        budget.timeline_bytes+=t.size()+base_points.size();
+                        item["target_points"]=std::move(t);
+                        item["baseline_points"]=std::move(base_points);
+                        const auto markers=[&](const std::vector<OperationEvent>& events,I end) {
+                            A result;
+                            for(const auto& event:events) {
+                                if(event.stamp<0||event.stamp>=end)continue;
+                                result.emplace_back(A{I(std::llround(event.stamp)),event.kind,event.meaning,
+                                    event.pair>0&&!event.ambiguous?event.pair:I(0)});
+                            }
+                            return result;
+                        };
+                        V events=O{{"target",markers(a,ta)},{"baseline",markers(b,tb)}};
+                        if(budget.admit(audit_value_cost(events),6))item["events"]=std::move(events);
+                    }
+                }
+                for(const auto* side:{"target","baseline"}) {
+                    const auto& first=side==std::string_view("target")?target.front():baseline.front();
+                    item[std::string(side)+"_origin_ns"]=*int_at(first,"_vnext_start_ns")-
+                        I(value(first,"_operation_offset_us")*1000.);
+                }
+                audit.push_back(std::move(item));
+            }
+        }
+    }
+}
 
 // Each scoring invocation owns one logical process/thread sequence per side.
 // Capture provenance is preserved; never join different execution identities.
 V match_thread_populations(A target,A baseline,const V& selected,const V& history,
-    const ControlView& control,AuditBudget& budget,bool longer,bool events,bool radar,const std::set<std::string>& occupied) {
+    const ControlView& control,AuditBudget& budget,bool longer,bool events,bool radar,const std::set<std::string>& occupied,A& stages) {
     const auto nt=target.size(),nb=baseline.size();
     const auto single_capture=[](const A& rows){return rows.empty()||std::all_of(rows.begin(),rows.end(),[&](const auto& row){return int_at(row,"_matching_source_index")==int_at(rows.front(),"_matching_source_index");});};
     const bool single_capture_pair=single_capture(target)&&single_capture(baseline);
     auto targets=logical_threads(std::move(target)),baselines=logical_threads(std::move(baseline));
-    std::map<ThreadSequence,OperationMarkers> baseline_markers;
     std::set<std::string> wanted,assigned=occupied;
     for(const auto& row:*array(&selected))wanted.insert(string(&row));
     A matches,candidates,rejected;V algorithm=V::object();
@@ -2368,9 +3062,6 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
         check_cancelled(control);A requested;
         for(const auto& frame:target_sequence.second)if(wanted.count(key(frame)))requested.emplace_back(key(frame));
         if(requested.empty())continue;
-        const OperationMarkers target_markers(target_sequence.second,control);
-        V blocked_behavior;
-        I blocked_sequences=0;
         bool occupied_sequence=false;
         using GroupRank=std::tuple<int,int,AssignmentScore,I,double>;
         std::map<std::string,std::multimap<GroupRank,V,std::greater<GroupRank>>> ranked_windows;
@@ -2381,30 +3072,13 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
         for(auto& baseline_sequence:baselines) {
             check_cancelled(control);
             if(!matching_thread_compatible(target_sequence.second.front(),baseline_sequence.second.front()))continue;
-            const auto& base=baseline_markers.try_emplace(baseline_sequence.first,baseline_sequence.second,control).first->second;
-            if(target_markers.covered>=8&&base.covered>=8) {
-                std::map<std::string,std::pair<I,I>> rates;
-                for(const auto& [name,rate]:target_markers.rates)rates[name].first=rate;
-                for(const auto& [name,rate]:base.rates)rates[name].second=rate;
-                const auto diff=compare_marker_rates(rates);
-                if(diff.significant()) {
-                    if(!blocked_sequences++)blocked_behavior=O{
-                        {"target_marker_frames",target_markers.covered},{"baseline_marker_frames",base.covered},
-                        {"target_frames",I(target_sequence.second.size())},{"baseline_frames",I(baseline_sequence.second.size())},
-                        {"baseline_source",str(baseline_sequence.second.front(),"_vnext_source_id")},
-                        {"baseline_operation_index",str(baseline_sequence.second.front(),"_matching_occurrence")},
-                        {"marker",diff.marker},{"target_per_mille",diff.target_rate},{"baseline_per_mille",diff.baseline_rate},
-                        {"weighted_jaccard_distance",1.-double(diff.common)/diff.total}};
-                    continue;
-                }
-            }
             if(!assigned.empty()&&std::all_of(baseline_sequence.second.begin(),baseline_sequence.second.end(),
                     [&](const auto& frame){return assigned.count(key(frame));})) {
                 occupied_sequence=true;
                 continue;
             }
+            align_operation_events(target_sequence.second,baseline_sequence.second,control,stages,budget);
             if(single_capture_pair&&targets.size()==1&&baselines.size()==1) {
-                align_operation_events(target_sequence.second,baseline_sequence.second,control);
                 auto result=match_frame_population_impl(target_sequence.second,baseline_sequence.second,
                     selected,history,control,budget,longer,events,true,radar,&occupied);
                 result["algorithm"]["sequence_policy"]="logical-operation-process-thread/3-fixed-baseline";
@@ -2412,7 +3086,6 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
                 return result;
             }
             AuditBudget trial_budget;AssignmentScore score{};
-            align_operation_events(target_sequence.second,baseline_sequence.second,control);
             auto trial=match_frame_population_impl(target_sequence.second,baseline_sequence.second,
                 requested,history,control,trial_budget,longer,events,true,radar,&assigned,&score);
             const auto& t=target_sequence.second.front();const auto& b=baseline_sequence.second.front();
@@ -2454,14 +3127,11 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
             if(better){best_rank=rank;best=std::move(trial);best_truncated=trial_budget.omitted!=0;}
         }
         if(!best_rank) {
-            const auto reason=occupied_sequence?"baseline_candidates_occupied":
-                blocked_sequences?"operation_behavior_mismatch":"compatible_thread_sequence_unavailable";
-            if(blocked_sequences)blocked_behavior["blocked_sequences"]=blocked_sequences;
+            const auto reason=occupied_sequence?"baseline_candidates_occupied":"compatible_thread_sequence_unavailable";
             for(const auto& name:requested) {
                 candidates.emplace_back(O{{"target_frame_key",name},{"matching_route","blocked"},
                     {"route_reason",reason},{"candidates",A{}}});
                 rejected.emplace_back(O{{"target_frame_key",name},{"reason",reason},{"candidates",A{}}});
-                if(blocked_sequences&&!occupied_sequence)rejected.back()["operation_behavior"]=blocked_behavior;
             }
             continue;
         }
@@ -2507,9 +3177,12 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
             }
             assigned.insert(str(match,"baseline_frame_key"));matches.push_back(std::move(match));
         }
-        for(const auto& failure:*array(get(best,"unmatched_evidence")))rejected.emplace_back(O{
-            {"target_frame_key",copy(get(failure,"target_frame_key"))},{"reason",copy(get(failure,"reason"))},
-            {"candidates",A{}},{"truncated",true},{"candidate_count",copy(get(failure,"candidate_count"))},{"codrax_context",copy(get(failure,"codrax_context"))}});
+        for(const auto& failure:*array(get(best,"unmatched_evidence"))) {
+            rejected.emplace_back(O{
+                {"target_frame_key",copy(get(failure,"target_frame_key"))},{"reason",copy(get(failure,"reason"))},
+                {"candidates",A{}},{"truncated",true},{"candidate_count",copy(get(failure,"candidate_count"))},{"codrax_context",copy(get(failure,"codrax_context"))}});
+            if(const auto* evidence=get(failure,"operation_behavior"))rejected.back()["operation_behavior"]=*evidence;
+        }
     }
     algorithm["sequence_policy"]="logical-operation-process-thread/3-fixed-baseline";
     algorithm["target_sequence_count"]=I(targets.size());algorithm["baseline_sequence_count"]=I(baselines.size());
@@ -2854,15 +3527,6 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
         frame["function_cost"]=double(duration)/1000000.;
     }
     for(std::size_t i=0;i<result.size();++i){const auto& frame=plan.frames->rows[i];auto& f=result[i];const auto name=str(f,"function_name");if(names.at({frame.source_index,name})>1)f["function_name"]=name+" @"+std::to_string(frame.tid)+":"+std::to_string(frame.start_ns);if((plan.comparison_detail_required(i)&&(!detail_mask||detail_mask->at(i))))threads[{frame.source_index,frame.tid}].push_back(&f);}
-    // Normal target frames can be count-only for scoring. Collect just their
-    // marker presence on the same index as detailed frames, without enriching them.
-    using Thread=std::pair<std::size_t,I>;
-    std::map<Thread,std::vector<std::size_t>> marker_rows;
-    if(detail_mask)for(std::size_t i=0;i<result.size();++i)if(detail_mask->at(i)) {
-        const auto& frame=plan.frames->rows[i];
-        const Thread thread{frame.source_index,frame.tid};
-        marker_rows[thread].push_back(i);
-    }
     // Include count-only frames when finding the actual preceding frame.
     using Lane=std::tuple<std::size_t,I,int>;
     std::map<Lane,std::vector<std::size_t>> lanes;
@@ -2931,27 +3595,6 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
         const auto& source=sources.acquire(group.first.first);
         if(!source.store)return;
         const auto thread=index_thread(*source.store,group.first.second);
-        if(detail_mask)for(auto index:marker_rows.at(group.first)) {
-            check_cancelled(worker_control);
-            const auto& frame=plan.frames->rows[index];
-            auto it=std::lower_bound(thread.rows.begin(),thread.rows.end(),frame.start_ns,
-                [](const auto* call,I start){return call->start<start;});
-            O markers;
-            for(;it!=thread.rows.end()&&(*it)->start<frame.end_ns;++it) {
-                const auto& call=**it;
-                if(call.start<=frame.start_ns||call.end<=call.start||call.end>frame.end_ns)continue;
-                const auto& name=thread.names[std::size_t(it-thread.rows.begin())];
-                // Drop instance parameters, detector output and callback timing metadata.
-                if(name.rfind("jank_event_sync",0)==0||name.rfind("Choreographer#doFrame",0)==0)continue;
-                // H: and C++ namespace separators are part of the marker name.
-                auto end=name.find_first_of("@=[ (");
-                auto colon=name.find(':',name.rfind("H:",0)==0?2:0);
-                while(colon!=std::string::npos&&name[colon+1]==':')colon=name.find(':',colon+2);
-                const auto token=name.substr(0,std::min(end,colon));
-                if(!token.empty())markers.emplace(token,true);
-            }
-            result[index]["_operation_markers"]=std::move(markers);
-        }
         enrich(group.second,thread,worker_control,&previous_gap_starts);
         if(!operation_starts.empty())attach_preceding_bursts(group.second,thread,operation_starts,worker_control);
         A templates;std::set<std::string> entries;
@@ -3988,6 +4631,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             first_string(sources.entries[scope.source_index].descriptor,{"side","role"})=="target"&&observation_metric_kind(scope.observation,scope.purpose)=="jank";});
     const bool prefer_longer=str(input,"baseline_frame_preference")=="longer";
     const bool event_priority=cleanup_policy||truthy(get(input,"_event_priority_longest_fallback"));
+    A drawing_audit;
     const auto finish_audit=[&](){
         O routes{{"aligned",0},{"unmatched",0}};
         if(const auto* items=array(get(output.document,"rows")))for(const auto& row:*items) {
@@ -4000,6 +4644,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             output.document["baseline_frame_preference"]="longer";
         }
         if(cleanup_policy) {
+            output.document["drawing_stages"]=std::move(drawing_audit);
             output.document["algorithm"]="exact_operation_frame_correspondence/9-harmony-radar-window";
             output.document["routing_policy"]="logical-event-aligned-frame-matching/3";
             output.document["matching_priority_policy"]="compatible_jank_then_radar_normal_then_long_ordinary_then_ordinary_then_evidence/15";output.document["score_policy"]="observed_similarity_times_feature_coverage/1";
@@ -4231,7 +4876,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         }
         const bool radar_priority=str(input.at("config").at("jank_detection"),"mode")=="jank_event_sync";
         const auto contract=cleanup_policy?
-            match_thread_populations(std::move(a),std::move(b),selected,history,control,audit_budget,prefer_longer,event_priority,radar_priority,occupied_baseline):
+            match_thread_populations(std::move(a),std::move(b),selected,history,control,audit_budget,prefer_longer,event_priority,radar_priority,occupied_baseline,drawing_audit):
             match_frame_population_impl(a,b,selected,history,control,audit_budget,prefer_longer,event_priority,false,radar_priority,&occupied_baseline);
         // Explicit Trace pairs and metric groups also produce ranked frames without an operation catalogue.
         if(const auto* lists=array(get(contract,"candidates")))for(const auto& list:*lists) {
@@ -4412,12 +5057,18 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         if(diagnostic=="operation_behavior_mismatch") {
             const auto& evidence=failure->second.at("operation_behavior");
             row["operation_behavior"]=evidence;
-            row["reason_summary"]="操作内全量帧行为差异过大，已排除 "+scalar_key(get(evidence,"blocked_sequences"))+
-                " 组基线序列。首组对比中，有标记的帧为目标 "+
-                scalar_key(get(evidence,"target_marker_frames"))+"、基线 "+scalar_key(get(evidence,"baseline_marker_frames"))+
-                "。“"+str(evidence,"marker")+"”覆盖率目标 "+fixed(value(evidence,"target_per_mille")/10.,1)+
-                "%、基线 "+fixed(value(evidence,"baseline_per_mille")/10.,1)+"%，加权 Jaccard 距离 "+
-                fixed(value(evidence,"weighted_jaccard_distance"),3)+"。拦截条件为覆盖率差至少 40 个百分点或距离超过 0.35。";
+            if(str(evidence,"signal")=="short_tail"||str(evidence,"signal")=="continued_tail")
+                row["reason_summary"]="目标 "+fixed(value(evidence,"start_us")/1e6,2)+"–"+
+                    fixed(value(evidence,"end_us")/1e6,2)+" 秒与基线绘制行为分离，"+
+                    (str(evidence,"signal")=="short_tail"?"目标":"基线")+"出现节奏转折并持续绘制极短帧，另一侧未出现对应转折。";
+            else if(str(evidence,"signal")=="coverage")
+                row["reason_summary"]="目标 "+fixed(value(evidence,"start_us")/1e6,2)+"–"+
+                    fixed(value(evidence,"end_us")/1e6,2)+" 秒仍在绘制，按绘制节奏对齐后已超出基线观测范围，无法匹配。";
+            else row["reason_summary"]="目标在操作内 "+fixed(value(evidence,"start_us")/1e6,2)+"–"+
+                fixed(value(evidence,"end_us")/1e6,2)+" 秒出现持续低绘制阶段（"+
+                (str(evidence,"signal")=="density"?"绘制稀疏":"绘制负荷低")+"），基线 "+
+                fixed(value(evidence,"context_start_us")/1e6,2)+"–"+fixed(value(evidence,"context_end_us")/1e6,2)+
+                " 秒持续绘制，无对应阶段。";
         } else if(diagnostic=="no_same_operation_baseline"&&cleanup_policy) {
             const auto f=target_frames.at(s);
             const auto& target=operations.operations.at(operations.frame_operation_keys.at(f));
