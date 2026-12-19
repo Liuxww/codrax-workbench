@@ -5919,7 +5919,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         auto& metric=object(observation.at("metric"))?observation["metric"]:observation;
         metric["scope"]["frame_application"]=Object{{"status","inferred"},{"application",name},
             {"recorded_name","main"},{"name_source",source}};
-        observation["thread_name"]=name;
+        // Keep the recorded thread name. The operation can resolve a different owner.
     }
     // A residency callback can evict an index when its lease ends. Only
     // prebuild for fixed stores, where cache entries live through the join.

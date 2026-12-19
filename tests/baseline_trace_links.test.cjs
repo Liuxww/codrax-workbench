@@ -21,6 +21,14 @@ for(const label of ['实际应用名','未确定（原始值 main）','推断应
   assert(evidence.includes(label),label);
 }
 assert.match(context.unmatchedPanel({matching_conditions:{target,baselines:[]}}),/未取得该操作的基线线程信息/);
+const same={...target,source_id:'right',thread_id:200};
+const peers=[{...peer,source_id:'left'},same];
+const panel=context.unmatchedPanel({reason:'对应阶段内的基线帧检测状态均不可用',
+  matching_conditions:{target,baselines:peers}},traces,false,{baseline_source:'right',baseline_tid:200});
+assert.match(panel.split('<details>')[0],/基线 1（阶段图线程）/);
+assert.ok(panel.indexOf('对应阶段内的基线帧检测状态均不可用')<panel.indexOf('<details>'));
+assert.ok(panel.indexOf('目标与基线帧平台不同')>panel.indexOf('<details>'));
+assert.equal(peers[0].source_id,'left');
 Object.assign(context, {frameDisplayName:()=>'81', frameComparisonButton:()=>'', frameMechanismBadges:()=>'',
   frameInformation:()=>'', schedulerMetrics:()=>'', kv:()=>'', frameIdentityLabel:()=>81,
   frame:{candidate_details:{}}, pairedFrameAnalysis:()=>'', analysisResultList:()=>'', targetFrameAnalysis:()=>'', cpuStageContext:()=>''});

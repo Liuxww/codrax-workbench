@@ -83,7 +83,7 @@ def test_conflicting_case_jank_names_do_not_replace_main(tmp_path):
 
 
 @pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
-@pytest.mark.parametrize('name', ['main', 'renamed42', 'bad.recording'])
+@pytest.mark.parametrize('name', ['main', 'renamed42'])
 def test_owner_uses_all_frames_and_preserves_actual_names(tmp_path, platform, name):
     family = 'harmony' if platform=='harmony' else 'aosp'
     result = execute(tmp_path, producer(name, platform=family),
@@ -99,6 +99,17 @@ def test_owner_uses_all_frames_and_preserves_actual_names(tmp_path, platform, na
     assert '出帧应用为推断' not in row['reason_summary']
     assert reference['thread_id']==300
     assert 'frame_application' not in reference['scope']
+
+
+@pytest.mark.parametrize('platform', ['aosp','guest','harmony'])
+def test_recorded_package_is_not_an_alias_for_the_requested_app(tmp_path, platform):
+    family='harmony' if platform=='harmony' else 'aosp'
+    result=execute(tmp_path,producer('bad.recording',platform=family),
+                   producer('com.real.shop',300,family,slow=False),
+                   application_name='com.real.shop',selected_platform=platform)
+    _,row,reference=match_for(result,101)
+    assert reference is None
+    assert '应用名不一致' in row['reason_summary']
 
 
 @pytest.mark.parametrize('platform', ['aosp','guest','harmony'])
@@ -150,6 +161,63 @@ def test_inferred_case_name_matches_only_compatible_app(tmp_path,platform,app):
         card=next(r['frame_card'] for r in findings if r['observation_id']==row['target_observation_id'])
         assert card['baseline_match']['matching_conditions']==evidence
         assert card['baseline_match']['reason']==row['reason_summary']
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+@pytest.mark.parametrize('target_name,baseline_name',[
+    ('com.real.shop','com.real.shop'),('main','com.real.shop'),
+    ('com.real.shop','main'),('main','main')])
+def test_normal_peer_of_current_app_beats_other_app_jank(tmp_path,platform,target_name,baseline_name):
+    family='harmony' if platform=='harmony' else 'aosp'
+    event='H:JsUIAbility::OnForeground' if family=='harmony' else 'ActivityResume'
+    # The application's only baseline frames are normal. The other app has
+    # both a jank and the same event timing, but belongs to another package.
+    baseline=producer(baseline_name,300,family,slow=False)+producer(
+        'com.other.app',400,family,input_event=False,count=2)
+    result=execute(tmp_path,producer(target_name,100,family),baseline,
+                   application_name='com.real.shop',selected_platform=platform,
+                   target_calls=[(100,event,.95,.96)],baseline_calls=[(300,event,.95,.96),(400,event,.95,.96)])
+    _,row,ref=match_for(result,101)
+    assert row['status']=='baseline_normal'
+    assert row['correspondence_use']=='matched'
+    assert ref['thread_id']==300
+    assert {c['thread_id'] for c in row['preanalysis_candidates']}=={300}
+    if baseline_name=='main':
+        assert ref['scope']['frame_application']['application']=='com.real.shop'
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+@pytest.mark.parametrize('present',[False,True])
+def test_named_input_owner_cannot_borrow_requested_app(tmp_path,platform,present):
+    family='harmony' if platform=='harmony' else 'aosp'
+    event='H:JsUIAbility::OnForeground' if family=='harmony' else 'ActivityResume'
+    baseline=producer('com.other.app',300,family,slow=False)+producer(
+        'com.real.shop' if present else 'com.third.app',400,family,slow=False,input_event=False,count=2)
+    result=execute(tmp_path,producer('com.real.shop',100,family),baseline,
+                   application_name='com.real.shop',requested_application='com.real.shop',
+                   selected_platform=platform,target_calls=[(100,event,1.15,1.151)],
+                   baseline_calls=[(300,event,1.15,1.151)])
+    _,row,ref=match_for(result,101)
+    if present:
+        assert row['status']=='baseline_normal'
+        assert ref['thread_id']==400
+        assert {c['thread_id'] for c in row['preanalysis_candidates']}=={400}
+    else:
+        assert ref is None and not row.get('preanalysis_candidates')
+        assert '应用名不一致' in row['reason_summary']
+        assert all(not p['inferred_application'] for p in row['matching_conditions']['baselines'])
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+def test_each_target_uses_its_own_app_in_shared_operation(tmp_path,platform):
+    family='harmony' if platform=='harmony' else 'aosp'
+    target=producer('com.one.app',100,family)+producer('com.two.app',200,family,input_event=False,count=2)
+    baseline=producer('com.two.app',300,family,slow=False)+producer('com.one.app',400,family,slow=False)
+    result=execute(tmp_path,target,baseline,selected_platform=platform,application_name='com.shared.operation')
+    for frame_id,tid in [(101,400),(201,300)]:
+        _,row,ref=match_for(result,frame_id)
+        assert ref['thread_id']==tid
+        assert {c['thread_id'] for c in row['preanalysis_candidates']}=={tid}
 
 
 @pytest.mark.parametrize('competitor', [False, True])

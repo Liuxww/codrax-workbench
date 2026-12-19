@@ -625,10 +625,57 @@ def test_last_burst_before_pause_stays_together_across_bin_edges(tmp_path):
     assert ref and any(c['frame_id']==321 for c in row['preanalysis_candidates'])
 
 
-def test_paired_click_with_sustained_density_change_splits_both_clocks(tmp_path):
+@pytest.mark.parametrize('event', ['click', 'focus'])
+@pytest.mark.parametrize('baseline_levels', [(0,1,0,1), (1,0,1)])
+def test_aligned_event_keeps_third_stage_despite_other_jank(tmp_path,event,baseline_levels):
+    def series(target):
+        rows=[]
+        for k,dense in enumerate((1,0,1,0,1) if target else baseline_levels):
+            for i in range(80 if dense else 10):
+                selected=k==2 and i==0
+                slow=selected if target else k==i==0
+                rows.append(frame((41 if target else 91) if selected else 1000+k*100+i,
+                                  1+k*2+i*(.025 if dense else .2),.09 if slow else .005,
+                                  ('ClickWork',) if selected or k==0 else ()))
+        return rows
+    calls=([(100,'ACTION_DOWN',5.76,5.761),(100,'ACTION_UP',5.81,5.811)] if event=='click'
+           else [(100,'MSG_WINDOW_FOCUS_CHANGED',5.81,5.811)])
+    result=execute(tmp_path,series(True),series(False),target_calls=calls,baseline_calls=calls,
+                   selected_platform='guest',operation_windows=[(1,1000000,16000000)])
+    doc,row,ref=match_for(result,41)
+    span=doc['drawing_stages'][0]
+    assert span['target'][2][3]==span['baseline'][2][3]>0
+    assert ref['frame_identity']==91 or 1200<ref['frame_identity']<1300
+    assert all(c['frame_id']==91 or 1200<c['frame_id']<1300 for c in row['preanalysis_candidates'])
+
+
+@pytest.mark.parametrize('with_click',[False,True])
+def test_idle_prefix_ends_at_first_draw_and_cannot_steal_a_pair(tmp_path,with_click):
+    def series(target):
+        start=1. if target else 6.36
+        rows=[frame(1000+i,start+.02*i,.009) for i in range(105)]
+        rows.extend(frame(2000+i,start+2.1+.16*i,.001) for i in range(22))
+        rows.append(frame(41 if target else 91,start+5.73,.09 if target else .005,('ClickWork',)))
+        return rows
+    def tap(start):
+        return [(100,'ACTION_DOWN',start+2.36,start+2.361),
+                (100,'ACTION_UP',start+2.41,start+2.411)] if with_click else []
+    result=execute(tmp_path,series(True),series(False),target_calls=tap(1.),baseline_calls=tap(6.36),
+                   selected_platform='guest',operation_windows=[(1,1000000,16000000)])
+    doc,_,ref=match_for(result,41)
+    stages=doc['drawing_stages']
+    left,right=([part for span in stages for part in span[side]] for side in ('target','baseline'))
+    assert right[0]==[0,5360000,-1,0,False]
+    assert right[1][0]==5360000
+    assert left[-1][3]==right[-1][3]>0
+    assert ref['frame_identity']==91
+
+
+@pytest.mark.parametrize('baseline_changes',[True,False])
+def test_paired_click_with_sustained_density_change_splits_both_clocks(tmp_path,baseline_changes):
     def series(first,shift):
         return [frame(first+i,.8+shift+.05*i,.07 if i==60 else .006)
-                for i in range(110) if i<50 or i%5==0]
+                for i in range(110) if i<50 or i%5==0 or (first==300 and not baseline_changes)]
     click=[(100,'ACTION_DOWN',3.25,3.251),(100,'ACTION_UP',3.30,3.301)]
     result=execute(tmp_path,series(100,0),series(300,.2),target_calls=click,
         baseline_calls=[(tid,name,a+.2,b+.2) for tid,name,a,b in click],
@@ -660,6 +707,21 @@ def test_early_window_focus_does_not_split_short_prefix(tmp_path,paired):
         assert spans[0]['events']['baseline'][0][0]==900000
         assert row['preanalysis_candidates']
         assert all(c['frame_id']>=410 for c in row['preanalysis_candidates'])
+
+
+def test_opening_focus_does_not_consume_an_unsegmented_baseline(tmp_path):
+    def series(target):
+        return [frame((100 if target else 600)+i,1.+.02*i,.065 if target and i==125 else .004)
+                for i in range(190) if not target or i>=50 or i%10==0]
+    focus=[(100,'MSG_WINDOW_FOCUS_CHANGED',1.51,1.511)]
+    result=execute(tmp_path,series(True),series(False),target_calls=focus,baseline_calls=focus,
+                   selected_platform='guest',operation_windows=[(1,1000000,5000000)])
+    doc,_,_=match_for(result,225)
+    span,=doc['drawing_stages']
+    opening,drawing=span['target']
+    peer,=span['baseline']
+    assert opening[3]==0
+    assert drawing[3]==peer[3]>0
 
 
 @pytest.mark.parametrize('anchors,peer_size',[(0,290),(1,290),(2,290),(2,340)])
@@ -875,7 +937,7 @@ def test_missing_platform_or_unambiguous_thread_stays_unmatched(tmp_path,baselin
     assert row['sub_reason']=='baseline_thread_or_frame_type_unavailable_or_ambiguous'
     peer,=row['matching_conditions']['baselines']
     assert peer['rejection']==row['reason_summary']
-    assert ('帧平台不同' if baseline[0][-1]=='harmony' else '线程名未能对应') in peer['rejection']
+    assert ('帧平台不同' if baseline[0][-1]=='harmony' else '应用名不一致') in peer['rejection']
 
 
 def test_same_name_threads_remain_matchable_without_process_names(tmp_path):

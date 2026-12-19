@@ -1229,7 +1229,9 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
             const auto code=producer.first->application_code;
             const auto name=code>=0?plan.frames->applications[code]:std::string();
             const bool input=received(tid);
-            if(facts::package_label(name)&&(!input||name==expected||expected.empty()))continue;
+            // Input and drawing volume can resolve a missing name, never
+            // reassign an observed package to the operation's declared app.
+            if(facts::package_label(name))continue;
             const bool supported=input?recipients==1:!recipients&&producer.render;
             const bool inferred=!expected.empty()&&expected!="<...>"&&!named_peer&&supported&&
                 producer.frames>=2*(population.total-producer.frames);
@@ -1237,7 +1239,8 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
                 {"status",inferred?"inferred":"unknown"},{"application",inferred?V(expected):V()},
                 {"thread_frames",producer.frames},{"operation_frames",population.total},
                 {"input",input},{"linked_render",producer.render},{"recorded_name",name}};
-            if(name=="main") {
+            // A case-wide jank label must not replace a local frame owner.
+            if(name=="main"&&!inferred) {
                 const auto peer=case_names.find({operation.source_index,family.second,tid});
                 if(peer!=case_names.end()) {
                     auto& owner=operation.frame_owners.at({family.second,tid});

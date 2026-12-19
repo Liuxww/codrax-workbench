@@ -155,6 +155,11 @@ def test_drawing_lanes_follow_actual_capture_pairs(tmp_path,platform):
     for span in spans:
         assert span['target_points'].count(';')==153
         assert span['baseline_points'].count(';')==102
+        for side in ('target','baseline'):
+            first=int(span[side+'_points'].split(',',1)[0])
+            if first>=1000000:
+                assert span[side][0]==[0,first,-1,0,False]
+                assert all(part[0]>=first for part in span[side][1:])
     analysis=prepare(result,manifest)['analysis']
     cards=[f['frame_card'] for f in analysis['findings'] if f['side']=='target' and f.get('frame_card')]
     assert len(cards)==6
@@ -179,6 +184,8 @@ def test_unmatched_frame_binds_only_its_own_capture_context():
         scope={'receive_vsync_start_ns':200000})})
     assert links['lost']['positions']==[200]
     assert series[links['lost']['series_id']]['baseline']=='210,3;'
+    lane=series[links['lost']['series_id']]
+    assert (lane['baseline_source'],lane['baseline_tid'])==('late',2)
 
 
 def test_global_uniqueness_across_capture_parts(tmp_path):

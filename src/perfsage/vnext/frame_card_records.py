@@ -65,7 +65,7 @@ def drawing_timelines(analysis,by_id):
         execution=scope.get('test_case_execution_id')
         window=(key,execution,scope.get('operation_name'))
         if window not in lane_ids:
-            lane=dict(lanes[key],execution_id=execution)
+            lane=dict(lanes[key],execution_id=execution,baseline_source=key[3],baseline_tid=key[4])
             payload=json.dumps((window,lane),separators=(',',':')).encode()
             lane_ids[window]=hashlib.sha256(payload).hexdigest()
             registry[lane_ids[window]]=lane

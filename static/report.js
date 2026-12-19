@@ -1753,8 +1753,12 @@ function durationRange(bounds){
       </div>
       </article>`;
   }
-  function unmatchedPanel(match,operationTraces=[],traceMissing=false){
+  function unmatchedPanel(match,operationTraces=[],traceMissing=false,lane){
     const evidence=match?.matching_conditions;
+    const all=evidence?.baselines||[];
+    const shown=lane?.baseline_source!=null&&lane.baseline_tid!=null
+      ?all.find(p=>p.source_id===lane.baseline_source&&p.thread_id===lane.baseline_tid&&!p.rejection):null;
+    const peers=shown?[shown,...all.filter(p=>p!==shown)]:all;
     const comparison=(base,index)=>{
       const fields=[
         ['实际应用名',p=>p.recorded_application==='main'?'未确定（原始值 main）':p.recorded_application||'未记录'],
@@ -1766,18 +1770,17 @@ function durationRange(bounds){
         ['平台',p=>({harmony:'鸿蒙',aosp:'安卓',guest:'卓易通客体'})[p.platform]||'未确定'],
         ['帧类型',p=>p.frame_type==='unknown'?'未确定':p.frame_type]
       ];
-      const title=evidence.baselines.length>1?'基线 '+(index+1):'基线';
+      const title=(peers.length>1?'基线 '+(index+1):'基线')+(shown&&base===shown?'（阶段图线程）':'');
       return `<table class="match-conditions">
         <thead><tr><th>核对项</th><th>目标</th><th title="${esc(base?.source_id||'')}">${title}</th></tr></thead>
         <tbody>${fields.map(([label,get])=>`<tr><th>${label}</th><td>${esc(get(evidence.target))}</td><td>${base?esc(get(base)):'—'}</td></tr>`).join('')}</tbody>
       </table>${base?.rejection&&base.rejection!==match.reason?`<div class="match-rejection">${esc(base.rejection)}</div>`:''}`;
     };
-    const peers=evidence?.baselines||[];
     const conditions=evidence?`<div class="match-identity">
       ${comparison(peers[0],0)}
       ${peers.length>1?`<details><summary>查看其余 ${peers.length-1} 组基线线程</summary>
         ${peers.slice(1).map((peer,i)=>comparison(peer,i+1)).join('')}</details>`:''}
-      <div>${peers.length?'基线列为同一操作内的线程信息，不代表已匹配。':'未取得该操作的基线线程信息。'}</div>
+      <div>${shown?'已找到对应的基线线程，但未能为当前目标帧确定匹配帧。':peers.length?'基线列为同一操作内的线程信息，不代表已匹配。':'未取得该操作的基线线程信息。'}</div>
     </div>`:'';
     return `<article class="version-panel baseline">
       <div class="version-panel-header">
@@ -2323,7 +2326,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
   function candidateTabs(item,index,options,matchedFrame){
     const selected=candidateIndex(item),option=options[selected];
-    const panel=option.unmatched?unmatchedPanel(item.baseline_match,item.baseline_traces,item.baseline_trace_missing)
+    const panel=option.unmatched?unmatchedPanel(item.baseline_match,item.baseline_traces,item.baseline_trace_missing,frame.drawing_series?.[item.drawing_timeline?.series_id])
       :versionPanel("baseline",option.detail.baseline,option.title,false,item.baseline_traces,matchedFrame);
     if(options.length===1)return panel;
     return `<div class="baseline-candidate-pane">
@@ -2687,7 +2690,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           <ul>${candidates.map(candidate=>`<li>帧 ID ${esc(candidate.frame_id)} · ${({normal:'正常',jank:'丢帧'})[candidate.status]||'状态待核实'}</li>`).join('')}</ul></section>`
       : matched && i.baseline
       ? versionPanel("baseline",i.baseline,"基线版本",false,i.baseline_traces,matchedFrame)
-      : unmatchedPanel(i.baseline_match,i.baseline_traces,i.baseline_trace_missing);
+      : unmatchedPanel(i.baseline_match,i.baseline_traces,i.baseline_trace_missing,frame.drawing_series?.[i.drawing_timeline?.series_id]);
 
     return `<article class="frame-card" data-frame-index="${idx}">
       <div class="frame-header">
