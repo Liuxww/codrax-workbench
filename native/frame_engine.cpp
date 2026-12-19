@@ -57,7 +57,7 @@ int auxiliary(const PerfsageFrameAux& input,PerfsageFrameOutput& out,
     const double ms=input.low_minimum_ms*1e6,ratio=input.runnable_duration*input.low_minimum_ratio;
     if (!std::isfinite(ms)||!std::isfinite(ratio)||std::abs(ms)>maximum||std::abs(ratio)>maximum) return 2;
     out.priority_choices[2]=target<0?0:static_cast<int64_t>(input.target_priorities[static_cast<size_t>(target)*3]);
-    out.priority_choices[3]=std::max(static_cast<int64_t>(ms),static_cast<int64_t>(ratio));
+    out.priority_choices[3]=static_cast<int64_t>(std::ceil(std::max(ms,ratio)/1000))*1000;
     std::array<double,7> runnable;
     std::copy_n(input.runnable,7,runnable.begin());
     runnable[0]=target>=0 && input.target_priorities[static_cast<size_t>(target)*3+1] && input.runnable[0];

@@ -3,6 +3,7 @@ from collections.abc import Mapping,Sequence,Set
 from dataclasses import dataclass
 
 from .contracts import stable_id
+from ..trace_clock import microsecond_ns
 
 SCHEMA='aligned-trace-context/1'
 PADDING_NS=200_000_000
@@ -35,7 +36,7 @@ def _source_bounds(source):
     if 'trace_start_ns' in source or 'trace_end_ns' in source:
         return _bounds(source.get('trace_start_ns'),source.get('trace_end_ns'),'original Trace')
     if type(source.get('first_ns')) is int and type(source.get('last_ns')) is int:
-        return _bounds(source['first_ns'],source['last_ns']+1,'original Trace')
+        return _bounds(microsecond_ns(source['first_ns']),microsecond_ns(source['last_ns'])+1000,'original Trace')
     coverage=source.get('fact_family_coverage')
     diagnostic=source.get('source_diagnostics') or {}
     if isinstance(diagnostic,dict):

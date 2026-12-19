@@ -221,6 +221,14 @@ def test_present_fence_metric_never_guesses_without_refresh_period():
     assert rows[0]["count"] == 1
 
 
+def test_present_fence_gap_uses_truncated_endpoints():
+    presents=[dict(fence_kind='present',signal_ns=stamp,slot_index=slot)
+              for stamp,slot in [(1999,1),(33001001,3)]]
+    rows,_=present_fence_metrics(presents,'trace','target')
+    location=rows[0]['locations'][0]
+    assert (location['start'],location['end'],rows[0]['gap_ns'])==(1000,33001000,33000000)
+
+
 def test_present_fence_exact_slots_do_not_require_refresh_and_never_cross_sequences():
     presents=[
         {'event_id':'a','fence_kind':'present','signal_ns':0,'sequence_id':'one','slot_index':10},

@@ -1,3 +1,4 @@
+#include "trace_time.h"
 #include "observed_scheduler.h"
 #include "unit_operations_detail.h"
 #include "function_load_identity.h"
@@ -427,7 +428,10 @@ FunctionComparisons function_differences(const ScopeEvidence& target,
         // Complete query scopes prove that an omitted symbol contributed no
         // calls; an unavailable/partial scope is rejected by the caller.
         Measurements baseline_median{};
-        for(std::size_t column=0;column<measures.size();++column)baseline_median[column]=median(std::move(measures[column]));
+        for(std::size_t column=0;column<measures.size();++column){
+            const auto value=median(std::move(measures[column]));
+            baseline_median[column]=column==0?value:perfsage::microsecond_ns(value);
+        }
         const auto target=target_values.count(name)?target_values[name]:Measurements{};
         const auto delta_calls=target[0]-baseline_median[0];
         const auto delta_running=target[2]-baseline_median[2];
@@ -795,7 +799,7 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
                         const auto lower=*std::max_element(values.begin(),middle);
                         median=lower+(static_cast<long double>(*middle)-lower)/2;
                     }
-                    state_delta[kStates[axis]]=target_evidence->states_ns[axis]-median;
+                    state_delta[kStates[axis]]=target_evidence->states_ns[axis]-perfsage::microsecond_ns(median);
                 }
                 const auto target_unknown=clamp_nonnegative(target_evidence->unknown_ns);
                 std::int64_t baseline_unknown=0;
@@ -1118,7 +1122,7 @@ void collect_work(Measurement& result,const SourceEntry& source,const ScopeEvide
    const I id=e.source_calls.data[row*2+1];bool duplicate=false;for(std::size_t j=0;j<written;++j)if(ids[j]==id){duplicate=true;break;}
    if(duplicate)continue;if(written==ids.size()){id_overflow=true;break;}ids[written++]=id;add(w.observed,1);
    bool complete=id>=0&&source.store&&thread!=source.store->functions.end()&&std::uint64_t(id)<thread->second.size();
-   if(complete){const auto& raw=thread->second[std::size_t(id)];complete=raw.closed&&raw.start==call[0]&&raw.end==call[1]&&raw.end>raw.start;}
+   if(complete){const auto& raw=thread->second[std::size_t(id)];complete=raw.closed&&raw.start()==call[0]&&raw.end()==call[1]&&raw.end()>raw.start();}
    if(complete)add(w.complete,1);
   }
   w.count_complete=!id_overflow&&w.complete==w.observed;
@@ -1132,7 +1136,7 @@ void collect_work(Measurement& result,const SourceEntry& source,const ScopeEvide
 V work_value(const Work& w){return O{{"name",w.name},{"thread_role",w.role},{"observed_calls",w.observed},
  {"complete_calls",w.complete},{"call_count_lower_bound",w.observed},{"count_truncated",w.count_truncated},{"count_status",w.count_complete?"observed":"partial"},{"inclusive_wall_ns",w.wall},
  {"inclusive_running_ns",w.running},{"exclusive_running_ns",w.exclusive},
- {"exclusive_running_per_call_ns",w.cpu_complete&&w.complete>0?V(double(w.exclusive)/double(w.complete)):V()},
+ {"exclusive_running_per_call_ns",w.cpu_complete&&w.complete>0?V(double(perfsage::microsecond_ns(w.exclusive/w.complete))):V()},
  {"unit_cost_status",w.complete==0?"zero_calls":w.cpu_complete?"observed":"partial"},{"distribution_status","not_retained"}};}
 void collect_thread(Measurement& m,const ScopeEvidence& e,const char* role){if(m.thread_count==m.threads.size()){++m.threads_omitted;return;}auto& t=m.threads[m.thread_count++];
  t.tid=e.scope.tid;t.role=role;t.states=e.states_ns;t.unknown=e.unknown_ns;t.complete=scheduler_complete(e);t.requested=i64(field(e.metadata,"coverage"),"requested_ns",-1);}

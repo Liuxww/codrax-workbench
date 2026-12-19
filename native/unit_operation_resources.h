@@ -1,5 +1,6 @@
 #pragma once
 
+#include "trace_time.h"
 #include "analysis_unit_contract.h"
 #include "analysis_evidence.h"
 #include "cpu_frequency_tracepoints.h"
@@ -65,7 +66,7 @@ inline Value compare_local(const Value& pairs,const ControlView& control) {
             if(observed_controls!=controls.size())continue;
             Value row=Object{{"family",key[0]},{"relation",key[1]},{"object",key[2]},
                 {"focal_ns",observed},{"control_min_ns",minimum},{"control_max_ns",maximum},
-                {"control_mean_ns",I(sum/controls.size())},{"delta_ns",observed-maximum}};
+                {"control_mean_ns",perfsage::microsecond_ns(I(sum/controls.size()))},{"delta_ns",observed-maximum}};
             if(assessment) {
                 row["delta_upper_ns"]=observed-minimum;
                 measured.emplace_back(std::move(row));
@@ -135,7 +136,7 @@ inline Value scope_metrics(const facts::Store& store,const Value& frame) {
             for(;point!=points.end()&&point->stamp<end;++point) {
                 const auto next=std::next(point);
                 const I left=std::max(start,point->stamp),right=std::min(end,next==points.end()?store.last:next->stamp);
-                if(left<right)total[point->a]+=right-left;
+                if(left<right)total[point->a()]+=right-left;
             }
             for(const auto& [millidegree,ns]:total)add("frequency_thermal","shell_temperature_residence",
                 "shell_frame_temp / "+std::to_string(millidegree)+" m°C",ns);
@@ -245,12 +246,12 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
         for(const auto position:index.select_functions(tid,start,end,control.cancelled)) {
             const auto& call=calls[position];
             thread_seen=true;
-            edges.push_back({std::max(start,call.start),position,true});
-            edges.push_back({std::min(end,call.end),position,false});
+            edges.push_back({std::max(start,call.start()),position,true});
+            edges.push_back({std::min(end,call.end()),position,false});
             if(grouped)keys.emplace(position,analysis::function_load_key(call.name));
             if(auto hit=totals.find(identity(position));hit!=totals.end()) {
                 ++hit->second.first;
-                hit->second.second+=std::min(end,call.end)-std::max(start,call.start);
+                hit->second.second+=std::min(end,call.end())-std::max(start,call.start());
             }
         }
         // Count recorded, closed synchronous slices. Unrelated open markers elsewhere
@@ -260,8 +261,8 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
         std::set<std::string> incomplete;
         if(store.open_markers) {
             auto it=std::lower_bound(calls.begin(),calls.end(),start,
-                [](const auto& call,I time){return call.start<time;});
-            for(;it!=calls.end()&&it->start<end;++it)
+                [](const auto& call,I time){return call.start()<time;});
+            for(;it!=calls.end()&&it->start()<end;++it)
                 if(!it->closed&&!it->asynchronous) {
                     const auto& name=grouped?analysis::function_load_key(it->name):it->name;
                     if(totals.count(name))incomplete.insert(name);
@@ -273,7 +274,7 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
         });
         const auto& states=store.state_rows(tid);
         auto state=std::lower_bound(states.begin(),states.end(),start,
-            [](const auto& s,I time){return s.end<=time;});
+            [](const auto& s,I time){return s.end()<=time;});
         std::set<std::size_t> stack;
         std::map<std::string,I> running;
         const bool issue_scan=frame.at("issue_scan").integer()==1;
@@ -286,9 +287,9 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
         for(const auto& edge:edges) {
             if(previous<edge.time&&(!roots.empty()||(depth&&!stack.empty()))) {
                 I known=0,cpu=0;
-                while(state!=states.end()&&state->end<=previous)++state;
-                for(auto s=state;s!=states.end()&&s->start<edge.time;++s) {
-                    const I duration=std::min(s->end,edge.time)-std::max(s->start,previous);
+                while(state!=states.end()&&state->end()<=previous)++state;
+                for(auto s=state;s!=states.end()&&s->start()<edge.time;++s) {
+                    const I duration=std::min(s->end(),edge.time)-std::max(s->start(),previous);
                     if(s->kind>0)known+=duration;
                     if(s->kind==1)cpu+=duration;
                     if(issue_scan&&s->kind>0&&s->kind<=5)
@@ -300,7 +301,7 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
                         [](const auto& span,I time){return span.stamp<time;});
                     if(it!=off_cpu.begin())--it;
                     for(;it!=off_cpu.end()&&it->stamp<edge.time;++it)
-                        if(it->a>previous)accounted+=std::min(it->a,edge.time)-std::max(it->stamp,previous);
+                        if(it->a()>previous)accounted+=std::min(it->a(),edge.time)-std::max(it->stamp,previous);
                 }
                 const auto& leaf=identity(*stack.rbegin());
                 if(depth) {
@@ -367,9 +368,9 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
     const auto& states=store.state_rows(tid);
     const std::vector<Span> scope{{start,end}};
     const auto first_state=std::lower_bound(states.begin(),states.end(),start,
-        [](const auto& state,I stamp){return state.end<=stamp;});
+        [](const auto& state,I stamp){return state.end()<=stamp;});
     const auto last_state=std::lower_bound(first_state,states.end(),end,
-        [](const auto& state,I stamp){return state.start<stamp;});
+        [](const auto& state,I stamp){return state.start()<stamp;});
     constexpr std::array<const char*,6> state_names{
         "unknown","running","runnable","sleep","blocked","io_wait"};
     std::array<I,state_names.size()> durations{};
@@ -378,24 +379,24 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
         throw std::invalid_argument("frame depth anchor requires the selected thread and a positive interval");
     for(auto it=first_state;it!=last_state;++it) {
         const auto& state=*it;
-        const I left=std::max(start,state.start),right=std::min(end,state.end);
+        const I left=std::max(start,state.start()),right=std::min(end,state.end());
         if(right>left&&state.kind>0&&std::size_t(state.kind)<state_names.size()) {
             durations[std::size_t(state.kind)]+=right-left;
             if(depth&&state.kind==1)work.running(state,left,right,begin,finish);
             if(!depth)state_intervals.emplace_back(Object{{"state",state_names[std::size_t(state.kind)]},
-                {"start_ns",left},{"end_ns",right},{"cpu",state.cpu},
-                {"first_source_line",state.line},{"last_source_line",state.end_line}});
+                {"start_ns",left},{"end_ns",right},{"cpu",state.cpu()},
+                {"first_source_line",state.line()},{"last_source_line",state.end_line()}});
         }
         if(scheduler_only)continue;
         if(state.kind==2)
-            record("system_cpu","runnable_without_competitor","Runnable",left,right,state.line,state.end_line,state.cpu);
+            record("system_cpu","runnable_without_competitor","Runnable",left,right,state.line(),state.end_line(),state.cpu());
         if(state.kind==5)
-            record("storage_io","thread_io_wait","I/O wait",left,right,state.line,state.end_line,state.cpu);
-        if(state.kind!=1||state.cpu<0)continue;
+            record("storage_io","thread_io_wait","I/O wait",left,right,state.line(),state.end_line(),state.cpu());
+        if(state.kind!=1||state.cpu()<0)continue;
         for(const auto& [family,limit]:{std::pair{"cpu_frequencies",false},std::pair{"cpu_frequency_limits",true}}) {
             const auto group=store.point_families().find(family);
             if(group==store.point_families().end())continue;
-            const auto stream=group->second.find(state.cpu);
+            const auto stream=group->second.find(state.cpu());
             if(stream==group->second.end())continue;
             const auto& points=stream->second;
             auto point=std::upper_bound(points.begin(),points.end(),left,
@@ -403,10 +404,10 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
             if(point!=points.begin())--point;
             for(;point!=points.end()&&point->stamp<right;++point) {
                 const auto next=std::next(point);
-                const I value=limit?point->b:point->a;
+                const I value=limit?point->b():point->a();
                 if(value>0)record("frequency_thermal",limit?"running_at_cap":"running_at_frequency",
                     std::to_string(value)+" kHz",std::max(left,point->stamp),
-                    std::min(right,next==points.end()?store.last:next->stamp),point->line,state.line,state.cpu);
+                    std::min(right,next==points.end()?store.last:next->stamp),point->line(),state.line(),state.cpu());
             }
         }
     }
@@ -434,15 +435,15 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
     for(const auto position:index.select_functions(tid,start,end,control.cancelled)) {
         const auto& row=functions[position];
         if(row.name=="mm_vmscan_direct_reclaim"||row.name=="mm_compaction")
-            record("memory","thread_reclaim_or_compaction",row.name,std::max(start,row.start),
-                std::min(end,row.end),row.line,row.end_line);
+            record("memory","thread_reclaim_or_compaction",row.name,std::max(start,row.start()),
+                std::min(end,row.end()),row.line,row.end_line);
         else if(analysis::gc_marker_kind(row.name)==0)
-            record("memory","thread_gc_completion_wait",row.name,std::max(start,row.start),
-                std::min(end,row.end),row.line,row.end_line);
+            record("memory","thread_gc_completion_wait",row.name,std::max(start,row.start()),
+                std::min(end,row.end()),row.line,row.end_line);
         if(row.name!=frame.at("workload").text())continue;
         for(auto it=first_state;it!=last_state;++it)if(it->kind==1)
-            record("application_cpu","function_running",row.name,std::max({start,row.start,it->start}),
-                std::min({end,row.end,it->end}),row.line,row.end_line,it->cpu);
+            record("application_cpu","function_running",row.name,std::max({start,row.start(),it->start()}),
+                std::min({end,row.end(),it->end()}),row.line,row.end_line,it->cpu());
     }
     for(const auto& [family,table]:{
         std::pair{analysis::ResourceMeasurementIndex::io,"io_intervals"},
@@ -455,13 +456,13 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
             if(family==analysis::ResourceMeasurementIndex::interrupts) {
                 const I cpu=row.at("cpu").integer(-1);
                 if(cpu<0)continue;
-                for(auto it=first_state;it!=last_state;++it)if(it->kind==1&&it->cpu==cpu)
-                    record("interrupts","same_cpu_running_overlap",row.at("family").text(),std::max(left,it->start),
-                        std::min(right,it->end),row.at("entry_line").integer(-1),row.at("exit_line").integer(-1),cpu);
+                for(auto it=first_state;it!=last_state;++it)if(it->kind==1&&it->cpu()==cpu)
+                    record("interrupts","same_cpu_running_overlap",row.at("family").text(),std::max(left,it->start()),
+                        std::min(right,it->end()),row.at("entry_line").integer(-1),row.at("exit_line").integer(-1),cpu);
             } else if(family==analysis::ResourceMeasurementIndex::io&&row.at("issuer_tid").integer(-1)==tid) {
                 for(auto it=first_state;it!=last_state;++it)if(it->kind==5)
-                    record("storage_io","issuer_wait_overlap",row.at("dev").text(),std::max(left,it->start),
-                        std::min(right,it->end),row.at("source_line").integer(-1),it->line);
+                    record("storage_io","issuer_wait_overlap",row.at("dev").text(),std::max(left,it->start()),
+                        std::min(right,it->end()),row.at("source_line").integer(-1),it->line());
             } else if(family==analysis::ResourceMeasurementIndex::binder&&
                       (row.at("sender_tid").integer(-1)==tid||row.at("receiver_tid").integer(-1)==tid)) {
                 const auto lines=row.at("evidence_lines");
@@ -479,8 +480,8 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
         if(event.tid!=tid)continue;
         const auto* path=store.resource_path(event.path_id);
         for(auto it=first_state;it!=last_state;++it)if(it->kind==5)
-            record("storage_io","file_operation_wait_overlap",path?*path:"",std::max({start,event.start,it->start}),
-                std::min({end,event.end,it->end}),event.line,event.path_source_line);
+            record("storage_io","file_operation_wait_overlap",path?*path:"",std::max({start,event.start,it->start()}),
+                std::min({end,event.end,it->end()}),event.line,event.path_source_line);
     }
     Value display;
     const auto* pid=store.process_id(tid);
@@ -593,8 +594,8 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
                     const auto& calls=store.function_rows(waiter);
                     bool observed=false, incomplete=false;
                     auto it=std::lower_bound(calls.begin(),calls.end(),start,
-                        [](const auto& call,I time){return call.start<time;});
-                    for(;it!=calls.end()&&it->start<end;++it) {
+                        [](const auto& call,I time){return call.start()<time;});
+                    for(;it!=calls.end()&&it->start()<end;++it) {
                         if(it->asynchronous)continue;
                         observed|=it->closed;
                         if(!it->closed&&it->name.find("contention")!=std::string::npos)incomplete=true;
@@ -671,9 +672,9 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
                             const auto origin=store.metadata.at("source_ref_kind").text()=="sqlite_row_id"?
                                 "sched_slice":it->kind==0?"sched_switch":"sched_pi_setprio";
                             if(!priority.empty()&&priority.back().at("phase").text()==phase&&
-                               priority.back().at("source").text()==origin&&priority.back().at("priority").integer()==it->a)continue;
-                            priority.emplace_back(Object{{"phase",phase},{"stamp_ns",it->stamp},{"priority",it->a},
-                                {"source",origin},{"source_ref",it->line}});
+                               priority.back().at("source").text()==origin&&priority.back().at("priority").integer()==it->a())continue;
+                            priority.emplace_back(Object{{"phase",phase},{"stamp_ns",it->stamp},{"priority",it->a()},
+                                {"source",origin},{"source_ref",it->line()}});
                         }
                         edge["peer_priority_observations"]=std::move(priority);
                         if(sample.at("scheduler").at("sleep_ns").integer()>0) {
@@ -711,29 +712,29 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
             if(tid<=0)continue;
             const auto* pid=store.process_id(tid);
             const bool app=app_pid>0&&pid&&*pid==app_pid;
-            for(auto it=std::lower_bound(rows.begin(),rows.end(),lo,[](const auto& row,I stamp){return row.end<=stamp;});
-                it!=rows.end()&&it->start<hi;++it) {
+            for(auto it=std::lower_bound(rows.begin(),rows.end(),lo,[](const auto& row,I stamp){return row.end()<=stamp;});
+                it!=rows.end()&&it->start()<hi;++it) {
                 const auto& state=*it;
-                const auto n=overlap(state.start,state.end);
+                const auto n=overlap(state.start(),state.end());
                 if(!n)continue;
-                if(state.kind==1&&state.cpu>=0) {
-                    busy[state.cpu].emplace_back(std::max(lo,state.start),std::min(hi,state.end));
-                    cpu_line.try_emplace(state.cpu,state.line);
-                    thread_time[tid].add(n,state.line);
-                    if(app)add("application_cpu","running_cpu_ns",std::to_string(state.cpu),"ns",n,state.line);
+                if(state.kind==1&&state.cpu()>=0) {
+                    busy[state.cpu()].emplace_back(std::max(lo,state.start()),std::min(hi,state.end()));
+                    cpu_line.try_emplace(state.cpu(),state.line());
+                    thread_time[tid].add(n,state.line());
+                    if(app)add("application_cpu","running_cpu_ns",std::to_string(state.cpu()),"ns",n,state.line());
                 }
                 if(!app)continue;
                 if(tid==app_pid) {
                     classified+=n;
-                    continuous&=std::max(lo,state.start)==main_until;
-                    if(main_until==lo)first_line=state.line;
-                    main_until=std::min(hi,state.end);
-                    last_line=state.end_line;
+                    continuous&=std::max(lo,state.start())==main_until;
+                    if(main_until==lo)first_line=state.line();
+                    main_until=std::min(hi,state.end());
+                    last_line=state.end_line();
                 }
                 const auto role=tid==app_pid?"main":"worker";
-                if(state.kind==1)add("application_cpu","running_ns",role,"ns",n,state.line);
-                else if(state.kind==2)add("application_cpu","runnable_ns",role,"ns",n,state.line);
-                else if(state.kind==5)add("storage_io","app_io_wait_ns",role,"ns",n,state.line);
+                if(state.kind==1)add("application_cpu","running_ns",role,"ns",n,state.line());
+                else if(state.kind==2)add("application_cpu","runnable_ns",role,"ns",n,state.line());
+                else if(state.kind==5)add("storage_io","app_io_wait_ns",role,"ns",n,state.line());
             }
         }
         const bool main_complete=continuous&&main_until==hi&&integrity.at("status").text()!="loss_observed";
@@ -744,7 +745,7 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
             auto gap=std::lower_bound(gaps.begin(),gaps.end(),lo,
                 [](const auto& span,I time){return span.stamp<time;});
             if(gap!=gaps.begin())--gap;
-            for(;gap!=gaps.end()&&gap->stamp<hi;++gap)off_cpu+=overlap(gap->stamp,gap->a);
+            for(;gap!=gaps.end()&&gap->stamp<hi;++gap)off_cpu+=overlap(gap->stamp,gap->a());
         }
         const bool running_only=off_cpu>0&&classified==duration-off_cpu&&classified>0;
         if(running_only)
@@ -801,10 +802,10 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
                     const auto next=std::next(it);
                     const auto n=overlap(it->stamp,next==points.end()?store.last:next->stamp);
                     if(!n)continue;
-                    const auto value=cap?it->b:it->a;
+                    const auto value=cap?it->b():it->a();
                     const auto object=temperature?"shell_frame_temp":std::to_string(sensor);
                     add("frequency_thermal",temperature?"shell_temperature_residence_ns":cap?"cap_residence_ns":"frequency_residence_ns",
-                        object+" / "+std::to_string(value)+(temperature?" m°C":" kHz"),"ns",n,it->line);
+                        object+" / "+std::to_string(value)+(temperature?" m°C":" kHz"),"ns",n,it->line());
                 }
             }
         }
@@ -848,12 +849,12 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
             const auto* pid=store.process_id(tid);
             if(app_pid<0||!pid||*pid!=app_pid)continue;
             for(const auto& row:rows) {
-                if(row.start>=hi)break;
-                if(!row.closed||row.asynchronous||row.end<=lo)continue;
+                if(row.start()>=hi)break;
+                if(!row.closed||row.asynchronous||row.end()<=lo)continue;
                 // Only explicit captured kernel span names qualify. Do not promote
                 // runtime GC or a wake from a reclaim worker to direct reclaim.
                 if(row.name=="mm_vmscan_direct_reclaim"||row.name=="mm_compaction")
-                    add("memory","explicit_application_span_ns",row.name,"ns",overlap(row.start,row.end),row.line);
+                    add("memory","explicit_application_span_ns",row.name,"ns",overlap(row.start(),row.end()),row.line);
             }
         }
         Object families;

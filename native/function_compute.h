@@ -12,7 +12,7 @@ struct FunctionCompute {
     struct Work {
         I covered=0;
         double saved=0;
-        I equivalent(I raw) const {return raw-std::clamp<I>(I(std::nearbyint(saved)),0,raw);}
+        I equivalent(I raw) const {return raw-std::clamp<I>(I(saved/1000)*1000,0,raw);}
     };
     struct Slice {I start,end;double ratio;Work prefix;};
     std::vector<Slice> slices;

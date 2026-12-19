@@ -124,7 +124,7 @@ public:
             for(std::size_t i=0;i<functions.size();++i) {
                 poll(stop,i);
                 const auto& row=functions[i];
-                if(row.closed&&!row.asynchronous&&row.end>row.start)next.rows.push_back({row.start,row.end,i});
+                if(row.closed&&!row.asynchronous&&row.end()>row.start())next.rows.push_back({row.start(),row.end(),i});
             }
             build(next,stop);
             saved=function_axes_.emplace(tid,std::move(next)).first;

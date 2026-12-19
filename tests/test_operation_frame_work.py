@@ -351,43 +351,43 @@ def test_milestone_comparison_requires_same_window_and_full_scheduler_coverage()
     def milestone(start, duration, running, *, window_name='MainActivity', complete=True):
         sample = window(start, duration, running=running)
         if not complete:
-            sample['operation_scheduler']['covered_ns'] -= 1
-            sample['operation_scheduler']['sleep_ns'] -= 1
+            sample['operation_scheduler']['covered_ns'] -= 1000
+            sample['operation_scheduler']['sleep_ns'] -= 1000
         return dict(milestones={'layout_to_draw': dict(sample, window=window_name, status='observed')})
 
-    focal = milestone(100, 100, 80)
-    baseline = milestone(1000, 70, 50)
+    focal = milestone(100_000, 100_000, 80_000)
+    baseline = milestone(1000_000, 70_000, 50_000)
     alternatives = [
-        ('measured', [baseline, milestone(5000, 60, 45)]),
-        ('partial_scheduler', [milestone(1000, 70, 50, complete=False)]),
-        ('candidate_milestone_unavailable', [milestone(1000, 70, 50, window_name='OtherActivity')]),
+        ('measured', [baseline, milestone(5000_000, 61_000, 45_000)]),
+        ('partial_scheduler', [milestone(1000_000, 70_000, 50_000, complete=False)]),
+        ('candidate_milestone_unavailable', [milestone(1000_000, 70_000, 50_000, window_name='OtherActivity')]),
     ]
     result = native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
         operation_frame_work_pairs=[dict(id=status, focal=focal, candidates=controls)
                                     for status, controls in alternatives]))
     observed, incomplete, mismatch = [row['milestones'][0] for row in result['rows']]
     assert observed['status'] == 'measured'
-    assert observed['duration'] == dict(focal_ns=100,sample_count=2,min_ns=60,max_ns=70,mean_ns=65,delta_ns=35)
-    assert observed['scheduler']['running_ns']['max_ns'] == 50
-    assert observed['focal']['start_ns'] == 100
-    assert [item['start_ns'] for item in observed['candidates']] == [1000,5000]
+    assert observed['duration'] == dict(focal_ns=100_000,sample_count=2,min_ns=61_000,max_ns=70_000,mean_ns=65_000,delta_ns=35_000)
+    assert observed['scheduler']['running_ns']['max_ns'] == 50_000
+    assert observed['focal']['start_ns'] == 100_000
+    assert [item['start_ns'] for item in observed['candidates']] == [1000_000,5000_000]
     assert incomplete['status'] == 'partial_scheduler'
     assert 'scheduler' not in incomplete
-    assert incomplete['scheduler_bounds']['running_ns'] == dict(focal_observed_ns=80,focal_uncovered_ns=0,
-        candidate_lower_ns=50,candidate_upper_ns=51,delta_lower_ns=29,delta_upper_ns=30)
+    assert incomplete['scheduler_bounds']['running_ns'] == dict(focal_observed_ns=80_000,focal_uncovered_ns=0,
+        candidate_lower_ns=50_000,candidate_upper_ns=51_000,delta_lower_ns=29_000,delta_upper_ns=30_000)
     assert mismatch['status'] == 'candidate_milestone_unavailable'
     assert 'duration' not in mismatch
 
 
 def test_work_stage_uses_reviewed_marker_without_replacing_observation_span(tmp_path):
-    lo,hi = 10,400
-    frames = {'observed': dict(source_id='target',thread_id=10,start_ns=100,end_ns=200,vsync_id=4)}
+    lo,hi = 10_000,400_000
+    frames = {'observed': dict(source_id='target',thread_id=10,start_ns=100_000,end_ns=200_000,vsync_id=4)}
     plan = SimpleNamespace(directory=tmp_path, rows=frames, frame=frames.__getitem__,
         sources={'target':dict(side='target'),'baseline':dict(side='baseline')},
         admitted_stages=[dict(execution_id='run',index=0,windows={'target':(lo,hi),'baseline':(lo,hi)})])
     review = dict(observation_id='observed', execution_id='run', side='target', frame_id=4, decision='retain',
-        focal_start_ns=150, focal_end_ns=200, focal_thread_id=10,
-        admitted=[dict(frame_id=7,thread_id=20,start_ns=220,end_ns=260,state=0)])
+        focal_start_ns=150_000, focal_end_ns=200_000, focal_thread_id=10,
+        admitted=[dict(frame_id=7,thread_id=20,start_ns=220_000,end_ns=260_000,state=0)])
 
     def measured(start,end,running):
         return dict(window(start,end-start,running=running), status='observed', window='MainActivity',
@@ -395,18 +395,18 @@ def test_work_stage_uses_reviewed_marker_without_replacing_observation_span(tmp_
                     line_basis='measurement_input')
 
     saved = {
-        ('target',10,150,4,lo,hi):dict(state=1, in_frame=window(150,50),
-            milestones={'layout_to_draw':measured(160,190,25)}),
-        ('baseline',20,220,7,lo,hi):dict(state=0, in_frame=window(220,40),
-            milestones={'layout_to_draw':measured(230,250,15)}),
+        ('target',10,150_000,4,lo,hi):dict(state=1, in_frame=window(150_000,50_000),
+            milestones={'layout_to_draw':measured(160_000,190_000,25_000)}),
+        ('baseline',20,220_000,7,lo,hi):dict(state=0, in_frame=window(220_000,40_000),
+            milestones={'layout_to_draw':measured(230_000,250_000,15_000)}),
     }
     result=build_frame_work_comparison(plan, lambda:None, frame_reviews=[review], saved_work=saved)
     focal=result['rows'][0]['focal']
-    assert (focal['observation_id'],focal['start_ns'],focal['end_ns']) == ('observed',100,200)
+    assert (focal['observation_id'],focal['start_ns'],focal['end_ns']) == ('observed',100_000,200_000)
     milestone,=result['rows'][0]['comparison']['milestones']
-    assert milestone['duration']['delta_ns']==10
+    assert milestone['duration']['delta_ns']==10_000
     assert [(x['source_id'],x['start_ns'],x['end_ns']) for x in result['focus_windows']
-            if x['reason']=='aligned_frame_milestone'] == [('target',160,190),('baseline',230,250)]
+            if x['reason']=='aligned_frame_milestone'] == [('target',160_000,190_000),('baseline',230_000,250_000)]
 
     mismatch=dict(review,focal_thread_id=99)
     rejected=build_frame_work_comparison(plan, lambda:None, frame_reviews=[mismatch], saved_work=saved)['rows'][0]
@@ -415,7 +415,7 @@ def test_work_stage_uses_reviewed_marker_without_replacing_observation_span(tmp_
 
 
 @pytest.mark.parametrize('width,minimum',[
-    (50_000_000,500_000),(50_000_001,500_001),(100_000_000,1_000_000),(250_000_000,1_000_000)])
+    (50_000_000,500_000),(50_001_000,501_000),(100_000_000,1_000_000),(250_000_000,1_000_000)])
 def test_frame_detail_min_uses_full_frame_and_one_millisecond_cap(width,minimum):
     from perfsage.vnext.operation_frame_work import detail_window_min_ns
 

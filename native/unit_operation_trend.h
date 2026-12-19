@@ -53,12 +53,12 @@ inline Value resource_trend(const facts::Store& store,analysis::ResourceMeasurem
         const auto* id=store.process_id(tid);
         const I pid=id?*id:-1;
         const bool app=tid==main||pid==main;
-        auto it=std::lower_bound(rows.begin(),rows.end(),lo,[](const auto& s,I t){return s.end<=t;});
-        for(;it!=rows.end()&&it->start<hi;++it) {
-            const I a=std::max(lo,it->start),b=std::min(hi,it->end);
+        auto it=std::lower_bound(rows.begin(),rows.end(),lo,[](const auto& s,I t){return s.end()<=t;});
+        for(;it!=rows.end()&&it->start()<hi;++it) {
+            const I a=std::max(lo,it->start()),b=std::min(hi,it->end());
             if(a>=b||it->kind<=0)continue;
-            if(it->kind==1&&it->cpu>=0) {
-                busy[it->cpu].emplace_back(a,b);
+            if(it->kind==1&&it->cpu()>=0) {
+                busy[it->cpu()].emplace_back(a,b);
                 if(!app&&pid>0)processes[pid]+=b-a;
             }
             if(!app&&it->kind!=1)continue;
@@ -75,8 +75,8 @@ inline Value resource_trend(const facts::Store& store,analysis::ResourceMeasurem
                     if(it->kind==5)bin.io+=dt;
                 } else if(it->kind==1)bin.workers+=dt;
                 else if(it->kind==2)bin.worker_ready+=dt;
-                if(it->kind==1&&it->cpu>=0) {
-                    auto& cpu=cpus.try_emplace(it->cpu,count).first->second[n];
+                if(it->kind==1&&it->cpu()>=0) {
+                    auto& cpu=cpus.try_emplace(it->cpu(),count).first->second[n];
                     cpu.app+=dt;
                     if(tid==main)cpu.main+=dt;
                 }
@@ -111,7 +111,7 @@ inline Value resource_trend(const facts::Store& store,analysis::ResourceMeasurem
             auto it=std::upper_bound(rows.begin(),rows.end(),lo,[](I t,const auto& p){return t<p.stamp;});
             if(it!=rows.begin())--it;
             for(;it!=rows.end()&&it->stamp<hi;++it) {
-                const I value=cap?it->b:it->a;
+                const I value=cap?it->b():it->a();
                 if(value<=0)continue;
                 distribute(it->stamp,std::next(it)==rows.end()?hi:std::next(it)->stamp,[&](std::size_t n,I dt){
                     if(cap){cells[n].cap_ns+=value*dt;cells[n].cap_time+=dt;}
@@ -125,7 +125,7 @@ inline Value resource_trend(const facts::Store& store,analysis::ResourceMeasurem
         const auto& points=temp->second.at(0);
         for(auto it=points.begin();it!=points.end()&&it->stamp<hi;++it)
             distribute(it->stamp,std::next(it)==points.end()?hi:std::next(it)->stamp,[&](std::size_t n,I dt){
-                bins[n].temperature+=it->a*dt;bins[n].temp_time+=dt;
+                bins[n].temperature+=it->a()*dt;bins[n].temp_time+=dt;
             });
     }
     const auto blocks=store.event_rows("block_requests");
@@ -160,7 +160,7 @@ inline Value resource_trend(const facts::Store& store,analysis::ResourceMeasurem
                 memo.first->second=call.name=="mm_vmscan_direct_reclaim"||call.name=="mm_compaction"?0:
                     gc==0?2:gc>0?1:-1;
             }
-            if(memo.first->second>=0)intervals[memo.first->second].emplace_back(call.start,call.end);
+            if(memo.first->second>=0)intervals[memo.first->second].emplace_back(call.start(),call.end());
         }
         for(std::size_t i=0;i<intervals.size();++i)
             for(const auto& span:interval_union(std::move(intervals[i])))

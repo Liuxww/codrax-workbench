@@ -106,14 +106,14 @@ FrameExperienceIndex::FrameExperienceIndex(const facts::Store& store,const Contr
     std::size_t visited=0;
     for(const auto& thread:store.function_threads())for(const auto& call:thread.second) {
         if((visited++&1023u)==0)check(control);
-        if(!call.closed||call.asynchronous||call.start<0||call.end<call.start)continue;
+        if(!call.closed||call.asynchronous||call.start()<0||call.end()<call.start())continue;
         const auto flags=tags(call.name);if(!flags)continue;
         auto& index=data->threads[thread.first];index.marks.push_back({&call,flags});
-        index.prefix_end.push_back(index.prefix_end.empty()?call.end:std::max(index.prefix_end.back(),call.end));
+        index.prefix_end.push_back(index.prefix_end.empty()?call.end():std::max(index.prefix_end.back(),call.end()));
         if(flags&(up|lifecycle))index.anchors.push_back(&call);
     }
     for(auto& thread:data->threads)std::stable_sort(thread.second.anchors.begin(),thread.second.anchors.end(),
-        [](const Function* a,const Function* b){return a->end<b->end;});
+        [](const Function* a,const Function* b){return a->end()<b->end();});
     data_=std::move(data);
 }
 
@@ -132,9 +132,9 @@ Value FrameExperienceIndex::classify(const Value& input,I start,I end,const Cont
             if(selected&&!selected->count(thread.first))continue;
             const auto& index=thread.second;
             const auto begin=std::upper_bound(index.prefix_end.begin(),index.prefix_end.end(),start);
-            for(auto pos=std::size_t(begin-index.prefix_end.begin());pos<index.marks.size()&&index.marks[pos].call->start<end;++pos) {
+            for(auto pos=std::size_t(begin-index.prefix_end.begin());pos<index.marks.size()&&index.marks[pos].call->start()<end;++pos) {
                 if((pos&1023u)==0)check(control);
-                if(index.marks[pos].call->end>start&&(index.marks[pos].flags&wanted))return true;
+                if(index.marks[pos].call->end()>start&&(index.marks[pos].flags&wanted))return true;
             }
         }
         return false;
@@ -146,16 +146,16 @@ Value FrameExperienceIndex::classify(const Value& input,I start,I end,const Cont
         const auto thread=data_->threads.find(tid);
         if(thread!=data_->threads.end()) {
             const auto& anchors=thread->second.anchors;
-            auto after=std::upper_bound(anchors.begin(),anchors.end(),stamp,[](I value,const Function* call){return value<call->end;});
+            auto after=std::upper_bound(anchors.begin(),anchors.end(),stamp,[](I value,const Function* call){return value<call->end();});
             if(after!=anchors.begin()) {
-                const auto latest=(*(after-1))->end;
-                const auto chosen=std::lower_bound(anchors.begin(),after,latest,[](const Function* call,I value){return call->end<value;});
+                const auto latest=(*(after-1))->end();
+                const auto chosen=std::lower_bound(anchors.begin(),after,latest,[](const Function* call,I value){return call->end()<value;});
                 const auto* anchor=*chosen;
                 if(latest>=0&&stamp-latest<=500000000) {
                     bool intervening=false;const auto& calls=data_->store->function_rows(tid);
-                    auto cursor=std::upper_bound(calls.begin(),calls.end(),latest,[](I value,const Function& call){return value<call.start;});
+                    auto cursor=std::upper_bound(calls.begin(),calls.end(),latest,[](I value,const Function& call){return value<call.start();});
                     std::size_t scanned=0;
-                    for(;cursor!=calls.end()&&cursor->start<stamp;++cursor) {
+                    for(;cursor!=calls.end()&&cursor->start()<stamp;++cursor) {
                         if((scanned++&1023u)==0)check(control);
                         if(frame_start(cursor->name)){intervening=true;break;}
                     }
@@ -172,24 +172,24 @@ Value FrameExperienceIndex::classify(const Value& input,I start,I end,const Cont
     for(const auto tid:tids) {
         const auto thread=data_->threads.find(tid);if(thread==data_->threads.end())continue;
         const auto& marks=thread->second.marks;const I lookback=std::max<I>(0,start-200000000);
-        auto begin=std::lower_bound(marks.begin(),marks.end(),lookback,[](const Data::Mark& mark,I value){return mark.call->start<value;});
+        auto begin=std::lower_bound(marks.begin(),marks.end(),lookback,[](const Data::Mark& mark,I value){return mark.call->start()<value;});
         const Function* latest=nullptr;
-        for(auto cursor=begin;cursor!=marks.end()&&cursor->call->start<=start;++cursor)
-            if((cursor->flags&down)&&(!latest||cursor->call->start>latest->start))latest=cursor->call;
+        for(auto cursor=begin;cursor!=marks.end()&&cursor->call->start()<=start;++cursor)
+            if((cursor->flags&down)&&(!latest||cursor->call->start()>latest->start()))latest=cursor->call;
         if(!latest)continue;
         const auto initial_oh=oh_frame_events::parse(latest->name);
         const bool oh_touch=initial_oh.touch==oh_frame_events::Touch::down;
         std::size_t moves=0,scanned=0;I first_move=-1;bool released=false;
-        for(auto cursor=begin;cursor!=marks.end()&&cursor->call->start<end;++cursor) {
+        for(auto cursor=begin;cursor!=marks.end()&&cursor->call->start()<end;++cursor) {
             if((scanned++&1023u)==0)check(control);
-            if(cursor->call->start<latest->start)continue;
+            if(cursor->call->start()<latest->start())continue;
             const auto marker=oh_frame_events::parse(cursor->call->name);
             if(oh_touch?(marker.touch==oh_frame_events::Touch::none||marker.pointer!=initial_oh.pointer):
                          marker.touch!=oh_frame_events::Touch::none)continue;
             if(cursor->flags&(up|cancel))released=true;
-            if(cursor->flags&move){++moves;if(first_move<0)first_move=cursor->call->start;}
+            if(cursor->flags&move){++moves;if(first_move<0)first_move=cursor->call->start();}
         }
-        if(moves>=1&&moves<=3&&!released&&first_move-latest->start<=200000000)
+        if(moves>=1&&moves<=3&&!released&&first_move-latest->start()<=200000000)
             return result("contextual","click_first_frame","点击首帧（ACTION_DOWN 后初始滑动）",
                 oh_touch?"同一应用帧线程观察到 DispatchTouchEvent DOWN 后前"+std::to_string(moves)+"次 MOVE，未见 UP 或 CANCEL；按触摸初始阶段口径归类，不代表已排除响应延迟":
                 "同一应用帧线程观察到 ACTION_DOWN 后前"+std::to_string(moves)+"次 ACTION_MOVE，未见 ACTION_UP；按触摸初始阶段口径归类，不代表已排除响应延迟");

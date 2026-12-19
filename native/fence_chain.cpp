@@ -139,7 +139,7 @@ PERFSAGE_KERNEL int perfsage_delivery_cycles(const int64_t* rows,const char* con
         auto out=result.data()+1+6*i;int64_t period=r[7];std::cmatch match;
         const std::string semantic(perfsage::hitrace_name(names[i]));
         if(std::regex_search(semantic.c_str(),match,rate)){
-            const auto hz=number(semantic,rate);if(hz>0&&hz<=1000)period=1000000000/hz;
+            const auto hz=number(semantic,rate);if(hz>0&&hz<=1000)period=(1000000/hz)*1000;
         }
         out[3]=period;
         if(!r[8]||r[9]<0||r[5]<0||r[6]<=r[5]||r[3]<0||r[4]<r[3]||r[4]<std::max(r[1],r[2])||

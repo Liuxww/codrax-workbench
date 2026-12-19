@@ -60,8 +60,8 @@ std::string callback_package(const Function& f) {
     const auto end=name.find('/',begin+12);if(end==std::string_view::npos)return {};
     return std::string(name.substr(begin+12,end-begin-12));
 }
-bool contains(const Function& f,I stamp){return f.start<=stamp&&stamp<f.end;}
-bool usable(const Function& f){return f.closed&&f.end>f.start&&!f.asynchronous&&!perfsage::non_stack_marker(f.name,f.asynchronous);}
+bool contains(const Function& f,I stamp){return f.start()<=stamp&&stamp<f.end();}
+bool usable(const Function& f){return f.closed&&f.end()>f.start()&&!f.asynchronous&&!perfsage::non_stack_marker(f.name,f.asynchronous);}
 std::string surface(const Function& f) {
     const auto name=perfsage::hitrace_name(f.name);
     const auto pos=name.find("name: ");if(pos==std::string_view::npos)return {};
@@ -69,9 +69,9 @@ std::string surface(const Function& f) {
     return std::string(name.substr(first,last==std::string_view::npos?last:last-first));
 }
 Value content_proof(const Function& f,const facts::Store& store) {
-    Value value=Object{{"thread_id",f.tid},{"start_ns",f.start},{"end_ns",f.end},
+    Value value=Object{{"thread_id",f.tid},{"start_ns",f.start()},{"end_ns",f.end()},
         {"source_line",f.line},{"name",f.name},{"source_context","containing_native_source"},
-        {"closed",f.closed},{"open_end",!f.closed},{"original_start_ns",f.start},{"original_end_ns",f.end}};
+        {"closed",f.closed},{"open_end",!f.closed},{"original_start_ns",f.start()},{"original_end_ns",f.end()}};
     const auto& rows=store.function_rows(f.tid);
     const auto first=reinterpret_cast<std::uintptr_t>(rows.data()),position=reinterpret_cast<std::uintptr_t>(&f);
     const bool valid=!rows.empty()&&position>=first&&(position-first)%sizeof(Function)==0&&
@@ -116,7 +116,7 @@ struct Acquired {const Function* call;I queue,sequence,cycle;std::string node,pa
 struct FunctionIndex {
     std::vector<const Function*> rows;std::vector<I> prefix_end;
     void push_back(const Function* call){rows.push_back(call);}
-    void finish(){I end=-1;for(const auto* call:rows){end=std::max(end,call->end);prefix_end.push_back(end);}}
+    void finish(){I end=-1;for(const auto* call:rows){end=std::max(end,call->end());prefix_end.push_back(end);}}
 };
 // Lazily built once per source on the first commit window query. Start-sorted
 // rows plus a max-end tree retrieve overlapping commits (including long ones
@@ -139,9 +139,9 @@ void rebind_content_references(Value& value,const facts::Store& store,const std:
         const I start=field(value,"start_ns").integer(-1),end=field(value,"end_ns").integer(-1);
         const auto& calls=store.function_rows(tid);const Function* selected=nullptr;
         auto cursor=std::lower_bound(calls.begin(),calls.end(),start,
-            [](const Function& fn,I stamp){return fn.start<stamp;});
-        for(;cursor!=calls.end()&&cursor->start==start;++cursor) {
-            if(cursor->tid!=tid||cursor->line!=line||cursor->end!=end)continue;
+            [](const Function& fn,I stamp){return fn.start()<stamp;});
+        for(;cursor!=calls.end()&&cursor->start()==start;++cursor) {
+            if(cursor->tid!=tid||cursor->line!=line||cursor->end()!=end)continue;
             if(selected){selected=nullptr;break;}selected=&*cursor;
         }
         if(selected) {
@@ -235,14 +235,14 @@ struct ContentPathIndex::Data {
             index->rows.push_back(row);
         }
         std::stable_sort(index->rows.begin(),index->rows.end(),[](const Function* a,const Function* b){
-            return std::tie(a->start,a->tid,a->line)<std::tie(b->start,b->tid,b->line);});
+            return std::make_tuple(a->start(),a->tid,a->line)<std::make_tuple(b->start(),b->tid,b->line);});
         check(control);
         index->starts.resize(index->rows.size());
         index->ends.resize(index->rows.size());
         for(std::size_t i=0;i<index->rows.size();++i) {
             if((i&1023u)==0)check(control);
-            index->starts[i]=index->rows[i]->start;
-            index->ends[i]=index->rows[i]->end;
+            index->starts[i]=index->rows[i]->start();
+            index->ends[i]=index->rows[i]->end();
         }
         std::size_t leaf=1;while(leaf<index->rows.size())leaf<<=1;
         index->tree.assign(leaf*2,(std::numeric_limits<I>::min)());
@@ -260,10 +260,10 @@ struct ContentPathIndex::Data {
     bool node_in_batch(const Acquired& acquired,const Function& composition,const ControlView& control) const {
         if(acquired.node.empty())return false;
         const auto& calls=store->function_rows(composition.tid);
-        auto cursor=std::lower_bound(calls.begin(),calls.end(),composition.start,
-            [](const Function& fn,I stamp){return fn.start<stamp;});
+        auto cursor=std::lower_bound(calls.begin(),calls.end(),composition.start(),
+            [](const Function& fn,I stamp){return fn.start()<stamp;});
         const auto token="layerId="+acquired.node+",";
-        for(;cursor!=calls.end()&&cursor->start<composition.end;++cursor) {
+        for(;cursor!=calls.end()&&cursor->start()<composition.end();++cursor) {
             check(control);
             if(has(*cursor,"RSRenderSurfaceLayer::GetDelegateMode in:")&&
                 cursor->name.find(token)!=std::string::npos)return true;
@@ -276,10 +276,10 @@ struct ContentPathIndex::Data {
         const I vsync=capture(commit.name,R"(vsyncId:\s*([0-9]+))");
         if(vsync<0)return Value();
         const auto& calls=store->function_rows(acquired.call->tid);
-        auto cursor=std::lower_bound(calls.begin(),calls.end(),acquired.call->end,
-            [](const Function& fn,I stamp){return fn.start<stamp;});
+        auto cursor=std::lower_bound(calls.begin(),calls.end(),acquired.call->end(),
+            [](const Function& fn,I stamp){return fn.start()<stamp;});
         const Function* recorded_flush=nullptr;bool video=false;
-        for(;cursor!=calls.end()&&cursor->start<commit.start;++cursor) {
+        for(;cursor!=calls.end()&&cursor->start()<commit.start();++cursor) {
             check(control);
             const auto name=perfsage::hitrace_name(cursor->name);
             if(name.rfind("AcquireBuffer name:",0)==0)break;
@@ -290,7 +290,7 @@ struct ContentPathIndex::Data {
         }
         if(!recorded_flush)return Value();
         const I stamp=capture(recorded_flush->name,R"(flushTimestamp:\s*([0-9]+))");
-        if(stamp<flush.start||stamp>flush.end)return Value();
+        if(stamp<flush.start()||stamp>flush.end())return Value();
         const auto records=buffer_present_times.find({pid(commit.tid),stamp});
         if(records==buffer_present_times.end())return Value();
         const Function* record=nullptr;I presented=-1;
@@ -299,7 +299,7 @@ struct ContentPathIndex::Data {
             const I time=capture(row->name,R"(presentTimestamp:\s*([0-9]+))");
             // The exact producer timestamp and selected Fence interval must
             // agree. Merely returning from any Fence never proves presentation.
-            if(time<wait.start||time>wait.end||row->start<time)continue;
+            if(time<wait.start()||time>wait.end()||row->start()<time)continue;
             if(record&&presented!=time)return Value();
             record=row;presented=time;
         }
@@ -317,10 +317,10 @@ struct ContentPathIndex::Data {
         const auto first=std::upper_bound(index.prefix_end.begin(),index.prefix_end.end(),stamp);
         for(std::size_t i=std::size_t(first-index.prefix_end.begin());i<index.rows.size();++i) {
             const auto* call=index.rows[i];
-            if(call->start>stamp)break;
+            if(call->start()>stamp)break;
             if(contains(*call,stamp)) {
                 if(unique&&selected)return nullptr;
-                if(!selected||call->end-call->start<selected->end-selected->start)selected=call;
+                if(!selected||call->end()-call->start()<selected->end()-selected->start())selected=call;
             }
         }
         return selected;
@@ -336,24 +336,24 @@ struct ContentPathIndex::Data {
         const Function* composition=nullptr;
         const auto fences=fence_keys.find({pid(wait.tid),display,serial});
         if(fences==fence_keys.end())return fail("submission_present_fence_key_unmatched");
-        for(const auto* fence:fences->second)if(fence->start>=lower&&fence->start<end) {
-            const auto* task=enclosing(compositions,fence->tid,fence->start,true);
+        for(const auto* fence:fences->second)if(fence->start()>=lower&&fence->start()<end) {
+            const auto* task=enclosing(compositions,fence->tid,fence->start(),true);
             // The public hardware-thread CommitLayers scope covers Repaint. An
             // exact typed fence marker nested there supplies the batch context
             // even when this implementation emits no ProcessComposerFrame scope.
-            if(!task&&!enclosing(compositions,fence->tid,fence->start))
-                task=enclosing(commits,fence->tid,fence->start,true);
+            if(!task&&!enclosing(compositions,fence->tid,fence->start()))
+                task=enclosing(commits,fence->tid,fence->start(),true);
             if(!task){++rejected["composition_call_context_unavailable"];continue;}
-            if(task->start<lower){++rejected["composition_outside_lookback"];continue;}
+            if(task->start()<lower){++rejected["composition_outside_lookback"];continue;}
             if(composition&&composition!=task)return fail("composition_call_context_ambiguous");composition=task;
         }
         if(!composition)return fail("composition_for_selected_fence_unresolved");
         const Function* commit=nullptr;
         const auto commits_for_thread=commits.find(composition->tid);
         if(commits_for_thread==commits.end())return fail("commit_layers_not_observed_on_composition_thread");
-        auto commit_row=std::lower_bound(commits_for_thread->second.rows.begin(),commits_for_thread->second.rows.end(),composition->start,
-            [](const auto* row,I stamp){return row->start<stamp;});
-        for(;commit_row!=commits_for_thread->second.rows.end()&&(*commit_row)->start<composition->end;++commit_row) {
+        auto commit_row=std::lower_bound(commits_for_thread->second.rows.begin(),commits_for_thread->second.rows.end(),composition->start(),
+            [](const auto* row,I stamp){return row->start()<stamp;});
+        for(;commit_row!=commits_for_thread->second.rows.end()&&(*commit_row)->start()<composition->end();++commit_row) {
             if(commit)return fail("commit_layers_context_ambiguous");commit=*commit_row;
         }
         if(!commit)return fail("commit_layers_not_observed_in_composition");
@@ -365,11 +365,11 @@ struct ContentPathIndex::Data {
         I display_domain=-1;
         const auto first_wait=std::upper_bound(wait_prefix_end.begin(),wait_prefix_end.end(),start);
         for(std::size_t i=std::size_t(first_wait-wait_prefix_end.begin());i<waits.size();++i) {
-            const auto* row=waits[i];if(row->start>=end)break;if(row->end<=start)continue;
+            const auto* row=waits[i];if(row->start()>=end)break;if(row->end()<=start)continue;
             const I domain=capture(row->name,R"(PresentFence_([0-9]+))");
             if(display_domain>=0&&domain!=display_domain)return fail("multiple_present_fence_domains");
             display_domain=domain;
-            if(!wait||row->start>wait->start)wait=row;
+            if(!wait||row->start()>wait->start())wait=row;
         }
         if(!wait)return fail("present_fence_wait_not_observed_in_window");
         return wait;
@@ -408,26 +408,26 @@ struct ContentPathIndex::Data {
                 auto cursor=std::upper_bound(wakes.begin(),wakes.end(),stamp,
                     [](I t,const auto& w){return t<w.stamp;});
                 if(cursor!=wakes.begin())wake=&*--cursor;
-                if(!wake||wake->waker<=0||wake->waker==tid||wake->wait_start<0||wake->stamp<wake->wait_start)
+                if(!wake||wake->waker()<=0||wake->waker()==tid||wake->wait_start<0||wake->stamp<wake->wait_start)
                     return missing("request_wakeup_source_unresolved");
                 for(auto other=cursor;other!=wakes.begin();) {
                     --other;if(other->stamp!=wake->stamp)break;
-                    if(other->waker!=wake->waker)return missing("request_wakeup_source_ambiguous");
+                    if(other->waker()!=wake->waker())return missing("request_wakeup_source_ambiguous");
                 }
                 I covered=wake->stamp;const auto& states=store->state_rows(tid);
                 auto state=std::lower_bound(states.begin(),states.end(),covered,
-                    [](const auto& s,I t){return s.end<=t;});
+                    [](const auto& s,I t){return s.end()<=t;});
                 for(;state!=states.end()&&covered<stamp;++state) {
                     check(control);
-                    if(state->start>covered||(state->kind!=1&&state->kind!=2))break;
-                    covered=std::max(covered,state->end);
+                    if(state->start()>covered||(state->kind!=1&&state->kind!=2))break;
+                    covered=std::max(covered,state->end());
                 }
                 if(covered<stamp)return missing("request_wakeup_continuity_unproven");
-                edges.emplace_back(Object{{"kind","observed_wakeup"},{"sender_tid",wake->waker},
+                edges.emplace_back(Object{{"kind","observed_wakeup"},{"sender_tid",wake->waker()},
                     {"receiver_tid",tid},{"send_ns",wake->stamp},{"receive_ns",wake->stamp},
                     {"continuation_end_ns",stamp},
-                    {"source_line",wake->line},{"presentation_claim",false}});
-                tid=wake->waker;stamp=wake->stamp;continue;
+                    {"source_line",wake->line()},{"presentation_claim",false}});
+                tid=wake->waker();stamp=wake->stamp;continue;
             }
             if(!selected)return missing("flush_outside_complete_binder_service");
             edges.emplace_back(Object{{"kind","typed_binder_service"},{"sender_tid",selected->sender},
@@ -439,12 +439,12 @@ struct ContentPathIndex::Data {
     }
     ContentProducer describe(const Function& source,Array edges) const {
         ContentProducer out;out.tid=source.tid;out.pid=pid(out.tid);
-        const auto* callback=enclosing(callbacks,out.tid,source.start);
-        const auto* draw=enclosing(draws,out.tid,source.start);
-        const auto* egl=enclosing(egl_swaps,out.tid,source.start);
-        if(egl&&egl->end<source.end)egl=nullptr;
+        const auto* callback=enclosing(callbacks,out.tid,source.start());
+        const auto* draw=enclosing(draws,out.tid,source.start());
+        const auto* egl=enclosing(egl_swaps,out.tid,source.start());
+        if(egl&&egl->end()<source.end())egl=nullptr;
         const auto* task=callback?callback:draw?draw:egl?egl:&source;
-        out.start_ns=task->start;out.end_ns=task->end;
+        out.start_ns=task->start();out.end_ns=task->end();
         std::string path=callback&&has(*callback,"SurfaceView[")?"surfaceview_blast":
             draw&&has(*draw,"prepareAndDraw")?"renderthread_self_driven":
             named(source,"NativeWindowFlushBuffer")?"oh_native_window":
@@ -455,11 +455,11 @@ struct ContentPathIndex::Data {
             const Function* main=nullptr;
             const auto candidates=application_ids.find({out.pid,id});
             if(id>=0&&candidates!=application_ids.end())
-                for(const auto* frame:candidates->second)if(frame->start<=draw->start) {
+                for(const auto* frame:candidates->second)if(frame->start()<=draw->start()) {
                     if(main){main=nullptr;break;}main=frame;
                 }
-            if(main){out.application_tid=main->tid;out.application_start_ns=main->start;
-                out.application_end_ns=main->end;path="main_renderthread";}
+            if(main){out.application_tid=main->tid;out.application_start_ns=main->start();
+                out.application_end_ns=main->end();path="main_renderthread";}
         }
         const auto* name=store->thread_name(out.tid);
         const std::string prefix=name&&!name->empty()&&*name!="<...>"?*name+" 线程":"内容生产线程";
@@ -496,11 +496,11 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
         I acquire_queue=-1;
         auto first=thread.second.begin();
         if(lower>=0)first=std::lower_bound(first,thread.second.end(),lower,
-            [](const Function& fn,I stamp){return fn.start<stamp;});
-        for(auto cursor=first;cursor!=thread.second.end()&&(upper<0||cursor->start<upper);++cursor) {
+            [](const Function& fn,I stamp){return fn.start()<stamp;});
+        for(auto cursor=first;cursor!=thread.second.end()&&(upper<0||cursor->start()<upper);++cursor) {
             const auto& f=*cursor;
             if((visited++&1023u)==0)check(control);
-            if(!f.closed||f.end<f.start)continue;
+            if(!f.closed||f.end()<f.start())continue;
             if(application_pid<=0&&has(f,"PresentFence_")) {
                 if(has(f,"Waiting for PresentFence_"))data->waits.push_back(&f);
                 else data->fences.push_back(&f);
@@ -554,10 +554,10 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
                 acquire_scope=&f;
                 acquire_queue=capture(semantic,R"(queueId:\s*([0-9]+))");
             }
-            if(collect_drops&&acquire_scope&&acquire_queue>0&&contains(*acquire_scope,f.start)&&
-                f.end<=acquire_scope->end&&semantic.rfind("acquire buffer sequence:",0)==0) {
+            if(collect_drops&&acquire_scope&&acquire_queue>0&&contains(*acquire_scope,f.start())&&
+                f.end()<=acquire_scope->end()&&semantic.rfind("acquire buffer sequence:",0)==0) {
                 const I seq=capture(semantic,R"(acquire buffer sequence:\s*([0-9]+))");
-                if(seq>=0)consumed[{data->pid(f.tid),acquire_queue,seq}].push_back(f.start);
+                if(seq>=0)consumed[{data->pid(f.tid),acquire_queue,seq}].push_back(f.start());
             }
             if(has(f,"ReceiveVsync name:rs ")){last_cycle=capture(f.name,R"(now:\s*([0-9]+))");last_queue=-1;last_acquire=nullptr;}
             if(semantic.rfind("AcquireBuffer name:",0)==0) {
@@ -567,7 +567,7 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
             // Unlike the optional RS debug point, the selected sequence is
             // inside the queue's own scope. Preserve that exact queue context.
             if(semantic.rfind("acquire buffer sequence:",0)==0&&last_acquire&&last_queue>=0&&last_cycle>=0&&
-                contains(*last_acquire,f.start)&&f.end<=last_acquire->end) {
+                contains(*last_acquire,f.start())&&f.end()<=last_acquire->end()) {
                 const I seq=capture(f.name,R"(acquire buffer sequence:\s*([0-9]+))");
                 if(seq>=0)data->acquired.push_back({&f,last_queue,seq,last_cycle,{},{},last_acquire});
             }
@@ -579,7 +579,7 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
             }
         }
     }
-    const auto order=[](const auto* a,const auto* b){return std::tie(a->start,a->tid,a->line)<std::tie(b->start,b->tid,b->line);};
+    const auto order=[](const auto* a,const auto* b){return std::make_tuple(a->start(),a->tid,a->line)<std::make_tuple(b->start(),b->tid,b->line);};
     for(auto& group:data->node_draws)std::stable_sort(group.second.begin(),group.second.end(),order);
     for(auto* groups:{&data->producers,&data->draws,&data->callbacks,&data->egl_swaps,&data->compositions,&data->commits,&data->rs_renders,&data->rs_mains})
         for(auto& group:*groups)group.second.finish();
@@ -600,14 +600,14 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
         const I display=capture(wait->name,R"(PresentFence_([0-9]+))");
         if(data->pid(wait->tid)>0&&display>=0)data->wait_streams[{data->pid(wait->tid),display}].push_back(wait);
     }
-    I wait_end=-1;for(const auto* wait:data->waits){wait_end=std::max(wait_end,wait->end);data->wait_prefix_end.push_back(wait_end);}
+    I wait_end=-1;for(const auto* wait:data->waits){wait_end=std::max(wait_end,wait->end());data->wait_prefix_end.push_back(wait_end);}
     for(const auto* fence:data->fences) {
         if((visited++&1023u)==0)check(control);
         const I display=capture(fence->name,R"(PresentFence_([0-9]+))"),serial=capture(fence->name,R"(PresentFence_[0-9]+\s+([0-9]+))");
         if(display>=0&&serial>=0)data->fence_keys[{data->pid(fence->tid),display,serial}].push_back(fence);
     }
-    std::stable_sort(data->flushes.begin(),data->flushes.end(),[](const auto& a,const auto& b){return a.call->start<b.call->start;});
-std::stable_sort(data->acquired.begin(),data->acquired.end(),[](const auto& a,const auto& b){return a.call->start<b.call->start;});
+    std::stable_sort(data->flushes.begin(),data->flushes.end(),[](const auto& a,const auto& b){return a.call->start()<b.call->start();});
+std::stable_sort(data->acquired.begin(),data->acquired.end(),[](const auto& a,const auto& b){return a.call->start()<b.call->start();});
     for(const auto& flush:data->flushes) {
         const auto key=std::make_pair(data->pid(flush.call->tid),flush.queue);
         if(!data->queue_first_row.count(key))data->queue_first_row[key]=flush.call->line;
@@ -623,7 +623,7 @@ std::stable_sort(data->acquired.begin(),data->acquired.end(),[](const auto& a,co
         if((visited++&1023u)==0)check(control);
         const auto key=std::make_tuple(flush.call->tid,flush.queue,flush.sequence);
         const auto prior=outer_flush.find(key);
-        if(prior!=outer_flush.end()&&contains(*prior->second,flush.call->start)&&flush.call->end<=prior->second->end)return true;
+        if(prior!=outer_flush.end()&&contains(*prior->second,flush.call->start())&&flush.call->end()<=prior->second->end())return true;
         outer_flush[key]=flush.call;return false;
     }),data->flushes.end());
     // The queue success and RS debug success may describe the same acquisition.
@@ -634,7 +634,7 @@ std::stable_sort(data->acquired.begin(),data->acquired.end(),[](const auto& a,co
     for(auto& row:data->acquired) {
         if((visited++&1023u)==0)check(control);
         const auto key=std::make_tuple(row.call->tid,row.queue,row.cycle,
-            row.queue_call?row.queue_call->start:row.call->start);
+            row.queue_call?row.queue_call->start():row.call->start());
         const auto inserted=acquisition_instances.emplace(key,unique_acquired.size());
         if(inserted.second)unique_acquired.push_back(std::move(row));
         else if(unique_acquired[inserted.first->second].sequence!=row.sequence)
@@ -656,28 +656,28 @@ std::stable_sort(data->acquired.begin(),data->acquired.end(),[](const auto& a,co
         const auto resource=data->flushes_by_resource.find({drop.queue,drop.sequence});
         if(resource==data->flushes_by_resource.end()||drop.name.empty())continue;
         const auto& submissions=resource->second;
-        const auto next=std::lower_bound(submissions.begin(),submissions.end(),drop.call->start,
-            [](const auto* flush,I stamp){return flush->call->start<stamp;});
+        const auto next=std::lower_bound(submissions.begin(),submissions.end(),drop.call->start(),
+            [](const auto* flush,I stamp){return flush->call->start()<stamp;});
         if(next==submissions.begin())continue;
         const auto* submit=*std::prev(next);
-        if(submit->call->end>drop.call->start||submit->name!=drop.name||
+        if(submit->call->end()>drop.call->start()||submit->name!=drop.name||
             data->pid(submit->call->tid)<=0||data->pid(submit->call->tid)!=data->pid(drop.call->tid))continue;
-        if(next-1!=submissions.begin()&&(*(next-2))->call->end>submit->call->start)continue;
-        if(next!=submissions.end()&&(*next)->call->start<drop.call->end)continue;
+        if(next-1!=submissions.begin()&&(*(next-2))->call->end()>submit->call->start())continue;
+        if(next!=submissions.end()&&(*next)->call->start()<drop.call->end())continue;
         const auto previously_consumed=consumed.find({data->pid(drop.call->tid),drop.queue,drop.sequence});
         if(previously_consumed!=consumed.end()) {
             const auto& times=previously_consumed->second;
-            const auto acquire=std::lower_bound(times.begin(),times.end(),submit->call->start);
-            if(acquire!=times.end()&&(next==submissions.end()||*acquire<(*next)->call->start))continue;
+            const auto acquire=std::lower_bound(times.begin(),times.end(),submit->call->start());
+            if(acquire!=times.end()&&(next==submissions.end()||*acquire<(*next)->call->start()))continue;
         }
-        Array edges;const auto* producer=data->producer(submit->call->tid,submit->call->start,edges,control,nullptr);
+        Array edges;const auto* producer=data->producer(submit->call->tid,submit->call->start(),edges,control,nullptr);
         if(producer&&!terminal_drops[producer].insert(submit->call).second)duplicate_terminal.insert(producer);
     }
     if(!terminal_drops.empty()) {
         std::map<const Function*,std::size_t> submissions;
         for(const auto& flush:data->flushes) {
             check(control);
-            Array edges;const auto* producer=data->producer(flush.call->tid,flush.call->start,edges,control,nullptr);
+            Array edges;const auto* producer=data->producer(flush.call->tid,flush.call->start(),edges,control,nullptr);
             if(terminal_drops.count(producer))++submissions[producer];
         }
         for(const auto& [producer,terminals]:terminal_drops)
@@ -699,7 +699,7 @@ std::stable_sort(data->acquired.begin(),data->acquired.end(),[](const auto& a,co
     }
     for(const auto& acquired:data->acquired)data->acquisition_cycles[acquired.cycle].push_back(&acquired);
     std::stable_sort(data->vsync_requests.begin(),data->vsync_requests.end(),
-        [](const auto* a,const auto* b){return std::tie(a->start,a->tid,a->line)<std::tie(b->start,b->tid,b->line);});
+        [](const auto* a,const auto* b){return std::make_tuple(a->start(),a->tid,a->line)<std::make_tuple(b->start(),b->tid,b->line);});
     check(control);data_=std::move(data);
 }
 
@@ -713,15 +713,15 @@ bool ContentPathIndex::application_buffer_dropped(I tid,I start,I end,const Cont
     const auto& drops=proven->second;
     bool observed=false;
     auto it=rows.begin()+(std::upper_bound(ends.begin(),ends.end(),start)-ends.begin());
-    for(;it!=rows.end()&&(*it)->start<end;++it) {
+    for(;it!=rows.end()&&(*it)->start()<end;++it) {
         check(control);
         const auto* call=*it;
-        if(call->end<=start)continue;
-        if(call->tid!=tid||call->start<start||call->end>end)return false;
+        if(call->end()<=start)continue;
+        if(call->tid!=tid||call->start()<start||call->end()>end)return false;
         // Producer APIs can nest. An inner call belongs to the same submission.
-        const auto next=std::upper_bound(drops.begin(),drops.end(),call->start,
-            [](I stamp,const auto* drop){return stamp<drop->start;});
-        if(next==drops.begin()||(*std::prev(next))->start<start||(*std::prev(next))->end<call->end)return false;
+        const auto next=std::upper_bound(drops.begin(),drops.end(),call->start(),
+            [](I stamp,const auto* drop){return stamp<drop->start();});
+        if(next==drops.begin()||(*std::prev(next))->start()<start||(*std::prev(next))->end()<call->end())return false;
         observed=true;
     }
     return observed;
@@ -730,18 +730,18 @@ bool ContentPathIndex::application_buffer_dropped(I tid,I start,I end,const Cont
 Value ContentPathIndex::request_vsync_paths(I start,I end,const ControlView& control) const {
     const auto& d=*data_;Array paths;
     auto cursor=std::lower_bound(data_->vsync_requests.begin(),data_->vsync_requests.end(),start,
-        [](const auto* request,I stamp){return request->start<stamp;});
-    for(;cursor!=data_->vsync_requests.end()&&(*cursor)->start<end;++cursor) {
+        [](const auto* request,I stamp){return request->start()<stamp;});
+    for(;cursor!=data_->vsync_requests.end()&&(*cursor)->start()<end;++cursor) {
         check(control);const auto* request=*cursor;
         Array edges;std::string failure;
-        const auto* draw=data_->producer(request->tid,request->start,edges,control,&failure,true);
+        const auto* draw=data_->producer(request->tid,request->start(),edges,control,&failure,true);
         if(!draw||edges.empty())continue;
         const auto* name=data_->store->thread_name(draw->tid);
         if(!name||name->find("RenderThread")==std::string::npos)continue;
         auto origin=data_->describe(*draw,Array{});
         if(origin.application_tid<=0)continue;
         Array stages{Value(Object{{"role","vsync_request"},{"thread_id",request->tid},
-            {"start_ns",request->start},{"end_ns",request->end},
+            {"start_ns",request->start()},{"end_ns",request->end()},
             {"association","renderthread_ipc_request_next_vsync"},{"presentation_claim",false}})};
         for(const auto& edge:edges) {
             const I a=field(edge,"receive_ns").integer(-1),b=field(edge,"continuation_end_ns").integer(-1);
@@ -775,10 +775,10 @@ Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,boo
     const Function* first=nullptr;const Function* last=nullptr;const std::vector<const Function*>* stream=nullptr;
     for(const auto& group:d.wait_streams) {
         check(control);const auto& rows=group.second;
-        auto a=std::lower_bound(rows.begin(),rows.end(),start,[](const Function* call,I stamp){return call->start<stamp;});
-        auto b=std::lower_bound(rows.begin(),rows.end(),end,[](const Function* call,I stamp){return call->start<stamp;});
+        auto a=std::lower_bound(rows.begin(),rows.end(),start,[](const Function* call,I stamp){return call->start()<stamp;});
+        auto b=std::lower_bound(rows.begin(),rows.end(),end,[](const Function* call,I stamp){return call->start()<stamp;});
         if(a==rows.begin()||b==rows.begin())continue;--a;--b;
-        if((a!=rows.begin()&&(*(a-1))->start==(*a)->start)||(b!=rows.begin()&&(*(b-1))->start==(*b)->start)||stream)
+        if((a!=rows.begin()&&(*(a-1))->start()==(*a)->start())||(b!=rows.begin()&&(*(b-1))->start()==(*b)->start())||stream)
             return finish("ambiguous","fence_boundary_domain_ambiguous");
         first=*a;last=*b;stream=&rows;endpoint_display=std::to_string(group.first.second);
         endpoints_adjacent=(*a!=*b)&&std::next(a)==b;
@@ -787,7 +787,7 @@ Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,boo
         serial_continuous=first_serial>=0&&last_serial>=0&&last_serial==first_serial+1;
     }
     if(!stream)return finish("unavailable","fence_start_boundaries_not_observed");
-    boundary=Object{{"start_ns",first->start},{"end_ns",last->end},{"basis","strict_predecessor_fence_start_to_last_end"},
+    boundary=Object{{"start_ns",first->start()},{"end_ns",last->end()},{"basis","strict_predecessor_fence_start_to_last_end"},
         {"half_open",true},{"start_fence",d.proof(*first)},{"end_fence",d.proof(*last)}};
     for(const auto& entry:std::vector<std::pair<const Function*,const char*>>{{first,"start"},{last,"end"}}) {
         if(first==last&&std::string(entry.second)=="end")continue;
@@ -796,11 +796,11 @@ Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,boo
     }
     struct Cycle {const Function* wait;const Function* composition;const Function* commit;};
     std::vector<Cycle> cycles;std::map<std::string,I> rejected;
-    auto cycle_cursor=std::lower_bound(stream->begin(),stream->end(),first->start,
-        [](const Function* call,I stamp){return call->start<stamp;});
-    for(;cycle_cursor!=stream->end()&&(*cycle_cursor)->start<=last->start;++cycle_cursor) {
+    auto cycle_cursor=std::lower_bound(stream->begin(),stream->end(),first->start(),
+        [](const Function* call,I stamp){return call->start()<stamp;});
+    for(;cycle_cursor!=stream->end()&&(*cycle_cursor)->start()<=last->start();++cycle_cursor) {
         check(control);const auto* wait=*cycle_cursor;
-        std::string reason;const auto cycle=d.cycle(*wait,0,std::max(wait->end,wait->start+1),rejected,&reason);
+        std::string reason;const auto cycle=d.cycle(*wait,0,std::max(wait->end(),wait->start()+1),rejected,&reason);
         if(!cycle.first||!cycle.second) {gaps.emplace_back(Object{{"reason",reason},{"fence",d.proof(*wait)}});continue;}
         cycles.push_back({wait,cycle.first,cycle.second});
         if(wait==first||wait==last) {
@@ -818,7 +818,7 @@ Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,boo
         const I id=field(frame,"frame_identity").integer(-1);const Function* draw=nullptr;bool ambiguous=false;
         const auto draws=d.draw_ids.find({d.pid(tid),id});
         if(!harmony&&draws!=d.draw_ids.end())for(const auto* call:draws->second) {
-                if(call->start<a)continue;
+                if(call->start()<a)continue;
                 const auto origin=d.describe(*call,Array{});
                 if(origin.application_tid!=tid||origin.application_start_ns!=a||origin.application_end_ns!=b)continue;
                 if(draw&&draw!=call)ambiguous=true;draw=call;
@@ -839,14 +839,14 @@ Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,boo
             I next=-1;
             for(const auto& group:d.rs_mains)if(d.pid(group.first)==pid) {
                 auto row=std::lower_bound(group.second.rows.begin(),group.second.rows.end(),request_end,
-                    [](const Function* call,I stamp){return call->start<stamp;});
+                    [](const Function* call,I stamp){return call->start()<stamp;});
                 if(row==group.second.rows.end())continue;
-                if(next<0||(*row)->start<next){rs_main=*row;next=(*row)->start;ambiguous=false;}
-                else if((*row)->start==next&&rs_main!=*row)ambiguous=true;
+                if(next<0||(*row)->start()<next){rs_main=*row;next=(*row)->start();ambiguous=false;}
+                else if((*row)->start()==next&&rs_main!=*row)ambiguous=true;
             }
             const I vsync=rs_main?capture(rs_main->name,R"(vsyncId:\s*([0-9]+))"):-1;
             if(rs_main&&!ambiguous&&vsync>=0)for(const auto& cycle:cycles)
-                if(d.pid(cycle.commit->tid)==pid&&cycle.composition->start>=rs_main->start&&
+                if(d.pid(cycle.commit->tid)==pid&&cycle.composition->start()>=rs_main->start()&&
                    capture(cycle.commit->name,R"(vsyncId:\s*([0-9]+))")==vsync) {
                     if(selected&&selected->composition!=cycle.composition)ambiguous=true;selected=&cycle;
                 }
@@ -857,13 +857,13 @@ Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,boo
             // Select the first actual composition after drawing globally in
             // this RS process, then require its Fence to lie in the bracket.
             // Do not skip an earlier out-of-window task to force a match.
-            const Function* next=nullptr;const I ready=draw?draw->end:b;
+            const Function* next=nullptr;const I ready=draw?draw->end():b;
             for(const auto& group:d.compositions)if(d.pid(group.first)==d.pid(first->tid)) {
                 auto row=std::upper_bound(group.second.rows.begin(),group.second.rows.end(),ready,
-                    [](I stamp,const Function* call){return stamp<call->start;});
+                    [](I stamp,const Function* call){return stamp<call->start();});
                 if(row==group.second.rows.end())continue;
-                if(!next||(*row)->start<next->start){next=*row;ambiguous=false;}
-                else if((*row)->start==next->start&&next!=*row)ambiguous=true;
+                if(!next||(*row)->start()<next->start()){next=*row;ambiguous=false;}
+                else if((*row)->start()==next->start()&&next!=*row)ambiguous=true;
             }
             if(!ambiguous)for(const auto& cycle:cycles)if(cycle.composition==next) {
                 if(selected&&selected->wait!=cycle.wait)ambiguous=true;selected=&cycle;
@@ -874,12 +874,12 @@ Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,boo
             const I vsync=capture(selected->commit->name,R"(vsyncId:\s*([0-9]+))");
             const auto mains=d.rs_main_ids.find({d.pid(selected->commit->tid),vsync});
             if(mains!=d.rs_main_ids.end())for(const auto* call:mains->second)
-                if(call->start<=selected->composition->start) {
+                if(call->start()<=selected->composition->start()) {
                     if(rs_main&&rs_main!=call)ambiguous=true;rs_main=call;
                 }
             const auto renders=d.rs_render_ids.find({d.pid(selected->commit->tid),vsync});
             if(renders!=d.rs_render_ids.end())for(const auto* call:renders->second)
-                if(rs_main&&call->start>=rs_main->start&&call->start<selected->composition->end) {
+                if(rs_main&&call->start()>=rs_main->start()&&call->start()<selected->composition->end()) {
                     if(rs_render&&rs_render!=call)ambiguous=true;rs_render=call;
                 }
             if(!rs_main||!rs_render||ambiguous) {
@@ -922,15 +922,15 @@ std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& 
     for(const auto* acquired:acquisitions->second) {
         const auto& acquisition=*acquired;
         check(control);
-        if(acquisition.cycle!=cycle||d.pid(acquisition.call->tid)!=d.pid(commit->tid)||acquisition.call->start>=commit->start) {
+        if(acquisition.cycle!=cycle||d.pid(acquisition.call->tid)!=d.pid(commit->tid)||acquisition.call->start()>=commit->start()) {
             ++rejected["acquisition_process_or_cycle_context_mismatch"];continue;
         }
         const Flush* selected=nullptr;
         const auto flushes=d.flush_ids.find({d.pid(acquisition.call->tid),acquisition.queue,acquisition.sequence});
         if(flushes!=d.flush_ids.end()) {
-            auto cursor=std::lower_bound(flushes->second.begin(),flushes->second.end(),acquisition.call->start,
-                [](const auto* flush,I stamp){return flush->call->start<stamp;});
-            if(cursor!=flushes->second.begin()){--cursor;if((*cursor)->call->start>=lower)selected=*cursor;}
+            auto cursor=std::lower_bound(flushes->second.begin(),flushes->second.end(),acquisition.call->start(),
+                [](const auto* flush,I stamp){return flush->call->start()<stamp;});
+            if(cursor!=flushes->second.begin()){--cursor;if((*cursor)->call->start()>=lower)selected=*cursor;}
         }
         const auto commit_name=perfsage::hitrace_name(commit->name);
         if(!selected){++rejected["queue_sequence_flush_generation_unavailable_in_lookback"];continue;}
@@ -941,12 +941,12 @@ std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& 
             ++rejected["surface_not_confirmed_in_commit_batch"];continue;
         }
         Array edges;std::string failure_text;
-        const auto* producer=d.producer(selected->call->tid,selected->call->start,edges,control,&failure_text);
+        const auto* producer=d.producer(selected->call->tid,selected->call->start(),edges,control,&failure_text);
         if(!producer){++rejected[failure_text];continue;}
-        if(producer->start<lower||producer->start>=end){++rejected["producer_outside_analysis_lookback"];continue;}
+        if(producer->start()<lower||producer->start()>=end){++rejected["producer_outside_analysis_lookback"];continue;}
         auto linked=d.describe(*producer,std::move(edges));
         if(linked.pid<=0){++rejected["producer_process_identity_unavailable"];continue;}
-        const auto* callback=d.enclosing(d.callbacks,producer->tid,producer->start);
+        const auto* callback=d.enclosing(d.callbacks,producer->tid,producer->start());
         const auto* app=d.store->thread_name(linked.pid);
         const auto packages=d.application_packages.find(linked.pid);
         const bool exact_package=packages!=d.application_packages.end()&&packages->second.size()==1&&packages->second.count(application);
@@ -956,11 +956,11 @@ std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& 
         if(!application.empty()&&!confirmed_process&&(!callback||callback_package(*callback)!=application)&&
             (!app||*app!=application)&&!exact_package){++rejected["application_identity_not_confirmed"];continue;}
         if(!seen.emplace(linked.tid,linked.start_ns,linked.end_ns,selected->queue,
-            selected->sequence,selected->call->start).second)continue;
+            selected->sequence,selected->call->start()).second)continue;
         linked.evidence["flush"]=d.proof(*selected->call);linked.evidence["acquire"]=d.proof(*acquisition.call);
         if(acquisition.queue_call)linked.evidence["acquire_queue"]=d.proof(*acquisition.queue_call);
         linked.evidence["queue_id"]=selected->queue;linked.evidence["buffer_sequence"]=selected->sequence;
-        linked.evidence["submission_generation_ns"]=selected->call->start;
+        linked.evidence["submission_generation_ns"]=selected->call->start();
         linked.evidence["composition"]=d.proof(*composition);linked.evidence["commit"]=d.proof(*commit);
         linked.evidence["composition_context"]=has(*composition,"CommitLayers ")?"commit_layers_scope":"process_composer_scope";
         linked.evidence["present_fence"]=d.proof(wait);linked.evidence["surface_name"]=selected->name;
@@ -977,11 +977,11 @@ std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& 
                 {"source",d.proof(*acquisition.call)},{"status","acquired_node_observed"}};
             const auto group=d.node_draws.find({d.pid(acquisition.call->tid),acquisition.node});
             Array work;
-            if(group!=d.node_draws.end())for(auto cursor=std::lower_bound(group->second.begin(),group->second.end(),acquisition.call->start,
-                [](const auto* row,I stamp){return row->start<stamp;});cursor!=group->second.end()&&(*cursor)->start<commit->start;++cursor) {
+            if(group!=d.node_draws.end())for(auto cursor=std::lower_bound(group->second.begin(),group->second.end(),acquisition.call->start(),
+                [](const auto* row,I stamp){return row->start()<stamp;});cursor!=group->second.end()&&(*cursor)->start()<commit->start();++cursor) {
                 const auto* draw=*cursor;check(control);
-                const auto* render=d.enclosing(d.rs_renders,draw->tid,draw->start,true);
-                if(!render||draw->end>render->end)continue;
+                const auto* render=d.enclosing(d.rs_renders,draw->tid,draw->start(),true);
+                if(!render||draw->end()>render->end())continue;
                 static const std::regex vsync(R"(vsyncId:\s*([0-9]+))");
                 const auto identity=[](const Function& f){
                     const auto name=perfsage::hitrace_name(f.name);std::match_results<std::string_view::const_iterator> m;
@@ -1054,10 +1054,10 @@ Value ContentPathIndex::fence_stages(I start,I end,I lookback,bool harmony,const
             if(vsync>=0)for(const auto& group:groups) {
                 if(d.pid(group.first)!=d.pid(commit->tid))continue;
                 auto cursor=std::lower_bound(group.second.rows.begin(),group.second.rows.end(),std::max(lower,earliest),
-                    [](const Function* call,I stamp){return call->start<stamp;});
-                for(;cursor!=group.second.rows.end()&&(*cursor)->start<commit->start;++cursor) {
+                    [](const Function* call,I stamp){return call->start()<stamp;});
+                for(;cursor!=group.second.rows.end()&&(*cursor)->start()<commit->start();++cursor) {
                     check(control);const auto* call=*cursor;
-                    if(call->end>commit->start||capture(call->name,R"(vsyncId:\s*([0-9]+))")!=vsync)continue;
+                    if(call->end()>commit->start()||capture(call->name,R"(vsyncId:\s*([0-9]+))")!=vsync)continue;
                     if(selected)ambiguous=true;else selected=call;
                 }
             }
@@ -1067,7 +1067,7 @@ Value ContentPathIndex::fence_stages(I start,I end,I lookback,bool harmony,const
             return nullptr;
         };
         const auto* main=select(d.rs_mains,"rs_main",lower);
-        select(d.rs_renders,"rs_render",main?main->start:lower);
+        select(d.rs_renders,"rs_render",main?main->start():lower);
     }
     return finish();
 }
@@ -1086,13 +1086,13 @@ void ContentPathIndex::window_preview_seeds(I application_tid,const Value& decis
         check(control);
         const auto it=std::upper_bound(index.prefix_end.begin(),index.prefix_end.end(),start);
         std::size_t position=std::size_t(it-index.prefix_end.begin());
-        if(position>=index.rows.size()||index.rows[position]->start>=end)return;
+        if(position>=index.rows.size()||index.rows[position]->start()>=end)return;
         if(!out.calls_by_thread.count(tid)&&out.calls_by_thread.size()>=8) {out.threads_truncated=true;return;}
         auto& calls=out.calls_by_thread[tid];
         const auto& functions=d.store->function_rows(tid);
-        for(;position<index.rows.size()&&index.rows[position]->start<end;++position) {
+        for(;position<index.rows.size()&&index.rows[position]->start()<end;++position) {
             if((position&255u)==0)check(control);
-            const auto* fn=index.rows[position];if(fn->end<=start)continue;
+            const auto* fn=index.rows[position];if(fn->end()<=start)continue;
             const I call=I(fn-functions.data());
             if(std::find(calls.begin(),calls.end(),call)!=calls.end())continue;
             if(calls.size()>=limit){out.calls_truncated[tid]=true;break;}
@@ -1152,8 +1152,8 @@ Value collect_content_preview_seeds(const facts::Store& store,const Value& paths
             if(std::size_t(index)>=calls.size()){gap(tid,"content_call_index_unavailable");continue;}
             const auto& fn=calls[std::size_t(index)];
             if(fn.tid!=tid||fn.line!=field(proof,"source_line").integer(-1)||
-                fn.start!=field(proof,"start_ns").integer(-1)||fn.end!=field(proof,"end_ns").integer(-1)) {gap(tid,"content_call_identity_conflict");continue;}
-            if(fn.start>=end||fn.end<=visible_start)continue;
+                fn.start()!=field(proof,"start_ns").integer(-1)||fn.end()!=field(proof,"end_ns").integer(-1)) {gap(tid,"content_call_identity_conflict");continue;}
+            if(fn.start()>=end||fn.end()<=visible_start)continue;
             if(!out.roles_by_thread.count(tid)&&out.roles_by_thread.size()>=8){out.threads_truncated=true;++omitted;continue;}
             auto& selected=out.calls_by_thread[tid];
             if(std::find(selected.begin(),selected.end(),index)!=selected.end())continue;
@@ -1178,17 +1178,17 @@ Value ContentPathIndex::queue_generations(I start,I end,std::size_t limit,const 
     // share one ordered stream so a later flush can never starve an acquire.
     std::vector<std::pair<I,std::tuple<int,I,I,I,const Function*,const std::string*>>> ordered;
     auto flush=std::lower_bound(d.flushes.begin(),d.flushes.end(),start,
-        [](const Flush& row,I stamp){return row.call->start<stamp;});
-    for(;flush!=d.flushes.end()&&flush->call->start<end;++flush) {
+        [](const Flush& row,I stamp){return row.call->start()<stamp;});
+    for(;flush!=d.flushes.end()&&flush->call->start()<end;++flush) {
         check(control);
-        ordered.emplace_back(flush->call->start,std::make_tuple(0,flush->queue,flush->sequence,flush->call->line,
+        ordered.emplace_back(flush->call->start(),std::make_tuple(0,flush->queue,flush->sequence,flush->call->line,
             flush->call,&flush->name));
     }
     auto acquired=std::lower_bound(d.acquired.begin(),d.acquired.end(),start,
-        [](const Acquired& row,I stamp){return row.call->start<stamp;});
-    for(;acquired!=d.acquired.end()&&acquired->call->start<end;++acquired) {
+        [](const Acquired& row,I stamp){return row.call->start()<stamp;});
+    for(;acquired!=d.acquired.end()&&acquired->call->start()<end;++acquired) {
         check(control);
-        ordered.emplace_back(acquired->call->start,std::make_tuple(1,acquired->queue,acquired->sequence,
+        ordered.emplace_back(acquired->call->start(),std::make_tuple(1,acquired->queue,acquired->sequence,
             acquired->call->line,acquired->call,&acquired->node));
     }
     std::stable_sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){return a.first<b.first;});
@@ -1199,7 +1199,7 @@ Value ContentPathIndex::queue_generations(I start,I end,std::size_t limit,const 
         const auto pid=d.pid(call->tid);
         const auto anchor=d.queue_first_row.find({pid,queue});
         rows.push_back(Object{{"kind",kind?"acquired":"submitted"},{"queue_id",std::to_string(queue)},
-            {"sequence",std::to_string(sequence)},{"time_ns",call->start},
+            {"sequence",std::to_string(sequence)},{"time_ns",call->start()},
             {"thread_id",call->tid},{"process_id",pid},
             {"source_line",line},{"node",*name},
             {"instance_anchor",anchor==d.queue_first_row.end()?Value():Value(std::to_string(anchor->second))}});
@@ -1217,13 +1217,13 @@ Value ContentPathIndex::flush_candidates(I queue,I sequence,I start,I end,
     const auto found=d.flushes_by_resource.find({queue,sequence});
     if(found!=d.flushes_by_resource.end()) {        const auto& flushes=found->second;
         auto cursor=std::lower_bound(flushes.begin(),flushes.end(),start,
-            [](const Flush* flush,I stamp){return flush->call->start<stamp;});
-        for(;cursor!=flushes.end()&&(*cursor)->call->start<end;++cursor) {
+            [](const Flush* flush,I stamp){return flush->call->start()<stamp;});
+        for(;cursor!=flushes.end()&&(*cursor)->call->start()<end;++cursor) {
             check(control);++count;
             if(rows.size()>=limit){truncated=true;continue;}
             const auto* call=(*cursor)->call;
             rows.push_back(Object{{"queue_id",std::to_string(queue)},
-                {"sequence",std::to_string(sequence)},{"time_ns",call->start},
+                {"sequence",std::to_string(sequence)},{"time_ns",call->start()},
                 {"thread_id",call->tid},{"process_id",d.pid(call->tid)},
                 {"source_line",call->line},{"node",(*cursor)->name}});
         }
@@ -1342,7 +1342,7 @@ Value ContentPathIndex::commit_facts(I start,I end,std::size_t limit,
         else if(declared<0)reason="commit_declared_size_not_collected";
         else if(duplicate_name)reason="commit_duplicate_layer_name_candidates";
         rows.push_back(Object{{"thread_id",commit->tid},{"source_line",commit->line},
-            {"commit_start_ns",commit->start},{"commit_end_ns",commit->end},
+            {"commit_start_ns",commit->start()},{"commit_end_ns",commit->end()},
             {"vsync_id",integer_or_null(vsync)},{"now_ns",integer_or_null(now)},
             {"declared_size",integer_or_null(declared)},{"parsed_layer_count",parsed_layers},
             {"names_truncated",names_truncated},{"names_count_matches_size",names_count_matches},
@@ -1373,13 +1373,13 @@ Value ContentPathIndex::fence_wait_pairs(I start,I end,std::size_t limit,const C
         const std::string display=std::to_string(group.first.second);
         const auto& rows=group.second;
         auto cursor=std::lower_bound(rows.begin(),rows.end(),start,
-            [](const Function* call,I stamp){return call->start<stamp;});
+            [](const Function* call,I stamp){return call->start()<stamp;});
         if(cursor!=rows.begin())--cursor;
-        for(;cursor!=rows.end()&&(*cursor)->start<end;++cursor) {
+        for(;cursor!=rows.end()&&(*cursor)->start()<end;++cursor) {
             check(control);
             if(full)break;
             const auto next=std::next(cursor);
-            if(next==rows.end()||(*next)->start>=end)continue;
+            if(next==rows.end()||(*next)->start()>=end)continue;
             const I from_serial=capture((*cursor)->name,R"(PresentFence_[0-9]+\s+([0-9]+))");
             const I to_serial=capture((*next)->name,R"(PresentFence_[0-9]+\s+([0-9]+))");
             if(from_serial<0||to_serial!=from_serial+1)continue;
@@ -1388,8 +1388,8 @@ Value ContentPathIndex::fence_wait_pairs(I start,I end,std::size_t limit,const C
             if(pairs.size()>=limit){truncated=true;full=true;break;}
             pairs.push_back(Object{{"display",display},
                 {"from_serial",from_serial},{"to_serial",to_serial},
-                {"from_start_ns",(*cursor)->start},{"from_end_ns",(*cursor)->end},
-                {"to_end_ns",(*next)->end},
+                {"from_start_ns",(*cursor)->start()},{"from_end_ns",(*cursor)->end()},
+                {"to_end_ns",(*next)->end()},
                 {"from_row",(*cursor)->line},{"to_row",(*next)->line}});
         }
     }
@@ -1409,21 +1409,21 @@ Value ContentPathIndex::rs_shader_cache_work(const facts::Array& transactions,co
         const I pid=d.pid(tid);
         if(pid<=0||start<0||end<=start)continue;
         const auto* main=d.enclosing(d.rs_mains,tid,start,true);
-        if(!main||end>main->end)continue;
+        if(!main||end>main->end())continue;
         const I vsync=capture(main->name,R"(vsyncId:\s*([0-9]+))");
         const auto renders=d.rs_render_ids.find({pid,vsync});
         if(renders==d.rs_render_ids.end()||renders->second.size()!=1)continue;
         const auto* render=renders->second.front();
-        if(render->start<end||!seen.emplace(render->tid,render->start,render->end).second)continue;
+        if(render->start()<end||!seen.emplace(render->tid,render->start(),render->end()).second)continue;
         const auto& functions=d.store->function_rows(render->tid);
-        for(auto call=std::lower_bound(functions.begin(),functions.end(),render->start,
-                [](const Function& f,I stamp){return f.start<stamp;});
-                call!=functions.end()&&call->start<render->end;++call) {
-            if(!usable(*call)||call->end>render->end)continue;
+        for(auto call=std::lower_bound(functions.begin(),functions.end(),render->start(),
+                [](const Function& f,I stamp){return f.start()<stamp;});
+                call!=functions.end()&&call->start()<render->end();++call) {
+            if(!usable(*call)||call->end()>render->end())continue;
             const auto name=perfsage::hitrace_name(call->name);
             if(name=="shader_cache: load/compile shaders, use_cache:0"||
                name=="shader_cache: load/compile shaders, use_cache:1")
-                work.emplace_back(Object{{"thread_id",call->tid},{"start_ns",call->start},{"end_ns",call->end},
+                work.emplace_back(Object{{"thread_id",call->tid},{"start_ns",call->start()},{"end_ns",call->end()},
                     {"source_line",call->line},{"rs_vsync_id",vsync}});
         }
     }
@@ -1436,12 +1436,12 @@ Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control,I
     if(pid>0&&start>=0&&end>start)for(const auto& group:d.producers)if(d.pid(group.first)==pid) {
         const auto& rows=group.second.rows;
         auto cursor=std::lower_bound(rows.begin(),rows.end(),start,
-            [](const Function* f,I stamp){return f->start<stamp;});
-        for(;cursor!=rows.end()&&(*cursor)->start<end;++cursor) {
+            [](const Function* f,I stamp){return f->start()<stamp;});
+        for(;cursor!=rows.end()&&(*cursor)->start()<end;++cursor) {
             check(control);auto producer=d.describe(**cursor,{});
             const auto path=field(producer.evidence,"path").text();
             if(path!="surfaceview_blast"&&path!="renderthread_self_driven"&&path!="native_egl")continue;
-            if(!seen.emplace(producer.tid,(*cursor)->start,(*cursor)->end,path).second)continue;
+            if(!seen.emplace(producer.tid,(*cursor)->start(),(*cursor)->end(),path).second)continue;
             paths.push_back(std::move(producer.evidence));
         }
     }
@@ -1461,7 +1461,7 @@ Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control,I
         std::vector<const Function*> waits;std::set<std::pair<I,I>> seen_waits;
         const auto first=std::upper_bound(d.wait_prefix_end.begin(),d.wait_prefix_end.end(),start);
         for(std::size_t i=std::size_t(first-d.wait_prefix_end.begin());i<d.waits.size();++i) {
-            const auto* row=d.waits[i];if(row->start>=horizon)break;if(row->end<=start)continue;
+            const auto* row=d.waits[i];if(row->start()>=horizon)break;if(row->end()<=start)continue;
             const auto key=std::make_pair(capture(row->name,R"(PresentFence_([0-9]+))"),
                 capture(row->name,R"(PresentFence_[0-9]+\s+([0-9]+))"));
             if(key.first<0||key.second<0||!seen_waits.insert(key).second)continue;
@@ -1490,7 +1490,7 @@ Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control,I
                        field(proven,"end_ns").integer(-1)!=producer_end)continue;
                     // Keep the earliest batch that carried this submission.
                     const auto& existing=field(path,"present_fence");
-                    if(!existing.null()&&field(existing,"start_ns").integer(-1)<=wait->start)break;
+                    if(!existing.null()&&field(existing,"start_ns").integer(-1)<=wait->start())break;
                     for(const auto* key:{"flush","acquire","acquire_queue","queue_id","buffer_sequence",
                         "submission_generation_ns","composition","commit","composition_context","present_fence",
                         "surface_name","association","application_identity_basis","submission_witness",

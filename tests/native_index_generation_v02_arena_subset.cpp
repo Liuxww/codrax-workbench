@@ -368,10 +368,10 @@ int main() {
         for (int variant = 0; variant < 4; ++variant) {
             auto store = std::make_shared<facts::Store>();
             store->states[50] = {{100, 200, 1, 1, 0, 1}};
-            if (variant == 0) store->states[50][0].end = 100;
+            if (variant == 0) store->states[50][0].set_end(100);
             if (variant == 1) store->states[50][0].kind = 6;
             if (variant == 2) store->states[50].push_back({150, 250, 2, 2, 0, 1});
-            if (variant == 3) store->states[50][0].end = I(9223372036854775807LL);
+            if (variant == 3) store->states[50][0].set_end(I(9223372036854775807LL));
             auto sources = one_source(store);
             Value budget = Value::object();
             std::string message;

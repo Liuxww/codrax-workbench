@@ -119,7 +119,7 @@ def test_sparse_coverage_boundary_counts_all_distinct_work(tmp_path,covered,elig
     row=next(f for f in analysis['findings'] if f.get('metric_kind')=='jank' and f.get('scope',{}).get('do_frame_vsync_id')==42)
     local=row['frame_local_conclusion']
     assert local['eligible'] is eligible,local
-    if eligible:assert local['conclusion']['covered_running_ns']==covered
+    if eligible:assert local['conclusion']['covered_running_ns']==covered//1000*1000
     else:assert local['reason']=='function_coverage_not_sparse'
 
 

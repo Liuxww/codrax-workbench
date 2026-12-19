@@ -1,4 +1,5 @@
-"""Small clock anchors; never rewrite the Trace's original timestamps."""
+"""Trace clock anchors and microsecond precision in the legacy ns schema."""
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
@@ -11,6 +12,22 @@ _MARKER_EVENTS = ('print', 'trace_marker', 'tracing_mark_write',
                   'tracing_mark_write_xacct', 'xacct_tracing_mark_write')
 UNIX_MIN_US = 946684800000000
 CLOCK_ALIGNMENT_VERSION = 'filename-first-event/3'
+
+
+def microsecond_ns(ns):
+    """Truncate an observed timestamp, preserving negative sentinels."""
+    return ns // 1000 * 1000 if ns >= 0 else ns
+
+
+def measurement_ns(value, scale=1_000_000):
+    """Convert a decimal measurement to whole microseconds encoded in ns."""
+    number = Decimal(str(value)) * scale
+    if not number.is_finite():
+        raise ValueError('non-finite producer measurement')
+    result = int(number / 1000) * 1000
+    if not -(2**63) < result < 2**63:
+        raise ValueError('measurement exceeds native integer range')
+    return result
 
 
 def filename_capture_time(path):
@@ -42,8 +59,8 @@ def realtime_sync_point(timestamp_ns, body):
     values = _REALTIME.findall(body)
     if len(values) != 1 or len(re.findall(r'\brealtime_ts\s*=',body)) != 1:
         return None
-    return dict(trace_ns=int(timestamp_ns), unix_ns=int(values[0]) * 1000000,
-                uncertainty_ns=999999, origin='trace_event_clock_sync')
+    return dict(trace_ns=microsecond_ns(int(timestamp_ns)), unix_ns=int(values[0]) * 1000000,
+                uncertainty_ns=999000, origin='trace_event_clock_sync')
 
 
 def is_clock_sync_event(kind, body):
@@ -77,7 +94,7 @@ def source_clock_alignment(path, facts):
     if capture is not None and isinstance(start, int) and not isinstance(start, bool) and start >= 0:
         return dict(status='aligned', origin='filename_and_capture_start',
                     offset_ns=capture['capture_start_unix_us']*1000-start,
-                    uncertainty_ns=999999999, capture_start_ns=start, capture=capture)
+                    uncertainty_ns=999999000, capture_start_ns=start, capture=capture)
     first = facts.get('first_ns')
     if capture is not None and isinstance(first, int) and not isinstance(first, bool) and first >= 0:
         # Acquisition contract: the filename's Beijing second denotes the

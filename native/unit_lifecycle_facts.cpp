@@ -39,7 +39,7 @@ Value priority(const facts::Store& store,I tid,I end,I direction) {
         if(item!=values.begin()){point=&*std::prev(item);break;}
     }
     Value output=Value::object();
-    if(point){output["target_scheduler_priority"]=point->a;output["priority_semantics"]=perfsage::analysis::priority_semantics_name(direction);}
+    if(point){output["target_scheduler_priority"]=point->a();output["priority_semantics"]=perfsage::analysis::priority_semantics_name(direction);}
     return output;
 }
 }
@@ -82,29 +82,29 @@ LifecycleFactsSource::LifecycleFactsSource(const facts::Store& store,const Value
         if((functions.size()&1023u)==0)poll(control);
         const auto& name=function.name;
         constexpr std::string_view marker="contention";
-        if(function.end>function.start&&std::search(name.begin(),name.end(),marker.begin(),marker.end(),
+        if(function.end()>function.start()&&std::search(name.begin(),name.end(),marker.begin(),marker.end(),
             [](char actual,char lower){return actual==lower||actual==lower-('a'-'A');})!=name.end()) {
-            const I owner=pid(store,thread.first),incarnation=epoch(store,owner,function.start);
+            const I owner=pid(store,thread.first),incarnation=epoch(store,owner,function.start());
             const bool complete=function.closed&&!function.asynchronous&&incarnation>0&&
-                incarnation==epoch(store,owner,function.end-1);
-            lock_functions.push_back({function.start,function.end,thread.first,owner,incarnation,I(complete),name.c_str()});
+                incarnation==epoch(store,owner,function.end()-1);
+            lock_functions.push_back({function.start(),function.end(),thread.first,owner,incarnation,I(complete),name.c_str()});
             data_->lock_inputs.push_back(&function);data_->lock_rows[thread.first].push_back(&function);participants.insert(thread.first);
         }
         if(name.rfind("FFRT",0)&&name.rfind("H:FFRT",0)&&name.rfind("FFWK|",0)&&name.rfind("H:FFWK|",0)&&
                 name.rfind("FFBK",0)&&name.rfind("H:FFBK",0)&&name.rfind("P ",0)&&name.rfind("H:P ",0)&&
                 name.rfind("P[sq_",0)&&name.rfind("H:P[sq_",0))continue;
-        const I owner=pid(store,thread.first),incarnation=epoch(store,owner,function.start);
-        const I last=std::max(function.start,function.end-1);
+        const I owner=pid(store,thread.first),incarnation=epoch(store,owner,function.start());
+        const I last=std::max(function.start(),function.end()-1);
         const bool complete=function.closed&&!function.asynchronous&&incarnation>0&&
-            incarnation==epoch(store,owner,last)&&epoch(store,thread.first,function.start)>0&&
-            epoch(store,thread.first,function.start)==epoch(store,thread.first,last);
-        functions.push_back({function.start,function.end,thread.first,owner,incarnation,I(complete),name.c_str()});
+            incarnation==epoch(store,owner,last)&&epoch(store,thread.first,function.start())>0&&
+            epoch(store,thread.first,function.start())==epoch(store,thread.first,last);
+        functions.push_back({function.start(),function.end(),thread.first,owner,incarnation,I(complete),name.c_str()});
         data_->tasks.push_back(&function);
     }
     std::vector<I> states;
     for(I tid:participants)for(const auto& state:store.state_rows(tid)) {
-        if((states.size()&8191u)==0)poll(control);const I incarnation=epoch(store,tid,state.start);
-        if(incarnation>0&&state.kind>=1&&state.kind<=5)states.insert(states.end(),{tid,incarnation,I(state.kind-1),state.start,state.end});
+        if((states.size()&8191u)==0)poll(control);const I incarnation=epoch(store,tid,state.start());
+        if(incarnation>0&&state.kind>=1&&state.kind<=5)states.insert(states.end(),{tid,incarnation,I(state.kind-1),state.start(),state.end()});
     }
     std::vector<PerfsageAsyncObservation> asynchronous;
     for(const auto& event:rows(get(store.metadata,"async_marker_endpoints"))) {
@@ -137,8 +137,8 @@ LifecycleFactsSource::LifecycleFactsSource(const facts::Store& store,const Value
         }
         std::set<I> lock_tids;for(const auto& function:lock_functions)lock_tids.insert(function.tid);
         for(I waiter:lock_tids)for(const auto& wake:store.wake_rows(waiter)) {
-            if(wake.wait_start<0||wake.stamp<=wake.wait_start||wake.waker<=0)continue;
-            wakes.insert(wakes.end(),{waiter,wake.waker,wake.wait_start,wake.stamp,I(data_->lock_wakes.size())});
+            if(wake.wait_start<0||wake.stamp<=wake.wait_start||wake.waker()<=0)continue;
+            wakes.insert(wakes.end(),{waiter,wake.waker(),wake.wait_start,wake.stamp,I(data_->lock_wakes.size())});
             data_->lock_wakes.push_back(&wake);
         }
     }
@@ -204,10 +204,10 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
             {"relationship",Object{{"kind","lock_owner_wakeup"},{"waiting_thread_id",row[1]},
                 {"identity",id},{"intervals",Array{Object{{"start_ns",row[3]},{"end_ns",row[4]}}}}}},
             {"lifecycle_contract","public-lock/1"},{"owner_incarnation",row[7]},
-            {"marker",Object{{"name",marker.name},{"thread_id",marker.tid},{"start_ns",marker.start},{"end_ns",marker.end},
+            {"marker",Object{{"name",marker.name},{"thread_id",marker.tid},{"start_ns",marker.start()},{"end_ns",marker.end()},
                 {"source_lines",Array{marker.line,marker.end_line}},{"marker_complete",marker.closed}}},
             {"wake_evidence",Object{{"timestamp_ns",wake.stamp},{"wait_start_ns",wake.wait_start},
-                {"waker_tid",wake.waker},{"wakee_tid",wake.wakee},{"source_line",wake.line}}},
+                {"waker_tid",wake.waker()},{"wakee_tid",wake.wakee},{"source_line",wake.line()}}},
             {"ownership_boundary","sampled_owner_and_observed_wake_not_interval_long_lock_ownership"}});
     }
     // Explicit records already carry the producer's identity; retain their
@@ -302,7 +302,7 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
         std::vector<const facts::Function*> selected;std::vector<const char*> names;std::vector<std::size_t> lengths;
         for(const auto* fn:lock_thread->second) {
             if(!fn->closed||fn->asynchronous)continue;
-            bool overlaps=false;for(const auto& range:spans)overlaps|=fn->start<range.end_ns&&fn->end>range.start_ns;
+            bool overlaps=false;for(const auto& range:spans)overlaps|=fn->start()<range.end_ns&&fn->end()>range.start_ns;
             if(overlaps){selected.push_back(fn);names.push_back(fn->name.data());lengths.push_back(fn->name.size());}
         }
         std::vector<I> decoded(selected.size()*14);
@@ -315,11 +315,11 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
             const std::string kind=decoded_row[0]==1?"art_runtime_lock":"java_monitor";
             const auto key=decoded_row[0]==1?part(2):!part(10).empty()?part(10):!part(12).empty()?part(12):"Monitor";
             for(const auto& range:spans) {
-                const I a=std::max(fn.start,range.start_ns),b=std::min(fn.end,range.end_ns);if(a>=b)continue;
+                const I a=std::max(fn.start(),range.start_ns),b=std::min(fn.end(),range.end_ns);if(a>=b)continue;
                 const auto& waiter=store.state_rows(tid);
-                auto state=std::lower_bound(waiter.begin(),waiter.end(),a,[](const auto& row,I stamp){return row.end<=stamp;});
-                for(;state!=waiter.end()&&state->start<b;++state)if(state->kind>=3&&state->kind<=5) {
-                    const I x=std::max(a,state->start),y=std::min(b,state->end);if(x>=y||y-x<data_->minimum_lock_wait_ns)continue;
+                auto state=std::lower_bound(waiter.begin(),waiter.end(),a,[](const auto& row,I stamp){return row.end()<=stamp;});
+                for(;state!=waiter.end()&&state->start()<b;++state)if(state->kind>=3&&state->kind<=5) {
+                    const I x=std::max(a,state->start()),y=std::min(b,state->end());if(x>=y||y-x<data_->minimum_lock_wait_ns)continue;
                     const auto resolution=perfsage::analysis::resolve_lock_owner(store,tid,fn.pid,raw_owner,owner_name,x,y);
                     const I owner=resolution.thread_id;
                     Value observation=Object{{"thread_id",owner>0?Value(owner):Value()},{"owner_tid_raw",raw_owner>0?Value(raw_owner):Value()},
@@ -376,10 +376,10 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
             }
             std::array<I,5> totals{};
             const auto& source=store.state_rows(worker);
-            auto state=std::lower_bound(source.begin(),source.end(),a,[](const auto& value,I time){return value.end<=time;});
+            auto state=std::lower_bound(source.begin(),source.end(),a,[](const auto& value,I time){return value.end()<=time;});
             static const char* names[]={"running","runnable","sleep","d","io"};
-            for(;state!=source.end()&&state->start<b;++state)if(state->kind>=1&&state->kind<=5) {
-                const I left=std::max(a,state->start),right=std::min(b,state->end);if(left>=right)continue;
+            for(;state!=source.end()&&state->start()<b;++state)if(state->kind>=1&&state->kind<=5) {
+                const I left=std::max(a,state->start()),right=std::min(b,state->end());if(left>=right)continue;
                 totals[std::size_t(state->kind-1)]+=right-left;
                 worker_states.push(Object{{"state",names[state->kind-1]},{"start_ns",left},{"end_ns",right}});
             }
@@ -390,20 +390,20 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
             if(cached==data_->function_end_prefix.end()) {
                 std::vector<I> ends;ends.reserve(source_functions.size());I maximum=-1;
                 for(std::size_t index=0;index<source_functions.size();++index) {
-                    if((index&4095u)==0)poll(control);maximum=std::max(maximum,source_functions[index].end);ends.push_back(maximum);
+                    if((index&4095u)==0)poll(control);maximum=std::max(maximum,source_functions[index].end());ends.push_back(maximum);
                 }
                 cached=data_->function_end_prefix.emplace(worker,std::move(ends)).first;
             }
             Value functions=Value::array();
             std::size_t position=std::size_t(std::upper_bound(cached->second.begin(),cached->second.end(),a)-cached->second.begin());
-            for(;position<source_functions.size()&&source_functions[position].start<b;++position) {
+            for(;position<source_functions.size()&&source_functions[position].start()<b;++position) {
                 if((position&1023u)==0)poll(control);const auto& function=source_functions[position];
-                const I left=std::max(a,function.start),right=std::min(b,function.end);if(left>=right)continue;
+                const I left=std::max(a,function.start()),right=std::min(b,function.end());if(left>=right)continue;
                 std::array<I,5> call_totals{};Value call_intervals=Value::object();
                 for(const char* name:names)call_intervals[name]=Value::array();
-                auto local=std::lower_bound(source.begin(),source.end(),left,[](const auto& value,I stamp){return value.end<=stamp;});
-                for(;local!=source.end()&&local->start<right;++local)if(local->kind>=1&&local->kind<=5) {
-                    const I x=std::max(left,local->start),y=std::min(right,local->end);if(x>=y)continue;
+                auto local=std::lower_bound(source.begin(),source.end(),left,[](const auto& value,I stamp){return value.end()<=stamp;});
+                for(;local!=source.end()&&local->start()<right;++local)if(local->kind>=1&&local->kind<=5) {
+                    const I x=std::max(left,local->start()),y=std::min(right,local->end());if(x>=y)continue;
                     call_totals[std::size_t(local->kind-1)]+=y-x;call_intervals[names[local->kind-1]].push(Array{x,y});
                 }
                 I call_known=0;Value call_measured=Value::object();
@@ -423,12 +423,12 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
             const I first_epoch=epoch(store,worker,a),last_epoch=epoch(store,worker,b-1);
             Value context=priority(store,worker,b,data_->priority_direction),runs=Value::array(),intervals=Value::object();
             for(const auto* name:names)intervals[name]=Value::array();
-            auto first_state=std::lower_bound(source.begin(),source.end(),a,[](const auto& row,I stamp){return row.end<=stamp;});
-            for(auto row=first_state;row!=source.end()&&row->start<b;++row)if(row->kind>=1&&row->kind<=5)
-                intervals[names[row->kind-1]].push(Array{std::max(a,row->start),std::min(b,row->end)});
-            for(auto it=first_state;it!=source.end()&&it->start<b;++it) {
+            auto first_state=std::lower_bound(source.begin(),source.end(),a,[](const auto& row,I stamp){return row.end()<=stamp;});
+            for(auto row=first_state;row!=source.end()&&row->start()<b;++row)if(row->kind>=1&&row->kind<=5)
+                intervals[names[row->kind-1]].push(Array{std::max(a,row->start()),std::min(b,row->end())});
+            for(auto it=first_state;it!=source.end()&&it->start()<b;++it) {
                 const auto& state=*it;if(state.kind!=1)continue;
-                runs.push(Object{{"thread_id",worker},{"start_ns",std::max(a,state.start)},{"end_ns",std::min(b,state.end)},{"cpu",state.cpu}});
+                runs.push(Object{{"thread_id",worker},{"start_ns",std::max(a,state.start())},{"end_ns",std::min(b,state.end())},{"cpu",state.cpu()}});
             }
             context["target_running_intervals"]=std::move(runs);
             if(!data_->frequencies)data_->frequencies=std::make_unique<perfsage::analysis::CpuFrequencyDomains>(store,control.cancelled);

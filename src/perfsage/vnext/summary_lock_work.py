@@ -1,4 +1,5 @@
 """Bind and group the paired lock measurements published by Codrax."""
+from ..trace_clock import measurement_ns
 import math
 from pathlib import Path
 
@@ -9,7 +10,7 @@ def _window(span):
     start, end = span.get('start_ts'), span.get('end_ts')
     if not all(type(value) in (int, float) and math.isfinite(value) for value in (start, end)):
         return None
-    return round(start * 1e9), round(end * 1e9)
+    return measurement_ns(start,1_000_000_000), measurement_ns(end,1_000_000_000)
 
 
 def _lines(span):
@@ -54,7 +55,7 @@ def read_lock_work(comparison, clips):
             span = value.get('lock_span')
             if not (interval := _window(span)) or not (lines := _lines(span)):
                 break
-            if not lo <= interval[0] < interval[1] <= hi or round(wait * 1e6) > interval[1] - interval[0]:
+            if not lo <= interval[0] < interval[1] <= hi or measurement_ns(wait) > interval[1] - interval[0]:
                 break
             wakeups = [row['span']['line_start'] for row in relations
                        if isinstance(row, dict) and row.get('side') == name and row.get('kind') == 'wakeup_event'
@@ -64,7 +65,7 @@ def read_lock_work(comparison, clips):
                        and isinstance(row.get('object'), str) and row['object'].endswith(f'-{tid}')]
             sides[side] = dict(source_id=clip['source_id'], trace_name=Path(source).name, thread_id=tid,
                                start_ns=lo, end_ns=hi, vsync_id=anchor.get('frame_id'), holder_tid=holder,
-                               wait_ns=round(wait * 1e6), lock_interval=interval, lock_lines=lines,
+                               wait_ns=measurement_ns(wait), lock_interval=interval, lock_lines=lines,
                                observation_id=value['observation_id'], wakeup_lines=wakeups,
                                holder_source=value['holder_source'])
         if len(sides) != 2:
@@ -94,7 +95,7 @@ def read_lock_work(comparison, clips):
                                                   'scheduler_covered_ms', 'frequency_covered_running_ms')]
                     if not all(type(n) in (int, float) and math.isfinite(n) and n >= 0 for n in fields):
                         break
-                    elapsed, running, runnable, covered, frequency_covered = (round(n * 1e6) for n in fields)
+                    elapsed, running, runnable, covered, frequency_covered = (measurement_ns(n) for n in fields)
                     if elapsed != interval[1] - interval[0] or not running + runnable <= covered <= elapsed:
                         break
                     frequency = row.get('weighted_running_khz')

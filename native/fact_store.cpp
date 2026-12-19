@@ -281,11 +281,6 @@ static Value number(const Fields& f,const std::string& name,bool required=false,
     throw std::runtime_error("missing, duplicate or invalid "+name);
 }
 static Value field(const Fields& f,const std::string& name){const auto i=f.find(name);return i==f.end()?Value():Value(i->second);}
-static void append(Value& metadata,const char* family,std::int64_t tid,Value row){
-    auto& mapping=std::get<Object>(metadata[family].data);const auto key=std::to_string(tid);
-    auto i=mapping.find(key);if(i==mapping.end())i=mapping.emplace(key,Value::array()).first;
-    i->second.push(std::move(row));
-}
 namespace {
 // Exact, observed-only layout of the two documented positional block request
 // print layouts. Nothing is inferred from missing tokens.
@@ -436,8 +431,9 @@ void Builder::change(std::int64_t tid,std::int64_t stamp,int kind,std::int64_t l
     auto old=active.find(tid);
     if(old!=active.end()&&stamp<old->second.start){scheduler_damage(line,"thread_clock_regression",{tid},cpu);old=active.end();}
     if(old!=active.end()&&stamp>old->second.start&&old->second.state>=1&&old->second.state<=5&&retains(old->second.start,stamp))
-        store.states[tid].push_back({old->second.start,stamp,old->second.line,line,old->second.cpu,old->second.state});
-    active[tid]={stamp,line,cpu,kind};
+        store.states[tid].emplace_back(old->second.start,stamp,old->second.line,line,old->second.cpu,old->second.state);
+    if(old==active.end())active.emplace(tid,Active{stamp,line,cpu,kind});
+    else old->second={stamp,line,cpu,kind};
 }
 bool source_resource_event(std::string_view kind) noexcept {
     return kind=="cpu_frequency"||kind=="cpu_frequency_limits";
@@ -446,11 +442,14 @@ void Builder::record_switch_constraints(const Event& e,std::int64_t prev,std::in
     if(prev<0||next<0)throw std::runtime_error("negative sched_switch TID");
     if(startup_catalogue)return;
     const auto info=e.fields.find("next_info");
-    auto& snapshots=std::get<Object>(store.metadata["next_info"].data);
-    const auto old=snapshots.find(std::to_string(next));
-    if(next&&(info!=e.fields.end()||(old!=snapshots.end()&&!old->second.items().empty()&&
-        !old->second.items().back().items()[1].text().empty()))) {
-        append(store.metadata,"next_info",next,Array{e.stamp,info==e.fields.end()?std::string():info->second,e.line});
+    if(next){
+        const auto key=std::to_string(next);
+        const auto& table=store.next_info;
+        const auto old=table.threads.find(key);
+        // A missing payload clears the previous non-empty constraint once.
+        if(info!=e.fields.end()||(old!=table.threads.end()&&!old->second.empty()&&
+            !table.texts[old->second.back().text_id].empty()))
+            store.next_info.append(key,e.stamp,info==e.fields.end()?std::string():info->second,e.line);
     }
     if(e.cpu<0)return;
     const auto entry=scheduler_idle.find(e.cpu);
@@ -534,7 +533,7 @@ void Builder::event(Event& e){
                    ms<(std::numeric_limits<std::int64_t>::min)()/1000000)
                     throw IntegerRangeError("clock sync timestamp exceeds signed 64-bit nanosecond range");
                 auto& points=store.metadata["clock_sync_points"].items();
-                points.emplace_back(Object{{"trace_ns",t},{"unix_ns",ms*1000000},{"uncertainty_ns",999999},{"origin","trace_event_clock_sync"}});
+                points.emplace_back(Object{{"trace_ns",t},{"unix_ns",ms*1000000},{"uncertainty_ns",999000},{"origin","trace_event_clock_sync"}});
                 if(points.size()>2){std::stable_sort(points.begin(),points.end(),[](const Value& a,const Value& b){
                     return static_cast<long double>(a.at("unix_ns").integer())-a.at("trace_ns").integer()<
                         static_cast<long double>(b.at("unix_ns").integer())-b.at("trace_ns").integer();});
@@ -590,8 +589,11 @@ void Builder::event(Event& e){
             record_switch_constraints(e,prev,nxt);
             return;
         }
-        if(!pp.null())store.timelines["priorities"][prev].push_back({t,pp.integer(),0,l,0});
-        if(!np.null())store.timelines["priorities"][nxt].push_back({t,np.integer(),0,l,0});
+        if(!pp.null()||!np.null()){
+            auto& priorities=store.timelines["priorities"];
+            if(!pp.null())priorities[prev].emplace_back(t,pp.integer(),0,l,0);
+            if(!np.null())priorities[nxt].emplace_back(t,np.integer(),0,l,0);
+        }
         if(flag!="R"&&flag!="R+"&&flag!="S"&&flag!="D") {
             auto& count=std::get<Object>(store.metadata["nonquantitative_state_counts"].data)[flag];
             const auto current=std::get_if<std::int64_t>(&count.data);
@@ -633,8 +635,8 @@ void Builder::event(Event& e){
         if(catalogue_only||startup_catalogue)return;
         const auto before=active.find(target);const auto old=before==active.end()?Active{0,0,-1,0}:before->second;
         const bool wait=old.state==3||old.state==4;
-        if(retains(t,t+1))store.wakes[target].push_back({t,tid,target,wait?old.start:-1,wait?old.line:-1,l,old.state,
-            k=="sched_wakeup"?1:k=="sched_wakeup_new"?2:3,false});
+        if(retains(t,t+1))store.wakes[target].emplace_back(t,tid,target,wait?old.start:-1,wait?old.line:-1,l,old.state,
+            k=="sched_wakeup"?1:k=="sched_wakeup_new"?2:3,false);
         if(before==active.end()||(old.state!=1&&old.state!=2))change(target,t,2,l);
     }else if(marker){
         std::string_view body=e.body;
@@ -700,7 +702,7 @@ void Builder::event(Event& e){
                 store.metadata["ignored_empty_marker_count"]=store.metadata.at("ignored_empty_marker_count").integer()+1;
                 return;
             }
-            Function node;node.start=t;node.line=l;node.tid=tid;node.pid=pid;node.name=parts[2];
+            Function node;node.set_start(t);node.line=l;node.tid=tid;node.pid=pid;node.name=parts[2];
             const auto parent=std::find_if(stack.rbegin(),stack.rend(),[&](auto index){return index!=ignored;});
             node.parent=parent==stack.rend()?-1:std::int64_t(*parent);
             spans[tid].push_back(std::move(node));stack.push_back(spans[tid].size()-1);
@@ -709,8 +711,8 @@ void Builder::event(Event& e){
             const auto index=stack.back();stack.pop_back();
             if(index==std::numeric_limits<std::size_t>::max())return;
             auto& node=spans[tid][index];
-            if(t<node.start)throw std::runtime_error("marker_clock_regression");
-            node.end=t;node.end_line=l;node.closed=true;
+            if(t<node.start())throw std::runtime_error("marker_clock_regression");
+            node.set_end(t);node.end_line=l;node.closed=true;
             // Keep rare app lifecycle callbacks even when the owning process has no frame window.
             const std::string_view name=node.name;
             if(name=="activityResume"||name=="ActivityResume"||name=="bindApplication"||
@@ -719,9 +721,9 @@ void Builder::event(Event& e){
                 auto& callbacks=store.metadata["android_activity_callbacks"];
                 if(callbacks.null())callbacks=Value::array();
                 callbacks.push(Object{
-                    {"name",node.name},{"start_ns",node.start},{"end_ns",t},{"emitter_tid",tid}});
+                    {"name",node.name},{"start_ns",node.start()},{"end_ns",t},{"emitter_tid",tid}});
             }
-            if(!retains(node.start,node.end))spans[tid].resize(index);
+            if(!retains(node.start(),node.end()))spans[tid].resize(index);
         }else if(action=='S'||action=='F'){
             if(count!=4||!parse_integer(parts[1],pid)||pid<0||parts[2].empty()||parts[3].empty())
                 throw std::runtime_error(action=='S'?"invalid async marker begin":"invalid async marker end");
@@ -729,10 +731,10 @@ void Builder::event(Event& e){
             key.append(parts[1]);key+='\0';key.append(parts[2]);key+='\0';key.append(parts[3]);
             auto& candidates=asynchronous[key];
             if(action=='S'){
-                Function node;node.start=t;node.line=l;node.tid=tid;node.pid=pid;node.name=parts[2];node.cookie=parts[3];node.asynchronous=true;
+                Function node;node.set_start(t);node.line=l;node.tid=tid;node.pid=pid;node.name=parts[2];node.cookie=parts[3];node.asynchronous=true;
                 candidates.push_back(std::move(node));
             }else if(candidates.size()!=1){issue(l,"async_marker_end_without_unique_begin");candidates.clear();}
-            else{auto node=std::move(candidates.back());candidates.clear();node.end=t;node.end_line=l;node.finish=tid;node.closed=true;if(retains(node.start,node.end))spans[node.tid].push_back(std::move(node));}
+            else{auto node=std::move(candidates.back());candidates.clear();node.set_end(t);node.end_line=l;node.finish=tid;node.closed=true;if(retains(node.start(),node.end()))spans[node.tid].push_back(std::move(node));}
         }else if(action=='I'&&count==3&&parse_integer(parts[1],pid)&&pid>0) {
             const auto name=parts[2];
             if(name.substr(0,18)=="launchingActivity#"&&name.find(":completed-")!=name.npos) {
@@ -752,7 +754,7 @@ void Builder::event(Event& e){
             if(count!=3||!parse_integer(parts[1],pid)||pid<0||parts[2].empty()){
                 issue(l,"invalid instant marker");return;
             }
-            store.metadata["instant_markers"].push(Object{{"timestamp_ns",t},{"emitter_tid",tid},
+            store.append_event("instant_markers",Object{{"timestamp_ns",t},{"emitter_tid",tid},
                 {"process_id",pid},{"name",std::string(parts[2])},{"source_line",l},
                 {"source_ref_kind","trace_event_line"}});
         }
@@ -788,8 +790,7 @@ void Builder::event(Event& e){
     }else if(k=="sched_blocked_reason"){
         const auto target=number(f,"pid");if(target.null()){issue(l,"sched_blocked_reason_missing_pid");return;}
         auto io=number(f,"io_wait");if(io.null())io=number(f,"iowait");
-        append(store.metadata,"blocked_reasons",target.integer(),Object{{"timestamp_ns",t},{"caller",field(f,"caller")},
-            {"io_wait",io},{"source_line",l},{"raw",e.body}});
+        pending_reasons_[target.integer()].push_back({t,l,field(f,"caller"),io,std::move(e.body)});
     }else if(k=="binder_transaction"||k=="binder_transaction_received"){
         auto id=number(f,"transaction");if(id.null())id=number(f,"debug_id");
         if(id.null()){issue(l,"binder_transaction_missing_identity");return;}
@@ -1014,7 +1015,7 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
             else {next_sibling[i]=first_child[parent];first_child[parent]=i;}
         }
         std::reverse(roots.begin(),roots.end());
-        std::stable_sort(roots.begin(),roots.end(),[&](auto a,auto b){return input[a].start<input[b].start;});
+        std::stable_sort(roots.begin(),roots.end(),[&](auto a,auto b){return input[a].start()<input[b].start();});
         std::fill(destination.begin(),destination.end(),absent);
         std::vector<std::pair<std::size_t,std::int64_t>> todo;std::size_t retained=0;
         for(auto i=roots.rbegin();i!=roots.rend();++i)todo.emplace_back(*i,-1);
@@ -1042,28 +1043,40 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
     // Closed episodes are indexed once; unavailable tails never become facts.
     for(auto& thread:store.wakes){
         auto& rows=store.states[thread.first];std::map<std::pair<std::int64_t,std::int64_t>,std::vector<std::size_t>> exact;
-        for(std::size_t i=rows.size();i>0;--i)if(rows[i-1].kind==3)exact[{rows[i-1].start,rows[i-1].end}].push_back(i-1);
+        bool indexed=false;
         for(auto& wake:thread.second){
-            auto name=trim(store.names[wake.waker]);
-            std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c){return char(std::tolower(c));});
-            if(name.rfind("udk-irq-",0)!=0||name.size()==8||!std::all_of(name.begin()+8,name.end(),[](unsigned char c){return c>='0'&&c<='9';})||
-               wake.state!=3||wake.wait_start<0)continue;
+            const auto& recorded=store.names[wake.waker()];
+            if(wake.state!=3||wake.wait_start<0)continue;
+            const auto name=trim_view(recorded);
+            constexpr std::string_view prefix="udk-irq-";
+            if(name.size()<=prefix.size()||!std::equal(prefix.begin(),prefix.end(),name.begin(),
+                [](char a,unsigned char b){return a==std::tolower(b);})||
+               !std::all_of(name.begin()+prefix.size(),name.end(),[](unsigned char c){return c>='0'&&c<='9';}))continue;
+            // Only IRQ wakeups need the exact sleep-interval index.
+            if(!indexed){
+                for(std::size_t i=rows.size();i>0;--i)if(rows[i-1].kind==3)
+                    exact[{rows[i-1].start(),rows[i-1].end()}].push_back(i-1);
+                indexed=true;
+            }
             const auto start=wake.wait_start,end=wake.stamp;auto& candidates=exact[{start,end}];
             if(candidates.empty())continue;const auto pos=candidates.back();candidates.pop_back();rows[pos].kind=5;
             wake.state=5;wake.io=true;
         }
     }
-    for(auto& thread:std::get<Object>(store.metadata["blocked_reasons"].data)){
-        const auto tid=std::stoll(thread.first);auto& rows=store.states[tid];
+    for(auto& [tid,pending]:pending_reasons_){
+        auto& rows=store.states[tid];
+        auto& reasons=store.blocked[std::to_string(tid)];
         std::vector<std::size_t> indices;std::vector<std::int64_t> starts,maximum;std::set<std::size_t> available;
         for(std::size_t i=0;i<rows.size();++i)if(rows[i].kind==4){indices.push_back(i);available.insert(i);}
-        std::sort(indices.begin(),indices.end(),[&](auto a,auto b){return std::tie(rows[a].start,rows[a].end,a)<std::tie(rows[b].start,rows[b].end,b);});
-        for(auto i:indices){starts.push_back(rows[i].start);maximum.push_back(maximum.empty()?rows[i].end:std::max(maximum.back(),rows[i].end));}
-        for(auto& reason:thread.second.items()){
+        std::sort(indices.begin(),indices.end(),[&](auto a,auto b){return std::make_tuple(rows[a].start(),rows[a].end(),a)<std::make_tuple(rows[b].start(),rows[b].end(),b);});
+        for(auto i:indices){starts.push_back(rows[i].start());maximum.push_back(maximum.empty()?rows[i].end():std::max(maximum.back(),rows[i].end()));}
+        for(auto& src:pending){
+            Value reason=Object{{"timestamp_ns",src.stamp},{"caller",std::move(src.caller)},
+                {"io_wait",src.io},{"source_line",src.line},{"raw",std::move(src.raw)}};
             const auto stamp=reason.at("timestamp_ns").integer();std::set<std::size_t> candidates;
             auto lo=std::upper_bound(maximum.begin(),maximum.end(),stamp)-maximum.begin();
             auto hi=std::upper_bound(starts.begin(),starts.end(),stamp)-starts.begin();
-            for(auto i=lo;i<hi;++i)if(rows[indices[std::size_t(i)]].end>stamp)candidates.insert(indices[std::size_t(i)]);
+            for(auto i=lo;i<hi;++i)if(rows[indices[std::size_t(i)]].end()>stamp)candidates.insert(indices[std::size_t(i)]);
             const auto lower=stamp<(std::numeric_limits<std::int64_t>::min)()+1000000?
                 (std::numeric_limits<std::int64_t>::min)():stamp-1000000;
             const auto upper=stamp>(std::numeric_limits<std::int64_t>::max)()-1000000?
@@ -1073,19 +1086,23 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
             for(auto i=lo;i<hi;++i)candidates.insert(indices[std::size_t(i)]);
             using Rank=std::tuple<int,std::int64_t,std::int64_t,std::size_t>;Rank best{2,0,0,0};bool found=false;
             for(auto i:candidates)if(available.count(i)){
-                const auto& row=rows[i];const bool contained=row.start<=stamp&&stamp<row.end;const auto delta=std::llabs(stamp-row.start);
+                const auto& row=rows[i];const bool contained=row.start()<=stamp&&stamp<row.end();const auto delta=std::llabs(stamp-row.start());
                 if(!contained&&delta>1000000)continue;
-                const Rank rank{contained?0:1,delta,std::llabs(reason.at("source_line").integer()-row.line),i};
+                const Rank rank{contained?0:1,delta,std::llabs(reason.at("source_line").integer()-row.line()),i};
                 if(!found||rank<best){best=rank;found=true;}
             }
-            if(!found)continue;const auto index=std::get<3>(best);available.erase(index);auto& row=rows[index];
+            if(!found){reasons.append(std::move(reason));continue;}
+            const auto index=std::get<3>(best);available.erase(index);auto& row=rows[index];
             const bool io=reason.at("io_wait").integer(-1)==1;
-            reason["wait_start_ns"]=row.start;reason["wait_end_ns"]=row.end;reason["wait_duration_ns"]=row.end-row.start;
-            reason["wait_start_line"]=row.line;reason["wait_end_line"]=row.end_line;
+            reason["wait_start_ns"]=row.start();reason["wait_end_ns"]=row.end();reason["wait_duration_ns"]=row.end()-row.start();
+            reason["wait_start_line"]=row.line();reason["wait_end_line"]=row.end_line();
             reason["raw_wait_state"]="d";
             reason["resolved_wait_state"]=io?"io":"d";if(io)row.kind=5;
+            reasons.append(std::move(reason));
         }
+        std::vector<PendingReason>().swap(pending);
     }
+    pending_reasons_.clear();
     for(const auto* family:{"binder_events","filemap_events","io_intervals","interrupt_intervals","cpu_idle_intervals"}){
         const auto key=std::string(family)=="binder_events"||std::string(family)=="filemap_events"?"timestamp_ns":"start_ns";
         store.sort_events(family,key);
@@ -1122,8 +1139,15 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
     const auto status=!store.event_rows("binder_pairs").empty()?"observed":!ambiguous.items().empty()?"partial":"unavailable";
     store.metadata["binder_pairs"]=Object{{"pairs",Array{}},{"ambiguous",std::move(ambiguous)},{"status",status}};
     store.compact_event_family("block_requests");
-    for(auto& family:store.timelines)for(auto& thread:family.second)std::stable_sort(thread.second.begin(),thread.second.end(),[](const auto& a,const auto& b){
-        return std::tie(a.stamp,a.a,a.b,a.line,a.kind)<std::tie(b.stamp,b.a,b.b,b.line,b.kind);});
+    const auto by_value=[](const Point& a,const Point& b){
+        if(a.stamp!=b.stamp)return a.stamp<b.stamp;
+        return std::make_tuple(a.a(),a.b(),a.line(),a.kind)<std::make_tuple(b.a(),b.b(),b.line(),b.kind);
+    };
+    for(auto& family:store.timelines)for(auto& thread:family.second){
+        auto& rows=thread.second;
+        if(!std::is_sorted(rows.begin(),rows.end(),by_value))
+            std::stable_sort(rows.begin(),rows.end(),by_value);
+    }
     // The append/permutation phase has ended. Trim unused growth/discarded-row
     // capacity before immutable query handles can borrow any row addresses.
     // Values, parent ordinals and durable fact/cache identities stay intact.
@@ -1175,7 +1199,47 @@ const std::int64_t* Store::process_id(std::int64_t tid)const noexcept{
 }
 const std::map<std::int64_t,std::string>& Store::thread_names()const noexcept{return names;}
 const std::map<std::int64_t,std::int64_t>& Store::process_ids()const noexcept{return processes;}
+void NextInfoTable::append(const std::string& key,std::int64_t stamp,const std::string& text,std::int64_t line){
+    const auto [entry,inserted]=ids.try_emplace(text,texts.size());
+    if(inserted)texts.push_back(text);
+    threads[key].push_back({stamp,line,entry->second});
+}
+const std::vector<NextInfoTable::Point>& NextInfoTable::rows(std::int64_t tid)const{
+    static const std::vector<Point> empty;
+    const auto found=threads.find(std::to_string(tid));
+    return found==threads.end()?empty:found->second;
+}
+MetadataRows Store::blocked_rows(std::int64_t tid)const{
+    const auto key=std::to_string(tid);
+    const auto found=blocked.find(key);
+    if(found!=blocked.end())return MetadataRows(&found->second);
+    const auto& legacy=metadata.at("blocked_reasons");
+    return MetadataRows(std::holds_alternative<Object>(legacy.data)
+        ?std::get_if<Array>(&legacy.at(key).data):nullptr);
+}
+Value Store::project_threads(const std::string& family)const{
+    Object result;
+    if(family=="blocked_reasons"){
+        for(const auto& [key,group]:blocked){
+            Array rows;rows.reserve(group.size());
+            for(const auto row:MetadataRows(&group))rows.push_back(row.project());
+            result.emplace(key,std::move(rows));
+        }
+    }else{
+        for(const auto& [key,group]:next_info.threads){
+            Array rows;rows.reserve(group.size());
+            for(const auto& point:group)rows.emplace_back(Array{point.stamp,next_info.texts[point.text_id],point.line});
+            result.emplace(key,std::move(rows));
+        }
+    }
+    return result;
+}
 const Value* Store::metadata_family(const std::string& family)const{
+    if((family=="blocked_reasons"&&!blocked.empty())||(family=="next_info"&&!next_info.threads.empty())){
+        auto found=projected_metadata_.find(family);
+        if(found==projected_metadata_.end())found=projected_metadata_.emplace(family,project_threads(family)).first;
+        return &found->second;
+    }
     if(compact_events(family)){
         auto found=projected_metadata_.find(family);
         if(found==projected_metadata_.end()){
@@ -1194,7 +1258,7 @@ const Value* Store::metadata_family(const std::string& family)const{
 bool Store::compact_family(const std::string& family)noexcept{
     return family=="interrupt_intervals"||family=="cpu_idle_intervals"||family=="scheduler_idle_intervals"||family=="filemap_events"||family=="frame_timeline"||
         family=="binder_events"||family=="binder_pairs"||family=="block_requests"||family=="io_intervals"||
-        family=="operation_preemption_switches";
+        family=="operation_preemption_switches"||family=="instant_markers";
 }
 MetadataRows Store::event_rows(const std::string& family)const{
     const auto found=compact_metadata_.find(family);if(found!=compact_metadata_.end())return MetadataRows(&found->second);
@@ -1255,10 +1319,15 @@ void Store::move_event_family_from(Store& source,const std::string& family){
     auto node=source.compact_metadata_.extract(family);if(!node.empty())compact_metadata_.insert(std::move(node));
     metadata[family]=std::move(source.metadata[family]);source.projected_metadata_.erase(family);
 }
-void Store::validate_events()const{for(const auto& item:compact_metadata_)item.second.validate();}
+void Store::validate_events()const{
+    for(const auto& item:compact_metadata_)item.second.validate();
+    for(const auto& item:blocked)item.second.validate();
+}
 
 Value Store::project(const std::vector<std::pair<std::int64_t,std::int64_t>>& windows)const{
     auto result=metadata;result["states"]=Value::object();result["functions"]=Value::object();result["wakes"]=Value::object();
+    if(!blocked.empty())result["blocked_reasons"]=project_threads("blocked_reasons");
+    if(!next_info.threads.empty())result["next_info"]=project_threads("next_info");
     for(const auto& family:compact_metadata_){Array rows;rows.reserve(family.second.size());for(std::size_t i=0;i<family.second.size();++i)rows.push_back(family.second.project(i));
         if(family.first=="binder_pairs")result[family.first]["pairs"]=std::move(rows);else result[family.first]=std::move(rows);}
     // Legacy snapshot readers omit absent optional families. Keep actual
@@ -1268,13 +1337,13 @@ Value Store::project(const std::vector<std::pair<std::int64_t,std::int64_t>>& wi
     if(const auto* counts=std::get_if<Object>(&result.at("nonquantitative_state_counts").data);counts&&counts->empty())
         std::get<Object>(result.data).erase("nonquantitative_state_counts");
     auto overlaps=[&](std::int64_t a,std::int64_t b){return windows.empty()||std::any_of(windows.begin(),windows.end(),[&](const auto& w){return a<w.second&&w.first<b;});};
-    for(const auto& thread:states){Array rows;for(const auto& row:thread.second)if(overlaps(row.start,row.end))
-        rows.emplace_back(Array{row.start,row.end,state_name(row.kind),row.line,row.end_line,row.cpu<0?Value():Value(row.cpu)});
+    for(const auto& thread:states){Array rows;for(const auto& row:thread.second)if(overlaps(row.start(),row.end()))
+        rows.emplace_back(Array{row.start(),row.end(),state_name(row.kind),row.line(),row.end_line(),row.cpu()<0?Value():Value(row.cpu())});
         if(windows.empty()||!rows.empty())result["states"][std::to_string(thread.first)]=std::move(rows);}
     for(const auto& thread:functions){Array rows;
-        for(std::size_t i=0;i<thread.second.size();++i){const auto& row=thread.second[i];if(!overlaps(row.start,row.end))continue;
+        for(std::size_t i=0;i<thread.second.size();++i){const auto& row=thread.second[i];if(!overlaps(row.start(),row.end()))continue;
             rows.emplace_back(Object{{"id",std::int64_t(i)},{"parent_id",row.parent<0?Value():Value(row.parent)},{"name",row.name},
-                {"start_ns",row.start},{"end_ns",row.end},{"source_lines",Array{row.line,row.end_line}},{"process_id",row.pid},
+                {"start_ns",row.start()},{"end_ns",row.end()},{"source_lines",Array{row.line,row.end_line}},{"process_id",row.pid},
                 {"marker_complete",true},{"async_marker",row.asynchronous},{"cookie",row.asynchronous?Value(row.cookie):Value()},
                 {"finish_tid",row.finish<0?Value():Value(row.finish)}});
         }if(!rows.empty())result["functions"][std::to_string(thread.first)]=std::move(rows);
@@ -1282,24 +1351,24 @@ Value Store::project(const std::vector<std::pair<std::int64_t,std::int64_t>>& wi
     for(const auto& thread:wakes){Array rows;for(const auto& row:thread.second){const auto t=row.stamp;
         const bool point_in_window=windows.empty()||std::any_of(windows.begin(),windows.end(),[&](const auto& w){return w.first<=t&&t<w.second;});
         if(!point_in_window&&!(row.wait_start>=0&&overlaps(row.wait_start,t)))continue;
-        Value item=Object{{"timestamp_ns",t},{"waker_tid",row.waker},{"wakee_tid",row.wakee},{"event_kind",row.kind==1?"sched_wakeup":row.kind==2?"sched_wakeup_new":"sched_waking"},
-            {"source_line",row.line},{"exited_state",state_name(row.state)},{"wait_start_ns",row.wait_start>=0?Value(row.wait_start):Value()},
-            {"wait_start_line",row.wait_line>=0?Value(row.wait_line):Value()},{"emitter_context","task_or_interrupt_unresolved"},{"causal_claim",false}};
+        Value item=Object{{"timestamp_ns",t},{"waker_tid",row.waker()},{"wakee_tid",row.wakee},{"event_kind",row.kind==1?"sched_wakeup":row.kind==2?"sched_wakeup_new":"sched_waking"},
+            {"source_line",row.line()},{"exited_state",state_name(row.state)},{"wait_start_ns",row.wait_start>=0?Value(row.wait_start):Value()},
+            {"wait_start_line",row.wait_line()>=0?Value(row.wait_line()):Value()},{"emitter_context","task_or_interrupt_unresolved"},{"causal_claim",false}};
         if(row.wait_start>=0){
             item["raw_exited_state"]=state_name(row.io?3:row.state);
-            if(const auto* name=thread_name(row.waker))item["waker_thread_name"]=*name;
+            if(const auto* name=thread_name(row.waker()))item["waker_thread_name"]=*name;
         }
         if(row.io){item["io_classification"]="udk_irq_wakeup";
             item["io_wait_start_ns"]=row.wait_start;item["io_wait_end_ns"]=t;}
         rows.push_back(std::move(item));}
         if(!rows.empty())result["wakes"][std::to_string(thread.first)]=std::move(rows);}
     for(const auto& family:timelines)for(const auto& thread:family.second){
-        if(family.first=="off_cpu_unknown")continue; // Internal switch bounds, not classified states.
+        if(family.first=="off_cpu_unknown")continue;
         Array rows;
         for(const auto& p:thread.second){
-            if(family.first=="priorities")rows.emplace_back(Array{p.stamp,p.a,p.line,p.kind==0?"sched_switch":"sched_pi_setprio"});
-            else if(family.first=="cpu_frequencies")rows.emplace_back(Array{p.stamp,p.a,p.line});
-            else rows.emplace_back(Array{p.stamp,p.a,p.b,p.line});
+            if(family.first=="priorities")rows.emplace_back(Array{p.stamp,p.a(),p.line(),p.kind==0?"sched_switch":"sched_pi_setprio"});
+            else if(family.first=="cpu_frequencies")rows.emplace_back(Array{p.stamp,p.a(),p.line()});
+            else rows.emplace_back(Array{p.stamp,p.a(),p.b(),p.line()});
         }result[family.first][std::to_string(thread.first)]=std::move(rows);}
     result["thread_names"]=Value::object();for(const auto& row:names)result["thread_names"][std::to_string(row.first)]=row.second;
     result["thread_process_ids"]=Value::object();for(const auto& row:processes)result["thread_process_ids"][std::to_string(row.first)]=row.second;
@@ -1311,43 +1380,94 @@ Value Store::project(const std::vector<std::pair<std::int64_t,std::int64_t>>& wi
 }
 
 // Pointer-free persistence. Only facts are serialized, never raw Trace pages.
-template<class T> static void put(std::ostream& out,const T& value){out.write(reinterpret_cast<const char*>(&value),sizeof(value));if(!out)throw std::runtime_error("fact store write failed");}
+static constexpr std::uint64_t kFnvOffset=14695981039346656037ull;
+static constexpr std::uint64_t kFnvPrime=1099511628211ull;
+static std::uint64_t update_checksum(std::uint64_t hash,const char* bytes,std::size_t size){
+    for(std::size_t i=0;i<size;++i){hash^=static_cast<unsigned char>(bytes[i]);hash*=kFnvPrime;}
+    return hash;
+}
+// Coalesce scalar writes and checksum exactly the bytes sent to the stream.
+// The footer itself is not part of the checksum.
+class FactOutput {
+    std::ofstream stream;
+    std::array<char,64*1024> buffer;
+    std::size_t used=0;
+    std::uint64_t hash=kFnvOffset;
+    const std::uint32_t* cancelled;
+    void flush_block(){
+        if(cancelled&&*cancelled)throw std::runtime_error("fact store save cancelled");
+        hash=update_checksum(hash,buffer.data(),used);
+        stream.write(buffer.data(),std::streamsize(used));
+        if(!stream)throw std::runtime_error("fact store write failed");
+        used=0;
+    }
+public:
+    FactOutput(const std::string& path,const std::uint32_t* stop)
+        :stream(perfsage::native_io_path(path),std::ios::binary|std::ios::trunc),cancelled(stop){
+        if(!stream)throw std::runtime_error("cannot create fact store");
+    }
+    void write(const char* data,std::size_t size){
+        while(size){
+            if(used==buffer.size())flush_block();
+            const auto n=std::min(size,buffer.size()-used);
+            std::memcpy(buffer.data()+used,data,n);
+            used+=n;data+=n;size-=n;
+        }
+    }
+    void finish(){
+        flush_block();
+        stream.write(reinterpret_cast<const char*>(&hash),sizeof(hash));
+        stream.close();
+        if(!stream)throw std::runtime_error("fact store integrity footer write or close failed");
+    }
+};
+template<class T> static void put(FactOutput& out,const T& value){out.write(reinterpret_cast<const char*>(&value),sizeof(value));}
 template<class T> static T get(std::istream& in){T value{};in.read(reinterpret_cast<char*>(&value),sizeof(value));if(!in)throw std::runtime_error("truncated fact store");return value;}
 // A load knows its payload bound once. Tracking consumed bytes preserves the
 // allocation guards without seeking to EOF and back for every nested length.
 class FactInput {
     std::istream& stream;
     std::uint64_t bytes_left;
+    std::array<char,64*1024> buffer;
+    std::size_t cursor=0,limit=0;
+    void refill(){
+        limit=std::size_t(std::min<std::uint64_t>(buffer.size(),bytes_left));
+        stream.read(buffer.data(),std::streamsize(limit));
+        if(!stream)throw std::runtime_error("truncated fact store");
+        cursor=0;
+    }
 public:
     FactInput(std::istream& input,std::uint64_t length):stream(input),bytes_left(length){}
     std::uint64_t remaining()const noexcept{return bytes_left;}
-    int peek(){if(!bytes_left)throw std::runtime_error("truncated fact store");return stream.peek();}
+    int peek(){if(!bytes_left)throw std::runtime_error("truncated fact store");if(cursor==limit)refill();return static_cast<unsigned char>(buffer[cursor]);}
     void read(char* data,std::streamsize size) {
         if(size<0||std::uint64_t(size)>bytes_left)throw std::runtime_error("truncated fact store");
-        stream.read(data,size);if(!stream)throw std::runtime_error("truncated fact store");
-        bytes_left-=std::uint64_t(size);
+        while(size){
+            if(cursor==limit)refill();
+            const auto n=std::min(std::size_t(size),limit-cursor);
+            std::memcpy(data,buffer.data()+cursor,n);
+            cursor+=n;data+=n;size-=std::streamsize(n);bytes_left-=n;
+        }
     }
 };
 template<class T> static T get(FactInput& in){T value{};in.read(reinterpret_cast<char*>(&value),sizeof(value));return value;}
-static void put_string(std::ostream& out,const std::string& s){
+static void put_string(FactOutput& out,const std::string& s){
     if(!valid_utf8(s))throw std::runtime_error("invalid UTF-8 in native fact store string");
     if(s.size()>std::size_t((std::numeric_limits<std::streamsize>::max)()))throw std::runtime_error("fact store string exceeds stream limit");
-    put(out,std::uint64_t(s.size()));out.write(s.data(),std::streamsize(s.size()));if(!out)throw std::runtime_error("fact store write failed");}
+    put(out,std::uint64_t(s.size()));out.write(s.data(),s.size());}
 static std::uint64_t count(FactInput& in){const auto n=get<std::uint64_t>(in);
     if(n>in.remaining()||n>std::uint64_t((std::numeric_limits<std::size_t>::max)()))throw std::runtime_error("invalid fact store length");return n;}
 static constexpr std::uint64_t kFactStoreMagic=0x33544341465350;
 static constexpr std::uint64_t kFactStoreV4Magic=0x34544341465350;
 static constexpr std::uint64_t kFactStoreV5Magic=0x35544341465350;
 static constexpr std::uint64_t kLegacyFactStoreMagic=0x32544341465350;
-static constexpr std::uint64_t kFnvOffset=14695981039346656037ull;
-static constexpr std::uint64_t kFnvPrime=1099511628211ull;
 static std::uint64_t checksum_prefix(const std::string& path,std::uint64_t size,
     const std::uint32_t* cancelled=nullptr,std::uint64_t* polls=nullptr){
     std::ifstream in(perfsage::native_io_path(path),std::ios::binary);if(!in)throw std::runtime_error("cannot read fact store for integrity check");
     std::array<char,64*1024> buffer{};std::uint64_t hash=kFnvOffset,remaining=size;
     while(remaining){const auto chunk=std::streamsize(std::min<std::uint64_t>(remaining,buffer.size()));in.read(buffer.data(),chunk);
         if(in.gcount()!=chunk)throw std::runtime_error("truncated fact store during integrity check");
-        for(std::streamsize i=0;i<chunk;++i){hash^=static_cast<unsigned char>(buffer[std::size_t(i)]);hash*=kFnvPrime;}
+        hash=update_checksum(hash,buffer.data(),std::size_t(chunk));
         if(cancelled&&*cancelled)throw std::runtime_error("fact store load cancelled");
         if(polls)load_poll(cancelled,*polls);
         remaining-=std::uint64_t(chunk);
@@ -1363,7 +1483,7 @@ static std::string get_string(FactInput& in){
 static void save_poll(const std::uint32_t* cancelled,std::uint64_t& polls){
     if((++polls&4095u)==0u&&cancelled&&*cancelled)throw std::runtime_error("fact store save cancelled");
 }
-[[maybe_unused]] static void put_value(std::ostream& out,const Value& value,const std::uint32_t* cancelled,std::uint64_t& polls){
+[[maybe_unused]] static void put_value(FactOutput& out,const Value& value,const std::uint32_t* cancelled,std::uint64_t& polls){
     if(std::holds_alternative<IdentityInteger>(value.data))throw std::runtime_error("boundary identity integer is not a durable fact scalar");
     save_poll(cancelled,polls);
     put(out,std::uint8_t(value.data.index()));
@@ -1373,6 +1493,29 @@ static void save_poll(const std::uint32_t* cancelled,std::uint64_t& polls){
     else if(const auto* v=std::get_if<double>(&value.data)){if(!std::isfinite(*v))throw std::runtime_error("non-finite number in native fact store");put(out,*v);}
     else if(const auto* v=std::get_if<Array>(&value.data)){put(out,std::uint64_t(v->size()));for(const auto& x:*v)put_value(out,x,cancelled,polls);}
     else if(const auto* v=std::get_if<Object>(&value.data)){put(out,std::uint64_t(v->size()));for(const auto& x:*v){put_string(out,x.first);put_value(out,x.second,cancelled,polls);}}
+}
+// Grouped families retain the original object-of-arrays wire shape. Decode
+// one row at a time so a cache hit never needs a second full-size object tree.
+template<class ReadRow>
+static void read_fact_thread(FactInput& in,Store& store,const std::string& family,
+                             const std::string& tid,ReadRow read_row){
+    if(get<std::uint8_t>(in)!=4)throw std::runtime_error("invalid fact thread array");
+    const auto length=count(in);
+    if(family=="blocked_reasons"){
+        auto [group,inserted]=store.blocked.try_emplace(tid);
+        if(!inserted)throw std::runtime_error("duplicate blocked thread");
+        for(std::uint64_t j=0;j<length;++j)group->second.append(read_row());
+    }else{
+        if(!store.next_info.threads.try_emplace(tid).second)throw std::runtime_error("duplicate scheduler thread");
+        for(std::uint64_t j=0;j<length;++j){
+            const auto row=read_row();
+            const auto& point=row.items();
+            if(point.size()!=3||!std::holds_alternative<std::int64_t>(point[0].data)||
+               !std::holds_alternative<std::string>(point[1].data)||!std::holds_alternative<std::int64_t>(point[2].data))
+                throw std::runtime_error("invalid next_info fact");
+            store.next_info.append(tid,point[0].integer(),point[1].text(),point[2].integer());
+        }
+    }
 }
 static Value get_value(FactInput& in,int depth=0,const std::uint32_t* cancelled=nullptr,
     std::uint64_t* polls=nullptr,Store* store=nullptr,int type=-1){
@@ -1384,7 +1527,14 @@ static Value get_value(FactInput& in,int depth=0,const std::uint32_t* cancelled=
         case 4:{Array a;const auto n=count(in);a.reserve(std::size_t(n));for(std::uint64_t i=0;i<n;++i)a.push_back(get_value(in,depth+1,cancelled,polls));return a;}
         case 5:{Object o;const auto n=count(in);for(std::uint64_t i=0;i<n;++i){auto key=get_string(in);
             if(o.count(key))throw std::runtime_error("duplicate fact store object key");
-            if(depth==0&&store&&Store::compact_family(key)&&key!="binder_pairs"){
+            if(depth==0&&store&&(key=="blocked_reasons"||key=="next_info")&&in.peek()==5){
+                get<std::uint8_t>(in);const auto groups=count(in);
+                for(std::uint64_t j=0;j<groups;++j){
+                    const auto tid=get_string(in);
+                    read_fact_thread(in,*store,key,tid,[&]{return get_value(in,depth+3,cancelled,polls);});
+                }
+                o.emplace(std::move(key),Object{});
+            }else if(depth==0&&store&&Store::compact_family(key)&&key!="binder_pairs"){
                 const auto tag=get<std::uint8_t>(in);
                 if(tag==4){const auto length=count(in);store->metadata[key]=Array{};
                     for(std::uint64_t j=0;j<length;++j)store->append_event(key,get_value(in,depth+2,cancelled,polls));
@@ -1416,10 +1566,10 @@ static void validate_store(const Store& store){
     const bool sqlite_rows=store.metadata.at("source_ref_kind").text()=="sqlite_row_id";
     auto valid_line=[&](std::int64_t line){return (sqlite_rows?line>=0:line>0)&&std::uint64_t(line)<=store.line_count;};
     for(const auto& thread:store.states)for(const auto& row:thread.second)
-        if(row.start<0||row.end<=row.start||row.kind<1||row.kind>5||!valid_line(row.line)||!valid_line(row.end_line)||row.cpu< -1)
+        if(row.start()<0||row.end()<=row.start()||row.kind<1||row.kind>5||!valid_line(row.line())||!valid_line(row.end_line())||row.cpu()< -1)
             throw std::runtime_error("invalid state row in fact store");
     for(const auto& thread:store.functions)for(std::size_t i=0;i<thread.second.size();++i){const auto& row=thread.second[i];
-        if(row.tid!=thread.first||row.start<0||row.end<row.start||!row.closed||!valid_line(row.line)||!valid_line(row.end_line)||
+        if(row.tid!=thread.first||row.start()<0||row.end()<row.start()||!row.closed||!valid_line(row.line)||!valid_line(row.end_line)||
            row.parent< -1||(row.parent>=0&&(std::uint64_t(row.parent)>=thread.second.size()||row.parent==std::int64_t(i)))||
            !valid_utf8(row.name)||!valid_utf8(row.cookie))
             throw std::runtime_error("invalid function row in fact store");}
@@ -1428,9 +1578,10 @@ static void validate_store(const Store& store){
     // order while rejecting cyclic ancestry before saving or consuming facts.
     for(const auto& thread:store.functions) {
         std::vector<std::uint8_t> color(thread.second.size(),0);
+        std::vector<std::size_t> path;
         for(std::size_t origin=0;origin<thread.second.size();++origin) {
             if(color[origin])continue;
-            std::vector<std::size_t> path;std::size_t cursor=origin;
+            path.clear();std::size_t cursor=origin;
             while(color[cursor]==0) {
                 color[cursor]=1;path.push_back(cursor);
                 const auto parent=thread.second[cursor].parent;
@@ -1445,12 +1596,12 @@ static void validate_store(const Store& store){
     const bool sqlite_row_refs=store.metadata.at("source_ref_kind").text()=="sqlite_row_id";
     for(const auto& thread:store.wakes)for(const auto& row:thread.second)
         if(row.wakee!=thread.first||row.stamp<0||row.kind<1||row.kind>3||row.state<0||row.state>5||
-           (row.line==0?!sqlite_row_refs:!valid_line(row.line))||
+           (row.line()==0?!sqlite_row_refs:!valid_line(row.line()))||
            (row.wait_start<0&&row.wait_start!=-1)||(row.wait_start>=0&&row.wait_start>row.stamp)||
-           (row.wait_line<0&&row.wait_line!=-1)||(row.wait_start<0&&row.wait_line!=-1))
+           (row.wait_line()<0&&row.wait_line()!=-1)||(row.wait_start<0&&row.wait_line()!=-1))
             throw std::runtime_error("invalid wake row in fact store");
     for(const auto& family:store.timelines)for(const auto& thread:family.second)for(const auto& row:thread.second)
-        if(row.stamp<0||!valid_line(row.line))throw std::runtime_error("invalid point row in fact store");
+        if(row.stamp<0||!valid_line(row.line()))throw std::runtime_error("invalid point row in fact store");
     for(const auto& row:store.names)if(!valid_utf8(row.second))throw std::runtime_error("invalid UTF-8 in native thread name");
     if(store.resource_path_ids.size()!=store.resource_paths.size())
         throw std::runtime_error("invalid native resource path dictionary index");
@@ -1505,12 +1656,12 @@ static void validate_store(const Store& store){
 // Storage-only codec. Shared strings/schemas retain exact Values; CompactRows
 // is serialized from its existing columns without projecting per-event maps.
 struct FactWireWriter {
-    std::ostream& out;
+    FactOutput& out;
     const std::uint32_t* cancelled;
     std::uint64_t polls=0;
     std::map<std::string,std::uint32_t> strings;
     std::map<std::vector<std::string>,std::uint32_t> schemas;
-    FactWireWriter(std::ostream& stream,const std::uint32_t* stop):out(stream),cancelled(stop){}
+    FactWireWriter(FactOutput& stream,const std::uint32_t* stop):out(stream),cancelled(stop){}
     void poll(){save_poll(cancelled,polls);}
     void string(const std::string& text){
         auto found=strings.find(text);
@@ -1589,10 +1740,26 @@ struct FactWireWriter {
         }else if(const auto* x=std::get_if<Object>(&v.data)){
             std::vector<std::string> keys;keys.reserve(x->size());for(const auto& item:*x)keys.push_back(item.first);schema(keys);
             for(const auto& item:*x){
-                if(store&&store->compact_events(item.first)){
+                if(store&&item.first=="blocked_reasons"&&!store->blocked.empty()){
+                    put(out,std::uint8_t(5));std::vector<std::string> tids;
+                    for(const auto& group:store->blocked)tids.push_back(group.first);
+                    schema(tids);
+                    for(const auto& group:store->blocked)array(group.second);
+                }else if(store&&item.first=="next_info"&&!store->next_info.threads.empty()){
+                    put(out,std::uint8_t(5));std::vector<std::string> tids;
+                    for(const auto& group:store->next_info.threads)tids.push_back(group.first);
+                    schema(tids);
+                    for(const auto& group:store->next_info.threads){
+                        put(out,std::uint8_t(4));put(out,std::uint64_t(group.second.size()));
+                        for(const auto& point:group.second){
+                            put(out,std::uint8_t(4));put(out,std::uint64_t(3));
+                            value(point.stamp);put(out,std::uint8_t(3));string(store->next_info.texts[point.text_id]);value(point.line);
+                        }
+                    }
+                }else if(store&&store->compact_events(item.first)){
                     const auto& rows=store->compact_metadata_.at(item.first);
                     if(item.first=="binder_pairs")pairs(item.second,rows);
-                    else if(item.first=="binder_events"||item.first=="block_requests"||item.first=="io_intervals")array(rows);
+                    else if(item.first=="binder_events"||item.first=="block_requests"||item.first=="io_intervals"||item.first=="instant_markers")array(rows);
                     else compact(rows);
                 }
                 else value(item.second);
@@ -1670,11 +1837,19 @@ struct FactWireReader {
                 for(std::size_t i=0;i<n;++i){
                     // Recursive schema definitions can reallocate schemas.
                     auto key=schemas[id][i];
+                    if(depth==0&&store&&(key=="blocked_reasons"||key=="next_info")&&in.peek()==5){
+                        get<std::uint8_t>(in);const auto threads=schema();const auto groups=schemas[threads].size();
+                        for(std::size_t j=0;j<groups;++j){
+                            const auto tid=schemas[threads][j];
+                            read_fact_thread(in,*store,key,tid,[&]{return value(depth+3);});
+                        }
+                        o.emplace(std::move(key),Object{});continue;
+                    }
                     if(depth==0&&store&&(key=="interrupt_intervals"||key=="cpu_idle_intervals"||key=="scheduler_idle_intervals"||
                             key=="filemap_events"||key=="frame_timeline"||key=="operation_preemption_switches")){
                         if(in.peek()==7){get<std::uint8_t>(in);store->compact_metadata_.emplace(key,compact());o.emplace(std::move(key),Array{});continue;}
                     }
-                    if(store&&((depth==0&&(key=="binder_events"||key=="block_requests"||key=="io_intervals"))||
+                    if(store&&((depth==0&&(key=="binder_events"||key=="block_requests"||key=="io_intervals"||key=="instant_markers"))||
                         (pair_object&&key=="pairs"))&&in.peek()==4){
                         get<std::uint8_t>(in);const auto length=count(in);CompactRows rows;
                         for(std::uint64_t j=0;j<length;++j){
@@ -1731,22 +1906,29 @@ std::uintmax_t Store::estimated_resident_bytes()const{
     };
     std::uintmax_t size=sizeof(Store)+value_bytes(value_bytes,metadata)+value_bytes(value_bytes,decode_statistics);
     size+=map_bytes(states)+map_bytes(functions)+map_bytes(wakes)+map_bytes(timelines);
-    for(const auto& row:states)size+=vector_bytes(row.second);
-    for(const auto& row:wakes)size+=vector_bytes(row.second);
+    const auto scheduler_bytes=[&](const auto& rows){
+        return vector_bytes(rows)+3*sizeof(std::int64_t)*std::count_if(rows.begin(),rows.end(),
+            [](const auto& row){return row.is_wide();});
+    };
+    for(const auto& row:states)size+=scheduler_bytes(row.second);
+    for(const auto& row:wakes)size+=scheduler_bytes(row.second);
     for(const auto& row:functions) {
         size+=vector_bytes(row.second);
         for(const auto& call:row.second)size+=string_bytes(call.name)+string_bytes(call.cookie);
     }
     for(const auto& family:timelines) {
         size+=string_bytes(family.first)+map_bytes(family.second);
-        for(const auto& row:family.second)size+=vector_bytes(row.second);
+        for(const auto& row:family.second)size+=scheduler_bytes(row.second);
     }
     size+=map_bytes(names)+map_bytes(processes)+map_bytes(resource_path_ids)+strings_bytes(resource_paths);
     for(const auto& row:names)size+=string_bytes(row.second);
     for(const auto& row:resource_path_ids)size+=string_bytes(row.first);
     size+=vector_bytes(file_io_events)+vector_bytes(bio_latency_events)+map_bytes(compact_metadata_)+map_bytes(projected_metadata_);
     for(const auto& row:projected_metadata_)size+=string_bytes(row.first)+value_bytes(value_bytes,row.second);
-    for(const auto& [family,rows]:compact_metadata_) {
+    size+=map_bytes(next_info.threads)+strings_bytes(next_info.texts)+map_bytes(next_info.ids)+map_bytes(blocked);
+    for(const auto& [key,rows]:next_info.threads)size+=string_bytes(key)+vector_bytes(rows);
+    for(const auto& text:next_info.ids)size+=string_bytes(text.first);
+    for(const auto* table:{&compact_metadata_,&blocked})for(const auto& [family,rows]:*table) {
         size+=string_bytes(family)+vector_bytes(rows.cells_)+vector_bytes(rows.types_)+vector_bytes(rows.rows_);
         size+=vector_bytes(rows.schemas_)+map_bytes(rows.schema_ids_)+strings_bytes(rows.strings_)+map_bytes(rows.string_ids_);
         for(const auto& schema:rows.schemas_)size+=strings_bytes(schema);
@@ -1763,23 +1945,22 @@ void Store::save(const std::string& path,const std::uint32_t* cancelled)const{
     validate_store(*this);
     std::uint64_t polls=0;
     auto poll=[&](){save_poll(cancelled,polls);};
-    std::ofstream out(perfsage::native_io_path(path),std::ios::binary|std::ios::trunc);
-    if(!out)throw std::runtime_error("cannot create fact store");
+    FactOutput out(path,cancelled);
     // Physical encoding only: logical facts, parser/cache identities and the
     // native-fact-asset generation remain unchanged. Read v2/v3/v4 explicitly.
     put(out,kFactStoreV5Magic);
     put(out,event_count);put(out,line_count);put(out,quality_count);put(out,open_markers);put(out,first);put(out,last);
     FactWireWriter codec(out,cancelled);codec.value(metadata,this);
-    put(out,std::uint64_t(states.size()));for(const auto& t:states){poll();put(out,t.first);put(out,std::uint64_t(t.second.size()));for(const auto& r:t.second){poll();put(out,r.start);put(out,r.end);put(out,r.line);put(out,r.end_line);put(out,r.cpu);put(out,std::int32_t(r.kind));}}
+    put(out,std::uint64_t(states.size()));for(const auto& t:states){poll();put(out,t.first);put(out,std::uint64_t(t.second.size()));for(const auto& r:t.second){poll();put(out,r.start());put(out,r.end());put(out,r.line());put(out,r.end_line());put(out,r.cpu());put(out,std::int32_t(r.kind));}}
     put(out,std::uint64_t(functions.size()));for(const auto& t:functions){poll();put(out,t.first);put(out,std::uint64_t(t.second.size()));for(const auto& r:t.second){poll();
-        for(auto v:{r.start,r.end,r.line,r.end_line,r.finish,r.pid,r.parent})put(out,v);
+        for(auto v:{r.start(),r.end(),r.line,r.end_line,r.finish,r.pid,r.parent})put(out,v);
         codec.string(r.name);put(out,std::uint8_t((r.asynchronous?1:0)|(r.cookie.empty()?0:2)));
         if(!r.cookie.empty())codec.string(r.cookie);}}
     put(out,std::uint64_t(wakes.size()));for(const auto& t:wakes){poll();put(out,t.first);put(out,std::uint64_t(t.second.size()));for(const auto& w:t.second){poll();
-        for(auto v:{w.stamp,w.waker,w.wait_start,w.wait_line,w.line})put(out,v);put(out,std::int32_t(w.state));put(out,std::int32_t(w.kind));put(out,std::uint8_t(w.io));}}
+        for(auto v:{w.stamp,w.waker(),w.wait_start,w.wait_line(),w.line()})put(out,v);put(out,std::int32_t(w.state));put(out,std::int32_t(w.kind));put(out,std::uint8_t(w.io));}}
     put(out,std::uint64_t(timelines.size()));for(const auto& family:timelines){poll();put_string(out,family.first);put(out,std::uint64_t(family.second.size()));
         for(const auto& thread:family.second){poll();put(out,thread.first);put(out,std::uint64_t(thread.second.size()));for(const auto& p:thread.second){poll();
-            put(out,p.stamp);put(out,p.a);put(out,p.b);put(out,p.line);put(out,std::int32_t(p.kind));}}}
+            put(out,p.stamp);put(out,p.a());put(out,p.b());put(out,p.line());put(out,std::int32_t(p.kind));}}}
     put(out,std::uint64_t(names.size()));for(const auto& t:names){poll();put(out,t.first);put_string(out,t.second);}
     put(out,std::uint64_t(processes.size()));for(const auto& t:processes){poll();put(out,t.first);put(out,t.second);}
     put(out,std::uint64_t(resource_paths.size()));for(const auto& path:resource_paths){poll();put_string(out,path);}
@@ -1789,14 +1970,7 @@ void Store::save(const std::string& path,const std::uint32_t* cancelled)const{
     put(out,std::uint64_t(bio_latency_events.size()));for(const auto& row:bio_latency_events){poll();
         for(const auto value:{row.start,row.end,row.tid,row.line,row.path_id})put(out,value);put(out,std::int32_t(row.path_resolution));}
     if(cancelled&&*cancelled)throw std::runtime_error("fact store save cancelled");
-    out.flush();if(!out)throw std::runtime_error("fact store write failed");out.close();
-    if(!out)throw std::runtime_error("fact store close failed");
-    const auto payload_size=std::filesystem::file_size(perfsage::native_io_path(path));
-    const auto checksum=checksum_prefix(path,payload_size,cancelled,&polls);
-    std::ofstream footer(perfsage::native_io_path(path),std::ios::binary|std::ios::app);
-    if(!footer)throw std::runtime_error("cannot append fact store integrity footer");
-    put(footer,checksum);footer.flush();if(!footer)throw std::runtime_error("fact store integrity footer write failed");
-    footer.close();if(!footer)throw std::runtime_error("fact store integrity footer close failed");
+    out.finish();
 }
 Store Store::load(const std::string& path,const std::uint32_t* cancelled){
     std::uint64_t cancellation_polls=0;
@@ -1825,20 +1999,33 @@ Store Store::load(const std::string& path,const std::uint32_t* cancelled){
     s.first=get<std::int64_t>(in);s.last=get<std::int64_t>(in);
     s.metadata=compact_wire?codec.value(0,&s):get_value(in,0,cancelled,&cancellation_polls,&s);
     auto n=count(in);for(std::uint64_t i=0;i<n;++i){poll();auto tid=get<std::int64_t>(in);if(s.states.count(tid))throw std::runtime_error("duplicate thread in fact store states");auto m=count(in);auto& rows=s.states[tid];rows.reserve(std::size_t(m));for(std::uint64_t j=0;j<m;++j){poll();
-        State r;r.start=get<std::int64_t>(in);r.end=get<std::int64_t>(in);r.line=get<std::int64_t>(in);r.end_line=get<std::int64_t>(in);r.cpu=get<std::int64_t>(in);r.kind=get<std::int32_t>(in);rows.push_back(r);}}
+        const auto start=get<std::int64_t>(in),end=get<std::int64_t>(in);
+        const auto line=get<std::int64_t>(in),end_line=get<std::int64_t>(in),cpu=get<std::int64_t>(in);
+        const auto kind=get<std::int32_t>(in);
+        if(kind<1||kind>5)throw std::runtime_error("invalid state row in fact store");
+        // A positive legacy interval can become empty on the microsecond grid.
+        // Match Builder::change, which emits only positive scheduler spans.
+        if(start>=0&&start<end&&start/1000==end/1000)continue;
+        rows.emplace_back(start,end,line,end_line,cpu,kind);}}
     n=count(in);for(std::uint64_t i=0;i<n;++i){poll();auto tid=get<std::int64_t>(in);if(s.functions.count(tid))throw std::runtime_error("duplicate thread in fact store functions");auto m=count(in);auto& rows=s.functions[tid];rows.reserve(std::size_t(m));for(std::uint64_t j=0;j<m;++j){poll();
-        Function r;r.start=get<std::int64_t>(in);r.end=get<std::int64_t>(in);r.line=get<std::int64_t>(in);r.end_line=get<std::int64_t>(in);r.tid=compact_wire?tid:get<std::int64_t>(in);r.finish=get<std::int64_t>(in);r.pid=get<std::int64_t>(in);r.parent=get<std::int64_t>(in);
+        const auto start=get<std::int64_t>(in),end=get<std::int64_t>(in);
+        if(end<start)throw std::runtime_error("invalid function row in fact store");
+        Function r;r.set_start(start);r.set_end(end);r.line=get<std::int64_t>(in);r.end_line=get<std::int64_t>(in);r.tid=compact_wire?tid:get<std::int64_t>(in);r.finish=get<std::int64_t>(in);r.pid=get<std::int64_t>(in);r.parent=get<std::int64_t>(in);
         if(compact_wire){r.name=codec.string();const auto flags=get<std::uint8_t>(in);
             if(flags>3)throw std::runtime_error("invalid compact function flags");
             r.asynchronous=(flags&1)!=0;if(flags&2)r.cookie=codec.string();
         }else{r.name=get_string(in);r.cookie=get_string(in);r.asynchronous=get_bool(in);}
         r.closed=true;rows.push_back(std::move(r));}}
     n=count(in);for(std::uint64_t i=0;i<n;++i){poll();auto tid=get<std::int64_t>(in);if(s.wakes.count(tid))throw std::runtime_error("duplicate thread in fact store wakes");auto m=count(in);auto& rows=s.wakes[tid];rows.reserve(std::size_t(m));for(std::uint64_t j=0;j<m;++j){poll();
-        Wake w{};w.stamp=get<std::int64_t>(in);w.waker=get<std::int64_t>(in);w.wakee=compact_wire?tid:get<std::int64_t>(in);w.wait_start=get<std::int64_t>(in);w.wait_line=get<std::int64_t>(in);w.line=get<std::int64_t>(in);
-        w.state=get<std::int32_t>(in);w.kind=get<std::int32_t>(in);w.io=get_bool(in);rows.push_back(w);}}
+        const auto stamp=get<std::int64_t>(in),waker=get<std::int64_t>(in),wakee=compact_wire?tid:get<std::int64_t>(in);
+        const auto start=get<std::int64_t>(in),wait_line=get<std::int64_t>(in),line=get<std::int64_t>(in);
+        const auto state=get<std::int32_t>(in),kind=get<std::int32_t>(in);
+        if(state<0||state>5||kind<1||kind>3)throw std::runtime_error("invalid wake row in fact store");
+        rows.emplace_back(stamp,waker,wakee,start,wait_line,line,state,kind,get_bool(in));}}
     n=count(in);for(std::uint64_t i=0;i<n;++i){poll();auto name=get_string(in);if(s.timelines.count(name))throw std::runtime_error("duplicate family in fact store timelines");auto m=count(in);auto& family=s.timelines[name];for(std::uint64_t j=0;j<m;++j){poll();
-        auto tid=get<std::int64_t>(in);if(family.count(tid))throw std::runtime_error("duplicate thread in fact store timeline");auto len=count(in);auto& rows=family[tid];rows.reserve(std::size_t(len));for(std::uint64_t k=0;k<len;++k){poll();Point p{};
-            p.stamp=get<std::int64_t>(in);p.a=get<std::int64_t>(in);p.b=get<std::int64_t>(in);p.line=get<std::int64_t>(in);p.kind=get<std::int32_t>(in);rows.push_back(p);}}}
+        auto tid=get<std::int64_t>(in);if(family.count(tid))throw std::runtime_error("duplicate thread in fact store timeline");auto len=count(in);auto& rows=family[tid];rows.reserve(std::size_t(len));for(std::uint64_t k=0;k<len;++k){poll();
+            const auto stamp=get<std::int64_t>(in),a=get<std::int64_t>(in),b=get<std::int64_t>(in),line=get<std::int64_t>(in);
+            rows.emplace_back(stamp,a,b,line,get<std::int32_t>(in));}}}
     n=count(in);for(std::uint64_t i=0;i<n;++i){poll();auto tid=get<std::int64_t>(in);if(!s.names.emplace(tid,get_string(in)).second)throw std::runtime_error("duplicate thread name in fact store");}
     n=count(in);for(std::uint64_t i=0;i<n;++i){poll();auto tid=get<std::int64_t>(in);if(!s.processes.emplace(tid,get<std::int64_t>(in)).second)throw std::runtime_error("duplicate process identity in fact store");}
     if(has_resource_sections) {
@@ -1933,10 +2120,10 @@ PERFSAGE_KERNEL int perfsage_facts_thread(void* value,std::int64_t tid,void** ou
             // Metadata marker names are excluded exactly as in the shared
             // marker predicate; async spans are never synchronous CPU work.
             const bool work=!perfsage::non_stack_marker(row.name,row.asynchronous);
-            const std::int64_t columns[]={row.start,row.end,std::int64_t(i+1),row.parent<0?0:row.parent+1,std::int64_t(i),p->second,work?1:0,1};
+            const std::int64_t columns[]={row.start(),row.end(),std::int64_t(i+1),row.parent<0?0:row.parent+1,std::int64_t(i),p->second,work?1:0,1};
             calls.insert(calls.end(),std::begin(columns),std::end(columns));
         }
-        const auto st=h.store.states.find(tid);if(st!=h.store.states.end())for(const auto& row:st->second){states.push_back(row.start);states.push_back(row.end);states.push_back(row.kind-1);}
+        const auto st=h.store.states.find(tid);if(st!=h.store.states.end())for(const auto& row:st->second){states.push_back(row.start());states.push_back(row.end());states.push_back(row.kind-1);}
         if(perfsage_trace_thread_register(calls.data(),calls.size()/8,states.data(),states.size()/3,output))throw std::runtime_error("native parsed thread registration rejected");
         perfsage::facts::Array labels_array;for(auto& name:names)labels_array.emplace_back(std::move(name));h.text=perfsage::facts::Value(std::move(labels_array)).json();
         *labels=h.text.data();*size=h.text.size();return 0;
@@ -1954,7 +2141,7 @@ PERFSAGE_KERNEL int perfsage_facts_state_source(void* value,void** output,const 
         std::vector<std::int64_t> tids,reuse(threads.size(),-1);std::vector<std::vector<std::int64_t>> columns;
         std::vector<const std::int64_t*> pointers;std::vector<std::size_t> lengths;perfsage::facts::Array names;
         for(const auto& thread:threads){tids.push_back(thread.first);names.emplace_back(std::to_string(thread.first));
-            columns.emplace_back();auto& packed=columns.back();for(const auto& r:thread.second){packed.push_back(r.start);packed.push_back(r.end);packed.push_back(r.kind-1);}}
+            columns.emplace_back();auto& packed=columns.back();for(const auto& r:thread.second){packed.push_back(r.start());packed.push_back(r.end());packed.push_back(r.kind-1);}}
         for(const auto& c:columns){pointers.push_back(c.data());lengths.push_back(c.size()/3);}
         if(perfsage_state_source_update(nullptr,tids.data(),pointers.data(),lengths.data(),reuse.data(),tids.size(),output))throw std::runtime_error("parsed native state source rejected");
         h.text=perfsage::facts::Value(std::move(names)).json();*labels=h.text.data();*size=h.text.size();return 0;

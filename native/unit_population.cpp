@@ -151,14 +151,14 @@ struct CandidateGroup {
     std::vector<std::size_t> rows;
 };
 
-std::int64_t median(std::vector<std::int64_t> values) {
+std::int64_t median(std::vector<std::int64_t> values, std::int64_t quantum=1000) {
     if(values.empty())return 0;
     const auto middle=values.begin()+static_cast<std::ptrdiff_t>(values.size()/2);
     std::nth_element(values.begin(),middle,values.end());
     if(values.size()%2)return *middle;
     const auto lower=*std::max_element(values.begin(),middle);
     const long double average=(static_cast<long double>(lower)+*middle)/2.0L;
-    return static_cast<std::int64_t>(average);
+    return static_cast<std::int64_t>(average/quantum)*quantum;
 }
 std::optional<std::int64_t> hypothesis_impact(const V& hypothesis) {
     const V* root=&hypothesis;
@@ -347,8 +347,8 @@ PopulationPlans build_population_plans(const SourceSet& sources,const ScopePlan&
     const auto center=median(durations);std::vector<std::int64_t> deviations;
     for(auto value:durations)deviations.push_back(std::llabs(value-center));
     const auto severe_limit=durations.empty()?0:center+std::max<std::int64_t>({
-        static_cast<std::int64_t>(std::llround(median(deviations)*3.0*1.4826)),
-        static_cast<std::int64_t>(std::llround(center*.25)),1000000});
+        static_cast<std::int64_t>(median(deviations)*3.0*1.4826/1000)*1000,
+        center/4000*1000,1000000});
     std::map<std::string,CandidateGroup> groups;
     for(auto index:selected_targets) {
         auto& row=rows[index];const auto key=row.scope_key+"|"+row.branch+"|"+row.leaf;
@@ -4588,8 +4588,8 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
     const auto center=median(all_durations);std::vector<std::int64_t> deviations;
     for(const auto value:all_durations)deviations.push_back(std::llabs(value-center));
     const auto severe_limit=all_durations.empty()?0:center+std::max<std::int64_t>({
-        static_cast<std::int64_t>(std::llround(median(deviations)*3.0*1.4826)),
-        static_cast<std::int64_t>(std::llround(center*.25)),1000000});
+        static_cast<std::int64_t>(median(deviations)*3.0*1.4826/1000)*1000,
+        center/4000*1000,1000000});
     A merged_candidates;std::set<std::string> investigated,deferred;
     for(auto& [key,aggregate]:candidates) {
         const auto count=aggregate.members.size();std::vector<std::int64_t> durations,deltas;
@@ -5506,7 +5506,7 @@ V reduce_receipts(const V& ordered_receipt_refs,const V& frozen_input,const Cont
         {"frame_comparisons",V(std::move(comparison_rows))},
         {"case_comparison_contracts",V(std::move(case_comparison_contracts))},
         {"comparison_status_counts",[&] {O o;for(const auto& [k,v]:status_counts)o[k]=v;return V(std::move(o));}()},
-        {"metric_delta_median",metric_deltas.empty()?V():V(median(std::move(metric_deltas)))},
+        {"metric_delta_median",metric_deltas.empty()?V():V(median(std::move(metric_deltas),1))},
         {"target_observation_ids",[&] {A a;for(const auto& id:all_targets)a.emplace_back(id);return V(std::move(a));}()},
         {"target_observation_count",static_cast<std::int64_t>(all_targets.size())},
         {"baseline_observation_ids",V(std::move(baseline_ids_value))},

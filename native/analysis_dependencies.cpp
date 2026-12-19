@@ -201,10 +201,10 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
         auto& packed=state_columns.back();packed.reserve(rows.size()*3);
         I previous_end=-1;
         for(const auto& row:rows) {
-            if(!valid_span(row.start,row.end)||row.kind<1||row.kind>5||row.start<previous_end)
+            if(!valid_span(row.start(),row.end())||row.kind<1||row.kind>5||row.start()<previous_end)
                 throw NativeFailure("state source is outside the native query contract");
-            previous_end=row.end;
-            packed.insert(packed.end(),{row.start,row.end,I(row.kind-1)});
+            previous_end=row.end();
+            packed.insert(packed.end(),{row.start(),row.end(),I(row.kind-1)});
         }
     }
     if(shared_state) {world.state_handle=shared_state;world.running_handle=shared_running;}
@@ -224,7 +224,7 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
     for(I tid:wake_tids) {
         check_cancel(request);
         for(const auto& wake:store.wake_rows(tid)) {
-            if(wake.wait_start<0||wake.waker<0||wake.stamp<wake.wait_start)continue;
+            if(wake.wait_start<0||wake.waker()<0||wake.stamp<wake.wait_start)continue;
             if(wake.stamp>kMaxExact)throw NativeFailure("wake event is outside the native query contract");
             world.wakes.push_back({tid,&wake});
         }
@@ -233,7 +233,7 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
     std::vector<I> flags;flags.reserve(world.wakes.size()*2);
     for(std::size_t i=0;i<world.wakes.size();++i) {
         const auto& entry=world.wakes[i];const auto& wake=*entry.wake;
-        packed.insert(packed.end(),{entry.tid,wake.wait_start,wake.stamp,wake.waker,wake.line,I(i)});
+        packed.insert(packed.end(),{entry.tid,wake.wait_start,wake.stamp,wake.waker(),wake.line(),I(i)});
         world.d_wakes.push_back(wake.state==4);
         flags.insert(flags.end(),{I(i),I(wake.state==3)});
     }
@@ -244,7 +244,7 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
     std::vector<I> episodes;
     for(const auto& item:store.state_threads())for(std::size_t pos=0;pos<item.second.size();++pos) {
         const auto& state=item.second[pos];if(state.kind==3)
-            episodes.insert(episodes.end(),{item.first,I(pos),state.start,state.end});
+            episodes.insert(episodes.end(),{item.first,I(pos),state.start(),state.end()});
     }
     require(perfsage_sleep_source_create(world.graph.value,episodes.data(),episodes.size()/4,
         flags.data(),flags.size()/2,&world.sleep.value),"Sleep source registration");
@@ -266,7 +266,7 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
             std::vector<I> calls;calls.reserve(functions.size()*8);std::map<std::string,I> names;
             for(std::size_t i=0;i<functions.size();++i) {
                 const auto& row=functions[i];auto inserted=names.emplace(row.name,I(names.size()));
-                const I columns[]={row.start,row.end,I(i+1),row.parent<0?0:row.parent+1,I(i),
+                const I columns[]={row.start(),row.end(),I(i+1),row.parent<0?0:row.parent+1,I(i),
                     inserted.first->second,perfsage::non_stack_marker(row.name,row.asynchronous)?I(0):
                         (perfsage::binder_transport_wrapper(row.name)||perfsage::frame_envelope_wrapper(row.name))?I(2):I(1),I(row.closed)};
                 calls.insert(calls.end(),std::begin(columns),std::end(columns));
@@ -316,7 +316,7 @@ Value project_graph(const facts::Store& store,const NativeWorld& world,const voi
             {"start_ns",edges[i+3]},{"end_ns",edges[i+4]},{"depth",edges[i+5]},
             {"wait_state",wake.state==3?"sleep":wake.state==4?"d":wake.state==5?"io":"unknown"},
             {"relation","observed_wakeup_source"},{"causal_claim",false},
-            {"source_lines",Array{Value(wake.wait_line),Value(wake.line)}}});
+            {"source_lines",Array{Value(wake.wait_line()),Value(wake.line())}}});
     }
     for(std::size_t i=0;i<frontier.size();i+=4)
         output_frontier.emplace_back(Object{{"thread_id",frontier[i]},{"thread_name",name_at(store,frontier[i])},
@@ -360,8 +360,8 @@ Value project_node(const facts::Store& store,const NativeWorld& world,const void
         const I position=episodes[i],a=episodes[i+1],b=episodes[i+2];
         Array lines;const auto& thread_states=store.state_rows(tid);
         if(position>=0&&std::size_t(position)<thread_states.size()) {
-            lines.emplace_back(thread_states[std::size_t(position)].line);
-            lines.emplace_back(thread_states[std::size_t(position)].end_line);
+            lines.emplace_back(thread_states[std::size_t(position)].line());
+            lines.emplace_back(thread_states[std::size_t(position)].end_line());
         }
         auto graph=project_graph(store,world,plan,id,I(i/3));
         const auto native_ranks=sleep_column(plan,id,I(i/3),1,0);
@@ -605,9 +605,9 @@ DependencyResult analyze_dependencies_with_resume(DependencySource& source,const
             perfsage::DWaitRoot d_root{{},world.d_wakes};
             const auto& states=store.state_rows(request.thread_id);
             auto it=std::lower_bound(states.begin(),states.end(),request.start_ns,
-                [](const auto& state,I start){return state.end<=start;});
-            for(;it!=states.end()&&it->start<request.end_ns;++it)
-                if(it->kind==4)d_root.episodes.push_back({I(it-states.begin()),it->start,it->end});
+                [](const auto& state,I start){return state.end()<=start;});
+            for(;it!=states.end()&&it->start()<request.end_ns;++it)
+                if(it->kind==4)d_root.episodes.push_back({I(it-states.begin()),it->start(),it->end()});
             execution_code=perfsage::execute_d_wait(&execution,d_root,native_resume.data(),native_resume.size(),
                 resume_graphs?additional_graph_nodes:-1,&plan.value);
         } else execution_code=resume_graphs?
@@ -999,10 +999,10 @@ RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,
         const auto* owner=store.process_id(tid);
         if(!owner||*owner!=*process)continue;
         const auto& row=*candidate.function;
-        if(row.closed&&row.start<end&&row.end>start&&render_frame_id(row.name)==identity) {
+        if(row.closed&&row.start()<end&&row.end()>start&&render_frame_id(row.name)==identity) {
             candidates.push_back(tid);
-            result.start_ns=std::max(start,row.start);result.end_ns=std::min(end,row.end);
-            result.task_start_ns=row.start;result.task_end_ns=row.end;
+            result.start_ns=std::max(start,row.start());result.end_ns=std::min(end,row.end());
+            result.task_start_ns=row.start();result.task_end_ns=row.end();
         }
     }
     if(candidates.empty()){result.status="render_frame_unavailable";return result;}
@@ -1019,7 +1019,7 @@ RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,
             if(tid==main_tid)continue;
             const auto* owner=store.process_id(tid);
             if(!owner||*owner!=*store.process_id(main_tid))continue;
-            for(const auto& row:functions)if(row.closed&&row.start<end&&row.end>start&&render_frame_id(row.name)==identity)
+            for(const auto& row:functions)if(row.closed&&row.start()<end&&row.end()>start&&render_frame_id(row.name)==identity)
                 rows.push_back({tid,&row});
         }
     return find_render_thread(store,main_tid,identity,start,end,rows);
@@ -1044,7 +1044,7 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
     std::vector<const facts::Function*> main_functions,render_functions;std::vector<I> identities;
     for(const auto* candidate:main_candidates) {
         if(!candidate)throw std::invalid_argument("null main frame function candidate");
-        const auto& row=*candidate;if(!(row.start<end&&row.end>start))continue;
+        const auto& row=*candidate;if(!(row.start()<end&&row.end()>start))continue;
         main_functions.push_back(&row);
         const auto id=row.closed?app_frame_id(row.name):-1;
         if(id>=0)identities.push_back(id);
@@ -1056,12 +1056,12 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
     for(const auto* candidate:render_candidates) {
         if(!candidate)throw std::invalid_argument("null render frame function candidate");
         const auto& row=*candidate;
-        if(row.closed&&row.start<end&&row.end>start&&render_frame_id(row.name)==identity)
+        if(row.closed&&row.start()<end&&row.end()>start&&render_frame_id(row.name)==identity)
             render_functions.push_back(&row);
     }
     if(render_functions.size()!=1){result.status="renderer_frame_ambiguous";return result;}
-    return partition_handoff(std::move(result),main_functions,render_functions.front()->start,
-        render_functions.front()->end,[identity](const auto& row){return app_frame_id(row.name)==identity;},platform);
+    return partition_handoff(std::move(result),main_functions,render_functions.front()->start(),
+        render_functions.front()->end(),[identity](const auto& row){return app_frame_id(row.name)==identity;},platform);
 }
 
 FrameResponsibilityPlan plan_rs_handoff(const facts::Store& store,I main_tid,I start,I end,
@@ -1070,11 +1070,11 @@ FrameResponsibilityPlan plan_rs_handoff(const facts::Store& store,I main_tid,I s
     result.start_ns=start;result.end_ns=end;
     std::vector<const facts::Function*> calls;
     const auto& rows=store.function_rows(main_tid);
-    auto it=std::lower_bound(rows.begin(),rows.end(),start,[](const auto& row,I t){return row.start<t;});
-    for(;it!=rows.end()&&it->start<end;++it)
-        if(it->closed&&!it->asynchronous&&it->end<=end)calls.push_back(&*it);
+    auto it=std::lower_bound(rows.begin(),rows.end(),start,[](const auto& row,I t){return row.start()<t;});
+    for(;it!=rows.end()&&it->start()<end;++it)
+        if(it->closed&&!it->asynchronous&&it->end()<=end)calls.push_back(&*it);
     return partition_handoff(std::move(result),calls,render.task_start_ns,render.task_end_ns,
-        [start,end](const auto& row){return row.start==start&&row.end==end&&
+        [start,end](const auto& row){return row.start()==start&&row.end()==end&&
             row.name.find("ReceiveVsync")!=std::string::npos;},FramePlatform::harmony);
 }
 
@@ -1087,7 +1087,7 @@ static FrameResponsibilityPlan partition_handoff(FrameResponsibilityPlan result,
     rows.reserve(main_functions.size()*4);names.reserve(main_functions.size());
     for(const auto* row:main_functions) {
         const I frame_id_value=row->closed&&is_frame(*row);
-        rows.insert(rows.end(),{std::max(start,row->start),std::min(end,row->end),I(row->closed),frame_id_value});
+        rows.insert(rows.end(),{std::max(start,row->start()),std::min(end,row->end()),I(row->closed),frame_id_value});
         names.push_back(row->name);
         if(platform==FramePlatform::harmony) {
             if(const auto pos=names.back().find("PostAndWait");pos!=std::string::npos)
@@ -1137,8 +1137,8 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
             requested_identity>=-1&&platform!=FramePlatform::harmony) {
         const auto* main_process=store.process_id(main_tid);const auto* render_process=store.process_id(render_tid);
         if(main_process&&render_process&&*main_process==*render_process) {
-            for(const auto& row:store.function_rows(main_tid))if(row.start<end&&row.end>start)main_candidates.push_back(&row);
-            for(const auto& row:store.function_rows(render_tid))if(row.closed&&row.start<end&&row.end>start)
+            for(const auto& row:store.function_rows(main_tid))if(row.start()<end&&row.end()>start)main_candidates.push_back(&row);
+            for(const auto& row:store.function_rows(render_tid))if(row.closed&&row.start()<end&&row.end()>start)
                 render_candidates.push_back(&row);
         }
     }

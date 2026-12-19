@@ -198,7 +198,9 @@ def requested_time_range(message):
     start_ns,end_ns=start*1000000,end*1000000
     if start_ns!=start_ns.to_integral_value() or end_ns!=end_ns.to_integral_value() or end_ns>9223372036854775807:
         raise ValueError('时间窗必须为有效的非负整数纳秒范围。')
-    return dict(start_ms=float(start),end_ms=float(end),start_ns=str(int(start_ns)),end_ns=str(int(end_ns)),
+    start_ns,end_ns=int(start_ns)//1000*1000,int(end_ns)//1000*1000
+    if end_ns==start_ns:raise ValueError('时间窗起止点落在同一微秒，请扩大范围。')
+    return dict(start_ms=start_ns/1e6,end_ms=end_ns/1e6,start_ns=str(start_ns),end_ns=str(end_ns),
                 time_basis='trace-relative' if relative else 'trace-local' if local else 'trace-auto')
 
 

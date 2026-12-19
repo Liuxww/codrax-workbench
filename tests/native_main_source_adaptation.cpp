@@ -31,9 +31,9 @@ void verify_builder_finalization(){
     // Append buffers and discarded-marker tails must not remain reserved for
     // the complete query lifetime. Compare resource ownership and fact values.
     builder.store.states[77].reserve(8192);
-    builder.store.states[77].push_back({0,10,1,2,0,0});
+    builder.store.states[77].push_back({0,10000,1,2,0,0});
     builder.store.functions[77].reserve(8192);
-    perfsage::facts::Function function;function.start=0;function.end=10;function.tid=77;
+    perfsage::facts::Function function;function.set_start(0);function.set_end(10000);function.tid=77;
     function.name="retained";function.closed=true;builder.store.functions[77].push_back(function);
     builder.store.wakes[77].reserve(8192);
     builder.store.wakes[77].push_back({5,1,77,0,1,2,0,0,false});
@@ -42,12 +42,12 @@ void verify_builder_finalization(){
     builder.finish({{1,"sender"},{2,"receiver"}},{{1,1},{2,2}});
     const auto& store=builder.store;
     assert(store.states.at(77).capacity()<8192&&store.states.at(77).size()==1);
-    assert(store.states.at(77)[0].start==0&&store.states.at(77)[0].end==10);
+    assert(store.states.at(77)[0].start()==0&&store.states.at(77)[0].end()==10000);
     assert(store.functions.at(77).capacity()<8192&&store.functions.at(77).size()==1);
     assert(store.functions.at(77)[0].name=="retained"&&store.functions.at(77)[0].parent==-1);
     assert(store.wakes.at(77).capacity()<8192&&store.wakes.at(77)[0].wakee==77);
     assert(store.timelines.at("priorities").at(77).capacity()<8192);
-    assert(store.timelines.at("priorities").at(77)[0].a==10);
+    assert(store.timelines.at("priorities").at(77)[0].a()==10);
     const auto events=store.event_rows("binder_events");
     assert(events.size()==8&&events[0].at("event").text()=="binder_transaction_received");
     const auto& paired=store.metadata.at("binder_pairs");
@@ -77,14 +77,14 @@ void verify_export_supplement(const char* database,const char* raw_path){
     assert(store.metadata.at("async_marker_endpoints").items().size()==2);
     assert(store.function_rows(100).size()==1); // no second raw function projection
     assert(store.function_rows(100)[0].line==0); // Valid official IDs are zero based.
-    assert(store.state_rows(100)[0].line==0);
-    assert(store.point_rows("priorities",100)[0].line==0);
+    assert(store.state_rows(100)[0].line()==0);
+    assert(store.point_rows("priorities",100)[0].line()==0);
     assert(store.metadata.at("first_observed_event_ns").integer()==1000000101);
     assert(loaded.entries[0].descriptor.at("clock_alignment").at("origin").text()=="trace_event_clock_sync");
     const auto restored=load_sources(A{descriptor},A{loaded.entries[0].recovery_asset},policy,ControlView{});
     assert(restored.entries[0].store);
     assert(restored.entries[0].store->function_rows(100)[0].line==0);
-    assert(restored.entries[0].store->state_rows(100)[0].line==0);
+    assert(restored.entries[0].store->state_rows(100)[0].line()==0);
     assert(restored.entries[0].store->metadata.at("async_marker_endpoints").items().size()==2);
     const auto filemaps=restored.entries[0].store->event_rows("filemap_events");
     assert(filemaps.size()==1&&filemaps[0].at("ino").null());
@@ -107,9 +107,9 @@ void verify_marker_field_ownership(){
     using namespace perfsage::facts;
     for(int mode=0;mode<3;++mode) {
         Builder builder;builder.catalogue_only=mode==1;builder.selected_windows=mode==2;
-        builder.windows={{0,20}};I line=0;
+        builder.windows={{0,20000}};I line=0;
         const auto emit=[&](I stamp,I tid,std::string body) {
-            builder.consume({stamp,tid,0,++line,"print","app",std::move(body),{}});
+            builder.consume({stamp*1000,tid,0,++line,"print","app",std::move(body),{}});
         };
         const auto child=std::string(160,'x')+"|pipe|Mnot-a-tag";
         emit(1,10,"B|+10|outer");
@@ -133,11 +133,11 @@ void verify_marker_field_ownership(){
             assert(row!=functions.end());return *row;
         };
         assert(functions.size()==3);
-        assert(find("outer").start==1&&find("outer").end==6&&find("outer").closed);
-        assert(find(child).start==3&&find(child).end==4&&find(child).closed);
+        assert(find("outer").start()==1000&&find("outer").end()==6000&&find("outer").closed);
+        assert(find(child).start()==3000&&find(child).end()==4000&&find(child).closed);
         assert(find(child).parent>=0&&functions.at(std::size_t(find(child).parent)).name=="outer");
         const auto& async=find("async");
-        assert(async.start==7&&async.end==8&&async.finish==20&&async.asynchronous);
+        assert(async.start()==7000&&async.end()==8000&&async.finish==20&&async.asynchronous);
         assert(async.cookie=="cookie|with|pipes");
         assert(std::none_of(functions.begin(),functions.end(),[](const auto& f){return f.name=="unfinished";}));
         assert(builder.store.open_markers==1);
@@ -149,7 +149,8 @@ void verify_marker_field_ownership(){
         } else {
             assert(raw.size()==2&&raw[0].at("body").text()==start&&raw[1].at("body").text()==end);
         }
-        const auto& instant=builder.store.metadata.at("instant_markers").items();
+        assert(builder.store.compact_events("instant_markers"));
+        const auto instant=builder.store.event_rows("instant_markers");
         assert(instant.size()==1&&instant[0].at("name").text()=="counter|extra");
         assert(builder.store.metadata.at("clock_sync_points").items().size()==1);
         assert(builder.store.metadata.at("clock_sync_points").items()[0].at("unix_ns").integer()==1234000000);

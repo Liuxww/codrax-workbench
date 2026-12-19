@@ -1,4 +1,5 @@
 #pragma once
+#include "trace_time.h"
 #include "unit_json.h"
 #include "unit_business.h"
 #include "unit_completion.h"
@@ -255,7 +256,9 @@ inline V apply(V outcome,const V& reservation,const V& replies){
                 const double impact_ms=number?*number:double(item.at("impact_ms").integer());
                 require(std::isfinite(impact_ms)&&impact_ms>0&&impact_ms*1e6<=double(f.at("end_ns").integer()-f.at("start_ns").integer()),
                     "agent conclusion impact exceeds frame window");
-                conclusion["impact_duration_ns"]=I(std::llround(impact_ms*1e6));
+                const I impact=perfsage::milliseconds_ns(impact_ms);
+                conclusion["impact_duration_ns"]=impact;
+                conclusion["impact_ms"]=double(impact)/1e6;
                 const auto title=item.at("summary").text().empty()?item.at("cause").text():item.at("summary").text();
                 conclusion["root_cause_display"]=O{{"schema","native-root-cause-display/1"},
                     {"mechanism",item.at("mechanism")},{"title",title}};

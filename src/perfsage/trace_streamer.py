@@ -1,6 +1,8 @@
 """Explicit official Trace Streamer input export adapter."""
 
+from .trace_clock import microsecond_ns
 import hashlib
+from heapq import merge
 
 from collections import defaultdict
 
@@ -295,6 +297,7 @@ class TraceStreamerIndex:
             self.bounds = self.db.execute('SELECT start_ts,end_ts FROM trace_range LIMIT 1').fetchone()
             if not self.bounds or self.bounds[1] <= self.bounds[0]:
                 raise ValueError('invalid official Trace time range')
+            self.bounds=tuple(map(microsecond_ns,self.bounds))
             if not _has_exported_events(self.db):
                 raise TraceStreamerError('Trace Streamer exported no usable events')
         except Exception:
@@ -323,7 +326,7 @@ class TraceStreamerIndex:
 
     def _range(self, ts='ts', dur='dur'):
         if not self.windows: return '', []
-        windows=tuple((left,right) for left,right in self.windows)
+        windows=tuple((microsecond_ns(left),microsecond_ns(right)) for left,right in self.windows)
         if windows!=self._window_union_input:
             merged=[]
             for left,right in sorted(windows):
@@ -333,24 +336,29 @@ class TraceStreamerIndex:
                 else:merged.append((left,right))
             self._window_union_input=windows
             self._window_union=tuple(merged)
+        # Keep the indexed start predicate. For spans, compare the truncated
+        # endpoint so a raw 120999 ns end cannot enter a window at 120000 ns.
+        end=ts+' + '+dur
+        if dur!='1':end='(('+end+')/1000)*1000'
         conditions=[]; values=[]
         for left,right in self._window_union:
-            conditions.append('('+ts+' < ? AND '+ts+' + '+dur+' > ?)')
+            conditions.append('('+ts+' < ? AND '+end+' > ?)')
             values.extend((right,left))
         # Avoid SQLite expression-depth limits for population query unions.
         # The common semantic projector still filters the exact window union.
         if len(conditions)>64:
-            return ' AND '+ts+' < ? AND '+ts+' + '+dur+' > ?', [self._window_union[-1][1],self._window_union[0][0]]
+            return ' AND '+ts+' < ? AND '+end+' > ?', [self._window_union[-1][1],self._window_union[0][0]]
         return ' AND ('+' OR '.join(conditions)+')', values
 
     def function_catalog(self):
         return [dict(name_offset=name,name=name,count=count,total_duration_ns=total,
                      max_duration_ns=maximum,first_start_ns=first,last_end_ns=last)
                 for name,count,total,maximum,first,last in self.db.execute(
-                    'SELECT name,count(*),sum(dur),max(dur),min(ts),max(ts+dur) FROM callstack '
+                    'SELECT name,count(*),sum(((ts+dur)/1000-ts/1000)*1000),'
+                    'max(((ts+dur)/1000-ts/1000)*1000),min(ts)/1000*1000,max(ts+dur)/1000*1000 FROM callstack '
                     'WHERE dur>0 AND dur<9223372036854775807 GROUP BY name')]
 
-    def _functions(self, names=None, limit=None, *, selector=None):
+    def _functions(self, names=None, limit=None, *, selector=None, ordered=False):
         clause, values = self._range('c.ts','c.dur')
         if names is not None:
             if not names: return
@@ -361,14 +369,15 @@ class TraceStreamerIndex:
                  clause+' ORDER BY c.ts,c.id')
         if limit is not None: query += ' LIMIT '+str(int(limit))
         for row_id,parent,name,start,duration,tid,cookie,ipid in self.db.execute(query,values):
-            yield dict(id=row_id,parent_id=None if cookie is not None or parent in (None,4294967295) else parent,
-                       function_name=self._semantic_name(name),start_ns=start,end_ns=start+duration,
+            row=dict(id=row_id,parent_id=None if cookie is not None or parent in (None,4294967295) else parent,
+                       function_name=self._semantic_name(name),start_ns=microsecond_ns(start),end_ns=microsecond_ns(start+duration),
                        owner_tid=tid,finish_tid=None if cookie is not None else tid,
                        begin_line=row_id,end_line=row_id,async_marker=cookie is not None,
                        cookie=cookie,async_source_kind='official_callstack_materialized_span' if cookie is not None else None,
                        async_exact_name=name if cookie is not None else None,
                        source_ref_kind='sqlite_callstack_row_id',
                        process_id=self._processes.get(ipid))
+            yield ((start,row_id),row) if ordered else row
 
     def select_functions(self, names, fallback_limit=0):
         names = sorted(names)
@@ -385,9 +394,10 @@ class TraceStreamerIndex:
         if indexed or legacy_keys:
             # Indexed exports already avoid full scans. Preserve their faster
             # grouped lookup rather than paying for another selector table.
-            return sorted([row for offset in range(0,len(names),400)
-                           for row in self._functions(names[offset:offset+400])],
-                          key=lambda row:(row['start_ns'],row['id']))
+            # Merge on the SQLite source order before dropping sub-microsecond ties.
+            buckets=(self._functions(names[offset:offset+400],ordered=True)
+                     for offset in range(0,len(names),400))
+            return [row for _,row in merge(*buckets,key=lambda item:item[0])]
         # The exported DB stays read-only. A private selector in this connection
         # removes repeated full scans and SQLite's parameter-count limit.
         # Repeated input keys retain the original IN-bucket semantics above.
@@ -417,7 +427,9 @@ class TraceStreamerIndex:
         pending=None
         for row_id,start,duration,tid,cpu,state in self.db.execute(
                 'SELECT id,ts,dur,tid,cpu,state FROM thread_state WHERE dur>0 AND dur<9223372036854775807'+clause+' ORDER BY tid,ts,id',values):
-            current=(start,start+duration,tid,-1 if cpu is None else cpu,codes.get(state,0),row_id,row_id)
+            start,end=microsecond_ns(start),microsecond_ns(start+duration)
+            if start==end:continue
+            current=(start,end,tid,-1 if cpu is None else cpu,codes.get(state,0),row_id,row_id)
             if pending is not None:
                 if tid==pending[2] and start<pending[1]:
                     if current[3:5]==pending[3:5]:
@@ -442,7 +454,7 @@ class TraceStreamerIndex:
         # A wake at the left boundary can close a preceding blocked episode.
         original=self.windows
         try:
-            self.windows=[(a-1,b) for a,b in original] if original else None
+            self.windows=[(a-1000,b) for a,b in original] if original else None
             state_clause,state_values=self._range()
         finally:
             self.windows=original
@@ -454,8 +466,8 @@ class TraceStreamerIndex:
             tid=lookup.get(wakee); origin=lookup.get(waker)
             if tid is None or origin is None: continue
             prior=prior_by_end.get((tid,stamp))
-            yield dict(timestamp_ns=stamp,waker_tid=origin,wakee_tid=tid,
-                       wait_start_ns=prior[1] if prior else None,exited_state=('sleep' if prior and prior[2]=='S' else 'io' if prior and prior[2]=='D-IO' else 'd' if prior else 'unknown'),
+            yield dict(timestamp_ns=microsecond_ns(stamp),waker_tid=origin,wakee_tid=tid,
+                       wait_start_ns=microsecond_ns(prior[1]) if prior else None,exited_state=('sleep' if prior and prior[2]=='S' else 'io' if prior and prior[2]=='D-IO' else 'd' if prior else 'unknown'),
                        source_line=prior[0] if prior else 0,wait_start_line=prior[0] if prior else None,
                        event_kind='sched_wakeup',emitter_context='task_or_interrupt_unresolved',causal_claim=False)
 
@@ -504,7 +516,7 @@ class TraceStreamerIndex:
         if kind=='cpu_frequency':
             query="SELECT m.rowid,m.ts,f.cpu,m.value FROM measure m JOIN cpu_measure_filter f ON f.id=m.filter_id WHERE f.name=? ORDER BY m.ts"
             for row_id,stamp,cpu,value in self.db.execute(self._supply_query(query,(kind,)),(kind,)):
-                row=(row_id,stamp,cpu,formatted_integer(cpu),formatted_integer(value))
+                row=(row_id,microsecond_ns(stamp),cpu,formatted_integer(cpu),formatted_integer(value))
                 rows.append(row);yield row
         else:
             limits={}
@@ -514,7 +526,7 @@ class TraceStreamerIndex:
                 current=limits.setdefault(cpu,{})
                 current['max' if label.endswith('_max') else 'min']=int(value)
                 if len(current)==2:
-                    row=(row_id,stamp,cpu,formatted_integer(cpu),current['min'],current['max'])
+                    row=(row_id,microsecond_ns(stamp),cpu,formatted_integer(cpu),current['min'],current['max'])
                     rows.append(row);yield row
         # A stopped or failed generator never publishes partial source columns.
         self._supply_columns[kind]=tuple(rows)
@@ -526,7 +538,7 @@ class TraceStreamerIndex:
     def iter_resource_events(self, kinds=None, *, _typed_supply=False):
         allowed=lambda kind: kinds is None or kind in kinds
         def event(row_id,stamp,tid,cpu,kind,body):
-            return dict(source_line=row_id,timestamp_ns=stamp,emitter_tid=tid,cpu=cpu,event=kind,body=body)
+            return dict(source_line=row_id,timestamp_ns=microsecond_ns(stamp),emitter_tid=tid,cpu=cpu,event=kind,body=body)
         if _typed_supply and allowed('__filemap'):
             from .sys_filemap import events as filemap_events
             yield from filemap_events(self)
@@ -552,7 +564,7 @@ class TraceStreamerIndex:
             for row in self._supply_rows(kind):
                 row_id,stamp,cpu=row[:3]
                 if _typed_supply:
-                    yield dict(source_line=row_id,timestamp_ns=stamp,emitter_tid=0,cpu=cpu,
+                    yield dict(source_line=row_id,timestamp_ns=microsecond_ns(stamp),emitter_tid=0,cpu=cpu,
                         event=kind,_supply_row=row[3:])
                 else:
                     body=('cpu_id=%d state=%d'%row[3:] if kind=='cpu_frequency' else
@@ -599,9 +611,9 @@ class TraceStreamerIndex:
     def global_summary(self):
         names=self.thread_names(); rows=[]
         for tid,running,runnable,sleep,d,count in self.db.execute(
-                "SELECT tid,sum(CASE WHEN state='Running' THEN dur ELSE 0 END),"
-                "sum(CASE WHEN state IN ('R','R+') THEN dur ELSE 0 END),sum(CASE WHEN state='S' THEN dur ELSE 0 END),"
-                "sum(CASE WHEN state IN ('D','D-IO','D-NIO') THEN dur ELSE 0 END),count(*) "
+                "SELECT tid,sum(CASE WHEN state='Running' THEN ((ts+dur)/1000-ts/1000)*1000 ELSE 0 END),"
+                "sum(CASE WHEN state IN ('R','R+') THEN ((ts+dur)/1000-ts/1000)*1000 ELSE 0 END),sum(CASE WHEN state='S' THEN ((ts+dur)/1000-ts/1000)*1000 ELSE 0 END),"
+                "sum(CASE WHEN state IN ('D','D-IO','D-NIO') THEN ((ts+dur)/1000-ts/1000)*1000 ELSE 0 END),count(*) "
                 "FROM thread_state WHERE dur>0 AND dur<9223372036854775807 GROUP BY tid"):
             rows.append(dict(thread_id=tid,thread_name=names.get(str(tid),''),running_time_ms=running/1e6,
                              runnable_time_ms=runnable/1e6,sleep_time_ms=sleep/1e6,

@@ -1,3 +1,4 @@
+#include "trace_time.h"
 #include "unit_operations_detail.h"
 #include "unit_business.h"
 #include "package_identity.h"
@@ -109,13 +110,13 @@ V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const 
             if(m!=correspondence.end())++counts[m->second];
             if(!calls)continue;
             auto it=std::lower_bound(calls->begin(),calls->end(),f->start_ns,
-                [](const auto& call,I t){return call.start<t;});
+                [](const auto& call,I t){return call.start()<t;});
             // Count presence once per frame. Missing nested calls in a sparse
             // catalogue do not constitute a measured absence of behaviour.
             std::set<std::string_view> present;
             bool nested=false;
-            for(;it!=calls->end()&&it->start<f->end_ns;++it) {
-                if(it->start<=f->start_ns||it->end>f->end_ns)continue;
+            for(;it!=calls->end()&&it->start()<f->end_ns;++it) {
+                if(it->start()<=f->start_ns||it->end()>f->end_ns)continue;
                 nested=true;
                 for(auto token:{"traversal","measure","layout","draw","TextureView","animation",
                                 "FlushLayout","FlushRender","FlushBuild","Animate"})
@@ -332,7 +333,7 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
             auto& item=thread.second;
             for(const auto& call:lease.store->function_rows(thread.first)) {
                 check_cancelled(control);
-                if(call.name=="bindApplication"){item.binds.push_back(call.start);item.bind_lines.emplace(call.start,call.line);}
+                if(call.name=="bindApplication"){item.binds.push_back(call.start());item.bind_lines.emplace(call.start(),call.line);}
             }
             std::sort(item.binds.begin(),item.binds.end());
         }
@@ -403,11 +404,11 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
             const bool covered=lease.store->first<=start&&lease.store->last>=end&&
                 facts::trace_integrity_complete(*lease.store)&&lease.store->open_markers==0;
             const auto& calls=lease.store->function_rows(thread.first);
-            auto first=std::lower_bound(calls.begin(),calls.end(),start,[](const auto& call,I t){return call.start<t;});
+            auto first=std::lower_bound(calls.begin(),calls.end(),start,[](const auto& call,I t){return call.start()<t;});
             const facts::Function *life=nullptr,*marker=nullptr,*stopped=nullptr;
-            for(auto it=first;covered&&it!=calls.end()&&it->start<end;++it) {
+            for(auto it=first;covered&&it!=calls.end()&&it->start()<end;++it) {
                 check_cancelled(control);
-                if(!it->closed||it->asynchronous||it->end>end)continue;
+                if(!it->closed||it->asynchronous||it->end()>end)continue;
                 const std::string_view name=it->name;
                 if(name.substr(0,14)=="performCreate:"||name.substr(0,14)=="performResume:") {
                     marker=&*it;
@@ -432,14 +433,14 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
                     if(it->name=="bindApplication"||it->name=="performDestroy"||it->name==destroy||
                        it->name==created||it->name==marker->name)break;
                     if(it->name==stop) {
-                        if(it->closed&&it->end<=start)stopped=&*it;
+                        if(it->closed&&it->end()<=start)stopped=&*it;
                         break;
                     }
                 }
             }
             V evidence=O{{"basis","android_main_thread_lifecycle"},{"activation_marker",marker->name},
-                {"activation_ns",marker->start},{"activation_source_line",marker->line}};
-            if(stopped)evidence["previous_stop_ns"]=stopped->start;
+                {"activation_ns",marker->start()},{"activation_source_line",marker->line}};
+            if(stopped)evidence["previous_stop_ns"]=stopped->start();
             emit(item.application,thread.first,create?"warm":stopped?"hot":"warm_or_hot",
                 create?"activity_created_without_bind":stopped?"stopped_activity_resumed":"activity_instance_reuse_unverified",
                 -1,-1,std::move(evidence));
@@ -534,8 +535,11 @@ std::string directory_key(std::string path) {
 }
 std::optional<std::int64_t> normalized_bound_ns(const V& row,const V* source,
         const char* field) {
-    if(str(row,"catalog_origin")=="trace_scenarios/1")
-        return int_at(row,std::string(field)=="start_us"?"start_ns":"end_ns");
+    if(str(row,"catalog_origin")=="trace_scenarios/1") {
+        auto bound=int_at(row,std::string(field)=="start_us"?"start_ns":"end_ns");
+        if(bound)*bound=perfsage::microsecond_ns(*bound);
+        return bound;
+    }
     const auto* raw=get(row,field);if(!raw)return std::nullopt;
     const auto* integer=std::get_if<std::int64_t>(&raw->data);
     const auto value=number(raw);if(!value)return std::nullopt;
@@ -580,7 +584,7 @@ std::optional<std::int64_t> normalized_bound_ns(const V& row,const V* source,
     if(integer)return exact;
     if(!std::isfinite(ns)||ns<static_cast<long double>(std::numeric_limits<std::int64_t>::min())||
        ns>static_cast<long double>(std::numeric_limits<std::int64_t>::max()))return std::nullopt;
-    return static_cast<std::int64_t>(std::llround(ns));
+    return static_cast<std::int64_t>(ns/1000)*1000;
 }
 std::string scope_value(const V& row,std::initializer_list<const char*> keys) {
     for(const auto* key:keys) {

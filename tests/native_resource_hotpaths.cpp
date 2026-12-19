@@ -18,7 +18,7 @@ int main() {
     Object expected;
     for(const auto& thread:store.states)for(const auto& state:thread.second)if(state.kind==1)
         for(const auto& span:scopes) {
-            const auto left=std::max(state.start,span.first),right=std::min(state.end,span.second);
+            const auto left=std::max(state.start(),span.first),right=std::min(state.end(),span.second);
             if(left<right) {
                 auto& value=expected[*store.thread_name(thread.first)];
                 value=value.integer()+right-left;

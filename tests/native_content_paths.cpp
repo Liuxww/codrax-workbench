@@ -11,7 +11,7 @@ using facts::Array;using facts::Object;
 namespace {
 void require(bool test,const char* message){if(!test)throw std::runtime_error(message);}
 void call(facts::Store& s,I tid,I a,I b,const char* name,bool async=false) {
-    facts::Function f;f.tid=tid;f.start=a;f.end=b;f.closed=true;f.asynchronous=async;
+    facts::Function f;f.tid=tid;f.set_start(a);f.set_end(b);f.closed=true;f.asynchronous=async;
     f.pid=s.processes.at(tid);f.name=name;f.line=a;s.functions[tid].push_back(std::move(f));
 }
 Value pair(I a,I b,I sender,I receiver,bool reply=false){return Object{{"start_ns",a},{"end_ns",b},
@@ -40,7 +40,7 @@ facts::Store fixture() {
         pair(112,114,101,200),pair(120,122,200,300),pair(132,134,300,200,true),pair(140,142,200,101,true),
         pair(155,157,102,200),pair(160,162,200,300),pair(172,174,300,200,true),pair(176,177,200,102,true)}}};
     for(auto& group:s.functions)std::stable_sort(group.second.begin(),group.second.end(),
-        [](const auto& a,const auto& b){return a.start<b.start;});
+        [](const auto& a,const auto& b){return a.start()<b.start();});
     return s;
 }
 void request_vsync_candidates() {
@@ -83,7 +83,7 @@ void reverse_paths() {
     // One task can submit multiple targets. Preserve both associations while
     // the scope composer reuses the one producer investigation.
     auto multi=fixture();
-    multi.functions[300][0].start=165;multi.functions[300][0].end=166;
+    multi.functions[300][0].set_start(165);multi.functions[300][0].set_end(166);
     ContentPathIndex multi_index(multi,{});
     const auto targets=multi_index.reverse_fence(210,251,150,"com.example.app",{});
     require(targets.size()==2&&targets[0].tid==102&&targets[1].tid==102,
@@ -231,7 +231,7 @@ void node_and_display_evidence() {
 void submission_summaries() {
     auto s=fixture();
     // Two QueueBuffer calls in ONE enclosing callback are two submissions.
-    s.functions[102][1].end=160;
+    s.functions[102][1].set_end(160);
     call(s,102,170,175,"ProducerSurfaceDelegator::QueueBuffer mSurfaceViewId: 2");
     ContentPathIndex index(s,{});
     const auto observed=index.observe(100,153,175,{});

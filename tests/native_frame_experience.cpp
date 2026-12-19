@@ -7,7 +7,7 @@ using namespace perfsage::unit;
 using facts::Array;using facts::Object;
 
 facts::Function marker(I start,I end,const char* name,I tid=10) {
-    facts::Function call;call.start=start;call.end=end;call.name=name;call.tid=tid;call.closed=true;
+    facts::Function call;call.set_start(start);call.set_end(end);call.name=name;call.tid=tid;call.closed=true;
     return call;
 }
 

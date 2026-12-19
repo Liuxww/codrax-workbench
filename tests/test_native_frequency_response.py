@@ -30,14 +30,14 @@ def _supply(tmp_path, platform, rows, window=None):
 
 @pytest.mark.parametrize('window', [None, 200])
 @pytest.mark.parametrize('case', [
-    'short', 'exact_gap', 'long', 'sleep', 'blocked', 'migrate', 'cap_change',
+    'short', 'exact_gap', 'sub_us_tail', 'long', 'sleep', 'blocked', 'migrate', 'cap_change',
     'during_gap', 'too_fast', 'second_rise', 'no_rise', 'at_end',
 ])
 def test_response_uses_only_same_cpu_running(tmp_path, case, window):
     path = tmp_path/'base.ftrace'
     _trace(path, cap=3_000_000, work=False, wait=False)
     rows = path.read_text('utf8').splitlines()
-    gap = {'exact_gap':150_000, 'long':150_001}.get(case, 54_000)
+    gap = {'exact_gap':150_000, 'sub_us_tail':150_001, 'long':151_000}.get(case, 54_000)
     stop = 900_000 if case == 'too_fast' else 6_894_000
     resume = stop + gap
     state = {'sleep':'S', 'blocked':'D'}.get(case, 'R+')
@@ -60,11 +60,13 @@ def test_response_uses_only_same_cpu_running(tmp_path, case, window):
         if case == 'second_rise':
             rows.append(f'{prefix}1.{rise+200_000:09d}: cpu_frequency: state=3000000 cpu_id={core}')
     supply = _supply(tmp_path, 'guest' if window else 'aosp', rows, window)
+    if case == 'sub_us_tail':
+        gap = 150_000
     assert supply['total_running_ns'] == 150_000_000 - gap
     assert supply['limit_saved_ns'] == 0
     assert supply['saved_ns'] == supply['ramp_saved_ns'] + supply['unexplained_saved_ns']
     assert supply['sustained_low_saved_ns'] <= supply['unexplained_saved_ns']
-    if case in ('short', 'exact_gap', 'second_rise'):
+    if case in ('short', 'exact_gap', 'sub_us_tail', 'second_rise'):
         [ramp] = supply['ramp_intervals']
         assert ramp['start_ns'] == 1_000_000_000 and ramp['end_ns'] == 1_000_000_000 + stop
         assert ramp['response_running_ns'] == stop + 68_000 and ramp['runnable_gap_ns'] == gap

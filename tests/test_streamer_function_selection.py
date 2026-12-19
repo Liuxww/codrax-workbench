@@ -7,16 +7,17 @@ from test_trace_streamer import database
 
 def original(index,names):
     names=sorted(names)
+    original_start=dict(index.db.execute('SELECT id,ts FROM callstack'))
     return sorted([row for offset in range(0,len(names),400)
-        for row in index._functions(names[offset:offset+400])],key=lambda row:(row['start_ns'],row['id']))
+        for row in index._functions(names[offset:offset+400])],key=lambda row:(original_start[row['id']],row['id']))
 
 
-@pytest.mark.parametrize('windows',[None,[(120,130)],[(100,110),(190,200)]])
+@pytest.mark.parametrize('windows',[None,[(120000,130000)],[(100000,110000),(190000,200000)]])
 def test_large_selector_uses_one_scan_and_preserves_complete_rows(database,windows):
     names=['work%04d'%i for i in range(1100)]
     with sqlite3.connect(str(database)) as db:
         db.executemany('INSERT INTO callstack VALUES(?,?,?,?,?,?,?,?,?)',
-            [(i+100,11,name,100+i%100,10,1,None,None,None) for i,name in enumerate(names)])
+            [(i+100,11,name,(100+i%100)*1000+i%999,10000,1,None,None,None) for i,name in enumerate(names)])
     before=database.read_bytes()
     with TraceStreamerIndex(database,windows) as index:
         expected=original(index,names);queries=[]

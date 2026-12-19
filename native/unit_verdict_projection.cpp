@@ -512,7 +512,7 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
         const Value& query_metadata,const Value& policy,
         const std::vector<FunctionDelta>* function_deltas,I impact_minimum) {
     const auto duration=std::max<I>(0,scope.end_ns-scope.start_ns);
-    const auto required=impact_minimum==0?I(1):impact_minimum>0?impact_minimum:perfsage::unit::scoped_impact_threshold(scope);
+    const auto required=impact_minimum>=0?std::max<I>(1000,impact_minimum):perfsage::unit::scoped_impact_threshold(scope);
     const bool shared_running=running&&node.running&&output.running_complete&&!node.paired&&!node.guard&&
         root_thread_allowed(policy,scope.tid)&&observed_scheduler_scope(query_metadata.at("coverage"));
     // CPU coverage and exact-call identity use measured time, independently

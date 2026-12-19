@@ -81,6 +81,15 @@ def test_legacy_read_and_compact_roundtrip_preserve_all_metadata(api, tmp_path, 
     metadata = {'nested': {'unicode': '线程/🙂', 'empty': [], 'optional': None,
                            'false': False, 'true': True, 'signed': -(1 << 63),
                            'max': (1 << 63) - 1, 'float': -0.125},
+                'blocked_reasons': {
+                    '11': [{'timestamp_ns': 1000, 'caller': None, 'source_line': 1},
+                           {'timestamp_ns': 1000, 'caller': 'wait', 'io_wait': 0, 'source_line': 2,
+                            'wait_start_ns': 0, 'wait_end_ns': 2000, 'wait_owner_claim': False}],
+                    '2': []},
+                'next_info': {'11': [[1000, '1,100,1,0,0', 3], [1000, '', 4]],
+                              '2': [[2000, '1,100,1,0,0', 5]]},
+                'instant_markers': [{'timestamp_ns': 1000, 'name': 'a', 'source_line': i}
+                                    for i in (7, 6)],
                 'interrupt_intervals': [
                     {'family': 'irq', 'relation_kind': 'typed_interrupt_entry_exit',
                      'start_ns': i, 'end_ns': i + 1, 'vector': 7}
@@ -93,6 +102,8 @@ def test_legacy_read_and_compact_roundtrip_preserve_all_metadata(api, tmp_path, 
     h = _open(api, old)
     try:
         expected = _project(api, h)
+        for key in ('blocked_reasons', 'next_info', 'instant_markers'):
+            assert expected[key] == metadata[key]
         assert api.perfsage_facts_save(h, str(new).encode()) == 0
     finally:
         api.perfsage_facts_free(h)
@@ -104,6 +115,43 @@ def test_legacy_read_and_compact_roundtrip_preserve_all_metadata(api, tmp_path, 
     finally:
         api.perfsage_facts_free(h)
     assert new.read_bytes() == new.with_suffix('.again').read_bytes()
+
+
+@pytest.mark.parametrize('version', [2, 3, 4])
+def test_scheduler_rows_keep_wide_source_refs_and_values(api, tmp_path, version):
+    # A legacy cache can contain 64-bit row IDs and TIDs even for a short span.
+    wide = (1 << 40) + 37
+    end = (1 << 32) * 1000
+    raw = _u({2: 0x32544341465350, 3: 0x33544341465350, 4: 0x34544341465350}[version])
+    raw += struct.pack('<6q', 3, wide + 1, 0, 0, end - 1000, end)
+    raw += _value({'priorities': {}, 'padding': 'z' * 65533})  # Cross the buffered codec boundary.
+    thread = _u(1) + _u(7) + _u(1)
+    raw += thread + struct.pack('<5qi', end - 1000, end, wide, wide + 1, wide, 1)
+    raw += _u(0)  # functions
+    raw += thread + struct.pack('<6qiiB', end, wide, 7, end - 1000, wide, wide + 1, 3, 1, 0)
+    raw += _u(1) + _string('priorities') + thread
+    raw += struct.pack('<4qi', end, -wide, wide, wide + 1, 1)
+    raw += _u(0) * (5 if version == 4 else 2)
+    path = tmp_path / 'scheduler.psfacts'
+    path.write_bytes(raw + (_checksum(raw) if version >= 3 else b''))
+    for attempt in range(2):
+        h = _open(api, path)
+        try:
+            facts = _project(api, h)
+            state, = facts['states']['7']
+            assert state[:2] == [end - 1000, end] and state[3:] == [wide, wide + 1, wide]
+            wake, = facts['wakes']['7']
+            assert (wake['waker_tid'], wake['wait_start_line'], wake['source_line']) == (
+                wide, wide, wide + 1)
+            assert facts['priorities']['7'] == [[end, -wide, wide + 1, 'sched_pi_setprio']]
+            assert api.perfsage_facts_save(h, str(path).encode()) == 0
+        finally:
+            api.perfsage_facts_free(h)
+        saved = path.read_bytes()
+        assert _checksum(saved[:-8]) == saved[-8:]
+        if attempt:
+            assert saved == first
+        first = saved
 
 
 @pytest.mark.parametrize('mode', ['checksum', 'truncated', 'dictionary', 'schema', 'trailing'])
@@ -216,6 +264,51 @@ def test_unsupported_binder_wrapper_is_preserved_as_metadata(api, tmp_path, vers
         assert _project(api, handle)['binder_pairs'] == metadata['binder_pairs']
     finally:
         api.perfsage_facts_free(handle)
+
+
+def test_legacy_short_state_does_not_invalidate_the_thread(api, tmp_path):
+    raw = _u(0x34544341465350) + struct.pack('<6q', 0, 10, 0, 0, -1, 0) + _value({})
+    raw += _u(1) + struct.pack('<qQ', 42, 2)
+    raw += struct.pack('<5qi', 1001, 1999, 1, 2, 0, 1)
+    raw += struct.pack('<5qi', 1999, 2001, 2, 3, 0, 2) + _u(0) * 8
+    path = tmp_path / 'short-state.psfacts'
+    path.write_bytes(raw + _checksum(raw))
+    handle = _open(api, path)
+    try:
+        state, = _project(api, handle)['states']['42']
+        assert state[:2] == [1000, 2000]
+        assert state[3:5] == [2, 3]
+    finally:
+        api.perfsage_facts_free(handle)
+
+
+@pytest.mark.parametrize('segment', [1, 256, 410000])
+def test_segmented_endpoints_preserve_one_row_across_segments(api, tmp_path, segment):
+    span = (1 << 32) * 1000
+    boundary = segment * span
+    start, end = boundary - 1000, boundary + 2 * span + 2000
+    raw = _u(0x34544341465350) + struct.pack('<6q', 0, 10, 0, 0, -1, 0) + _value({})
+    raw += _u(1) + struct.pack('<qQ', 42, 2)
+    raw += struct.pack('<5qi', start, boundary, 1, 2, 0, 1)
+    raw += struct.pack('<5qi', boundary, end, 2, 3, 0, 2)
+    raw += _u(1) + struct.pack('<qQ', 42, 2)
+    for a, b, parent in [(start, end, -1), (boundary, boundary + 1000, 0)]:
+        raw += struct.pack('<8q', a, b, 1, 3, 42, -1, 7, parent)
+        raw += _string('work') + _string('') + bytes([0])
+    raw += _u(0) * 7
+    path = tmp_path / 'segments.psfacts'
+    path.write_bytes(raw + _checksum(raw))
+    for _ in range(2):
+        handle = _open(api, path)
+        try:
+            facts = _project(api, handle)
+            assert [r[:2] for r in facts['states']['42']] == [[start, boundary], [boundary, end]]
+            outer, inner = facts['functions']['42']
+            assert (outer['start_ns'], outer['end_ns']) == (start, end)
+            assert (inner['start_ns'], inner['end_ns'], inner['parent_id']) == (boundary, boundary + 1000, 0)
+            assert api.perfsage_facts_save(handle, str(path).encode()) == 0
+        finally:
+            api.perfsage_facts_free(handle)
 
 
 def test_function_dictionary_grouped_ids_and_optional_async_cookies(api, tmp_path):

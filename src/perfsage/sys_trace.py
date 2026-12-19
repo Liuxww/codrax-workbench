@@ -9,6 +9,7 @@ builder, keeping format parsing separate from analysis policy.
 """
 from __future__ import annotations
 
+from .trace_clock import microsecond_ns
 from dataclasses import dataclass
 from pathlib import Path
 import logging
@@ -234,7 +235,7 @@ def _ordered_records(data,segments):
             _,page,base,cpu=pages[position];position+=1
             add(page+PAGE_HEADER.size,page+PAGE_SIZE,base,cpu)
         stamp,cursor,length,end,base,cpu=heapq.heappop(active)
-        yield stamp,cpu,data[cursor:cursor+length]
+        yield microsecond_ns(stamp),cpu,data[cursor:cursor+length]
         add(cursor+((length+3)&~3),end,base,cpu)
 
 
@@ -355,7 +356,7 @@ def event_time_bounds_ns(path):
                     last=stamp if last is None else max(last,stamp)
                     cursor+=(event_size+3)&~3
             if remaining:stream.seek(remaining,1)
-    return (first,last)
+    return (microsecond_ns(first),microsecond_ns(last)) if first is not None else (None,None)
 
 
 def _metadata(stream,max_segment_bytes):

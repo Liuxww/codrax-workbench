@@ -126,7 +126,7 @@ def _required_explanation_ns(finding):
     if threshold_ns is None and scope.get('threshold_ms') is not None:
         threshold_ns=float(scope['threshold_ms'])*1_000_000
     if threshold_ns is None and scope.get('refresh_hz'):
-        threshold_ns=1_000_000_000/float(scope['refresh_hz'])
+        threshold_ns=int(1_000_000/float(scope['refresh_hz']))*1000
     if threshold_ns is None:return window_ns
     return max(1,int(window_ns-float(threshold_ns)))
 

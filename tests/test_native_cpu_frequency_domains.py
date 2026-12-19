@@ -123,22 +123,22 @@ def test_native_full_frame_uses_domain_reference_and_representative_cap(tmp_path
     assert primary['mechanism']=='cpu_supply'
     work=next(h for h in finding['hypotheses'] if h['mechanism']=='function_load')
     assert work['function_detail']['exclusive_running_ns']==99_998_000
-    equivalent=round(99_998_000 * .6667 / 3)
+    equivalent=99_998_000-int(99_998 * (1-.6667 / 3))*1000
     assert work['function_detail']['equivalent_exclusive_running_ns']==equivalent
     assert work['impact_duration_ns']==equivalent < supply_cause['impact_duration_ns']
     assert [h['impact_duration_ns'] for h in finding['hypotheses'] if h['status']=='supported']==sorted(
         [h['impact_duration_ns'] for h in finding['hypotheses'] if h['status']=='supported'],reverse=True)
     counterfactual = primary['supply_counterfactual']
-    assert counterfactual['counterfactual_estimate_ns'] == pytest.approx(72_223_333, abs=2)
+    assert counterfactual['counterfactual_estimate_ns'] == 72_224_000
     assert counterfactual['observed_duration_ns'] == 150_000_000
     # The other cluster changes the compute coefficient, never the local
     # frequency/cap reference. Non-Running time still cannot be shortened.
-    assert counterfactual['impact_duration_ns'] == pytest.approx(77_776_667, abs=2)
-    assert counterfactual['frequency_total_saved_ns'] == pytest.approx(66_666_667, abs=2)
+    assert counterfactual['impact_duration_ns'] == 77_776_000
+    assert counterfactual['frequency_total_saved_ns'] == 66_666_000
     assert counterfactual['compute_scale_basis'] == 'heuristic_not_measured'
     assert counterfactual['reference_policy'] == 'perf-mcp-trace-cluster-scale/1'
     assert [c['compute_scale'] for c in counterfactual['compute_clusters']] == [.6667, 1.]
-    assert counterfactual['limit_saved_ns'] == pytest.approx(66_666_667, abs=2)
+    assert counterfactual['limit_saved_ns'] == 66_666_000
     assert counterfactual['ramp_saved_ns'] == 0
     assert counterfactual['threshold_ns'] == threshold * 1_000_000
     domain = next(d for d in counterfactual['frequency_domains'] if d['representative_cpu'] == 0)
@@ -147,7 +147,7 @@ def test_native_full_frame_uses_domain_reference_and_representative_cap(tmp_path
     if kind == 'trace':
         caps = [row for row in finding['native_frame_explanations'] if row['root_cause_id'] == 'resource_frequency_cap']
         assert len(caps) == 1
-        assert caps[0]['impact_duration_ms'] == pytest.approx(66.666667, abs=.000002)
+        assert caps[0]['impact_duration_ms'] == 66.666
         assert caps[0]['impact_is_additive'] is False
 
 
@@ -222,7 +222,7 @@ def test_card_investigation_retains_supply_and_exports_replayable_budget(tmp_pat
         assert finding['result']['sleep_investigation']['segments'] == sleep['segments']
         caps = [row for row in finding['native_frame_explanations'] if row['root_cause_id'] == 'resource_frequency_cap']
         assert len(caps) == 1
-        assert caps[0]['impact_duration_ms'] == pytest.approx(66.666667, abs=.000002)
+        assert caps[0]['impact_duration_ms'] == 66.666
 
 
 def test_native_cap_release_then_ramp_has_disjoint_reported_benefits(tmp_path, monkeypatch):
@@ -232,9 +232,9 @@ def test_native_cap_release_then_ramp_has_disjoint_reported_benefits(tmp_path, m
     assert primary['supply_counterfactual']['counterfactual_estimate_ns'] == pytest.approx(103_336_000, abs=2)
     causes = {row['root_cause_id']: row for row in finding['native_frame_explanations']}
     cap, ramp = causes['resource_frequency_cap'], causes['frequency_ramp_delay']
-    assert cap['impact_duration_ms'] == pytest.approx(13.333333, abs=.000002)
-    assert ramp['impact_duration_ms'] == pytest.approx(6.666667, abs=.000002)
-    assert cap['impact_duration_ms'] + ramp['impact_duration_ms'] == pytest.approx(20)
+    assert cap['impact_duration_ms'] == 13.333
+    assert ramp['impact_duration_ms'] == 6.666
+    assert cap['impact_duration_ms'] + ramp['impact_duration_ms'] == pytest.approx(19.999)
     for left in cap['investigation_detail']['intervals']:
         for right in ramp['investigation_detail']['intervals']:
             assert left['end_ns'] <= right['start_ns'] or right['end_ns'] <= left['start_ns']
@@ -274,7 +274,7 @@ def test_submillisecond_supply_requires_deadline_crossing(tmp_path,monkeypatch,t
         return
     cause,=causes
     assert cause['supply_output_rule']=='threshold_crossing'
-    assert cause['impact_duration_ns']==pytest.approx(333333,abs=2)
+    assert cause['impact_duration_ns']==333000
     assert cause['impact_threshold_ns']==7_500_000  # 5% of the measured 150 ms window.
     assert cause['impact_admission']=='threshold_crossing'
     assert finding['primary_conclusion']['mechanism']=='function_load'

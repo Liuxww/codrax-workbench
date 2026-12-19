@@ -31,7 +31,7 @@ def test_hash_prefixed_thread_is_an_event(entry, terminator):
     lex = getattr(library, entry)
     lex.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(Header),
                     ctypes.c_size_t, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
-    event = (b'  #worker-22 (11) [004] .... 1.000000: sched_switch: '
+    event = (b'  #worker-22 (11) [004] .... 1.000001999: sched_switch: '
              b'prev_comm=app prev_pid=11 prev_state=S ==> next_comm=#worker next_pid=22')
     for line, expected in [(event, (1, 1)), (b'# tracer: nop', (0, 0)),
                            (b'#          |||| /     delay', (0, 0)),
@@ -41,6 +41,7 @@ def test_hash_prefixed_thread_is_an_event(entry, terminator):
         assert lex(data, len(data), ctypes.byref(row), 1, 4096, ctypes.byref(count)) == 0
         assert (count.value, row.valid) == expected
         if row.valid:
+            assert row.timestamp_ns == 1_000_001_000
             assert (row.tid, row.cpu) == (22, 4)
             assert data[row.name_start:row.name_start + row.name_length] == b'#worker'
 

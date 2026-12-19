@@ -125,7 +125,7 @@ std::shared_ptr<const OhObjectBindings> bind_oh_objects(const facts::Store& stor
             if(path.size()>=64||std::size_t(cursor)>=source.size()||
                 std::find(path.begin(),path.end(),cursor)!=path.end()){owner=-2;break;}
             const auto& row=source[std::size_t(cursor)];
-            if(!row.closed||row.asynchronous||row.tid!=result->tid||row.start>original.start||row.end<original.end) {
+            if(!row.closed||row.asynchronous||row.tid!=result->tid||row.start()>original.start()||row.end()<original.end()) {
                 owner=-2;break;
             }
             const auto found=owners.find(cursor);if(found!=owners.end()){owner=found->second;break;}
@@ -140,7 +140,7 @@ std::shared_ptr<const OhObjectBindings> bind_oh_objects(const facts::Store& stor
                     label_bytes+parsed.component.size()+parsed.reuse_id.size()>128*1024)
                     return limited(OhObjectBindings::Status::budget_limited);
                 owner=I(result->objects.size());label_bytes+=parsed.component.size()+parsed.reuse_id.size();
-                result->objects.push_back({std::move(parsed),cursor,row.start,row.end});break;
+                result->objects.push_back({std::move(parsed),cursor,row.start(),row.end()});break;
             }
             cursor=row.parent;
         }

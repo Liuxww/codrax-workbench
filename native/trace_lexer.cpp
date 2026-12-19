@@ -17,6 +17,7 @@
 #include <unordered_set>
 #include <vector>
 #include <stdexcept>
+#include "trace_time.h"
 #include "analysis_unit_contract.h"
 #include "mapped_input.h"
 #include "summary_text_index.h"
@@ -347,7 +348,7 @@ static bool parse_header(const char* data,std::size_t begin,std::size_t end,Perf
     std::size_t name_a=prefix_a,name_b=dash-1;trim(data,name_a,name_b);
 
     row.name_start=name_a;row.name_length=name_b-name_a;row.kind_start=kind_a;row.kind_length=kind_b-kind_a;
-    row.body_start=body_a;row.body_length=b-body_a;row.timestamp_ns=seconds*1000000000LL+fraction;
+    row.body_start=body_a;row.body_length=b-body_a;row.timestamp_ns=perfsage::microsecond_ns(seconds*1000000000LL+fraction);
     row.tid=tid;row.cpu=cpu;row.valid=1;
     if(semantics) {
         parse_scheduler_fields(data,kind_a,kind_b,body_a,b,row);

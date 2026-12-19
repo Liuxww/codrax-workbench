@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from time import perf_counter
 from threading import Thread
 from .memory_observation import MemoryObservation
+from .trace_clock import measurement_ns
 
 
 class NativeUnitUnavailable(RuntimeError):
@@ -99,6 +100,15 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
         capability.argtypes=();capability.restype=ctypes.c_int
         if capability()!=1:raise NativeUnitUnavailable('原生结果传输能力版本不匹配')
         transport=dict(request,transport_codec='native-checkpoint-shared-fields/1')
+        manifest=request.get('manifest') or {}
+        config=manifest.get('config') or {}
+        for section in ('jank_detection','thresholds'):
+            settings=config.get(section) or {}
+            times={key:measurement_ns(value)/1_000_000 for key,value in settings.items()
+                   if key.endswith('_ms') and type(value) is float}
+            if times:
+                config={**config,section:{**settings,**times}}
+                transport['manifest']={**manifest,'config':config}
     if checkpoint:transport=dict(transport,result_storage='checkpoint')
     encoded = json.dumps(transport, ensure_ascii=False, allow_nan=False,
                          separators=(',', ':')).encode('utf-8')

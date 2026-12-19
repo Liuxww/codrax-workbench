@@ -147,7 +147,7 @@ def test_target_only_small_point_remains_local_without_causal_claim(tmp_path):
     assert cause['mechanism'] == 'function_load' and cause['function'] == 'AddedWork'
     assert cause['baseline_contribution_ns'] == 0
     assert cause['impact_duration_ns'] == 200000
-    assert cause['impact_threshold_ns'] == 1
+    assert cause['impact_threshold_ns'] == 1000
     report = adapt(result)
     frame, = report['frame']['items']
     assert frame['conclusion_mode'] == 'target'

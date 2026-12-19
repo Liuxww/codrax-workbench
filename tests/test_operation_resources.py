@@ -857,9 +857,9 @@ def test_targeted_local_resources_prefer_matched_milestone_and_preserve_limits()
         return dict(status='observed', scheduler_coverage='complete', platform='aosp', layer=layer,
             evidence=dict(totals={
                 'memory': [dict(relation='thread_reclaim_or_compaction',
-                                object='mm_vmscan_direct_reclaim', duration_ns=reclaim)],
-                'interrupts': [dict(relation='same_cpu_running_overlap', object='irq', duration_ns=interrupt)],
-                'storage_io': [dict(relation='thread_io_wait', object='I/O wait', duration_ns=io_wait)],
+                                object='mm_vmscan_direct_reclaim', duration_ns=reclaim*1000)],
+                'interrupts': [dict(relation='same_cpu_running_overlap', object='irq', duration_ns=interrupt*1000)],
+                'storage_io': [dict(relation='thread_io_wait', object='I/O wait', duration_ns=io_wait*1000)],
             }))
 
     def frame(identity, whole, milestone):
@@ -871,14 +871,14 @@ def test_targeted_local_resources_prefer_matched_milestone_and_preserve_limits()
                 focal=frame('target','t','tm'), candidates=[
                     frame('baseline-1','b1','b1m'), frame('baseline-2','b2','b2m')])
     samples = dict(t=sample(100,30,70), b1=sample(40,10,35), b2=sample(60,20,40),
-                   tm=sample(60,12,40), b1m=sample(10,2,10), b2m=sample(20,4,15))
+                   tm=sample(60,12,40), b1m=sample(11,2,10), b2m=sample(20,4,15))
     samples['b2m']['evidence']['totals'].pop('interrupts')
     local = operation_resources._compare_local_resources([pair], samples, lambda: None)
     packet = dict(local_comparisons=local, file_io=[dict(side='target', observation_id='target', comparable=True,
                   comparisons=[dict(kind='more_data', excess_wait_ns=3)])])
     memory, = operation_resources.targeted_findings(packet, set())
-    assert memory['delta_ns']==40
-    assert memory['comparison']['control_min_ns']==10 and memory['comparison']['mean_ns']==15
+    assert memory['delta_ns']==40_000
+    assert memory['comparison']['control_min_ns']==11_000 and memory['comparison']['mean_ns']==15_000
     assert memory['comparison']['scope']=='layout_to_draw'
     assert memory['comparison']['observation_only'] and 'attributed' not in memory
     assert memory['targeted_resource_refs']==['tm','b1m','b2m']
@@ -901,7 +901,7 @@ def test_targeted_local_resources_prefer_matched_milestone_and_preserve_limits()
     local = operation_resources._compare_local_resources([pair], samples, lambda: None)
     irq = next(f for f in operation_resources.targeted_findings(dict(local_comparisons=local), set())
                if '重叠' in f['title'])
-    assert irq['delta_ns']==10 and irq['comparison']['scope']=='frame'
+    assert irq['delta_ns']==10_000 and irq['comparison']['scope']=='frame'
 
 
 def test_runnable_milestone_does_not_fall_back_to_apparent_full_frame_increase():

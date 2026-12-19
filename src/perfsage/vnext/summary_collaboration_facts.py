@@ -3,7 +3,8 @@
 Arithmetic delegates to the existing native integer projector. Python owns
 source admission, units, citation identity and validation of the LLM contract.
 """
-from decimal import Decimal, ROUND_HALF_EVEN
+from decimal import Decimal
+from ..trace_clock import measurement_ns as ns
 import hashlib
 import json
 from pathlib import Path
@@ -12,16 +13,6 @@ import re
 
 class MeasurementSourceChanged(RuntimeError):
     """A source generation failure is not a model-format repair opportunity."""
-
-
-def ns(value, scale):
-    number = Decimal(str(value)) * scale
-    if not number.is_finite():
-        raise ValueError('non-finite producer measurement')
-    result = int(number.to_integral_value(rounding=ROUND_HALF_EVEN))
-    if not -(2**63) < result < 2**63:
-        raise ValueError('measurement exceeds native integer range')
-    return result
 
 
 class Measurements:
@@ -77,7 +68,7 @@ class Measurements:
                 source = next((s for s in self.sources.values() if scope and s['source_id'] == scope['source_id']), None)
                 if source is None:
                     continue
-                start, end, tid = row['start_ns'], row['end_ns'], row['thread_id']
+                start, end, tid = ns(row['start_ns'],1), ns(row['end_ns'],1), row['thread_id']
                 self.selected[source['source_id']] = dict(thread_id=tid,
                     vsync_id=(row.get('frame_metrics') or {}).get('vsync_id'))
                 self._endpoints(asset, '/line/'+str(index+1), 'observation', source, tid, start, end,
@@ -101,6 +92,8 @@ class Measurements:
                     keys=('root_cause','root_cause_id','rank','status','evidence','impact_duration_ns',
                           'scheduler_state','impact_admission','primary_function','root_cause_scope','thread_id')
                     saved={key:(cause[key][:1200] if isinstance(cause[key],str) else cause[key]) for key in keys if key in cause}
+                    if saved.get('impact_duration_ns') is not None:
+                        saved['impact_duration_ns']=ns(saved['impact_duration_ns'],1)
                     self.saved_conclusions.append(dict(source_id=source['source_id'],
                         observation_id=row['observation_id'],evidence_truncated=len(str(cause.get('evidence','')))>1200,**saved))
                     if 'impact_duration_ns' in cause:

@@ -1,4 +1,5 @@
 """Display native window scope and content proofs; never infer a flow."""
+from ..trace_clock import measurement_ns
 from copy import deepcopy
 from .native_preview_projection import shift_preview_event
 
@@ -65,7 +66,7 @@ def project_window_preview(row,current):
     if 'application_environment' in decision:
         view['application_environment']=decision['application_environment']
     window=row['window'];analysis=decision.get('analysis_frame_range') or {}
-    starts=[int(round(window['start_ms']*1e6))];ends=[int(round(window['end_ms']*1e6))]
+    starts=[measurement_ns(window['start_ms'])];ends=[measurement_ns(window['end_ms'])]
     if current:starts.append(current['start_ns']);ends.append(current['end_ns'])
     starts.extend(proof['start_ns'] for _,_,proof in proofs);ends.extend(proof['end_ns'] for _,_,proof in proofs)
     if analysis:starts.append(analysis['start_ns']);ends.append(analysis['end_ns'])
@@ -169,7 +170,7 @@ def project_window_preview(row,current):
         gaps.append('Present Fence：观测区间未记录等待点，不补画推测区间。')
     view['pipeline_gaps']=gaps
     for track in view['tracks']:track['events'].sort(key=lambda e:(e['start_ms'],e.get('depth',0)))
-    regions=[dict(label='观测区间',start_ms=window['start_ms']-start/1e6,end_ms=window['end_ms']-start/1e6)]
+    regions=[dict(label='观测区间',start_ms=(starts[0]-start)/1e6,end_ms=(ends[0]-start)/1e6)]
     fence_boundary=decision.get('fence_boundary') or {}
     if fence_boundary.get('start_ns') is not None and fence_boundary.get('end_ns') is not None:
         regions.append(dict(label='Fence 对齐范围',start_ms=(fence_boundary['start_ns']-start)/1e6,
@@ -189,8 +190,7 @@ def project_window_preview(row,current):
                 region['label'],'起点' if boundary=='start_ms' else '终点',absolute))
             if marker not in milestones:milestones.append(marker)
     analysis_range=(deepcopy(view['analysis_range']) if raw and isinstance(view.get('analysis_range'),dict)
-                    else dict(start_ns=int(round(window['start_ms']*1e6)),
-                              end_ns=int(round(window['end_ms']*1e6)),interval='half_open'))
+                    else dict(start_ns=starts[0],end_ns=ends[0],interval='half_open'))
     display_range=dict(view.get('display_range') or {},start_ns=start,end_ns=end)
     view.update(start_ns=start,end_ns=end,duration_ms=(end-start)/1e6,interval_regions=regions,
         focus=dict(start_ms=(analysis_range['start_ns']-start)/1e6,

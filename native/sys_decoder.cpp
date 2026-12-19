@@ -15,6 +15,7 @@
 #include <atomic>
 #include <charconv>
 #include <string_view>
+#include "trace_time.h"
 #include "fact_store.h"
 #include "lock_owner_resolution.h"
 #include "trace_source_metadata.h"
@@ -307,7 +308,7 @@ SYS_API int perfsage_sys_batch(void* context,std::uint64_t capacity,const SysRow
             auto length=std::get<2>(cursor),record=std::get<1>(cursor);if(length<2) continue;
             auto id=static_cast<std::uint32_t>(r.number(record,2));if(!r.formats.count(id)) continue;
             if(++r.line>r.maximum) throw std::runtime_error("trace event budget exceeded");
-            SysRow row{};row.line=r.line;row.stamp=std::get<0>(cursor);row.cpu=r.pages[std::get<3>(cursor)].cpu;row.id=id;
+            SysRow row{};row.line=r.line;row.stamp=perfsage::microsecond_ns(std::get<0>(cursor));row.cpu=r.pages[std::get<3>(cursor)].cpu;row.id=id;
             row.body_offset=r.text.size();
             r.scheduler_values.clear();
             try {r.decode(cursor,id,row);} catch(const std::runtime_error& e) {
@@ -492,7 +493,7 @@ static int export_sys_text(const char* source,const char* const* destinations,co
         while((statuses||!outputs.rows.front().status)&&reader.next(cursor)) {
             if((scanned&4095u)==0)check();
             if(++scanned>max_events)throw FactsBudgetExceeded("SYS text export event budget exceeded");
-            const auto stamp=std::get<0>(cursor);
+            const auto stamp=perfsage::microsecond_ns(std::get<0>(cursor));
             if(stamp>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
                 throw std::invalid_argument("SYS timestamp exceeds int64 nanoseconds");
             // SYS ordering can regress within a damaged page. Route each record
@@ -718,7 +719,8 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 // The validated source mapping stays alive through window loading.
                 cursor={checked_stamp(page.base,reader.number(record-6,4)),record,reader.number(record-2,2),page_index};
             }
-            const auto [timestamp,record,length,page_index]=cursor;
+            const auto [raw_timestamp,record,length,page_index]=cursor;
+            const auto timestamp=perfsage::microsecond_ns(raw_timestamp);
             if(!indexed&&length<2)continue;
             const auto id=std::uint32_t(reader.number(record,2));
             const auto decoded=decode_plans.find(id);
@@ -1025,6 +1027,7 @@ SYS_API int perfsage_sys_filemap_scan(void* context,std::uint64_t limit,const Sy
         std::sort(r.filemaps.begin(),r.filemaps.end(),[](const SysFilemap& a,const SysFilemap& b) {
             return std::tie(a.stamp,a.offset)<std::tie(b.stamp,b.offset);
         });
+        for(auto& row:r.filemaps)row.stamp=perfsage::microsecond_ns(row.stamp);
         *rows=r.filemaps.data();*count=r.filemaps.size();return 0;
     } catch(const std::exception& e) {r.error=e.what();}
       catch(...) {r.error="native filemap scan failure";}

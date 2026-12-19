@@ -76,8 +76,8 @@ LockOwnerResolution resolve_lock_owner(const facts::Store& store,I waiter,I ns_p
         --wake;if(wake->stamp<=start)break;
         // Source Sleep intervals provide the exact closing wake, not a nearby
         // thread or an arbitrary wake elsewhere in a whole lock group.
-        if(wake->kind!=2&&wake->wakee==waiter&&wake->stamp==end&&wake->wait_start>=0&&wake->wait_start<=start&&usable(wake->waker)) {
-            out.thread_id=wake->waker;out.source="wakeup_edge";out.reason="closing_wakeup_counterpart";out.wake_line=wake->line;return out;
+        if(wake->kind!=2&&wake->wakee==waiter&&wake->stamp==end&&wake->wait_start>=0&&wake->wait_start<=start&&usable(wake->waker())) {
+            out.thread_id=wake->waker();out.source="wakeup_edge";out.reason="closing_wakeup_counterpart";out.wake_line=wake->line();return out;
         }
     }
     return out;

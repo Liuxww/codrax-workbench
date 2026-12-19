@@ -18,6 +18,27 @@ def affinity_metric():
         locations=[dict(trace_id='actual.ftrace',unit='ns',start=1001000000,end=1121000000,thread_id=10)])
 
 
+def test_same_microsecond_snapshots_clear_once_and_preserve_source_order(tmp_path):
+    switch = ('sched_switch: prev_comm=app prev_pid=10 prev_prio=120 prev_state=R '
+              '==> next_comm=app next_pid=10 next_prio=120')
+    info = '1,100,1,0,0'
+    events = [switch + ' next_info=' + info, switch, switch,
+              'print: C|10|first', 'print: C|10|second',
+              'sched_blocked_reason: pid=10 iowait=0 caller=unresolved',
+              switch + ' next_info=' + info]
+    text = ''.join(f'app-10 (10) [000] .... 1.000000{i:03d}: {event}\n'
+                   for i, event in enumerate(events, 1))
+    execute(tmp_path, text=text)
+    facts = read_facts(facts_path(tmp_path))
+    assert facts['next_info']['10'] == [[1000000000, info, 1], [1000000000, '', 2],
+                                       [1000000000, info, 7]]
+    assert [(m['name'], m['source_line']) for m in facts['instant_markers']] == [
+        ('first', 4), ('second', 5)]
+    reason, = facts['blocked_reasons']['10']
+    assert reason['caller'] == 'unresolved' and reason['source_line'] == 6
+    assert 'wait_start_ns' not in reason
+
+
 @pytest.mark.parametrize('platform,info',[
     ('guest','1,100,1,0,0'),
     ('all','1,100,1,0,0'),
@@ -145,6 +166,28 @@ def test_affinity_wait_uses_observed_cpu_ids_above_seven(tmp_path,platform,mask,
     detail=cause['investigation_detail']
     assert detail['observed_cpus']==list(range(12))
     assert detail['epochs'][0]['excluded_idle_cpus']==[11]
+
+
+def test_export_blocked_caller_keeps_exact_state_row_in_compact_store(tmp_path):
+    database = tmp_path / 'export.db'
+    _make_official_export(database)
+    with sqlite3.connect(database) as db:
+        db.executescript("""
+            CREATE TABLE args(argset,key,datatype,value);
+            CREATE TABLE data_dict(id,data);
+            INSERT INTO data_dict VALUES(1,'caller'),(2,'lock_wait+0x1');
+            INSERT INTO args VALUES(71,1,1,2);
+            UPDATE thread_state SET state='D-IO',arg_setid=71 WHERE id=2;
+        """)
+    source = _source('export', database, format='trace_streamer_db', platform='harmony')
+    result = _execute(tmp_path, [source], input_assets=[
+        dict(source, cache_directory=str(tmp_path / 'facts'))])
+    assert result['analysis']['sources'][0]['status'] == 'observed'
+    reason, = read_facts(facts_path(tmp_path))['blocked_reasons']['1000']
+    assert reason['caller'] == 'lock_wait+0x1' and reason['source_line'] == 2
+    assert reason['relation_kind'] == 'same_thread_state_row_identity'
+    assert reason['resolved_wait_state'] == 'io' and reason['wait_owner_claim'] is False
+    assert (reason['wait_start_ns'], reason['wait_end_ns']) == (1050000000, 1060000000)
 
 
 def test_export_native_sys_supplement_preserves_scheduler_constraints(tmp_path):

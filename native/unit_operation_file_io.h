@@ -1,5 +1,6 @@
 #pragma once
 
+#include "trace_time.h"
 #include "analysis_unit_contract.h"
 #include "interval_sets.h"
 #include "resource_measurement_index.h"
@@ -13,52 +14,54 @@ inline Value io_wait_callers(const facts::Store& store,I tid,I start,I end,const
     std::map<std::pair<std::string,std::string>,Group> groups;
     const auto& states=store.state_rows(tid);
     const auto& wakes=store.wake_rows(tid);
-    const auto* by_thread=std::get_if<Object>(&store.metadata.at("blocked_reasons").data);
-    if(!by_thread)return Array{};
-    const auto found=by_thread->find(std::to_string(tid));
-    if(found==by_thread->end())return Array{};
-    const auto& reasons=found->second.items();
+    const auto reasons=store.blocked_rows(tid);
+    if(reasons.empty())return Array{};
     const auto first=std::lower_bound(states.begin(),states.end(),start,
-        [](const auto& state,I stamp){return state.end<=stamp;});
-    for(auto state=first;state!=states.end()&&state->start<end;++state) {
+        [](const auto& state,I stamp){return state.end()<=stamp;});
+    for(auto state=first;state!=states.end()&&state->start()<end;++state) {
         if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation I/O caller query cancelled");
-        if(state->kind!=5 || state->start<start || state->end>end)continue;
-        auto wake=std::lower_bound(wakes.begin(),wakes.end(),state->end,
+        if(state->kind!=5 || state->start()<start || state->end()>end)continue;
+        auto wake=std::lower_bound(wakes.begin(),wakes.end(),state->end(),
             [](const auto& event,I stamp){return event.stamp<stamp;});
-        while(wake!=wakes.end()&&wake->stamp==state->end&&wake->line!=state->end_line)++wake;
-        const bool matched_wake=wake!=wakes.end()&&wake->stamp==state->end&&wake->line==state->end_line&&
-            wake->wait_start==state->start&&wake->io;
-        const Value* matched=nullptr;
-        auto reason=std::lower_bound(reasons.begin(),reasons.end(),state->start,
-            [](const auto& row,I stamp){return row.at("timestamp_ns").integer()<stamp;});
-        for(;reason!=reasons.end();++reason) {
-            const I stamp=reason->at("timestamp_ns").integer();
-            if(stamp>state->end&&stamp-state->end>2000)break;
-            const bool direct=reason->at("resolved_wait_state").text()=="io" &&
-                reason->at("wait_start_ns").integer(-1)==state->start &&
-                reason->at("wait_end_ns").integer(-1)==state->end;
+        while(wake!=wakes.end()&&wake->stamp==state->end()&&wake->line()!=state->end_line())++wake;
+        const bool matched_wake=wake!=wakes.end()&&wake->stamp==state->end()&&wake->line()==state->end_line()&&
+            wake->wait_start==state->start()&&wake->io;
+        std::size_t lo=0,hi=reasons.size(),matched_index=reasons.size();
+        while(lo<hi){
+            const auto mid=lo+(hi-lo)/2;
+            if(reasons[mid].at("timestamp_ns").integer()<state->start())lo=mid+1;
+            else hi=mid;
+        }
+        for(;lo<reasons.size();++lo) {
+            const auto reason=reasons[lo];
+            const I stamp=reason.at("timestamp_ns").integer();
+            if(stamp>state->end()&&stamp-state->end()>2000)break;
+            const bool direct=reason.at("resolved_wait_state").text()=="io" &&
+                reason.at("wait_start_ns").integer(-1)==state->start() &&
+                reason.at("wait_end_ns").integer(-1)==state->end();
             // The guest Trace emits the reason immediately after the wakeup.
             // A nearby event alone is insufficient to bind it to the wait.
-            const bool adjacent=matched_wake&&stamp>=state->end&&
-                reason->at("source_line").integer(-1)==wake->line+1;
+            const bool adjacent=matched_wake&&stamp>=state->end()&&
+                reason.at("source_line").integer(-1)==wake->line()+1;
             if(!direct&&!adjacent)continue;
-            if(matched){matched=nullptr;break;}
-            matched=&*reason;
+            if(matched_index!=reasons.size()){matched_index=reasons.size();break;}
+            matched_index=lo;
         }
-        if(!matched)continue;
-        const auto raw=matched->at("caller").text();
+        if(matched_index==reasons.size())continue;
+        const auto matched=reasons[matched_index];
+        const auto raw=matched.at("caller").text();
         const auto module_start=raw.find('[');
         const auto offset=raw.find("+0x");
         const auto caller=raw.substr(0,std::min(offset,module_start));
         if(caller.empty())continue;
         const auto module=module_start==std::string::npos?std::string():raw.substr(module_start);
         auto& group=groups[{caller,module}];
-        const I duration=state->end-state->start;
+        const I duration=state->end()-state->start();
         ++group.count;group.total+=duration;group.longest=std::max(group.longest,duration);
-        const I iowait=matched->at("io_wait").integer(-1);
+        const I iowait=matched.at("io_wait").integer(-1);
         if(iowait==0)++group.iowait_zero;
-        group.evidence.emplace_back(Object{{"start_ns",state->start},{"end_ns",state->end},
-            {"start_line",state->line},{"end_line",state->end_line},{"reason_line",matched->at("source_line")},
+        group.evidence.emplace_back(Object{{"start_ns",state->start()},{"end_ns",state->end()},
+            {"start_line",state->line()},{"end_line",state->end_line()},{"reason_line",matched.at("source_line")},
             {"raw_caller",raw},{"raw_iowait",iowait}});
     }
     Array output;
@@ -114,23 +117,23 @@ inline Value storage_frame(const facts::Store& store, analysis::ResourceMeasurem
     I unassigned_ns=0;
     const auto& states=store.state_rows(tid);
     auto state=std::lower_bound(states.begin(),states.end(),start,
-        [](const auto& item,I stamp){return item.end<=stamp;});
+        [](const auto& item,I stamp){return item.end()<=stamp;});
     const auto& wakes=store.wake_rows(tid);
-    for(;state!=states.end()&&state->start<end;++state) {
+    for(;state!=states.end()&&state->start()<end;++state) {
         if(state->kind!=5)continue;
-        const auto observed=std::min(end,state->end)-std::max(start,state->start);
+        const auto observed=std::min(end,state->end())-std::max(start,state->start());
         unassigned_ns+=observed;
-        if(state->start<start||state->end>end||state==states.begin())continue;
+        if(state->start()<start||state->end()>end||state==states.begin())continue;
         const auto& running=*std::prev(state);
-        if(running.kind!=1||running.end!=state->start)continue;
-        const auto first=std::max(start,running.start);
-        const auto wake=std::lower_bound(wakes.begin(),wakes.end(),state->end,
+        if(running.kind!=1||running.end()!=state->start())continue;
+        const auto first=std::max(start,running.start());
+        const auto wake=std::lower_bound(wakes.begin(),wakes.end(),state->end(),
             [](const auto& item,I stamp){return item.stamp<stamp;});
-        if(wake==wakes.end()||wake->stamp!=state->end||wake->wait_start!=state->start)continue;
+        if(wake==wakes.end()||wake->stamp!=state->end()||wake->wait_start!=state->start())continue;
         std::set<File> identities;
         I page_count=0;
         Array refs;
-        for(const auto& page:pages)if(first<=page.stamp&&page.stamp<state->start) {
+        for(const auto& page:pages)if(first<=page.stamp&&page.stamp<state->start()) {
             identities.insert(page.file);
             page_count+=page.count;
             refs.emplace_back(page.line);
@@ -144,7 +147,7 @@ inline Value storage_frame(const facts::Store& store, analysis::ResourceMeasurem
         bool other_request=false;
         for(const auto& request:requests) {
             const auto issued=request.at("start_ns").integer();
-            if(issued<first||issued>=state->start)continue;
+            if(issued<first||issued>=state->start())continue;
             const auto complete=request.at("end_ns").integer();
             const auto size=request.at("length_bytes").integer(-1);
             const auto flags=request.at("rwbs").text();
@@ -159,8 +162,8 @@ inline Value storage_frame(const facts::Store& store, analysis::ResourceMeasurem
             devices.insert(request.at("dev").text());
             intervals.emplace_back(issued,complete);
             const auto completion_line=request.at("complete_line").integer(-1);
-            if(request.at("complete_tid").integer(-1)==wake->waker&&state->start<=complete&&
-               complete<=state->end&&completion_line>=0&&completion_line<wake->line)
+            if(request.at("complete_tid").integer(-1)==wake->waker()&&state->start()<=complete&&
+               complete<=state->end()&&completion_line>=0&&completion_line<wake->line())
                 terminal=std::max(terminal,complete);
             endpoints.emplace_back(Object{{"issue_line",request.at("source_line")},
                 {"complete_line",completion_line},{"duration_ns",complete-issued},{"bytes",size},
@@ -173,24 +176,24 @@ inline Value storage_frame(const facts::Store& store, analysis::ResourceMeasurem
         file.linked_pages+=page_count;
         file.request_bytes+=bytes;
         file.wait_ns+=observed;
-        const I wake_after_completion=state->end-terminal;
+        const I wake_after_completion=state->end()-terminal;
         file.completion_to_wake_ns+=wake_after_completion;
-        I resume=state->end;
+        I resume=state->end();
         auto next=std::next(state);
-        while(next!=states.end()&&next->start==resume&&next->kind==2&&next->end<end) {
-            resume=next->end;
+        while(next!=states.end()&&next->start()==resume&&next->kind==2&&next->end()<end) {
+            resume=next->end();
             ++next;
         }
         Value runnable;
-        if(next!=states.end()&&next->kind==1&&next->start==resume&&resume<end) {
-            runnable=resume-state->end;
+        if(next!=states.end()&&next->kind==1&&next->start()==resume&&resume<end) {
+            runnable=resume-state->end();
             file.wake_to_resume_ns+=runnable.integer();
             ++file.resumed;
         }
         unassigned_ns-=observed;
         file.requests.insert(file.requests.end(),intervals.begin(),intervals.end());
-        file.episodes.emplace_back(Object{{"start_ns",state->start},{"end_ns",state->end},
-            {"switch_line",state->line},{"wake_line",wake->line},{"page_lines",std::move(refs)},
+        file.episodes.emplace_back(Object{{"start_ns",state->start()},{"end_ns",state->end()},
+            {"switch_line",state->line()},{"wake_line",wake->line()},{"page_lines",std::move(refs)},
             {"completion_to_wake_ns",wake_after_completion},{"wake_to_resume_ns",runnable},
             {"requests",std::move(endpoints)}});
     }
@@ -248,7 +251,7 @@ inline Value compare_storage(const Value& pairs, const ControlView& control) {
             const auto kind=bytes>max_bytes?"more_data":bytes==max_bytes&&bytes==min_bytes&&wait>max_wait?
                 "equal_data_longer_wait":"mixed_or_no_increase";
             rows.emplace_back(Object{{"path",path},{"kind",kind},{"focal",file},
-                {"controls",std::move(controls)},{"control_mean_wait_ns",total_wait/I(candidates.size())},
+                {"controls",std::move(controls)},{"control_mean_wait_ns",perfsage::microsecond_ns(total_wait/I(candidates.size()))},
                 {"excess_wait_ns",std::max<I>(0,wait-max_wait)}});
         }
         output.emplace_back(Object{{"observation_id",pair.at("observation_id")},{"side",pair.at("side")},

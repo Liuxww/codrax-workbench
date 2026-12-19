@@ -31,7 +31,7 @@ def capture(path,*,malformed=False,missing=False):
 
 def test_numeric_identity_order_and_original_byte_references(tmp_path):
     rows,meta=extract(capture(tmp_path/'x.sys'))
-    assert [r[1] for r in rows]==[150,160]
+    assert [r[1] for r in rows]==[0,0]  # Both events share a microsecond. CPU order still follows raw time.
     assert [r[3] for r in rows]==[0,1]
     assert all(r[2]==500 and r[4:] == ('260:132','0xfedcba9876543210',2) for r in rows)
     assert all(r[0]>FILE_HEADER.size and r[0]<8192 for r in rows)

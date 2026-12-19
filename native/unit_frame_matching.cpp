@@ -3523,7 +3523,7 @@ V match_thread_populations(A target,A baseline,const V& selected,const V& histor
 using Function=facts::Function;
 struct ThreadIndex {std::vector<const Function*> rows;std::vector<std::int64_t> identities;std::vector<std::string> names;std::map<std::string,std::size_t> roots;};
 ThreadIndex index_thread(const facts::Store& store,std::int64_t tid) {
-    ThreadIndex index;for(const auto& row:store.function_rows(tid))index.rows.push_back(&row);std::stable_sort(index.rows.begin(),index.rows.end(),[](const auto* a,const auto* b){return a->start<b->start;});for(const auto* row:index.rows){index.identities.push_back(std::int64_t(row-store.function_rows(tid).data()));auto name=canonical(row->name);if(row->parent<0)++index.roots[name];index.names.push_back(std::move(name));}return index;
+    ThreadIndex index;for(const auto& row:store.function_rows(tid))index.rows.push_back(&row);std::stable_sort(index.rows.begin(),index.rows.end(),[](const auto* a,const auto* b){return a->start()<b->start();});for(const auto* row:index.rows){index.identities.push_back(std::int64_t(row-store.function_rows(tid).data()));auto name=canonical(row->name);if(row->parent<0)++index.roots[name];index.names.push_back(std::move(name));}return index;
 }
 constexpr I burst_lookback_ns=500000000,burst_gap_ns=8000000;
 constexpr std::size_t burst_name_limit=32,burst_frame_limit=6;
@@ -3549,15 +3549,15 @@ void attach_preceding_bursts(const std::vector<V*>& frames,const ThreadIndex& in
     }
     windows.resize(merged);
     const auto lower=[&](I stamp){return std::lower_bound(index.rows.begin(),index.rows.end(),stamp,
-        [](const auto* row,I t){return row->start<t;})-index.rows.begin();};
+        [](const auto* row,I t){return row->start()<t;})-index.rows.begin();};
     std::vector<BehaviorBurst> bursts;
     for(const auto& [left,right]:windows) {
         const auto first=lower(left),last=lower(right);
         std::unordered_map<std::string_view,std::size_t> occurrence;
         const auto eligible=[&](std::size_t i) {
             const auto* row=index.rows[i];
-            return row->closed&&!row->asynchronous&&row->end>row->start&&
-                row->end-row->start<=burst_span_ns&&!index.names[i].empty()&&!frame_templates.count(index.names[i]);
+            return row->closed&&!row->asynchronous&&row->end()>row->start()&&
+                row->end()-row->start()<=burst_span_ns&&!index.names[i].empty()&&!frame_templates.count(index.names[i]);
         };
         for(auto i=first;i<last;++i) {
             if(((i-first)&4095)==0)check_cancelled(control);
@@ -3583,10 +3583,10 @@ void attach_preceding_bursts(const std::vector<V*>& frames,const ThreadIndex& in
             if(((i-first)&4095)==0)check_cancelled(control);
             if(!eligible(i)||occurrence.at(index.names[i])>3)continue;
             const auto* row=index.rows[i];
-            if(!names.empty()&&(row->start-last_start>burst_gap_ns||row->end-start>burst_span_ns))flush();
-            if(names.empty()){start=row->start;end=row->end;}
-            last_start=row->start;
-            end=std::max(end,row->end);
+            if(!names.empty()&&(row->start()-last_start>burst_gap_ns||row->end()-start>burst_span_ns))flush();
+            if(names.empty()){start=row->start();end=row->end();}
+            last_start=row->start();
+            end=std::max(end,row->end());
             names.insert(index.names[i]);
         }
         flush();
@@ -3617,7 +3617,7 @@ void attach_preceding_bursts(const std::vector<V*>& frames,const ThreadIndex& in
 void enrich(std::vector<V*>& frames,const ThreadIndex& index,const ControlView& control,
             const std::map<const V*,I>* previous_gap_starts=nullptr) {
     std::stable_sort(frames.begin(),frames.end(),[](const auto* a,const auto* b){return value(*a,"_vnext_start_ns")<value(*b,"_vnext_start_ns");});std::vector<std::int64_t> starts;for(const auto* f:frames)starts.push_back(int_at(*f,"_vnext_start_ns").value_or(0));if(frames.empty())return;const auto origin=value(*frames.front(),"kernel_time");
-    const auto lower=[&](std::int64_t stamp){return std::size_t(std::lower_bound(index.rows.begin(),index.rows.end(),stamp,[](const auto* r,auto t){return r->start<t;})-index.rows.begin());};
+    const auto lower=[&](std::int64_t stamp){return std::size_t(std::lower_bound(index.rows.begin(),index.rows.end(),stamp,[](const auto* r,auto t){return r->start()<t;})-index.rows.begin());};
     // Locate calls crossing either the ordinary or extended left boundary.
     std::vector<I> prefix_end;
     prefix_end.reserve(index.rows.size());
@@ -3625,10 +3625,10 @@ void enrich(std::vector<V*>& frames,const ThreadIndex& index,const ControlView& 
     for(std::size_t k=0;k<index.rows.size();++k) {
         if((k&4095u)==0)check_cancelled(control);
         const auto* row=index.rows[k];
-        if(row->closed&&!row->asynchronous)maximum=std::max(maximum,row->end);
+        if(row->closed&&!row->asynchronous)maximum=std::max(maximum,row->end());
         prefix_end.push_back(maximum);
     }
-    for(std::size_t frame=0;frame<frames.size();++frame){auto& f=*frames[frame];const auto left=behavior_start(f).value_or(0),right=int_at(f,"_vnext_end_ns").value_or(0);const auto id=int_at(f,"_vnext_row_id").value_or(-1);const auto lo=lower(left),hi=lower(right);std::map<std::string,std::vector<std::pair<std::int64_t,std::int64_t>>> spans;for(auto i=lo;i<hi;++i){const auto* row=index.rows[i];if(row->end<=row->start||index.identities[i]==id)continue;spans[index.names[i]].emplace_back(row->start,std::min(right,row->end));}O behavior;for(const auto& p:spans){std::int64_t end=-1,total=0;for(const auto& interval:p.second){total+=std::max<std::int64_t>(0,interval.second-std::max(interval.first,end));end=std::max(end,interval.second);}behavior[p.first]=O{{"count",std::int64_t(p.second.size())},{"duration_ms",double(total)/1000000.}};}
+    for(std::size_t frame=0;frame<frames.size();++frame){auto& f=*frames[frame];const auto left=behavior_start(f).value_or(0),right=int_at(f,"_vnext_end_ns").value_or(0);const auto id=int_at(f,"_vnext_row_id").value_or(-1);const auto lo=lower(left),hi=lower(right);std::map<std::string,std::vector<std::pair<std::int64_t,std::int64_t>>> spans;for(auto i=lo;i<hi;++i){const auto* row=index.rows[i];if(row->end()<=row->start()||index.identities[i]==id)continue;spans[index.names[i]].emplace_back(row->start(),std::min(right,row->end()));}O behavior;for(const auto& p:spans){std::int64_t end=-1,total=0;for(const auto& interval:p.second){total+=std::max<std::int64_t>(0,interval.second-std::max(interval.first,end));end=std::max(end,interval.second);}behavior[p.first]=O{{"count",std::int64_t(p.second.size())},{"duration_ms",double(total)/1000000.}};}
         // Reuse the already accumulated marker map; no additional fact query.
         std::set<std::string> windows;bool first_layout=false,relayout=false,draw_window=false;
         for(const auto& marker:spans) {const auto begin=marker.first.find("VRI[");if(begin==std::string::npos)continue;
@@ -3658,9 +3658,9 @@ void enrich(std::vector<V*>& frames,const ThreadIndex& index,const ControlView& 
             const auto* row=index.rows[i];
             const auto& name=index.names[i];
             if(name.empty()||index.identities[i]==id)return;
-            if(row->start<std::max(ordinary_start,context_start)&&(row->end<=context_start||row->end<=row->start||
+            if(row->start()<std::max(ordinary_start,context_start)&&(row->end()<=context_start||row->end()<=row->start()||
                 row->asynchronous||!row->closed))return;
-            const double distance=double(left-std::max(row->start,context_start))/1000.;
+            const double distance=double(left-std::max(row->start(),context_start))/1000.;
             if(const auto found=nearest.find(name);found==nearest.end()) {
                 nearest.emplace(name,std::make_pair(distance,row));
                 insertion.push_back(name);
@@ -3675,10 +3675,10 @@ void enrich(std::vector<V*>& frames,const ThreadIndex& index,const ControlView& 
         A anchors;anchors.reserve(insertion.size());
         for(const auto& name:insertion) {
             const auto& p=nearest.at(name);
-            const auto start=std::max(p.second->start,context_start);
-            A anchor{V(name),V(p.first),V(start),V(p.second->end),V(p.second->start>=left?"in_frame":"preceding")};
-            if(p.second->closed&&!p.second->asynchronous&&p.second->end<=left&&p.second->end>start)
-                anchor.emplace_back(p.second->end-start);
+            const auto start=std::max(p.second->start(),context_start);
+            A anchor{V(name),V(p.first),V(start),V(p.second->end()),V(p.second->start()>=left?"in_frame":"preceding")};
+            if(p.second->closed&&!p.second->asynchronous&&p.second->end()<=left&&p.second->end()>start)
+                anchor.emplace_back(p.second->end()-start);
             anchors.emplace_back(std::move(anchor));
         }
         f["_behavior_anchor_rows"]=std::move(anchors);
@@ -3686,7 +3686,7 @@ void enrich(std::vector<V*>& frames,const ThreadIndex& index,const ControlView& 
         A events;
         for(auto i=lower(left-ordinary_lookback_ns);i<lo;++i)
             if(index.rows[i]->parent<0&&index.roots.at(index.names[i])==1)
-                events.emplace_back(A{V(index.names[i]),V(double(left-index.rows[i]->start)/1000.)});
+                events.emplace_back(A{V(index.names[i]),V(double(left-index.rows[i]->start())/1000.)});
         f["_event_anchors"]=std::move(events);
         f["_operation_offset_us"]=value(f,"kernel_time")-origin;
     }
@@ -3776,7 +3776,7 @@ void attach_context_source(V& row,const SourceLease& source) {
     row["_vnext_source_id"]=first_string(source.descriptor,{"source_id","id"});
     if(source.store&&source.store->first>=0&&source.store->last>=source.store->first) {
         row["_matching_trace_start_ns"]=source.store->first;
-        row["_matching_trace_end_ns"]=source.store->last<std::numeric_limits<I>::max()?source.store->last+1:source.store->last;
+        row["_matching_trace_end_ns"]=source.store->last<=std::numeric_limits<I>::max()-1000?source.store->last+1000:source.store->last;
     }
     for(const auto* name:{"test_case_execution_id","execution_id"})if(const auto* execution=get(source.descriptor,name)) {
         if(!scalar_key(execution).empty()){row["_matching_execution_id"]=*execution;break;}
@@ -3822,7 +3822,7 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
     const std::vector<std::uint8_t>* detail_mask=nullptr) {
     std::vector<V> result;if(!plan.frames)return result;result.reserve(plan.frames->rows.size());std::map<std::pair<std::size_t,std::int64_t>,std::vector<V*>> threads;
     std::map<std::pair<std::size_t,std::string>,std::size_t> names;
-    for(const auto& frame:plan.frames->rows){if(frame.source_index>=sources.entries.size())throw std::invalid_argument("frame source outside source set");const auto& source=sources.acquire(frame.source_index);std::string name="frame";if(source.store){const auto& calls=source.store->function_rows(frame.tid);if(frame.source_call>=0&&std::size_t(frame.source_call)<calls.size())name=calls[std::size_t(frame.source_call)].name;else for(const auto& call:calls)if(call.start==frame.start_ns&&call.end==frame.end_ns){name=call.name;break;}}++names[{frame.source_index,name}];result.emplace_back(O{{"trace_path_id",first_string(source.descriptor,{"source_id","id"})},{"function_name",name},{"_frame_entry_template",canonical(name)},{"thread_id",frame.tid},{"kernel_time",double(frame.start_ns)/1000.},{"function_cost",double(frame.end_ns-frame.start_ns)/1000000.},{"_vnext_start_ns",frame.start_ns},{"_vnext_end_ns",frame.end_ns},{"_vnext_vsync_id",frame.frame_identity},{"_vnext_row_id",frame.source_call},{"_vnext_source_id",first_string(source.descriptor,{"source_id","id"})},{"_frame_platform",name.find("ReceiveVsync")!=std::string::npos||name.find("OnVsyncEvent")!=std::string::npos?"harmony":"aosp"},{"_detection_state",frame.detection_state},{"_observed_jank",frame.detection_state==1}});attach_context_source(result.back(),source);}
+    for(const auto& frame:plan.frames->rows){if(frame.source_index>=sources.entries.size())throw std::invalid_argument("frame source outside source set");const auto& source=sources.acquire(frame.source_index);std::string name="frame";if(source.store){const auto& calls=source.store->function_rows(frame.tid);if(frame.source_call>=0&&std::size_t(frame.source_call)<calls.size())name=calls[std::size_t(frame.source_call)].name;else for(const auto& call:calls)if(call.start()==frame.start_ns&&call.end()==frame.end_ns){name=call.name;break;}}++names[{frame.source_index,name}];result.emplace_back(O{{"trace_path_id",first_string(source.descriptor,{"source_id","id"})},{"function_name",name},{"_frame_entry_template",canonical(name)},{"thread_id",frame.tid},{"kernel_time",double(frame.start_ns)/1000.},{"function_cost",double(frame.end_ns-frame.start_ns)/1000000.},{"_vnext_start_ns",frame.start_ns},{"_vnext_end_ns",frame.end_ns},{"_vnext_vsync_id",frame.frame_identity},{"_vnext_row_id",frame.source_call},{"_vnext_source_id",first_string(source.descriptor,{"source_id","id"})},{"_frame_platform",name.find("ReceiveVsync")!=std::string::npos||name.find("OnVsyncEvent")!=std::string::npos?"harmony":"aosp"},{"_detection_state",frame.detection_state},{"_observed_jank",frame.detection_state==1}});attach_context_source(result.back(),source);}
     for(std::size_t i=0;i<result.size();++i) {
         const auto& physical=plan.frames->rows[i];
         if(physical.radar_observed)result[i]["_radar_observed"]=true;
@@ -3967,8 +3967,8 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
         }
     }
     struct RenderLink {std::size_t frame;std::int64_t tid;const Function* call;bool proven;};std::vector<RenderLink> links;std::map<std::tuple<std::size_t,std::int64_t,std::int64_t>,std::set<std::int64_t>> votes;
-    for(std::size_t i=0;i<result.size();++i){auto& f=result[i];if(!(plan.comparison_detail_required(i)&&(!detail_mask||detail_mask->at(i)))||str(f,"_frame_platform")=="harmony")continue;const auto& frame=plan.frames->rows[i];const auto store_lease=sources.acquire(frame.source_index);const auto* store=store_lease.store;if(!store)continue;const auto* pid=store->process_id(frame.tid);const auto found=draws.find({frame.source_index,frame.frame_identity});if(found==draws.end())continue;std::vector<std::pair<std::int64_t,const Function*>> candidates;for(const auto& p:found->second){const auto* other=store->process_id(p.first);if(pid&&other&&*pid!=*other)continue;if(p.second->end>frame.start_ns&&p.second->start<frame.end_ns+50000000)candidates.push_back(p);}if(candidates.size()!=1)continue;const auto& chosen=candidates.front();const auto* other=store->process_id(chosen.first);links.push_back({i,chosen.first,chosen.second,pid&&other&&*pid==*other});votes[{frame.source_index,frame.tid,chosen.first}].insert(frame.frame_identity);}
-    std::vector<V> render_frames;std::vector<std::size_t> owners;render_frames.reserve(links.size());for(const auto& link:links){const auto& frame=plan.frames->rows[link.frame];if(!link.proven&&votes[{frame.source_index,frame.tid,link.tid}].size()<2)continue;render_frames.emplace_back(O{{"thread_id",link.tid},{"function_name",link.call->name},{"kernel_time",double(link.call->start)/1000.},{"_vnext_start_ns",link.call->start},{"_vnext_end_ns",link.call->end},{"_vnext_row_id",draw_identities.at(link.call)}});owners.push_back(link.frame);result[link.frame]["render_frame"]=O{{"thread_id",link.tid},{"name",link.call->name},{"start_ns",link.call->start},{"end_ns",link.call->end}};}
+    for(std::size_t i=0;i<result.size();++i){auto& f=result[i];if(!(plan.comparison_detail_required(i)&&(!detail_mask||detail_mask->at(i)))||str(f,"_frame_platform")=="harmony")continue;const auto& frame=plan.frames->rows[i];const auto store_lease=sources.acquire(frame.source_index);const auto* store=store_lease.store;if(!store)continue;const auto* pid=store->process_id(frame.tid);const auto found=draws.find({frame.source_index,frame.frame_identity});if(found==draws.end())continue;std::vector<std::pair<std::int64_t,const Function*>> candidates;for(const auto& p:found->second){const auto* other=store->process_id(p.first);if(pid&&other&&*pid!=*other)continue;if(p.second->end()>frame.start_ns&&p.second->start()<frame.end_ns+50000000)candidates.push_back(p);}if(candidates.size()!=1)continue;const auto& chosen=candidates.front();const auto* other=store->process_id(chosen.first);links.push_back({i,chosen.first,chosen.second,pid&&other&&*pid==*other});votes[{frame.source_index,frame.tid,chosen.first}].insert(frame.frame_identity);}
+    std::vector<V> render_frames;std::vector<std::size_t> owners;render_frames.reserve(links.size());for(const auto& link:links){const auto& frame=plan.frames->rows[link.frame];if(!link.proven&&votes[{frame.source_index,frame.tid,link.tid}].size()<2)continue;render_frames.emplace_back(O{{"thread_id",link.tid},{"function_name",link.call->name},{"kernel_time",double(link.call->start())/1000.},{"_vnext_start_ns",link.call->start()},{"_vnext_end_ns",link.call->end()},{"_vnext_row_id",draw_identities.at(link.call)}});owners.push_back(link.frame);result[link.frame]["render_frame"]=O{{"thread_id",link.tid},{"name",link.call->name},{"start_ns",link.call->start()},{"end_ns",link.call->end()}};}
     threads.clear();for(std::size_t i=0;i<render_frames.size();++i)threads[{plan.frames->rows[owners[i]].source_index,int_at(render_frames[i],"thread_id").value_or(0)}].push_back(&render_frames[i]);for(auto& p:threads)enrich(p.second,index_thread(*sources.acquire(p.first.first).store,p.first.second),control);for(std::size_t i=0;i<render_frames.size();++i)for(const auto* field:{"behavior_profile","behavior_anchor_rows"})result[owners[i]][std::string("_render_")+field]=render_frames[i].at(std::string("_")+field);
     return result;
 }
@@ -4022,7 +4022,7 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
                 auto act=match[1].str();std::transform(act.begin(),act.end(),act.begin(),[](unsigned char c){return char(std::toupper(c));});
                 if(act=="DOWN")moves=0;else if(act=="MOVE"&&moves>=0)++moves;
                 else if(act=="CANCEL")moves=-1;else if(act=="UP"&&moves>=0){kind=moves?"swipe":"click";moves=-1;}
-            } else if(call.closed&&!call.asynchronous&&call.start>=0&&call.end>=call.start) {
+            } else if(call.closed&&!call.asynchronous&&call.start()>=0&&call.end()>=call.start()) {
                 static const std::string virtual_ability_prefix="H:virtual ";
                 // Native Harmony captures can carry the full C++ signature.
                 // Normalize the qualifier only for the operation event query.
@@ -4058,11 +4058,11 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
                     }
                 }
             }
-            if(!kind.empty())append_extracted(kind,double(call.start)/1000.-(operation?origin:0.),{},
+            if(!kind.empty())append_extracted(kind,double(call.start())/1000.-(operation?origin:0.),{},
                 interaction(kind)?touch_label:call.name);
             else if(call.closed&&!call.asynchronous) {
                 if(call.name=="MSG_WINDOW_FOCUS_CHANGED"||call.name=="MSG_DISPATCH_APP_VISIBILITY")
-                    append_extracted("navigation",double(call.start)/1000.-(operation?origin:0.),call.name);
+                    append_extracted("navigation",double(call.start())/1000.-(operation?origin:0.),call.name);
                 else if(call.name.rfind("serviceCreate:",0)==0) {
                     // App-owned component identity is a scene landmark. SDK
                     // services can be delivered asynchronously across layouts.
@@ -4074,7 +4074,7 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
                     };
                     const auto component=field("className"),package=field("packageName");
                     if(!package.empty()&&component.rfind(package+".",0)==0)
-                        append_extracted("navigation",double(call.start)/1000.-(operation?origin:0.),"serviceCreate:"+component);
+                        append_extracted("navigation",double(call.start())/1000.-(operation?origin:0.),"serviceCreate:"+component);
                 }
             }
         }
@@ -4082,7 +4082,7 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
     static const std::regex publish("^publishMotionEvent\\(inputChannel=(.*?),\\s*action=([0-9]+)\\)",std::regex::icase);
     struct Motion {double stamp;std::int64_t tid;std::string channel;int action;};std::vector<Motion> numeric;
     std::string app_lower=app;std::transform(app_lower.begin(),app_lower.end(),app_lower.begin(),[](unsigned char c){return char(std::tolower(c));});
-    for(const auto& thread:store.function_threads()){const auto* name=store.thread_name(thread.first);if(!name||name->find("InputDispatcher")==std::string::npos)continue;for(const auto& call:thread.second){std::smatch match;if(!std::regex_search(call.name,match,publish))continue;auto channel=match[1].str();auto lower=channel;std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return char(std::tolower(c));});if(!app_recipient||lower.find(app_lower)==std::string::npos)continue;try{numeric.push_back({double(call.start)/1000.-(operation?origin:0.),thread.first,channel,std::stoi(match[2].str())});}catch(const std::out_of_range&){}}}
+    for(const auto& thread:store.function_threads()){const auto* name=store.thread_name(thread.first);if(!name||name->find("InputDispatcher")==std::string::npos)continue;for(const auto& call:thread.second){std::smatch match;if(!std::regex_search(call.name,match,publish))continue;auto channel=match[1].str();auto lower=channel;std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return char(std::tolower(c));});if(!app_recipient||lower.find(app_lower)==std::string::npos)continue;try{numeric.push_back({double(call.start())/1000.-(operation?origin:0.),thread.first,channel,std::stoi(match[2].str())});}catch(const std::out_of_range&){}}}
     std::sort(numeric.begin(),numeric.end(),[](const auto& x,const auto& y){return std::tie(x.stamp,x.tid,x.channel,x.action)<std::tie(y.stamp,y.tid,y.channel,y.action);});std::map<std::pair<std::int64_t,std::string>,int> gestures;
     for(const auto& m:numeric){explicit_channel=true;event_owner_tid=m.tid;const auto id=std::make_pair(m.tid,m.channel);if(m.action==0)gestures[id]=0;else if(m.action==2&&gestures.count(id))++gestures[id];else if(m.action==1||m.action==3){const auto previous=gestures.find(id);if(previous==gestures.end())continue;if(m.action==1)append_extracted(previous->second?"gesture":"click",m.stamp);gestures.erase(previous);}}
     std::stable_sort(events.begin(),events.end(),[](const V& a,const V& b){return value(a,"timestamp")<value(b,"timestamp");});
@@ -4193,7 +4193,7 @@ struct StartupWindow {
     bool ambiguous=false;
 
     void observe(const facts::Function& call,I end) {
-        if(!call.closed||call.asynchronous||call.start>=call.end||call.end>end)return;
+        if(!call.closed||call.asynchronous||call.start()>=call.end()||call.end()>end)return;
         const auto name=aosp::name(call.name);
         if(name.find("doFrame")!=std::string_view::npos) {
             static const std::regex marker(aosp::do_frame_pattern,std::regex::icase);
@@ -4205,7 +4205,7 @@ struct StartupWindow {
                 return;
             }
         }
-        if(!frame||frame->tid!=call.tid||call.start>=frame->end||call.end>frame->end)return;
+        if(!frame||frame->tid!=call.tid||call.start()>=frame->end()||call.end()>frame->end())return;
         constexpr std::string_view prefix="DrawFrames setSurfaceName Splash Screen ";
         if(aosp::prefix(name,prefix)) {
             const auto app=name.substr(prefix.size());
@@ -4221,9 +4221,9 @@ struct StartupWindow {
                     name.find("vis=true",split)==std::string_view::npos))return;
         const auto phase=first?"first_layout":"visibility_change";
         if(phases.count(phase)){ambiguous=true;return;}
-        phases.emplace(phase,O{{"thread_id",call.tid},{"frame_id",frame_id},{"start_ns",frame->start},
-            {"end_ns",frame->end},{"line",frame->line},{"update_line",call.line},
-            {"timestamp_ns",call.start},{"window",std::string(name.substr(4,split-4))},
+        phases.emplace(phase,O{{"thread_id",call.tid},{"frame_id",frame_id},{"start_ns",frame->start()},
+            {"end_ns",frame->end()},{"line",frame->line},{"update_line",call.line},
+            {"timestamp_ns",call.start()},{"window",std::string(name.substr(4,split-4))},
             {"trace_point",std::string(name)}});
     }
 };
@@ -4235,7 +4235,7 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
     const auto& process_names=store.metadata.at("process_names");
     const auto first_in=[&](const auto& calls) {
         return std::lower_bound(calls.begin(),calls.end(),start,
-            [](const auto& call,I time){return call.start<time;});
+            [](const auto& call,I time){return call.start()<time;});
     };
     static const std::regex launch(R"(^(?:startProcess:\s*|launching:\s*)([\w.]+))");
     static const std::regex activity(R"(^(activity(Start|Resume|Pause|Pasue|Stop)|perform(Start|Resume|Pause|Stop):([^ ]+))$)",std::regex::icase);
@@ -4252,14 +4252,14 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
     std::map<std::string,const facts::Function*> packages;
     for(const auto& thread:store.function_threads()) {
         check_cancelled(control);
-        for(auto it=first_in(thread.second);it!=thread.second.end()&&it->start<end;++it) {
+        for(auto it=first_in(thread.second);it!=thread.second.end()&&it->start()<end;++it) {
             std::smatch match;
             if((it->name.rfind("startProcess:",0)==0||it->name.rfind("launching:",0)==0)&&
                     std::regex_search(it->name,match,launch))packages.emplace(match[1].str(),&*it);
         }
     }
     const auto ref=[](const facts::Function& call) {
-        return O{{"trace_point",call.name},{"timestamp_ns",call.start},{"end_ns",call.end},
+        return O{{"trace_point",call.name},{"timestamp_ns",call.start()},{"end_ns",call.end()},
             {"line",call.line},{"end_line",call.end_line},{"thread_id",call.tid},{"marker_pid",call.pid}};
     };
     struct Owner {std::string app,comm;I pid;const facts::Function* package_marker;};
@@ -4362,7 +4362,7 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
         const auto* comm=store.thread_name(tid);
         const bool splash=(guest||platform=="aosp"||platform=="android")&&comm&&aosp::splashscreen_comm(*comm);
         std::size_t visited=0;
-        for(auto it=first_in(calls);it!=calls.end()&&it->start<end;++it) {
+        for(auto it=first_in(calls);it!=calls.end()&&it->start()<end;++it) {
             if((visited++&4095u)==0)check_cancelled(control);
             if(splash)startup.observe(*it,end);
             classify(&*it,owner);
@@ -4370,7 +4370,7 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
     }
     // Instant markers carry ordering and ownership, with no measured duration.
     std::deque<facts::Function> point_refs;
-    if(const auto* points=std::get_if<A>(&store.metadata.at("instant_markers").data))for(const auto& point:*points) {
+    for(const auto point:store.event_rows("instant_markers")) {
         check_cancelled(control);
         const I stamp=point.at("timestamp_ns").integer();
         if(stamp<start||stamp>=end)continue;
@@ -4378,14 +4378,14 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
         const auto* owner=store.process_id(tid);
         if(owner&&pid>0&&*owner!=pid)continue;
         auto& row=point_refs.emplace_back();
-        row.start=row.end=stamp;row.line=row.end_line=point.at("source_line").integer();
+        row.set_start(stamp);row.set_end(stamp);row.line=row.end_line=point.at("source_line").integer();
         row.tid=tid;row.pid=pid;row.name=point.at("name").text();
         const auto count=signals.size();
         classify(&row,owners.find(owner?*owner:tid));
         if(signals.size()==count)point_refs.pop_back();
     }
     std::stable_sort(signals.begin(),signals.end(),[](const auto& a,const auto& b) {
-        return std::tie(a.call->start,a.call->line)<std::tie(b.call->start,b.call->line);
+        return std::make_tuple(a.call->start(),a.call->line)<std::make_tuple(b.call->start(),b.call->line);
     });
     using Scope=std::tuple<std::string,std::string,I>;
     std::set<Scope> active,focus_observed;
@@ -4400,7 +4400,7 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
     std::map<Scope,std::size_t> identities;
     for(const auto& s:signals) {
         const Scope scope{s.layer,s.app,s.pid};
-        const auto stamp=s.call->start;
+        const auto stamp=s.call->start();
         auto supporting=ref(*s.call);
         const auto* life=array(get(lifetimes,std::to_string(s.pid)));
         const V* incarnation=nullptr;
@@ -4465,7 +4465,7 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
             const auto& raw=event.at("evidence").items().front();
             const auto raw_end=raw.at("end_ns").integer();
             const bool nested=stamp>=raw.at("timestamp_ns").integer()&&
-                stamp<=raw_end&&s.call->closed&&s.call->end<=raw_end;
+                stamp<=raw_end&&s.call->closed&&s.call->end()<=raw_end;
             // Android's coarse callback can return immediately before its
             // named perform callback, as seen in the guest start sequence.
             const bool same_activity=s.category=="lifecycle"&&(old.empty()!=s.object.empty())&&
@@ -4521,8 +4521,8 @@ V operation_landmarks(const facts::Store& store,const std::string& app,I start,I
     for(const auto tid:app_threads) {
         const auto& calls=store.function_rows(tid);
         const auto first=std::lower_bound(calls.begin(),calls.end(),start,
-            [](const auto& call,I point){return call.start<point;});
-        if(first!=calls.end()&&first->start<end){observed=true;break;}
+            [](const auto& call,I point){return call.start()<point;});
+        if(first!=calls.end()&&first->start()<end){observed=true;break;}
     }
     A result;
     for(const auto& event:observed_events(V(),store,app,app_threads,0.,false,nullptr,true)) {
@@ -5307,7 +5307,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         }
         history=effective_frame_marker_history(std::move(history),prior_batches,new_profiles);
         ++aligned;if(const auto* matches=array(get(contract,"matches")))for(const auto& match:*matches){const auto target=scopes_by_key.find(str(match,"target_frame_key"));const auto base=by_key.find(str(match,"baseline_frame_key"));if(target==scopes_by_key.end()||base==by_key.end())continue;const auto& frame=plan.frames->rows[base->second];const auto detection_state=int_at(prepared[base->second],"_detection_state").value_or(frame.detection_state);const auto& source=sources.acquire(frame.source_index);if(detection_state<0)continue;
-            auto capture_extension=std::filesystem::u8path(str(source.descriptor,"path")).extension().u8string();std::transform(capture_extension.begin(),capture_extension.end(),capture_extension.begin(),[](unsigned char c){return char(std::tolower(c));});if(!members.operation&&(capture_extension==".ftrace"||capture_extension==".systrace"||capture_extension==".trace")){const auto target_index=target_frames.at(target->second);const auto& tf=plan.frames->rows[target_index];const auto ts_lease=sources.acquire(tf.source_index);const auto* ts=ts_lease.store;const auto* bs=source.store;bool capture_missing=false;if(ts&&bs&&bs->last>0)for(const auto* marker:{"ActivityResume","ActivityStart","bindApplication"}){std::optional<std::int64_t> ta,ba;for(const auto& call:ts->function_rows(tf.tid))if(call.name==marker&&call.start<=tf.start_ns)ta=std::max(ta.value_or(call.start),call.start);for(const auto& call:bs->function_rows(frame.tid))if(call.name==marker&&call.start<=bs->last)ba=std::max(ba.value_or(call.start),call.start);if(ta&&ba){capture_missing=tf.start_ns-*ta>bs->last-*ba+100000000;break;}}if(capture_missing&&!event_priority){V missing=O{{"target_observation_id",observation_id(plan.scopes[target->second].observation)},{"status","unmatched"},{"reason","baseline_capture_not_covered"}};rows.push_back(missing);output.by_target_scope[target->second]=missing;completed.insert(target->second);counts["unmatched"]=counts.at("unmatched").integer()+1;continue;}}
+            auto capture_extension=std::filesystem::u8path(str(source.descriptor,"path")).extension().u8string();std::transform(capture_extension.begin(),capture_extension.end(),capture_extension.begin(),[](unsigned char c){return char(std::tolower(c));});if(!members.operation&&(capture_extension==".ftrace"||capture_extension==".systrace"||capture_extension==".trace")){const auto target_index=target_frames.at(target->second);const auto& tf=plan.frames->rows[target_index];const auto ts_lease=sources.acquire(tf.source_index);const auto* ts=ts_lease.store;const auto* bs=source.store;bool capture_missing=false;if(ts&&bs&&bs->last>0)for(const auto* marker:{"ActivityResume","ActivityStart","bindApplication"}){std::optional<std::int64_t> ta,ba;for(const auto& call:ts->function_rows(tf.tid))if(call.name==marker&&call.start()<=tf.start_ns)ta=std::max(ta.value_or(call.start()),call.start());for(const auto& call:bs->function_rows(frame.tid))if(call.name==marker&&call.start()<=bs->last)ba=std::max(ba.value_or(call.start()),call.start());if(ta&&ba){capture_missing=tf.start_ns-*ta>bs->last-*ba+100000000;break;}}if(capture_missing&&!event_priority){V missing=O{{"target_observation_id",observation_id(plan.scopes[target->second].observation)},{"status","unmatched"},{"reason","baseline_capture_not_covered"}};rows.push_back(missing);output.by_target_scope[target->second]=missing;completed.insert(target->second);counts["unmatched"]=counts.at("unmatched").integer()+1;continue;}}
             const auto sid=first_string(source.descriptor,{"source_id","id"});const auto reference_id=stable_integer_identity("baseline-frame-reference",A{sid,frame.tid,frame.source_call,frame.start_ns,frame.end_ns});const auto status=detection_state==1?"baseline_jank":"baseline_normal";V row=O{};for(const auto* field:{"score","quality","reasons","reason_summary","pair_difference","match_basis","codrax_context","baseline_priority"})row[field]=copy(get(match,field));
             if(const auto candidates=ranked_candidates_by_scope.find(target->second);candidates!=ranked_candidates_by_scope.end())
                 row["preanalysis_candidates"]=candidates->second;

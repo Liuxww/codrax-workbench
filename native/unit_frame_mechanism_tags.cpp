@@ -114,10 +114,10 @@ void collect_overlaps(const std::map<I,std::vector<Span>>& index,I id,Span windo
 void collect_scheduled(const facts::Store& store,I tid,Span window,bool waiting,std::vector<Span>& out) {
     const auto& states=store.state_rows(tid);
     auto it=std::lower_bound(states.begin(),states.end(),window.first,
-        [](const facts::State& state,I start){return state.end<=start;});
-    for(;it!=states.end()&&it->start<window.second;++it)
+        [](const facts::State& state,I start){return state.end()<=start;});
+    for(;it!=states.end()&&it->start()<window.second;++it)
         if(waiting?(it->kind==3||it->kind==4||it->kind==5):it->kind==1) {
-            const auto span=intersection(window,{it->start,it->end});
+            const auto span=intersection(window,{it->start(),it->end()});
             if(span.first<span.second)out.push_back(span);
         }
 }
@@ -303,10 +303,10 @@ Value frame_context_evidence(const ScopePlan& plan,const SourceSet& sources,cons
                    name.find("FlushBuffer")==name.npos&&name.find("vkQueuePresent")==name.npos&&
                    name.find("QueuedBuffer")==name.npos&&name.find("SwapBuffers")==name.npos&&
                    name.find("swapBuffers")==name.npos)continue;
-                submissions[pid].emplace_back(call.start,call.closed?std::max(call.end,call.start+1):store.last);
-                if(call.closed&&!call.asynchronous&&call.end>call.start) {
-                    if(swap)swap_witnesses[tid].push_back(call.start);
-                    if(transaction)transaction_witnesses[tid].push_back(call.start);
+                submissions[pid].emplace_back(call.start(),call.closed?std::max(call.end(),call.start()+1):store.last);
+                if(call.closed&&!call.asynchronous&&call.end()>call.start()) {
+                    if(swap)swap_witnesses[tid].push_back(call.start());
+                    if(transaction)transaction_witnesses[tid].push_back(call.start());
                 }
             }
         }
@@ -362,17 +362,17 @@ Value frame_context_evidence(const ScopePlan& plan,const SourceSet& sources,cons
                 if(!call.closed||call.asynchronous)continue;
                 auto name=hitrace_name(call.name);
                 if(const auto window=drawn_window(name);!window.empty())
-                    window_work.emplace_back(call.start,std::string(window));
+                    window_work.emplace_back(call.start(),std::string(window));
                 else if(const auto layout=relayout_window(name);!layout.empty())
-                    window_work.emplace_back(call.start,std::string(layout));
+                    window_work.emplace_back(call.start(),std::string(layout));
                 else if(name.substr(0,4)=="VRI[")
-                    record_window_visibility(windows,name,call.start);
+                    record_window_visibility(windows,name,call.start());
                 else if(observed!=android_frames.end()&&(name=="activityResume"||name=="ActivityResume"))
-                    resumes.push_back(call.end);
+                    resumes.push_back(call.end());
                 else if(name.find("JsUIAbility::")!=name.npos&&(call.pid<=0||call.pid==pid)) {
                     if(name.substr(0,8)=="virtual ")name.remove_prefix(8);
                     const auto event=oh_frame_events::parse(std::string(name));
-                    if(*event.lifecycle_name)lifecycle.emplace_back(call.end,event.phase);
+                    if(*event.lifecycle_name)lifecycle.emplace_back(call.end(),event.phase);
                 }
             }
             std::stable_sort(lifecycle.begin(),lifecycle.end(),[](const auto& a,const auto& b){return a.first<b.first;});
@@ -552,17 +552,17 @@ FrameMechanismIndex::FrameMechanismIndex(const facts::Store& store,const std::ui
             if((visited++&4095u)==0&&cancelled&&*cancelled)
                 throw std::runtime_error("frame mechanism indexing cancelled");
             I frame_identity=-1;
-            if(context_tags&&row.closed&&!row.asynchronous&&row.start>=0&&
+            if(context_tags&&row.closed&&!row.asynchronous&&row.start()>=0&&
                first_draw_marker(row.name,frame_identity))
-                first_draw_points_[tid].emplace_back(row.start,frame_identity);
+                first_draw_points_[tid].emplace_back(row.start(),frame_identity);
             if(context_tags&&row.closed&&contains_folded(row.name,"hidumper")) {
-                if(!row.asynchronous&&row.end>row.start)test_calls_[tid].emplace_back(row.start,row.end);
-                else test_points_[tid].push_back(row.start);
+                if(!row.asynchronous&&row.end()>row.start())test_calls_[tid].emplace_back(row.start(),row.end());
+                else test_points_[tid].push_back(row.start());
             }
             if(row.asynchronous||!row.closed)continue;
             const auto semantic=hitrace_name(row.name);
-            if(harmony_runtime&&row.end>row.start) {
-                const Span span{row.start,row.end};
+            if(harmony_runtime&&row.end()>row.start()) {
+                const Span span{row.start(),row.end()};
                 if(pid>0&&ark_jit_execution(semantic))harmony_.jit_by_process[pid].push_back(span);
                 if(analysis::ark_gc_execution(semantic))harmony_.gc[tid].push_back(span);
                 if(semantic=="SuspendTime::WaitGCFinished")harmony_.gc_wait[tid].push_back(span);
@@ -571,13 +571,13 @@ FrameMechanismIndex::FrameMechanismIndex(const facts::Store& store,const std::ui
             }
             if(!android_runtime)continue;
             if(accessibility_binder&&std::regex_search(semantic.begin(),semantic.end(),reply_pattern))
-                reply_ends_.push_back(row.end);
+                reply_ends_.push_back(row.end());
             if(accessibility_interface(semantic)) {
-                if(row.end>row.start)accessibility_calls_[tid].emplace_back(row.start,row.end);
-                else if(row.end==row.start)accessibility_points_[tid].push_back(row.start);
+                if(row.end()>row.start())accessibility_calls_[tid].emplace_back(row.start(),row.end());
+                else if(row.end()==row.start())accessibility_points_[tid].push_back(row.start());
             }
-            if(row.end<=row.start)continue;
-            const Span span{row.start,row.end};
+            if(row.end()<=row.start())continue;
+            const Span span{row.start(),row.end()};
             if(pid>0&&art_jit_execution(semantic))android_.jit_by_process[pid].push_back(span);
             if((contains_folded(semantic,"compile")||contains_folded(semantic,"pipeline")||
                     contains_folded(semantic,"creategpuprogram"))&&

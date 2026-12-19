@@ -39,7 +39,7 @@ std::shared_ptr<perfsage::facts::Store> example() {
     auto s=std::make_shared<perfsage::facts::Store>();s->names[10]="ohos.app";s->processes[10]=10;
     s->states[10]={{0,100,1,2,0,1}};
     const auto add=[&](I a,I b,I parent,std::string name) {
-        perfsage::facts::Function f;f.start=a;f.end=b;f.parent=parent;f.tid=10;f.pid=10;
+        perfsage::facts::Function f;f.set_start(a);f.set_end(b);f.parent=parent;f.tid=10;f.pid=10;
         f.name=std::move(name);f.closed=true;s->functions[10].push_back(std::move(f));
     };
     add(0,100,-1,"H:CustomNodeUpdate name:Card,id:1113");
@@ -119,7 +119,7 @@ void checks() {
     assert(bind_oh_objects(*store,limited,{},{})->status==OhObjectBindings::Status::budget_limited);
     store=example();store->functions[10].clear();store->states[10]={{0,2000,1,2,0,1}};
     for(I i=0;i<I(OhObjectBindings::max_objects)+1;++i) {
-        perfsage::facts::Function f;f.start=i;f.end=i+1;f.tid=10;f.pid=10;f.closed=true;
+        perfsage::facts::Function f;f.set_start(i);f.set_end(i+1);f.tid=10;f.pid=10;f.closed=true;
         f.name="H:CustomNodeUpdate name:Card,id:"+std::to_string(i);store->functions[10].push_back(std::move(f));
     }
     e=query(store,{{10,0,2000}},sources,port);

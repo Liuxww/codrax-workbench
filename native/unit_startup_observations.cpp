@@ -115,7 +115,7 @@ SourceIndex index_source(const Store& store,I main_tid,const ControlView& c) {
             index.stages[index.stage_count++]=&fn;
         }
         I seq=-1;std::string_view tail;
-        if(!fn.asynchronous||!fn.closed||fn.end<fn.start||fn.cookie!="0"||
+        if(!fn.asynchronous||!fn.closed||fn.end()<fn.start()||fn.cookie!="0"||
            !sequence(fn.name,seq,tail)||!tail.empty())continue;
         const auto* pid=store.process_id(fn.tid);const auto* finish=store.process_id(fn.finish);
         const auto* name=pid?store.thread_name(*pid):nullptr;
@@ -124,14 +124,12 @@ SourceIndex index_source(const Store& store,I main_tid,const ControlView& c) {
         index.launches[index.launch_count++]={&fn,seq};
         }
     }
-    const auto& markers=rows(get(store.metadata,"instant_markers"));
+    const auto markers=store.event_rows("instant_markers");
     for(std::size_t i=0;i<markers.size();++i) {
         if((i&255u)==0)check(c);
         if(index.examined_markers++>=kMarkers){index.complete=false;break;}
         const auto& marker=markers[i];I seq=-1;std::string_view tail,kind,package;
-        // instant_markers are the existing non-compact family; borrow scalars,
-        // never expand a compact family or copy a marker payload.
-        const auto& name_value=get(marker,"name");
+        const auto name_value=marker.at("name");
         if(!sequence(text(name_value),seq,tail)||tail.empty()||!outcome(tail,kind,package))continue;
         // Keep only borrowed row indexes; parse the actual scalar again later.
         if(index.outcome_count==kMatches){index.complete=false;continue;}
@@ -149,10 +147,10 @@ Value pre_main(const Store& store,const SourceIndex& index,I pid,I tid,I start,I
     for(std::size_t i=0;i<index.stage_count;++i) {
         const auto* fn=index.stages[i];const auto* owner=store.process_id(fn->tid);
         if(!owner||*owner!=pid||fn->tid!=tid||
-           lifetime(store,fn->tid,fn->start,fn->end,fn->line,fn->end_line)!=incarnation)continue;
+           lifetime(store,fn->tid,fn->start(),fn->end(),fn->line,fn->end_line)!=incarnation)continue;
         if(refs.size()==kStages){omitted=true;continue;}
         refs.emplace_back(Array{Value(fn->name),Value(fn->tid),Value(fn->line),Value(fn->end_line),
-            Value(fn->start),Value(fn->end),Value(incarnation),Value(fn->start<start||fn->end>end?"outside_scope":"in_scope")});
+            Value(fn->start()),Value(fn->end()),Value(incarnation),Value(fn->start()<start||fn->end()>end?"outside_scope":"in_scope")});
     }
     const bool complete=index.complete&&!omitted;
     return Object{{"status",refs.empty()?"unknown":"observed"},{"reason",refs.empty()?"pre_main_not_observed":"same_process_incarnation_reference_only"},
@@ -202,10 +200,10 @@ Value launch_measurement(const Store& store,const SourceIndex& index,const Value
     const auto& observation=get(row,"observation");const auto activation=number(get(observation,"activation_ns"));
     const auto package=text(get(row,"application_name"));
     if(activation<0||!small(package))return unknown("startup_package_or_activation_unavailable");
-    const auto& markers=rows(get(store.metadata,"instant_markers"));LaunchMatch selected;std::size_t matches=0;
+    const auto markers=store.event_rows("instant_markers");LaunchMatch selected;std::size_t matches=0;
     for(std::size_t i=0;i<index.outcome_count;++i) {
         const auto record=index.outcomes[i];const auto& marker=markers[record.index];
-        const auto& name=get(marker,"name");I seq=-1;std::string_view tail,kind,app;
+        const auto name=marker.at("name");I seq=-1;std::string_view tail,kind,app;
         if(!sequence(text(name),seq,tail)||!outcome(tail,kind,app)||app!=package)continue;
         const auto emitter=number(marker.at("emitter_tid")),stamp=number(marker.at("timestamp_ns"));
         const auto* pid=store.process_id(emitter);const auto* process=pid?store.thread_name(*pid):nullptr;
@@ -214,14 +212,14 @@ Value launch_measurement(const Store& store,const SourceIndex& index,const Value
         for(std::size_t j=0;j<index.launch_count;++j) {
             const auto candidate=index.launches[j];const auto* candidate_pid=store.process_id(candidate.fn->tid);
             if(candidate.seq!=seq||!candidate_pid||*candidate_pid!=*pid||
-               candidate.fn->start>activation||activation>=candidate.fn->end||stamp<candidate.fn->end||
+               candidate.fn->start()>activation||activation>=candidate.fn->end()||stamp<candidate.fn->end()||
                emitter!=candidate.fn->finish||number(marker.at("source_line"))<=candidate.fn->end_line)continue;
-            const auto life=lifetime(store,*pid,candidate.fn->start,stamp,candidate.fn->line,number(marker.at("source_line")),true);
+            const auto life=lifetime(store,*pid,candidate.fn->start(),stamp,candidate.fn->line,number(marker.at("source_line")),true);
             if(life<0)continue;
             std::size_t same_sequence=0;
             for(std::size_t k=0;k<index.launch_count;++k) {
                 const auto other=index.launches[k];const auto* owner=store.process_id(other.fn->tid);
-                if(other.seq==seq&&owner&&*owner==*pid&&lifetime(store,*pid,other.fn->start,other.fn->end,other.fn->line,other.fn->end_line)==life)++same_sequence;
+                if(other.seq==seq&&owner&&*owner==*pid&&lifetime(store,*pid,other.fn->start(),other.fn->end(),other.fn->line,other.fn->end_line)==life)++same_sequence;
             }
             if(same_sequence!=1)return unknown("sequence_reused_in_system_incarnation");
             ++async_count;launch=candidate.fn;incarnation=life;
@@ -231,17 +229,17 @@ Value launch_measurement(const Store& store,const SourceIndex& index,const Value
         for(const auto& other:startup_rows)if(text(get(other,"source_id"))==text(get(row,"source_id"))&&
             text(get(other,"application_name"))==package) {
             const auto a=number(get(get(other,"observation"),"activation_ns"));
-            if(a>=launch->start&&a<launch->end)++owned;
+            if(a>=launch->start()&&a<launch->end())++owned;
         }
         if(owned!=1)return unknown("concurrent_same_package_startups");
         ++matches;selected={launch,*pid,incarnation,record.index};
     }
     if(matches!=1)return unknown(matches?"ambiguous_launch_outcomes":"complete_unique_ams_launch_not_observed");
-    const auto& marker=markers[selected.marker];const auto& name=get(marker,"name");I seq=-1;std::string_view tail,kind,app;
+    const auto& marker=markers[selected.marker];const auto name=marker.at("name");I seq=-1;std::string_view tail,kind,app;
     if(!sequence(text(name),seq,tail)||!outcome(tail,kind,app))throw std::runtime_error("immutable AMS observation changed");
     return Object{{"status","observed"},{"outcome",copied(kind)},{"package",copied(app)},
         {"sequence",seq},{"system_process_id",selected.pid},{"system_incarnation",selected.incarnation},
-        {"cookie",selected.fn->cookie},{"start_ns",selected.fn->start},{"end_ns",selected.fn->end},
+        {"cookie",selected.fn->cookie},{"start_ns",selected.fn->start()},{"end_ns",selected.fn->end()},
         {"source_line",selected.fn->line},{"end_line",selected.fn->end_line},{"outcome_source_line",marker.at("source_line")},
         {"windows_drawn_proxy",Value()},{"fully_drawn_handler",unknown("complete_request_identity_not_observed")},
         {"physical_presentation_claim",false},{"overwrites_declared_startup_type",false}};

@@ -3,6 +3,7 @@
 The original file is mapped once. Only selected numeric facts cross the ABI;
 results are time ordered by C++, with original byte offsets as references.
 """
+from .trace_clock import microsecond_ns
 import ctypes
 import logging
 import mmap
@@ -102,7 +103,8 @@ def events(index):
     clause,params=index._range('f.ts','1')
     query='SELECT source_offset,ts,tid,cpu,dev,ino,folio_order FROM perfsage_filemap f WHERE 1=1'+clause+' ORDER BY ts,source_offset'
     for offset,stamp,tid,cpu,dev,ino,order in index.db.execute(query,params):
-        fact=dict(timestamp_ns=stamp,end_ns=stamp+1,issuer_tid=tid,dev=dev,ino=int(ino,16),ino_text=ino,
+        stamp=microsecond_ns(stamp)
+        fact=dict(timestamp_ns=stamp,end_ns=stamp+1000,issuer_tid=tid,dev=dev,ino=int(ino,16),ino_text=ino,
                   event='mm_filemap_add_to_page_cache',source_line=offset,source_offset=offset,
                   source_reference='sys_byte_offset')
         if order>=0:fact.update(folio_order=order,page_count=1<<order)

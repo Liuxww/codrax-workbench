@@ -21,29 +21,46 @@ def database(tmp_path):
         CREATE TABLE data_dict(id,data);
         INSERT INTO thread VALUES(1,500,'app',2),(3,600,'worker',2);
         INSERT INTO process VALUES(2,400);
-        INSERT INTO trace_range VALUES(100,300);
+        INSERT INTO trace_range VALUES(100000,300000);
         INSERT INTO stat VALUES('received',10);
-        INSERT INTO callstack VALUES(11,4294967295,'Choreographer#doFrame 1',100,100,1,NULL,NULL,NULL);
-        INSERT INTO callstack VALUES(12,11,'draw',110,80,1,NULL,NULL,NULL);
-        INSERT INTO thread_state VALUES(1,100,20,500,NULL,'S',NULL),(2,120,30,500,0,'Running',NULL),
-          (3,150,20,500,NULL,'D-IO',9),(4,170,30,500,NULL,'D-NIO',10),
-          (5,100,-1,600,NULL,'S',NULL);
-        INSERT INTO instant VALUES(120,'sched_wakeup',1,3,'itid');
-        INSERT INTO sched_slice VALUES(1,120,30,1,0,120);
+        INSERT INTO callstack VALUES(11,4294967295,'Choreographer#doFrame 1',100000,100000,1,NULL,NULL,NULL);
+        INSERT INTO callstack VALUES(12,11,'draw',110000,80000,1,NULL,NULL,NULL);
+        INSERT INTO thread_state VALUES(1,100000,20000,500,NULL,'S',NULL),(2,120000,30000,500,0,'Running',NULL),
+          (3,150000,20000,500,NULL,'D-IO',9),(4,170000,30000,500,NULL,'D-NIO',10),
+          (5,100000,-1,600,NULL,'S',NULL);
+        INSERT INTO instant VALUES(120000,'sched_wakeup',1,3,'itid');
+        INSERT INTO sched_slice VALUES(1,120000,30000,1,0,120);
         INSERT INTO data_dict VALUES(1,'caller'),(2,'lock_wait+0x1');
         INSERT INTO args VALUES(10,1,1,2);
         ''')
     return path
 
 
+def test_truncate_endpoints_before_subtraction_and_preserve_wake_identity(database):
+    with sqlite3.connect(database) as db:
+        db.execute('UPDATE callstack SET ts=100999,dur=2 WHERE id=12')
+        db.execute('UPDATE thread_state SET ts=ts+999')
+        db.execute("INSERT INTO instant VALUES(120999,'sched_wakeup',1,3,'itid')")
+    with TraceStreamerIndex(database) as index:
+        draw=next(row for row in index.iter_functions() if row['id']==12)
+        assert (draw['start_ns'],draw['end_ns'])==(100000,101000)
+        assert next(row for row in index.function_catalog() if row['name']=='draw')['total_duration_ns']==1000
+        states=list(index.iter_state_records())
+        assert sum(b-a for a,b,*_ in states)==states[-1][1]-states[0][0]==100000
+        assert [(w['timestamp_ns'],w['wait_start_ns']) for w in index.iter_wakes()]==[
+            (120000,None),(120000,100000)]
+    with TraceStreamerIndex(database,[(120150,150999)]) as index:
+        assert [(a,b) for a,b,*_ in index.iter_state_records()]==[(120000,150000)]
+
+
 def test_thread_identity_and_half_open_query(database):
-    with TraceStreamerIndex(database,[(120,150)]) as index:
+    with TraceStreamerIndex(database,[(120000,150000)]) as index:
         assert index.thread_process_ids()['500']==400
         rows=list(index.iter_state_records())
-        assert [(r[0],r[1],r[2]) for r in rows]==[(120,150,500)]
+        assert [(r[0],r[1],r[2]) for r in rows]==[(120000,150000,500)]
         assert list(index.iter_functions())[0]['owner_tid']==500
         assert index.parsed_events==10
-        assert list(index.iter_wakes())[0]['wait_start_ns']==100
+        assert list(index.iter_wakes())[0]['wait_start_ns']==100000
 
 
 def test_summary_profile_ranges_keep_the_database_provider(database,tmp_path,capfd):
@@ -58,8 +75,8 @@ def test_summary_profile_ranges_keep_the_database_provider(database,tmp_path,cap
     config=dict(_config(),frame_platform='aosp')
     inputs=SummarySourceInputs(tmp_path,dict(sources=[source],config=config))
     request=dict(schema='native-summary-frame-scan-request/1',source=source,configuration=config,
-                 thread_id=0,operation_match_thread=500,start_ns=100,end_ns=300,
-                 operation_match_ranges=[[100,205],[250,300]])
+                 thread_id=0,operation_match_thread=500,start_ns=100000,end_ns=300000,
+                 operation_match_ranges=[[100000,205000],[250000,300000]])
     with inputs.cached():
         scoped=inputs.execute(dict(request,operation_scoped_facts=True),cancelled=lambda:False)
         previous=inputs.execute(request,cancelled=lambda:False)
@@ -69,20 +86,20 @@ def test_summary_profile_ranges_keep_the_database_provider(database,tmp_path,cap
 
 
 def test_range_coalescing_preserves_exact_union_and_mutable_windows(database):
-    windows=[(100,120)]*70+[(150,170)]*70
+    windows=[(100000,120000)]*70+[(150000,170000)]*70
     with TraceStreamerIndex(database,windows) as index:
         clause,values=index._range()
-        assert values==[120,100,170,150]  # Not the old broad envelope.
+        assert values==[120000,100000,170000,150000]  # Not the old broad envelope.
         assert clause.count(' OR ')==1
         rows=list(index.iter_state_records())
-        assert [(row[0],row[1]) for row in rows]==[(100,120),(150,170)]
+        assert [(row[0],row[1]) for row in rows]==[(100000,120000),(150000,170000)]
         previous=index._window_union
         index._range('s.ts','s.dur')
         assert index._window_union is previous
-        windows[:]=[(120,150),(150,170)]
-        assert index._range()[1]==[170,120]
-        assert [(row[0],row[1]) for row in index.iter_state_records()]==[(120,150),(150,170)]
-        windows.append((180,180))
+        windows[:]=[(120000,150000),(150000,170000)]
+        assert index._range()[1]==[170000,120000]
+        assert [(row[0],row[1]) for row in index.iter_state_records()]==[(120000,150000),(150000,170000)]
+        windows.append((180000,180000))
         with pytest.raises(ValueError,match='positive duration'):index._range()
 
 
@@ -94,7 +111,7 @@ def test_cached_names_keep_rows_independent_and_cache_bounded(database,monkeypat
         return original(event,body)
     monkeypatch.setattr(sys_trace,'_semantic_marker',marker)
     with sqlite3.connect(str(database)) as db:
-        db.execute("INSERT INTO callstack VALUES(13,11,'draw',115,20,1,NULL,NULL,NULL)")
+        db.execute("INSERT INTO callstack VALUES(13,11,'draw',115000,20000,1,NULL,NULL,NULL)")
     with TraceStreamerIndex(database) as index:
         first=list(index.iter_functions());again=list(index.iter_functions())
         assert first==again and len(calls)==2
@@ -108,8 +125,8 @@ def test_cached_names_keep_rows_independent_and_cache_bounded(database,monkeypat
 def test_coalesced_ranges_equal_brute_force_half_open_intersections(database):
     import random
     rng=random.Random(79)
-    windows=[(left,left+rng.randrange(1,30)) for left in
-             [rng.randrange(90,210) for _ in range(150)]]
+    windows=[(left,left+rng.randrange(1,30)*1000) for left in
+             [rng.randrange(90,210)*1000 for _ in range(150)]]
     with TraceStreamerIndex(database,windows) as index:
         clause,values=index._range()
         selected=list(index.db.execute('SELECT id FROM callstack WHERE dur>0'+clause+' ORDER BY id',values))
@@ -162,19 +179,19 @@ def test_state_overlap_half_open_queries_and_equal_start_order(database):
     with sqlite3.connect(str(database)) as db:
         db.execute('DELETE FROM thread_state')
         db.executemany('INSERT INTO thread_state VALUES(?,?,?,?,?,?,NULL)',[
-            (2,100,50,500,None,'S'),(1,100,20,500,0,'Running'),
-            (3,160,10,500,None,'D-NIO')])
-    with TraceStreamerIndex(database,[(120,140)]) as index:
-        assert [(row[0],row[1]) for row in index.iter_state_records()]==[(100,150)]
+            (2,100000,50000,500,None,'S'),(1,100000,20000,500,0,'Running'),
+            (3,160000,10000,500,None,'D-NIO')])
+    with TraceStreamerIndex(database,[(120000,140000)]) as index:
+        assert [(row[0],row[1]) for row in index.iter_state_records()]==[(100000,150000)]
     with TraceStreamerIndex(database) as index:
         assert list(index.iter_state_records())==[
-            (100,120,500,0,1,1,1),(120,150,500,-1,3,2,2),(160,170,500,-1,4,3,3)]
+            (100000,120000,500,0,1,1,1),(120000,150000,500,-1,3,2,2),(160000,170000,500,-1,4,3,3)]
 
 
 def test_many_windows_and_validation(database,tmp_path):
-    with TraceStreamerIndex(database,[(100+i*2,101+i*2) for i in range(100)]) as index:
+    with TraceStreamerIndex(database,[(100000+i*2000,101000+i*2000) for i in range(100)]) as index:
         assert list(index.iter_state_records())
-    with TraceStreamerIndex(database,[(200,100)]) as index:
+    with TraceStreamerIndex(database,[(200000,100000)]) as index:
         with pytest.raises(ValueError):list(index.iter_state_records())
     assert executable({'enabled':False}) is None
     with pytest.raises(ValueError,match='does not exist'):

@@ -61,14 +61,6 @@ PERFSAGE_KERNEL int perfsage_lock_markers(const char* const* names,const size_t*
 }
 
 namespace {
-// Python round uses ties-to-even; do not inherit a caller's floating round mode.
-int64_t rounded(double value) {
-    const double lower=std::floor(value), fraction=value-lower;
-    return static_cast<int64_t>(lower+(fraction>.5 || (fraction==.5 && std::fmod(lower,2.0)!=0)));
-}
-}
-
-namespace {
 struct NativeClue {std::string_view token;int64_t family;bool prefix=false;};
 // Semantics/provenance: docs/code-maintainability-review.md, sparse Running.
 // Match API/trace identifiers, not arbitrary occurrences of "gpu"/"native".
@@ -625,10 +617,10 @@ PERFSAGE_KERNEL int perfsage_analyze_running_scope(
     const double coverage=total?static_cast<double>(covered)/total:0;
     optimized+=std::max(int64_t(0),input->observed_running-covered);
     const double estimated=std::max(int64_t(0),input->observed_duration-input->observed_running)+optimized;
-    const double threshold=input->threshold_ms*1000000.0;
+    const double threshold=std::trunc(input->threshold_ms*1000.0)*1000.0;
     if (!std::isfinite(estimated) || std::abs(estimated)>9007199254740991.0 ||
         (input->threshold_known && (!std::isfinite(threshold) || std::abs(threshold)>9007199254740991.0))) return 2;
-    const auto estimate=rounded(estimated),impact=std::max(int64_t(0),input->observed_duration-estimate);
+    const auto estimate=static_cast<int64_t>(estimated),impact=std::max(int64_t(0),input->observed_duration-estimate);
     const double ratio=input->observed_running?optimized/input->observed_running:-1;
     const bool insufficient=input->blocker_scope?
         coverage>=.8 && input->observed_running && ratio<input->blocker_ratio && impact>0:
@@ -645,7 +637,7 @@ PERFSAGE_KERNEL int perfsage_analyze_running_scope(
         input->functions->duration,interrupt,interrupt_delta,out);
     if (code) return code;
     out[1]=interrupt_index;out[2]=total;out[3]=covered;out[4]=impact;out[5]=estimate;
-    out[6]=input->threshold_known?rounded(threshold):0;out[7]=insufficient?1:0;
+    out[6]=input->threshold_known?static_cast<int64_t>(threshold):0;out[7]=insufficient?1:0;
     result->ratios[0]=coverage;result->ratios[1]=ratio;
     // A deadline-crossing supply estimate must not erase independently
     // measured workload. Both can participate in the saved impact ranking.

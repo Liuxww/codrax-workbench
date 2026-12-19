@@ -11,8 +11,8 @@ from .summary_sources import map_summary_queries
 
 
 def detail_window_min_ns(frame):
-    """Smallest integer window satisfying min(1% of full frame, 1 ms)."""
-    return min((frame['end_ns']-frame['start_ns']+99)//100,1_000_000)
+    """Smallest whole-microsecond window satisfying min(1% of full frame, 1 ms)."""
+    return min((frame['end_ns']-frame['start_ns']+99_999)//100_000*1000,1_000_000)
 
 
 def build_frame_work_comparison(plan, check, *, frame_reviews=None, saved_work=None, previous_work=None):

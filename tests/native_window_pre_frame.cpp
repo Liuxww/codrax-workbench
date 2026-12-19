@@ -4,7 +4,7 @@
 using namespace perfsage;using namespace perfsage::unit;
 using facts::Array;using facts::Object;
 facts::Function call(I a,I b,const char* name) {
-    facts::Function value;value.start=a;value.end=b;value.name=name;
+    facts::Function value;value.set_start(a);value.set_end(b);value.name=name;
     value.tid=10;value.pid=100;value.closed=true;return value;
 }
 int main() {
@@ -24,7 +24,7 @@ int main() {
     assert(scope.at("accounted_duration_ns").integer()==35000000);
     assert(scope.at("unattributed_sleep_ns").integer()==10000000);
     auto gap_store=store;
-    gap_store.states[10][0].end=120000000;
+    gap_store.states[10][0].set_end(120000000);
     WindowSubmissionIndex gap_index(gap_store,control);
     const auto gap_scope=gap_index.pre_frame_scope(frame,control);
     assert(!std::get<bool>(gap_scope.at("complete").data));

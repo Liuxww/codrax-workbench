@@ -1,5 +1,6 @@
 #pragma once
 
+#include "trace_time.h"
 #include "analysis_unit_contract.h"
 #include "interval_sets.h"
 #include "unit_lifecycle_facts.h"
@@ -46,50 +47,49 @@ inline bool transaction_point(const std::string& name) {
 inline Value server_work(const facts::Store& store,I tid,I start,I end) {
     const auto& states=store.state_rows(tid);
     auto state=std::lower_bound(states.begin(),states.end(),start,
-        [](const auto& row,I stamp){return row.end<=stamp;});
+        [](const auto& row,I stamp){return row.end()<=stamp;});
     std::vector<Span> running;
     std::array<I,5> totals{};
     Array blocked;
-    const auto* reasons=store.metadata_family("blocked_reasons");
-    const auto* thread_reasons=reasons?std::get_if<Array>(&reasons->at(std::to_string(tid)).data):nullptr;
+    const auto thread_reasons=store.blocked_rows(tid);
     const auto& wakes=store.wake_rows(tid);
     I cursor=start;
-    for(;state!=states.end()&&state->start<end;++state) {
-        const I lo=std::max(start,state->start),hi=std::min(end,state->end);
+    for(;state!=states.end()&&state->start()<end;++state) {
+        const I lo=std::max(start,state->start()),hi=std::min(end,state->end());
         if(lo>=hi)continue;
         if(lo!=cursor)return {};
         cursor=hi;
         if(state->kind>=1&&state->kind<=5)totals[std::size_t(state->kind-1)]+=hi-lo;
         if(state->kind==1)running.emplace_back(lo,hi);
-        if((state->kind!=4&&state->kind!=5)||lo!=state->start||hi!=state->end)continue;
+        if((state->kind!=4&&state->kind!=5)||lo!=state->start()||hi!=state->end())continue;
         const auto wake=std::lower_bound(wakes.begin(),wakes.end(),hi,
             [](const auto& row,I stamp){return row.stamp<stamp;});
         const auto exact=wake!=wakes.end()&&wake->stamp==hi&&wake->wait_start==lo;
-        const auto* name=exact?store.thread_name(wake->waker):nullptr;
-        Object episode{{"start_ns",lo},{"end_ns",hi},{"state_source_line",state->line}};
+        const auto* name=exact?store.thread_name(wake->waker()):nullptr;
+        Object episode{{"start_ns",lo},{"end_ns",hi},{"state_source_line",state->line()}};
         if(name) {
             episode["waker"]=*name;
-            episode["wake_source_line"]=wake->line;
-            const auto& upstream=store.wake_rows(wake->waker);
+            episode["wake_source_line"]=wake->line();
+            const auto& upstream=store.wake_rows(wake->waker());
             auto prior=std::upper_bound(upstream.begin(),upstream.end(),hi,
                 [](I stamp,const auto& row){return stamp<row.stamp;});
             if(prior!=upstream.begin()) {
                 --prior;
                 if((prior->state==4||prior->state==5)&&lo<=prior->stamp&&prior->stamp<hi) {
-                    if(const auto* upstream_name=store.thread_name(prior->waker)) {
+                    if(const auto* upstream_name=store.thread_name(prior->waker())) {
                         episode["waker_recent_block"]=Object{{"waker",*upstream_name},
-                            {"start_ns",prior->wait_start},{"end_ns",prior->stamp},{"wake_source_line",prior->line}};
+                            {"start_ns",prior->wait_start},{"end_ns",prior->stamp},{"wake_source_line",prior->line()}};
                     }
                 }
             }
         }
-        if(thread_reasons) {
-            for(const auto& reason:*thread_reasons) {
+        if(!thread_reasons.empty()) {
+            for(const auto reason:thread_reasons) {
                 const I stamp=reason.at("timestamp_ns").integer();
                 if(stamp>hi&&stamp-hi>1000000)break;
                 if((reason.at("wait_start_ns").integer(-1)!=lo||
                     reason.at("wait_end_ns").integer(-1)!=hi)&&
-                    !(exact&&hi<=stamp&&reason.at("source_line").integer()==wake->line+1))continue;
+                    !(exact&&hi<=stamp&&reason.at("source_line").integer()==wake->line()+1))continue;
                 episode["caller"]=reason.at("caller");
                 episode["reason_source_line"]=reason.at("source_line");
                 break;
@@ -101,13 +101,13 @@ inline Value server_work(const facts::Store& store,I tid,I start,I end) {
     Array points;
     const auto& functions=store.function_rows(tid);
     auto fn=std::lower_bound(functions.begin(),functions.end(),start,
-        [](const auto& row,I stamp){return row.start<stamp;});
-    for(;fn!=functions.end()&&fn->start<end;++fn) {
-        if(fn->asynchronous||!fn->closed||fn->end>end||fn->end<=fn->start)continue;
+        [](const auto& row,I stamp){return row.start()<stamp;});
+    for(;fn!=functions.end()&&fn->start()<end;++fn) {
+        if(fn->asynchronous||!fn->closed||fn->end()>end||fn->end()<=fn->start())continue;
         I cpu=0;
         for(const auto& [lo,hi]:running)
-            cpu+=std::max<I>(0,std::min(hi,fn->end)-std::max(lo,fn->start));
-        points.emplace_back(Object{{"name",fn->name},{"start_ns",fn->start},{"end_ns",fn->end},
+            cpu+=std::max<I>(0,std::min(hi,fn->end())-std::max(lo,fn->start()));
+        points.emplace_back(Object{{"name",fn->name},{"start_ns",fn->start()},{"end_ns",fn->end()},
             {"running_ns",cpu},{"start_line",fn->line},{"end_line",fn->end_line}});
     }
     return Object{{"running_ns",totals[0]},{"runnable_ns",totals[1]},
@@ -141,14 +141,14 @@ inline Value server_downstream(const facts::Store& store,const LifecycleFactsSou
         if(a<sent||a>=b||b<reply||b>done)continue;
         auto wake=std::lower_bound(wakes.begin(),wakes.end(),b,
             [](const auto& item,I stamp){return item.stamp<stamp;});
-        if(wake==wakes.end()||wake->stamp!=b||wake->waker!=worker||wake->wait_start!=a||
+        if(wake==wakes.end()||wake->stamp!=b||wake->waker()!=worker||wake->wait_start!=a||
            (std::next(wake)!=wakes.end()&&std::next(wake)->stamp==b))continue;
         waits.emplace_back(a,b);
         const auto* pid=store.process_id(worker);
         const auto* service=pid?store.thread_name(*pid):nullptr;
         episodes.emplace_back(Object{{"worker_tid",worker},{"service",service?*service:std::string{}},
             {"start_ns",a},{"end_ns",b},{"source_positions",record.at("source_positions")},
-            {"wake_source_line",wake->line}});
+            {"wake_source_line",wake->line()}});
     }
     if(episodes.empty())return {};
     return Object{
@@ -200,12 +200,12 @@ inline void attach_ipc_lifecycles(Value& window,const facts::Store& store,const 
     const I start=window.at("start_ns").integer(),end=window.at("end_ns").integer();
     const auto& calls=store.function_rows(tid);
     auto first=std::lower_bound(calls.begin(),calls.end(),stage_start,
-        [](const auto& call,I stamp){return call.start<stamp;});
+        [](const auto& call,I stamp){return call.start()<stamp;});
     std::vector<const facts::Function*> markers;
-    for(auto call=first;call!=calls.end()&&call->start<end;++call) {
+    for(auto call=first;call!=calls.end()&&call->start()<end;++call) {
         if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation IPC lifecycle cancelled");
-        if(call->asynchronous||!call->closed||call->start>=call->end)continue;
-        if(call->end>start&&transaction_point(call->name))markers.push_back(&*call);
+        if(call->asynchronous||!call->closed||call->start()>=call->end())continue;
+        if(call->end()>start&&transaction_point(call->name))markers.push_back(&*call);
     }
     const auto& wakes=store.wake_rows(tid);
     const auto& scheduler=store.state_rows(tid);
@@ -220,8 +220,8 @@ inline void attach_ipc_lifecycles(Value& window,const facts::Store& store,const 
         if(request<start||request>receive||receive>reply||reply>delivered||delivered>=end||worker<=0)continue;
         const facts::Function* anchor=nullptr;
         for(const auto* marker:markers) {
-            if(marker->start>request)break;
-            if(marker->start<start||marker->end> end||marker->end<delivered)continue;
+            if(marker->start()>request)break;
+            if(marker->start()<start||marker->end()> end||marker->end()<delivered)continue;
             if(anchor){anchor=nullptr;break;}  // Nested markers make the call site ambiguous.
             anchor=marker;
         }
@@ -236,7 +236,7 @@ inline void attach_ipc_lifecycles(Value& window,const facts::Store& store,const 
             if(wait_end<reply||wait_end>delivered)continue;
             auto match=std::lower_bound(wakes.begin(),wakes.end(),wait_end,
                 [](const auto& item,I stamp){return item.stamp<stamp;});
-            if(match==wakes.end()||match->stamp!=wait_end||match->waker!=worker||
+            if(match==wakes.end()||match->stamp!=wait_end||match->waker()!=worker||
                match->wait_start!=field(wait,"start_ns").integer(-1))continue;
             const auto duplicate=std::next(match);
             if(wake||(duplicate!=wakes.end()&&duplicate->stamp==match->stamp)) {
@@ -247,22 +247,22 @@ inline void attach_ipc_lifecycles(Value& window,const facts::Store& store,const 
         }
         if(ambiguous_wake||!wake||wake->stamp!=field(waits->back(),"end_ns").integer(-1))continue;
         auto state=std::upper_bound(scheduler.begin(),scheduler.end(),wake->stamp,
-            [](I stamp,const auto& item){return stamp<item.end;});
+            [](I stamp,const auto& item){return stamp<item.end();});
         I cursor=wake->stamp,resume=-1,resume_line=-1;
         bool delivered_running=false;
         // IRQ or scheduler preemption can interrupt the caller between its
         // first resume and reply receipt. A new sleep or unknown interval
         // would break this particular reply-to-resume chain.
-        for(;state!=scheduler.end()&&cursor<=delivered&&state->start==cursor&&
+        for(;state!=scheduler.end()&&cursor<=delivered&&state->start()==cursor&&
              (state->kind==1||state->kind==2);++state) {
             if(state->kind==1&&resume<0) {
-                resume=state->start;resume_line=state->line;
+                resume=state->start();resume_line=state->line();
             }
-            if(delivered<state->end) {
+            if(delivered<state->end()) {
                 delivered_running=state->kind==1;
                 break;
             }
-            cursor=state->end;
+            cursor=state->end();
         }
         if(!delivered_running)continue;
         std::vector<Span> blocked;
@@ -283,9 +283,9 @@ inline void attach_ipc_lifecycles(Value& window,const facts::Store& store,const 
             {"worker_name",worker_name?Value(*worker_name):Value()},
             {"worker_process_name",service?Value(*service):Value()},
             {"client_wait_ns",duration(blocked)},{"wait_intervals",*waits},
-            {"anchor_start_ns",anchor->start},{"anchor_end_ns",anchor->end},
+            {"anchor_start_ns",anchor->start()},{"anchor_end_ns",anchor->end()},
             {"point_source_lines",Array{anchor->line,anchor->end_line}},
-            {"source_positions",*positions},{"wake_source_line",wake->line},
+            {"source_positions",*positions},{"wake_source_line",wake->line()},
             {"resume_source_line",resume_line},{"line_basis","measurement_input"}};
         auto work=server_work(store,worker,receive,reply);
         if(!work.null()) {
@@ -633,7 +633,7 @@ inline Account measure(const Value& pair,const ControlView& control) {
     }
     const I focal=sides.front().at("wait_ns").integer();
     result.receipt=Object{{"status",gap?"partial":"measured"},{"focal_ns",focal},
-        {"mean_ns",total/I(candidates.size())},{"max_ns",control_max},
+        {"mean_ns",perfsage::microsecond_ns(total/I(candidates.size()))},{"max_ns",control_max},
         {"families",Array(families.begin(),families.end())},{"sides",std::move(sides)}};
     if(!lifecycles.empty())result.receipt["comparisons"]=std::move(lifecycles);
     if(!workers.empty())result.receipt["worker_dependencies"]=std::move(workers);

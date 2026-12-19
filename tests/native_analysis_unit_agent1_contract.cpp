@@ -123,6 +123,16 @@ UPDATE thread_state SET arg_setid=9 WHERE id=3;
 INSERT INTO perfsage_filemap VALUES(88,160,500,0,'8:0','0x2a',2);
 INSERT INTO file_system_sample VALUES(41,90,100,2,1,0,3,11,NULL),(42,140,150,2,1,2,3,NULL,NULL),(43,160,170,2,1,1,3,NULL,NULL);
 INSERT INTO bio_latency_sample VALUES(51,160,180,1,12);
+-- Fixture times above are microseconds. Export columns carry nanoseconds.
+UPDATE trace_range SET start_ts=start_ts*1000,end_ts=end_ts*1000;
+UPDATE callstack SET ts=ts*1000,dur=dur*1000;
+UPDATE thread_state SET ts=ts*1000,dur=dur*1000;
+UPDATE instant SET ts=ts*1000;
+UPDATE sched_slice SET ts=ts*1000,dur=dur*1000;
+UPDATE measure SET ts=ts*1000,dur=dur*1000;
+UPDATE perfsage_filemap SET ts=ts*1000;
+UPDATE file_system_sample SET start_ts=start_ts*1000,end_ts=end_ts*1000;
+UPDATE bio_latency_sample SET start_ts=start_ts*1000,end_ts=end_ts*1000;
 )SQL";
     char* error=nullptr;const auto status=api.exec(db,sql,nullptr,nullptr,&error);
     std::string message=error?error:"SQLite fixture insert failed";if(error)api.free(error);api.close(db);
@@ -287,7 +297,7 @@ void test_native_text_and_scope_semantics(const std::filesystem::path& dir){
     assert(sources.entries.size()==1&&sources.entries[0].store&&sources.entries[0].owner);
     const auto& store=*sources.entries[0].store;
     const auto& rows=store.function_rows(100);assert(rows.size()==3);
-    assert(rows[0].start==1'000'000'123LL&&rows[0].end==1'050'000'789LL);
+    assert(rows[0].start()==1'000'000'000LL&&rows[0].end()==1'050'000'000LL);
     assert(rows[0].closed&&rows[1].closed&&rows[0].name=="Choreographer#doFrame 42");
 
     Value metric=Object{{"source_id","source-text"},{"metric_kind","jank"},
@@ -298,12 +308,12 @@ void test_native_text_and_scope_semantics(const std::filesystem::path& dir){
     auto plan=plan_scopes(sources,input,default_range_policy(),ControlView{});
     assert(plan.frames&&plan.frames->rows.size()==3);
     assert(plan.frames->rows[0].frame_identity==42&&plan.frames->rows[1].frame_identity==42);
-    assert(plan.frames->rows[0].start_ns==1'000'000'123LL);
+    assert(plan.frames->rows[0].start_ns==1'000'000'000LL);
     assert(plan.metric_associations.items().size()==1);
     assert(plan.metric_associations.items()[0].at("status").text()=="exact_identity_or_exact_interval");
     assert(plan.metric_associations.items()[0].at("frame_index").integer()==1);
     assert(plan.scopes.size()==1&&plan.scopes[0].frame_links.size()==1);
-    assert(plan.scopes[0].frame_links[0].start_ns==1'100'000'123LL);
+    assert(plan.scopes[0].frame_links[0].start_ns==1'100'000'000LL);
     assert(plan.frames->rows[0].detection_state==-1&&plan.frames->rows[1].detection_state==1&&
         plan.frames->rows[2].detection_state==-1);
     assert(std::get<Object>(plan.fragment_inventory.data).at("sources").items().size()==1);
@@ -341,7 +351,7 @@ void test_native_text_and_scope_semantics(const std::filesystem::path& dir){
         default_range_policy(),ControlView{});
     assert(fallback.scopes.size()==1&&fallback.fence_quality.items().size()==1);
     assert(fallback.external_frame_resolution.items()[0].at("status").text()=="fence_fixed_lookback_fallback");
-    assert(fallback.scopes[0].start_ns==1'100'000'123LL&&fallback.scopes[0].end_ns==1'180'000'789LL);
+    assert(fallback.scopes[0].start_ns==1'100'000'000LL&&fallback.scopes[0].end_ns==1'180'000'000LL);
     assert(fallback.scopes[0].observation.at("window").at("end_ns").integer()==1'160'000'000LL);
 
     std::uint32_t cancelled=1;bool cancelled_plan=false;
@@ -741,7 +751,7 @@ void test_sys_and_fact_store_persistence(const std::filesystem::path& dir){
     const auto* thread_name=sources.entries[0].store->thread_name(100);
     assert(thread_name&&facts::valid_utf8(*thread_name)&&thread_name->find("\xef\xbf\xbd")!=std::string::npos);
     const auto& rows=sources.entries[0].store->function_rows(100);
-    assert(rows.size()==1&&rows[0].start==1'000'000'100LL&&rows[0].end==1'050'000'100LL);
+    assert(rows.size()==1&&rows[0].start()==1'000'000'000LL&&rows[0].end()==1'050'000'000LL);
     auto original_descriptor=descriptors_for(sys,"openharmony_sys","source-sys","harmony");
     std::filesystem::remove(sys); // Recovery must use the prepared native asset, not reopen the logical path.
     auto restored=load_sources(original_descriptor,Array{sources.entries[0].recovery_asset},Value::object(),ControlView{});
@@ -791,7 +801,7 @@ void test_trace_streamer_native_import(const std::filesystem::path& dir){
     assert(sources.entries.size()==1&&sources.entries[0].store&&sources.entries[0].owner);
     assert(sources.entries[0].diagnostics.at("format").text()=="openharmony_sys_export");
     const auto& store=*sources.entries[0].store;
-    assert(store.first==100&&store.last==300&&store.event_count==10&&store.quality_count==1);
+    assert(store.first==100000&&store.last==300000&&store.event_count==10&&store.quality_count==1);
     assert(store.metadata.at("source_ref_kind").text()=="sqlite_row_id");
     assert(store.metadata.at("parsed_lines").integer()==0);
     assert(store.metadata.at("thread_process_candidates").at("500").items().size()==2);
@@ -803,23 +813,23 @@ void test_trace_streamer_native_import(const std::filesystem::path& dir){
     assert(functions[1].name=="B|0|draw"&&functions[1].parent==0&&functions[1].line==12);
     assert(functions[3].asynchronous&&functions[3].cookie=="2147483648"&&functions[3].parent==-1);
     assert(store.state_rows(500).size()==4);
-    assert(store.state_rows(500)[0].start==100&&store.state_rows(500)[0].end==120&&
-        store.state_rows(500)[0].line==1&&store.state_rows(500)[0].end_line==1);
+    assert(store.state_rows(500)[0].start()==100000&&store.state_rows(500)[0].end()==120000&&
+        store.state_rows(500)[0].line()==1&&store.state_rows(500)[0].end_line()==1);
     assert(store.state_rows(500)[1].kind==1&&store.state_rows(500)[2].kind==5&&store.state_rows(500)[3].kind==4);
     assert(store.metadata.at("nonquantitative_state_counts").at("exited").integer()==1);
     assert(store.metadata.at("nonquantitative_state_counts").at("unknown").integer()==1);
     const auto& wakes=store.wake_rows(500);
-    assert(wakes.size()==2&&wakes[0].stamp==120&&wakes[0].waker==600&&wakes[0].wakee==500);
-    assert(wakes[0].wait_start==100&&wakes[0].wait_line==1&&wakes[0].line==1&&wakes[0].state==3);
-    assert(wakes[1].stamp==130&&wakes[1].wait_start==-1&&wakes[1].wait_line==-1&&wakes[1].line==0);
+    assert(wakes.size()==2&&wakes[0].stamp==120000&&wakes[0].waker()==600&&wakes[0].wakee==500);
+    assert(wakes[0].wait_start==100000&&wakes[0].wait_line()==1&&wakes[0].line()==1&&wakes[0].state==3);
+    assert(wakes[1].stamp==130000&&wakes[1].wait_start==-1&&wakes[1].wait_line()==-1&&wakes[1].line()==0);
     assert(store.metadata.at("fact_capabilities").at("async_raw_endpoints").text()=="unavailable_from_callstack");
-    const auto& priority=store.point_rows("priorities",500);assert(priority.size()==1&&priority[0].a==120&&priority[0].line==21);
+    const auto& priority=store.point_rows("priorities",500);assert(priority.size()==1&&priority[0].a()==120&&priority[0].line()==21);
     const auto& frequency=store.point_rows("cpu_frequencies",0);
-    assert(frequency.size()==2&&frequency[0].a==600000&&frequency[0].line==31&&frequency[1].a==500000&&frequency[1].line==34);
-    const auto& limits=store.point_rows("cpu_frequency_limits",0);assert(limits.size()==1&&limits[0].a==300000&&limits[0].b==900000);
-    const auto& blocked=store.metadata.at("blocked_reasons").at("500").items();
+    assert(frequency.size()==2&&frequency[0].a()==600000&&frequency[0].line()==31&&frequency[1].a()==500000&&frequency[1].line()==34);
+    const auto& limits=store.point_rows("cpu_frequency_limits",0);assert(limits.size()==1&&limits[0].a()==300000&&limits[0].b()==900000);
+    const auto blocked=store.blocked_rows(500);
     assert(blocked.size()==1&&blocked[0].at("caller").text()=="lock_wait+0x1"&&blocked[0].at("io_wait").integer()==1);
-    assert(blocked[0].at("wait_start_ns").integer()==150&&blocked[0].at("wait_end_ns").integer()==170&&
+    assert(blocked[0].at("wait_start_ns").integer()==150000&&blocked[0].at("wait_end_ns").integer()==170000&&
         blocked[0].at("relation_kind").text()=="same_thread_state_row_identity");
     const auto& filemap=store.metadata.at("filemap_events").items();
     assert(filemap.size()==1&&filemap[0].at("ino").integer()==42&&filemap[0].at("page_count").integer()==4);
@@ -830,10 +840,10 @@ void test_trace_streamer_native_import(const std::filesystem::path& dir){
         binder[0].at("dest_proc").integer()==401&&binder[0].at("dest_thread").integer()==600&&
         binder[0].at("reply").integer()==76&&binder[0].at("flags").integer()==9&&
         binder[1].at("event").text()=="binder_transaction_received"&&
-        binder[1].at("timestamp_ns").integer()==125&&binder[1].at("emitter_tid").integer()==600);
+        binder[1].at("timestamp_ns").integer()==125000&&binder[1].at("emitter_tid").integer()==600);
     const auto binder_pairs=store.event_rows("binder_pairs");
     assert(binder_pairs.size()==1&&binder_pairs[0].at("transaction").integer()==77&&
-        binder_pairs[0].at("start_ns").integer()==115&&binder_pairs[0].at("end_ns").integer()==125&&
+        binder_pairs[0].at("start_ns").integer()==115000&&binder_pairs[0].at("end_ns").integer()==125000&&
         binder_pairs[0].at("sender_tid").integer()==500&&binder_pairs[0].at("receiver_tid").integer()==600&&
         !std::get<bool>(binder_pairs[0].at("wait_owner_claim").data));
     assert(store.metadata.at("fact_capabilities").at("file_io").text()=="imported_from_file_system_samples");
@@ -844,7 +854,7 @@ void test_trace_streamer_native_import(const std::filesystem::path& dir){
         file_io[1].path_source_line==41&&file_io[2].path_id==file_io[0].path_id);
     assert(store.metadata.at("fact_capabilities").at("bio_latency").text()=="imported_from_bio_samples");
     const auto& bio=store.bio_latency_rows();
-    assert(bio.size()==1&&bio[0].start==160&&bio[0].end==180&&
+    assert(bio.size()==1&&bio[0].start==160000&&bio[0].end==180000&&
         store.resource_path(bio[0].path_id)&&*store.resource_path(bio[0].path_id)=="/data/bio.bin");
     const auto asset_path=std::filesystem::u8path(sources.entries[0].recovery_asset.at("path").text());
     assert(std::filesystem::is_regular_file(asset_path));
@@ -860,7 +870,7 @@ void test_trace_streamer_native_import(const std::filesystem::path& dir){
 void test_trace_streamer_invalid_facts_and_cancellation(const std::filesystem::path& dir){
     const auto ambiguous_binder=make_trace_streamer_db(dir,"ambiguous-binder.db");
     mutate_trace_streamer_db(ambiguous_binder,
-        "INSERT INTO callstack VALUES(16,4294967295,'binder receive alternate',130,1,3,NULL,'binder',NULL);"
+        "INSERT INTO callstack VALUES(16,4294967295,'binder receive alternate',130000,1000,3,NULL,'binder',NULL);"
         "INSERT INTO args VALUES(30,4,0,16);");
     auto ambiguous_binder_result=load_one(ambiguous_binder,"openharmony_sys_export","ambiguous-binder");
     assert(ambiguous_binder_result.entries[0].store);
@@ -913,11 +923,11 @@ void test_trace_streamer_invalid_facts_and_cancellation(const std::filesystem::p
     assert(invalid_path_result.entries[0].diagnostics.at("error").text().find("UTF-8")!=std::string::npos);
 
     const auto ambiguous=make_trace_streamer_db(dir,"ambiguous-wake.db");
-    mutate_trace_streamer_db(ambiguous,"UPDATE thread_state SET dur=20 WHERE id=7");
+    mutate_trace_streamer_db(ambiguous,"UPDATE thread_state SET dur=20000 WHERE id=7");
     auto ambiguous_result=load_one(ambiguous,"openharmony_sys_export","ambiguous-wake");
     assert(ambiguous_result.entries[0].store);
     const auto& ambiguous_wakes=ambiguous_result.entries[0].store->wake_rows(500);
-    assert(ambiguous_wakes.size()==2&&ambiguous_wakes[0].wait_start==-1&&ambiguous_wakes[0].line==0);
+    assert(ambiguous_wakes.size()==2&&ambiguous_wakes[0].wait_start==-1&&ambiguous_wakes[0].line()==0);
     assert(ambiguous_result.entries[0].store->metadata.at("wake_association_ambiguities").items().size()==1);
 
     std::uint32_t cancelled=1;bool cancellation_observed=false;

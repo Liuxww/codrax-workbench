@@ -56,7 +56,7 @@ def test_ordinary_frames_keep_the_exact_five_percent_gate(tmp_path,duration_ns):
     analysis=_execute(tmp_path,[_source('frame',path)])['analysis']
     finding=next(f for f in analysis['findings'] if f['thread_id']==100)
     assert finding['conclusion_impact_policy']=='frame-scope-ratio/2'
-    assert finding['primary_conclusion']['impact_threshold_ns']==(duration_ns+19)//20
+    assert finding['primary_conclusion']['impact_threshold_ns']==(duration_ns+19999)//20000*1000
 
 
 def test_fence_frames_share_the_five_percent_gate(tmp_path):
@@ -68,7 +68,7 @@ def test_fence_frames_share_the_five_percent_gate(tmp_path):
     for finding in findings:
         assert finding['conclusion_impact_policy']=='frame-scope-ratio/2'
         assert finding['primary_conclusion']['impact_threshold_ns']==(
-            finding['end_ns']-finding['start_ns']+19)//20
+            finding['end_ns']-finding['start_ns']+19999)//20000*1000
 
 
 def test_long_wall_time_without_scheduler_evidence_is_not_confirmed(tmp_path):

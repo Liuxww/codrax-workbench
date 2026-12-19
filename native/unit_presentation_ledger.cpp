@@ -1,3 +1,4 @@
+#include "trace_time.h"
 #include "unit_presentation_ledger.h"
 
 #include <algorithm>
@@ -56,13 +57,13 @@ Value opportunity_axis(const Value& policy,const Value& window_row) {
     I period=-1;std::string basis;
     const auto& rate=member(policy,"refresh_hz").null()?member(window_row,"refresh_hz"):member(policy,"refresh_hz");
     if(const auto* hz=std::get_if<double>(&rate.data)) {
-        if(*hz>0.0){period=I(std::llround(1000000000.0 / *hz));basis="configured_rate";}
+        if(*hz>0.0){period=I(1000000.0 / *hz)*1000;basis="configured_rate";}
     } else if(const auto* hz=std::get_if<I>(&rate.data)) {
-        if(*hz>0){period=I(std::llround(1000000000.0 / double(*hz)));basis="configured_rate";}
+        if(*hz>0){period=I(1000000.0 / double(*hz))*1000;basis="configured_rate";}
     }
     if(period<0) {
         const I configured=int_of(member(policy,"period_ns"));
-        if(configured>0){period=configured;basis="configured_rate";}
+        if(configured>0){period=perfsage::microsecond_ns(configured);basis="configured_rate";}
     }
     // Rate and wait-return upper bounds never enumerate opportunities. A
     // present_signals row only carries Trace event time; until a collection

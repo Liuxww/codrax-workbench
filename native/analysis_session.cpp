@@ -191,9 +191,9 @@ struct ScopePacket {
     for(const auto& span:columns.scopes){
         scoped_duration+=span.second-span.first;
         auto s=std::upper_bound(states.begin(),states.end(),span.first,
-            [](std::int64_t stamp,const auto& row){return stamp<row.end;});
-        for(;s!=states.end()&&s->start<span.second;++s)if(s->kind==1){
-            running.insert(running.end(),{std::max(s->start,span.first),std::min(s->end,span.second)});running_cpus.push_back(s->cpu);
+            [](std::int64_t stamp,const auto& row){return stamp<row.end();});
+        for(;s!=states.end()&&s->start()<span.second;++s)if(s->kind==1){
+            running.insert(running.end(),{std::max(s->start(),span.first),std::min(s->end(),span.second)});running_cpus.push_back(s->cpu());
         }
     }
     scheduler.clear();for(std::size_t i=0;i<runs.size();i+=3)scheduler.insert(scheduler.end(),{runs[i+1],runs[i+2]});

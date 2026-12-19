@@ -78,6 +78,11 @@ def test_native_operation_timing_buckets_use_complete_normal_frames(tmp_path,pla
         dict(start_ns=1_000_000_000,end_ns=1_400_000_000,count=3,median_ns=6_000_000,p90_ns=6_000_000),None]
     assert measured['frames']==[] and measured['counts']['jank']==1
 
+    # An odd number of microseconds cannot be split into two equal buckets.
+    clip['timing_segment']['end_ns']=1_800_001_000
+    measured=scan_operation_clip(clip,dict(source(path),platform=platform),config,lambda:False)
+    assert measured['timing_buckets'][0]['end_ns']==1_400_000_000
+
 
 @pytest.mark.parametrize('has_format',[True,False])
 def test_scan_cache_is_turn_local_and_shared_without_files(tmp_path,monkeypatch,has_format):

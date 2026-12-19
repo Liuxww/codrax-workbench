@@ -61,7 +61,7 @@ void assert_caps_and_half_open() {
     require(result.at("limit_intervals").items().size()==2,"repeat record retains source boundary");
     const auto after=index.supply(100,{{60000000,80000000}});
     require(after.at("active_limit_overlap_ns").integer()==0,"half-open cap end");
-    s.timelines["cpu_frequencies"][0][0].a=500;
+    s.timelines["cpu_frequencies"][0][0]={0,500,0,1,0};
     const auto nonbinding=CpuFrequencyDomains(s).supply(100,{{0,60000000}});
     require(nonbinding.at("active_limit_overlap_ns").integer()==60000000&&nonbinding.at("limit_saved_ns").integer()==0,
         "nonbinding cap proves overlap but not attributable benefit");
@@ -75,7 +75,7 @@ std::array<I,8> decision(const Store& s,I wall,I threshold) {
     std::vector<I> bounds,cpus;std::vector<double> values;
     perfsage::analysis::normalized_frequency_columns(supply,bounds,cpus,values);
     std::vector<I> runs,run_cpus;
-    for(const auto& row:s.state_rows(100))if(row.kind==1){runs.insert(runs.end(),{row.start,row.end});run_cpus.push_back(row.cpu);}
+    for(const auto& row:s.state_rows(100))if(row.kind==1){runs.insert(runs.end(),{row.start(),row.end()});run_cpus.push_back(row.cpu());}
     std::array<I,6> groups{};std::array<I,1> order{};std::array<I,8> selected{},out{};std::array<double,2> ratios{};
     PerfsageFunctionScope functions{};functions.abi_version=1;functions.duration=wall;functions.minimum_ms=1;
     PerfsageFunctionResult function_result{groups.data(),order.data(),selected.data()};
@@ -328,7 +328,7 @@ void real_trace(const char* path) {
     const auto prepared=std::chrono::steady_clock::now();
     for(const auto& thread:store.state_threads()) {
         if(thread.second.empty())continue;
-        const auto result=domains.supply(thread.first,{{thread.second.front().start,thread.second.back().end}});
+        const auto result=domains.supply(thread.first,{{thread.second.front().start(),thread.second.back().end()}});
         require(result.at("limit_saved_ns").integer()+result.at("ramp_saved_ns").integer()<=result.at("saved_ns").integer(),"real SYS source decomposition");
         savings+=result.at("saved_ns").integer();cap_savings+=result.at("limit_saved_ns").integer();ramp_savings+=result.at("ramp_saved_ns").integer();++windows;
     }

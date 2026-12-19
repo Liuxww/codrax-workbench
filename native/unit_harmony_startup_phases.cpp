@@ -67,18 +67,17 @@ struct Index {
         const auto scan_reports=[&](){for(const auto& thread:store.function_threads())for(const auto& f:thread.second) {
             if((visited++&1023u)==0)check(c);
             if(visited>2097152){complete=reports_complete=false;return;}
-            if(kind(f.name)!=report||!f.closed||f.end<f.start||f.asynchronous)continue;
+            if(kind(f.name)!=report||!f.closed||f.end()<f.start()||f.asynchronous)continue;
             const I target=report_pid(f.name);if(target<1||!wanted(target))continue;
-            add({report,f.tid,target,f.start,f.end,f.line,f.end_line});
+            add({report,f.tid,target,f.start(),f.end(),f.line,f.end_line});
         }};scan_reports();
-        const auto& markers=at(store.metadata,"instant_markers");
         visited=0;
-        if(const auto* rows=std::get_if<Array>(&markers.data))for(const auto& m:*rows) {
+        for(const auto m:store.event_rows("instant_markers")) {
             if((visited++&1023u)==0)check(c);
             if(visited>2097152){complete=reports_complete=false;break;}
-            const auto name=str(at(m,"name"));if(kind(name)!=report)continue;
-            const I pid=report_pid(name),stamp=num(at(m,"timestamp_ns"));if(pid<1||stamp<0||!wanted(pid))continue;
-            add({report,num(at(m,"thread_id"),num(at(m,"emitter_tid"))),pid,stamp,stamp,num(at(m,"source_line")),num(at(m,"source_line"))});
+            const auto name=m.at("name").text();if(kind(name)!=report)continue;
+            const I pid=report_pid(name),stamp=num(m.at("timestamp_ns"));if(pid<1||stamp<0||!wanted(pid))continue;
+            add({report,num(m.at("thread_id"),num(m.at("emitter_tid"))),pid,stamp,stamp,num(m.at("source_line")),num(m.at("source_line"))});
         }
         // UI traffic from unrelated processes or outside the selected launch
         // must not consume the startup marker capacity.
@@ -91,11 +90,11 @@ struct Index {
             for(std::size_t i=0;i<count;++i)if(refs[i].type==report&&refs[i].pid==thread.first)hi=std::max(hi,refs[i].start);
             for(const auto& f:thread.second) {
                 if((visited++&1023u)==0)check(c);if(visited>262144){complete=phases_complete=false;return;}
-                const auto k=kind(f.name);if(k==none||k==report||!f.closed||f.end<f.start||f.asynchronous)continue;
-                if((f.end<lo&&k!=clear_env&&k!=spawn&&k!=attach)||f.start>hi)continue;
+                const auto k=kind(f.name);if(k==none||k==report||!f.closed||f.end()<f.start()||f.asynchronous)continue;
+                if((f.end()<lo&&k!=clear_env&&k!=spawn&&k!=attach)||f.start()>hi)continue;
                 const auto* pid=store.process_id(f.tid);if(!pid||*pid!=f.tid)continue;
                 if(k==receive&&!target_wm(f.name,f.tid))continue;
-                add({k,f.tid,*pid,f.start,f.end,f.line,f.end_line});
+                add({k,f.tid,*pid,f.start(),f.end(),f.line,f.end_line});
             }
         }
     }
@@ -127,9 +126,9 @@ Value proof(const Ref& r){return Array{r.tid,r.line,r.end_line,r.start,r.end};}
 Value scheduler_measurement(const Store& store,I tid,I a,I b,const ControlView& c) {
     std::array<I,5> amounts{};I cursor=a;bool consistent=true;
     const auto& states=store.state_rows(tid);
-    auto first=std::lower_bound(states.begin(),states.end(),a,[](const auto& s,I t){return s.end<=t;});
-    for(auto p=first;p!=states.end()&&p->start<b;++p) {
-        check(c);const I lo=std::max(a,p->start),hi=std::min(b,p->end);if(hi<=lo)continue;
+    auto first=std::lower_bound(states.begin(),states.end(),a,[](const auto& s,I t){return s.end()<=t;});
+    for(auto p=first;p!=states.end()&&p->start()<b;++p) {
+        check(c);const I lo=std::max(a,p->start()),hi=std::min(b,p->end());if(hi<=lo)continue;
         if(lo<cursor){consistent=false;break;}cursor=hi;
         if(p->kind>=1&&p->kind<=5)amounts[std::size_t(p->kind-1)]+=hi-lo;
     }
@@ -148,7 +147,7 @@ Value execution_flow(const Store& store,I tid,I start,I end,const ControlView& c
     for(std::size_t i=0;i<functions.size();++i) {
         if((visited++&1023u)==0)check(c);
         if(visited>262144){complete=false;break;}
-        const auto& f=functions[i];if(!f.closed||f.end<=start||f.start>=end||f.end<=f.start||
+        const auto& f=functions[i];if(!f.closed||f.end()<=start||f.start()>=end||f.end()<=f.start()||
             perfsage::non_stack_marker(f.name,f.asynchronous)||kind(f.name)==report)continue;
         // The existing lifecycle/phase markers are the human-readable flow;
         // arbitrary leaf calls stay in the shared root/workload investigation.
@@ -159,19 +158,19 @@ Value execution_flow(const Store& store,I tid,I start,I end,const ControlView& c
         I depth=0,parent=f.parent;
         while(parent>=0&&std::uint64_t(parent)<functions.size()&&depth<64) {
             const auto& ancestor=functions[std::size_t(parent)];
-            if(ancestor.asynchronous||!ancestor.closed||ancestor.start>f.start||ancestor.end<f.end)break;
+            if(ancestor.asynchronous||!ancestor.closed||ancestor.start()>f.start()||ancestor.end()<f.end())break;
             ++depth;if(ancestor.parent==parent){complete=false;break;}parent=ancestor.parent;
         }
         if(depth==64)complete=false;
-        calls[count++]={&f,I(i),depth};points[npoints++]=std::max(start,f.start);points[npoints++]=std::min(end,f.end);
+        calls[count++]={&f,I(i),depth};points[npoints++]=std::max(start,f.start());points[npoints++]=std::min(end,f.end());
     }
     std::sort(points.begin(),points.begin()+npoints);npoints=std::size_t(std::unique(points.begin(),points.begin()+npoints)-points.begin());
     struct Segment {I a,b;const Call* call;};std::array<Segment,193> segments{};std::size_t used=0;
     for(std::size_t i=1;i<npoints;++i) {
         check(c);const I a=points[i-1],b=points[i];if(b<=a)continue;const Call* selected=nullptr;
         for(std::size_t j=0;j<count;++j) {
-            const auto& call=calls[j];if(call.f->start>a||call.f->end<b)continue;
-            if(!selected||call.depth>selected->depth||(call.depth==selected->depth&&call.f->start>selected->f->start))selected=&call;
+            const auto& call=calls[j];if(call.f->start()>a||call.f->end()<b)continue;
+            if(!selected||call.depth>selected->depth||(call.depth==selected->depth&&call.f->start()>selected->f->start()))selected=&call;
         }
         if(used&&segments[used-1].call==selected){segments[used-1].b=b;continue;}
         if(used==segments.size()){complete=false;break;}segments[used++]={a,b,selected};
@@ -301,7 +300,7 @@ Value resolve(const Store& store,const Index& index,const Value& row,const Array
                 const I i=num(id);if(i<0||std::uint64_t(i)>=root_calls.size()||ranges.size()==16)continue;
                 const auto& call=root_calls[std::size_t(i)];
                 if(!call.closed||call.asynchronous||call.name!=str(at(primary,"function")))continue;
-                const I a=std::max({start,original_start,call.start}),b=std::min({end,original_end,call.end});
+                const I a=std::max({start,original_start,call.start()}),b=std::min({end,original_end,call.end()});
                 if(b>a)ranges.emplace_back(Array{a,b});
             }
         }
@@ -333,17 +332,17 @@ Value harmony_operation_startup_state(const facts::Store& store,I tid,I start,I 
     const auto& rows=store.function_rows(tid);
     const auto frame_birth=frame_prefix?incarnation_birth(store,tid,end,end):std::optional<I>{};
     const I lookup_start=frame_prefix?frame_birth.value_or(store.first):start;
-    auto cursor=std::lower_bound(rows.begin(),rows.end(),lookup_start,[](const auto& row,I point){return row.start<point;});
-    for(;cursor!=rows.end()&&cursor->start<end;++cursor) {
+    auto cursor=std::lower_bound(rows.begin(),rows.end(),lookup_start,[](const auto& row,I point){return row.start()<point;});
+    for(;cursor!=rows.end()&&cursor->start()<end;++cursor) {
         check(control);
-        if(!cursor->closed||cursor->asynchronous||cursor->end>end)continue;
+        if(!cursor->closed||cursor->asynchronous||cursor->end()>end)continue;
         const bool on_start=cursor->name.find("JsUIAbility::OnStart")!=std::string::npos;
         const bool on_foreground=cursor->name.find("JsUIAbility::OnForeground")!=std::string::npos;
         const auto marker=kind(cursor->name);
         if(marker==spawn&&!launch)spawned=&*cursor;
         if(marker==attach&&!launch)attached=&*cursor;
         if(marker==application&&!launch)launch=&*cursor;
-        if((on_start||on_foreground)&&(!frame_prefix||on_start||cursor->start>=start||launch)&&!activation)
+        if((on_start||on_foreground)&&(!frame_prefix||on_start||cursor->start()>=start||launch)&&!activation)
             activation=&*cursor;
         if(on_start&&!started)started=&*cursor;
         if(!created&&cursor->name.find("JsUIAbility::OnSceneCreated")!=std::string::npos)created=&*cursor;
@@ -352,30 +351,30 @@ Value harmony_operation_startup_state(const facts::Store& store,I tid,I start,I 
         {"basis","harmony_application_lifecycle_and_process_birth"}};
     if(!activation)return result;
     result["activation_marker"]=activation->name;
-    result["activation_ns"]=activation->start;
+    result["activation_ns"]=activation->start();
     result["activation_source_line"]=activation->line;
     const auto birth=frame_prefix?frame_birth:
-        incarnation_birth(store,tid,launch?launch->start:activation->start,activation->start);
+        incarnation_birth(store,tid,launch?launch->start():activation->start(),activation->start());
     if(birth)result["process_start_ns"]=*birth;
     const auto contains=[](const Function* parent,const Function* child) {
-        return parent&&child&&parent->start<=child->start&&child->end<=parent->end;
+        return parent&&child&&parent->start()<=child->start()&&child->end()<=parent->end();
     };
     if(!frame_prefix&&started==activation&&contains(started,created)) {
         result["state"]="prelaunch";result["reason"]="harmony_scene_created_in_on_start";
-        result["scene_created_ns"]=created->start;
+        result["scene_created_ns"]=created->start();
     } else if(!birth) {
         // Some SYS captures omit kernel birth events. Only use the complete
         // main-thread chain inside this operation, never as a synthetic birth.
-        if(!frame_prefix&&spawned&&attached&&launch&&spawned->end<=attached->start&&
-           attached->start<=launch->start&&launch->start<=activation->start) {
+        if(!frame_prefix&&spawned&&attached&&launch&&spawned->end()<=attached->start()&&
+           attached->start()<=launch->start()&&launch->start()<=activation->start()) {
             result["state"]="cold";result["reason"]="harmony_spawn_attach_application_launch";
-            result["spawn_ns"]=spawned->start;result["attach_ns"]=attached->start;
-            result["application_launch_ns"]=launch->start;
+            result["spawn_ns"]=spawned->start();result["attach_ns"]=attached->start();
+            result["application_launch_ns"]=launch->start();
             result["application_launch_source_line"]=launch->line;
         } else result["reason"]="harmony_process_incarnation_unverified";
-    } else if(launch&&launch->start<=activation->start&&*birth>=lookup_start) {
+    } else if(launch&&launch->start()<=activation->start()&&*birth>=lookup_start) {
         result["state"]="cold";result["reason"]="harmony_new_process_with_application_launch";
-        result["application_launch_ns"]=launch->start;
+        result["application_launch_ns"]=launch->start();
         result["application_launch_source_line"]=launch->line;
     } else if(!launch&&*birth<start&&store.first<=start&&store.last>=end&&
               facts::trace_integrity_complete(store)&&store.open_markers==0) {
@@ -393,12 +392,12 @@ Value harmony_operation_startup_state(const facts::Store& store,I tid,I start,I 
         // A prelaunched instance can also enter the background. Inspect the
         // original scene creation in this process before attributing a return.
         const Function *scene=nullptr,*background=nullptr,*previous_foreground=nullptr;
-        auto previous=std::lower_bound(rows.begin(),rows.end(),start,[](const auto& row,I t){return row.start<t;});
+        auto previous=std::lower_bound(rows.begin(),rows.end(),start,[](const auto& row,I t){return row.start()<t;});
         while(previous!=rows.begin()) {
             const auto& call=*--previous;
-            if(call.start<*birth)break;
+            if(call.start()<*birth)break;
             check(control);
-            if(!call.closed||call.asynchronous||call.end>start)continue;
+            if(!call.closed||call.asynchronous||call.end()>start)continue;
             const auto& name=call.name;
             if(name.find("JsUIAbility::OnStop")!=name.npos||name.find("JsUIAbility::OnSceneDestroyed")!=name.npos)break;
             if(!background&&name.find("JsUIAbility::OnBackground")!=name.npos)background=&call;
@@ -408,15 +407,15 @@ Value harmony_operation_startup_state(const facts::Store& store,I tid,I start,I 
                 if(!previous_foreground)previous_foreground=&call;
                 if(contains(&call,scene)) {
                     result["state"]="hot";result["reason"]="harmony_created_scene_returned_from_background";
-                    result["background_ns"]=background->start;
-                    result["scene_created_ns"]=scene->start;
+                    result["background_ns"]=background->start();
+                    result["scene_created_ns"]=scene->start();
                     break;
                 }
             }
             if(name.find("JsUIAbility::OnStart")!=name.npos) {
                 if(contains(&call,scene)&&!previous_foreground) {
                     result["state"]="prelaunch";result["reason"]="harmony_precreated_scene_activated";
-                    result["scene_created_ns"]=scene->start;
+                    result["scene_created_ns"]=scene->start();
                 }
                 break;
             }

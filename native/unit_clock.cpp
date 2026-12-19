@@ -85,7 +85,7 @@ V source_clock_alignment(const V& descriptor,const facts::Store& store){
         const I origin=start&&*start>=0?*start:first;I offset=0;
         if(origin>=0&&subtract(micros*1000,origin,offset)){
             if(start&&*start>=0)return O{{"status","aligned"},{"origin","filename_and_capture_start"},
-                {"offset_ns",offset},{"uncertainty_ns",999999999},{"capture_start_ns",*start},{"capture",capture}};
+                {"offset_ns",offset},{"uncertainty_ns",999999000},{"capture_start_ns",*start},{"capture",capture}};
             return O{{"status","aligned"},{"origin","filename_and_first_observed_event"},{"offset_ns",offset},
                 {"uncertainty_ns",0},{"contract","filename-first-event/3"},{"capture",capture},{"first_observed_ns",first}};
         }

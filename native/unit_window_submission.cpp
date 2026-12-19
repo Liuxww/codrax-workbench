@@ -24,10 +24,10 @@ const Value& get(const Value& row,const char* key) {
 I number(const Value& row,const char* key,I fallback=-1){return get(row,key).integer(fallback);}
 void check(const ControlView& control){if(control.cancelled&&*control.cancelled)throw std::runtime_error("window submission cancelled");}
 struct Event {I tid,pid,identity;const Function* call;};
-bool event_order(const Event& a,const Event& b){return std::tie(a.call->start,a.tid,a.call->end)<std::tie(b.call->start,b.tid,b.call->end);}
+bool event_order(const Event& a,const Event& b){return std::make_tuple(a.call->start(),a.tid,a.call->end())<std::make_tuple(b.call->start(),b.tid,b.call->end());}
 Value project_event(const Event& row) {
-    return Object{{"thread_id",row.tid},{"process_id",row.pid},{"start_ns",row.call->start},
-        {"end_ns",row.call->end},{"name",row.call->name},{"source_line",row.call->line}};
+    return Object{{"thread_id",row.tid},{"process_id",row.pid},{"start_ns",row.call->start()},
+        {"end_ns",row.call->end()},{"name",row.call->name},{"source_line",row.call->line}};
 }
 I identity(const std::string& name) {
     static const std::regex pattern(R"((?:^|[#.: ])(?:syncAndDrawFrame|drawFrames?)\s+([0-9]+)\b)",std::regex::icase);
@@ -42,11 +42,11 @@ std::string frame_id(const Value& frame) {
 struct MarkerIndex {
     std::vector<Event> rows;std::vector<I> prefix_end;
     void finish(){std::stable_sort(rows.begin(),rows.end(),event_order);I maximum=-1;
-        for(const auto& row:rows){maximum=std::max(maximum,row.call->end);prefix_end.push_back(maximum);}}
+        for(const auto& row:rows){maximum=std::max(maximum,row.call->end());prefix_end.push_back(maximum);}}
     Array overlap(I start,I end) const {
         Array out;const auto first=std::upper_bound(prefix_end.begin(),prefix_end.end(),start);
-        for(auto i=std::size_t(first-prefix_end.begin());i<rows.size()&&rows[i].call->start<end;++i)
-            if(rows[i].call->end>start)out.push_back(project_event(rows[i]));
+        for(auto i=std::size_t(first-prefix_end.begin());i<rows.size()&&rows[i].call->start()<end;++i)
+            if(rows[i].call->end()>start)out.push_back(project_event(rows[i]));
         return out;
     }
 };
@@ -78,7 +78,7 @@ WindowSubmissionIndex::WindowSubmissionIndex(const facts::Store& store,const Con
             if((visited++&4095u)==0)check(control);
             if(!call.closed&&!call.asynchronous&&analysis::application_frame_identity(call.name)>=0)
                 data->unclosed_frames[thread.first].push_back({thread.first,call.pid,-1,&call});
-            if(!call.closed||call.end<=call.start||call.asynchronous||perfsage::non_stack_marker(call.name,call.asynchronous))continue;
+            if(!call.closed||call.end()<=call.start()||call.asynchronous||perfsage::non_stack_marker(call.name,call.asynchronous))continue;
             const I pid=call.pid>0?call.pid:owner?*owner:-1;if(pid<=0)continue;
             const I main_id=analysis::application_frame_identity(call.name);
             if(main_id>=0)data->application_frames[thread.first].push_back({thread.first,pid,main_id,&call});
@@ -95,7 +95,7 @@ WindowSubmissionIndex::WindowSubmissionIndex(const facts::Store& store,const Con
     for(auto& group:data->frames) {
         std::stable_sort(group.second.begin(),group.second.end(),event_order);
         auto& prefix=data->frame_prefix_end[group.first];prefix.reserve(group.second.size());I maximum=-1;
-        for(const auto& row:group.second){maximum=std::max(maximum,row.call->end);prefix.push_back(maximum);}
+        for(const auto& row:group.second){maximum=std::max(maximum,row.call->end());prefix.push_back(maximum);}
     }
     for(auto& group:data->application_frames)std::stable_sort(group.second.begin(),group.second.end(),event_order);
     for(auto& group:data->unclosed_frames)std::stable_sort(group.second.begin(),group.second.end(),event_order);
@@ -128,16 +128,16 @@ FramePipelineWork WindowSubmissionIndex::pipeline_work(const Value& frame,const 
         const auto mains=data_->application_frames.find(tid);
         if(mains!=data_->application_frames.end()) {
             const auto next=std::upper_bound(mains->second.begin(),mains->second.end(),a,
-                [](I time,const Event& row){return time<row.call->start;});
-            association_end=next!=mains->second.end()?std::max(b,next->call->start):
+                [](I time,const Event& row){return time<row.call->start();});
+            association_end=next!=mains->second.end()?std::max(b,next->call->start()):
                 std::max(b,a<=I{9007198254740991}?a+I{1000000000}:b);
         }
         if(found!=data_->frames.end()) {
             const auto& prefix=data_->frame_prefix_end.at(found->first);
             const auto first=std::size_t(std::upper_bound(prefix.begin(),prefix.end(),a)-prefix.begin());
             for(std::size_t i=first;i<found->second.size();++i) {
-                const auto& row=found->second[i];if(row.call->start>=association_end)break;
-                if(row.tid==tid||row.call->end<=a)continue;
+                const auto& row=found->second[i];if(row.call->start()>=association_end)break;
+                if(row.tid==tid||row.call->end()<=a)continue;
                 candidates.push_back({row.tid,row.call});
                 if(candidates.size()==2)break; // Two exact rows already prove ambiguity.
             }
@@ -213,15 +213,15 @@ std::vector<Value> WindowSubmissionIndex::neighbours(const Value& frame,const Co
     check(control);std::vector<Value> out;const I tid=number(frame,"thread_id"),a=number(frame,"start_ns"),b=number(frame,"end_ns");
     const auto found=data_->application_frames.find(tid);if(found==data_->application_frames.end())return out;
     const auto& rows=found->second;
-    auto point=std::lower_bound(rows.begin(),rows.end(),a,[](const Event& row,I time){return row.call->start<time;});
+    auto point=std::lower_bound(rows.begin(),rows.end(),a,[](const Event& row,I time){return row.call->start()<time;});
     const auto position=std::size_t(point-rows.begin());const auto first=position>4?position-4:0;
     std::set<std::tuple<I,I,I>> seen;
     for(std::size_t i=first;i<rows.size()&&i<position+5;++i) {
         const auto& row=rows[i];const auto& call=*row.call;
-        if((call.start==a&&call.end==b)||std::llabs(call.start-a)>1000000000LL)continue;
-        if(!seen.emplace(row.identity,call.start,call.end).second)continue;
+        if((call.start()==a&&call.end()==b)||std::llabs(call.start()-a)>1000000000LL)continue;
+        if(!seen.emplace(row.identity,call.start(),call.end()).second)continue;
         out.emplace_back(Object{{"thread_id",tid},{"frame_identity",row.identity},
-            {"process_id",row.pid},{"start_ns",call.start},{"end_ns",call.end}});
+            {"process_id",row.pid},{"start_ns",call.start()},{"end_ns",call.end()}});
     }
     return out;
 }
@@ -247,8 +247,8 @@ Value WindowSubmissionIndex::pre_frame_scope(const Value& frame,const ControlVie
     const auto unfinished=data_->unclosed_frames.find(tid);
     if(unfinished!=data_->unclosed_frames.end()) {
         auto it=std::lower_bound(unfinished->second.begin(),unfinished->second.end(),lower,
-            [](const Event& row,I stamp){return row.call->start<stamp;});
-        if(it!=unfinished->second.end()&&it->call->start<a&&it->pid==pid){complete=false;reason="previous_frame_unclosed";gaps.emplace_back(reason);}
+            [](const Event& row,I stamp){return row.call->start()<stamp;});
+        if(it!=unfinished->second.end()&&it->call->start()<a&&it->pid==pid){complete=false;reason="previous_frame_unclosed";gaps.emplace_back(reason);}
     }
     std::vector<std::pair<I,I>> blocked;
     const auto blocking=data_->blocking_calls.find(tid);
@@ -261,11 +261,11 @@ Value WindowSubmissionIndex::pre_frame_scope(const Value& frame,const ControlVie
         else merged.push_back(span);
     }
     const auto& states=data_->store->state_rows(tid);
-    auto state=std::lower_bound(states.begin(),states.end(),start,[](const facts::State& row,I stamp){return row.end<=stamp;});
+    auto state=std::lower_bound(states.begin(),states.end(),start,[](const facts::State& row,I stamp){return row.end()<=stamp;});
     I cursor=start,first_work=a,first_unknown=a,active=0,sleep=0,blocking_ns=0,unknown=0;std::size_t visited=0;
-    for(;state!=states.end()&&state->start<a;++state) {
+    for(;state!=states.end()&&state->start()<a;++state) {
         if((visited++&1023u)==0)check(control);
-        const I left=std::max(cursor,state->start),right=std::min(a,state->end);
+        const I left=std::max(cursor,state->start()),right=std::min(a,state->end());
         if(right<=left)continue;
         if(left>cursor){unknown+=left-cursor;first_unknown=std::min(first_unknown,cursor);}
         if(state->kind==1||state->kind==2||state->kind==4||state->kind==5) {
@@ -352,15 +352,15 @@ Value WindowSubmissionIndex::project(const Value& input,I start,I end,const Cont
         const auto found=data_->frames.find({pid,id});
         if(found!=data_->frames.end()) {
             auto cursor=std::lower_bound(found->second.begin(),found->second.end(),number(frame,"start_ns"),
-                [](const Event& event,I stamp){return event.call->start<stamp;});
-            for(;cursor!=found->second.end()&&cursor->call->start<end;++cursor) {
+                [](const Event& event,I stamp){return event.call->start()<stamp;});
+            for(;cursor!=found->second.end()&&cursor->call->start()<end;++cursor) {
                 if(owners.count(cursor->tid))continue;linked.push_back(project_event(*cursor));
                 const auto row_group=data_->thread_markers.find({pid,cursor->tid});if(row_group==data_->thread_markers.end())continue;
-                auto marker=std::lower_bound(row_group->second.begin(),row_group->second.end(),cursor->call->start,
-                    [](const Event& event,I stamp){return event.call->start<stamp;});
-                for(;marker!=row_group->second.end()&&marker->call->start<cursor->call->end;++marker) {
-                    if(marker->call->end>cursor->call->end)continue;
-                    const auto key=std::make_tuple(marker->tid,marker->call->start,marker->call->end,marker->call->name);
+                auto marker=std::lower_bound(row_group->second.begin(),row_group->second.end(),cursor->call->start(),
+                    [](const Event& event,I stamp){return event.call->start()<stamp;});
+                for(;marker!=row_group->second.end()&&marker->call->start()<cursor->call->end();++marker) {
+                    if(marker->call->end()>cursor->call->end())continue;
+                    const auto key=std::make_tuple(marker->tid,marker->call->start(),marker->call->end(),marker->call->name);
                     if(!frame_seen.insert(key).second)continue;++count;
                     if(seen.insert(key).second) {
                         auto projected=project_event(*marker);projected["frame_id"]=std::to_string(id);markers.push_back(std::move(projected));
@@ -443,12 +443,12 @@ Value WindowSubmissionIndex::project(const Value& input,I start,I end,const Cont
         const auto& calls=data_->store->function_rows(*owners.begin());
         for(std::size_t i=0;empty&&i<first_draw;++i) {
             const auto& frame=frames[observed[i]];const auto a=number(frame,"start_ns"),b=number(frame,"end_ns");
-            auto cursor=std::lower_bound(calls.begin(),calls.end(),a,[](const Function& call,I stamp){return call.start<stamp;});
-            for(;cursor!=calls.end()&&cursor->start<b;++cursor) {
-                if(cursor->end>b||cursor->end<=cursor->start||(cursor->start==a&&cursor->end==b)||
+            auto cursor=std::lower_bound(calls.begin(),calls.end(),a,[](const Function& call,I stamp){return call.start()<stamp;});
+            for(;cursor!=calls.end()&&cursor->start()<b;++cursor) {
+                if(cursor->end()>b||cursor->end()<=cursor->start()||(cursor->start()==a&&cursor->end()==b)||
                     cursor->asynchronous||perfsage::non_stack_marker(cursor->name,cursor->asynchronous))continue;
                 if(std::regex_search(cursor->name,draw)||
-                    (!std::regex_search(cursor->name,bookkeeping)&&cursor->end-cursor->start>=1000000)) {empty=false;break;}
+                    (!std::regex_search(cursor->name,bookkeeping)&&cursor->end()-cursor->start()>=1000000)) {empty=false;break;}
             }
         }
         if(empty) {

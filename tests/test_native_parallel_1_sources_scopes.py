@@ -5,6 +5,7 @@ than importing private customer traces.  They call the production native ABI;
 there is no Python fact-parser fallback in this test.
 """
 from pathlib import Path
+import re
 import sqlite3
 import pytest
 from datetime import datetime, timedelta, timezone
@@ -288,6 +289,18 @@ def test_direct_source_fact_families_marker_identity_and_x_are_preserved(tmp_pat
     assert harmony["record_id"] and harmony["metric_id"] and harmony["definition_revision"]
 
 
+def test_radar_window_uses_microsecond_delay_and_vsync(tmp_path):
+    path=tmp_path/'radar.ftrace'
+    path.write_text(FACT_TRACE.read_text('utf8').replace('150(ms)','150.123456(ms)'),encoding='utf8')
+    result=_execute(tmp_path,[_source('radar',path,platform='all')],mode='jank_event_sync')
+    metric=next(r for r in result['analysis']['metrics'] if r['scope'].get('platform')=='openharmony')
+    event=metric['scope']['radar_events'][0]
+    assert event['skipped_frame_time_ms']==150.123
+    assert event['skipped_frame_time_ns']==150123000
+    assert event['vsyncTime_ns']==157573536000
+    assert metric['locations'][0]['start']==1279877000
+
+
 def test_detector_threshold_duplicate_and_excluded_thread_semantics_are_stable(tmp_path):
     source = _source("detector", FACT_TRACE, platform="all")
     result = _execute(tmp_path, [source], mode="jank_event_sync")
@@ -405,6 +418,42 @@ def test_malformed_binary_sys_payload_is_skipped_and_marks_coverage_partial(tmp_
     assert "quality" in coverage["functions"]["reason"]
 
 
+def test_long_trace_frame_crosses_segment_and_replays_without_splitting(tmp_path):
+    path=tmp_path/'long.ftrace'
+    boundary_us=2*(1<<32)
+    def shift(match):
+        us=boundary_us-1_050_000+int(match[1])*1_000_000+int(match[2])
+        return f'{us//1_000_000}.{us%1_000_000:06d}'
+    text=re.sub(r'(?<=\.\.\.\. )(\d+)\.(\d{6})(?=\d{3}:)',shift,FACT_TRACE.read_text('utf8'))
+    path.write_text('worker-77 ( 77) [000] .... 0.010000000: print: I|77|begin\n'+text,encoding='utf8')
+    source=_source('long',path)
+    first=_execute(tmp_path,[source])
+    replay=_execute(tmp_path,[source],input_assets=first['continuation']['assets'])
+    assert replay['diagnostics']['source_diagnostics'][0]['diagnostics']['recovery_status']=='reused'
+    for result in (first,replay):
+        location,=[row['locations'][0] for row in result['analysis']['metrics']
+                   if row['scope'].get('do_frame_vsync_id')==42]
+        assert (location['start'],location['end'])==((boundary_us-50_000)*1000,(boundary_us+50_000)*1000)
+
+
+def test_fact_recovery_keeps_microseconds_and_rejects_previous_precision(tmp_path):
+    path=tmp_path/'precision.ftrace'
+    path.write_text(FACT_TRACE.read_text('utf8').replace('1.000000000:', '1.000000999:')
+                    .replace('1.100000000:', '1.100000001:'),encoding='utf8')
+    source=_source('precision',path)
+    first=_execute(tmp_path,[source])
+    asset=first['continuation']['assets'][0]
+    replay=_execute(tmp_path,[source],input_assets=[asset])
+    assert replay['diagnostics']['source_diagnostics'][0]['diagnostics']['recovery_status']=='reused'
+    for result in (first,replay):
+        location=next(row['locations'][0] for row in result['analysis']['metrics']
+                      if row['scope'].get('do_frame_vsync_id')==42)
+        assert (location['start'],location['end'])==(1_000_000_000,1_100_000_000)
+    asset['identity']['parser']['parser_generation']=10
+    rejected=_execute(tmp_path,[source],input_assets=[asset])
+    assert 'identity does not match' in rejected['analysis']['sources'][0]['error']
+
+
 def test_recovery_asset_generation_and_source_identity_are_enforced(tmp_path):
     source = _source("recoverable", FACT_TRACE, execution_id="exec-original")
     first = _execute(tmp_path, [source])
@@ -496,6 +545,21 @@ def test_fence_gap_fallback_keeps_half_open_window_and_unresolved_proof(
                for item in analysis["external_frame_resolution"])
 
 
+@pytest.mark.parametrize("bounds", [
+    dict(start_ns=1_040_000_999,end_ns=1_100_000_001),
+    dict(start_us=1_040_000,end_us=1_100_000),
+    dict(start_ms=1040,end_ms=1100),
+])
+def test_fence_input_precision_is_independent_of_unit(tmp_path,bounds):
+    source=_source("fence",FACT_TRACE,execution_id="exec-fence")
+    row=dict(source_id="fence",kind="fence-gap",platform="aosp",threshold_ms=33.3,**bounds)
+    analysis=_execute(tmp_path,[source],kind="fence-gap",rows=[row])["analysis"]
+    quality=analysis["present_fence_quality"][0]
+    window=quality["application_match_proof"]["half_open_window"]
+    assert (window["start_ns"],window["end_ns"])==(1_040_000_000,1_100_000_000)
+    assert quality["threshold_ns"]==2*16_666_000  # Two complete 60 Hz periods.
+
+
 @pytest.mark.parametrize("container_pid", [False, True])
 def test_aosp_startup_emits_ordered_milestones_and_honest_first_frame_endpoint(tmp_path, container_pid):
     path = STARTUP_TRACE
@@ -551,7 +615,7 @@ def test_explicit_sync_keeps_legacy_priority_over_filename_anchor(tmp_path):
     alignment = result['analysis']['sources'][0]['clock_alignment']
     assert alignment['origin'] == 'trace_event_clock_sync'
     assert alignment['offset_ns'] == 1791596975000 * 1000000 - 897000000
-    assert alignment['uncertainty_ns'] == 999999
+    assert alignment['uncertainty_ns'] == 999000
 
 
 def test_partial_scheduler_keeps_positive_root_without_unrequested_normal_controls(tmp_path):

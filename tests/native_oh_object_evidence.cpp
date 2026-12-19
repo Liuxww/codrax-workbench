@@ -12,7 +12,7 @@ int main() try {
     auto store=std::make_shared<perfsage::facts::Store>();store->names[10]="ohos.app";store->processes[10]=10;
     store->states[10]={{0,100,1,2,0,1}};
     const auto add=[&](I a,I b,I parent,std::string name){
-        perfsage::facts::Function f;f.start=a;f.end=b;f.parent=parent;f.tid=10;f.pid=10;
+        perfsage::facts::Function f;f.set_start(a);f.set_end(b);f.parent=parent;f.tid=10;f.pid=10;
         f.name=std::move(name);f.closed=true;store->functions[10].push_back(std::move(f));
     };
     add(0,100,-1,"H:CustomNodeUpdate name:Card,id:1113");

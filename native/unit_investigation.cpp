@@ -1,3 +1,4 @@
+#include "trace_time.h"
 #include "observed_scheduler.h"
 #include <atomic>
 #include "unit_scope_identity.h"
@@ -91,10 +92,10 @@ std::vector<perfsage::Span> runnable_ranges(const facts::Store& store,I target,
     const auto& target_states=store.state_rows(target);
     for(const auto& scope:scopes) {
         auto ready=std::lower_bound(target_states.begin(),target_states.end(),scope.first,
-            [](const auto& row,I t){return row.end<=t;});
-        for(;ready!=target_states.end()&&ready->start<scope.second;++ready) {
+            [](const auto& row,I t){return row.end()<=t;});
+        for(;ready!=target_states.end()&&ready->start()<scope.second;++ready) {
             check_cancel(control);if(ready->kind!=2)continue;
-            const I a=std::max(scope.first,ready->start),b=std::min(scope.second,ready->end);
+            const I a=std::max(scope.first,ready->start()),b=std::min(scope.second,ready->end());
             if(a<b)spans.emplace_back(a,b);
         }
     }
@@ -110,55 +111,55 @@ Value runnable_observations(const facts::Store& store,I tid,
     const auto continuous=perfsage::interval_union(scopes);
     for(const auto& scope:continuous) {
         auto state=std::lower_bound(states.begin(),states.end(),scope.first,
-            [](const auto& row,I stamp){return row.end<=stamp;});
-        for(;state!=states.end()&&state->start<scope.second;++state) {
+            [](const auto& row,I stamp){return row.end()<=stamp;});
+        for(;state!=states.end()&&state->start()<scope.second;++state) {
             check_cancel(control);if(state->kind!=2)continue;
-            const I a=std::max(scope.first,state->start),b=std::min(scope.second,state->end);
+            const I a=std::max(scope.first,state->start()),b=std::min(scope.second,state->end());
             if(b<=a)continue;
             if(episodes.size()==64){truncated=true;break;}
             add_checked(measured,b-a,"observed Runnable duration");
             std::string origin="unresolved";Value waker;
-            const auto wake=std::lower_bound(wakes.begin(),wakes.end(),state->start,
+            const auto wake=std::lower_bound(wakes.begin(),wakes.end(),state->start(),
                 [](const auto& row,I stamp){return row.stamp<stamp;});
-            if(a!=state->start)origin="scope_started_after_ready";
-            else if(wake!=wakes.end()&&wake->stamp==state->start) {
+            if(a!=state->start())origin="scope_started_after_ready";
+            else if(wake!=wakes.end()&&wake->stamp==state->start()) {
                 const facts::Wake* ready=nullptr;std::size_t checked=0;bool ambiguous=false;
-                for(auto candidate=wake;candidate!=wakes.end()&&candidate->stamp==state->start;++candidate) {
+                for(auto candidate=wake;candidate!=wakes.end()&&candidate->stamp==state->start();++candidate) {
                     if(++checked>64){truncated=true;ambiguous=true;break;}
                     if(candidate->kind!=1&&candidate->kind!=2)continue;
                     if(ready){ambiguous=true;break;}ready=&*candidate;
                 }
                 if(ambiguous)origin="ambiguous_wakeup";
-                else if(ready){origin="wakeup";waker=ready->waker>0?Value(ready->waker):Value();}
+                else if(ready){origin="wakeup";waker=ready->waker()>0?Value(ready->waker()):Value();}
                 else origin="waking_only";
             } else if(state!=states.begin()&&std::prev(state)->kind==1&&
-                    std::prev(state)->end==state->start)origin="switch_out_runnable";
+                    std::prev(state)->end()==state->start())origin="switch_out_runnable";
             const auto next=std::next(state);
-            const bool complete=a==state->start&&b==state->end&&next!=states.end()&&
-                next->kind==1&&next->start==state->end;
+            const bool complete=a==state->start()&&b==state->end()&&next!=states.end()&&
+                next->kind==1&&next->start()==state->end();
             Array witnesses;
-            if(state->cpu>=0)for(std::size_t i=0;i<competitors.size()&&i<20;++i) {
+            if(state->cpu()>=0)for(std::size_t i=0;i<competitors.size()&&i<20;++i) {
                 check_cancel(control);const I other=competitors[i][0];if(other==tid)continue;
                 const auto& axis=store.state_rows(other);
                 auto run=std::lower_bound(axis.begin(),axis.end(),a,
-                    [](const auto& row,I stamp){return row.end<=stamp;});
-                for(;run!=axis.end()&&run->start<b;++run) {
-                    if(run->kind!=1||run->cpu!=state->cpu)continue;
+                    [](const auto& row,I stamp){return row.end()<=stamp;});
+                for(;run!=axis.end()&&run->start()<b;++run) {
+                    if(run->kind!=1||run->cpu()!=state->cpu())continue;
                     if(marks==64){truncated=true;break;}
-                    const I left=std::max(a,run->start),right=std::min(b,run->end);
+                    const I left=std::max(a,run->start()),right=std::min(b,run->end());
                     if(right<=left)continue;
-                    witnesses.emplace_back(Object{{"thread_id",other},{"cpu",state->cpu},
-                        {"start_ns",left},{"end_ns",right},{"source_line",run->line}});
+                    witnesses.emplace_back(Object{{"thread_id",other},{"cpu",state->cpu()},
+                        {"start_ns",left},{"end_ns",right},{"source_line",run->line()}});
                     occupied.emplace_back(left,right);++marks;
                 }
                 if(marks==64){truncated=true;break;}
             }
             episodes.emplace_back(Object{{"start_ns",a},{"end_ns",b},{"ready_origin",origin},
-                {"waker_tid",waker},{"last_cpu",state->cpu>=0?Value(state->cpu):Value()},
+                {"waker_tid",waker},{"last_cpu",state->cpu()>=0?Value(state->cpu()):Value()},
                 {"observed_runnable_ns",b-a},{"ready_to_run_ns",complete&&
                     (origin=="wakeup"||origin=="switch_out_runnable")?Value(b-a):Value()},
                 {"complete_episode",complete},{"same_cpu_running",std::move(witnesses)},
-                {"preemption_status","unresolved"},{"source_line",state->line}});
+                {"preemption_status","unresolved"},{"source_line",state->line()}});
         }
         if(episodes.size()==64&&scope.second!=continuous.back().second){truncated=true;break;}
     }
@@ -324,11 +325,11 @@ void append_runnable_contention(Value& resource,const Value& observed,
                 // wakeup's caller CPU or the eventual resume CPU.
                 const auto& axis=store.state_rows(tid);
                 auto ready=std::upper_bound(axis.begin(),axis.end(),episode.at("start_ns").integer(),
-                    [](I stamp,const auto& row){return stamp<row.end;});
+                    [](I stamp,const auto& row){return stamp<row.end();});
                 if(ready!=axis.end()&&ready->kind==2&&ready!=axis.begin()) {
                     const auto& prior=*std::prev(ready);
-                    if(prior.kind==1&&prior.end==ready->start&&prior.cpu>=0) {
-                        cpu=prior.cpu;++recovered_cpus;supplement=true;
+                    if(prior.kind==1&&prior.end()==ready->start()&&prior.cpu()>=0) {
+                        cpu=prior.cpu();++recovered_cpus;supplement=true;
                     }
                 }
             }
@@ -348,11 +349,11 @@ void append_runnable_contention(Value& resource,const Value& observed,
             for(std::size_t i=0;i<competitors.size()&&i<candidate_limit;++i) {
                 check_cancel(control);const I other=competitors[i][0];if(other==tid)continue;
                 const auto& axis=store.state_rows(other);
-                auto run=std::lower_bound(axis.begin(),axis.end(),a,[](const auto& row,I stamp){return row.end<=stamp;});
-                for(;run!=axis.end()&&run->start<b;++run) {
+                auto run=std::lower_bound(axis.begin(),axis.end(),a,[](const auto& row,I stamp){return row.end()<=stamp;});
+                for(;run!=axis.end()&&run->start()<b;++run) {
                     check_cancel(control);
-                    if(run->kind!=1||run->cpu!=cpu)continue;
-                    const I left=std::max(a,run->start),right=std::min(b,run->end);
+                    if(run->kind!=1||run->cpu()!=cpu)continue;
+                    const I left=std::max(a,run->start()),right=std::min(b,run->end());
                     if(right<=left||witnesses.count({other,cpu,left,right}))continue;
                     if(marks==mark_limit){truncated=true;break;}
                     witnesses.emplace(other,cpu,left,right);spans[other].emplace_back(left,right);++marks;
@@ -381,7 +382,7 @@ void append_runnable_contention(Value& resource,const Value& observed,
             {"complete",complete},{"status",complete?"complete":"partial"},
             {"requested_ns",runnable_ns},{"basis","observed_runnable_last_cpu"}};
     }
-    detail["elapsed_ns"]=I(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count());
+    detail["elapsed_ns"]=I(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count())*1000;
     resource["runnable_contention"]=std::move(detail);
 }
 
@@ -464,10 +465,10 @@ struct SourceQueryGeneration {
             std::size_t row_index=0;
             for(const auto& row:thread.second) {
                 if((row_index++&4095u)==0u)check_cancel(*control);
-                if(!valid_span(row.start,row.end)||row.kind<1||row.kind>5||row.start<previous_end)
+                if(!valid_span(row.start(),row.end())||row.kind<1||row.kind>5||row.start()<previous_end)
                     throw std::runtime_error("invalid native scheduler facts for query generation");
-                previous_end=row.end;
-                packed.insert(packed.end(),{row.start,row.end,I(row.kind-1)});
+                previous_end=row.end();
+                packed.insert(packed.end(),{row.start(),row.end(),I(row.kind-1)});
             }
         }
         std::vector<const I*> state_ptrs;state_ptrs.reserve(state_threads.size());
@@ -512,9 +513,9 @@ struct SourceQueryGeneration {
         for(std::size_t i=0;i<functions.size();++i) {
             if((i&4095u)==0u)check_cancel(*control);
             const auto& row=functions[i];
-            if(!valid_span(row.start,row.end)&&row.start!=row.end)
+            if(!valid_span(row.start(),row.end())&&row.start()!=row.end())
                 throw std::runtime_error("function interval is outside the query contract");
-            if(row.start<0||row.end<row.start||row.end>kMaxExact||row.parent>=I(functions.size())||row.parent==I(i))
+            if(row.start()<0||row.end()<row.start()||row.end()>kMaxExact||row.parent>=I(functions.size())||row.parent==I(i))
                 throw std::runtime_error("invalid function identity in native query generation");
             if(!facts::valid_utf8(row.name))throw std::runtime_error("function name is not valid UTF-8");
             const auto name=name_codes.emplace(row.name,I(name_codes.size()));
@@ -524,7 +525,7 @@ struct SourceQueryGeneration {
             const I parent=row.parent<0?0:row.parent+1;
             const I work=row.asynchronous||perfsage::non_stack_marker(row.name,row.asynchronous)?0:
                 (perfsage::binder_transport_wrapper(row.name)||perfsage::frame_envelope_wrapper(row.name))?2:1;
-            calls.insert(calls.end(),{row.start,row.end,node,parent,identity,name.first->second,work,I(row.closed)});
+            calls.insert(calls.end(),{row.start(),row.end(),node,parent,identity,name.first->second,work,I(row.closed)});
         }
         const auto position=state_positions.find(tid);
         if(position!=state_positions.end()) {
@@ -951,7 +952,7 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         const auto* name=store.thread_name(competitor_tid);
         Value normalized=Object{{"thread_id",competitor_tid},
             {"thread_name",name?Value(*name):Value(std::string())},{"running_ns",amount},
-            {"scheduler_priority",priority?Value(priority->a):Value()}};
+            {"scheduler_priority",priority?Value(priority->a()):Value()}};
         if(profile!="comparison_basic"&&runnable_running_threads.size()<5) {
             const auto equivalent=generation.frequency_domains->equivalent_running(competitor_tid,runnable_scopes,control_.cancelled);
             for(const auto& field:std::get<Object>(equivalent.data))normalized[field.first]=field.second;
@@ -1004,10 +1005,8 @@ std::shared_ptr<const ScopeEvidence> UnitQueryPort::execute(std::size_t source_i
         metadata["scenario_evidence"]=generation.lifecycle_facts->query(tid,ranges,control_);
     }
     if(competitor_profile){
-        const auto* next_info=store.metadata_family("next_info");
         const auto platform=value_text(member(sources_->acquire(source_index).descriptor,"analysis_platform"));
-        const auto thread_key=std::to_string(tid);
-        if(platform!="aosp"&&platform!="android"&&next_info&&!value_array(member(*next_info,thread_key.c_str())).empty()){
+        if(platform!="aosp"&&platform!="android"&&!store.next_info.rows(tid).empty()){
             if(!generation.constraint_facts)generation.constraint_facts=std::make_unique<ConstraintFactsSource>(store,control_);
             metadata["constraint_context"]=generation.constraint_facts->query(
                 tid,ranges,value_int(member(identity,"frame_start_ns"),ranges.front().start_ns),
@@ -1148,7 +1147,7 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
             if(comparison_index)post_wait_seen=indexed_comparison_post_wait_seen(
                 *comparison_index,*comparison_original,scope.tid,frame.start,frame.end,control);
             else for(const auto& fn:source.store->function_rows(scope.tid))
-                if(fn.closed&&fn.start<frame.end&&fn.end>frame.start&&fn.name.find("postAndWait")!=std::string::npos) {
+                if(fn.closed&&fn.start()<frame.end&&fn.end()>frame.start&&fn.name.find("postAndWait")!=std::string::npos) {
                     post_wait_seen=true;break;
                 }
             if(post_wait_seen)return fail(association.status);
@@ -1223,9 +1222,9 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
     for(const auto& transfer:transfers) {
         const auto& states=source.store->state_rows(scope.tid);
         auto row=std::lower_bound(states.begin(),states.end(),transfer.start,
-            [](const auto& state,I stamp){return state.end<=stamp;});
-        for(;row!=states.end()&&row->start<transfer.end;++row)if(row->kind==3) {
-            const I a=std::max(transfer.start,row->start),b=std::min(transfer.end,row->end);
+            [](const auto& state,I stamp){return state.end()<=stamp;});
+        for(;row!=states.end()&&row->start()<transfer.end;++row)if(row->kind==3) {
+            const I a=std::max(transfer.start,row->start()),b=std::min(transfer.end,row->end());
             if(a<b){delegated_sleep.emplace_back(Object{{"start_ns",a},{"end_ns",b}});delegated_sleep_ns+=b-a;}
         }
     }
@@ -1339,7 +1338,7 @@ std::vector<JointFrameEvidence::Component> query_aosp_frame_context(
         if(index<0||std::size_t(index)>=functions.size()||!frame_indices.insert(index).second)continue;
         const auto& fn=functions[std::size_t(index)];
         if(fn.closed&&!fn.asynchronous&&!perfsage::non_stack_marker(fn.name,fn.asynchronous)&&
-            fn.start<scope.end_ns&&fn.end>scope.start_ns&&perfsage::analysis::application_frame_identity(fn.name)>=0)frames.push_back(&fn);
+            fn.start()<scope.end_ns&&fn.end()>scope.start_ns&&perfsage::analysis::application_frame_identity(fn.name)>=0)frames.push_back(&fn);
     }
     std::set<std::tuple<I,I,I>> selected;
     const auto add=[&](I tid,I start,I end,I identity,const char* role) {
@@ -1365,24 +1364,24 @@ std::vector<JointFrameEvidence::Component> query_aosp_frame_context(
         if(count!=1){gaps.emplace_back(Object{{"reason","aosp_main_frame_identity_ambiguous"},
             {"frame_identity",identity}});continue;}
         const auto render=perfsage::analysis::find_render_thread(*source.store,scope.tid,
-            identity,frame->start,frame->end);
+            identity,frame->start(),frame->end());
         if(render.status=="linked")add(render.thread_id,std::max(scope.end_ns,render.task_start_ns),
             render.task_end_ns,identity,"render");
         else if(render.status=="render_thread_ambiguous")
             gaps.emplace_back(Object{{"reason",render.status},{"frame_identity",identity}});
         // No extrapolated first-frame or nearest-time padding. A complete
         // preceding application frame is the only frame-prework boundary.
-        if(frames.size()==1&&frame->start>=scope.start_ns) {
+        if(frames.size()==1&&frame->start()>=scope.start_ns) {
             const facts::Function* previous=nullptr;
-            auto it=std::lower_bound(functions.begin(),functions.end(),frame->start,
-                [](const auto& row,I start){return row.start<start;});
+            auto it=std::lower_bound(functions.begin(),functions.end(),frame->start(),
+                [](const auto& row,I start){return row.start()<start;});
             for(;it!=functions.begin();) {
                 --it;check_cancel(control);
-                if(!it->closed||it->asynchronous||it->end>frame->start||perfsage::analysis::application_frame_identity(it->name)<0)continue;
+                if(!it->closed||it->asynchronous||it->end()>frame->start()||perfsage::analysis::application_frame_identity(it->name)<0)continue;
                 previous=&*it;break;
             }
             if(previous&&scope.purpose=="jank")
-                add(scope.tid,previous->end,std::min(scope.start_ns,frame->start),identity,"main");
+                add(scope.tid,previous->end(),std::min(scope.start_ns,frame->start()),identity,"main");
         }
     }
     return output;
@@ -1458,14 +1457,14 @@ Array exact_state_timeline(const facts::Store& store,const ScopeDescriptor& scop
     static constexpr const char* labels[]={"unknown","running","runnable","sleep","d","io"};
     Array rows;const auto& states=store.state_rows(scope.tid);std::size_t poll=0;
     for(auto cursor=std::lower_bound(states.begin(),states.end(),scope.start_ns,
-            [](const facts::State& state,I stamp){return state.end<=stamp;});
-            cursor!=states.end()&&cursor->start<scope.end_ns;++cursor) {const auto& state=*cursor;
+            [](const facts::State& state,I stamp){return state.end()<=stamp;});
+            cursor!=states.end()&&cursor->start()<scope.end_ns;++cursor) {const auto& state=*cursor;
         if((poll++&4095u)==0u)check_cancel(control);
         if(state.kind<1||state.kind>5)continue;
         for(const auto& span:exact) {
-            const I start=std::max(state.start,span.first),end=std::min(state.end,span.second);
+            const I start=std::max(state.start(),span.first),end=std::min(state.end(),span.second);
             if(start<end)rows.emplace_back(Object{{"thread_id",scope.tid},{"state",labels[state.kind]},
-                {"start_ns",start},{"end_ns",end},{"cpu",state.cpu}});
+                {"start_ns",start},{"end_ns",end},{"cpu",state.cpu()}});
         }
     }
     return rows;
@@ -1486,7 +1485,7 @@ void append_content_preview_participant(const SourceEntry& source,const ScopeDes
         std::set<I> chain,seen;I current=index;
         while(current>=0&&std::size_t(current)<functions.size()&&seen.insert(current).second) {
             check_cancel(control);const auto& fn=functions[std::size_t(current)];
-            if(fn.start<window.end_ns&&fn.end>window.start_ns&&!perfsage::non_stack_marker(fn.name,fn.asynchronous))chain.insert(current);
+            if(fn.start()<window.end_ns&&fn.end()>window.start_ns&&!perfsage::non_stack_marker(fn.name,fn.asynchronous))chain.insert(current);
             current=fn.parent;if(seen.size()>=128&&current>=0){ancestor_gap=true;break;}
         }
         auto combined=selected;combined.insert(chain.begin(),chain.end());
@@ -1501,13 +1500,13 @@ void append_content_preview_participant(const SourceEntry& source,const ScopeDes
     evidence->metadata=Object{{"coverage",Object{{"complete",false}}}};
     evidence->source_calls={columns->data(),columns->size()};
     const auto& states=store.state_rows(tid);
-    const auto first=std::lower_bound(states.begin(),states.end(),window.start_ns,[](const facts::State& state,I time){return state.end<=time;});
-    const auto last=std::lower_bound(first,states.end(),window.end_ns,[](const facts::State& state,I time){return state.start<time;});
+    const auto first=std::lower_bound(states.begin(),states.end(),window.start_ns,[](const facts::State& state,I time){return state.end()<=time;});
+    const auto last=std::lower_bound(first,states.end(),window.end_ns,[](const facts::State& state,I time){return state.start()<time;});
     const auto count=std::size_t(last-first);Array rows;I known=0;
     for(std::size_t n=0;n<std::min<std::size_t>(180,count);++n) {
         check_cancel(control);const auto index=count<=180?n:n*(count-1)/179;const auto& state=first[index];
         if(state.kind<1||state.kind>5)continue;
-        const I a=std::max(window.start_ns,state.start),b=std::min(window.end_ns,state.end);if(b<=a)continue;known+=b-a;
+        const I a=std::max(window.start_ns,state.start()),b=std::min(window.end_ns,state.end());if(b<=a)continue;known+=b-a;
         static constexpr const char* labels[]={"unknown","running","runnable","sleep","d","io"};
         rows.emplace_back(Object{{"id","state:"+std::to_string(tid)+":"+std::to_string(std::size_t(first-states.begin())+index)},
             {"state",labels[state.kind]},{"start_ns",a},{"end_ns",b},{"source_state_index",I(std::size_t(first-states.begin())+index)}});
@@ -1712,24 +1711,24 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
     for(const auto& part:participants){visible.insert(part.first.tid);base_threads.insert(part.first.tid);}
     const auto append_wake=[&](I tid,const facts::Wake& wake)->Value* {
         if(wake.stamp<scope.start_ns||wake.stamp>=scope.end_ns)return nullptr;
-        const auto id="sched_wakeup:"+std::to_string(wake.waker)+":"+std::to_string(tid)+":"+
-            std::to_string(wake.stamp)+":"+std::to_string(wake.line);
+        const auto id="sched_wakeup:"+std::to_string(wake.waker())+":"+std::to_string(tid)+":"+
+            std::to_string(wake.stamp)+":"+std::to_string(wake.line());
         if(!seen_relations.insert(id).second) {
             for(auto& saved:relations)if(value_text(member(saved,"id"))==id)return &saved;
             return nullptr;
         }
         ++relation_count;if(relations.size()>=64)return nullptr;
         const std::size_t needed=std::size_t(!visible.count(tid))+
-            std::size_t(wake.waker!=tid&&!visible.count(wake.waker));
+            std::size_t(wake.waker()!=tid&&!visible.count(wake.waker()));
         if(visible.size()>visible_thread_limit||needed>visible_thread_limit-visible.size()) {
             truncated=true;++unavailable_relations;return nullptr;
         }
-        visible.insert(tid);visible.insert(wake.waker);
+        visible.insert(tid);visible.insert(wake.waker());
         relations.emplace_back(Object{{"id",id},{"evidence_id",id},{"kind","wakeup"},
-            {"source_thread",std::to_string(wake.waker)},{"target_thread",std::to_string(tid)},
+            {"source_thread",std::to_string(wake.waker())},{"target_thread",std::to_string(tid)},
             {"source_ns",wake.stamp},{"target_ns",wake.stamp},{"wait_start_ns",wake.wait_start},
             {"wait_state",wake.state==3?"sleep":wake.state==4?"d":wake.state==5?"io":"unknown"},
-            {"source_lines",Array{Value(wake.wait_line),Value(wake.line)}},
+            {"source_lines",Array{Value(wake.wait_line()),Value(wake.line())}},
             {"source_anchor_status","unavailable"},{"target_anchor_status","unavailable"}});
         return &relations.back();
     };
@@ -1760,8 +1759,8 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         auto it=std::lower_bound(wakes.begin(),wakes.end(),scope.start_ns,
             [](const facts::Wake& wake,I stamp){return wake.stamp<stamp;});
         for(;it!=wakes.end()&&it->stamp<scope.end_ns;++it) {
-            if(it->waker==waker&&it->line==value_int(lines[1],-1)&&
-                    it->wait_line==value_int(lines[0],-1)) {
+            if(it->waker()==waker&&it->line()==value_int(lines[1],-1)&&
+                    it->wait_line()==value_int(lines[0],-1)) {
                 if(auto* saved=append_wake(tid,*it))for(const auto& id:value_array(member(edge,"root_decision_ids"))) {
                     auto& ids=(*saved)["root_decision_ids"];if(ids.null())ids=Array{};
                     if(std::none_of(ids.items().begin(),ids.items().end(),[&](const Value& old){return value_text(old)==value_text(id);}))ids.push(id);
@@ -1854,9 +1853,9 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 // Keep states intact, including unknown prefixes and PI changes.
                 const auto& points=priority_points;
                 const auto original=std::lower_bound(saved_states.begin(),saved_states.end(),start,
-                    [](const auto& row,I stamp){return row.end<=stamp;});
-                const I run_start=original!=saved_states.end()&&original->kind==1&&original->start<=start?
-                    original->start:start;
+                    [](const auto& row,I stamp){return row.end()<=stamp;});
+                const I run_start=original!=saved_states.end()&&original->kind==1&&original->start()<=start?
+                    original->start():start;
                 auto next=std::upper_bound(points.begin(),points.end(),start,
                     [](I stamp,const auto& point){return stamp<point.stamp;});
                 const facts::Point* current=nullptr;
@@ -1865,7 +1864,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                     for(auto p=next;p!=points.begin()&&(p-1)->stamp==stamp;) {
                         --p;
                         check_cancel(control);
-                        if(!current||p->line>current->line)current=&*p;
+                        if(!current||p->line()>current->line())current=&*p;
                     }
                 }
                 Array segments;I left=start;std::size_t polls=0;
@@ -1873,9 +1872,9 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                     check_cancel(control);
                     const I right=next==points.end()?end:std::min(end,next->stamp);
                     if(right>left)segments.emplace_back(Object{{"start_ns",left},{"end_ns",right},
-                        {"priority",current?Value(current->a):Value()},
+                        {"priority",current?Value(current->a()):Value()},
                         {"observed_ns",current?Value(current->stamp):Value()},
-                        {"source_ref",current?Value(current->line):Value()},
+                        {"source_ref",current?Value(current->line()):Value()},
                         {"source",current?Value(sql_source?"sched_slice":current->kind==0?
                             "sched_switch":"sched_pi_setprio"):Value()}});
                     left=right;
@@ -1884,7 +1883,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                     current=&*next;
                     do {
                         if((polls++&4095u)==0u)check_cancel(control);
-                        if(next->line>current->line)current=&*next;
+                        if(next->line()>current->line())current=&*next;
                         ++next;
                     } while(next!=points.end()&&next->stamp==stamp);
                 }
@@ -1896,10 +1895,10 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 if(position>=0&&std::size_t(position)<saved.size()) {
                     const auto& original=saved[std::size_t(position)];
                     projected["refkind"]="state_index";projected["source_state_index"]=position;
-                    projected["source_lines"]=Array{Value(original.line),Value(original.end_line)};
-                    projected["original_start_ns"]=original.start;projected["original_end_ns"]=original.end;
-                    projected["closed"]=original.end_line>0;projected["open_end"]=original.end_line<=0;
-                    projected["clipped"]=original.start<scope.start_ns||original.end>scope.end_ns;
+                    projected["source_lines"]=Array{Value(original.line()),Value(original.end_line())};
+                    projected["original_start_ns"]=original.start();projected["original_end_ns"]=original.end();
+                    projected["closed"]=original.end_line()>0;projected["open_end"]=original.end_line()<=0;
+                    projected["clipped"]=original.start()<scope.start_ns||original.end()>scope.end_ns;
                 }
             }
             states.push_back(std::move(projected));
@@ -1937,7 +1936,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 const auto call=evidence.source_calls.data[index*2+1];
                 if(call>=0&&std::size_t(call)<functions.size()) {
                     const auto& fn=functions[std::size_t(call)];
-                    if(fn.start<scope.end_ns&&fn.end>scope.start_ns&&
+                    if(fn.start()<scope.end_ns&&fn.end()>scope.start_ns&&
                             !perfsage::non_stack_marker(fn.name,fn.asynchronous))candidates.insert(call);
                 }
             }
@@ -1947,7 +1946,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             if(found!=evidence_calls->end())for(const I index:found->second)
                 if(index>=0&&std::size_t(index)<functions.size()) {
                     const auto& fn=functions[std::size_t(index)];
-                    if(fn.start<scope.end_ns&&fn.end>scope.start_ns) {candidates.insert(index);pinned.insert(index);}
+                    if(fn.start()<scope.end_ns&&fn.end()>scope.start_ns) {candidates.insert(index);pinned.insert(index);}
                 }
         }
         if(content_seeds) {
@@ -1956,7 +1955,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 I index=seed;std::set<I> seen;
                 while(index>=0&&std::size_t(index)<functions.size()&&seen.insert(index).second) {
                     const auto& fn=functions[std::size_t(index)];
-                    if(fn.start<scope.end_ns&&fn.end>scope.start_ns&&!perfsage::non_stack_marker(fn.name,fn.asynchronous)) {
+                    if(fn.start()<scope.end_ns&&fn.end()>scope.start_ns&&!perfsage::non_stack_marker(fn.name,fn.asynchronous)) {
                         candidates.insert(index);pinned.insert(index);
                     }
                     index=fn.parent;if(seen.size()>=128&&index>=0){pinned_gap=true;break;}
@@ -1967,9 +1966,9 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         std::stable_sort(ranked.begin(),ranked.end(),[&](I a,I b){
             if(pinned.count(a)!=pinned.count(b))return bool(pinned.count(a));
             const auto& x=functions[std::size_t(a)];const auto& y=functions[std::size_t(b)];
-            const auto dx=std::min(scope.end_ns,x.end)-std::max(scope.start_ns,x.start);
-            const auto dy=std::min(scope.end_ns,y.end)-std::max(scope.start_ns,y.start);
-            return dx!=dy?dx>dy:x.start<y.start;
+            const auto dx=std::min(scope.end_ns,x.end())-std::max(scope.start_ns,x.start());
+            const auto dy=std::min(scope.end_ns,y.end())-std::max(scope.start_ns,y.start());
+            return dx!=dy?dx>dy:x.start()<y.start();
         });
         std::set<I> selected;
         const bool complete_render=value_text(raw.at("thread_role"))=="render";
@@ -1998,17 +1997,17 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             const auto id=event_id(index);
             slices.emplace_back(Object{{"id",id},{"name",fn.name},
                 {"refkind",sql?"sqlite_row_id":"thread_function_index"},{"source_call_index",index},
-                {"start_ns",std::max(scope.start_ns,fn.start)},{"end_ns",std::min(scope.end_ns,fn.end)},
-                {"duration_ns",fn.closed?Value(fn.end-fn.start):Value()},
+                {"start_ns",std::max(scope.start_ns,fn.start())},{"end_ns",std::min(scope.end_ns,fn.end())},
+                {"duration_ns",fn.closed?Value(fn.end()-fn.start()):Value()},
                 {"depth",complete_render?depth:std::min<I>(12,depth)},{"open_end",!fn.closed},
-                {"clipped",fn.start<scope.start_ns||fn.end>scope.end_ns},
+                {"clipped",fn.start()<scope.start_ns||fn.end()>scope.end_ns},
                 {"parent_event_id",selected.count(fn.parent)?Value(event_id(fn.parent)):Value()}});
             auto& event=slices.back();
             if(sql)event["source_row_id"]=fn.line;
             if(content_seeds||evidence_calls) {
                 if(!sql)event["source_row_id"]=Value();
                 event["source_line"]=fn.line;
-                event["original_start_ns"]=fn.start;event["original_end_ns"]=fn.end;event["closed"]=fn.closed;
+                event["original_start_ns"]=fn.start();event["original_end_ns"]=fn.end();event["closed"]=fn.closed;
                 event["original_parent_call_index"]=fn.parent>=0?Value(fn.parent):Value();
                 if(content_seeds&&pinned.count(index))content_marks.emplace_back(Object{{"id",id},{"thread_id",local.tid},
                     {"refkind",event.at("refkind")},{"purpose","content_submission_observation"}});
@@ -2036,9 +2035,9 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
     for(const I tid:visible)if(!base_threads.count(tid)) {
         check_cancel(control);const auto& rows=store.state_rows(tid);
         const auto first=std::lower_bound(rows.begin(),rows.end(),scope.start_ns,
-            [](const facts::State& state,I stamp){return state.end<=stamp;});
+            [](const facts::State& state,I stamp){return state.end()<=stamp;});
         const auto last=std::lower_bound(first,rows.end(),scope.end_ns,
-            [](const facts::State& state,I stamp){return state.start<stamp;});
+            [](const facts::State& state,I stamp){return state.start()<stamp;});
         std::set<std::size_t> pinned;
         for(const auto& relation:relations) {
             const auto key=std::to_string(tid);
@@ -2046,13 +2045,13 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             const bool source=value_text(relation.at("source_thread"))==key;
             if(!target&&!source)continue;
             const I stamp=value_int(relation.at(target?"target_ns":"source_ns"),0);
-            auto it=std::lower_bound(first,last,stamp,[](const facts::State& state,I t){return state.end<t;});
-            for(;it!=last&&it->start<=stamp;++it) {
+            auto it=std::lower_bound(first,last,stamp,[](const facts::State& state,I t){return state.end()<t;});
+            for(;it!=last&&it->start()<=stamp;++it) {
                 static constexpr const char* labels[]={"unknown","running","runnable","sleep","d","io"};
                 if(it->kind<1||it->kind>5)continue;
                 const auto label=target?value_text(relation.at("wait_state")):"running";
-                if((target?it->start<stamp:it->start<=stamp)&&it->end>=stamp&&
-                        label==labels[it->kind]&&(!target||it->end==stamp))
+                if((target?it->start()<stamp:it->start()<=stamp)&&it->end()>=stamp&&
+                        label==labels[it->kind]&&(!target||it->end()==stamp))
                     {pinned.insert(std::size_t(it-rows.begin()));break;}
             }
         }
@@ -2062,7 +2061,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             for(auto it=first;it!=last;++it) {
                 if((poll++&4095u)==0u)check_cancel(control);
                 if(it->kind<1||it->kind>5)continue;
-                const I start=std::max(scope.start_ns,it->start),end=std::min(scope.end_ns,it->end);
+                const I start=std::max(scope.start_ns,it->start()),end=std::min(scope.end_ns,it->end());
                 if(start>=end)continue;
                 if(cursor<start)emit(cursor,start,I(0),std::numeric_limits<std::size_t>::max());
                 emit(start,end,I(it->kind),std::size_t(it-rows.begin()));cursor=std::max(cursor,end);
@@ -2462,7 +2461,7 @@ I required_candidate_explanation_ns(const Value& finding) {
     if(!std::isfinite(threshold)&&!member(scope,"threshold_ms").null())
         threshold=value_number(member(scope,"threshold_ms"),std::numeric_limits<double>::quiet_NaN())*1000000.0;
     if(!std::isfinite(threshold)&&!member(scope,"refresh_hz").null()) {
-        const auto hz=value_number(member(scope,"refresh_hz"),0.0);if(hz>0)threshold=1000000000.0/hz;
+        const auto hz=value_number(member(scope,"refresh_hz"),0.0);if(hz>0)threshold=std::floor(1000000.0/hz)*1000.0;
     }
     if(!std::isfinite(threshold))return window;
     const auto remaining=double(window)-threshold;
@@ -2782,8 +2781,8 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
                 const auto& rows=store.function_rows(tid);
                 if(tid>0&&id>=0&&std::size_t(id)<rows.size()) {
                     const auto& fn=rows[std::size_t(id)];
-                    const I a=std::max(fn.start,value_int(member(preview,"start_ns"),0));
-                    const I b=std::min(fn.end,value_int(member(preview,"end_ns"),0));
+                    const I a=std::max(fn.start(),value_int(member(preview,"start_ns"),0));
+                    const I b=std::min(fn.end(),value_int(member(preview,"end_ns"),0));
                     if(a<b) {evidence_calls[tid].insert(id);requested[tid].emplace_back(a,b);}
                 }
             }
@@ -2872,9 +2871,9 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
         ScopeDescriptor local=window;local.tid=tid;local.start_ns=ranges.front().first;local.end_ns=ranges.back().second;
         auto evidence=std::make_shared<ScopeEvidence>();evidence->scope=local;
         auto refs=std::make_shared<std::vector<I>>();const auto& calls=store.function_rows(tid);
-        for(std::size_t i=0;i<calls.size()&&calls[i].start<local.end_ns;++i) {
+        for(std::size_t i=0;i<calls.size()&&calls[i].start()<local.end_ns;++i) {
             if((i&4095u)==0u)check_cancel(control);const auto& fn=calls[i];
-            if(fn.end>local.start_ns&&std::any_of(ranges.begin(),ranges.end(),[&](const auto& r){return fn.start<r.second&&fn.end>r.first;}))refs->insert(refs->end(),{I(i),I(i)});
+            if(fn.end()>local.start_ns&&std::any_of(ranges.begin(),ranges.end(),[&](const auto& r){return fn.start()<r.second&&fn.end()>r.first;}))refs->insert(refs->end(),{I(i),I(i)});
         }
         evidence->source_calls={refs->data(),refs->size()};evidence->lifetime=refs;buffers.push_back(refs);
         auto states=exact_state_timeline(store,local,ranges,control);I known=0,requested_ns=0;for(const auto& r:ranges)requested_ns+=r.second-r.first;
@@ -2882,8 +2881,8 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
         for(auto& state:states) {
             const I start=value_int(member(state,"start_ns"),0),end=value_int(member(state,"end_ns"),0);known+=end-start;
             const auto original=std::lower_bound(original_states.begin(),original_states.end(),start,
-                [](const facts::State& saved,I stamp){return saved.end<=stamp;});
-            if(original!=original_states.end()&&original->start<=start&&end<=original->end) {
+                [](const facts::State& saved,I stamp){return saved.end()<=stamp;});
+            if(original!=original_states.end()&&original->start()<=start&&end<=original->end()) {
                 const I index=I(original-original_states.begin());state["source_state_index"]=index;
                 state["id"]="state:"+std::to_string(tid)+":"+std::to_string(index)+":"+std::to_string(start)+":"+std::to_string(end);
             }
@@ -2920,7 +2919,7 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
     for(auto& cause:finding["native_frame_explanations"].items()) {
         const auto bind_wake=[&](I waiter,const facts::Wake* wake,const char* label) {
             if(wake->stamp<window.start_ns||wake->stamp>window.end_ns)return;
-            const I worker=wake->waker,line=wake->line;
+            const I worker=wake->waker(),line=wake->line();
             const std::string id="sched_wakeup:"+std::to_string(worker)+":"+std::to_string(waiter)+":"+std::to_string(wake->stamp)+":"+std::to_string(line);
             const std::string wait_state=wake->state==4?"d":wake->state==5?"io":"sleep";
             Value edge=Object{{"id",id},{"kind","wakeup"},{"source_id",source_id},{"source_thread",std::to_string(worker)},
@@ -2950,7 +2949,7 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
             const I waiter=value_int(member(owner,"waiting_thread_id"),-1),worker=value_int(member(owner,"thread_id"),-1);
             const I line=value_int(member(owner,"wake_source_line"),0);if(waiter<=0||worker<=0||line<=0)continue;
             const auto& wakes=store.wake_rows(waiter);
-            const auto wake=std::find_if(wakes.begin(),wakes.end(),[&](const facts::Wake& row){return row.line==line&&row.waker==worker&&row.kind!=2;});
+            const auto wake=std::find_if(wakes.begin(),wakes.end(),[&](const facts::Wake& row){return row.line()==line&&row.waker()==worker&&row.kind!=2;});
             if(wake!=wakes.end())bind_wake(waiter,&*wake,"锁等待结束处的实际唤醒，不能据此确认持锁者");
         }
         const auto& detail=member(cause,"investigation_detail");
@@ -2967,7 +2966,7 @@ void refresh_lifecycle_worker_preview(const SourceSet& sources,Value& finding,co
                 const auto& wakes=store.wake_rows(waiter);
                 auto it=std::lower_bound(wakes.begin(),wakes.end(),end,[](const facts::Wake& row,I time){return row.stamp<time;});
                 for(;it!=wakes.end()&&it->stamp==end;++it)
-                    if(it->waker==worker&&it->kind!=2)bind_wake(waiter,&*it,"依赖线程在等待结束处唤醒等待方");
+                    if(it->waker()==worker&&it->kind!=2)bind_wake(waiter,&*it,"依赖线程在等待结束处唤醒等待方");
             }
         }
         const auto& verdict=sleep_chain?member(detail,"worker_root_cause"):cause;
@@ -3616,7 +3615,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 {
                     std::vector<I> values;values.reserve(baseline_totals.size());
                     for(const auto& baseline:baseline_totals)values.push_back(baseline.states[state]);
-                    state_deltas[state]=target_totals.states[state]-median(std::move(values));
+                    state_deltas[state]=target_totals.states[state]-perfsage::microsecond_ns(median(std::move(values)));
                 }
                 scope_deltas.clear();
                 for(const auto& name:aggregate_names) {
@@ -3631,7 +3630,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                         baseline_running.push_back(running==baseline.running.end()?0:running->second);
                         baseline_calls.push_back(baseline_count==baseline.calls.end()?0:baseline_count->second);
                     }
-                    scope_deltas.push_back({name,target_running-median(std::move(baseline_running)),
+                    scope_deltas.push_back({name,target_running-perfsage::microsecond_ns(median(std::move(baseline_running))),
                         target_calls-median(std::move(baseline_calls))});
                 }
                 std::fill(deltas.begin(),deltas.end(),0.0);
@@ -3667,14 +3666,14 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         std::vector<double> frequency_values;
         const auto& state_rows=store->state_rows(scope.tid);
         auto state=std::upper_bound(state_rows.begin(),state_rows.end(),scope.start_ns,
-            [](I stamp,const auto& row){return stamp<row.end;});
+            [](I stamp,const auto& row){return stamp<row.end();});
         I scoped_duration=0;
         for(const auto& span:exact) {
             state=std::upper_bound(state_rows.begin(),state_rows.end(),span.first,
-                [](I stamp,const auto& row){return stamp<row.end;});
-            for(;state!=state_rows.end()&&state->start<span.second;++state)if(state->kind==1) {
-                const I a=std::max(span.first,state->start),b=std::min(span.second,state->end);
-                if(a<b){running.insert(running.end(),{a,b});running_cpus.push_back(state->cpu);}
+                [](I stamp,const auto& row){return stamp<row.end();});
+            for(;state!=state_rows.end()&&state->start()<span.second;++state)if(state->kind==1) {
+                const I a=std::max(span.first,state->start()),b=std::min(span.second,state->end());
+                if(a<b){running.insert(running.end(),{a,b});running_cpus.push_back(state->cpu());}
             }
             add_checked(scoped_duration,span.second-span.first,"scope duration");
         }
@@ -3893,13 +3892,13 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     const auto& child_states=store->state_rows(facts.thread_id);
                     for(const auto& span:exact) {
                         auto state_row=std::upper_bound(child_states.begin(),child_states.end(),span.first,
-                            [](I stamp,const auto& row){return stamp<row.end;});
-                        for(;state_row!=child_states.end()&&state_row->start<span.second;++state_row)
+                            [](I stamp,const auto& row){return stamp<row.end();});
+                        for(;state_row!=child_states.end()&&state_row->start()<span.second;++state_row)
                             if(state_row->kind==1) {
-                                const I a=std::max(span.first,state_row->start),b=std::min(span.second,state_row->end);
+                                const I a=std::max(span.first,state_row->start()),b=std::min(span.second,state_row->end());
                                 if(a<b) {
                                     child->running.insert(child->running.end(),{a,b});
-                                    child->running_cpus.push_back(state_row->cpu);
+                                    child->running_cpus.push_back(state_row->cpu());
                                 }
                             }
                     }
@@ -4462,7 +4461,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 check_cancel(control);const auto& owner=*entry.second;const auto group=owner.group.json();
                 if(group_ns[group]<minimum)continue;
                 const auto& ranges=owner.spans;if(ranges.empty())continue;
-                const I total=full_group_ns[group],owner_minimum=total/10+I(total%10!=0);
+                const I total=full_group_ns[group],owner_minimum=(total/10000+I(total%10000!=0))*1000;
                 Value receipt=Object{{"lock_group",owner.group},{"thread_id",owner.tid},{"intervals",Array{}},
                     {"contribution_ns",owner.wait_ns},{"lock_wait_ns",total},{"minimum_contribution_ns",owner_minimum},
                     {"analysis_status","not_checked"},{"reason","lock_dependency_budget_or_cycle"}};
@@ -4593,10 +4592,10 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         std::vector<std::pair<I,I>> io_scopes;
         const auto& io_states=source.store->state_rows(scope.tid);
         if(measured->states_ns[4]>0)for(auto cursor=std::lower_bound(io_states.begin(),io_states.end(),scope.start_ns,
-                [](const facts::State& state,I stamp){return state.end<=stamp;});
-                cursor!=io_states.end()&&cursor->start<scope.end_ns;++cursor){const auto& state=*cursor;
+                [](const facts::State& state,I stamp){return state.end()<=stamp;});
+                cursor!=io_states.end()&&cursor->start()<scope.end_ns;++cursor){const auto& state=*cursor;
             if(state.kind==5)
-                for(const auto& span:exact){const auto lo=std::max(state.start,span.first),hi=std::min(state.end,span.second);
+                for(const auto& span:exact){const auto lo=std::max(state.start(),span.first),hi=std::min(state.end(),span.second);
                     if(lo<hi)io_scopes.emplace_back(lo,hi);}
         }
         // Filemap points can be emitted while Running, before the IO wait.
@@ -5683,8 +5682,8 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
         const auto& source=sources.acquire(std::size_t(source_index));if(!source.store)continue;
         const auto& store=*source.store;
         const auto convert=[&](const char* nanos,const char* millis) {
-            const auto& ns=row.at(nanos);if(!ns.null())return value_int(ns,-1);
-            const double ms=value_number(row.at(millis),-1);return ms>=0&&ms<=double(kMaxExact)/1e6?I(std::llround(ms*1e6)):I(-1);
+            const auto& ns=row.at(nanos);if(!ns.null())return perfsage::microsecond_ns(value_int(ns,-1));
+            const double ms=value_number(row.at(millis),-1);return ms>=0&&ms<=double(kMaxExact)/1e6?perfsage::milliseconds_ns(ms):I(-1);
         };
         const I start=convert("start_ns","start_ms"),end=convert("end_ns","end_ms");
         if(!valid_span(start,end))continue;
@@ -5707,7 +5706,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
             const auto& functions=store.function_rows(thread.first);
             for(const I index:thread.second)if(index>=0&&std::size_t(index)<functions.size()) {
                 check_cancel(control);const auto& fn=functions[std::size_t(index)];
-                if(fn.closed)earlier(fn.start,fn.end);
+                if(fn.closed)earlier(fn.start(),fn.end());
             }
         }
         for(const auto& marker:value_array(decision.at("fence_markers")))
@@ -5765,8 +5764,8 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                 const auto& fn=calls[std::size_t(saved_call)];
                 const bool row_identity=refkind!="sqlite_row_id"||value_int(member(present,"source_row_id"),-1)==fn.line;
                 if(fn.tid==saved_tid&&row_identity&&fn.line==value_int(member(present,"source_line"),-1)&&
-                    fn.start==value_int(member(present,"start_ns"),-1)&&fn.end==value_int(member(present,"end_ns"),-1)&&
-                    fn.closed&&value_bool(member(present,"closed"))&&fn.start<end&&fn.end>display_start) {
+                    fn.start()==value_int(member(present,"start_ns"),-1)&&fn.end()==value_int(member(present,"end_ns"),-1)&&
+                    fn.closed&&value_bool(member(present,"closed"))&&fn.start()<end&&fn.end()>display_start) {
                     present_tid=saved_tid;present_call=saved_call;admit(present_tid,"present",true);
                 }
             }
@@ -5841,7 +5840,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                 std::set<I> chain,ancestry;I current=index;
                 while(current>=0&&std::size_t(current)<functions.size()&&ancestry.insert(current).second) {
                     check_cancel(control);const auto& fn=functions[std::size_t(current)];
-                    if(fn.start<end&&fn.end>display_start&&!perfsage::non_stack_marker(fn.name,fn.asynchronous))chain.insert(current);
+                    if(fn.start()<end&&fn.end()>display_start&&!perfsage::non_stack_marker(fn.name,fn.asynchronous))chain.insert(current);
                     current=fn.parent;if(ancestry.size()>=128&&current>=0){thread_parent_gaps[tid]=true;break;}
                 }
                 std::set<I> combined=selected_calls;combined.insert(chain.begin(),chain.end());
@@ -5872,21 +5871,21 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
             evidence->source_calls={keys.data(),keys.size()};
             const auto& states=store.state_rows(tid);
             const auto first=std::lower_bound(states.begin(),states.end(),display_start,
-                [](const facts::State& state,I stamp){return state.end<=stamp;});
+                [](const facts::State& state,I stamp){return state.end()<=stamp;});
             const auto last=std::lower_bound(first,states.end(),end,
-                [](const facts::State& state,I stamp){return state.start<stamp;});
+                [](const facts::State& state,I stamp){return state.start()<stamp;});
             std::set<std::size_t> selected;Array state_rows;I known=0;
             // Pin both recorded wake endpoints before filling the same 180-state cap.
             // Otherwise a late waker Running interval can disappear while its
             // selected relation and the wakee wait endpoint remain visible.
             for(const auto& edge:edges) {
                 const I stamp=value_int(edge.at("stamp_ns"),-1);
-                auto found=std::lower_bound(first,last,stamp,[](const facts::State& state,I value){return state.end<value;});
-                if(value_int(edge.at("wakee_tid"),-1)==tid&&found!=last&&found->start<stamp&&found->end==stamp)
+                auto found=std::lower_bound(first,last,stamp,[](const facts::State& state,I value){return state.end()<value;});
+                if(value_int(edge.at("wakee_tid"),-1)==tid&&found!=last&&found->start()<stamp&&found->end()==stamp)
                     selected.insert(std::size_t(found-states.begin()));
                 if(value_int(edge.at("waker_tid"),-1)==tid)
-                    for(;found!=last&&found->start<=stamp;++found)
-                        if(found->kind==1&&found->end>=stamp) {
+                    for(;found!=last&&found->start()<=stamp;++found)
+                        if(found->kind==1&&found->end()>=stamp) {
                             selected.insert(std::size_t(found-states.begin()));break;
                         }
             }
@@ -5896,7 +5895,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                 const auto& state=states[index];if(state.kind<1||state.kind>5)continue;
                 static constexpr const char* labels[]={"unknown","running","runnable","sleep","d","io"};
                 const auto id="state:"+std::to_string(tid)+":"+std::to_string(index);
-                const I a=std::max(display_start,state.start),b=std::min(end,state.end);if(b<=a)continue;known+=b-a;
+                const I a=std::max(display_start,state.start()),b=std::min(end,state.end());if(b<=a)continue;known+=b-a;
                 original_states.emplace(std::make_pair(tid,id),&state);
                 state_rows.emplace_back(Object{{"id",id},{"state",labels[state.kind]},
                     {"start_ns",a},{"end_ns",b},{"source_state_index",I(index)}});
@@ -5941,8 +5940,8 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                 {"refkind",refkind},{"source_call_index",frame.source_call},{"source_line",fn.line},
                 {"frame_identity",frame.frame_identity},{"name",fn.name},
                 {"event_id","function:"+std::to_string(identity)},
-                {"original_start_ns",fn.start},{"original_end_ns",fn.end},
-                {"start_ns",std::max(start,fn.start)},{"end_ns",std::min(end,fn.end)},
+                {"original_start_ns",fn.start()},{"original_end_ns",fn.end()},
+                {"start_ns",std::max(start,fn.start())},{"end_ns",std::min(end,fn.end())},
                 {"association","temporal_overlap_only"},{"presentation_claim",false},{"fence_causal_claim",false}});
         }
         preview["window_application_observations"]=Object{{"items",std::move(application_observations)},
@@ -5963,11 +5962,11 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                 const auto state=original_states.find({tid,value_text(event.at("id"))});
                 if(state!=original_states.end()) {
                     const auto& row=*state->second;event["refkind"]="state_index";
-                    event["original_start_ns"]=row.start;event["original_end_ns"]=row.end;
-                    event["closed"]=row.end_line>0;event["open_end"]=row.end_line<=0;
+                    event["original_start_ns"]=row.start();event["original_end_ns"]=row.end();
+                    event["closed"]=row.end_line()>0;event["open_end"]=row.end_line()<=0;
                     event["source_state_index"]=I(&row-store.state_rows(tid).data());
-                    event["source_lines"]=Array{Value(row.line),Value(row.end_line)};
-                    event["clipped"]=row.start<display_start||row.end>end;continue;
+                    event["source_lines"]=Array{Value(row.line()),Value(row.end_line())};
+                    event["clipped"]=row.start()<display_start||row.end()>end;continue;
                 }
                 if(value_text(track.at("kind"))!="slice")continue;
                 const auto id=value_text(event.at("id"));const auto position=id.rfind(':');
@@ -5980,7 +5979,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                     if((refkind=="sqlite_row_id"?fn.line:index)!=identity)continue;
                     event["refkind"]=refkind;event["source_call_index"]=index;
                     event["source_row_id"]=refkind=="sqlite_row_id"?Value(fn.line):Value();
-                    event["source_line"]=fn.line;event["original_start_ns"]=fn.start;event["original_end_ns"]=fn.end;
+                    event["source_line"]=fn.line;event["original_start_ns"]=fn.start();event["original_end_ns"]=fn.end();
                     event["closed"]=fn.closed;event["original_parent_call_index"]=fn.parent>=0?Value(fn.parent):Value();
                     if(fn.parent>=0&&std::size_t(fn.parent)<functions.size()) {
                         const I parent_id=refkind=="sqlite_row_id"?functions[std::size_t(fn.parent)].line:fn.parent;

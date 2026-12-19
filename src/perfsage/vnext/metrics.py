@@ -1,6 +1,7 @@
 """Metric source adapters and auditable jank ledgers."""
 from collections import defaultdict
 from statistics import median
+from ..trace_clock import microsecond_ns
 from .contracts import stable_id
 
 
@@ -42,7 +43,9 @@ def present_fence_metrics(presents, source_id, side, refresh_hz=None, tolerance=
             seen.add(identity);unique.append(row)
         items=unique
         for left,right in zip(items,items[1:]):
-            gap=right['signal_ns']-left['signal_ns']
+            start=microsecond_ns(left['signal_ns'])
+            end=microsecond_ns(right['signal_ns'])
+            gap=end-start
             left_slot,right_slot=left.get('slot_index'),right.get('slot_index')
             period=None;error=None
             if isinstance(left_slot,int) and not isinstance(left_slot,bool) and isinstance(right_slot,int) and not isinstance(right_slot,bool):
@@ -54,7 +57,7 @@ def present_fence_metrics(presents, source_id, side, refresh_hz=None, tolerance=
                 rate=right.get('refresh_hz') or left.get('refresh_hz') or group_rate
                 if not rate or rate<=0:
                     missing_period_pairs+=1;continue
-                period=1000000000/rate;slots=round(gap/period)
+                period=int(1000000/rate)*1000;slots=round(gap/period)
                 error=abs(gap-slots*period)/period
                 if slots<1 or error>tolerance:
                     unmapped_pairs+=1;continue
@@ -67,7 +70,7 @@ def present_fence_metrics(presents, source_id, side, refresh_hz=None, tolerance=
                 is_anomalous=True,scope={'display':display,'layer':layer,'sequence':sequence,
                                           'display_type':'virtual' if virtual else 'physical',
                                           'refresh_hz':group_rate},
-                locations=[dict(trace_id=source_id,unit='ns',clock_domain='trace-local',start=left['signal_ns'],end=right['signal_ns'])],
+                locations=[dict(trace_id=source_id,unit='ns',clock_domain='trace-local',start=start,end=end)],
                 estimate=not exact,gap_ns=gap,period_ns=period,slot_delta=slots,
                 calculation='expected_slot_delta' if exact else 'stable_period_estimate',
                 evidence_refs=[left.get('evidence_ref'),right.get('evidence_ref')])

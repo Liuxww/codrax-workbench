@@ -40,7 +40,7 @@ public:
             (void)tid;
             for(const auto& row:functions) {
                 if((source_rows_scanned++&4095u)==0u)poll(c);
-                if(row.start==row.end)++count;
+                if(row.start()==row.end())++count;
                 if(row.closed&&perfsage::analysis::render_frame_identity(row.name)>=0)++count;
             }
         }
@@ -62,11 +62,11 @@ public:
             const auto& row=functions[n];
             // The ordinary source query omits zero-duration rows, whereas the
             // legacy overlap candidate grammar retains interior point rows.
-            if(row.start==row.end)rows.push_back({tid,I(-2),tid,I(n),row.start,row.end});
+            if(row.start()==row.end())rows.push_back({tid,I(-2),tid,I(n),row.start(),row.end()});
             if(!row.closed)continue;
             const I identity=perfsage::analysis::render_frame_identity(row.name);if(identity<0)continue;
             const auto* pid=store->process_id(tid);
-            rows.push_back({pid?*pid:I(-1),identity,tid,I(n),row.start,row.end});
+            rows.push_back({pid?*pid:I(-1),identity,tid,I(n),row.start(),row.end()});
         }
         if(rows.size()!=count||rows.capacity()!=count||maxima.capacity()!=2*tree_size)
             throw std::runtime_error("comparison marker index allocation/content mismatch");
@@ -128,7 +128,7 @@ public:
                 if((n&4095u)==0u)poll(c);
                 const I q=evidence.source_calls.data[n*2],identity=evidence.source_calls.data[n*2+1];
                 if(q!=0||identity<=previous||identity<0||std::size_t(identity)>=functions.size()||
-                        functions[std::size_t(identity)].end<=functions[std::size_t(identity)].start)
+                        functions[std::size_t(identity)].end()<=functions[std::size_t(identity)].start())
                     throw std::invalid_argument("comparison source-call identity is not an exact ordered request");
                 previous=identity;candidates.push_back(&functions[std::size_t(identity)]);
             }
@@ -181,7 +181,7 @@ bool indexed_comparison_post_wait_seen(const ComparisonFrameWorkIndex& i,const S
         I main_tid,I start,I end,const ControlView& c) {
     bool seen=false;
     visit_comparison_frame_main_functions(i,original,main_tid,c,[&](const auto& rows){
-        for(const auto* row:rows)if(row->closed&&row->start<end&&row->end>start&&
+        for(const auto* row:rows)if(row->closed&&row->start()<end&&row->end()>start&&
             row->name.find("postAndWait")!=std::string::npos){seen=true;break;}
     });
     return seen;

@@ -1,3 +1,4 @@
+#include "trace_time.h"
 #include "analysis_unit_contract.h"
 #include "unit_execution_progress.h"
 #include "unit_source_lanes.h"
@@ -367,7 +368,7 @@ bool text_trace(const std::string& format,const std::string& path);
 Value parser_identity(const Value& descriptor,const Value& policy,const Value& input) {
     const auto& override=descriptor.at("present_fence_adapter");
     const auto& configured=policy.at("present_fence_adapter");
-    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",10},{"fact_store_generation",4},
+    Object identity{{"schema","native-fact-parser/2"},{"parser_generation",11},{"fact_store_generation",4},
         {"max_events",parser_limit(policy,"max_events","max_events_per_trace",1000000)},
         {"max_record_bytes",parser_limit(policy,"max_record_bytes","max_record_bytes",65536)},
         {"present_fence_adapter",override.null()?configured:override}};
@@ -548,6 +549,9 @@ std::uint64_t family_rows(const Store& store,const std::string& family) {
         const auto key=family=="cpu_frequency"?"cpu_frequencies":family=="cpu_frequency_limits"?"cpu_frequency_limits":"priorities";
         const auto found=store.timelines.find(key);if(found!=store.timelines.end())for(const auto& row:found->second)add(row.second.size());
     } else if(family=="wakeup")for(const auto& row:store.wakes)add(row.second.size());
+    else if(family=="blocked_reasons"&&!store.blocked.empty()){
+        for(const auto& row:store.blocked)add(row.second.size());
+    }
     else if(family=="file_io")add(store.file_io_rows().size());
     else if(family=="bio_latency")add(store.bio_latency_rows().size());
     else {
@@ -742,6 +746,8 @@ struct ThermalFrequencyRequest {
 perfsage::facts::Fields parse_fields(const Event& event,bool names_only=false) {
     const auto& body=event.body;
     perfsage::facts::Fields fields;
+    if(event.kind=="sched_switch")fields.reserve(10);
+    else if(event.kind=="sched_wakeup"||event.kind=="sched_waking"||event.kind=="sched_wakeup_new")fields.reserve(6);
     std::size_t cursor=0;
     while(cursor<body.size()) {
         while(cursor<body.size()&&std::isspace(static_cast<unsigned char>(body[cursor])))++cursor;
@@ -1235,8 +1241,8 @@ std::uint64_t import_frame_timeline_rows(SqliteApi& api,SqliteDb& db,const std::
             const I surface=query.is_null(5)?I(0):query.integer(5,"SurfaceFrame token");
             const I display=query.is_null(6)?I(-1):query.integer(6,"DisplayFrame token");
             if(upid<0||surface<0)throw std::runtime_error("invalid FrameTimeline token identity");
-            store.append_event("frame_timeline",Object{{"id",id},{"actual",actual},{"start_ns",start},
-                {"end_ns",duration<0?I(-1):start+duration},{"upid",upid},
+            store.append_event("frame_timeline",Object{{"id",id},{"actual",actual},{"start_ns",perfsage::microsecond_ns(start)},
+                {"end_ns",duration<0?I(-1):perfsage::microsecond_ns(start+duration)},{"upid",upid},
                 {"pid",query.is_null(4)?I(-1):query.integer(4,"FrameTimeline pid")},
                 {"surface_token",surface},{"display_token",display},{"layer_name",query.text(7,"FrameTimeline layer",max_record)},
                 {"present_type",query.text(8,"FrameTimeline present type",128)},
@@ -1384,7 +1390,7 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
     {
         SqliteStatement query(api,db,"SELECT start_ts,end_ts FROM trace_range LIMIT 1");
         if(!query.next())throw std::runtime_error("official Trace Streamer database has no trace range");
-        first=query.integer(0,"trace start");last=query.integer(1,"trace end");
+        first=perfsage::microsecond_ns(query.integer(0,"trace start"));last=perfsage::microsecond_ns(query.integer(1,"trace end"));
         if(first<0||last<=first)throw std::runtime_error("official Trace Streamer database has an invalid trace range");
     }
 
@@ -1568,19 +1574,22 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
         std::uint64_t rows=0;
         while(query.next()) {
             check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer thread-state row budget exceeded");
-            const auto row_id=query.integer(0,"thread-state row id");const auto start=query.integer(1,"thread-state timestamp");
+            const auto row_id=query.integer(0,"thread-state row id");const auto raw_start=query.integer(1,"thread-state timestamp");
             const auto duration=query.integer(2,"thread-state duration");const auto tid=query.integer(3,"thread-state tid");
             const auto cpu=query.is_null(4)?I(-1):query.integer(4,"thread-state CPU");const auto label=query.text(5,"thread state",128);
-            if(row_id<0||start<0||duration<=0||duration==(std::numeric_limits<I>::max)()||
-               start>(std::numeric_limits<I>::max)()-duration||cpu< -1)
+            if(row_id<0||raw_start<0||duration<=0||duration==(std::numeric_limits<I>::max)()||
+               raw_start>(std::numeric_limits<I>::max)()-duration||cpu< -1)
                 throw std::runtime_error("official Trace Streamer thread-state row is out of range");
+            const auto start=perfsage::microsecond_ns(raw_start);
+            const auto end=perfsage::microsecond_ns(raw_start+duration);
+            if(start==end)continue;
             max_ref=std::max(max_ref,std::uint64_t(row_id));
             int kind=0;
             if(label=="Running")kind=1;else if(label=="R"||label=="R+")kind=2;
             else if(label=="S")kind=3;else if(label=="D"||label=="D-NIO")kind=4;
             else if(label=="D-IO")kind=5;else if(label=="X"||label=="x")kind=6;
             if(kind<1||kind>5)++unquantified_state_counts[kind==6?"exited":"unknown"];
-            PendingState current{start,start+duration,tid,cpu,row_id,row_id,kind};
+            PendingState current{start,end,tid,cpu,row_id,row_id,kind};
             if(pending&&tid==pending->tid&&start<pending->end) {
                 if(cpu==pending->cpu&&kind==pending->kind) {
                     if(current.end>pending->end){pending->end=current.end;pending->end_line=row_id;}
@@ -1615,14 +1624,15 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
             const auto parent_id=parent_null?I(-1):query.integer(1,"callstack parent id");
             if(query.is_null(2))throw std::runtime_error("official Trace Streamer callstack name is NULL");
             const auto raw_name=query.text(2,"callstack name",std::size_t(max_record));
-            const auto start=query.integer(3,"callstack timestamp");const auto duration=query.integer(4,"callstack duration");
+            const auto raw_start=query.integer(3,"callstack timestamp");const auto duration=query.integer(4,"callstack duration");
             const auto tid=query.integer(5,"callstack tid");const bool async=!query.is_null(6);
             const auto cookie=sqlite_cookie(query,6,"callstack cookie",std::size_t(max_record));
             const auto ipid=query.is_null(7)?I(-1):query.integer(7,"callstack process internal id");
-            if(row_id<0||start<0||duration<=0||duration==(std::numeric_limits<I>::max)()||
-               start>(std::numeric_limits<I>::max)()-duration||ipid< -1)
+            if(row_id<0||raw_start<0||duration<=0||duration==(std::numeric_limits<I>::max)()||
+               raw_start>(std::numeric_limits<I>::max)()-duration||ipid< -1)
                 throw std::runtime_error("official Trace Streamer callstack row is out of range");
-            const auto end=start+duration;
+            const auto start=perfsage::microsecond_ns(raw_start);
+            const auto end=perfsage::microsecond_ns(raw_start+duration);
             const bool has_parent=!parent_null&&parent_id!=4294967295LL;
             const auto process=ipid>=0?processes_by_ipid.find(ipid):processes_by_ipid.end();
             Function function{start,end,row_id,row_id,tid,-1,
@@ -1782,7 +1792,7 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
             if(previous_id>=0&&row_id!=previous_id)flush_binder();
             if(previous_id<0) {
                 previous_id=row_id;sender_row=row_id;
-                sender_stamp=query.integer(1,"Binder sender timestamp");
+                sender_stamp=perfsage::microsecond_ns(query.integer(1,"Binder sender timestamp"));
                 sender_tid=query.integer(2,"Binder sender tid");
                 sender_name=query.text(3,"Binder call name",128);
                 if(sender_stamp<0||sender_tid<0||sender_name.empty())
@@ -1791,7 +1801,7 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
             }
             if(!query.is_null(7)) {
                     const auto receiver_row=query.integer(7,"Binder destination callstack row");
-                    const auto receiver_stamp=query.integer(8,"Binder receiver timestamp");
+                    const auto receiver_stamp=perfsage::microsecond_ns(query.integer(8,"Binder receiver timestamp"));
                     const auto receiver_tid=query.integer(9,"Binder receiver tid");
                     if(receiver_row<0||receiver_stamp<0||receiver_tid<0)
                         throw std::runtime_error("official Trace Streamer Binder destination identity is invalid");
@@ -1815,7 +1825,7 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
         std::uint64_t rows=0;
         while(query.next()) {
             check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer scheduler-slice row budget exceeded");
-            const auto id=query.integer(0,"scheduler-slice row id");const auto stamp=query.integer(1,"scheduler-slice timestamp");
+            const auto id=query.integer(0,"scheduler-slice row id");const auto stamp=perfsage::microsecond_ns(query.integer(1,"scheduler-slice timestamp"));
             const auto tid=query.integer(2,"scheduler-slice tid");const auto cpu=query.is_null(3)?I(-1):query.integer(3,"scheduler-slice CPU");
             const auto priority=query.integer(4,"scheduler-slice priority");
             if(id<0||stamp<0||cpu< -1)throw std::runtime_error("official Trace Streamer scheduler-slice row is out of range");
@@ -1832,7 +1842,7 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
             std::uint64_t rows=0;
             while(query.next()) {
             check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer frequency row budget exceeded");
-                const auto id=query.integer(0,"frequency row id");const auto stamp=query.integer(1,"frequency timestamp");
+                const auto id=query.integer(0,"frequency row id");const auto stamp=perfsage::microsecond_ns(query.integer(1,"frequency timestamp"));
                 const auto cpu=query.integer(2,"frequency CPU",true);const auto frequency=query.integer(3,"frequency value",true);
                 if(id<0||stamp<0)throw std::runtime_error("official Trace Streamer frequency row is out of range");
                 store.timelines["cpu_frequencies"][cpu].push_back({stamp,frequency,0,id,0});
@@ -1844,7 +1854,7 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
             std::map<I,std::map<std::string,I>> pending_limits;std::uint64_t rows=0;
             while(query.next()) {
                 check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer frequency-limit row budget exceeded");
-                const auto id=query.integer(0,"frequency-limit row id");const auto stamp=query.integer(1,"frequency-limit timestamp");
+                const auto id=query.integer(0,"frequency-limit row id");const auto stamp=perfsage::microsecond_ns(query.integer(1,"frequency-limit timestamp"));
                 const auto cpu=query.integer(2,"frequency-limit CPU",true);const auto label=query.text(3,"frequency-limit name",128);
                 const auto value=query.integer(4,"frequency-limit value",true);
                 const bool is_max=label.size()>=4&&label.substr(label.size()-4)=="_max";
@@ -1866,19 +1876,18 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
         std::uint64_t rows=0;
         while(query.next()) {
             check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer blocked-reason row budget exceeded");
-            const auto id=query.integer(0,"blocked-reason row id");const auto stamp=query.integer(1,"blocked-reason timestamp");
+            const auto id=query.integer(0,"blocked-reason row id");const auto raw_stamp=query.integer(1,"blocked-reason timestamp");
             const auto duration=query.integer(2,"blocked-reason duration");const auto tid=query.integer(3,"blocked-reason tid");
             const auto state=query.text(4,"blocked-reason state",128);
             const auto caller=query.text(5,"blocked-reason caller",std::size_t(max_record));
-            if(id<0||stamp<0||duration<=0||stamp>(std::numeric_limits<I>::max)()-duration)
+            if(id<0||raw_stamp<0||duration<=0||raw_stamp>(std::numeric_limits<I>::max)()-duration)
                 throw std::runtime_error("official Trace Streamer blocked-reason row is out of range");
+            const auto stamp=perfsage::microsecond_ns(raw_stamp);
+            const auto end=perfsage::microsecond_ns(raw_stamp+duration);
             if(state!="D"&&state!="D-IO"&&state!="D-NIO")continue;
-            auto& mapping=std::get<Object>(store.metadata["blocked_reasons"].data);
-            auto found=mapping.find(std::to_string(tid));
-            if(found==mapping.end())found=mapping.emplace(std::to_string(tid),Value::array()).first;
-            found->second.push(Object{{"timestamp_ns",stamp},{"caller",caller},{"io_wait",state=="D-IO"?1:0},
-                {"source_line",id},{"raw",caller},{"wait_start_ns",stamp},{"wait_end_ns",stamp+duration},
-                {"wait_duration_ns",duration},{"resolved_wait_state",state=="D-IO"?"io":"d"},
+            store.blocked[std::to_string(tid)].append(Object{{"timestamp_ns",stamp},{"caller",caller},{"io_wait",state=="D-IO"?1:0},
+                {"source_line",id},{"raw",caller},{"wait_start_ns",stamp},{"wait_end_ns",end},
+                {"wait_duration_ns",end-stamp},{"resolved_wait_state",state=="D-IO"?"io":"d"},
                 {"relation_kind","same_thread_state_row_identity"},{"wait_owner_claim",false}});
             max_ref=std::max(max_ref,std::uint64_t(id));
         }
@@ -1900,15 +1909,18 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
             while(query.next()) {
                 check_cancelled(control);
                 if(++count>max_events)throw ParseBudgetExceeded("official Trace Streamer file-system row budget exceeded");
-                const auto id=query.integer(0,"file-system row id");const auto start=query.integer(1,"file-system start");
-                const auto end=query.integer(2,"file-system end");const auto tid=query.integer(3,"file-system tid");
+                const auto id=query.integer(0,"file-system row id");const auto raw_start=query.integer(1,"file-system start");
+                const auto raw_end=query.integer(2,"file-system end");const auto tid=query.integer(3,"file-system tid");
                 const auto pid=query.integer(4,"file-system process internal id");const auto kind=query.integer(5,"file-system operation");
                 const auto fd=query.is_null(6)?I(-1):query.integer(6,"file-system fd");
                 const auto path_id=query.is_null(7)?I(-1):query.integer(7,"file-system path id");
                 const auto path=query.text(8,"file-system path",std::size_t(max_record));
                 const auto error=query.is_null(9)?std::string():sqlite_cookie(query,9,"file-system error code",256);
-                if(id<0||start<0||end<=start||tid<0||pid<0||kind<0||fd< -1||path_id< -1)
+                if(id<0||raw_start<0||raw_end<=raw_start||tid<0||pid<0||kind<0||fd< -1||path_id< -1)
                     throw std::runtime_error("official Trace Streamer file-system row is out of range");
+                const auto start=perfsage::microsecond_ns(raw_start);
+                const auto end=perfsage::microsecond_ns(raw_end);
+                if(start==end)continue;
                 const auto normalized_error=trim_ascii(error);
                 const bool success=normalized_error.empty()||normalized_error=="0"||normalized_error=="0x0";
                 const auto interned_path=path.empty()?I(-1):store.intern_resource_path(path);
@@ -1947,11 +1959,14 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
             std::uint64_t rows=0;
             while(query.next()) {
                 check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer BIO row budget exceeded");
-                const auto id=query.integer(0,"BIO row id");const auto start=query.integer(1,"BIO start");
-                const auto end=query.integer(2,"BIO end");const auto tid=query.integer(3,"BIO tid");
+                const auto id=query.integer(0,"BIO row id");const auto raw_start=query.integer(1,"BIO start");
+                const auto raw_end=query.integer(2,"BIO end");const auto tid=query.integer(3,"BIO tid");
                 const auto path=query.text(4,"BIO path",std::size_t(max_record));
-                if(id<0||start<0||end<=start||tid<0)
+                if(id<0||raw_start<0||raw_end<=raw_start||tid<0)
                     throw std::runtime_error("official Trace Streamer BIO row is out of range");
+                const auto start=perfsage::microsecond_ns(raw_start);
+                const auto end=perfsage::microsecond_ns(raw_end);
+                if(start==end)continue;
                 const auto path_id=path.empty()?I(-1):store.intern_resource_path(path);
                 store.bio_latency_events.push_back({start,end,tid,id,path_id,path_id<0?2:0});
                 max_ref=std::max(max_ref,std::uint64_t(id));
@@ -1966,7 +1981,7 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
         std::uint64_t rows=0;
         while(query.next()) {
             check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer filemap row budget exceeded");
-            const auto source_offset=query.integer(0,"filemap source offset");const auto stamp=query.integer(1,"filemap timestamp");
+            const auto source_offset=query.integer(0,"filemap source offset");const auto stamp=perfsage::microsecond_ns(query.integer(1,"filemap timestamp"));
             const auto tid=query.integer(2,"filemap tid");const auto cpu=query.is_null(3)?I(-1):query.integer(3,"filemap CPU");
             const auto dev=query.text(4,"filemap device",128);const auto ino_text=query.text(5,"filemap inode",128);
             const auto order=query.integer(6,"filemap folio order");
@@ -1994,13 +2009,15 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
         std::uint64_t rows=0;
         while(query.next()) {
             check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer blocked-state row budget exceeded");
-            const auto id=query.integer(0,"blocked-state row id");const auto start=query.integer(1,"blocked-state timestamp");
+            const auto id=query.integer(0,"blocked-state row id");const auto raw_start=query.integer(1,"blocked-state timestamp");
             const auto duration=query.integer(2,"blocked-state duration");const auto tid=query.integer(3,"blocked-state tid");
             const auto label=query.text(4,"blocked-state label",128);
-            if(id<0||start<0||duration<=0||start>(std::numeric_limits<I>::max)()-duration)
+            if(id<0||raw_start<0||duration<=0||raw_start>(std::numeric_limits<I>::max)()-duration)
                 throw std::runtime_error("official Trace Streamer blocked-state row is out of range");
+            const auto start=perfsage::microsecond_ns(raw_start);
+            const auto end=perfsage::microsecond_ns(raw_start+duration);
             const auto kind=label=="S"?3:label=="D-IO"?5:4;
-            blocked_exact[{tid,start+duration}].push_back({start+duration,start,id,kind});
+            blocked_exact[{tid,raw_start+duration}].push_back({end,start,id,kind});
             max_ref=std::max(max_ref,std::uint64_t(id));
         }
     }
@@ -2014,7 +2031,8 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
             std::uint64_t rows=0;
             while(query.next()) {
                 check_cancelled(control);if(++rows>max_events)throw ParseBudgetExceeded("official Trace Streamer instant row budget exceeded");
-                const auto stamp=query.integer(0,"instant timestamp");const auto name=query.text(1,"instant name",128);
+                const auto raw_stamp=query.integer(0,"instant timestamp");
+                const auto stamp=perfsage::microsecond_ns(raw_stamp);const auto name=query.text(1,"instant name",128);
                 const auto wakee_itid=query.is_null(2)?I(-1):query.integer(2,"instant wakee itid");
                 const auto waker_itid=query.is_null(3)?I(-1):query.integer(3,"instant waker itid");
                 const auto ref_type=query.text(4,"instant ref type",128);const auto row_id=query.integer(5,"instant row id");
@@ -2022,7 +2040,7 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
                 const auto wakee=itid_to_tid.find(wakee_itid),waker=itid_to_tid.find(waker_itid);
                 if(wakee==itid_to_tid.end()||waker==itid_to_tid.end()||name!="sched_wakeup"||ref_type!="itid")continue;
                 I wait_start=-1,wait_line=-1;int state=0;
-                const auto candidates=blocked_exact.find({wakee->second,stamp});
+                const auto candidates=blocked_exact.find({wakee->second,raw_stamp});
                 if(candidates!=blocked_exact.end()) {
                     if(candidates->second.size()==1){wait_start=candidates->second[0].start;
                         wait_line=candidates->second[0].row_id;state=candidates->second[0].kind;}
@@ -2057,16 +2075,13 @@ std::shared_ptr<Store> build_trace_streamer_facts(const std::string& path,std::u
     // Trace Streamer caller payloads are attached to the same thread_state row
     // through argset. Keep that exact identity instead of running the text
     // Builder's timestamp-nearest state resolver over these prelinked rows.
-    Value exact_blocked_reasons=std::move(store.metadata["blocked_reasons"]);
-    store.metadata["blocked_reasons"]=Value::object();
     builder.finish(names_by_tid,unique_processes,ambiguous_process_tids);
-    store.metadata["blocked_reasons"]=std::move(exact_blocked_reasons);
     // The shared text builder tie-breaks by value; the official SQLite
     // adapter's source order is (timestamp,rowid), which controls same-time
     // supply updates. Restore that deterministic DB order after finish().
     for(auto& family:store.timelines)for(auto& thread:family.second)
         std::stable_sort(thread.second.begin(),thread.second.end(),[](const auto& a,const auto& b){
-            return std::tie(a.stamp,a.line)<std::tie(b.stamp,b.line);
+            return std::make_pair(a.stamp,a.line())<std::make_pair(b.stamp,b.line());
         });
     store.event_count=parsed_events;
     store.first=first;store.last=last;
@@ -2200,6 +2215,7 @@ void supplement_export_metadata(Store& store,const Value& descriptor,const Value
     for(const auto& item:selected) {
         auto& value=raw.metadata[item.first];
         if(value.null())continue;
+        if(std::string_view(item.first)=="next_info")store.next_info=std::move(raw.next_info);
         if(Store::compact_family(item.first))store.move_event_family_from(raw,item.first);
         else store.metadata[item.first]=std::move(value);
         store.metadata["fact_capabilities"][item.second]=raw.quality_count?
@@ -2472,7 +2488,7 @@ void detect_application_platform(SourceEntry& entry,const std::string& format,co
         std::size_t visited=0;
         for(const auto& fn:thread.second) {
             if((++visited&4095u)==0)check_cancelled(control);
-            if(!fn.closed||fn.end<=fn.start||fn.asynchronous)continue;
+            if(!fn.closed||fn.end()<=fn.start()||fn.asynchronous)continue;
             auto marker=perfsage::hitrace_name(fn.name);
             if(marker.substr(0,2)=="H:")marker.remove_prefix(2);
             if(!oh_host&&marker.rfind("RSMainThread::DoComposition",0)==0)oh_host=true;

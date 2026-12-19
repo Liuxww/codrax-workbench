@@ -72,6 +72,19 @@ def trace_request(tmp_path,mode,fmt,*,in_window_scheduler=True):
     return request
 
 
+@pytest.mark.parametrize('fmt',['openharmony_sys','text_ftrace'])
+def test_external_metric_location_and_evidence_share_truncated_start(tmp_path,fmt):
+    request=trace_request(tmp_path,'external',fmt)
+    request['manifest']['config']['jank_detection']['frame_interval_ms']=16.6666667
+    analysis=native_unit.execute(request)['analysis']
+    assert analysis['jank_detection']['frame_interval_ms']==16.666
+    finding=analysis['findings'][0]
+    observation=finding['scope_identity']['observation']
+    assert observation['location']['start']==2_000_000_000
+    assert observation['metric']['locations'][0]['start']==2_000_000_000
+    assert observation['location'] in finding['evidence_refs']
+
+
 @pytest.mark.parametrize('mode',['frame_interval','trace_marker','present_fence','external'])
 @pytest.mark.parametrize('fmt',['openharmony_sys','text_ftrace'])
 def test_ordinary_detector_window_route_keeps_selected_observations(tmp_path,mode,fmt,capfd,monkeypatch):

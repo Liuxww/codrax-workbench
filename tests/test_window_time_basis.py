@@ -73,9 +73,11 @@ def test_unicode_window_http_stream_and_queued_request_keep_exact_basis(service,
 
 
 def test_exact_language_nanoseconds_do_not_pass_through_float():
-    value=requested_time_range('内核10000000.000000001到10000000.000000002秒')
-    assert value['start_ns']=='10000000000000001'
-    assert value['end_ns']=='10000000000000002'
+    value=requested_time_range('内核10000000.000000999到10000000.000001001秒')
+    assert value['start_ns']=='10000000000000000'
+    assert value['end_ns']=='10000000000001000'
+    with pytest.raises(ValueError,match='同一微秒'):
+        requested_time_range('内核10000000.000000001到10000000.000000002秒')
     with pytest.raises(ValueError):requested_time_range('第2到1秒')
     with pytest.raises(ValueError):requested_time_range('第1.0000000001到2秒')
     with pytest.raises(ValueError):requested_time_range('第1到2秒，内核时间')
@@ -134,15 +136,15 @@ def test_each_source_uses_own_store_origin(tmp_path):
         (1060000000,1160000000),(101060000000,101160000000)]
 
 
-def test_large_native_origin_addition_keeps_single_nanoseconds(tmp_path):
+def test_large_native_origin_addition_truncates_endpoints(tmp_path):
     # Stay within the existing native fact/query kMaxExact (2**53-1)
     # contract; this change does not widen the kernel's timestamp domain.
     source=_case(tmp_path,offset=7999999)
-    row=_row();row.update(start_ms=0.000001,end_ms=0.000002,
-        start_ns='1',end_ns='2',time_basis='trace-relative')
+    row=_row();row.update(start_ms=0.000999,end_ms=0.001001,
+        start_ns='999',end_ns='1001',time_basis='trace-relative')
     analysis=_execute(tmp_path,[source],kind='fence-gap',rows=[row])['analysis']
     raw=analysis['window_calculations'][0]['raw_trace_window']
-    assert (raw['start_ns'],raw['end_ns'])==(8000000000000001,8000000000000002)
+    assert (raw['start_ns'],raw['end_ns'])==(8000000000000000,8000000000001000)
     receipt=analysis['external_frame_resolution'][0]['observation']['time_range_resolution']
     assert receipt['trace_origin_ns']=='8000000000000000'
 
@@ -201,6 +203,17 @@ def test_invalid_or_ambiguous_coordinates_fail_without_partial_analysis(tmp_path
     with pytest.raises(Exception,match=error):_execute(tmp_path,[source],kind='fence-gap',rows=[row])
     # The failed native planning request does not poison the decoded Store.
     assert _execute(tmp_path,[source],kind='fence-gap',rows=[_row()])['analysis']['window_calculations']
+
+
+def test_structured_window_truncates_before_queueing():
+    old=dict(trace='one.ftrace',application_name='app',start_ms=1.001999,end_ms=1.002001)
+    row=validate_window_rows([old])[0]
+    assert (row['start_ms'],row['end_ms'])==(1.001,1.002)
+    exact=validate_window_rows([dict(old,time_basis='trace-local',
+        start_ns='1001999',end_ns='1002001')])[0]
+    assert (exact['start_ns'],exact['end_ns'])==('1001000','1002000')
+    with pytest.raises(ValueError,match='microsecond'):
+        validate_window_rows([dict(old,end_ms=1.0019999)])
 
 
 def test_old_structured_window_remains_unlabelled_local():

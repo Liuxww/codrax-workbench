@@ -72,8 +72,9 @@ ScopeDescriptor simple_scope(std::size_t ordinal,std::size_t source_index,I tid,
 void assert_scheduler_snapshot_constraints() {
     for(const auto* platform:{"guest","all","aosp"})for(const auto* info:{"1,100,1,0,0","1,100,1,0"}) {
         auto store=function_store(10,990000000,1150000000,1001000000,1121000000,"Work");
-        store->metadata["next_info"]=Object{{"10",Array{
-            Array{I(990000000),info,I(1)},Array{I(1130000000),info,I(4)}}}};
+        store->next_info.append("10",990000000,info,1);
+        store->next_info.append("10",1130000000,info,4);
+        require(store->next_info.texts.size()==1,"scheduler payload shared across snapshots");
         SourceSet sources;sources.entries.push_back(source_entry(store,"snapshots","target"));
         sources.entries[0].descriptor["analysis_platform"]=platform;
         ControlView control{};Value budget=Value::object();

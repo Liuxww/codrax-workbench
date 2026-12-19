@@ -89,7 +89,7 @@ V aggregate_signal(const facts::Store& store,I tid) {
     static const std::array<const char*,4> names{{"running","runnable","sleep","d"}};
     std::array<double,4> times{};I count=0;
     for(const auto& state:store.state_rows(tid)) {
-        ++count;if(state.kind>=1&&state.kind<=4)times[std::size_t(state.kind-1)]+=double(std::max<I>(0,state.end-state.start))/1e6;
+        ++count;if(state.kind>=1&&state.kind<=4)times[std::size_t(state.kind-1)]+=double(std::max<I>(0,state.end()-state.start()))/1e6;
     }
     if(!count)return V();
     O values;std::size_t dominant=0;for(std::size_t i=0;i<times.size();++i){values[names[i]]=times[i];if(times[i]>times[dominant])dominant=i;}
@@ -144,7 +144,7 @@ std::vector<Fragment> collect_rows(const ScopePlan& plan,const SourceSet& source
                 row.tid=thread.first;row.function=&function;
                 row.source_id=str(source.descriptor,"source_id");row.side=str(source.descriptor,"side");
                 row.key=std::to_string(row.tid)+":"+std::to_string(row.index);
-                row.duration=std::max<I>(0,function.end-function.start);
+                row.duration=std::max<I>(0,function.end()-function.start());
                 if(frame_like(function.name)) {candidates.push_back(std::move(row));fallback.clear();}
                 else if(candidates.empty()) {
                     // Only twenty fallback representatives can ever be used.
@@ -190,8 +190,8 @@ std::vector<Fragment> collect_rows(const ScopePlan& plan,const SourceSet& source
 void append_fragment(ScopePlan& plan,const SourceSet& sources,const Fragment& row,const V& selection) {
     const auto& function=*row.function;const auto roles=phase_role(function.name);ScopeDescriptor scope;
     scope.ordinal=plan.scopes.size();scope.source_index=row.source;scope.tid=row.tid;
-    scope.start_ns=(function.start/1000)*1000;
-    const auto end_us=std::max(function.start/1000+1,function.end/1000);
+    scope.start_ns=(function.start()/1000)*1000;
+    const auto end_us=std::max(function.start()/1000+1,function.end()/1000);
     if(end_us>(std::numeric_limits<I>::max)()/1000)throw std::overflow_error("fragment query endpoint overflow");
     scope.end_ns=end_us*1000;scope.purpose="basic_investigation";
     const auto& descriptor=sources.entries.at(row.source).descriptor;
@@ -199,7 +199,7 @@ void append_fragment(ScopePlan& plan,const SourceSet& sources,const Fragment& ro
     scope.observation=O{{"observation_id",stable_integer_identity("observation",A{row.source_id,row.tid,row.index})},
         {"source_id",row.source_id},{"trace_id",std::filesystem::u8path(str(descriptor,"path")).stem().u8string()},
         {"side",row.side},{"thread_id",row.tid},{"metric_id",V()},{"metric_kind","basic_investigation"},{"count",0},
-        {"scope",O{{"frame_phase",roles.first},{"frame_role",roles.second}}},{"start_ns",function.start},{"end_ns",function.end},
+        {"scope",O{{"frame_phase",roles.first},{"frame_role",roles.second}}},{"start_ns",function.start()},{"end_ns",function.end()},
         {"evidence_refs",A{path,A{function.line,function.end_line}}},{"analysis_depth","shallow"},
         {"selection_hint",selection},{"selection",selection},
         {"normalized_function",row.name.empty()?normalize(function.name):row.name}};
@@ -273,12 +273,12 @@ Value normal_control_observations(const SourceEntry& source,const Value& metrics
     auto candidates=collect_rows(empty,one,V::object(),V::object(),control,true,false);
     candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](const Fragment& row) {
         if(!threads.empty()&&!threads.count(row.tid))return true;
-        const auto& function=*row.function;if(function.end<=function.start)return true;
-        const auto overlap=std::lower_bound(merged.begin(),merged.end(),function.start,[](const auto& window,I start){return window.second<=start;});
-        return overlap!=merged.end()&&overlap->first<function.end;
+        const auto& function=*row.function;if(function.end()<=function.start())return true;
+        const auto overlap=std::lower_bound(merged.begin(),merged.end(),function.start(),[](const auto& window,I start){return window.second<=start;});
+        return overlap!=merged.end()&&overlap->first<function.end();
     }),candidates.end());
     std::sort(candidates.begin(),candidates.end(),[](const Fragment& a,const Fragment& b) {
-        return std::tie(a.function->start,a.tid,a.index)<std::tie(b.function->start,b.tid,b.index);
+        return std::make_tuple(a.function->start(),a.tid,a.index)<std::make_tuple(b.function->start(),b.tid,b.index);
     });
     std::vector<std::size_t> positions;
     if(candidates.size()>std::size_t(maximum)) {
@@ -292,11 +292,11 @@ Value normal_control_observations(const SourceEntry& source,const Value& metrics
         const auto& row=candidates[position];const auto& function=*row.function;const auto roles=phase_role(function.name);
         const V hint=O{{"selected",false},{"kind","normal_frame_control"},{"reason","bounded_same_trace_control; outcome_requires_proof"}};
         const auto original=str(source.descriptor,"original_path");
-        observations.emplace_back(O{{"observation_id",stable_integer_identity("normal-frame-control",A{id,row.tid,row.index,function.start,function.end})},
+        observations.emplace_back(O{{"observation_id",stable_integer_identity("normal-frame-control",A{id,row.tid,row.index,function.start(),function.end()})},
             {"source_id",id},{"trace_id",path.stem().u8string()},{"side","target"},{"thread_id",row.tid},{"metric_id",V()},
             {"metric_kind","jank_control"},{"count",0},{"scope",O{{"frame_phase",roles.first},{"frame_role",roles.second}}},
-            {"control_status",threshold_proven&&threshold&&function.closed&&function.end-function.start<=*threshold?"normal_verified":"unlabelled"},
-            {"start_ns",function.start},{"end_ns",function.end},{"evidence_refs",A{original.empty()?str(source.descriptor,"path"):original,A{function.line,function.end_line}}},
+            {"control_status",threshold_proven&&threshold&&function.closed&&function.end()-function.start()<=*threshold?"normal_verified":"unlabelled"},
+            {"start_ns",function.start()},{"end_ns",function.end()},{"evidence_refs",A{original.empty()?str(source.descriptor,"path"):original,A{function.line,function.end_line}}},
             {"analysis_depth","shallow"},{"selection_hint",hint},{"selection",hint}});
     }
     return V(std::move(observations));

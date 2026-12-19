@@ -14,8 +14,9 @@ from test_native_preview_causal_selection import trace
 
 
 @pytest.mark.parametrize('dense', [False, True])
-@pytest.mark.parametrize('offset_ns', [-1, 0, 1])
+@pytest.mark.parametrize('offset_ns', [-1000, -1, 0, 1, 999, 1000])
 def test_recorded_waker_running_start_boundary_reaches_report(tmp_path, dense, offset_ns):
+    same_or_earlier_us = offset_ns // 1000 <= 0
     path = trace(tmp_path / 'boundary.ftrace')
     stamp = f'{(1090000000 + offset_ns) / 1e9:.9f}'
     text = path.read_text(encoding='utf-8').replace(
@@ -48,8 +49,8 @@ def test_recorded_waker_running_start_boundary_reaches_report(tmp_path, dense, o
     for view in views:
         edge = next(edge for edge in view['relations'] if edge['source_thread'] == '200')
         assert edge['target_thread'] == '100' and edge['target_anchor_status'] == 'observed'
-        assert edge['source_anchor_status'] == ('observed' if offset_ns <= 0 else 'unavailable')
-        if offset_ns <= 0:
+        assert edge['source_anchor_status'] == ('observed' if same_or_earlier_us else 'unavailable')
+        if same_or_earlier_us:
             event = next(event for track in view['tracks'] for event in track['events']
                          if event['id'] == edge['source_event_id'])
             assert event['name'] == 'Running'
@@ -65,16 +66,18 @@ const html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target}
 console.log((html.match(/marker-end=/g)||[]).length);'''
     arrows = int(subprocess.check_output(['node', '-e', script, str(renderer)],
                                         input=json.dumps(chart).encode('utf-8')))
-    assert arrows == (2 if offset_ns <= 0 else 1)
+    assert arrows == (2 if same_or_earlier_us else 1)
 
 
-@pytest.mark.parametrize('offset_ns', [-1, 0, 1])
+@pytest.mark.parametrize('offset_ns', [-1000, -1, 0, 1, 1000])
 def test_wakeup_at_frame_right_boundary_remains_excluded(tmp_path, offset_ns):
     path = trace(tmp_path / 'frame-end.ftrace')
     stamp = f'{(1100000000 + offset_ns) / 1e9:.9f}'
     text = path.read_text(encoding='utf-8').replace(
         '1.090000000: sched_wakeup', stamp + ': sched_wakeup').replace(
         '1.092000000: sched_switch', '1.100500000: sched_switch')
+    text = ('com.example.main-100 (100) [000] .... 0.999100000: print: B|100|Choreographer#doFrame 41\n'
+            'com.example.main-100 (100) [000] .... 1.000000000: print: E\n' + text)
     lines = sorted(text.splitlines(True), key=lambda line: float(re.search(r' (\d+\.\d+):', line).group(1)))
     path.write_text(''.join(lines), encoding='utf-8')
     source = _source('frame-end', path, sha256=hashlib.sha256(path.read_bytes()).hexdigest())

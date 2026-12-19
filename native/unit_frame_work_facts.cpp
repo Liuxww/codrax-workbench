@@ -32,20 +32,20 @@ Value summary_context(const facts::Store& store,const ScopeDescriptor& scope,con
         std::numeric_limits<I>::max():scope.end_ns+margin;
     const auto& calls=store.function_rows(scope.tid);
     auto cursor=std::lower_bound(calls.begin(),calls.end(),a,
-        [](const facts::Function& call,I stamp){return call.start<stamp;});
+        [](const facts::Function& call,I stamp){return call.start()<stamp;});
     Array events;I examined=0,observed=0;
-    for(;cursor!=calls.end()&&cursor->start<b&&examined<4096;++cursor,++examined) {
+    for(;cursor!=calls.end()&&cursor->start()<b&&examined<4096;++cursor,++examined) {
         if((examined&255)==0)poll(control);
         if(!cursor->closed||cursor->asynchronous)continue;
         const auto kind=summary_event_kind(cursor->name);
         if(kind.empty())continue;
         ++observed;
         if(events.size()<64)events.push_back(Object{{"kind",kind},{"name",cursor->name},
-            {"thread_id",scope.tid},{"start_ns",cursor->start},{"end_ns",cursor->end},
+            {"thread_id",scope.tid},{"start_ns",cursor->start()},{"end_ns",cursor->end()},
             {"source_line",cursor->line},
-            {"relation",cursor->end<=scope.start_ns?"before":cursor->start>=scope.end_ns?"after":"overlap"}});
+            {"relation",cursor->end()<=scope.start_ns?"before":cursor->start()>=scope.end_ns?"after":"overlap"}});
     }
-    const bool scanned=cursor==calls.end()||cursor->start>=b;
+    const bool scanned=cursor==calls.end()||cursor->start()>=b;
     return Object{{"schema","saved-summary-context/1"},{"thread_id",scope.tid},
         {"start_ns",a},{"end_ns",b},{"events",std::move(events)},
         {"observed_events",observed},{"scan_complete",scanned},
@@ -65,9 +65,9 @@ std::vector<std::pair<I,I>> ranges(const ScopeDescriptor& scope,const ScopeEvide
     return result;
 }
 template<class F> void bounded_states(const std::vector<facts::State>& rows,I a,I b,F visit) {
-    auto row=std::lower_bound(rows.begin(),rows.end(),a,[](const auto& value,I stamp){return value.end<=stamp;});
-    for(;row!=rows.end()&&row->start<b;++row) {
-        const I left=std::max(a,row->start),right=std::min(b,row->end);
+    auto row=std::lower_bound(rows.begin(),rows.end(),a,[](const auto& value,I stamp){return value.end()<=stamp;});
+    for(;row!=rows.end()&&row->start()<b;++row) {
+        const I left=std::max(a,row->start()),right=std::min(b,row->end());
         if(left<right)visit(*row,left,right);
     }
 }
@@ -98,9 +98,9 @@ void frequencies(Value& context,const facts::Store& store,
                     next==points.end()?span.second:next->stamp);
                 if(b<=a)continue;
                 Value value=Object{{"cpu",cpu.first},{"start_ns",a},{"end_ns",b},
-                    {"source_line",row->line},{"carried_from_before_window",row->stamp<span.first}};
-                if(std::string(family)=="cpu_frequencies")value["frequency"]=row->a;
-                else {value["min_frequency"]=row->a;value["max_frequency"]=row->b;}
+                    {"source_line",row->line()},{"carried_from_before_window",row->stamp<span.first}};
+                if(std::string(family)=="cpu_frequencies")value["frequency"]=row->a();
+                else {value["min_frequency"]=row->a();value["max_frequency"]=row->b();}
                 output.push(std::move(value));
             }
         }
@@ -174,8 +174,8 @@ Value frame_work_facts(const facts::Store& store,const ScopeDescriptor& scope,
         const I a=evidence.running.data[i+1],b=evidence.running.data[i+2];
         if(b<=a)throw std::runtime_error("invalid frame work running interval");
         bounded_states(scheduler,a,b,[&](const auto& state,I left,I right) {
-            if(state.kind==1&&state.cpu>=0)running.push(Object{{"thread_id",scope.tid},{"start_ns",left},{"end_ns",right},
-                {"cpu",state.cpu},{"source_lines",Array{state.line,state.end_line}}});
+            if(state.kind==1&&state.cpu()>=0)running.push(Object{{"thread_id",scope.tid},{"start_ns",left},{"end_ns",right},
+                {"cpu",state.cpu()},{"source_lines",Array{state.line(),state.end_line()}}});
         });
     }
     context["target_running_intervals"]=std::move(running);

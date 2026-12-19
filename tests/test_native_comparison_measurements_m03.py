@@ -150,6 +150,15 @@ def test_count_change_and_cpu_per_call_change_are_independent(tmp_path):
     assert row['cpu_per_call_delta_ns'] == 0 and row['cpu_per_call_delta_status'] == 'observed'
 
 
+def test_cpu_per_call_truncates_before_computing_delta(tmp_path):
+    request, _ = request_for(tmp_path,
+        [(41, 1000000000, 80000000, [('BusinessPaint', 50000), ('BusinessPaint', 51000)])],
+        [(901, 1000000000, 10000000, [('BusinessPaint', 50000)])])
+    row = _work(_pair(measurement(native_unit.execute(request)['analysis'])))
+    assert row['target_cpu_per_call_ns'] == 50000
+    assert row['cpu_per_call_delta_ns'] == 0
+
+
 def test_same_count_changed_cpu_cost_uses_running_not_frame_wall(tmp_path):
     request, _ = request_for(tmp_path,
         [(41, 1000000000, 80000000, [('BusinessPaint', 100000)])],

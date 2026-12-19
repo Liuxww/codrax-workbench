@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import Request, url2pathname, urlopen
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
+from ..trace_clock import measurement_ns, microsecond_ns
 import hashlib
 import json
 import logging
@@ -183,6 +184,7 @@ def read_windows(workbook_path, default_application=None, trace_root=None,
                                  'use an 应用名 column or --app-name' % row_number)
             start = _number(cell('start_ms')['value'], row_number, 'start_ms')
             end = _number(cell('end_ms')['value'], row_number, 'end_ms')
+            start,end=measurement_ns(start)/1e6,measurement_ns(end)/1e6
             if end <= start:
                 raise ValueError('Excel row %d: end_ms must exceed start_ms' % row_number)
             output.append(dict(row=row_number, trace=trace, application_name=application,
@@ -223,6 +225,9 @@ def validate_window_rows(rows, *, default_application=None, trace_root=None):
         exact_requested='time_basis' in row and row.get('start_ns') is not None and row.get('end_ns') is not None
         if not (0<=start and 0<=end and (exact_requested or start<end)):
             raise ValueError('window %d: require 0 <= start_ms < end_ms'%identity)
+        if not exact_requested:
+            start,end=measurement_ns(start)/1e6,measurement_ns(end)/1e6
+            if start==end:raise ValueError('window %d: empty interval at microsecond precision'%identity)
         if row.get('unit','ms')!='ms':raise ValueError('window unit must be ms')
         if row.get('clock_domain','trace-local')!='trace-local':raise ValueError('window clock_domain must be trace-local')
         if 'time_basis' not in row and any(key in row for key in ('start_ns','end_ns')):
@@ -236,9 +241,12 @@ def validate_window_rows(rows, *, default_application=None, trace_root=None):
                 if value is None:continue
                 if isinstance(value,bool) or not isinstance(value,(str,int)) or not re.fullmatch(r'[0-9]+',str(value)) or len(str(value))>19 or int(value)>9223372036854775807:
                     raise ValueError('window %s must be an exact nonnegative int64 nanosecond coordinate'%key)
-                ns.append(int(value))
+                ns.append(microsecond_ns(int(value)))
             if len(ns)==1:raise ValueError('window exact nanoseconds require both bounds')
             if ns and ns[1]<=ns[0]:raise ValueError('window exact nanoseconds must be half-open')
+            if ns:
+                start,end=ns[0]/1e6,ns[1]/1e6
+                row=dict(row,start_ns=str(ns[0]),end_ns=str(ns[1]))
         url=row.get('trace_url') or (trace if urlsplit(trace).scheme in ('http','https') else '')
         if url and (not isinstance(url,str) or urlsplit(url).scheme not in ('http','https')):
             raise ValueError('trace_url must be an http(s) address')

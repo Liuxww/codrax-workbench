@@ -45,7 +45,7 @@ Value cause(const Value& raw,const char* state,const char* mechanism,I target,I 
     result["target_contribution_ns"]=target;result["baseline_contribution_ns"]=baseline;
     result["contribution_delta_ns"]=target-baseline;
     result["impact_duration_ns"]=std::min(delta,target-baseline);
-    result["impact_threshold_ns"]=1;result["impact_admission"]="admitted";
+    result["impact_threshold_ns"]=1000;result["impact_admission"]="admitted";
     result["conclusion_impact_policy"]="paired-positive-difference/1";
     result["baseline_absence_policy"]="missing_observation_is_zero";
     result["reason"]="基于两帧同类观测的正向调度状态差异";
@@ -129,22 +129,22 @@ Value measure_difference_window(const facts::Store& store,const ScopeDescriptor&
     const auto marked=perfsage::interval_union(std::move(spans));
     const auto& timeline=store.state_rows(scope.tid);
     auto it=std::lower_bound(timeline.begin(),timeline.end(),scope.start_ns,
-        [](const facts::State& s,I t){return s.end<=t;});
+        [](const facts::State& s,I t){return s.end()<=t;});
     std::size_t marker=0,poll=0;
     Value result=Object{{"tid",scope.tid},{"phases",Array{}}};
     const auto measure=[&](I a,I b) {
         Value phase=Object{{"start_ns",a},{"end_ns",b},{"states_ns",Object{}}};
         std::array<I,5> elapsed{};I covered=0;
-        while(it!=timeline.end()&&it->start<b) {
+        while(it!=timeline.end()&&it->start()<b) {
             if((poll++&4095u)==0&&control.cancelled&&*control.cancelled)throw std::runtime_error("frame difference cancelled");
-            const I start=std::max(a,it->start),end=std::min(b,it->end);
+            const I start=std::max(a,it->start()),end=std::min(b,it->end());
             if(it->kind>=1&&it->kind<=5)elapsed[it->kind-1]+=end-start;
             if(it->kind==1) {
                 while(marker<marked.size()&&marked[marker].second<=start)++marker;
                 for(auto j=marker;j<marked.size()&&marked[j].first<end;++j)
                     covered+=std::min(end,marked[j].second)-std::max(start,marked[j].first);
             }
-            if(it->end>b)break;
+            if(it->end()>b)break;
             ++it;
         }
         for(std::size_t i=0;i<states.size();++i)phase["states_ns"][states[i]]=elapsed[i];

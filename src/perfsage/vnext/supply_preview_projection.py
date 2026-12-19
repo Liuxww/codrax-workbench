@@ -1,4 +1,5 @@
 """Compact display of saved supply intervals; no Trace queries or root decisions."""
+from ..trace_clock import measurement_ns
 import math
 
 
@@ -90,8 +91,9 @@ def _project_thread_supply_band(chart,finding,causes,*,supply=None,label=None,de
     start=chart.get('start_ns');duration=chart.get('duration_ms')
     if type(start) is not int or not _finite(duration) or duration<=0:return chart
     lo=max(start,finding.get('start_ns',start))
-    hi=min(start+round(duration*1e6),finding.get('end_ns',start+round(duration*1e6)))
-    quantum=max(1_000_000,math.ceil(duration*1e6/920))
+    end=start+measurement_ns(duration)
+    hi=min(end,finding.get('end_ns',end))
+    quantum=max(1000,math.ceil((end-start)/920000))*1000
     intervals=[];previous=-1
     for row in supply.get('intervals') or []:
         a=row.get('start_ns');b=row.get('end_ns');cpu=row.get('cpu')
@@ -134,13 +136,13 @@ def _project_thread_supply_band(chart,finding,causes,*,supply=None,label=None,de
             cpu=row['cpu'],frequency=row['frequency_sum']/span,reference_frequency=row['reference'],
             min_frequency=row['min_frequency'],max_frequency=row['max_frequency'],
             compute_scale=row['scale'],compute_ratio=ratio,samples=row['count'],
-            estimated_impact_ms=(span-row['ratio_sum'])/1e6))
+            estimated_impact_ms=int((span-row['ratio_sum'])/1000)/1000))
     unknown=[];index=0
     for track in chart.get('tracks') or []:
         if track.get('kind')!='state' or str(track.get('thread_key'))!=str(tid):continue
         for event in track.get('events') or []:
             if str(event.get('name','')).lower()!='running':continue
-            left=max(lo,start+round(event['start_ms']*1e6));right=min(hi,start+round(event['end_ms']*1e6))
+            left=max(lo,start+measurement_ns(event['start_ms']));right=min(hi,start+measurement_ns(event['end_ms']))
             if right<=left:continue
             while index<len(intervals) and intervals[index]['end']<=left:index+=1
             cursor=left;position=index
@@ -150,9 +152,9 @@ def _project_thread_supply_band(chart,finding,causes,*,supply=None,label=None,de
                 cursor=max(cursor,item['end']);position+=1
             if cursor<right:unknown.append((cursor,right))
     impact=cause.get('impact_duration_ns')
-    if not _finite(impact):impact=(cause.get('impact_duration_ms') or 0)*1e6
+    if not _finite(impact):impact=measurement_ns(cause.get('impact_duration_ms') or 0)
     band=dict(schema='saved-supply-band/1',source_id=source,thread_id=tid,rank=cause.get('rank',1),
-        total_impact_ms=impact/1e6,aggregation_ms=quantum/1e6,original_segments=len(intervals),
+        total_impact_ms=measurement_ns(impact,1)/1e6,aggregation_ms=quantum/1e6,original_segments=len(intervals),
         segments=segments,unknown=[dict(start_ms=(a-start)/1e6,end_ms=(b-start)/1e6) for a,b in unknown])
     if label:band['label']=label
     if label=='限频':band['unknown']=[]

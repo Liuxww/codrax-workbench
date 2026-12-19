@@ -1,4 +1,5 @@
 """Project supported mechanism identities separately from the original primary."""
+from ..trace_clock import measurement_ns
 import math
 import logging
 from ..analysis.impact import conclusion_impact_ms,measured_impact_order
@@ -63,7 +64,7 @@ def cause_summary(finding,target,primary):
                 amount=running/1e6
         # Forecast savings and marker upper bounds are not measured impact.
         estimated=cause.get('impact_kind') in ('estimated','upper_bound') or canonical in ('frequency_ramp_delay','cpu_supply_deficit')
-        value=None if amount is None or estimated else int(round(amount*1e6))
+        value=None if amount is None or estimated else measurement_ns(amount)
         markers=(cause.get('investigation_detail') or {}).get('intervals') or cause.get('trace_markers') or []
         spans=[]
         for marker in markers:
@@ -121,7 +122,7 @@ def displayed_problem(target):
     # untouched in each window's analysis_results.
     return dict(key=cause_cluster_key(label),label=label,
         mechanism=identified_mechanism(identity,cause.get('function') or (cause.get('function_detail') or {}).get('name')),
-        impact_ns=None if amount is None or estimated else int(round(amount*1e6)),spans=[],
+        impact_ns=None if amount is None or estimated else measurement_ns(amount),spans=[],
         exact_attribution=bool(cause.get('trace_markers')) and not estimated,
         evidence_level='displayed_conclusion',evidence=cause.get('evidence') or '',
         source=cause.get('source','deterministic_primary'),source_rank=cause.get('rank'))

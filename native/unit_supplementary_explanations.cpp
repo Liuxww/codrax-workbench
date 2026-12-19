@@ -1087,7 +1087,7 @@ Estimate savings(const A &runs, const A &points, double reference, I start,
             O{{"start_ns", left}, {"end_ns", right}, {"cpu", f(run, "cpu")}});
     }
   }
-  result.saved = I(std::nearbyint(sum));
+  result.saved = I(sum/1000)*1000;
   return result;
 }
 A frequency_causes(const V &finding, const V &policy) {

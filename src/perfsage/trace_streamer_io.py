@@ -1,4 +1,5 @@
 """Official SQLite file IO decoding; native code resolves descriptor lifetimes."""
+from .trace_clock import microsecond_ns
 import ctypes
 import numpy as np
 from .analysis.decision_kernel import _bound
@@ -60,6 +61,8 @@ def _filesystem(index):
         identity,start,end,tid,pid,kind,fd,path_id,path,success=row
         if index.windows and not any(start<b and end>a for a,b in index.windows):continue
         source=int(resolved[position]);path=rows[source][8] if source>=0 else None
+        start,end=microsecond_ns(start),microsecond_ns(end)
+        if start==end:continue
         yield dict(timestamp_ns=start,end_ns=end,issuer_tid=tid,process_id=pid,
             event='file_system_sample',source_line=identity,fd=fd,operation=kind,
             file_path=path,file_identity_source='trace_streamer_path',
@@ -78,6 +81,8 @@ def _bio(index):
         'JOIN thread t ON t.itid=f.itid LEFT JOIN data_dict d ON d.id=f.'+path_column+
         ' WHERE f.end_ts>f.start_ts'+clause+' ORDER BY f.start_ts,f.id')
     for identity,start,end,tid,path in index.db.execute(query,values):
+        start,end=microsecond_ns(start),microsecond_ns(end)
+        if start==end:continue
         yield dict(timestamp_ns=start,end_ns=end,issuer_tid=tid,event='bio_latency_sample',
             source_line=identity,file_path=path,file_identity_source='trace_streamer_path',
             path_resolution='direct' if path else 'unresolved')

@@ -138,6 +138,11 @@ PERFSAGE_KERNEL int perfsage_frequency_summaries(const double* values,const std:
 } catch (...) {return 4;}
 
 namespace {
+// The saving is the estimated quantity. Keep the remainder in the
+// optimized duration so that the two add up to the measured coverage.
+double optimized_ns(std::int64_t covered,double estimate) {
+    return covered-std::trunc((covered-estimate)/1000)*1000;
+}
 struct FrequencyGroup {std::vector<std::size_t> original,sorted;bool indexed=false;};
 class FrequencyIndex {
     const std::int64_t* bounds_;const double* values_;double reference_;
@@ -189,6 +194,7 @@ PERFSAGE_KERNEL int perfsage_running_supply(
             const auto code=index.accumulate(runs[i*2],runs[i*2+1],run_cpu[i],*optimized,*covered);
             if (code) return code;
         }
+        *optimized=optimized_ns(*covered,*optimized);
         return 0;
     } catch (const std::bad_alloc&) {return 4;}
 }
@@ -249,7 +255,7 @@ PERFSAGE_KERNEL int perfsage_competitor_supplies(
         }
         }
         if (axis_count) {
-            std::copy(amounts.begin(),amounts.end(),optimized);
+            for(std::size_t i=0;i<axis_count;++i)optimized[i]=optimized_ns(coverage[i],amounts[i]);
             std::copy(coverage.begin(),coverage.end(),covered);
             std::copy(codes.begin(),codes.end(),statuses);
         }

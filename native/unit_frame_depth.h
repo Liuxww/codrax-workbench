@@ -1,4 +1,5 @@
 #pragma once
+#include "trace_time.h"
 #include "unit_operation_dependency_wait.h"
 #include "unit_operation_file_io.h"
 #include "unit_operation_runnable.h"
@@ -42,7 +43,7 @@ struct Work {
             if(b<=a)return;
             split(phases,a,b,begin,end);
             if(b-a>peak) {
-                peak=b-a;peak_start=a;peak_cpu=state.cpu;peak_line=state.line;
+                peak=b-a;peak_start=a;peak_cpu=state.cpu();peak_line=state.line();
             }
         };
         while(cursor<named.size()&&named[cursor].first<hi) {
@@ -73,8 +74,8 @@ struct Work {
         auto& row=rows[path];
         if(!row.calls)row.line=call.line;
         ++row.calls;
-        split(row.wall,std::max(first,call.start),std::min(last,call.end),begin,end);
-        row.clipped|=call.start<first||call.end>last;
+        split(row.wall,std::max(first,call.start()),std::min(last,call.end()),begin,end);
+        row.clipped|=call.start()<first||call.end()>last;
         active[pos]=&row;
     }
     Value result(bool complete,const Value& anchor) const {
@@ -92,7 +93,7 @@ struct Work {
             shown+=row.ns;
             points.emplace_back(Object{{"path",Array(path.begin(),path.end())},{"source_line",row.line},
                 {"observed_calls",row.calls},{"exclusive_running_ns",row.ns},{"clipped",row.clipped},
-                {"per_call_ns",complete&&!row.clipped?Value(double(row.ns)/row.calls):Value()}});
+                {"per_call_ns",complete&&!row.clipped?Value(double(perfsage::microsecond_ns(row.ns/row.calls))):Value()}});
             if(!anchor.null())points.back()["call_wall_by_anchor"]=Object{
                 {"before_ns",row.wall[0]},{"inside_ns",row.wall[1]},{"after_ns",row.wall[2]}};
         }
@@ -274,26 +275,26 @@ inline Value wait_context(const facts::Store& store,analysis::ResourceMeasuremen
     const auto& states=store.state_rows(tid);
     const auto& wakes=store.wake_rows(tid);
     auto state=std::lower_bound(states.begin(),states.end(),start,
-        [](const auto& row,I t){return row.end<=t;});
+        [](const auto& row,I t){return row.end()<=t;});
     auto bound=linked.begin();
     I total=0,count=0,peak=0;
     Value longest;
-    for(;state!=states.end()&&state->start<end;++state) {
-        if(state->kind<3||state->kind>5||state->start<start||state->end>end)continue;
+    for(;state!=states.end()&&state->start()<end;++state) {
+        if(state->kind<3||state->kind>5||state->start()<start||state->end()>end)continue;
         poll(control);
-        const I a=state->start,b=state->end;
+        const I a=state->start(),b=state->end();
         while(bound!=linked.end()&&bound->second<=a)++bound;
         if(bound!=linked.end()&&bound->first<b)continue;
         auto event=std::lower_bound(wakes.begin(),wakes.end(),b,
             [](const auto& row,I t){return row.stamp<t;});
-        while(event!=wakes.end()&&event->stamp==b&&event->line!=state->end_line)++event;
-        if(event==wakes.end()||event->stamp!=b||event->line!=state->end_line||
-           event->wait_start!=a||event->waker<=0)continue;
+        while(event!=wakes.end()&&event->stamp==b&&event->line()!=state->end_line())++event;
+        if(event==wakes.end()||event->stamp!=b||event->line()!=state->end_line()||
+           event->wait_start!=a||event->waker()<=0)continue;
         ++count;total+=b-a;
         if(b-a<=peak)continue;
         peak=b-a;
         longest=Object{{"start_ns",a},{"end_ns",b},{"state",state->kind==3?"sleep":state->kind==4?"blocked":"io_wait"},
-            {"state_line",state->line},{"wake_line",event->line},{"waker_tid",event->waker}};
+            {"state_line",state->line()},{"wake_line",event->line()},{"waker_tid",event->waker()}};
     }
     if(peak) {
         const I a=longest.at("start_ns").integer(),b=longest.at("end_ns").integer();
@@ -301,7 +302,7 @@ inline Value wait_context(const facts::Store& store,analysis::ResourceMeasuremen
         const facts::Function* leaf=nullptr;
         for(auto pos:index.select_functions(tid,a,b,control.cancelled)) {
             const auto& f=calls[pos];
-            if(f.start<=a&&b<=f.end&&!Work::envelope(f.name)&&(!leaf||leaf->start<=f.start))leaf=&f;
+            if(f.start()<=a&&b<=f.end()&&!Work::envelope(f.name)&&(!leaf||leaf->start()<=f.start()))leaf=&f;
         }
         if(leaf) {
             longest["waiting_function"]=leaf->name;
@@ -337,17 +338,17 @@ inline Value wake_chain(const facts::Store& store,analysis::ResourceMeasurementI
         const auto& calls=store.function_rows(actor);
         for(auto pos:index.select_functions(actor,a,b,control.cancelled)) {
             const auto& f=calls[pos];
-            if(f.name=="FullSuspendCheck"&&f.start<=b&&b<=f.end) {
-                hop["suspend_check"]=Object{{"start_ns",f.start},{"line",f.line}};
+            if(f.name=="FullSuspendCheck"&&f.start()<=b&&b<=f.end()) {
+                hop["suspend_check"]=Object{{"start_ns",f.start()},{"line",f.line}};
                 break;
             }
         }
         if(!hop.at("suspend_check").null()) {
             const auto& caller=store.function_rows(tid);
             auto next=std::lower_bound(caller.begin(),caller.end(),b,
-                [](const auto& f,I t){return f.start<t;});
-            if(next!=caller.end()&&next->start<end&&next->name.rfind("SuspendThreadByThreadId",0)==0)
-                hop["caller_suspend_marker"]=Object{{"start_ns",next->start},{"line",next->line}};
+                [](const auto& f,I t){return f.start()<t;});
+            if(next!=caller.end()&&next->start()<end&&next->name.rfind("SuspendThreadByThreadId",0)==0)
+                hop["caller_suspend_marker"]=Object{{"start_ns",next->start()},{"line",next->line}};
         }
         if(!operation_dependency_wait::server_waited(work)) {stop="no_nested_wait";break;}
         auto ipc=operation_dependency_wait::server_downstream(store,lifecycle,actor,a,b,control);
@@ -480,10 +481,10 @@ inline Value compare(const Array& pairs,const ControlView& control) {
                 const I tc=row.at("observed_calls").integer(),bc=prior.at("observed_calls").integer();
                 const I tn=row.at("exclusive_running_ns").integer(),bn=prior.at("exclusive_running_ns").integer();
                 if(tc<=0||bc<=0)throw std::invalid_argument("missing frame path call count");
-                const I count_effect=I(std::llround(double(tc-bc)*bn/bc));
+                const I count_effect=(tc-bc)*perfsage::microsecond_ns(bn/bc);
                 shared+=tn-bn;
                 functions.emplace_back(Object{{"path",Array(path.begin(),path.end())},{"target_calls",tc},{"baseline_calls",bc},
-                    {"target_per_call_ns",double(tn)/tc},{"baseline_per_call_ns",double(bn)/bc},
+                    {"target_per_call_ns",double(perfsage::microsecond_ns(tn/tc))},{"baseline_per_call_ns",double(perfsage::microsecond_ns(bn/bc))},
                     {"delta_ns",tn-bn},{"count_effect_ns",count_effect},{"unit_cost_effect_ns",tn-bn-count_effect}});
             }
             std::stable_sort(functions.begin(),functions.end(),[](const auto& a,const auto& b) {

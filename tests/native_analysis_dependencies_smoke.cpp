@@ -262,7 +262,7 @@ void test_lazy_thread_indexes_and_borrowed_scheduler() {
     for(const auto& entry:store.state_threads()) {
         tids.push_back(entry.first);reuse.push_back(-1);columns.emplace_back();
         for(const auto& state:entry.second)
-            columns.back().insert(columns.back().end(),{state.start,state.end,I(state.kind-1)});
+            columns.back().insert(columns.back().end(),{state.start(),state.end(),I(state.kind-1)});
     }
     std::vector<const I*> pointers;std::vector<std::size_t> lengths;
     for(const auto& rows:columns){pointers.push_back(rows.data());lengths.push_back(rows.size()/3);}
@@ -281,7 +281,7 @@ void test_lazy_thread_indexes_and_borrowed_scheduler() {
         const auto& functions=store.function_rows(tid);std::vector<I> calls;std::map<std::string,I> names;
         for(std::size_t i=0;i<functions.size();++i) {
             const auto& row=functions[i];const auto name=names.emplace(row.name,I(names.size()));
-            calls.insert(calls.end(),{row.start,row.end,I(i+1),row.parent<0?0:row.parent+1,I(i),
+            calls.insert(calls.end(),{row.start(),row.end(),I(i+1),row.parent<0?0:row.parent+1,I(i),
                 name.first->second,I(1),I(row.closed)});
         }
         const auto position=std::find(tids.begin(),tids.end(),tid)-tids.begin();
@@ -343,7 +343,7 @@ void test_cancellation_and_frame_handoff() {
             {300000,500000,200000},{0,400000,200000},
             {400000,900000,200000},{600000,900000,0},{0,200000,0}}) {
         auto clipped=base_store();
-        clipped.functions[2][0].start=bounds[0];clipped.functions[2][0].end=bounds[1];
+        clipped.functions[2][0].set_start(bounds[0]);clipped.functions[2][0].set_end(bounds[1]);
         const auto actual=perfsage::analysis::plan_post_and_wait(clipped,1,2,0,1000000,7,
             perfsage::analysis::FramePlatform::android);
         assert(actual.status=="linked"&&actual.render_owned_ns==bounds[2]);
@@ -374,7 +374,7 @@ struct BufferTrace {
     }
     static perfsage::facts::Function call(I tid,I start,I end,I line,I parent,std::string name) {
         perfsage::facts::Function function;
-        function.start=start;function.end=end;function.line=line;function.end_line=line+1;
+        function.set_start(start);function.set_end(end);function.line=line;function.end_line=line+1;
         function.tid=tid;function.parent=parent;function.name=std::move(name);
         function.closed=true;function.asynchronous=false;return function;
     }

@@ -1,3 +1,4 @@
+#include "trace_time.h"
 #include "analysis_evidence.h"
 #include "resource_measurement_index.h"
 #include "priority_semantics.h"
@@ -29,10 +30,6 @@ void poll_cancelled(const std::uint32_t* cancelled,std::size_t position) {
 const Array& rows(const Value& value) {
     static const Array empty;
     const auto* result=std::get_if<Array>(&value.data);return result?*result:empty;
-}
-const Value& family(const facts::Store& store,const char* name) {
-    static const Value empty=Value::object();
-    const auto* value=store.metadata_family(name);return value?*value:empty;
 }
 const Value& member(const Value& value,const char* key) {
     static const Value missing;
@@ -246,7 +243,7 @@ Value resource_measurements(const facts::Store& store,I tid,
                     poll_cancelled(cancelled,values.size());const auto next=point+1;
                     const I left=std::max(scope.first,point->stamp);
                     const I right=std::min(scope.second,next!=points.end()?next->stamp:scope.second);
-                    const I value=maximum?point->b:point->a;
+                    const I value=maximum?point->b():point->a();
                     if(left<right&&value>0) {
                         values.push_back(double(value));weights.push_back(right-left);covered.emplace_back(left,right);
                     }
@@ -288,11 +285,11 @@ Value resource_measurements(const facts::Store& store,I tid,
         // complete Trace for each selected frame.
         for(const auto& span:scopes) {
             auto state=std::upper_bound(item.second.begin(),item.second.end(),span.first,
-                [](I stamp,const auto& row){return stamp<row.end;});
-            for(;state!=item.second.end()&&state->start<span.second;++state) {
+                [](I stamp,const auto& row){return stamp<row.end();});
+            for(;state!=item.second.end()&&state->start()<span.second;++state) {
                 poll_cancelled(cancelled,std::size_t(state-item.second.begin()));
                 if(state->kind!=1)continue;
-                const I left=std::max(state->start,span.first),right=std::min(state->end,span.second);
+                const I left=std::max(state->start(),span.first),right=std::min(state->end(),span.second);
                 if(left<right) {
                     if(right-left>kMaxExact-competitors[key])throw std::overflow_error("competing Running summary overflow");
                     competitors[key]+=right-left;
@@ -314,11 +311,11 @@ Value resource_measurements(const facts::Store& store,I tid,
         const I start=event.at("start_ns").integer(-1),end=event.at("end_ns").integer(-1),cpu=event.at("cpu").integer(-1);
         if(start<0||end<=start)continue;
         const auto active=std::upper_bound(running_states.begin(),running_states.end(),start,
-            [](I stamp,const auto& row){return stamp<row.end;});
-        for(auto state=active;state!=running_states.end()&&state->start<end;++state) {
-            poll_cancelled(cancelled,std::size_t(state-running_states.begin()));if(state->kind!=1||state->cpu!=cpu)continue;
+            [](I stamp,const auto& row){return stamp<row.end();});
+        for(auto state=active;state!=running_states.end()&&state->start()<end;++state) {
+            poll_cancelled(cancelled,std::size_t(state-running_states.begin()));if(state->kind!=1||state->cpu()!=cpu)continue;
             for(const auto& span:scopes) {
-                const I left=std::max({start,state->start,span.first}),right=std::min({end,state->end,span.second});
+                const I left=std::max({start,state->start(),span.first}),right=std::min({end,state->end(),span.second});
                 if(left>=right)continue;
                 const auto vector=event.at("vector");const auto family_name=value_text(event.at("family"));
                 const auto key=family_name+":"+(vector.text().empty()?std::to_string(vector.integer()):vector.text());
@@ -400,9 +397,8 @@ Value resource_measurements(const facts::Store& store,I tid,
         io_complete?requested:0,io_reference);
 
     std::map<std::string,I> blocked;
-    const auto& blocked_family=family(store,"blocked_reasons");
-    const auto& blocked_rows=blocked_family.at(std::to_string(tid));
-    for(const auto& row:rows(blocked_rows)) {
+    const auto blocked_rows=store.blocked_rows(tid);
+    for(const auto row:blocked_rows) {
         poll_cancelled(cancelled,resource_visits++);
         const auto stamp=value_int(row.at("timestamp_ns"),-1);
         I start=value_int(row.at("wait_start_ns"),stamp),end=value_int(row.at("wait_end_ns"),stamp+1);
@@ -410,7 +406,7 @@ Value resource_measurements(const facts::Store& store,I tid,
         const auto spans=intersect_scopes(start,end);if(spans.empty())continue;
         const auto caller=value_text(row.at("caller"));if(!caller.empty())++blocked[caller];
     }
-    const bool blocked_available=family_available("blocked_reasons")||!blocked_rows.null()||!blocked.empty();
+    const bool blocked_available=family_available("blocked_reasons")||!blocked_rows.empty()||!blocked.empty();
     if(blocked_available) {
         Object blocked_summary;for(const auto& item:blocked)blocked_summary[item.first]=item.second;
         summary["blocked_callers"]=std::move(blocked_summary);
@@ -743,19 +739,22 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
     std::vector<facts::State> selected_states;
     if(!scopes.empty())for(const auto& [left,right]:scopes){
         poll_cancelled(cancelled,poll_index++);
-        auto row=std::upper_bound(original_states.begin(),original_states.end(),left,[](I t,const auto& state){return t<state.end;});
-        for(;row!=original_states.end()&&row->start<right;++row){poll_cancelled(cancelled,poll_index++);auto clipped=*row;clipped.start=std::max(left,row->start);clipped.end=std::min(right,row->end);
-            if(clipped.start<clipped.end)selected_states.push_back(clipped);}
+        auto row=std::upper_bound(original_states.begin(),original_states.end(),left,[](I t,const auto& state){return t<state.end();});
+        for(;row!=original_states.end()&&row->start()<right;++row){
+            poll_cancelled(cancelled,poll_index++);
+            const auto a=std::max(left,row->start()),b=std::min(right,row->end());
+            if(a<b)selected_states.emplace_back(a,b,row->line(),row->end_line(),row->cpu(),row->kind);
+        }
     }
     const auto& states=scopes.empty()?original_states:selected_states;
     // Select by scheduler end: an event beginning before the window can still
     // carry its complete wait and attribution evidence into this observation.
     const auto first=std::upper_bound(states.begin(),states.end(),start,
-        [](I stamp,const auto& row){return stamp<row.end;});
+        [](I stamp,const auto& row){return stamp<row.end();});
     poll_index=0;
-    for(auto i=first;i!=states.end()&&i->start<end;++i) {
+    for(auto i=first;i!=states.end()&&i->start()<end;++i) {
         poll_cancelled(cancelled,poll_index++);
-        const auto a=std::max(start,i->start),b=std::min(end,i->end);
+        const auto a=std::max(start,i->start()),b=std::min(end,i->end());
         if(a>=b)continue;
         if(i->kind==3)segments.insert(segments.end(),{a,b});
         if(i->kind==1)running.insert(running.end(),{a,b});
@@ -767,10 +766,10 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
         const auto left=event.at("start_ns").integer(),right=event.at("end_ns").integer();
         if(left>=end)break;if(right<=start)continue;
         I measured=0;std::size_t state_poll=0;
-        for(auto s=first;s!=states.end()&&s->start<std::min(right,end);++s) {
+        for(auto s=first;s!=states.end()&&s->start()<std::min(right,end);++s) {
             poll_cancelled(cancelled,state_poll++);
-            if(s->kind==1&&s->cpu==event.at("cpu").integer(-1))
-                measured+=std::max<I>(0,std::min({right,end,s->end})-std::max({left,start,s->start}));
+            if(s->kind==1&&s->cpu()==event.at("cpu").integer(-1))
+                measured+=std::max<I>(0,std::min({right,end,s->end()})-std::max({left,start,s->start()}));
         }
         if(!measured)continue;
         const auto& vector=event.at("vector");
@@ -806,11 +805,11 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
         const auto& original=source_functions[std::size_t(call[5])];
         if(perfsage_public_mechanisms_needs_states(name.c_str())) {
             auto& spans=public_states[i];
-            auto s=std::upper_bound(states.begin(),states.end(),call[0],[](I stamp,const auto& row){return stamp<row.end;});
+            auto s=std::upper_bound(states.begin(),states.end(),call[0],[](I stamp,const auto& row){return stamp<row.end();});
             std::size_t state_poll=0;
-            for(;s!=states.end()&&s->start<call[1];++s) {
+            for(;s!=states.end()&&s->start()<call[1];++s) {
                 poll_cancelled(cancelled,state_poll++);
-                const auto a=std::max(call[0],s->start),b=std::min(call[1],s->end);
+                const auto a=std::max(call[0],s->start()),b=std::min(call[1],s->end());
                 if(a<b)spans.insert(spans.end(),{s->kind-1,a,b});
             }
         }
@@ -839,10 +838,10 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
             gc_source_calls.push_back(call[5]);
             gc_source_lines.push_back(original.line);
             std::size_t state_poll=0;
-            for(auto s=first;s!=states.end()&&s->start<call[1];++s) {
+            for(auto s=first;s!=states.end()&&s->start()<call[1];++s) {
                 poll_cancelled(cancelled,state_poll++);
                 if(s->kind!=1&&s->kind!=3)continue;
-                const auto a=std::max(call[0],s->start),b=std::min(call[1],s->end);
+                const auto a=std::max(call[0],s->start()),b=std::min(call[1],s->end());
                 if(a<b)gc_states.insert(gc_states.end(),{position,s->kind==3?0:1,a,b});
             }
         }
@@ -853,11 +852,11 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
             supplementary_markers.push_back(name);
             supplementary_source_calls.push_back(call[5]);
             supplementary_source_lines.push_back(original.line);
-            auto s=std::upper_bound(states.begin(),states.end(),call[0],[](I stamp,const auto& row){return stamp<row.end;});
+            auto s=std::upper_bound(states.begin(),states.end(),call[0],[](I stamp,const auto& row){return stamp<row.end();});
             std::size_t state_poll=0;
-            for(;s!=states.end()&&s->start<call[1];++s) {
+            for(;s!=states.end()&&s->start()<call[1];++s) {
                 poll_cancelled(cancelled,state_poll++);
-                const auto a=std::max(call[0],s->start),b=std::min(call[1],s->end);
+                const auto a=std::max(call[0],s->start()),b=std::min(call[1],s->end());
                 if(a<b)supplementary_states.insert(supplementary_states.end(),{position,s->kind-1,a,b});
             }
         }
@@ -871,10 +870,10 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
         network_functions.insert(network_functions.end(),{nk,I(async_http),I(!stack),I(!original.closed),1,I(complete),call[0],call[1],measured});
         if(nk>=0&&stack&&complete) {
             std::size_t state_poll=0;
-            for(auto s=first;s!=states.end()&&s->start<call[1];++s) {
+            for(auto s=first;s!=states.end()&&s->start()<call[1];++s) {
                 poll_cancelled(cancelled,state_poll++);
                 if(nk==2?s->kind!=1:(s->kind!=3&&s->kind!=4&&s->kind!=5))continue;
-                const auto a=std::max(call[0],s->start),b=std::min(call[1],s->end);
+                const auto a=std::max(call[0],s->start()),b=std::min(call[1],s->end());
                 if(a<b)network_states.insert(network_states.end(),{position,a,b});
             }
         }
@@ -883,7 +882,7 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
     for(std::size_t i=0;i<java_ranks.size();++i)java[i*4+1]=java_ranks[i];
     static const std::regex caller_offset(R"(\+(?:0x)?[0-9a-fA-F]+(?:/(?:0x)?[0-9a-fA-F]+)*$)");
     poll_index=0;
-    for(const auto& event:rows(family(store,"blocked_reasons").at(std::to_string(tid)))) {
+    for(const auto event:store.blocked_rows(tid)) {
         poll_cancelled(cancelled,poll_index++);
         const auto& left=event.at("wait_start_ns");const auto& right=event.at("wait_end_ns");
         const auto stamp=event.at("timestamp_ns").integer();const bool endpoints=!left.null()&&!right.null();
@@ -903,9 +902,9 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
     }
     d_ranks=lexical(d_callers);
     std::vector<std::pair<I,I>> io_bounds;poll_index=0;
-    for(auto s=first;s!=states.end()&&s->start<end;++s) {
+    for(auto s=first;s!=states.end()&&s->start()<end;++s) {
         poll_cancelled(cancelled,poll_index++);
-        if(s->kind==5)io_bounds.emplace_back(std::max(start,s->start),std::min(end,s->end));
+        if(s->kind==5)io_bounds.emplace_back(std::max(start,s->start()),std::min(end,s->end()));
     }
     struct IoRequestEvidence { I page_count=1; bool has_page_count=false; std::string file; };
     std::unique_ptr<IoSourceIndex> local_io_index;
@@ -963,16 +962,16 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
     const auto& points=store.point_rows("priorities",tid);std::map<I,I> durations;
     {
         std::size_t state_poll=0;
-        for(auto s=first;s!=states.end()&&s->start<end;++s)if(s->kind==2) {
+        for(auto s=first;s!=states.end()&&s->start()<end;++s)if(s->kind==2) {
             poll_cancelled(cancelled,state_poll++);
-            const auto a=std::max(start,s->start),b=std::min(end,s->end);
+            const auto a=std::max(start,s->start()),b=std::min(end,s->end());
             auto p=std::upper_bound(points.begin(),points.end(),a,[](I t,const auto& point){return t<point.stamp;});
-            I left=a;bool known=p!=points.begin();I priority=known?(p-1)->a:0;
+            I left=a;bool known=p!=points.begin();I priority=known?(p-1)->a():0;
             std::size_t point_poll=0;
             for(;p!=points.end()&&p->stamp<b;++p) {
                 poll_cancelled(cancelled,point_poll++);
                 if(known&&p->stamp>left)durations[priority]+=p->stamp-left;
-                left=p->stamp;priority=p->a;known=true;
+                left=p->stamp;priority=p->a();known=true;
             }
             if(known&&b>left)durations[priority]+=b-left;
         }
@@ -986,7 +985,7 @@ EvidencePacket::EvidencePacket(const facts::Store& store,I tid,I start,I end,
     auxiliary.io=io.data();auxiliary.io_count=io.size()/8;auxiliary.runnable=runnable.data();
     auxiliary.blocker_states=blocker_states.data();auxiliary.priority_flags=priority_flags.data();
     const auto prior=std::upper_bound(points.begin(),points.end(),end,[](I t,const auto& point){return t<point.stamp;});
-    if(prior!=points.begin()){priority_flags[0]=1;auxiliary.waiting_priority=double((prior-1)->a);}
+    if(prior!=points.begin()){priority_flags[0]=1;auxiliary.waiting_priority=double((prior-1)->a());}
     if(scheduler_priority_direction<0)
         scheduler_priority_direction=resolve_priority_semantics({},store.metadata.at("source_format").text(),{}).direction;
     if(scheduler_priority_direction>2)throw std::invalid_argument("invalid scheduler priority direction");
@@ -1034,7 +1033,7 @@ Value EvidencePacket::project(const PerfsageFrameOutput& output) const {
         }
         result["io_files"].push(Object{{"file",io_files[index]},{"file_identity_kind",kind},
             {"count",r[1]},{"impact_ns",r[2]},{"impact_duration_ns",r[2]},
-            {"average_event_impact_ns",r[1]>0?r[2]/r[1]:0},{"estimated",true},
+            {"average_event_impact_ns",r[1]>0?perfsage::microsecond_ns(r[2]/r[1]):0},{"estimated",true},
             {"page_weighted",bool(r[3])},{"estimation_method",method},{"intervals",std::move(spans)}});
     }
     for(std::size_t i=0;i<output.mechanism_sizes[0];i+=3) {

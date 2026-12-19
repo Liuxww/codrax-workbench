@@ -1,4 +1,5 @@
 """Present one observed fence window as one established frame-report item."""
+from ..trace_clock import measurement_ns
 from pathlib import Path
 from collections import Counter
 
@@ -105,7 +106,7 @@ def _window_finding(row):
         hypothesis=dict(native_primary)
         status=hypothesis['status']
     elif detail and gap_supported and detail.get('evidence_status')=='supported' and ('reverse_chains' not in decision or detail.get('impact_ms',0)>0):
-        hypothesis=(dict(detail['hypothesis'],candidate_impact_ns=int(round(detail['impact_ms']*1e6)))
+        hypothesis=(dict(detail['hypothesis'],candidate_impact_ns=measurement_ns(detail['impact_ms']))
                     if 'reverse_chains' in decision else detail['hypothesis']);status='supported'
     elif row.get('conclusion')=='未找到应用帧':
         status='insufficient'
@@ -116,12 +117,12 @@ def _window_finding(row):
         work=row['interval_work'][0];status='supported'
         hypothesis=dict(source='window_observation',mechanism='window_investigation',status=status,
             summary=work['root_cause'],reason=work['evidence'],
-            candidate_impact_ns=int(work['impact_duration_ms']*1e6))
+            candidate_impact_ns=measurement_ns(work['impact_duration_ms']))
     elif fallback:
         status=fallback['evidence_status']
         hypothesis=dict(source=fallback['source'],mechanism='window_investigation',
             status=status,summary=fallback['conclusion'],reason=fallback.get('reason'),
-            candidate_impact_ns=int((fallback.get('impact_ms') or 0)*1e6))
+            candidate_impact_ns=measurement_ns(fallback.get('impact_ms') or 0))
     elif experience.get('code')=='click_first_frame':
         status='insufficient'
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
@@ -170,13 +171,13 @@ def _window_finding(row):
                decision.get('interval')) or {}) if long_frame else {}
     start=(int(interval['start_ns']) if interval else
            int(representative['start_ns']) if representative else
-           int(round(window['start_ms']*1e6)))
+           measurement_ns(window['start_ms']))
     end=(int(interval['end_ns']) if interval else
          int(representative['end_ns']) if representative else
-         int(round(window['end_ms']*1e6)))
+         measurement_ns(window['end_ms']))
     if 'reverse_chains' in decision:
-        start=int(round(window['start_ms']*1e6));end=int(round(window['end_ms']*1e6))
-    if end<=start:end=start+1
+        start=measurement_ns(window['start_ms']);end=measurement_ns(window['end_ms'])
+    if end<=start:end=start+1000
     identifier='window-%s' % number
     if row.get('_chain_index') is not None:identifier+='-chain-%s'%row['_chain_index']
     raw=row.get('raw_trace_window') or {}
@@ -329,8 +330,8 @@ def _raw_report_windows(windows):
                         start_ns=view['start_ns'],end_ns=view['end_ns']),result=dict(frame_trace_window=view),chart_only=True))
             trace_chart=window_chart(chains,views)
             if trace_chart:
-                left=row['window']['start_ms']-trace_chart['start_ns']/1e6
-                right=row['window']['end_ms']-trace_chart['start_ns']/1e6
+                left=(measurement_ns(row['window']['start_ms'])-trace_chart['start_ns'])/1e6
+                right=(measurement_ns(row['window']['end_ms'])-trace_chart['start_ns'])/1e6
                 trace_chart['focus']=dict(start_ms=left,end_ms=right)
                 trace_chart['interval_regions']=[dict(label='观测区间',start_ms=left,end_ms=right)]
                 yield dict(row,interval_trace_evidence=dict(title='应用帧及关联线程',target=trace_chart))
@@ -372,8 +373,8 @@ def _raw_report_windows(windows):
                 application=decision.get('representative') or next(iter(decision.get('candidate_frames') or []),None)
                 trace_chart.update(source_kind='fence_window_cohort',title='应用帧及关联线程',
                     main_thread_key=str(application['thread_id']) if application else '')
-                left=row['window']['start_ms']-trace_chart['start_ns']/1e6
-                right=row['window']['end_ms']-trace_chart['start_ns']/1e6
+                left=(measurement_ns(row['window']['start_ms'])-trace_chart['start_ns'])/1e6
+                right=(measurement_ns(row['window']['end_ms'])-trace_chart['start_ns'])/1e6
                 trace_chart['focus']=dict(start_ms=left,end_ms=right)
                 trace_chart['interval_regions']=[dict(label='观测区间',start_ms=left,end_ms=right)]
                 yield dict(row,interval_trace_evidence=dict(title='应用帧及关联线程',target=trace_chart))
@@ -383,8 +384,8 @@ def _raw_report_windows(windows):
         coverage=decision.get('explanation_coverage') or dict(status='insufficient',ratio=None)
         trace_chart=window_chart(decision.get('reverse_chains') or [],details+(decision.get('chart_evidence') or []))
         if trace_chart:
-            left=row['window']['start_ms']-trace_chart['start_ns']/1e6
-            right=row['window']['end_ms']-trace_chart['start_ns']/1e6
+            left=(measurement_ns(row['window']['start_ms'])-trace_chart['start_ns'])/1e6
+            right=(measurement_ns(row['window']['end_ms'])-trace_chart['start_ns'])/1e6
             trace_chart['focus']=dict(start_ms=left,end_ms=right)
             trace_chart['interval_regions']=[dict(label='观测区间',start_ms=left,end_ms=right)]
         yield dict(row,explanations=causes(details)+list(pre_frame_explanations),explanation_coverage=coverage,

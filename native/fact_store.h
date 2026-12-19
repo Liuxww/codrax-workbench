@@ -1,8 +1,12 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <unordered_map>
+#include <unordered_set>
+#include <limits>
 #define BOOST_CONTAINER_NO_LIB
 #include <boost/container/map.hpp>
+#include <boost/container/flat_map.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -54,7 +58,7 @@ struct Value {
 };
 using Object=Value::Object;
 using Array=Value::Array;
-using Fields=std::map<std::string,std::string>;
+using Fields=boost::container::flat_map<std::string,std::string>;
 
 // Evidence rows share field schemas and string dictionaries in memory.
 // Nested values retain their exact Value in the existing fallback pool.
@@ -113,18 +117,122 @@ struct Event {
     std::string kind,name,body;
     Fields fields;
 };
-struct State {std::int64_t start,end,line,end_line,cpu;int kind;};
+// The clock is divided into aligned 2^32 us segments. Each endpoint has
+// its own segment so even a multi-segment span retains a single row identity.
+// Three bytes cover every segment of the signed 64-bit nanosecond clock.
+struct ClockSegment {
+    std::uint8_t low=0, middle=0, high=0;
+    std::uint32_t encode(std::int64_t ns) {
+        if(ns<0)throw std::invalid_argument("negative fact timestamp");
+        const auto us=static_cast<std::uint64_t>(ns)/1000;
+        low=std::uint8_t(us>>32);
+        middle=std::uint8_t(us>>40);
+        high=std::uint8_t(us>>48);
+        return std::uint32_t(us);
+    }
+    std::int64_t decode(std::uint32_t offset)const noexcept {
+        const std::int64_t segment=low|(middle<<8)|(high<<16);
+        return ((segment<<32)+offset)*1000;
+    }
+};
+// A source reference and two integral attributes usually fit in 32 bits.
+// SQLite row IDs and SYS offsets can be wider. Only those rows own a wide
+// triple. Keep the tag in the line slot (valid source lines are >= 0).
+struct StateTag {int kind;};
+struct WakeTag {std::int16_t state;std::int8_t kind;bool io;};
+template<class Tag> class SchedulerFields : public Tag {
+    using I=std::int64_t;
+    struct Pair {std::int32_t a,b;};
+    struct Wide {I line,a,b;};
+    static constexpr auto wide_tag=(std::numeric_limits<std::int32_t>::min)();
+    std::int32_t source_;
+    union {Pair small_;Wide* wide_;};
+    static bool fits(I x)noexcept{return x>=wide_tag&&x<=(std::numeric_limits<std::int32_t>::max)();}
+protected:
+    SchedulerFields(I line,I a,I b,Tag tag):Tag(tag){
+        if(line>wide_tag&&fits(line)&&fits(a)&&fits(b)){
+            source_=std::int32_t(line);
+            small_={std::int32_t(a),std::int32_t(b)};
+        }else{
+            source_=wide_tag;
+            wide_=new Wide{line,a,b};
+        }
+    }
+    SchedulerFields(const SchedulerFields& row):SchedulerFields(row.line(),row.first_value(),row.second_value(),row){}
+    SchedulerFields(SchedulerFields&& row)noexcept:Tag(row),source_(row.source_){
+        if(is_wide()){wide_=row.wide_;row.source_=0;row.small_={};}
+        else small_=row.small_;
+    }
+    SchedulerFields& operator=(const SchedulerFields& row){
+        return *this=SchedulerFields(row);
+    }
+    SchedulerFields& operator=(SchedulerFields&& row)noexcept{
+        if(this==&row)return *this;
+        if(is_wide())delete wide_;
+        static_cast<Tag&>(*this)=row;
+        source_=row.source_;
+        if(is_wide()){wide_=row.wide_;row.source_=0;row.small_={};}
+        else small_=row.small_;
+        return *this;
+    }
+    ~SchedulerFields(){if(is_wide())delete wide_;}
+    I first_value()const noexcept{return is_wide()?wide_->a:small_.a;}
+    I second_value()const noexcept{return is_wide()?wide_->b:small_.b;}
+public:
+    bool is_wide()const noexcept{return source_==wide_tag;}
+    I line()const noexcept{return is_wide()?wide_->line:source_;}
+};
+struct State : SchedulerFields<StateTag> {
+    std::uint32_t start_us,end_us;
+    ClockSegment first,last;
+    State(std::int64_t a,std::int64_t b,std::int64_t l,std::int64_t el,std::int64_t c,int k)
+        :SchedulerFields(l,el,c,{k}) {
+        start_us=first.encode(a);
+        end_us=last.encode(b);
+    }
+    std::int64_t end_line()const noexcept{return first_value();}
+    std::int64_t cpu()const noexcept{return second_value();}
+    void set_end(std::int64_t ns){end_us=last.encode(ns);}
+    std::int64_t start()const noexcept{return first.decode(start_us);}
+    std::int64_t end()const noexcept{return last.decode(end_us);}
+};
 struct Function {
-    std::int64_t start=0,end=0,line=0,end_line=0,tid=0,finish=-1,pid=0,parent=-1;
+    std::int64_t line=0,end_line=0,tid=0,finish=-1,pid=0,parent=-1;
     std::string name,cookie;
+    std::uint32_t start_us=0,end_us=0;
+    ClockSegment first,last;
     bool asynchronous=false,closed=false;
+    Function()=default;
+    Function(std::int64_t a,std::int64_t b,std::int64_t l,std::int64_t el,std::int64_t thread,
+             std::int64_t finish_thread,std::int64_t process,std::int64_t parent_index,
+             std::string label,std::string token,bool async,bool complete)
+        :line(l),end_line(el),tid(thread),finish(finish_thread),pid(process),parent(parent_index),
+         name(std::move(label)),cookie(std::move(token)),asynchronous(async),closed(complete) {
+        set_start(a);
+        set_end(b);
+    }
+    void set_start(std::int64_t ns){start_us=first.encode(ns);}
+    void set_end(std::int64_t ns){end_us=last.encode(ns);}
+    std::int64_t start()const noexcept{return first.decode(start_us);}
+    std::int64_t end()const noexcept{return last.decode(end_us);}
 };
 struct Active {std::int64_t start,line,cpu;int state;};
-struct Wake {
-    std::int64_t stamp,waker,wakee,wait_start,wait_line,line;
-    int state,kind;bool io=false;
+struct Wake : SchedulerFields<WakeTag> {
+    std::int64_t stamp,wakee,wait_start;
+    Wake(std::int64_t time,std::int64_t from,std::int64_t to,std::int64_t start,
+         std::int64_t wait_ref,std::int64_t ref,int state,int kind,bool io=false)
+        :SchedulerFields(ref,from,wait_ref,{std::int16_t(state),std::int8_t(kind),io}),
+         stamp(time),wakee(to),wait_start(start){}
+    std::int64_t waker()const noexcept{return first_value();}
+    std::int64_t wait_line()const noexcept{return second_value();}
 };
-struct Point {std::int64_t stamp,a,b,line;int kind;};
+struct Point : SchedulerFields<StateTag> {
+    std::int64_t stamp;
+    Point(std::int64_t time,std::int64_t value,std::int64_t other,std::int64_t ref,int type)
+        :SchedulerFields(ref,value,other,{type}),stamp(time){}
+    std::int64_t a()const noexcept{return first_value();}
+    std::int64_t b()const noexcept{return second_value();}
+};
 struct FileIoEvent {
     std::int64_t start,end,tid,process_id,line,fd,operation,path_id,path_source_line;
     bool succeeded=false;
@@ -134,12 +242,24 @@ struct BioLatencyEvent {
     std::int64_t start,end,tid,line,path_id;
     int path_resolution=2; // 0 direct, 2 unknown; BIO samples have no fd history link.
 };
+struct NextInfoTable {
+    struct Point {std::int64_t stamp,line;std::size_t text_id;};
+    std::map<std::string,std::vector<Point>> threads;
+    std::vector<std::string> texts;
+    std::map<std::string,std::size_t> ids;
+    void append(const std::string& key,std::int64_t stamp,const std::string& text,std::int64_t line);
+    const std::vector<Point>& rows(std::int64_t tid)const;
+};
 class Store {
     friend struct FactWireWriter;
     friend struct FactWireReader;
     std::map<std::string,CompactRows> compact_metadata_;
     mutable std::map<std::string,Value> projected_metadata_;
 public:
+    std::map<std::string,CompactRows> blocked;
+    NextInfoTable next_info;
+    MetadataRows blocked_rows(std::int64_t tid)const;
+    Value project_threads(const std::string& family)const;
     std::map<std::int64_t,std::vector<State>> states;
     std::map<std::int64_t,std::vector<Function>> functions;
     std::map<std::int64_t,std::vector<Wake>> wakes;
@@ -198,6 +318,8 @@ void* own(Store&&);
 const Store& view(const void*);
 Store& mutable_view(void*);
 class Builder {
+    struct PendingReason {std::int64_t stamp,line;Value caller,io;std::string raw;};
+    std::map<std::int64_t,std::vector<PendingReason>> pending_reasons_;
 public:
     Store store;
     std::vector<std::string> present_names;
@@ -229,18 +351,18 @@ public:
                 const std::map<std::int64_t,std::int64_t>&,
                 const std::set<std::int64_t>& ambiguous_process_tids={});
 private:
-    std::map<std::int64_t,Active> active;
+    std::unordered_map<std::int64_t,Active> active;
     std::map<std::int64_t,std::int64_t> running_cpu,last_cpu;
     std::map<std::int64_t,std::vector<std::size_t>> stacks;
     std::map<std::string,std::vector<Function>> asynchronous;
     std::map<std::int64_t,std::vector<Function>> spans;
     std::map<std::int64_t,std::vector<Value>> lives;
-    std::map<std::int64_t,std::size_t> live;
+    std::unordered_map<std::int64_t,std::size_t> live;
     std::map<std::int64_t,std::vector<std::int64_t>> process_candidates;
     std::map<std::string,std::vector<Value>> pending_io,interrupts;
     std::map<std::int64_t,Value> idle;
     std::map<std::int64_t,std::pair<std::int64_t,std::int64_t>> scheduler_idle;
-    std::set<std::int64_t> scheduler_named;
+    std::unordered_set<std::int64_t> scheduler_named;
     void issue(std::int64_t,const std::string&);
     void scheduler_damage(std::int64_t,const std::string&,const std::vector<std::int64_t>&,std::int64_t);
     void observe(std::int64_t,std::int64_t,std::int64_t,const std::string& = "first_observed_event");
