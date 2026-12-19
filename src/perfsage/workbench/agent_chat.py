@@ -503,7 +503,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
              StructuredTool.from_function(coroutine=read_report, name='read_report')]
     if 'list_jobs' in handlers:
         async def list_jobs(status: str=''):
-            """用户要求找任务或查最近任务时按更新时间倒序列出20个任务。可按 running、queued、completed、partial、failed、cancelled 筛选。"""
+            """用户要求找任务或查最近任务时按更新时间倒序列出20个任务。可按 running、queued、completed、failed、cancelled 筛选。"""
             return await invoke('list_jobs',handlers['list_jobs'],dict(status=status))
         tools.append(StructuredTool.from_function(coroutine=list_jobs))
     if 'get_job' in handlers:

@@ -10,7 +10,7 @@ from .contracts import WorkbenchError
 from .assistant_actions import EXTRA_ACTIONS, JOB_ACTIONS, PARAMETERS, resolve_job, validate_parameters
 
 ACTIONS = ('chat', 'jobs', 'agents', 'upload', 'directory', 'version', 'analysis', 'job', 'cancel', 'resume', 'rerun', 'help') + EXTRA_ACTIONS
-STATUSES = ('', 'running', 'queued', 'completed', 'partial', 'failed', 'cancelled', 'recovery_required')
+STATUSES = ('', 'running', 'queued', 'completed', 'failed', 'cancelled', 'recovery_required')
 LOG = logging.getLogger(__name__)
 
 
@@ -91,7 +91,7 @@ def common_plan(message, context=None):
         statuses = [status for status, words in (
             ('failed', ('失败',)), ('running', ('运行中', '正在运行', '执行中')),
             ('queued', ('排队',)), ('completed', ('已完成', '完成的')),
-            ('partial', ('部分完成',)), ('cancelled', ('已取消',)), ('recovery_required', ('待恢复',)),
+            ('cancelled', ('已取消',)), ('recovery_required', ('待恢复',)),
         ) if any(word in text for word in words)]
         if len(statuses) > 1:return validate_plan({'action': 'help'}, message)
         value['status'] = statuses[0] if statuses else ''

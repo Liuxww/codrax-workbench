@@ -19,7 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from .auth import Auth
-from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job as base_public_job, request_digest, runtime_limits
+from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job as base_public_job, public_job_status, request_digest, runtime_limits
 from .storage import Store, audit, encode, identity, is_write_admission_timeout
 from .frame_issue_replay import has_replay_history
 from .job_names import artifact_name, display_name, catalog_version_name
@@ -701,7 +701,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                         except WorkbenchError as error:
                             if error.status in (403,404):continue
                             raise
-                        choices.append(dict(id=job_id,status=job['status'],selected=job_id==value.get('selected_job_id')))
+                        choices.append(dict(id=job_id,status=public_job_status(job['status']),selected=job_id==value.get('selected_job_id')))
                         if len(choices)==4:break
                     if len(choices)>1:
                         result['job_choices']=choices
@@ -1027,9 +1027,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         async def list_jobs(status=''):
             def recent():
                 with store.db() as db:
-                    rows=db.execute("SELECT id,project_id,kind,status,created,updated FROM jobs WHERE (?='' OR status=?) ORDER BY updated DESC,id DESC LIMIT 21",
-                                    (status,status)).fetchall()
-                    return [dict(row) for row in rows]
+                    rows=db.execute("SELECT id,project_id,kind,status,created,updated FROM jobs WHERE (?='' OR status=? OR (?='completed' AND status='partial')) ORDER BY updated DESC,id DESC LIMIT 21",
+                                    (status,status,status)).fetchall()
+                    return [dict(row,status=public_job_status(row['status'])) for row in rows]
             jobs=await run_in_threadpool(recent)
             for project in {job['project_id'] for job in jobs[:20]}:
                 authorize(project,'task.read')
@@ -1699,7 +1699,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         from .job_filters import query_filter
         extra, parameters=query_filter(request.query_params)
         where+=extra;args.extend(parameters)
-        if status:where+=' AND j.status=?';args.append(status)
+        if status=='completed':where+=" AND j.status IN ('completed','partial')"
+        elif status:where+=' AND j.status=?';args.append(status)
         if query:
             match='%'+query.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
             # Keep the task's dataset IDs on the outer side of the asset lookup.
@@ -2249,6 +2250,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         actor,row=resource(request,'jobs',job_id)
         row=with_progress(store.root,row)
         result=public_job(row,job_actions(row,actions(actor,row['project_id']),actor))
+        if row['status']=='partial':result['progress']['incomplete_coverage']=True
         with store.db() as db:
             result['result_storage']=archive_summary(db,job_id)
             frozen=json.loads(row['request'])
@@ -2283,7 +2285,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         # Bounded service history: no worker paths, command lines or engine owners.
         with store.db() as db:
             attempts=db.execute('SELECT number,phase,status,started,finished,reason FROM attempts WHERE job_id=? ORDER BY number DESC LIMIT 21',(job_id,)).fetchall()
-        result['attempts']=[dict(item) for item in attempts[:20]]
+        result['attempts']=[dict(item,status=public_job_status(item['status'])) for item in attempts[:20]]
         result['attempts_truncated']=len(attempts)>20
         return result
 

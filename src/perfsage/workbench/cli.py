@@ -110,7 +110,7 @@ def main(argv=None):
         selected=select_report(args.job_id,dict(jobs=jobs))
         if selected['status']!='selected':raise SystemExit(selected['message'])
         job=next(row for row in jobs if row['id']==selected['job_id'])
-        if job['status'] not in ('completed','partial'):raise SystemExit('仅允许升级已完成或部分完成任务的查询索引。')
+        if job['status'] not in ('completed','partial'):raise SystemExit('仅允许升级已完成任务的查询索引。')
         path=backfill(store,job['id'])
         print(json.dumps(dict(job_id=job['id'],report_index=str(path),analysis_rerun=False),ensure_ascii=False))
         return

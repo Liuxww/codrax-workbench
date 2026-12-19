@@ -349,6 +349,7 @@ async function main() {
   assert.equal(run(`jobStatus(${summaryJob})`),'总结中');
   assert.match(text(run(`progressNode(${summaryJob})`)),/阶段报告已可下载，最终结论将在总结完成后发布/);
   assert.match(text(run("progressNode({status:'running',progress:{execution_progress:{stage:'summarizing',unit:'platforms',finished:1,total:2,platform_progress:{platform:'guest',finished:3,total:6}}}})")),/卓易通 · 已完成 3\/6 个操作/);
+  assert.equal(run("jobStatus({status:'partial'})"),'已完成');
   assert.equal(run("jobStatus({status:'completed',progress:{execution_progress:{stage:'summary_finalization'}}})"),'已完成');
   run('registrationForm(true)');assert.equal(get('login-form').hidden,true);
   run('registrationForm(false)');assert.equal(get('login-form').hidden,false);

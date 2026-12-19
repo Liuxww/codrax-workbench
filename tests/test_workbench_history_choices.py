@@ -21,6 +21,7 @@ def test_history_choices_are_project_local_completed_and_paginated(service):
     next_page=client.get(base+'/history-choices',params={'limit':1,'cursor':response['next_cursor']}).json()
     items=response['items']+next_page['items']
     assert {item['id'] for item in items}==set(ids[:2])
+    assert all(item['status']=='completed' for item in items)
     assert next_page['next_cursor'] is None
     assert all(item['trace_names']==['music.ftrace'] for item in items)
     assert all(item['display_name']=='music.ftrace' for item in items)

@@ -34,16 +34,16 @@ def test_console_efficiency_counts_final_attempt_once_and_includes_retry_time(tm
     with store.db(write=True) as db:
         db.execute("INSERT INTO users(id,username,password_hash) VALUES('u','u','unused')")
         db.execute("INSERT INTO projects(id,name,created) VALUES('p','p',0)")
-        for identity,status,attempt,kind in [('done','completed',2,'analysis'),('failed','failed',1,'analysis'),('input','completed',1,'prepare')]:
+        for identity,status,attempt,kind in [('done','completed',2,'analysis'),('gap','partial',1,'analysis'),('failed','failed',1,'analysis'),('input','completed',1,'prepare')]:
             db.execute('INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,attempt,created,updated) '
                 'VALUES(?,?,?,?,?,?,?,?,?,?,?)',(identity,'p','u',kind,identity,identity,'{}',status,attempt,0,1000))
-        for identity,job,number,start,finish in [('a','done',1,100,120),('b','done',2,900,960),('c','failed',1,980,990),('d','input',1,970,980)]:
+        for identity,job,number,start,finish in [('a','done',1,100,120),('e','gap',1,970,990),('b','done',2,900,960),('c','failed',1,980,990),('d','input',1,970,980)]:
             db.execute('INSERT INTO attempts(id,job_id,number,status,started,finished) VALUES(?,?,?,?,?,?)',
                 (identity,job,number,'completed',start,finish))
     result=snapshot(store,now=1000)
-    assert result['completed']==1 and result['failed']==1 and result['jobs_per_hour']==1
-    assert result['average_execution_seconds']==80 and result['trace_per_hour'] is None
+    assert result['completed']==2 and result['failed']==1 and result['jobs_per_hour']==2
+    assert result['average_execution_seconds']==50 and result['trace_per_hour'] is None
     assert result['last_completed_execution'] is None
     quiet=snapshot(store,now=5000)
     assert quiet['jobs_per_hour']==0 and quiet['average_execution_seconds'] is None
-    assert quiet['last_completed_execution']=={'finished_at':960,'execution_seconds':80}
+    assert quiet['last_completed_execution']=={'finished_at':990,'execution_seconds':20}

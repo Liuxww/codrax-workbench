@@ -1,6 +1,6 @@
 """Small project-local projections for choosing historical issue reviews."""
 import json
-from .contracts import WorkbenchError
+from .contracts import WorkbenchError, public_job_status
 from .result_archives import summary
 from .job_names import display_name
 
@@ -23,5 +23,5 @@ def list_choices(db, project, limit, cursor, query=''):
         storage=summary(db,row['id'])['state']
         unavailable='请先在任务管理加载已归档结果' if storage!='local' else '历史分析结果不可用' if not row['engine_run_id'] else ''
         items.append(dict(id=row['id'],trace_names=names,display_name=display_name(db,row,names),kind='analysis',analysis_kind=request.get('kind','trace'),
-            created=row['created'],status=row['status'],available=not unavailable,unavailable_reason=unavailable))
+            created=row['created'],status=public_job_status(row['status']),available=not unavailable,unavailable_reason=unavailable))
     return items,rows

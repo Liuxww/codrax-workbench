@@ -281,7 +281,7 @@ async function prepareAssistantSourceAnalysis(parameters,generation,initial,prep
     answer.className=answer.className.replace(' chat-directory-loading','');answer.removeAttribute('aria-busy');
   }
 }
-const labels = {accepted:'已接受',queued:'排队中',preparing:'准备中',ready:'已准备',running:'执行中',submitting:'交接中',stopping:'正在停止',cancel_requested:'正在停止',cancelled:'已取消',completed:'已完成',partial:'部分完成',failed:'失败',recovery_required:'待恢复',interrupted:'已中断',pending:'待准备'};
+const labels = {accepted:'已接受',queued:'排队中',preparing:'准备中',ready:'已准备',running:'执行中',submitting:'交接中',stopping:'正在停止',cancel_requested:'正在停止',cancelled:'已取消',completed:'已完成',partial:'已完成',failed:'失败',recovery_required:'待恢复',interrupted:'已中断',pending:'待准备'};
 const terminalJobStatuses = ['completed','partial','failed','cancelled','recovery_required'];
   Object.assign(labels,{cleaned:'原始数据已清理',cleanup_pending:'正在清理'});
   labels.registered='已登记，分析时下载';
@@ -1119,13 +1119,13 @@ async function showJob(id,{refresh=false}={}) {
   // Internal coverage and failure diagnostics stay in the backend, not the user-facing reply.
   const analysisError = detail.analysis_diagnostic?.analysis_error_code;
   if(analysisError && !job.error_code) $('job-detail-content').append(node('p',errors[analysisError] || '部分分析未完成。'));
-  if (job.status === 'partial') {
+  if (job.status === 'partial' || detail.progress?.incomplete_coverage || job.progress?.incomplete_coverage) {
     const progress=detail.progress || job.progress;
     const gaps=progress?.goal_outcome?.platforms;
     if (gaps) {
       const names={default:'分析目标',harmony:'鸿蒙',guest:'卓易通客体',android:'安卓'};
       for (const [platform,reason] of Object.entries(gaps)) {
-        $('job-detail-content').append(node('p',`${names[platform] || platform}部分完成。\n${reason}`));
+        $('job-detail-content').append(node('p',`${names[platform] || platform}存在未覆盖范围。\n${reason}`));
       }
     }
     if (!gaps || progress?.input_error_count) $('job-detail-content').append(node('p','部分来源未完成；已生成的结果不代表全部输入已检查。'));
@@ -1239,7 +1239,7 @@ async function loadClusterPerformance(generation=state.generation,poll=false) {
     }
     for(const [title,text] of rows) {const card=node('div',undefined,'cluster-stat');card.append(node('span',title),node('strong',String(text)));box.append(card);}
     const timing=typeof seconds==='number'?'':last?`近一小时暂无执行耗时样本。最近一次已完成任务于 ${new Date(last.finished_at*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})} 完成。`:'暂无已完成任务的执行耗时记录。';
-    $('cluster-performance-status').textContent=`控制台分析任务：近一小时部分成功 ${local.partial}、失败 ${local.failed}、取消 ${local.cancelled}。${timing}执行耗时含重试、不含排队。${typeof local.trace_per_hour==='number'?'':'Trace 处理速度未采集。'}${value.cluster?`集群单元速度采用最近五分钟固定窗口。旧提交中 ${value.cluster.unrecorded_commits||0} 份缺少时间记录，未纳入速度统计。`:value.cluster_available===false?'集群效率指标尚未接入或暂不可读。':'集群效率指标暂不可读。'}`;
+    $('cluster-performance-status').textContent=`控制台分析任务：近一小时失败 ${local.failed}、取消 ${local.cancelled}。${timing}执行耗时含重试、不含排队。${typeof local.trace_per_hour==='number'?'':'Trace 处理速度未采集。'}${value.cluster?`集群单元速度采用最近五分钟固定窗口。旧提交中 ${value.cluster.unrecorded_commits||0} 份缺少时间记录，未纳入速度统计。`:value.cluster_available===false?'集群效率指标尚未接入或暂不可读。':'集群效率指标暂不可读。'}`;
   } catch(error) {if(generation===state.generation) $('cluster-performance-status').textContent='效率指标读取失败，已有展示可能已过期。';}
   finally {clusterPerformancePending=false;}
 }

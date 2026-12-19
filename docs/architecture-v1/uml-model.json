@@ -1592,6 +1592,7 @@
       "members": [
         "read_progress(root, job_id, attempt): current telemetry",
         "with_progress(root, row): safe live projection",
+        "public_job_status: completed includes partial, detail progress retains incomplete_coverage",
         "terminal snapshot persisted in status transaction"
       ]
     },

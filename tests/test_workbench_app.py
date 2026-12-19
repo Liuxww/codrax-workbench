@@ -1278,6 +1278,12 @@ def test_run_table_metadata_and_server_side_filters(service):
     assert not client.get('/api/workbench/v1/jobs?q=%25').json()['items']
     assert client.get('/api/workbench/v1/jobs?status=unsupported').status_code==422
     assert not client.get('/api/workbench/v1/jobs?q=missing').json()['items']
+    with app.state.store.db(write=True) as db:
+        db.execute("UPDATE jobs SET status='partial' WHERE id=?", (submit['id'],))
+    [row]=client.get('/api/workbench/v1/jobs?q=music&status=completed').json()['items']
+    assert row['status']=='completed' and row['id']==submit['id']
+    detail=client.get('/api/workbench/v1/jobs/'+submit['id']).json()
+    assert detail['status']=='completed' and detail['progress']['incomplete_coverage']
 
 
 def test_job_search_paginates_literal_trace_names_and_refreshes_selected_ids(service):

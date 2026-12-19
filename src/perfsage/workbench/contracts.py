@@ -91,12 +91,16 @@ def fields(body,allowed,required=()):
     return body
 
 
+def public_job_status(status):
+    return 'completed' if status=='partial' else status
+
+
 def public_job(row,allowed_actions=()):
     import json
     projection=json.loads(row['projection'] or '{}')
     progress={key:projection[key] for key in ('application_checks','phase','execution_progress','downloaded_files','total_files','current_file','downloaded_bytes','prepared_files','prepare_total','resource_limit_kind','resource_limit_value','resource_observed_value','memory_budget_bytes','memory_observed_bytes','time_budget_seconds','time_observed_seconds') if key in projection}
     return dict(id=row['id'],project_id=row['project_id'],creator=row['creator'],kind=row['kind'],
-                status=row['status'],cancel_requested=bool(row['cancel_requested']),
+                status=public_job_status(row['status']),cancel_requested=bool(row['cancel_requested']),
                 error_code=row['error_code'],created=row['created'],updated=row['updated'],
                 allowed_actions=list(allowed_actions),progress=progress,display_name=projection.get('display_name'),
                 scheduled_at=row['scheduled_at'] if 'scheduled_at' in row.keys() else None)
