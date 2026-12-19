@@ -123,3 +123,33 @@ for(const zoom of [true,false]){
   assert.match(timed,/>6.20 s 结束</);
   assert.doesNotMatch(timed,/>-\d+ (ms|s)<|范围外/);
 }
+series.operation_duration_us=[1000000,1000000];
+series.events={target:[[400000,'gesture','',0],[900000,'animation_start["ui"]','animation_start:LAUNCHER_APP_LAUNCH_FROM_ICON',1]],
+  baseline:[[800000,'animation_start["ui"]','animation_start:LAUNCHER_APP_LAUNCH_FROM_ICON',1]]};
+context.drawingLanes.clear();
+const repaired=context.drawingTimeline(item,false);
+assert.match(repaired,/桌面图标启动应用动效开始/);
+assert.match(repaired,/触摸手势/);
+assert.doesNotMatch(repaired,/方向未知|轨迹未知/);
+assert.match(repaired,/仅标记本侧时间/);
+assert.match(repaired,/两侧对齐，辅助定位帧，未切段/);
+assert.match(repaired,/未覆盖全部回调/);
+for(const [,px] of repaired.matchAll(/data-frame-id="\d+" transform="translate\(([\d.]+) /g))
+  assert.ok(+px>=55&&+px<=971);
+
+series.events.target=[[10000,'gesture','DispatchTouchEvent:stationary',1],[900000,'gesture','DispatchTouchEvent:up',0]];
+const touch=context.drawingTimeline(item,false);
+assert.match(touch,/原地触摸（DispatchTouchEvent）/);
+assert.match(touch,/触点向上移动（DispatchTouchEvent）/);
+
+const edge=(t,kind,id='ui')=>[t,'animation_'+kind+'["'+id+'"]','animation_'+kind+':LAUNCHER_APP_LAUNCH_FROM_ICON',kind==='start'?1:2];
+series.events={target:[edge(100000,'start'),edge(700000,'end')],baseline:[edge(300000,'start'),edge(800000,'end')]};
+const bars=context.drawingTimeline(item,false);
+assert.equal(bars.match(/data-drawing-span="animation"/g).length,2);
+assert.match(bars,/目标 100 – 700 ms，持续 600 ms/);
+assert.match(bars,/基线 300 – 800 ms，持续 500 ms/);
+series.events={target:[edge(100000,'start'),edge(200000,'start'),edge(500000,'end'),edge(800000,'end')],
+  baseline:[edge(100000,'start'),edge(800000,'end','other')]};
+const incomplete=context.drawingTimeline(item,false);
+assert.doesNotMatch(incomplete,/data-drawing-span/);
+assert.equal(incomplete.match(/data-drawing-event=/g).length,6);

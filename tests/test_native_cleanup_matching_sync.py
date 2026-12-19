@@ -574,7 +574,7 @@ def test_local_sparse_interval_uses_arrivals_and_protects_neighbors(tmp_path,pla
 
 
 @pytest.mark.parametrize('paired',[True,False])
-def test_only_paired_click_anchors_a_stage(tmp_path,paired):
+def test_click_without_drawing_change_keeps_one_stage(tmp_path,paired):
     def series(first):
         return [frame(first+i,1+i*.1,.07 if i==14 else .008) for i in range(28)]
     tap=[(100,'ACTION_DOWN',2.02,2.021),(100,'ACTION_UP',2.06,2.061)]
@@ -582,18 +582,66 @@ def test_only_paired_click_anchors_a_stage(tmp_path,paired):
                    baseline_calls=[(tid,name,a+.2,b+.2) for tid,name,a,b in tap] if paired else [])
     doc,row,_=match_for(result,114)
     assert row.get('route_reason')!='operation_behavior_mismatch'
-    assert sum(span['click'] for span in doc['drawing_stages'])==int(paired)
+    assert len(doc['drawing_stages'])==1
+    assert not doc['drawing_stages'][0]['click']
     events=doc['drawing_stages'][0]['events']
     click=next(e for e in events['target'] if e[1]=='click')
     if paired:
         other=next(e for e in events['baseline'] if e[1]=='click')
         assert other[3]==click[3]>0 and other[0]-click[0]==200000
-        assert [span['signal'] for span in doc['drawing_stages']]==['event','event']
+        assert all(c['frame_id']>=213 for c in row['preanalysis_candidates'])
     else:assert not click[3]
 
 
+@pytest.mark.parametrize('ys,label',[
+    ((20,20,20),'stationary'),((20,10,20),'return'),((20,10,0),'up'),
+])
+def test_touch_trajectory_is_display_evidence_not_a_phase(tmp_path,ys,label):
+    frames=[frame(100+i,1+i*.1,.07 if i==6 else .008,platform='harmony') for i in range(20)]
+    calls=[(100,f'H:DispatchTouchEvent id:0, pointX=10 pointY={y} type={typ}',
+            1.52+i*.01,1.521+i*.01) for i,(typ,y) in enumerate(zip((0,2,1),ys))]
+    result=execute(tmp_path,frames,frames,target_calls=calls,baseline_calls=calls,
+        selected_platform='harmony',application_name='com.example.app',frame_cards=True)
+    doc,_,_=match_for(result,106)
+    interval,=doc['drawing_stages']
+    for side in ('target','baseline'):
+        event=next(e for e in interval['events'][side] if e[1]=='gesture')
+        assert event[2]=='DispatchTouchEvent:'+label
+        assert event[3]>0
+
+
+def test_last_burst_before_pause_stays_together_across_bin_edges(tmp_path):
+    def series(first,tail):
+        starts=[i*.05 for i in range(20)]+tail+[3,3.02]
+        return [frame(first+i,.8+t,.065 if t==tail[-1] else .005,platform='harmony')
+                for i,t in enumerate(starts)]
+    result=execute(tmp_path,series(100,[1.01,1.05,1.13,1.22,1.32]),series(300,[1.13,1.22]),
+        selected_platform='harmony',application_name='com.example.app',frame_cards=True)
+    doc,row,ref=match_for(result,124)
+    interval,=doc['drawing_stages']
+    for side in ('target','baseline'):
+        burst,pause=interval[side]
+        assert 1320000<burst[1]==pause[0]<3000000
+    assert ref and any(c['frame_id']==321 for c in row['preanalysis_candidates'])
+
+
+def test_paired_click_with_sustained_density_change_splits_both_clocks(tmp_path):
+    def series(first,shift):
+        return [frame(first+i,.8+shift+.05*i,.07 if i==60 else .006)
+                for i in range(110) if i<50 or i%5==0]
+    click=[(100,'ACTION_DOWN',3.25,3.251),(100,'ACTION_UP',3.30,3.301)]
+    result=execute(tmp_path,series(100,0),series(300,.2),target_calls=click,
+        baseline_calls=[(tid,name,a+.2,b+.2) for tid,name,a,b in click],
+        operation_windows=[(1,800000,7000000)])
+    doc,_,_=match_for(result,160)
+    opening,after=doc['drawing_stages']
+    assert after['click']
+    assert opening['target'][-1][1]==after['target'][0][0]==2500000
+    assert opening['baseline'][-1][1]==after['baseline'][0][0]==2700000
+
+
 @pytest.mark.parametrize('paired',[True,False])
-def test_window_focus_bounds_before_drawing_refinement(tmp_path,paired):
+def test_early_window_focus_does_not_split_short_prefix(tmp_path,paired):
     def series(first,offset):
         return [frame(first+i,1+offset+i*.05,.065 if i==90 else .004)
                 for i in range(190) if not 60<=i<120 or i%5==0]
@@ -605,13 +653,11 @@ def test_window_focus_bounds_before_drawing_refinement(tmp_path,paired):
         operation_windows=[(1,800000,11000000)])
     doc,row,_=match_for(result,190)
     spans=doc['drawing_stages']
-    assert [s['signal'] for s in spans]==(['event','density'] if paired else ['density'])
+    assert [s['signal'] for s in spans]==['density']
     assert [s[2] for s in spans[-1]['target']]==[1,-1,1]
     if paired:
-        assert spans[0]['target'][0][:2]==[0,700000]
-        assert spans[0]['baseline'][0][:2]==[0,900000]
-        assert spans[1]['target'][0][0]==700000
-        assert spans[1]['baseline'][0][0]==900000
+        assert spans[0]['events']['target'][0][0]==700000
+        assert spans[0]['events']['baseline'][0][0]==900000
         assert row['preanalysis_candidates']
         assert all(c['frame_id']>=410 for c in row['preanalysis_candidates'])
 

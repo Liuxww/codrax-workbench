@@ -2326,8 +2326,13 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         const until=interval.missing?.find(m=>m.side===key&&a<m.start_us&&m.start_us<z)?.start_us??z;
         return {a,z,until,stop,count,local,group,part,pair,event:interval.signal==='event',eventStart:group>0&&part===0,rate:count*1e6/(z-a)};
       }));
-      const end=data.operation_duration_us?.[j]??bands.at(-1).z;
-      return {frames,bands,end,maxUs:frames.reduce((max,p)=>Math.max(max,p[1]),0)};
+      const declared=data.operation_duration_us?.[j];
+      // Older reports can contain just the first event interval. Keep
+      // the actual callback clock even if the recorded end is incomplete.
+      const last=frames.at(-1)[0];
+      const incomplete=last>=(declared??bands.at(-1).z);
+      const end=incomplete?Math.max(last+1,bands.at(-1).z):declared??bands.at(-1).z;
+      return {frames,bands,end,incomplete,maxUs:frames.reduce((max,p)=>Math.max(max,p[1]),0)};
     }));
     const lanes=drawingLanes.get(binding.series_id);
     const limit=Math.max(...lanes.map(lane=>lane.end));
@@ -2355,6 +2360,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }
     label(right,356,seconds(limit),'end');
     const ranges=[];
+    lanes.forEach((lane,j)=>{
+      if(lane.incomplete)ranges.push((j?'基线':'目标')+'记录的结束时间未覆盖全部回调，按实际观测范围展示，超出阶段记录的部分无法判断对应关系。');
+    });
     for(const interval of data.intervals){
       const rows=[interval.target,interval.baseline];
       rows.forEach((spans,j)=>{
@@ -2381,6 +2389,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const height=us=>us<0?0:Math.log1p(us/1000)*scale;
     const durationLabel=us=>us<0?'帧长无法确定':(us/1000).toFixed(2)+' ms';
     const eventNotes=new Map();
+    let hasAnimation=false;
     const shortStages=[];
     lanes.forEach(({bands,frames},j)=>{
       const y=117+j*171,color=j?'#087e75':'#1769a4';
@@ -2388,7 +2397,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const finish=x(end);
       if(finish<right)parts.push(`<rect x="${finish}" y="${y-98}" width="${right-finish}" height="143" fill="white"/>`);
       line(finish,y-98,finish,y+45,color,1.2,'3 3');
-      label(finish,y-103,seconds(end)+' 结束','end');
+      label(finish,y-103,seconds(end)+(lanes[j].incomplete?' 观测至':' 结束'),'end');
       for(const ms of [1,10,100,1000]){
         const at=y-height(ms*1000);
         line(55,at,finish,at,'#e3e9ee');
@@ -2444,19 +2453,72 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       }
       const side=j?'baseline':'target';
       const events=data.events?.[side]??data.intervals.filter(s=>s.click).map(s=>[s[side][0][0],'click','',0]);
+      // The native identity includes the owner, scene, bundle, page
+      // and animation type. A repeated overlapping identity is ambiguous.
+      const open=new Map(),spans=new Map(),closed=new Set(),tracks=[];
+      for(const event of events){
+        const [stamp,kind]=event,edge=/^animation_(start|end)(\[.*\])$/.exec(kind);
+        if(!edge||stamp<0||stamp>=end)continue;
+        const id=edge[2],pending=open.get(id);
+        if(edge[1]==='start'){
+          if(pending)pending.depth++;
+          else open.set(id,{event,depth:1});
+        }else if(pending){
+          if(pending.depth===1&&pending.event&&stamp>pending.event[0]){
+            spans.set(pending.event,event);
+            closed.add(event);
+          }
+          pending.event=null;
+          if(!--pending.depth)open.delete(id);
+        }
+      }
       let labelEnd=55;
-      for(const [stamp,kind,meaning,pair] of events){
+      for(const event of events){
+        if(closed.has(event))continue;
+        const [stamp,kind,meaning,pair]=event,stop=spans.get(event);
         const at=x(stamp);
         if(stamp<0||stamp>=end)continue;
-        const name=({MSG_WINDOW_FOCUS_CHANGED:'窗口焦点变化',MSG_DISPATCH_APP_VISIBILITY:'应用可见性变化'})[meaning]||
-          ({click:'点击',gesture:'手势',swipe:'滑动',resume:'恢复',launch:'启动',bind:'应用绑定',
-            start:'启动',pause:'暂停',stop:'停止',navigation:'导航',window_focus:'窗口焦点变化'})[kind]||'关键事件';
-        const detail=name+'（'+(meaning||kind)+'）';
-        const key=JSON.stringify([pair||side,detail]);
-        if(!eventNotes.has(key))eventNotes.set(key,{detail,times:[]});
-        const stampLabel=(j?'基线 ':'目标 ')+Math.round(stamp/1000)+' ms';
+        const animation=/^animation_(start|end):(.+)$/.exec(meaning);
+        const scene=animation&&({LAUNCHER_APP_LAUNCH_FROM_ICON:'桌面图标启动应用'})[animation[2]];
+        const motion=meaning?.startsWith('DispatchTouchEvent:')&&meaning.split(':')[1];
+        const touch=({stationary:'原地触摸',return:'触点回到起点',up:'触点向上移动',down:'触点向下移动',left:'触点向左移动',right:'触点向右移动'})[motion];
+        const name=touch||(animation?(scene||animation[2])+'动效'+(stop?'':animation[1]==='start'?'开始':'结束'):
+          ({MSG_WINDOW_FOCUS_CHANGED:'窗口焦点变化',MSG_DISPATCH_APP_VISIBILITY:'应用可见性变化'})[meaning]||
+          ({click:'点击',gesture:'触摸手势',swipe:'滑动',resume:'恢复',launch:'启动',bind:'应用绑定',
+            start:'启动',pause:'暂停',stop:'停止',navigation:'导航',window_focus:'窗口焦点变化'})[kind]||meaning||kind);
+        const point=touch?'DispatchTouchEvent':animation?animation[2]:meaning||kind;
+        const detail=name===point?name:name+'（'+point+'）';
+        const boundary=data.intervals.slice(1).some(interval=>{
+          const begin=interval[side][0][0];
+          return (pair&&begin===stamp)||(stop?.[3]&&begin===stop[0]);
+        });
+        const aligned=pair&&(!stop||stop[3]);
+        const role=boundary?'两侧对齐，用于划分阶段':aligned?'两侧对齐，辅助定位帧，未切段':
+          stop&&(pair||stop[3])?'仅一个端点对齐，未确认整段对应':'仅标记本侧时间，未确认对应事件';
+        const key=JSON.stringify([aligned?pair:side,stop?.[3],detail,role]);
+        if(!eventNotes.has(key))eventNotes.set(key,{detail,role,times:[]});
+        const duration=stop?Math.round((stop[0]-stamp)/1000)+' ms':'';
+        const stampLabel=(j?'基线 ':'目标 ')+Math.round(stamp/1000)+(stop?' – '+Math.round(stop[0]/1000)+' ms，持续 '+duration:' ms');
         eventNotes.get(key).times.push(stampLabel);
-        parts.push(`<g data-drawing-event="${esc(kind)}"><title>${esc(detail+' · '+stampLabel)}</title>`);
+        parts.push(`<g data-drawing-event="${esc(kind)}"><title>${esc(detail+' · '+stampLabel+' · '+role)}</title>`);
+        if(stop){
+          hasAnimation=true;
+          const z=x(stop[0]),w=z-at;
+          let track=tracks.findIndex(t=>t<=at);
+          if(track<0)track=tracks.length;
+          const top=y-84-track*6;
+          tracks[track]=z;
+          parts.push(`<rect data-drawing-span="animation" x="${at}" y="${top}" width="${w}" height="${y-top}" fill="#7050b0" opacity=".09"/>
+            <rect x="${at}" y="${top}" width="${w}" height="5" rx="2" fill="#7050b0"/>`);
+          const text=name+' · '+duration;
+          const left=Math.max(at,labelEnd);
+          if(left+text.length*12<=finish){
+            parts.push(`<text x="${left}" y="${top-4}" style="fill:#553397;stroke:white;stroke-width:3;paint-order:stroke">${esc(text)}</text>`);
+            labelEnd=left+text.length*12+6;
+          }
+          parts.push('</g>');
+          continue;
+        }
         line(at,y-94,at,y,'#7050b0',1.3,'3 3');
         parts.push(`<path fill="#7050b0" d="M${at} ${y-94}l-4 -7h8Z"/></g>`);
         const width=name.length*12,left=Math.min(at+6,finish-width);
@@ -2541,12 +2603,13 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       <div class="drawing-key"><span style="color:#1769a4">▎目标 ${lanes[0].frames.length} 帧，共 ${lanes[0].bands.length} 段</span><span style="color:#087e75">▎基线 ${lanes[1].frames.length} 帧，共 ${lanes[1].bands.length} 段</span>
         <span style="color:#087e75">✓ 可对比</span><span>? 对应不确定</span><span style="color:#bd402c">× 不可对比${ranges.length?'（红底）':''}</span>
         <span style="color:#bd402c">■ 丢帧（浅色为其他丢帧）</span>
-        <span style="color:#7050b0">▼ 关键事件</span>
+        <span style="color:#7050b0">▼ 关键事件</span>${hasAnimation?'<span style="color:#7050b0">▬ 动效区间</span>':''}
         ${lanes.some(l=>l.bands.some((b,i)=>i&&!b.eventStart))?'<span>┆ 绘制行为分界</span>':''}
         <span style="color:#087e75">● 实线确认</span><span style="color:#98620a">○ 虚线参考</span></div>
       <div class="drawing-scroll"><svg viewBox="0 -26 ${canvas} 413" ${focus?`style="width:${canvas/994*100}%;min-width:${canvas/994*780}px" data-center="${(x(t)+x(b))/2/canvas}"`:''} role="img" aria-label="操作内目标与基线的绘制帧长、阶段和原始选帧位置">${parts.join('')}</svg></div>
       ${shortStages.length?'<p>'+esc(shortStages.join('　·　'))+'</p>':''}
-      ${eventNotes.size?`<div class="drawing-events">${Array.from(eventNotes.values(),({detail,times})=>`<span><b>${esc(detail)}</b>　${esc(times.join(' / '))}</span>`).join('')}</div>`:''}
+      ${eventNotes.size?`<div class="drawing-events">${Array.from(eventNotes.values(),({detail,role,times})=>`<span><b>${esc(detail)}</b>　${esc(times.join(' / '))} · ${esc(role)}</span>`).join('')}</div>
+      <p>两侧都能观察到事件前后的帧时，按事件先后顺序选帧。${Array.from(eventNotes.values()).some(n=>n.detail.includes('DispatchTouchEvent'))?'触点方向取按下到抬起的主要位移方向，原地触摸表示采样坐标未变。':''}${Array.from(eventNotes.values()).some(n=>n.detail.includes('动效'))?'动效起止标记场景持续时间。':''}</p>`:''}
       <p>帧长按帧卡分析窗口计算（对数刻度）　·　横轴从各自操作起点计时${focus?'，可横向滚动查看全程':''}${preview?'　·　预览保留原始选帧位置':''}</p>
       ${item.baseline_match?.reason?'<p>'+esc(item.baseline_match.reason==='Same key event: first subsequent frame'?'两侧都是同一关键事件后的首帧。':item.baseline_match.reason)+'</p>':''}</section>`;
   }

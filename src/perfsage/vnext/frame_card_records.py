@@ -9,6 +9,7 @@ def drawing_timelines(analysis,by_id):
     """Bind the native stage evidence to the original pair, never a preview."""
     matching=(analysis.get('comparison_contract') or {}).get('frame_matching') or {}
     lanes={}
+    unmatched_offsets={}
     profiles={(p.get('source_id'),p.get('start_ns')):p['duration_ns']//1000
               for p in analysis.get('operation_frame_profiles',()) if p.get('duration_ns')}
     for span in matching.get('drawing_stages',()):
@@ -19,6 +20,8 @@ def drawing_timelines(analysis,by_id):
                 profiles.get((key[j],key[j+2])) for j in (0,3)]
             lanes[key]=dict(target=span['target_points'],baseline=span['baseline_points'],
                             operation_duration_us=duration,events=span.get('events',{}),intervals=[])
+            if 'unmatched_target_us' in span:
+                unmatched_offsets[key]=set(span['unmatched_target_us'])
         if key in lanes:
             lanes[key]['intervals'].append({name:span[name] for name in
                 ('target','baseline','signal','click','missing') if name in span})
@@ -52,8 +55,10 @@ def drawing_timelines(analysis,by_id):
                 series=lane['baseline' if j else 'target']
                 if not (series.startswith(f'{us},') or f';{us},' in series):break
                 positions.append(us)
-            if len(positions)==len(offsets):
-                choices.append((key,positions))
+            if len(positions)!=len(offsets):continue
+            if not baseline_id and key in unmatched_offsets and positions[0] not in unmatched_offsets[key]:
+                continue
+            choices.append((key,positions))
         if len(choices)!=1:continue
         key,positions=choices[0]
         scope=by_id[identity].get('scope') or {}
