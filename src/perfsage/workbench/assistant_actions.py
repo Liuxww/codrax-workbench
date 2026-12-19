@@ -50,7 +50,7 @@ def _job_trace_names(db,job):
     return [row['name'][:128] for row in names]
 
 
-def resource_context(store, selected_job_id=None, attachment_ids=None, message='', *, report_only=False):
+def resource_context(store, selected_job_id=None, attachment_ids=None, message='', *, report_only=False, admin=False):
     """Bounded metadata only: no Trace, model configuration, credentials or paths."""
     if selected_job_id is not None and (not isinstance(selected_job_id, str) or not re.fullmatch(JOB_ID, selected_job_id)):
         raise WorkbenchError('invalid_assistant_context')
@@ -142,7 +142,7 @@ def resource_context(store, selected_job_id=None, attachment_ids=None, message='
                 if len(named_roots)<30:named_roots.append(item)
             elif len(roots)<30:roots.append(item)
         roots=named_roots+roots[:30-len(named_roots)]
-        accounts = [dict(row) for row in db.execute('SELECT id,username,enabled FROM users ORDER BY username LIMIT 30')]
+        accounts = [dict(row) for row in db.execute('SELECT id,username,enabled FROM users ORDER BY username LIMIT 30')] if admin else []
     return dict(jobs=jobs, datasets=datasets, attachments=attachments, profiles=profiles, roots=roots,
                 accounts=accounts,
                 selected_job_id=selected_job_id, scope='recent_metadata_only',

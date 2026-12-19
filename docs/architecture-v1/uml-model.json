@@ -6,6 +6,16 @@
     "kernel": "C++"
   },
   "classes": {
+    "WorkbenchAccess": {
+      "kind": "orchestration",
+      "members": [
+        "Auth.require_admin: current enabled platform administrator",
+        "Auth.set_admin: check revision, retain enabled administrator, revoke sessions and audit",
+        "resource: shared project reads, creator or administrator for in-place mutations",
+        "job_actions: share rerun and load-results, filter changes by creator",
+        "dataset_users: protect other users' task and evidence references"
+      ]
+    },
     "WorkbenchOnlineRelease": {
       "kind": "orchestration",
       "members": [

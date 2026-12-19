@@ -350,19 +350,16 @@ async function main() {
   assert.match(text(run(`progressNode(${summaryJob})`)),/阶段报告已可下载，最终结论将在总结完成后发布/);
   assert.match(text(run("progressNode({status:'running',progress:{execution_progress:{stage:'summarizing',unit:'platforms',finished:1,total:2,platform_progress:{platform:'guest',finished:3,total:6}}}})")),/卓易通 · 已完成 3\/6 个操作/);
   assert.equal(run("jobStatus({status:'completed',progress:{execution_progress:{stage:'summary_finalization'}}})"),'已完成');
-  const originalEnter=run('enter'), originalRoute=route;
-  route=async path=>path==='/login'?{body:{user:{username:'guest'},csrf:'default-csrf'}}:originalRoute(path);
-  run('enter=async session=>{globalThis.defaultSession=session;}');
-  await get('default-login').listeners.click({target:get('default-login')});
-  const defaultRequest=calls.find(call=>call.path==='/login');
-  assert.deepEqual(JSON.parse(defaultRequest.body),{username:'guest',password:'guest123'});
-  assert.equal(context.defaultSession.user.username,'guest');
-  assert.equal(context.defaultSession.csrf,'default-csrf');
-  run('registrationForm(true)');assert.equal(get('default-login').hidden,true);
-  run('registrationForm(false)');assert.equal(get('default-login').hidden,false);
-  context.originalEnter=originalEnter;run('enter=originalEnter');route=originalRoute;calls.length=0;
+  run('registrationForm(true)');assert.equal(get('login-form').hidden,true);
+  run('registrationForm(false)');assert.equal(get('login-form').hidden,false);
+  run("state.user={id:'me',admin:false};state.datasets=[{id:'other',creator:'someone',creator_name:'同事',status:'ready'}];renderDatasetManager()");
+  assert.match(text(get('data-manager')),/同事/);
+  assert.doesNotMatch(text(get('data-manager')),/删除/);
+  run('state.user.admin=true;renderDatasetManager()');
+  assert.match(text(get('data-manager')),/删除/);
+  run('state.user.admin=false');calls.length=0;
 
-  run("state.datasets=[{id:'shared',name:'共享测试',source_type:'shared',status:'ready'},{id:'upload',name:'上传测试',source_type:'upload',status:'deletion_failed'},{id:'version',name:'版本测试',source_type:'version',status:'registered'}];renderDatasetManager()");
+  run("state.datasets=[{id:'shared',name:'共享测试',source_type:'shared',status:'ready'},{id:'upload',creator:'me',name:'上传测试',source_type:'upload',status:'deletion_failed'},{id:'version',name:'版本测试',source_type:'version',status:'registered'}];renderDatasetManager()");
   assert.match(text(get('data-manager')),/共享测试.*共享目录.*上传测试.*重试删除.*版本获取/);
   const oldRequest=run('request'),oldLoad=run('loadDatasets'),oldCapacity=run('loadVersionDatasets');
   context.confirm=()=>false;
@@ -1070,6 +1067,11 @@ async function main() {
   get('directory-selection-clear').listeners.click();finishSelection({body:{selection:{filenames:['stale.sys']},row_count:1,unique_count:1,duplicate_count:0}});
   await parsingSelection;assert.equal(run('directoryTraceSelection'),null);
   route=async path=>({body:path==='/admin/users'?{items:[{id:'usr-other',username:'other',enabled:true}]}:{}});
+  const beforeAdmin=calls.length;
+  await run("applyAssistantPlan({action:'disable_account',parameters:{account_id:'usr-other'}},state.generation)");
+  assert.equal(calls.length,beforeAdmin);
+  assert.match(text(get('assistant-messages').children.at(-1)),/需要管理员/);
+  run('state.user.admin=true');
   const beforeDisable=calls.filter(x=>x.path.endsWith('/disable')).length;
   await run("applyAssistantPlan({action:'disable_account',parameters:{account_id:'usr-other'}},state.generation)");
   assert.equal(calls.filter(x=>x.path.endsWith('/disable')).length,beforeDisable);
@@ -1081,6 +1083,7 @@ async function main() {
   await resetAnswer.children.find(x=>x.tag==='button').listeners.click();
   assert.equal(password.value,'');assert.equal(calls.filter(x=>x.path==='/chat?stream=false').length,modelRequests);
   assert.equal(JSON.parse(calls.findLast(x=>x.path.endsWith('/reset')).body).password,'synthetic-new-password');
+  run("state.user.admin=false");
   // Type mismatch rejects the entire batch before any upload.
   run("state.project={id:'p'};state.inputLimits={max_upload_bytes:10000}");
   get('upload-kind').value='trace';
@@ -1146,7 +1149,7 @@ async function main() {
   assert.notEqual(thirdImport.id,secondImport.id);
   // Every registered version dataset is listed with its product/version, and can be released on its own.
   route=async path=>({body:path==='/version-datasets'?{datasets:[
-    {dataset_id:'version-a',name:'音乐 / 1.2.3',status:'ready',created:2,cleanup:''},
+    {dataset_id:'version-a',creator:'u',name:'音乐 / 1.2.3',status:'ready',created:2,cleanup:''},
     {dataset_id:'version-b',name:'音乐 / 2.0',status:'registered',created:1,cleanup:''}]}:{items:[]}});
   await run('loadVersionDatasets()');
   assert.equal(get('version-download').disabled,false);

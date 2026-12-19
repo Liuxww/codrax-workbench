@@ -182,9 +182,7 @@ def _size(paths):
 
 def register_maintenance(app,store,auth,user,archives):
     def authorize(request,mutation):
-        actor=auth.require_account(user(request,mutation))
-        if not actor['admin']:raise WorkbenchError('forbidden',403)
-        return actor
+        return auth.require_admin(user(request,mutation))
 
     def execute(actor,dry_run,names,include_storage=False):
         selected=tuple(dict.fromkeys(x.strip() for x in names.split(',')))

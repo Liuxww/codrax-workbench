@@ -308,3 +308,13 @@ body:has(#workspace:not([hidden]))>.account-menu .account-actions{bottom:calc(10
 .chat-tool-calls summary{cursor:pointer;padding:4px 0}.chat-tool-call{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 16px;padding:5px 0}
 .chat-tool-call span{min-width:0;overflow-wrap:anywhere}.chat-tool-call small{color:#777}.chat-inquiry-state{display:block;margin-top:10px;color:#777}
 @media(max-width:480px){.job-creation-choices dl{grid-template-columns:1fr;gap:3px}.job-creation-choices dd{margin-bottom:8px}}
+
+#users-dialog{width:min(780px,95vw);max-height:88vh;overflow:auto}
+#users-dialog details{border-top:1px solid var(--border);padding:12px 0}
+#users-dialog summary{cursor:pointer;font-weight:600;padding:6px 0}
+#users-dialog .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0}
+#users-dialog .row>span{flex:1 1 200px;overflow-wrap:anywhere}
+#users-dialog .row>.row{flex-basis:100%}
+#users-dialog small{display:block}
+#users-list,#audit-list{max-height:40vh;overflow:auto;overflow-wrap:anywhere}
+#admin-notice:not(:empty){position:sticky;top:0;background:#fff4de;color:#784200;padding:10px;z-index:1}

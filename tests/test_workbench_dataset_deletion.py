@@ -56,7 +56,7 @@ def test_reused_upload_retained_until_last_registration(service):
 def test_version_deletion_releases_capacity_without_download(service):
     app,client,headers,project,_=service;store=app.state.store
     with store.db(write=True) as db:
-        actor=db.execute('SELECT id FROM users LIMIT 1').fetchone()[0]
+        actor=db.execute("SELECT id FROM users WHERE username='analyst'").fetchone()[0]
         db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',('version',project['id'],actor,'registered',encode({'version_groups':[{'side':'target','product_id':'p','version_id':'v'}]}),0))
     assert client.delete(API+'/datasets/version',headers=headers).status_code==200
     from perfsage.workbench.version_lifecycle import cleanup_finished
@@ -144,10 +144,27 @@ def test_downloaded_version_cleans_staging_and_releases_inputs(service):
         assert json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset,)).fetchone()[0])['version_cleanup']['status']=='released'
 
 
-def test_other_logged_in_user_can_delete_data(service):
+def test_only_admin_can_delete_other_users_data(service):
     app,client,headers,_,_=service
     job,dataset,asset,_=task(service)
     login=client.post(API+'/login',json={'username':'outsider','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'}).json()
     headers={'Origin':'http://testserver','X-CSRF-Token':login['csrf']}
+    assert client.delete(API+'/datasets/'+dataset,headers=headers).status_code==403
+    assert asset.exists()
+    login=client.post(API+'/login',json={'username':'admin','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'}).json()
+    headers={'Origin':'http://testserver','X-CSRF-Token':login['csrf']}
     assert client.delete(API+'/datasets/'+dataset,headers=headers).status_code==200
     assert not asset.exists()
+
+
+def test_shared_input_is_protected_in_both_deletion_directions(service):
+    app,client,headers,project,outsider=service
+    job,dataset,asset,directory=task(service)
+    with app.state.store.db(write=True) as db:
+        db.execute('UPDATE jobs SET creator=? WHERE id=?',(outsider['id'],job['id']))
+    assert client.delete(API+'/datasets/'+dataset,headers=headers).status_code==409
+    assert asset.exists()
+    session=client.post(API+'/login',json=dict(username='outsider',password='synthetic-password-1234'),headers={'Origin':'http://testserver'}).json()
+    headers={'Origin':'http://testserver','X-CSRF-Token':session['csrf']}
+    assert client.delete(API+'/jobs/'+job['id'],headers=headers).status_code==200
+    assert asset.exists() and not directory.exists()

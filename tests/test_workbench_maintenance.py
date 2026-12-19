@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +12,7 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from perfsage.workbench import maintenance,storage
+from perfsage.workbench.auth import Auth
 from perfsage.workbench.contracts import API_PREFIX,WorkbenchError
 from perfsage.workbench.job_progress import progress_directory
 from perfsage.workbench.result_archives import ResultArchives
@@ -36,6 +36,7 @@ class Maintenance(unittest.TestCase):
             db.execute('CREATE TABLE input_capacity_reservations(part_path TEXT)')
             db.execute('CREATE TABLE input_capacity_paths(path TEXT,disk_bytes INTEGER)')
             db.execute("INSERT INTO users(id,username,password_hash,admin) VALUES('user','user','test',1)")
+            db.execute("INSERT INTO users(id,username,password_hash) VALUES('guest','guest','test')")
             db.execute("INSERT INTO projects(id,name,created) VALUES('project','sample',0)")
             db.execute("""INSERT INTO jobs(id,creator,project_id,kind,request_key,request_digest,
                        request,status,engine_run_id,created,updated,attempt)
@@ -53,8 +54,8 @@ class Maintenance(unittest.TestCase):
             return JSONResponse({'code':exc.code},status_code=exc.status)
         def user(request,mutation):
             if mutation and request.headers.get('x-csrf-token')!='valid':raise WorkbenchError('csrf',403)
-            return dict(id='user',admin=request.headers.get('role')=='admin')
-        maintenance.register_maintenance(app,self.store,SimpleNamespace(require_account=lambda u:u),user,None)
+            return dict(id='user' if request.headers.get('role')=='admin' else 'guest',revision=1)
+        maintenance.register_maintenance(app,self.store,Auth(self.store),user,None)
         self.client=TestClient(app,headers={'role':'admin','X-CSRF-Token':'valid'})
         self.addCleanup(self.client.close)
         self.url=API_PREFIX+'/maintenance/cleanup'

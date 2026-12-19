@@ -48,7 +48,7 @@ def test_password_hash_and_bootstrap(env):
     assert hashed.startswith('$argon2id$v=19$m=65536,t=3,p=1$')
     assert PASSWORD not in audit_text and 'password_hash' not in one
     denied(lambda: auth.create_user('rogue', PASSWORD, admin=True), 401)
-    assert auth.create_user('shared-new', PASSWORD, actor=one)['username']=='shared-new'
+    denied(lambda:auth.create_user('shared-new', PASSWORD, admin=True, actor=dict(one,admin=True)),403)
     denied(lambda: auth.create_user('one', PASSWORD, actor=admin), 409)
 
 
@@ -94,7 +94,10 @@ def test_all_accounts_share_projects_and_trace_access_without_members(env):
         db.execute("INSERT INTO members VALUES(?,?,?,?,?)",(first['id'],one['id'],'viewer',0,1))
     for account in (admin,one,two):
         assert [p['id'] for p in auth.list_projects(account)]==[first['id'],second['id']]
-        assert auth.require_admin(account)==account
+        if account['admin']:
+            assert auth.require_admin(account)==account
+        else:
+            denied(lambda:auth.require_admin(account),403)
         for project in (first,second):
             for action in ('read','analyze','raw_trace.read','task.submit'):
                 assert auth.authorize(account,project['id'],action)['raw_read']
@@ -108,7 +111,7 @@ def test_retired_membership_operations_do_not_change_records_or_stop_jobs(env):
     job(store,first,one)
     assert denied(lambda:auth.set_member(two,first['id'],one['id'],None,False,1),410)=='membership_retired'
     assert denied(lambda:auth.get_member(two,first['id'],one['id']),410)=='membership_retired'
-    assert denied(lambda:auth.set_admin(two,one['id'],False,1),410)=='roles_retired'
+    assert denied(lambda:auth.set_admin(two,one['id'],False,1),403)=='forbidden'
     with store.db() as db:
         assert db.execute('SELECT count(*) FROM members').fetchone()[0]==0
         assert db.execute('SELECT cancel_requested FROM jobs').fetchone()[0]==0
@@ -119,22 +122,24 @@ def test_disable_tracks_current_execution_actor_and_preserves_last_login(env):
     job(store,first,one)
     with store.db(write=True) as db:
         db.execute('UPDATE jobs SET projection=?',(json.dumps({'resume_actor':two['id']}),))
-    auth.disable_user(two,one['id'])
+    denied(lambda:auth.disable_user(two,one['id']),403)
+    auth.disable_user(admin,one['id'])
     with store.db() as db:assert db.execute('SELECT cancel_requested FROM jobs').fetchone()[0]==0
     auth.disable_user(admin,two['id'])
     with store.db() as db:assert db.execute('SELECT cancel_requested FROM jobs').fetchone()[0]==1
-    assert denied(lambda:auth.disable_user(admin,admin['id']),409)=='last_enabled_account'
+    assert denied(lambda:auth.disable_user(admin,admin['id']),409)=='last_admin'
     assert auth.login('operator',PASSWORD,'last-enabled')['user']['id']==admin['id']
 
 
 def test_concurrent_disable_cannot_remove_all_login_accounts(env):
     auth,store,admin,one,two,*_=env
     auth.disable_user(admin,two['id'])
+    one=auth.set_admin(admin,one['id'],True,one['revision'])
     def disable(account):
         try:auth.disable_user(account,account['id']);return 'disabled'
         except WorkbenchError as exc:return exc.code
     with ThreadPoolExecutor(max_workers=2) as executor:results=list(executor.map(disable,(admin,one)))
-    assert sorted(results)==['disabled','last_enabled_account']
+    assert sorted(results)==['disabled','last_admin']
     with store.db() as db:assert db.execute('SELECT count(*) FROM users WHERE enabled=1').fetchone()[0]==1
 
 
@@ -277,24 +282,17 @@ def test_default_login_does_not_replace_existing_credentials(tmp_path):
     assert auth.login('guest', 'private', 'peer')['user'] == account
 
 
-def test_default_login_preserves_password_changes_and_disabling(tmp_path):
-    auth = Auth(Store(tmp_path).initialize())
-    operator = auth.create_user('operator', PASSWORD)
-    account = auth.login('guest', 'guest123', 'peer')['user']
-    auth.change_password(account, 'guest123', 'x')
-    denied(lambda: auth.login('guest', 'guest123', 'peer'), 401)
-    account = auth.login('guest', 'x', 'peer')['user']
-    auth.disable_user(operator, account['id'])
-    denied(lambda: auth.login('guest', 'x', 'peer'), 401)
-    denied(lambda: auth.login('guest', 'guest123', 'peer'), 401)
-
-
-def test_concurrent_default_login_provisions_one_identity(tmp_path):
-    store = Store(tmp_path).initialize()
-    auth = Auth(store)
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        sessions = list(executor.map(lambda peer: auth.login('guest', 'guest123', peer), ['one', 'two']))
-    assert sessions[0]['user'] == sessions[1]['user']
-    assert sessions[0]['token'] != sessions[1]['token']
+def test_admin_role_changes_revoke_sessions_and_preserve_last_admin(env):
+    auth,store,admin,one,two,*_=env
+    old=auth.login('one',PASSWORD,'peer')
+    denied(lambda:auth.reset_password(one,admin['id'],'x'),403)
+    denied(lambda:auth.set_admin(admin,admin['id'],False,admin['revision']),409)
+    promoted=auth.set_admin(admin,one['id'],True,one['revision'])
+    denied(lambda:auth.authenticate(old['token']),401)
+    denied(lambda:auth.set_admin(admin,one['id'],False,one['revision']),409)
+    session=auth.login('one',PASSWORD,'peer')
+    assert session['user']['admin']
+    auth.set_admin(admin,one['id'],False,promoted['revision'])
+    denied(lambda:auth.authenticate(session['token']),401)
     with store.db() as db:
-        assert db.execute('SELECT count(*) FROM users').fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM audit WHERE action='user.admin'").fetchone()[0]==2

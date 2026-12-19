@@ -38,7 +38,8 @@ def _plan(store,db,job,archives):
     for row in other:
         if row['kind']=='analysis' or row['status'] not in STOPPED:used.update(_ids(row))
     from .dataset_deletion import UNAVAILABLE
-    unavailable={row['id'] for row in db.execute('SELECT id,status FROM datasets') if row['status'] in UNAVAILABLE}
+    unavailable={row['id'] for row in db.execute('SELECT id,status,creator FROM datasets')
+                 if row['status'] in UNAVAILABLE or not job['creator'] or row['creator']!=job['creator']}
     datasets=sorted(_ids(job)-used-unavailable)
     # Evidence may retain an asset independently of the submitted dataset list.
     datasets=[value for value in datasets if not db.execute(
@@ -101,7 +102,8 @@ def _plan(store,db,job,archives):
         for path in logs.iterdir():
             if re.fullmatch(re.escape(job['id'])+r'-\d+\.log',path.name):add(path,logs)
     from .version_trace_retention import receipt_directory
-    receipts=receipt_directory(store,job['id'])
+    # Use the same workspace path spelling as the deletion allowlist on Windows.
+    receipts=store.root/'version-trace-recovery'/receipt_directory(store,job['id']).name
     if receipts.exists():add(receipts,receipts.parent)
     from .job_progress import progress_directory
     for (number,) in db.execute('SELECT number FROM attempts WHERE job_id=?',(job['id'],)):

@@ -157,11 +157,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if mutation:return auth.check_mutation(token,request.headers.get('x-csrf-token'),request.headers.get('origin'),origins)
         return auth.authenticate(token)
 
-    def resource(request,table,key,capability='read',mutation=False):
+    def resource(request,table,key,capability='read',mutation=False,*,owner_only=False):
         actor=user(request,mutation)
         with store.db() as db:row=db.execute('SELECT * FROM '+table+' WHERE id=?',(key,)).fetchone()
         if not row:raise WorkbenchError('not_found',404)
         auth.authorize(actor,row['project_id'],capability)
+        if owner_only and not actor['admin'] and row['creator']!=actor['id']:
+            raise WorkbenchError('forbidden',403)
         return actor,dict(row)
 
     def page(request):
@@ -300,7 +302,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.delete(API+'/datasets/{dataset_id}')
     async def dataset_delete(dataset_id:str,request:Request):
-        actor,data=resource(request,'datasets',dataset_id,'dataset.write',True)
+        actor,data=resource(request,'datasets',dataset_id,'dataset.write',True,owner_only=True)
         from .dataset_deletion import delete_dataset
         result=await run_in_threadpool(delete_dataset,store,dataset_id,actor)
         if scheduler:scheduler.notify_revocation()
@@ -308,7 +310,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.post(API+'/datasets/{dataset_id}/release-version',status_code=202)
     async def release_version(dataset_id:str,request:Request):
-        actor,data=resource(request,'datasets',dataset_id,'dataset.write',True)
+        actor,data=resource(request,'datasets',dataset_id,'dataset.write',True,owner_only=True)
         await body(request,())
         with store.db(write=True) as db:
             data=db.execute('SELECT * FROM datasets WHERE id=?',(dataset_id,)).fetchone()
@@ -317,8 +319,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             require_available(db,{},dataset_id,allow_missing_inputs=True)
             if not frozen.get('version_groups'):raise WorkbenchError('action_unavailable',409)
             if frozen.get('version_cleanup',{}).get('status')=='released':return {'accepted':True}
-            for job in db.execute("SELECT * FROM jobs WHERE status NOT IN ('completed','partial','failed','cancelled')"):
-                if job['dataset_id']==dataset_id or dataset_id in json.loads(job['request']).get('dataset_ids',[]):
+            from .dataset_deletion import dataset_users
+            for job in dataset_users(db,dataset_id,actor):
+                if job['status'] not in ('completed','partial','failed','cancelled'):
                     raise WorkbenchError('version_capacity_busy',409)
             cleanup=frozen.get('version_cleanup',{})
             if cleanup.pop('blocked',False):cleanup.pop('error_logged',None)
@@ -745,7 +748,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from .assistant_actions import resolve_job
             if decision.intent=='operation':
                 for identity in attachments:resource(request,'datasets',identity)
-                context=await run_in_threadpool(resource_context,store,decision.target_job_id,attachments,decision.focus)
+                context=await run_in_threadpool(resource_context,store,decision.target_job_id,attachments,decision.focus,admin=actor['admin'])
             else:
                 context=dict(context,attachments=[])
             legacy_target=resolve_job('',decision.focus,context)
@@ -759,7 +762,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.post(API+'/assistant/plan')
     async def assistant_plan(request:Request):
-        user(request,True)
+        actor=user(request,True)
         value=getattr(request.state,'assistant_value',None)
         if value is None:value=await body(request,('message','profile_id','selected_job_id','history','attachment_ids'),('message',))
         from .statistics import statistics_intent, published_statistics
@@ -780,7 +783,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from .assistant_actions import resource_context
             if getattr(request.state,'assistant_emit',None):request.state.assistant_emit(dict(type='status',phase='locating_data',message='正在定位数据…'))
             context=getattr(request.state,'assistant_context',None)
-            if context is None:context=resource_context(store,value.get('selected_job_id'),value.get('attachment_ids'),value['message'])
+            if context is None:context=resource_context(store,value.get('selected_job_id'),value.get('attachment_ids'),value['message'],admin=actor['admin'])
             from .assistant import is_source_operation
             semantic=context.get('semantic_intent')
             try:
@@ -828,6 +831,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             except ValueError:
                 raise WorkbenchError('invalid_assistant_parameters',400,message='请求中的数据选择、来源路径或分析范围无效，请核对后重试。') from None
             draft=result.get('plan',{})
+            if draft.get('action') in ('accounts','resources','audit','create_account','disable_account','reset_account'):
+                auth.require_admin(actor)
             parameters=draft.get('parameters',{})
             relative=parameters.get('relative_path','')
             if (draft.get('action')=='import_directory' and '服务器' in value['message'] and
@@ -927,7 +932,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.post(API+'/agent/chat')
     async def agent_chat_reply(request:Request, stream:bool=True):
-        owner=user(request,True)['id']
+        actor=user(request,True)
+        owner=actor['id']
         value=getattr(request.state,'agent_value',None)
         if value is None:
             value=await body(request,('message','history','mode','profile_id','selected_job_id','attachment_ids','inquiry_context','skill'),('message',))
@@ -1213,8 +1219,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if workspace_turn and draft_action=='continue':
                 if not selected_job or len(report_targets)>1 or attachment_ids or not analysis_intent.strip():
                     raise WorkbenchError('invalid_agent_query',400,'请选定一份双版本报告并明确要补查的问题。')
-                actor,job=resource(request,'jobs',selected_job,'report.read')
-                auth.authorize(actor,job['project_id'],'task.submit')
+                reader,job=resource(request,'jobs',selected_job,'report.read')
+                auth.authorize(reader,job['project_id'],'task.submit')
                 from .report_findings import continuation
                 revision=await run_in_threadpool(continuation,store,job)
                 return dict(source='builtin',execution='confirm',plan=dict(action='rerun',job_id=selected_job,
@@ -1225,7 +1231,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 operation=tool_scope('operation',application_name,create_analysis=draft_action=='prepare',
                                      **({'draft_action':draft_action} if draft_action else {}))
                 target=operation.target_job_id
-                context=await run_in_threadpool(resource_context,store,target,attachment_ids,message)
+                context=await run_in_threadpool(resource_context,store,target,attachment_ids,message,admin=actor['admin'])
                 context.update(current_message=message,has_analysis_draft=value.get('has_analysis_draft',False),
                     semantic_intent=dict(intent='operation',target_job_id=target,automatic_target=resolve_job('',message,context)==target,
                         create_analysis=operation.create_analysis,draft_action=operation.draft_action,application_name=application_name))
@@ -1546,7 +1552,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.get(API+'/admin/resources')
     def resources(request:Request):
-        auth.require_account(user(request))
+        auth.require_admin(user(request))
         with store.db() as db:
             rows=db.execute('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').fetchall()
             active=db.execute("SELECT id,kind,status,cancel_requested FROM jobs WHERE status IN ('accepted','queued','ready','preparing','running','stopping') ORDER BY created,id LIMIT 100").fetchall()
@@ -1554,12 +1560,12 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.get(API+'/admin/health')
     def admin_health(request:Request):
-        auth.require_account(user(request))
+        auth.require_admin(user(request))
         return {'status':'ok','scheduler_started':bool(scheduler and scheduler.started),'schema':1}
 
     @app.post(API+'/admin/jobs/{job_id}/stop',status_code=202)
     async def operational_stop(job_id:str,request:Request):
-        actor=user(request,True);auth.require_account(actor)
+        actor=user(request,True);auth.require_admin(actor)
         value=await body(request,('reason',),('reason',))
         if not isinstance(value['reason'],str) or not 1<=len(value['reason'].strip())<=256:raise WorkbenchError('invalid_stop_reason')
         with store.db(write=True) as db:
@@ -1574,11 +1580,15 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.get(API+'/admin/audit')
     def audit_get(request:Request):
-        auth.require_account(user(request))
+        auth.require_admin(user(request))
         try:cursor=int(request.query_params.get('cursor','0'));limit=int(request.query_params.get('limit','50'))
         except ValueError:raise WorkbenchError('invalid_pagination') from None
         if cursor<0 or not 1<=limit<=100:raise WorkbenchError('invalid_pagination')
-        with store.db() as db:rows=db.execute('SELECT id,actor,project_id,action,object_id,created FROM audit WHERE id>? ORDER BY id LIMIT ?',(cursor,limit+1)).fetchall()
+        with store.db() as db:
+            if request.query_params.get('latest')=='true':
+                rows=db.execute('SELECT id,actor,project_id,action,object_id,created FROM audit ORDER BY id DESC LIMIT ?',(limit,)).fetchall()
+            else:
+                rows=db.execute('SELECT id,actor,project_id,action,object_id,created FROM audit WHERE id>? ORDER BY id LIMIT ?',(cursor,limit+1)).fetchall()
         return {'items':[dict(row) for row in rows[:limit]],'next_cursor':rows[limit-1]['id'] if len(rows)>limit else None}
 
     @app.post(API+'/logout')
@@ -1600,6 +1610,26 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     async def project_create(request:Request):
         actor=user(request,True);value=await body(request,('name','admin_user_id'),('name',))
         return auth.create_project(actor,**value)
+
+    @app.delete(API+'/projects/{project}')
+    def project_delete(project:str,request:Request):
+        actor=auth.require_admin(user(request,True))
+        with store.db(write=True) as db:
+            if db.execute("SELECT 1 FROM settings WHERE key='portal_workspace' AND value=?",(project,)).fetchone():
+                raise WorkbenchError('workspace_in_use',409,message='当前共享工作区不能删除。')
+            if db.execute('SELECT 1 FROM profiles WHERE project_id=?',(project,)).fetchone():
+                raise WorkbenchError('project_in_use',409,message='项目仍有关联配置。')
+            if db.execute('SELECT 1 FROM input_capacity_reservations WHERE project_id=? UNION ALL '
+                          'SELECT 1 FROM input_capacity_paths WHERE project_id=? LIMIT 1',(project,project)).fetchone():
+                raise WorkbenchError('project_in_use',409,message='项目仍有上传或存储占用。')
+            db.execute('DELETE FROM input_capacity_projects WHERE project_id=?',(project,))
+            try:
+                removed=db.execute('DELETE FROM projects WHERE id=?',(project,))
+            except sqlite3.IntegrityError as exc:
+                raise WorkbenchError('project_in_use',409,message='只能删除没有关联数据或任务的空项目。') from exc
+            if not removed.rowcount:raise WorkbenchError('not_found',404)
+            audit(db,actor['id'],'project.delete',project,project)
+        return {'deleted':True}
 
     @app.post(API+'/workspace')
     async def workspace_open(request:Request):
@@ -1626,7 +1656,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             args.append(project)
         query=f'FROM datasets WHERE {where} ORDER BY created DESC,id DESC LIMIT ?'
         with store.db() as db:
-            rows=db.execute(f'SELECT id,project_id,status,error_code,created,revision,request,'
+            rows=db.execute(f'SELECT id,project_id,status,error_code,created,revision,request,creator,'
+                            f'(SELECT username FROM users WHERE id=datasets.creator) AS creator_name,'
                             f'(SELECT summary FROM dataset_manifest_summaries WHERE dataset_id=datasets.id) AS manifest_summary '
                             f'{query}',(*args,limit+1)).fetchall()
             result=[public_dataset(db,row) for row in rows[:limit]]
@@ -1934,7 +1965,15 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             items=[public_job(row,job_actions(row,allowed,actor,catalog=db)) for row in rows[:limit]]
         return conditional_page(request,{'items':items,'next_cursor':next_cursor(rows,limit)})
 
+    shared_job_actions=('rerun','load-results')
+
     def job_actions(row,allowed,actor,*,catalog=None,requested_action=None):
+        available=task_actions(row,allowed,catalog,requested_action)
+        if actor['admin'] or row['creator']==actor['id']:
+            return available
+        return [action for action in available if action in shared_job_actions]
+
+    def task_actions(row,allowed,catalog,requested_action):
         if 'analyze' not in allowed:return []
         from .job_deletion import deletable
         # List pages borrow the service catalog and leave result actions to the task detail.
@@ -2324,7 +2363,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.post(API+'/jobs/{job_id}/{action}',status_code=202)
     async def job_action(job_id:str,action:str,request:Request):
-        actor,row=resource(request,'jobs',job_id,'task.submit',True)
+        actor,row=resource(request,'jobs',job_id,'task.submit',True,owner_only=action not in shared_job_actions)
         if action=='delete':raise WorkbenchError('action_unavailable',409)
         allowed=await run_in_threadpool(job_actions,row,actions(actor,row['project_id']),actor,requested_action=action)
         if action not in allowed:raise WorkbenchError('action_unavailable',409)
@@ -2393,7 +2432,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.delete(API+'/jobs/{job_id}')
     async def job_delete(job_id:str,request:Request):
-        actor,row=resource(request,'jobs',job_id,'task.submit',True)
+        actor,row=resource(request,'jobs',job_id,'task.submit',True,owner_only=True)
         from .job_deletion import delete_job
         result=await run_in_threadpool(delete_job,store,job_id,actor,result_archives)
         if scheduler:scheduler.notify_revocation()
@@ -2470,15 +2509,21 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.get(API+'/admin/users')
     def users(request:Request):
         actor=user(request)
-        auth.require_account(actor)
+        auth.require_admin(actor)
         with store.db() as db:
-            rows=db.execute('SELECT id,username,enabled,admin,must_change,revision FROM users ORDER BY username LIMIT 100').fetchall()
+            rows=db.execute('SELECT id,username,enabled,admin,must_change,revision FROM users ORDER BY username').fetchall()
         return {'items':[dict(row) for row in rows],'next_cursor':None}
 
     @app.post(API+'/admin/users')
     async def user_create(request:Request):
         actor=user(request,True);value=await body(request,('username','password','admin'),('username','password'))
         return await run_in_threadpool(auth.create_user,**value,must_change=True,actor=actor)
+
+    @app.post(API+'/admin/users/{account}/admin')
+    async def user_admin(account:str,request:Request):
+        actor=user(request,True)
+        value=await body(request,('admin','revision'),('admin','revision'))
+        return await run_in_threadpool(auth.set_admin,actor,account,**value)
 
     @app.post(API+'/admin/users/{account}/reset')
     async def user_reset(account:str,request:Request):
@@ -2500,7 +2545,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.get(API+'/projects/{project}/users')
     def project_users(project:str,request:Request):
-        auth.authorize(user(request),project,'read')
+        actor=auth.require_admin(user(request))
+        auth.authorize(actor,project,'read')
         with store.db() as db:rows=db.execute('SELECT id,username,enabled FROM users ORDER BY username').fetchall()
         return {'items':[dict(row) for row in rows],'next_cursor':None}
 

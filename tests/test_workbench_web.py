@@ -84,8 +84,13 @@ def test_javascript_ids_resolve_and_fields_have_labels():
 
 def test_dynamic_content_has_no_html_or_code_execution_sinks():
     source = (ROOT / 'app.js').read_text(encoding='utf-8')
-    for unsafe in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function', 'localStorage', 'sessionStorage'):
+    for unsafe in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function', 'sessionStorage'):
         assert unsafe not in source
+    # The sole persistent write is the polling lease, scoped to an account revision.
+    assert source.count('localStorage') == 1 and 'storage=window.localStorage' in source
+    assert source.count('.setItem(') == 1
+    assert 'storage.setItem(scope,JSON.stringify({owner,expires:now+leaseMs,hidden:document.hidden}))' in source
+    assert 'codrax-workbench-poll:${pageRelease}:${state.user.id}:${state.user.revision}' in source
     assert 'textContent' in source
     assert "credentials:'same-origin'" in source
     assert "headers['X-CSRF-Token'] = state.csrf" in source
@@ -115,9 +120,11 @@ def test_actions_and_submission_remain_server_driven():
     assert "state.pending?.digest !== digest" in source
     assert 'request_key:state.pending.key' in source
     assert 'setTimeout(poll,delay)' in source
-    assert 'document.hidden ? 15000 : 4000' in source
+    assert 'foregroundPollMs=8000, backgroundPollMs=15000' in source
+    assert 'document.hidden ? backgroundPollMs : foregroundPollMs' in source
     assert '?limit=20' in source and 'encodeURIComponent(state.jobCursor)' in source
-    assert 'engine_run_id' not in source
+    # Engine identifiers are display-only in the related IDs section.
+    assert source.count('engine_run_id') == 1 and "['引擎运行',[related.engine_run_id]]" in source
     assert "windows:[]" in source
     assert "hasExcel || range ? 'fence-gap' : 'trace'" in source
     assert 'windows-input' not in source

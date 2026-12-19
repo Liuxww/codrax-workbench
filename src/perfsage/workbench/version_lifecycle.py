@@ -27,7 +27,7 @@ def temporary_prefix(dataset_id):
 def retained_datasets(db):
     """Version datasets whose original inputs were not released yet."""
     return [(dict(data), json.loads(data['request'])) for data in db.execute(
-        f"SELECT id,project_id,status,created,request {_RETAINED_VERSION_DATASETS} ORDER BY created,id")]
+        f"SELECT id,project_id,status,created,creator,request {_RETAINED_VERSION_DATASETS} ORDER BY created,id")]
 
 
 def retained_dataset_ids(db):
@@ -102,7 +102,7 @@ def listing(db):
     for data,request in rows:
         groups=request.get('version_groups',[])
         name='；'.join('%s / %s'%(group.get('product_id','未记录'),group.get('version_id','未记录')) for group in groups)
-        result.append(dict(dataset_id=data['id'],name=name or data['id'],status=data['status'],
+        result.append(dict(dataset_id=data['id'],creator=data['creator'],name=name or data['id'],status=data['status'],
                            created=data['created'],cleanup=request.get('version_cleanup',{}).get('status',''),
                            input_availability='missing' if request.get('input_reconciliation',{}).get('missing_asset_ids') else 'registered'))
     return {'datasets':result}

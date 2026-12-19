@@ -1,5 +1,11 @@
 # codrax 接口契约与验收 V1
 
+### 共享工作区权限
+
+Python 的 `workbench.auth.Auth` 在服务端校验平台管理员和会话版本。项目无成员隔离。共享读取和新建分析沿用原契约，任务和数据的原地修改以创建人或管理员身份授权。任务返回的 `allowed_actions` 按当前账号过滤，数据列表返回 `creator` 与 `creator_name`，版本列表返回 `creator`。助手和页面调用相同的受控接口。
+
+`POST /api/workbench/v1/admin/users/{account}/admin` 接收布尔值 `admin` 与整数 `revision`，返回更新后的公开账号。非管理员返回 403，版本冲突或撤销最后一个有效管理员返回 409。角色更新、会话失效与审计在同一事务提交。管理员可用 `DELETE /api/workbench/v1/projects/{project}` 删除未被引用的空项目，使用 `GET /api/workbench/v1/admin/audit?latest=true` 查看最近操作。详见[共享访问契约](../workbench-shared-access.md)。
+
 ### 已发布帧卡调查
 
 对话工具 `analyze_frames` 复用 `ReportQuerySession.read(document.frames)` 的任务授权、文件身份、取消和本轮读取预算。

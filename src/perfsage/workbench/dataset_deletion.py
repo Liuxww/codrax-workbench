@@ -41,8 +41,15 @@ def _users(db,dataset_id):
         (dataset_id,dataset_id,dataset_id)).fetchall()]
 
 
-def _check_users(store,db,dataset_id):
+def dataset_users(db,dataset_id,actor):
     rows=_users(db,dataset_id)
+    if not actor['admin'] and any(row['creator']!=actor['id'] for row in rows):
+        raise WorkbenchError('dataset_in_use',409,message='其他用户的任务或报告仍引用这份数据，请联系管理员处理。')
+    return rows
+
+
+def _check_users(store,db,dataset_id,actor):
+    rows=dataset_users(db,dataset_id,actor)
     for row in rows:
         if row['status'] not in STOPPED or row['pid'] and (not row['start_identity'] or process_alive(row['pid'],row['start_identity'])):
             raise WorkbenchError('dataset_in_use',409)
@@ -103,7 +110,7 @@ def delete_dataset(store,dataset_id,actor):
             data=db.execute('SELECT * FROM datasets WHERE id=?',(dataset_id,)).fetchone()
             if not data:raise WorkbenchError('not_found',404)
             if data['status']=='deleted':return dict(id=dataset_id,deleted=True)
-            users=_check_users(store,db,dataset_id)
+            users=_check_users(store,db,dataset_id,actor)
             request=json.loads(data['request'])
             plan=(request.get('deletion') or {}).get('plan')
             if not plan or plan.get('workspace')!=str(store.root):plan=_plan(store,db,data)

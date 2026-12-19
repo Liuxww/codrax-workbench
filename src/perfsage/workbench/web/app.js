@@ -30,7 +30,8 @@ async function loadVersionDatasets(generation=state.generation,poll=false) {
   const box=$('version-registered');box.replaceChildren();
   for(const row of state.versionDatasets) {
     const item=node('div',undefined,'row');
-    item.append(node('span',`${row.name} · ${datasetStatusLabel(row)}`),button('放弃并清理',()=>releaseVersion(row.dataset_id)));
+    item.append(node('span',`${row.name} · ${datasetStatusLabel(row)}`));
+    if(state.user.admin || row.creator===state.user.id) item.append(button('放弃并清理',()=>releaseVersion(row.dataset_id)));
     box.append(item);
   }
   if(!state.versionDatasets.length) box.append(node('p','尚无版本数据。'));
@@ -308,6 +309,7 @@ Object.assign(errors,{
 let noticeTimer;
 function notice(message = '') {
   clearTimeout(noticeTimer);
+  $('admin-notice').textContent=$('users-dialog').open?message:'';
   const skillDialogOpen=$('assistant-skills').open;
   $('notice').textContent=skillDialogOpen?'':message;
   $('assistant-skill-notice').textContent=skillDialogOpen?message:'';
@@ -326,9 +328,9 @@ Object.assign(errors,{dataset_roles_required:'多份数据必须各自指定目�
 Object.assign(errors,{invalid_analysis_threshold:'阈值须为不小于 1ms 的正数。'});
 Object.assign(errors,{analysis_engine_changed:'分析引擎已变更，原任务不能恢复。请点击“重新分析（新任务）”，或重新提交分析任务；原任务和报告保留。'});
 Object.assign(errors,{task_must_stop_before_delete:'任务尚未停止。请先取消任务，等待退出后再删除。',task_data_in_use:'相关数据正在被其他任务使用，暂时不能删除。',task_deletion_pending:'正在清理任务数据。',task_deletion_failed:'任务数据未全部清理，请再次点击删除重试。',unsafe_deletion_path:'清理路径未通过安全检查，未删除外部文件。'});
+Object.assign(errors,{forbidden:'当前账号无权执行此操作。',last_admin:'必须保留至少一个有效管理员。'});
 function registrationForm(open) {
   $('login-title').textContent = open ? '注册 codrax workbench 账号' : '登录 codrax workbench';
-  $('default-login').hidden = open;
   $('login-form').hidden = open; $('register-form').hidden = !open;
   $('register-open').hidden = open; $('login-open').hidden = !open;
   $('login-password').value = ''; $('register-password').value = ''; $('register-confirm').value = '';
@@ -437,6 +439,9 @@ async function busy(form, action) {
   try {return await action();} finally {delete form.dataset.busy; buttons.forEach(x => x.disabled = false);}
 }
 function signedOut() {
+  $('users-dialog').close();
+  for(const id of ['users-list','audit-list','service-jobs','service-health','admin-projects','cleanup-result','service-stop-status']) $(id).replaceChildren();
+  $('user-name').value='';$('user-password').value='';$('stop-reason').value='';$('cleanup-run').hidden=true;
   pollRelay?.close();pollRelay=null;
   clearDirectorySelection();
   state.assistantProvider='langchain';
@@ -487,7 +492,7 @@ function replaceListHead(previous,items,head,hasMore) {
 async function enter(session) {
   state.user = session.user || session; state.csrf = session.csrf || state.csrf;
   $('username').textContent = state.user.username; $('username').title = `公开账号 ID：${state.user.id}`; $('account').hidden = false; $('login-panel').hidden = true;
-  $('users-open').hidden = false;
+  $('users-open').hidden = !state.user.admin || state.user.must_change;
   $('project-open').hidden = true;
   if (state.user.must_change) {showPassword(); $('password-back').hidden = true; return;}
   $('workspace').hidden = false; $('password-panel').hidden = true; $('password-back').hidden = false;
@@ -678,14 +683,15 @@ function renderDatasetManager() {
   const container=$('data-manager');container.replaceChildren();
   const table=node('table',undefined,'runs-table');const body=node('tbody');
   const head=node('thead');const heading=node('tr');
-  for(const title of ['数据','来源','状态','操作'])heading.append(node('th',title));head.append(heading);table.append(head);
+  for(const title of ['数据','创建人','来源','状态','操作'])heading.append(node('th',title));head.append(heading);table.append(head);
   for(const data of state.datasets.filter(item=>item.status!=='deleted')) {
     const row=node('tr');const name=node('td');name.append(node('strong',datasetName(data)),node('p',datasetDescription(data),'muted'));
     if(data.error_code)name.append(node('p',errors[data.error_code] || data.error_code,'muted'));
     if(data.trace_selection?.missing_names?.length){const details=node('details');details.append(node('summary',`未找到 ${data.trace_selection.missing_names.length} 个文件名（已跳过）`),node('p',data.trace_selection.missing_names.join('、')));name.append(details);}
     const actions=node('td');const remove=button(data.status==='deletion_failed'?'重试删除':data.status==='deleting'?'继续删除':'删除',()=>deleteDataset(data));
     if(data.trace_selection?.mode==='excel'){const link=node('a','下载筛选明细');link.href=API+'/datasets/'+encodeURIComponent(data.id)+'/trace-selection';link.download='trace-selection.json';actions.append(link);}
-    actions.append(remove);row.append(name,node('td',({upload:'上传',shared:'共享目录',version:'版本获取',link:'下载链接'})[data.source_type] || '数据'),node('td',datasetStatusLabel(data)),actions);body.append(row);
+    if(state.user && (state.user.admin || data.creator===state.user.id)) actions.append(remove);
+    row.append(name,node('td',data.creator_name || '未知'),node('td',({upload:'上传',shared:'共享目录',version:'版本获取',link:'下载链接'})[data.source_type] || '数据'),node('td',datasetStatusLabel(data)),actions);body.append(row);
   }
   table.append(body);container.append(table);
   $('dataset-count').textContent=`已接入 ${body.children.length} 份`;
@@ -1148,7 +1154,72 @@ async function showJob(id,{refresh=false}={}) {
   return job;
 }
 function showPassword() {$('workspace').hidden = true; $('password-panel').hidden = false; $('password-current').focus();}
-async function loadUsers() {const users = rows(await request('/admin/users'),'users'); $('users-list').replaceChildren(); for(const user of users) $('users-list').append(node('p',`${user.username} · ${user.enabled ? '有效' : '已禁用'} · ${user.id}`));}
+async function loadUsers() {
+  const users=rows(await request('/admin/users'),'users');
+  const list=$('users-list');list.replaceChildren();
+  for(const user of users) {
+    const row=node('div',undefined,'row');
+    const path='/admin/users/'+encodeURIComponent(user.id);
+    const label=node('span',user.username+' · '+(user.admin?'管理员':'普通用户')+(user.enabled?'':' · 已禁用'));
+    label.append(node('small',user.id,'muted'));row.append(label);
+    if(user.enabled) {
+      const role=user.admin?'取消管理员':'设为管理员';
+      row.append(button(role,async()=>{
+        if(!window.confirm(`${role}：${user.username}？该账号需要重新登录。`))return;
+        await request(path+'/admin',{method:'POST',body:{admin:!user.admin,revision:user.revision}});
+        if(user.id===state.user.id)signedOut();else await loadUsers();
+      }));
+      if(user.id!==state.user.id) {
+        row.append(button('重置密码',async()=>{
+          const input=node('input');input.type='password';input.autocomplete='new-password';input.placeholder='输入一次性密码';
+          const editor=node('div',undefined,'row');
+          editor.append(input,button('确认重置',async()=>{
+            if(!input.value)throw new Error('请输入一次性密码。');
+            await request(path+'/reset',{method:'POST',body:{password:input.value}});
+            await loadUsers();notice('密码已重置，对方下次登录时须修改密码。');
+          }),button('取消',()=>editor.remove()));
+          row.querySelector('div')?.remove();row.append(editor);input.focus();
+        }),button('禁用',async()=>{
+          if(!window.confirm(`禁用 ${user.username}？其会话将失效，运行中的任务会请求取消。`))return;
+          await request(path+'/disable',{method:'POST',body:{}});await loadUsers();await loadResources();
+        }));
+      }
+    }
+    list.append(row);
+  }
+}
+
+$('audit-refresh').addEventListener('click',()=>guarded(async()=>{
+  const result=await request('/admin/audit?latest=true');
+  $('audit-list').replaceChildren(...result.items.map(item=>node('p',`${new Date(item.created*1000).toLocaleString()} · ${item.actor || '系统'} · ${item.action} · ${item.object_id || '—'}`)));
+}));
+$('projects-refresh').addEventListener('click',()=>guarded(async()=>{
+  const projects=rows(await request('/projects'),'projects');
+  const list=$('admin-projects');list.replaceChildren();
+  for(const project of projects) {
+    const row=node('div',undefined,'row');row.append(node('span',project.name));
+    if(project.id!==state.project?.id)row.append(button('删除空项目',async()=>{
+      if(!window.confirm(`确认删除空项目「${project.name}」？`))return;
+      await request('/projects/'+encodeURIComponent(project.id),{method:'DELETE'});row.remove();
+    }));
+    list.append(row);
+  }
+}));
+for(const preview of [true,false]) {
+  const control=$(preview?'cleanup-preview':'cleanup-run');
+  control.addEventListener('click',()=>guarded(async()=>{
+    if(!preview && !window.confirm('按当前清理规则重新扫描并永久删除符合条件的数据？此操作不可撤销。'))return;
+    $('cleanup-run').hidden=true;
+    $('cleanup-result').textContent=preview?'正在统计…':'正在清理…';
+    try {
+      const result=await request('/maintenance/cleanup?dry_run='+preview,{method:'POST'});
+      const count=preview?result.candidate_files:result.removed_files;
+      const size=preview?result.candidate_bytes:result.removed_bytes;
+      $('cleanup-result').textContent=`${preview?'预计清理':'已清理'} ${count} 个文件，${clusterBytes(size)}，跳过 ${result.skipped} 项。异常分类：${Object.keys(result.errors).join('、') || '无'}`;
+      $('cleanup-run').hidden=!preview;
+    } catch(error) {$('cleanup-result').textContent=error.message;}
+  }));
+}
 let clusterCursor='',clusterNext=null,clusterPages=[],clusterPending=false,clusterPerformancePending=false;
 async function loadClusterPerformance(generation=state.generation,poll=false) {
   if(clusterPerformancePending) return;clusterPerformancePending=true;
@@ -1324,6 +1395,9 @@ async function applyAssistantPlan(plan, generation) {
   const originConversation=state.assistantConversation;
   const runMutation=perform=>assistantRunMutation(generation,perform,originConversation);
   const {action,status = '',query = '',job_id = ''} = plan;
+  if(!state.user.admin && ['accounts','resources','audit','create_account','disable_account','reset_account'].includes(action)) {
+    assistantMessage('此操作需要管理员权限。');return;
+  }
   const execute=plan.execution==='auto';
   if(action==='analysis_draft') {
     const item=assistantConversations.find(row=>row.id===originConversation);
@@ -1595,7 +1669,7 @@ async function applyAssistantPlan(plan, generation) {
   }
   if(action === 'more_jobs') {tab('jobs');if(!state.jobHead) await loadJobs();if(!state.jobCursor) {assistantMessage('当前筛选范围没有更多任务。');return;}await loadJobs(true);if(generation === state.generation) assistantMessage(`当前加载 ${state.jobs.length} 条任务。`);return;}
   if(action === 'resources' || action === 'accounts') {await loadUsers();if(generation !== state.generation) return;$('users-dialog').showModal();await loadResources();if(generation !== state.generation) return;assistantMessage(action === 'resources' ? '已打开服务状态与活动任务。' : '已打开账号管理，请在表单中完成账号操作；不要在对话中发送密码。');if(action === 'resources') {const resources=await request('/admin/resources');if(generation === state.generation) assistantMessage(JSON.stringify({limits:resources.limits,jobs:resources.jobs},null,2));}return;}
-  if(action === 'audit') {const value=await request('/admin/audit?limit=20');if(generation !== state.generation) return;const answer=assistantMessage('最近 20 条操作记录：');for(const item of value.items || []) answer.append(node('p',`${new Date(item.created*1000).toLocaleString('zh-CN')} · ${item.actor || '系统'} · ${item.action} · ${item.object_id || ''}`));if(!value.items?.length) answer.append(node('p','暂无操作记录。'));return;}
+  if(action === 'audit') {const value=await request('/admin/audit?limit=20&latest=true');if(generation !== state.generation) return;const answer=assistantMessage('最近 20 条操作记录：');for(const item of value.items || []) answer.append(node('p',`${new Date(item.created*1000).toLocaleString('zh-CN')} · ${item.actor || '系统'} · ${item.action} · ${item.object_id || ''}`));if(!value.items?.length) answer.append(node('p','暂无操作记录。'));return;}
   if(action === 'password') {showPassword();assistantMessage('已打开修改密码表单，请在表单中输入密码。');return;}
   if(action === 'reset_account' || action === 'disable_account') {
     const id=plan.parameters?.account_id;
@@ -2881,7 +2955,6 @@ async function loadResources() {
   }
 }
 $('login-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {const session = await request('/login',{method:'POST',body:{username:$('login-username').value,password:$('login-password').value}}); $('login-password').value = ''; await enter(session);}));});
-$('default-login').addEventListener('click',event => guarded(() => busy(event.target,async () => {const session=await request('/login',{method:'POST',body:{username:'guest',password:'guest123'}}); await enter(session);})));
 $('register-open').addEventListener('click',() => {notice();registrationForm(true);});
 $('login-open').addEventListener('click',() => {notice();registrationForm(false);});
 $('register-form').addEventListener('submit',event => {event.preventDefault();guarded(() => busy(event.target,async () => {
@@ -2891,7 +2964,7 @@ $('register-form').addEventListener('submit',event => {event.preventDefault();gu
   $('login-username').value=username;registrationForm(false);notice('注册成功，请登录。');$('login-password').focus();
 }));});
 $('logout').addEventListener('click',() => guarded(async () => {await request('/logout',{method:'POST',body:{}}); signedOut();}));
-$('account-id').addEventListener('click',() => notice(`你的公开账号 ID：${state.user.id}\n可以将此 ID 提供给项目管理员加入项目。`));
+$('account-id').addEventListener('click',() => notice(`你的公开账号 ID：${state.user.id}\n身份：${state.user.admin?'管理员':'普通用户'}`));
 $('password-open').addEventListener('click',showPassword);
 $('password-back').addEventListener('click',() => guarded(() => enter({user:state.user,csrf:state.csrf})));
 $('password-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {await request('/password',{method:'POST',body:{current_password:$('password-current').value,new_password:$('password-new').value}}); $('password-current').value = ''; $('password-new').value = ''; signedOut(); notice('密码已修改，请重新登录。');}));});
@@ -3347,7 +3420,7 @@ function createPollRelay(scope) {
 }
 
 function pollRead(path,etag) {
-  const scope=state.user?.id && `codrax-workbench-poll:${pageRelease}:${state.user.id}`;
+  const scope=state.user?.id && `codrax-workbench-poll:${pageRelease}:${state.user.id}:${state.user.revision}`;
   if(pollRelay?.scope!==scope) {
     pollRelay?.close();
     pollRelay=scope?createPollRelay(scope):null;

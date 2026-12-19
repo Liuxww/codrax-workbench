@@ -584,7 +584,7 @@ def test_security_and_resource_identity(service):
     result=client.get('/api/workbench/v1/projects').json()['items']
     assert len(result)==1 and result[0]['id']==project['id']
     assert 'analyze' in result[0]['allowed_actions']
-    assert client.get('/api/workbench/v1/admin/users').status_code==200
+    assert client.get('/api/workbench/v1/admin/users').status_code==403
     assert 'HttpOnly' in client.post('/api/workbench/v1/login',json={'username':'analyst','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'}).headers['set-cookie']
 
 
@@ -595,6 +595,8 @@ def test_assistant_resource_context_does_not_include_private_configuration(servi
         db.execute('UPDATE profiles SET config=?', (json.dumps({'api_key':'private-model-key'}),))
         db.execute('INSERT INTO import_roots(id,project_id,path,label) VALUES(?,?,?,?)', ('root-synthetic',project['id'],'/private/source','shared'))
     context=resource_context(app.state.store)
+    assert context['accounts']==[]
+    assert {account['username'] for account in resource_context(app.state.store,admin=True)['accounts']}=={'admin','analyst','outsider'}
     text=json.dumps(context)
     assert 'private-model-key' not in text and '/private/source' not in text
     assert context['roots']==[{'id':'root-synthetic','label':'shared'}]
@@ -651,6 +653,8 @@ def test_assistant_plans_do_not_execute_tasks_and_require_session(service,monkey
     from perfsage.workbench import assistant
     monkeypatch.setattr(assistant,'plan',lambda *args,**kwargs:{'source':'model','plan':{'action':'jobs','status':'running'}})
     assert client.post('/api/workbench/v1/assistant/plan',json=payload,headers=headers).json()['plan']['action']=='jobs'
+    monkeypatch.setattr(assistant,'plan',lambda *args,**kwargs:{'source':'model','plan':{'action':'create_account'}})
+    assert client.post('/api/workbench/v1/assistant/plan',json=payload,headers=headers).status_code==403
     with app.state.store.db() as db:assert db.execute('SELECT count(*) FROM jobs').fetchone()[0]==0
 
 
@@ -821,12 +825,12 @@ def test_json_id_types_are_rejected_before_sql_or_queue(service):
     with app.state.store.db() as db:assert db.execute("SELECT count(*) FROM jobs WHERE kind='analysis'").fetchone()[0]==0
 
 
-def test_all_logged_in_accounts_can_read_and_stop_shared_tasks(service):
+def test_shared_tasks_only_admin_can_operationally_stop(service):
     app,client,headers,project,_=service
     base='/api/workbench/v1/projects/'+project['id']
     uploaded=client.post(base+'/uploads?name=input.ftrace',content=b'synthetic',headers=headers).json()
     job=uploaded['job']['id']
-    assert client.post('/api/workbench/v1/admin/jobs/'+job+'/stop',json={'reason':'synthetic capacity test'},headers=headers).status_code==202
+    assert client.post('/api/workbench/v1/admin/jobs/'+job+'/stop',json={'reason':'synthetic capacity test'},headers=headers).status_code==403
     login=client.post('/api/workbench/v1/login',json={'username':'admin','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'}).json()
     operator_headers={'Origin':'http://testserver','X-CSRF-Token':login['csrf']}
     assert client.get('/api/workbench/v1/projects').json()['items'][0]['id']==project['id']
@@ -1164,7 +1168,7 @@ def test_incomplete_summary_is_rejected_by_legacy_reuse_backfill(service,monkeyp
     assert checked==['job','job']
 
 
-def test_non_creator_can_cancel_resume_and_rerun_with_own_audit_identity(service):
+def test_non_creator_can_only_rerun_with_own_audit_identity(service):
     app,client,headers,project,outsider=service
     base='/api/workbench/v1/projects/'+project['id']
     uploaded=client.post(base+'/uploads?name=input.ftrace',content=b'synthetic',headers=headers).json()
@@ -1173,14 +1177,12 @@ def test_non_creator_can_cancel_resume_and_rerun_with_own_audit_identity(service
     login=client.post('/api/workbench/v1/login',json={'username':'outsider','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'}).json()
     headers={'Origin':'http://testserver','X-CSRF-Token':login['csrf']}
     endpoint='/api/workbench/v1/jobs/'+job_id
-    assert client.post(endpoint+'/cancel',headers=headers).status_code==202
+    assert client.post(endpoint+'/cancel',headers=headers).status_code==403
     with app.state.store.db(write=True) as db:db.execute("UPDATE jobs SET status='cancelled' WHERE id=?",(job_id,))
-    assert client.post(endpoint+'/resume',headers=headers).status_code==202
+    assert client.post(endpoint+'/resume',headers=headers).status_code==403
     with app.state.store.db() as db:
-        resumed=dict(db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone())
-        assert resumed['creator']==original['creator'] and resumed['request']==original['request']
-        assert json.loads(resumed['projection'])['resume_actor']==outsider['id']
-        assert not resumed['cancel_requested'] and resumed['explicit_resume']
+        current=dict(db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone())
+        assert current==dict(original,status='cancelled')
     with app.state.store.db(write=True) as db:db.execute("UPDATE jobs SET status='completed' WHERE id=?",(job_id,))
     result=client.post(endpoint+'/rerun',json={'request_key':'second-account-run'},headers=headers)
     assert result.status_code==202 and result.json()['id']!=job_id
@@ -1307,3 +1309,50 @@ def test_job_search_paginates_literal_trace_names_and_refreshes_selected_ids(ser
     assert [row['id'] for row in refresh.json()['items']]==sorted([prepare,analysis],reverse=True)
     assert client.get(jobs,params=params,headers={'If-None-Match':refresh.headers['ETag']}).status_code==304
     assert client.get(jobs,params=[('job_id',prepare)]*101).status_code==422
+
+
+def test_shared_read_owner_mutation_and_admin_boundary(service):
+    app,client,headers,project,outsider=service
+    api='/api/workbench/v1'
+    for name in ('users','health','resources','audit'):
+        assert client.get(api+'/admin/'+name).status_code==403
+    assert client.get(api+'/projects/'+project['id']+'/users').status_code==403
+    assert client.post(api+'/admin/users',headers=headers,json=dict(username='extra',password='x',admin=True)).status_code==403
+    for action,value in [('reset',dict(password='x')),('disable',{}),('admin',dict(admin=True,revision=1))]:
+        assert client.post(api+'/admin/users/'+outsider['id']+'/'+action,headers=headers,json=value).status_code==403
+    upload=client.post(api+'/projects/'+project['id']+'/uploads?name=test.trace',headers=headers,content=b'test').json()
+    job=api+'/jobs/'+upload['job']['id']
+    data=api+'/datasets/'+upload['id']
+    assert 'cancel' in client.get(job).json()['allowed_actions']
+    session=client.post(api+'/login',json=dict(username='outsider',password='synthetic-password-1234'),headers={'Origin':'http://testserver'}).json()
+    headers={'Origin':'http://testserver','X-CSRF-Token':session['csrf']}
+    assert client.get(api+'/datasets').json()['items'][0]['creator_name']=='analyst'
+    assert 'cancel' not in client.get(job).json()['allowed_actions']
+    for url in (job,data):
+        assert client.delete(url,headers=headers).status_code==403
+    for url in (job+'/cancel',data+'/release-version'):
+        assert client.post(url,headers=headers,json={}).status_code==403
+
+
+def test_admin_role_audit_and_empty_project(service):
+    app,client,headers,project,outsider=service
+    api='/api/workbench/v1'
+    path=api+'/projects/'+project['id']
+    assert client.delete(path,headers=headers).status_code==403
+    client.post(api+'/workspace',headers=headers,json={}).raise_for_status()
+    session=client.post(api+'/login',json=dict(username='admin',password='synthetic-password-1234'),headers={'Origin':'http://testserver'}).json()
+    headers={'Origin':'http://testserver','X-CSRF-Token':session['csrf']}
+    assert client.delete(path,headers=headers).status_code==409
+    assert client.get(path+'/users').status_code==200
+    empty=client.post(api+'/projects',headers=headers,json={'name':'empty'}).json()
+    assert client.delete(api+'/projects/'+empty['id'],headers=headers).status_code==200
+    occupied=client.post(api+'/projects',headers=headers,json={'name':'occupied'}).json()
+    path=api+'/projects/'+occupied['id']
+    client.post(path+'/uploads?name=test.trace',headers=headers,content=b'test').raise_for_status()
+    assert client.delete(path,headers=headers).status_code==409
+    with app.state.store.db() as db:
+        assert db.execute('SELECT 1 FROM input_capacity_projects WHERE project_id=?',(occupied['id'],)).fetchone()
+    promoted=client.post(api+'/admin/users/'+outsider['id']+'/admin',headers=headers,
+                         json=dict(admin=True,revision=outsider['revision']))
+    assert promoted.json()['admin'] is True
+    assert client.get(api+'/admin/audit?latest=true&limit=1').json()['items'][0]['action']=='user.admin'

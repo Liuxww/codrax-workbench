@@ -66,19 +66,13 @@ def test_fresh_workspace_can_register_without_init(tmp_path):
         assert client.post(API+'/login', json={'username':'a','password':'x'}, headers={'Origin':ORIGIN}).status_code == 200
 
 
-def test_default_login_without_registration(tmp_path):
+def test_default_login_cannot_create_account(tmp_path):
     app = create_app(tmp_path, hosts=('testserver',), origins=(ORIGIN,))
     with TestClient(app) as client:
         page = client.get('/')
-        assert 'guest123' in page.text and 'default-login' in page.text
+        assert 'guest123' not in page.text and 'default-login' not in page.text
         credentials = {'username':'guest','password':'guest123'}
         response = client.post(API+'/login', json=credentials, headers={'Origin':ORIGIN})
-        assert response.status_code == 200
-        user = response.json()['user']
-        assert not user['must_change'] and not user['admin']
-        assert client.get(API+'/session').json()['user'] == user
-        assert client.post(API+'/workspace', json={}, headers={'Origin':ORIGIN,'X-CSRF-Token':response.json()['csrf']}).status_code == 200
-        assert client.post(API+'/login', json=credentials, headers={'Origin':ORIGIN}).json()['user'] == user
+        assert response.status_code == 401
         with app.state.store.db() as db:
-            assert db.execute('SELECT count(*) FROM users').fetchone()[0] == 1
-            assert db.execute("SELECT count(*) FROM audit WHERE action='user.default_create'").fetchone()[0] == 1
+            assert db.execute('SELECT count(*) FROM users').fetchone()[0] == 0

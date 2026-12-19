@@ -1,4 +1,4 @@
-"""Login identities for a shared workspace; legacy roles are inert metadata.
+"""Login identities for a shared workspace; administration is platform-wide.
 
 The scheduler notification is advisory: cancellation intent is committed before
 it is sent, so a failed notification cannot undo permission revocation.
@@ -42,8 +42,6 @@ def _identifier(value, code='invalid_id', status=422):
 
 
 class Auth:
-    DEFAULT_USERNAME = 'guest'
-    DEFAULT_PASSWORD = 'guest123'
     SESSION_SECONDS = 8 * 3600
     RATE_SECONDS = 300
     RATE_ATTEMPTS = 10
@@ -118,7 +116,7 @@ class Auth:
         hashed = self.hasher.hash(self._password(password))
         with self.store.db(write=True) as db:
             if db.execute('SELECT 1 FROM users LIMIT 1').fetchone():
-                if not self_registration:self._actor(db, actor)
+                if not self_registration:self._admin(db, actor)
             elif actor is not None:
                 raise WorkbenchError('initial_account_required', 409)
             user_id = identity('usr')
@@ -158,20 +156,6 @@ class Auth:
                 audit(db, None, 'login.rate_limit')
         if limited:
             raise WorkbenchError('login_rate_limited', 429, retryable=True)
-        if snapshot is None and username == self.DEFAULT_USERNAME and password == self.DEFAULT_PASSWORD:
-            # Provision once through the normal identity/session flow. Never reset
-            # an existing account, including one renamed, disabled or rekeyed.
-            hashed = self.hasher.hash(password)
-            with self.store.db(write=True) as db:
-                if not db.execute("SELECT 1 FROM settings WHERE key='default_login_account'").fetchone():
-                    user_id = identity('usr')
-                    inserted = db.execute('INSERT OR IGNORE INTO users(id,username,password_hash) VALUES(?,?,?)',
-                                          (user_id, username, hashed)).rowcount
-                    if inserted:
-                        db.execute("INSERT INTO settings(key,value) VALUES('default_login_account',?)", (user_id,))
-                        audit(db, None, 'user.default_create', user_id)
-                row = db.execute('SELECT * FROM users WHERE username=?', (username,)).fetchone()
-                snapshot = dict(row) if row else None
         try:
             valid = self.hasher.verify(snapshot['password_hash'] if snapshot else self._dummy_hash, password)
         except (VerificationError, InvalidHashError):
@@ -223,13 +207,18 @@ class Auth:
             return self._member(db, actor['id'], project_id, capability)
 
     def require_account(self, user):
-        """Legacy name: every authenticated account can manage the shared service."""
         with self.store.db() as db:
             return _public(self._actor(db, user))
 
+    def _admin(self, db, user):
+        actor = self._actor(db, user)
+        if not actor['admin']:
+            raise WorkbenchError('forbidden', 403)
+        return actor
+
     def require_admin(self, user):
-        # Legacy API spelling; there is no administrator privilege.
-        return self.require_account(user)
+        with self.store.db() as db:
+            return _public(self._admin(db, user))
 
     def list_projects(self, user):
         with self.store.db() as db:
@@ -274,10 +263,9 @@ class Auth:
         raise WorkbenchError('membership_retired', 410)
 
     @staticmethod
-    def _retain_enabled_account(db):
-        # Authentication remains usable even after account disable operations.
-        if not db.execute('SELECT 1 FROM users WHERE enabled=1 LIMIT 1').fetchone():
-            raise WorkbenchError('last_enabled_account', 409)
+    def _retain_admin(db):
+        if not db.execute('SELECT 1 FROM users WHERE enabled=1 AND admin=1 LIMIT 1').fetchone():
+            raise WorkbenchError('last_admin', 409, message='必须保留至少一个有效管理员。')
 
     @staticmethod
     def _cancel(db, user_id, project_id=None):
@@ -316,19 +304,30 @@ class Auth:
         if platform_successor is not None or project_successors:
             raise WorkbenchError('membership_retired', 410)
         with self.store.db(write=True) as db:
-            actor = self._actor(db, user)
+            actor = self._admin(db, user)
             if not db.execute('SELECT 1 FROM users WHERE id=?', (user_id,)).fetchone():
                 raise WorkbenchError('not_found', 404)
             db.execute('UPDATE users SET enabled=0,revision=revision+1 WHERE id=?', (user_id,))
-            self._retain_enabled_account(db)
+            self._retain_admin(db)
             db.execute('DELETE FROM sessions WHERE user_id=?', (user_id,))
             self._cancel(db, user_id)
             audit(db, actor['id'], 'user.disable', user_id)
         self._notify(user_id)
 
     def set_admin(self, user, user_id, admin, revision):
-        self.require_account(user)
-        raise WorkbenchError('roles_retired', 410)
+        _identifier(user_id)
+        if type(admin) is not bool or type(revision) is not int:
+            raise WorkbenchError('invalid_fields', 422)
+        with self.store.db(write=True) as db:
+            actor = self._admin(db, user)
+            changed = db.execute('UPDATE users SET admin=?,revision=revision+1 WHERE id=? AND revision=? AND enabled=1',
+                                 (admin, user_id, revision))
+            if not changed.rowcount:
+                raise WorkbenchError('state_conflict', 409)
+            self._retain_admin(db)
+            db.execute('DELETE FROM sessions WHERE user_id=?', (user_id,))
+            audit(db, actor['id'], 'user.admin', user_id, details={'admin': admin})
+            return _public(db.execute('SELECT * FROM users WHERE id=?', (user_id,)).fetchone())
 
     def reset_password(self, user, user_id, password, must_change=True):
         _identifier(user_id)
@@ -336,7 +335,7 @@ class Auth:
             raise WorkbenchError('invalid_fields')
         hashed = self.hasher.hash(self._password(password))
         with self.store.db(write=True) as db:
-            actor = self._actor(db, user)
+            actor = self._admin(db, user)
             if not db.execute('SELECT 1 FROM users WHERE id=?', (user_id,)).fetchone():
                 raise WorkbenchError('not_found', 404)
             db.execute('UPDATE users SET password_hash=?,must_change=?,revision=revision+1 WHERE id=?',
