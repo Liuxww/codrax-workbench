@@ -2026,7 +2026,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         ${rows.map((r,idx)=>{
           const fact=r.state_supplement?null:facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id)||facts.find(f=>Number(f.rank)===Number(r.rank??results.indexOf(r)+1));
           return resultItem(r.report_rank??idx+1,`
-            <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${r.root_cause_id?.endsWith('cpu_higher_capacity_occupied')?'调度现场 · ':''}${esc(causeTitle(r.root_cause||"待确认"))}</div>
+            <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(causeTitle(r.root_cause||"待确认"))}</div>
               ${frequencyCapEvidence(r)}
               ${r.investigation_parent?.family==='wakeup_dependency' && r.investigation_parent.contribution_ns && r.measurement_basis==='running_with_all_allowed_higher_capacity_occupied'?
                 `<div class="analysis-result-evidence">等待方 TID ${esc(r.investigation_parent.waiting_thread_id)} 与依赖线程 ${esc(r.investigation_parent.worker_name||'')} TID ${esc(r.investigation_parent.worker_tid)} 关联的等待共 ${displayNumber(r.investigation_parent.contribution_ns/1e6)} ms。其中 ${displayNumber(r.impact_duration_ns/1e6)} ms 内，依赖线程运行在低算力核，允许切入的高算力核均忙。重叠时长不代表可节省时间。</div>`:
