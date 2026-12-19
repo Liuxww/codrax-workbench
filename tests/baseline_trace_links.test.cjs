@@ -12,6 +12,15 @@ const html = context.unmatchedPanel({matched:false, reason:'没有对应帧'}, [
 assert(html.includes('没有对应帧'));
 assert(!html.includes('当前报告未提供'));
 assert.match(context.unmatchedPanel({matched:false}), /当前报告未提供同一用例、同一执行 ID、同一操作的基线 Trace 链接/);
+assert(!html.includes('match-conditions'));
+const target={recorded_application:'main',inferred_application:'com.real.shop',thread_name:'main',thread_role:'main',thread_id:100,platform:'guest',frame_type:'doFrame'};
+const peer={recorded_application:'com.other.app',thread_name:'RenderThread',thread_role:'worker',thread_id:200,platform:'harmony',frame_type:'ReceiveVsync',rejection:'目标与基线帧平台不同'};
+const evidence=context.unmatchedPanel({matched:false,reason:'帧平台不同或应用名不一致',
+  matching_conditions:{target,baselines:[peer,{...peer,thread_id:300,rejection:'应用名不一致'}]}},traces);
+for(const label of ['实际应用名','未确定（原始值 main）','推断应用名','com.real.shop','com.other.app','线程名','RenderThread','线程角色','主线程','工作线程','目标与基线帧平台不同','查看其余 1 组基线线程','基线 2','300']){
+  assert(evidence.includes(label),label);
+}
+assert.match(context.unmatchedPanel({matching_conditions:{target,baselines:[]}}),/未取得该操作的基线线程信息/);
 Object.assign(context, {frameDisplayName:()=>'81', frameComparisonButton:()=>'', frameMechanismBadges:()=>'',
   frameInformation:()=>'', schedulerMetrics:()=>'', kv:()=>'', frameIdentityLabel:()=>81,
   frame:{candidate_details:{}}, pairedFrameAnalysis:()=>'', analysisResultList:()=>'', targetFrameAnalysis:()=>'', cpuStageContext:()=>''});

@@ -127,7 +127,7 @@ def test_inferred_case_name_matches_only_compatible_app(tmp_path,platform,app):
     event='H:JsUIAbility::OnForeground' if family=='harmony' else 'ActivityResume'
     target=producer('main',platform=family,input_event=False)+producer('com.real.shop',200,family)
     result=execute(tmp_path,target,producer(app,300,family,slow=False,input_event=False),
-                   selected_platform=platform,target_calls=[(100,event,.95,.96)],baseline_calls=[(300,event,.95,.96)])
+                   selected_platform=platform,target_calls=[(100,event,.95,.96)],baseline_calls=[(300,event,.95,.96)],frame_cards=True)
     assert owner(result)['name_source']=='same_case_jank'
     _,row,reference=match_for(result,101)
     if app=='com.real.shop':
@@ -135,6 +135,21 @@ def test_inferred_case_name_matches_only_compatible_app(tmp_path,platform,app):
         assert reference['frame_identity']==301
     else:
         assert reference is None
+        evidence=row['matching_conditions']
+        target_info=evidence['target']
+        baseline_info,=evidence['baselines']
+        assert target_info['recorded_application']==target_info['thread_name']=='main'
+        assert target_info['inferred_application']=='com.real.shop'
+        assert baseline_info['recorded_application']==baseline_info['thread_name']==app
+        assert baseline_info['inferred_application'] is None
+        assert target_info['thread_role']==baseline_info['thread_role']=='main'
+        assert target_info['platform']==baseline_info['platform']==platform
+        assert '应用名不一致' in baseline_info['rejection']==row['reason_summary']
+        from perfsage.vnext.frame_card_records import prepare
+        findings=prepare(result,dict(run_id='matching-sync'))['analysis']['findings']
+        card=next(r['frame_card'] for r in findings if r['observation_id']==row['target_observation_id'])
+        assert card['baseline_match']['matching_conditions']==evidence
+        assert card['baseline_match']['reason']==row['reason_summary']
 
 
 @pytest.mark.parametrize('competitor', [False, True])

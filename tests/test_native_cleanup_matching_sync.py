@@ -873,6 +873,9 @@ def test_missing_platform_or_unambiguous_thread_stays_unmatched(tmp_path,baselin
     _,row,reference=match_for(execute(tmp_path,[frame(41,1.5,.15)],baseline),41)
     assert reference is None and row['status']=='unmatched'
     assert row['sub_reason']=='baseline_thread_or_frame_type_unavailable_or_ambiguous'
+    peer,=row['matching_conditions']['baselines']
+    assert peer['rejection']==row['reason_summary']
+    assert ('帧平台不同' if baseline[0][-1]=='harmony' else '线程名未能对应') in peer['rejection']
 
 
 def test_same_name_threads_remain_matchable_without_process_names(tmp_path):

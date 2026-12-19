@@ -1754,6 +1754,31 @@ function durationRange(bounds){
       </article>`;
   }
   function unmatchedPanel(match,operationTraces=[],traceMissing=false){
+    const evidence=match?.matching_conditions;
+    const comparison=(base,index)=>{
+      const fields=[
+        ['实际应用名',p=>p.recorded_application==='main'?'未确定（原始值 main）':p.recorded_application||'未记录'],
+        ['推断应用名',p=>p.inferred_application||'无'],
+        ['线程名',p=>p.thread_name||'未记录'],
+        ['线程角色',p=>({main:'主线程',worker:'工作线程'})[p.thread_role]||'未确定'],
+        ['线程 ID',p=>p.thread_id??'未记录'],
+        ['进程名',p=>p.process_name||'未记录'],
+        ['平台',p=>({harmony:'鸿蒙',aosp:'安卓',guest:'卓易通客体'})[p.platform]||'未确定'],
+        ['帧类型',p=>p.frame_type==='unknown'?'未确定':p.frame_type]
+      ];
+      const title=evidence.baselines.length>1?'基线 '+(index+1):'基线';
+      return `<table class="match-conditions">
+        <thead><tr><th>核对项</th><th>目标</th><th title="${esc(base?.source_id||'')}">${title}</th></tr></thead>
+        <tbody>${fields.map(([label,get])=>`<tr><th>${label}</th><td>${esc(get(evidence.target))}</td><td>${base?esc(get(base)):'—'}</td></tr>`).join('')}</tbody>
+      </table>${base?.rejection&&base.rejection!==match.reason?`<div class="match-rejection">${esc(base.rejection)}</div>`:''}`;
+    };
+    const peers=evidence?.baselines||[];
+    const conditions=evidence?`<div class="match-identity">
+      ${comparison(peers[0],0)}
+      ${peers.length>1?`<details><summary>查看其余 ${peers.length-1} 组基线线程</summary>
+        ${peers.slice(1).map((peer,i)=>comparison(peer,i+1)).join('')}</details>`:''}
+      <div>${peers.length?'基线列为同一操作内的线程信息，不代表已匹配。':'未取得该操作的基线线程信息。'}</div>
+    </div>`:'';
     return `<article class="version-panel baseline">
       <div class="version-panel-header">
         <strong>基线版本</strong>
@@ -1764,6 +1789,7 @@ function durationRange(bounds){
         <div class="unmatched-icon">!</div>
         <div class="unmatched-title">未找到可靠匹配帧</div>
         <div class="unmatched-reason">${esc(match?.reason||"没有满足匹配条件的基线帧")}</div>
+        ${conditions}
         ${operationTraces.some(trace=>trace.trace_url)?'':traceMissing
           ?'<div class="unmatched-reason"><strong>基线中没有同一执行 ID、同一操作的 Trace。</strong></div>'
           :'<div class="unmatched-reason">当前报告未提供同一用例、同一执行 ID、同一操作的基线 Trace 链接。</div>'}

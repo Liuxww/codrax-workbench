@@ -117,20 +117,33 @@ V matching_thread_identity(const V& frame) {
     result["source_id"]=copy(get(frame,"_vnext_source_id"));
     return result;
 }
-bool matching_thread_compatible(const V& target,const V& baseline) {
+// A null reason is the existing admission predicate. The report must
+// explain the same check that excluded the baseline thread.
+const char* matching_thread_rejection(const V& target,const V& baseline) {
     const auto* left=get(target,"_frame_application");
     const auto* right=get(baseline,"_frame_application");
     if(left||right) {
         const auto a=left?left->text():str(target,"thread_name");
         const auto b=right?right->text():str(baseline,"thread_name");
-        return !a.empty()&&!b.empty()&&str(target,"thread_role")=="main"&&str(baseline,"thread_role")=="main"&&
-            (a==b||facts::matches_package_comm_suffix(a,b)||facts::matches_package_comm_suffix(b,a));
+        if(a.empty()||b.empty())return a.empty()&&b.empty()?"两侧应用归属均未确定":
+            a.empty()?"目标应用归属未确定":"基线应用归属未确定";
+        if(str(target,"thread_role")!="main")return "使用应用归属时要求双方为主线程，目标未确认为主线程";
+        if(str(baseline,"thread_role")!="main")return "使用应用归属时要求双方为主线程，基线未确认为主线程";
+        if(a==b||facts::matches_package_comm_suffix(a,b)||facts::matches_package_comm_suffix(b,a))return nullptr;
+        return "两侧匹配使用的应用名不一致，且不符合包名截断规则";
     }
     const auto name=str(target,"thread_name");
-    if(!name.empty()&&name==str(baseline,"thread_name"))return true;
+    if(!name.empty()&&name==str(baseline,"thread_name"))return nullptr;
     const auto process=str(target,"process_name"),role=str(target,"thread_role");
-    return !process.empty()&&process==str(baseline,"process_name")&&
-        !role.empty()&&role!="unknown"&&role==str(baseline,"thread_role");
+    if(process.empty()||str(baseline,"process_name").empty())
+        return "线程名未能对应，且缺少可核对的进程名";
+    if(process!=str(baseline,"process_name"))return "线程名和进程名均不一致";
+    if(role.empty()||role=="unknown")return "线程名未能对应，且目标线程角色未确定";
+    if(role!=str(baseline,"thread_role"))return "线程名未能对应，且线程角色不一致";
+    return nullptr;
+}
+bool matching_thread_compatible(const V& target,const V& baseline) {
+    return !matching_thread_rejection(target,baseline);
 }
 std::string fixed(double number,int precision){std::ostringstream out;out.imbue(std::locale::classic());out<<std::fixed<<std::setprecision(precision)<<number;return out.str();}
 std::string python_tuple(const V& value){const auto* items=array(&value);if(!items)return value.json();std::string out="(";for(std::size_t i=0;i<items->size();++i){if(i)out+=", ";const auto& v=(*items)[i];if(const auto* text=std::get_if<std::string>(&v.data)){const char quote=text->find(char(39))!=std::string::npos&&text->find(char(34))==std::string::npos?char(34):char(39);out+=quote;for(const auto c:*text){if(c==quote||c==char(92))out+=char(92);out+=c;}out+=quote;}else out+=v.json();}if(items->size()==1)out+=',';return out+")";}
@@ -365,6 +378,13 @@ struct Similarity {
     bool valid=false,window_phase_supported=false,crosses_paired_event=false,early_ordinal_match=false;Components components;double score=0.;A reasons;
     double key_event_weight=0.,key_event_similarity=0.;
     double ordinal_weight=0.;
+    bool event_adjacent()const {
+        for(const auto* name:{"same_ordinal_before","same_ordinal_after"}) {
+            const auto it=components.find(name);
+            if(it!=components.end()&&it->second==1.)return true;
+        }
+        return false;
+    }
 };
 struct Boundary {std::string name,basis,kind;V identity;bool semantic=false;double target=0.,baseline=0.;int explicit_weight=0;std::string meaning;};
 struct Segments {std::vector<Boundary> boundaries;std::vector<std::size_t> target,baseline;};
@@ -711,8 +731,11 @@ int key_event_priority(const V& a,const V& b) {
     }
     return priority;
 }
+double event_offset_similarity(double gap) {
+    return std::exp(-.5*std::pow(gap/60000.,2));
+}
 struct KeyEventSignal {double weight=0.,similarity=0.;bool distance_conflict=false;};
-KeyEventSignal key_event_signal(const V& a,const V& b) {
+KeyEventSignal key_event_signal(const V& a,const V& b,const Similarity& candidate) {
     const auto* left=get(a,"_operation_event_position");const auto* right=get(b,"_operation_event_position");
     KeyEventSignal result;if(!left||!right)return result;
     double total=0.,weighted=0.,absent=1.;
@@ -730,11 +753,20 @@ KeyEventSignal key_event_signal(const V& a,const V& b) {
         // Either frame near a paired event makes its offset informative.
         // Reject only a large absolute gap with a clear near/far split.
         const double nearest=std::min(*dx,*dy),gap=std::abs(*dx-*dy);
-        if(nearest<=250000.&&gap>200000.&&gap>=2.*nearest)
+        if(nearest<=250000.&&gap>200000.&&gap>=2.*nearest) {
+            // The other end of this same event interval can be a stronger
+            // landmark. Both callbacks must be adjacent to it and closer to
+            // it on their own clocks. Never bypass a crossing or input gap.
+            const auto adjacent=candidate.components.find(side?"same_ordinal_before":"same_ordinal_after");
+            const auto other=side?"remaining_us":"elapsed_us";
+            if(!opposite&&candidate.aligned_operation&&adjacent!=candidate.components.end()&&adjacent->second==1.&&
+               value(*left,other)<*dx&&value(*right,other)<*dy&&
+               !get(a,"_input_sequence_gap")&&!get(b,"_input_sequence_gap"))continue;
             return {0.,0.,true};
+        }
         if(opposite)continue;
         const double weight=std::exp(-.5*std::pow(nearest/125000.,2));
-        const double similarity=std::exp(-.5*std::pow(gap/60000.,2));
+        const double similarity=event_offset_similarity(gap);
         absent*=1.-weight;total+=weight;weighted+=weight*similarity;
     }
     result.weight=.8*(1.-absent);
@@ -748,6 +780,13 @@ std::optional<double> event_relative_distance(const V& a,const V& b) {
     return std::abs(value(*x,"offset_us")-value(*y,"offset_us"));
 }
 constexpr double input_ambiguity_us=16667.;
+struct DrawingProgress {double target,baseline,span;};
+std::optional<DrawingProgress> drawing_progress(const V& a,const V& b) {
+    const auto* x=get(a,"_drawing_clock");const auto* y=get(b,"_drawing_clock");
+    if(!x||!y||int_at(*x,"pair")!=int_at(*y,"pair"))return {};
+    return DrawingProgress{value(*x,"progress"),value(*y,"progress"),
+        std::min(value(*x,"duration_us"),value(*y,"duration_us"))};
+}
 struct EventPositionCost {
     double cost=0.,time_weight=0.,residual=0.;std::optional<double> progress,left,right,anchor_distance;
 };
@@ -758,7 +797,9 @@ std::optional<EventPositionCost> event_position_cost(const V& a,const V& b,doubl
         return get(*x,id)&&get(*y,id)&&x->at(id).json()==y->at(id).json()&&
             (!trusted_only||(!truthy(get(*x,ambiguous))&&!truthy(get(*y,ambiguous))));
     };
-    const bool left=shared("before_id","before_ambiguous"),right=shared("after_id","after_ambiguous");
+    const auto stage=drawing_progress(a,b);
+    const bool left=shared("before_id","before_ambiguous")&&(!stage||value(*x,"before_id")>0);
+    const bool right=shared("after_id","after_ambiguous")&&(!stage||value(*x,"after_id")>0);
     // Operation endpoints may complete an event interval, but cannot create
     // event calibration by themselves when neither capture has a paired event.
     if(!(left&&value(*x,"before_id")>0)&&!(right&&value(*x,"after_id")>0))return {};
@@ -781,14 +822,16 @@ std::optional<EventPositionCost> event_position_cost(const V& a,const V& b,doubl
         const auto dx=value(*x,"elapsed_us")+value(*x,"remaining_us"),dy=value(*y,"elapsed_us")+value(*y,"remaining_us");
         if(dx>0&&dy>0)result.progress=std::abs(value(*x,"elapsed_us")/dx-value(*y,"elapsed_us")/dy);
     }
+    if(stage)result.progress=std::abs(stage->target-stage->baseline);
     result.cost=result.progress?result.time_weight*time_error+(1.-result.time_weight)* *result.progress:time_error;
     const double raw_time=left&&right?(wl+wr>1e-12?(wl* *result.left+wr* *result.right)/(wl+wr):std::min(*result.left,*result.right)):
         (left?*result.left:*result.right);
-    const double span=std::min(value(*x,"elapsed_us")+value(*x,"remaining_us"),value(*y,"elapsed_us")+value(*y,"remaining_us"));
+    const double span=stage?stage->span:std::min(value(*x,"elapsed_us")+value(*x,"remaining_us"),value(*y,"elapsed_us")+value(*y,"remaining_us"));
     result.residual=result.progress?result.time_weight*raw_time+(1.-result.time_weight)* *result.progress*span:raw_time;
     return result;
 }
 std::optional<double> operation_progress_residual(const V& a,const V& b) {
+    if(const auto stage=drawing_progress(a,b))return std::abs(stage->target-stage->baseline)*stage->span;
     const auto x=num_at(a,"_matching_operation_duration_us"),y=num_at(b,"_matching_operation_duration_us");
     if(!x||!y||*x<=0||*y<=0||
        (get(a,"_matching_operation_bounds_trusted")&&!truthy(get(a,"_matching_operation_bounds_trusted")))||
@@ -1021,7 +1064,7 @@ static AssignmentScore frame_assignment_gain(const Similarity& fact,I duration,B
     const bool compatible=conflict==0.&&!fact.crosses_paired_event;
     // Positive shared behavior can survive a relayout/redraw disagreement.
     // A paired event between the callbacks still separates the scenes.
-    const double p1=priority==BaselinePriority::jank&&!fact.crosses_paired_event&&
+    const double p1=priority==BaselinePriority::jank&&!fact.crosses_paired_event&&!feature("ordinal_reference")&&
         (compatible||feature("full_window_similarity")>0.);
     const double p2=compatible&&priority==BaselinePriority::radar_normal;
     const double p3=compatible&&priority==BaselinePriority::long_ordinary;
@@ -1029,7 +1072,7 @@ static AssignmentScore frame_assignment_gain(const Similarity& fact,I duration,B
         const double tier=feature("selection_tier")==3.&&conflict==0.?1.:0.;
         const double score=candidate_ranking_score(fact,true);
         if(fact.aligned_operation)
-            return {p1,p2,1.,p3,-conflict,tier,double(fact.early_ordinal_match),double(fact.window_phase_supported),
+            return {p1,p2,1.,p3,-conflict,double(fact.early_ordinal_match),tier,double(fact.window_phase_supported),
                 p1||p2?score:0.,-feature("position_outside_window"),feature("reference_location_only"),
                 score,double(radar_mode||longest?duration:0)};
         return {p1,p2,1.,p3,-conflict,tier,score,-feature("event_position_cost",1.),double(duration)};
@@ -1269,7 +1312,29 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             // Identity is prepared once; operation/time mixtures above remain
             // available for legacy consumers but must not be counted again.
             row[j].score=row[j].components.at("identity_score");
-            const auto signal=key_event_signal(a[i].frame,b[j].frame);
+            if(left&&right&&!conflicts&&!row[j].crosses_paired_event) {
+                for(const bool before:{false,true}) {
+                    const auto id=before?"after_id":"before_id";
+                    if(value(*left,id)<=0||int_at(*left,id)!=int_at(*right,id))continue;
+                    const auto field=before?"reverse_frame_ordinal":"frame_ordinal";
+                    const auto x=int_at(*left,field),y=int_at(*right,field);
+                    if(!x||!y)continue;
+                    const auto last=std::max(*x,*y),gap=std::abs(*x-*y);
+                    const auto distance=before?"remaining_us":"elapsed_us";
+                    const double elapsed=std::max(value(*left,distance),value(*right,distance));
+                    if(last<=3&&elapsed<=100000.&&!gap) {
+                        row[j].early_ordinal_match=true;
+                        row[j].components[before?"same_ordinal_before":"same_ordinal_after"]=double(last);
+                    } else {
+                        const double weight=last<=6&&elapsed<=200000.&&gap<=1?(gap?.10:.25):!gap?.08:0.;
+                        // A matching count across a pause is weak evidence.
+                        // Use the same offset decay as the paired event itself.
+                        const auto support=before?event_offset_similarity(value(*left,distance)-value(*right,distance)):1.;
+                        row[j].ordinal_weight=std::max(row[j].ordinal_weight,weight*support);
+                    }
+                }
+            }
+            const auto signal=key_event_signal(a[i].frame,b[j].frame,row[j]);
             if(signal.distance_conflict) {
                 row[j].valid=false;
                 row[j].components["key_event_distance_conflict"]=1.;
@@ -1277,18 +1342,6 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             }
             row[j].key_event_weight=signal.weight;
             row[j].key_event_similarity=signal.similarity;
-            if(same_predecessor&&!conflicts&&!row[j].crosses_paired_event) {
-                const auto x=int_at(*left,"frame_ordinal"),y=int_at(*right,"frame_ordinal");
-                if(x&&y) {
-                    // The weaker side sets the band. Only the first three callbacks
-                    // get a separate ordering tier; later evidence is a soft preference.
-                    const auto last=std::max(*x,*y),gap=std::abs(*x-*y);
-                    const double elapsed=std::max(value(*left,"elapsed_us"),value(*right,"elapsed_us"));
-                    if(last<=3&&elapsed<=100000.&&!gap)row[j].early_ordinal_match=true;
-                    else if(last<=6&&elapsed<=200000.&&gap<=1)row[j].ordinal_weight=gap?.10:.25;
-                    else if(!gap)row[j].ordinal_weight=.08;
-                }
-            }
         }
         // Weighted Dice over distinct (thread role, point) pairs. Missing
         // evidence on either side leaves the original score intact.
@@ -1306,7 +1359,14 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             }
             row[j].components["full_window_similarity"]=2.*shared/(a[i].window_mass+b[j].window_mass);
             if(priorities[j]==BaselinePriority::jank&&shared==0.) {
-                // Reject the pair only. Another target can still use this frame.
+                // An adjacent callback at a shared, unambiguous event can
+                // locate a reference, but cannot prove shared behavior.
+                if(aligned_operation&&row[j].score>0.&&row[j].event_adjacent()&&
+                   !get(a[i].frame,"_input_sequence_gap")&&!get(b[j].frame,"_input_sequence_gap")&&
+                   !get(a[i].frame,"_drawing_uncertain")&&!get(b[j].frame,"_drawing_uncertain")) {
+                    row[j].components["ordinal_reference"]=1.;
+                    continue;
+                }
                 row[j].valid=false;
                 row[j].components["disjoint_jank_behavior"]=1.;
             }
@@ -1763,6 +1823,10 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                                       std::make_pair("baseline_event_position",get(b[j].frame,"_operation_event_position"))})
                     match["selection_evidence"][item.first]=copy(item.second);
             }
+            if(const auto stage=drawing_progress(a[i].frame,b[j].frame))
+                match["selection_evidence"]["drawing_progress"]=O{{"target",stage->target},{"baseline",stage->baseline}};
+            for(const auto name:{"same_ordinal_before","same_ordinal_after","ordinal_reference"})
+                if(v.components.count(name))match["selection_evidence"][name]=v.components.at(name);
             const auto tier=int(v.components.at("selection_tier"));
             match["selection_tier"]=tier==3?"key_event_first_frame":v.key_event_weight>0?"key_event_proximity":timed?"event_time_fallback":(aligned_operation||tier==1)?"score_preferred":"longest_fallback";
             if(tier==3&&v.components.at("scene_conflict")==0.)match["quality"]="high";
@@ -1803,7 +1867,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             match["quality"]="low";
             match["correspondence_use"]="reference_only";
         }
-        const bool selected_calibrated=!event_priority||key_event_priority(a[i].frame,b[j].frame)>=2||
+        const bool selected_calibrated=!event_priority||v.event_adjacent()||key_event_priority(a[i].frame,b[j].frame)>=2||
             has_paired_semantic_bracket(i,j);
         if(aligned_operation) {
             match["matching_route"]="aligned";
@@ -1829,7 +1893,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             const bool svd_reference=v.components.count("frame_svd_reference");
             const bool competition_reference=v.components.count("target_competition_reference");
             const bool trajectory_reference=v.components.count("local_trajectory_reference");
-            const bool eligible=!get(a[i].frame,"_drawing_uncertain")&&!get(b[j].frame,"_drawing_uncertain")&&
+            const bool eligible=!v.components.count("ordinal_reference")&&!get(a[i].frame,"_drawing_uncertain")&&!get(b[j].frame,"_drawing_uncertain")&&
                 !episode_reference&&!svd_reference&&!competition_reference&&!trajectory_reference&&
                 !located_ambiguity&&!truthy(get(a[i].frame,"_reference_only_population"))&&
                 v.components.at("scene_conflict")==0.&&!anchor_ambiguous&&
@@ -1881,17 +1945,26 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                     match["selection_tier"]="drawing_neighborhood";
                 }
             }
+            if(confirmed&&v.event_adjacent()) {
+                const bool before=v.components.count("same_ordinal_before")&&v.components.at("same_ordinal_before")==1.;
+                const auto distance=before?"remaining_us":"elapsed_us";
+                match["reason_summary"]=std::string(before?"同一对齐事件前的最后一帧":"同一对齐事件后的第一帧")+
+                    "，目标距事件 "+fixed(value(*get(a[i].frame,"_operation_event_position"),distance)/1000.,1)+
+                    " ms，基线 "+fixed(value(*get(b[j].frame,"_operation_event_position"),distance)/1000.,1)+" ms";
+            }
             match["correspondence_use"]=confirmed?"matched":"reference_only";
             if(!confirmed) {
                 match["quality"]="low";
                 if(v.components.count("reference_location_only"))match["match_basis"]="same_operation_position";
-                match["reason_summary"]=located_ambiguity?"多个候选的行为接近，按时间或进度选择参考帧":
+                match["reason_summary"]=v.components.count("ordinal_reference")?"紧邻同一对齐事件，但两侧丢帧窗口无共同点位，仅供参考":
+                    located_ambiguity?"多个候选的行为接近，按时间或进度选择参考帧":
                     trajectory_reference?"同位置附近的连续点位变化更相似，供参考":
                     competition_reference?"相对于同一操作的其他目标帧更接近，供参考":
                     svd_reference?"帧前点位和跨帧变化的低维行为模式更接近，仅供参考":
                     episode_reference?"帧前后共同行为组的相对时序更接近，仅供参考":
                     v.components.count("input_sequence_gap")?"输入事件不齐，同一区间仍有实测帧，仅供参考":
                     anchor_ambiguous?"相邻事件存在多种对齐，仅供参考":
+                    v.event_adjacent()?"紧邻同一对齐事件，帧行为证据不足，仅供参考":
                     v.components.count("reference_location_only")?"同操作位置接近，行为证据不足，仅供参考":
                     "当前帧对证据不足以确认对应，仅供参考";
                 if(eligible&&!selected_calibrated) {
@@ -1913,6 +1986,10 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                         const auto position=event_position_cost(a[i].frame,b[j].frame,sigma,tau,true);
                         if(position->progress)location["progress_difference"]=*position->progress;
                         location["event_time_weight"]=position->time_weight;
+                    } else if(const auto stage=drawing_progress(a[i].frame,b[j].frame)) {
+                        location["basis"]="paired_drawing_progress";
+                        location["target_progress"]=stage->target;
+                        location["baseline_progress"]=stage->baseline;
                     } else {
                         for(const auto& item:{std::make_pair("target_progress",&a[i].frame),
                                               std::make_pair("baseline_progress",&b[j].frame)})
@@ -2088,7 +2165,9 @@ void apply_operation_events(A& rows,const std::vector<OperationEvent>& events) {
     // A new, even unpaired, event ends the previous counting interval.
     auto upcoming=events.begin();
     int ordinal=0;
-    for(auto& row:rows) {
+    auto after_callback=rows.begin();
+    for(auto current=rows.begin();current!=rows.end();++current) {
+        auto& row=*current;
         const auto stamp=value(row,"_operation_offset_us");
         while(upcoming!=events.end()&&upcoming->stamp<=stamp) {
             ++upcoming;
@@ -2112,6 +2191,14 @@ void apply_operation_events(A& rows,const std::vector<OperationEvent>& events) {
             const auto* event=*next;position["after_id"]=event->pair;position["remaining_us"]=event->stamp-stamp;
             position["after_meaning"]=event->meaning;
             if(event->ambiguous)position["after_ambiguous"]=true;
+            // The callback at the event belongs to its right side. Count
+            // all observed callbacks, including those without a jank marker.
+            if(!event->ambiguous&&event==&*upcoming&&event->stamp-stamp<=300000.) {
+                while(after_callback!=rows.end()&&value(*after_callback,"_operation_offset_us")<event->stamp)
+                    ++after_callback;
+                const auto reverse=after_callback-current;
+                if(reverse<=12)position["reverse_frame_ordinal"]=I(reverse);
+            }
         } else if(const auto span=num_at(row,"_matching_operation_duration_us");truthy(get(row,"_matching_operation_time_bound"))&&trusted_bounds&&span&&*span>=stamp) {
             position["after_id"]=0;position["remaining_us"]=*span-stamp;
         }
@@ -2705,7 +2792,7 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
             auto& fields=std::get<O>(row.data);
             fields.erase("_drawing_pair");fields.erase("_drawing_conflict");fields.erase("_drawing_uncertain");
             fields.erase("_drawing_region");fields.erase("_event_segment");
-            fields.erase("_drawing_edge");
+            fields.erase("_drawing_edge");fields.erase("_drawing_clock");
             fields.erase("_drawing_landmark");fields.erase("_drawing_elapsed_us");
             fields.erase("_drawing_transition_us");
         }
@@ -3017,12 +3104,23 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
             auto frame=std::lower_bound(rows.begin(),rows.end(),own.front().begin,[](const V& f,I t){
                 return value(f,"_operation_offset_us")<t;
             });
-            I group_start=0,group_end=0;
+            I group_start=0,group_end=0,first_draw=0,last_draw=0;
             for(std::size_t i=0;i<own.size();++i) {
                 auto& s=own[i];
                 if(i==0||own[i-1].pair!=s.pair) {
                     group_start=s.begin;group_end=s.end;
                     for(auto j=i+1;j<own.size()&&own[j].pair==s.pair;++j)group_end=own[j].end;
+                    // The logical pair can span several display subdivisions.
+                    // Bound its local clock by actual comparable callbacks.
+                    auto end=group_end;
+                    for(const auto& m:missing)if(str(m,"side")==(side?"baseline":"target")&&value(m,"start_us")>=group_start)
+                        end=std::min(end,I(value(m,"start_us")));
+                    auto last=std::lower_bound(frame,rows.end(),end,[](const V& f,I t){return value(f,"_operation_offset_us")<t;});
+                    first_draw=last_draw=0;
+                    if(frame!=last) {
+                        first_draw=I(value(*frame,"_operation_offset_us"));
+                        last_draw=I(value(*std::prev(last),"_operation_offset_us"));
+                    }
                 }
                 const auto range=std::find_if(missing.begin(),missing.end(),[&](const V& m){
                     const auto start=int_at(m,"start_us");
@@ -3037,6 +3135,9 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
                 }
                 for(;frame!=rows.end()&&value(*frame,"_operation_offset_us")<s.end;++frame) {
                     const auto t=I(value(*frame,"_operation_offset_us"));
+                    if(s.pair&&last_draw>first_draw&&t<=last_draw)
+                        (*frame)["_drawing_clock"]=O{{"pair",s.pair},{"progress",double(t-first_draw)/(last_draw-first_draw)},
+                            {"duration_us",last_draw-first_draw}};
                     if(t>=stop)(*frame)["_drawing_conflict"]=conflict;
                     else if((complete||aligned_bursts||(tail_pair&&s.pair>=tail_pair))&&s.pair&&own.size()>1)(*frame)["_drawing_pair"]=s.pair;
                     // Open-ended phase differences cannot invalidate an
@@ -5202,6 +5303,31 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             if(!has(reference_scope,"application"))reference_scope["application"]=std::get<0>(entry.first);auto& object=std::get<O>(reference_scope.data);for(const auto* field:{"do_frame_vsync_id","vsync_id","frame_vsync_id","frame_ids"})object.erase(field);reference_scope["platform"]=prepared[base->second].at("_frame_platform");reference_scope[str(prepared[base->second],"_frame_platform")=="harmony"?"vsync_id":"do_frame_vsync_id"]=frame.frame_identity;V identity=O{{"observation_id",reference_id},{"metric_id",stable_integer_identity("frame-reference-metric",V(reference_id))},{"trace_id",std::filesystem::u8path(str(source.descriptor,"path")).stem().u8string()},{"sample_id",copy(get(metric_payload(plan.scopes[target->second].observation),"sample_id"))},{"metric_definition_id",copy(get(metric_payload(plan.scopes[target->second].observation),"metric_definition_id"))},{"source_id",sid},{"side","baseline"},{"purpose","baseline_frame_reference"},{"metric_kind","jank_reference"},{"count",detection_state==1?1:0},{"is_anomalous",detection_state==1},{"thread_id",frame.tid},{"frame_identity",frame.frame_identity},{"start_ns",frame.start_ns},{"end_ns",frame.end_ns},{"scope",reference_scope},{"match_status",status},{"analysis_depth","shallow"},{"top_function",str(prepared[base->second],"function_name")}};identity["operation_alignment"]=O{{"status",operations.operation_key(base->second).empty()?"unmatched":"matched"},{"reason",operations.alignment_reason(base->second)}};if(cleanup_policy){identity["selection_tier"]=copy(get(match,"selection_tier"));
                 identity["correspondence_use"]=str(match,"correspondence_use")=="reference_only"||str(match,"selection_tier")=="longest_fallback"?"reference_only":"matched";}ScopeRequest request;request.source_index=frame.source_index;request.tid=frame.tid;request.ranges={{frame.tid,frame.start_ns,frame.end_ns}};request.profile="shallow";request.identity=identity;apply_baseline_jank_window(request,prepared[base->second]);identity=request.identity;bool duplicate=false;for(const auto& prior:output.references)if(str(prior.identity,"observation_id")==reference_id)duplicate=true;if(!duplicate){output.references.push_back(std::move(request));references.push_back(std::move(identity));}}
     }
+    // Retain one directory row per distinct baseline producer, not every
+    // callback. Rejected threads need no additional Trace or feature queries.
+    using Producer=std::tuple<std::size_t,std::uint8_t,I,I>;
+    std::map<std::string,std::map<Producer,std::size_t>> baseline_producers;
+    if(cleanup_policy)for(std::size_t i=0;i<prepared.size();++i) {
+        if(identities[i].empty())continue;
+        const auto& frame=plan.frames->rows[i];
+        if(first_string(sources.entries[frame.source_index].descriptor,{"side","role"})!="baseline")continue;
+        baseline_producers[identities[i]].emplace(Producer{operations.frame_operation_keys.at(i),
+            frame.frame_platform,frame.tid,frame.application_code},i);
+    }
+    const auto producer_info=[&](std::size_t i) {
+        const auto& frame=plan.frames->rows[i];
+        const auto& descriptor=sources.entries[frame.source_index].descriptor;
+        const auto& data=prepared[i];
+        const auto platform=frame.frame_platform==2?"harmony":frame.frame_platform==1?
+            (str(descriptor,"frame_platform")=="guest"?"guest":"aosp"):"unknown";
+        return V(O{{"source_id",first_string(descriptor,{"source_id","id"})},
+            {"recorded_application",frame.application_code>=0?V(plan.frames->applications.at(frame.application_code)):V()},
+            {"inferred_application",copy(get(data,"_frame_application"))},
+            {"thread_id",frame.tid},{"thread_name",copy(get(data,"thread_name"))},
+            {"thread_role",copy(get(data,"thread_role"))},{"process_name",copy(get(data,"process_name"))},
+            {"platform",platform},{"frame_type",frame_family(i)==3?"RS":frame.frame_platform==2?"ReceiveVsync":
+                frame.frame_platform==1?"doFrame":"unknown"}});
+    };
     for(std::size_t s=0;s<plan.scopes.size();++s){const auto& scope=plan.scopes[s];if(observation_metric_kind(scope.observation,scope.purpose)!="jank"||first_string(sources.entries.at(scope.source_index).descriptor,{"side","role"})!="target"||completed.count(s))continue;V row=O{{"target_observation_id",observation_id(scope.observation)},{"status","unmatched"},{"reason",target_frames.count(s)?"frame_matcher_no_reliable_pair":"target_frame_not_located"}};auto rejection_cost=audit_object_cost({"sub_reason"});rejection_cost.add(audit_string_cost("insufficient_identity_or_position_evidence"));
         std::string diagnostic=!target_frames.count(s)?"target_frame_not_located":!baseline_observed?"baseline_population_unavailable":
             !baseline_frames_observed?"baseline_population_empty":"no_compatible_candidates";
@@ -5212,9 +5338,8 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                     const auto& frame=plan.frames->rows[f];const auto source=sources.acquire(frame.source_index);
                     const auto* name=source.store?source.store->thread_name(frame.tid):nullptr;
                     if(!name||name->empty()||*name=="<...>")diagnostic="target_thread_name_unavailable";
-                    else for(std::size_t candidate=0;candidate<prepared.size();++candidate)
-                        if(first_string(sources.entries[plan.frames->rows[candidate].source_index].descriptor,{"side","role"})=="baseline"&&
-                           identities[candidate]==identities[f]){diagnostic="baseline_thread_or_frame_type_unavailable_or_ambiguous";break;}
+                    else if(baseline_producers.count(identities[f]))
+                        diagnostic="baseline_thread_or_frame_type_unavailable_or_ambiguous";
                 }
             }
         }}
@@ -5274,6 +5399,33 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             else if(cleanup_policy&&target_frames.count(s)&&identities[target_frames.at(s)].empty())
                 row["reason_summary"]="目标帧未能唯一归属到有效操作窗口";
             else row["reason_summary"]="没有同时满足帧状态可用、未占用和事件对应条件的基线帧";
+        }
+        if(cleanup_policy&&target_frames.count(s)) {
+            const auto f=target_frames.at(s);
+            const auto peers=baseline_producers.find(identities[f]);
+            A details;
+            std::vector<std::string> reasons;
+            if(peers!=baseline_producers.end())for(const auto& entry:peers->second) {
+                const auto i=entry.second;
+                auto info=producer_info(i);
+                const char* reason=nullptr;
+                if(plan.frames->rows[f].frame_platform!=plan.frames->rows[i].frame_platform)
+                    reason="目标与基线帧平台不同";
+                else if(frame_family(f)!=frame_family(i))reason="目标与基线帧类型不同";
+                else if(application_for(f)!=application_for(i))reason="两侧操作的应用分组不同";
+                else if(application_for(f).empty())reason="缺少操作应用分组";
+                else reason=matching_thread_rejection(prepared[f],prepared[i]);
+                if(reason) {
+                    info["rejection"]=reason;
+                    if(std::find(reasons.begin(),reasons.end(),reason)==reasons.end())reasons.emplace_back(reason);
+                }
+                details.push_back(std::move(info));
+            }
+            if(diagnostic=="baseline_thread_or_frame_type_unavailable_or_ambiguous"||
+               diagnostic=="compatible_thread_sequence_unavailable") {
+                if(!reasons.empty())row["reason_summary"]=join(reasons);
+            }
+            row["matching_conditions"]=O{{"target",producer_info(f)},{"baselines",std::move(details)}};
         }
         if(cleanup_policy) {
             const auto route=routes_by_scope.find(s);

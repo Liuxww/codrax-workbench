@@ -4,6 +4,59 @@ from perfsage import native_unit
 from test_native_frame_matching_m02 import actual_m02_candidate,isolated_marker_history
 from test_native_cleanup_matching_sync import execute,frame,match_for
 
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+def test_last_callback_before_paired_event_uses_drawing_clock(tmp_path,platform):
+    family='harmony' if platform=='harmony' else 'aosp'
+    event='H:JsUIAbility::OnForeground' if family=='harmony' else 'MSG_WINDOW_FOCUS_CHANGED'
+    def sequence(nav,target):
+        rows=[frame(1000+i,nav-1.+i*.02,.005,platform=family) for i in range(44)]
+        if not target:
+            rows.append(frame(90,nav-.09,.006,platform=family))
+        rows.append(frame(41 if target else 91,nav-(.09 if target else .025),
+                          .06 if target else .005,platform=family))
+        rows.extend(frame(2000+i,nav+.04+i*.02,.005,platform=family) for i in range(65))
+        return rows
+    result=execute(tmp_path,sequence(11.,True),sequence(2.,False),
+                   target_calls=[(100,event,11.,11.001)],baseline_calls=[(100,event,2.,2.001)],
+                   operation_windows=[(1,0,14000000)],selected_platform=platform,application_name='com.example.app')
+    _,row,ref=match_for(result,41)
+    assert ref['frame_identity']==91
+    evidence=row['selection_evidence']
+    assert evidence['same_ordinal_before']==1
+    for side in ('target','baseline'):
+        assert evidence[side+'_event_position']['reverse_frame_ordinal']==1
+    progress=evidence['drawing_progress']
+    assert abs(progress['target']-progress['baseline'])<.04
+
+
+@pytest.mark.parametrize('platform',['aosp','guest'])
+@pytest.mark.parametrize('shared_work',[False,True])
+def test_navigation_adjacency_can_outweigh_distant_previous_resume(tmp_path,platform,shared_work):
+    def sequence(nav,target):
+        times=[1.+.02*i for i in range(100)]
+        times+=([nav-1.98+.02*i for i in range(94)] if target else [3.+.02*i for i in range(145)])
+        rows=[frame(1000+i,t,.005) for i,t in enumerate(times)]
+        if not target:
+            rows.append(frame(90,nav-.09,.006))
+        markers=('PaintCart','TargetOnly' if target else 'BaselineOnly') if shared_work else ('BusinessPaint',)
+        rows.append(frame(41 if target else 91,nav-(.09 if target else .025),.06 if target else .005,markers))
+        rows.extend(frame(2000+i,nav+.04+.02*i,.005) for i in range(30))
+        resume=nav-(1.8 if target else .22)
+        return rows,[(100,'ActivityResume',resume,resume+.001),(100,'MSG_WINDOW_FOCUS_CHANGED',nav,nav+.001)]
+    target,x=sequence(9.,True)
+    baseline,y=sequence(6.,False)
+    result=execute(tmp_path,target,baseline,target_calls=x,baseline_calls=y,selected_platform=platform,
+                   operation_windows={'target':[(1,800000,16000000)],'baseline':[(1,0,16000000)]})
+    matching=result['analysis']['comparison_contract']['frame_matching']
+    lane,=matching['drawing_stages']
+    assert (len(lane['target']),len(lane['baseline']))==(3,2)
+    assert lane['missing'][0]['side']=='target'
+    _,row,ref=match_for(result,41)
+    assert ref['frame_identity']==91
+    assert row['selection_evidence']['same_ordinal_before']==1
+    assert row['correspondence_use']==('matched' if shared_work else 'reference_only')
+
+
 
 @pytest.mark.parametrize('platform',['aosp','guest','harmony'])
 def test_paired_event_prefers_second_callback_over_closer_third(tmp_path,platform):
