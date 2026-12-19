@@ -369,7 +369,43 @@ def test_direct_online_sandbox_and_download_is_attachment(service,monkeypatch):
     utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
     assert client.get(url+'/download').status_code==409
     client.cookies.clear()
-    assert client.get('/reports/'+artifact['id']).status_code==401
+    assert client.get(url+'/download').status_code==409
+
+
+@pytest.mark.parametrize('platform',['harmony','guest','aosp'])
+def test_published_html_links_only(service,platform):
+    from pathlib import Path
+    store,result=registered(service)
+    client=service[1]
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET request=? WHERE id='job'",(encode(dict(kind='trace',frame_platform=platform)),))
+    assert publish_job(store,'job',result,attempt=1)
+    with store.db() as db:
+        ids=dict(db.execute("SELECT name,id FROM artifacts"))
+    report=ids['report.html']
+    page='/reports/'+report
+    base='/api/workbench/v1/artifacts/'
+    url=base+report
+    client.cookies.clear()
+    assert client.get(page).status_code==200
+    assert client.get(url+'/online?viewer=compact&load_id=123').status_code==200
+    download=client.get(url+'/download')
+    assert download.status_code==200 and 'attachment' in download.headers['content-disposition']
+    assert download.content==Path(result['artifacts']['report.html']).read_bytes()
+    with store.db() as db:
+        assert db.execute("SELECT count(*) FROM audit WHERE actor IS NULL AND object_id=? AND action IN ('artifact.online','artifact.download')",(report,)).fetchone()[0]==2
+    for path in (base+ids['analysis.json']+'/download',url+'/other','/api/workbench/v1/jobs/job',
+                 '/api/workbench/v1/jobs/job/artifacts','/api/workbench/v1/jobs/job/evidence/example'):
+        assert client.get(path).status_code==401
+    assert client.post(url+'/issues',json={}).status_code==401
+    client.cookies.set('perfsage_session','expired')
+    assert client.get(url+'/download').status_code==200
+    client.cookies.clear()
+    for change in ("access='raw'","access='internal'","access='report',state='deleted'"):
+        with store.db(write=True) as db:
+            db.execute("UPDATE artifacts SET "+change+" WHERE id=?",(report,))
+        for path in (page,url+'/online',url+'/download'):
+            assert client.get(path).status_code==401
 
 
 def test_single_branded_report_publishes_and_downloads(service):

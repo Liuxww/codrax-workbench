@@ -2411,14 +2411,29 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                    for r in rows if public_artifact(row,r) and (r['access']!='raw' or member['raw_read'])]
         return {'items':items,'next_cursor':None}
 
+    def linked_report(artifact_id):
+        with store.db() as db:
+            return db.execute("""SELECT * FROM artifacts WHERE id=? AND state='published'
+                                 AND name='report.html' AND media_type='text/html' AND access='report'""",
+                              (artifact_id,)).fetchone()
+
     @app.get(API+'/artifacts/{artifact_id}/{operation}')
     def artifact_get(artifact_id:str,operation:str,request:Request):
         started=time.monotonic()
-        actor,row=resource(request,'artifacts',artifact_id,'report.read')
+        row=linked_report(artifact_id) if operation in ('online','download') else None
+        if row is None:
+            actor,row=resource(request,'artifacts',artifact_id,'report.read')
+            if row['access']=='raw':auth.authorize(actor,row['project_id'],'raw_trace.read')
+            actor_id=actor['id']
+        else:
+            actor_id=None
+            if request.cookies.get('perfsage_session'):
+                try:actor_id=user(request)['id']
+                except WorkbenchError as exc:
+                    if exc.code!='unauthenticated':raise
         from .artifacts import artifact_response
-        if row['access']=='raw':auth.authorize(actor,row['project_id'],'raw_trace.read')
         authorized=time.monotonic()
-        with store.db(write=True) as db:audit(db,actor['id'],'artifact.'+operation,artifact_id,row['project_id'])
+        with store.db(write=True) as db:audit(db,actor_id,'artifact.'+operation,artifact_id,row['project_id'])
         if operation=='online' and request.query_params.get('viewer')=='compact':
             audited=time.monotonic()
             response=artifact_response(store,row,operation,request.query_params.get('load_id'),viewer=request)
@@ -2525,7 +2540,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.get('/reports/{artifact_id}')
     def report_page(artifact_id:str,request:Request):
         from html import escape
-        _,row=resource(request,'artifacts',artifact_id,'report.read')
+        row=linked_report(artifact_id)
+        if row is None:_,row=resource(request,'artifacts',artifact_id,'report.read')
         if row['state']!='published' or row['media_type']!='text/html' or row['access']=='raw':
             raise WorkbenchError('not_found',404)
         return HTMLResponse(ui_assets['report.html'].decode().format(
