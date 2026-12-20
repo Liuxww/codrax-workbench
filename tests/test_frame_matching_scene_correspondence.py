@@ -271,8 +271,12 @@ def test_explicit_app_dispatcher_channel_keeps_cross_process_input_anchor(tmp_pa
                         (200, 'publishMotionEvent(inputChannel=com.example.app, action=1)', 1.101, 1.1011)),
         application_name='com.example.app')
     _, row, reference = match_for(result, 41)
-    assert reference['frame_identity'] == 901
-    assert row['selection_tier'] == 'key_event_first_frame'
+    # The dispatcher still supplies the same anchor. Only 902 paints the target work.
+    assert reference['frame_identity'] == 902
+    evidence = row['selection_evidence']
+    assert evidence['target_event_position']['before_id'] == evidence['baseline_event_position']['before_id'] > 0
+    assert evidence['target_event_position']['elapsed_us'] == 149000
+    assert evidence['baseline_event_position']['elapsed_us'] == 399000
 
 
 @pytest.mark.parametrize('window',['DocumentWindow','PlayerWindow'])

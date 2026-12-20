@@ -88,11 +88,10 @@ def test_missing_swipe_calibration_is_reference_only(tmp_path):
                   (902, 1.25, .01, ('BaselineB',)), (903, 1.55, .01, ('BaselineC',))])
     assert document['counts'] == dict(baseline_jank=0, baseline_normal=3, unmatched=0)
     assert all(r['matching_route'] == 'aligned' for r in document['rows'])
-    strict = [r for r in document['rows'] if r['correspondence_use'] == 'matched']
-    references = [r for r in document['rows'] if r['correspondence_use'] == 'reference_only']
-    assert len(strict) == 1 and strict[0]['selection_tier'] == 'key_event_first_frame'
-    assert len(references) == 2
-    assert all(r['correspondence_use'] == 'reference_only' for r in references)
+    # Even the correctly located first callback has no shared paint work.
+    first, = [r for r in document['rows'] if r['selection_tier'] == 'key_event_first_frame']
+    assert first['similarity_components']['main'] == 0.
+    assert all(r['correspondence_use'] == 'reference_only' for r in document['rows'])
 
 
 def test_missing_input_capture_is_not_proof_of_failed_execution(tmp_path):

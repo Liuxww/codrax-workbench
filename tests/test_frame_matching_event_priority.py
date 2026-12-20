@@ -30,7 +30,7 @@ def test_last_callback_before_paired_event_uses_drawing_clock(tmp_path,platform)
 
 
 @pytest.mark.parametrize('platform',['aosp','guest'])
-@pytest.mark.parametrize('shared_work',[False,True])
+@pytest.mark.parametrize('shared_work',['none','partial','full'])
 def test_navigation_adjacency_can_outweigh_distant_previous_resume(tmp_path,platform,shared_work):
     def sequence(nav,target):
         times=[1.+.02*i for i in range(100)]
@@ -38,7 +38,11 @@ def test_navigation_adjacency_can_outweigh_distant_previous_resume(tmp_path,plat
         rows=[frame(1000+i,t,.005) for i,t in enumerate(times)]
         if not target:
             rows.append(frame(90,nav-.09,.006))
-        markers=('PaintCart','TargetOnly' if target else 'BaselineOnly') if shared_work else ('BusinessPaint',)
+        markers=('BusinessPaint',)
+        if shared_work=='partial':
+            markers=('PaintCart','TargetOnly' if target else 'BaselineOnly')
+        elif shared_work=='full':
+            markers=('PaintCart','LayoutCart','BindCart')
         rows.append(frame(41 if target else 91,nav-(.09 if target else .025),.06 if target else .005,markers))
         rows.extend(frame(2000+i,nav+.04+.02*i,.005) for i in range(30))
         resume=nav-(1.8 if target else .22)
@@ -54,7 +58,9 @@ def test_navigation_adjacency_can_outweigh_distant_previous_resume(tmp_path,plat
     _,row,ref=match_for(result,41)
     assert ref['frame_identity']==91
     assert row['selection_evidence']['same_ordinal_before']==1
-    assert row['correspondence_use']==('matched' if shared_work else 'reference_only')
+    assert row['correspondence_use']==('matched' if shared_work=='full' else 'reference_only')
+    if shared_work=='partial':
+        assert 0 < row['similarity_components']['identity_score'] < .45
 
 
 
@@ -142,18 +148,51 @@ def test_long_ordinary_cannot_displace_event_aligned_frame(tmp_path,reverse):
     assert row['baseline_priority']==('long_ordinary' if reverse else 'ordinary')
 
 
-def test_near_event_time_outweighs_matching_paint(tmp_path):
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+@pytest.mark.parametrize('paint',[('PaintCart',),('BuildCart','BindCart','PaintCart')])
+def test_distinctive_work_before_ordinal_or_event_time(tmp_path,platform,paint):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    calls=[(100,'H:JsUIAbility::OnForeground' if lane=='harmony' else 'ActivityResume',1.1,1.101)]
     result=execute(tmp_path,
-        [frame(40,1.11,.005),frame(41,1.16,.08,('PaintCart',))],
-        [frame(89,1.11,.005),frame(90,1.16,.08,('DifferentWork',)),
-         frame(91,1.35,.08,('PaintCart',))],
-        target_calls=[(100,'ActivityResume',1.1,1.101)],
-        baseline_calls=[(100,'ActivityResume',1.1,1.101)])
+        [frame(40,1.11,.005,platform=lane),frame(41,1.16,.08,paint,platform=lane)],
+        [frame(89,1.11,.005,platform=lane),frame(90,1.16,.08,('DifferentWork',),platform=lane),
+         frame(91,1.35,.08,paint,platform=lane)],
+        target_calls=calls,baseline_calls=calls,selected_platform=platform,application_name='com.example.app')
+    _,row,ref=match_for(result,41)
+    assert ref['frame_identity']==91
+    assert row['similarity_components']['identity_score']>=.60
+
+
+def test_weak_work_uses_nearby_callback_number(tmp_path):
+    calls=[(100,'ActivityResume',1.,1.001)]
+    result=execute(tmp_path,
+        [frame(40,1.01,.005),frame(41,1.07,.06,('TargetWork',))],
+        [frame(89,1.01,.005),frame(90,1.04,.005,('PeerA',)),frame(91,1.07,.005,('PeerB',))],
+        target_calls=calls,baseline_calls=calls)
     _,row,ref=match_for(result,41)
     assert ref['frame_identity']==90
-    components=row['similarity_components']
-    assert components['key_event_priority_weight']>.7
-    assert components['ranking_similarity']>components['identity_score']
+    assert row['selection_evidence']['baseline_event_position']['frame_ordinal']==2
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+def test_strong_frame_keeps_capacity_against_later_event_neighbor(tmp_path,platform):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    calls=[(100,'H:JsUIAbility::OnForeground' if lane=='harmony' else 'ActivityResume',1.3,1.301)]
+    shared=('PaintCart','PaintPrice','LayoutCart')
+    result=execute(tmp_path,
+        [frame(40,1.15,.06,shared,platform=lane),
+         frame(41,1.23,.06,('PaintBadge',),platform=lane),
+         frame(42,1.4,.005,platform=lane)],
+        [frame(90,1.23,.06,shared,platform=lane),frame(91,1.4,.005,platform=lane)],
+        target_calls=calls,baseline_calls=calls,selected_platform=platform,application_name='com.example.app')
+    _, owner, baseline = match_for(result,40)
+    _, neighbor, shared_ref = match_for(result,41)
+    assert baseline['frame_identity'] == shared_ref['frame_identity'] == 90
+    assert owner['correspondence_use'] == 'matched'
+    assert neighbor['correspondence_use'] == 'reference_only'
+    assert neighbor['route_reason'] == 'confirmed_baseline_reused'
+    assert neighbor['baseline_observation_id'] == owner['baseline_observation_id']
+    assert neighbor['selection_evidence']['same_ordinal_before'] == 1
 
 
 def test_preanalysis_keeps_anchor_before_current_operation(tmp_path):

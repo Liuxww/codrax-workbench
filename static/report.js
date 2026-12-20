@@ -2401,7 +2401,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           if(!stop&&!context)continue;
           const a=context?.start_us??begin;
           const peer=context&&lanes[1-j].bands.find(s=>s.a===context.context_start_us&&s.z===context.context_end_us);
-          const reason=context?.signal==='short_tail'?
+          const reason=context?.signal==='event_tail'?
+            side+' '+seconds(a)+' – '+seconds(context.end_us)+' 在停顿后重新绘制。按最后一个对齐事件计算，'+other+'绘制只持续到事件后 '+seconds(context.context_end_us-context.context_start_us)+'，没有对应绘制。':
+            context?.signal==='short_tail'?
             side+' '+seconds(a)+' – '+seconds(z)+' 出现节奏转折后持续绘制极短帧，'+other+' '+seconds(context.context_start_us)+' – '+seconds(context.context_end_us)+' 未出现对应转折，两侧仅红底部分不可对比。':
             context?.signal==='continued_tail'?'超出两侧共同绘制区间':context?.signal==='coverage'?
             side+' '+seconds(a)+' – '+seconds(z)+' 仍在绘制，按最近的节奏变化（'+side+' '+seconds(context.anchor_us)+'、'+other+' '+seconds(context.context_start_us)+'）对齐后，已超出'+other+'观测范围，该段无法匹配。':
@@ -2522,7 +2524,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           return (pair&&begin===stamp)||(stop?.[3]&&begin===stop[0]);
         });
         const aligned=pair&&(!stop||stop[3]);
-        const role=boundary?'两侧对齐，用于划分阶段':aligned?'两侧对齐，辅助定位帧，未切段':
+        const role=boundary?'两侧对齐，用于划分阶段':aligned?'两侧对齐，作为时间参照，事件处未切段':
           stop&&(pair||stop[3])?'仅一个端点对齐，未确认整段对应':'仅标记本侧时间，未确认对应事件';
         const key=JSON.stringify([aligned?pair:side,stop?.[3],detail,role]);
         if(!eventNotes.has(key))eventNotes.set(key,{detail,role,times:[]});

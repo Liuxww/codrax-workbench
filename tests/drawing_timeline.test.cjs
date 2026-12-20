@@ -115,6 +115,15 @@ assert.match(suffix,/data-missing-stage="target" x="513"/);
 assert.match(suffix,/3.00 s 起不可对比/);
 assert.match(suffix,/持续绘制极短帧/);
 assert.match(context.drawingTimeline(item,false,true),/data-missing-stage=/);
+series.intervals[1].baseline[2]=[3000000,6000000,1,2,false];
+series.intervals[1].missing=[
+  {signal:'event_tail',side:'target',start_us:3000000,end_us:6000000,context_start_us:900000,context_end_us:1200000}
+];
+context.drawingLanes.clear();
+const restart=context.drawingTimeline(item,false);
+assert.match(restart,/data-missing-stage="target" x="513"/);
+assert.match(restart,/按最后一个对齐事件计算，基线绘制只持续到事件后 0.30 s/);
+assert.doesNotMatch(restart,/data-missing-stage="baseline"/);
 series.operation_duration_us=[7500000,6200000];
 context.drawingLanes.clear();
 for(const zoom of [true,false]){
@@ -132,7 +141,7 @@ assert.match(repaired,/桌面图标启动应用动效开始/);
 assert.match(repaired,/触摸手势/);
 assert.doesNotMatch(repaired,/方向未知|轨迹未知/);
 assert.match(repaired,/仅标记本侧时间/);
-assert.match(repaired,/两侧对齐，辅助定位帧，未切段/);
+assert.match(repaired,/两侧对齐，作为时间参照，事件处未切段/);
 assert.match(repaired,/未覆盖全部回调/);
 for(const [,px] of repaired.matchAll(/data-frame-id="\d+" transform="translate\(([\d.]+) /g))
   assert.ok(+px>=55&&+px<=971);
