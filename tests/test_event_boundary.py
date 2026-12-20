@@ -148,6 +148,44 @@ def test_event_time_allows_adjacent_phase_across_density_boundary(tmp_path,platf
     assert match_for(result,42)[2]['frame_identity']==92
 
 
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('scene', ['no_event', 'with_event', 'weak_jank'])
+def test_distinctive_frame_survives_offset_density_cuts(tmp_path, platform, reverse, scene):
+    lane = 'harmony' if platform == 'harmony' else 'aosp'
+    detail = ('ProductDetail', 'HeroImage', 'PaymentPanel')
+
+    def sequence(target):
+        early = target != reverse
+        decoy = not target and scene == 'weak_jank'
+        rows = [frame(1000+i, 1.04+i*.04, .005, ('DrawContent',), platform=lane)
+                for i in range(20 if early else 30)]
+        # A longer background burst moves the density cut across the callback.
+        # In the decoy case only the next normal frame draws the detail page.
+        work = ('ProductDetail', 'AccountBadge', 'NetworkStatus', 'Dialog') if decoy else detail
+        rows.append(frame(41 if target else 91, 2.29, .061 if target or decoy else .005,
+                          work, platform=lane))
+        if not early:
+            rows.extend(frame(1200+i, 2.4+i*.055, .005, ('DrawContent',), platform=lane)
+                        for i in range(6))
+        rows.append(frame(42 if target else 92, 3.55 if early else 3.85, .005,
+                          detail if decoy else ('Footer',), platform=lane))
+        rows.append(frame(43 if target else 93, 3.63 if early else 3.93, .005, ('Flush',), platform=lane))
+        return rows
+
+    event = 'H:JsUIAbility::OnForeground' if lane == 'harmony' else 'ActivityResume'
+    calls = [(100, event, 1.11, 1.111)] if scene == 'with_event' else []
+    result = execute(tmp_path, sequence(True), sequence(False), target_calls=calls, baseline_calls=calls,
+                     operation_windows=[(1, 1000000, 5000000)], selected_platform=platform,
+                     application_name='com.example.app')
+    doc, row, ref = match_for(result, 41)
+    span = doc['drawing_stages'][0]
+    cuts = sorted(span[side][0][1] for side in ('target', 'baseline'))
+    assert cuts[0] < 1290000 < cuts[1]
+    assert ref['frame_identity'] == (92 if scene == 'weak_jank' else 91)
+    assert row['correspondence_use'] == 'reference_only'
+
+
 @pytest.mark.parametrize('platform',['guest','harmony','aosp'])
 @pytest.mark.parametrize('scene',['tail','counterpart','no_anchor','truncated','late_extra'])
 def test_restart_after_aligned_event_requires_observed_coverage(tmp_path,platform,scene):
