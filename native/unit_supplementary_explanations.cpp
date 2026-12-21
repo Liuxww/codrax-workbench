@@ -1,7 +1,9 @@
 #include "unit_supplementary_explanations.h"
+#include "frame_image_evidence.h"
 #include "unit_reduction_inputs.h"
 #include "aosp_markers.h"
 #include "analysis_dependencies.h"
+#include "analysis_evidence.h"
 #include "analysis_core.h"
 #include "cpu_frequency_domains.h"
 #include "function_compute.h"
@@ -640,14 +642,12 @@ const std::map<std::string, std::string> blocker_labels = {
 // CPU and waiting are separate witnesses; neither wall time nor parallel
 // thread time is assigned to a concrete mechanism. Keep existing first-root
 // rules untouched and let the common merger/admission apply to these additions.
-void aosp_work_candidates(std::vector<Candidate>& out,const std::vector<Slice>& path,
-                          const std::vector<Slice>& render,const V& finding) {
   using W=perfsage::aosp::Work;
   struct Definition {
     W kind;const char* id;const char* title;const char* source;
     const char* direction;const char* boundary;bool wait=false,render_only=false;
   };
-  static const Definition definitions[]={
+  static const Definition aosp_definitions[]={
     {W::image_decode,"image_decode","图片解码","libs/hwui/jni/ImageDecoder.cpp#258",
       "复用已解码资源，按实际显示尺寸解码；非首屏必需的解码移出关键路径，并核对像素格式和后处理成本",
       "包含分配和后处理，仅解释点位内实测 CPU，不等于纯 codec 时间或已确认图片文件"},
@@ -688,11 +688,13 @@ void aosp_work_candidates(std::vector<Candidate>& out,const std::vector<Slice>& 
       "区分缓存初始化、查找、存储和落盘，核对缓存重建与数据规模；复用有效缓存，不因阶段名直接清空缓存",
       "只量缓存操作 CPU，锁与 IO 另按状态证据分析；load 可未命中或提前返回，store 不证明本帧发生 Shader 编译"}
   };
+void aosp_work_candidates(std::vector<Candidate>& out,const std::vector<Slice>& path,
+                          const std::vector<Slice>& render,const V& finding) {
   std::set<I> render_tids;
   if(text(facts(finding),"thread_name")=="RenderThread")render_tids.insert(integer(finding,"thread_id"));
   for(const auto& row:render)render_tids.insert(row.tid);
   const auto renderer=[&](I tid) {return render_tids.count(tid)!=0;};
-  for(const auto& spec:definitions) {
+  for(const auto& spec:aosp_definitions) {
     std::map<I,std::vector<Slice>> selected;
     for(const auto& row:path) {
       if(perfsage::aosp::work(row.name)!=spec.kind||(spec.render_only&&!renderer(row.tid)))continue;
@@ -795,20 +797,12 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
     if (!out.empty() && out.back().id == rule.id &&
         (std::string(rule.id) == "image_decode" ||
          std::string(rule.id) == "image_encode")) {
-      const std::regex image(
-          R"(([^\s;={},<>"']+\.(?:png|jpe?g|webp|gif|bmp|heic|heif|avif))(?![\w]))",
-          std::regex::icase);
       std::vector<std::string> names;
       for (const auto &decode : selected)
         for (const auto &row : own)
           if (row.tid == decode.tid && row.start < decode.end &&
               row.end > decode.start) {
-            std::smatch match;
-            if (std::regex_search(row.name, match, image)) {
-              auto name = match[1].str();
-              const auto pos = name.find_last_of("/\\");
-              if (pos != std::string::npos)
-                name = name.substr(pos + 1);
+              if(auto name=frame_image_name(row.name);!name.empty()) {
               if (std::find(names.begin(), names.end(), name) == names.end())
                 names.push_back(name);
             }
@@ -1730,10 +1724,7 @@ std::vector<Lock> lock_events(const A &markers) {
     auto kind = row[0] == 1 ? "art_runtime_lock" : "java_monitor";
     auto name = row[0] == 1 ? part(2) : "Java 对象 Monitor";
     const auto location = part(10), caller = part(12);
-    auto key = std::string(kind) == "art_runtime_lock" ? name
-               : !location.empty()                     ? location
-               : !caller.empty()                       ? caller
-                                                       : "Monitor";
+    auto key = lock_key(kind,name,location,caller);
     V event = O{{"marker", names[i]},
                 {"start_ns", f(markers[i], "start_ns")},
                 {"end_ns", f(markers[i], "end_ns")},
@@ -1791,6 +1782,12 @@ V classify_lock(V cause) {
     std::get<O>(cause.data).erase("lock_group");
   return cause;
 }
+} // namespace
+std::string lock_key(const std::string& kind,const std::string& name,
+                     const std::string& location,const std::string& caller) {
+  if(kind=="art_runtime_lock")return name;
+  return !location.empty()?location:!caller.empty()?caller:"Monitor";
+}
 std::string lock_title(const std::string &kind, const std::string &key) {
   if (kind != "art_runtime_lock") {
     std::smatch location;
@@ -1803,6 +1800,7 @@ std::string lock_title(const std::string &kind, const std::string &key) {
                             "") +
          "锁竞争";
 }
+namespace {
 struct LockMeasurement {
   std::string kind,key;I tid=0;A markers;std::vector<Span> waits,walls;
 };
@@ -3227,7 +3225,7 @@ V public_cause(const V &witness, const V &finding) {
   }
   return cause;
 }
-A linked_stage_causes(const V &finding, const V &policy) {
+A linked_stage_causes(const V &finding, const V &policy, bool ledger=false) {
   A out;
   const auto &evidence = f(facts(finding), "scenario_evidence");
   const I start = integer(finding, "start_ns"),
@@ -3265,12 +3263,12 @@ A linked_stage_causes(const V &finding, const V &policy) {
   };
   for (const auto &record : rows(f(evidence, "records"))) {
     const auto family = text(record, "family");
-    if (family == "task" || family == "ipc" || family == "lock")
+    if ((family == "task" && !ledger) || family == "ipc" || family == "lock" || (ledger && family=="resource_limit"))
       continue;
     try {
       const auto &relation = f(record, "relationship");
       const auto identity = f(record, "id");
-      const auto expected = family == "presentation"     ? "frame_submission"
+      const auto expected = family == "task" ? "await_result" : family == "presentation"     ? "frame_submission"
                             : family == "input"          ? "input_frame"
                             : family == "runtime"        ? "gc_pause"
                             : family == "resource_limit" ? "resource_limit"
@@ -3294,6 +3292,16 @@ A linked_stage_causes(const V &finding, const V &policy) {
       links = unite(std::move(links));
       if (links.empty())
         continue;
+      if(family=="task") {
+        const I submitted=timestamp(f(record,"submitted_ns")),ready=timestamp(f(record,"ready_ns")),
+                begin=timestamp(f(record,"start_ns")),finish=timestamp(f(record,"end_ns"));
+        if(submitted<=ready&&ready<=begin&&begin<=finish) {
+          const O detail{{"id",identity},{"family",family},{"evidence_refs",f(record,"evidence_refs")}};
+          emit("task_dependency_wait","任务依赖等待",intersect(links,{{submitted,ready}}),"",detail,{},{});
+          emit("task_queue_wait","任务排队等待",intersect(links,{{ready,begin}}),"",detail,{},{});
+        }
+        continue;
+      }
       if (family == "resource_limit") {
         const auto kind = text(record, "kind");
         static const std::map<std::string, std::pair<std::string, std::string>>
@@ -4415,6 +4423,102 @@ void merge_gc_wait_workers(V& causes,const V& finding,const ControlView& control
   causes=std::move(retained);
 }
 } // namespace
+Value linked_frame_stages(const Value& finding) {
+    return linked_stage_causes(finding,O{{"explanation_min_duration_ms",0}},true);
+}
+FrameHint frame_hint(std::string_view raw,bool harmony,bool rs) {
+    using H=FrameHint;
+    const auto n=perfsage::hitrace_name(raw);
+    if(!harmony) {
+        if(n=="traversal")return H::callback;
+        if(n=="copySurfaceInto")return H::copy_surface;
+        const auto type=perfsage::aosp::work(n);
+        if(type==perfsage::aosp::Work::readback&&n.substr(0,12)=="RenderProxy#")return H::readback;
+        if(type==perfsage::aosp::Work::readback_fence)return H::fence;
+        if(perfsage::analysis::application_frame_identity(std::string(n))>=0)return H::app;
+        static const std::regex traversal(ANDROID_TRAVERSAL,std::regex::icase),trigger(ANDROID_DIRTY,std::regex::icase);
+        if(std::regex_search(n.begin(),n.end(),traversal))return H::traversal;
+        if(std::regex_search(n.begin(),n.end(),trigger))return H::trigger;
+    } else if(rs) {
+        if(n=="Sync")return H::sync;
+        if(n=="RenderFrame")return H::render_frame;
+        if(n.substr(0,5)=="[pid:")return H::transaction;
+        if(n.find("RSMainThread::")!=n.npos)return H::rs_main;
+        static const std::regex acquire(OH_ACQUIRE,std::regex::icase);
+        if(std::regex_search(n.begin(),n.end(),acquire))return H::buffer;
+    } else {
+        static const std::regex flush(OH_DIRTY_FLUSH,std::regex::icase),dirty(OH_DIRTY_WORK,std::regex::icase),
+            layout(OH_LAYOUT,std::regex::icase),count(OH_RUNNING_ANIMATION,std::regex::icase),animate(OH_ANIMATE,std::regex::icase);
+        for(const auto& [rx,kind]:{std::pair{&flush,H::flush},{&dirty,H::dirty},{&layout,H::layout},
+                                   {&count,H::animation_count},{&animate,H::animation}})
+            if(std::regex_search(n.begin(),n.end(),*rx))return kind;
+    }
+    return H::none;
+}
+FrameWorkTag frame_work_tag(std::string_view raw,bool harmony,bool render) {
+  const std::string name(perfsage::hitrace_name(raw));
+  if(name.empty()||perfsage::non_stack_marker(name,false))return {};
+    if(!render) {
+        if(harmony?perfsage::ark_jit_execution(name):perfsage::art_jit_execution(name))
+            return {"jit_compile","JIT 编译占用关键帧"};
+        if(!harmony&&name=="AppImage:Updating")return {"art_app_image_update_cpu","ART 应用镜像更新"};
+    }
+  if(!harmony) {
+    using W=perfsage::aosp::Work;
+    const auto kind=perfsage::aosp::work(name);
+    for(const auto& spec:aosp_definitions) {
+      if(spec.kind!=kind||(spec.render_only&&!render)||kind==W::readback_fence)continue;
+      if(kind==W::readback&&!render&&!perfsage::aosp::prefix(name,"RenderProxy#"))continue;
+      return {spec.id,spec.title,spec.wait};
+    }
+    using P=perfsage::aosp::Phase;
+    switch(perfsage::aosp::phase(name)) {
+      case P::compose_recompose:return {"compose_recomposition","Compose 重组占用关键帧"};
+      case P::rv_bind:return {"android_rv_bind","RecyclerView 列表项绑定占用关键帧"};
+      case P::rv_create:case P::inflate:return {"android_rv_create","视图创建/布局膨胀占用关键帧"};
+      case P::measure:return {"measure","测量高负载"};
+      case P::layout:return {"layout","布局高负载"};
+      case P::draw:return {"draw","绘制高负载"};
+      case P::record:return {"record","绘制指令录制高负载"};
+      default:break;
+    }
+  } else {
+    static const std::pair<std::regex,FrameWorkTag> ui[]={
+      {std::regex(OH_TEXT),{"harmony_text_measure","文本内容测量"}},
+      {std::regex(OH_LAZY),{"harmony_lazy_build","列表项构建与测量"}},
+      {std::regex(OH_CUSTOM_BUILD),{"harmony_custom_build","自定义组件构建"}},
+      {std::regex(OH_LAYOUT),{"oh_ui_layout_execution","UI布局任务高负载"}}
+    };
+    for(const auto& [pattern,tag]:ui)if(std::regex_search(name,pattern))return tag;
+    if(name.rfind("JSView: ExecuteRerender",0)==0)return {"harmony_rerender","组件重新渲染高负载"};
+    if(name.rfind("FlushRenderTask",0)==0||name.rfind("FrameNode::RenderTask",0)==0)
+      return {"oh_ui_render_task_execution","UI渲染更新任务高负载"};
+  }
+  const auto mask=analysis::supplementary_marker_mask(name);
+  for(std::size_t i=0;i<work_rules.size();++i)if(mask&(I(1)<<i)) {
+    const auto& rule=work_rules[i];
+    return {rule.id,rule.title,rule.selector==28};
+  }
+  const auto gc=analysis::gc_marker_kind(name);
+  if(gc==0)return {"gc_completion_wait","等待GC完成",true};
+  if(gc>0)return {"gc_execution","GC执行耗时"};
+  const auto net=analysis::network_marker_kind(name);
+  if(net>=0) {
+    static constexpr const char* keys[]={"network_connect","network_dns","network_processing","network_response_wait","network_tls"};
+    return {keys[net],work_titles.at(keys[net]),net!=2};
+  }
+  static const auto patterns=[] {
+    std::vector<std::regex> result;
+    for(const auto& rule:rules)result.emplace_back(rule.pattern,std::regex::icase);
+    return result;
+  }();
+  for(std::size_t i=0;i<patterns.size();++i) {
+    const auto& rule=rules[i];
+    if((rule.platform==1&&harmony)||(rule.platform==2&&!harmony))continue;
+    if(std::regex_search(name,patterns[i]))return {rule.id,rule.title,rule.wait};
+  }
+  return {};
+}
 void project_lock_conclusions(Value& finding,const ControlView& control) {
   const auto& causes=rows(f(finding,"native_frame_explanations"));
   A verdicts=rows(f(finding,"hypotheses"));
@@ -4637,8 +4741,7 @@ bool frame_explanation_target(const Value &finding) {
     const auto& request=f(finding,"request_identity");
     return kind=="jank_reference"&&purpose=="baseline_frame_reference"&&
         text(finding,"analysis_depth")=="deep"&&text(finding,"analysis_status")!="unassessed"&&
-        text(request,"match_status")=="baseline_normal"&&
-        text(request,"correspondence_use")!="reference_only"&&text(request,"selection_tier")!="longest_fallback";
+            text(request,"match_status")=="baseline_normal";
   }
   if(text(finding,"side")!="target")return false;
   return kind=="jank"||kind=="startup"||purpose=="startup"||

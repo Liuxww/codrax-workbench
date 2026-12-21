@@ -589,9 +589,10 @@ void Builder::event(Event& e){
             record_switch_constraints(e,prev,nxt);
             return;
         }
+        // Preserve the successor on a preemptive switch without a second switch log.
         if(!pp.null()||!np.null()){
             auto& priorities=store.timelines["priorities"];
-            if(!pp.null())priorities[prev].emplace_back(t,pp.integer(),0,l,0);
+            if(!pp.null())priorities[prev].emplace_back(t,pp.integer(),flag=="R+"?nxt:0,l,0);
             if(!np.null())priorities[nxt].emplace_back(t,np.integer(),0,l,0);
         }
         if(flag!="R"&&flag!="R+"&&flag!="S"&&flag!="D") {
@@ -635,6 +636,11 @@ void Builder::event(Event& e){
         if(catalogue_only||startup_catalogue)return;
         const auto before=active.find(target);const auto old=before==active.end()?Active{0,0,-1,0}:before->second;
         const bool wait=old.state==3||old.state==4;
+        if(wait&&retains(t,t+1)) {
+            const auto priority=f.find("prio");std::int64_t p;
+            if(priority!=f.end()&&parse_integer(priority->second,p))
+                store.timelines["wake_priority"][target].push_back({t,p,0,l,0});
+        }
         if(retains(t,t+1))store.wakes[target].emplace_back(t,tid,target,wait?old.start:-1,wait?old.line:-1,l,old.state,
             k=="sched_wakeup"?1:k=="sched_wakeup_new"?2:3,false);
         if(before==active.end()||(old.state!=1&&old.state!=2))change(target,t,2,l);
@@ -1363,7 +1369,7 @@ Value Store::project(const std::vector<std::pair<std::int64_t,std::int64_t>>& wi
         rows.push_back(std::move(item));}
         if(!rows.empty())result["wakes"][std::to_string(thread.first)]=std::move(rows);}
     for(const auto& family:timelines)for(const auto& thread:family.second){
-        if(family.first=="off_cpu_unknown")continue;
+        if(family.first=="off_cpu_unknown"||family.first=="wake_priority")continue;
         Array rows;
         for(const auto& p:thread.second){
             if(family.first=="priorities")rows.emplace_back(Array{p.stamp,p.a(),p.line(),p.kind==0?"sched_switch":"sched_pi_setprio"});

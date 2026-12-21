@@ -40,6 +40,7 @@ ConstraintFactsSource::ConstraintFactsSource(const facts::Store& store,const Con
         ++source;
     }
     for(auto& cpu:idle_)std::stable_sort(cpu.second.begin(),cpu.second.end(),[](const auto& a,const auto& b){return a.at("start_ns").integer()<b.at("start_ns").integer();});
+    for(const auto& [key,unused]:idle_)if(key.second==1&&key.first>=0)idle_cpus_.push_back(key.first);
 }
 const std::vector<ConstraintFactsSource::Running>& ConstraintFactsSource::running_on(I cpu) const {
     static const std::vector<Running> empty;

@@ -1,4 +1,5 @@
 #include "unit_frame_difference.h"
+
 #include "interval_sets.h"
 #include "function_load_identity.h"
 #include "unit_grouping.h"
@@ -465,6 +466,7 @@ static Value local_frame_difference(const Value& target,const Value& baseline,co
 Value frame_difference(const Value& target,const Value& baseline,const ControlView& control){
     auto result=local_frame_difference(target,baseline,control);
     if(yes(f(target,"guarded"))||yes(f(baseline,"guarded")))return result;
+
     std::map<std::string,Value> selected;
     for(const auto& row:rows(f(result,"causes")))selected[f(row,"state").text()]=row;
     attribute_difference(result,target,baseline);

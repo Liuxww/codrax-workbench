@@ -80,6 +80,9 @@ def test_d_wait_keeps_original_verdict_and_appends_measured_waker(tmp_path, wake
     extra = [row for row in roots if row['root_cause_id'].startswith('d_wakeup_dependency_')]
     if wakeup:
         investigation = render['d_wakeup_investigation']
+        ledger = frame['frame_attribution']
+        assert ledger['totals_us']['d'] == 57000
+        assert [(r['thread_id'], r['impact_us']) for r in ledger['wait_rows']['d']] == [(202, 57000)]
         assert render['states_ns']['d'] == 57_000_000
         assert any(h['mechanism'] == 'lock_contention' and h['scheduler_state'] == 'd'
                    for h in render['hypotheses'])
@@ -99,6 +102,14 @@ def test_guest_d_chain_attributes_nested_wait_to_upstream(tmp_path):
                               platform='guest', upstream=True)
     frame = next(f for f in outcome['analysis']['findings'] if f.get('frame_components'))
     record = frame['frame_components'][0]['finding']['d_wakeup_investigation']
+    ledger = frame['frame_attribution']
+    contributions = ledger['wait_rows']['d']
+    assert {r['thread_id']: r['other_functions'][0]['function_name']
+            for r in contributions if r['part'] == 'blocker_load'} == {202: 'slowResourceRead', 303: 'decodeResource'}
+    assert all('other_functions' not in r for r in contributions if r['part'] != 'blocker_load')
+    assert sum(r['impact_us'] for r in contributions) == ledger['totals_us']['d'] == 57000
+    assert sum(r['impact_us'] for r in contributions if r['thread_id'] == 303) == 45000
+    assert sum(r['impact_us'] for r in contributions if r['thread_id'] == 202) == 12000
     edges = record['segments'][0]['wakeup_source_graph']['edges']
     assert [(e['wakee_tid'], e['waker_tid'], e['wait_state']) for e in edges] == [
         (101, 202, 'd'), (202, 303, 'd')]
@@ -115,6 +126,8 @@ def test_harmony_d_wait_uses_receive_vsync_thread(tmp_path):
     outcome, _ = analyze_wait(tmp_path, True, True, final=True, render_d=True, platform='harmony')
     frame = next(f for f in outcome['analysis']['findings'] if f.get('d_wakeup_investigation'))
     assert frame['scope']['platform'] == 'openharmony'
+    ledger = frame['frame_attribution']
+    assert sum(r['impact_us'] for r in ledger['wait_rows']['d']) == ledger['totals_us']['d'] == 79000
     segment = frame['d_wakeup_investigation']['segments'][0]
     assert (segment['start_ns'], segment['end_ns']) in (
         (1_011_000_000, 1_090_000_000), (1_211_000_000, 1_290_000_000))

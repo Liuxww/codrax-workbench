@@ -81,9 +81,22 @@ def test_independent_rs_population_is_removed_for_every_platform(tmp_path, capfd
     assert 'oh_rs_analysis' not in result['receipt']['payload']
     assert 'oh_rs_frame_' not in capfd.readouterr().err
     if platform in ('harmony','all',None):
-        assert result['analysis']['frame_inventory']['frame_count']==2
-        assert result['analysis']['frame_inventory']['observed_anomaly_frame_count']==0
-        assert result['analysis']['findings']==[]
+        # The common trace catalogue includes render_service since a9b790df.
+        # Retiring the separate RS pipeline must not suppress this ordinary frame.
+        control=request(tmp_path/'ui-only',platform=platform,main=False)
+        control.update(final_frame_results=final,output_profile='report')
+        ui=native_unit.execute(control)['analysis']
+        assert ui['frame_inventory']['frame_count']==2
+        assert ui['frame_inventory']['observed_anomaly_frame_count']==0
+        assert ui['findings']==[]
+        inventory=result['analysis']['frame_inventory']
+        assert inventory['frame_count']==ui['frame_inventory']['frame_count']+1
+        assert inventory['observed_anomaly_frame_count']==1
+        rs,=result['analysis']['findings']
+        assert rs['thread_name']=='render_service' and rs['thread_id']==300
+        assert rs['scope']['vsync_id']==99 and rs['analysis_purpose']=='frame_root_cause'
+        assert rs['frame_attribution']['domain']=='rs'
+        assert rs['frame_attribution']['duration_us']==56000
 
 
 def test_ui_anomaly_keeps_its_root_and_fact_recovery_without_rs_population(tmp_path,capfd):
@@ -106,14 +119,18 @@ def test_ui_anomaly_keeps_its_root_and_fact_recovery_without_rs_population(tmp_p
     assert 'oh_rs_frame_' not in capfd.readouterr().err
 
 
-def test_version_sources_do_not_add_rs_findings_or_receipts(tmp_path,capfd):
+def test_version_sources_keep_only_common_rs_findings_without_retired_receipts(tmp_path,capfd):
     data=request(tmp_path/'target')
     baseline=request(tmp_path/'baseline',source_id='baseline',side='baseline')
     data['manifest']['sources']+=baseline['manifest']['sources']
     data['input_assets']+=baseline['input_assets']
     result=native_unit.execute(data)
-    assert result['analysis']['frame_inventory']['frame_count']==4
-    assert not result['analysis']['findings']
+    frames=[f for f in result['analysis']['findings'] if f['analysis_purpose']=='frame_root_cause']
+    refs=[f for f in result['analysis']['findings'] if f['analysis_purpose']=='baseline_frame_reference']
+    assert [(f['side'], f['scope']['vsync_id']) for f in refs]==[('baseline',99)]
+    assert sorted((f['side'],f['thread_id'],f['scope']['vsync_id']) for f in frames)==[
+        ('baseline',300,99),('target',300,99)]
+    assert result['analysis']['frame_inventory']['frame_count']-len(frames)==4
     assert 'oh_rs_analysis' not in result['analysis']
     assert 'oh_rs_analysis' not in result['receipt']['payload']
     assert 'oh_rs_frame_' not in capfd.readouterr().err

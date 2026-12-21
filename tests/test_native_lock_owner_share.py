@@ -38,7 +38,8 @@ def run_case(tmp_path, format, window, *, duplicate=False, budget=None, deferred
         if microscopic:wait(120,120.1,205,'A')
     # B has its own 20ms denominator, so its 2ms boundary stays too.
     if not uniform:wait(130,132,203,'B');wait(133,151,204,'B')
-    call(180,181,100,'jank_event_sync: jank_frames=2');events.sort()
+    # This main-thread fixture has no RenderThread. Use the previous doFrame end.
+    events.sort()
     if format=='text_ftrace':
         path=tmp_path/'share.ftrace'
         path.write_text(''.join(f'{names[tid]}-{tid} (100) [{cpus[tid]:03}] .... {1+ns/1e9:.9f}: {body}\n' for ns,_,tid,body in events),encoding='utf8')
@@ -79,7 +80,7 @@ def test_share_uses_per_lock_union_and_accumulates_each_owner(tmp_path,format,wi
 @pytest.mark.parametrize('window',[None,200])
 @pytest.mark.parametrize('budget',[0,6])
 def test_largest_owner_gets_shared_budget_before_small_threads(tmp_path,format,window,budget):
-    # Existing Sleep investigation consumes five nodes; six leaves one for locks.
+    # Sleep already resolved these exact owner intervals. Reuse must cost zero new nodes.
     f=run_case(tmp_path,format,window,budget=budget,deferred=True)
     receipts=f['native_frame_work_facts']['scenario_evidence']['lock_dependency_results']
     assert receipts[0]['thread_id']==202
@@ -89,7 +90,9 @@ def test_largest_owner_gets_shared_budget_before_small_threads(tmp_path,format,w
     assert small['contribution_ns']==9_000_000 and small['lock_wait_ns']==100_000_000
     assert small['minimum_contribution_ns']==10_000_000
     assert 'result' not in small
-    assert sum(r['analysis_status']=='analyzed' for r in receipts)==bool(budget)
+    analyzed = [r for r in receipts if r['analysis_status'] == 'analyzed']
+    assert {r['thread_id'] for r in analyzed} == ({201, 202, 203, 204} if budget else set())
+    assert all(r['reused_dependency'] for r in analyzed)
 
 
 @pytest.mark.parametrize('format',['text_ftrace','openharmony_sys'])

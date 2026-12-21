@@ -47,8 +47,8 @@ def test_common_supplementary_accounting(tmp_path, format, window, mode):
             emit(resume, 'sched_wakeup: comm=com.example.app pid=100 prio=120 target_cpu=0')
         emit(resume, 'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120')
         emit(70, 'print: E')
-    emit(95, 'print: B|100|jank_event_sync: jank_frames=2')
-    emit(96, 'print: E')
+    # Use the preceding doFrame boundary. A lone jank marker selects the
+    # marker window contract, which requires a corresponding render end.
     emit(100, 'print: E')
     emit(110, 'sched_switch: prev_pid=100 prev_prio=120 prev_state=S ==> next_pid=0 next_prio=120')
     events.sort(key=lambda row: row[0])

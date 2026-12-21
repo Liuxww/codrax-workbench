@@ -84,7 +84,7 @@ def test_native_group_impact_and_owner_activity(tmp_path, format, window, mode):
     elif mode=='preframe':wait(-15,-13.25,-12,'A',200)
     else:wait(10,50.25,60,'A',9999 if mode=='unknown_owner' else 200)
     wait(110,130.25,140,'B',201)
-    span(180,181,100,'jank_event_sync: jank_frames=2')
+    # This main-thread fixture has no RenderThread. Use the previous doFrame end.
     events.sort()
     cpus={100:0,200:1,201:2,300:3}; names={100:'com.example.app',200:'ownerA',201:'ownerB',300:'notOwner'}
     if format=='text_ftrace':
@@ -117,7 +117,17 @@ def test_native_group_impact_and_owner_activity(tmp_path, format, window, mode):
     public=page['target']['analysis_results']
     from perfsage.analysis.results import _display_hypothesis, _hypothesis_title
     primary=_display_hypothesis(finding)
-    assert public[0]['root_cause']==_hypothesis_title(primary)
+    # A saved call-to-lock receipt owns the display title. Keep the original
+    # decision identity and check the exact lock selected by the receipt.
+    expected=_hypothesis_title(primary)
+    if primary['mechanism']=='lock_contention':
+        decisions=finding['lock_conclusion_projection']['decisions']
+        receipt=next(d for d in decisions if d['source_call']==primary['wait_detail']['source_call'])
+        target=finding['native_frame_explanations'][receipt['target_indices'][0]]
+        expected=target['root_cause_display']['title']
+        assert any(row.get('lock_group')==target['lock_group'] and row['root_cause']==expected
+                   for row in [public[0],*public[0].get('merged_explanations',[])])
+    assert public[0]['root_cause']==expected
     assert public[0]['root_cause_id']==primary['mechanism']
     # Aliases explain the original first cause; they must not replace it or
     # lose the distinct native lock groups and their owner evidence.
@@ -191,7 +201,8 @@ def test_ipc_facts_do_not_generate_supplementary_causes(tmp_path,format,window,o
     event(101,100,'binder_transaction_received: transaction=8')
     event(101,200,'sched_wakeup: comm=app pid=100 prio=120 target_cpu=0')
     event(102,100,'sched_switch: prev_pid=0 prev_prio=120 prev_state=R ==> next_pid=100 next_prio=120')
-    span(180,181,100,'jank_event_sync: jank_frames=2');events.sort()
+    # This main-thread fixture has no RenderThread. Use the previous doFrame end.
+    events.sort()
     names={100:'com.example.app',200:'binderService'};cpus={100:0,200:1}
     if format=='text_ftrace':
         events=[(ms,order,tid,body.replace('sched_switch: prev_pid=',f'sched_switch: prev_comm={names[tid]} prev_pid=').replace(' ==> next_pid=',' ==> next_comm=app next_pid=').replace('comm=app pid=100','comm=com.example.app pid=100 success=1')) for ms,order,tid,body in events]

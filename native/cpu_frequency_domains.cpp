@@ -411,11 +411,12 @@ Value CpuFrequencyDomains::integrate(I tid,const std::vector<std::pair<I,I>>& ra
                         {"limit_source_line",active?Value(active->line()):Value()},{"saved_ns",saved_time_ns(loss)}};
                     const bool capped=active&&active->b()>0&&active->b()<domain.reference;
                     const bool binding=capped&&point->a()>=double(active->b())*.98&&point->a()<=double(active->b())*1.02&&loss>0;
+                    if(capped&&loss>0)stamp_limit_origin(record,*active,d.store);
                     response.steps.push_back({left,end,point->a(),gaps,point->a(),binding});
                     intervals.push_back(std::move(record));
                     if(binding) {
                         limited.push_back(intervals.back());
-                        stamp_limit_origin(limited.back(),*active,d.store);
+                        // Interval already carries the same limit origin.
                         cap_saved+=loss;
                     }
                     left=end;if(cap!=caps.end()&&cap->stamp<=left)++cap;

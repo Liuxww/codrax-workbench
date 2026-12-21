@@ -117,6 +117,23 @@ def test_capture_loss_blocks_causes_even_with_complete_scheduler_intervals(tmp_p
         assert not supported, (key, supported)
 
 
+@pytest.mark.parametrize('notice', ['', '# LOST 4 EVENTS\n',
+                                    '# entries-in-buffer/entries-written: 20/25   #P:2\n',
+                                    'broken event line\n'])
+def test_sys_text_export_metadata_preserves_real_integrity_signals(tmp_path, notice):
+    path = tmp_path / 'export.ftrace'
+    _trace(path)
+    path.write_text('# tracer: nop\n'
+                    '# codrax native SYS text export; strict event-time windows [start_ns,end_ns)\n'
+                    '# window_ns 0 9007199254740991\n' + notice + path.read_text('utf8') +
+                    '# selected_unknown_event_ids 573812\n', encoding='utf8')
+    finding = execute(tmp_path, path)[0]
+    integrity = finding['query_coverage']['trace_integrity']
+    assert integrity['status'] == ('loss_observed' if notice else 'not_reported')
+    assert [issue['line'] for issue in integrity.get('issues', [])] == ([4] if notice else [])
+    assert finding['primary_conclusion']['status'] == ('insufficient' if notice else 'supported')
+
+
 def test_no_loss_report_does_not_claim_capture_is_lossless(tmp_path):
     path = tmp_path / 'unreported.ftrace'
     _trace(path)

@@ -986,7 +986,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     investigate_new(initial_requests);
     const auto investigate_differences=[&]() {
         enter("frame_difference_investigation");
-        append_frame_differences(sources,plan,evidence,comparisons,*queries,root_policy,budget,control,investigation);
+        append_frame_differences(plan,comparisons,control,investigation);
         check(control);
     };
     if(request.at("kind").text()!="trace")investigate_differences();

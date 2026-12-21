@@ -126,6 +126,8 @@ bool ark_gc_execution(std::string_view semantic) {
 }
 
 int gc_marker_kind(const std::string& name) {return gc_kind(name);}
+int network_marker_kind(const std::string& name) {return network_kind(name);}
+std::int64_t supplementary_marker_mask(const std::string& name) {return supplementary_mask(name);}
 
 Value resource_measurements(const facts::Store& store,I tid,
         const std::vector<std::pair<I,I>>& scopes,const std::uint32_t* cancelled,const ResourceMeasurementIndex* index) {

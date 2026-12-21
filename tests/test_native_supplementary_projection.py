@@ -83,6 +83,7 @@ def test_native_abi_supplement_reaches_direct_and_saved_reports(tmp_path,monkeyp
     trace=tmp_path/'supplement.ftrace'
     trace.write_text(''.join('com.example.app-100 (100) [000] .... %.9f: %s\n'%(stamp,event) for stamp,event in [
         (.99,'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120'),
+        (.999,'print: B|100|Choreographer#doFrame 41'),(1,'print: E'),
         (1,'print: B|100|Choreographer#doFrame 42'),
         (1.001,'print: B|100|JSON.parse'),(1.07,'print: E'),(1.1,'print: E'),
         (1.11,'sched_switch: prev_comm=com.example.app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120')]),encoding='utf-8')

@@ -11,6 +11,15 @@ from test_native_fence_application_load import trace,window_trace
 from test_native_result_stream import without_probe_timings
 
 
+def test_rs_fallback_is_not_an_application_warning():
+    checks=[dict(application_check=dict(requested_application=app,source_id=side,
+        analysis_kind='trace',status='insufficient_evidence',selection='default_analysis'))
+        for app in ('render_service','com.example.app') for side in ('target','baseline')]
+    rows=application_checks(dict(frame_inventory=dict(source_counts=checks)))
+    assert [(row['requested_application'],row['source_id']) for row in rows]==[
+        ('com.example.app','target'),('com.example.app','baseline')]
+
+
 def execute(tmp_path,path,app=None,kind='trace',rows=(),configuration=None):
     config=_config() if configuration is None else configuration
     if app is not None:config['application_name']=app

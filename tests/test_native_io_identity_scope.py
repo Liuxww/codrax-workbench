@@ -110,7 +110,9 @@ def test_repeated_identity_generates_one_conversion_with_all_occurrences(tmp_pat
 
 def test_scope_without_io_wait_keeps_identity_conversion_inapplicable(tmp_path):
     from test_native_unit_sources_production import TRACE as RUNNING_TRACE
-    finding = execute(tmp_path, RUNNING_TRACE, configure=configured)['analysis']['findings'][0]
+    # Use the same measured scope as the IO-positive cases, independent of frame admission.
+    finding = run_trace(tmp_path, RUNNING_TRACE)['analysis']['findings'][0]
+    assert finding['states_ns']['running'] == 120_000_000
     assert finding['states_ns']['io'] == 0
     assert finding['kernel_wait_context']['io_requests'] == []
 

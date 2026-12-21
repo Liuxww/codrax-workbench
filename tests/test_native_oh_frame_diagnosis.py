@@ -10,7 +10,7 @@ from test_native_parallel_1_sources_scopes import _config, _source
 
 
 def pipeline_request(tmp_path, *, sync=True, render_parent='RenderFrame',
-                     transaction='[pid:100, index:1]', lost=False, unknown=False,
+                     transaction='[pid:100, index:1]', lost=False, unknown=False, with_frequency=False,
                      dependencies=False, selection='[100,1] [200,2]',
                      deferred='cache[100,1] cache[200,2]', deferred_cycles=1,
                      cache_wait_blocked=False, submit_in_ui=False, record_wakeup=True,
@@ -27,6 +27,9 @@ def pipeline_request(tmp_path, *, sync=True, render_parent='RenderFrame',
     for tid in names:
         if not unknown or tid!=301:
             event(.9,tid,f'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm={names[tid]} next_pid={tid} next_prio=120')
+        if with_frequency:
+            for stamp in (.89, 1.31):
+                event(stamp, tid, f'cpu_frequency: state=2000000 cpu_id={cpus[tid]}')
         # Explicit process identity is independent of scheduler coverage.
         span(tid,.91,.911,'identity')
     span(100,1.,1.1,'ReceiveVsync name:WM_100 now:1000000000 vsyncId:41')
@@ -207,11 +210,32 @@ def test_build_item_without_name_does_not_use_metadata(tmp_path):
     assert '未识别组件 19.00 ms' in row['evidence']
 
 
+@pytest.mark.parametrize("selection, transaction, expected", [
+    ("[100,1]", "[pid:100, index:1]", True),
+    ("cache[100,1]", "[pid:100, index:1]", False),
+    ("[100,1]", "[pid:100, index:3]", False),
+    ("[909,1]", "[pid:909, index:1]", False),
+])
+def test_rs_ledger_requires_batch_identity_and_observed_process(tmp_path, selection, transaction, expected):
+    analysis = execute(tmp_path, with_frequency=True, selection=selection, transaction=transaction)["analysis"]
+    ledger = next(r["frame_attribution"] for r in analysis["findings"] if r["thread_id"] == 300)
+    items = [row for row in ledger["functions"] if row.get("specialty") == "oh_rs_transaction_handling"]
+    assert sum(ledger["totals_us"].values()) == ledger["duration_us"]
+    assert bool(items) is expected
+    if expected:
+        assert items[0]["load_us"] == 12000
+        assert "com.first.app" in items[0]["condition_evidence"]
+        assert "pid:200" not in items[0]["condition_evidence"]
+
+
 def test_ui_stages_preserve_ui_statistics_and_primary(tmp_path):
     analysis=execute(tmp_path)['analysis']
-    assert analysis['frame_inventory']['frame_count']==2
-    assert analysis['frame_inventory']['observed_anomaly_frame_count']==1
-    finding,=analysis['findings']
+    assert analysis['frame_inventory']['frame_count']==3
+    assert analysis['frame_inventory']['observed_anomaly_frame_count']==2
+    frames={row['frame_attribution']['domain']:row for row in analysis['findings']}
+    assert frames['rs']['thread_id']==300 and frames['rs']['scope']['vsync_id']==99
+    finding=frames['ui']
+    assert finding['thread_id']==100 and finding['scope']['vsync_id']==41
     assert 'oh_frame_diagnosis' not in finding
     assert 'native_oh_dependency_facts' not in finding
     assert finding['primary_conclusion']['impact_duration_ns']>0
@@ -255,7 +279,8 @@ def test_saved_native_unit_reduction_keeps_stage_evidence(tmp_path):
 def test_dependency_collection_does_not_change_ui_metrics_or_primary(tmp_path):
     baseline=tmp_path/'baseline';baseline.mkdir()
     enriched=tmp_path/'enriched';enriched.mkdir()
-    before=execute(baseline)['analysis'];after=execute(enriched,dependencies=True)['analysis']
+    before=execute(baseline)['analysis']
+    after=execute(enriched,dependencies=True,deferred_cycles=0)['analysis']
     # These inputs deliberately contain different numbers of evidence events;
     # raw source_fact_inventory is not a UI frame statistic. Exact inventory
     # compatibility is separately checked with old/new libraries on ONE Trace.
@@ -269,11 +294,17 @@ def test_dependency_collection_does_not_change_ui_metrics_or_primary(tmp_path):
                  if k in {'id','cause','name','root_cause','root_cause_id','impact_duration_ns','impact_duration_ms','mechanism'}}
                 for f in analysis['findings']]
     assert original_primary(before)==original_primary(after)
+    deferred=tmp_path/'deferred';deferred.mkdir()
+    extra=execute(deferred,dependencies=True,deferred_cycles=1)['analysis']
+    assert extra['frame_inventory']['frame_count']==after['frame_inventory']['frame_count']+1
+    assert extra['frame_inventory']['observed_anomaly_frame_count']==after['frame_inventory']['observed_anomaly_frame_count']
+    assert original_primary(extra)==original_primary(after)
 
 
 def test_no_dedicated_oh_context_products_are_generated(tmp_path):
     result=execute(tmp_path,dependencies=True,submit_in_ui=True,deferred_cycles=0)['analysis']
-    assert result['frame_inventory']['frame_count']==2
+    assert result['frame_inventory']['frame_count']==3
+    assert {(row['thread_id'],row['scope']['vsync_id']) for row in result['findings']}=={(100,41),(300,99)}
     for finding in result['findings']:
         assert 'oh_frame_diagnosis' not in finding
         assert 'native_oh_dependency_facts' not in finding

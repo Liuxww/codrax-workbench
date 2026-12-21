@@ -10,7 +10,8 @@ from perfsage.vnext.window_report import build_fence_window_payload
 from perfsage.vnext.native_result_projection import mode_result
 from perfsage.vnext.legacy_report_adapter import adapt
 from test_native_parallel_1_sources_scopes import _execute, _source
-from test_native_frame_report_parity import execute, joint_trace
+from test_native_frame_report_parity import joint_trace
+from test_native_frame_render_scope import execute
 from test_native_content_paths import guest_fence_trace
 from test_report_adapter_contracts import input_cases
 
@@ -119,8 +120,9 @@ def _blocking_trace(path,wakeup=True):
 
 @pytest.mark.parametrize('wakeup',[True,False])
 def test_buffer_wait_tracks_native_dependency_worker_and_its_actual_root(tmp_path,wakeup):
-    path=_blocking_trace(tmp_path/'wait.ftrace',wakeup)
-    analysis=execute(tmp_path,[_source('s',path,platform='all')],'guest')
+    from test_native_post_wait_sleep import analyze_wait
+    outcome, _ = analyze_wait(tmp_path, wakeup, True, platform='guest')
+    analysis = outcome['analysis']
     causes=[c for f in analysis['findings'] if f.get('side')=='target'
             for c in f.get('native_frame_explanations') or [] if c['root_cause_id']=='bufferqueue_wait']
     chain=[entry for c in causes for entry in c.get('blocking_chain') or [] if entry['thread_id']==202]
@@ -137,15 +139,15 @@ def test_buffer_wait_tracks_native_dependency_worker_and_its_actual_root(tmp_pat
 
 
 def test_window_preview_keeps_scope_and_observed_submission_but_cannot_invent_a_ui_flow():
-    producer=dict(thread_id=19050,start_ns=130,end_ns=140,name='submitBuffer',source_line=17)
+    producer=dict(thread_id=19050,start_ns=130000,end_ns=140000,name='submitBuffer',source_line=17)
     path=dict(producer_tid=19050,thread_name='Reade2-V17',producer=producer,path='surfaceview_blast')
-    row=dict(window=dict(start_ms=.00012,end_ms=.00015),frame_decision=dict(
-        observed_content_paths=[path],analysis_frame_range=dict(start_ns=100,end_ns=160)))
+    row=dict(window=dict(start_ms=.12,end_ms=.15),frame_decision=dict(
+        observed_content_paths=[path],analysis_frame_range=dict(start_ns=100000,end_ns=160000)))
     before=deepcopy(row);view=project_window_preview(row,None)
-    assert row==before and view['start_ns']==100 and view['end_ns']==160
+    assert row==before and view['start_ns']==100000 and view['end_ns']==160000
     assert {r['label'] for r in view['interval_regions']}=={'观测区间','实际分析帧范围'}
     assert len(view['milestones'])==6
-    assert [m['time_ms'] for m in view['milestones'] if '实际分析' in m['label']]==[0,.00006]
+    assert [m['time_ms'] for m in view['milestones'] if '实际分析' in m['label']]==[0,.06]
     assert view['tracks']==[]  # no saved stack: a proof is only an axis range
     assert len([m for m in view['milestones'] if 'submitBuffer' in m['label']])==2
     assert view['relations']==[]

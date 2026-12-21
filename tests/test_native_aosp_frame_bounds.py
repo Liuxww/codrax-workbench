@@ -14,14 +14,15 @@ from test_sys_native_facts import capture
 @pytest.mark.parametrize('format', ['text_ftrace', 'openharmony_sys'])
 @pytest.mark.parametrize('window', [None, 200])
 @pytest.mark.parametrize('count,renders,expected_end', [
-    (2, [], 100),
+    (2, [], None),
     (2, [(101, 100, 80, 120)], 120),
     (2, [(101, 100, 110, 130)], 130),
     (2, [(100, 100, 70, 71), (101, 100, 110, 130)], 130),
-    (2, [(101, 100, 40, 60)], 100),
-    (2, [(101, 200, 80, 120)], 100),
-    (2, [(101, 100, 80, 120), (102, 100, 90, 130)], 100),
-    (9, [], 100),
+    (2, [(101, 100, 40, 60)], None),
+    (2, [(101, 200, 80, 120)], None),
+    (2, [(101, 100, 80, 120), (102, 100, 90, 130)], None),
+    (9, [], None),
+    (9, [(101, 100, 80, 120)], 120),
 ])
 def test_actual_start_and_same_frame_render_end(tmp_path, format, window, count, renders, expected_end):
     _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end)
@@ -70,23 +71,33 @@ def _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end,
     if window is not None: request['frame_fact_window_ms'] = window
     result = prepare(native_unit.execute(request), manifest)
     row = next(f for f in result['analysis']['findings'] if f['frame_card']['target']['vsync_id'] == 42)
+    scope = row['scope']
+    assert row['count'] == 1
+    assert scope['do_frame_end_ns'] - scope['do_frame_start_ns'] == 100_000_000
+    if expected_end is None:
+        assert scope['frame_window_status'] == 'unavailable'
+        assert scope['frame_window_reason'] == 'jank_marker_or_unique_same_frame_render_end_unavailable'
+        assert row['frame_card']['target']['frame_duration_ms'] is None
+        assert row['frame_card']['trace_evidence'] is None
+        assert (row['start_ns'], row['end_ns']) == (scope['do_frame_start_ns'], scope['do_frame_end_ns'])
+        return
+    assert scope['analysis_window_basis'] == 'jank_marker_lookback_to_render_end'
     link = next(link for link in row['frame_card']['trace_evidence']['target']['frame_links']
                 if link['frame_identity'] == 42 and link['thread_id'] == 100)
     actual_start = link['start_ns']
-    expected_start = actual_start + min(0, 100-count*16)*1_000_000
+    assert actual_start == scope['do_frame_start_ns']
+    expected_start = actual_start + 95_000_000 - count*16_600_000
     assert row['start_ns'] == expected_start
     assert row['end_ns'] == actual_start + expected_end*1_000_000
-    assert row['frame_card']['target']['frame_duration_ms'] == expected_end-min(0, 100-count*16)
+    assert row['frame_card']['target']['frame_duration_ms'] == (row['end_ns'] - expected_start) / 1_000_000
     assert link['end_ns']-actual_start == 100_000_000
-    # The detector still admits one 100ms doFrame; analysis extends independently.
-    assert row['count'] == 1
 
 
 @pytest.mark.parametrize('main_marker,render_marker,expected_end', [
     ('Choreographer#doFrame 42', 'DrawFrames 42', 130),
-    ('doFrame 42', 'syncAndDrawFrame 42', 130),
-    ('Choreographer#doFrame 42', 'DrawFrames 43', 100),
-    ('Choreographer#doFrame 42', 'DrawFrame', 100),
+    ('doFrame 42', 'syncAndDrawFrame 42', None),
+    ('Choreographer#doFrame 42', 'DrawFrames 43', None),
+    ('Choreographer#doFrame 42', 'DrawFrame', None),
 ])
 def test_numbered_identity_not_nearest_time(tmp_path, main_marker, render_marker, expected_end):
     _assert_frame_bounds(tmp_path, 'text_ftrace', None, 2, [(101, 100, 110, 130)],

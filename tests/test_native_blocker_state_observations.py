@@ -69,11 +69,12 @@ def test_mixed_scope_keeps_both_observations_and_parent_contribution(tmp_path):
 
 def test_tiny_unknown_does_not_disable_observed_io(tmp_path):
     finding=execute(tmp_path,trace(tmp_path/'tiny.ftrace',start=1.002029167));value=child(finding)
-    assert value['query_coverage']['complete'] is False and value['unknown_ns']==29_167
+    # Trace timestamps are truncated to microseconds at ingestion.
+    assert value['query_coverage']['complete'] is False and value['unknown_ns']==29_000
     assert value['primary_conclusion']['status']=='supported'
-    assert value['primary_conclusion']['io_detail']['impact_duration_ns']==47_970_833
+    assert value['primary_conclusion']['io_detail']['impact_duration_ns']==47_971_000
     assert root(finding)['status']=='supported'
-    assert value['blocker_state_observation']['coverage']['unknown_ns']==29_167
+    assert value['blocker_state_observation']['coverage']['unknown_ns']==29_000
 
 
 def test_complete_running_without_calls_shares_thread_high_load(tmp_path):

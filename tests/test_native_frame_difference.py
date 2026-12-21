@@ -6,7 +6,7 @@ from perfsage.vnext.legacy_report_adapter import adapt
 
 
 def trace(path, *, duration, work=(), switches=(), priorities=(), frequency=(), points=(), running_start=.9,
-          platform='aosp'):
+          platform='aosp', lost=False):
     events = []
     def event(t, text, tid=100):
         events.append((t, '%s-%d (100) [000] .... %.9f: %s\n' % (
@@ -45,7 +45,8 @@ def trace(path, *, duration, work=(), switches=(), priorities=(), frequency=(), 
     event(1. + duration, 'print: E')
     event(1. + duration + .01, 'sched_switch: prev_comm=com.example.app prev_pid=100 '
           'prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120')
-    path.write_text(''.join(line for _, line in sorted(events, key=lambda row: row[0])), encoding='utf8')
+    text = ''.join(line for _, line in sorted(events, key=lambda row: row[0]))
+    path.write_text(('# LOST 2 EVENTS\n' if lost else '') + text, encoding='utf8')
 
 
 @pytest.fixture(autouse=True)
@@ -360,6 +361,8 @@ def test_io_compares_files_and_missing_baseline_file_is_zero(tmp_path):
                                                (1.04, 200, 100, 'S', 120)],
              points=points + [(1.031, io_reason), (1.035, added)]),
         dict(duration=.04, switches=switches, points=points))
+    files = finding['frame_attribution']['io_details'][0]['scope_files']
+    assert len(files) == 2 and all(name.startswith('dev 123:456 ino ') for name in files)
     causes = finding['comparison']['investigation']['local_observations']
     cause = next(c for c in causes if c['state'] == 'io')
     assert cause['mechanism'] == 'io_blocking'

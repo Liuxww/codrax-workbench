@@ -51,7 +51,8 @@ def test_final_root_identity_owns_wakeup_without_hiding_render_tracks(tmp_path,f
     assert {t['thread_id'] for t in chart['tracks']}=={100,101}
     assert any(t['thread_id']==101 and t['kind']=='slice' for t in chart['tracks'])
     if render_function=='layout':
-        assert [c['root_cause'] for c in roots]==['layout高负载']
+        assert [c['root_cause'] for c in roots]==['布局高负载']
+        assert roots[0]['thread_id']==100
         assert not chart['relations'] and not chart['preview_selection']['relation_ids']
     else:
         assert any(c['thread_id']==101 and c['root_cause_id'] in ('function_load','shader_compile') for c in roots)

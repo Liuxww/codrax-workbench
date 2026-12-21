@@ -32,6 +32,8 @@ def _trace(path, *, waiting=52, worker=20, second_waiter=None, runnable_only=Fal
         line(.999, other, 'other', cpu, 'sched_switch',
              'prev_pid=%d prev_prio=40 prev_state=R ==> next_pid=%d next_prio=%d' %
              (other, tid, priority))
+        line(.9991, tid, 'main', cpu, 'print', 'B|%d|Choreographer#doFrame 0' % tid)
+        line(1.000, tid, 'main', cpu, 'print', 'E|%d' % tid)
         line(1.000, tid, 'com.example.guest%d' % tid, cpu, 'print',
              'B|%d|Choreographer#doFrame %d' % (tid, tid))
         if not runnable_only:

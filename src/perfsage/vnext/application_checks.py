@@ -9,6 +9,10 @@ def application_checks(result):
         app=check.get('requested_application','指定应用')
         issue='启动过程' if check.get('analysis_kind')=='startup' else '达到当前检测条件的丢帧'
         status=check.get('status')
+        # RS is an analysis domain, not an application missing from the UI population.
+        if (app=='render_service' and check.get('analysis_kind')=='trace'
+                and status=='insufficient_evidence' and check.get('selection')=='default_analysis'):
+            continue
         if status=='observed' and check.get('analysis_kind')=='fence-gap':
             message=f'已检查 {app}：已定位指定应用的窗口分析范围，对应窗口分析该应用及关联流水线；未匹配的窗口保留默认结果。'
         elif status=='observed':message=f'已检查 {app}：观测到{issue}，本 Trace 仅分析该应用。'

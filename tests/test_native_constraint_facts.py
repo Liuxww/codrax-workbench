@@ -210,9 +210,9 @@ def test_export_native_sys_supplement_preserves_scheduler_constraints(tmp_path):
     assert result['analysis']['sources'][0]['status']=='observed'
     facts=read_facts(facts_path(tmp_path))
     snapshot,=facts['next_info']['1000']
-    assert snapshot[:2]==[1000100001,info]
+    assert snapshot[:2]==[1000100000,info]
     idle,=facts['scheduler_idle_intervals']
-    assert (idle['cpu'],idle['start_ns'],idle['end_ns'])==(0,1000000001,1000100001)
+    assert (idle['cpu'],idle['start_ns'],idle['end_ns'])==(0,1000000000,1000100000)
     assert {row['cpu']:row['capacity'] for row in facts['cpu_capacity_topology'].values()}=={0:384,1:1024}
 
 
@@ -533,8 +533,8 @@ def test_frequency_points_do_not_split_one_cluster(tmp_path,samples):
 
 
 @pytest.mark.parametrize('platform,expected',[
-    ('harmony',{'未迁大核':7.9992,'高算力核被占用':8.9991}),
-    ('guest',{'未迁大核':7.9992,'高算力核被占用':8.9991}),('aosp',{}),
+    ('harmony',{'未迁大核':7.999,'高算力核被占用':8.999}),
+    ('guest',{'未迁大核':7.999,'高算力核被占用':8.999}),('aosp',{}),
 ])
 def test_higher_capacity_reuses_observed_frequency_order(tmp_path,platform,expected):
     frequencies=[f'idle-0 (0) [{cpu:03}] .... 0.95{step}000000: cpu_frequency: state={freq} cpu_id={cpu}'

@@ -28,7 +28,8 @@ def run_lock_case(tmp_path,format,window,wait_us,minimum_us,count=1,large=False,
         emit(end+.005,100,'sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120')
     for i in range(count):wait(10+i*.2,wait_us,'A',200,long_wall)
     if large:wait(110,20_000,'B',201)
-    call(180,181,100,'jank_event_sync: jank_frames=2');events.sort()
+    # This main-thread fixture has no RenderThread. Use the previous doFrame end.
+    events.sort()
     if format=='text_ftrace':
         path=tmp_path/'locks.ftrace'
         path.write_text(''.join(f'{names[tid]}-{tid} (100) [{cpus[tid]:03}] .... {1+ns/1e9:.9f}: {body}\n' for ns,_,tid,body in events),encoding='utf8')

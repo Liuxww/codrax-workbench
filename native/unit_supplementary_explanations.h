@@ -3,6 +3,18 @@
 #include <functional>
 #include "unit_finding_rows.h"
 namespace perfsage::unit {
+std::string lock_key(const std::string& kind,const std::string& name,
+                     const std::string& location,const std::string& caller);
+std::string lock_title(const std::string& kind,const std::string& key);
+struct FrameWorkTag {
+    std::string id,title;
+    bool wait=false;
+};
+enum class FrameHint { none, traversal, trigger, callback, app, flush, dirty, layout, animation_count,
+                       animation, rs_main, buffer, readback, copy_surface, fence, sync, render_frame, transaction };
+FrameHint frame_hint(std::string_view raw,bool harmony,bool rs);
+Value linked_frame_stages(const Value& finding);
+FrameWorkTag frame_work_tag(std::string_view raw,bool harmony,bool render);
 // Saved-result boundary: no Trace IO or fresh causal/measurement decisions.
 Value project_saved_report_conclusions(const Value&, const ControlView&);
 Value prepare_frame_marker_statistics(const Value&, const ControlView&);

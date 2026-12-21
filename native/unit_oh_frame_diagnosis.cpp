@@ -57,6 +57,7 @@ constexpr Phase phases[]={
     {"oh_rs_skip_execution","RS节点跳过检查","RSSurfaceRenderNodeDrawable::OnDraw","rs-surface"},
     {"unclassified","未分类工作","",""}};
 constexpr int unclassified=int(std::size(phases))-1;
+constexpr bool has_wait_phase(int i) {return i==12||i==14||i==15||i==16;}
 const char* const states[]={"running","runnable","sleep","d","io","unknown"};
 struct Source {const char* key;const char* repo;const char* path;};
 constexpr Source sources[]={
@@ -124,6 +125,31 @@ std::pair<I,I> transaction(std::string_view n) {
 struct Call {const Value* row;std::string_view name;I start,end;int parent=-1,depth=0,phase=unclassified;I owner=-1;bool valid=true,barrier=false;};
 struct Totals {I blocked=0;Array refs,markers;};
 
+}
+
+bool selected_rs_transaction(std::string_view command,std::string_view item,const Value& association,const facts::Store& store) {
+    const auto [pid,index]=transaction(item);
+    if(pid<=0||index<0)return false;
+    perfsage::RsTransactionSelection batch;
+    if(!perfsage::rs_transaction_selection(command,batch))return false;
+    const perfsage::TransactionIdentity identity{std::uint64_t(pid),std::uint64_t(index)};
+    if(std::find(batch.selected.begin(),batch.selected.end(),identity)==batch.selected.end())return false;
+    // Ordinary duration frames have no fence application list. Only accept
+    // a process leader known to this capture, never a child TID or an RS name.
+    if(association.null()) {
+        const auto* process=store.process_id(pid);
+        const auto* name=store.thread_name(pid);
+        return process&&*process==pid&&name&&!name->empty()&&*name!="<...>"&&*name!="render_service";
+    }
+    for(const auto& app:rows(get(association,"applications")))
+        if(get(app,"process_id").integer()==pid)return true;
+    return false;
+}
+OhExecutionPhase oh_execution_phase(std::string_view raw,bool rs) {
+    const int i=classify(perfsage::hitrace_name(raw),rs);
+    // Transaction labels alone cannot prove membership in the selected batch.
+    if(i==unclassified||i==8)return {};
+    return {phases[i].id,phases[i].title,has_wait_phase(i)};
 }
 
 Value oh_frame_execution_explanations(const Value& finding,const ControlView& control) {
@@ -333,7 +359,7 @@ Value oh_frame_execution_explanations(const Value& finding,const ControlView& co
                     {"references",total.refs},{"state",axis},{"delay_owner_claim",false},{"presentation_claim",false}}}});
         };
         emit(phases[i].id,phases[i].title,work[i].running,"running");
-        if(i==12||i==14||i==15||i==16)emit(std::string(phases[i].id)+"_wait",std::string(phases[i].title)+"阻塞等待",
+        if(has_wait_phase(i))emit(std::string(phases[i].id)+"_wait",std::string(phases[i].title)+"阻塞等待",
             total.blocked,"blocked");
     }
     return result;

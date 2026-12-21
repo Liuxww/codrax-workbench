@@ -5,8 +5,7 @@
 #include "unit_operation_runnable.h"
 #include "marker_semantics.h"
 #include "unit_cause_identity.h"
-#include "frame_marker_prefix.h"
-#include "harmony_frame_marker.h"
+#include "frame_execution_envelope.h"
 #include <cmath>
 
 namespace perfsage::unit::frame_depth {
@@ -58,11 +57,7 @@ struct Work {
     // Frame envelopes carry volatile timestamps and vsync IDs. Their own
     // Running is unresolved, and they cannot identify a business caller.
     static bool envelope(const std::string& name) {
-        return perfsage::frame_envelope_wrapper(name)||
-            name.rfind("Choreographer#doFrame - resynced to ",0)==0||
-            (maybe_marker_prefix(name,"receivevsync")&&std::regex_search(name,harmony_receive_frame(true)))||
-            (maybe_marker_prefix(name,"onvsyncevent")&&std::regex_search(name,harmony_frame_timestamp()))||
-            (maybe_marker_prefix(name,"onvsynccallback ")&&name.find_first_of("0123456789")!=std::string::npos);
+        return frame_execution_envelope(name);
     }
     void open(const std::vector<facts::Function>& calls,std::size_t pos,I first,I last,I begin,I end) {
         const auto& call=calls[pos];

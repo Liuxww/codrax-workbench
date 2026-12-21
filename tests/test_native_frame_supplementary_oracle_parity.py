@@ -12,6 +12,8 @@ def _execute(tmp_path, marker, *, waiting=False, extra=(), wakeup=True):
     def event(t, body):
         events.append((t, "com.example.app-100 (100) [000] .... %.9f: %s\n" % (t, body)))
     event(.9, "sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120")
+    event(.999, "print: B|100|Choreographer#doFrame 0")
+    event(1., "print: E")
     event(1., "print: B|100|Choreographer#doFrame 1")
     event(1.01, "print: B|100|"+marker)
     if waiting:
@@ -24,7 +26,7 @@ def _execute(tmp_path, marker, *, waiting=False, extra=(), wakeup=True):
     event(1.1, "print: E")
     event(1.11, "sched_switch: prev_comm=com.example.app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120")
     path=tmp_path/"frame.ftrace"
-    path.write_text("".join(line for _,line in sorted(events)),encoding="utf-8")
+    path.write_text("".join(line for _,line in sorted(events, key=lambda row: row[0])),encoding="utf-8")
     source=dict(_source("target",path),sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     config=_config("frame_duration");config["frame_platform"]="aosp"
     manifest=dict(run_id="frame-supplementary",config=config,sources=[source],metrics=[],local_scopes=[],comparison_context={})

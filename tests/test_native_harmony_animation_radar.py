@@ -12,7 +12,7 @@ from test_native_radar_threshold import request
 def capture(tmp_path, *, explicit=True, ui_ms=60, rs_ms=55, ui_length=48, rs_length=45,
             stall=101, ui_stall=False, duplicate=False, platform='harmony', report=False,
             app_async=True, application=None, rs_window=True, second_scene=False,
-            windowed=False, ui_frames=None, rs_wait=None, render_id=70):
+            windowed=False, ui_frames=None, rs_wait=None, render_id=70, with_frequency=False, draws=()):
     data = request(tmp_path, 'harmony', 0, threshold=999)
     data['manifest']['config']['frame_platform'] = platform
     if windowed:
@@ -20,6 +20,9 @@ def capture(tmp_path, *, explicit=True, ui_ms=60, rs_ms=55, ui_length=48, rs_len
     if application:
         data['manifest']['config']['application_name'] = application
     lines = []
+    if with_frequency:
+        for ms in (980, 1190):
+            lines.append((ms, f'idle-0 (0) [000] .... {ms/1000:.9f}: cpu_frequency: state=2000000 cpu_id=0\n'))
     def mark(ms, tid, body):
         name = {100: 'com.example.app', 200: 'render_service', 201: 'RSUniRenderThre'}[tid]
         pid = 200 if tid == 201 else tid
@@ -63,6 +66,8 @@ def capture(tmp_path, *, explicit=True, ui_ms=60, rs_ms=55, ui_length=48, rs_len
                           f'==> next_comm={nxt} next_pid={nid} next_prio=120\n'))
     span(1046, 1040+rs_length, 201, 'RenderFrame')
     span(1047, 1048, 201, f'Render vsyncId:{render_id}')
+    for start,end,name in draws:
+        span(start,end,201,'RSSurfaceRenderNodeDrawable::OnDraw'+name)
     # The next main-thread callback can start before the prior RT reports.
     span(1060, 1070, 200, 'ReceiveVsync name:rs now:1060000000 vsyncId:71')
     marker = f'RSJankStats::SetRSJankStats missedVsync 6 frameTime {stall}'

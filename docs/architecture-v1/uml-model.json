@@ -943,7 +943,7 @@
         "measure_difference_window -> frame-delta-attribution/2: confirmed callbacks, signed main deltas, unmarked Running; attribute_difference admits only dominant bilateral same-phase mechanisms; local_observations never feed causal summaries",
         "attribution.explanation records pair-local depth and the measured object. Increased call count requires eligible counts on both sides and non-increasing mean exclusive CPU.",
         "Dominant bilateral mechanisms retain baseline_start_ns, baseline_end_ns and function_detail.baseline_calls. Unilateral candidates cannot mask valid pairs. Ties remain unresolved.",
-        "append_frame_differences: matched normal baseline only; reuse full-profile facts from its independent single-frame investigation; baseline_jank_not_compared retains independent roots/match/preview; exclusive Running, target full-supply deadline, priority/competitor, blocker, lock and IO positive deltas; missing baseline point=0; 1ns floor"
+        "append_frame_differences: consume per-frame measurements once, keep phase and local observations for evidence, compare uniquely matched full ledgers without replaying the investigation"
       ]
     },
     "StatisticsProjector": {
@@ -2147,6 +2147,33 @@
         "classify(selected_frames, start_ns, end_ns, cancel): mature FIRST_DRAW / traced event first frame / initial DOWN-MOVE / prediction / unknown context",
         "context only: no operation-name proof, no replacement of root or presentation claim; half-open ranges and cancellation preserved"
       ]
+    },
+    "NativeFrameAttribution": {
+      "kind": "cpp",
+      "members": [
+        "frame_attribution(SourceEntry, ScopeDescriptor, ScopeEvidence, ComparisonFrameWork, finding, CpuFrequencyDomains, ControlView, ConstraintFactsSource, allow_work_observation, FrameIoAccess) -> frame-attribution/1",
+        "sparse_work by role: unknown_cpu_execution, observed_work_ns, covered_running_ns, unexplained_running_ns, coverage_ratio",
+        "wait_rows worker evidence: other_functions (running_time, cpu_load, equivalent_running_status, cnt), io_objects and io_details scoped by worker and side",
+        "wait_rows and lock_groups: exclusive worker cluster attribution, occupant_groups scoped by worker and candidate CPU, target_ and baseline_ evidence on differences",
+        "priority_pairs by worker or lock leader: main_tid, main_priority, blocker_tid, blocker_priority, duration_us; target_ and baseline_ on differences",
+        "trace_points_us per function group; RS surface_draws by node owner pid with process_name, surface, node_id, source_line and exclusive running_us; target_ and baseline_ on differences",
+        "functions and function_changes: frame_entry marks measured envelope self time excluded from cause selection",
+        "revision 4 exclusive-supply: ceiling split, cluster_us.affinity_capacity, scheduler[].parts_us and cpu_occupants with matched mask epochs",
+        "revision 5 unified-specialties-and-waits: functions[].specialty and exclusive_leaves_us, wait_rows.sleep/d, wait_titles, lock_groups",
+        "wait_rows.sleep/d worker_key and baseline_thread_name retain resolved changes under common_parent as non-additive evidence",
+        "condition_evidence per execution specialty, linked_stages by lifecycle identity, wait_context_us and interrupt_overlap_us are non-additive",
+        "one wall clock per UI or RS frame, exclusive admitted dependencies, signed microseconds",
+        "execution_detail consumes admitted call columns, FunctionCompute and constraint evidence",
+        "entry_blockers per lifecycle with responsibility, delegated and exclusive unions, scheduler evidence",
+        "lock_groups by waiter and original lock_group with exclusive duration_us, parts_us and leader, lock_changes by role and lock_group with signed delta_us",
+        "occupant_groups by participant with loss_us and top_occupants_by_cpu, io_details with overlapping_files and optional scope_files as context only",
+        "ranked target and baseline values at common resolution, reuse unique measured baseline by source, thread and range",
+        "function_changes union by role/stage/name/path with observed_side, signed cluster_us per component, single TOP5 projection after evidence binding",
+        "baseline references retain measured attribution for existing frame-card result rows",
+        "display_titles, functions[].display_title and function_changes[].display_title reuse grouping::display_title for global top five frame causes",
+        "frame-attribution-difference/1: measured signed target minus baseline within domain, window_basis_changed flags different windows; new_frame reuses unmatched target ledger with zero baseline in comparisons only"
+      ],
+      "implementation": "native/frame_attribution.cpp, native/unit_investigation.cpp and native/unit_frame_difference.cpp"
     },
     "NativeFrameLocalConclusion": {
       "kind": "cpp",

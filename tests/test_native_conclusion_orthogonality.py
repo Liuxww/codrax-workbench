@@ -12,7 +12,9 @@ from perfsage.analysis.impact import mechanism_impact_threshold
 
 
 @pytest.mark.parametrize('duration,expected',[(33_000_000,1_650_000),(300_000_000,15_000_000),
-    (9,1),(20,1),(21,2),(101,6),(9_007_199_254_740_891,450_359_962_737_045)])
+    # Nanosecond ABI, 5% rounded up to a whole microsecond.
+    (9,1000),(20,1000),(21,1000),(101,1000),(20_000,1000),(20_001,2000),
+    (9_007_199_254_740_891,450_359_962_738_000)])
 def test_impact_gate_is_exactly_five_percent_without_a_millisecond_floor(duration,expected):
     assert mechanism_impact_threshold(100,100+duration)==expected
 
