@@ -6008,7 +6008,10 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     std::map<std::pair<std::size_t,std::int64_t>,std::set<std::string>> scope_applications;for(const auto& scope:plan.scopes){const auto app=first_string(*observation_scope(scope.observation),{"application","application_name","app_name"});if(!app.empty())scope_applications[{scope.source_index,scope.tid}].insert(app);}
     const auto application_for=[&](std::size_t i){const auto& frame=plan.frames->rows[i];const auto operation=operations.operation_key(i);if(!operation.empty()){const auto record=records.find({frame.source_index,operation});if(record!=records.end()){const auto app=first_string(record->second->scope,{"application","application_name","app_name"});if(!app.empty())return app;}}
         const auto observed=scope_applications.find({frame.source_index,frame.tid});if(observed!=scope_applications.end()&&observed->second.size()==1)return *observed->second.begin();
-        return frame.application_code>=0&&std::size_t(frame.application_code)<plan.frames->applications.size()?plan.frames->applications[std::size_t(frame.application_code)]:std::string();};
+        const auto recorded=frame.application_code>=0?plan.frames->applications.at(frame.application_code):std::string();
+        if(facts::package_label(recorded)||perfsage::unit::render_service_name(&recorded))return recorded;
+        return matching_application(prepared[i]);
+    };
     const auto* radar_config=get(input,"config");
     const auto* detection=radar_config?get(*radar_config,"jank_detection"):nullptr;
     const bool radar_mode=detection&&first_string(*detection,{"mode"})=="jank_event_sync";

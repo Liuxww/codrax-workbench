@@ -75,6 +75,12 @@ const std::string* string(const Value& value){return std::get_if<std::string>(&v
 const I* integer(const Value& value){return std::get_if<I>(&value.data);}
 const double* real(const Value& value){return std::get_if<double>(&value.data);}
 std::string text(const Value& value){const auto* p=string(value);return p?*p:std::string();}
+std::string process_package(const Value& metadata,I pid) {
+    const auto& names=metadata.at("process_names");
+    if(!object(names))return {};
+    const auto name=text(names.at(std::to_string(pid)));
+    return perfsage::facts::package_label(name)?name:std::string();
+}
 std::string trim_space(std::string value) {
     const auto first=value.find_first_not_of(" \t\r\n"),last=value.find_last_not_of(" \t\r\n");
     return first==std::string::npos?std::string():value.substr(first,last-first+1);
@@ -976,9 +982,16 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         const auto* thread_name=store.thread_name(thread.first);
         const bool application_main=pid&&*pid==thread.first&&*pid>0&&
             !perfsage::unit::render_service_name(thread_name)&&!excluded_auto_frame_owner(store,thread.first,false);
-        const std::string app=thread_name?*thread_name:std::string();
-        if(std::find(applications.begin(),applications.end(),app)==applications.end())applications.push_back(app);
-        const auto app_code=static_cast<I>(std::find(applications.begin(),applications.end(),app)-applications.begin());
+        auto app=thread_name?*thread_name:std::string();
+        if(app=="main") {
+            app=pid?process_package(store.metadata,*pid):std::string();
+        }
+        I app_code=-1;
+        if(!app.empty()) {
+            auto found=std::find(applications.begin(),applications.end(),app);
+            app_code=static_cast<I>(found-applications.begin());
+            if(found==applications.end())applications.push_back(app);
+        }
         const bool has_receive=receive_threads.count(thread.first)!=0;
         const auto cached_stack=stack_by_thread.find(thread.first);
         I previous_frame_end=-1;
@@ -5630,7 +5643,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             } else applications.push_back(static_cast<I>(found-directory->applications.begin()));
         }
         for(auto& row:result.rows) {
-            row.application_code=applications.at(static_cast<std::size_t>(row.application_code));
+            if(row.application_code>=0)row.application_code=applications.at(static_cast<std::size_t>(row.application_code));
             directory->rows.push_back(std::move(row));
         }
         for(auto& window:result.windows)directory->aosp_windows.emplace(offset+window.first,std::move(window.second));
@@ -5937,9 +5950,16 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
         const auto* name=store.thread_name(scope.tid);
         if(!name||name->empty()||*name=="<...>")continue;
         scope.observation["thread_name"]=*name;
+        std::string process;
         if(const auto* pid=store.process_id(scope.tid)) {
             const auto* process_name=store.thread_name(*pid);
-            if(process_name&&!process_name->empty()&&*process_name!="<...>")scope.observation["process_name"]=*process_name;
+            if(*name=="main"||(process_name&&*process_name=="main")) {
+                process=process_package(store.metadata,*pid);
+                if(!process.empty()) {
+                    scope.observation["process_name"]=process;
+                    if(*name=="main")name=&process;
+                }
+            } else if(process_name&&!process_name->empty()&&*process_name!="<...>")scope.observation["process_name"]=*process_name;
         }
         Value* metric=&scope.observation;
         if(object(scope.observation.at("metric")))metric=&scope.observation["metric"];
@@ -5962,7 +5982,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             continue;
         }
         business_scope["application"]=*name;
-        business_scope["application_identity_source"]="trace_main_thread_name";
+        business_scope["application_identity_source"]=name==&process?"trace_process_name":"trace_main_thread_name";
     }
     for(const auto& [key,scope]:unnamed) {
         auto peers=jank_names.find(key);

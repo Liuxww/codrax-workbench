@@ -66,6 +66,44 @@ def test_main_uses_unique_baseline_jank_as_fallback(tmp_path, platform):
     assert page['frame_application_label']=='com.shop（推断）'
 
 
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+def test_inferred_main_joins_package_group_without_declared_app(tmp_path, platform):
+    family = 'harmony' if platform == 'harmony' else 'aosp'
+    event = 'H:JsUIAbility::OnForeground' if family == 'harmony' else 'ActivityResume'
+    result = execute(tmp_path, producer('main', platform=family, input_event=False),
+                     producer('com.shop', 300, family), application_name='',
+                     selected_platform=platform, frame_cards=True,
+                     target_calls=[(100, event, .95, .96)], baseline_calls=[(300, event, .95, .96)])
+    assert owner(result)['application'] == 'com.shop'
+    _, row, baseline = match_for(result, 101)
+    assert row['correspondence_use'] == 'matched'
+    assert (baseline['thread_id'], baseline['frame_identity']) == (300, 301)
+    assert row['target_thread_identity']['thread_name'] == 'main'
+    profile = next(p for p in result['analysis']['operation_frame_profiles'] if p['side'] == 'target')
+    assert profile['observed_application'] == ''
+    assert profile['app_name'] == 'com.shop'
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('app', ['com.shop', 'com.other'])
+def test_inferred_main_with_normal_baseline_and_no_declared_app(tmp_path, platform, app):
+    family = 'harmony' if platform == 'harmony' else 'aosp'
+    event = 'H:JsUIAbility::OnForeground' if family == 'harmony' else 'ActivityResume'
+    target = producer('main', platform=family, input_event=False) + producer('com.shop', 200, family)
+    result = execute(tmp_path, target, producer(app, 300, family, slow=False),
+                     application_name='', selected_platform=platform, frame_cards=True,
+                     target_calls=[(100, event, .95, .96)], baseline_calls=[(300, event, .95, .96)])
+    assert owner(result)['application'] == 'com.shop'
+    _, row, baseline = match_for(result, 101)
+    if app == 'com.shop':
+        assert row['status'] == 'baseline_normal'
+        assert row['correspondence_use'] == 'matched'
+        assert baseline['thread_id'] == 300
+    else:
+        assert baseline is None
+        assert row['status'] == 'unmatched'
+
+
 def test_baseline_jank_cannot_override_local_or_resolve_ambiguity(tmp_path):
     target=producer('main',input_event=False)
     baseline=producer('com.other',400)
@@ -149,7 +187,8 @@ def test_inferred_case_name_matches_only_compatible_app(tmp_path,platform,app):
         evidence=row['matching_conditions']
         target_info=evidence['target']
         baseline_info,=evidence['baselines']
-        assert target_info['recorded_application']==target_info['thread_name']=='main'
+        assert target_info['recorded_application'] is None
+        assert target_info['thread_name']=='main'
         assert target_info['inferred_application']=='com.real.shop'
         assert baseline_info['recorded_application']==baseline_info['thread_name']==app
         assert baseline_info['inferred_application'] is None

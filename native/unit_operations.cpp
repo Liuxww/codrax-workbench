@@ -48,7 +48,11 @@ V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const 
         std::sort(frames.begin(),frames.end(),[](auto a,auto b){return a->start_ns<b->start_ns;});
         const auto& first=*frames.front();
         const auto actual=first.application_code<0?"":plan.frames->applications[first.application_code];
-        const auto declared=first_string(scope,{"application","application_name","app_name","app"});
+        auto declared=first_string(scope,{"application","application_name","app_name","app"});
+        if(declared.empty()&&actual.empty()) {
+            const auto owner=op.frame_owners.find({first.frame_platform,first.tid});
+            if(owner!=op.frame_owners.end())declared=str(owner->second,"application");
+        }
         const auto& descriptor=sources.entries[op.source_index].descriptor;
         const auto platform=key.second==2?"harmony":str(descriptor,"frame_platform")=="aosp"?"aosp":"guest";
         const auto lease=sources.acquire(op.source_index);
@@ -224,10 +228,14 @@ V operation_threshold_counts(const SourceSet& sources,const ScopePlan& plan,
     const auto add=[&](const OperationRecord& operation,const FrameDirectoryRow& frame,
             const char* detector,I value,I threshold) {
         auto application=first_string(operation.scope,{"application","app","app_name","application_name"});
+        if(application.empty()&&frame.application_code<0) {
+            const auto owner=operation.frame_owners.find({frame.frame_platform,frame.tid});
+            if(owner!=operation.frame_owners.end())application=str(owner->second,"application");
+        }
         if(application.empty()&&frame.application_code>=0)application=plan.frames->applications[std::size_t(frame.application_code)];
         if(application.empty()) {
             const auto& source=sources.acquire(frame.source_index);
-            if(const auto* name=source.store?source.store->thread_name(frame.tid):nullptr)application=*name;
+            if(const auto* name=source.store?source.store->thread_name(frame.tid):nullptr;name&&*name!="main")application=*name;
         }
         const auto test_case=first_string(operation.scope,{"test_case","case","test_scene_name","case_name","test_case_name"});
         const auto action=first_string(operation.scope,{"operation","operation_name","atom_scene_operation"});
@@ -1082,8 +1090,8 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
         std::set<std::size_t> affected;
         for(const auto index:frame_order) {
             const auto& frame=frame_at(index);
-            if(frame.detection_state>0&&frame.application_main&&frame.application_code>=0&&
-               (!facts::package_label(plan.frames->applications[frame.application_code])||
+            if(frame.detection_state>0&&frame.application_main&&
+               (frame.application_code<0||!facts::package_label(plan.frames->applications[frame.application_code])||
                 plan.frames->input_times[frame.source_index].count({frame.frame_platform,frame.tid})))
                 affected.insert(frame.source_index);
         }
@@ -1231,7 +1239,11 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
         }
         for(const auto& [tid,producer]:population.producers) {
             const auto code=producer.first->application_code;
-            const auto name=code>=0?plan.frames->applications[code]:std::string();
+            auto name=code>=0?plan.frames->applications[code]:std::string();
+            if(code<0) {
+                const auto source=sources.acquire(operation.source_index);
+                if(const auto* thread=source.store?source.store->thread_name(tid):nullptr)name=*thread;
+            }
             const bool input=received(tid);
             // Input and drawing volume can resolve a missing name, never
             // reassign an observed package to the operation's declared app.
