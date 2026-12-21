@@ -950,10 +950,19 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput& mapped,std:
                         kind=="sched_process_free"||kind=="task_newtask"||kind=="trace_event_clock_sync"||
                         kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking"||
                         std::find(builder.present_names.begin(),builder.present_names.end(),kind)!=builder.present_names.end();
-                    const bool names_only=builder.catalogue_only&&
-                        (kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking");
+                    const bool scheduler=kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking";
+                    const bool names_only=builder.catalogue_only&&scheduler;
                     if(in_window||builder.catalogue_only)remember_header(row,raw_line);
                     if(!in_window)++skipped_window;
+                    // Reuse the lexer's numeric columns, without materializing
+                    // Event, comm, priority, or a field map outside the window.
+                    if(!in_window&&scheduler&&!perfsage_decode_ftrace_payload(raw_line.data(),line_size,&row)&&
+                            row.semantic_status==1) {
+                        if(kind=="sched_switch") {
+                            const int state=row.prev_state<=2?2:row.prev_state<=4?row.prev_state:0;
+                            builder.switch_threads(row.timestamp_ns,physical_line,row.cpu,row.semantic_a,row.semantic_b,state);
+                        } else if(row.success!=0)builder.wake_thread(row.timestamp_ns,physical_line,row.semantic_a);
+                    }
                     if((in_window||thermal_limit||perfsage::facts::source_resource_event(kind))&&(!builder.catalogue_only||catalogue_event)) {
                     if(header_only&&!names_only) {
                         const auto payload_rc=Indexed?(saved.payload_invalid?5:0):

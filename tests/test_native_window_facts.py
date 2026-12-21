@@ -201,6 +201,30 @@ def test_sys_catalogue_overwrites_scheduler_fields_after_damage(tmp_path,wake):
     assert facts['trace_integrity']['status']=='loss_observed' and facts['states']=={}
 
 
+def test_disjoint_windows_keep_only_intersecting_closed_scheduler_states(tmp_path):
+    # Both endpoints of each visible state are outside the selected windows.
+    events = [
+        (0, 'sched_switch', 0, sw(0, 1)),
+        (10, 'sched_switch', 1, sw(1, 0, 'S')),
+        (20, 'print', 1, dict(buf='B|1|outside')),
+        (220, 'sched_wakeup', 0, dict(pid=1)),
+        (230, 'sched_switch', 0, sw(0, 1)),
+        (240, 'print', 1, dict(buf='E')),
+        (510, 'sched_switch', 1, sw(1, 0, 'S')),
+    ]
+    ms = 1_000_000
+    path = capture(tmp_path/'cross.sys', [(t*ms, kind, tid, fields) for t, kind, tid, fields in events])
+    base = 1_000_000_000
+    windows = [(base+100*ms, base+200*ms), (base+400*ms, base+500*ms)]
+    selected, _ = strict_store(path, windows)
+    entire, _ = strict_store(path, [(base, base+511*ms)])
+    expected = [row for row in entire['states']['1']
+                if any(row[0] < end and start < row[1] for start, end in windows)]
+    assert [row[2] for row in expected] == ['sleep', 'running']
+    assert selected['states']['1'] == expected
+    assert not selected['functions']
+
+
 def test_strict_decoder_skips_outside_payload_and_separates_windows(tmp_path):
     rows=[(0,'print',1,dict(buf='B|1|outside')),
           (110_000_000,'sched_switch',1,sw(0,1)),

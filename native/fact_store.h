@@ -332,7 +332,7 @@ public:
     // header name remains the fallback for threads with no scheduling comm.
     bool scheduler_comm_priority=false;
     // Invocation-local acquisition policy. Empty windows keep the full parser
-    // contract; selected mode preserves carry-in scheduler state/marker stacks.
+    // contract; only scheduler transitions are continuous across frame windows.
     bool catalogue_only=false,selected_windows=false;
     // Validate all input payloads for startup coverage, without storing the
     // scheduler timelines that frame/resource investigation requires.
@@ -343,6 +343,9 @@ public:
     bool retains(std::int64_t start,std::int64_t end)const noexcept;
     Builder();
     void consume(Event&&);
+    void switch_threads(std::int64_t stamp,std::int64_t line,std::int64_t cpu,
+                        std::int64_t prev,std::int64_t next,int state,const Event* detail=nullptr);
+    void wake_thread(std::int64_t stamp,std::int64_t line,std::int64_t target,const Event* detail=nullptr);
     // Record a skipped/malformed source event without changing scheduler state.
     // Used by binary decoders that must preserve parser behavior while making
     // coverage loss explicit to downstream consumers.

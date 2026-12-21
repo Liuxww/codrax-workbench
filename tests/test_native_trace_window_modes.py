@@ -114,15 +114,16 @@ def test_ordinary_detector_window_route_keeps_selected_observations(tmp_path,mod
 
 
 @pytest.mark.parametrize('fmt',['openharmony_sys','text_ftrace'])
-def test_strict_windows_expose_missing_scheduler_context_instead_of_inventing_it(tmp_path,fmt):
+def test_window_recovers_scheduler_context_from_observed_endpoints(tmp_path,fmt):
     full=trace_request(tmp_path,'frame_interval',fmt,in_window_scheduler=False)
     expected=native_unit.execute(full)
     bounded=copy.deepcopy(full);bounded['frame_fact_window_ms']=200
     actual=native_unit.execute(bounded)
     before=expected['analysis']['findings'][0]['primary_conclusion']['decision_audit']['coverage']
     after=actual['analysis']['findings'][0]['primary_conclusion']['decision_audit']['coverage']
-    assert after['unknown_ns']>0
-    assert after['known_ns']<before['known_ns']
+    assert after['unknown_ns'] == before['unknown_ns'] == 0
+    assert after['known_ns'] == before['known_ns'] > 0
+    assert actual['analysis']['findings'][0]['states_ns'] == expected['analysis']['findings'][0]['states_ns']
 
 
 @pytest.mark.parametrize('fmt',['openharmony_sys','text_ftrace'])

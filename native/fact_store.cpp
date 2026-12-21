@@ -464,6 +464,40 @@ void Builder::record_switch_constraints(const Event& e,std::int64_t prev,std::in
     }
     if(prev>0&&next==0)scheduler_idle.emplace(e.cpu,std::make_pair(e.stamp,e.line));
 }
+// Windowed decoders feed the same transitions outside the detailed ranges.
+// change() stores only closed states intersecting at least one selected range.
+void Builder::switch_threads(std::int64_t t,std::int64_t l,std::int64_t cpu,
+        std::int64_t prev,std::int64_t nxt,int state,const Event* detail) {
+    if(running_cpu.count(cpu)&&running_cpu[cpu]!=prev)scheduler_damage(l,"CPU_switch_discontinuity",{prev,running_cpu[cpu]},cpu);
+    if(nxt&&active.count(nxt)&&active[nxt].state==1&&(!running_cpu.count(cpu)||running_cpu[cpu]!=nxt))
+        scheduler_damage(l,"thread_running_on_multiple_CPUs",{nxt},cpu);
+    if(detail)record_switch_constraints(*detail,prev,nxt);
+    running_cpu[cpu]=nxt;
+    if(active.count(prev)&&active[prev].state==1)change(prev,t,state,l);else active[prev]={t,l,-1,state};
+    if(auto waiting=active.find(nxt);waiting!=active.end()&&
+       (waiting->second.state==3||waiting->second.state==4)) {
+        // Both switches are observed. The missing wake obscures the split
+        // between waiting and runnable, but this thread did not run.
+        const auto& out=waiting->second;
+        if(out.start<t&&retains(out.start,t))
+            store.timelines["off_cpu_unknown"][nxt].push_back({out.start,t,out.line,l,0});
+        if(detail)issue(l,"missing_wakeup_before_switch_in");
+        active.erase(waiting);
+    }
+    change(nxt,t,1,l,cpu);
+}
+void Builder::wake_thread(std::int64_t t,std::int64_t l,std::int64_t target,const Event* detail) {
+    const auto before=active.find(target);const auto old=before==active.end()?Active{0,0,-1,0}:before->second;
+    const bool wait=old.state==3||old.state==4;
+    if(wait&&detail) {
+        const auto& f=detail->fields;const auto priority=f.find("prio");std::int64_t p;
+        if(priority!=f.end()&&parse_integer(priority->second,p))
+            store.timelines["wake_priority"][target].push_back({t,p,0,l,0});
+    }
+    if(detail)store.wakes[target].emplace_back(t,detail->tid,target,wait?old.start:-1,wait?old.line:-1,l,old.state,
+        detail->kind=="sched_wakeup"?1:detail->kind=="sched_wakeup_new"?2:3,false);
+    if(before==active.end()||(old.state!=1&&old.state!=2))change(target,t,2,l);
+}
 void Builder::consume(Event&& e){
     if(e.stamp<0)throw IntegerRangeError("event timestamp is outside the supported signed 64-bit range");
     if(e.line<=0)throw std::runtime_error("event source line must be positive");
@@ -472,9 +506,9 @@ void Builder::consume(Event&& e){
     for(auto& field:e.fields)normalize(field.second);
     if(selected_windows) {
         if(!retains(e.stamp,e.stamp+1)) {
-            // Keep source resource state without advancing the selected
-            // observation clock, scheduler, marker stacks or IO lifetimes.
-            if(source_resource_event(e.kind)) {
+            // SYS passes only transition fields for out-of-window scheduling.
+            if(source_resource_event(e.kind)||e.kind=="sched_switch"||e.kind=="sched_wakeup"||
+                    e.kind=="sched_waking"||e.kind=="sched_wakeup_new") {
                 try{event(e);}catch(const IntegerRangeError&){throw;}
                 catch(const std::runtime_error& error){
                     if(event_uses(e.kind)&analysis_payload)note_trace_loss(store,"malformed_event: "+e.kind,1,e.line);
@@ -483,12 +517,11 @@ void Builder::consume(Event&& e){
             }
             return;
         }
-        // Disjoint windows are separate observations: never carry a marker,
-        // scheduler episode or pending IO through an unobserved gap.
+        // Only scheduling has a continuous stream of transitions across gaps.
         const auto previous=std::lower_bound(windows.begin(),windows.end(),store.last,
             [](const auto& range,std::int64_t time){return range.second<=time;});
         if(store.event_count&&previous!=windows.end()&&e.stamp>=previous->second) {
-            active.clear();running_cpu.clear();last_cpu.clear();stacks.clear();
+            last_cpu.clear();stacks.clear();
             asynchronous.clear();pending_io.clear();interrupts.clear();idle.clear();scheduler_idle.clear();
         }
     }
@@ -572,6 +605,11 @@ void Builder::event(Event& e){
         if(hm){const auto n=number(f,"pstate").integer(-1);flag=n==0?"R":n==1?"S":n==2?"D":n==16?"X":n==256?"R+":"?";}
         const bool known_state=flag=="R"||flag=="R+"||flag=="S"||flag=="D"||flag=="I"||flag=="X"||
             flag=="Z"||flag=="T"||flag=="t"||flag=="P";
+        const int state=flag=="R"||flag=="R+"?2:flag=="S"?3:flag=="D"?4:0;
+        if(selected_windows&&!retains(t,t+1)) {
+            switch_threads(t,l,cpu,prev,nxt,state);
+            return;
+        }
         if(scheduler_constraints_only) {
             record_switch_constraints(e,prev,nxt);
             return;
@@ -607,25 +645,14 @@ void Builder::event(Event& e){
             store.append_event("operation_preemption_switches",Object{{"source_line",l},{"timestamp_ns",t},{"cpu",cpu},
                 {"prev_tid",prev},{"next_tid",nxt},{"next_comm",field(f,"next_comm")}});
         }
-        if(running_cpu.count(cpu)&&running_cpu[cpu]!=prev)scheduler_damage(l,"CPU_switch_discontinuity",{prev,running_cpu[cpu]},cpu);
-        if(nxt&&active.count(nxt)&&active[nxt].state==1&&(!running_cpu.count(cpu)||running_cpu[cpu]!=nxt))
-            scheduler_damage(l,"thread_running_on_multiple_CPUs",{nxt},cpu);
-        record_switch_constraints(e,prev,nxt);
-        running_cpu[cpu]=nxt;const int state=flag=="R"||flag=="R+"?2:flag=="S"?3:flag=="D"?4:0;
-        if(active.count(prev)&&active[prev].state==1)change(prev,t,state,l);else active[prev]={t,l,-1,state};
-        if(auto waiting=active.find(nxt);waiting!=active.end()&&
-           (waiting->second.state==3||waiting->second.state==4)) {
-            // Both switches are observed. The missing wake obscures the split
-            // between waiting and runnable, but this thread did not run.
-            const auto& out=waiting->second;
-            if(out.start<t&&retains(out.start,t))
-                store.timelines["off_cpu_unknown"][nxt].push_back({out.start,t,out.line,l,0});
-            issue(l,"missing_wakeup_before_switch_in");
-            active.erase(waiting);
-        }
-        change(nxt,t,1,l,cpu);
+        switch_threads(t,l,cpu,prev,nxt,state,&e);
     }else if(k=="sched_wakeup"||k=="sched_wakeup_new"||k=="sched_waking"){
-        const auto target=number(f,"pid",true).integer();observe(target,t,l,first_observed);const auto success=number(f,"success");
+        const auto target=number(f,"pid",true).integer();const auto success=number(f,"success");
+        if(selected_windows&&!retains(t,t+1)) {
+            if(success.null()||success.integer()==1)wake_thread(t,l,target);
+            return;
+        }
+        observe(target,t,l,first_observed);
         if(!success.null()&&success.integer()!=1){if(success.integer()==0)return;throw std::runtime_error("invalid wakeup success");}
         if(scheduler_comm_priority) {
             const auto recorded=field(f,"comm").text();
@@ -634,16 +661,7 @@ void Builder::event(Event& e){
             }
         }
         if(catalogue_only||startup_catalogue)return;
-        const auto before=active.find(target);const auto old=before==active.end()?Active{0,0,-1,0}:before->second;
-        const bool wait=old.state==3||old.state==4;
-        if(wait&&retains(t,t+1)) {
-            const auto priority=f.find("prio");std::int64_t p;
-            if(priority!=f.end()&&parse_integer(priority->second,p))
-                store.timelines["wake_priority"][target].push_back({t,p,0,l,0});
-        }
-        if(retains(t,t+1))store.wakes[target].emplace_back(t,tid,target,wait?old.start:-1,wait?old.line:-1,l,old.state,
-            k=="sched_wakeup"?1:k=="sched_wakeup_new"?2:3,false);
-        if(before==active.end()||(old.state!=1&&old.state!=2))change(target,t,2,l);
+        wake_thread(t,l,target,&e);
     }else if(marker){
         std::string_view body=e.body;
         // API 19 tag/level suffix is metadata, not part of the name/cookie.

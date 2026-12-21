@@ -1645,7 +1645,7 @@
         "SchedulerFields: State line/end_line/cpu, Wake line/waker/wait_line, Point line/a/b; signed 32-bit inline triples or exact owned 64-bit values",
         "FactOutput / FactInput: bounded 64 KiB blocks; incremental v5 checksum on write, verify before reading facts",
         "decode_text_payload(validated header offsets): UTF-8 and scheduler integrity only; marker semantics parsed once by Builder",
-        "SYS/text window builders: 200/500ms event windows retain source-level compact frequency/limit timelines; skip other outside payloads; shared Builder resource rule does not advance observation clocks or bridge scheduler/marker gaps; original source positions retained",
+        "SYS/text window builders: 200/500ms windows retain source-level frequency/limit timelines and continuous switch/wake transitions. Builder stores only intersecting closed states at original positions. Outside transitions do not advance observation clocks or carry marker/IO stacks across gaps.",
         "event_decode_registry.h: shared payload whitelist; validated headers for unused events",
         "decode_statistics: runtime-only; never persisted as fact or fabricated on recovery",
         "metadata_family / point_families: read-only native views",

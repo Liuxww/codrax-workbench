@@ -28,13 +28,27 @@ def test_actual_start_and_same_frame_render_end(tmp_path, format, window, count,
     _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end)
 
 
+@pytest.mark.parametrize('format', ['text_ftrace', 'openharmony_sys'])
+@pytest.mark.parametrize('window', [None, 200, 500])
+def test_sleep_crossing_fact_window_before_do_frame(tmp_path, format, window):
+    _assert_frame_bounds(tmp_path, format, window, 14, [(101, 100, 110, 130)], 130, carry_sleep=True)
+
+
 def _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end,
-                         main_marker='Choreographer#doFrame 42', render_marker='DrawFrames 42'):
+                         main_marker='Choreographer#doFrame 42', render_marker='DrawFrames 42',
+                         carry_sleep=False):
     events = []
     def event(ms, tid, pid, body):
         name = 'com.example.app' if tid == 100 else 'RenderThread' if tid else 'swapper'
         events.append((ms, f'{name}-{tid} ({pid}) [000] .... {1+ms/1000:.9f}: {body}\n'))
-    event(-20, 0, 0, 'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120')
+    switch_in = 'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.example.app next_pid=100 next_prio=120'
+    if carry_sleep:
+        event(-750, 0, 0, switch_in)
+        event(-700, 100, 100, 'sched_switch: prev_comm=com.example.app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=swapper next_pid=0 next_prio=120')
+        event(-2, 0, 0, 'sched_wakeup: comm=com.example.app pid=100 prio=120 target_cpu=000')
+        event(-1.5, 0, 0, switch_in)
+    else:
+        event(-20, 0, 0, switch_in)
     event(-1, 100, 100, 'print: B|100|Choreographer#doFrame 41')
     event(0, 100, 100, 'print: E')
     event(0, 100, 100, 'print: B|100|' + main_marker)
@@ -69,7 +83,17 @@ def _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end,
     request.update(final_frame_results=True, frame_cards_only=True,
                    input_assets=[dict(source, cache_directory=str(tmp_path / 'facts'))])
     if window is not None: request['frame_fact_window_ms'] = window
-    result = prepare(native_unit.execute(request), manifest)
+    raw = native_unit.execute(request)
+    if carry_sleep:
+        finding, = raw['analysis']['findings']
+        assert finding['frame_display_unknown_ns'] == 0
+        assert finding['frame_attribution']['totals_us']['sleep'] == 135_400
+        track = finding['frame_trace_window']['tracks'][0]
+        first = track['events'][0]
+        do_frame = finding['frame_trace_window']['frame_links'][0]['start_ns']
+        assert (first['name'], first['start_ns'], first['end_ns']) == (
+            'sleep', do_frame - 137_400_000, do_frame - 2_000_000)
+    result = prepare(raw, manifest)
     row = next(f for f in result['analysis']['findings'] if f['frame_card']['target']['vsync_id'] == 42)
     scope = row['scope']
     assert row['count'] == 1

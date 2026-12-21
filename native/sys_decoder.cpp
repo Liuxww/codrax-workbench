@@ -744,10 +744,10 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             if((line&4095)==1&&cancelled&&*cancelled)throw std::runtime_error("trace parsing cancelled");
             if(timestamp>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
                 throw std::overflow_error("HiTrace event timestamp exceeds signed 64-bit fact limits");
-            // Outside-window markers supply compact identity pairs only;
-            // never update scheduler state, marker stacks or full fact payloads.
-            if(builder.selected_windows&&!builder.retains(static_cast<std::int64_t>(timestamp),static_cast<std::int64_t>(timestamp)+1)&&
-                    !decode_plan.source_resource) {
+            // Keep switch/wake transitions continuous without scheduler details.
+            const bool outside=builder.selected_windows&&!builder.retains(
+                static_cast<std::int64_t>(timestamp),static_cast<std::int64_t>(timestamp)+1);
+            if(outside&&!decode_plan.source_resource&&!format.scheduler) {
                 if(format.marker) {
                     try {
                         std::int64_t tid=0;std::string marker;
@@ -853,6 +853,8 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                         continue;
                     }
                     const auto& key=field.output_name();
+                    if(outside&&format.scheduler&&key!="prev_tid"&&key!="next_tid"&&key!="pstate"&&
+                       key!="prev_pid"&&key!="next_pid"&&key!="prev_state"&&key!="pid"&&key!="success")continue;
                     auto value=reader.field(record,length,field);
                     if(decode_plan.text_body&&!format.marker) {
                         e.fields[key]=value;
