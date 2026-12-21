@@ -2674,6 +2674,7 @@
       "kind": "python",
       "implementation": "src/perfsage/vnext/frame_card_report.py",
       "members": [
+        "card-ledger-heads/1: ledger_overview projects the packaged report.js selection in an isolated QuickJS context per batch. One single head per side, one eligible regression head per target. Core issues and issue list share membership. No native reanalysis.",
         "frame_problem_index: assemble compact independent jank evidence during verified case reads, call StatisticsProjector under compute admission and persist target mechanism and call path revisions only at terminal publication",
         "compose(workers): bounded case verification/projection within the allocated lease; preserve input and error order",
         "independent_frame_page(saved finding, profile, mechanisms, audit): shared full single-frame display for standalone and paired baseline janks; source-local IO names, complete details and marked previews; no Trace query or difference investigation",

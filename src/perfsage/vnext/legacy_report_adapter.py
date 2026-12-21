@@ -1145,9 +1145,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         primary_rank = 1
         if profile.get('problem_overview_enabled'):
             from .problem_overview import cause_summary,normalize_supplementary,order_frame_conclusions
-            target['problem_causes']=cause_summary(finding,target,hypothesis)
             target['analysis_results']=normalize_supplementary(target['analysis_results'])
             if not finding.get('frame_attribution'):
+                target['problem_causes']=cause_summary(finding,target,hypothesis)
                 target['analysis_results'],primary_rank=order_frame_conclusions(
                     target['analysis_results'],target['problem_causes'])
         # Native verdicts are already computed. Project missing supplementary
@@ -1179,7 +1179,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 'impact_descending','native_window_conclusion_before_frame_details'),
             primary_first=interval.get('conclusion_order')=='native_window_conclusion_before_frame_details')
         if omitted:target['analysis_results_omitted']=omitted
-        if profile.get('overview_conclusion_basis')=='displayed_first_conclusion':
+        if not finding.get('frame_attribution') and profile.get('overview_conclusion_basis')=='displayed_first_conclusion':
             from .problem_overview import displayed_problem
             target['displayed_primary_problem']=displayed_problem(target)
         baseline_data = baseline_page = None
@@ -1328,7 +1328,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
     return frames
 
 
-def _project_group_cases(groups, by_id, ledgers, impact_total):
+def _project_group_cases(groups, by_id, ledgers, impact_total, *, applications_only=False):
     """Project saved validation groups without the paused advice payload."""
     issues = []
     issue_entries = []
@@ -1339,6 +1339,13 @@ def _project_group_cases(groups, by_id, ledgers, impact_total):
             continue
         representative = rows[0]
         scope = _scope(representative)
+        affected = int(round(group.get('affected_metric_count')
+                             or group.get('independent_observations') or 0))
+        if affected < 1:
+            affected = group.get('independent_observations', 1)
+        applications[scope['app_name'] or '全部数据'][0] += affected
+        if applications_only:
+            continue
         phase = representative.get('startup_phase') if representative.get(
             'metric_kind') == 'startup' else None
         hypothesis = _display_hypothesis(representative)
@@ -1346,10 +1353,6 @@ def _project_group_cases(groups, by_id, ledgers, impact_total):
                  str(phase)+' · '+_hypothesis_title(hypothesis))
         group_kinds = {row.get('metric_kind') for row in rows}
         group_kind = next(iter(group_kinds)) if len(group_kinds) == 1 else 'mixed'
-        affected = int(round(group.get('affected_metric_count')
-                             or group.get('independent_observations') or 0))
-        if affected < 1:
-            affected = group.get('independent_observations', 1)
         kind_ledger = ledgers.get('by_metric_kind', {}).get(group_kind, {})
         group_total = (kind_ledger.get('target_samples', 0) if group_kind == 'startup' else
                        kind_ledger.get('target', impact_total) if group_kind == 'jank' else impact_total)
@@ -1364,7 +1367,6 @@ def _project_group_cases(groups, by_id, ledgers, impact_total):
                            affected_frames=affected, total_frame_ratio=ratio, evidence_summary=detail,
                            representative_frame_keys=representatives))
         issue_entries.append((issues[-1],rows,_number(group_total,impact_total)))
-        applications[location['app_name']][0] += affected
     from .report_issue_projection import merge_named_issues
     return GroupCases(merge_named_issues(issue_entries), applications)
 
@@ -1600,9 +1602,17 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         resolve_frame_trace_names(frames, by_id, result.get('sources') or [],names,allow_recovery=False)
     else:
         frames=frame_projector(findings,by_id,display_members,profile,unmatched_frame_reasons,kwargs.get('marker_history'))
-    group_cases = _project_group_cases(
-        groups, by_id, result.get('ledgers', {}), impact_total)
-    roots = _aggregate_frame_causes(frames, by_id, target_total, eligible_ids=frame_members)
+    ledger_report = profile['metric_kind']=='jank' and any(row.get('frame_attribution') or
+        (row.get('frame_card') or {}).get('ledger_heads') for row in by_id.values())
+    group_cases = _project_group_cases(groups, by_id, result.get('ledgers', {}), impact_total,
+                                       applications_only=ledger_report)
+    if ledger_report:
+        from .ledger_overview import VERSION, project_heads
+        if not hasattr(frames,'iter_summaries'):
+            project_heads(frames)
+        roots = FrameCauseSummary([],[])
+    else:
+        roots = _aggregate_frame_causes(frames, by_id, target_total, eligible_ids=frame_members)
     roots.core.sort(key=lambda row: (-_number(row.get('affected_frames')),
                                      row.get('root_cause', '')))
     group_cases.issues.sort(
@@ -1622,23 +1632,29 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         from .problem_overview import aggregate,with_baseline_counts
         displayed_first=True
         core,distribution=aggregate(frames,by_id,target_total,displayed_first=displayed_first,
-                                    complete_counts=align_issue_list)
+                                    complete_counts=align_issue_list,has_baseline=profile['has_baseline'])
         from .frame_local_projection import frame_local_observation
         baseline_frames=(row.get('frame_card') or dict(frame_key=row['observation_id'],target=dict(
-            frame_local_observation=frame_local_observation(row),
+            frame_attribution=row.get('frame_attribution'),frame_local_observation=frame_local_observation(row),
             analysis_results=_saved_frame_conclusions(row,row.get('native_frame_explanations') or [])))
             for row in by_id.values() if row.get('side')=='baseline' and row.get('metric_kind')=='jank')
+        if ledger_report:
+            baseline_frames=list(baseline_frames)
+            project_heads(baseline_frames)
+        else:
+            report['overview']['primary_core_issues']=report['overview']['core_issues']
+            report['overview']['primary_root_cause_distribution']=report['overview']['root_cause_distribution']
         distribution=with_baseline_counts(distribution,by_id,baseline_frames)
-        report['overview']['primary_core_issues']=report['overview']['core_issues']
-        report['overview']['primary_root_cause_distribution']=report['overview']['root_cause_distribution']
         report['overview']['core_issues']=core
         report['overview']['root_cause_distribution']=distribution
         if profile['has_baseline']:report['overview']['root_cause_distribution_basis']='single_frame_first_conclusion'
         report['overview']['problem_aggregation_basis']='displayed_first_conclusion' if displayed_first else 'frame_primary_conclusion'
-        report['overview']['problem_aggregation_version']='supported-mechanism-overview/1'
-        if align_issue_list:
+        report['overview']['problem_aggregation_version']=VERSION if ledger_report else 'supported-mechanism-overview/1'
+        if align_issue_list or ledger_report:
             from .report_issue_projection import issues_from_core,presentation_issues
-            report['overview']['issue_list']=issues_from_core(core)+presentation_issues(frames,target_total,by_id)
+            report['overview']['issue_list']=issues_from_core(core)
+            if not ledger_report:
+                report['overview']['issue_list']+=presentation_issues(frames,target_total,by_id)
     if profile['metric_kind']=='jank':
         from .page_distribution import page_distribution
         pages=page_distribution(result.get('metrics') or [],findings)

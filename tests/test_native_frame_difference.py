@@ -156,7 +156,10 @@ def test_target_only_small_point_remains_local_without_causal_claim(tmp_path):
     assert 'local_observations' not in frame['difference_investigation']
     from perfsage.vnext.problem_overview import displayed_frame_problem
     problem = displayed_frame_problem(frame)
-    assert problem['label'] == attr['primary']['label'] and problem['impact_ns'] is None
+    # The raw phase witness survives but the batch follows the visible ledger.
+    assert problem['label'] == 'Running 耗时增加'
+    assert problem['impact_ns'] == 20000000
+    assert report['overview']['core_issues'][0]['root_cause'] == problem['label']
 
 
 def test_marker_window_main_increment_precedes_callback(tmp_path):
@@ -203,7 +206,8 @@ def test_bilateral_dominant_but_partial_work_is_the_only_admitted_cause(tmp_path
     assert detail['root_cause'] == '布局高负载'
     assert '同阶段双侧实测' in detail['evidence']
     from perfsage.vnext.problem_overview import displayed_frame_problem
-    assert displayed_frame_problem(frame)['label'] == '布局高负载'
+    # Retain the layout detail as evidence, without a second primary.
+    assert displayed_frame_problem(frame)['label'] == 'Running 耗时增加'
 
 
 def test_unconfirmed_saved_local_cause_is_not_an_overview_or_summary_mechanism():

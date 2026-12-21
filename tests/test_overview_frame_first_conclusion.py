@@ -91,3 +91,55 @@ def test_distribution_uses_each_sides_own_first_cause_even_when_difference_group
     roots=with_baseline_counts(distribution,findings)
     assert [(r['root_cause'],r['affected_frames'],r['baseline_count'],r['total_frame_ratio']) for r in roots]==[
         ('调度',3,4,50.0),('负载',2,0,33.3),('原因待确认',1,0,16.7),('阻塞',0,2,0)]
+
+
+def test_three_platform_ledger_heads_exclude_stale_titles_and_missing_differences():
+    from perfsage.vnext.problem_overview import with_baseline_counts
+    from perfsage.vnext.report_issue_projection import issues_from_core
+    from perfsage.vnext.ledger_overview import project_heads
+
+    for platform in ('android', 'guest', 'openharmony-ui', 'openharmony-rs'):
+        def card(key, status, amount):
+            ledger=dict(revision=4, duration_us=10000, totals_us=dict(supply=amount),
+                        breakdown_us=dict(supply=dict(frequency_ramp=amount)))
+            return dict(frame_key=key, baseline_match=dict(matched=status=='unavailable'),
+                        target=dict(frame_attribution=ledger, frame_attribution_difference=dict(status=status),
+                                    analysis_results=[dict(root_cause='旧标题')]))
+        cards=[card('new','new_frame',9000),card('missing','unavailable',7000),card('base','none',3000)]
+        project_heads(cards)
+        summaries=[_frame_summary(c) for c in cards]
+        by_id={c['frame_key']:dict(observation_id=c['frame_key'], metric_kind='jank', count=1,
+               scope=dict(report_platform=platform),side='baseline' if c is summaries[-1] else 'target',
+               frame_card=c) for c in summaries}
+        core,dist=aggregate(summaries[:2],by_id,2,displayed_first=True,complete_counts=True,has_baseline=True)
+        row,=with_baseline_counts(dist,by_id)
+        assert row['affected_frames']==2 and row['baseline_count']==1
+        assert '提频慢' in row['root_cause'] and '新增' not in row['root_cause']
+        issue,=issues_from_core(core)
+        assert '新增' in issue['root_cause'] and issue['representative_frame_keys']==['new']
+        assert core[0]['measured_impact_ms']==9 and '影响时长' in core[0]['summary']
+        single,=aggregate(summaries[:2],by_id,2,displayed_first=True,complete_counts=True)[0]
+        assert single['root_cause']==row['root_cause'] and single['affected_frames']==2
+
+
+def test_wait_without_worker_detail_cannot_outrank_visible_regression():
+    from perfsage.vnext.ledger_overview import project_heads
+    from perfsage.report_html_projection import project_frame_fields
+    costs=dict(revision=5,duration_us=10000,totals_us=dict(sleep=8000,supply=2000),
+               breakdown_us=dict(sleep=dict(common_parent=8000),supply=dict(frequency_ramp=2000)))
+    card=dict(frame_key='match',baseline_match=dict(matched=True),target=dict(
+        frame_attribution=costs,frame_attribution_difference=dict(costs,status='measured')))
+    project_heads([card])
+    assert '提频慢' in card['ledger_heads']['difference']['label']
+    assert 'ledger_heads' not in project_frame_fields(card)
+
+    delta=card['target']['frame_attribution_difference']
+    delta['wait_rows']=dict(sleep=[dict(part='blocker_load', role='main',thread_name='Worker',
+                                        target_us=9000,baseline_us=1000,impact_us=8000)])
+    detailed=dict(card)
+    del detailed['ledger_heads']
+    project_heads([detailed])
+    head=detailed['ledger_heads']['difference']
+    assert 'Sleep' in head['label']
+    assert '主线程被Worker阻塞' in head['evidence']
+    assert '目标 9.000 ms，基线 1.000 ms' in head['evidence']

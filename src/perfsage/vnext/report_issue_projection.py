@@ -7,6 +7,7 @@ def presentation_issues(frames,total,findings=None):
     buckets={}
     iterator=frames.iter_summaries() if hasattr(frames,'iter_summaries') else iter(frames)
     for frame in iterator:
+        if 'ledger_heads' in frame:continue
         for cause in (frame.get('target') or {}).get('analysis_results') or []:
             if (cause.get('source')!='native_content_submission' or cause.get('presentation_claim') is not True or
                     cause.get('display_as_conclusion') is not True or cause.get('status')!='supported'):continue

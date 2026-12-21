@@ -7,6 +7,7 @@ from ..analysis.model_candidates import is_llm_candidate
 from ..analysis.mechanisms import mechanism_label,identified_mechanism
 from ..analysis.problem_statistics import impacts,totals
 from ..report_cause_identity import cause_cluster_key
+from .ledger_overview import project_heads
 
 _TRUSTED={'trace_mechanism','deterministic_explanation','trace_network'}
 LOG=logging.getLogger(__name__)
@@ -140,8 +141,18 @@ def _difference_problem(frame):
             return displayed_problem(dict(analysis_results=[dict(root_cause=label,root_cause_id='unknown')]))
 
 
+def _ledger_problem(head):
+    if not head:
+        return None
+    return dict(key=cause_cluster_key(head['label']), label=head['label'],
+                mechanism=head['mechanism'], impact_ns=head['impact_us']*1000,
+                evidence=head['evidence'], exact_attribution=False, spans=[])
+
+
 def single_frame_problem(frame):
     """A baseline inventory card also stores its own analysis under target."""
+    if 'ledger_heads' in frame:
+        return _ledger_problem(frame['ledger_heads']['single'])
     target=frame.get('target') or {}
     local=target.get('frame_local_observation') or {}
     if local.get('domain')=='frame_local_absolute':
@@ -156,6 +167,12 @@ def single_frame_problem(frame):
 
 def displayed_frame_problem(frame):
     """Issue lists and drill-down follow the active panel, including differences."""
+    project_heads((frame,))
+    if 'ledger_heads' in frame:
+        match=frame.get('baseline_match') or {}
+        heads=frame['ledger_heads']
+        paired=match.get('matched') or match.get('reference_only') or heads['difference']
+        return _ledger_problem(heads['difference' if paired else 'single'])
     return _difference_problem(frame) or single_frame_problem(frame)
 
 
@@ -190,9 +207,9 @@ def single_frame_distribution(entries,target_total):
     return sorted(result,key=lambda row:-row['affected_frames'])
 
 
-def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=False):
+def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=False,has_baseline=False):
     buckets={};observations={};measurements=[];count_rows=[]
-    single_heads=[];has_difference=False
+    single_heads=[];has_difference=False;ledger_used=False;missing_single=False
     iterator=frames.iter_summaries() if hasattr(frames,'iter_summaries') else iter(frames)
     for frame in iterator:
         finding=by_id.get(frame['frame_key'])
@@ -202,7 +219,16 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=
         # Only the frame's leading problem is a batch problem. Secondary
         # mechanisms stay in the frame record and the root-cause page.
         target=frame.get('target') or {}
-        if displayed_first:
+        if 'ledger_heads' in frame:
+            ledger_used=True
+            single=single_frame_problem(frame)
+            if not single:missing_single=True
+            single_heads.append((finding['observation_id'],single['label'] if single else '无符合展示条件的单帧根因',
+                                 finding.get('count',1) if complete_counts else 1))
+            cause=_ledger_problem(frame['ledger_heads']['difference']) if has_baseline else single
+            if not cause:
+                continue
+        elif displayed_first:
             single=single_frame_problem(frame)
             difference=_difference_problem(frame)
             cause=difference or single
@@ -218,9 +244,7 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=
                        spans=[],exact_attribution=False,evidence='当前帧尚无已确认的主要根因')
         identity=(finding['observation_id'],) if displayed_first or complete_counts else observation_identity(finding)
         obs=observations.setdefault(identity,len(observations))
-        rows=[]
         amount=cause['impact_ns'] if cause['impact_ns'] is not None else -1
-        for a,b in cause['spans'] or [(0,0)]:rows.append((0,0,a,b,amount,int(cause['exact_attribution'])))
         bucket=buckets.setdefault(cause['key'],dict(code=len(buckets),label=cause['label'],
             mechanism=cause['mechanism'],summary=cause['evidence'],members={},frame_keys=set()))
         bucket['frame_keys'].add(frame['frame_key'])
@@ -232,11 +256,12 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=
             test_scene_name=frame.get('test_scene_name') or scope.get('test_case') or '未提供用例',
             atom_scene_operation=frame.get('atom_scene_operation') or scope.get('operation') or '未提供操作',
             count=finding.get('count',1) if complete_counts else 1))
-        if displayed_first:
+        if displayed_first or 'ledger_heads' in frame:
             # The displayed cause already contains the admitted native amount,
             # which can belong to a pipeline stage longer than the main frame.
             measured,exact=amount,int(cause['exact_attribution'])
         else:
+            rows=[(0,0,a,b,amount,int(cause['exact_attribution'])) for a,b in cause['spans'] or [(0,0)]]
             values,_=impacts(rows,1,max(0,int(finding.get('end_ns',0))-int(finding.get('start_ns',0))))
             measured,exact,_=map(int,values[0])
         measurements.append((bucket['code'],obs,measured,exact))
@@ -244,6 +269,7 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=
             weight=finding.get('count',1)
             count_rows.append((bucket['code'],obs,weight,weight if measured<0 else 0,0))
     if not buckets:
+        if ledger_used:return [],single_frame_distribution(single_heads,target_total)
         if complete_counts and target_total:LOG.warning('stage=report_counts expected=%s actual=0 delta=%s',target_total,-target_total)
         return [],[]
     values,order=totals(measurements,len(buckets))
@@ -257,6 +283,7 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=
             order=sorted(range(len(buckets)),key=lambda index:-int(counts[index*3]))
     dominant_values=values if displayed_first or complete_counts else totals(measurements,len(buckets),exclusive=True)[0]
     basis='displayed_first_conclusion' if displayed_first else 'frame_primary_conclusion'
+    separate_distribution=has_difference or (ledger_used and (has_baseline or missing_single))
     ordered=list(buckets.values());bucket_keys=list(buckets);core=[];distribution=[]
     for position in order:
         bucket=ordered[int(position)];duration,count,unknown,exact=map(int,values[int(position)])
@@ -280,12 +307,12 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=
             main_test_scene_name=location['test_scene_name'],main_atom_scene_operation=location['atom_scene_operation'],
             main_atom_operations=locations,aggregation_basis=basis))
         dominant_count=count if complete_counts else int(dominant_values[int(position),1])
-        if dominant_count and not has_difference:distribution.append(dict(root_cause=bucket['label'],affected_frames=dominant_count,
+        if dominant_count and not separate_distribution:distribution.append(dict(root_cause=bucket['label'],affected_frames=dominant_count,
             total_frame_ratio=round(dominant_count/max(1,target_total)*100,1),aggregation_basis=basis if displayed_first or complete_counts else 'largest_measured_mechanism'))
-    if complete_counts:
+    if complete_counts and not ledger_used:
         actual=sum(row['affected_frames'] for row in core)
         if actual!=target_total:LOG.warning('stage=report_counts expected=%s actual=%s delta=%s',target_total,actual,actual-target_total)
-    if has_difference:distribution=single_frame_distribution(single_heads,target_total)
+    if separate_distribution:distribution=single_frame_distribution(single_heads,target_total)
     return core,distribution
 
 
@@ -302,7 +329,7 @@ def with_baseline_counts(distribution,by_id,baseline_frames=None):
         if finding.get('side')!='baseline' or finding.get('metric_kind')!='jank':continue
         if finding.get('count',1)==0:continue
         cause=single_frame_problem(frame)
-        label=cause['label'] if cause else '原因待确认'
+        label=cause['label'] if cause else ('无符合展示条件的单帧根因' if 'ledger_heads' in frame else '原因待确认')
         entries.append((finding['observation_id'],label,finding.get('count',1)))
     counts=_root_counts(entries,labels)
     distribution.extend(dict(root_cause=label,affected_frames=0,total_frame_ratio=0,
