@@ -678,7 +678,10 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
           eventLocations.set(e,yy+9);
           const highlights=[];
           for(const [markIndex,mark] of (key?.marks||[]).entries()){
-            const rank=Number(mark.rank||1),ranges=mark.ranges||[{start_ms:e.start_ms,end_ms:e.end_ms}];
+            // The execution ranges prove attribution. Outline the original call once,
+            // without changing its exclusive Running evidence or joining sibling calls.
+            const call=track.kind==='slice'&&mark.single_frame;
+            const rank=Number(mark.rank||1),ranges=call?[e]:mark.ranges||[e];
             for(const range of ranges){
               const left=Math.max(e.start_ms,range.start_ms),right=Math.min(e.end_ms,range.end_ms);
               if(!(right>left)&&!point)continue;

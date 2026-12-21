@@ -24,6 +24,17 @@ assert.deepEqual(target.evidence_events.map(e=>[e.rank,e.id,e.thread_id,e.ranges
   [2,'wait',10,[{start_ms:1,end_ms:1.2},{start_ms:3.5,end_ms:4}]],
   [3,'io',10,[{start_ms:4,end_ms:5}]]]);
 assert.deepEqual(target.tracks,tracks);
+// A call may lose the CPU several times. Keep exclusive evidence but outline each invocation once.
+const split={...w,tracks:[tracks[0],{...tracks[1],events:[...tracks[1].events,
+  {id:'again',name:'work',start_ms:2,end_ms:6,depth:0}]}]};
+const interrupted=api.attributionWindow(split,{frame_attribution:book},[row('load',{fn:{
+  thread_id:10,raw_name:'work',execution_windows_us:[[1100,1300],[2400,2600],[3300,3500],[5100,6100]]}})]);
+assert.deepEqual(interrupted.evidence_events.map(m=>m.ranges.length),[2,2]);
+const splitHtml=api.renderEvidence({target:interrupted},'target');
+for(const id of ['fn','again']){
+  assert.equal(splitHtml.split('data-frame-trace-evidence-range="'+id+'"').length-1,1);
+}
+assert.equal(splitHtml.split('data-frame-trace-cause-badge="1"').length-1,2);
 assert.equal(w.evidence_events[0].label,'差异根因');
 assert.equal(api.attributionWindow(w,{frame_attribution:{...book,source_id:'host'}},rows).evidence_events.length,0);
 const render=target=>api.renderEvidence({target},'target');
