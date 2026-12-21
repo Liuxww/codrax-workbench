@@ -3,7 +3,7 @@ from perfsage.vnext.problem_overview import aggregate
 from perfsage.vnext.external_report import _frame_summary
 
 
-def test_visible_difference_head_only_overrides_issue_not_single_frame_distribution():
+def test_visible_difference_head_does_not_override_batch_or_distribution():
     frame=dict(frame_key='one',baseline_match=dict(matched=True),conclusion_mode='difference',
         difference_results=[dict(root_cause='差异原因待确认',root_cause_id='unknown')],
         target=dict(analysis_results=[dict(root_cause='目标执行负载',root_cause_id='function_load')],
@@ -12,7 +12,7 @@ def test_visible_difference_head_only_overrides_issue_not_single_frame_distribut
     finding=dict(observation_id='one',count=3,scope={})
     for page in (frame,_frame_summary(frame)):
         core,distribution=aggregate([page],{'one':finding},3,displayed_first=True,complete_counts=True)
-        assert [(row['root_cause'],row['affected_frames']) for row in core]==[('差异原因待确认',3)]
+        assert [(row['root_cause'],row['affected_frames']) for row in core]==[('目标执行负载',3)]
         assert [(row['root_cause'],row['affected_frames']) for row in distribution]==[('目标执行负载',3)]
 
 
@@ -62,7 +62,7 @@ def test_sparse_running_moves_only_eligible_unresolved_counts_and_baseline():
     assert counts(external)==expected
 
 
-def test_sparse_running_observation_does_not_replace_visible_comparison_difference():
+def test_sparse_running_observation_remains_batch_head_with_visible_difference():
     frame=dict(frame_key='one',baseline_match=dict(matched=True),conclusion_mode='difference',
         difference_results=[dict(root_cause='CPU调度延迟',root_cause_id='cpu_scheduling_delay')],
         target=dict(frame_local_observation=dict(domain='frame_local_absolute',
@@ -70,7 +70,7 @@ def test_sparse_running_observation_does_not_replace_visible_comparison_differen
     for row in (frame,_frame_summary(frame)):
         core,distribution=aggregate([row],{'one':dict(observation_id='one',count=1)},1,
             displayed_first=True,complete_counts=True)
-        assert core[0]['root_cause']=='CPU调度延迟'
+        assert core[0]['root_cause']=='未知CPU执行耗时(函数覆盖不足)'
         assert distribution[0]['root_cause']=='未知CPU执行耗时(函数覆盖不足)'
 
 
@@ -87,7 +87,7 @@ def test_distribution_uses_each_sides_own_first_cause_even_when_difference_group
         findings[key]=dict(observation_id=key,count=weight,side=side,metric_kind='jank',frame_card=card)
         if side=='target':pages.append(card)
     core,distribution=aggregate(pages+[pages[0]],findings,6,displayed_first=True,complete_counts=True)
-    assert {r['root_cause']:r['affected_frames'] for r in core}=={'双帧差异':5,'差异待确认':1}
+    assert {r['root_cause']:r['affected_frames'] for r in core}=={'调度':3,'负载':2,'原因待确认':1}
     roots=with_baseline_counts(distribution,findings)
     assert [(r['root_cause'],r['affected_frames'],r['baseline_count'],r['total_frame_ratio']) for r in roots]==[
         ('调度',3,4,50.0),('负载',2,0,33.3),('原因待确认',1,0,16.7),('阻塞',0,2,0)]
@@ -116,10 +116,12 @@ def test_three_platform_ledger_heads_exclude_stale_titles_and_missing_difference
         assert row['affected_frames']==2 and row['baseline_count']==1
         assert '提频慢' in row['root_cause'] and '新增' not in row['root_cause']
         issue,=issues_from_core(core)
-        assert '新增' in issue['root_cause'] and issue['representative_frame_keys']==['new']
-        assert core[0]['measured_impact_ms']==9 and '影响时长' in core[0]['summary']
+        assert issue['root_cause']==row['root_cause'] and issue['representative_frame_keys']==['missing','new']
+        assert '新增' in summaries[0]['ledger_heads']['difference']['label']
+        assert summaries[1]['ledger_heads']['difference'] is None
+        assert core[0]['measured_impact_ms']==16 and '影响时长' in core[0]['summary']
         single,=aggregate(summaries[:2],by_id,2,displayed_first=True,complete_counts=True)[0]
-        assert single['root_cause']==row['root_cause'] and single['affected_frames']==2
+        assert core==[single] and single['affected_frames']==2
 
 
 def test_wait_without_worker_detail_cannot_outrank_visible_regression():

@@ -84,6 +84,16 @@ exercise([
   frame('supplement-two','Rerender高负载',[label,'Rerender高负载'],[label]),
   frame('other','OtherWork高负载',['OtherWork高负载'],['OtherWork高负载']),
 ],label,2);
+// Both a regression and an improvement retain the target's independent cause.
+const single='供给不足·提频慢';
+const pair=delta=>({
+  ...frame(String(delta),single,[],[]),baseline_match:{matched:true},
+  target:{root_cause:single,frame_attribution:{revision:5,duration_us:9000,
+    totals_us:{supply:9000},breakdown_us:{supply:{frequency_ramp:9000}}},
+    frame_attribution_difference:{status:'measured',totals_us:{supply:delta},
+      breakdown_us:{supply:{frequency_ramp:delta}}}}
+});
+exercise([pair(2000),pair(-1000)],single,2);
 if(process.argv.includes('--stdin')){
   const report=JSON.parse(fs.readFileSync(0,'utf8'));
   exercise(report.frames,report.issue.root_cause,report.issue.affected_frames);

@@ -471,11 +471,7 @@ class FrameReportScan:
         self.refresh_heads=overview.get('problem_aggregation_version')!=VERSION
         self.saved_targets={}
         self.include_baseline=self.refresh_heads and result.get('baseline_frame_cards_available')
-        # Old comparison reports grouped targets by the active difference panel.
-        # Retain only titles and weights during the existing publication scan.
-        self.legacy_heads=[] if self.refresh_heads and (result.get('report_layout') or {}).get('has_baseline') and not overview.get(
-            'root_cause_distribution_basis') else None
-        self.legacy_difference=False
+        self.comparison=bool((result.get('report_layout') or {}).get('has_baseline'))
         records=result.get('findings')
         self.case_summaries=records.baseline_summaries if isinstance(records,CardRecords) else {}
 
@@ -508,20 +504,16 @@ class FrameReportScan:
         if side=='target' and self.refresh_heads:
             from .ledger_overview import project_heads
             project_heads((card,))
-            if 'ledger_heads' in card:
+            if 'ledger_heads' in card or self.comparison:
                 identity=row['observation_id']
-                summary={k:card[k] for k in ('frame_key','ledger_heads','app_name','test_scene_name','atom_scene_operation') if k in card}
+                if 'ledger_heads' in card:
+                    summary={k:card[k] for k in ('frame_key','ledger_heads','app_name','test_scene_name','atom_scene_operation') if k in card}
+                else:
+                    from .external_report import _frame_summary
+                    from .report_conclusions import project_saved_conclusions
+                    summary=_frame_summary(project_saved_conclusions(card))
                 self.saved_targets[identity]=dict(observation_id=identity,count=row.get('count',1),
                                                   scope=row.get('scope'),frame_card=summary)
-                return
-        if side=='target' and self.legacy_heads is not None:
-            from .problem_overview import single_frame_problem
-            from .report_conclusions import project_saved_conclusions
-            single=single_frame_problem(project_saved_conclusions(card))
-            self.legacy_heads.append((row['observation_id'],single['label'] if single else '原因待确认',row.get('count',1)))
-            if (card.get('baseline_match') or {}).get('matched') and (
-                    card.get('difference_results') or (card.get('difference_investigation') or {}).get('attribution')):
-                self.legacy_difference=True
         if side=='baseline' and self.include_baseline:
             identity=row['observation_id']
             summary=self.case_summaries.get(identity) if card else None
@@ -549,7 +541,7 @@ class FrameReportScan:
         """Retain no investigation answers or decoded cause graphs between revisions."""
         if self.platforms:
             return {key:scoped.publication_index() for key,scoped in self.platforms.items()}
-        return self.positions,self.baseline_summaries,self.trace_members,self.frame_offsets,self.legacy_heads,self.legacy_difference,self.saved_targets
+        return self.positions,self.baseline_summaries,self.trace_members,self.frame_offsets,self.saved_targets
 
     def refresh(self,previous,reader,check):
         """Reuse static positions only. New comparisons and operation links belong to this revision."""
@@ -557,7 +549,7 @@ class FrameReportScan:
             for key,scoped in self.platforms.items():
                 scoped.refresh(previous[key],reader,check)
             return
-        self.positions,self.baseline_summaries,self.trace_members,self.frame_offsets,self.legacy_heads,self.legacy_difference,self.saved_targets=previous
+        self.positions,self.baseline_summaries,self.trace_members,self.frame_offsets,self.saved_targets=previous
         for key,sid in self.trace_members:
             self.baseline_links.add(key,sid)
         # End time is the common lookup key. _review still verifies the exact
@@ -671,11 +663,6 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
             root_cause_distribution=distribution)
         for key in ('primary_core_issues','primary_root_cause_distribution'):
             data['overview'].pop(key,None)
-    elif frame_scan.legacy_difference:
-        from .problem_overview import single_frame_distribution
-        total=data['overview']['version_comparison']['target_frame_count']
-        data['overview']=dict(data['overview'],root_cause_distribution_basis='single_frame_first_conclusion',
-                              root_cause_distribution=single_frame_distribution(frame_scan.legacy_heads,total))
     if data['report_layout'].get('has_baseline') and frame_scan.include_baseline:
         from .problem_overview import with_baseline_counts
         data['overview']=dict(data['overview'],root_cause_distribution=with_baseline_counts(

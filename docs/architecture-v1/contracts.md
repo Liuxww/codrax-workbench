@@ -13125,4 +13125,4 @@ frame_duration_features 对鸿蒙有效上报记录 matching_start_ns、matching
 
 ### 帧卡与总览根因统计
 
-帧报告使用 card-ledger-heads/2。原生内核保留完整单帧账本、差异账本、剪枝与原始证据。报告层由 ledger_overview 在独立 QuickJS 上下文执行随包发布的 report.js 帧卡投影，Trace 字段仅作为 JSON 参数传递。ledger_heads 的 single 和 difference 分别保存展示首项的名称、机制、微秒影响量和证据，未达到展示条件时为空。分布按目标和基线各自的单帧首项计数。批次和清单共享分组，单版本使用单帧首项，双版本使用首条劣化，未匹配按新增，缺少可比量测或无劣化不补旧结论。
+帧报告使用 card-ledger-heads/3。原生内核保留完整单帧账本、差异账本、剪枝与原始证据。报告层由 ledger_overview 在独立 QuickJS 上下文执行随包发布的 report.js 帧卡投影，Trace 字段仅作为 JSON 参数传递。ledger_heads 的 single 和 difference 分别保存展示首项的名称、机制、微秒影响量和证据，未达到展示条件时为空。分布按目标和基线各自的单帧首项计数。批次和清单共享目标单帧首项及其证据。双版本和单版本统计一致，与是否匹配、是否劣化无关。差异面板与操作小结继续使用差异账本。

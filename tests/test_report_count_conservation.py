@@ -124,7 +124,9 @@ def test_hundred_saved_cards_compose_and_render_without_analysis(tmp_path,monkey
         assert roots['可见的具体结论']['baseline_count']==0
         assert roots['可见的具体结论']['affected_frames']==94
         assert not {'双帧负载增量','整窗执行增加'} & roots.keys()
-        assert {'双帧负载增量','整窗执行增加'} <= {r['root_cause'] for r in rendered['overview']['core_issues']}
+        for section in ('core_issues','issue_list'):
+            assert {r['root_cause']:r['affected_frames'] for r in rendered['overview'][section]} == {
+                '可见的具体结论':94, '原因待确认':6}
         assert roots['原因待确认']['baseline_count']==0
         assert rendered['overview']['problem_aggregation_basis']=='displayed_first_conclusion'
         assert next(row for row in rendered['overview']['core_issues'] if row['root_cause']=='原因待确认')['affected_frames']==6

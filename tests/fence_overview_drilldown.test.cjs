@@ -48,11 +48,12 @@ function exercise(kind,basis,expected){
     // Manual selection and overview navigation use the same exclusive head.
     assert(Array.from(context.getFrameRootCauses(items[1])).includes(label));
     context.frr.dispatchEvent(new context.Event('change'));
-    assert.equal(Number(context.frcount.textContent),6);
+    assert(!context.frlist.innerHTML.includes('difference;'));
+    assert.equal(Number(context.frcount.textContent),expected);
   }
   assert.equal(JSON.stringify(items),before);
 }
-exercise('fence_window','displayed_first_conclusion',6);
-exercise('frame','displayed_first_conclusion',6);
-exercise('fence_window','frame_primary_conclusion',6);
+exercise('fence_window','displayed_first_conclusion',4);
+exercise('frame','displayed_first_conclusion',4);
+exercise('fence_window','frame_primary_conclusion',4);
 console.log('All overview and manual root filters use the visible first conclusion');

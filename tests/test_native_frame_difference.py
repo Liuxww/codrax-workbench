@@ -156,10 +156,11 @@ def test_target_only_small_point_remains_local_without_causal_claim(tmp_path):
     assert 'local_observations' not in frame['difference_investigation']
     from perfsage.vnext.problem_overview import displayed_frame_problem
     problem = displayed_frame_problem(frame)
-    # The raw phase witness survives but the batch follows the visible ledger.
+    # The difference panel keeps its change while the batch uses the independent target.
     assert problem['label'] == 'Running 耗时增加'
     assert problem['impact_ns'] == 20000000
-    assert report['overview']['core_issues'][0]['root_cause'] == problem['label']
+    assert report['overview']['core_issues'][0]['root_cause'] == frame['ledger_heads']['single']['label']
+    assert report['overview']['core_issues'][0]['root_cause'] != problem['label']
 
 
 def test_marker_window_main_increment_precedes_callback(tmp_path):

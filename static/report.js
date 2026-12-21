@@ -4027,17 +4027,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function getFrameFirstConclusion(item){
-    const displayed=displayedFrameRows(item);
-    if(displayed){
-      if(displayed.length)return displayed[0].root_cause;
-      const difference=framePairAttribution(item);
-      return difference?.status==='measured'?emptyFrameDifference(difference):'无符合展示条件的单帧根因';
-    }
-    const attr=item.baseline_match?.matched&&item.difference_investigation?.attribution;
-    if(attr&&!attr.matched_rank)return attr.primary?.label||'差异原因待确认';
-    if(item.baseline_match?.matched&&item.conclusion_mode==='difference'&&item.difference_results?.length){
-      return item.difference_results[0].root_cause||'原因待确认';
-    }
+    const single=frameAttributionRows(item.target);
+    if(single)return single[0]?.root_cause||'无符合展示条件的单帧根因';
     const target=item.target||{};
     if(target.frame_local_observation?.domain==='frame_local_absolute'){
       return target.frame_local_observation.root_cause||'原因待确认';
@@ -4113,18 +4104,14 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
 
   function getFrameSearchText(item,firstCauseOnly=false){
-    const displayed=displayedFrameRows(item);
-    if(firstCauseOnly&&displayed)return [displayed[0]?.root_cause||getFrameFirstConclusion(item),displayed[0]?.evidence].filter(Boolean).join(' ').toLowerCase();
     if(firstCauseOnly){
-      if(item?.baseline_match?.matched&&item.difference_investigation?.attribution&&!item.difference_investigation.attribution.matched_rank)
-        return getFrameFirstConclusion(item).toLowerCase();
       const target=item?.target||{};
-      const first=item?.baseline_match?.matched&&item?.conclusion_mode==='difference'&&item?.difference_results?.length
-        ? item.difference_results[0]
-        : target.frame_local_observation?.domain==='frame_local_absolute'
-          ? target.frame_local_observation : target.analysis_results?.[0];
-      return [getFrameFirstConclusion(item),first?.evidence].filter(Boolean).join(' ').toLowerCase();
+      const single=frameAttributionRows(target);
+      const first=single?single[0]:target.frame_local_observation?.domain==='frame_local_absolute'
+        ? target.frame_local_observation : target.analysis_results?.[0];
+      return [first?.root_cause||getFrameFirstConclusion(item),first?.evidence].filter(Boolean).join(' ').toLowerCase();
     }
+    const displayed=displayedFrameRows(item);
     const results=displayed||(item?.baseline_match?.matched
       ? (item?.difference_results||[])
       : (item?.target?.analysis_results||[]));
