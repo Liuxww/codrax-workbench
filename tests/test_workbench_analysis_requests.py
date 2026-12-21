@@ -56,6 +56,14 @@ def test_shared_request_resumes_after_restart_and_uses_normal_report(service, tm
         job_id = progress['job_id']
         job = restarted_client.get(f'{API}/jobs/{job_id}').json()
         assert job['kind'] == 'analysis' and job['status'] == 'queued'
+        viewer = TestClient(restarted)
+        login = viewer.post(API + '/login', headers={'Origin': 'http://testserver'},
+                            json={'username': 'outsider', 'password': 'synthetic-password-1234'})
+        assert login.status_code == 200 and not login.json()['user']['admin']
+        items = viewer.get(API + '/jobs?limit=20').json()['items']
+        visible = next(item for item in items if item['id'] == job_id)
+        assert visible['creator_name'] == 'analyst' and visible['kind'] == 'analysis'
+        assert 'cancel' not in visible['allowed_actions']
         report_path = store.project_dir(project['id']) / 'report.html'
         report_path.write_text('<html>published report</html>', encoding='utf-8')
         result_path = report_path.with_name('result.json')

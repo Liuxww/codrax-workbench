@@ -2037,7 +2037,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         return await submit_analysis_value(project,actor,value,matching=matching)
 
     async def submit_analysis_value(project,actor,value,*,matching=False,analysis_request_id=None):
-        if analysis_request_id:auth.authorize(actor,project,'task.submit')
+        if analysis_request_id:
+            # Queued requests retain only the creator ID and account revision.
+            actor=auth.require_account(actor)
+            auth.authorize(actor,project,'task.submit')
         if 'analysis_intent' in value:
             intent=value.pop('analysis_intent')
             if not isinstance(intent,str) or len(intent)>4096 or '\0' in intent:
