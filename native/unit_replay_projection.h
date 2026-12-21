@@ -83,7 +83,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,const Contro
         if(pid>0)owners[guest&&harmony?"host":layer]=pid;
         const auto side=row.at("side").text()=="baseline"?"baseline":"target";
         Value query=Object{{"origin_ns",start},{"operation_end_ns",end},{"drawing_tid",tid},
-            {"marker_pids",std::move(owners)},{"side",side},{"application",row.at("app_name")}};
+            {"marker_pids",std::move(owners)},{"side",side},{"application",row.at("app_name")},{"replay_interactions",1}};
         // Look back for the launch gesture without moving the operation clock.
         // Only a matching package launch or a contact crossing zero admits pre-roll.
         const I observe=(guest||harmony)?std::max<I>(0,start-4000000000LL):start;
@@ -125,13 +125,39 @@ inline Value project(const SourceSet& sources,const Value& profiles,const Contro
             contacts.emplace_back(Array{g.at("state"),first_event.at("layer"),std::move(points)});
         }
         std::map<std::pair<std::string,std::string>,I> previous;
+        std::map<std::string,std::pair<std::string,I>> focused;
+        Array surfaces;
+        std::map<std::string,std::size_t> nodes;
         for(const auto& event:events) {
             const I offset=event.at("offset_ns").integer();
+            if(event.at("kind").text()=="rs_draw"){
+                const auto& params=event.at("params");
+                const auto node=params.at("node").text();
+                const auto role=params.at("role").text();
+                if(offset<prelude&&role!="display")continue;
+                auto [it,first]=nodes.emplace(node,surfaces.size());
+                if(!first&&role=="display")continue;
+                if(first)surfaces.emplace_back(Array{role,node,Array{}});
+                auto& samples=std::get<Array>(std::get<Array>(surfaces[it->second].data)[2].data);
+                Array sample{std::max(offset,prelude)/1000};
+                for(const auto& v:params.at("rect").items())sample.push_back(v);
+                sample.push_back(event.at("source_line"));
+                samples.emplace_back(std::move(sample));
+                continue;
+            }
             if(offset<prelude)continue;
             const auto k=event.at("kind").text();
             if(k=="touch"||k=="do_frame"||k=="receive_vsync")continue;
             const auto& params=event.at("params");
             const I at=event.at("offset_ns").integer()/1000;
+            if(k=="surface_focus"){
+                if(offset<0)continue;
+                auto& last=focused[event.at("layer").text()];
+                const auto scene=params.at("scene").text();
+                const bool repeated=last.first==scene&&at-last.second<500000;
+                last={scene,at};
+                if(repeated)continue;
+            }
             if(k=="render_task"&&params.at("preceding_load_ref").null())continue;
             // Collapse bursts of repeated UI work for navigation only. The frame clock stays lossless.
             if(at>=0&&(k=="layout"||k=="inflate"||k=="draw"||k=="draw_layer"||k=="render_frame"||
@@ -150,6 +176,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,const Contro
         Value rec=Object{{"events",std::move(signals)},{"gestures",std::move(contacts)},
             {"frames",std::move(frames)},{"stages",std::move(raw["drawing_stages"])},{"platform",platform}};
         rec["stage_basis"]=track?"operation_alignment":"single_drawing";
+        if(!surfaces.empty())rec["rs_surfaces"]=std::move(surfaces);
         if(track) {
             rec["missing"]=track->at("missing");
             if(!track->at("behavior_boundaries").null())rec["behavior_boundaries"]=track->at("behavior_boundaries");

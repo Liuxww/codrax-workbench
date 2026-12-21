@@ -2968,6 +2968,8 @@
         "operation_behavior_only: extract actual application candidates, source-local lifecycle and high-level app events, observation phases, coverage and raw references without a catalogue application",
         "startup_frames: same-pass frame-prefix startup evidence by Trace header thread ID, with separate target and strictly matched baseline findings",
         "operation_timeline?: operation_timeline.read_timeline -> native catalogue query -> operation-timeline/1 with source-scoped observed events, gestures, callback ownership and shared phase_identity for lifecycle, focus, visibility and page changes",
+        "user_replay.project -> rs_surfaces? (node ID, role and time-stamped RS absDrawRect, globalAlpha, line). Host observations only, never guest ownership or split-screen classification",
+        "user_replay.project -> timeline.scan(replay_interactions) -> source-layer system_interaction(scene, duration_us?) and surface_focus(scene) -> offline illustrative actions only, no phase or cause changes",
         "operation_alignment -> operation summary and user_replay.project by unique side, source, thread and operation bounds. Reuse measured stages, behavior_boundaries and missing windows. Single drawing fallback never confirms a pair",
         "operation_timelines?: operation_timeline.compare_timelines -> ordered_pairs and shared drawing_windows -> operation-timeline-pair/1 with ordered event status, confirmed boundary ranges and original paired drawing windows. No playback input or frame reassignment",
         "operation_behavior: ordered event comparison yields divergent evidence, matched boundaries, measured durations and all confirmed half-open paired stages",

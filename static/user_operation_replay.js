@@ -160,6 +160,8 @@ globalThis.PerfSageReplay=(()=>{
     return op.timeline;
   }
   const pointTitles={
+    system_interaction:'系统交互',
+    surface_focus:'系统窗口焦点',
     input_notify:'系统收到输入',input_dispatch:'输入派发',input_delivery:'应用收到输入',
     launch_from_icon:'从桌面启动',ability_start:'应用启动',ability_resume:'应用进入前台',
     ability_pause:'应用退到后台',ability_stop:'应用停止',first_frame_report:'系统首帧标记',
@@ -179,6 +181,246 @@ globalThis.PerfSageReplay=(()=>{
   const platformName={harmony:'鸿蒙',android:'Android',aosp:'Android',guest:'卓易通'};
   const pageKinds=new Set(['ability_resume','ability_pause','ability_stop','page_show','page_hide',
     'activityResume','performResume','performPause','performStop','launch_from_icon','start','resume','pause','stop']);
+  // Only exact interaction identifiers can select a system illustration.
+  // A node update, generic animation end or arbitrary CUJ tag is never an action.
+  const interactionNames=new Map(Object.entries({
+    SCBNegativeScreen:['负一屏焦点','feed'],
+    SCBGlobalSearch:['全局搜索焦点','drawer'],
+    SCBDesktop:['桌面焦点'],
+    SCBControlCenter:['控制中心焦点','quick'],
+    SCBNotificationPanel:['通知面板焦点','shade'],
+    status_bar_control_center:['控制中心焦点','quick'],
+    status_bar_notification_panel:['通知面板焦点','shade'],
+    'NOTIFICATION_SHADE_EXPAND_COLLAPSE':['通知栏展开或收起','shade'],
+    'NOTIFICATION_SHADE_SCROLL_FLING':['通知列表滚动','shade'],
+    'NOTIFICATION_SHADE_ROW_EXPAND':['通知行展开','shade'],
+    'NOTIFICATION_SHADE_ROW_SWIPE':['通知侧滑','shade'],
+    'NOTIFICATION_SHADE_QS_EXPAND_COLLAPSE':['快捷设置展开或收起','quick'],
+    'NOTIFICATION_SHADE_QS_SCROLL_SWIPE':['快捷设置滑动','quick'],
+    'LAUNCHER_APP_LAUNCH_FROM_RECENTS':['从最近任务启动','cards'],
+    'LAUNCHER_APP_LAUNCH_FROM_ICON':['图标启动动效','icon'],
+    'LAUNCHER_APP_CLOSE_TO_HOME':['返回桌面动效','home'],
+    'LAUNCHER_APP_CLOSE_TO_PIP':['收入画中画','window'],
+    'LAUNCHER_QUICK_SWITCH':['快速切换任务','cards'],
+    'NOTIFICATION_HEADS_UP_APPEAR':['横幅出现','shade'],
+    'NOTIFICATION_HEADS_UP_DISAPPEAR':['横幅消失','shade'],
+    'NOTIFICATION_ADD':['新增通知','shade'],
+    'NOTIFICATION_REMOVE':['移除通知','shade'],
+    'NOTIFICATION_APP_START':['从通知启动','shade'],
+    'LOCKSCREEN_PASSWORD_APPEAR':['锁屏验证界面出现','lock'],
+    'LOCKSCREEN_PATTERN_APPEAR':['锁屏验证界面出现','lock'],
+    'LOCKSCREEN_PIN_APPEAR':['锁屏验证界面出现','lock'],
+    'LOCKSCREEN_PASSWORD_DISAPPEAR':['锁屏验证界面消失','lock'],
+    'LOCKSCREEN_PATTERN_DISAPPEAR':['锁屏验证界面消失','lock'],
+    'LOCKSCREEN_PIN_DISAPPEAR':['锁屏验证界面消失','lock'],
+    'LOCKSCREEN_TRANSITION_FROM_AOD':['退出常亮显示','lock'],
+    'LOCKSCREEN_TRANSITION_TO_AOD':['进入常亮显示','lock'],
+    'LAUNCHER_OPEN_ALL_APPS':['打开应用抽屉','drawer'],
+    'LAUNCHER_ALL_APPS_SCROLL':['应用抽屉滚动','drawer'],
+    'LAUNCHER_APP_LAUNCH_FROM_WIDGET':['小组件启动动效','widget'],
+    'SETTINGS_PAGE_SCROLL':['设置页滚动','row'],
+    'LOCKSCREEN_UNLOCK_ANIMATION':['解锁动效','lock'],
+    'SHADE_APP_LAUNCH_FROM_HISTORY_BUTTON':['从通知历史启动','shade'],
+    'SHADE_APP_LAUNCH_FROM_MEDIA_PLAYER':['从媒体面板启动','shade'],
+    'SHADE_APP_LAUNCH_FROM_QS_TILE':['从快捷开关启动','quick'],
+    'SHADE_APP_LAUNCH_FROM_SETTINGS_BUTTON':['从设置入口启动','shade'],
+    'STATUS_BAR_APP_LAUNCH_FROM_CALL_CHIP':['从通话入口启动','popup'],
+    'PIP_TRANSITION':['画中画转场','window'],
+    'WALLPAPER_TRANSITION':['壁纸转场','home'],
+    'USER_SWITCH':['用户切换','popup'],
+    'SPLASHSCREEN_AVD':['启动画面'],
+    'SPLASHSCREEN_EXIT_ANIM':['启动画面退出'],
+    'SCREEN_OFF':['息屏','lock'],
+    'SCREEN_OFF_SHOW_AOD':['息屏常亮','lock'],
+    'ONE_HANDED_ENTER_TRANSITION':['单手模式进入','device'],
+    'ONE_HANDED_EXIT_TRANSITION':['单手模式退出','device'],
+    'UNFOLD_ANIM':['展开设备','device'],
+    'SUW_LOADING_TO_SHOW_INFO_WITH_ACTIONS':['引导页加载'],
+    'SUW_SHOW_FUNCTION_SCREEN_WITH_ACTIONS':['引导页切换'],
+    'SUW_LOADING_TO_NEXT_FLOW':['引导页跳转'],
+    'SUW_LOADING_SCREEN_FOR_STATUS':['引导页提示'],
+    'SPLIT_SCREEN_ENTER':['进入分屏','split'],
+    'SPLIT_SCREEN_EXIT':['退出分屏','split'],
+    'LOCKSCREEN_LAUNCH_CAMERA':['锁屏相机','lock'],
+    'SPLIT_SCREEN_RESIZE':['分屏调整','split'],
+    'SETTINGS_SLIDER':['设置滑块','slider'],
+    'TAKE_SCREENSHOT':['截图动效'],
+    'VOLUME_CONTROL':['音量调节','slider'],
+    'BIOMETRIC_PROMPT_TRANSITION':['生物认证弹窗','popup'],
+    'SETTINGS_TOGGLE':['设置开关','slider'],
+    'SHADE_DIALOG_OPEN':['系统面板弹窗','popup'],
+    'USER_DIALOG_OPEN':['用户弹窗','popup'],
+    'TASKBAR_EXPAND':['任务栏展开','row'],
+    'TASKBAR_COLLAPSE':['任务栏收起','row'],
+    'SHADE_CLEAR_ALL':['清空通知','shade'],
+    'LAUNCHER_UNLOCK_ENTRANCE_ANIMATION':['解锁进入桌面','home'],
+    'LOCKSCREEN_OCCLUSION':['锁屏遮挡','lock'],
+    'RECENTS_SCROLLING':['最近任务滚动','cards'],
+    'LAUNCHER_APP_SWIPE_TO_RECENTS':['滑向最近任务','cards'],
+    'LAUNCHER_CLOSE_ALL_APPS_SWIPE':['滑动关闭抽屉','drawer'],
+    'LAUNCHER_CLOSE_ALL_APPS_TO_HOME':['抽屉返回桌面','home'],
+    'LOCKSCREEN_CLOCK_MOVE_ANIMATION':['锁屏时钟移动','lock'],
+    'LAUNCHER_OPEN_SEARCH_RESULT':['启动搜索结果','drawer'],
+    'LAUNCHER_APP_CLOSE_TO_HOME_FALLBACK':['返回桌面动效','home'],
+    'IME_INSETS_SHOW_ANIMATION':['键盘弹出','keys'],
+    'IME_INSETS_HIDE_ANIMATION':['键盘收起','keys'],
+    'SPLIT_SCREEN_DOUBLE_TAP_DIVIDER':['双击分隔线','split'],
+    'LAUNCHER_UNFOLD_ANIM':['桌面展开动效','home'],
+    'PREDICTIVE_BACK_CROSS_ACTIVITY':['跨页面返回预览','back'],
+    'PREDICTIVE_BACK_CROSS_TASK':['跨任务返回预览','back'],
+    'PREDICTIVE_BACK_HOME':['返回桌面预览','back'],
+    'BACK_PANEL_ARROW':['返回箭头','back'],
+    'LAUNCHER_CLOSE_ALL_APPS_BACK':['返回关闭抽屉','drawer'],
+    'LAUNCHER_SEARCH_QSB_WEB_SEARCH':['桌面搜索','drawer'],
+    'LAUNCHER_LAUNCH_APP_PAIR_FROM_WORKSPACE':['桌面启动应用对','split'],
+    'LAUNCHER_LAUNCH_APP_PAIR_FROM_TASKBAR':['任务栏启动应用对','split'],
+    'LAUNCHER_SAVE_APP_PAIR':['保存应用对','split'],
+    'LAUNCHER_ALL_APPS_SEARCH_BACK':['退出抽屉搜索','drawer'],
+    'LAUNCHER_TASKBAR_ALL_APPS_CLOSE_BACK':['关闭任务栏抽屉','drawer'],
+    'LAUNCHER_TASKBAR_ALL_APPS_SEARCH_BACK':['退出任务栏搜索','drawer'],
+    'LAUNCHER_WIDGET_PICKER_CLOSE_BACK':['退出组件选择','widget'],
+    'LAUNCHER_WIDGET_PICKER_SEARCH_BACK':['退出组件搜索','widget'],
+    'LAUNCHER_WIDGET_BOTTOM_SHEET_CLOSE_BACK':['收起组件面板','widget'],
+    'LAUNCHER_WIDGET_EDU_SHEET_CLOSE_BACK':['收起组件引导','widget'],
+    'LAUNCHER_PRIVATE_SPACE_LOCK':['隐私空间上锁','lock'],
+    'LAUNCHER_PRIVATE_SPACE_UNLOCK':['隐私空间解锁','lock'],
+    'DESKTOP_MODE_MAXIMIZE_WINDOW':['窗口最大化','window'],
+    'FOLD_ANIM':['折叠设备','device'],
+    'DESKTOP_MODE_RESIZE_WINDOW':['窗口调整','window'],
+    'DESKTOP_MODE_ENTER_APP_HANDLE_DRAG_HOLD':['拖住窗口手柄','window'],
+    'DESKTOP_MODE_ENTER_MODE_APP_HANDLE_MENU':['窗口手柄菜单','window'],
+    'DESKTOP_MODE_EXIT_MODE':['退出窗口模式','window'],
+    'DESKTOP_MODE_MINIMIZE_WINDOW':['窗口最小化','window'],
+    'DESKTOP_MODE_DRAG_WINDOW':['拖动窗口','window'],
+    'STATUS_BAR_LAUNCH_DIALOG_FROM_CHIP':['状态栏弹窗','popup'],
+    'LAUNCHER_KEYBOARD_QUICK_SWITCH_OPEN':['打开任务切换','cards'],
+    'LAUNCHER_KEYBOARD_QUICK_SWITCH_CLOSE':['关闭任务切换','cards'],
+    'LAUNCHER_KEYBOARD_QUICK_SWITCH_APP_LAUNCH':['键盘切换应用','cards'],
+    'DESKTOP_MODE_ENTER_APP_HANDLE_DRAG_RELEASE':['松开窗口手柄','window'],
+    'DESKTOP_MODE_EXIT_MODE_ON_LAST_WINDOW_CLOSE':['关闭最后窗口','window'],
+    'DESKTOP_MODE_SNAP_RESIZE':['窗口贴边','window'],
+    'DESKTOP_MODE_UNMAXIMIZE_WINDOW':['窗口还原','window'],
+    'GESTURE_TO_RECENTS':['滑向最近任务','cards'],
+    'GESTURE_TO_HOME':['回桌面动效','home'],
+    'ENTER_RECENT':['进入最近任务','cards'],
+    'EXIT_RECENT':['退出最近任务'],
+    'EXIT_RECENT_2_HOME_ANI':['从最近任务回桌面','home'],
+    'CLOSE_DESKTOP_FOLDER':['关闭桌面文件夹','folder'],
+    'CLOSE_FOLDER_ANI':['文件夹收起','folder'],
+    'OPEN_APP':['打开应用'],
+    'CLOSE_APP':['关闭应用界面'],
+    '[Recent]startRecentFollowing':['多任务跟手'],
+    '[Recent]IntoRecent':['进入多任务动效'],
+    'CLEAR_1_RECENT_ANI':['移除单张任务动效','cards'],
+    'RECENT_REALIGN_ANI':['任务卡片补位','cards'],
+    'LAUNCHER_APP_SWIPE_TO_HOME':['上滑回桌面','home'],
+    'LAUNCHER_APP_BACK_TO_HOME':['返回桌面','home'],
+    'LAUNCHER_APP_LAUNCH_FROM_RECENT':['从最近任务启动','cards'],
+    'APP_SWIPER_SCROLL':['页面滑动','row'],
+    'APP_SWIPER_FLING':['翻页惯性','row'],
+    'APP_LIST_FLING':['列表惯性滑动'],
+    'APP_TAB_SWITCH':['标签切换','row'],
+    'LAUNCHER_OVER_SCROLL':['桌面越界滑动','bounce'],
+    'LAUNCHER_SPRINGBACK_SCROLL':['桌面回弹','bounce'],
+    'L:TracestartAppCenter':['应用中心入口','drawer'],
+    'L:TracestartRecents':['最近任务入口','cards'],
+    'L:TracestartSettings':['设置入口'],
+    'L:TraceopenFolder':['打开文件夹','folder'],
+    'L:TraceopenFolderDialog':['文件夹对话框','folder'],
+    'L:TraceclearAllMissions':['清空任务请求','cards'],
+    'L:TracestartAppAnimation':['打开应用动效'],
+    'L:TracecloseAppAnimation':['关闭应用动效'],
+    'Systemui:TracestartDropdownPanel':['下拉系统面板','panel'],
+    'Systemui:TraceclickCapsuleEvent':['点击胶囊','popup'],
+    'Systemui:TraceclickNotificationEvent':['点击通知','shade'],
+    'Systemui:TracestartVolumePanel':['音量面板','slider'],
+  }));
+  function interactionTimeline(signals){
+    const actions=[];
+    for(const [at,kind,,,layer,params,scope,line] of signals){
+      if(kind!=='system_interaction'&&kind!=='animation_start'&&kind!=='surface_focus')continue;
+      const {scene,duration_us}=params;
+      if(kind==='animation_start'&&(/^(SCB|status_bar_|Systemui:|L:Trace)/.test(scene)||
+         ['ENTER_RECENT','EXIT_RECENT','OPEN_APP','CLOSE_APP','CLOSE_DESKTOP_FOLDER'].includes(scene)))continue;
+      const entry=interactionNames.get(scene);
+      if(!entry)continue;
+      const [label,view]=entry;
+      // Display duration is illustrative. Do not extend the measured operation.
+      actions.push({at,layer,scene,label,view,line,scope,kind,until:at+Math.max(520000,duration_us||0)});
+    }
+    return actions;
+  }
+  function paintInteraction(screen,visual,t,recent){
+    const panel=screen.querySelector('.replay-system');
+    const action=visual?.actions.findLast(a=>a.at<=t&&a.scene!=='SCBDesktop');
+    const active=action&&t<action.until;
+    panel.hidden=!active||!action.view||!!recent||
+      (action.view==='icon'&&visual.start!=null&&t<visual.opened);
+    if(!active)return '';
+    if(!panel.hidden){
+      const {at,until,view,scene}=action;
+      const q=Math.min(1,(t-at)/Math.min(360000,until-at));
+      const reverse=/HIDE|COLLAPSE$|CLOSE|EXIT|DISAPPEAR/.test(scene)&&!scene.endsWith('EXPAND_COLLAPSE');
+      const u=reverse?(1-q)**2:1-(1-q)**3;
+      panel.dataset.view=view;
+      panel.style.setProperty('--lift',(100-100*u)+'%');
+      panel.style.setProperty('--slide',Math.sin(Math.PI*q)*12+'%');
+      panel.style.setProperty('--grow',.76+.24*u);
+      panel.style.opacity=Math.min(1,(until-t)/95000);
+    }
+    return action.label;
+  }
+  // RS observations are per surface. Never infer split-screen or z-order
+  // from overlapping rectangles, or carry a stale draw through a later task.
+  function surfaceAt(surface,t){
+    const samples=surface[2],p=samples[lastAt(samples,t)-1];
+    if(!p||t-p[0]>100000||!p[5])return;
+    return p;
+  }
+  function paintSurfaces(screen,visual,t,recent,page,deck,home){
+    const plane=screen.querySelector('.replay-surfaces');
+    const {width,height}=visual.display;
+    const desktop=visual.actions.findLast(a=>a.at<=t&&a.scene==='SCBDesktop');
+    const onDesktop=!recent&&(t<visual.start||(desktop&&desktop.at>(visual.start??-Infinity)&&
+      !visual.signals.some(e=>e[0]>desktop.at&&e[0]<=t&&e[6]==='owner'&&
+        ['ability_resume','page_show','performResume'].includes(e[1]))));
+    let windows=0,primary=false;
+    for(const [i,surface] of visual.surfaces.entries()){
+      const tile=plane.children[i],rect=surfaceAt(surface,t);
+      tile.hidden=true;
+      if(!rect)continue;
+      const [,x,y,w,h,alpha,line]=rect;
+      if(x>=width||y>=height||x+w<=0||y+h<=0)continue;
+      windows++;
+      if(surface===visual.primary){
+        // This is a candidate viewport, never an ownership or input hit test.
+        page.hidden=false;
+        page.style.opacity=alpha/1000;
+        page.style.transform='translate('+((x+w/2)/width*100-50)+'%,'+((y+h/2)/height*100-50)+'%) scale('+w/width+','+h/height+')';
+        primary=true;
+        continue;
+      }
+      if(!recent&&!visual.primary&&!onDesktop)continue;
+      tile.hidden=false;
+      Object.assign(tile.style,{left:x/width*100+'%',top:y/height*100+'%',
+        width:w/width*100+'%',height:h/height*100+'%',opacity:alpha/1000});
+      tile.title='RS '+surface[1]+' · '+x+', '+y+' · '+w+' × '+h+' · Trace 行 '+line;
+    }
+    deck.classList.toggle('measured',!!windows);
+    if(windows&&!primary&&recent)page.hidden=true;
+    if(visual.primary&&recent&&t>visual.primary[2].at(-1)[0]+100000)page.hidden=true;
+    if(windows&&!recent&&!primary&&visual.primary)page.hidden=true;
+    if(onDesktop){
+      home.hidden=false;
+      if(!primary)page.hidden=true;
+    }
+    home.querySelector('strong').hidden=visual.start==null;
+    const drag=onDesktop&&visual.drags.findLast(c=>c.a<=t&&t<c.b+220000);
+    const offset=drag?(fingerPosition(drag,t)[0]-drag.coords[0][1])/width*
+      Math.min(1,(drag.b+220000-t)/220000):0;
+    home.querySelector('div').style.transform='translateX('+offset*100+'%)';
+    return windows;
+  }
   function presentation(raw){
     const points=[],signals=[],sizes=new Map(),images=[],components=[],transforms=[];
     const seen=new Set();
@@ -203,7 +445,7 @@ globalThis.PerfSageReplay=(()=>{
       signals.push(event);
       const key=layer+kind;
       if(!seen.has(key)||pageKinds.has(kind)||kind==='focus_change'||kind==='starting_window_remove'||
-         kind==='animation_start'||kind==='animation_end'||kind==='scene_jank')points.push(event);
+         kind==='surface_focus'||kind==='system_interaction'||kind==='animation_start'||kind==='animation_end'||kind==='scene_jank')points.push(event);
       seen.add(key);
     }
     const contacts=[];
@@ -217,15 +459,31 @@ globalThis.PerfSageReplay=(()=>{
       for(const [,x,y] of coords){maxX=Math.max(x,maxX);maxY=Math.max(y,maxY);}
       if(coords.length)contacts.push({a,b,coords,layer,state});
     }
-    const bounds=Array.from(sizes.values()).filter(x=>x.width>=maxX&&x.height>=maxY)
+    const observed=(raw.rs_surfaces||[]).find(s=>s[0]==='display')?.[2][0];
+    const display=observed&&{width:observed[3],height:observed[4]};
+    // ArkTSCardNode also draws offscreen and for system chrome. Its bounds
+    // alone do not establish a visible widget on the current launcher page.
+    const surfaces=display?raw.rs_surfaces.filter(s=>s[0]==='candidate'||s[0]==='window'):[];
+    const candidates=surfaces.filter(s=>s[0]==='candidate');
+    const bounds=display&&display.width>=maxX&&display.height>=maxY?display:Array.from(sizes.values()).filter(x=>x.width>=maxX&&x.height>=maxY)
       .sort((x,y)=>y.n-x.n||y.width*y.height-x.width*x.height)[0];
     const launch=raw.context_launch_us??signals.find(e=>e[1]==='launch_from_icon'&&e[6]!=='context')?.[0];
+    const openingCandidates=candidates.length>1&&launch!=null?
+      candidates.filter(s=>s[2][0]?.[0]>=launch&&s[2][0][0]-launch<=250000):candidates;
+    // On a mixed trace the RS viewport belongs to the host. Only illustrate
+    // a unique opening near a package-linked host launch, never a guest window ID.
+    const hostLaunch=raw.platform==='guest'&&signals.some(e=>e[1]==='launch_from_icon'&&
+      e[4]==='host'&&e[0]===launch&&(e[6]==='package'||e[0]===raw.context_launch_us));
+    const hostWindows=hostLaunch?surfaces.filter(s=>s[0]==='window'&&s[2][0]?.[0]>=launch&&
+      s[2][0][0]-launch<500000&&s[2][0][5]<1000):[];
+    const primary=openingCandidates.length===1?openingCandidates[0]:hostWindows.length===1?hostWindows[0]:null;
     // A cold process start can illustrate a launch, but cannot prove a launcher tap.
     // Keep the illustration out of the measured contact stream and phase anchors.
     const bind=signals.find(e=>e[1]==='bind'&&e[6]==='owner');
     const startup=signals.find(e=>e[6]==='owner'&&(e[1]==='ability_start'||
       (e[1]==='activityStart'&&bind&&bind[4]===e[4]&&bind[0]<=e[0])));
-    const inferred=launch==null&&startup&&!signals.some(e=>e[0]<startup[0]&&e[6]==='owner'&&
+    const actions=interactionTimeline(signals);
+    const inferred=launch==null&&startup&&!actions.some(a=>a.kind!=='surface_focus'&&a.at<=startup[0]&&startup[0]-a.at<1500000)&&!signals.some(e=>e[0]<startup[0]&&e[6]==='owner'&&
       ['page_show','performResume','buffer_available','queue_buffer'].includes(e[1]));
     const origin=inferred?(startup[1]==='activityStart'?bind[0]:startup[0]):launch;
     const start=signals.find(e=>e[0]>=origin&&e[0]-origin<500000&&
@@ -264,20 +522,26 @@ globalThis.PerfSageReplay=(()=>{
       /(?:Dialog|Popup|Sheet)(?:Activity|Page|View)?$/i.test(e[5].component)&&
       ['performResume','performPause','performStop','node_update'].includes(e[1]));
     const inputs=signals.filter(e=>['input_dispatch','input_delivery'].includes(e[1]));
-    const scrolls=signals.filter(e=>e[6]!=='context'&&(e[1]==='scroll'||e[1]==='scroll_by'));
+    const scrolls=signals.filter(e=>e[6]!=='context'&&(e[1]==='scroll'||e[1]==='scroll_by'||
+      (e[1]==='animation_start'&&e[5].scene==='APP_LIST_FLING')||
+      (e[1]==='system_interaction'&&e[5].scene==='SETTINGS_PAGE_SCROLL')));
     // Scene markers select the system interaction. A slow upward drag alone
     // must never turn a home gesture or an app scroll into a task switch.
     const tasks=[];
     for(const [at,kind,,,layer,params] of signals){
-      if(kind!=='animation_start')continue;
+      if(kind!=='animation_start'&&kind!=='system_interaction')continue;
       const scene=params.scene||'';
-      if(scene==='GESTURE_TO_RECENTS'){
-        tasks.push({at,layer,end:Infinity});
+      if(scene==='GESTURE_TO_RECENTS'||scene==='ENTER_RECENT'||scene==='LAUNCHER_APP_SWIPE_TO_RECENTS'){
+        const current=tasks.findLast(q=>q.layer===layer&&q.end===Infinity);
+        if(!current)tasks.push({at,layer,end:Infinity,confirmedAt:scene==='ENTER_RECENT'?at:Infinity});
+        else if(scene==='ENTER_RECENT')current.confirmedAt=at;
       }else{
         const task=tasks.findLast(task=>task.layer===layer&&task.end===Infinity);
         if(!task)continue;
         if(scene==='CLEAR_1_RECENT_ANI'&&task.clear==null)task.clear=at;
-        if(/TO_HOME|TO_DESKTOP|RECENTS?_TO_APP|LAUNCH_FROM_ICON/.test(scene))task.end=at;
+        if(['GESTURE_TO_HOME','EXIT_RECENT','EXIT_RECENT_2_HOME_ANI','LAUNCHER_APP_LAUNCH_FROM_RECENT',
+          'LAUNCHER_APP_LAUNCH_FROM_RECENTS','LAUNCHER_APP_LAUNCH_FROM_ICON','LAUNCHER_APP_CLOSE_TO_HOME',
+          'LAUNCHER_APP_SWIPE_TO_HOME','LAUNCHER_APP_BACK_TO_HOME','OPEN_APP'].includes(scene))task.end=at;
       }
     }
     const drags=[];
@@ -328,7 +592,7 @@ globalThis.PerfSageReplay=(()=>{
         travel.push({start:at,end:at+350000,base:prev?scrollPosition(prev,prev.end):0,direction});
       }
     }
-    return {points,signals,components,images,contacts,bounds,travel,drags,tasks,demoTap,inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
+    return {points,signals,actions,display,surfaces,primary,components,images,contacts,bounds,travel,drags,tasks,demoTap,inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
   }
   // The saved RV Scroll stream coalesces callbacks in 250 ms buckets.
   // Distances are in simulated rows. Ease into motion and coast to a stop.
@@ -371,7 +635,7 @@ globalThis.PerfSageReplay=(()=>{
     const x=last[1]-first[1],y=last[2]-first[2];
     if(Math.max(Math.abs(x),Math.abs(y))>=12)
       return '触点向'+(Math.abs(y)>=Math.abs(x)?y<0?'上':'下':x<0?'左':'右')+'移动';
-    return t<=c.b?'手指按下':c.state==='complete'?'手指抬起':c.state==='cancelled'?'触摸取消':'触摸记录中断';
+    return t<=c.b?(t-c.a>=500000?'持续按住':'手指按下'):c.state==='complete'?'手指抬起':c.state==='cancelled'?'触摸取消':'触摸记录中断';
   }
   function lastAt(list,t){
     let lo=0,hi=list.length;
@@ -682,27 +946,36 @@ globalThis.PerfSageReplay=(()=>{
       cells.style.transform='translate('+dx*delta*20+'px,'+dy*delta*42+'px)';
     }
     page.style.transform=shift+' scale('+(zoom*(1-.22*leave))+')';
+    const observed=visual?.display&&paintSurfaces(screen,visual,t,recent,page,deck,home);
+    deck.querySelector('span').textContent=observed?'RS · '+observed+' 个窗口':'界面示意';
     const scrolling=scrollAt(visual,t);
     const direction=scrolling&&visual.travel.findLast(b=>b.start<=t)?.direction;
     const input=visual?.inputs[lastAt(visual.inputs,t)-1];
     const cue=screen.querySelector('.replay-action');
+    const interaction=paintInteraction(screen,visual,t,recent);
     cue.textContent=holding?'上滑停顿 · '+Math.round((t-recent.begin)/1000)+' ms':
-      recent&&t>=recent.at&&t<(recent.dismiss?.a??recent.clear??recent.end)?'已进入多任务':
-      recent&&t>=recent.exit?'任务卡片已移除':
+      recent&&t>=recent.at&&t<(recent.dismiss?.a??recent.clear??recent.end)?(t>=recent.confirmedAt?'已进入多任务':'多任务动效'):
+      recent&&t>=recent.exit?'任务移除动效结束':
       recent&&recent.clear!=null&&t>=recent.clear&&t<recent.exit?'移除一张任务卡片':
       showingTap?'模拟点击 · 启动应用':
       active.length&&visual.drags.some(c=>c.coords===active[0].coords&&c.type==='recents')?'上滑进入最近任务':
       active.length&&visual.drags.some(c=>c.coords===active[0].coords&&c.type==='dismiss')?'上滑移除任务卡片':
+      interaction?interaction:
+      active.filter(c=>c.a<=t&&t<=c.b).length>1?'多指触摸':
       active.length?gestureLabel(active[0],t):
       visual?.inferred&&t<visual.start?'模拟桌面 · 等待启动':
-      scrolling?(scrolling[1]==='scroll'?'列表滚动':'请求滚动')+(direction?' · 跟随触点':' · 模拟上滑'):
+      scrolling?(scrolling[1]==='scroll_by'?'请求滚动':'列表滚动')+(direction?' · 跟随触点':' · 模拟上滑'):
       input&&t-input[0]<350000?'收到输入 · 位置未知':'';
     cue.style.bottom=visual?.bounds&&active.some(c=>c.coords[0][2]>.72*visual.bounds.height)?'75%':'';
-    const taskStatus=recent&&['已进入多任务','任务卡片已移除'].includes(cue.textContent);
+    const taskStatus=recent&&cue.textContent==='已进入多任务';
     cue.hidden=!cue.textContent||taskStatus;
     return cue.textContent;
   }
   function eventName([,kind,meaning,,layer,params]){
+    if(kind==='system_interaction'||kind==='surface_focus'||kind==='animation_start'){
+      const name=interactionNames.get(params?.scene);
+      if(name)return name[0];
+    }
     if(layer){
       const title=pointTitles[kind]||({bind:'绑定应用',navigation:'导航'})[kind]||kind;
       return title+(params?.component?' · '+params.component.split('.').at(-1):'');
@@ -730,13 +1003,15 @@ globalThis.PerfSageReplay=(()=>{
       <section class="replay-lane"><div class="replay-heading"></div><div class="replay-body">
         <div class="replay-device"><div class="replay-shell"><div class="replay-screen">
           <div class="replay-home" hidden><div>${'<i></i>'.repeat(20)}</div><strong></strong></div>
+          <div class="replay-system" hidden><div>${'<i></i>'.repeat(12)}</div></div>
           <div class="replay-tasks" hidden><b>最近任务</b><span>界面示意</span>
             <div class="task-neighbor"></div><div class="task-next"></div><i>×</i></div>
+          <div class="replay-surfaces"></div>
           <div class="replay-page"><div class="replay-overlay" hidden></div><div class="replay-splash" hidden><strong></strong><span>启动中</span></div><b></b><div class="replay-search" hidden>⌕　搜索</div><div class="replay-surface"><div class="replay-hero"></div><div class="replay-tabs" hidden>●　　　 ○　　　 ○</div>
           <div class="replay-cadence"><span></span><div><i></i></div></div><div class="replay-activity"></div><div class="replay-viewport"><div class="replay-cells">${'<i></i>'.repeat(6)}</div></div></div></div><div class="replay-pause" hidden></div><div class="replay-alert" hidden></div><div class="replay-action" hidden></div></div><div class="replay-contacts"></div></div>
           <small>模拟页面 · 按已记录的回调更新</small></div>
         <div class="replay-info"><strong class="replay-time"></strong><small></small><h3></h3><p></p>
-          <div class="replay-detail"></div><div class="replay-phases"></div>
+          <div class="replay-geometry"></div><div class="replay-detail"></div><div class="replay-scenes"></div><div class="replay-phases"></div>
           <div class="replay-chart"><canvas width="1100" height="146"></canvas><i></i></div>
           <div class="replay-janks"></div><div class="replay-key"></div><div class="replay-markers"></div>
         </div>
@@ -875,7 +1150,16 @@ globalThis.PerfSageReplay=(()=>{
         seconds(track.end)+'　·　'+track.marks.length+' 处丢帧';
       canvas.onclick=e=>seek(Math.min(toShared(track.end),start+span*e.offsetX/canvas.clientWidth));
       const visual=track.visual;
+      const plane=$('.replay-surfaces');
+      $('.replay-geometry').hidden=!visual?.primary;
+      $('.replay-detail').hidden=!track.marks.some(m=>frameDetail(m.card?.target))&&!(focus!=null&&frameDetail(item.target));
+      plane.replaceChildren();
+      for(const [role] of visual?.surfaces||[]){
+        const tile=document.createElement('div');tile.hidden=true;tile.dataset.role=role;plane.append(tile);
+      }
       $('.replay-device small').textContent=ref?.otherThread?'仅当前帧 · 与操作主线程不同':track.local?'仅当前帧 · 缺少完整操作时序':
+        visual?.primary?.[0]==='window'?'宿主 RS 候选窗口 · 客体内容模拟':
+        visual?.primary?'RS 矩形实测 · 窗口归属推测 · 模拟内容':
         visual?.bounds&&visual.contacts.length?'实测触点 · 尺寸推算 · 模拟页面':
         visual?.contacts.length?'缺少窗口尺寸 · 仅标触摸时刻':'模拟页面 · 无可定位触点';
       const title=scene||op?.app||'应用';
@@ -909,6 +1193,13 @@ globalThis.PerfSageReplay=(()=>{
         btn.title=seconds(a)+' – '+seconds(b);
       });
       const box=$('.replay-markers');box.replaceChildren();
+      const scenes=$('.replay-scenes');scenes.replaceChildren();
+      for(const a of visual?.actions||[]){
+        if(a.scene==='SCBDesktop')continue;
+        const b=buttons(scenes,a.label+' '+seconds(a.at),()=>seek(toShared(a.at)));
+        b.dataset.at=a.at;
+        b.title=layers[a.layer]+' · '+a.scene+' · Trace 行 '+a.line+' · 界面示意';
+      }
       const janks=$('.replay-janks');
       janks.replaceChildren();
       for(const mark of marks){
@@ -961,6 +1252,10 @@ globalThis.PerfSageReplay=(()=>{
       const stage=stages.findIndex(s=>s[0]<=t&&t<s[1]);
       const name=event&&((event[6]==='context'?'上下文 · ':'')+(layers[event[4]]?layers[event[4]]+' · ':'')+eventName(event));
       const action=paintPhone($('.replay-screen'),track,t,event,op);
+      const geometry=$('.replay-geometry'),primary=track.visual?.primary;
+      const rect=primary&&surfaceAt(primary,t);
+      geometry.textContent=rect?'RS　('+rect[1]+', '+rect[2]+')　'+rect[3]+' × '+rect[4]+' px　α '+rect[5]/1000:'';
+      geometry.title=rect?'候选窗口节点 '+primary[1]+' · Trace 行 '+rect[6]:'';
       const here=focus!=null&&current?.at===focus;
       const cause=(here?item:current?.card)?.target?.root_cause;
       const slowed=current&&playing&&speed.selectedIndex===0&&t<Math.max(slowEnd(current),current.displayTo??current.at);
@@ -971,12 +1266,14 @@ globalThis.PerfSageReplay=(()=>{
       info.classList.toggle('problem',Boolean(current));
       $('h3').textContent=!end?'缺少操作时间范围':current?(here?'当前帧 · ':'')+'丢帧 '+seconds(current.at):
         t===end?'本次操作播放完成':action||name||op.name;
+      $('h3').title=$('h3').textContent;
       $('.replay-info p').textContent=!end?'仅保留了目录或帧卡，无法确定完整操作时序。':
         current?[cause||'未保存该帧根因',current.duration?('帧长 '+(current.duration/1000).toFixed(2)+' ms'):'',
           stage>=0?'绘制段 '+(stage+1):'',slowed?'慢放 8 倍':''].filter(Boolean).join(' · '):
         t<0&&track.visual?.demoTap?'模拟启动前奏 · 不计入操作耗时':
         t<0?'操作前的采集上下文 · 不计入操作耗时与丢帧统计':
         track.visual?.demoTap&&t<track.visual.opened?'启动过程示意 · 桌面点击位置未经 Trace 确认':
+        $('.replay-tasks.measured:not([hidden])')?'RS 绘制矩形 · 内容与层叠次序为示意':
         action&&track.visual?.tasks.some(q=>q.begin<=t&&t<q.end)?'多任务动效来自 Trace · 相邻卡片与布局为示意':
         action&&track.visual.contacts.length?'触点来自 Trace · 手指起落与页面为示意':
         selected&&selected.op===op&&focus==null?'已定位操作，缺少当前帧在操作中的位置。':
@@ -984,6 +1281,9 @@ globalThis.PerfSageReplay=(()=>{
         stage>=0?'绘制段 '+(stage+1)+' · '+seconds(stages[stage][0])+' – '+seconds(stages[stage][1]):
         events.length?'按已保存的事件时间回放':'未保存手势，按已有帧时间回放';
       const active=$('.replay-phases').children;
+      const scene=track.visual?.actions.findLast(a=>a.at<=t&&a.scene!=='SCBDesktop');
+      for(const b of $('.replay-scenes').children)
+        b.classList.toggle('active',!!scene&&scene.at===Number(b.dataset.at)&&t<scene.until);
       for(let j=0;j<active.length;j++)active[j].classList.toggle('active',j===stage);
       // A presentation cue driven solely by observed callback starts, not a scroll estimate.
       const lo=lastAt(frames,t);
@@ -1046,5 +1346,5 @@ globalThis.PerfSageReplay=(()=>{
     }
     dialog.showModal();
   }
-  return {open,buildCase,timeline,counterpart,phaseGuide,convertTime,screenClock,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail};
+  return {open,buildCase,timeline,counterpart,phaseGuide,convertTime,screenClock,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt};
 })();

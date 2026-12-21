@@ -27,6 +27,41 @@ def test_replay_preserves_callback_clock_and_operation_ownership(tmp_path, paire
     assert all(e[2] == 'android' for e in row['events'])
 
 
+def test_replay_only_accepts_named_cuj_and_discards_user_tags(tmp_path):
+    frames = [(41, 1., .08, ('J<LAUNCHER_APP_LAUNCH_FROM_WIDGET::private>',
+                              'J<NOTIFICATION_SHADE_QS_EXPAND_COLLAPSE>',
+                              'J<NOTIFICATION_SHADE_EXPAND_COLLAPSE_EXTRA>',
+                              'LauncherOverlayService', 'AppWidgetService', 'J<UNKNOWN>'))]
+    outcome, manifest, _ = run_raw(tmp_path, [('main', 'target', frames)],
+                                   operations=True, frame_cards=True)
+    row, = prepare(outcome, manifest)['analysis']['user_operation_replays']
+    assert [e[3]['scene'] for e in row['events'] if e[1] == 'system_interaction'] == [
+        'LAUNCHER_APP_LAUNCH_FROM_WIDGET', 'NOTIFICATION_SHADE_QS_EXPAND_COLLAPSE']
+    assert 'private' not in str(row)
+
+
+def test_replay_systemui_async_track_does_not_need_application_pid(tmp_path, monkeypatch):
+    import test_native_frame_matching_m02 as m02
+    trace = m02._trace
+
+    def write(path, frames):
+        trace(path, frames)
+        rows = path.read_text(encoding='utf8').splitlines(keepends=True)
+        rows.extend([
+            ' systemui-321 (321) [000] .... 1.001000000: print: S|321|J<SPLIT_SCREEN_RESIZE::private>|1\n',
+            ' systemui-321 (321) [000] .... 1.011000000: print: F|321|J<SPLIT_SCREEN_RESIZE::private>|1\n',
+        ])
+        path.write_text(''.join(sorted(rows, key=lambda line: float(line.split('.... ')[1].split(':')[0]))),
+                        encoding='utf8')
+
+    monkeypatch.setattr(m02, '_trace', write)
+    outcome, manifest, _ = run_raw(tmp_path, [('main', 'target', [(41, 1., .08, ('RV Scroll',))])],
+                                   operations=True, frame_cards=True)
+    row, = prepare(outcome, manifest)['analysis']['user_operation_replays']
+    point, = [e for e in row['events'] if e[1] == 'system_interaction']
+    assert point[2:5] == ['android', {'scene': 'SPLIT_SCREEN_RESIZE', 'duration_us': 10000}, 'context']
+
+
 def test_smooth_operation_still_has_a_replay(tmp_path):
     frames = [(21, 1., .01, ('RV Scroll',)), (22, 1.1, .01, ('RV OnLayout',))]
     outcome, manifest, _ = run_raw(tmp_path, [('smooth', 'target', frames)],

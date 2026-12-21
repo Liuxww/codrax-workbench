@@ -4,6 +4,7 @@
 #include "ordered_pairs.h"
 #include <charconv>
 #include <regex>
+#include <set>
 
 namespace perfsage::unit::timeline {
 using facts::Array;
@@ -17,6 +18,153 @@ struct Point {
     Object params;
     bool anchor=false;
 };
+
+// Only the replay projection requests these system events. A CUJ tag can
+// contain private application data, so retain only known interaction names.
+inline bool replay_interaction(Point& p,std::string_view s,std::string_view app) {
+    if(s.substr(0,2)=="H:")s.remove_prefix(2);
+    s=s.substr(0,s.find('|'));
+    if(p.layer=="android"||p.layer=="guest") {
+        if(s.substr(0,2)!="J<"||s.back()!='>')return false;
+        s.remove_prefix(2);
+        s.remove_suffix(1);
+        s=s.substr(0,s.find("::"));
+        // AOSP Cuj.getNameOfCuj, excluding UNKNOWN.
+        static const std::set<std::string_view> known{
+            "NOTIFICATION_SHADE_EXPAND_COLLAPSE","NOTIFICATION_SHADE_SCROLL_FLING",
+            "NOTIFICATION_SHADE_ROW_EXPAND","NOTIFICATION_SHADE_ROW_SWIPE",
+            "NOTIFICATION_SHADE_QS_EXPAND_COLLAPSE","NOTIFICATION_SHADE_QS_SCROLL_SWIPE",
+            "LAUNCHER_APP_LAUNCH_FROM_RECENTS","LAUNCHER_APP_LAUNCH_FROM_ICON",
+            "LAUNCHER_APP_CLOSE_TO_HOME","LAUNCHER_APP_CLOSE_TO_PIP",
+            "LAUNCHER_QUICK_SWITCH","NOTIFICATION_HEADS_UP_APPEAR",
+            "NOTIFICATION_HEADS_UP_DISAPPEAR","NOTIFICATION_ADD",
+            "NOTIFICATION_REMOVE","NOTIFICATION_APP_START",
+            "LOCKSCREEN_PASSWORD_APPEAR","LOCKSCREEN_PATTERN_APPEAR",
+            "LOCKSCREEN_PIN_APPEAR","LOCKSCREEN_PASSWORD_DISAPPEAR",
+            "LOCKSCREEN_PATTERN_DISAPPEAR","LOCKSCREEN_PIN_DISAPPEAR",
+            "LOCKSCREEN_TRANSITION_FROM_AOD","LOCKSCREEN_TRANSITION_TO_AOD",
+            "LAUNCHER_OPEN_ALL_APPS","LAUNCHER_ALL_APPS_SCROLL",
+            "LAUNCHER_APP_LAUNCH_FROM_WIDGET","SETTINGS_PAGE_SCROLL",
+            "LOCKSCREEN_UNLOCK_ANIMATION","SHADE_APP_LAUNCH_FROM_HISTORY_BUTTON",
+            "SHADE_APP_LAUNCH_FROM_MEDIA_PLAYER","SHADE_APP_LAUNCH_FROM_QS_TILE",
+            "SHADE_APP_LAUNCH_FROM_SETTINGS_BUTTON","STATUS_BAR_APP_LAUNCH_FROM_CALL_CHIP",
+            "PIP_TRANSITION","WALLPAPER_TRANSITION",
+            "USER_SWITCH","SPLASHSCREEN_AVD",
+            "SPLASHSCREEN_EXIT_ANIM","SCREEN_OFF",
+            "SCREEN_OFF_SHOW_AOD","ONE_HANDED_ENTER_TRANSITION",
+            "ONE_HANDED_EXIT_TRANSITION","UNFOLD_ANIM",
+            "SUW_LOADING_TO_SHOW_INFO_WITH_ACTIONS","SUW_SHOW_FUNCTION_SCREEN_WITH_ACTIONS",
+            "SUW_LOADING_TO_NEXT_FLOW","SUW_LOADING_SCREEN_FOR_STATUS",
+            "SPLIT_SCREEN_ENTER","SPLIT_SCREEN_EXIT",
+            "LOCKSCREEN_LAUNCH_CAMERA","SPLIT_SCREEN_RESIZE",
+            "SETTINGS_SLIDER","TAKE_SCREENSHOT",
+            "VOLUME_CONTROL","BIOMETRIC_PROMPT_TRANSITION",
+            "SETTINGS_TOGGLE","SHADE_DIALOG_OPEN",
+            "USER_DIALOG_OPEN","TASKBAR_EXPAND",
+            "TASKBAR_COLLAPSE","SHADE_CLEAR_ALL",
+            "LAUNCHER_UNLOCK_ENTRANCE_ANIMATION","LOCKSCREEN_OCCLUSION",
+            "RECENTS_SCROLLING","LAUNCHER_APP_SWIPE_TO_RECENTS",
+            "LAUNCHER_CLOSE_ALL_APPS_SWIPE","LAUNCHER_CLOSE_ALL_APPS_TO_HOME",
+            "LOCKSCREEN_CLOCK_MOVE_ANIMATION","LAUNCHER_OPEN_SEARCH_RESULT",
+            "LAUNCHER_APP_CLOSE_TO_HOME_FALLBACK","IME_INSETS_SHOW_ANIMATION",
+            "IME_INSETS_HIDE_ANIMATION","SPLIT_SCREEN_DOUBLE_TAP_DIVIDER",
+            "LAUNCHER_UNFOLD_ANIM","PREDICTIVE_BACK_CROSS_ACTIVITY",
+            "PREDICTIVE_BACK_CROSS_TASK","PREDICTIVE_BACK_HOME",
+            "BACK_PANEL_ARROW","LAUNCHER_CLOSE_ALL_APPS_BACK",
+            "LAUNCHER_SEARCH_QSB_WEB_SEARCH","LAUNCHER_LAUNCH_APP_PAIR_FROM_WORKSPACE",
+            "LAUNCHER_LAUNCH_APP_PAIR_FROM_TASKBAR","LAUNCHER_SAVE_APP_PAIR",
+            "LAUNCHER_ALL_APPS_SEARCH_BACK","LAUNCHER_TASKBAR_ALL_APPS_CLOSE_BACK",
+            "LAUNCHER_TASKBAR_ALL_APPS_SEARCH_BACK","LAUNCHER_WIDGET_PICKER_CLOSE_BACK",
+            "LAUNCHER_WIDGET_PICKER_SEARCH_BACK","LAUNCHER_WIDGET_BOTTOM_SHEET_CLOSE_BACK",
+            "LAUNCHER_WIDGET_EDU_SHEET_CLOSE_BACK","LAUNCHER_PRIVATE_SPACE_LOCK",
+            "LAUNCHER_PRIVATE_SPACE_UNLOCK","DESKTOP_MODE_MAXIMIZE_WINDOW",
+            "FOLD_ANIM","DESKTOP_MODE_RESIZE_WINDOW",
+            "DESKTOP_MODE_ENTER_APP_HANDLE_DRAG_HOLD","DESKTOP_MODE_ENTER_MODE_APP_HANDLE_MENU",
+            "DESKTOP_MODE_EXIT_MODE","DESKTOP_MODE_MINIMIZE_WINDOW",
+            "DESKTOP_MODE_DRAG_WINDOW","STATUS_BAR_LAUNCH_DIALOG_FROM_CHIP",
+            "LAUNCHER_KEYBOARD_QUICK_SWITCH_OPEN","LAUNCHER_KEYBOARD_QUICK_SWITCH_CLOSE",
+            "LAUNCHER_KEYBOARD_QUICK_SWITCH_APP_LAUNCH","DESKTOP_MODE_ENTER_APP_HANDLE_DRAG_RELEASE",
+            "DESKTOP_MODE_EXIT_MODE_ON_LAST_WINDOW_CLOSE","DESKTOP_MODE_SNAP_RESIZE",
+            "DESKTOP_MODE_UNMAXIMIZE_WINDOW",
+        };
+        if(!known.count(s))return false;
+    } else {
+        static constexpr std::string_view consume="[SCB]consumeEvent ";
+        static constexpr std::string_view draw="RSSurfaceRenderNodeDrawable::OnDraw[";
+        if(s.substr(0,draw.size())==draw) {
+            // RS absDrawRect is left, top, width, height. Occlusion skips,
+            // dirty rectangles and child buffers are not window observations.
+            s.remove_prefix(draw.size());
+            const auto end=s.find("](");
+            if(end==s.npos)return false;
+            const auto node=s.substr(0,end);
+            const bool window=node.substr(0,12)=="WindowScene_";
+            const bool wallpaper=node.substr(0,12)=="SCBWallpaper";
+            if(!window&&!wallpaper&&node!="ArkTSCardNode")return false;
+            s.remove_prefix(end+2);
+            const auto parse=[&](auto& value,std::string_view next) {
+                const auto result=std::from_chars(s.data(),s.data()+s.size(),value);
+                if(result.ec!=std::errc{})return false;
+                s.remove_prefix(result.ptr-s.data());
+                if(s.substr(0,next.size())!=next)return false;
+                s.remove_prefix(next.size());
+                return true;
+            };
+            I x,y,w,h;
+            std::uint64_t id;
+            double alpha;
+            if(!parse(x,", ")||!parse(y,", ")||!parse(w,", ")||!parse(h,"), id:")||
+               !parse(id,", alpha:[")||!parse(alpha,"]")||!(alpha>=0&&alpha<=1)||w<=0||h<=0)return false;
+            if(wallpaper&&(x||y))return false;
+            auto role=window?"window":wallpaper?"display":"card";
+            if(window&&p.layer=="harmony"&&!app.empty()){
+                const auto tail=app.substr(app.rfind('.')+1);
+                const auto key=node.substr(12);
+                if(!tail.empty()&&key.size()>tail.size()&&key.substr(0,tail.size())==tail&&
+                   key.find_first_not_of("0123456789",tail.size())==key.npos)role="candidate";
+            }
+            p.kind="rs_draw";
+            p.params["node"]=std::to_string(id);
+            p.params["role"]=role;
+            p.params["rect"]=Array{x,y,w,h,I(alpha*1000+0.5)};
+            return true;
+        }
+        static constexpr std::string_view surface="RSUniDirtyOcclusionUtil::IsParticipateInOcclusion:[";
+        if(s.substr(0,surface.size())==surface) {
+            // Surface focus is an observation, not proof of a swipe.
+            s.remove_prefix(surface.size());
+            const auto end=s.find(']');
+            if(end==s.npos||s.substr(end,13)!="] isFocus:[1]")return false;
+            s=s.substr(0,end);
+            while(!s.empty()&&s.back()>='0'&&s.back()<='9')s.remove_suffix(1);
+            if(s!="SCBNegativeScreen"&&s!="SCBGlobalSearch"&&s!="SCBControlCenter"&&
+               s!="SCBNotificationPanel"&&s!="status_bar_control_center"&&
+               s!="status_bar_notification_panel"&&s!="SCBDesktop")return false;
+            p.kind="surface_focus";
+            p.params["scene"]=std::string(s);
+            return true;
+        } else if(s.substr(0,consume.size())==consume) {
+            s.remove_prefix(consume.size());
+            if(s!="ENTER_RECENT"&&s!="EXIT_RECENT"&&s!="CLOSE_DESKTOP_FOLDER"&&
+               s!="CLOSE_APP"&&s!="OPEN_APP")return false;
+        } else if(s.substr(0,8)=="[Recent]") {
+            if(s!="[Recent]startRecentFollowing"&&s!="[Recent]IntoRecent")return false;
+        } else if(s.substr(0,7)=="L:Trace"||s.substr(0,14)=="Systemui:Trace") {
+            static const std::set<std::string_view> methods{
+                "L:TracestartAppCenter","L:TracestartRecents","L:TracestartSettings",
+                "L:TraceopenFolder","L:TraceopenFolderDialog","L:TraceclearAllMissions",
+                "L:TracestartAppAnimation","L:TracecloseAppAnimation",
+                "Systemui:TracestartDropdownPanel","Systemui:TraceclickCapsuleEvent",
+                "Systemui:TraceclickNotificationEvent","Systemui:TracestartVolumePanel"
+            };
+            if(!methods.count(s))return false;
+        } else return false;
+    }
+    p.kind="system_interaction";
+    p.params["scene"]=std::string(s);
+    if(p.end>p.stamp)p.params["duration_us"]=(p.end-p.stamp)/1000;
+    return true;
+}
 
 inline bool describe(Point& p,const std::string& name) {
     std::string_view s(name);
@@ -192,13 +340,19 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
        start>origin||stop<=origin||stop>end||(side!="target"&&side!="baseline"&&side!="single"))
         throw std::invalid_argument("invalid operation timeline source, scope or bounds");
     std::vector<Point> points;
+    const bool replay=query.at("replay_interactions").integer()!=0;
     const auto observe=[&](const std::string& name,I stamp,I finish,I tid,I pid,I line) {
         const bool host=name.compare(0,2,"H:")==0;
         const std::string layer=mixed?(host?"host":"guest"):oh?"harmony":"android";
         const auto selected=owners.at(layer).integer();
         const bool owner=selected>0&&selected==pid;
-        if(query.at("context").text()!="all"&&!owner&&!host&&!oh&&name.compare(0,12,"notifyMotion")&&name.compare(0,18,"publishMotionEvent"))return;
+        const bool cuj=replay&&!name.compare(0,2,"J<");
+        if(!cuj&&query.at("context").text()!="all"&&!owner&&!host&&!oh&&name.compare(0,12,"notifyMotion")&&name.compare(0,18,"publishMotionEvent"))return;
         Point p{stamp,tid,pid,line,finish,layer,{},{}};
+        if(replay&&(cuj||host||oh)&&replay_interaction(p,name,app)){
+            points.push_back(std::move(p));
+            return;
+        }
         if(!describe(p,name))return;
         const auto& k=p.kind;
         if(!owner&&k!="touch"&&k!="input_notify"&&k!="input_dispatch"&&k!="launch_from_icon"&&

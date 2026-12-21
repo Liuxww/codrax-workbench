@@ -266,6 +266,70 @@ test('touch trails follow the finger clock, rewind, fade, and omit taps',()=>{
   assert.equal(touchTrail({...c,coords:[[0,100,500],[200000,101,499]]},bounds,200000),null);
 });
 
+test('card draw bounds alone never create floating widgets over a launcher',()=>{
+  const samples=[[0,70,295,1122,523,1000,1]];
+  const raw={gestures:[],events:[[100,'launch_from_icon','harmony',{},'package']],
+    rs_surfaces:[['display','1',[[0,0,0,1260,2844,1000,0]]],['card','2',samples],['window','3',samples]]};
+  const v=timeline({run:{side:'target'},cards:[],raw}).visual;
+  assert.deepEqual(v.surfaces,[raw.rs_surfaces[2]]);
+});
+
+test('guest content uses only a unique launch-linked host viewport',()=>{
+  const host=['window','5',[[250000,100,20,180,410,120,8]]];
+  const raw={platform:'guest',gestures:[],events:[[100,'launch_from_icon','host',{},'package']],
+    rs_surfaces:[['display','2',[[0,0,0,600,1200,1000,1]]],host]};
+  const view=()=>timeline({run:{side:'target'},cards:[],raw}).visual;
+  assert.equal(view().primary,host);
+  raw.events[0][2]='guest';
+  assert.equal(view().primary,null);
+  raw.events[0][2]='host';
+  raw.rs_surfaces.push(['window','6',host[2]]);
+  assert.equal(view().primary,null);
+});
+
+test('RS geometry is source-local and expires without future or hidden draws',()=>{
+  const display=['display','1',[[0,0,0,1000,2000,1000,1]]];
+  const window=['candidate','9007199254740993',[[100,-50,200,700,1400,650,2],[130000,0,0,300,300,0,3]]];
+  const raw={gestures:[],events:[],rs_surfaces:[display,window]};
+  const view=()=>timeline({run:{side:'target'},cards:[],raw}).visual;
+  assert.equal(view().primary,window);
+  const {surfaceAt}=globalThis.PerfSageReplay;
+  assert.equal(surfaceAt(window,99),undefined);
+  assert.deepEqual(surfaceAt(window,100),window[2][0]);
+  assert.equal(surfaceAt(window,100101),undefined);
+  assert.equal(surfaceAt(window,130000),undefined);
+  raw.rs_surfaces.push(['candidate','3',[]]);
+  assert.equal(view().primary,null);
+  assert.equal(view().tasks.length,0);
+});
+
+test('component work and generic animation ends do not select system screens',()=>{
+  const raw={gestures:[],events:[
+    [10,'node_update','harmony',{component:'SCBNegativeScreen'},'owner'],
+    [20,'node_update','harmony',{component:'FormComponent'},'owner'],
+    [30,'animation_end','harmony',{scene:'START_APP_ANI_FORM'},'context'],
+    [40,'animation_start','harmony',{scene:'LAUNCHER_APP_LAUNCH_FROM_ICON'},'context'],
+    [50,'surface_focus','harmony',{scene:'SCBNegativeScreen'},'context'],
+    [60,'system_interaction','harmony',{scene:'Systemui:TracestartDropdownPanel'},'context']]};
+  const v=timeline({run:{side:'target'},cards:[],raw}).visual;
+  assert.deepEqual(v.actions.map(a=>a.view),['icon','feed','panel']);
+  assert.equal(v.actions[1].at,50);
+});
+
+test('a host task closes on the host exit and does not absorb a guest startup',()=>{
+  const raw={gestures:[],events:[
+    [5,'animation_start','host',{scene:'GESTURE_TO_RECENTS'},'context'],
+    [10,'system_interaction','host',{scene:'ENTER_RECENT'},'context'],
+    [20,'system_interaction','guest',{scene:'LAUNCHER_APP_LAUNCH_FROM_WIDGET'},'context'],
+    [25,'system_interaction','guest',{scene:'LAUNCHER_APP_LAUNCH_FROM_RECENTS'},'context'],
+    [30,'system_interaction','host',{scene:'EXIT_RECENT'},'context']]};
+  const v=timeline({run:{side:'target'},cards:[],raw}).visual;
+  assert.equal(v.tasks.length,1);
+  assert.equal(v.tasks[0].confirmedAt,10);
+  assert.equal(v.tasks[0].end,30);
+  assert.equal(v.actions[2].view,'widget');
+});
+
 test('pause needs a low-motion tail and an observed task scene on the same layer',()=>{
   const view=(scene,layer='harmony',lastY=504)=>{
     const raw={gestures:[['complete','harmony',[[0,200,990],[120000,200,500],[180000,201,502],[230000,201,lastY]]]],
