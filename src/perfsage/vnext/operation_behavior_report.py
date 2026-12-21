@@ -186,6 +186,123 @@ def affected_issues(sample):
     return issues
 
 
+def _ledger_table(sample, kind):
+    ids = escape(' '.join(f['observation_id'] for f in sample))
+    if kind == 'target':
+        widths = (14,34,12,12,14,14)
+        headers = ('一级分类','二级分类','影响帧数','涉及占比','累计影响 (ms)','帧均影响 (ms)')
+    else:
+        widths = (12,29,13,11,11,12,12)
+        headers = ('一级分类','二级分类','劣化帧数','目标帧均 (ms)','基线帧均 (ms)','帧均增加 (ms)','累计增加 (ms)')
+    columns = ''.join(f'<col style="width:{width}%">' for width in widths)
+    table = [f'<div class="root-cause-table-wrap"><table class="root-cause-table" data-frame-ledger="{kind}" data-observations="{ids}">',
+             f'<colgroup>{columns}</colgroup><thead><tr>',
+             ''.join(f'<th scope="col">{h}</th>' for h in headers), '</tr></thead>']
+    # The report fills both tables from the same selected rows as the frame cards.
+    if not sample:
+        table.append('<tbody><tr><td colspan="7">缺少可用的差异量测</td></tr></tbody>')
+    return ''.join(table) + '</table></div>'
+
+
+def aligned_operation_statistics(row, evidence, document):
+    """Project the same frame observations and native stage lanes used by the summary."""
+    account = evidence.get('frame_count_balance') or {}
+    frames = account.get('target_frames', ())
+    groups = defaultdict(list)
+    by_execution = defaultdict(list)
+    for frame in frames:
+        by_execution[str(frame.get('execution_id'))].append(frame)
+        if not frame.get('excluded') and (frame.get('target_totals_us') or frame.get('frame_attribution_difference')):
+            groups[frame.get('platform'),frame.get('domain')].append(frame)
+    if not groups:
+        return document, evidence
+
+    segment = '<details class="root-statistics-section"><summary><h3 style="display:inline">'
+    before, marker, rest = document.partition(segment+'预分析根因统计</h3></summary>')
+    if not marker:
+        return document, evidence
+    # The saved population statistics remain available to the investigation.
+    # Replace only the report section, up to the existing detail insertion slot.
+    _, slot, after = rest.partition('<!-- operation-difference-details -->')
+    if not slot:
+        return document, evidence
+    platforms = dict(guest='卓易通客体',aosp='安卓',android='安卓',harmony='鸿蒙',openharmony='鸿蒙')
+    sections = [marker]
+    for (platform, domain), targets in sorted(groups.items(), key=lambda item:str(item[0])):
+        label = escape(platforms.get(platform, platform or '')+' '+(domain or '').upper())
+        sections.append(f'<h4>目标丢帧单帧根因统计 · {label} · {len(targets)} 帧</h4>')
+        sections.append('<p>按目标单帧展示的根因统计，每帧最多 5 项，单项影响至少占帧长的 5%。同一根因在同一帧只计一次，帧均按该根因影响的帧数计算。</p>')
+        sections.append(_ledger_table(targets,'target'))
+        sample = [f for f in targets if f.get('frame_attribution_difference')]
+        net = sum(f['frame_attribution_difference']['duration_us'] for f in sample)
+        duration = f' · 帧长差 {net/1000:+.3f} ms' if sample else ''
+        sections.append(f'<h4>目标比基线劣化统计 · {label} · {len(sample)} 帧{duration}</h4>')
+        sections.append('<p>只统计帧卡“差异分析”中展示的根因。每行按展示该根因的帧数计算两侧帧均值，点击帧数查看对应帧。</p>')
+        unmatched = sum(f['status']=='unmatched' for f in sample)
+        if unmatched:
+            sections.append(f'<p>其中 {unmatched} 帧未选定基线，基线按 0 记账。</p>')
+        if len(sample)<len(targets):
+            sections.append(f'<p>另有 {len(targets)-len(sample)} 帧缺少差异量测，未计入劣化统计。</p>')
+        if any(f['frame_attribution_difference'].get('window_basis_changed') for f in sample):
+            sections.append('<p>部分帧的分析窗口口径发生变化，详见帧卡。</p>')
+        sections.append(_ledger_table(sample,'regression'))
+    skipped = len(frames)-sum(map(len,groups.values()))
+    if skipped:
+        sections.append(f'<p>另有 {skipped} 帧因执行排除或缺少根因账本未计入统计。</p>')
+    sections.append('</details>')
+    before = before.replace('有同执行基线；帧配对以复核为准','有同执行基线')
+    document = before + ''.join(sections) + slot + after
+
+    lanes = row.get('operation_alignment')
+    details = evidence.get('details_html','')
+    if lanes:
+        flow = evidence.get('execution_flow') or {}
+        counts = {str(ex['execution_id']):ex.get('comparable_counts') for ex in flow.get('executions',())}
+        aligned = [segment+'执行对照明细</h3></summary>',
+                   '<p>分段按各自操作起点计时。对应组只在同次执行、同一行内有效。阶段帧数按帧起点统计，'
+                   '区间内丢帧按连续可比区间完整覆盖统计，区间外保留原帧对。</p>',
+                   '<div class="root-cause-table-wrap"><table class="root-cause-table" data-operation-alignment>'
+                   '<thead><tr><th>执行 ID</th><th>目标绘制阶段</th><th>基线绘制阶段</th><th>对照结果</th></tr></thead><tbody>']
+        shown = set()
+        for lane in lanes:
+            identity = str(lane['execution_id'])
+            cells = []
+            for side,_ in _SIDES:
+                clock = lane.get(side)
+                if not clock or not clock['frames']:
+                    cells.append('未观察到绘制帧')
+                    continue
+                text = [f"{escape(clock['application'])} · TID {clock['thread_id']} · {clock['frames']} 帧"]
+                for start,end,_,pair,blocked,n,jank in clock['stages']:
+                    state = '不可比' if blocked else f'对应组 {pair}' if pair else '未确定对应'
+                    text.append(f'{start/1e6:.3f}–{end/1e6:.3f} s · {state} · {n} 帧，丢 {jank} 帧')
+                text.extend(f'排除 {lo/1e6:.3f}–{hi/1e6:.3f} s' for lo,hi in clock['missing'])
+                cells.append('<br>'.join(text))
+            notes = []
+            if 'onset_delta_ns' in lane:
+                notes.append(f"起绘差 {lane['onset_delta_ns']/1e6:+.3f} ms")
+            if identity not in shown:
+                shown.add(identity)
+                if c := counts.get(identity):
+                    notes.append(f"区间内丢帧 {c['target']} / {c['baseline']}（目标 / 基线）")
+                entries = by_execution[identity]
+                if entries:
+                    paired = Counter(f['status'] for f in entries)
+                    notes.append(f"本执行基线正常 {paired['normal']} 帧，双方丢帧 {paired['jank']} 对，未匹配 {paired['unmatched']} 帧")
+                    for f in entries:
+                        if not f['inside']:
+                            peer = ' → '+str(f['baseline']) if f['baseline'] is not None else ''
+                            notes.append('未完整落入区间 '+escape(str(f['target'])+peer))
+            name = escape(identity)+'<br>'+escape(platforms.get(lane['platform'],lane['platform']))
+            aligned.append('<tr>'+''.join('<td>'+cell+'</td>' for cell in (name,*cells,'<br>'.join(notes) or '—'))+'</tr>')
+        aligned.append('</tbody></table></div></details>')
+        prefix, existing, suffix = details.partition(segment+'执行对照明细</h3></summary>')
+        if existing:
+            details = prefix + suffix.partition('</table></div></details>')[2]
+        evidence = dict(evidence,details_html=''.join(aligned)+details)
+    return document, evidence
+
+
 def drawing_observations(lanes):
     """Describe the original clocks, including time outside the paired callbacks."""
     for lane in lanes:

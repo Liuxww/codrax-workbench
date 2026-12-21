@@ -151,7 +151,8 @@ def _project_codrax_reports(overview, has_baseline, pack_answer):
                 evidence=_project_operation_jank_distribution(evidence)
                 if statistics := row.get('operation_statistics'):
                     html = statistics.get('html', '')
-                    clean = _LEGACY_OUTSIDE_STAGE_NOTE.sub('', html)
+                    from .vnext.operation_behavior_report import aligned_operation_statistics
+                    clean, evidence = aligned_operation_statistics(row, evidence, _LEGACY_OUTSIDE_STAGE_NOTE.sub('', html))
                     if clean != html:
                         row = dict(row, operation_statistics=dict(statistics, html=clean))
             revision=evidence.get('operation_summary') or {}
@@ -166,8 +167,11 @@ def _project_codrax_reports(overview, has_baseline, pack_answer):
             if group=='operation_comparison' and evidence:
                 ledger=evidence.get('comparison_ledger') or {}
                 gaps=ledger.get('gaps') or {}
-                if 'execution_flow' in evidence or 'resources' in evidence or 'targeted_resources' in gaps:
+                if 'execution_flow' in evidence or 'resources' in evidence or 'frame_count_balance' in evidence or 'targeted_resources' in gaps:
                     evidence=dict(evidence)
+                    # The frame ledger has already supplied the statistics and links.
+                    # Retain the full investigation input only in analysis.json.
+                    evidence.pop('frame_count_balance',None)
                     evidence.pop('execution_flow',None)
                     evidence.pop('resources',None)
                     if 'targeted_resources' in gaps:

@@ -428,7 +428,12 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           html=html.replace(/<p><strong>启动条件(?:一致|不同|待确认) · [^<]*<\/strong><\/p>/,'');
         }
       }
-      const title='<h2>辅助统计与快速分析</h2>';
+      if(html.includes('data-frame-ledger="target"')){
+      const cards=new Map(targetItems.map(card=>[card.frame_key,card]));
+      html=html.replace(/(data-frame-ledger="(target|regression)" data-observations="([^"]+)"[^>]*>[\s\S]*?<\/thead>)/g,
+        (head,_,kind,ids)=>head+frameRootStatistics(ids.split(' '),cards,kind==='regression'));
+    }
+    const title='<h2>辅助统计与快速分析</h2>';
       let totals=hasBaseline&&(revision||stagedComparison)?html.match(operationTotals)?.[0]:'';
       if(totals)html=html.replace(totals,'');
       if(single&&revision&&operation.target_count!=null)
@@ -1186,7 +1191,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const group=single&&(ov.trace_frame_analysis?.groups||[]).find(item=>
           item.app_name===row.app_name&&item.test_scene_name===row.test_scene_name&&item.atom_scene_operation===row.atom_scene_operation);
         const originalReports=[];
-        const html=single||stagedComparison||evidence?.operation_summary||evidence?.focus_html?operationWithInvestigation(documentHtml,evidence,
+        const html=single||stagedComparison||evidence?.operation_summary||evidence?.focus_html||documentHtml.includes('data-frame-ledger=')?operationWithInvestigation(documentHtml,evidence,
           group?.agent_analysis?.frame_comparisons||row.agent_analysis?.frame_comparisons||[],single,originalReports,row,stagedComparison,
           group?.agent_analysis?.depth_rows||row.agent_analysis?.depth_rows):withOperationEvidence(documentHtml,evidence);
         const drawing=!html.includes('data-operation-alignment')&&row.drawing_observations?.length
@@ -2289,6 +2294,64 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
     });
   }
 
+  function frameRootStatistics(ids,cards,regression){
+    const groups=new Map();
+    let missing=0;
+    for(const id of ids){
+      const card=cards.get(id);
+      // Use only the rows the two frame-card panels actually display.
+      const rows=regression
+        ?card&&['measured','new_frame'].includes(framePairAttribution(card)?.status)&&displayedFrameRows(card)
+        :frameAttributionRows(card?.target);
+      if(!rows){missing++;continue;}
+      for(const row of rows){
+        const [category,...path]=row.levels;
+        const name=path.join('·')||category;
+        if(!groups.has(category))groups.set(category,new Map());
+        const group=groups.get(category);
+        if(!group.has(name))group.set(name,{name,total:0,target:0,baseline:0,frames:new Map()});
+        const issue=group.get(name);
+        issue.total+=row.impact_us;
+        issue.frames.set(id,(issue.frames.get(id)||0)+row.impact_us);
+        if(regression){
+          // Only the leading impact measurement belongs to the cause. Other rows are evidence.
+          const impact=row.comparison_tables?.[0]?.rows[0];
+          for(const side of ['target','baseline']){
+            issue[side]+=Number.isFinite(impact?.[side])?Math.round(impact[side]*1000):NaN;
+          }
+        }
+      }
+    }
+    const ms=us=>Number.isFinite(us)?(Math.round(us)/1000).toFixed(3):'—';
+    const rank=(a,b)=>b.frames.size-a.frames.size||b.total-a.total;
+    const sections=[];
+    for(const [category,group] of groups){
+      const issues=[...group.values()].sort(rank);
+      let heading='<th scope="rowgroup" rowspan="'+issues.length+'" class="root-cause-category">'+esc(category)+'</th>';
+      const rows=issues.map(({name,total,target,baseline,frames})=>{
+        const links=[...frames].sort((a,b)=>b[1]-a[1]).map(([id,us])=>{
+          const card=cards.get(id);
+          const pair=!regression?'':hasFrameMatch(card)?' → '+card.baseline.vsync_id:'（未匹配）';
+          return '<div><button type="button" class="root-frame-link" data-codrax-side="target" data-codrax-observation="'+
+            esc(id)+'">'+esc(card.target.vsync_id+pair)+'</button>　'+(regression?'+':'')+ms(us)+' ms</div>';
+        }).join('');
+        const count=frames.size;
+        const values=regression
+          ?'<td>'+ms(target/count)+'</td><td>'+ms(baseline/count)+'</td><td><strong>+'+ms(total/count)+'</strong></td><td>+'+ms(total)+'</td>'
+          :'<td>'+(100*count/(ids.length-missing)).toFixed(1)+'%</td><td>'+ms(total)+'</td><td><strong>'+ms(total/count)+'</strong></td>';
+        const line='<tr>'+heading+'<th scope="row" class="root-cause-title">'+esc(name)+'</th>'+
+          '<td><details class="root-cause-frames"><summary>'+count+' 帧</summary>'+links+'</details></td>'+values+'</tr>';
+        heading='';
+        return line;
+      });
+      sections.push({first:issues[0],html:'<tbody>'+rows.join('')+'</tbody>'});
+    }
+    const body=sections.sort((a,b)=>rank(a.first,b.first)).map(s=>s.html).join('');
+    const note=missing?missing+' 帧缺少对应帧卡数据，未计入统计。':'';
+    const empty=regression?'帧卡中没有可展示的劣化根因。':'没有达到展示门槛的单帧根因。';
+    return body+(!body||note?'<tbody><tr><td colspan="'+(regression?7:6)+'">'+note+
+      (!body&&missing<ids.length?empty:'')+'</td></tr></tbody>':'');
+  }
   function emptyFrameDifference(difference){
     const us=difference.duration_us;
     return '帧长差异 '+(us>0?'+':'')+(us/1000).toFixed(3)+' ms，暂无可展示的劣化根因';

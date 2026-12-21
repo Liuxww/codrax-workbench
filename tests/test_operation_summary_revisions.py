@@ -1017,6 +1017,56 @@ def test_no_new_jank_does_not_promote_shared_only_findings(monkeypatch):
     assert summary['jank_review']['text']==balance['text']
 
 
+def test_auxiliary_statistics_keep_native_alignment_and_signed_groups():
+    from perfsage.vnext.operation_behavior_report import aligned_operation_statistics
+
+    def frame(key, status, domain, amount):
+        return dict(observation_id=key,execution_id='1.1',target=77,baseline=55 if status!='unmatched' else None,
+                    inside=False,domain=domain,platform='harmony',status=status,
+                    target_totals_us={'load':1000+amount},baseline_totals_us={'load':1000},
+                    frame_attribution_difference=dict(duration_us=amount,totals_us={'load':amount}))
+
+    frames = [frame('a','normal','ui',2000), frame('b','normal','ui',-100),
+              frame('c','jank','ui',5000), frame('d','normal','rs',3000)]
+    for f, us in zip(frames[:2], [2400,900]):
+        f['frame_attribution_difference']['issue_operands'] = [
+            dict(key=['load','main','draw'],title='draw',target_us=us,baseline_us=1000)]
+    added = frame('e','unmatched','rs',8000)
+    added.update(target_totals_us={'load':8000},baseline_totals_us=None)
+    frames.append(added)
+    frames.append(dict(frame('skip','jank','ui',84000),excluded=True))
+    clock = dict(application='app<name>',thread_id=20,frames=3,
+                 stages=[[0,10000,1,1,False,1,1],[10000,20000,1,2,False,2,0]],missing=[[15000,20000]])
+    row = dict(operation_alignment=[dict(execution_id='1.1',platform='harmony',target=clock,baseline=clock)])
+    evidence = dict(frame_count_balance=dict(target_frames=frames),
+                    execution_flow=dict(executions=[dict(execution_id='1.1',comparable_counts=dict(target=2,baseline=1))]))
+    html = ('<details class="root-statistics-section"><summary><h3 style="display:inline">预分析根因统计</h3></summary>'
+            '<p>旧统计</p></details><!-- operation-difference-details -->')
+    content, result = aligned_operation_statistics(row,evidence,html)
+    assert content.count('data-frame-ledger=') == 4 and '旧统计' not in content
+    assert content.count('data-frame-ledger="target"') == content.count('data-frame-ledger="regression"') == 2
+    assert '鸿蒙 UI · 3 帧 · 帧长差 +6.900 ms' in content
+    assert '鸿蒙 RS · 2 帧 · 帧长差 +11.000 ms' in content
+    assert '1 帧未选定基线' in content and '+84.000' not in content
+    assert content.count('data-observations="a b c"')==2
+    assert '新增丢帧 · 基线正常' not in content and '双方丢帧' not in content
+    details = result['details_html']
+    assert '区间内丢帧 2 / 1' in details and '未完整落入区间 77 → 55' in details
+    assert '排除 0.015–0.020 s' in details and '对应组 2' in details and 'app&lt;name&gt;' in details
+    from perfsage.vnext.operation_behavior_report import frame_ledger_evidence
+    isolated = frame_ledger_evidence(dict(frame_metrics=dict(frame_attribution=dict(
+        platform='harmony',domain='ui',totals_us={'load':300}))),False)
+    partial = dict(frame_count_balance=dict(target_frames=[dict(isolated,observation_id='solo',execution_id='1.1')]))
+    single, _ = aligned_operation_statistics({},partial,html)
+    assert 'data-frame-ledger="target" data-observations="solo"' in single
+    assert '缺少可用的差异量测' in single
+    assert 'details_html' not in evidence
+    assert aligned_operation_statistics(row,{},html)==(html,{})
+    assert '一级分类</th><th scope="col">二级分类' in content
+    assert '劣化帧数' in content and '只统计帧卡' in content
+    assert 'data-ledger-issue' not in content and 'data-ledger-group' not in content
+
+
 def test_comparison_keeps_cluster_parts_without_charging_their_parent_again():
     from perfsage.vnext.operation_behavior_report import issue_operands
     sides = [dict(breakdown_us={'supply':{'cluster':us,'priority_insufficient':1}},
