@@ -647,7 +647,8 @@ def test_aligned_event_keeps_third_stage_despite_other_jank(tmp_path,event,basel
     span=doc['drawing_stages'][0]
     assert span['target'][2][3]==span['baseline'][2][3]>0
     assert ref['frame_identity']==91 or 1200<ref['frame_identity']<1300
-    assert all(c['frame_id']==91 or 1200<c['frame_id']<1300 for c in row['preanalysis_candidates'])
+    # Ordinary drawing boundaries inform ranking without excluding neighbouring candidates.
+    assert row['preanalysis_candidates'][0]['frame_id']==ref['frame_identity']
 
 
 @pytest.mark.parametrize('with_click',[False,True])
@@ -769,7 +770,8 @@ def test_stretched_changes_preserve_independent_short_frame_tail(tmp_path,short_
     assert [s[0] for s in span['baseline']]==[0,2000000,4000000]
     assert span['target'][-1][3]==span['baseline'][-1][3]>0
     assert not span.get('missing')
-    assert ref and all(900<=c['frame_id']<1000 for c in row['preanalysis_candidates'])
+    assert ref and 900<=ref['frame_identity']<1000
+    assert row['preanalysis_candidates'][0]['frame_id']==ref['frame_identity']
 
 
 @pytest.mark.parametrize('platform',['guest','aosp','harmony'])
@@ -827,7 +829,8 @@ def test_unpaired_valley_keeps_three_dense_pairs(tmp_path,platform,reverse):
     assert [s[3] for s in split if not s[4]]==[s[3] for s in steady]
     assert ref and row['preanalysis_candidates']
     low,high=(900,975) if reverse else (915,1010)
-    assert all(low<=c['frame_id']<high for c in row['preanalysis_candidates'])
+    assert low<=ref['frame_identity']<high
+    assert row['preanalysis_candidates'][0]['frame_id']==ref['frame_identity']
 
 
 @pytest.mark.parametrize('platform',['guest','aosp','harmony'])
@@ -863,7 +866,8 @@ def test_cadence_pairs_restrict_candidates_when_baseline_continues(tmp_path,plat
     tail,=span['missing']
     assert tail['side']=='baseline' and tail['signal']=='coverage'
     assert ref and row['preanalysis_candidates']
-    assert all(840<=c['frame_id']<905 for c in row['preanalysis_candidates'])
+    assert 840<=ref['frame_identity']<905
+    assert row['preanalysis_candidates'][0]['frame_id']==ref['frame_identity']
 
 
 def test_shifted_density_valley_keeps_independent_bounds(tmp_path):

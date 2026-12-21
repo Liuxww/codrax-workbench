@@ -136,10 +136,12 @@ def test_distant_anchor_is_context_for_reference_behavior(tmp_path):
         operation_window_basis='capture_envelope')
     matching, row, reference = match_for(result, 41)
     assert matching['counts']['unmatched'] == 0
-    assert reference['frame_identity'] == 902
+    assert reference['frame_identity'] == 901
     assert row['correspondence_use'] == 'matched'
     evidence=row['selection_evidence']
-    assert evidence['reference_position_residual_us'] > 1_000_000
+    tail, = matching['drawing_stages'][0]['missing']
+    assert (tail['side'], tail['signal'], tail['start_us']) == ('baseline','event_tail',3_100_000)
+    assert evidence['reference_position_residual_us']==10_000
     assert evidence['reference_event_time_weight'] < 1e-6
     assert evidence['reference_position_band'] is None
     assert evidence['ranking_score'] == evidence['identity_score']
@@ -321,7 +323,7 @@ def test_global_count_precedes_relayout_stage_agreement(tmp_path):
     assert match_for(result,42)[2]['frame_identity']==902
 
 
-def test_same_relayout_phase_prefers_distinctive_work_over_event_time(tmp_path):
+def test_same_relayout_phase_keeps_admitted_nearby_candidate(tmp_path):
     relayout=('VRI[Document]-relayoutWindow#first=false','draw-VRI[Document]')
     result=execute(tmp_path,
         [frame(39,1.,.001,('ActivityResume',)),frame(40,1.01,.001),
@@ -329,4 +331,8 @@ def test_same_relayout_phase_prefers_distinctive_work_over_event_time(tmp_path):
         [frame(899,1.,.001,('ActivityResume',)),frame(900,1.01,.001),
          frame(901,2.81,.005,relayout),frame(902,3.8,.02,relayout+('DistinctiveWork',))],
         operation_window_basis='capture_envelope')
-    assert match_for(result,41)[2]['frame_identity']==902
+    matching,row,ref=match_for(result,41)
+    tail, = matching['drawing_stages'][0]['missing']
+    assert (tail['side'], tail['signal'], tail['start_us']) == ('baseline','event_tail',3_000_000)
+    assert ref['frame_identity']==901
+    assert [c['frame_id'] for c in row['preanalysis_candidates']]==[901]
