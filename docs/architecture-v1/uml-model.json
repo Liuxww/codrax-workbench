@@ -2152,6 +2152,8 @@
     "NativeFrameAttribution": {
       "kind": "cpp",
       "members": [
+        "Trace thumbnail: trace_ranges_us, functions[].execution_windows_us, lock_groups[].intervals_us and scheduler[].parts_intervals_us -> display_ledger ready_ranges_us -> attributionWindow by source, side and displayed rank",
+        "OpenHarmony preview: UI main only, RS main and render (FrameDirectory.rs_cycles by source-local callback -> rs_attribution_cycle -> rs_render). Baseline references use their own row. Other threads require displayed single-frame evidence.",
         "frame_attribution(SourceEntry, ScopeDescriptor, ScopeEvidence, ComparisonFrameWork, finding, CpuFrequencyDomains, ControlView, ConstraintFactsSource, allow_work_observation, FrameIoAccess) -> frame-attribution/1",
         "sparse_work by role: unknown_cpu_execution, observed_work_ns, covered_running_ns, unexplained_running_ns, coverage_ratio",
         "wait_rows worker evidence: other_functions (running_time, cpu_load, equivalent_running_status, cnt), io_objects and io_details scoped by worker and side",

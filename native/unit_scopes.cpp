@@ -618,6 +618,10 @@ void select_requested_application(perfsage::unit::ScopePlan& plan,const SourceSe
     for(auto& [index,window]:directory.aosp_windows)
         if(remap[index]<retained.size())retained_windows.emplace(remap[index],std::move(window));
     directory.aosp_windows=std::move(retained_windows);
+    decltype(directory.rs_cycles) retained_cycles;
+    for(const auto& [index,cycle]:directory.rs_cycles)
+        if(remap[index]<retained.size())retained_cycles.emplace(remap[index],cycle);
+    directory.rs_cycles=std::move(retained_cycles);
     auto& samples=plan.threshold_samples;
     samples.erase(std::remove_if(samples.begin(),samples.end(),[&](const auto& sample) {
         const auto& frame=sample.frame;
@@ -1705,8 +1709,13 @@ HarmonyPresentationResult harmony_first_application_presentation(const Store& st
 
 std::map<std::pair<I,std::size_t>,HarmonyFrameDetails> harmony_frame_details(
     const Store& store,const std::vector<FrameRef>& frames,I minimum_duration_ns,
-    const perfsage::unit::ControlView& control) {
-    if(std::none_of(frames.begin(),frames.end(),[&](const auto& frame){
+    const perfsage::unit::ControlView& control,HarmonyRadarIndex* selected_rs=nullptr) {
+    // Normal RS callbacks can be selected as baseline references too.
+    std::set<I> rs_processes;
+    if(selected_rs)for(const auto& frame:frames)
+        if(frame.platform=="harmony"&&perfsage::unit::render_service_name(store.thread_name(frame.process)))
+            rs_processes.insert(frame.process);
+    if(rs_processes.empty()&&std::none_of(frames.begin(),frames.end(),[&](const auto& frame){
         return frame.platform=="harmony"&&frame.end-frame.start>minimum_duration_ns;}))return {};
     const auto& app_frame=perfsage::unit::harmony_frame_timestamp();
     static const std::regex receive_vsync(R"(^(?:H:)?ReceiveVsync\b.*?\bnow:([0-9]+)\b.*?\bvsyncId:([0-9]+)\b)",std::regex::icase);
@@ -1726,6 +1735,8 @@ std::map<std::pair<I,std::size_t>,HarmonyFrameDetails> harmony_frame_details(
             const auto& row=thread.second[index];
             if(!row.closed||row.end()<=row.start()||row.asynchronous||perfsage::non_stack_marker(row.name,row.asynchronous))continue;
             const auto view=perfsage::hitrace_name(row.name);
+            if(selected_rs&&rs_processes.count(row.pid)&&view.rfind("Render vsyncId:",0)==0)
+                selected_rs->observe_render(row,thread.second);
             // Inspect only relevant emitters; ordinary function names never
             // need a copy or a transaction regex pass.
             if(view.find("ReceiveVsync")==std::string_view::npos&&view.find("MarshRSTransactionData")==std::string_view::npos&&
@@ -3090,7 +3101,8 @@ void add_explicit_row(perfsage::unit::ScopePlan& plan,const SourceSet& sources,c
 
 }
 
-void auto_duration_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDirectory& directory,const SourceSet& sources,
+void auto_duration_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDirectory& directory,
+    decltype(directory.rs_cycles)& cycles,const SourceSet& sources,
     const std::vector<std::vector<FrameRef>>& frame_refs,const Value& policy,
     const perfsage::unit::ControlView& control,
     std::optional<std::size_t> only_source={},std::vector<DetectedMetric>* pending=nullptr) {
@@ -3108,13 +3120,25 @@ void auto_duration_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
     const bool collect=sources.entries.size()==1&&policy.at("_summary_detector_facts").integer()==1;
     for(std::size_t source=only_source.value_or(0);source<frame_refs.size()&&(!only_source||source==*only_source);++source) {
         check_cancelled(control);const auto source_lease=sources.acquire(source);if(!source_lease.store)continue;
-        const auto harmony_details=harmony_frame_details(*sources.acquire(source).store,frame_refs[source],threshold,control);
+        HarmonyRadarIndex selected_rs;
+        const auto harmony_details=harmony_frame_details(*source_lease.store,frame_refs[source],threshold,control,&selected_rs);
         if(collect)directory.diagnostics["operation_detector_facts"]=Object{};
         for(const auto& frame:frame_refs[source]) {
             if(collect)directory.diagnostics["operation_detector_facts"][std::to_string(frame.tid)+":"+
                 std::to_string(frame.start)+":"+std::to_string(frame.end)]=
                 Object{{"detector","frame_duration"},{"unit","ns"},{"value",frame.end-frame.start},
                     {"threshold",threshold},{"anomalous",frame.end-frame.start>threshold}};
+            if(frame.platform=="harmony"&&frame.identity>=0&&frame.tid==frame.process&&
+               perfsage::hitrace_name(frame.name).rfind("ReceiveVsync name:rs",0)==0) {
+                const auto cycle=selected_rs.render_cycles.find({frame.process,frame.identity});
+                if(cycle!=selected_rs.render_cycles.end()&&cycle->second) {
+                    const auto& task=*cycle->second;
+                    const auto* name=source_lease.store->thread_name(task.tid);
+                    if(name&&name->rfind("RSUniRenderThre",0)==0&&task.start()>=frame.start&&
+                       task.start()<frame.end&&task.end()>task.start())
+                        cycles[frame.row]={task.tid,task.start(),std::min(task.end(),frame.end)};
+                }
+            }
             if(frame.end-frame.start<=threshold)continue;
             directory.rows[frame.row].detection_state=1;
             auto metric=metric_record(sources.acquire(source),frame,"frame_duration",frame.start,frame.end,
@@ -3129,6 +3153,8 @@ void auto_duration_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
                 scope["vsync_id"]=linked&&linked->vsync_id>=0?Value(linked->vsync_id):
                     frame.identity>=0?Value(frame.identity):Value();
                 if(linked&&linked->vsync_timestamp_ns>=0)scope["app_vsync_timestamp_ns"]=linked->vsync_timestamp_ns;
+                if(auto it=cycles.find(frame.row);it!=cycles.end())
+                    scope["rs_attribution_cycle"]=it->second.metadata(frame.identity);
                 scope["rs_association"]=linked&&linked->rs_command_start_ns>=0?"transaction_flag_exact":
                     linked&&linked->transaction_flag?"transaction_submitted_rs_unconfirmed":"no_matching_drawing_transaction";
                 if(linked&&linked->transaction_flag) {
@@ -5679,6 +5705,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
              detection_mode=="jank_event_sync"||detection_mode=="trace_marker"||detection_mode=="present_fence");
         if(parallel_detection) {
             struct SourceDetection {
+                decltype(directory->rs_cycles) rs_cycles;
                 std::vector<DetectedMetric> metrics;
                 std::vector<perfsage::unit::FrameThresholdSample> threshold_samples;
                 std::optional<I> frame_duration_threshold_ns;
@@ -5692,7 +5719,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
                 // Directory storage is fixed for this phase. A detector only
                 // updates detection_state on its own source's rows; all plan
                 // appends and metric-to-frame associations happen after join.
-                auto_duration_scopes(local,*directory,sources,frame_refs,jank,worker_control,source,&result.metrics);
+                auto_duration_scopes(local,*directory,result.rs_cycles,sources,frame_refs,jank,worker_control,source,&result.metrics);
                 auto_interval_scopes(local,*directory,sources,range_policy,frame_refs,worker_control,source,&result.metrics);
                 auto_marker_scopes(local,*directory,sources,jank,frame_refs,worker_control,source,&result.metrics);
                 auto_present_fence_scopes(local,*directory,sources,range_input,jank,frame_refs,worker_control,source,&result.metrics);
@@ -5708,6 +5735,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
                 if(metric.after_sources==delayed)
                     emit_detected_metric(plan,*directory,sources,frame_refs,control,std::move(metric),nullptr);
             for(auto& source:detected) {
+                directory->rs_cycles.merge(source.rs_cycles);
                 if(source.frame_duration_threshold_ns)
                     plan.frame_duration_threshold_ns=source.frame_duration_threshold_ns;
                 plan.threshold_samples.insert(plan.threshold_samples.end(),
@@ -5721,7 +5749,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
                 }
             }
         } else {
-            auto_duration_scopes(plan,*directory,sources,frame_refs,jank,control);
+            auto_duration_scopes(plan,*directory,directory->rs_cycles,sources,frame_refs,jank,control);
             auto_interval_scopes(plan,*directory,sources,range_policy,frame_refs,control);
             auto_marker_scopes(plan,*directory,sources,jank,frame_refs,control);
             auto_present_fence_scopes(plan,*directory,sources,range_input,jank,frame_refs,control);

@@ -8,9 +8,18 @@ def display_ledger(ledger):
         return ledger
     result = dict(ledger)
     names, peers = {}, {}
+    ready = []
     for row in result.pop('scheduler'):
         tid = row['thread_id']
         names.setdefault(str(tid), row.get('thread_name'))
+        if 'start_us' in row and 'end_us' in row:
+            parts = row.get('parts_us') or {}
+            if row.get('parts_intervals_us'):
+                ready.extend([row['entry'], part, tid, start, end]
+                             for part, start, end in row['parts_intervals_us'])
+            elif len(parts) <= 1:
+                ready.append([row['entry'], next(iter(parts), row.get('reason')), tid,
+                              row['start_us'], row['end_us']])
         if not (row.get('parts_us') or {}).get('cpu_competition'):
             continue
         for peer in row.get('cpu_occupants', ()):
@@ -22,6 +31,8 @@ def display_ledger(ledger):
             peers[key]['overlap_us'] += peer['overlap_us']
     if names:
         result['scheduler_names'] = names
+    if ready:
+        result['ready_ranges_us'] = ready
     if peers:
         result['competition_peers'] = list(peers.values())
     return result

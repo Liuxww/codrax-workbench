@@ -103,6 +103,7 @@ Value thread_identity(const facts::Store& store,I tid,I stamp) {
 using LockKey=std::tuple<I,std::string,std::string>;
 struct LockAccount {
     I duration=0;
+    Array intervals;
     struct Contribution {
         InversionEvidence inversion;
         Amounts parts;
@@ -122,6 +123,7 @@ struct Ledger {
     std::map<std::tuple<std::string,I,I>,std::pair<I,I>> switches;
     I truncated=0,crossing=0,skipped=0;
     Array scheduler,waits;
+    Array trace_ranges;
     std::map<I,const Value*> observations;
     I main_tid;
     Ledger(const facts::Store& source,I dir,const ControlView& ctl,I main)
@@ -202,6 +204,7 @@ struct Ledger {
         }
         Event active;
         Amounts measured;
+        Array segments;
         for(auto it=events.begin();std::next(it)!=events.end();++it) {
             const auto& change=it->second;
             active.busy+=change.busy;active.idle+=change.idle;active.outside+=change.outside;active.quota+=change.quota;
@@ -210,9 +213,12 @@ struct Ledger {
                 it->first<first+direct?"cpu_competition":active.idle&&!all_busy?"idle_wait":
                 all_busy&&!active.idle?"cpu_competition":"ready_unknown";
             measured[key]+=std::next(it)->first-it->first;
+            if(!segments.empty()&&segments.back().items()[0].text()==key)segments.back().items()[2]=std::next(it)->first;
+            else segments.emplace_back(Array{key,it->first,std::next(it)->first});
         }
         for(auto& [key,t]:measured)parts[key]+=t;
         record["parts_us"]=amounts(measured);
+        if(measured.size()>1)record["parts_intervals_us"]=std::move(segments);
     }
     void ready(const std::string& entry,Amounts& parts,I tid,const facts::State& state,I a,I b,
                InversionEvidence* inversion=nullptr);
@@ -577,7 +583,11 @@ void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* loc
     // intervals even if the whole call is a named fence, IPC or runtime wait.
     auto residual=[&](I l,I r,const char* why){
         auto& parts=book.groups[entry];
-        if(locked||p.wait_tags.empty()){parts[why]+=r/1000-l/1000;return;}
+        if(locked||p.wait_tags.empty()){
+            parts[why]+=r/1000-l/1000;
+            if(!locked)book.trace_ranges.emplace_back(Array{entry,why,p.tid,l/1000,r/1000});
+            return;
+        }
         std::vector<I> cuts{l,r};
         for(const auto& tag:p.wait_tags)if(tag.start<r&&l<tag.end) {
             cuts.push_back(std::max(l,tag.start));cuts.push_back(std::min(r,tag.end));
@@ -588,11 +598,16 @@ void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* loc
             const Participant::Context* best=nullptr;
             for(const auto& tag:p.wait_tags)
                 if(tag.start<=cuts[i-1]&&tag.end>=cuts[i]&&(!best||tag.end-tag.start<best->end-best->start))best=&tag;
-            parts[best?"wait_"+best->name:std::string(why)]+=us;
+            const auto part=best?"wait_"+best->name:std::string(why);
+            parts[part]+=us;
+            book.trace_ranges.emplace_back(Array{entry,part,p.tid,cuts[i-1]/1000,cuts[i]/1000});
         }
     };
     auto* account=locked?&book.locks[{p.tid,locked->kind,locked->key}]:nullptr;
-    if(account)account->duration+=b/1000-a/1000;
+    if(account){
+        account->duration+=b/1000-a/1000;
+        account->intervals.emplace_back(Array{a/1000,b/1000});
+    }
     auto& amounts=book.groups[entry];
     auto segment=std::lower_bound(p.segments.begin(),p.segments.end(),a,
         [](const Value* s,I t){return s->at("end_ns").integer()<=t;});
@@ -678,6 +693,7 @@ void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* loc
                         auto& parts=local?local->parts:worker.parts;
                         static const char* states[]={"unknown","running","ready","sleep","d","io"};
                         worker.states[s?states[s->kind]:"unknown"]+=t;
+                        if(s&&s->kind!=2&&t)book.trace_ranges.emplace_back(Array{entry,states[s->kind],tid,left/1000,right/1000,p.tid});
                         if(!s)parts["unresolved"]+=t;
                         else if(s->kind==1)(local?local->running:worker.running).emplace_back(left,right);
                         else if(s->kind==2)book.ready(entry,parts,tid,*s,left,right,
@@ -721,16 +737,20 @@ std::string stage_name(std::string_view name) {
 }
 
 void cluster_detail(const Value& context,const Value& supply,I frame_start,I tid,const std::string& role,
-        I cluster,Amounts& cluster_parts,Array& occupants,FunctionCompute* work=nullptr,Array* processors=nullptr) {
+        I cluster,Amounts& cluster_parts,Array& occupants,Array& ranges,FunctionCompute* work=nullptr,Array* processors=nullptr) {
+    const char* group=role=="blocker"?"worker_supply":"supply";
     const auto& capacity=get(context,"constraint_higher_capacity");
     const auto& idle=rows(get(get(capacity,"idle"),"intervals"));
     const auto& busy=rows(get(get(capacity,"occupied"),"intervals"));
     std::size_t ii=0,bi=0;
-    auto overlap=[](const Array& list,std::size_t& pos,I l,I u) {
+    auto overlap=[&](const Array& list,std::size_t& pos,I l,I u,const char* part,double loss) {
         while(pos<list.size()&&list[pos].at("end_ns").integer()<=l)++pos;
         I sum=0;
-        for(auto j=pos;j<list.size()&&list[j].at("start_ns").integer()<u;++j)
-            sum+=std::max<I>(0,std::min(u,list[j].at("end_ns").integer())-std::max(l,list[j].at("start_ns").integer()));
+        for(auto j=pos;j<list.size()&&list[j].at("start_ns").integer()<u;++j){
+            const I a=std::max(l,list[j].at("start_ns").integer()),b=std::min(u,list[j].at("end_ns").integer());
+            sum+=std::max<I>(0,b-a);
+            if(loss>0&&b/1000>a/1000)ranges.emplace_back(Array{group,part,tid,a/1000,b/1000});
+        }
         return sum;
     };
     struct Cpu {I elapsed=0;double loss=0;const Value* reference=nullptr;};
@@ -753,8 +773,9 @@ void cluster_detail(const Value& context,const Value& supply,I frame_start,I tid
             auto& cpu=cpus[slice.at("cpu").integer()];
             cpu.reference=&slice;cpu.elapsed+=r-l;cpu.loss+=(r-l)*loss;
         }
-        opportunity+=overlap(idle,ii,std::max(l,frame_start+20000000),r)*loss;
-        occupied+=overlap(busy,bi,l,r)*loss;
+        opportunity+=overlap(idle,ii,std::max(l,frame_start+20000000),r,"migration_opportunity",loss)*loss;
+        occupied+=overlap(busy,bi,l,r,"higher_capacity_busy",loss)*loss;
+        if(loss>0)ranges.emplace_back(Array{group,"cluster",tid,l/1000,r/1000});
         while(placement<placed.size()&&placed[placement].at("end_ns").integer()<=l)++placement;
         if(loss<=0||!peak||placement==placed.size())continue;
         const auto& run=placed[placement];
@@ -768,7 +789,10 @@ void cluster_detail(const Value& context,const Value& supply,I frame_start,I tid
             if(!other||other>capacity){restricted_to_tier=false;break;}
             seen|=id.integer()==actual;
         }
-        if(seen&&restricted_to_tier)restricted+=(r-l)*loss;
+        if(seen&&restricted_to_tier){
+            restricted+=(r-l)*loss;
+            ranges.emplace_back(Array{group,"affinity_capacity",tid,l/1000,r/1000});
+        }
     }
     const I migration=std::min(cluster,I(opportunity/1000));
     const I contention=std::min(cluster-migration,I(occupied/1000));
@@ -896,11 +920,11 @@ std::string execution_point(std::string_view raw) {
 // the same rounding as the frame integration even for very short invocations.
 void execution_detail(const facts::Store& store,const Participant& p,const std::string& role,
         const Value& supply,I frame_start,I expected,Array& functions,Array& processors,Amounts& stages,
-        Amounts& cluster_parts,Array& occupants,const ControlView& control,Object* sparse_work) {
+        Amounts& cluster_parts,Array& occupants,Array& ranges,const ControlView& control,Object* sparse_work) {
     const auto& ev=p.evidence;
     FunctionCompute work(0);
     cluster_detail(get(ev.metadata,"constraint_context"),supply,frame_start,p.tid,role,
-        get(supply,"cluster_saved_ns").integer()/1000,cluster_parts,occupants,&work,&processors);
+        get(supply,"cluster_saved_ns").integer()/1000,cluster_parts,occupants,ranges,&work,&processors);
     if(!expected)return;
     const auto& source=store.function_rows(p.tid);
     struct Cut {I stamp,index;bool begin;};
@@ -917,7 +941,7 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
     };
     std::sort(cuts.begin(),cuts.end(),[](const Cut& a,const Cut& b){return std::tie(a.stamp,a.begin)<std::tie(b.stamp,b.begin);});
     std::set<I,decltype(by_start)> active(by_start);
-    struct Group {I us=0,raw=0,count=0,partial=0,wall=0,line=0;bool wrapper=false,entry=false;std::string original,example_path;FrameWorkTag tag;Amounts leaves,points;std::set<std::string> transactions;SurfaceDraws draws;};
+    struct Group {I us=0,raw=0,count=0,partial=0,wall=0,line=0;bool wrapper=false,entry=false;std::string original,example_path;FrameWorkTag tag;Amounts leaves,points;std::set<std::string> transactions;SurfaceDraws draws;Array ranges;};
     std::map<std::tuple<std::string,std::string,std::string>,Group> groups;
     std::set<I> counted;
     I cursor=0,assigned=0,marked_running=0,wrapper_load=0;
@@ -963,6 +987,11 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 if(stage.empty())stage="other";
                 if(tag)stage=tag->id;
                 auto& g=groups[{stage,tag?tag->id:semantic_name(fn.name),""}];
+                if(us>0){
+                    if(!g.ranges.empty()&&g.ranges.back().items()[1].integer()==cursor/1000)
+                        g.ranges.back().items()[1]=cut.stamp/1000;
+                    else g.ranges.emplace_back(Array{cursor/1000,cut.stamp/1000});
+                }
                 g.wrapper=wrapper;
                 if(!g.line&&!tag)g.entry=p.frame_entries.count(ev.calls.data[9*owner+6])!=0;
                 if(!g.line){g.line=fn.line;g.original=fn.name;g.example_path=path;if(tag)g.tag=*tag;}
@@ -981,12 +1010,14 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
         cursor=cut.stamp;
         if(cut.begin)active.insert(cut.index);else active.erase(cut.index);
     }
-    for(const auto& [key,g]:groups) {
+    for(auto& [key,g]:groups) {
         const auto& [stage,name,path]=key;
         stages[stage]+=g.us;
         functions.emplace_back(Object{{"role",role},{"stage",stage},{"name",name},{"path",path},{"example_path",g.example_path},
             {"raw_name",g.original},{"source_line",g.line},{"load_us",g.us},{"running_us",g.raw},
             {"calls",g.count},{"clipped_calls",g.partial},{"inclusive_wall_us",g.wall}});
+        functions.back()["thread_id"]=p.tid;
+        functions.back()["execution_windows_us"]=std::move(g.ranges);
         if(!g.tag.id.empty()) {
             auto& result=functions.back();
             if(auto proof=p.proof.find(g.tag.id);proof!=p.proof.end())result["condition_evidence"]=proof->second;
@@ -1034,7 +1065,8 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
 
 Value split_running(const analysis::CpuFrequencyDomains* domains,const ControlView& control,
         const std::vector<Span>& ranges,I tid,const std::string& role,Amounts& load,Amounts& supply,
-        Amounts& unknown,const Value* scenario=nullptr) {
+        Amounts& unknown,Array& marks,const Value* scenario=nullptr) {
+    const char* group=role=="load"?"worker_supply":"supply";
     if(ranges.empty())return {};
     I duration=0;
     for(auto [a,b]:ranges)duration+=b/1000-a/1000;
@@ -1057,6 +1089,7 @@ Value split_running(const analysis::CpuFrequencyDomains* domains,const ControlVi
         const auto l=row.at("start_ns").integer(),r=row.at("end_ns").integer();
         const double cap=numeric(get(row,"frequency_cap"));
         if(cap<=0) {
+            marks.emplace_back(Array{group,"frequency_unknown",tid,l/1000,r/1000});
             loss["frequency_unknown"]+=(r-l)*(1-hz/ref);
             continue;
         }
@@ -1080,6 +1113,8 @@ Value split_running(const analysis::CpuFrequencyDomains* domains,const ControlVi
         }
         const char* key=origin=="ipa"?"ipa_limit":origin=="thermal"?"thermal_limit":origin=="power"?"power_limit":"other_limit";
         loss[key]+=(r-l)*(1-ceiling/ref);
+        if(ceiling<ref)marks.emplace_back(Array{group,key,tid,l/1000,r/1000});
+        if(ceiling>hz)marks.emplace_back(Array{group,"frequency_ramp",tid,l/1000,r/1000});
         loss["frequency_ramp"]+=(r-l)*(ceiling-hz)/ref;
     }
     // Round cumulative endpoints, keeping the original frequency budget exact.
@@ -1100,11 +1135,34 @@ Value split_running(const analysis::CpuFrequencyDomains* domains,const ControlVi
 } // namespace
 
 Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,const ScopeEvidence& evidence,
-        const ComparisonFrameWork& joint,const Value& finding,const analysis::CpuFrequencyDomains* domains,
+        const ComparisonFrameWork& selected,const Value& finding,const analysis::CpuFrequencyDomains* domains,
         const ControlView& control,const ConstraintFactsSource* constraints,bool allow_work_observation,const FrameIoAccess& io_access) {
     const auto& store=*source.store;
     const auto& direct=get(scope.observation,"scope");
     const auto& meta=direct.null()?get(get(scope.observation,"metric"),"scope"):direct;
+    // Duration selection owns the original callback. The observed renderer is
+    // a wall-clock substitute only, never a new investigation or verdict.
+    const auto& observed=get(meta,"rs_attribution_cycle");
+    ComparisonFrameWork handoff;
+    if(!selected.ready&&!observed.null()) {
+        const I id=observed.at("thread_id").integer(),l=observed.at("start_ns").integer(),
+                r=observed.at("end_ns").integer();
+        const auto plan=analysis::plan_rs_handoff(store,scope.tid,scope.start_ns,scope.end_ns,
+            {"linked",id,l,r,l,r});
+        if(plan.status=="linked"||plan.status=="no_complete_post_and_wait") {
+            auto ev=std::make_shared<ScopeEvidence>();
+            ev->metadata["ranges"]=Array{observed};
+            handoff.components.emplace_back();
+            auto& render=handoff.components.back();
+            render.thread_id=id;render.evidence=std::move(ev);
+            Array intervals;
+            for(const auto& range:plan.intervals)if(range.owner_tid==id)
+                intervals.emplace_back(Object{{"thread_id",id},{"start_ns",range.start_ns},{"end_ns",range.end_ns}});
+            handoff.responsibility=Object{{"ownership_intervals",std::move(intervals)},{"frame_association","rs_render_vsync"}};
+            handoff.ready=true;
+        }
+    }
+    const auto& joint=handoff.ready?handoff:selected;
     const auto& provenance=get(source.descriptor,"priority_semantics_provenance");
     const I direction=flag(get(provenance,"platform_conflict"))?0:
         analysis::priority_direction(source.descriptor.at("priority_semantics").text());
@@ -1134,10 +1192,14 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     const auto own=[&](Participant& owner,const facts::State* state,I a,I b){
         const I us=b/1000-a/1000;
         if(!us)return;
-        if(!state)book.groups["unresolved"]["missing"]+=us;
+        if(!state){
+            book.groups["unresolved"]["missing"]+=us;
+            book.trace_ranges.emplace_back(Array{"unresolved","missing",owner.tid,a/1000,b/1000});
+        }
         else if(state->kind==1)owner.running.emplace_back(a,b);
         else if(state->kind==2)book.ready("supply",book.groups["supply"],owner.tid,*state,a,b);
         else if(state->kind==5) {
+            book.trace_ranges.emplace_back(Array{"io","io",owner.tid,a/1000,b/1000});
             book.io[{"io",{owner.tid,0},owner.tid}].add(owner.tid,*state,us);
             owner.io_ranges.emplace_back(a,b);
             owner.record_context(book,"io",a,b);
@@ -1152,7 +1214,10 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                 a=std::min(b,r);
             }
             if(a<b)wait(book,owner,a,b,nullptr,state->kind==4);
-        } else book.groups["unresolved"]["unknown"]+=us;
+        } else {
+            book.groups["unresolved"]["unknown"]+=us;
+            book.trace_ranges.emplace_back(Array{"unresolved","unknown",owner.tid,a/1000,b/1000});
+        }
     };
     auto& main=owners.at(scope.tid);
     visit_states(store,scope.tid,scope.start_ns,scope.end_ns,[&](const facts::State* state,I a,I b){
@@ -1180,11 +1245,12 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     Amounts stages,clusters;
     for(auto& [tid,p]:owners) {
         const std::string role=tid==scope.tid?"main":"render";
+        for(auto [a,b]:p.running)book.trace_ranges.emplace_back(Array{"load",role,tid,a/1000,b/1000});
         const auto initial=book.groups["load"][role];
         const auto supply=split_running(domains,control,p.running,tid,role,
-            book.groups["load"],book.groups["supply"],book.groups["unresolved"],book.scenarios.at(tid));
+            book.groups["load"],book.groups["supply"],book.groups["unresolved"],book.trace_ranges,book.scenarios.at(tid));
         execution_detail(store,p,role,supply,scope.start_ns,book.groups["load"][role]-initial,
-            functions,processors,stages,clusters,occupants,control,allow_work_observation?&sparse_work:nullptr);
+            functions,processors,stages,clusters,occupants,book.trace_ranges,control,allow_work_observation?&sparse_work:nullptr);
     }
     std::stable_sort(functions.begin(),functions.end(),[](const Value& a,const Value& b){
         return a.at("load_us").integer()>b.at("load_us").integer();
@@ -1271,7 +1337,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     // Reuse the admitted exclusive Running fragments. Never expand the wait tree here.
     const auto split_worker=[&](I tid,const std::vector<Span>& running,Amounts& parts,Array& occupied) {
         if(running.empty())return;
-        const auto supply=split_running(domains,control,running,tid,"load",parts,parts,parts);
+        const auto supply=split_running(domains,control,running,tid,"load",parts,parts,parts,book.trace_ranges);
         const auto cluster=parts.extract("cluster");
         if(!cluster||!cluster.mapped())return;
         if(!constraints||store.next_info.rows(tid).empty()) {
@@ -1282,7 +1348,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         spans.reserve(running.size());
         for(auto [l,r]:running)spans.push_back({tid,l,r});
         const auto context=constraints->query(tid,spans,scope.start_ns,supply,control,true);
-        cluster_detail(context,supply,scope.start_ns,tid,"blocker",cluster.mapped(),parts,occupied);
+        cluster_detail(context,supply,scope.start_ns,tid,"blocker",cluster.mapped(),parts,occupied,book.trace_ranges);
     };
     Array lock_groups;
     for(auto& [identity,account]:book.locks) {
@@ -1325,7 +1391,8 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         if(residual)parts["unexpanded"]+=residual;
         lock_groups.emplace_back(Object{{"lock_group",Array{kind,key}},{"title",lock_title(kind,key)},
             {"thread_id",waiter},{"role",waiter==scope.tid?"main":"render"},
-            {"duration_us",account.duration},{"parts_us",amounts(parts)},{"leader",std::move(leader)}});
+            {"duration_us",account.duration},{"parts_us",amounts(parts)},{"leader",std::move(leader)},
+            {"intervals_us",std::move(account.intervals)}});
         if(!lock_occupants.empty())lock_groups.back()["occupant_groups"]=std::move(lock_occupants);
     }
     for(auto& [key,w]:book.workers) {
@@ -1541,12 +1608,13 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         {"wait_rows",std::move(wait_rows)},{"wait_titles",std::move(wait_titles)},
         {"linked_stages",std::move(linked)},{"wait_context_us",std::move(context_us)},{"interrupt_overlap_us",std::move(interrupt_us)},
         {"entry_blockers",std::move(entry_ranking)},{"waits",std::move(book.waits)},
+        {"trace_ranges_us",std::move(book.trace_ranges)},
         {"scheduler",std::move(book.scheduler)},{"unexpanded_us",pending},{"unexpanded_segments",book.skipped},
         {"main_short_sleep_count",get(investigation,"skipped_short_sleep_count")},
         {"dependency_status",get(investigation,"status")},{"remaining_nodes",get(finding,"dependency_remaining_nodes")},{"duration_us",frame_us},
         {"totals_us",std::move(totals)},{"breakdown_us",std::move(parts)},{"blockers",std::move(workers)},
         {"io_details",std::move(io_details)},{"preemptors",std::move(switches)},{"priority_boundary_uncertain_us",book.crossing},
-        {"truncated_segments",book.truncated},{"joint",joint.ready}};
+        {"truncated_segments",book.truncated},{"joint",joint.ready},{"observed_renderer",observed}};
 }
 
 namespace {

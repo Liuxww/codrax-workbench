@@ -1080,3 +1080,51 @@ def test_mid_wait_priority_change_does_not_duplicate_time(tmp_path):
     assert supply["priority_insufficient"] == 1000
     assert supply["cpu_competition"] == 3000
     assert ledger["preemptors"][0]["direct_overlap_us"] == 3000
+
+
+def test_duration_rs_renderer_is_measurement_only(tmp_path):
+    import hashlib
+    from perfsage import native_unit
+    from test_native_oh_rs_frames import request
+
+    frames = []
+    for render in (99, 101):
+        root = tmp_path / str(render)
+        data = request(root, main_duration=.10, render_cycle=render)
+        path = root / "target.ftrace"
+        path.write_bytes(path.read_bytes().replace(b"UniRender", b"RSUniRenderThre"))
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        data["manifest"]["sources"][0]["sha256"] = data["input_assets"][0]["sha256"] = digest
+        rows = native_unit.execute(data)["analysis"]["findings"]
+        frame = next(f for f in rows if f["thread_id"] == 300)
+        assert frame["frame_attribution"]["joint"] == (render == 99)
+        assert frame["frame_attribution"]["duration_us"] == 102000
+        preview = frame["frame_trace_window"]
+        assert (301 in preview["preview_selection"]["fixed_thread_ids"]) == (render == 99)
+        assert any(t["thread_id"] == 301 and t["thread_role"] == "rs_render"
+                   for t in preview["tracks"]) == (render == 99)
+        frames.append(frame)
+    for key in ("mechanism", "function", "impact_duration_ns"):
+        assert frames[0]["primary_conclusion"].get(key) == frames[1]["primary_conclusion"].get(key)
+
+
+@pytest.mark.parametrize("baseline_vsync", [101, 102])
+def test_rs_normal_reference_uses_only_its_own_render_cycle(tmp_path, baseline_vsync):
+    from test_native_frame_matching_parity import _native
+    from test_native_oh_rs_frames import trace
+    from test_native_parallel_1_sources_scopes import _config
+
+    target, baseline = tmp_path / "target.ftrace", tmp_path / "baseline.ftrace"
+    trace(target, main_duration=.10)
+    trace(baseline, main_duration=.08, render_cycle=baseline_vsync)
+    for path in (target, baseline):
+        path.write_bytes(path.read_bytes().replace(b"UniRender", b"RSUniRenderThre"))
+    baseline.write_bytes(baseline.read_bytes().replace(b"vsyncId:99", b"vsyncId:101"))
+    detection = _config()["jank_detection"]
+    detection["frame_duration_ms"] = 90
+    result = _native(tmp_path, target, baseline, config_overrides={
+        "frame_platform": "harmony", "jank_detection": detection})
+    ref = next(f for f in result["findings"] if f["analysis_purpose"] == "baseline_frame_reference")
+    cycle = ref["frame_attribution"].get("observed_renderer")
+    assert (cycle or {}).get("frame_identity") == (101 if baseline_vsync == 101 else None)
+    assert (301 in ref["frame_trace_window"]["preview_selection"]["fixed_thread_ids"]) == (baseline_vsync == 101)

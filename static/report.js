@@ -3598,7 +3598,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         detail?api.resolveEvidence(detail):null]);
       if(!trace.isConnected)return;
       const window=detail?{...evidence,baseline:baseline?.baseline}:evidence;
-      trace.innerHTML=api.renderEvidence(window,side);
+      const frames={target:item.target,baseline:detail?.baseline||item.baseline};
+      const projected={...window};
+      for(const key of ['target','baseline']){
+        const frame=frames[key];
+        if(!frame||!window?.[key])continue;
+        const single=frameAttributionRows(frame);
+        if(single)projected[key]=api.attributionWindow(window[key],frame,single);
+      }
+      trace.innerHTML=api.renderEvidence(projected,side);
       if(detail&&!baseline?.baseline){
         const gap=document.createElement('p');
         gap.className='muted';

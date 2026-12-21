@@ -1525,6 +1525,24 @@ void append_content_preview_participant(const SourceEntry& source,const ScopeDes
         {"coverage",Object{{"complete",known==window.end_ns-window.start_ns&&count<=180}}}});
     participants.emplace_back(std::move(local),std::move(evidence));
 }
+// Duration-selected RS callbacks can have an observed render cycle without a
+// transaction match. Publish only that cycle, outside the investigation plan.
+void append_rs_cycle_preview(const SourceEntry& source,const ScopeDescriptor& scope,ScopeQueryPort& query,
+        Array& tracks,std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>>& participants,
+        const ControlView& control) {
+    const auto& direct=member(scope.observation,"scope");
+    const auto& meta=direct.null()?member(member(scope.observation,"metric"),"scope"):direct;
+    const auto& cycle=member(meta,"rs_attribution_cycle");
+    if(cycle.null())return;
+    const I tid=cycle.at("thread_id").integer();
+    if(std::any_of(participants.begin(),participants.end(),[&](const auto& p){return p.first.tid==tid;}))return;
+    ScopeDescriptor window;
+    window.ordinal=scope.ordinal;window.source_index=scope.source_index;
+    window.start_ns=std::max(scope.start_ns,cycle.at("start_ns").integer());
+    window.end_ns=std::min(scope.end_ns,cycle.at("end_ns").integer());
+    if(window.start_ns<window.end_ns)if(auto* native=dynamic_cast<UnitQueryPort*>(&query))
+        append_content_preview_participant(source,window,tid,"rs_render",{},*native,tracks,participants,control);
+}
 void project_saved_content(Value& finding,const Value& observation,const SourceEntry& source,
         const ControlView& control) {
     for(const char* key:{"content_path_validation","content_paths","presentation_validation","content_submission_summaries"}) {
@@ -1936,7 +1954,8 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         const auto* recorded_name=store.thread_name(local.tid);
         const auto name=recorded_name?*recorded_name:key;
         const auto& raw=native_tracks[part];
-        if(content_seeds)truncated|=value_bool(member(raw,"calls_truncated"))||value_bool(member(raw,"states_truncated"))||value_bool(member(raw,"ancestor_gap"));
+        const bool bounded_preview=content_seeds||value_text(raw.at("thread_role"))=="rs_render";
+        if(bounded_preview)truncated|=value_bool(member(raw,"calls_truncated"))||value_bool(member(raw,"states_truncated"))||value_bool(member(raw,"ancestor_gap"));
         state_track(raw,local.tid,I(value_array(raw.at("states")).size()));
         const auto& functions=store.function_rows(local.tid);
         std::set<I> candidates;
@@ -2029,7 +2048,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             });
             Value track=Object{{"thread_key",key},{"thread_name",name},{"kind","slice"},
                 {"thread_id",local.tid},{"thread_role",raw.at("thread_role")},{"events",std::move(slices)}};
-            if(content_seeds) {
+            if(bounded_preview) {
                 track["call_budget"]=value_text(raw.at("thread_role"))=="render"?Value():Value(80);track["pinned_call_count"]=I(pinned.size());
                 track["calls_truncated"]=candidates.size()>selected.size()||value_bool(member(raw,"calls_truncated"));
                 track["ancestor_gap"]=pinned_gap||!std::includes(selected.begin(),selected.end(),pinned.begin(),pinned.end())||value_bool(member(raw,"ancestor_gap"));
@@ -3161,6 +3180,7 @@ static Value short_fence_scope_finding(const SourceEntry& source,const ScopeDesc
     std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>> participants{{scope,borrowed}};
     WindowPreviewSeeds content_seeds;
     const auto content_audit=append_saved_content_preview_participants(source,scope,query,tracks,participants,content_seeds,control);
+    append_rs_cycle_preview(source,scope,query,tracks,participants,control);
     finding["frame_trace_window"]=frame_preview(*source.store,scope,tracks,participants,Value(),control,
         content_audit.null()?std::numeric_limits<std::size_t>::max():8,content_audit.null()?nullptr:&content_seeds,value_text(source.descriptor.at("source_id")));
     if(!content_audit.null()) {
@@ -4805,6 +4825,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             participant.second=std::move(facts);
             tracks[index]=make_track(participant.first,*participant.second,"render");
         }
+        append_rs_cycle_preview(source,scope,query,tracks,preview_participants,control);
         auto preview_scope=scope;
         for(const auto& part:preview_participants) {
             preview_scope.start_ns=std::min(preview_scope.start_ns,part.first.start_ns);

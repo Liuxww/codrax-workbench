@@ -381,6 +381,130 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     return {...w,tracks,relations,focus_omitted_tracks:Math.max(0,(w.tracks||[]).length-tracks.length),
       focus_omitted_relations:Math.max(0,(w.relations||[]).length-relations.length)};
   }
+  // Reuse the existing event outlines, track selection and legend for this side's single-frame TOP.
+  function attributionWindow(w,frame,rows){
+    const book=frame.frame_attribution||frame.frame_information?.frame_attribution;
+    if(!book||!rows||startupSupport(w)||w.source_kind==='fence_window_cohort')return w;
+    const origin=w.start_ns/1000,ranges=book.trace_ranges_us||[];
+    const events=[],causes=[],tracks=selectedPreview(w).tracks||[];
+    const ready=book.ready_ranges_us||(book.scheduler||[]).flatMap(s=>{
+      if(s.parts_intervals_us)return s.parts_intervals_us.map(([p,l,r])=>[s.entry,p,s.thread_id,l,r]);
+      const parts=Object.keys(s.parts_us||{});
+      return parts.length>1?[]:[[s.entry,parts[0]||s.reason,s.thread_id,s.start_us,s.end_us]];
+    });
+    for(const [index,row] of rows.entries()){
+      const rank=index+1,group=row.attribution_group;
+      const {fn,role,lock,worker,part}=row.traceBinding||{};
+      const cause={rank,title:row.root_cause,unlocated:true};
+      causes.push(cause);
+      if(!book.source_id||book.source_id!==w.source_id||!Number.isFinite(origin))continue;
+      const mark=(tid,spans,names,detail='',kind='state')=>{
+        if(!spans.length||tid==null)return;
+        for(const track of tracks){
+          if(track.kind!==kind||track.thread_id!==tid||(track.source_id||w.source_id)!==book.source_id)continue;
+          for(const e of track.events||[]){
+            if(!names.includes(e.name)||(e.source_id||w.source_id)!==book.source_id||
+                (e.thread_id??tid)!==tid||e.id==null)continue;
+            const hits=[];
+            for(const [a,b] of spans){
+              const start_ms=Math.max(0,e.start_ms,(a-origin)/1000);
+              const end_ms=Math.min(w.duration_ms,e.end_ms,(b-origin)/1000);
+              if(end_ms>start_ms)hits.push({start_ms,end_ms});
+            }
+            if(!hits.length)continue;
+            events.push({id:e.id,thread_id:tid,source_id:book.source_id,refkind:e.refkind??track.refkind,single_frame:true,
+              label:[cause.title,detail].filter(Boolean).join(' · '),rank,ranges:hits});
+            cause.unlocated=false;
+          }
+        }
+      };
+      const markStates=(records,names,detail)=>{
+        const byThread=new Map();
+        for(const [,,tid,a,b] of records){
+          if(!byThread.has(tid))byThread.set(tid,[]);
+          byThread.get(tid).push([a,b]);
+        }
+        for(const [tid,spans] of byThread)mark(tid,spans,names,detail);
+      };
+      const markWorker=(peer,waiter,key,lockSpans)=>{
+        const owner=book.entry_blockers?.[group]?.find(b=>b.thread_id===peer.thread_id&&
+          b.waiting_thread_id===waiter&&b.incarnation===peer.incarnation);
+        if(!owner)return;
+        const tid=peer.thread_id;
+        const intersect=(spans,bounds)=>spans.flatMap(([l,r])=>bounds.filter(([a,b])=>a<r&&b>l)
+          .map(([a,b])=>[Math.max(l,a),Math.min(r,b)]));
+        const bounds=lockSpans?intersect(owner.intervals_us,lockSpans):owner.intervals_us;
+        const select=(records,g,p)=>records.filter(r=>r[0]===g&&r[1]===p&&r[2]===tid).map(r=>r.slice(3,5));
+        let spans=select(ready,group,key),names=['Runnable','Runnable (Preempted)'];
+        if(!spans.length){
+          names=key==='io_wait'?['Io']:['Running'];
+          spans=key==='load'||key==='io_wait'?select(ranges,group,key==='load'?'running':'io'):select(ranges,'worker_supply',key);
+        }
+        const detail='关联线程 '+(owner.thread_name||'')+'（TID '+tid+'）';
+        const intervals=spans.length?intersect(spans,bounds):bounds;
+        if(spans.length)mark(tid,intervals,names,detail);
+        if(!lockSpans)mark(waiter,intervals,group==='d'?['D']:['Sleep'],detail+(spans.length?'':' · 关联区间'));
+      };
+      if(fn){
+        const tid=fn.thread_id??frame.scheduler_threads?.find(t=>[fn.role,'rs_'+fn.role].includes(t.role))?.thread_id;
+        const calls=fn.execution_windows_us;
+        if(calls){
+          mark(tid,calls,[fn.raw_name],fn.raw_name,'slice');
+          if(cause.unlocated)mark(tid,calls,['Running'],'函数执行区间');
+        }else if(fn.raw_name){
+          const matches=tracks.filter(t=>t.kind==='slice'&&t.thread_id===tid)
+            .flatMap(t=>t.events).filter(e=>e.name===fn.raw_name);
+          if(matches.length===fn.calls)mark(tid,[[origin,origin+w.duration_ms*1000]],[fn.raw_name],'调用区间','slice');
+        }
+      }else if(lock){
+        const spans=lock.intervals_us||(book.waits||[]).filter(v=>v.thread_id===lock.thread_id&&
+          JSON.stringify(v.lock_group)===JSON.stringify(lock.lock_group)).map(v=>[v.start_us,v.end_us]);
+        const lead=lock.leader;
+        mark(lock.thread_id,spans,['Sleep','D'],[lock.lock_group[1],lead?.thread_name&&'关联线程 '+lead.thread_name].filter(Boolean).join(' · '));
+        if(lead?.thread_id!=null)markWorker(lead,lock.thread_id,lead.mechanism,spans);
+      }else if(worker){
+        markWorker(worker,worker.waiting_thread_id,part.replace(/^blocker_/,''));
+      }else if(group==='sleep'||group==='d'){
+        markStates(ranges.filter(r=>r.length===5&&r[0]===group&&r[1]===part),group==='sleep'?['Sleep']:['D']);
+      }else if(group==='supply'){
+        markStates(ready.filter(r=>r[0]===group&&r[1]===part),['Runnable','Runnable (Preempted)']);
+        markStates(ranges.filter(r=>r[0]===group&&r[1]===(part==='lower_capacity'?'cluster':part)),['Running'],'供给估算区间');
+      }else if(group==='io'){
+        for(const io of book.io_details||[]){
+          const spans=book.trace_ranges_us?ranges.filter(r=>r[0]==='io'&&r[2]===io.thread_id).map(r=>r.slice(3)):
+            [[origin,origin+w.duration_ms*1000]];
+          mark(io.thread_id,spans,['Io'],io.overlapping_files?.join('、'));
+        }
+      }else if(group==='unresolved'&&(part==='missing'||part==='unknown')){
+        const gaps=[];
+        for(const [g,p,tid,l,r] of ranges){
+          if(g!==group||p!==part||!tracks.some(t=>t.thread_id===tid&&t.events?.length))continue;
+          const start_ms=Math.max(0,(l-origin)/1000),end_ms=Math.min(w.duration_ms,(r-origin)/1000);
+          if(end_ms>start_ms)gaps.push({source_id:w.source_id,thread_id:tid,start_ms,end_ms});
+        }
+        if(gaps.length)Object.assign(cause,{range_only:true,ranges:gaps,unlocated:false});
+      }else if(group==='load'||part==='running_unscaled'){
+        markStates(ranges.filter(r=>r[0]==='load'&&(!role||r[1]===role)),['Running'],'执行上下文');
+      }
+    }
+    // Harmony UI has no fixed renderer. RS uses the observed cycle on this side,
+    // including older previews where its thread was a dependency.
+    const visible=new Set(events.map(e=>String(e.thread_id)));
+    if(w.main_thread_key!=null)visible.add(String(w.main_thread_key));
+    const harmonyUI=book.domain==='ui'&&['harmony','openharmony','ohos'].includes(book.platform||frame.platform);
+    if(book.domain==='rs'&&book.observed_renderer)visible.add(String(book.observed_renderer.thread_id));
+    for(const t of [...tracks,...(frame.scheduler_threads||[])]){
+      const role=t.thread_role??t.role;
+      if(role==='main'||role==='rs_main'||(!harmonyUI&&(role==='render'||role==='rs_render')))
+        visible.add(String(t.thread_id??t.thread_key));
+    }
+    for(const cause of causes)for(const range of cause.ranges||[])visible.add(String(range.thread_id));
+    const relations=(w.relations||[]).filter(r=>visible.has(String(r.source_thread))&&visible.has(String(r.target_thread)));
+    return {...w,evidence_events:events,evidence_causes:causes,evidence_relation_marks:[],relations,
+      main_thread_label:book.domain==='rs'?'RS 主线程':w.main_thread_label,
+      tracks:tracks.filter(t=>visible.has(String(t.thread_id??t.thread_key))).map(t=>t.evidence_groups?{...t,evidence_groups:[]}:t),
+      supply_bands:w.supply_bands?.filter(b=>visible.has(String(b.thread_id))).map(b=>b.label?b:{...b,label:'算力供给'})};
+  }
   function windowView(w,label,open){
     if(!w)return '';
     w=conclusionFocus(w);
@@ -451,6 +575,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       composition:'合成处理',commit:'合成提交',present_fence:'Present Fence 等待'};
     for(const [key,tracks] of byThread){
       const ranks=new Set();
+      if(tracks.some(t=>t.thread_role==='rs_render'))roles.set(key,'RS 渲染线程');
       for(const track of tracks)for(const event of track.events){
         const selection=selections.get(String(event.id));
         if(selection?.purpose==='pipeline_context')roles.set(key,'流水线上下文（非根因） · '+(pipelineLabels[selection.role]||'已观测流水线片段'));
@@ -507,7 +632,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         const denseGroups=new Map(),mergedMarks=new Map(),mergedHighlights=[];
         if(track.kind==='state')for(const event of track.events){
           for(const mark of evidenceFor(event,track)?.marks||[]){
-            if(!/(?:IO阻塞|I\/O阻塞|CPU调度延迟)/i.test(String(mark.label)))continue;
+            if(!mark.single_frame&&!/(?:IO阻塞|I\/O阻塞|CPU调度延迟)/i.test(String(mark.label)))continue;
             const groupKey=JSON.stringify([...scopeOf(event,track),Number(mark.rank||1),mark.label]);
             if(!denseGroups.has(groupKey))denseGroups.set(groupKey,[]);
             for(const range of mark.ranges||[event]){
@@ -521,7 +646,8 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
           for(const span of spans.sort((a,b)=>a.left-b.left||a.right-b.right)){
             const previous=groups[groups.length-1];
             // A badge is about 11px wide; leave 3px between distinct badges.
-            if(previous&&(span.left-previous.right)/duration*920<=14){
+            // Bound the whole cluster, so a chain of near neighbours cannot bridge the frame.
+            if(previous&&x(span.left)-x(previous.right)<=14&&x(span.right)-x(previous.left)<=92){
               previous.right=Math.max(previous.right,span.right);previous.members.push(span);
             }else groups.push({left:span.left,right:span.right,members:[span]});
           }
@@ -565,14 +691,26 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
           const labelOffset=key?Math.max(16,key.marks.length*16):0;
           pieces.push(`<g data-frame-trace-event="${esc(e.id??'')}" data-frame-trace-source="${esc(scopeOf(e,track)[0])}" data-frame-trace-thread="${esc(scopeOf(e,track)[1])}" data-frame-trace-refkind="${esc(scopeOf(e,track)[2])}" data-frame-trace-depth="${esc(e.depth??0)}" data-frame-trace-detail="${esc(text)}" tabindex="0" role="button" aria-label="${esc(text)}" opacity="${evidence.size && !key && !selection ? 0.48 : 1}">${point?(wakeupChain?`<path d="M ${x(e.start_ms)} ${yy+2} L ${x(e.start_ms)} ${yy+16}" stroke="${color}" stroke-width="2"/>`:`<circle cx="${x(e.start_ms)}" cy="${yy+9}" r="5" fill="${color}"/>`):`<rect x="${x(e.start_ms)}" y="${yy}" width="${width}" height="18" rx="2" fill="${color}"/>`}<title>${esc(text)}</title>${highlights.join('')}${!point&&width>70+labelOffset?`<text x="${x(e.start_ms)+3+labelOffset}" y="${yy+13}" font-size="10" ${key&&wakeupChain&&!outlineEvidence?`font-weight="700" fill="${tone(key.rank)}"`:''} pointer-events="none">${esc(e.name.slice(0,Math.floor((width-labelOffset)/7)-1))}</text>`:''}</g>`);
         });
+        // Place narrow groups first. Overlapping causes keep their own outlines and numbers.
+        const badgePositions=[],badges=[];
+        mergedHighlights.sort((a,b)=>(a.right-a.left)-(b.right-b.left));
         for(const group of mergedHighlights){
           const mark=group.members[0].mark,rank=Number(mark.rank||1),stroke=tone(rank),origin=w.axis_origin_ms||0;
           let measured=0,end=-Infinity;
           for(const span of group.members){measured+=Math.max(0,span.right-Math.max(end,span.left));end=Math.max(end,span.right);}
           const detail=`${rank}. ${mark.label} · 合并 ${group.members.length} 处标记 · ${fmt(group.left+origin)}～${fmt(group.right+origin)} ms；证据区间合计 ${fmt(measured)} ms；中间其他调度状态保留`;
-          const badgeX=x(group.left)+1,badgeWidth=String(rank).length*6+5;
-          pieces.push(`<g data-frame-trace-merged-mark="${rank}" data-frame-trace-detail="${esc(detail)}" tabindex="0" role="button" aria-label="${esc(detail)}"><title>${esc(detail)}</title><rect data-frame-trace-cause-rank="${rank}" x="${x(group.left)}" y="${y}" width="${Math.max(.6,x(group.right)-x(group.left))}" height="18" rx="2" fill="none" stroke="${stroke}" stroke-width="3"/><g data-frame-trace-cause-badge="${rank}" pointer-events="none"><rect x="${badgeX}" y="${y+1}" width="${badgeWidth}" height="12" rx="2" fill="${stroke}"/><text x="${badgeX+2}" y="${y+11}" font-size="10" font-weight="700" fill="white">${rank}</text></g></g>`);
+          const left=x(group.left),width=x(group.right)-left,badgeWidth=String(rank).length*6+5;
+          let badgeX=left+1;
+          while(badgeX+2*badgeWidth+2<=left+width&&badgePositions.some(p=>Math.abs(p-badgeX)<badgeWidth+1))
+            badgeX+=badgeWidth+2;
+          badgePositions.push(badgeX);
+          const overlap=mergedHighlights.some(other=>other!==group&&other.left<group.right&&other.right>group.left);
+          const inset=overlap&&mark.single_frame?(rank-1)*1.7:0;
+          const gap=width>12?1.5:0;
+          pieces.push(`<g data-frame-trace-merged-mark="${rank}" data-frame-trace-detail="${esc(detail)}" tabindex="0" role="button" aria-label="${esc(detail)}"><title>${esc(detail)}</title><rect data-frame-trace-cause-rank="${rank}" x="${left+gap}" y="${y+inset}" width="${Math.max(.6,width-2*gap)}" height="${18-2*inset}" rx="2" fill="none" stroke="${stroke}" stroke-width="${overlap?1.5:2}"/></g>`);
+          badges.push(`<g data-frame-trace-cause-badge="${rank}" pointer-events="none"><rect x="${badgeX}" y="${y+1}" width="${badgeWidth}" height="12" rx="2" fill="${stroke}"/><text x="${badgeX+2}" y="${y+11}" font-size="10" font-weight="700" fill="white">${rank}</text></g>`);
         }
+        pieces.push(...badges);
         const packedGroups=track.evidence_groups||[];
         const eventsById=layout&&packedGroups.length?new Map(track.events.map(event=>[String(event.id),event])):null;
         for(const {rank,label,ranges} of packedGroups){
@@ -839,5 +977,5 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     container.querySelectorAll('[data-startup-focus-panel]').forEach(panel=>
       startupWindows.delete(panel.dataset.startupFocusPanel));
   }
-  return {render,renderEvidence,causeTitle,resolveEvidence,savedEvidence,conclusionFocus,release,beginFramePage:()=>startupWindows.clear()};
+  return {render,renderEvidence,attributionWindow,causeTitle,resolveEvidence,savedEvidence,conclusionFocus,release,beginFramePage:()=>startupWindows.clear()};
 })();

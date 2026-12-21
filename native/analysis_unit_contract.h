@@ -198,6 +198,14 @@ struct FrameDirectory {
         I reported_ns=0,end_ns=0,render_tid=-1,render_start_ns=-1,render_end_ns=-1;
     };
     std::vector<std::map<std::pair<I,I>,HarmonyRadarWindow>> harmony_windows;
+    // Duration-mode RS callbacks, including normal baseline references, by directory row.
+    struct RsCycle {
+        I tid,start_ns,end_ns;
+        Value metadata(I identity) const {
+            return facts::Object{{"thread_id",tid},{"frame_identity",identity},{"start_ns",start_ns},{"end_ns",end_ns}};
+        }
+    };
+    std::map<std::size_t,RsCycle> rs_cycles;
     // Sparse application-side input receipts, separated by source, frame family and TID.
     using InputTimes=std::map<std::pair<std::uint8_t,I>,std::vector<I>>;
     std::vector<InputTimes> input_times;

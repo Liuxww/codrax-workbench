@@ -6120,7 +6120,12 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 }
             }
             row["equivalent_baseline_frame_keys"]=get(match,"equivalent_baseline_frame_keys")?copy(get(match,"equivalent_baseline_frame_keys")):V(A{});row["target_observation_id"]=observation_id(plan.scopes[target->second].observation);row["baseline_observation_id"]=reference_id;row["status"]=status;rows.push_back(row);output.by_target_scope[target->second]=matching_business_row(row);completed.insert(target->second);counts[status]=counts.at(status).integer()+1;V reference_scope=copy(observation_scope(plan.scopes[target->second].observation));
-            if(auto* fields=std::get_if<O>(&reference_scope.data))fields->erase("frame_application");
+            if(auto* fields=std::get_if<O>(&reference_scope.data)) {
+                fields->erase("frame_application");
+                fields->erase("rs_attribution_cycle");
+            }
+            if(auto it=plan.frames->rs_cycles.find(base->second);it!=plan.frames->rs_cycles.end())
+                reference_scope["rs_attribution_cycle"]=it->second.metadata(frame.frame_identity);
             if(members.operation){const auto baseline_record=records.find({frame.source_index,operations.operation_key(base->second)});if(baseline_record!=records.end()) {
                 const auto& record=*baseline_record->second;
                 if(const auto* fields=object(&record.scope))for(const auto& field:*fields)reference_scope[field.first]=field.second;

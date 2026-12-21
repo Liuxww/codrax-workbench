@@ -62,4 +62,15 @@ assert.equal(count(rangedHtml,'data-frame-trace-cause-badge'),2);
 assert(rangedHtml.includes('证据区间合计 2.00 ms'));
 // Unrelated function evidence retains its individual marks even when dense.
 assert.equal(count(render({...window,tracks:window.tracks.map(track=>({...track,kind:'slice'}))}),'data-frame-trace-merged-mark'),0);
-console.log('Dense IO/CPU outlines cross scheduler states while preserving exact facts: passed');
+const chain=Array.from({length:80},(_,i)=>({start_ms:i,end_ms:i+.5}));
+const overlap=render({duration_ms:100,tracks:[{thread_key:'1',kind:'state',events:[event('s','Sleep',0,90)]}],
+  evidence_events:['线程高负载','优先级反转'].map((label,i)=>({id:'s',rank:i+1,label,single_frame:true,ranges:chain}))});
+for(const rank of [1,2]){
+  const boxes=[...overlap.matchAll(/data-frame-trace-cause-rank="(\d+)" x="([^"]+)" y="([^"]+)" width="([^"]+)"/g)]
+    .filter(m=>Number(m[1])===rank);
+  assert(boxes.length>1&&boxes.length<20);
+  assert(boxes.every(m=>Number(m[4])<=92));
+}
+const badges=[...overlap.matchAll(/data-frame-trace-cause-badge="\d+"[^>]*><rect x="([^"]+)"/g)];
+assert.equal(new Set(badges.map(m=>m[1])).size,badges.length);
+console.log('Dense state outlines preserve separate causes, local gaps and exact facts');
