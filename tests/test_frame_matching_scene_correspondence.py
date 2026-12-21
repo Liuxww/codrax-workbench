@@ -5,11 +5,11 @@ from test_native_cleanup_matching_sync import execute, frame, match_for
 
 
 @pytest.mark.parametrize('separator,radar_ms,expected,priority', [
-    (':', 0, 600, 'long_ordinary'), ('=', 0, 600, 'long_ordinary'),
-    (' ', 0, 600, 'long_ordinary'), ('', 0, 600, 'long_ordinary'),
+    (':', 0, 400, 'long_ordinary'), ('=', 0, 400, 'long_ordinary'),
+    (' ', 0, 400, 'long_ordinary'), ('', 0, 400, 'long_ordinary'),
     (':', 4, 400, 'radar_normal'), (':', 130, 400, 'jank'),
 ])
-def test_third_swipe_prefers_distinctive_preceding_call(tmp_path, separator, radar_ms, expected, priority):
+def test_third_swipe_uses_admitted_nearby_frame(tmp_path, separator, radar_ms, expected, priority):
     def ui(identity, ms, markers, duration=.006):
         return frame(identity, 2 + ms / 1000, duration, markers, platform='harmony')
 
@@ -21,8 +21,8 @@ def test_third_swipe_prefers_distinctive_preceding_call(tmp_path, separator, rad
     paint = ('BusinessPaint', 'ListLayout', 'BuildWidgets')
     radar = 'H:JANK_FRAME_UNFILTERED: skipppedFrameTime={}(ms), filterType=0'
     near = paint + (radar.format(radar_ms),) if radar_ms else paint
-    # Matching starts at +220 ms after radar correction. Both calls end 5 ms
-    # before their respective matching starts. Radar priority still comes first.
+    # Admission uses the callback at +340 ms, not the radar-adjusted work
+    # window. The +600 ms callback is 260 ms away, outside the 250 ms gate.
     result = execute(tmp_path, history + [ui(41, 340, paint + (radar.format(130),), .010)],
         history + [ui(400, 400, near), ui(600, 600, paint[1:])] +
         [ui(ms, ms, ('OtherWork',)) for ms in range(650, 920, 25)],
@@ -33,6 +33,7 @@ def test_third_swipe_prefers_distinctive_preceding_call(tmp_path, separator, rad
     evidence = row['selection_evidence']
     assert evidence['target_event_position']['before_id'] == 3
     assert evidence['target_event_position']['elapsed_us'] == 340000
+    assert all(c['frame_id'] != 600 for c in row['preanalysis_candidates'])
     assert ref['frame_identity'] == expected
     assert evidence['baseline_event_position']['elapsed_us'] == expected * 1000
     assert row['baseline_priority'] == priority

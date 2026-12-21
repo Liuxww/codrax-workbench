@@ -87,12 +87,12 @@ def test_existing_operation_time_mapping_handles_capture_clock_offsets(tmp_path)
     assert lane['baseline_points'].count(';')==8
 
 
-def test_missing_baseline_segment_retains_reference_with_provenance(tmp_path):
+def test_missing_baseline_segment_cannot_borrow_the_next_swipe(tmp_path):
     _,_,matching=execute_split(tmp_path,missing_baseline=True)
     row,=matching['rows']
-    assert row['correspondence_use']=='matched'
-    assert row['baseline_frame_ref']['source_id']=='b-suffix'
-    assert matching['counts']['unmatched']==0
+    assert row['status']=='unmatched'
+    assert row['sub_reason']=='event_position_mismatch' and not row.get('baseline_observation_id')
+    assert matching['counts']['unmatched']==1
 
 
 def test_reference_fallback_cannot_reuse_baseline_frame(tmp_path):
