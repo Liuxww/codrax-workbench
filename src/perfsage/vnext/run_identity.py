@@ -60,7 +60,7 @@ def _analysis_fingerprint(manifest,backend):
             operation_startup_states='platform-main-thread-lifecycle/3',
             operation_markers='sh-66666-start-to-start/1',
             operation_frame_profiles='execution-screen/1',
-            operation_alignment='shared-drawing-windows/1',
+            operation_alignment='shared-drawing-windows/2',
             target_admission=target_admission_version,
             public_mechanisms=public_mechanism_baseline()['version'],
             fence_association=ASSOCIATION_VERSION,

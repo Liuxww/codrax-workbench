@@ -84,7 +84,8 @@ def test_existing_operation_time_mapping_handles_capture_clock_offsets(tmp_path)
     assert (lane['target_source'],lane['baseline_source'])==('t-suffix','b-prefix')
     assert (lane['target_origin_ns'],lane['baseline_origin_ns'])==(100900000000,900000000)
     assert lane['target_points'].count(';')==6
-    assert lane['baseline_points'].count(';')==8
+    assert lane['baseline_points'].count(';')==10
+    assert [c['origin_ns'] for c in lane['captures']['baseline']]==[900000000,200900000000]
 
 
 def test_missing_baseline_segment_cannot_borrow_the_next_swipe(tmp_path):
@@ -141,7 +142,7 @@ def scale_case(tmp_path,count=300,platform='aosp'):
 
 
 @pytest.mark.parametrize('platform',['aosp','guest','harmony'])
-def test_drawing_lanes_follow_actual_capture_pairs(tmp_path,platform):
+def test_drawing_lanes_join_captures_on_the_operation_clock(tmp_path,platform):
     from perfsage.vnext.frame_card_records import prepare
     manifest,request=scale_case(tmp_path,platform=platform)
     request.update(output_profile='report',final_frame_results=True,frame_cards_only=True)
@@ -150,26 +151,46 @@ def test_drawing_lanes_follow_actual_capture_pairs(tmp_path,platform):
     pairs={(r['target_thread_identity']['source_id'],r['baseline_thread_identity']['source_id'])
            for r in matching['rows']}
     spans=[s for s in matching['drawing_stages'] if 'target_points' in s]
-    assert len(spans)==len(pairs)==4
-    assert {(s['target_source'],s['baseline_source']) for s in spans}==pairs
-    for span in spans:
-        assert span['target_points'].count(';')==153
-        assert span['baseline_points'].count(';')==102
-        for side in ('target','baseline'):
-            first=int(span[side+'_points'].split(',',1)[0])
-            if first>=1000000:
-                assert span[side][0]==[0,first,-1,0,False]
-                assert all(part[0]>=first for part in span[side][1:])
+    assert len(pairs)==4
+    span,=spans
+    for side,n in [('target',2),('baseline',3)]:
+        points=[int(p.split(',')[0]) for p in span[side+'_points'].split(';') if p]
+        assert len(points)==306 and points==sorted(set(points))
+        captures=span['captures'][side]
+        assert [p['source_id'] for p in captures]==[side+str(i) for i in range(n)]
+        assert all(p['start_us']<=p['first_us']<p['end_us'] for p in captures)
+        assert len(span['events'][side])>=6
     analysis=prepare(result,manifest)['analysis']
     cards=[f['frame_card'] for f in analysis['findings'] if f['side']=='target' and f.get('frame_card')]
     assert len(cards)==6
-    assert len(analysis['drawing_series'])==4
+    assert len(analysis['drawing_series'])==1
     for card in cards:
         binding=card['drawing_timeline']
         series=analysis['drawing_series'][binding['series_id']]
         assert len(binding['positions'])==2
         for side,stamp in zip(('target','baseline'),binding['positions']):
             assert stamp in {int(p.split(',')[0]) for p in series[side].split(';') if p}
+
+
+def test_capture_coverage_does_not_require_a_callback_or_cross_executions(tmp_path):
+    manifest,request=split_case(tmp_path,missing_target=False)
+    for name,execution,index in [('idle','A',1),('another-run','B',1),('repeated','A',2)]:
+        path=tmp_path/(name+'.ftrace')
+        _trace(path,[(17,16.,.01,('Idle',))])
+        path.write_text(path.read_text().replace('Choreographer#doFrame','NotAFrame'))
+        source=_source(name,path,side='target',sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        manifest['sources'].append(source)
+        manifest['local_scopes'].append(dict(manifest['local_scopes'][0],source_id=name,
+                                            test_case_execution_id=execution,operation_index=index))
+        request['input_assets'].append(dict(source,cache_directory=str(tmp_path/'facts'/name)))
+    request['manifest']=manifest
+    result=native_unit.execute(request)
+    head,=[s for s in result['analysis']['comparison_contract']['frame_matching']['drawing_stages'] if 'captures' in s]
+    parts={part['source_id']:part for part in head['captures']['target']}
+    assert set(parts)=={'t-prefix','idle','t-suffix'}
+    assert 'first_us' not in parts['idle']
+    assert parts['idle']['end_us']>parts['idle']['start_us']
+    assert head['target_points'].count(';')==10
 
 
 def test_unmatched_frame_binds_only_its_own_capture_context():
@@ -190,6 +211,25 @@ def test_unmatched_frame_binds_only_its_own_capture_context():
     lane=series[links['lost']['series_id']]
     assert lane['baseline_jank_cards']=={'210':'right'}
     assert (lane['baseline_source'],lane['baseline_tid'])==('late',2)
+
+
+def test_unmatched_late_capture_uses_its_clock_and_full_baseline():
+    from perfsage.vnext.frame_card_records import drawing_timelines
+    captures=dict(target=[dict(source_id='a',origin_ns=0),dict(source_id='b',origin_ns=1000000)],
+                  baseline=[dict(source_id='c',origin_ns=0),dict(source_id='d',origin_ns=2000000)])
+    head=dict(target_source='a',baseline_source='c',target_tid=1,baseline_tid=2,
+              target_origin_ns=0,baseline_origin_ns=0,captures=captures,
+              target_points='100,4,1;200,7,1;',baseline_points='50,3,1;210,3,1;')
+    matching=dict(drawing_stages=[head],rows=[dict(target_observation_id=k) for k in ('a','b')])
+    by_id={k:dict(source_id=k,thread_id=1,scope=dict(do_frame_start_ns=t))
+           for k,t in [('a',100000),('b',1200000)]}
+    by_id.update({k:dict(source_id=k,thread_id=2,side='baseline',metric_kind='jank',
+                         scope=dict(receive_vsync_start_ns=t)) for k,t in [('c',50000),('d',2210000)]})
+    series,links=drawing_timelines(dict(comparison_contract=dict(frame_matching=matching)),by_id)
+    lane,=series.values()
+    assert links['a']['series_id']==links['b']['series_id']
+    assert links['b']['positions']==[200]
+    assert lane['baseline_jank_cards']=={'50':'c','210':'d'}
 
 
 def test_global_uniqueness_across_capture_parts(tmp_path):

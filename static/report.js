@@ -3264,6 +3264,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const eventNotes=new Map();
     let hasAnimation=false;
     const shortStages=[];
+    const captureNotes=[];
+    let hasGap=false;
     lanes.forEach(({bands,frames},j)=>{
       const y=117+j*171,color=j?'#087e75':'#1769a4';
       const end=lanes[j].end;
@@ -3325,6 +3327,34 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         parts.push('</g>');
       }
       const side=j?'baseline':'target';
+      const captures=data.captures?.[side];
+      if(captures){
+        const role=j?'基线':'目标';
+        let covered=0;
+        const known=captures.every(p=>p.start_us!=null&&p.end_us!=null);
+        const gap=(a,z)=>{
+          if(z<=a)return;
+          hasGap=true;
+          const note=role+'采集空洞 '+(a/1e6).toFixed(6)+' – '+(z/1e6).toFixed(6)+' s';
+          captureNotes.push(note);
+          parts.push(`<rect data-capture-gap="${side}" x="${x(a)}" y="${y-98}" width="${x(z)-x(a)}" height="98" fill="#94a3b8" opacity=".42"><title>${note}</title></rect>`);
+        };
+        if(known){
+          for(const p of [...captures].sort((a,b)=>a.start_us-b.start_us)){
+            gap(covered,p.start_us);
+            covered=Math.max(covered,p.end_us);
+          }
+          gap(covered,end);
+        }else captureNotes.push(role+'部分采集边界未知，以首帧定位，不推断采集空洞');
+        captures.forEach((p,i)=>{
+          const first=p.start_us==null||p.first_us!=null&&i>0&&p.start_us<captures[i-1].end_us;
+          const stamp=first?p.first_us:p.start_us;
+          const at=x(stamp);
+          parts.push(`<g data-capture-boundary="${side}"><title>${role} Trace ${i+1} · ${esc(p.source_id)} · ${first?'首帧 ':''}${seconds(stamp)}</title>`);
+          line(at,y-98,at,y,'#b86b08',1.8,'2 2');
+          parts.push(`<path fill="#b86b08" d="M${at} ${y-98}h8l-8 7Z"/></g>`);
+        });
+      }
       const events=data.events?.[side]??data.intervals.filter(s=>s.click).map(s=>[s[side][0][0],'click','',0]);
       // The native identity includes the owner, scene, bundle, page
       // and animation type. A repeated overlapping identity is ambiguous.
@@ -3480,9 +3510,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         <span style="color:#087e75">✓ 可对比</span><span>? 对应不确定</span><span style="color:#bd402c">× 不可对比${ranges.length?'（红底）':''}</span>
         <span style="color:#bd402c">■ 丢帧（浅色为其他丢帧）</span>
         <span style="color:#7050b0">▼ 关键事件</span>${hasAnimation?'<span style="color:#7050b0">▬ 动效区间</span>':''}
+        ${data.captures?`<span style="color:#b86b08">⚑ Trace 分界（目标 ${data.captures.target.length} 份、基线 ${data.captures.baseline.length} 份）</span>`:''}
+        ${hasGap?'<span>灰底 · 采集空洞</span>':''}
         ${lanes.some(l=>l.bands.some((b,i)=>i&&!b.eventStart))?'<span>┆ 绘制行为分界</span>':''}
         <span style="color:#087e75">● 已匹配</span></div>
       <div class="drawing-scroll"><svg viewBox="0 -26 ${canvas} 413" ${focus?`style="width:${canvas/994*100}%;min-width:${canvas/994*780}px" data-center="${(x(t)+x(b))/2/canvas}"`:''} role="img" aria-label="操作内目标与基线的绘制帧长、阶段和原始选帧位置">${parts.join('')}</svg></div>
+      ${captureNotes.length?'<p>'+esc(captureNotes.join('　·　'))+'</p>':''}
       ${shortStages.length?'<p>'+esc(shortStages.join('　·　'))+'</p>':''}
       ${eventNotes.size?`<div class="drawing-events">${Array.from(eventNotes.values(),({detail,role,times})=>`<span><b>${esc(detail)}</b>　${esc(times.join(' / '))} · ${esc(role)}</span>`).join('')}</div>
       <p>两侧都能观察到事件前后的帧时，按事件先后顺序选帧。${Array.from(eventNotes.values()).some(n=>n.detail.includes('DispatchTouchEvent'))?'触点方向取按下到抬起的主要位移方向，原地触摸表示采样坐标未变。':''}${Array.from(eventNotes.values()).some(n=>n.detail.includes('动效'))?'动效起止标记场景持续时间。':''}</p>`:''}

@@ -30,6 +30,7 @@ def drawing_timelines(analysis,by_id):
     unmatched_offsets={}
     profiles={(p.get('source_id'),p.get('start_ns')):p['duration_ns']//1000
               for p in analysis.get('operation_frame_profiles',()) if p.get('duration_ns')}
+    clocks={}
     for span in matching.get('drawing_stages',()):
         key=tuple(span.get(side+suffix) for side in ('target','baseline')
                   for suffix in ('_source','_tid','_origin_ns'))
@@ -38,6 +39,12 @@ def drawing_timelines(analysis,by_id):
                 profiles.get((key[j],key[j+2])) for j in (0,3)]
             lanes[key]=dict(target=span['target_points'],baseline=span['baseline_points'],
                             operation_duration_us=duration,events=span.get('events',{}),intervals=[])
+            captures=span.get('captures',{})
+            if captures:
+                lanes[key]['captures']=captures
+            clocks[key]=tuple({p['source_id']:p['origin_ns'] for p in captures[side] if 'origin_ns' in p}
+                              if captures else {key[i]:key[i+2]}
+                              for side,i in (('target',0),('baseline',3)))
             if 'unmatched_target_us' in span:
                 unmatched_offsets[key]=set(span['unmatched_target_us'])
         if key in lanes:
@@ -73,8 +80,9 @@ def drawing_timelines(analysis,by_id):
         for key,lane in lanes.items():
             positions=[]
             for j,(source,tid,stamp) in enumerate(offsets):
-                if (source,tid)!=key[j*3:j*3+2]:break
-                us=(stamp-key[j*3+2])//1000
+                origin=clocks[key][j].get(source)
+                if origin is None or tid!=key[j*3+1]:break
+                us=(stamp-origin)//1000
                 series=lane['baseline' if j else 'target']
                 if not (series.startswith(f'{us},') or f';{us},' in series):break
                 positions.append(us)
@@ -89,10 +97,11 @@ def drawing_timelines(analysis,by_id):
         window=(key,execution,scope.get('operation_name'))
         if window not in lane_ids:
             lane=dict(lanes[key],execution_id=execution,baseline_source=key[3],baseline_tid=key[4])
-            if cards:=baseline_cards.get(key[3:5]):
-                marked={int(p.split(',',1)[0]) for p in lane['baseline'].split(';') if p.endswith(',1')}
-                lane['baseline_jank_cards']={str(us):ref for stamp,ref in cards
-                                             if (us:=(stamp-key[5])//1000) in marked}
+            marked={int(p.split(',',1)[0]) for p in lane['baseline'].split(';') if p.endswith(',1')}
+            if marked:
+                lane['baseline_jank_cards']={str(us):ref for source,origin in clocks[key][1].items()
+                                             for stamp,ref in baseline_cards.get((source,key[4]),())
+                                             if (us:=(stamp-origin)//1000) in marked}
             payload=json.dumps((window,lane),separators=(',',':')).encode()
             lane_ids[window]=hashlib.sha256(payload).hexdigest()
             registry[lane_ids[window]]=lane

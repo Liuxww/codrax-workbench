@@ -169,3 +169,20 @@ series.events={target:[edge(100000,'start'),edge(200000,'start'),edge(500000,'en
 const incomplete=context.drawingTimeline(item,false);
 assert.doesNotMatch(incomplete,/data-drawing-span/);
 assert.equal(incomplete.match(/data-drawing-event=/g).length,6);
+
+series.captures={
+  target:[{source_id:'t1',start_us:0,end_us:1700000},{source_id:'t2',start_us:2400000,end_us:6000000}],
+  baseline:[{source_id:'b1',start_us:0,end_us:3000000},{source_id:'b2',start_us:2900000,first_us:3000000,end_us:6000000}]
+};
+for(const zoom of [false,true]){
+  const html=context.drawingTimeline(item,false,zoom);
+  assert.equal(html.match(/data-capture-boundary=/g).length,4);
+  assert.equal(html.match(/data-capture-gap=/g).length,1);
+  assert.match(html,/目标采集空洞 1.700000 – 2.400000 s/);
+  assert.match(html,/基线 Trace 2 · b2 · 首帧 3.00 s/);
+  assert.doesNotMatch(html,/NaN|基线采集空洞/);
+}
+series.captures.target[1]={source_id:'t2',first_us:3000000};
+const unknown=context.drawingTimeline(item,false);
+assert.doesNotMatch(unknown,/data-capture-gap=|灰底/);
+assert.match(unknown,/部分采集边界未知/);
