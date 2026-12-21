@@ -1157,7 +1157,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const stagedComparison=hasBaseline&&evidence?.summary_html&&row.operation_statistics&&
           (evidence.operation_summary||evidence.investigation_html||agent?.frame_comparisons?.length||ov.operation_summary_completed_stages);
         const analysis=(!stagedComparison&&agent?.status==='succeeded'?agent:row?.operation_statistics);
-        if(!analysis&&!evidence)return;
+        if(!analysis&&!evidence&&!row.drawing_observations?.length)return;
         const statistics=analysis?.retained_statistics;
         let documentHtml=analysis?.html;
         if(!documentHtml&&statistics){
@@ -1180,7 +1180,10 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const html=single||stagedComparison||evidence?.operation_summary||evidence?.focus_html?operationWithInvestigation(documentHtml,evidence,
           group?.agent_analysis?.frame_comparisons||row.agent_analysis?.frame_comparisons||[],single,originalReports,row,stagedComparison,
           group?.agent_analysis?.depth_rows||row.agent_analysis?.depth_rows):withOperationEvidence(documentHtml,evidence);
-        openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.unbound_executions?.length?'未绑定操作':row.atom_scene_operation}`,html,originalReports);
+        const drawing=!html.includes('data-operation-alignment')&&row.drawing_observations?.length
+          ? '<details '+(!analysis&&!evidence?'open':'')+'><summary>操作绘制分布与阶段</summary><p>时间从各自操作窗口起算。对应组只在同一行内有效，未观察到绘制不代表应用阻塞。</p>'+
+            row.drawing_observations.map(line=>'<p>'+esc(line)+'</p>').join('')+'</details>' : '';
+        openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.unbound_executions?.length?'未绑定操作':row.atom_scene_operation}`,html+drawing,originalReports);
       };
       body.addEventListener('click',event=>{
         const button=event.target.closest('[data-operation-analysis]');
@@ -1214,7 +1217,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const analysisDelta=adjusted?comparableDelta:noSharedExecution?coverage.raw_frame_count_delta:rawDelta;
         const missingAnalysis=row.execution_checks?.length?'':!hasBaseline?(row.target_count>0?'未生成分析':'无丢帧，未触发'):analysisDelta==null?'数量不可用，未触发':analysisDelta<=0?'差值未增加，未触发':
           (page-1)*pageSize+index>=5?'未纳入总结范围':'未生成分析';
-        const analysisAvailable=agent?.status==='succeeded'||Boolean(row.operation_statistics?.html||
+        const analysisAvailable=agent?.status==='succeeded'||Boolean(row.drawing_observations?.length||row.operation_statistics?.html||
           row.operation_statistics?.retained_statistics||
           row.operation_evidence?.operation_summary?.overview?.text||row.operation_evidence?.focus_html||
           row.operation_evidence?.summary_html||row.operation_evidence?.details_html||row.operation_evidence?.html);
@@ -1474,6 +1477,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
   let filteredFrames=[];
   const drawingPeers=new Map();
   const drawingLanes=new Map();
+  const drawingBaselineFrames=new Map((frame.baseline_items||[]).map(card=>[card.frame_key,card.target]));
   for(const frame of targetItems){
     const key=frame.drawing_timeline?.series_id;
     if(!key)continue;
@@ -3355,8 +3359,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         const px=x(stamp);
         if(stamp<0||stamp>=lanes[j].end)continue;
         const current=j?paired&&stamp===b:stamp===t;
-        const frameAt=j?null:drawingPeers.get(binding.series_id)?.find(p=>p.drawing_timeline.positions[0]===stamp);
-        parts.push(`<g data-drawing-jank="${j?'baseline':'target'}" opacity="${current?1:.4}"><title>${j?'基线':'目标'}丢帧${frameAt?' '+esc(frameIdentityLabel(frameAt.target)):''} · ${seconds(stamp)} · ${durationLabel(us)}</title>
+        const peers=drawingPeers.get(binding.series_id);
+        const frameAt=j
+          ? drawingBaselineFrames.get(data.baseline_jank_cards?.[stamp])??(stamp===b?item.baseline:peers?.find(p=>p.drawing_timeline.positions[1]===stamp)?.baseline)
+          : peers?.find(p=>p.drawing_timeline.positions[0]===stamp)?.target;
+        parts.push(`<g data-drawing-jank="${j?'baseline':'target'}" opacity="${current?1:.4}"><title>${j?'基线':'目标'}丢帧${frameAt?' '+esc(frameIdentityLabel(frameAt)):''} · ${seconds(stamp)} · ${durationLabel(us)}</title>
           <path stroke="${color}" stroke-width="3" d="M${px} ${y}v-${Math.max(1,height(us)-7)}"/>
           <rect x="${px-4.5}" y="${y-7}" width="9" height="9" fill="${color}" stroke="white"/></g>`);
       }

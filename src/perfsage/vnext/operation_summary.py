@@ -1781,7 +1781,7 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
         return None
 
     from .operation_execution_flow import operation_trace_comparable
-    from .operation_behavior_report import (jank_stage_distribution, render_behavior,
+    from .operation_behavior_report import (drawing_observations, jank_stage_distribution, render_behavior,
                                             stage_interval_label, system_startup_notes)
 
     from .operation_ledger import contribution_key,issue_examples,issue_comparisons
@@ -1853,6 +1853,12 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
             saved[1]['jank_stage_distribution'] = distribution
             if placement:
                 saved[1]['saved_frame_placement'] = placement
+    if lanes:=row.get('operation_alignment'):
+        observations=_bounded_facts((dict(kind='application_behavior',step=2,
+            drawing_observation=text) for text in drawing_observations(lanes)),INPUT_BYTES//20)
+        if observations:
+            observations[0].update(drawing_lanes=len(lanes),included_lanes=len(observations))
+            saved.extend(observations)
     from .operation_validity import review_facts
     saved[:0]=review_facts(row)
     if frame_startup := evidence.get('startup_frame_evidence'):
@@ -2041,6 +2047,8 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
 whole 是操作窗口，first_5s 从首个应用帧起算，markers_per_mille 是有嵌套调用的帧中标记覆盖千分比。
 capture_envelope 仅表示录制范围。帧统计、启动标签、单个事件缺失都不能单独证明失败。
 excluded 不做双帧归因。仅观察到应用行为不同不排除同次操作。'''
+    if row.get('operation_alignment'):
+        guide+='\ndrawing_observation 是各采集段的原始绘制观测。起绘相对各自操作窗口，空白不证明阻塞。对应组仅在本条内有效，排除局部区间。只有核实采集覆盖和应用归属的公共阶段可用于双侧归因。各线程帧数不可相加，不自行推定帧对。'
     guide+='\n'+(COMPARISON_PRIORITY if has_baseline else '')+EDITORIAL
     prompt = ('先用以下技能核对本次已交付的证据，再选择发现。逐帧核对等待对象、对端工作和证据断点，'
               '合并前核实各帧是否支持同一结论。已有匹配沿用宿主判定。按随后给出的成文与引用格式输出。\n'

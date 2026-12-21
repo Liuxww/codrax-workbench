@@ -107,6 +107,11 @@ class ReportingTest(unittest.TestCase):
     def test_frontend_runtime_has_no_legacy_frame_identifier_dependency(self):
         script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
         sample = (ROOT / "sample_report_data.json").read_text(encoding="utf-8")
+        # A baseline candidate and an SVG drawing point use capture-local
+        # VSync IDs. Only the report card identity migrated to frame_key.
+        import re
+        script = re.sub(r"\b(?:candidate|c)\.frame_id\b", "", script)
+        script = script.replace('<g data-drawing-point="${side}" data-frame-id="${esc(id)}"', "")
         for legacy in ("frame_id", "representative_frame_ids", "data-frame-id", "dataset.frameId"):
             self.assertNotIn(legacy, script)
             self.assertNotIn(legacy, sample)

@@ -764,6 +764,9 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
     ledgers={}
     summary_facts={}
     first_pass_alignments={}
+    alignments={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):
+                row['operation_alignment'] for row in (result['overview'].get('operation_comparison') or {}).get('rows',())
+                if row.get('operation_alignment')}
     sources = (source_inputs or SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
                                                       compute_admission=getattr(context,'compute_admission',None))
                if investigate and (behavior_operations is None or behavior_operations) else None)
@@ -853,6 +856,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                         return first_pass_alignments.pop(key)
                     result=align_operation_events(operation_sources, target, baseline, bounds, operation['app_name'], check,
                                                   behavior=True, operation_boundaries=operation_boundaries,
+                                                  **(dict(operation_alignment=alignments[identity]) if identity in alignments else {}),
                                                   landmarks_without_store=lightweight, **startup, **prefetched)
                     if lightweight and behavior_receipts is None and result and result['schema']=='native-operation-behavior-comparison/1':
                         first_pass_alignments[key]=result
@@ -924,7 +928,10 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                              reason='startup_frame_scan_unavailable') for frame in frames])]
             if flow is not None:
                 from .operation_validity import restrict_pairs
+                from .operation_behavior_report import target_frame_balance
                 restrict_pairs(plan,flow)
+                if balance := target_frame_balance(plan, flow):
+                    evidence.setdefault(identity, {})['frame_count_balance'] = balance
                 plan.report_execution_flow=flow
                 plan.case_operation_coverage=flow.get('case_operation_coverage')
             report=render_operation_statistics(plan)

@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from ..analysis.results import frame_supply_amounts
-from .operation_behavior_report import EVENT_KIND_LABELS
+from .operation_behavior_report import EVENT_KIND_LABELS, frame_ledger_evidence
 from .result_store import ResultReader
 
 
@@ -97,20 +97,20 @@ def _io_observations(causes):
 
 
 def saved_pair_grade(match):
-    """A saved fallback can be inspected, but cannot prove a paired difference."""
-    if match.get('reference_only'):
-        return 'reference_only'
-    if not match.get('matched'):
-        return 'unconfirmed'
-    return 'fallback' if '兜底' in (match.get('reason') or '') else 'confirmed'
+    return 'confirmed' if match.get('matched') or match.get('reference_only') else 'unconfirmed'
 
 
-def saved_frame_evidence(row, investigation, check, *, lookup=None, frame_balance=None, load_groups=None, supply_groups=None):
-    path = investigation.get('saved_input_path')
-    checksum = investigation.get('saved_input_sha256')
-    if not path or not checksum or Path(path).name != 'input.jsonl':
-        return [], None
-    path = Path(path)
+def saved_frame_evidence(row, investigation, check, *, lookup=None, frame_balance=None, load_groups=None, supply_groups=None,
+                         prepared_input=None):
+    if prepared_input is not None:
+        # The current operation's staged JSONL precedes freezing input.jsonl.
+        path = prepared_input["path"]
+    else:
+        path = investigation.get('saved_input_path')
+        checksum = investigation.get('saved_input_sha256')
+        if not path or not checksum or Path(path).name != 'input.jsonl':
+            return [], None
+        path = Path(path)
     identity = ('app_name', 'test_scene_name', 'atom_scene_operation')
     observations = {}
     matches = {}
@@ -119,7 +119,6 @@ def saved_frame_evidence(row, investigation, check, *, lookup=None, frame_balanc
     io_groups = {}
     render_groups = {}
     unmatched_reasons = Counter()
-    fallback_pairs = 0
     digest = hashlib.sha256()
     try:
         with path.open('rb') as stream:
@@ -155,21 +154,23 @@ def saved_frame_evidence(row, investigation, check, *, lookup=None, frame_balanc
                                         compact[key] = detail[key]
                                 break
                     causes.append(compact)
+                match = frame.get('comparison') or {}
+                baseline = frame.get('baseline') or {}
+                paired = saved_pair_grade(match) == 'confirmed'
                 if lookup is not None and frame.get('side') in ('target', 'baseline'):
                     measurements = lookup_measurements(frame.get('conclusions') or (), metrics)
                     bounds={k:frame[k] for k in ('source_id','thread_id','start_ns','end_ns') if k in frame}
                     if measurements or len(bounds)==4:
                         scope = frame.get('scope') or {}
                         lookup[frame['observation_id']] = dict(side=frame['side'], vsync=metrics.get('vsync_id'),
-                            execution=scope.get('test_case_execution_id'), platform=scope.get('platform'),
+                        execution=scope.get('test_case_execution_id'),
+                        platform=(metrics.get('frame_attribution') or {}).get('platform')
+                                 or scope.get('application_environment') or scope.get('platform'),
                             marker_start=scope.get('do_frame_start_ns'), marker_end=scope.get('do_frame_end_ns'),
                             measurements=measurements,metric_kind=frame.get('metric_kind'),
                             causal_functions=list(dict.fromkeys(c['function'] for c in causes if c.get('function')
                                 and c.get('thread_id')==frame.get('thread_id'))), **bounds)
-                    match = frame.get('comparison') or {}
-                    baseline = frame.get('baseline') or {}
-                    grade = saved_pair_grade(match)
-                    if frame['side'] == 'target' and grade in ('confirmed', 'fallback'):
+                    if frame['side'] == 'target' and paired:
                         if measurements and baseline.get('vsync_id') is not None:
                             lookup[frame['observation_id']]['matched_baseline_vsync'] = baseline['vsync_id']
                         baseline_rows = lookup_measurements(baseline.get('analysis_results') or (), baseline)
@@ -177,23 +178,19 @@ def saved_frame_evidence(row, investigation, check, *, lookup=None, frame_balanc
                         if baseline_rows or len(bounds)==4:
                             lookup[frame['observation_id'] + '/baseline'] = dict(side='baseline',
                                 vsync=baseline.get('vsync_id'), paired_target_id=frame['observation_id'],
-                                fallback_match=grade=='fallback',
                                 baseline_observation_id=baseline.get('observation_id'),
                                 metric_kind=baseline.get('frame_status'),measurements=baseline_rows, **bounds)
                 if frame.get('metric_kind') != 'jank':
                     continue
                 if frame_balance is not None and frame.get('side') == 'target':
-                    match = frame.get('comparison') or {}
-                    baseline = frame.get('baseline') or {}
-                    matches[frame['observation_id']] = (baseline.get('observation_id'), baseline.get('frame_status')) if (
-                        match.get('matched') and not match.get('reference_only')) else (None, None)
+                    matches[frame['observation_id']] = (baseline.get('observation_id'), baseline.get('frame_status')) if paired else (None, None)
                     reason = match.get('reason') or ''
                     for cause in frame.get('conclusions', ()):
                         kind = cause.get('root_cause_id')
                         if kind not in ('shader_cache_cpu','bufferqueue_wait') or not isinstance(cause.get('impact_duration_ns'),int):
                             continue
                         sample = dict(vsync=metrics.get('vsync_id'), target_ms=cause['impact_duration_ns']/1e6)
-                        if matches[frame['observation_id']][0] and '兜底' not in reason:
+                        if matches[frame['observation_id']][0]:
                             peers = [b for b in baseline.get('analysis_results', ()) if b.get('root_cause_id') == kind
                                      and b.get('root_cause_scope') == cause.get('root_cause_scope')
                                      and b.get('thread_role') == cause.get('thread_role')]
@@ -208,7 +205,7 @@ def saved_frame_evidence(row, investigation, check, *, lookup=None, frame_balanc
                     target_io = _io_observations(frame.get('conclusions', ()))
                     if target_io:
                         paired_io = (_io_observations(baseline.get('analysis_results', ()))
-                                     if matches[frame['observation_id']][0] and '兜底' not in reason else [])
+                                     if matches[frame['observation_id']][0] else [])
                         for obj in target_io:
                             key = (obj['file'], obj['direction'])
                             peers = [b for b in paired_io if obj['file'] and obj['direction'] and obj['role']
@@ -240,7 +237,7 @@ def saved_frame_evidence(row, investigation, check, *, lookup=None, frame_balanc
                                      if b.get('lock_group') == c['lock_group'] and c.get('thread_role')
                                      and b.get('thread_role') == c['thread_role']
                                      and b.get('measurement_basis') == c['measurement_basis']]
-                            if (matches[frame['observation_id']][0] and '兜底' not in reason and len(peers)==1
+                            if (matches[frame['observation_id']][0] and len(peers)==1
                                     and isinstance(peers[0].get('impact_duration_ns'),int)
                                     and isinstance(c.get('impact_duration_ns'),int)):
                                 site.update(target_ns=c['impact_duration_ns'], baseline_ns=peers[0]['impact_duration_ns'],
@@ -262,7 +259,7 @@ def saved_frame_evidence(row, investigation, check, *, lookup=None, frame_balanc
                                     blocker_tid=chain.get('blocker_tid'), wait_ns=chain['observed_wait_ns'],
                                     group=cause.get('root_group_ref'), function=chain.get('function'),
                                     function_ns=chain.get('function_ns'), activity=cause.get('evidence',''))
-                        if matches[frame['observation_id']][0] and '兜底' not in reason:
+                        if matches[frame['observation_id']][0]:
                             peers = [other['saved_sleep_dependency'] for other in baseline.get('analysis_results', ())
                                      if other.get('root_cause','').partition('被')[0] == site
                                      and cause.get('thread_role') and other.get('thread_role') == cause['thread_role']
@@ -273,25 +270,21 @@ def saved_frame_evidence(row, investigation, check, *, lookup=None, frame_balanc
                                 wait['baseline_wait_ns'] = peers[0]['observed_wait_ns']
                         sleep_waits.append(wait)
                     coverage_rows.append(dict(target=metrics.get('vsync_id'), observation_id=frame['observation_id'],
-                        sleep_waits=sleep_waits,
+                        sleep_waits=sleep_waits, **frame_ledger_evidence(frame, paired),
                         baseline=baseline.get('vsync_id') if matches[frame['observation_id']][0] else None,
                         status=matches[frame['observation_id']][1] or 'unmatched', reason=reason,
                         groups={c['root_group_ref']:c['root_cause'] for c in causes
                                 if c.get('root_group_ref') and c.get('root_cause')}))
-                    if not match.get('matched') and reason:
+                    if not paired and reason:
                         unmatched_reasons[reason] += 1
-                    elif match.get('matched') and not match.get('reference_only') and '兜底' in reason:
-                        fallback_pairs += 1
                 observations[frame['observation_id']] = dict(side=frame.get('side'), source_id=frame.get('source_id'),
                     start_ns=frame['start_ns'], end_ns=frame['end_ns'], vsync_id=metrics.get('vsync_id'),
                     duration=metrics.get('frame_duration_ms'), causes=causes,
                     frame_application=(frame.get('scope') or {}).get('frame_application'))
                 if supply_groups is not None and frame.get('side') == 'target' and any(
                         c.get('root_cause_id') == 'cpu_supply' for c in causes):
-                    match = frame.get('comparison') or {}
-                    paired = (frame.get('baseline') or {}) if match.get('matched') and not match.get('reference_only') else {}
                     sample = {}
-                    for side, record in (('target', metrics), ('baseline', paired)):
+                    for side, record in (('target', metrics), ('baseline', baseline if paired else {})):
                         supply = (record.get('frame_analysis') or {}).get('supply') or {}
                         fields = frame_supply_amounts(supply)
                         if fields:
@@ -302,30 +295,30 @@ def saved_frame_evidence(row, investigation, check, *, lookup=None, frame_balanc
         if lookup is not None:
             lookup.clear()
         return [], None
-    if digest.hexdigest() != checksum:
+    if prepared_input is not None:
+        prepared_input['saved_input_sha256'] = digest.hexdigest()
+    elif digest.hexdigest() != checksum:
         if lookup is not None:
             lookup.clear()
         return [], None
 
-    if frame_balance is not None and row.get('target_count', 0) > row.get('baseline_count', 0):
+    if frame_balance is not None and (row.get('target_count', 0) > row.get('baseline_count', 0) or
+                                      any('frame_attribution_difference' in f for f in coverage_rows)):
         baseline_ids = {ref for ref, frame in observations.items() if frame['side'] == 'baseline'}
         paired_jank = [ref for ref, status in matches.values() if ref in baseline_ids and status == 'jank']
         normal = sum(status == 'normal' and ref is not None for ref, status in matches.values())
         unmatched = sum(pair == (None, None) for pair in matches.values())
         if (len(matches) == row['target_count'] and len(baseline_ids) == row['baseline_count']
-                and len(paired_jank) == len(set(paired_jank))
                 and len(paired_jank) + normal + unmatched == len(matches)):
-            remaining = len(baseline_ids) - len(paired_jank)
+            remaining = len(baseline_ids) - len(set(paired_jank))
             frame_balance['target_frames'] = coverage_rows
-            frame_balance['text'] = (f'目标丢帧 {len(matches)} 帧，基线 {len(baseline_ids)} 帧，目标多 '
-                f'{len(matches) - len(baseline_ids)} 帧。按保存的匹配结果，两侧都丢帧的 {len(paired_jank)} 对抵消。'
-                f'目标有 {normal} 帧匹配到正常基线帧，另有 {unmatched} 帧未匹配；基线另有 {remaining} 个丢帧未配对。'
-                '未配对帧的单侧发现只能说明该帧慢在哪里。')
+            frame_balance['text'] = (f'目标丢帧 {len(matches)} 帧，基线 {len(baseline_ids)} 帧，净差 '
+                f'{len(matches) - len(baseline_ids):+d} 帧。双方均丢帧的 {len(paired_jank)} 对涉及 {len(set(paired_jank))} 个基线丢帧。'
+                f'目标有 {normal} 帧匹配到正常基线帧，另有 {unmatched} 帧未匹配，基线另有 {remaining} 个丢帧未配对。'
+                '未匹配目标帧按新增问题计，单帧根因影响时长全额计入劣化。')
             if unmatched_reasons:
                 frame_balance['text'] += '目标未匹配原因：' + '，'.join(
                     f'{reason}（{count} 帧）' for reason, count in unmatched_reasons.items()) + '。'
-            if fallback_pairs:
-                frame_balance['text'] += f'匹配中有 {fallback_pairs} 对使用兜底规则，行为对应关系较弱。'
     if supply_groups is not None:
         target_frames = sum(f['side'] == 'target' for f in observations.values())
         for f in observations.values():

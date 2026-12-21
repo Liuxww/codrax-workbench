@@ -100,7 +100,7 @@ def collect_operation_captures(inputs, bounds, application, cancelled, *, operat
 
 def align_operation_events(inputs, target, baseline, bounds, application, check, *, behavior=False,
                            operation_boundaries=None, landmarks_without_store=False, startup_frames=None,
-                           startup_evidence=None, behavior_receipts=None):
+                           startup_evidence=None, behavior_receipts=None, operation_alignment=None):
     """Query only the operation's event landmarks on both sides."""
     cancelled = lambda: (check() or False)
     captures = collect_operation_captures(inputs, {sid:bounds[sid] for sid in (target,baseline)},
@@ -111,6 +111,10 @@ def align_operation_events(inputs, target, baseline, bounds, application, check,
     if not isinstance(captures,list):
         return captures
     if behavior:
+        if operation_alignment:
+            captures[0]['operation_alignment']=[lane for lane in operation_alignment
+                if (lane.get('target') or {}).get('source_id')==target and
+                   (lane.get('baseline') or {}).get('source_id')==baseline]
         return uncached_summary_executor(inputs)(dict(schema='native-operation-evidence-comparison-request/1',
             operation_behavior=captures, operation_application=application), cancelled=cancelled)
     comparison = uncached_summary_executor(inputs)(dict(schema='native-operation-evidence-comparison-request/1',

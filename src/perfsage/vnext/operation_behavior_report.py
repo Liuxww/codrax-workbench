@@ -36,6 +36,169 @@ def event_label(event):
     return trace_endpoint_label(meaning, event.get('trace_point'))
 
 
+def issue_deltas(detail, new):
+    """Project exclusive native changes before the per-frame example limit."""
+    signed = Counter()
+    for row in detail.get('functions' if new else 'function_changes', ()):
+        if not row.get('frame_entry'):
+            signed['load', row['role'], row['name']] += row['load_us' if new else 'delta_us']
+    for row in detail.get('lock_groups' if new else 'lock_changes', ()):
+        signed['lock', row['role'], *row['lock_group']] += row['duration_us' if new else 'delta_us']
+    return [[*key, us] for key, us in signed.items() if us]
+
+
+def issue_operands(target, baseline, delta):
+    """Retain the two operands of the native ledger, including equal observations."""
+    from .blocking_evidence import _NAMES, _ROLES
+    new = delta['status']=='new_frame'
+    values = {}
+    def record(key, title, current, prior, detail=''):
+        entry = values.setdefault(key, dict(key=list(key), title=title, target_us=0, baseline_us=0))
+        entry['target_us'] += current
+        entry['baseline_us'] += prior
+        if detail:
+            entry['detail'] = detail
+    for row in (target.get('functions', ()) if new else delta.get('function_changes', ())):
+        if row.get('frame_entry'):
+            continue
+        role, name = row['role'], row['name']
+        points = row.get('trace_points_us' if new else 'target_trace_points_us') or row.get('baseline_trace_points_us') or {}
+        point = next(iter(points)) if len(points)==1 else name
+        record(('load',role,name),point,row['load_us' if new else 'target_us'],0 if new else row['baseline_us'])
+    for side, source in enumerate((target,baseline)):
+        for lock in source.get('lock_groups', ()):
+            key = ('lock',lock['role'],*lock['lock_group'])
+            amount = lock['duration_us']
+            record(key,lock['title'],0 if side else amount,amount if side else 0)
+        if delta.get('comparable_compute',True):
+            supply = source.get('breakdown_us',{}).get('supply',{})
+            for part, amount in supply.items():
+                if part in _NAMES or part=='priority_insufficient':
+                    record(('supply',part),_NAMES.get(part,'优先级不足'),0 if side else amount,amount if side else 0)
+            # The native cluster breakdown already partitions the cluster total.
+            for part, amount in source.get('cluster_us',{}).items():
+                if part in _NAMES:
+                    record(('supply',part),_NAMES[part],0 if side else amount,amount if side else 0)
+        if amount := source.get('totals_us',{}).get('io'):
+            roles = dict.fromkeys(_ROLES.get(r['role'],r['role']) for r in source.get('io_details',()))
+            files = dict.fromkeys(p for r in source.get('io_details',()) for p in r.get('overlapping_files',()))
+            record(('io',),'IO 阻塞',0 if side else amount,amount if side else 0,
+                   '' if side else '、'.join([*roles,*list(files)[:3]]))
+    for group in ('sleep','d'):
+        for r in (target if new else delta).get('wait_rows',{}).get(group,()):
+            mechanism = _NAMES.get(r['part'].removeprefix('blocker_'))
+            if not mechanism or not r.get('thread_name'):
+                continue
+            key = (group,r['role'],r.get('process_name'),r.get('worker_key',r['thread_name']),r['part'])
+            who = r.get('waiter') or _ROLES.get(r['role'],r['role'])
+            record(key,who+'被'+r['thread_name']+'阻塞，'+mechanism,
+                   r['impact_us' if new else 'target_us'],0 if new else r['baseline_us'])
+    return list(values.values())
+
+
+def frame_ledger_evidence(row, paired):
+    """Keep the selected card's native attribution separate from point measurements."""
+    metrics = row.get('frame_metrics') or {}
+    delta = metrics.get('frame_attribution_difference')
+    target = metrics.get('frame_attribution') or {}
+    if not target and not delta:
+        return {}
+    result = dict(platform=target.get('platform'), domain=target.get('domain'),
+                  target_totals_us=target.get('totals_us'))
+    if not delta:
+        return result
+    base = row.get('baseline') or {}
+    if paired:
+        result.update(baseline_observation_id=base.get('observation_id'),
+                      baseline_totals_us=(base.get('frame_attribution') or {}).get('totals_us'))
+    if delta.get('status') == ('measured' if paired else 'new_frame'):
+        result['frame_attribution_difference'] = delta
+    else:
+        result['attribution_gap'] = delta.get('status')
+    return result
+
+
+def target_frame_balance(plan, flow):
+    """Account for the original target jank population before restricting comparison work."""
+    from .operation_execution_flow import frame_membership_ranges
+    ranges = frame_membership_ranges(flow['executions'])
+    labels = dict(load='负载', supply='供给不足', sleep='Sleep 阻塞', d='D 状态阻塞',
+                  lock='锁阻塞', io='IO 阻塞', unresolved='原因待确认')
+    frames = []
+    paired_jank = set()
+    for identity in plan.targets:
+        row = plan.rows[identity]
+        if row.get('metric_kind') != 'jank':
+            continue
+        sid = row['source_id']
+        metrics = row.get('frame_metrics') or {}
+        match = row.get('comparison') or {}
+        base = row.get('baseline') or {}
+        paired = bool(base and (match.get('matched') or match.get('reference_only')))
+        status = base.get('frame_status') if paired else 'unmatched'
+        if status == 'jank':
+            paired_jank.add(base.get('observation_id') or (base.get('source_id'), base.get('thread_id'), base.get('start_ns'), base.get('vsync_id')))
+        inside = any(lo <= row['start_ns'] < row['end_ns'] <= hi for lo, hi in ranges[sid])
+        primary = next(iter(row.get('conclusions') or ()), {})
+        native = metrics.get('frame_attribution') or {}
+        amounts = sorted((native.get('totals_us') or {}).items(), key=lambda item: -item[1])
+        costs = '，'.join(f'{labels[key]} {us/1000:.3f} ms' for key, us in amounts if us and key in labels)
+        execution = plan.sources.get(sid, {}).get('test_case_execution_id') or (row.get('scope') or {}).get('test_case_execution_id')
+        frames.append(dict(observation_id=identity, execution_id=execution,
+            target=metrics.get('vsync_id'), duration_ms=metrics.get('frame_duration_ms'), inside=inside,
+            status=status, baseline=base.get('vsync_id') if paired else None,
+            baseline_ms=base.get('frame_duration_ms') if paired else None,
+            cause=metrics.get('root_cause') or primary.get('root_cause') or '原因待确认',
+                           evidence=primary.get('evidence') or '', costs=costs,
+                           groups={c['root_group_ref']:c['root_cause'] for c in row.get('conclusions', ())
+                                   if c.get('root_group_ref') and c.get('root_cause')},
+                           **frame_ledger_evidence(row, paired)))
+        if identity in flow.get('restricted_pairs', {}):
+            frames[-1]['excluded'] = True
+    if not frames:
+        return
+    counts = Counter(f['status'] for f in frames)
+    new = counts['normal'] + counts['unmatched']
+    text = (f'目标丢帧 {len(frames)} 帧，双方均丢帧 {counts["jank"]} 对。'
+            f'按帧匹配结果计新增 {new} 帧，其中基线正常 {counts["normal"]} 帧，'
+            f'未匹配基线 {counts["unmatched"]} 帧。')
+    if (plan.operation.get('count_comparison_available') and
+            new + counts['jank'] == plan.operation['target_count'] == len(frames)):
+        remaining = plan.operation['baseline_count'] - len(paired_jank)
+        net = len(frames) - plan.operation['baseline_count']
+        text += f'基线另有 {remaining} 帧丢帧未抵消，净差 {net:+d} 帧。'
+    return dict(text=text, target_frames=frames)
+
+
+def drawing_observations(lanes):
+    """Describe the original clocks, including time outside the paired callbacks."""
+    for lane in lanes:
+        sides=[]
+        for side,label in _SIDES:
+            clock=lane.get(side)
+            if not clock:continue
+            if not clock['frames']:
+                sides.append(f'{label}未观察到绘制帧')
+                continue
+            text=(f'{label} {clock["application"]} 线程 {clock["thread_id"]} 共 {clock["frames"]} 帧，'
+                  f'起绘 {clock["before_first_ns"]/1e6:.1f} ms，末帧结束至窗口结束 {clock["after_last_ns"]/1e6:.1f} ms')
+            phases=[]
+            for begin,end,level,pair,blocked,frames,jank in clock['stages']:
+                state='不可比' if blocked else f'对应组 {pair}' if pair else '对应不确定'
+                phases.append(f'{begin/1e6:.2f}–{end/1e6:.2f} s {frames} 帧（丢帧 {jank}），{state}')
+            if phases:
+                text += '。按帧起点归段，' + '、'.join(phases)
+            if clock['missing']:
+                text+='。排除局部区间 '+'、'.join(f'{a/1e6:.3f}–{b/1e6:.3f} s' for a,b in clock['missing'])
+            sides.append(text)
+        if 'onset_delta_ns' in lane:
+            sides.append(f'起绘时差（目标减基线）{lane["onset_delta_ns"]/1e6:+.1f} ms')
+        elif any(c.get('frames') for c in (lane.get('target',{}),lane.get('baseline',{}))):
+            sides.append('未建立双侧绘制对应')
+        platform={'aosp':'安卓','guest':'卓易通客体','harmony':'鸿蒙'}.get(lane['platform'],lane['platform'])
+        yield f'执行 {lane["execution_id"]} · {platform}。'+'。'.join(sides)
+
+
 def stage_interval_label(stage, *, compact=False):
     endpoints = []
     for key in ('start', 'end'):
@@ -396,6 +559,18 @@ def system_startup_notes(executions):
 def render_behavior(executions, *, application_checks=None, comparison_details=None):
     executions = list(executions)
     notes = application_mismatch_notes(executions)
+    drawing=[item for execution in executions for item in (execution.get('fragment_comparisons') or [execution])
+             if (item.get('behavior') or {}).get('alignment_basis')=='drawing']
+    admitted=[item for item in drawing if item.get('stages') and item.get('comparable_counts') is not None]
+    if admitted:
+        count=sum(len(item['stages']) for item in admitted)
+        target,baseline=(sum(item['comparable_counts'][side] for item in admitted) for side,_ in _SIDES)
+        notes.append(f'<li>按绘制分布核对了 {len(admitted)} 组采集，共 {count} 个可比区间。'
+                     f'连续可比区间合并计数，目标丢帧 {target} 帧，基线 {baseline} 帧。'
+                     '其余丢帧仍计入操作总数并逐帧说明。</li>')
+    if len(admitted)<len(drawing):
+        notes.append(f'<li>{len(drawing)-len(admitted)} 组采集未确认共同绘制区间，'
+                     '仅凭阶段位置无法判断帧是否对应。</li>')
     differences = defaultdict(Counter)
     different_apps = defaultdict(set)
     for scope in _application_comparisons(executions):

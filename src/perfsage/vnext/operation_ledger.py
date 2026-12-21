@@ -2943,6 +2943,9 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             scope = '阶段耗时待核对' if execution_flow.get('behavior_followup_pending') else '缺少对应的阶段耗时'
             if has_review_reference:
                 scope = '已有局部参照，尚未核实造成丢帧差异的原因'
+            elif any((item.get('behavior') or {}).get('alignment_basis')=='drawing'
+                     for item in execution_flow['executions']):
+                scope = '无法按共同绘制区间归因，单帧对应以帧卡的独立证据为准'
             elif any({capture['side'] for capture in item.get('operation_captures',())
                       if capture.get('events') or capture.get('applications')} == set(_SIDES)
                      for item in execution_flow['executions']):

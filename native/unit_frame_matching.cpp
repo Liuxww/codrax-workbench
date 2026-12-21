@@ -3593,16 +3593,17 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
         // An aligned event gives both lanes a local clock. Once both have
         // responded, distinguish a unilateral restart from a delayed restart
         // on BOTH sides. Never infer missing drawing from a truncated window.
-        if(k+1==bounds.size()&&!anchors[0].empty()&&missing.empty()&&!short_window) {
+        const bool paired_onset=anchors[0].empty()&&shared_tail&&x.back().level>0&&y.back().level>0;
+        if(k+1==bounds.size()&&(!anchors[0].empty()||paired_onset)&&missing.empty()&&!short_window) {
             std::array<std::vector<I>,2> restarts;
-            std::array<I,2> last{},observed{};
+            std::array<I,2> last{},observed{},origin{},previous_end{};
             bool shared_response=true;
             for(int side=0;side<2;++side) {
                 const auto& rows=side?baseline:target;
-                const auto at=anchors[side].back();
+                const auto at=origin[side]=paired_onset?(side?y:x).back().begin:anchors[side].back();
                 const auto first=std::lower_bound(rows.begin(),rows.end(),at,
                     [](const V& f,I t){return value(f,"_operation_offset_us")<t;});
-                if(value(*first,"_operation_offset_us")-at>key_event_tolerance_us||
+                if(first==rows.end()||value(*first,"_operation_offset_us")-at>key_event_tolerance_us||
                    int_at(rows.front(),"_matching_source_index")!=int_at(rows.back(),"_matching_source_index")) {
                     shared_response=false;
                     break;
@@ -3610,7 +3611,13 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
                 observed[side]=I(value(rows.front(),"_matching_operation_duration_us"))-at;
                 for(auto it=first;it!=rows.end();++it) {
                     const I offset=I(value(*it,"_operation_offset_us"))-at;
-                    if(it!=first&&offset-last[side]>=500000)restarts[side].push_back(offset);
+                    // A sustained burst on a shared drawing clock needs a
+                    // gap beyond the response tolerance. Isolated callbacks
+                    // on an event clock keep the original restart criterion.
+                    if(it!=first&&offset-last[side]>=(paired_onset?key_event_tolerance_us:500000.)) {
+                        previous_end[side]=last[side];
+                        restarts[side].push_back(offset);
+                    }
                     last[side]=offset+std::max<I>(1,(*int_at(*it,"_vnext_end_ns")-*int_at(*it,"_vnext_start_ns"))/1000);
                 }
             }
@@ -3625,7 +3632,12 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
                     if(n!=restarts[peer].size()||n==restarts[side].size())continue;
                     const I delay=restarts[side][n];
                     if(delay<=last[peer]+key_event_tolerance_us||delay>=observed[peer])continue;
-                    const I at=anchors[side].back(),other=anchors[peer].back();
+                    // In the absence of an event clock, require both bursts
+                    // to have stopped together and an observed sustained restart.
+                    if(paired_onset&&(n+1!=restarts[side].size()||
+                       std::abs(previous_end[side]-last[peer])>key_event_tolerance_us||
+                       std::min(last[side],observed[peer])-delay<2*scale))continue;
+                    const I at=origin[side],other=origin[peer];
                     missing.emplace_back(O{{"side",side?"baseline":"target"},{"signal","event_tail"},
                         {"start_us",at+delay},{"end_us",side?v:u},{"anchor_us",at},
                         {"context_start_us",other},{"context_end_us",other+last[peer]}});
@@ -5065,8 +5077,229 @@ bool same_behavior_application(std::string_view lhs,std::string_view rhs) {
     return lhs==rhs||facts::matches_package_comm_suffix(lhs,rhs)||facts::matches_package_comm_suffix(rhs,lhs);
 }
 
+// Keep the physical capture and thread clocks. A scoring group can include
+// several occurrences, but a summary must never borrow another occurrence.
+A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const OperationBindings& ops,
+                      const V& input,A& audit,const ControlView& control) {
+    using Clock=std::tuple<std::string,I,I>;
+    struct Lane {
+        const OperationRecord* op=nullptr;
+        std::string app,platform;
+        I tid=0;
+        bool main=false;
+        std::vector<const FrameDirectoryRow*> frames;
+    };
+    std::map<Clock,Lane> lanes;
+    std::set<const OperationRecord*> populated;
+    std::size_t visited=0;
+    for(const auto& [i,index]:ops.frame_operation_keys) {
+        if((visited++&4095u)==0)check_cancelled(control);
+        const auto& op=ops.operations[index];
+        if(op.match_identity.empty()||!op.start_ns||!op.end_ns||op.status!="observed")continue;
+        const auto& f=plan.frames->rows[i];
+        if(!f.frame_platform||f.start_ns<*op.start_ns||f.start_ns>=*op.end_ns)continue;
+        auto& lane=lanes[{op.source_id,*op.start_ns,f.tid}];
+        if(!lane.op) {
+            lane.op=&op;lane.tid=f.tid;lane.main=f.application_main;
+            if(!lane.main) {
+                const auto lease=sources.acquire(op.source_index);
+                const auto* pid=lease.store?lease.store->process_id(f.tid):nullptr;
+                lane.main=pid&&*pid==f.tid&&!perfsage::unit::render_service_name(lease.store->thread_name(f.tid));
+            }
+            const auto& desc=sources.entries[op.source_index].descriptor;
+            lane.platform=f.frame_platform==2?"harmony":
+                (str(desc,"frame_platform")=="aosp"||str(desc,"platform")=="aosp")?"aosp":"guest";
+            const auto owner=op.frame_owners.find({f.frame_platform,f.tid});
+            if(owner!=op.frame_owners.end())lane.app=str(owner->second,"application");
+            else if(f.application_code>=0)lane.app=plan.frames->applications.at(f.application_code);
+            const auto declared=first_string(op.scope,{"application","application_name","app_name"});
+            if(lane.main&&(declared.empty()||same_behavior_application(declared,lane.app)))populated.insert(&op);
+        }
+        lane.frames.push_back(&f);
+    }
+    for(const auto& op:ops.operations)if(!op.match_identity.empty()&&op.status=="observed"&&
+            op.start_ns&&op.end_ns&&!populated.count(&op)) {
+        auto& lane=lanes[{op.source_id,*op.start_ns,0}];
+        lane.op=&op;
+        lane.platform=first_string(sources.entries[op.source_index].descriptor,{"frame_platform","platform"});
+    }
+    using Pair=std::pair<Lane*,Lane*>;
+    std::map<Pair,std::vector<std::size_t>> aligned;
+    std::set<Lane*> used;
+    for(std::size_t i=0;i<audit.size();++i) {
+        const auto& span=audit[i];
+        const auto find=[&](std::string side)->Lane* {
+            auto it=lanes.find({str(span,side+"_source"),span.at(side+"_origin_ns").integer(),
+                                span.at(side+"_tid").integer()});
+            return it==lanes.end()?nullptr:&it->second;
+        };
+        auto* t=find("target");auto* b=find("baseline");
+        if(!t||!b||t->op->match_identity!=b->op->match_identity)continue;
+        const auto declared=first_string(t->op->scope,{"application","application_name","app_name"});
+        if(!declared.empty()&&t->main&&b->main&&
+           (!same_behavior_application(declared,t->app)||!same_behavior_application(declared,b->app)))continue;
+        aligned[{t,b}].push_back(i);
+        used.insert(t);used.insert(b);
+    }
+    using Group=std::pair<std::string,std::string>;
+    std::map<Group,std::array<std::vector<Lane*>,2>> pending;
+    for(auto& [clock,lane]:lanes) {
+        check_cancelled(control);
+        std::sort(lane.frames.begin(),lane.frames.end(),[](auto* x,auto* y){return x->start_ns<y->start_ns;});
+        if(used.count(&lane)||!lane.main||lane.app.empty())continue;
+        const auto declared=first_string(lane.op->scope,{"application","application_name","app_name"});
+        if(!declared.empty()&&!same_behavior_application(declared,lane.app))continue;
+        pending[{lane.op->match_identity,lane.platform}][lane.op->side=="baseline"].push_back(&lane);
+    }
+    // No requested jank: build only the timing/event rows, never candidate
+    // profiles, similarity scores, assignments or synthetic observations.
+    for(const auto& [group,sides]:pending) {
+        if(sides[0].size()!=1||sides[1].size()!=1)continue;
+        auto* t=sides[0].front();auto* b=sides[1].front();
+        if(!same_behavior_application(t->app,b->app))continue;
+        std::array<A,2> rows;
+        for(int side=0;side<2;++side) {
+            const auto& lane=*(side?b:t);
+            const auto& op=*lane.op;
+            const auto origin=*op.start_ns;
+            auto& seq=rows[side];
+            for(const auto* f:lane.frames) {
+                const auto at=double(f->start_ns-origin)/1000.;
+                seq.emplace_back(O{{"_vnext_start_ns",f->start_ns},{"_vnext_end_ns",f->end_ns},
+                    {"_matching_source_index",I(op.source_index)},{"_vnext_source_id",op.source_id},
+                    {"_frame_platform",lane.platform=="harmony"?"harmony":"aosp"},{"thread_id",lane.tid},
+                    {"_detection_state",f->detection_state},{"_operation_offset_us",at},{"kernel_time",at},
+                    {"_matching_operation_duration_us",double(*op.end_ns-origin)/1000.},
+                    {"_matching_operation_time_bound",true},{"_event_priority_matching",true}});
+            }
+            auto lease=sources.acquire(op.source_index);
+            if(lease.store)annotate_events(seq,provider_for(input,op.source_id,op.side,op.scope),*lease.store,
+                lane.app,{lane.tid},double(origin)/1000.,true,plan.frames->harmony_animations.at(op.source_index));
+        }
+        DrawingEvidence evidence;
+        align_operation_events(rows[0],rows[1],control,evidence);
+        const auto start=audit.size();
+        publish_drawing_lanes(rows[0],rows[1],{},V(),evidence,audit);
+        for(auto i=start;i<audit.size();++i)aligned[{t,b}].push_back(i);
+        used.insert(t);used.insert(b);
+    }
+    for(auto& [clock,lane]:lanes)if(!used.count(&lane)) {
+        const auto declared=first_string(lane.op->scope,{"application","application_name","app_name"});
+        if(lane.tid&&(!lane.main||(!declared.empty()&&!same_behavior_application(declared,lane.app))))continue;
+        aligned[lane.op->side=="target"?Pair{&lane,nullptr}:Pair{nullptr,&lane}]={};
+    }
+    A result;
+    for(const auto& [pair,indices]:aligned) {
+        const auto& first=*(pair.first?pair.first:pair.second);
+        const auto& scope=first.op->scope;
+        V record=O{{"app_name",first_string(scope,{"application","application_name","app_name"})},
+            {"test_scene_name",first_string(scope,{"test_case_name","test_case","test_scene_name"})},
+            {"atom_scene_operation",first_string(scope,{"operation_name","atom_scene_operation","operation"})},
+            {"execution_id",scalar_key(get(scope,"test_case_execution_id"))},{"platform",first.platform}};
+        if(str(record,"app_name").empty())record["app_name"]=first.app;
+        for(int side=0;side<2;++side) {
+            const auto* lane=side?pair.second:pair.first;
+            if(!lane)continue;
+            const auto* label=side?"baseline":"target";
+            const auto& op=*lane->op;
+            V info=O{{"source_id",op.source_id},{"start_ns",*op.start_ns},{"end_ns",*op.end_ns},
+                {"thread_id",lane->tid},{"main",lane->main},{"application",lane->app},
+                {"frames",I(lane->frames.size())}};
+            if(!lane->frames.empty()) {
+                info["first_ns"]=lane->frames.front()->start_ns;
+                info["last_end_ns"]=lane->frames.back()->end_ns;
+                info["before_first_ns"]=lane->frames.front()->start_ns-*op.start_ns;
+                info["after_last_ns"]=std::max<I>(0,*op.end_ns-lane->frames.back()->end_ns);
+            }
+            A stages,missing;
+            for(auto i:indices) {
+                const auto& span=audit[i];
+                for(const auto& s:span.at(label).items()) {
+                    const auto& fields=s.items();
+                    const auto from=*op.start_ns+fields[0].integer()*1000;
+                    const auto until=*op.start_ns+fields[1].integer()*1000;
+                    const auto lower=[](auto* f,I stamp){return f->start_ns<stamp;};
+                    auto begin=std::lower_bound(lane->frames.begin(),lane->frames.end(),from,lower);
+                    auto end=std::lower_bound(begin,lane->frames.end(),until,lower);
+                    auto stage=s;
+                    stage.items().emplace_back(I(end-begin));
+                    stage.items().emplace_back(I(std::count_if(begin,end,[](auto* f){return f->detection_state==1;})));
+                    stages.push_back(std::move(stage));
+                }
+                if(const auto* gaps=array(get(span,"missing")))for(const auto& gap:*gaps)
+                    if(str(gap,"side")==label)missing.emplace_back(A{gap.at("start_us"),gap.at("end_us")});
+                if(const auto* ev=get(span,"events"))info["events"]=ev->at(label);
+            }
+            info["stages"]=std::move(stages);
+            info["missing"]=std::move(missing);
+            record[label]=std::move(info);
+        }
+        if(pair.first&&pair.second)record["onset_delta_ns"]=record.at("target").at("before_first_ns").integer()-
+            record.at("baseline").at("before_first_ns").integer();
+        result.push_back(std::move(record));
+    }
+    const auto position=[](const V& row) {
+        const auto& t=row.at("target");const auto& b=row.at("baseline");
+        return std::make_tuple(t.null(),str(t,"source_id"),int_at(t,"start_ns"),int_at(t,"thread_id"),
+                               str(b,"source_id"),int_at(b,"start_ns"),int_at(b,"thread_id"));
+    };
+    std::sort(result.begin(),result.end(),[&](const V& a,const V& b){return position(a)<position(b);});
+    return result;
+}
+
+// A pair ID can cover several adjacent display spans. Only the common
+// prefix preceding a recorded conflict is available for paired investigation.
+A drawing_windows(const V& lane,const std::string& application) {
+    using Span=std::pair<I,I>;
+    std::map<I,std::array<Span,2>> windows;
+    for(int side=0;side<2;++side) {
+        const auto& clock=lane.at(side?"baseline":"target");
+        const auto origin=clock.at("start_ns").integer();
+        for(const auto& stage:clock.at("stages").items()) {
+            const auto& parts=stage.items();
+            if(parts.size()!=7)throw std::invalid_argument("invalid operation drawing stage");
+            const auto pair=parts[3].integer();
+            if(pair<=0||truthy(&parts[4]))continue;
+            auto begin=parts[0].integer(),end=parts[1].integer();
+            for(const auto& gap:clock.at("missing").items()) {
+                if(gap.items().size()!=2)throw std::invalid_argument("invalid operation drawing gap");
+                if(gap.items()[1].integer()>begin)end=std::min(end,gap.items()[0].integer());
+            }
+            if(end<=begin)continue;
+            auto& span=windows[pair][side];
+            const auto lo=std::max(origin+begin*1000,clock.at("first_ns").integer());
+            const auto hi=std::min(origin+end*1000,clock.at("end_ns").integer());
+            if(hi<=lo)continue;
+            if(span.first==span.second)span={lo,hi};
+            else if(span.second==lo)span.second=hi;
+        }
+    }
+    A segments;
+    for(const auto& entry:windows) {
+        const auto id=entry.first;
+        const auto& pair=entry.second;
+        const auto [a,b]=pair[0];const auto [c,d]=pair[1];
+        if(a>=b||c>=d)continue;
+        const auto edge=[&](bool start) {
+            O ends;
+            for(int side=0;side<2;++side) {
+                const auto label=side?"baseline":"target";
+                ends[label]=O{{"kind","drawing_boundary"},{"name","绘制阶段 "+std::to_string(id)+(start?" 开始":" 结束")},
+                    {"timestamp_ns",start?pair[side].first:pair[side].second},
+                    {"thread_id",lane.at(label).at("thread_id")},{"application",application},{"evidence",A{}}};
+            }
+            return ends;
+        };
+        segments.emplace_back(O{{"start",edge(true)},{"end",edge(false)},{"drawing_pair",id},
+            {"application",application},{"layer",lane.at("platform")},{"target",A{a,b}},{"baseline",A{c,d}},
+            {"target_ns",b-a},{"baseline_ns",d-c},{"delta_ns",(b-a)-(d-c)}});
+    }
+    return segments;
+}
+
 V align_behavior_rows(const A& captures,const BehaviorRows& rows,const std::string& application,
-                      const A& replacements,bool operation_boundaries,const ControlView& control) {
+                      const A& replacements,bool operation_boundaries,const ControlView& control,
+                      const V* drawing=nullptr) {
     std::vector<OperationEvent> events[2];
     std::set<std::string> apps[2];
     std::set<std::string> observed_names;
@@ -5133,7 +5366,7 @@ V align_behavior_rows(const A& captures,const BehaviorRows& rows,const std::stri
     const auto close=[&](std::size_t last) {
         if(!run)return;
         auto span=boundary(*run,last);
-        if(!loss&&span.at("target_ns").integer()>0&&span.at("baseline_ns").integer()>0)
+        if(!drawing&&!loss&&span.at("target_ns").integer()>0&&span.at("baseline_ns").integer()>0)
             segments.emplace_back(std::move(span));
         run.reset();
     };
@@ -5302,6 +5535,7 @@ V align_behavior_rows(const A& captures,const BehaviorRows& rows,const std::stri
             return entry.second.count[0]==entry.second.count[1];
         }));
     const bool different_apps=!loss&&distinct_apps(apps[0],apps[1]);
+    if(drawing&&!loss)segments=drawing_windows(*drawing,application);
     return O{{"segments",std::move(segments)},{"matched_events",std::move(matched)},
         {"event_differences",std::move(gaps)},{"milestones",std::move(milestones)},
         {"application_difference",different_apps},{"order_difference",order_difference},
@@ -5413,7 +5647,35 @@ V compare_operation_behavior(A captures,const std::string& application,const Con
         A replacements;
         for(const auto& gap:context.at("event_differences").items())
             if(!gap.at("actual_applications").null())replacements.push_back(gap);
-        auto comparison=align_behavior_rows(captures,scoped,canonical,replacements,operation_boundaries,control);
+        // Only use the original pair on its own two Trace clocks. Lifecycle
+        // observations still describe application changes and milestone costs.
+        const V* drawing=nullptr;
+        if(const auto* lanes=array(get(captures[0],"operation_alignment"));lanes&&no_loss&&!different_apps) {
+            for(const auto& lane:*lanes) {
+                bool eligible=true;
+                for(int side=0;side<2;++side) {
+                    const auto& clock=lane.at(side?"baseline":"target");
+                    const auto& capture=captures[side];
+                    const auto platform=str(capture,"platform");
+                    const auto& bounds=capture.at("operation_boundaries");
+                    const auto& window=bounds.at("start_ns").null()?capture:bounds;
+                    if(!truthy(get(clock,"main"))||str(clock,"source_id")!=str(capture,"source_id")||
+                       int_at(clock,"start_ns")!=int_at(window,"start_ns")||int_at(clock,"end_ns")!=int_at(window,"end_ns")||
+                       int_at(clock,"first_ns")<int_at(capture,"start_ns")||int_at(clock,"last_end_ns")>int_at(capture,"end_ns")||
+                       (platform!="all"&&!platform.empty()&&str(lane,"platform")!=(platform=="openharmony"?"harmony":platform))||
+                       !same_behavior_application(str(clock,"application"),application)||
+                       (selected[side]&&int_at(clock,"thread_id")!=int_at(selected[side]->at("main_thread"),"thread_id"))) {
+                        eligible=false;break;
+                    }
+                }
+                if(!eligible)continue;
+                if(drawing){drawing=nullptr;break;}
+                drawing=&lane;
+            }
+        }
+        auto comparison=align_behavior_rows(captures,scoped,canonical,replacements,operation_boundaries,control,drawing);
+        if(drawing)comparison["alignment_basis"]="drawing";
+        std::get<O>(captures[0].data).erase("operation_alignment");
         for(auto& gap:replacements) {
             gap["counts"]=A{};
             std::get<A>(comparison["event_differences"].data).push_back(std::move(gap));
@@ -5476,8 +5738,12 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             output.document["algorithm"]="exact_operation_frame_correspondence/5-longer-no-gate";
             output.document["baseline_frame_preference"]="longer";
         }
+        if(plan.frames&&!operations.operations.empty()&&std::any_of(operations.operations.begin(),
+                operations.operations.end(),[](const auto& op){return !op.match_identity.empty();})) {
+            output.document["operation_alignment"]=operation_alignment(sources,plan,operations,input,drawing_audit,control);
+        }
+        if(cleanup_policy||!drawing_audit.empty())output.document["drawing_stages"]=std::move(drawing_audit);
         if(cleanup_policy) {
-            output.document["drawing_stages"]=std::move(drawing_audit);
             output.document["algorithm"]="exact_operation_frame_correspondence/9-harmony-radar-window";
             output.document["routing_policy"]="logical-event-aligned-frame-matching/3";
             output.document["matching_priority_policy"]="compatible_jank_then_radar_normal_then_long_ordinary_then_ordinary_then_evidence/15";output.document["score_policy"]="observed_similarity_times_feature_coverage/1";

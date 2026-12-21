@@ -167,6 +167,7 @@ def test_harmony_operation_charts_survive_short_long_and_batched_windows(tmp_pat
         lane=charts[card['drawing_timeline']['series_id']]
         assert lane['operation_duration_us']==[duration,duration]
         assert lane['target'].count(';')==lane['baseline'].count(';')==size-3
+        assert set(lane['baseline_jank_cards'])=={p.split(',')[0] for p in lane['baseline'].split(';') if p.endswith(',1')}
         if size==20:
             assert lane['intervals'][0]['signal']=='window'
 

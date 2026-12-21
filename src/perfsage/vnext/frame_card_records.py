@@ -4,6 +4,14 @@ import json
 
 SCHEMA='frame-card-checkpoint/1'
 
+def _callback_start(finding):
+    scope=finding.get('scope') or {}
+    stamp=scope.get('do_frame_start_ns',scope.get('receive_vsync_start_ns'))
+    if stamp is None and scope.get('vsync_id') is not None:
+        # A direct ReceiveVsync finding owns the callback itself.
+        stamp=finding.get('start_ns')
+    return stamp
+
 
 def drawing_timelines(analysis,by_id):
     """Bind the native stage evidence to the original pair, never a preview."""
@@ -26,6 +34,15 @@ def drawing_timelines(analysis,by_id):
             lanes[key]['intervals'].append({name:span[name] for name in
                 ('target','baseline','signal','click','missing') if name in span})
     if not lanes:return {},{}
+    # Unselected baseline janks have no matching row. Bind their own cards on
+    # the callback clock, which can differ from the radar analysis window.
+    baseline_cards={}
+    for identity,finding in by_id.items():
+        if finding.get('side')!='baseline' or finding.get('metric_kind')!='jank':continue
+        stamp=_callback_start(finding)
+        if stamp is not None:
+            source=(finding['source_id'],finding['thread_id'])
+            baseline_cards.setdefault(source,[]).append((stamp,identity))
     registry={}
     lane_ids={}
     references={r['observation_id']:r for r in matching.get('baseline_references',())}
@@ -36,13 +53,9 @@ def drawing_timelines(analysis,by_id):
         offsets=[]
         for side,finding in (('target',by_id.get(identity)),('baseline',references.get(baseline_id))):
             if not finding:break
-            scope=finding.get('scope') or {}
             thread=row.get(side+'_thread_identity') or finding
             stamp=(row.get(side+'_frame_ref') or {}).get('start_ns')
-            if stamp is None:stamp=scope.get('do_frame_start_ns',scope.get('receive_vsync_start_ns'))
-            if stamp is None and scope.get('vsync_id') is not None:
-                # A direct ReceiveVsync finding owns the callback itself.
-                stamp=finding.get('start_ns')
+            if stamp is None:stamp=_callback_start(finding)
             if stamp is None:break
             offsets.append((thread.get('source_id'),thread.get('thread_id'),stamp))
         if not offsets or (baseline_id and len(offsets)!=2):continue
@@ -66,6 +79,10 @@ def drawing_timelines(analysis,by_id):
         window=(key,execution,scope.get('operation_name'))
         if window not in lane_ids:
             lane=dict(lanes[key],execution_id=execution,baseline_source=key[3],baseline_tid=key[4])
+            if cards:=baseline_cards.get(key[3:5]):
+                marked={int(p.split(',',1)[0]) for p in lane['baseline'].split(';') if p.endswith(',1')}
+                lane['baseline_jank_cards']={str(us):ref for stamp,ref in cards
+                                             if (us:=(stamp-key[5])//1000) in marked}
             payload=json.dumps((window,lane),separators=(',',':')).encode()
             lane_ids[window]=hashlib.sha256(payload).hexdigest()
             registry[lane_ids[window]]=lane
@@ -267,6 +284,9 @@ def prepare(outcome,manifest):
         overview_conclusion_basis=analysis.get('overview_conclusion_basis'),
         sources=source_rows,findings=records)
     if drawing_series:page_metadata['drawing_series']=drawing_series
+    matching=(analysis.get('comparison_contract') or {}).get('frame_matching') or {}
+    if matching.get('operation_alignment'):
+        page_metadata['operation_alignment']=matching['operation_alignment']
     if 'frame_count_summary' in analysis:
         page_metadata['frame_count_summary']=analysis['frame_count_summary']
     if 'detected_frame_counts_by_platform' in analysis:

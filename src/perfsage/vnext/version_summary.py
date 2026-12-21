@@ -1335,6 +1335,44 @@ def _frame(row):
             value['baseline']['platform']=baseline['platform']
         value['baseline']['analysis_results']=_summary_causes(baseline.get('analysis_results') or [])
     for role, source, output in (('target', frame, value['frame_metrics']), ('baseline', baseline or {}, value.get('baseline', {}))):
+        if role == 'target' and row.get('side') == 'target' and source.get('root_cause'):
+            output['root_cause'] = source['root_cause']
+        info = source.get('frame_information') or {}
+        attribution = source.get('frame_attribution') or info.get('frame_attribution') or {}
+        if attribution:
+            output['frame_attribution'] = {key:attribution[key] for key in
+                ('schema','revision','platform','domain','window_basis','duration_us',
+                 'totals_us','breakdown_us','display_titles') if key in attribution}
+        difference = source.get('frame_attribution_difference') or info.get('frame_attribution_difference')
+        if role == 'target' and row.get('side') == 'target' and difference:
+            delta = output['frame_attribution_difference'] = {key:difference[key] for key in
+                ('schema','revision','status','basis','duration_us','target_duration_us','baseline_duration_us',
+                 'target_observation_id','baseline_observation_id','window_basis_changed','comparable_compute',
+                 'rolled_up','totals_us','breakdown_us') if key in difference}
+            # Examples explain the signed ledger. They are never added to its totals.
+            from .blocking_evidence import blocking_evidence
+            peer = baseline or {}
+            prior = peer.get('frame_attribution') or (peer.get('frame_information') or {}).get('frame_attribution') or {}
+            if waits := blocking_evidence(attribution, difference, prior):
+                delta['blocking_evidence'] = waits
+            new = difference.get('status') == 'new_frame'
+            detail = attribution if new else difference
+            from .operation_behavior_report import issue_deltas, issue_operands
+            delta['issue_deltas'] = issue_deltas(detail, new)
+            delta['issue_operands'] = issue_operands(attribution, {} if new else prior, difference)
+            for key, amount, fields in (
+                ('functions' if new else 'function_changes', 'load_us' if new else 'delta_us',
+                 ('name','display_title','stage','calls','target_calls','baseline_calls','count_delta_us','mean_delta_us','clipped')),
+                ('lock_groups' if new else 'lock_changes', 'duration_us' if new else 'delta_us', ('title','lock_group')),
+                ('wait_rows', 'impact_us', ('waiter','thread_name','thread_id','part'))):
+                rows = detail.get(key, ())
+                if key == 'wait_rows':
+                    rows = [dict(r, group=group) for group, group_rows in detail.get(key, {}).items() for r in group_rows]
+                positive = sorted((r for r in rows if not r.get('frame_entry') and r.get(amount, 0) > 0),
+                                  key=lambda r: -r[amount])
+                if positive:
+                    keep = ('group','role','target_us','baseline_us',amount,*fields)
+                    delta[key] = [{k:r[k] for k in keep if k in r} for r in positive[:5]]
         if measured := (row.get('workbench_main_states') or {}).get(role):
             output.update(measured)
         if analysis := source.get('frame_analysis'):

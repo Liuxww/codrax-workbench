@@ -322,7 +322,8 @@ def test_verified_operation_boundaries_handoff_tail_only_without_gap(basis,trunc
     execution = flow['executions'][0]
     scoped = limit_to_comparable_flow(plan,flow)
     assert ('tail' in scoped.rows)==has_tail
-    assert 'crossing' not in scoped.rows
+    # The whole frame is covered exactly when the verified tail touches the focus boundary.
+    assert ('crossing' in scoped.rows) == has_tail
     stages = [(row['start']['target']['kind'],row['end']['target']['kind']) for row in flow['stages']]
     assert (('focus_change','operation_end') in stages)==has_tail
     expected = [('operation_start','resume'),('resume','focus_change')] if basis=='operation_list' and not truncated else [
@@ -330,7 +331,7 @@ def test_verified_operation_boundaries_handoff_tail_only_without_gap(basis,trunc
     assert stages==expected+([('focus_change','operation_end')] if has_tail else [])
     if has_tail:
         assert flow['stages'][-1]['windows']['shared-target']==[13000,31000]
-        assert execution['comparable_counts']==dict(target=2,baseline=1)
+        assert execution['comparable_counts']==dict(target=3,baseline=1)
         assert flow['stages'][-1]['end']['target']['evidence'][0]['boundary']['basis']=='operation_list'
     if truncated:
         assert execution['operation_boundaries']['shared-target']['reason']=='operation_trace_truncated'
@@ -555,16 +556,16 @@ def test_startup_prefix_batch_uses_whole_sys_catalogue_and_matches_full_store(tm
 
     marker = 'H:JsUIAbility::OnStart()' if platform == 'harmony' else 'bindApplication'
     path = capture(tmp_path/'prefix.sys', [
-        (1, 'sched_switch', 100, sw(0, 100)),
-        (2, 'print', 100, dict(buf=f'B|100|{marker}')),
-        (3, 'print', 100, dict(buf='E')),
-        (9, 'sched_switch', 100, sw(100, 0)),
+        (1000, 'sched_switch', 100, sw(0, 100)),
+        (2000, 'print', 100, dict(buf=f'B|100|{marker}')),
+        (3000, 'print', 100, dict(buf='E')),
+        (9000, 'sched_switch', 100, sw(100, 0)),
     ], names={100:'com.example.app'}, processes={100:100})
     source = dict(source_id='trace', side='target', path=str(path), format='openharmony_sys',
                   status='observed', platform=platform)
     inputs = SummarySourceInputs(tmp_path, dict(sources=[source], config={}))
-    window = dict(start_ns=1_000_000_004, end_ns=1_000_000_009, startup_frames=[
-        dict(observation_id='frame', thread_id=100, start_ns=1_000_000_007, platform=platform)])
+    window = dict(start_ns=1_000_004_000, end_ns=1_000_009_000, startup_frames=[
+        dict(observation_id='frame', thread_id=100, start_ns=1_000_007_000, platform=platform)])
     request = dict(schema='native-summary-frame-scan-request/1', source=source, configuration={},
                    thread_id=0, operation_behavior_only=True, **window)
     with inputs.cached():
@@ -578,9 +579,9 @@ def test_startup_prefix_batch_uses_whole_sys_catalogue_and_matches_full_store(tm
         assert batch['prefix'] == scoped == full
         finding, = scoped['startup_frame_evidence']
         if platform == 'harmony':
-            assert finding['activation_ns'] == 1_000_000_002
+            assert finding['activation_ns'] == 1_000_002_000
         else:
-            assert finding['marker_ns'] == 1_000_000_002
+            assert finding['marker_ns'] == 1_000_002_000
 
 
 @pytest.mark.parametrize('loss', [

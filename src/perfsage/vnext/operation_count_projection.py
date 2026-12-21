@@ -11,7 +11,8 @@ def operation_key(row):
             scope['atom_scene_operation'] or card.get('atom_scene_operation') or '未提供操作')
 
 
-def operation_comparison(records, target_total, baseline_total, *, complete=True, threshold_counts=(), executions=None):
+def operation_comparison(records, target_total, baseline_total, *, complete=True, threshold_counts=(), executions=None,
+                         alignment=()):
     groups={};identities={};encoded=[];excluded={}
     executions=executions or {}
     unbound={};contexts={}
@@ -46,9 +47,14 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
         encoded=[item for item in encoded if item[0] not in excluded_groups]
     if not encoded and gaps:
         return dict(unavailable,count_exclusions=gaps)
-    if not encoded:
+    aligned={}
+    for lane in alignment:
+        key=lane['app_name'],lane['test_scene_name'],lane['atom_scene_operation']
+        if all(key) and key not in excluded:
+            aligned.setdefault(key,[]).append(lane)
+    if not encoded and not aligned:
         return dict(status='available',rows=[],count_comparison_available=complete and target_total==baseline_total==0)
-    values=project_counts(encoded,len(groups),1)
+    values=project_counts(encoded,len(groups),1) if encoded else ()
     if values is None:return unavailable
     # Use only positions retained by the native global observation deduplicator.
     breakdown={}
@@ -79,6 +85,16 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
                              target_count=target,baseline_count=baseline,frame_count_delta=delta))
             if index in breakdown:
                 rows[-1]['unbound_executions']=breakdown[index]
+    for row in rows:
+        key=row['app_name'],row['test_scene_name'],row['atom_scene_operation']
+        if key in aligned:row['operation_alignment']=aligned.pop(key)
+    for (app,scene,name),lanes in aligned.items():
+        rows.append(dict(app_name=app,test_scene_name=scene,atom_scene_operation=name,target_count=0,
+                         baseline_count=0,frame_count_delta=0,operation_alignment=lanes))
+    from .operation_behavior_report import drawing_observations
+    for row in rows:
+        if lanes:=row.get('operation_alignment'):
+            row['drawing_observations']=list(drawing_observations(lanes))
     # Validate saved observation coverage against the existing overview census
     # using the same native integer projector, without a Python sum fallback.
     totals=project_counts([(0,i,r['target_count'],r['baseline_count'],r['frame_count_delta'])

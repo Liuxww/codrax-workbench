@@ -119,7 +119,7 @@ def _project_case(source,index):
             unit=source.references[index]['unit_identity'],phase='read_metadata',records=0) as progress:
         meta,records=source.read_case(index,['status','sources','overview_conclusion_basis','frame_card_schema',
             'frame_count_summary','detected_frame_counts_by_platform','operation_startup_states','operation_frame_profiles',
-            'operation_threshold_counts','operation_radar_threshold_counts','scenario_catalog','drawing_series'])
+            'operation_threshold_counts','operation_radar_threshold_counts','scenario_catalog','drawing_series','operation_alignment'])
         if meta.get('frame_card_schema')!=SCHEMA:
             raise NativeUnitRejected('committed case does not contain final frame-page records')
         progress.observe(dict(phase='read_records'))
@@ -242,6 +242,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             startup_states=[]
             scenario_catalogs=[]
             operation_profiles=[]
+            operation_alignment=[]
             drawing_series={}
             threshold_counts=[]
             def count_jank(side,count,application,scope):
@@ -280,6 +281,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         scenario_catalogs.append(meta['scenario_catalog'])
                     startup_states.extend(meta.get('operation_startup_states') or [])
                     operation_profiles.extend(meta.get('operation_frame_profiles') or [])
+                    operation_alignment.extend(meta.get('operation_alignment') or [])
                     drawing_series.update(meta.get('drawing_series') or {})
                     threshold_counts.extend(meta.get('operation_threshold_counts') or
                                             meta.get('operation_radar_threshold_counts') or [])
@@ -367,7 +369,9 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 if executions:
                     data['overview']['operation_execution_coverage']=coverage
                 data['overview']['operation_comparison']=operation_comparison(
-                    by_id.values(),target,baseline,executions=executions,complete=not excluded and
+                    by_id.values(),target,baseline,executions=executions,
+                    alignment=(lane for lane in operation_alignment if platform is None or lane['platform']==platform),
+                    complete=not excluded and
                     all(state in ('succeeded','completed','pass') for state in states) and
                     not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources),
                     threshold_counts=(row for row in threshold_counts

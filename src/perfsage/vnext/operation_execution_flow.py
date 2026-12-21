@@ -537,13 +537,12 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                 compatible.append(dict(segment, execution_id=execution, index=index, windows=bounds,
                                        counts=counts_between({sid: [span] for sid, span in bounds.items()})))
             if compatible:
-                spans = {sid: [segment['windows'][sid] for segment in compatible] for sid in (a, b)}
-                decision.update(status='comparable', stages=compatible, complete=False,
-                                comparable_counts=counts_between(spans))
+                decision.update(status='comparable', stages=compatible, complete=False)
+                decision['comparable_counts'] = counts_between(frame_membership_ranges([decision]))
             else:
                 decision['reason'] = 'aligned_stage_unavailable'
             matched = comparison['matched_events']
-            if len(matched) != 1 or lost_trace:
+            if comparison.get('alignment_basis')=='drawing' or len(matched) != 1 or lost_trace:
                 continue
         else:
             decision.update(event_differences=comparison['event_differences'],
@@ -592,12 +591,8 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         if fragments := item.get('fragment_comparisons'):
             compatible = [stage for fragment in fragments for stage in fragment.get('stages', ())]
             if compatible:
-                admitted_ranges = defaultdict(list)
-                for stage in compatible:
-                    for sid, span in stage['windows'].items():
-                        admitted_ranges[sid].append(span)
                 item.update(status='comparable', stages=compatible, complete=False,
-                            comparable_counts=counts_between(admitted_ranges))
+                            comparable_counts=counts_between(frame_membership_ranges(fragments)))
                 item.pop('reason', None)
         if (multiple or high_level_behavior) and 'windows' in item:
             start, end = item['aligned_events'][0], item['aligned_events'][-1]
@@ -622,6 +617,25 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
     if high_level_behavior or multiple:
         result.update(basis='operation_behavior/1' if high_level_behavior else 'operation_events/1', stages=stages)
     return result
+
+
+def frame_membership_ranges(executions):
+    """Join touching intervals on each capture clock only for frame membership."""
+    ranges = defaultdict(list)
+    for execution in executions:
+        for part in execution.get('fragment_comparisons') or (execution,):
+            # A new occurrence or fragment starts a fresh interval, even on the same Trace.
+            joined = defaultdict(list)
+            for stage in part.get('stages', ()):
+                for sid, (lo, hi) in stage['windows'].items():
+                    spans = joined[sid]
+                    if spans and spans[-1][1] == lo:
+                        spans[-1] = (spans[-1][0], hi)
+                    else:
+                        spans.append((lo, hi))
+            for sid, spans in joined.items():
+                ranges[sid].extend(spans)
+    return ranges
 
 
 def resolve_operation_reference(plan, identity, focal, stage, execution_id, *, allow_baseline_search=False):
@@ -790,6 +804,7 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
                                          if len(threads) == 1}
     modern = scoped.admitted_stages is not None
     scoped.admitted_ranges = flow['windows']
+    membership = frame_membership_ranges(flow['executions']) if modern else {}
     scoped.sources = {sid: plan.sources[sid] for sid in scoped.admitted_ranges}
     scoped.operation_scopes = [
         dict(source_id=sid, side=source['side'], test_case_name=source['test_case_name'],
@@ -808,15 +823,16 @@ def limit_to_comparable_flow(plan, flow, *, allow_operation_search=False, allow_
         sid = row['source_id']
         if sid not in scoped.admitted_ranges:
             continue
-        for span, stage_id in (stages_by_source[sid] if modern else [(scoped.admitted_ranges[sid], None)]):
-            if span[0] <= row['start_ns'] < row['end_ns'] <= span[1]:
-                scoped.rows[identity] = row
-                stages_by_row[identity] = stage_id
-                break
+        intervals = membership.get(sid, scoped.admitted_ranges[sid]) if modern else [scoped.admitted_ranges[sid]]
+        start, end = row['start_ns'], row['end_ns']
+        if any(lo <= start < end <= hi for lo, hi in intervals):
+            scoped.rows[identity] = row
+            if modern:
+                stages_by_row[identity] = {key for (lo, hi), key in stages_by_source[sid] if lo < end and start < hi}
     scoped.targets = [identity for identity in plan.targets if identity in scoped.rows]
     scoped.candidates = {identity: candidate for identity, candidate in plan.candidates.items()
                          if identity in scoped.rows and candidate in scoped.rows
-                         and stages_by_row[identity] == stages_by_row[candidate]
+                         and (not modern or stages_by_row[identity] & stages_by_row[candidate])
                          and scoped.sources[scoped.rows[identity]['source_id']]['test_case_execution_id']
                          == scoped.sources[scoped.rows[candidate]['source_id']]['test_case_execution_id']}
     scoped.reviews = {identity: review for identity, review in plan.reviews.items()

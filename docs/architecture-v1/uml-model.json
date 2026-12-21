@@ -2654,6 +2654,7 @@
       "implementation": "src/perfsage/vnext/frame_card_records.py",
       "members": [
         "prepare: reuse existing final frame formatter once before checkpointing",
+        "drawing_timelines: bind baseline_jank_cards by source, thread and callback offset once per shared series for frame-card labels",
         "forward native dominant_states to HTML projection for each side; fill only missing frame states in the root list without repeating partial explanations or changing counts",
         "native-frame-card-projection/1: consume native learning batches and read-only finding aliases for direct and owned finalize; reuse baseline by observation within one case and isolate pair edits",
         "direct cards omit population receipt and optional UI/RT ledger after validation; tool intermediates retain both; request owns opaque replay cards until finding assembly",
@@ -2915,7 +2916,9 @@
     "SummaryInvestigation": {
       "kind": "orchestrator",
       "members": [
-        "FramewisePlan reuses native same-source behavior windows, bounded single-frame diagnoses and the common operation summary publication path",
+        "FrameMatchPlan publishes operation_alignment per capture and logical thread from the shared native drawing stages, including operations without selected jank",
+        "FramewisePlan consumes verified drawing_pair windows through review_execution_flow, retaining event evidence for captures without drawing alignment and the common operation summary publication path",
+        "frame_membership_ranges joins adjacent admitted spans per capture fragment for counting, retaining original stages. target_frame_balance projects all target jank, native attribution and confirmed baseline status into operation_evidence.frame_count_balance for the summary agent and frame links",
         "LangChain create_agent with existing assistant_model and endpoint_slot; read saved evidence and submit saved-candidate match reviews; read_codrax_analysis pages historical investigation receipts; FramewisePlan owns Trace dispatch",
         "per operation/version: 10 model calls, 18 tool calls, 100000 tool bytes and 1800-second deadline; standard limit middleware; at most three in-budget corrections; missing receipts may query/read saved facts or operation summaries, never rescan Trace; reserve final model position for synthesis during repair reads",
         "schema whitelist discards extra model metadata/statistics before required shape/type checks; operation mixed themes split only when each pattern uniquely belongs to one saved group and every group has patterns; merge duplicate single-group issues preserving all patterns/supports/counterexamples and limits; preserve group findings, use conditional generic guidance and disclose normalization; validate all original full-read receipts and exact root support in issue or pattern evidence; counterexamples never substitute support",
@@ -3104,7 +3107,8 @@
     "CurrentOperationSummary": {
       "kind": "service",
       "members": [
-        "comparison_focus -> jank_review. Count distinct verified pairs by baseline status. Preserve full Agent revision, collapse secondary findings in the default report and link unique version mentions to cited operations.",
+        "version_summary._frame -> frame_ledger_evidence -> frame_count_balance -> operation_summary and operation_graph. Group signed native deltas by platform, UI or RS and baseline status. Cite frame_ledger by observation ID. Draft and editor prioritize added jank without reranking by issue population.",
+        "comparison_focus -> jank_review. Count selected pairs and distinct baseline observations by baseline status. Preserve full Agent revision, collapse secondary findings in the default report and link unique version mentions to cited operations.",
         "off_cpu_unknown -> exclusive_running_ns and main_running_coverage. Missing wake between verified switches never supplies a wait classification. Missing comparable stages surface in resource_review.",
         "prepared_metadata.for_analysis -> local_tools.collect via registered shared StepInfo hashes. operation_resources.collect binds guest PID and contained stage boundaries before native resource comparison.",
         "operation_independent.compare_unpaired -> native-summary-frame-scan-request/1.operation_issue_series -> native-operation-issue-series/1. Partition by execution, platform, source and thread. Independent callback peaks are not pair deltas.",

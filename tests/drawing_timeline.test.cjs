@@ -11,8 +11,12 @@ const series = {
     target:[[0,2000000,1,1,false],[2000000,4000000,-1,0,true],[4000000,6000000,1,0,false]],
     baseline:[[0,6000000,1,1,false]]}]
 };
-const context = vm.createContext({esc:String, frame:{drawing_series:{op:series}},
+series.baseline_jank_cards={'2700000':'extra'};
+const context = vm.createContext({esc:String, frame:{drawing_series:{op:series},
+  baseline_items:[{frame_key:'extra',target:{platform:'harmony',frame_display_name:'ReceiveVsync 37'}}]},
   drawingLanes:new Map(), drawingPeers:new Map()});
+vm.runInContext(source.match(/const drawingBaselineFrames=.*;/)[0],context);
+vm.runInContext(source.slice(source.indexOf('  function hasFrameMatch('),source.indexOf('  function framePairAttribution(')),context);
 vm.runInContext(source.slice(source.indexOf('  function frameIdentityLabel('),source.indexOf('  function frameDisplayName(')),context);
 vm.runInContext(source.slice(source.indexOf('  function drawingTimeline('),source.indexOf('  function frameCard(')),context);
 const item = {target:{vsync_id:11,frame_display_name:'doFrame 11'},baseline:{vsync_id:22,frame_display_name:'doFrame 22'},baseline_match:{matched:true},
@@ -31,6 +35,7 @@ for(const html of [full,focus]){
   assert.doesNotMatch(html,/帧\/秒/);
   assert.match(html,/本次目标帧 doFrame 11/);
   assert.match(html,/本次匹配帧 doFrame 22/);
+  assert.match(html,/基线丢帧 vsyncId:37 · 2\.70 s · 7\.00 ms/);
 }
 assert.match(full,/聚焦选帧/);
 assert.match(full,/操作时长（s）/);
@@ -60,7 +65,9 @@ assert.equal(context.drawingLanes.size,1);
 const unpaired = context.drawingTimeline({...item,baseline_match:{matched:false},
   drawing_timeline:{series_id:'op',positions:[3000000]}},false);
 assert.doesNotMatch(unpaired,/data-drawing-point="baseline"|聚焦选帧/);
-assert.match(context.drawingTimeline({...item,baseline_match:{reference_only:true}},true),/本次参考帧 doFrame 22/);
+assert.match(unpaired,/基线丢帧 vsyncId:37/);
+assert.equal(context.drawingTimeline({...item,baseline_match:{reference_only:true}},true),
+  context.drawingTimeline(item,true));
 series.events={target:[[0,'resume','',3],[518702,'navigation','MSG_WINDOW_FOCUS_CHANGED',4]],
   baseline:[[0,'resume','',3],[467619,'navigation','MSG_WINDOW_FOCUS_CHANGED',4]]};
 const annotated=context.drawingTimeline(item,false);
