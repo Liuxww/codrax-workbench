@@ -36,6 +36,10 @@ const comparison=context.compactCauseEvidence({comparison_tables:[{title:'函数
 for(const value of ['函数对比','measure','21.00','6.00','15.00'])assert(comparison.includes(value));
 assert(comparison.includes('<th>目标</th><th>基线</th><th>差值（目标−基线）</th>'));
 assert(comparison.includes('<td>21.000</td><td>6.000</td><td>+15.000</td>'));
+const many=Array.from({length:8},(_,i)=>({file:'wait-'+i,name:'row-'+i,metric:'count',count:i+1}));
+const capped=context.compactCauseEvidence({comparison_tables:[{title:'差异',rows:many}]},true,{io_objects:many});
+assert.deepEqual([...capped.matchAll(/<tbody>(.*?)<\/tbody>/gs)].map(m=>(m[1].match(/<tr>/g)||[]).length),[5,5]);
+assert.equal(many.length,8);
 const ioDiff=context.compactCauseEvidence(null,true,{
   target_io_objects:[{file:'/wait-target',count:2}],baseline_io_objects:[{file:'/wait-base',count:1}],
   target_io_details:[{role:'main',waits:3,overlapping_files:['/target']}],
