@@ -43,7 +43,7 @@ def issue_deltas(detail, new):
         if not row.get('frame_entry'):
             signed['load', row['role'], row['name']] += row['load_us' if new else 'delta_us']
     for row in detail.get('lock_groups' if new else 'lock_changes', ()):
-        signed['lock', row['role'], *row['lock_group']] += row['duration_us' if new else 'delta_us']
+        signed[('lock', row['role'], *row['lock_group'])] += row['duration_us' if new else 'delta_us']
     return [[*key, us] for key, us in signed.items() if us]
 
 
