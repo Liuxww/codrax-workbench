@@ -6,6 +6,23 @@ INVESTIGATION = (
     '最大耗时和显著次要状态均需查因，碎片化长累计另列。Running 查排他函数、次数、采样栈和供给分项；'
     'Runnable 查允许核竞争、抢占和优先级依赖；Sleep 查锁、IPC 和对端慢因；D 查内核阻塞点；IO 查设备、inode、文件和读写。'
     '沿已证实的依赖继续追查。无法核实时说明缺少的对象、点位或对照。')
+FRAME_PRIORITY = (
+    '操作小结优先解释新增丢帧。按 observation_id 去重，normal 为目标丢帧而基线正常，优先看这些帧的实测正贡献。'
+    'unmatched 为新增，new_frame 按基线零记账，目标单帧根因全额计入，明确没有实测对照。'
+    'jank 为双方都丢帧，单独解释其中加重的问题。不得用它或问题涉及帧数净差代替新增丢帧贡献。'
+    '按新增帧去重覆盖、可核实的影响增量和证据强度取舍。净差还要考虑基线独有帧，不强行分摊。'
+    'operation_pattern 的分类均值按全组有效帧计算。issue_comparison 标题按新增丢帧中该问题劣化的帧计算平均增量。'
+    '先用 operation_pattern 的 changes 按全组帧均净增量、正增长覆盖和跨执行复现规律选主要方向，再用工具核查具体原因和反例。'
+    '每条标题必须写具体问题的变化、耗时增量和去重影响帧数。增加、变多、延长表示有增量，基线实测为零时才写新增。'
+    '优先取 operation_pattern.issues 中同角色同点位的 mean_net_ms、net_ms、positive_frames。多点位分别列数，不能累加帧数。'
+    '变化量与影响帧数属于不同口径，净差包含同组抵消。分类净差不可当成具体函数或阻塞线程的增量。'
+    '按相同函数、锁点或依赖线程及其机制归并跨帧规律，不逐帧列结论。单帧异常只能作为个例，不可概括为普遍现象。'
+    'Sleep、D 状态和锁等待均须写等待方、阻塞线程及其具体增量，优先引用 blocking_detail 和 blocking_evidence。'
+    '只有目标侧线程贡献时，分别列整帧或同锁点净差及目标线程自身贡献，不能推断同线程增量或持锁身份。缺少对端时只报量测缺口。'
+    '引用同一目标帧的 frame_ledger 量测，按平台及 UI、RS 分开看。regression_by_status 是分组有符号净额，逐帧 frame_attribution_difference 单位微秒，'
+    '负值只作抵消核算，即使整帧更短也保留具体正增量。分类、子项、函数和独立量测不能相加。'
+    '函数与阻塞样例只列主要正贡献，核对线程、等待对象、对端及窗口。groups 和 finding_ids 仅供定位，'
+    '不表示独占贡献。excluded 不归因，缺测不补零，窗口变化和剪枝归并须保留证据边界。')
 COMPARISON_PRIORITY = (
     '双版本先按每个问题自己的双侧丢帧统计全局排序，再评级和写总述。净增帧数越多越靠前，'
     '净增相同先看基线涉及帧数越少越靠前，再看同口径时长增量越大越靠前。版本最后比较操作间正增量差距。'
@@ -89,7 +106,7 @@ EDITORIAL = (
     '操作净增仅供对账，不单独评级。操作小结标题须说明具体对象、比基线多出的耗时或调用次数、涉及帧数。优先用 headline，pair_summary 为已核对的同口径量测，保留覆盖和反例。'
     '版本归并时标题写具体问题、双侧涉及帧数和影响时长。配对数不是涉及帧数。区分同口径配对累计差、仅正差、代表帧和估算。只有目标侧计数或影响的发现仅作观察，不能当作劣化。'
     '结论中不用“已配对”“配对”“可比帧”等分组术语。综合独立观察与直接量测，列出超出基线峰值的慢点及反例。样本范围写在详情，独立峰值差不可加进累计差。'
-    'duration_only 为真的点位只列 P3。不同操作独立判断。不同锁、线程、帧的等待不得合并为同一原因。'
+    '没有逐帧差异账本时 duration_only 为真的点位只列 P3。不同操作独立判断。不同锁、线程、帧的等待不得合并为同一原因。'
     '等待写明对端及状态，唤醒关联不证明持锁。基线没有入选根因不等于没有等待。未定位文件请明确说明。'
     '总述用一两句话概括正文的主要发现。总述点到的问题必须有对应正文项，线程、帧号、频率上限和分项量测留在对应问题下。'
     '每项标题已说明的帧数、差值和调用次数不再复述。正文用一句话补充具体慢因或最有用的例帧。反例和证据缺口各写一次。'
@@ -242,7 +259,7 @@ def preserve(summary, facts):
                     item['sample_observations'].append(counter)
 
 
-def apply_comparisons(summary, facts):
+def apply_comparisons(summary, facts, *, frame_priority=False):
     """Publish scoped measurements before editorial ranking and evidence binding."""
     kept=[]
     changed=False
@@ -274,7 +291,7 @@ def apply_comparisons(summary, facts):
         if not refs:
             continue
         fact=facts[refs[0]]
-        if fact.get('duration_only'):
+        if not frame_priority and fact.get('duration_only'):
             changed |= item.get('priority')!='P3'
             item['priority']='P3'
         if not fact.get('headline'):
@@ -335,6 +352,15 @@ def apply_comparisons(summary, facts):
             summary['overview']=dict(text='已有帧统计，尚无足够的同口径证据确认帧内劣化。',refs=summary['overview']['refs'])
     summary['items']=kept
     return changed
+
+
+def is_new_issue(fact):
+    """Classify the frames behind the headline, excluding offsets on other frames."""
+    return fact.get('increased_only', fact)['baseline_us'] == 0
+
+
+def issue_impact_order(fact):
+    return not is_new_issue(fact), -fact['positive_frames'], -fact['delta_us']
 
 
 def _issue_rank(counts, totals, load):

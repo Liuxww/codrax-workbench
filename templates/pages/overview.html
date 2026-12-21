@@ -113,6 +113,12 @@
     .op-core-heading h3{display:flex;align-items:baseline;gap:10px;flex:1 1 24em;font-size:16px;line-height:1.6}
     .op-core-heading h3 strong{flex:none;white-space:nowrap;color:#24579e;background:#edf3fc;font-size:13px;border-radius:4px;padding:1px 7px}
     .op-core-heading h3 span{min-width:0;text-wrap:pretty}
+    .op-new-issue{display:inline-block;vertical-align:2px;margin-right:6px;border-radius:12px 12px 12px 3px;
+      padding:1px 8px;background:#b83c20;color:#fff;font:700 12px/1.6 system-ui,sans-serif}
+    @media(prefers-reduced-motion:no-preference){
+      .op-new-issue{animation:op-new-pulse 1.6s ease-out 2}
+      @keyframes op-new-pulse{0%{box-shadow:0 0 0 0 #b83c2040}75%,100%{box-shadow:0 0 0 6px #b83c2000}}
+    }
     .op-core [data-operation-priority="P1"] h3 strong{background:#fff0da;color:#914700}
     .op-core-heading>span,.op-core .operation-statistics-totals{font-size:13px;color:#526987}
     .op-core [data-operation-overview]{font-size:16px;font-weight:600;margin:10px 0 14px}

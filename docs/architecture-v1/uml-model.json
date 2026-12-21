@@ -3192,6 +3192,7 @@
       "implementation": "src/perfsage/vnext/version_summary.py; src/perfsage/vnext/single_version_summary.py; src/perfsage/vnext/version_comparison_scope.py; src/perfsage/vnext/finding_evidence.py; src/perfsage/vnext/operation_summary.py; src/perfsage/vnext/version_graph.py; src/perfsage/vnext/version_pages.py",
       "members": [
         "finalize_version consumes latest single-version operation revisions per platform. catalog.single_version selects bottleneck review without comparison counts. reviewed_version publishes the shared evidence and audit receipts",
+        "issue_operands to issue_comparison by platform, domain and baseline status. Promote recurring lock patterns without parent overlap. Bind impact_comparison and rank new issues first, then positive frames and net microseconds",
         "synthesize_version and publish_problem_groups share version-problem-groups/1. Version graph questions cannot change authoritative group_ids. observation_groups binds only exact single target observation citations",
         "analysis_focus and version planning share page-scoped problem_statistics for sampled groups. Planner resume, version retry and final review distinguish problem_statistics_id from problem_directory_id.",
         "observation_group_bindings(directory, index, evidence): verified operation pairs join native target members. Only exact function contributions carry function_group_ids through planning and cited version items",

@@ -12,6 +12,141 @@ from perfsage.vnext.operation_graph import (investigate, conflicting_overview, _
 from perfsage.vnext.operation_domains import attribution, owner_evidence, source_candidates
 
 
+@pytest.mark.parametrize('platform,domain', [('harmony','rs'),('harmony','ui'),('guest','ui'),('aosp','ui')])
+def test_issue_means_pair_only_affected_new_target_frames(platform,domain):
+    from perfsage.vnext.operation_summary import paired_issue_facts, _finish_operation
+
+    def frame(i,status,target,base,point='draw'):
+        issue = dict(key=['load','main',point],title=point,target_us=target,baseline_us=base)
+        return dict(platform=platform,domain=domain,status=status,observation_id=str(i),target=i,
+                    execution_id=str(i),frame_attribution_difference=dict(issue_operands=[issue]))
+
+    frames = [frame(1,'normal',4000,2000),frame(2,'normal',1000,2000),
+              frame(3,'unmatched',7000,0),frame(4,'normal',0,9000),
+              frame(5,'jank',20000,3000),frame(6,'jank',40000,0,'measure'),
+              dict(frame(7,'normal',80000,0),excluded=True)]
+    fact, = paired_issue_facts(frames+[frames[0]])
+    assert fact['baseline_status']=='mixed' and fact['unmatched_frames']==1
+    assert fact['target_frames']==fact['frames']==3 and fact['baseline_frames']==2
+    assert fact['positive_frames']==2 and fact['affected']==['3','1']
+    assert (fact['target_mean'],fact['baseline_mean'],fact['increase'])==('4.000 ms','1.333 ms','2.667 ms')
+    assert fact['shared_jank']['mean_delta']=='+17.000 ms'
+    assert not list(paired_issue_facts(frames[4:6]))
+    summary = dict(impact_ordered=True,overview=dict(refs=['F1']),items=[dict(refs=['F1'],priority='P1')])
+    _finish_operation({}, {}, summary, {'F1':fact}, 'first','input',{},None,balance=dict(text=''))
+    item, = summary['items']
+    assert not item['new_issue'] and item['impact_scope']=='4.500ms，影响2次丢帧'
+    assert '2 帧累计增加 9.000 ms，帧均增加 4.500 ms' in item['impact_comparison']
+    assert '基线 1.000 ms → 目标 5.500 ms' in item['impact_comparison']
+    assert '未匹配 1 帧按零记账' in item['impact_comparison']
+    assert '1 帧合计减少 1.000 ms' in item['net_impact_note']
+    assert '全部 3 帧计算，帧均净增 2.667 ms' in item['net_impact_note']
+    assert '+17.000 ms' in item['shared_jank_note'] and '双方' not in item['impact_scope']
+
+
+@pytest.mark.parametrize('platform', ['aosp','guest','harmony'])
+@pytest.mark.parametrize('pattern', ['thread','mechanism','both','scattered'])
+def test_lock_patterns_replace_parent_and_use_only_their_own_frames(platform,pattern):
+    from perfsage.vnext.operation_summary import paired_issue_facts, _finish_operation
+    frames=[]
+    for i,amount in enumerate([5000,4000,600,500,3000]):
+        name = 'pool' if pattern in ('thread','both') and i<2 else f'worker-{i}'
+        part = 'load' if pattern in ('mechanism','both') and i<2 else [
+            'frequency_ramp','priority_inversion','io_wait','idle_wait','load'][i]
+        peer=dict(group='lock',role='main',lock_group=['art_runtime_lock','List'],thread_name=name,
+                  part=part,mechanism_us=amount-100,title='关联线程 '+name,text='等待 List 锁，'+name)
+        issue=dict(key=['lock','main','art_runtime_lock','List'],title='List锁竞争',target_us=amount,baseline_us=0)
+        frames.append(dict(platform=platform,domain='ui',status='normal' if i<4 else 'jank',
+                           observation_id=str(i),execution_id=str(i),target=i,baseline=20+i,
+                           frame_attribution_difference=dict(issue_operands=[issue],blocking_evidence=[peer])))
+    fact,=paired_issue_facts(frames)
+    if pattern=='scattered':
+        assert 'lock_pattern' not in fact and fact['positive_frames']==4
+        assert fact['shared_jank']['frames']==1
+    else:
+        assert fact['affected']==['0','1'] and fact['delta_us']==9000
+        if pattern=='mechanism':
+            assert fact['shared_jank']['frames']==1
+        else:
+            assert 'shared_jank' not in fact
+        assert ('pool' in fact['lock_pattern'])==(pattern!='mechanism')
+        assert ('高负载' in fact['lock_pattern'])==(pattern!='thread')
+        summary=dict(impact_ordered=True,overview=dict(refs=['F1']),
+                     items=[dict(refs=['F1'],priority='P1',title='List锁竞争')])
+        _finish_operation({}, {},summary,{'F1':fact},'first','id',{},None,balance=dict(text=''))
+        item,=summary['items']
+        assert fact['lock_pattern'] in item['title'] and '影响4.500ms，2次丢帧' in item['impact_scope']
+        assert '同一锁共 4 帧' in item['blocking_note'] and '10.100 ms' in item['blocking_note']
+    for frame in frames:
+        frame['execution_id']='same'
+    assert 'lock_pattern' not in next(paired_issue_facts(frames))
+
+
+def test_impact_plan_uses_positive_frame_count_then_signed_time():
+    from perfsage.vnext.operation_summary import paired_issue_facts
+    from perfsage.vnext.operation_behavior_report import issue_operands
+    frames=[]
+    for n in range(2):
+        changes=[dict(name=name,role='main',target_us=us,baseline_us=1000) for name,us in
+                 [('draw',2000),('layout',3000),('measure',20000 if not n else 500)]]
+        operands=issue_operands({}, {}, dict(status='measured',function_changes=changes))
+        frames.append(dict(observation_id=str(n),target=n,execution_id=n,status='normal',domain='ui',
+                           frame_attribution_difference=dict(issue_operands=operands)))
+    facts={f['point']:f for f in paired_issue_facts(frames)}
+    facts['measure']['shared_jank'] = dict(frames=100,mean_delta='+500.000 ms')
+    # A baseline cost on an improving frame must not mask a new issue on the worsening frame.
+    facts['lock'] = dict(facts['measure'],point='ClassLinker',increased_only=dict(
+        target_us=1500,baseline_us=0,improved_frames=1),baseline_us=100,delta_us=1400)
+    facts['other'] = dict(facts['measure'], baseline_status='jank',positive_frames=100)
+    assert facts['measure']['positive_frames']==1
+    assert facts['measure']['increase']=='9.250 ms'
+    assert facts['measure']['target_mean']=='10.250 ms'
+    assert facts['measure']['baseline_mean']=='1.000 ms'
+    model=SimpleNamespace(bind=lambda **kwargs:None)
+    async def invoke(model,turns):
+        data=json.loads(turns[-1].content)
+        assert 'other' not in data['issues'] and 'shared_jank' not in turns[-1].content
+        if 'order' in data:
+            assert data['order']==['lock','layout','draw','measure']
+            assert data['change']['lock']=='新增'
+            answer=dict(overview='新增锁竞争',items={name:dict(priority='P1',title='新增锁竞争' if name=='lock' else name+'负载增加',
+                        text='存在多次调用。') for name in data['order']})
+        else:
+            answer=dict(items=[dict(issue=r) for r in ('measure','draw','layout','lock')])
+        return SimpleNamespace(content=json.dumps(answer),tool_calls=[])
+    result=asyncio.run(investigate(model,[SimpleNamespace(content='')],{},dict(facts=facts),
+                                   invoke,lambda a:a,lambda:None))
+    assert result['impact_ordered'] and result['items'][0]['refs']==['lock']
+
+
+@pytest.mark.parametrize('bad_title', ['新增List锁竞争', 'List锁竞争增加'])
+def test_impact_editor_repairs_nonzero_baseline_and_missing_lock_peer(bad_title):
+    detail = '主线程等待List锁，关联线程 PoolWorker 优先级反转'
+    fact = dict(kind='measurement', scope='issue_comparison', category='lock', point='List锁竞争',
+                positive_frames=2, delta_us=3000, baseline_status='normal', baseline_us=100,
+                blocking_detail=detail)
+    model = SimpleNamespace(bind=lambda **kwargs:None)
+    calls = []
+
+    async def invoke(model, turns):
+        data = json.loads(turns[-1].content)
+        if 'order' not in data:
+            answer = {'items':[{'issue':'F1'}]}
+        else:
+            assert data['change']=={'F1':'增加'}
+            calls.append(data)
+            item = dict(priority='P1',title='List锁竞争增加',text='新增丢帧中，'+detail)
+            if 'correction' not in data:
+                item.update(title=bad_title,text='主线程等待锁。')
+            answer = dict(overview='List锁竞争增加',items={'F1':item})
+        return SimpleNamespace(content=json.dumps(answer),tool_calls=[])
+
+    result = asyncio.run(investigate(model, [], {}, dict(facts={'F1':fact}), invoke, lambda a:a, lambda:None))
+    assert len(calls)==2
+    assert result['items'][0]['title']=='List锁竞争增加'
+    assert result['items'][0]['text']=='新增丢帧中，'+detail
+
+
 @pytest.mark.parametrize('platform', ['aosp','harmony','guest'])
 @pytest.mark.parametrize('repair', [False, True])
 def test_single_operation_default_graph_keeps_priority_samples_and_limits(monkeypatch, platform, repair):
@@ -247,7 +382,7 @@ def test_frame_evidence_distinguishes_occurrences_repeated_locks_and_control_bou
           dict(category='锁阻塞',refs=['L']),dict(refs=['W'])]
     rows=_frame_evidence(plan,facts,frames,operation)
     assert [r['issues'] for r in rows]==[['0','1'],['3'],['2'],['2']]
-    assert [r['control'] for r in rows]==['基线正常','弱配对','基线未覆盖','未匹配']
+    assert [r['control'] for r in rows]==['基线正常','基线正常','基线未覆盖','未匹配']
     assert rows[0]['stage']=='启动' and rows[0]['run']!=rows[2]['run']
     assert not _frame_evidence(plan,facts,[frames[0],dict(frames[0],observation_id='other')],operation)
 
@@ -333,7 +468,7 @@ def test_first_scan_checks_the_strongest_saved_io_gap_only_once():
     async def invoke(bound,messages):
         if not calls:
             return SimpleNamespace(tool_calls=[dict(name='scan_operation_issues',args={'functions':['draw']})])
-        assert calls==[dict(functions=['draw']),dict(observation_id='normal',family='storage_io',offset=0)]
+        assert calls==[dict(functions=['draw']),dict(observation_id='weak',family='storage_io',offset=0)]
         raise RuntimeError('first batch checked')
     model=SimpleNamespace(bind_tools=lambda tools:'investigate',bind=lambda **kw:'write')
     tools={name:SimpleNamespace(ainvoke=record) for name in ('scan_operation_issues','inspect_frame_window')}
@@ -457,7 +592,7 @@ def test_supply_merges_matched_and_single_without_inflating_the_delta(platform):
     assert len(ranked['estimates']['target_only'])==1
     controls[10].update(status='normal',reason='兜底匹配')
     _merge_supply(plan,facts,controls)
-    assert not plan[0]['supply']['paired'] and 'B' not in plan[0]['refs']
+    assert plan[0]['supply']['paired'] and 'B' in plan[0]['refs']
 
 
 def test_chart_copy_uses_cited_samples_and_mean_load_but_keeps_full_prose():
@@ -470,7 +605,7 @@ def test_chart_copy_uses_cited_samples_and_mean_load_but_keeps_full_prose():
     controls={10:dict(status='normal'),11:dict(status='normal',reason='兜底匹配')}
     item=dict(title='布局',text='累计负载 7 ms',refs=['T1'],priority='P2',chart_explanation='平均每次 1.750 ms')
     data=_chart_context(item,facts,controls)
-    assert data['对照']=={10:'normal'} and list(data['量测'])==['T1']
+    assert data['对照']=={10:'normal',11:'normal'} and list(data['量测'])==['T1']
     assert data['量测']['T1']['mean_ms']==1.75
     assert data['量测']['T1']['最重丢帧']==dict(帧号=10,帧内调用次数=3,统计口径='多次累计负载')
     answer=dict(overview='布局负载',overview_refs=['T1'],items=[item])
@@ -511,7 +646,7 @@ def test_priority_tracks_excess_janks_not_measurement_count():
     finding=dict(basis='distribution',examples=[3],headline_scope=dict(count=4,baseline_count=3,vsyncs=list(controls)))
     evidence=_priority_evidence(dict(title='调用',text=''),finding,controls)
     assert evidence['independent_jank_delta']==1
-    assert (evidence['paired_normal'],evidence['paired_jank'],evidence['without_control'])==(1,1,2)
+    assert (evidence['paired_normal'],evidence['paired_jank'],evidence['without_control'])==(2,1,1)
 
 
 def test_paired_and_unmatched_supply_counts_are_bound_to_cited_frames():
@@ -806,6 +941,9 @@ def test_series_scope_uses_both_sides_without_treating_missing_as_zero():
 
 
 def test_heading_distinguishes_pair_aggregate_and_target_only():
+    assert _heading_issue('测量比基线增加，涉及 3 个丢帧','paired',None)
+    assert _heading_issue('测量比基线 +5.2 ms，涉及 3 个丢帧','paired',None)
+    assert not _heading_issue('测量比基线帧均增加 5.2 ms，涉及 3 个丢帧','paired',{'count':3})
     assert not _heading_issue('提交等待比配对基线多 3.1 ms，涉及 1 个丢帧','paired',None)
     assert not _heading_issue('测量比配对基线多 16–37 ms，涉及5个共同丢帧','paired',None)
     assert not _heading_issue('测量负载比基线累计多 27.17 ms，涉及 6 个丢帧','distribution',{'count':6})
@@ -816,11 +954,11 @@ def test_heading_distinguishes_pair_aggregate_and_target_only():
     assert _heading_issue('比基线累计多 3 ms，涉及 2 个丢帧','distribution',{'count':3})
 
 
-def test_overview_does_not_upgrade_reference_or_unmatched_frames():
+def test_overview_uses_all_matches_and_excludes_unmatched_frames():
     frames = [dict(target=12, status='normal', reason='低分兜底'),
               dict(target=13, status='normal', reason='共同点位'),
               dict(target=14, status='unmatched', reason='未覆盖')]
-    assert conflicting_overview('主要可信对照为13和12', frames)
+    assert not conflicting_overview('主要可信对照为13和12', frames)
     assert conflicting_overview('14确认劣化', frames)
     assert not conflicting_overview('可信对照为13。12仅作参考。', frames)
 
@@ -970,7 +1108,10 @@ def test_final_copy_rechecks_control_even_if_all_facts_were_cited(status, reason
 
     model = SimpleNamespace(bind=lambda **kw: 'write')
     result = asyncio.run(investigate(model, [], {}, data, invoke, None, lambda: None))
-    assert len(turns)==3 and result['items'][0]['basis']=='target_only'
+    if status=='unmatched':
+        assert len(turns)==3 and result['items'][0]['basis']=='target_only'
+    else:
+        assert len(turns)==2 and result['items'][0]['basis']=='paired'
 
 
 def test_editor_receives_only_selected_facts_and_distributions():
@@ -1111,7 +1252,7 @@ def test_copy_merges_split_findings_and_keeps_details_out_of_headings():
     answers=iter([dict(items=[dict(refs=['F1'],basis='target_only',examples=[10])]),dict(items=[]),
         dict(overview='saved_wait 179.588 ms',overview_refs=['F1'],items=[
             dict(index=0,title='现场',text='保留',priority='P2'),dict(index=1,title='新增丢帧',text='待修')]),
-        dict(indices=[0,0]),dict(title='等待',text='确认新增'),
+        dict(indices=[0,0]),
         dict(title='主线程29115 等待179.588ms',text='等待179.588ms',refs=[],overview='不得覆盖'),
         dict(titles=['仅目标侧主线程等待垃圾回收完成（GC），涉及1个丢帧'],text='不得覆盖'),
         dict(overview='丢帧集中在列表更新期间',overview_refs=['F1'])])

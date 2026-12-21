@@ -375,7 +375,9 @@ async def infer_operation_application(settings, evidence, check):
         '不构成应用线索。线索不足、冲突或无法确定包名时，两个字段返回空字符串。'
     )
     names = {key: evidence[key] for key in ('test_case_name', 'operation_name')}
-    return await request_report_json(dict(settings, endpoints=allowed), prompt, names, check, max_tokens=512)
+    # Name inference has its own two-field schema, independent of the operation findings graph.
+    return await request_report_json(dict(settings, endpoints=allowed, operation_harness=None),
+                                     prompt, names, check, max_tokens=512)
 
 
 def _operation_harness(settings, evidence):

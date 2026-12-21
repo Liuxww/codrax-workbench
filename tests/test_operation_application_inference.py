@@ -77,6 +77,7 @@ def test_name_review_only_uses_the_authorized_langchain_endpoint(monkeypatch):
     assert asyncio.run(summary_agent.infer_operation_application(settings, evidence, lambda: None)) is None
     assert not received
     settings['endpoints'][0]['url'] = summary_agent.OPERATION_APPLICATION_ENDPOINT
+    settings['operation_harness'] = 'langgraph'
     assert asyncio.run(summary_agent.infer_operation_application(
         settings, dict(evidence, executions=[{'trace': 'local-only'}]), lambda: None
     )) == dict(application='', cue='')

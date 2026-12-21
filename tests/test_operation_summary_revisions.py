@@ -941,6 +941,214 @@ def test_saved_lookup_reads_all_frames_and_only_matched_baselines(tmp_path):
     assert result['results'][0]['reference'] in prepared['payload']['facts']
 
 
+@pytest.mark.parametrize('platform,domain', [('guest','ui'), ('aosp','ui'), ('harmony','ui'), ('harmony','rs')])
+def test_operation_uses_selected_frame_ledger_through_editor(monkeypatch, platform, domain):
+    from types import SimpleNamespace
+    from perfsage.vnext.operation_behavior_report import target_frame_balance
+    from perfsage.vnext.version_summary import _frame
+
+    rows = {}
+    for identity, status, load, io in [('a','normal',8000,-9000), ('b','jank',0,25000),
+                                       ('c','unmatched',4000,0), ('excluded','normal',99000,0)]:
+        selected = status != 'unmatched'
+        base = dict(load=1000,io=9000) if selected else dict(load=0,io=0)
+        target = dict(load=base['load']+load,io=base['io']+io)
+        delta = dict(status='measured' if selected else 'new_frame', duration_us=load+io,
+                     totals_us=dict(load=load,io=io), breakdown_us=dict(load=dict(main=load)))
+        attr = dict(platform=platform,domain=domain,totals_us=target)
+        card = dict(target=dict(vsync_id=77,frame_information=dict(frame_attribution=attr,
+                    frame_attribution_difference=delta)), baseline_match=dict(matched=selected,reference_only=identity=='a'))
+        if selected:
+            card['baseline'] = dict(vsync_id=55,observation_id='base-'+identity,frame_status=status,
+                                    frame_attribution=dict(totals_us=base))
+        rows[identity] = _frame(dict(frame_card=card,side='target',metric_kind='jank',scope={},
+            observation_id=identity,source_id=identity,start_ns=1,end_ns=2))
+    plan = SimpleNamespace(rows=rows,targets=list(rows),sources={},operation={})
+    balance = target_frame_balance(plan,dict(executions=[], restricted_pairs={'excluded':[]}))
+    row = dict(app_name='sample',test_scene_name='case',atom_scene_operation='open',
+               operation_evidence=dict(frame_count_balance=balance))
+    calls = []
+
+    async def respond(settings, prompt, packet, check, *, validate, **kwargs):
+        assert '净增帧数越多越靠前' not in prompt
+        if 'facts' in packet:
+            calls.append('draft')
+            account = packet['frame_count_balance']
+            assert not account['omitted_frames']
+            groups = {g['status']:g for g in account['regression_by_status']}
+            assert groups['normal'] == dict(platform=platform,domain=domain,status='normal',
+                                            frames=1,duration_us=-1000,totals_us=dict(load=8000,io=-9000))
+            assert groups['unmatched']['duration_us'] == 4000
+            refs = {f['target_frame']:r for r,f in packet['facts'].items() if f.get('scope')=='frame_ledger'}
+            assert refs.keys() == {'a','b','c'}
+            return validate(dict(overview='目标负载增加。',overview_refs=[refs['a']],items=[
+                dict(text='目标帧 77 的 IO 阻塞增加 25 ms。',claim='measurement',priority='P1',refs=[refs['b']]),
+                dict(text='目标帧 77 的负载增加 8 ms。',claim='measurement',priority='P2',refs=[refs['a']])]))
+        calls.append('editor')
+        assert 'issue_order' not in packet
+        frames = packet['unique_target_frames']
+        assert frames['a']['baseline_totals_us']['io'] == 9000
+        assert frames['a']['finding_ids'] == ['2']
+        assert frames['b']['finding_ids'] == ['1']
+        assert frames['c']['finding_ids'] == [] and 'baseline_totals_us' not in frames['c']
+        assert frames['excluded']['excluded']
+        return validate(dict(priorities={'1':'P2','2':'P1'}, overview=[dict(finding_id='2',text='目标负载增加。')]))
+
+    monkeypatch.setattr(summary_agent,'request_report_json',respond)
+    result = compose_operation_summary(row, SETTINGS, lambda:None, has_baseline=True)
+    revision = result['operation_evidence']['operation_summary']
+    assert calls == ['draft','editor']
+    assert revision['last_attempt']['status'] == 'succeeded' and 'validation_warning' not in revision
+    assert '负载增加' in revision['items'][0]['text']
+
+
+def test_no_new_jank_does_not_promote_shared_only_findings(monkeypatch):
+    from perfsage.vnext import operation_summary
+    balance = dict(text='双方均丢帧 3 对。',has_issue_ledger=True,
+                   regression_by_status=[dict(status='jank',frames=3)])
+    payload = dict(frame_count_balance=balance,phase='first',investigation={},
+                   facts={'F1':dict(scope='operation_pattern',baseline_status='jank')})
+    prepared = dict(payload=payload,input_id='test',first_summary=None,single_story=False,tools={},prompt='')
+    monkeypatch.setattr(operation_summary,'_prepare_operation_summary',lambda *args,**kwargs:prepared)
+    monkeypatch.setattr(summary_agent,'request_report_json',lambda *args,**kwargs:pytest.fail('unexpected model call'))
+    result = compose_operation_summary({},dict(operation_harness='langgraph'),lambda:None,has_baseline=True)
+    summary = result['operation_evidence']['operation_summary']
+    assert summary['items']==[] and '新增丢帧' in summary['overview']['text']
+    assert summary['jank_review']['text']==balance['text']
+
+
+def test_comparison_keeps_cluster_parts_without_charging_their_parent_again():
+    from perfsage.vnext.operation_behavior_report import issue_operands
+    sides = [dict(breakdown_us={'supply':{'cluster':us,'priority_insufficient':1}},
+                  cluster_us={'higher_capacity_busy':us}) for us in (350,125)]
+    issues = issue_operands(*sides,dict(status='measured'))
+    assert [r['title'] for r in issues]==['优先级不足','高算力核被占用']
+    assert sum(r['target_us'] for r in issues)==351
+    assert sum(r['baseline_us'] for r in issues)==126
+
+
+@pytest.mark.parametrize('status,prior,label', [
+    ('normal',100,'劣化'), ('normal',0,'新增'), ('unmatched',0,'新增')])
+def test_operation_issue_change_uses_issue_baseline_not_jank_status(status, prior, label):
+    from perfsage.vnext.operation_summary import _finish_operation
+    fact = dict(baseline_status=status, domain='ui', category='load', frames=1, unmatched_frames=int(status=="unmatched"), positive_frames=1,
+                executions=1, samples=[], target_frames=1, baseline_frames=int(bool(prior)),
+                target_us=500, baseline_us=prior, delta_us=500-prior, target_mean='0.500 ms',
+                baseline_mean=f'{prior/1000:.3f} ms', increase=f'{(500-prior)/1000:.3f} ms')
+    summary = dict(impact_ordered=True,overview=dict(refs=['F1']),
+                   items=[dict(refs=['F1'],priority='P1')])
+    _finish_operation({}, {}, summary, {'F1':fact}, 'first', 'input', {}, None, balance=dict(text=''))
+    line = summary['items'][0]['impact_comparison']
+    assert '该帧增加' in line and 'net_impact_note' not in summary['items'][0]
+    assert ('按零记账' in line)==(status=='unmatched')
+    item = summary['items'][0]
+    assert item['new_issue']==(label=='新增')
+    assert item['impact_scope']==('0.400ms，影响1次丢帧' if prior else '，影响0.500ms，1次丢帧')
+
+
+@pytest.mark.parametrize('group', ['sleep','d'])
+def test_blocking_pattern_uses_native_leader_and_only_resolved_net_changes(group):
+    from perfsage.vnext.blocking_evidence import blocking_evidence, attach_wait_evidence, present_wait_evidence
+    leader = dict(thread_name='Worker', thread_id=7, incarnation=1, waiting_thread_id=1, exclusive_us=5200)
+    part = dict(leader, waiter='App', role='main', part='blocker_load', impact_us=4700,
+                other_functions=[dict(function_name='parse',running_time=4.8)])
+    target = dict(entry_blockers={group:[leader]}, wait_rows={group:[part]})
+    delta = dict(status='measured', totals_us={group:3200}, wait_rows={
+        group:[dict(part, target_us=4700, baseline_us=1900, impact_us=2800)]})
+    details = blocking_evidence(target, delta, {})
+    assert 'parse' in details[0]['text'] and '1.900 → 4.700 ms（+2.800 ms）' in details[0]['text']
+    fallback = blocking_evidence(target,dict(delta,wait_rows={},window_basis_changed=True),{})[0]
+    assert '未核实' in fallback['text'] and '+2.800' not in fallback['text']
+    delta['blocking_evidence']=details
+    def sample(i, status, domain='ui'):
+        return dict(observation_id=i,target=15,baseline=25,status=status,execution_id=i,domain=domain,
+                    frame_attribution_difference=delta)
+    evidence=dict(frame_count_balance=dict(target_frames=[sample('a','normal'),sample('b','normal'),
+        sample('c','jank'),sample('d','normal','rs'),dict(sample('e','normal'),excluded=True)]))
+    facts={'F1':dict(target_frame='a', primary=dict(state=group,thread_role='main'))}
+    attach_wait_evidence(facts.values(),evidence)
+    item = dict(refs=['F1'], text='原等待量测')
+    summary=dict(overview=dict(text='阻塞对象未定位。',refs=['F1']),items=[item])
+    present_wait_evidence(summary,facts)
+    assert 'App被Worker阻塞' in item['title'] and '2 帧有 2 帧' in item['text']
+    assert '净增加 5.600 ms' in item['title'] and '影响 2 个丢帧' in item['title']
+    assert 'VSync' not in item['text'] and 'VSync 15' in item['sample_observations'][0]
+    assert '未定位' not in summary['overview']['text']
+
+
+@pytest.mark.parametrize('group', ['sleep','d'])
+def test_wait_increase_keeps_known_workers_under_pruned_parent(group):
+    from perfsage.vnext.blocking_evidence import wait_increases
+    worker = dict(role='main',part='blocker_priority_inversion',waiter='UI',thread_name='Worker',
+                  thread_id=2,impact_us=4000,target_us=4000,baseline_us=0,
+                  target_priority_pairs=[dict(main_priority=53,blocker_priority=20)])
+    change = dict(totals_us={group:1500},breakdown_us={group:dict(common_parent=1500)},
+                  wait_rows={group:[worker,dict(worker,thread_name='Other',impact_us=-2500)]})
+    entry, = wait_increases(change)[group]
+    assert 'UI被Worker阻塞，优先级反转新增 4.000 ms' in entry['title']
+    assert '阻塞线程优先级 20，主线程优先级 53' in entry['title']
+    assert '目标 4.000 ms，基线 0.000 ms' == entry['text']
+    assert change['totals_us'][group] == 1500
+
+
+def test_lock_delta_separates_same_object_from_different_peer_contributions():
+    from perfsage.vnext.blocking_evidence import blocking_evidence
+    lock = dict(lock_group=['art_runtime_lock','Mutex'], role='main', title='Mutex锁竞争',
+                duration_us=18000, leader=dict(thread_name='worker-A', thread_id=7,
+                contribution_us=16000, mechanism='priority_inversion', mechanism_us=15500,
+                priority_pairs=[dict(blocker_priority=10, main_priority=53)]))
+    prior = dict(lock,duration_us=5000,leader=dict(thread_name='worker-B', thread_id=7,
+                 contribution_us=4000,mechanism='load',mechanism_us=3900))
+    changes = [dict(lock,target_us=18000,baseline_us=5000,delta_us=13000)]
+    result = blocking_evidence(dict(lock_groups=[lock]),dict(status='measured',lock_changes=changes),
+                               dict(lock_groups=[prior]))
+    text = result[0]['text']
+    assert '5.000 → 18.000 ms（+13.000 ms）' in text
+    assert 'worker-A' in text and 'worker-B' in text
+    assert '阻塞线程优先级 10，主线程优先级 53' in text
+    assert '不一定是持锁者' in text and '+12.000' not in text
+
+
+def test_operation_patterns_use_all_valid_pairs_and_keep_story_indices():
+    from perfsage.vnext.operation_summary import _frame_regressions, operation_patterns, pattern_order
+    def sample(i, status, load, io):
+        return dict(platform='guest',domain='ui',status=status,execution_id=i,observation_id=i,
+                    frame_attribution_difference=dict(duration_us=load+io,totals_us=dict(load=load,io=io)))
+    frames=[sample(1,'normal',5000,2101),sample(2,'normal',3000,-100),
+            sample(3,'jank',200,100000),dict(sample(4,'normal',1,80000),excluded=True)]
+    patterns=list(operation_patterns(frames,_frame_regressions(frames)))
+    assert patterns[0]['changes']['io']==dict(mean_net_ms='+1.001 ms',positive_frames=1,executions=1)
+    assert patterns[0]['changes']['load']==dict(mean_net_ms='+4.000 ms',positive_frames=2,executions=2)
+    summary=dict(items=[dict(priority='P1',refs=['a']),dict(priority='P1',refs=['b'])])
+    pattern_order(summary,{'a':dict(category='io_blocking'),'b':dict(category='function_load')},patterns)
+    assert summary['reading_order']==[1,0] and summary['items'][0]['refs']==['a']
+    assert '高负载帧均 +4.000 ms' in summary['pattern_overview'][0]
+
+
+@pytest.mark.parametrize('platform,domain', [('guest','ui'), ('android','ui'), ('openharmony','ui'), ('openharmony','rs')])
+def test_operation_issue_change_precedes_example_pruning(platform,domain):
+    from perfsage.vnext.operation_behavior_report import issue_deltas
+    from perfsage.vnext.operation_summary import operation_patterns, _frame_regressions
+    def frame(identity, changes):
+        rows = [dict(name='measure',role='main',delta_us=v) for v in changes]
+        rows.append(dict(name='entry',role='main',delta_us=9000,frame_entry=True))
+        points = issue_deltas(dict(function_changes=rows,lock_changes=[
+            dict(role='main',lock_group=['art_runtime_lock','L'],delta_us=2000),
+            dict(role='render',lock_group=['art_runtime_lock','L'],delta_us=1000)]), False)
+        return dict(platform=platform,domain=domain,status='normal',observation_id=identity,
+                    frame_attribution_difference=dict(duration_us=sum(changes)+3000,
+                        totals_us=dict(load=sum(changes),lock=3000),issue_deltas=points))
+    frames=[frame('a',[2000,4000,-1000]),frame('b',[-500]),frame('c',[])]
+    group,=operation_patterns(frames,_frame_regressions(frames))
+    load,=[r for r in group['issues'] if r['category']=='load']
+    assert (load['point'],load['positive_frames'],load['mean_net_ms'],load['net_ms'])==(
+        'measure',1,'+1.500 ms','+4.500 ms')
+    assert {(r['role'],r['net_ms']) for r in group['issues'] if r['category']=='lock'}=={
+        ('main','+6.000 ms'),('render','+3.000 ms')}
+    assert issue_deltas(dict(functions=[dict(role='main',name='draw',load_us=700)]),True)==[
+        ['load','main','draw',700]]
+
+
 def test_saved_frame_pagination_preserves_each_requested_frame():
     from perfsage.vnext.operation_summary_tools import evidence_tools
 

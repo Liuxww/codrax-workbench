@@ -39,8 +39,23 @@ def comparison_focus(row, evidence, summary, facts, *, ranked=False):
     # Count observations, never facts, VSync numbers or the sum of issue counts.
     normal, both, prior = {}, set(), set()
     strongest = {}
+    frames = (evidence.get('frame_count_balance') or {}).get('target_frames', ())
+    ledger = {f['observation_id']:f for f in frames} if any(f.get('frame_attribution_difference') for f in frames) else {}
+    for frame_id, frame in ledger.items():
+        if frame.get('excluded'):
+            return
+        if frame['status'] == 'jank':
+            both.add(frame_id)
+            if not frame.get('baseline_observation_id'):
+                return
+            prior.add(frame['baseline_observation_id'])
+        elif frame['status'] == 'normal':
+            normal[frame_id] = dict(target_vsync=frame['target'], baseline_vsync=frame['baseline'])
     for pair in evidence.get('preanalysis_pair_differences', ()):
         target = pair['target_frame']
+        if ledger and (target not in ledger or ledger[target]['status'] != 'normal'
+                       or ledger[target].get('baseline_observation_id') != pair['baseline_frame']):
+            continue
         if pair.get('baseline_status') == 'jank':
             both.add(target)
             prior.add(pair['baseline_frame'])
@@ -63,13 +78,13 @@ def comparison_focus(row, evidence, summary, facts, *, ranked=False):
                 continue
             if increase > 0 and (target not in strongest or increase > strongest[target][0]):
                 strongest[target] = increase, index
-    if not primary or not (normal or both) or normal.keys() & both:
+    if not primary or not (normal or both or ledger) or normal.keys() & both:
         return
     target, baseline = counts['raw_target'], counts['raw_baseline']
     if target is None or baseline is None or target - baseline != delta:
         return
     remaining = target - len(normal) - len(both)
-    if remaining < 0 or len(prior) != len(both) or len(prior) > baseline:
+    if remaining < 0 or (not ledger and len(prior) != len(both)) or len(prior) > baseline:
         return
     examples = defaultdict(list)
     if delta > 0:
@@ -91,7 +106,10 @@ def comparison_focus(row, evidence, summary, facts, *, ranked=False):
     change = f'净增 {delta} 帧' if delta > 0 else f'净减 {-delta} 帧' if delta else '丢帧数持平'
     parts = [f'{len(normal)} 帧对应正常基线', f'{len(both)} 帧两侧都丢']
     if remaining:
-        parts.append(f'其余 {remaining} 帧缺少直接对照')
+        if ledger and len(ledger) == target:
+            parts.append(f'另有 {remaining} 帧未匹配，按新增计')
+        else:
+            parts.append(f'其余 {remaining} 帧缺少直接对照')
     if baseline > len(prior):
         parts.append(f'基线另有 {baseline-len(prior)} 个丢帧未计入上述重合数')
     text = change + '。目标丢帧中，' + '，'.join(parts) + '。'

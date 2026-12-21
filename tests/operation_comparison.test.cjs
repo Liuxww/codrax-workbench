@@ -191,6 +191,19 @@ function issuePreview(category,facts,chart_explanation,operation_story,totals=''
  report.open(0);
  return report.answer.srcdoc;
 }
+test('retired frame account is not generated for saved operation inputs',()=>{
+ const frame_count_balance={text:'新增 1 帧',target_frames:[
+   {observation_id:'a',execution_id:'A',target:41,inside:false,baseline:91,status:'jank',cause:'测量高负载',costs:'负载 23.300 ms'},
+   {observation_id:'b',execution_id:'A',target:42,inside:true,reference:92,status:'unmatched',cause:'原因待确认',evidence:'a < b'}
+ ]};
+ const report=fixture([{...rows[0],operation_statistics:{html:'<body><p>整段统计</p></body>'},
+   operation_evidence:{summary_html:summaryList,frame_count_balance}}],true,true,[],[],[],[1,2,6]);
+ report.open(0);
+ const html=report.answer.srcdoc;
+ assert.doesNotMatch(html,/目标丢帧逐帧说明|operation-frame-account|查看全部 2 帧|负载 23.300 ms/);
+ assert.match(html,/整段统计/);
+ assert.doesNotMatch(html,/基线 92/);
+});
 test('core operation keeps the conclusion above optional evidence and the impact on the same heading',()=>{
  const operation_summary={operation_story:{layout:'core',intent:{},views:[]},overview:{text:'新增绑定负载。'},
    items:[{priority:'P2',difference_category:'负载',owner_domain:'三方应用',title:'列表项绑定新增，涉及 2 个丢帧，基线 0 个丢帧',
@@ -232,6 +245,28 @@ test('saved revisions share the core layout without changing their published ord
   assert.match(report.answer.srcdoc,/op-summary op-core[^]*主线程测量占用较高。[^]*测量开销[^]*已核实。[^]*调度等待[^]*尚无归因。[^]*原统计/);
   assert.doesNotMatch(report.answer.srcdoc,/其他问题|undefined/);
  }
+});
+
+test('operation titles use the mean increase and count on worsening frames only',()=>{
+ const facts=[
+   {frames:8,positive_frames:6,target_us:118339,baseline_us:78370,
+     increased_only:{target_us:118045,baseline_us:77752}},
+   {frames:1,positive_frames:1,target_us:3210,baseline_us:0}
+ ];
+ const operation_summary={presentation:'evidence_details',overview:{text:'绘制负载增加。'},
+   finding_ir:{bindings:{F1:{fact:facts[0]},F2:{fact:facts[1]}}},
+   items:['traversal 负载增加','新增锁竞争'].map((title,i)=>({
+     title,refs:['F'+(i+1)],priority:'P1',text:'绘制阶段。',new_issue:i===1,
+     impact_scope:i?'，影响3.210ms，1次丢帧':'6.716ms，影响6次丢帧',
+     impact_comparison:'两侧影响时长对照',net_impact_note:i?'':'全部 8 帧帧均净增 4.996 ms'
+   }))};
+ const report=fixture([{...rows[0],operation_statistics:{html:'<body>原统计</body>'},
+   operation_evidence:{summary_html:summaryList,operation_summary}}]);
+ report.open(0);
+ assert.match(report.answer.srcdoc,/traversal 负载增加6\.716ms，影响6次丢帧/);
+ assert.match(report.answer.srcdoc,/<em class="op-new-issue">新增<\/em>锁竞争，影响3\.210ms，1次丢帧/);
+ assert.match(report.answer.srcdoc,/全部 8 帧帧均净增 4\.996 ms/);
+ assert.doesNotMatch(report.answer.srcdoc,/新增丢帧中/);
 });
 
 test('published operation keeps its scoped resource evidence in both layouts',()=>{

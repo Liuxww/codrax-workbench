@@ -1323,7 +1323,8 @@ def test_native_positive_operation_and_version_use_investigation_transport(tmp_p
     for investigation in {frame['investigation_id'] for frame in frames}:
         assert len({frame['report']['html_path'] for frame in frames if frame['investigation_id']==investigation})==1
     published=Path(completed['artifacts']['report.html']).read_text('utf-8')
-    assert 'Codrax 原始逐帧结论' in unescape(published)
+    # The report embeds the supplied HTML, not the Markdown fallback.
+    assert unescape(published).count('帧内点位、冷热构成、操作时序') == len(calls)
 
 
 @pytest.mark.parametrize('length',[1601,8000])

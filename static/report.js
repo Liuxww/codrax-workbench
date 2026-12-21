@@ -827,7 +827,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         }
       }
       const statisticsOnly=revision?.generation_mode==='statistics_only';
-      const overview=(revision?.overview?'<p data-operation-overview>'+esc(overviewText)+'</p>':'')+
+      const patterns=(revision?.pattern_overview||[]).map(s=>'<p data-operation-pattern>'+esc(s)+'</p>').join('');
+    const overview=patterns+(revision?.overview?'<p data-operation-overview>'+esc(overviewText)+'</p>':'')+
         (!revision?.overview||statisticsOnly?comparisonFallback(fallback.replace(/^<section>\s*<h2>操作(?:总结|结论|小结)<\/h2>([\s\S]*)<\/section>\s*$/,'$1')):'');
       const thresholdNotes=revision?.overview&&!statisticsOnly?(fallback.match(/<p class="operation-(?:threshold-note|radar-threshold)">[^<]*<\/p>/g)||[]).join(''):'';
       const priorities=['P1','P2','P3'];
@@ -839,7 +840,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         layout:'布局',doDecode:'图片解码',initShaderDiskCache:'Shader 缓存处理',
         'AssetManager.java:639':'AssetManager.java锁竞争'};
       const firstRank=core?Math.min(...revision.items.filter(item=>!secondary.has(item)).map(rank)):-1;
-      const items=[...(revision?.items||[])].sort((a,b)=>rank(a)-rank(b)).map(item=>{
+      const ordered=revision?.reading_order?.map(i=>revision.items[i])||[...(revision?.items||[])];
+    const items=ordered.sort((a,b)=>rank(a)-rank(b)).map(item=>{
         const table=item.evidence_table;
         const priority=priorities.includes(item.priority)?item.priority:'';
         const detail=!table&&item.evidence_detail?'<p>'+esc(item.evidence_detail)+'</p>':'';
@@ -866,9 +868,13 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
             (explanation||(item.title?item.text:item.text.slice(headline.length).trim()));
           const example=focus?.examples?.[revision.items.indexOf(item)];
           const fact=revision.finding_ir?.bindings?.[item.refs?.[0]]?.fact;
-          const notes=core&&hasBaseline?operationNotes(text,headline,fact,example):{text,contrast:example,proof:''};
+          const notes=core&&hasBaseline&&!item.impact_comparison?operationNotes(text,headline,fact,example):{text,contrast:example,proof:''};
           const evidence=notes.proof+measures+sample+evidenceTable+detail;
-          const body=(notes.text?notes.text.split('\n').map(line=>'<p>'+esc(line).replace(/^(帧内差异|配对差异|单侧估算)　/,'<strong>$1</strong>　')+'</p>').join(''):'')+(core?'':evidence);
+          const comparison=item.impact_comparison?'<p data-operation-impact><strong>'+esc(item.impact_comparison)+'</strong></p>'+
+            (item.blocking_note?'<p><small data-operation-blocking>'+esc(item.blocking_note)+'</small></p>':'')+
+            (item.net_impact_note?'<p><small data-operation-net>'+esc(item.net_impact_note)+'</small></p>':''):'';
+          const body=comparison+(notes.text?notes.text.split('\n').map(line=>'<p>'+esc(line).replace(/^(帧内差异|配对差异|单侧估算)　/,'<strong>$1</strong>　')+'</p>').join(''):'')+
+            (item.shared_jank_note?'<p><small data-shared-jank>'+esc(item.shared_jank_note)+'</small></p>':'')+(core?'':evidence);
           const counts=rows.filter(row=>row[1]).map(row=>row[0]+' '+row[1]).join('、');
           const equalCounts=rows.length===2&&rows[0][1]===rows[1][1]&&/^\d+ 帧$/.test(rows[0][1]);
           const stageTitle=stageText&&stageText.split(/[，。]/).find(part=>part.includes('（目标多 '));
@@ -912,6 +918,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
               (counts&&!/(?:涉及(?:目标)?|影响)\s*\d+\s*(?:个)?(?:丢)?帧/.test(headline)?(hasBaseline?counts:'涉及 '+rows[0][1]):'');
             const meta=[category,scope].filter(Boolean).join('　·　');
             const heading=split?split[1]+'，'+split[3].replace(/^其中 /,''):parts?.[1]||annotated;
+            const issueHeading=item.new_issue
+              ?'<em class="op-new-issue">新增</em>'+esc(heading.replace(/^新增\s*|\s*(?:新增|增加)$/g,'')+item.impact_scope)
+              :esc(heading+(item.impact_scope?(item.new_issue===false?'':' · ')+item.impact_scope:''));
             const proof=(explanation&&item.text!==explanation?'<p>'+esc(item.text)+'</p>':'')+evidence+chart+renderOperationStory(revision,item)+domain;
             const shared=(story?.repeated_locks||[]).filter(group=>revision.items[group.issues[0]]===item).map(group=>{
               const names=group.issues.map(i=>revision.items[i].title.split('（')[0]).join('和');
@@ -926,7 +935,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
               return '';
             }
             return '<li data-operation-priority="'+priority+'"><div class="op-core-heading"><h3>'+badge+
-              '<span>'+esc(heading)+'</span></h3>'+(meta?'<span>'+esc(meta)+'</span>':'')+'</div>'+
+              '<span>'+issueHeading+'</span></h3>'+(meta?'<span>'+esc(meta)+'</span>':'')+'</div>'+
               '<div class="op-reading">'+shared+contrast+body+'</div>'+(proof?'<details class="op-support"><summary>查看量测依据'+
                 (item.owner_domain&&item.owner_domain!=='待确认'?' · '+esc(item.owner_domain):'')+
                 '</summary><div class="op-reading">'+proof+'</div></details>':'')+'</li>';
@@ -958,7 +967,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       if(core)return '<section class="op-summary op-core">'+(story?renderOperationStory(revision,null,totals):
         '<div class="op-core-heading"><h2>操作小结</h2>'+totals+'</div>')+
         (focus?'<p data-jank-review>'+esc(focus.text)+'</p>':'')+
-        (revision.application_review_html||'')+(!story&&items.length&&!revision.show_operation_overview?'':overview)+thresholdNotes+
+        (revision.application_review_html||'')+(!story&&items.length&&!revision.show_operation_overview?patterns:overview)+thresholdNotes+
         (items.some(Boolean)?'<ol>'+items.join('')+'</ol>':'')+
         (focus&&otherIssues.length?'<details class="op-support" data-other-findings><summary>其他发现与量测（'+otherIssues.length+'）</summary>'+otherIssues.join('')+'</details>':
          otherIssues.length?'<div class="op-secondary"><h3>'+(items.some(Boolean)?'其他问题':'问题明细')+'</h3>'+otherIssues.join('')+'</div>':'')+

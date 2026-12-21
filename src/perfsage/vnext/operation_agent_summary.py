@@ -1406,9 +1406,13 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 else:
                     row=dict(row,operation_evidence=dict(row.get('operation_evidence') or {},
                              focus_questions=inputs[key]['focus_questions']))
+            options = {}
+            if (config or {}).get('operation_harness') == 'langgraph':
+                options.update(source_inputs=source_inputs, prepared_input=paths[key][0])
+            elif (focus or {}).get('policy') in ('version-goal/13','version-goal/14'):
+                options['source_inputs'] = source_inputs
             row=compose_operation_summary(row,config,check,has_baseline=True,
-                execution_coverage=overview.get('operation_execution_coverage'),
-                **(dict(source_inputs=source_inputs) if (focus or {}).get('policy') in ('version-goal/13','version-goal/14') else {}))
+                execution_coverage=overview.get('operation_execution_coverage'), **options)
             return analysis_focus.link_findings(row,config,check) if focus and custom else row
         saved_selection=identities.copy() if saved_quick_summary else set()
         with ThreadPoolExecutor(max_workers=max(1,len(identities)),thread_name_prefix='operation-prose') as pool:

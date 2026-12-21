@@ -162,6 +162,10 @@ def fit_operation_input(prompt, packet, *, repair=False, reduce=False):
                 continue
             if len(_json(dict(packet,facts={})).encode()) < available//2:
                 break
+            if key == 'target_frames':
+                if owner.get('regression_by_status'):
+                    break
+                owner['omitted_frames'] = owner.get('omitted_frames', 0) + len(owner[key])
             if key in ('runs','target_frames'):
                 owner[key] = []
             else:

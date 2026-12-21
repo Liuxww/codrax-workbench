@@ -19,7 +19,7 @@ from .summary_llm import INPUT_BYTES, OperationInputLimit, fit_operation_input, 
 from .summary_lock_work import group_lock_work, lock_group_facts
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/86'
+POLICY = 'operation-summary-revisions/89'
 OPERATION_OUTPUT_TOKENS = 8192
 OPERATION_REPAIR_OUTPUT_TOKENS = 16384
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
@@ -72,6 +72,7 @@ _PROMPT = """用已核实的证据写一份面向性能工程师的操作结论�
 指出发生在哪里以及具体慢了什么；影响帧数和合计时长作为佐证。有同口径阶段实测时优先使用，保留实测与估算各自的名称。
 先交代支撑这条发现的操作场景、执行阶段或线程状态。CPU 供给不足的影响时长使用已保存的供给损失估算值，写明是估算。
 区分帧前、帧内前段和帧内后段。前段或后段必须有对应时间窗的证据，不能把帧内现象归为帧前。
+双版本每条标题写具体变化（增加、新增、变多等）、该问题的耗时增量和去重影响帧数。仅单侧可见时写明增量未核实。
 每条正文聚焦一个问题，使用一个主证据和必要的佐证。同一主题的预分析影响帧数和深查量测写在同一条。
 保留有独立量测并能解释双侧差异的发现。仅有流程状态、纯背景或重复证据时无需单列。
 总述只交代需要跨正文共同理解的事实，避免列举正文会讲的所有问题。
@@ -220,7 +221,7 @@ saved_exclusive_running 统计两侧独立丢帧样本。difference 只比较两
 每项开头写影响几帧、目标相对基线的具体差异。累计时长按两侧独立统计，逐帧差异须引用同一对帧。
 若有 frame_count_balance.target_frames，先复核每个目标丢帧与基线的匹配状态。优先调查 status=normal 的各个目标帧，
 引用该帧函数或等待量测，并与其实际配对基线比较。按问题归并，不逐帧列项。每条点明适用的目标 VSync。
-两侧都丢只解释局部严重程度，未匹配只描述本侧。兜底帧注明匹配依据弱。各问题可覆盖同帧，不累计为新增帧数。
+两侧都丢也比较局部差异。未匹配目标帧的单帧根因按新增劣化计入。各问题可覆盖同帧，不累计为新增帧数。
 按实际发现组织，复核每条所引用的代表帧，并按该问题的证据深度成文：
 负载可直接写具体函数及耗时增量，注明帧数和量测口径。
 线程阻塞须追到被阻塞线程的等待点、阻塞方线程及其在同一等待区间执行的函数、等锁、等 I/O 或 Runnable 待调度的量测。
@@ -240,7 +241,7 @@ _OPERATION_EDITORIAL_REVIEW = _MECHANISM_DETAIL + """
 同一根因组只写一个问题标题，不把每条根因原名串在标题中。不同锁点、线程和阻塞状态分别放在对应代表帧详情。不同等待对象仅因都出现 Sleep 不足以合并。
 证据引用可跨帧，引用所有实际用到的记录。描述局部阻塞时使用已核实的阻塞区间，不把整帧 Sleep 当作该阻塞源的耗时。
 同一条的问题标题概括共有的现象；展开时每一组量测跟随其自身的 VSync，绝不能把另一帧的函数、等待或时长移过来。
-先分别核对整帧变长与变短的配对帧，再概括总体方向。未匹配帧上的机制只写本侧，不能计入新增丢帧归因。
+先分别核对整帧变长与变短的配对帧，再概括总体方向。未匹配目标帧按新增问题处理，单帧根因影响时长全额计入劣化。
 总述控制在 100 字以内，不重复展开详情。每项用最直接的事实作首引：机制用 root 证据与 single_side 口径；
 配对帧工作增量用 paired_frame 量测与 measurement。单侧机制用配对帧作佐证时，在详情中分句陈述。
 总述最多两句，关键量测和丢帧位置可引用原值；共同阶段耗时仅用作背景。
@@ -468,6 +469,193 @@ def _investigation_facts(analysis, check, *, lock_groups=None, include_report_te
                        operation_status=analysis.get('status'))
 
 
+def _frame_regressions(frames):
+    """Group signed native measurements without counting a frame per finding."""
+    groups = {}
+    for frame in frames:
+        delta = frame.get('frame_attribution_difference')
+        if not delta or frame.get('excluded'):
+            continue
+        key = frame.get('platform'), frame.get('domain'), frame['status']
+        group = groups.setdefault(key, dict(platform=key[0], domain=key[1], status=key[2],
+                                            frames=0, duration_us=0, totals_us=Counter()))
+        group['frames'] += 1
+        group['duration_us'] += delta['duration_us']
+        group['totals_us'].update(delta['totals_us'])
+    return list(groups.values())
+
+
+def operation_patterns(frames, regressions):
+    """Keep one denominator for every mechanism in the same population."""
+    from .operation_behavior_report import mean_impact
+    for group in regressions:
+        members = [f for f in frames if not f.get('excluded') and f.get('frame_attribution_difference')
+                   and (f.get('platform'), f.get('domain'), f['status']) ==
+                       (group['platform'], group['domain'], group['status'])]
+        changes = {}
+        for name, total in group['totals_us'].most_common():
+            if total <= 0 or name == 'unresolved':
+                continue
+            positive = [f for f in members if f['frame_attribution_difference']['totals_us'].get(name,0)>0]
+            changes[name] = dict(mean_net_ms=mean_impact(total,len(members))+' ms',
+                                 positive_frames=len(positive),
+                                 executions=len({f['execution_id'] for f in positive if f.get('execution_id')}))
+        # Count a point once per observation, after signed paths have been combined.
+        # Older saved examples are TOP5 positives only and cannot supply a net change.
+        issues = []
+        if all('issue_deltas' in f['frame_attribution_difference'] for f in members):
+            amounts, affected = Counter(), Counter()
+            for f in members:
+                for *parts, us in f['frame_attribution_difference']['issue_deltas']:
+                    key = tuple(parts)
+                    amounts[key] += us
+                    if us > 0:
+                        affected[key] += 1
+            # Bound prompt examples only after aggregating the complete signed ledger.
+            for key, us in amounts.most_common(12):
+                if us <= 0:
+                    break
+                issues.append(dict(category=key[0], role=key[1], point=key[-1],
+                                   **({'lock_kind':key[2]} if key[0]=='lock' else {}),
+                                   positive_frames=affected[key], net_ms=f'{us/1000:+.3f} ms',
+                                   mean_net_ms=mean_impact(us,len(members))+' ms'))
+        yield dict(kind='measurement', scope='operation_pattern', source='frame_attribution_difference',
+                   issues=issues, net_ms={k:f'{group["totals_us"][k]/1000:+.3f} ms' for k in changes},
+                   platform=group['platform'], domain=group['domain'], baseline_status=group['status'],
+                   frames=len(members), changes=changes, allowed_claims=['measurement'])
+
+
+def paired_issue_facts(frames):
+    """Rank new jank only. Match supplementary evidence by the complete issue key."""
+    from .attribution_review import issue_impact_order
+    from .blocking_evidence import lock_notes, lock_populations
+    from .operation_behavior_report import affected_issues, mean_impact
+
+    def populations(issues, common):
+        for key, observations in issues.items():
+            shared = common.get(key, ())
+            if key[0]=='lock':
+                for members, peers, context in lock_populations(key,observations,shared):
+                    yield key,members,peers,context
+            else:
+                yield key,observations,shared,{}
+
+    groups = {}
+    for frame in frames:
+        delta = frame.get('frame_attribution_difference')
+        if frame.get('excluded') or not delta:
+            continue
+        key = frame.get('platform'),frame.get('domain')
+        groups.setdefault(key,{})[frame['observation_id']] = frame
+    for (platform,domain), batch in groups.items():
+        issues = affected_issues(f for f in batch.values() if f['status'] in ('normal','unmatched'))
+        common = affected_issues(f for f in batch.values() if f['status']=='jank')
+        ranked = []
+        for key, observations, shared, context in populations(issues, common):
+            current = sum(r['target_us'] for r,_ in observations)
+            prior = sum(r['baseline_us'] for r,_ in observations)
+            if current <= prior:
+                continue
+            increased = sorted(((r,f) for r,f in observations if r['target_us']>r['baseline_us']),
+                               key=lambda pair:pair[0]['baseline_us']-pair[0]['target_us'])
+            proof = []
+            leaders = []
+            if key[0] in ('sleep','d'):
+                context['blocking_detail'] = increased[0][0]['title']
+            for r,f in increased:
+                detail = r.get('detail','')
+                if key[0]=='lock':
+                    peer = next((w for w in f['frame_attribution_difference'].get('blocking_evidence',())
+                                 if w['group']=='lock' and (w['role'],*w['lock_group'])==key[1:]),None)
+                    if not peer:
+                        continue
+                    leaders.append(peer)
+                    context.setdefault('blocking_detail',context.get('lock_pattern') or peer['title'])
+                    detail = peer['text']
+                elif key[0] in ('sleep','d'):
+                    detail = next((w['text'] for w in f['frame_attribution_difference'].get('blocking_evidence',())
+                                   if w['group']==key[0] and w['role']==key[1] and w['part']==key[-1]
+                                   and w['thread_name'] in r['title']), '')
+                if detail and len(proof)<3:
+                    proof.append(dict(target=f['target'],baseline=f.get('baseline'),observation=detail))
+                if len(proof)==3 and key[0]!='lock':
+                    break
+            if key[0]=='lock' and not proof:
+                continue
+            if leaders:
+                context['leader_note'] = lock_notes(leaders)
+                context.setdefault('unresolved_lock_frames',len(increased)-len(leaders))
+            count = len(observations)
+            unmatched = sum(f['status']=='unmatched' for _,f in observations)
+            if len(increased) < count:
+                context['increased_only'] = dict(
+                    target_us=sum(r['target_us'] for r,_ in increased),
+                    baseline_us=sum(r['baseline_us'] for r,_ in increased),
+                    improved_frames=sum(r['target_us']<r['baseline_us'] for r,_ in observations))
+            status = 'unmatched' if unmatched==count else 'mixed' if unmatched else 'normal'
+            if shared:
+                extra = sum(r['target_us']-r['baseline_us'] for r,_ in shared)
+                context['shared_jank'] = dict(
+                    frames=len(shared), positive_frames=sum(r['target_us']>r['baseline_us'] for r,_ in shared),
+                    delta_us=extra, mean_delta=mean_impact(extra,len(shared))+' ms')
+            ranked.append(dict(kind='measurement',source='frame_attribution_difference',
+                scope='issue_comparison',platform=platform,domain=domain,baseline_status=status,
+                category=key[0],identity=list(key[1:]),point=increased[0][0]['title'],
+                frames=count,positive_frames=len(increased),target_frames=count,unmatched_frames=unmatched,
+                baseline_frames=sum(r['baseline_us']>0 for r,_ in observations),
+                target_us=current,baseline_us=prior,delta_us=current-prior,
+                target_mean=mean_impact(current,count)[1:]+' ms',baseline_mean=mean_impact(prior,count)[1:]+' ms',
+                increase=mean_impact(current-prior,count)[1:]+' ms',
+                executions=len({f['execution_id'] for _,f in increased if f.get('execution_id')}),
+                affected=[f['observation_id'] for _,f in increased],samples=proof,**context,
+                window_changed=any(f['frame_attribution_difference'].get('window_basis_changed') for _,f in increased),
+                allowed_claims=['measurement']))
+        ranked.sort(key=issue_impact_order)
+        # Also expose the largest isolated changes for the Agent's outlier review.
+        strongest = sorted(ranked,key=lambda r:-r['delta_us'])[:5]
+        patterns = [r for r in ranked if r.get('lock_pattern')][:5]
+        yield from ranked[:12]
+        yield from (r for r in patterns if r not in ranked[:12])
+        yield from (r for r in strongest if r not in ranked[:12] and r not in patterns)
+
+
+def pattern_order(summary, facts, patterns):
+    """Order presentation only. Story charts and supporting links use original indices."""
+    names = dict(load='高负载', supply='供给不足', sleep='Sleep 阻塞', lock='锁阻塞', d='D 状态阻塞', io='IO 阻塞')
+    categories = dict(function_load='load', thread_high_load='load', io_blocking='io', io_wait='io',
+                      art_runtime_lock='lock', lock_contention='lock', java_monitor='lock',
+                      sleep_dependency='sleep', cpu_supply='supply', running='load', runnable='supply',
+                      **{k:k for k in names})
+    normal = [g for g in patterns if g['baseline_status']=='normal' and g['changes']]
+    if not normal:
+        return
+    lines = []
+    for group in normal:
+        n = group['frames']
+        top = list(group['changes'].items())[:3]
+        label = (group.get('domain') or '').upper()+' ' if len(normal)>1 else ''
+        leading = top[0][1]
+        coverage = f'，分布在 {leading["executions"]} 次执行' if leading['executions'] else ''
+        lines.append(f'{label}对照正常基线的 {n} 帧中，'+'、'.join(
+            f'{names[k]}帧均 {m["mean_net_ms"]}' for k,m in top)
+            + f'。其中 {leading["positive_frames"]} 帧的{names[top[0][0]]}增加{coverage}。')
+    summary['pattern_overview'] = lines
+    if len(normal) != 1:
+        return
+    order = list(normal[0]['changes'])
+    def key(i):
+        item = summary['items'][i]
+        fact = facts[item['refs'][0]]
+        primary = fact.get('primary') or {}
+        group = categories.get(fact.get('category')) or categories.get(primary.get('state') or fact.get('state'))
+        if not group:
+            group = {'负载':'load','高负载':'load','供给不足':'supply','I/O 阻塞':'io','IO 阻塞':'io',
+                     '锁阻塞':'lock','Sleep 阻塞':'sleep','D 状态阻塞':'d'}.get(item.get('difference_category'))
+        # Parent totals order sections, never assign those totals to a specific issue.
+        return (item.get('priority','P4'), order.index(group) if group in order else len(order))
+    summary['reading_order'] = sorted(range(len(summary['items'])),key=key)
+
+
 def _bounded_facts(facts, max_bytes):
     selected = []
     for fact in facts:
@@ -486,6 +674,17 @@ def _quantities(text):
 def _evidence_quantities(facts):
     supported = _quantities(json.dumps(facts, ensure_ascii=False))
     for fact in facts:
+        if fact.get('scope')=='issue_comparison':
+            supported.update((fact[k],'帧') for k in ('frames','positive_frames','target_frames','baseline_frames'))
+            supported.update((Decimal(fact[k])/1000,'ms') for k in ('target_us','baseline_us','delta_us'))
+        if fact.get('scope') == 'operation_pattern':
+            supported.add((fact['frames'],'帧'))
+            supported.update((v['positive_frames'],'帧') for v in
+                             [*fact['changes'].values(), *fact.get('issues', ())])
+        if fact.get('scope') == 'frame_ledger':
+            amounts = [fact['duration_us'], *fact['totals_us'].values()]
+            amounts.extend(v for item in fact['examples'] for k,v in item.items() if k.endswith('_us'))
+            supported.update((Decimal(us)/1000, 'ms') for us in amounts)
         if fact.get('kind')=='case_execution_coverage':
             supported.update((run['frame_count'],'帧') for run in fact['unbound_frames'])
         if fact.get('kind')=='execution_validity':
@@ -544,13 +743,14 @@ def _claim_supported(claim, fact):
     kind = fact.get('kind')
     return (
         claim == 'measurement' and (kind in ('measurement','operation_measurement') or
-                                    kind == 'application_behavior' and bool(fact.get('jank_stage_distribution')))
+                                    kind == 'application_behavior' and bool(
+                                        fact.get('jank_stage_distribution') or fact.get('drawing_observation')))
         or claim == 'mechanism' and kind in ('root', 'preanalysis_root', 'paired_lock')
         or claim == 'investigation_observation' and kind == 'investigation_excerpt'
         or claim == 'frame_cause' and kind == 'root' and fact.get('frame_cause_confirmed')
         or claim == 'behavior' and (
             kind == 'execution_validity' or
-            kind == 'application_behavior' and fact.get('differences')
+            kind == 'application_behavior' and (fact.get('differences') or fact.get('drawing_observation'))
             or kind == 'startup_state' and fact.get('status') == 'different')
     )
 
@@ -1524,8 +1724,6 @@ def _publish_io_waits(summary, facts, paired_windows=()):
                 target,baseline=(window['windows'][s] for s in ('target','baseline'))
                 text+=(f"同口径线程 I/O 等待，目标 {target['durations']['io_wait']}，"
                        f"配对基线 {baseline['vsync']} 为 {baseline['durations']['io_wait']}。")
-                if window.get('fallback_match'):
-                    text+='该对为兜底匹配。'
                 window_refs.extend(window['refs'])
             else:
                 text += '缺少同口径基线，仅列目标侧现场。'
@@ -1768,7 +1966,7 @@ def _planning_measurements(planning):
 
 
 def _prepare_operation_summary(row, settings, check, *, has_baseline, investigation, source_inputs,
-                               execution_coverage=None, diagnostics=False):
+                               execution_coverage=None, diagnostics=False, prepared_input=None):
     evidence = row.get('operation_evidence') or {}
     default_harness = 'langgraph' if not has_baseline and evidence.get('schema') == 'single-version-summary/1' else None
     harness = (settings or {}).get('operation_harness', default_harness)
@@ -1801,9 +1999,10 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
     frame_balance = {}
     load_groups = {}
     supply_groups = {}
-    if investigation is not None:
+    staged = dict(path=prepared_input) if prepared_input is not None else None
+    if investigation is not None or staged:
         from .operation_summary_saved_frames import saved_frame_evidence
-        saved_frames, placement = saved_frame_evidence(row, investigation, check,
+        saved_frames, placement = saved_frame_evidence(row, investigation, check, prepared_input=staged,
             lookup=lookup_frames if settings else None, frame_balance=frame_balance if has_baseline else None,
             load_groups=load_groups if has_baseline else None, supply_groups=supply_groups)
         for root in roots:
@@ -1988,7 +2187,69 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
         payload['frame_followup']=dict(reads=followup['reads'],
             questions=[{k:q[k] for k in ('id','observation_id','vsync','state','phase','status','reason','probe') if k in q}
                        for q in followup['questions']])
+    if has_baseline and (account := evidence.get('frame_count_balance')):
+        from .blocking_evidence import attach_wait_evidence
+        attach_wait_evidence(facts.values(), evidence)
+        # Preserve saved root-group references and pair-review evidence for the editor.
+        saved_pairs = {frame['observation_id']: frame for frame in frame_balance.get('target_frames', ())}
+        frames = [saved_pairs.get(frame['observation_id'], {}) | frame for frame in account['target_frames']]
+        for frame in frames:
+            frame.setdefault('groups', {})
+            frame.setdefault('reason', '')
+        frame_balance = dict(text=account['text'], target_frames=frames)
     if frame_balance:
+        frames = list({f['observation_id']:f for f in frame_balance['target_frames']}.values())
+        regressions = _frame_regressions(frames)
+        if regressions:
+            frame_balance['regression_by_status'] = regressions
+            for pattern in operation_patterns(frames, regressions):
+                facts[f'F{len(facts)+1}'] = pattern
+            if all('issue_operands' in f['frame_attribution_difference'] for f in frames
+                   if f.get('frame_attribution_difference') and not f.get('excluded')):
+                frame_balance['has_issue_ledger'] = True
+                for comparison in paired_issue_facts(frames):
+                    facts[f'F{len(facts)+1}'] = comparison
+            # Signed inputs have been reduced into group facts. Keep only the
+            # existing bounded examples in the per-observation model context.
+            frames = [dict(f, frame_attribution_difference={k:v for k,v in delta.items() if k not in ('issue_deltas','issue_operands')})
+                      if (delta:=f.get('frame_attribution_difference')) else f for f in frames]
+            limit = INPUT_BYTES // 3
+            example_keys = ('function_changes','functions','lock_changes','lock_groups','wait_rows','blocking_evidence')
+            selected = _bounded_facts(frames, limit)
+            # Prefer all frames and both totals over extra examples.
+            for count in (2, 0):
+                if len(selected) == len(frames):
+                    break
+                compact = []
+                for f in frames:
+                    item = dict(f)
+                    if delta := f.get('frame_attribution_difference'):
+                        item['frame_attribution_difference'] = {
+                            k: v[:count] if k in example_keys else v for k,v in delta.items()
+                            if k not in ('schema','revision','target_observation_id','baseline_observation_id')
+                            and (count or (k != 'breakdown_us' and k not in example_keys))}
+                    compact.append(item)
+                selected = _bounded_facts(compact, limit)
+            # Number each observation as a citable measurement, independently of
+            # which preanalysis groups were admitted on that side.
+            for frame in selected:
+                delta = frame.get('frame_attribution_difference')
+                if not delta or frame.get('excluded'):
+                    continue
+                examples = []
+                for key in example_keys:
+                    for r in delta.get(key, ())[:2]:
+                        examples.append({k:v for k,v in r.items() if k in (
+                            'name','role','title','waiter','thread_name','part','delta_us','impact_us','load_us','duration_us','text')})
+                ref = f'F{len(facts)+1}'
+                facts[ref] = dict(kind='measurement', source='frame_attribution_difference', scope='frame_ledger',
+                    target_frame=frame['observation_id'], baseline_frame=frame.get('baseline_observation_id'),
+                    target_vsync=frame['target'], baseline_vsync=frame['baseline'], baseline_status=frame['status'],
+                    basis=delta['status'], duration_us=delta['duration_us'], totals_us=delta['totals_us'],
+                    examples=examples, allowed_claims=['measurement'])
+        else:
+            selected = _bounded_facts(frames, INPUT_BYTES // 8)
+        frame_balance.update(target_frames=selected, omitted_frames=len(frames)-len(selected))
         payload['frame_count_balance'] = frame_balance
     if single_story:
         from .operation_story import operation_context
@@ -2009,7 +2270,7 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
                                        discovery=bool(has_baseline and harness=='langgraph'),single=single_story)
         if tools:payload['evidence_lookup']=inventory
         if lookup_frames and not single_story:
-            payload['evidence_lookup']['saved_revision'] = investigation['saved_input_sha256']
+            payload['evidence_lookup']['saved_revision'] = (staged or investigation)['saved_input_sha256']
     first_summary = existing.get('first_summary')
     if phase == 'revised':
         if existing.get('phase') == 'first' and existing.get('overview'):
@@ -2038,7 +2299,7 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
             payload['focus_questions'] = [dict(questions[0], resource_context=resources['text'],
                                                 resource_examples=resources['details']), *questions[1:]]
         guide+='\n围绕 focus_questions 逐项回答用户，优先核实相关阶段与反例。问题不是事实。分开说明机制、指标、关键路径和体验。独立样本不能推断帧对差异，缺证写明未知。' if has_baseline else '\n按 focus_questions 核实本版性能瓶颈、影响范围和优化优先级。没有基线，禁止版本比较。'
-    from .attribution_review import COMPARISON_PRIORITY, EDITORIAL
+    from .attribution_review import COMPARISON_PRIORITY, EDITORIAL, FRAME_PRIORITY
     if row.get('execution_alerts'):
         guide+='''\n核对 execution_validity，只有实际测试差异影响结论时才在总述交代具体差异。
 用例名只是应用缩写、拼音或英文名。仅从操作名提取动作、前提和预期结果。不要把实际包名当成预期。
@@ -2049,7 +2310,8 @@ capture_envelope 仅表示录制范围。帧统计、启动标签、单个事件
 excluded 不做双帧归因。仅观察到应用行为不同不排除同次操作。'''
     if row.get('operation_alignment'):
         guide+='\ndrawing_observation 是各采集段的原始绘制观测。起绘相对各自操作窗口，空白不证明阻塞。对应组仅在本条内有效，排除局部区间。只有核实采集覆盖和应用归属的公共阶段可用于双侧归因。各线程帧数不可相加，不自行推定帧对。'
-    guide+='\n'+(COMPARISON_PRIORITY if has_baseline else '')+EDITORIAL
+    priority = FRAME_PRIORITY if frame_balance.get('regression_by_status') else COMPARISON_PRIORITY
+    guide+='\n'+(priority if has_baseline else '')+EDITORIAL
     prompt = ('先用以下技能核对本次已交付的证据，再选择发现。逐帧核对等待对象、对端工作和证据断点，'
               '合并前核实各帧是否支持同一结论。已有匹配沿用宿主判定。按随后给出的成文与引用格式输出。\n'
               + guide + '\n' + _PROMPT+_OPERATION_SYNTHESIS+EVIDENCE_GUIDE+_STYLE_EXAMPLES
@@ -2105,7 +2367,7 @@ items 按你确定的优先级排序，每项含 priority（P1/P2/P3）、title�
 具体时段缺采和操作独立对照可以并存。只有目标证据时写现场。不要把新增问题等同于新增丢帧或把原因猜测写成事实。
 用 jank_vsyncs 与目标帧配对表求实际交集，列举不全时不推算。行为重复出现是背景，在丢帧中出现是共现，
 需要同帧关键路径量测才可说明耗时花在哪。不要把同帧或同阶段当成因果，不把两个数量相等的帧集当成同一集合。
-两侧同丢只能说明局部负载差；对正常基线的可信对照可解释具体慢点，低分兜底只作参考。不同观察窗口分开表述。
+两侧同丢只能说明局部负载差；所有已选定的帧对按相同规则比较。不同观察窗口分开表述。
 保留有独立量测且能解释差异的发现。已排除、持平、改善、缺少独立解释价值的次要项，从标题、总述、正文和附带说明全部省略。
 不要设置参考项、排除清单或凑齐优先级。等待时间用依赖链量测，不能用整帧 Sleep 替代。唤醒或锁点关联不证明持锁。
 """
@@ -2123,12 +2385,18 @@ items 按你确定的优先级排序，每项含 priority（P1/P2/P3）、title�
         from .operation_validity import EXECUTION_REVIEW
         prompt += '\n' + EXECUTION_REVIEW
         guide += '\n' + EXECUTION_REVIEW
+    if has_baseline and evidence.get('frame_count_balance'):
+        prompt += ('\n按 frame_count_balance 核对全部目标丢帧。连续可比区间合并计数，inside=false 也要解释本帧。'
+                'jank 是双方丢帧，normal 是基线正常，unmatched 是未匹配。后两类均按新增计数，'
+                '净差还要扣除基线未抵消的丢帧。未匹配时基线记账为零，目标单帧根因按新增劣化计。'
+                '逐帧表由程序附上，总述按证据取舍，说明覆盖缺口，不能将记账零值写成实测。'
+                   'costs 是目标帧内分类耗时，与具体点位证据不重复累加。')
     fit_operation_input(prompt, payload)
     identity = stable_id('operation-summary', (POLICY, model, payload, guide))
     if settings and settings.get('operation_harness') in ('deepagents', 'deepagents_full', 'langgraph'):
         identity = stable_id('operation-summary', (identity, settings['operation_harness']))
         if settings['operation_harness']=='langgraph':
-            identity = stable_id('operation-summary', (identity, 'open-comparison/24'))
+            identity = stable_id('operation-summary', (identity, 'open-comparison/29'))
     if single_story:
         identity = stable_id('operation-summary', (identity, 'single-operation-story/1'))
     prepared = dict(payload=payload, prompt=prompt, input_id=identity, tools=tools, first_summary=first_summary,
@@ -2319,7 +2587,7 @@ def unavailable_operation_summary(row, attempt, *, has_baseline):
 
 
 def compose_operation_summary(row, settings, check, *, has_baseline, investigation=None, source_inputs=None, execution_coverage=None,
-                              force=False, request_observer=None):
+                              force=False, request_observer=None, prepared_input=None):
     from .summary_agent import request_report_json
     from .summary_llm import InvalidSummaryResponse
 
@@ -2327,7 +2595,7 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
         prepared = _prepare_operation_summary(row, settings, check, has_baseline=has_baseline,
                                               investigation=investigation, source_inputs=source_inputs,
                                               execution_coverage=execution_coverage,
-                                              diagnostics=request_observer is not None)
+                                              diagnostics=request_observer is not None, prepared_input=prepared_input)
     except OperationInputLimit as error:
         check()
         attempt = dict(phase='first' if investigation is None else 'revised', status='unavailable',
@@ -2359,6 +2627,15 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     planned_composition = False
     autonomous = settings and settings.get('operation_harness') in ('deepagents_full', 'langgraph')
     copy_issues = {} if autonomous and not single_story else None
+    balance = payload.get('frame_count_balance') or {}
+    if (has_baseline and settings and settings.get('operation_harness')=='langgraph'
+            and balance.get('has_issue_ledger') and not payload.get('frame_followup')
+            and all(q.get('id')=='goal' for q in payload.get('focus_questions',()))
+            and not any(f.get('scope')=='issue_comparison' for f in facts.values())):
+        # Do not fall through to independent-population ranking for a measured empty result.
+        summary = dict(impact_ordered=True,items=[],
+                       overview=dict(text='未发现可归入新增丢帧的明确劣化根因。',refs=[]))
+        return _finish_operation(row,evidence,summary,facts,phase,identity,attempt,first_summary,balance=balance)
 
     def validate_answer(answer):
         nonlocal planned_composition
@@ -2575,8 +2852,10 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
         attempt.setdefault('reason_code','summary_endpoint_unavailable')
         return unavailable_operation_summary(dict(row,operation_evidence=evidence),attempt,has_baseline=has_baseline)
     if autonomous:
+        balance = payload.get('frame_count_balance') or {}
         return _finish_operation(row, evidence, summary, facts, phase, identity, attempt, first_summary,
-                                 settings=settings,check=check,has_baseline=has_baseline)
+                                 settings=settings,check=check,has_baseline=has_baseline,
+                                 balance=balance if balance.get('regression_by_status') else None)
     # Removing a qualifier alone would turn a speculative sentence into a factual claim.
     uncertainty = re.compile(r'(?<!等)待(?:进一步)?(?:复核|核实|核对|核查|确认|查证|验证|排查|定)|尚待|'
                              r'未(?:确认|核实|证实|判定|验证)|'
@@ -2614,7 +2893,8 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
         for item in summary['items']:
             primary = facts.get(next(iter(item['refs']), ''), {})
             delta = primary.get('recorded_impact_delta')
-            if primary.get('kind') == 'preanalysis_root' and delta is not None and Decimal(delta.split()[0]) <= 0:
+            if (primary.get('kind') == 'preanalysis_root' and delta is not None and Decimal(delta.split()[0]) <= 0
+                    and not any(facts[ref].get('scope') == 'frame_ledger' for ref in item['refs'])):
                 target = int(primary['target']['affected'].split()[0])
                 baseline = int(primary['baseline']['affected'].split()[0])
                 if target <= baseline:
@@ -2627,13 +2907,16 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
         for item in summary['items']:
             groups = {facts[ref]['root_group_ref'] for ref in item['refs']
                       if facts[ref].get('kind') == 'preanalysis_root' and facts[ref].get('root_group_ref')}
-            citations = json.dumps([facts[ref] for ref in item['refs']], ensure_ascii=False)
+            frame_ids = {facts[r].get('target_frame') for r in item['refs']}
+            citations = '' if balance.get('regression_by_status') else json.dumps(
+                [facts[ref] for ref in item['refs']], ensure_ascii=False)
             by_status = {}
             for frame in balance['target_frames']:
+                if frame.get('excluded'):
+                    continue
                 vsync = str(frame['target'])
-                if not groups.intersection(frame['groups']) and not (
-                        re.search(r'(?<!\d)' + re.escape(vsync) + r'(?!\d)', item['text'])
-                        and vsync in citations):
+                if (frame['observation_id'] not in frame_ids and not groups.intersection(frame['groups'])
+                        and not (vsync in citations and re.search(r'(?<!\d)' + re.escape(vsync) + r'(?!\d)', item['text']))):
                     continue
                 status = frame['status']
                 # Group membership establishes occurrence. A published paired comparison
@@ -2649,8 +2932,6 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
                                     and fact.get('root_group_ref') in groups):
                                 covered.setdefault(frame['observation_id'],set()).add(fact['root_group_ref'])
                 label = {'normal':'基线正常', 'jank':'两侧都丢帧', 'unmatched':'仅目标侧观测'}[status]
-                if status != 'unmatched' and '兜底' in frame['reason']:
-                    label += '，兜底匹配'
                 by_status.setdefault(label, []).append(vsync)
             if by_status:
                 item['text'] += ' 涉及的目标帧：' + '；'.join(
@@ -2667,7 +2948,8 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
         for frame in balance['target_frames']:
             remaining_groups = {key:name for key,name in frame['groups'].items()
                                 if key not in covered.get(frame['observation_id'], ())}
-            if frame['status'] == 'normal' and remaining_groups:
+            if (frame['status'] == 'normal' and remaining_groups and not frame.get('excluded')
+                        and (reader or not frame.get('frame_attribution_difference'))):
                 target_observation = frame['observation_id']
                 queries = []
                 read_refs = set()
@@ -2687,7 +2969,7 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
 只解释最能区分两侧的一个问题。text 最多 180 个汉字，只写同一问题的目标量测、基线量测或缺失字段。不得罗列无关量测、内部字段或引用编号。
 返回 JSON，含 group（groups 中的原始键）、title（影响帧数与差异）、text、refs（本轮工具的引用）。
 正文写明两侧 VSync，写出读到的量测和口径；基线同字段缺失就说明查了什么。零命中只说明保存量测无此记录。
-兜底匹配说明实际对应依据。仅可引用工具原值，不能把帧状态差直接归因。"""
+仅可引用工具原值，不能把帧状态差直接归因。"""
                     try:
                         def read_other_baseline(search: str, offset: int = 0):
                             """Find independent baseline observations in this operation by function, wait site or mechanism."""
@@ -2709,7 +2991,6 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
                                         if ref:=record.get('reference'):
                                             read_refs.add(ref)
                                 queries.append(dict(window_family=family,target=frame['target'],baseline=frame['baseline'],
-                                    fallback_match='兜底' in frame['reason'],
                                     refs=[page['window']['reference'] for page in result.values()
                                           if page.get('window',{}).get('reference')],
                                     windows={side:page.get('window',{}).get('evidence',{'status':page.get('status')})
@@ -2743,7 +3024,6 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
                     # the model's prose cannot be grounded in that lookup.
                     if not isinstance(repair, dict) or not (
                             isinstance(repair.get('text'), str) and len(repair['text']) <= 280
-                            and ('兜底' not in repair['text'] or '兜底' in frame['reason'])
                             and isinstance(repair.get('refs'), list) and repair['refs']
                             and all(isinstance(r,str) and r in read_refs for r in repair['refs'])
                             and all(_matches_quantity(n,u,_evidence_quantities([facts[r] for r in repair['refs']]))
@@ -2761,8 +3041,7 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
                             if field:
                                 observation = record.get('evidence') or remaining_groups[group]
                                 repair = dict(group=group, refs=[ref], text=(
-                                    f'目标 {frame["target"]}：{observation}。配对基线 {frame["baseline"]} 的已保存量测中未查到 {field}。'
-                                    + ('该对为兜底匹配。' if '兜底' in frame['reason'] else '')))
+                                    f'目标 {frame["target"]}：{observation}。配对基线 {frame["baseline"]} 的已保存量测中未查到 {field}。'))
                                 break
                     if isinstance(repair, dict) and repair.get('group') in remaining_groups:
                         refs = repair.get('refs')
@@ -2783,8 +3062,6 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
                                 existing_item = next((i for i in summary['items']
                                     if str(frame['target']) in i['text'] and any(
                                         point in i['text'] and point in detail for point in points)), None)
-                            if not independent and '兜底' in frame['reason'] and '兜底' not in detail:
-                                detail += '该对为低分兜底匹配。'
                             if existing_item is not None:
                                 existing_item['text'] += ' ' + detail
                                 existing_item['refs'] = list(dict.fromkeys(existing_item['refs'] + refs))
@@ -2849,7 +3126,7 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
     if goal_overview:
         summary['show_operation_overview']=True
     return _finish_operation(row, evidence, summary, facts, phase, identity, attempt, first_summary,
-                             settings=settings,check=check,balance={} if goal_overview else balance,
+                             settings=settings,check=check,balance={} if goal_overview and not balance.get('regression_by_status') else balance,
                              review=bool(has_reviewed_evidence or balance),has_baseline=has_baseline)
 
 
@@ -2874,6 +3151,76 @@ def _display_load(summary):
 def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, first_summary, *,
                       settings=None,check=None,balance=None,review=False,has_baseline=True):
     from .attribution_review import apply_comparisons, apply_grades, comparison_order, operation_ranks, preserve
+    if summary.get('impact_ordered'):
+        from .attribution_review import is_new_issue, issue_impact_order
+        from .operation_behavior_report import mean_impact
+        names = dict(load='高负载',lock='锁阻塞',sleep='Sleep 阻塞',d='D 状态阻塞',io='IO 阻塞',supply='供给不足')
+        items = summary['items']
+        items.sort(key=lambda item:issue_impact_order(facts[item['refs'][0]]))
+        grades = sorted(item['priority'] for item in items)
+        for index,item in enumerate(items):
+            fact = facts[item['refs'][0]]
+            item.update(priority=grades[index],claim='measurement',difference_category=names[fact['category']])
+            count = fact['frames']
+            positive = fact['positive_frames']
+            unmatched = fact['unmatched_frames']
+            accounting = f'（未匹配 {unmatched} 帧按零记账）' if unmatched else ''
+            increased = fact.get('increased_only', fact)
+            target, base = increased['target_us'], increased['baseline_us']
+            growth = target-base
+            mean = mean_impact(growth,positive)[1:]
+            item['new_issue'] = is_new_issue(fact)
+            if pattern := fact.get('lock_pattern'):
+                item['title'] = fact['point']+'（'+pattern+'）'+('' if item['new_issue'] else '增加')
+            if fact.get('leader_note'):
+                note = '目标侧'+fact['leader_note']+'。'
+                if pattern and fact['lock_frames']>positive:
+                    note += (f"同一锁共 {fact['lock_frames']} 帧等待增加，累计增加 {fact['lock_increase_us']/1000:.3f} ms，"
+                             f"本条仅统计上述 {positive} 帧的锁等待。")
+                    if fact['other_leaders']:
+                        note += '其他现场包括'+fact['other_leaders']+'。'
+                if missing := fact['unresolved_lock_frames']:
+                    note += f"另有 {missing} 帧未确认关联线程。"
+                item['blocking_note'] = note
+            elif fact['category'] in ('sleep','d') and fact.get('blocking_detail'):
+                item['blocking_note'] = (f"阻塞线程及问题 · {fact['blocking_detail']}，"
+                                         f"涉及 {fact['executions']} 次执行，累计增加 {growth/1000:.3f} ms。")
+            item['impact_scope'] = (f"，影响{mean}ms，{positive}次丢帧" if item['new_issue']
+                                    else f"{mean}ms，影响{positive}次丢帧")
+            impact = (f"{positive} 帧累计增加 {growth/1000:.3f} ms，帧均增加 {mean} ms"
+                      if positive>1 else f"该帧增加 {growth/1000:.3f} ms")
+            item['impact_comparison'] = (
+                f"{fact['domain'].upper()} · {impact}"
+                f"（基线 {mean_impact(base,positive)[1:]} ms → 目标 {mean_impact(target,positive)[1:]} ms）{accounting}")
+            if positive < count:
+                improved = increased['improved_frames']
+                unchanged = count-positive-improved
+                offsets = []
+                if improved:
+                    offsets.append(f"{improved} 帧合计减少 {(growth-fact['delta_us'])/1000:.3f} ms")
+                if unchanged:
+                    offsets.append(f"{unchanged} 帧持平")
+                item['net_impact_note'] = (
+                    '另有 '+'，'.join(offsets)+f"。按涉及该问题的全部 {count} 帧计算，帧均净增 {fact['increase']}"
+                    f"（基线 {fact['baseline_mean']} → 目标 {fact['target_mean']}）。")
+            item['sample_observations'] = [
+                f"目标涉及 {count} 个新增丢帧，基线对应帧中 {fact['baseline_frames']} 帧有该问题。"
+                f"基线未丢帧 {count-unmatched} 帧，未匹配 {unmatched} 帧。"
+                f"累计目标 {fact['target_us']/1000:.3f} ms，基线 {fact['baseline_us']/1000:.3f} ms，"
+                f"净增 {fact['delta_us']/1000:.3f} ms。耗时增加分布在 {fact['executions']} 次执行。"]
+            if shared := fact.get('shared_jank'):
+                item['shared_jank_note'] = (
+                    f"双方均丢帧的样本中，目标另有 {shared['frames']} 帧涉及同一问题，"
+                    f"其中 {shared['positive_frames']} 帧耗时增加，帧均差 {shared['mean_delta']}。")
+            for s in fact['samples']:
+                label = f"目标 {s['target']}" + (f" 对基线 {s['baseline']}" if s['baseline'] is not None else '')
+                item['sample_observations'].append(label+'。'+s['observation'])
+        summary.update(presentation='evidence_details',show_operation_overview=True,
+                       supplemental_evidence={ref:facts[ref] for item in items for ref in item['refs'] if ref.startswith('T')},
+                       jank_review=dict(text=balance['text'],support_indices=[]),
+                       phase=phase,input_id=identity,last_attempt=dict(attempt,status='succeeded'),
+                       finding_ir=bind_findings(summary,facts,identity,operation_id=operation_key(row)))
+        return dict(row,operation_evidence=dict(evidence,operation_summary=summary))
     # Keep overview roots visible even if the writer dropped their body during
     # revision. Only use admitted measurements from this operation.
     covered={ref for item in summary['items'] for ref in item['refs']}
@@ -2925,9 +3272,10 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
     retained=summary.pop('retained_warnings', ())
     original_count=len(summary['items'])
     preserve(summary,facts)
-    changed=apply_comparisons(summary,facts) or len(summary['items'])!=original_count
+    regression = (balance or {}).get('regression_by_status')
+    changed=apply_comparisons(summary,facts,frame_priority=bool(regression)) or len(summary['items'])!=original_count
     items=summary['items']
-    ranks=operation_ranks(row,items,facts)
+    ranks = {} if regression else operation_ranks(row,items,facts)
     order=comparison_order(items,ranks) if ranks else []
     if order and ranks.get(order[0],(0,))[0]>0:
         review |= items[order[0]]['refs'][0] not in summary['overview']['refs']
@@ -2973,6 +3321,10 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
             overview['refs'] = list(dict.fromkeys([ref, *overview['refs']]))
             summary['show_operation_overview'] = True
     cited = dict.fromkeys(ref for finding in (summary['overview'], *summary['items']) for ref in finding['refs'])
+    from .blocking_evidence import present_wait_evidence
+    present_wait_evidence(summary, facts)
+    if regression:
+        pattern_order(summary, facts, [f for f in facts.values() if f.get('scope')=='operation_pattern'])
     from .operation_story import comparison_focus
     comparison_focus(row,evidence,summary,facts,ranked=bool(ranks))
     _display_load(summary)
@@ -2988,7 +3340,8 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
 def _edit_grouped_findings(summary, facts, balance, settings, check, ranks, order,has_baseline):
     from .summary_agent import request_report_json
 
-    from .attribution_review import COMPARISON_PRIORITY, priority_basis
+    from .attribution_review import COMPARISON_PRIORITY, FRAME_PRIORITY, priority_basis
+    regression = balance.get('regression_by_status')
     candidates = {str(n):{k:item[k] for k in ('title','text','comparison_rows','sample_observations') if k in item}
                   for n,item in enumerate(summary['items'],1)}
     for n,item in enumerate(summary['items'],1):
@@ -3011,7 +3364,7 @@ def _edit_grouped_findings(summary, facts, balance, settings, check, ranks, orde
         primary=facts[item['refs'][0]]
         if basis:=priority_basis(primary):
             candidates[str(n)]['priority_basis']=basis
-        if primary.get('duration_only'):
+        if not regression and primary.get('duration_only'):
             candidates[str(n)]['required_priority']='P3'
     def validate_priorities(answer):
         grades = answer.get('priorities')
@@ -3054,18 +3407,31 @@ def _edit_grouped_findings(summary, facts, balance, settings, check, ranks, orde
         ledger={f['observation_id']:dict(target_jank_vsync=f['target'],baseline_vsync=f['baseline'],
                 baseline_match_status=f['status'],match_reason=f.get('reason',''),finding_ids=[])
                 for f in balance['target_frames']}
-        for n,item in enumerate(summary['items'],1):
-            for key,frame in ledger.items():
-                if re.search(r'(?<!\d)'+re.escape(str(frame['target_jank_vsync']))+r'(?!\d)',item['text']) or any(
-                        facts[r].get('side')=='target' and facts[r].get('observation_id')==key and
-                        facts[r].get('observed_calls',1)>0 for r in item['refs']):
+        if regression:
+            final_input['regression_by_status'] = regression
+            final_input['operation_patterns'] = [f for f in facts.values() if f.get('scope')=='operation_pattern']
+            final_input['omitted_frames'] = balance['omitted_frames']
+        for f in balance['target_frames']:
+            key = f['observation_id']
+            frame = ledger[key]
+            if regression:
+                frame.update({k:f[k] for k in ('execution_id','platform','domain','inside','excluded',
+                    'baseline_observation_id','target_totals_us','baseline_totals_us',
+                    'frame_attribution_difference','attribution_gap') if k in f})
+            if f.get('excluded'):
+                continue
+            for n,item in enumerate(summary['items'],1):
+                if any((facts[r].get('side')=='target' and facts[r].get('observation_id')==key and
+                        facts[r].get('observed_calls',1)>0) or facts[r].get('target_frame')==key or
+                       facts[r].get('root_group_ref') in f.get('groups', {}) for r in item['refs']) or (
+                        not regression and re.search(r'(?<!\d)'+re.escape(str(frame['target_jank_vsync']))+r'(?!\d)',item['text'])):
                     frame['finding_ids'].append(str(n))
         final_input['unique_target_frames']=ledger
     final_input['draft_overview']=summary['overview']['text']
-    instruction=COMPARISON_PRIORITY+(
-        '对最终发布的全部操作发现统一评优先级。优先按 priority_basis 和正文中的同范围证据评定。'
+    instruction=(FRAME_PRIORITY if regression else COMPARISON_PRIORITY+(
         '提供 issue_order 时按该顺序评级，总述先讲首项。population 仅表示同类问题涉及的丢帧数。'
-        '遵守 required_priority，同帧数仅点位耗时增加列 P3。操作净增不单列。不要从单侧观测推断新增丢帧。允许并列或空档，不设配额。'
+        '遵守 required_priority，同帧数仅点位耗时增加列 P3。不要从单侧观测推断新增丢帧。'))+(
+        '对最终发布的全部操作发现统一评优先级。操作净增不单列。允许并列或空档，不设配额。'
         '统一定稿。优先讲帧内哪个函数多调用或单次变慢、哪段等待增加。用双侧量测判断具体慢点，覆盖帧数只表示范围。单侧估算需给出证据边界。P1 主要问题，P2 有实质影响的次要问题，P3 补充发现。必须对 findings 全部编号评定，包括供给和 I/O。'
         '只有明确证实单次平均变慢时才写单次变慢。调用增多与单次变慢分开。总述不写评级、数字或证据清单。'
         '优先解释目标丢帧而对应基线正常的帧。重复解释同一帧的小差异放 P3，不为凑齐净增数而补归因。总述只概括最值得关注的一到两个问题，必须包含最高优先级问题。每句只对应一个 finding_id，合计不超过120字。'
@@ -3080,8 +3446,10 @@ def _edit_grouped_findings(summary, facts, balance, settings, check, ranks, orde
     refs=dict.fromkeys(r for i in decision['finding_ids'] for r in summary['items'][int(i)-1]['refs'])
     summary['overview']=dict(text=decision['overview'].strip(),refs=list(refs))
     summary['show_operation_overview']=True
-    if not ranks:
-        summary['items'].sort(key=lambda i:i['priority'])
+    if not ranks and not summary.get('operation_story'):
+        lead = {int(key)-1: pos for pos,key in enumerate(decision['finding_ids'])}
+        summary['items'] = [item for _,item in sorted(enumerate(summary['items']),
+            key=lambda pair:(pair[1]['priority'],lead.get(pair[0],len(lead))))]
 
 
 def compose_version_findings(rows, settings, check):
@@ -3516,6 +3884,11 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
     preserve(summary,facts)
     from .attribution_review import apply_version_priorities
     apply_version_priorities(summary,facts,sources=None if single else sources)
+    from .blocking_evidence import attach_wait_evidence, present_wait_evidence
+    for label, source in sources.items():
+        attach_wait_evidence((fact for fact in facts.values() if fact['operation'] == label),
+                             source.get('operation_evidence') or {})
+    present_wait_evidence(summary, facts, version=True)
     _display_load(summary)
     cited = dict.fromkeys(ref for item in (summary['overview'], *summary['items']) for ref in item['refs'])
     bindings = {ref:version_source(sources[facts[ref]['operation']], facts[ref]) for ref in cited}

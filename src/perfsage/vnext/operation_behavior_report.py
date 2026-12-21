@@ -170,6 +170,22 @@ def target_frame_balance(plan, flow):
     return dict(text=text, target_frames=frames)
 
 
+def mean_impact(total_us, count):
+    """Round the group mean once, to the nearest microsecond (ties away from zero)."""
+    us = (2 * abs(total_us) + count) // (2 * count)
+    return f'{"-" if total_us < 0 else "+"}{us/1000:.3f}'
+
+
+def affected_issues(sample):
+    """Use the same target observations on both sides, including zero baselines."""
+    issues = defaultdict(list)
+    for frame in sample:
+        for issue in frame['frame_attribution_difference'].get('issue_operands', ()):
+            if issue['target_us'] > 0:
+                issues[tuple(issue['key'])].append((issue, frame))
+    return issues
+
+
 def drawing_observations(lanes):
     """Describe the original clocks, including time outside the paired callbacks."""
     for lane in lanes:

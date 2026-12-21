@@ -143,6 +143,87 @@ def blocking_evidence(target, delta, baseline):
     return result
 
 
+def lock_populations(key, observations, shared):
+    """Refine a lock by recurring leaders without charging a lock interval twice."""
+    from collections import defaultdict
+
+    def leader(frame):
+        return next((w for w in frame['frame_attribution_difference'].get('blocking_evidence', ())
+                     if w['group']=='lock' and (w['role'],*w['lock_group'])==key[1:]), None)
+
+    patterns = defaultdict(list)
+    evidence = {}
+    increases = {}
+    for issue, frame in observations:
+        oid = frame['observation_id']
+        peer = leader(frame)
+        if peer:
+            evidence[oid] = peer
+        extra = issue['target_us']-issue['baseline_us']
+        if extra <= 0:
+            continue
+        increases[oid] = extra
+        if not peer:
+            continue
+        name, part = peer['thread_name'],peer['part']
+        patterns[name,None].append(frame)
+        if part in _NAMES and not _NAMES[part].endswith(('待确认','未知')):
+            patterns[name,part].append(frame)
+            patterns[None,part].append(frame)
+
+    # Prefer a concrete thread + mechanism. A repeated pattern must cover at least
+    # half of the affected frames or half the positive wait increase at this lock.
+    candidates = []
+    total = sum(increases.values())
+    for pattern, frames in patterns.items():
+        if len({f['execution_id'] for f in frames if f.get('execution_id')}) < 2:
+            continue
+        ids = {f['observation_id'] for f in frames}
+        amount = sum(increases[i] for i in ids)
+        if 2*len(ids)>=len(increases) or 2*amount>=total:
+            candidates.append((pattern, ids, amount))
+    selected = []
+    covered = set()
+    for pattern, ids, _ in sorted(candidates, key=lambda c:(None in c[0],-len(c[1]),-c[2])):
+        if not covered.intersection(ids):
+            selected.append(pattern)
+            covered.update(ids)
+
+    def partition(peer):
+        if peer:
+            for name, part in selected:
+                if (not name or name==peer['thread_name']) and (not part or part==peer['part']):
+                    return name,part
+        return None
+
+    if not selected:
+        yield observations,shared,{}
+        return
+    for name,part in selected:
+        members = [(r,f) for r,f in observations if partition(evidence.get(f['observation_id']))==(name,part)]
+        others = [(r,f) for r,f in shared if partition(leader(f))==(name,part)]
+        peers = [evidence[f['observation_id']] for r,f in members if f['observation_id'] in increases]
+        relation = '持锁线程' if all(w.get('reported_owner') for w in peers) else '关联线程'
+        label = ' '.join(x for x in (relation,name,_NAMES.get(part)) if x)
+        remaining = [w for oid,w in evidence.items() if oid in increases and oid not in covered]
+        yield members,others,dict(lock_pattern=label,lock_frames=len(increases),lock_increase_us=total,
+                                  other_leaders=lock_notes(remaining),
+                                  unresolved_lock_frames=sum(i not in evidence for i in increases))
+
+
+def lock_notes(peers):
+    """Report the measured leader mechanism separately from the lock wait delta."""
+    from collections import Counter
+    counts, amounts = Counter(), Counter()
+    for peer in peers:
+        label = '持锁线程' if peer.get('reported_owner') else '关联线程'
+        key = f"{label} {peer['thread_name']} {_NAMES.get(peer['part'],'原因待确认')}"
+        counts[key] += 1
+        amounts[key] += peer['mechanism_us']
+    return '、'.join(f'{key}（{counts[key]} 帧，共 {amounts[key]/1000:.3f} ms）'
+                    for key in sorted(counts,key=lambda k:(-counts[k],-amounts[k]))[:3])
+
+
 def attach_wait_evidence(facts, evidence):
     """Bind only a matching observation, wait type, waiter role and, where known, object."""
     frames = {f['observation_id']:f for f in (evidence.get('frame_count_balance') or {}).get('target_frames', ())

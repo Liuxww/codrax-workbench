@@ -8,7 +8,7 @@ from langgraph.graph import END, START, StateGraph
 from openai import BadRequestError, LengthFinishReasonError
 from .summary_llm import _json, fit_operation_input
 from .operation_domains import attribution, owner_evidence, source_candidates
-from .attribution_review import COMPARISON_PRIORITY, load_change
+from .attribution_review import COMPARISON_PRIORITY, FRAME_PRIORITY, is_new_issue, issue_impact_order, load_change
 from pydantic import ValidationError
 
 
@@ -29,7 +29,7 @@ class Investigation(TypedDict, total=False):
 
 def conflicting_overview(text, frames):
     return any(str(frame.get('target')) in sentence and
-               ('兜底' in frame.get('reason', '') or frame['status']=='unmatched')
+               frame['status']=='unmatched'
                for sentence in re.split('[。！？]', text)
                if re.search('可信对照|可信配对|确认劣化|确认新增', sentence)
                for frame in frames)
@@ -70,11 +70,11 @@ series 的 load 只量函数自身 CPU 负载。等待只读 waits 的等待时�
 
 PLAN = """自主选择操作级业务行为、跨帧规律与对照，先取证，不写报告。批量核对业务动作本身（例如滚动）和具体工作；
 若有六步技能，按当前工作选用，可跳过、交叉、回看，不逐步打卡。执行核对看窗口与缺采，行为看原始里程碑与进度，
-匹配看可信度与替代样本，工作和依赖看关键路径与去重，资源看同阶段的实际记录，归纳按独立问题与净增排序。
+匹配看可信度与替代样本，工作和依赖看关键路径与去重，资源看同阶段的实际记录，归纳按新增丢帧的实际影响与证据强度排序。
 需要原文时可返回 {"read_skill":[3,4]}，可同时 read_refs。无需为阅读而单独调用分析工具。
 优先批量用 compare_frame_series 对照操作动作本身和内部工作点位。已有 patterns 时围绕其中的问题选代表帧，
 只补查能区分解释的证据，可修正原判断。不要把全量已保存帧翻页读一遍，不为每个帧寻找一个问题。
-history 中已查的结果按 index 回读，不重复调用。已有证据足够就停止，必要时继续调查，不为凑类别查单帧。查同进度可用已匹配帧，缺采和低分兜底只作现场。
+history 中已查的结果按 index 回读，不重复调用。已有证据足够就停止，必要时继续调查，不为凑类别查单帧。查同进度可用已匹配帧，缺采只作现场。
 第一批用 scan_operation_issues 一次查各类问题，传主线程关键原始点位和等待点（最多8个），锁会自动分组。
 随附 resource_overview 按各自区间归一到每秒。仅当资源差异能解释主要问题时，按需用 compare_resource_series
 看峰值分布、inspect_resource_window 看对应切片。saved_anchors_only 仅为各侧观测背景，不能当整操作或配对差。
@@ -119,7 +119,7 @@ windows 内仅两侧各自 complete=true 或 covered_ns 等于各自 window_ns �
 "basis":"distribution或paired","examples":[],"refs":[]}],"observations":[{"finding":"具体问题、量测、覆盖及边界","examples":[],"refs":[]}]}。
 只有具备明确双侧比较或可验证的业务行为分布变化，才能进入 contrasts。相同的预分析根因标签不构成规律。
 先核对所有与主要行为相关的双侧序列，比较调用次数、各自样本范围与累计负载。明确写出差值。
-低分兜底不是可信对照。refs 包含所用双侧序列与代表帧证据。不要把同帧出现解释成新增丢帧归因。
+refs 包含所用双侧序列与代表帧证据。不要把同帧出现解释成新增丢帧归因。
 最终取舍：只收录目标更差或目标独有且有解释力的工作，基线更耗时、持平、已排除的一律丢弃，哪怕有候选。
 同一候选有改善也有新增工作时仅保留后者。主体行为与伴随动作区分，primary_refs 仅列标题直接描述的点位。
 无序列对照时 primary_refs 为空数组。分布变化要按两侧实际观测范围比较，工作量受样本规模影响须写清。"""
@@ -133,7 +133,8 @@ GROUP = """确定正文的问题层次，不写正文。按实际问题归并 ob
 每个序号必须且只能出现一次。不要用帧号作序号。"""
 
 HEADINGS = """标题概括归并后的业务问题和实际涉及的丢帧数。即使只有一帧也用问题作主语。
-new_points 表示独立基线无同类问题，标题写“相比基线新增”及影响丢帧数，无需累计差，不得写成新增丢帧。
+每条标题用“增加、变多、延长、新增”等词写变化，不能只写静态根因名或正号。注明该问题本身的毫秒差和去重影响帧数。
+new_points 表示独立基线无同类问题，标题写“相比基线新增”及影响丢帧数，有同口径新增时长时一并写明，不得写成新增丢帧。
 先写通俗的业务行为，紧跟全角括号内的 Trace 原始点位，格式为 业务语义（原始点位）。多个动作逐一对应。
 按 functions、sites、等待点、正文核对原名，不能改写、翻译或猜测点位。线程状态统计或估算没有具体函数时注明统计依据或“未记录点位”。
 不把线程名、计量字段冒充函数。只写目标涉及的丢帧数，程序另行绑定基线侧帧数。
@@ -175,7 +176,7 @@ paired_normal 为涉及正常基线的可信对照数，paired_jank 为同丢，
 优先级按实际劣化和证据强度决定，允许同级，不设数量、类别和等级配额。没有可支撑的核心问题允许全部归入 evidence。
 对每个问题判断具体应优先改变什么。仅证明某个指标增加、没有改变优先优化方向的证据、量小或只作背景的现象一律归入 evidence。
 相同一批帧上的多个差异，只有分别改变排查方向且具备实质量测时才分别入选。没有文件不等于没有 I/O 等待证据。
-按各自的 comparison_frames 判断基线是否丢帧。弱配对不能算作正常基线对照。不得用一帧的对应关系描述另一帧。
+按各自的 comparison_frames 判断基线是否丢帧。不得用一帧的对应关系描述另一帧。
 最终分三层。core 只回答本操作主要劣化在哪里。要有操作级主线或明确改变丢帧结果的有力独立对照。
 support 保留有用的次要证据，包括同帧叠加的独立等待、局部峰值、估算、同一批帧上不同锁的现场。不同排查方向本身不足以进入正文。
 如果删掉后仅少了一个例子、一条线索或局部解释，用 support。没有增量、重复或不可靠的内容用 evidence，不发布。
@@ -185,8 +186,8 @@ cross_frame_load 表示同点位有多个丢帧内的负载证据、累计负载
 有对端函数佐证的新增等待保留为支撑，等待点自身 CPU 负载再小也不能用来否定等待。support 须用 P1、P2 或 P3，evidence 代表完全不发布。
 仅返回 candidates 全部编号各一次的 JSON 对象，各键对应 {"decision":"P1 或 P2 或 P3 或 evidence","role":"core 或 support","reason":"取舍和相对优先级的具体依据"}。
 合并成员改填 {"decision":"merge","into":"主项编号","reason":"共同业务和合并依据"}，主项须直接保留，按整组评级。
-每个 core 另填 business（归并后的业务行为），并填 extra_frames（有明确范围且其他核心未覆盖的目标丢帧号数组，负载仅用 measured_frames）
-或 mechanism（独立量测、机制和优化价值的简短说明）。只有例帧时用 mechanism。还有其他未合并的候选时，
+每个 core 另填 business（归并后的业务行为）和 mechanism（独立量测、机制和优化价值的简短说明）。
+同帧上的不同机制可以合并说明，覆盖由程序按观测去重，不输出 extra_frames，不宣称独占解释。还有其他未合并的候选时，
 core 必填 against（最值得比较的另一候选编号字符串，可选未入选项），在 reason 中明确比较。"""
 
 
@@ -293,7 +294,7 @@ def _frame_evidence(plan, facts, frames, operation):
         if v not in by_frame:
             continue
         reason=frame.get('reason','')
-        status=('弱配对' if '兜底' in reason else '基线未覆盖' if '未覆盖' in reason else
+        status=('基线未覆盖' if '未覆盖' in reason else
                 '未匹配' if not frame.get('baseline') or frame['status']=='unmatched' else
                 '双方同丢' if frame['status']=='jank' else '基线正常')
         entry=dict(target=v,control=status,issues=by_frame[v])
@@ -340,7 +341,7 @@ def _core_candidates(plan, facts, controls):
         detail=dict(title=finding.get('difference',''),text=finding.get('finding',''))
         scope=finding.get('headline_scope') or {}
         comparison={v:('无可信对照' if v not in controls or not controls[v].get('baseline') or
-                    '兜底' in controls[v].get('reason','') or controls[v]['status']=='unmatched'
+                    controls[v]['status']=='unmatched'
                     else '双方同丢' if controls[v]['status']=='jank' else '基线正常')
                     for v in scope.get('vsyncs',finding.get('examples',[]))}
         row=dict(_priority_evidence(detail,finding,controls),
@@ -501,8 +502,8 @@ def _heading_issue(title, basis, scope):
     elif basis in ('paired','distribution'):
         if basis=='distribution' and '基线' in title and re.search(r'帧均负载(?:持平|(?:增加|减少)\s*\d+(?:\.\d+)?\s*ms)',title):
             return None
-        if not ('基线' in title and re.search(r'多|增加|新增|高出|延长|\+',title)
-                and re.search(r'\d\s*(?:ms|毫秒|次|秒|%|帧)',title,re.I)):
+        if not ('基线' in title and re.search(r'多|增加|新增|高出|延长|加重|上升',title)
+                and re.search(r'\d\s*(?:ms|毫秒|次|秒|%)',title,re.I)):
             return '写明相比基线的量化增量，涉及帧数不是增量'
         if basis=='distribution' and '累计' not in title:
             return '标明累计差'
@@ -540,7 +541,7 @@ def _series_scope(item, facts):
 OVERVIEW = """顶部总述用两三句串起操作级主线。先写目标、基线和净增丢帧数，概括最有解释力的业务变化和影响范围。
 要覆盖每个核心问题。把重复工作和独立等待放在相应情境中，说明哪个有正常基线帧对照，哪个只能确定目标现场。
 不把缺乏配对写成没有问题，不强行建立因果，不用“其余净增尚未解释”替代具体的捕获边界。
-结合 frame_evidence 先讲可信正常基线对照中的差异，再讲同次执行反复出现的异常，区分弱配对、缺采和同丢。
+结合 frame_evidence 先讲可信正常基线对照中的差异，再讲同次执行反复出现的异常，区分未匹配、缺采和同丢。未匹配目标帧的单帧根因按新增劣化计，保留未匹配依据。
 同一问题的点位覆盖与有直接量测的帧分开，缺采时保留目标现场，不将净增逐帧分摊。没有截止时间证据不声称足以造成丢帧。
 不展开配对抵扣算式，不逐条罗列问题。帧号、线程、函数和原始点位、调用次数、耗时、内部字段及单帧因果链只放详情。"""
 
@@ -721,8 +722,7 @@ def _chart_context(item, facts, controls):
     vsyncs={v for row in rows.values() if row.get('side')=='target' for v in row.get('jank_vsyncs',[])}
     vsyncs.update(s['vsync'] for row in rows.values() for s in row.get('saved_io_samples',[]))
     return dict(类别=item.get('difference_category'),领域依据=item.get('owner_basis'),量测=rows,跨帧分布=patterns,
-                对照={v:controls[v]['status'] for v in sorted(vsyncs) if v in controls
-                      and '兜底' not in controls[v].get('reason','')})
+                对照={v:controls[v]['status'] for v in sorted(vsyncs) if v in controls})
 
 
 def _reconcile_lock_sites(facts):
@@ -993,8 +993,7 @@ def _merge_supply(plan, facts, controls):
             peer=next((r for r in item['refs'] if r in facts and facts[r].get('side')=='baseline'
                        and facts[r].get('root_cause_id')=='cpu_supply'
                        and facts[r].get('observation_id')==f['observation_id']+'/baseline'
-                       and control.get('baseline')==facts[r].get('vsync') and control['status']!='unmatched'
-                       and '兜底' not in control.get('reason','')),None)
+                       and control.get('baseline')==facts[r].get('vsync') and control['status']!='unmatched'),None)
             target=float(f['recorded_impact'].split()[0])
             if peer:
                 base=float(facts[peer]['recorded_impact'].split()[0])
@@ -1047,7 +1046,7 @@ def _priority_evidence(item, finding, controls):
     scope=finding.get('headline_scope') or {}
     frames=set(scope.get('vsyncs') or finding.get('examples',[]))
     trusted={v:controls[v]['status'] for v in frames if v in controls and controls[v].get('baseline')
-             and '兜底' not in controls[v].get('reason','') and controls[v]['status']!='unmatched'}
+             and controls[v]['status']!='unmatched'}
     return dict(title=item['title'],basis=finding['basis'],text=item['text'],new_points=finding.get('new_points'),
                 paired_normal=sum(s=='normal' for s in trusted.values()),
                 paired_jank=sum(s=='jank' for s in trusted.values()),
@@ -1136,8 +1135,7 @@ def _check_finding(item, facts, controls):
     if item.get('basis') not in ('paired','distribution','target_only'):
         return 'basis', '选 paired、distribution 或 target_only'
     if item['basis']=='paired' and (not examples or any(
-            controls[v]['status']=='unmatched' or not controls[v].get('baseline')
-            or '兜底' in controls[v].get('reason','') for v in examples)):
+            controls[v]['status']=='unmatched' or not controls[v].get('baseline') for v in examples)):
         return 'basis', '缺可信配对，收窄到有证据的观测分布或单侧现场，并修改 finding'
     return None
 
@@ -1153,8 +1151,19 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
            f.get('target',{}).get('affected')!='0 帧'}
     balance = evidence.get('frame_count_balance', {})
     frames = balance.get('target_frames', ())
-    controls = {f['target']:{k:v for k,v in f.items() if k not in ('groups','target')}
-                for f in frames if 'target' in f}
+    from collections import Counter
+    regression = balance.get('regression_by_status')
+    priority_guide = FRAME_PRIORITY if regression else COMPARISON_PRIORITY
+    patterns = {r:f for r,f in initial.items() if f.get('scope')=='operation_pattern'}
+    comparisons = {r:{k:v for k,v in f.items() if k!='shared_jank'} for r,f in initial.items()
+                   if f.get('scope')=='issue_comparison' and f['baseline_status']!='jank'}
+    if single or not validate or evidence.get('frame_followup') or any(
+            q.get('id')!='goal' for q in evidence.get('focus_questions',())):
+        comparisons = {}
+    # The legacy tools index by VSync. A repeated number has no unique control.
+    counts = Counter(f['target'] for f in frames if 'target' in f)
+    controls = {f['target']:{k:v for k,v in f.items() if k not in ('groups','target','frame_attribution_difference')}
+                for f in frames if 'target' in f and counts[f['target']] == 1 and not f.get('excluded')}
     from .frame_followup import TOOL_ALLOWANCE
     allowance = TOOL_ALLOWANCE + 5 * sum(f['status']=='normal' and bool(f['groups']) for f in frames)
     followup = evidence.get('frame_followup') or {}
@@ -1178,7 +1187,7 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
             bound = runnable
             extra = dict(getattr(model,'extra_body',None) or {})
             # Keep the output budget for structured reconciliation after discovery.
-            if (stage in ('核心劣化筛选','新增证据复核','操作差异归并','独立量测覆盖复核','问题标题修正','遗漏发现补写','标题格式局部修正','样本口径复核','点位业务名称','总述局部修正','劣化优先级复核','遗漏检查','观察按问题归并') and
+            if (stage in ('双侧影响调查','双侧影响筛选','双侧影响定稿','核心劣化筛选','新增证据复核','操作差异归并','独立量测覆盖复核','问题标题修正','遗漏发现补写','标题格式局部修正','样本口径复核','点位业务名称','总述局部修正','劣化优先级复核','遗漏检查','观察按问题归并') and
                 getattr(model,'model_name','').startswith('deepseek-') and 'thinking' not in extra):
                 extra['thinking']={'type':'disabled'}
                 bound=runnable.bind(extra_body=extra)
@@ -1212,6 +1221,23 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
     async def decide(state):
         audit = state.get('audit', False)
         receipts = state['receipts']
+        if comparisons:
+            if available and state['remaining'] and not state.get('audit'):
+                # Investigate against the actual traces before choosing which mechanisms to report.
+                guidance = """核实操作中重复出现的劣化和反例。先调查新增丢帧，双方都丢帧只作补充。
+从 issues 选择需要核验的点位，按实际情况调用工具，合批调查两侧真实绘制序列、等待对象、调用次数或文件。
+使用原始函数名。独立绘制序列用于验证规律，不能替代配对数据。不要输出小结，证据够了返回 {"done":true}。"""
+                data = dict(issues=comparisons, counts=balance.get('text'), operation=operation,
+                            lookup=evidence.get('evidence_lookup'), latest=receipts[-len(state.get('calls',())):])
+                choice = await request('双侧影响调查',guidance,data,available)
+                calls = choice.get('calls',[])
+                if not receipts and 'scan_operation_issues' in tools and not any(
+                        c['name']=='scan_operation_issues' for c in calls):
+                    names = list(dict.fromkeys(f['point'] for f in comparisons.values() if f['category']=='load'))
+                    calls.insert(0,dict(name='scan_operation_issues',args=dict(functions=names[:8])))
+                if calls:
+                    return dict(calls=calls,audit=bool(receipts))
+            return dict(done=True,calls=[],plan=[])
         if single:
             can_query = bool(state['remaining'] and available is not None)
             data = dict(operation=operation, facts=facts, investigation=evidence.get('investigation'),
@@ -1240,6 +1266,9 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
             return dict(plan=plan, calls=[], done=True, execution_assessment=answer.get('execution_assessment'))
         visible = {r:f for r,f in facts.items() if r in initial or r.startswith('T') or (audit and r in pre)}
         data = dict(controls=controls, balance=balance.get('text'), remaining=state['remaining'])
+        if regression:
+            data['regression_by_status'] = regression
+            data['operation_patterns'] = patterns
         if followup:
             data['frame_questions'] = followup['questions']
             data['frame_scope'] = ('补查问题仅为线索。frame_followup 量测只适用于目标帧对应区间，'
@@ -1297,7 +1326,7 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
                 requested={c['args'].get('observation_id') for c in calls
                            if c['name']=='inspect_frame_window' and c['args'].get('family')=='storage_io'}
                 gaps=[f for f in frames if f.get('observation_id') in waits.keys()-requested
-                      and f['status'] in ('normal','jank') and f.get('baseline') and '兜底' not in f.get('reason','')]
+                      and f['status'] in ('normal','jank') and f.get('baseline')]
                 if gaps:
                     key=max(gaps,key=lambda f:(f['status']=='normal',waits[f['observation_id']]))['observation_id']
                     pos=next(i for i,c in enumerate(calls) if c['name']=='scan_operation_issues')
@@ -1350,6 +1379,8 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
                     result = {'status':'invalid_arguments', 'reason':str(error)}
             receipts.append(dict(tool=name, args=args, result=result))
         update = dict(receipts=receipts, remaining=remaining)
+        if comparisons:
+            return update
         if state.get('rechecking') and not any('window' in r['result'] for r in receipts[len(state['receipts']):]):
             return dict(update, calls=[], done=True)
         if not single and 'patterns' not in state and not state.get('audit'):
@@ -1366,7 +1397,10 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
         return update
 
     async def select_core(plan, candidates, context):
-        stage, prompt = '核心劣化筛选', COMPARISON_PRIORITY+CORE_SELECTION
+        stage, prompt = '核心劣化筛选', priority_guide+CORE_SELECTION
+        if regression:
+            context['frame_count_balance'] = balance
+            context['operation_patterns'] = patterns
         if single:
             stage, prompt = '核心瓶颈筛选', SINGLE_GUIDANCE + """
 逐项权衡实际影响帧数、重复性、关键路径、耗时和证据强度。保留独立问题，不按帧数简单相加，不限制条数。
@@ -1385,8 +1419,34 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
                 if attempt:
                     raise
                 context['error']=str(error)
+                if 'extra_frames' in str(error):
+                    context['error'] += '。移除所有 extra_frames，改填有实测依据的 mechanism。不能证明独立机制时归入 support 或 evidence。'
 
     async def review(state):
+        if comparisons:
+            scanned = {r:f for r,f in facts.items() if r.startswith('T')}
+            prompt = """根据实际调查结果筛选本操作最有解释力的具体问题。用 F 编号引用 issues 中的同点位归并量测。
+仅筛选目标新增丢帧中的问题。normal 表示基线正常，unmatched 表示未匹配，mixed 合并这两种情况，未匹配的基线按零记账。
+优先选新增问题，再选已有问题加重。用 increased_only 的 baseline_us 判定，没有 increased_only 时用该条的 baseline_us，零为新增。
+同类优先选择劣化帧数多、净增量大的共性问题。不得选双方都丢帧的问题。不要累加同帧不同问题。
+同一原因同一组只选一次，不用内部函数名或调度状态代替具体问题。锁须有具体的关联线程及其问题。
+用 tools 中 T 编号提供相关的调查佐证，不能跨点位挪用证据。没有相关回执时用空数组。
+选取最多五项，输出 JSON {"items":[{"issue":"F1","evidence":["T2"]}]}。"""
+            data = dict(issues=comparisons, tools=_index(scanned),counts=balance.get('text'),operation=operation)
+            choice = await request('双侧影响筛选',prompt,data,writer)
+            chosen = {}
+            for item in choice['items']:
+                ref = item['issue']
+                if ref not in comparisons:
+                    raise ValueError('未知的双侧量测编号 '+str(ref))
+                chosen[ref] = [ref, *dict.fromkeys(r for r in item.get('evidence',()) if r in scanned)]
+            for ref,fact in comparisons.items():
+                if fact.get('lock_pattern'):
+                    chosen.setdefault(ref,[ref])
+            if not chosen:
+                raise ValueError('未选择双侧量测')
+            ranked = sorted(chosen,key=lambda r:issue_impact_order(comparisons[r]))
+            return dict(plan=[chosen[r] for r in ranked[:5]])
         plan = state['plan']
         if followup and state['remaining'] and 'inspect_frame_window' in tools:
             from .frame_followup import review_calls
@@ -1405,8 +1465,7 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
                 if f.get('durations') and f.get('observation_id') and
                 (f.get('complete') or f.get('window_ns') and f.get('covered_ns')==f['window_ns'])}
         pairs={r:states[key+'/baseline',family] for (key,family),r in states.items()
-               if (key+'/baseline',family) in states and facts[r].get('side')=='target'
-               and '兜底' not in controls.get(facts[r].get('vsync'),{}).get('reason','')}
+               if (key+'/baseline',family) in states and facts[r].get('side')=='target'}
         if 'patterns' in state or len(plan)>1 or pairs:
             evidence_index = _index({r:f for r,f in facts.items() if f.get('scope')=='observed_frame_series'})
             measured = {r:{k:f[k] for k in ('side','category','root_cause','function','vsync','target_vsync','thread_id','source_id',
@@ -1422,15 +1481,16 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
                                            for v in measured.values())]
                     if remaining:
                         measured[r]=dict(vsync=f.get('vsync_id'),findings=remaining)
-            measured.update({r:f for r,f in facts.items() if f.get('kind')=='paired_lock' or
+            measured.update({r:f for r,f in facts.items() if f.get('kind')=='paired_lock' or f.get('blocking_detail')
+                             or f.get('scope') in ('frame_ledger','operation_pattern') or
                              f.get('family')=='lock' or f.get('scope') in ('stage_frame_series','operation_issue_scan')})
             measured.update({r:facts[r] for item in plan for r in item.get('refs',[])
                              if facts.get(r,{}).get('scope') in ('operation_resource_trend','resource_window')})
-            answer = await request('操作差异归并',COMPARISON_PRIORITY+SYNTHESIS+QUALITY,
+            answer = await request('操作差异归并',priority_guide+SYNTHESIS+QUALITY,
                 dict(patterns=state.get('patterns',[]),candidates=plan,evidence=evidence_index,measured=measured,
                      windows=[{r:facts[r] for r in (t,b)} for t,b in pairs.items()],
                      nested={r:f for r,f in facts.items() if f.get('nested_changes')},
-                     controls=controls,balance=balance.get('text')),writer)
+                     controls=controls,balance=balance if regression else balance.get('text')),writer)
             plan = answer['contrasts']
             for item in plan:
                 primary = [r for r in item.get('primary_refs',[]) if r in evidence_index and evidence_index[r]['side']=='target']
@@ -1596,6 +1656,80 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
 
     async def write(state):
         plan = state['plan']
+        if comparisons:
+            prompt = """你是报告的最终执笔人。按 order 中的问题逐一写结论，用中文向性能工程师解释跨帧规律。
+overview 和每条结论只解释目标新增丢帧，包含基线未丢帧和未匹配基线。双方均丢帧不写入总述、标题或正文。
+title 使用原始点位或官方业务语义。change 为新增时写“新增”加问题名，为增加时写问题名加“增加”。
+新增仅表示耗时增加的这些帧对应基线贡献为零，不能推断整个基线没有该问题。未匹配基线按零记账，不写成实测。
+text 用一句短句写出跨执行规律、负载来源或具体阻塞现场，提供标题以外的实测信息。
+复现范围只看每项 executions（劣化涉及的执行数），与 samples 的条数无关。executions 为 1 是单次现象，大于 1 是多次执行中出现。
+normal 只表示本组目标丢帧匹配到的基线帧正常。只描述对应帧组的变化，不评价基线整体，不推断因果，不写后续工作。
+每项首条记录是配对量测，其余工具结果只提供背景。只讲该问题的事实，两侧时长、帧数、增量由程序附加。
+若包含 blocking_detail，直接把该短语融入句中。锁问题用锁名作标题，正文写代表样本的关联线程及其问题，保留关联关系。
+有 lock_pattern 时按该规律独立写一条结论，不另列同锁的上层问题。锁等待增量只对应这些帧，不能当成关联线程自身的耗时增量。
+leader_note 记录目标侧线程及机制，不把一个代表线程解释为所有帧的持锁者。正文不重复下方的线程统计。
+其他依赖阻塞用 blocking_detail 和变化词作标题，正文只解释该机制的变化和复现范围。
+只输出面向读者的分析。保留原始点位名，可写 executions 的实际执行次数。不要引用样本耗时、帧数、帧号，避免用汉字转述时长。
+总述只概括主要变化，不自行比较各项名次。禁止引述指令、出现“原文”、添加通用免责声明或写统计规则。
+P1 是主要问题、P2 是次要问题、P3 是补充。按给出的排序从高到低评定。每项最多两句话。
+仅返回 JSON {"overview":"简短总述","items":{"F1":{"priority":"P1","title":"问题变化","text":"原因及证据边界"}}}，items 的键必须与 order 完全一致。"""
+            order = [refs[0] for refs in plan]
+            change = {r:'新增' if is_new_issue(comparisons[r]) else '增加' for r in order}
+            # Keep single-side timings in the investigation receipts. They use a
+            # different denominator from the paired means displayed below each item.
+            issues = {}
+            for refs in plan:
+                evidence_rows = []
+                for ref in refs:
+                    fact = comparisons.get(ref, facts[ref])
+                    if fact.get('scope')=='single_side':
+                        fact = {k:fact[k] for k in ('scope','side','function','observed_calls','complete') if k in fact}
+                    evidence_rows.append(fact)
+                issues[refs[0]] = evidence_rows
+            data = dict(order=order,change=change,counts=balance.get('text'),operation=operation,
+                        issues=issues)
+            for attempt in range(2):
+                draft = await request('双侧影响定稿',prompt,data,writer)
+                items = draft.get('items',{})
+                if not isinstance(items,dict) or set(items)!=set(order):
+                    data['correction'] = 'items 必须逐项保留 order 的所有编号。'
+                    continue
+                errors = {}
+                for ref in order:
+                    item = items[ref]
+                    if not isinstance(item,dict) or item.get('priority') not in ('P1','P2','P3') or not item.get('text'):
+                        errors[ref] = '缺失正文或优先级。'
+                        continue
+                    title = item.get('title','')
+                    copy = title + item['text']
+                    detail = comparisons[ref].get('blocking_detail','')
+                    executions = comparisons[ref].get('executions',0)
+                    if change[ref] not in title or (change[ref]=='增加' and re.search('新增(?!丢帧)|由零|从零',copy)):
+                        errors[ref] = '按双侧量测使用“'+change[ref]+'”。'
+                    elif re.search(r'双方(?:均|都)?丢帧|两侧(?:均|都)丢帧',copy+draft['overview']):
+                        errors[ref] = '总述与结论只写目标新增丢帧。'
+                    elif detail.replace(' ','') not in copy.replace(' ',''):
+                        errors[ref] = '完整保留 '+detail
+                    elif executions>1 and re.search('单次现象|仅在?一次执行|仅在?单次执行',copy):
+                        errors[ref] = '实际涉及多次执行，样本只是例子。'
+                    elif executions==1 and re.search('多次执行|多个执行|多次复现',copy):
+                        errors[ref] = '只在一次执行中出现。'
+                    elif '原文' in copy or '不能写成' in copy:
+                        errors[ref] = '直接写观察结果，删除引用标签和写作提示。'
+                    elif any(int(n)!=executions for n in re.findall(r'(\d+)\s*次执行',copy)):
+                        errors[ref] = '执行次数与 executions 不一致。'
+                    elif re.search(r'\d\s*(?:帧|ms)|毫秒',copy):
+                        errors[ref] = '删除帧数和耗时，保留定性变化。'
+                if not errors:
+                    break
+                data.update(previous=draft,correction=errors)
+            else:
+                raise ValueError('双侧影响定稿校验失败 '+str(data['correction']))
+            answer = dict(overview=draft['overview'],overview_refs=order,
+                          items=[dict(items[refs[0]],refs=refs) for refs in plan])
+            result = await publish(answer)
+            result['impact_ordered'] = True
+            return dict(result=result)
         if not validate:
             return dict(result=dict(items=plan))
         selection=state.get('selection')
@@ -1720,19 +1854,10 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
                     '不累加重叠时长或帧数。只返回 JSON {"title":"标题","text":"正文"}。',
                     dict(finding=plan[key],parts=parts,facts={r:selected[r] for r in refs}),writer)
                 item['priority']=parts[0]['priority']
-            weak = [v for v in plan[key].get('examples',[]) if '兜底' in controls.get(v,{}).get('reason','')]
-            if weak and not plan[key].get('new_points') and re.search('新增丢帧|确认劣化|确认新增',item['text']):
-                patch = await request('弱配对局部修正',
-                    '只修正该条。弱配对只作现场，具体等待以 saved_wait 为准，阻塞方函数看对应线程，'
-                    '不能用主线程未命中否定对端量测。去掉改善项和无证据的业务推测。'
-                    '返回 JSON {"title":"标题","text":"正文","refs":[]}。'+QUALITY+HEADINGS,
-                    dict(item=item,weak=weak,facts={r:selected[r] for r in [*refs,*waits]}),writer)
-                item.update(title=patch['title'],text=patch['text'])
-                refs = patch.get('refs') or refs
-            single_side = bool(plan[key].get('basis')=='target_only' or weak and plan[key].get('basis')!='distribution')
+            single_side = plan[key].get('basis')=='target_only'
             title = item['title']
             scope = plan[key].get('headline_scope')
-            basis = 'target_only' if single_side else plan[key].get('basis')
+            basis = plan[key].get('basis')
             if plan[key].get('new_points') and not plan[key].get('load_deltas'):
                 basis='new'
                 confirmed={v for r in refs if selected[r].get('verdict')=='new' and
@@ -1861,7 +1986,6 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
         for pos,item in enumerate(items):
             finding=plan[item['index']]
             scope=finding.get('headline_scope') or {}
-            weak=any('兜底' in controls.get(v,{}).get('reason','') for v in finding.get('examples',[]))
             if finding.get('load_deltas') and scope:
                 examples={}
                 for r in finding['primary_refs']:
@@ -1871,12 +1995,12 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
                         examples[selected[r]['function']]={'帧号':sample['vsync'],'调用次数':sample['calls'],'负载':sample['load']}
                 copies.append(dict(pos=pos,series=examples,
                     nested=[selected[r] for r in item['refs'] if selected[r].get('nested_changes')]))
-            elif not finding.get('new_points') and (weak or item.get('difference_category')=='I/O 阻塞'):
+            elif not finding.get('new_points') and item.get('difference_category')=='I/O 阻塞':
                 text=re.sub(r'[^。！？]*(?:少于基线|低于基线)[^。！？]*。','',item['text'])
-                copies.append(dict(pos=pos,text=text,weak=weak,category=item.get('difference_category')))
+                copies.append(dict(pos=pos,text=text,category=item.get('difference_category')))
         if copies and platform:
             patch=await request('样本口径复核',
-                '只改下列正文，保留实际机制和代表帧。weak 表示低分兜底配对，只能写缺乏可信同阶段对照，不能称缺采。'
+                '只改下列正文，保留实际机制和代表帧。'
                 '有 series 的项只用一句话写代表帧帧号、具体函数名称、实际调用次数和负载。多次写“共调用 N 次，累计负载 X ms”。'
                 '每个点位最多举一个负载最高的内层调用，不列锁名。不要推测业务原因，不加小标题。'
                 'I/O 阻塞只写 I/O，对同帧的运行状态和其他负载不重复引用。'
@@ -1903,19 +2027,20 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
                 item['priority']=plan[item['index']]['priority']
             items.sort(key=lambda i:(i['priority'],i['index']))
         elif rerank:
+            candidates = [_priority_evidence(item,plan[item['index']],controls) for item in items]
             ranking=await request('劣化优先级复核',
-                COMPARISON_PRIORITY+'按操作实际丢帧劣化与证据强度对全部成品问题重新评优先级，不依赖输入顺序。'
+                priority_guide+'按操作实际丢帧劣化与证据强度对全部成品问题重新评优先级，不依赖输入顺序。'
                 '优先可信配对中目标丢帧、基线正常且实测机制增加的差异；同机制影响丢帧数增加且有独立负载证据的跨帧变化也应优先。'
                 'paired_normal 是涉及该问题且基线正常的可信配对数，paired_jank 为双方均丢帧。'
                 'independent_jank_delta 是同点位双侧丢帧交集数量之差，不能当作净增归因；共现不等于因果。'
                 '两侧同丢仅时长增加低于有丢帧量劣化的问题。仅单侧或估算证据降权，不能因单帧时长长或已定位问题领域就给最高级。'
                 '供给仅看配对样本差值与其丢帧状态，不能把单侧估算叠加到差值。相近时看跨帧重复性及增量大小。'
                 '每项只能从 P1、P2、P3 中选择。按实际证据决定使用几级，不设各级配额。仅返回 JSON {"priorities":["P1","P2",...]} 与输入顺序一一对应。',
-                [_priority_evidence(item,plan[item['index']],controls) for item in items],writer)
+                dict(findings=candidates,frame_count_balance=balance) if regression else candidates,writer)
             for item,level in zip(items,ranking['priorities'],strict=True):
                 item['priority']=level
             items.sort(key=lambda i:i['priority'])
-        if rerank and not single:
+        if rerank and not single and not regression:
             from .attribution_review import comparison_order, apply_grades
             ranks={}
             for i,item in enumerate(items):
@@ -1955,7 +2080,7 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
                          {'distribution':'独立样本累计差','paired':'可信配对中目标更慢',
                         'target_only':'仅目标现场，缺可信对照'}.get(finding.get('basis')),
                     涉及目标丢帧数=scope.get('count'),涉及基线丢帧数=scope.get('baseline_count')))
-            context=dict(业务差异=topics,丢帧统计=balance.get('text'))
+            context=dict(业务差异=topics,丢帧统计=balance if regression else balance.get('text'))
             if selection:
                 ordered=[plan[item['index']] for item in items]
                 context['frame_evidence']=_frame_evidence(ordered,selected,frames,operation)
@@ -2017,7 +2142,7 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
                     item['chart_explanation']=patch['explanations'][str(i)]
             answer.update(overview=patch['overview'],overview_refs=patch.get('overview_refs'))
             if conflicting_overview(answer['overview'],frames):
-                raise ValueError('总述把弱配对当作可信对照')
+                raise ValueError('总述把未匹配帧当作可信对照')
         if not answer.get('overview_refs') or any(r not in selected for r in answer['overview_refs']):
             patch = await request('引用局部修正','仅返回 overview_refs 数组所在的 JSON 对象，引用直接支撑总述的编号。',
                                   dict(overview=answer['overview'], available=_index(selected)), writer)
