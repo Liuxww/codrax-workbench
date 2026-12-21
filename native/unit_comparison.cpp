@@ -564,16 +564,21 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
             for(const auto& child:*children)contracts.push_back(&child.second);
     }
     comparison_basis["_native_metric_matched_pairs"]=std::move(metric_pairs);
+    const char* step="bind_jank_operations";
+    try {
     const auto local_operations=reusable_operations?OperationBindings{}:
         bind_jank_operations(sources,scopes,comparison_input,control);
     const auto& operations=reusable_operations?*reusable_operations:local_operations;
+    step="plan_frame_matches";
     auto frames=reusable_frame_matches&&reusable_frame_matches->has_value()?
         **reusable_frame_matches:plan_frame_matches(sources,scopes,operations,comparison_basis,control);
     if(reusable_frame_matches&&!reusable_frame_matches->has_value())*reusable_frame_matches=frames;
+    step="operation_frame_profiles";
     if(operation_profiles)*operation_profiles=operation_frame_profiles(
         sources,scopes,operations,frames.by_target_scope,control);
     result.audit_reservation=frames.audit_reservation;
     result.contract["frame_matching"]=std::move(frames.document);
+    step="bind_comparison_scopes";
     A frame_matches;
     for(const auto& row:frames.by_target_scope)if(str(row.second,"status")!="unmatched")
         frame_matches.push_back(row.second);
@@ -849,6 +854,7 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     // Normal-control planning consumes the matched reference identity. Make
     // admitted shallow requests available before it derives deeper requests;
     // do not discover a reference first and attach its identity afterwards.
+    step="build_population_plans";
     auto population=build_population_plans(sources,scopes,evidence,result,comparison_input,comparison_policy,control);
     result.population_discovery=std::move(population.discovery);
     result.representative_plan=std::move(population.representatives);
@@ -890,6 +896,11 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         if(request.profile=="shallow"&&str(request.identity,"purpose")=="baseline_frame_reference"&&
            normal_pairs.count(observation_id(request.identity)))request.profile="all";
     return result;
+    } catch(const std::bad_variant_access& error) {
+        throw std::runtime_error(std::string("value type mismatch: step=")+step+
+            " sources="+std::to_string(sources.entries.size())+" scopes="+std::to_string(scopes.scopes.size())+
+            " reason="+error.what());
+    }
 }
 
 void complete_frame_comparisons(ComparisonPlan& comparisons,const EvidenceSet& evidence,

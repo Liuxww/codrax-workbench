@@ -36,6 +36,26 @@ def request(tmp_path):
     return result
 
 
+def test_catalogue_type_error_identifies_batch_and_target_group(tmp_path):
+    data = request(tmp_path)
+    data.update(frame_fact_window_ms=200, final_frame_results=True, frame_cards_only=True,
+                marker_learning_transport='native-frame-card-projection/1', output_profile='report')
+    manifest = data['manifest']
+    baseline = dict(manifest['sources'][0], source_id='baseline', side='baseline')
+    manifest['sources'].append(baseline)
+    data['input_assets'].append(dict(baseline, cache_directory=str(tmp_path / 'baseline')))
+    # Inject a scalar instead of marker counts to exercise the actual variant exception.
+    manifest['frame_marker_history'] = {'com.demo.app': {'main': 2}}
+    with pytest.raises(native_unit.NativeUnitRejected) as caught:
+        native_unit.execute(data)
+    message = str(caught.value)
+    assert 'stage=frame_catalogue_matching substage=plan_comparisons' in message
+    assert 'unit_identity=error-context-unit' in message
+    assert 'value type mismatch: step=project_frame_matches' in message
+    assert 'target_source_id=jank-source target_tid=10 first_target_ns=1001000000' in message
+    assert message.split('reason=', 1)[1].strip()
+
+
 def test_explicit_configuration_error_keeps_stage_and_original_reason(tmp_path):
     data = request(tmp_path)
     # A scalar where the native mode configuration must be an object.

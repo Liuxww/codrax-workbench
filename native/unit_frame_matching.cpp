@@ -5713,6 +5713,9 @@ V compare_operation_behavior(A captures,const std::string& application,const Con
 }
 
 FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan,const OperationBindings& operations,const V& input,const ControlView& control) {
+    const char* step="audit_inventory";
+    const ScopeDescriptor* current=nullptr;
+    try {
     FrameMatchPlan output;A rows,references,marker_profiles,group_audits,rejected_audits;std::set<std::string> occupied_baseline;
     struct PriorityDiagnostic {std::size_t row;double weight,time,ranking;};
     std::vector<PriorityDiagnostic> priority_diagnostics;
@@ -5728,6 +5731,8 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     const bool event_priority=cleanup_policy||truthy(get(input,"_event_priority_longest_fallback"));
     A drawing_audit;
     const auto finish_audit=[&](){
+        current=nullptr;
+        step="operation_alignment";
         O routes{{"aligned",0},{"unmatched",0}};
         if(const auto* items=array(get(output.document,"rows")))for(const auto& row:*items) {
             const auto route=str(row,"status")=="unmatched"?"unmatched":str(row,"matching_route");
@@ -5810,7 +5815,9 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         baseline_observed=true;if(source_counts&&source<source_counts->size())
             baseline_frames_observed|=int_at((*source_counts)[source],"frame_count").value_or(0)>0;
     }
+    step="matching_demand";
     const auto demand=cleanup_policy?matching_demand(sources,plan,operations,control):MatchingDemand{};
+    step="prepare_frames";
     auto prepared=prepare_frames(sources,plan,operations,control,
         value(input.at("config").at("jank_detection"),"refresh_hz",60.),cleanup_policy?&demand.candidates:nullptr);
     if(cleanup_policy)for(std::size_t i=0;i<prepared.size();++i) {
@@ -5938,6 +5945,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     V history=copy(get(input,"frame_marker_history"));if(!object(&history))history=V::object();std::set<std::string> seen_batches;if(const auto* prior=array(get(input,"frame_marker_batches")))for(const auto& digest:*prior)seen_batches.insert(string(&digest));
     // Missing execution IDs never borrow another execution, including references.
     std::stable_partition(group_order.begin(),group_order.end(),[&](const auto& group){return !groups.at(group).reference;});
+    step="populate_frame_groups";
     std::map<std::size_t,std::pair<std::string,std::string>> routes_by_scope;
     std::map<std::size_t,V> contexts_by_scope;
     std::map<std::size_t,V> failures_by_scope;
@@ -5967,6 +5975,8 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             for(auto& row:group.second)population.push_back(std::move(row));
         }
         std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return value(x,"kernel_time")<value(y,"kernel_time");});};populate(members.targets,a);populate(members.baselines,b);if(a.empty()||b.empty())continue;A selected;std::map<std::string,std::size_t> scopes_by_key;for(const auto s:members.scopes){const auto i=target_frames.at(s);selected.emplace_back(key(prepared[i]));scopes_by_key[key(prepared[i])]=s;}
+        current=&plan.scopes.at(members.scopes.front());
+        step="match_thread_populations";
         const auto profile_begin=marker_profiles.size();
         for(const auto* population:{&a,&b})for(const auto* role:{"main","render"}){
             const auto* field=std::string(role)=="main"?"_behavior_profile":"_render_behavior_profile";A profile_rows;
@@ -5978,6 +5988,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             match_thread_populations(std::move(a),std::move(b),selected,history,control,audit_budget,prefer_longer,event_priority,radar_priority,occupied_baseline,drawing_audit):
             match_frame_population_impl(a,b,selected,history,control,audit_budget,prefer_longer,event_priority,false,radar_priority,&occupied_baseline);
         // Explicit Trace pairs and metric groups also produce ranked frames without an operation catalogue.
+        step="project_frame_matches";
         if(const auto* lists=array(get(contract,"candidates")))for(const auto& list:*lists) {
             const auto target=scopes_by_key.find(str(list,"target_frame_key"));
             const auto* ranked=array(get(list,"candidates"));
@@ -6137,7 +6148,10 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             }}
             if(!has(reference_scope,"application"))reference_scope["application"]=std::get<0>(entry.first);auto& object=std::get<O>(reference_scope.data);for(const auto* field:{"do_frame_vsync_id","vsync_id","frame_vsync_id","frame_ids"})object.erase(field);reference_scope["platform"]=prepared[base->second].at("_frame_platform");reference_scope[str(prepared[base->second],"_frame_platform")=="harmony"?"vsync_id":"do_frame_vsync_id"]=frame.frame_identity;V identity=O{{"observation_id",reference_id},{"metric_id",stable_integer_identity("frame-reference-metric",V(reference_id))},{"trace_id",std::filesystem::u8path(str(source.descriptor,"path")).stem().u8string()},{"sample_id",copy(get(metric_payload(plan.scopes[target->second].observation),"sample_id"))},{"metric_definition_id",copy(get(metric_payload(plan.scopes[target->second].observation),"metric_definition_id"))},{"source_id",sid},{"side","baseline"},{"purpose","baseline_frame_reference"},{"metric_kind","jank_reference"},{"count",detection_state==1?1:0},{"is_anomalous",detection_state==1},{"thread_id",frame.tid},{"frame_identity",frame.frame_identity},{"start_ns",frame.start_ns},{"end_ns",frame.end_ns},{"scope",reference_scope},{"match_status",status},{"analysis_depth","shallow"},{"top_function",str(prepared[base->second],"function_name")}};identity["operation_alignment"]=O{{"status",operations.operation_key(base->second).empty()?"unmatched":"matched"},{"reason",operations.alignment_reason(base->second)}};if(cleanup_policy){identity["selection_tier"]=copy(get(match,"selection_tier"));
                 identity["correspondence_use"]="matched";}ScopeRequest request;request.source_index=frame.source_index;request.tid=frame.tid;request.ranges={{frame.tid,frame.start_ns,frame.end_ns}};request.profile="shallow";request.identity=identity;apply_baseline_jank_window(request,prepared[base->second]);identity=request.identity;bool duplicate=false;for(const auto& prior:output.references)if(str(prior.identity,"observation_id")==reference_id)duplicate=true;if(!duplicate){output.references.push_back(std::move(request));references.push_back(std::move(identity));}}
+        current=nullptr;
+        step="populate_frame_groups";
     }
+    step="unmatched_frames";
     // Retain one directory row per distinct baseline producer, not every
     // callback. Rejected threads need no additional Trace or feature queries.
     using Producer=std::tuple<std::size_t,std::uint8_t,I,I>;
@@ -6164,6 +6178,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 frame.frame_platform==1?"doFrame":"unknown"}});
     };
     for(std::size_t s=0;s<plan.scopes.size();++s){const auto& scope=plan.scopes[s];if(observation_metric_kind(scope.observation,scope.purpose)!="jank"||first_string(sources.entries.at(scope.source_index).descriptor,{"side","role"})!="target"||completed.count(s))continue;V row=O{{"target_observation_id",observation_id(scope.observation)},{"status","unmatched"},{"reason",target_frames.count(s)?"frame_matcher_no_reliable_pair":"target_frame_not_located"}};auto rejection_cost=audit_object_cost({"sub_reason"});rejection_cost.add(audit_string_cost("insufficient_identity_or_position_evidence"));
+        current=&scope;
         std::string diagnostic=!target_frames.count(s)?"target_frame_not_located":!baseline_observed?"baseline_population_unavailable":
             !baseline_frames_observed?"baseline_population_empty":"no_compatible_candidates";
         if(target_frames.count(s)){const auto f=target_frames.at(s);if(baseline_frames_observed&&!identities[f].empty()){
@@ -6298,6 +6313,8 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         if(const auto candidates=ranked_candidates_by_scope.find(s);candidates!=ranked_candidates_by_scope.end())
             row["preanalysis_candidates"]=candidates->second;
         rows.push_back(row);output.by_target_scope[s]=matching_business_row(row);counts["unmatched"]=counts.at("unmatched").integer()+1;}
+    current=nullptr;
+    step="priority_diagnostics";
     // Preserve existing frame keys, references and evidence before spending
     // any remaining audit capacity on the new continuous-priority diagnostics.
     // A new field may be omitted; it must never evict an older row's evidence.
@@ -6312,5 +6329,11 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         components["ranking_similarity"]=diagnostic.ranking;
     }
     output.document=O{{"schema","perfsage-vnext-frame-matching/1"},{"marker_profiles",std::move(marker_profiles)},{"algorithm","exact_operation_frame_correspondence/5-no-gate"},{"rows",std::move(rows)},{"baseline_references",std::move(references)},{"counts",std::move(counts)},{"target_jank_frames",std::int64_t(output.by_target_scope.size())},{"all_target_janks_attempted",true},{"aligned_groups",std::int64_t(aligned)},{"limitations",A{V("candidate_population_is_exact_operation_or_explicit_source_pair")}}};finish_audit();return output;
+    } catch(const std::bad_variant_access& error) {
+        std::string detail=std::string("value type mismatch: step=")+step;
+        if(current)detail+=" target_source_id="+observation_source_id(current->observation)+
+            " target_tid="+std::to_string(current->tid)+" first_target_ns="+std::to_string(current->start_ns);
+        throw std::runtime_error(detail+" reason="+error.what());
+    }
 }
 }

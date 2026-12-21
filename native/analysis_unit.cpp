@@ -684,14 +684,18 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
         std::vector<ScopeRequest> catalogue_requests;
         if(has_baseline) {
             enter("frame_catalogue_matching");
+            projecting("plan_comparisons");
             Value discovery_budget=budget;
             EvidenceSet discovery_evidence;discovery_evidence.scopes.resize(plan.scopes.size());
             auto discovery_comparisons=operation_analysis::plan_comparisons(sources,plan,discovery_evidence,
                 range_input,config,discovery_budget,control,&catalogue_matches,nullptr,
                 operation_thresholds?&operation_profiles:nullptr);
             catalogue_requests=std::move(discovery_comparisons.evidence_requests);
-            if(threshold_mode!="external")
+            if(threshold_mode!="external") {
+                projecting("startup_bind_evidence");
                 startup_binds=startup_bind_evidence(sources,plan,catalogue_requests,control);
+            }
+            projecting("frame_fact_ranges");
         }
         std::map<std::size_t,std::vector<std::pair<I,I>>> windows;
         const I margin=window_request.integer()*1000000;
