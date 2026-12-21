@@ -121,21 +121,27 @@ def test_conflicting_case_jank_names_do_not_replace_main(tmp_path):
 
 
 @pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
-@pytest.mark.parametrize('name', ['main', 'renamed42'])
+@pytest.mark.parametrize('name', ['main', 'renamed42', 'com.real.shop'])
 def test_owner_uses_all_frames_and_preserves_actual_names(tmp_path, platform, name):
     family = 'harmony' if platform=='harmony' else 'aosp'
     result = execute(tmp_path, producer(name, platform=family),
                      producer('com.real.shop', 300, family, slow=False),
                      application_name='com.real.shop', selected_platform=platform)
-    evidence = owner(result)
-    assert evidence['status']=='inferred'
-    assert evidence['application']=='com.real.shop'
-    assert evidence['thread_frames']==evidence['operation_frames']==4
+    if name == 'com.real.shop':
+        target, = (f for f in result['analysis']['findings'] if f['side'] == 'target')
+        assert 'frame_application' not in target['scope']
+    else:
+        evidence = owner(result)
+        assert evidence['status'] == 'inferred'
+        assert evidence['application'] == 'com.real.shop'
+        assert evidence['thread_frames'] == evidence['operation_frames'] == 4
     _, row, reference = match_for(result, 101)
-    assert row['target_thread_identity']['thread_name']==name
-    assert row['correspondence_use']=='reference_only'
+    assert row['target_thread_identity']['thread_name'] == name
+    # The short drawing window limits confidence, regardless of the name source.
+    assert row['correspondence_use'] == 'matched'
+    assert row['quality'] == 'low'
     assert '出帧应用为推断' not in row['reason_summary']
-    assert reference['thread_id']==300
+    assert (reference['thread_id'], reference['frame_identity']) == (300, 301)
     assert 'frame_application' not in reference['scope']
 
 
