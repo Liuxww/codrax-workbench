@@ -3,6 +3,7 @@ const path=require('node:path');
 const source=fs.readFileSync(path.join(__dirname,'../static/report.js'),'utf8');
 const context={analysisResultList:(rows,title)=>`${title}: ${rows.map(r=>r.root_cause).join(',')}`};
 vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),context);
 vm.runInContext(source.slice(source.indexOf('  function targetFrameAnalysis('),source.indexOf('  function frameCard(')),context);
 const target={analysis_results:[{root_cause:'原因待确认'}]};
 assert.match(context.targetFrameAnalysis(target,'目标帧根因',[]),/原因待确认/);

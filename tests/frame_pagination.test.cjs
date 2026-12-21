@@ -12,7 +12,9 @@ const context={items:Array.from({length:51},(_,index)=>({index})),framePage:1,FR
   frRadar:null,document:{getElementById:()=>pager},
   PerfSageFrameTraceEvidence:{beginFramePage:()=>{painted=[];}}};
 const selection=source.slice(source.indexOf('  function selectedFrameValues('),source.indexOf('  function setFrameSelection('));
-vm.createContext(context);vm.runInContext(selection+'function renderFrames(reset=true){'+body+'}',context);
+vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),context);
+vm.runInContext(selection+'function renderFrames(reset=true){'+body+'}',context);
 context.renderFrames();assert.equal(context.frcount.textContent,51);
 assert.deepEqual(painted,Array.from({length:20},(_,i)=>i));assert(pager.innerHTML.includes('1 / 3'));
 context.framePage=3;context.renderFrames(false);assert.deepEqual(painted,Array.from({length:11},(_,i)=>40+i));

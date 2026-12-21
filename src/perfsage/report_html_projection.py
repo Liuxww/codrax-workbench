@@ -49,6 +49,13 @@ def _cause(value,seen=None,*,state=False):
     if not isinstance(value,dict):return value
     if seen is None:seen=set()
     result={key:item for key,item in value.items() if key in CAUSE_FIELDS}
+    # Keep only the identities needed to associate an existing execution
+    # finding with its graded function. Never export the full interval list.
+    if value.get('measurement_basis') == 'exclusive_running':
+        lines = {lines[0] for marker in value.get('trace_markers') or ()
+                 if (lines := (marker.get('source_function_ref') or {}).get('source_lines'))}
+        if lines:
+            result['work_source_lines'] = sorted(lines)
     if value.get('measurement_basis') in ('running_with_all_allowed_higher_capacity_occupied',
                                           'estimated_migration_saved_running'):
         result.update({key:value[key] for key in ('measurement_basis','impact_duration_ns','thread_name') if key in value})
@@ -159,7 +166,8 @@ def project_frame_fields(item):
     for side in ('target','baseline'):
         value=item.get(side)
         if not isinstance(value,dict):continue
-        projected={key:entry for key,entry in value.items() if key not in ('frame_analysis','summary_context','dominant_states')}
+        projected={key:entry for key,entry in value.items() if key not in (
+            'frame_analysis','summary_context','dominant_states','frame_attribution','frame_attribution_difference')}
         if isinstance(value.get('problem_causes'),list):
             projected['problem_causes']=[{key:entry for key,entry in row.items() if key in PROBLEM_FIELDS}
                 if isinstance(row,dict) else row for row in value['problem_causes']]
@@ -167,6 +175,12 @@ def project_frame_fields(item):
         window = evidence.get(side) if isinstance(evidence, dict) else None
         info = frame_information(value, window=window)
         if info:
+            ledger = info.get('frame_attribution') or {}
+            if ledger.get('sparse_work'):
+                from .vnext.frame_local_projection import running_observation_text
+                info['frame_attribution'] = dict(ledger, sparse_work={
+                    role: dict(row, evidence=running_observation_text(row))
+                    for role, row in ledger['sparse_work'].items()})
             projected['frame_information'] = info
         if isinstance(window, dict):
             # Lazy trace windows are unavailable when the paired card first renders.
@@ -190,6 +204,14 @@ def project_frame_fields(item):
         if isinstance(causes, list) or value.get('dominant_states'):
             projected['analysis_results']=_frame_cause_rows(value,causes or [])
         result[side]=projected
+    info = (result.get('target') or {}).get('frame_information') or {}
+    delta = info.get('frame_attribution_difference')
+    if delta and delta.get('status') == 'measured':
+        from .vnext.blocking_evidence import blocking_evidence, wait_increases
+        baseline = (result.get('baseline') or {}).get('frame_information') or {}
+        waits = blocking_evidence(info.get('frame_attribution', {}), delta, baseline.get('frame_attribution', {}))
+        info['frame_attribution_difference'] = dict(delta, blocking_evidence=waits,
+                                                    wait_increases=wait_increases(delta))
     if isinstance(item.get('difference_results'),list):
         result['difference_results']=[_cause(row) for row in item['difference_results']]
     if windows is not evidence:

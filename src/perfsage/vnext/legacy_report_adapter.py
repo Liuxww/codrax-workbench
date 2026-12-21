@@ -951,7 +951,7 @@ def _saved_frame_conclusions(finding, explanations=()):
     rows = append_content_submission_summaries(rows, finding)
     rows = append_native_investigation_evidence(rows, finding)
     return finalize_conclusions(project_native_cause_titles(rows),
-        impact_order=finding.get('conclusion_order')=='impact_descending')[0]
+        impact_order=finding.get('conclusion_order')=='impact_descending',evidence_only=bool(finding.get('frame_attribution')))[0]
 
 
 def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons, mechanism_results, explanation_audit,
@@ -1018,6 +1018,10 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             if field in hypothesis:target['analysis_results'][0][field]=hypothesis[field]
         if frame_analysis:
             target['frame_analysis']=frame_analysis
+        for key in ('frame_attribution','frame_attribution_difference'):
+            if finding.get(key):target[key]=finding[key]
+        if (finding.get('trace_integrity') or {}).get('status')=='loss_observed':
+            target['trace_loss_observed']=True
         if finding.get('dominant_states'):
             target['dominant_states']=finding['dominant_states']
         if result.get('android_frame_scope') or result.get('joint_frame_scope'):
@@ -1142,8 +1146,10 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if profile.get('problem_overview_enabled'):
             from .problem_overview import cause_summary,normalize_supplementary,order_frame_conclusions
             target['problem_causes']=cause_summary(finding,target,hypothesis)
-            target['analysis_results'],primary_rank=order_frame_conclusions(
-                normalize_supplementary(target['analysis_results']),target['problem_causes'])
+            target['analysis_results']=normalize_supplementary(target['analysis_results'])
+            if not finding.get('frame_attribution'):
+                target['analysis_results'],primary_rank=order_frame_conclusions(
+                    target['analysis_results'],target['problem_causes'])
         # Native verdicts are already computed. Project missing supplementary
         # rows after overview accounting, without another causal investigation.
         target['analysis_results']=append_native_supplementary(target['analysis_results'],finding,stage='remaining')
@@ -1168,7 +1174,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 target['analysis_results'][0].get('evidence'),interval['matching_note']]))
         from .report_conclusions import finalize_conclusions
         target['analysis_results'],primary_rank,omitted=finalize_conclusions(
-            target['analysis_results'],primary_rank,
+            target['analysis_results'],primary_rank,evidence_only=bool(finding.get('frame_attribution')),
             impact_order=finding.get('conclusion_order')=='impact_descending' or interval.get('conclusion_order') in (
                 'impact_descending','native_window_conclusion_before_frame_details'),
             primary_first=interval.get('conclusion_order')=='native_window_conclusion_before_frame_details')
@@ -1221,6 +1227,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                     baseline_data['scheduler_threads']=_scheduler_threads(baseline)
                 baseline_frame_analysis=baseline.get('frame_analysis') or baseline_result.get('frame_analysis')
                 if baseline_frame_analysis:baseline_data['frame_analysis']=baseline_frame_analysis
+                if baseline.get('frame_attribution'):baseline_data['frame_attribution']=baseline['frame_attribution']
                 if baseline.get('dominant_states'):
                     baseline_data['dominant_states']=baseline['dominant_states']
                 if (baseline.get('scope') or {}).get('frame_window_status')=='unavailable':
@@ -1252,6 +1259,17 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 if saved_card else _saved_frame_conclusions(
                     baseline, baseline.get('native_frame_explanations') or
                     mechanism_results.get(baseline['observation_id'], [])))
+        if baseline and baseline_data:
+            if (baseline.get('trace_integrity') or {}).get('status')=='loss_observed':
+                baseline_data['trace_loss_observed']=True
+            if baseline_page or saved_card:
+                baseline_data['key_evidence']=(baseline_page or saved_card).get('key_evidence',[])
+            elif baseline.get('frame_attribution'):
+                base_cause=_display_hypothesis(baseline) or {}
+                functions=_other_running_functions(base_cause)
+                if functions:
+                    baseline_data['key_evidence']=[dict(root_cause_id=base_cause.get('mechanism'),
+                        root_cause_scope=base_cause.get('root_cause_scope'),other_functions=functions)]
         if trace_evidence and baseline and baseline_data:
             trace_evidence['baseline']=project_supply_bands(trace_evidence.get('baseline'),baseline,
                 baseline_data.get('analysis_results',[]))

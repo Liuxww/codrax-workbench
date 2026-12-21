@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('static/report.js', 'utf8');
 const context = vm.createContext({esc: String, executionByFrame: new Map()});
+vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),context);
 const between = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 vm.runInContext(between('  function unmatchedPanel(', '\n  }') + '\n  }', context);
 vm.runInContext(between('  function baselineTraceButtons(', '  function cpuStageContext('), context);

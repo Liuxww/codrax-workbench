@@ -2,12 +2,45 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const source=fs.readFileSync('static/report.js','utf8');
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 require('../static/frame_trace_evidence.js');
-const ctx={cpuStageContext:()=>'',workerEvidence:()=>'',esc,causeTitle:globalThis.PerfSageFrameTraceEvidence.causeTitle,
+const ctx={frame:{},cpuStageContext:()=>'',workerEvidence:()=>'',esc,causeTitle:globalThis.PerfSageFrameTraceEvidence.causeTitle,
   executionByFrame:new Map(),mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',
   compactCauseEvidence:()=>'',versionPanel:()=>'',unmatchedPanel:()=>'<aside>unmatched</aside>',
   frameDisplayName:()=> 'frame',frameComparisonButton:()=>'',frlist:null};
 vm.createContext(ctx);
+vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),ctx);
 vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),source.indexOf('  const issueFramesByKey')),ctx);
+// Single-frame statistics follow the exact frame card threshold and combine same-frame causes.
+{
+  const card=(vsync_id,loads)=>({target:{vsync_id,frame_attribution:{duration_us:10000,
+    totals_us:{load:10000},breakdown_us:{load:{main:10000}},functions:loads.map(load_us=>({
+      name:'draw',display_title:'绘制高负载',role:'main',load_us}))}}});
+  const cards=new Map([['a',card(11,[3000,1000])],['b',card(12,[500])],['c',card(13,[499])]]);
+  const table=ctx.frameRootStatistics(['a','b','c'],cards,false);
+  assert.match(table,/2 帧/);
+  assert.match(table,/66\.7%<\/td><td>4\.500<\/td><td><strong>2\.250/);
+  assert.equal((table.match(/data-codrax-observation="a"/g)||[]).length,1);
+  assert.doesNotMatch(table,/data-codrax-observation="c"/);
+}
+// A change that ranks sixth on one card counts only on the other card where it is visible.
+{
+  const card=(vsync_id,deltas)=>({
+    baseline_match:{matched:true},baseline:{vsync_id:vsync_id+100},
+    target:{vsync_id,frame_attribution_difference:{
+      status:'measured',duration_us:21000,totals_us:{load:21000},breakdown_us:{load:{main:21000}},
+      function_changes:deltas.map((delta_us,i)=>({name:'fn'+i,role:'main',display_title:'fn'+i+'高负载',
+        target_us:delta_us+500,baseline_us:500,delta_us}))
+    }}});
+  const cards=new Map([['first',card(21,[6000,5000,4000,3000,2000,1000])],
+    ['next',card(22,[1000,2000,3000,4000,5000,6000])]]);
+  const table=ctx.frameRootStatistics(['first','next'],cards,true);
+  const row=table.split('<tr>').find(r=>r.includes('fn5负载增加'));
+  assert.match(row,/1 帧/);
+  assert.match(row,/22 → 122/);
+  assert(!row.includes('21 → 121'));
+  assert.match(row,/6\.500<\/td><td>0\.500<\/td><td><strong>\+6\.000/);
+  assert.equal((table.match(/data-codrax-observation=/g)||[]).length,10);
+  assert(!table.includes('合计'));
+}
 assert(!source.includes('function ohFrameDependencies('),'retired OH-only context must not return');
 vm.runInContext(source.slice(source.indexOf('  function targetFrameAnalysis('),source.indexOf('  function renderFrames(')),ctx);
 const item={baseline_match:{matched:true},conclusion_mode:'target',difference_results:[],
@@ -15,6 +48,48 @@ const item={baseline_match:{matched:true},conclusion_mode:'target',difference_re
   target:{analysis_results:[{root_cause:'target cause',evidence:'target evidence'}]},
   baseline:{analysis_results:[{root_cause:'baseline cause',evidence:'<baseline evidence>'}]}};
 const before=JSON.stringify(item),html=ctx.frameCard(item,0);
+const signed={status:'measured',duration_us:6000,totals_us:{load:3000,io:2000,lock:1000},
+  breakdown_us:{load:{main:3000},io:{},lock:{}},
+  function_changes:[{name:'measure',role:'main',display_title:'测量高负载',target_us:4000,baseline_us:1000,delta_us:3000}],
+  lock_changes:[{lock_group:['art_runtime_lock','Test'],role:'main',title:'Test锁竞争',target_us:1000,baseline_us:0,delta_us:1000}]};
+const changeItem={baseline_match:{reference_only:true},target:{frame_attribution_difference:signed}};
+const changed=ctx.displayedFrameRows(changeItem);
+assert.equal(changed[0].root_cause,'高负载·测量负载增加');
+assert.match(changed[1].root_cause,/IO阻塞时间增加/);
+assert.equal(changed[2].root_cause,'同步等待·新增Test锁竞争');
+assert.equal(ctx.displayedFrameRows(changeItem,true)[0].root_cause,'高负载·测量高负载');
+// Net waits occupy one slot. A new worker may cost more than the net change.
+const worker={part:'blocker_priority_inversion',role:'main',waiter:'UI',thread_name:'Worker',
+  target_us:4000,baseline_us:0,impact_us:4000};
+const waits={...signed,totals_us:{sleep:2500,lock:1000},breakdown_us:{sleep:{common_parent:2500},lock:{}},
+  wait_rows:{sleep:[worker]},wait_increases:{sleep:[{title:'UI被Worker阻塞，优先级反转新增 4.000 ms',text:'基线 0.000 ms'}]},
+  blocking_evidence:[{group:'lock',role:'main',lock_group:['art_runtime_lock','Test'],
+    title:'主线程等待Test锁，关联线程 Worker 高负载',text:'同锁点。目标侧最大贡献关联线程 Worker。'}]};
+const pairedWait={baseline_match:{matched:true},target:{frame_attribution_difference:waits}};
+const parents=ctx.displayedFrameRows(pairedWait);
+assert.equal(parents.length,2);
+assert.equal(parents[0].impact_us,2500);
+assert.match(parents[0].waitDetails[0].title,/Worker阻塞，优先级反转新增/);
+assert.match(parents[1].waitDetails[0].title,/Worker 高负载/);
+assert.equal(ctx.displayedFrameRows(pairedWait,true).reduce((sum,r)=>sum+r.impact_us,0),3500);
+waits.blocking_evidence=[];
+assert.equal(ctx.displayedFrameRows(pairedWait).length,1,'unexplained lock stays out of TOP');
+waits.totals_us.sleep=waits.breakdown_us.sleep.common_parent=-500;
+const masked=ctx.displayedFrameRows(pairedWait);
+assert.equal(masked.length,1);
+assert.match(masked[0].root_cause,/新增UI被Worker阻塞，优先级反转/);
+assert.equal(masked[0].impact_us,4000);
+const rs={baseline_match:{matched:true},target:{
+  frame_attribution_difference:{status:'measured',totals_us:{load:89},breakdown_us:{load:{render:89}}},
+  frame_attribution:{breakdown_us:{load:{main:633,render:89}},functions:[{role:'main',load_us:633}]}},
+  baseline:{frame_attribution:{breakdown_us:{load:{main:1586}},functions:[{role:'main',load_us:1586}]}}};
+const remainder=ctx.displayedFrameRows(rs)[0].comparison_tables[0].rows[0];
+assert.deepEqual([remainder.target,remainder.baseline,remainder.delta],[0.089,0,0.089]);
+const unpaired={frame_attribution:{duration_us:2000,totals_us:{io:2000},breakdown_us:{io:{}}},
+  frame_attribution_difference:{status:'new_frame',duration_us:2000}};
+assert.match(ctx.displayedFrameRows({target:unpaired})[0].root_cause,/新增/);
+assert.equal(ctx.displayedFrameRows({target:unpaired})[0].comparison_tables[0].rows[0].baseline,0);
+assert.doesNotMatch(ctx.frameAttributionRows(unpaired)[0].root_cause,/新增|增加/);
 const insufficient={status:'执行证据不足，仅对比已对齐阶段',detail:'执行详情'};
 assert.equal(ctx.frameCard({...item,execution_check:insufficient},0),html);
 const startup={status:'启动类型不同，仅对比已对齐阶段',detail:'冷启动与热启动'};
@@ -84,11 +159,12 @@ const longFrame={...differenceCard,
   target:{...item.target,...scope(4206,256.14,243.856),frame_timing:timing(243984000,249162000,256140000)},
   baseline:{...item.baseline,...scope(4308,7.859,6.893),frame_timing:timing(6106000,7859000,7859000)}};
 const comparison=ctx.frameCard(longFrame,0);
-for(const text of ['目标帧根因','基线帧根因','目标 256.140 ms','基线 7.859 ms',
-  '分析窗口 +248.281 ms','回调前 +237.878 ms','回调内 +3.425 ms','回调后 +6.978 ms',
+for(const text of ['目标帧根因','基线帧根因',
+  '回调前 +237.878 ms','回调内 +3.425 ms','回调后 +6.978 ms',
   '主线程 Running +236.963 ms','不能相加作为整帧差额'])assert(comparison.includes(text),text);
 assert(comparison.indexOf('baseline cause')<comparison.indexOf('差异分析'));
-assert(comparison.indexOf('分析窗口 +248.281 ms')<comparison.indexOf('difference cause'));
+assert(!comparison.includes('分析窗口 +248.281 ms'));
+assert(comparison.indexOf('差异分析')<comparison.indexOf('difference cause'));
 assert(!comparison.includes('236.747'));
 const attribution={schema:'frame-delta-attribution/2',wall_delta_ns:248281000,target_ns:256140000,baseline_ns:7859000,
   primary:{phase:'before_callback',kind:'unknown_cpu_execution',state:'running',delta_ns:228570000,
@@ -106,7 +182,7 @@ const dominant=ctx.frameCard({...longFrame,difference_results:[{rank:1,root_caus
   target_contribution_ns:201000000,baseline_contribution_ns:1000000,contribution_delta_ns:200000000}],
   difference_investigation:{status:'partial',attribution:{...attribution,matched_rank:1,
     primary:{...attribution.primary,kind:'state_increase',unmarked_delta_ns:0}}}},0);
-assert(dominant.includes('class="analysis-result-root">布局高负载</div>'));
+assert(dominant.includes('class="analysis-result-root">布局负载增加</div>'));
 assert(dominant.includes('同阶段实测贡献从 1.000 ms 增至 201.000 ms'));
 assert(!dominant.includes('局部差异与证据')&&dominant.includes('只能解释部分变化'));
 const incomplete=ctx.frameCard({...item,difference_investigation:{status:'incomplete',attribution:{
@@ -116,7 +192,7 @@ const incomplete=ctx.frameCard({...item,difference_investigation:{status:'incomp
 assert(incomplete.includes('该阶段主线程已记录的变化　Running +37.878 ms'));
 assert(incomplete.includes('调度记录缺失')&&!incomplete.includes('无具体函数点位覆盖'));
 assert(!ctx.frameCard({...longFrame,baseline:{...longFrame.baseline,frame_timing:null}},0).includes('回调前'));
-assert(!ctx.frameCard({...longFrame,baseline_match:{reference_only:true}},0).includes('差异分析'));
+assert(ctx.frameCard({...longFrame,baseline_match:{reference_only:true}},0).includes('差异分析'));
 const observations=ctx.frameCard({...item,difference_results:[{root_cause:'observed duration delta',causal_claim:false}]},0);
 assert(observations.includes('frame-analysis-columns')&&observations.includes('baseline cause'));
 assert(!observations.includes('observed duration delta'));
@@ -126,7 +202,7 @@ const reference=ctx.frameCard({...item,
   difference_investigation:{status:'reference_only'}},0);
 assert(!reference.includes('同操作参考'));
 assert(reference.includes('target cause')&&reference.includes('baseline cause'));
-assert(reference.includes('基线仅供参考'));
+assert(!reference.includes('基线仅供参考'));
 // Legacy cards must not reintroduce the retired section or change other output.
 for(const card of [item,{...item,conclusion_mode:'difference',difference_results:[{root_cause:'difference cause'}]}]){
   assert.equal(ctx.frameCard({...card,comparison_measurements:[{root_cause:'retired delta',evidence:'retired evidence'}]},0),ctx.frameCard(card,0));

@@ -18,7 +18,7 @@ def _native_rejected_supplementary(row):
         isinstance(verdict,dict) and verdict.get('impact_admission')=='below_threshold')
 
 
-def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_first=False,preserve_ranks=False):
+def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_first=False,preserve_ranks=False,evidence_only=False):
     rows=[];unresolved=None;unresolved_notes=[]
     for cause in causes:
         if _native_rejected_supplementary(cause):continue
@@ -57,35 +57,39 @@ def finalize_conclusions(causes,primary_rank=1,*,impact_order=False,primary_firs
         not (row.get('source')=='native_content_submission' and row.get('presentation_claim') is True) and
         row.get('status') not in ('insufficient','candidate','unavailable') for row in rows))
     if details_only:rows=[row for row in rows if row is not unresolved]
-    # Placement overlap is observed scheduler time. Keep the existing causes'
-    # order before appending placement observations to the display list.
-    wake_families=('d_wakeup_dependency','sleep_wakeup_dependency')
-    dependencies=[row for row in rows
-                  if (row.get('investigation_parent') or {}).get('family') in wake_families]
-    if dependencies:
-        rows=[row for row in rows
-              if (row.get('investigation_parent') or {}).get('family') not in wake_families]
-    placement=[row for row in rows if row.get('root_cause_id') in HIGHER_CAPACITY_OBSERVATIONS]
-    if placement:
-        rows=[row for row in rows if row.get('root_cause_id') not in HIGHER_CAPACITY_OBSERVATIONS]
-    if primary_first:
-        primary=[row for row in rows if row['_display_primary']]
-        secondary=[row for row in rows if not row['_display_primary']]
-        rows=primary+(measured_impact_order(secondary) if impact_order else secondary)
-    elif impact_order:rows=measured_impact_order(rows)
-    rows.extend(placement)
-    rows.extend(dependencies)
-    omitted=max(0,len(rows)-MAX_FRAME_CONCLUSIONS)
-    kept=rows[:MAX_FRAME_CONCLUSIONS]
-    # The native deadline rule explicitly requires this supply cause to be
-    # shown even when its impact falls outside the normal display quota.
-    required=[row for row in rows if row.get('supply_output_rule')=='threshold_crossing']
-    for row in required:
-        if row in kept:continue
-        replacement=next((i for i in range(len(kept)-1,-1,-1)
-                          if kept[i].get('supply_output_rule')!='threshold_crossing'),None)
-        if replacement is not None:kept[replacement]=row
-    rows=[row for row in rows if any(row is selected for selected in kept)]
+    # Ledger frames retain evidence for every eligible component. Only cards
+    # without a ledger need the legacy display quota.
+    omitted=0
+    if not evidence_only:
+        # Placement overlap is observed scheduler time. Keep the existing causes'
+        # order before appending placement observations to the display list.
+        wake_families=('d_wakeup_dependency','sleep_wakeup_dependency')
+        dependencies=[row for row in rows
+                      if (row.get('investigation_parent') or {}).get('family') in wake_families]
+        if dependencies:
+            rows=[row for row in rows
+                  if (row.get('investigation_parent') or {}).get('family') not in wake_families]
+        placement=[row for row in rows if row.get('root_cause_id') in HIGHER_CAPACITY_OBSERVATIONS]
+        if placement:
+            rows=[row for row in rows if row.get('root_cause_id') not in HIGHER_CAPACITY_OBSERVATIONS]
+        if primary_first:
+            primary=[row for row in rows if row['_display_primary']]
+            secondary=[row for row in rows if not row['_display_primary']]
+            rows=primary+(measured_impact_order(secondary) if impact_order else secondary)
+        elif impact_order:rows=measured_impact_order(rows)
+        rows.extend(placement)
+        rows.extend(dependencies)
+        omitted=max(0,len(rows)-MAX_FRAME_CONCLUSIONS)
+        kept=rows[:MAX_FRAME_CONCLUSIONS]
+        # The native deadline rule explicitly requires this supply cause to be
+        # shown even when its impact falls outside the normal display quota.
+        required=[row for row in rows if row.get('supply_output_rule')=='threshold_crossing']
+        for row in required:
+            if row in kept:continue
+            replacement=next((i for i in range(len(kept)-1,-1,-1)
+                              if kept[i].get('supply_output_rule')!='threshold_crossing'),None)
+            if replacement is not None:kept[replacement]=row
+        rows=[row for row in rows if any(row is selected for selected in kept)]
     if details_only and rows:
         # Attach after sorting/capping so the saved investigation stays visible.
         # Do not transfer the removed primary marker or any impact/statistics.
@@ -138,17 +142,17 @@ def saved_priority_evidence(cause):
 
 def project_saved_conclusions(page):
     """Apply existing placeholder cleanup to saved cards without changing chart ranks."""
-    def clean(rows):
+    def clean(rows,evidence_only=False):
         if not any(_native_rejected_supplementary(row) or row.get('root_cause_id')=='unknown' or is_unresolved_placeholder(row.get('root_cause'))
                    for row in rows):return rows
-        cleaned=finalize_conclusions(rows,preserve_ranks=True)[0]
+        cleaned=finalize_conclusions(rows,preserve_ranks=True,evidence_only=evidence_only)[0]
         return cleaned if len(cleaned)<len(rows) else rows
     result=dict(page)
     for side in ('target','baseline'):
         frame=page.get(side)
         if not isinstance(frame,dict):continue
         rows=frame.get('analysis_results') or []
-        cleaned=clean(rows)
+        cleaned=clean(rows,bool(frame.get('frame_attribution') or (frame.get('frame_information') or {}).get('frame_attribution')))
         repairs={row['evidence']:saved_priority_evidence(row) for row in cleaned
                  if isinstance(row.get('evidence'),str) and '优先级 0，Runnable' in row['evidence']}
         if repairs:

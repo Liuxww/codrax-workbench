@@ -21,6 +21,7 @@ context.frr.overviewFirstConclusionRoot='stale-filter';
 context.pages=[{id:'page-frame',classList:{toggle:(_name,active)=>context.frameActive=active}}];
 context.tabs=[{dataset:{pageTarget:'frame'},classList:{toggle:()=>{}}}];
 vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),context);
 vm.runInContext(source.slice(source.indexOf('  const setOptions ='),source.indexOf('  // Page navigation')),context);
 for(const name of ['showPage','causeClusterKey','getFrameFirstConclusion','getFrameSearchText','renderFrames']){
   const fn=source.match(new RegExp('  function '+name+'\\([^]*?\\n  \\}'));

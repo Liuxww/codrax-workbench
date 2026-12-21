@@ -122,6 +122,17 @@ def card():
         difference_results=[cause()])
 
 
+def test_exclusive_work_keeps_source_identity_without_exporting_markers():
+    marker = dict(name='decode', source_function_ref=dict(source_lines=[81, 95]))
+    row = dict(root_cause_id='image_decode', root_cause='图片解码', measurement_basis='exclusive_running',
+               trace_markers=[marker, marker, dict(name='decode')])
+    original = deepcopy(row)
+    projected = _compact_frame_item(dict(target=dict(analysis_results=[row])))
+    saved, = projected['target']['analysis_results']
+    assert saved['work_source_lines'] == [81]
+    assert 'trace_markers' not in saved and row == original
+
+
 def test_cause_projection_prunes_only_export_and_scopes_io_deduplication():
     source=card();before=deepcopy(source)
     projected=_compact_frame_item(source)

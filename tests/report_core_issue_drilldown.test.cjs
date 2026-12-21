@@ -40,6 +40,7 @@ function exercise(items,label,expected){
     querySelectorAll:selector=>selector==='.core-drill-btn'?[button]:[],
   };
   vm.createContext(context);
+  vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),context);
   vm.runInContext(source.slice(source.indexOf('  const setOptions ='),source.indexOf('  // Page navigation')),context);
   for(const name of ['getFrameFirstConclusion','getFrameRootCauses','causeClusterKey','getFrameSearchText','cascadeFrame','renderFrames','bindCoreIssueActions']){
     const body=source.match(new RegExp('  function '+name+'\\([^]*?\\n  \\}'));

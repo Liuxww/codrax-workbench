@@ -479,6 +479,15 @@ button,input,select{font:inherit}
 .root-cause-evidence table{width:100%;border-collapse:collapse;font-size:10.5px;line-height:1.35}
 .root-cause-evidence th,.root-cause-evidence td{padding:4px 6px;text-align:left;border-bottom:1px solid #e7edf3;white-space:nowrap}
 .root-cause-evidence th{color:#64748b;font-weight:650;background:#f8fafc}
+.root-cause-evidence .function-evidence td:first-child{white-space:normal;overflow-wrap:anywhere}
+.root-cause-evidence .paired-evidence-table{table-layout:fixed;font-variant-numeric:tabular-nums}
+.root-cause-evidence .paired-evidence-table :is(th,td){white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+.paired-evidence-table th:first-child{width:27%}
+.paired-evidence-table:not(.cpu-occupants) th:nth-child(2){width:19%}
+.paired-evidence-table.cpu-occupants th:first-child{width:14%}
+.root-cause-evidence .cpu-occupants td{vertical-align:top}
+.root-cause-evidence .cpu-occupants td:last-child{white-space:normal}
+.cpu-occupants td span{display:inline-block;white-space:nowrap}
 
 /* Preserve v8 frame-card layout; only extend it for current data semantics. */
 .version-title-wrap{

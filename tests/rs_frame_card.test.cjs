@@ -13,6 +13,7 @@ const context={
   PerfSageFrameTraceEvidence:{render:()=>''}
 };
 vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),context);
 vm.runInContext(source.slice(source.indexOf('  function frameCard('),source.indexOf('  async function renderFrameThumbnail(')),context);
 for(const matched of [false,true]){
   const item={app_name:'app<1>',target:{frame_display_name:'41',frame_duration_ms:40,

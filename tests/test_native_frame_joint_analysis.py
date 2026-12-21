@@ -83,7 +83,11 @@ def test_final_card_keeps_dominant_sleep_alongside_load_and_supply(tmp_path,shor
     result=prepare(outcome,manifest)['analysis']
     target=next(r['frame_card']['target'] for r in result['findings'] if r['observation_id']==identity)
     assert work in target['dominant_states']
-    expected=['shader_compile','cpu_supply','function_load'] if short_wait else ['cpu_supply','shader_compile']
+    # Saved rows are evidence in native order. The rendered card ranks the
+    # exclusive ledger, never the overlapping shader and function evidence.
+    assert target['frame_attribution']['totals_us']==frame['frame_attribution']['totals_us']
+    assert target['frame_attribution']['totals_us']['sleep']==485_000
+    expected=['cpu_supply','shader_compile','function_load'] if short_wait else ['cpu_supply','shader_compile']
     measured=target['analysis_results'][-1]
     assert measured['impact_duration_ns']==33_500_000
     assert '等效大核 33.50 ms' in measured['evidence']

@@ -1,6 +1,15 @@
 """Present an explicitly published native frame-local observation, not audit rules."""
 
 
+def running_observation_text(conclusion):
+    text = '帧内实测 Running %.2f ms；此为执行占用观测，不表示相对基线新增耗时。' % (
+        conclusion['observed_work_ns'] / 1e6)
+    if conclusion.get('evidence_kind') == 'observed_running_with_insufficient_function_coverage':
+        text += ' 函数覆盖 %.2f%%，未解释 %.2f ms；具体执行内容待定位。' % (
+            conclusion['coverage_ratio'] * 100, conclusion['unexplained_running_ns'] / 1e6)
+    return text
+
+
 def frame_local_observation(finding):
     """Validate persisted identity/authorization and format the native result.
 
@@ -29,7 +38,7 @@ def frame_local_observation(finding):
         return None
     result = dict(root_cause=conclusion['title'], root_cause_id=conclusion.get('root_cause_id'),
         status='supported', domain='frame_local_absolute', causal_claim=False,
-        evidence='帧内实测 Running %.2f ms；此为执行占用观测，不表示相对基线新增耗时。' % (amount / 1e6),
+        evidence=running_observation_text(conclusion),
         observed_work_ns=amount, impact_duration_ns=None, rank=1,
         evidence_kind=conclusion.get('evidence_kind'), function=conclusion.get('function'),
         source_id=saved['source_id'], observation_id=saved['observation_id'],
@@ -42,8 +51,6 @@ def frame_local_observation(finding):
     if conclusion.get('evidence_kind') == 'observed_running_with_insufficient_function_coverage':
         for key in ('covered_running_ns', 'unexplained_running_ns', 'coverage_ratio'):
             result[key] = conclusion[key]
-        result['evidence'] += ' 函数覆盖 %.2f%%，未解释 %.2f ms；具体执行内容待定位。' % (
-            conclusion['coverage_ratio'] * 100, conclusion['unexplained_running_ns'] / 1e6)
         if conclusion.get('accounting') == 'independent_thread_time':
             result['accounting'] = conclusion['accounting']
             result['participants'] = conclusion['participants']

@@ -83,8 +83,14 @@ def frame_information(frame, *, finding=None, window=None):
             start, end = links[0].get('start_ns'), links[0].get('end_ns')
     events = _nearby_events(context, start, end) or [
         row for row in saved.get('nearby_events', ()) if row['kind'] != 'frame']
+    comparison = (finding.get('comparison') or {}).get('investigation') or {}
+    attribution = {}
+    for key in ('frame_attribution', 'frame_attribution_difference'):
+        value = finding.get(key) or frame.get(key) or comparison.get(key)
+        if value:
+            attribution[key] = value
     if saved and not finding.get('native_frame_work_facts'):
-        return {**{key: value for key, value in saved.items() if key != 'nearby_events'},
+        return {**{key: value for key, value in saved.items() if key != 'nearby_events'}, **attribution,
                 **({'nearby_events': events} if events else {})}
     frequency = []
     seen = set()
@@ -100,5 +106,5 @@ def frame_information(frame, *, finding=None, window=None):
         row = _frequency_row(resources.get('frequency_supply'), tid, 'main')
         if row:
             frequency.insert(0, row)
-    return {**({'nearby_events': events} if events else {}),
+    return {**attribution, **({'nearby_events': events} if events else {}),
             **({'cpu_frequency': frequency[:4]} if frequency else {})}

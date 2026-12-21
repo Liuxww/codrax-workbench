@@ -3,6 +3,7 @@ const source=fs.readFileSync('static/report.js','utf8');
 const context={REPORT_DATA:{root_cause_evidence:{cases:[{id:'other',title:'目录根因'}],frame_roots:{frame:['other']}}},
   workerEvidence:()=>'',esc:String,causeTitle:String,mergedConclusionDetails:()=>'',sourceCodeGuidance:()=>'',compactCauseEvidence:()=>''};
 vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),context);
 for(const name of ['analysisResultList','targetFrameAnalysis','getFrameRootCauses']){
   const start=source.indexOf(`  function ${name}(`),end=source.indexOf('\n  }',start)+4;
   vm.runInContext(source.slice(start,end),context);

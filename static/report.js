@@ -1543,7 +1543,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const description=document.getElementById('frameViewDescription');
     if(description)description.textContent=baseline
       ?'展示已保存的基线丢帧自身根因及 Trace 证据，包含未与目标帧配对的记录。'
-      :'目标版本展示丢帧及匹配到的基线帧；未匹配时保留目标帧分析。';
+      :'已匹配帧按目标减基线计算，未匹配目标帧的单帧根因按新增劣化计入。';
     if(evidenceCount)evidenceCount.textContent=items.filter(i=>i.trace_evidence).length;
     if(codraxCount)codraxCount.textContent=items.filter(frameHasCodraxAnalysis).length;
     cascadeFrame();
@@ -1568,7 +1568,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     setOptions(frr,uniq(rows.map(getFrameFirstConclusion).concat(roots)),roots,40);
   }
   function durationDiff(i){
-    if(!i.baseline_match?.matched||!i.baseline) return -Infinity;
+    if(framePairAttribution(i)?.status==='new_frame')return i.target.frame_duration_ms;
+    if(!hasFrameMatch(i)||!i.baseline) return -Infinity;
     const t=Number(i.target?.frame_duration_ms),b=Number(i.baseline?.frame_duration_ms);
     return Number.isFinite(t)&&Number.isFinite(b)?t-b:-Infinity;
   }
@@ -1576,7 +1577,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const current=item.target?.frame_duration_ms;
     if(metric==='current')return current;
     const candidates=item.operation_frame_match?.candidates;
-    if(!item.baseline_match?.matched||candidates?.length>1)return null;
+    if(metric!=='baseline'&&framePairAttribution(item)?.status==='new_frame')return current;
+    if(!hasFrameMatch(item)||candidates?.length>1)return null;
     const baseline=(item.baseline||(candidates?.length===1?candidateDetails(item).baseline:null))?.frame_duration_ms;
     if(metric==='baseline')return baseline;
     // Measurements are projected from integer nanoseconds. Preserve inclusive decimal bounds.
@@ -1654,6 +1656,629 @@ function schedulerMetrics(data){
           return `<td>${metric?.value!=null?value(metric):'—'}</td>`;
         }).join('')}</tr>`).join('')}</tbody>
       </table></div></details>`;
+  }
+
+function frameAttributionRows(frame,delta=false,fullLedger=false){
+    const key=delta?'frame_attribution_difference':'frame_attribution';
+    const data=frame?.[key]||frame?.frame_information?.[key];
+    if(!data?.totals_us||!data.breakdown_us||(delta&&data.status!=='measured'))return null;
+      const labels={...frameCostLabels(),
+      main:'主线程',render:'渲染线程',ipa_limit:'IPA 限频',thermal_limit:'温控频率上限限制',other_limit:'限频',
+      frequency_ramp:'提频慢',sustained_low:'持续低频运行',other_frequency:'其他频率损失',
+      cluster:'核簇供给损失',lower_capacity:'其他核簇供给损失',
+      priority_insufficient:'优先级不足',priority_inversion:'优先级反转',preempted:'被抢占后等待',wake_queue:'唤醒后排队',
+      other_ready:'CPU调度延迟',unknown_priority:'优先级未知',io_wait:'IO阻塞',
+      running_unscaled:'运行算力未知',missing:'缺少状态',
+      common_parent:'共同父级',running:'Running 耗时',ready:'Runnable 耗时',cycle:'依赖环',ambiguous:'依赖有歧义',
+      measure:'测量',layout:'布局',build:'构建',upload:'上传',record:'录制',command:'命令',composition:'合成',
+      submit:'提交',draw:'绘制',other:'其他阶段',unmarked:'未标记执行',
+      higher_capacity_busy:'高算力核被占用',migration_opportunity:'未迁大核',
+      unexpanded:'未展开',truncated:'遍历截断',handoff:'线程交接',d:'不可中断等待',unknown:'状态未知'};
+    const measured=t=>(t/1000).toFixed(3)+' ms';
+    const comparisonText=change=>(change.baseline_us===0&&change.target_us>0?'新增问题，':'')+
+      '基线 '+measured(change.baseline_us)+' → 目标 '+measured(change.target_us);
+    const duration=t=>(delta&&t>0?'+':'')+measured(t);
+    const partLabel=key=>{
+      const name=key.replace(/^blocker_/,'');
+      return labels[name]||name;
+    };
+    const sources=(frame.analysis_results||[]).filter(row=>!row.state_supplement&&row.root_cause&&row.analysis_context!=='pre_frame');
+    const isDependency=row=>row.root_cause_scope==='blocking_dependency'||row.root_cause_id?.startsWith('blocker_')||
+      ['wakeup_dependency','d_wakeup_dependency'].includes(row.investigation_parent?.family)||row.root_cause_id?.startsWith('d_wakeup_dependency_');
+    const direct=sources.filter(row=>!isDependency(row));
+    const byId=id=>direct.find(row=>row.root_cause_id===id);
+    const rows=[];
+    // Android View phases and RecyclerView.Adapter callbacks. Match exact
+    // producer names only. Other markers retain their Trace spelling.
+    const viewTerms=new Map([['measure','测量'],['layout','布局'],['draw','绘制'],
+      ['RV CreateView','创建 ViewHolder'],['RV OnBindView','绑定 ViewHolder']]);
+
+    const supplyFamilies={ipa_limit:'限频',thermal_limit:'限频',other_limit:'限频',
+      frequency_ramp:'提频慢',cluster:'供给不足',sustained_low:'供给不足',other_frequency:'供给不足',
+      preempted:'CPU调度延迟',wake_queue:'CPU调度延迟',other_ready:'CPU调度延迟'};
+    const supplyIds={'限频':'resource_frequency_cap','提频慢':'frequency_ramp_delay','CPU调度延迟':'cpu_scheduling_delay','供给不足':'cpu_supply'};
+    const subtypes=new Set(['ipa_limit','thermal_limit','preempted','wake_queue']);
+    const unified=data.revision>=4;
+    const dispatch=['priority_insufficient','cpu_competition','affinity_wait','idle_wait','cpu_quota','ready_unknown','unknown_priority'];
+    if(unified){
+      Object.assign(labels,{power_limit:'功耗限制',other_limit:'限频来源待确认',frequency_unknown:'原因待确认',
+        lower_capacity:'原因待确认',affinity_capacity:'CPU亲和性限制',cpu_competition:'CPU竞争',
+        affinity_wait:'CPU亲和性限制',idle_wait:'空闲CPU未调度',cpu_quota:'CPU配额限制',
+        ready_unknown:'原因待确认',unknown_priority:'原因待确认'});
+      for(const key of dispatch)supplyFamilies[key]='CPU调度延迟';
+      Object.assign(supplyFamilies,{other_limit:'限频',power_limit:'限频',frequency_unknown:'供给不足',cluster:'核簇供给不足'});
+      supplyFamilies.lower_capacity='核簇供给不足';
+      for(const key of [...dispatch,'other_limit','power_limit','frequency_unknown','lower_capacity'])subtypes.add(key);
+    }
+    for(const [group,total] of Object.entries(data.totals_us)){
+      let parts=Object.entries(data.breakdown_us[group]||{}).filter(([,time])=>time);
+      const functions=group==='load'?(delta?data.function_changes:data.functions)||[]:[];
+      const locks=group==='lock'?(delta?data.lock_changes:data.lock_groups):null;
+      const clusters=group==='supply'?Object.entries(data.cluster_us||{}):[];
+      if(!total&&!parts.length&&!functions.length&&!locks?.length&&!clusters.length&&!data.wait_rows?.[group]?.length)continue;
+      if(clusters.length&&!parts.some(([key])=>key==='cluster'))parts.push(['cluster',0]);
+      const category=group==='d'?'D 状态阻塞':labels[group]||group;
+      const waiting=group==='sleep'||group==='d'||group==='lock'||group==='io';
+      const heading=waiting?'同步等待':group==='load'?'高负载':category;
+      const evidence=[];
+      const context=group==='sleep'?direct.filter(r=>['sleep_dependency','synchronous_wait','gc_completion_wait'].includes(r.root_cause_id)):[];
+      let newPart=false,traceBinding={};
+      const add=(us,levels,details='',supplement=false,source=null,parent=context.length===1?context[0]:null,extra)=>{
+        if(!us)return;
+        const path=[heading,...levels];
+        if(group==='load'&&levels.length&&!/(?:高负载|原因待确认|根因待确认)$/.test(levels[0])){
+          path[1]=levels[0].replace(/(?:占用关键帧|耗时)$/,'').trimEnd()+'高负载';
+        }
+        if(waiting)details=[category,details].filter(Boolean).join('，');
+        rows.push({root_cause:path.join('·'),levels:path,impact_us:us,details,source,parent,
+          attribution_group:group,traceBinding,newIssue:delta&&(newPart||frame.baselineLedger?.totals_us?.[group]===0),state_supplement:supplement||group==='unresolved',...extra});
+      };
+      if(locks?.length||(delta&&locks&&!total)){
+        // A lock row replaces its entire share of the lock ledger. The worker
+        // explains that row, and never receives a second share of frame time.
+        const savedLocks=direct.flatMap(row=>[row,...(row.merged_explanations||[])]).filter(row=>row.lock_group);
+        for(const lock of locks){
+          traceBinding={lock};
+          const [kind,key]=lock.lock_group;
+          const matches=savedLocks.filter(row=>row.lock_group[0]===kind&&row.lock_group[1]===key&&
+            (row.thread_id==null||row.thread_id===lock.thread_id));
+          const saved=matches.length===1?matches[0]:null;
+          const base=saved?.root_cause?.split('，')[0]||lock.title;
+          const worker=lock.leader;
+          const name=worker?.title?base+'，'+worker.title:base;
+          const facts=[partLabel(lock.role)+' TID '+lock.thread_id];
+          let waitDetails;
+        if(delta){
+          const peer=data.blocking_evidence?.find(r=>r.group==='lock'&&r.role===lock.role&&
+            r.lock_group[0]===kind&&r.lock_group[1]===key);
+          facts.push(comparisonText(lock));
+            if(peer)waitDetails=[{title:peer.title,text:peer.text.split('。').slice(1).join('。')}];
+        }
+          if(kind==='java_monitor')facts.push('等待位置 '+key+'（未提供锁对象标识）');
+          if(worker){
+            const part=worker.mechanism;
+            const label=supplyFamilies[part]||partLabel(part);
+            if(worker.title)facts.push('其中'+label+' '+measured(lock.parts_us[part]));
+            facts.push('最大贡献线程 '+(worker.thread_name||'未知线程')+'（TID '+worker.thread_id+'），累计 '+measured(worker.contribution_us)+
+              (worker.title&&worker.mechanism_us!==worker.contribution_us?'，其中'+label+' '+measured(worker.mechanism_us):''));
+          }
+          add(delta?lock.delta_us:lock.duration_us,[name],facts.join('，'),false,null,saved,
+            {newIssue:delta&&lock.baseline_us===0,waitDetails,
+             missingWaitDetail:delta&&data.wait_increases&&!waitDetails,
+             priority_pairs:worker?.priority_pairs,target_priority_pairs:waitDetails?undefined:lock.target_priority_pairs,
+              baseline_priority_pairs:waitDetails?undefined:lock.baseline_priority_pairs,
+              // A lock can have multiple owners. Only the named leader explains this
+              // cause. A lock-total delta alone does not identify a blocking thread.
+              occupant_groups:worker?.thread_id!=null
+                ?lock.occupant_groups?.filter(p=>p.thread_id===worker.thread_id):undefined});
+        }
+        continue;
+      }
+      const changes=delta?(data.ranking||[]).filter(row=>row.group===group):[];
+      let title=data.display_titles?.[group];
+      if(group==='load'&&!parts.some(([key])=>key==='common_parent')){
+        const remaining={...data.breakdown_us.load};
+        for(const fn of functions){
+          if(!delta&&fn.work_wrapper&&data.sparse_work?.[fn.role])continue;
+          const us=delta?fn.delta_us:fn.load_us;
+          if(!us)continue;
+          if(fn.frame_entry){
+            // Keep the entry's own share in the denominator without turning
+            // it into an unknown cause or adding it to any child function.
+            add(us,[],partLabel(fn.role),false,null,null,{frame_entry:true});
+            remaining[fn.role]=(remaining[fn.role]||0)-us;
+            continue;
+          }
+          const name=fn.raw_name||fn.name;
+          const tid=frame.scheduler_threads?.find(thread=>thread.role===fn.role||thread.role==='rs_'+fn.role)?.thread_id??
+            (fn.role==='main'?frame.thread_id:null);
+          const specialty=fn.specialty&&direct.find(row=>row.root_cause_id===fn.specialty&&
+            (tid==null||row.thread_id==null||row.thread_id===tid));
+          const original=specialty||direct.find(row=>{
+            if(tid!=null&&row.thread_id!=null&&row.thread_id!==tid)return false;
+            if(row.root_cause===fn.display_title)return true;
+            if(row.root_cause_id!=='function_load')return false;
+            return row.evidence?.startsWith(name+'：')||(!delta&&
+              (row.function_detail?.name===name||((fn.specialty||!fn.display_title)&&fn.role==='main'&&frame.function_name===name)));
+          });
+          // A leaf can explain its enclosing specialty without renaming the entire group.
+          const leaf=!delta&&fn.specialty&&direct.find(row=>{
+            if(row.root_cause_id!=='function_load'||(tid!=null&&row.thread_id!=null&&tid!==row.thread_id))return false;
+            const raw=row.function_detail?.name||(fn.role==='main'&&frame.function_name);
+            if(!raw)return false;
+            const key=raw.replace(/\d+/g,'<number>');
+            const owns=other=>other.role===fn.role&&
+              (other.exclusive_leaves_us?.[raw]>0||other.exclusive_leaves_us?.[key]>0);
+            return owns(fn)&&!functions.some(other=>other!==fn&&owns(other));
+          });
+          const marked=direct.filter(row=>!delta&&row.work_source_lines?.includes(fn.source_line)&&
+            (tid==null||row.thread_id==null||tid===row.thread_id));
+          const work=marked.length===1?marked[0]:null;
+          const unique=work&&work.work_source_lines.length===1&&fn.calls===1;
+          const severalPaths=original&&functions.some(other=>other!==fn&&other.role===fn.role&&
+            (other.raw_name||other.name)===name);
+          const source=fn.specialty?specialty:severalPaths?null:original||(unique?work:null);
+          const points=delta?[fn.target_trace_points_us,fn.baseline_trace_points_us]:[fn.trace_points_us];
+          const markers=new Map();
+          for(const side of points)for(const [marker,time] of Object.entries(side||{})){
+            // Keep the operation in component markers such as [Text][id:36] paint.
+            let label=marker;
+            if(marker==='H')label=name.replace(/^H:/,'').replace(/\[id:[^\]]*\]/g,'').split(/\[(?:offset|contentRect):/)[0];
+            if(marker==='VRI'&&name.startsWith('VRI['))label=name.split('#')[0];
+            if(marker==='FrameNode'&&fn.specialty==='oh_ui_render_task_execution')label='RenderTask';
+            // A transaction label carries an identity, not a function name.
+            if(fn.specialty==='oh_rs_transaction_handling')label=fn.display_title;
+            label=label.replace(/ [\w.]+:[-\d].*$/,'');
+            markers.set(label,(markers.get(label)||0)+time);
+          }
+          const names=[...markers.keys()].sort((a,b)=>markers.get(b)-markers.get(a)||a.localeCompare(b));
+          const primary=names[0];
+          const term=['measure','layout','draw','android_rv_create','android_rv_bind'].includes(fn.specialty)&&viewTerms.get(primary);
+          const point=primary?(term&&names.length===1?term+'（'+primary+'）':primary+(names.length>1?'等':'')):'';
+          const cause=point?point+'高负载':original?.root_cause||source?.root_cause||fn.display_title||(!delta&&fn===functions[0]&&title)||name+'高负载';
+          const facts=[partLabel(fn.role)];
+          if(delta){
+            facts.push(comparisonText(fn));
+            if(fn.count_delta_us!=null)facts.push('次数影响 '+duration(fn.count_delta_us)+'，单次负载影响 '+duration(fn.mean_delta_us));
+          }else{
+            if(fn.running_us!=null)facts.push('排他 Running '+measured(fn.running_us));
+            facts.push('调用 '+fn.calls+' 次');
+          }
+          const build=name?.startsWith('H:CustomNode:Build')?byId('harmony_custom_build'):null;
+          const comparison=delta&&fn.target_us!=null&&fn.baseline_us!=null?{comparison_tables:[{
+            title:'函数负载',rows:[{name,metric:'等效负载',unit:'ms',target:fn.target_us/1000,baseline:fn.baseline_us/1000,delta:us/1000},
+              ...(fn.target_calls!=null&&fn.baseline_calls!=null?[{name,metric:'cnt',target:fn.target_calls,
+                baseline:fn.baseline_calls,delta:fn.target_calls-fn.baseline_calls}]:[])]
+          }]}:null;
+          traceBinding={fn};
+          add(us,[cause],facts.join('，'),false,source,fn.specialty?(original||leaf||work||build):severalPaths?original:work||build,
+            {...comparison,newIssue:delta&&fn.baseline_us===0,trace_point:point,surface_draws:fn.surface_draws,
+            condition_evidence:fn.condition_evidence,target_condition_evidence:fn.target_condition_evidence,
+            baseline_condition_evidence:fn.baseline_condition_evidence,
+              target_surface_draws:fn.target_surface_draws,baseline_surface_draws:fn.baseline_surface_draws});
+          remaining[fn.role]=(remaining[fn.role]||0)-us;
+        }
+        for(const [role,time] of Object.entries(remaining)){
+          traceBinding={role};
+          const observation=!delta&&data.sparse_work?.[role];
+          if(observation){
+            add(observation.load_us,[observation.title],[partLabel(role),observation.evidence].filter(Boolean).join('，'),false,null,null,
+              {root_cause_id:observation.root_cause_id,thread_id:observation.thread_id,causal_claim:false});
+            continue;
+          }
+          const saved=byId('thread_high_load')||(!data.sparse_work&&!delta&&byId('unknown_cpu_execution'));
+          add(time,[saved?.root_cause||'原因待确认'],partLabel(role)+'，'+(delta?'未对应负载变化':'未标记执行'),true,null,saved);
+        }
+        continue;
+      }
+      if(group==='lock'||group==='sleep'||group==='d'){
+        for(const change of data.blocker_changes||[])if(change.group===group)
+          evidence.push(change.thread_name+' '+change.context+' '+duration(change.delta_us));
+      }else if(group==='io'){
+        const source=byId('io_blocking');
+        const roles=[...new Set((delta?data.io_changes:data.io_details)?.map(io=>partLabel(io.role)))];
+        const cause=source?.root_cause||title||frame.ioTitle||(roles.join('、')||'线程')+'IO阻塞';
+        for(const io of data.io_details||[]){
+          evidence.push((labels[io.role]||io.role)+' '+io.waits+' 段'+(io.longest_complete_us?'，最长 '+measured(io.longest_complete_us):''));
+
+        }
+        for(const change of data.io_changes||[])evidence.push(partLabel(change.role)+' 等待 '+change.baseline.waits+' → '+change.target.waits+' 段');
+        if(delta&&total>0&&frame.baselineLedger?.totals_us?.io===0)
+          evidence.unshift(comparisonText({baseline_us:0,target_us:total}));
+        const files=delta?{
+          target_io_details:data.io_changes?.map(change=>change.target),
+          baseline_io_details:data.io_changes?.map(change=>change.baseline)
+        }:{io_details:data.io_details||[]};
+        add(total,[cause],evidence.join('，'),false,source,null,files);
+        continue;
+      }
+      const scheduling=[];
+      for(const peer of data.preemptors||[])if(peer.entry===group)
+        scheduling.push('切入 '+(peer.successor_name||'未知线程')+'（TID '+peer.successor_tid+'），首段重叠 '+measured(peer.direct_overlap_us)+'，就绪等待 '+measured(peer.ready_us));
+      for(const peer of data.preemptor_changes||[])if(peer.entry===group)
+        scheduling.push('切入 '+peer.target.process_name+' / '+peer.target.thread_name+'（TID '+peer.baseline.thread_id+' → '+peer.target.thread_id+'），首段重叠变化 '+duration(peer.delta_us));
+      const ioKeys=['long_io','frequent_small_io','other_short_io','unknown_length_io','io_wait'];
+      const ioParts=parts.filter(([key])=>key.startsWith('blocker_')&&ioKeys.includes(key.slice(8)));
+      if(ioParts.length){
+        parts=parts.filter(part=>!ioParts.includes(part));
+        parts.push(['blocker_io_wait',ioParts.reduce((sum,[,us])=>sum+us,0)]);
+      }
+      const projected=data.wait_rows?.[group];
+      if(projected&&(!parts.some(([key])=>key==='common_parent')||(!fullLedger&&total<=0))){
+        // A net improvement can mask a new worker regression. A positive
+        // rolled-up parent already shows those workers as its children.
+        const original=parts.filter(([key])=>key.startsWith('blocker_')).reduce((s,[,us])=>s+us,0);
+        parts=parts.filter(([key])=>!key.startsWith('blocker_')&&(fullLedger||key!=='common_parent'));
+        const residual=original-projected.reduce((s,r)=>s+r.impact_us,0);
+        if(fullLedger&&residual)parts.push(['unresolved',residual]);
+        for(const row of projected)if(row.impact_us)parts.push([row.part,row.impact_us,row]);
+      }
+      for(const [name,time,workerRow] of parts){
+        traceBinding={part:name,worker:workerRow};
+        const change=changes.find(row=>row.part===name);
+        newPart=(workerRow||change)?.baseline_us===0;
+        const label=partLabel(name);
+        const facts=evidence.slice();
+        let relationTitle,dependency,dependencyParent;
+        if(name.startsWith('blocker_')){
+          const reason=name.slice(8);
+          const workers=workerRow?[workerRow]:(data.entry_blockers?.[group]||[]);
+          let contributor,contribution=0;
+          if(workerRow){contributor=workerRow;contribution=time;}
+          else for(const worker of workers){
+            const us=reason==='io_wait'?ioKeys.reduce((sum,key)=>sum+(worker.parts_us?.[key]||0),0):worker.parts_us?.[reason];
+            if(us>contribution){contributor=worker;contribution=us;}
+          }
+          if(contributor){
+            const worker=contributor.thread_name||(workerRow?.thread_id!=null?'TID '+workerRow.thread_id:'');
+            const relation='被'+worker+'阻塞';
+            const related=sources.filter(row=>isDependency(row)&&
+              (row.root_cause_thread_id==null||row.root_cause_thread_id===contributor.thread_id)&&
+              row.root_cause.includes(relation));
+            const workerId=row=>row.root_cause_id?.replace(/^blocker_/,'');
+            dependency=related.find(row=>
+              (reason==='load'&&['function_load','thread_high_load'].includes(workerId(row)))||
+              (reason==='io_wait'&&workerId(row)==='io_blocking')||
+              (reason==='priority_inversion'&&workerId(row)==='priority_inversion'));
+            if(supplyFamilies[reason])
+              dependencyParent=related.find(row=>workerId(row)===supplyIds[supplyFamilies[reason]]);
+            if(supplyFamilies[reason])
+              dependencyParent||=related.find(row=>workerId(row)==='cpu_supply');
+            const saved=dependency||dependencyParent;
+            const original=!workerRow&&contributor===workers[0]&&group==='sleep'&&title?.includes('被')?title:'';
+            const tids=new Set(data.waits?.filter(wait=>wait.entry===group&&contributor.intervals_us?.some(
+              ([l,r])=>l<wait.end_us&&wait.start_us<r)).map(wait=>wait.thread_id));
+            const [tid]=tids;
+            const owner=tids.size===1&&(data.scheduler_names?.[tid]||
+              labels[frame.scheduler_threads?.find(thread=>thread.thread_id===tid)?.role]);
+            const subject=saved?.root_cause.split(relation)[0]||workerRow?.waiter||owner||'线程';
+            if(worker){
+              if(reason==='lower_capacity')relationTitle=subject+relation+'，核簇供给不足';
+              else if(saved)relationTitle=saved.root_cause;
+              else if(original&&contributor.mechanism===reason&&original.includes('阻塞，')){
+                relationTitle=original.replace(/^线程(?=被)/,()=>subject).replace(/^gc_completion_wait(?=被)/,'GC完成等待');
+              }else{
+                const thread=worker.endsWith('线程')?worker:worker+'线程';
+                const cause=reason==='load'?thread+'高负载':reason==='io_wait'?thread+'IO阻塞':
+                  ['unexpanded','truncated','unresolved','cycle','ambiguous','handoff','d'].includes(reason)?
+                    '阻塞线程根因待确认':supplyFamilies[reason]||label;
+                relationTitle=subject+relation+'，'+cause;
+              }
+            }
+            if(group==='d')dependencyParent=sources.find(r=>r.root_cause_id?.startsWith('d_wakeup_dependency_')&&
+              r.thread_id===contributor.thread_id&&(!workerRow?.waiting_thread_id||r.waiting_thread_id===workerRow.waiting_thread_id))||dependencyParent;
+            if(workerRow){
+              // The mechanism total may also include other workers.
+              facts.unshift(delta?comparisonText(workerRow):
+                (worker||'未知线程')+'（TID '+contributor.thread_id+'），累计自身贡献 '+measured(workerRow.exclusive_us)+'，共 '+workerRow.episodes+' 段');
+            }else facts.unshift('本项贡献最大的是 '+(worker||'未知线程')+'（TID '+contributor.thread_id+'），累计 '+
+              measured(contribution)+'，共 '+contributor.episodes+' 段');
+            if(contributor.responsibility_us!=null)facts.push('责任 '+measured(contributor.responsibility_us)+
+              '，转交 '+measured(contributor.delegated_us));
+          }
+        }
+        if(!workerRow&&change?.baseline_us!=null&&change.target_us!=null)
+          facts.push(comparisonText(change));
+        if(name==='cluster'||name==='blocker_cluster'||['blocker_higher_capacity_busy','blocker_migration_opportunity',
+          'blocker_affinity_capacity','blocker_lower_capacity'].includes(name))facts.push('核簇供给损失 '+duration(time));
+        if(name==='preempted'||name==='blocker_preempted')facts.push(...scheduling);
+        const mechanism=name.replace(/^blocker_/,'');
+        if(['sustained_low','other_frequency','unknown_priority','ready'].includes(mechanism))facts.push(label);
+        if(unified&&mechanism==='cpu_competition'){
+          facts.push(...scheduling);
+          const peers=new Map();
+          for(const peer of data.competition_peers||[]){
+              if(peer.entry!==group||(workerRow&&peer.waiter_tid!==workerRow.thread_id))continue;
+              const id=peer.thread_id;
+              if(!peers.has(id))peers.set(id,{...peer,overlap_us:0});
+              peers.get(id).overlap_us+=peer.overlap_us;
+            }
+          for(const peer of [...peers.values()].sort((a,b)=>b.overlap_us-a.overlap_us).slice(0,3))
+            facts.push((peer.thread_name||'未知线程')+'（TID '+peer.thread_id+'），就绪期间占用重叠 '+measured(peer.overlap_us));
+        }
+        if(unified&&mechanism==='frequency_unknown')facts.push('频率损失，缺少有效频率上限记录');
+        if(unified&&mechanism==='frequency_ramp')facts.push('实际频率低于有效上限的折算损失');
+        if(unified&&['other_limit','thermal_limit','ipa_limit','power_limit'].includes(mechanism))
+          facts.push('有效上限低于参考频率的折算损失');
+        if(unified&&mechanism==='affinity_wait')facts.push('允许的CPU均忙，范围外存在空闲CPU');
+        if(unified&&mechanism==='idle_wait')facts.push('允许范围内观测到空闲CPU，尚未确认调度策略原因');
+        const details=facts.join('，');
+        if(name==='common_parent'){
+          traceBinding={part:name,children:data.wait_rows?.[group]};
+          const peer=data.blocking_evidence?.find(r=>r.group===group);
+          const children=data.wait_increases?.[group];
+          const waitDetails=children||(peer?[{title:peer.title,text:peer.text}]:null);
+          const note=children?'下列线程仅列增加项，父项为抵消后的净差。':'';
+          add(time,group==='lock'?['锁竞争']:waiting?[category]:[],[details,note].filter(Boolean).join('。'),false,null,null,
+            {waitDetails,missingWaitDetail:waiting&&data.wait_increases&&!waitDetails});
+        }else if(name==='cluster'&&clusters.length){
+          for(const [key,us] of clusters){
+            traceBinding={part:key};
+            const source=key==='higher_capacity_busy'?byId('cpu_higher_capacity_occupied'):
+              key==='migration_opportunity'?byId('cpu_not_migrated_to_higher_capacity'):null;
+            const affinity=key==='affinity_capacity'?byId('cpu_affinity_capacity_limit'):null;
+            const levels=unified?['核簇供给不足',partLabel(key)]:[source?.root_cause||partLabel(key)];
+            const baseline=frame.baselineLedger?.cluster_us;
+            newPart=baseline!=null&&!(baseline[key]>0);
+            const detail=delta&&us>0&&newPart?comparisonText({baseline_us:0,target_us:us}):'核簇供给损失 '+duration(us);
+            add(us,levels,detail,unified&&key==='lower_capacity',source||affinity,byId('cpu_supply'),
+              !delta&&key==='higher_capacity_busy'?{occupant_groups:data.occupant_groups||[]}:null);
+          }
+        }else if(unified&&group==='supply'&&dispatch.includes(name)){
+          const source=byId(({priority_insufficient:'priority_insufficiency',affinity_wait:'cpu_affinity_wait',
+            cpu_quota:'resource_cpu_quota'})[name]||'cpu_scheduling_delay');
+          add(time,['CPU调度延迟',label],details,['ready_unknown','unknown_priority'].includes(name),null,source||byId('cpu_supply'));
+        }else if(unified&&group==='supply'&&name==='frequency_unknown'){
+          add(time,['原因待确认'],details,true,null,byId('cpu_supply'));
+        }else if(group==='supply'&&supplyFamilies[name]){
+          const family=supplyFamilies[name];
+          const saved=byId(supplyIds[family]);
+          // Only the exclusive component competes for TOP5. Keep the supply total as evidence.
+          const levels=[family==='供给不足'?label:unified?family:saved?.root_cause||family];
+          if(subtypes.has(name))levels.push(label);
+          const source=name==='frequency_ramp'?saved:name==='thermal_limit'?byId('resource_thermal'):null;
+          if(source&&name==='thermal_limit')levels[1]=source.root_cause;
+          add(time,levels,details,false,source,saved||byId('cpu_supply'));
+        }else if(group==='supply'){
+          const source=name==='priority_insufficient'?byId('priority_insufficiency'):null;
+          const title=['ready','unknown_priority'].includes(name)?'CPU调度延迟':label;
+          add(time,[source?.root_cause||title],details,false,source,byId('cpu_supply'));
+        }else if(name.startsWith('blocker_')){
+          const reason=name.slice(8);
+          if(relationTitle){
+            const levels=[relationTitle];
+            if(unified&&supplyFamilies[reason]&&relationTitle.endsWith('，供给不足')&&supplyFamilies[reason]!=='供给不足')
+              levels[0]=relationTitle.slice(0,-4)+supplyFamilies[reason];
+            if(subtypes.has(reason)||supplyFamilies[reason]==='供给不足')levels.push(label);
+            else if(!unified&&relationTitle.endsWith('，供给不足')&&supplyFamilies[reason])
+              levels.push(supplyFamilies[reason]);
+            const evidenceFields={};
+            if(workerRow){
+              for(const prefix of delta?['target_','baseline_']:['']){
+                for(const field of ['other_functions','io_objects','io_details','occupant_groups','priority_pairs','surface_draws','lifecycle']){
+                  const key=prefix+field;
+                  if(workerRow[key]?.length)evidenceFields[key]=workerRow[key];
+                }
+              }
+              if(reason==='load')evidenceFields.load_worker=workerRow.thread_name||'阻塞线程';
+              if(!delta&&reason==='io_wait')evidenceFields.io_details??=[];
+            }
+            add(time,levels,details,false,dependency,dependencyParent,evidenceFields);
+          }else if(reason==='load')add(time,['阻塞线程高负载'],details);
+          else if(reason==='io_wait')add(time,['阻塞线程IO阻塞'],details);
+          else if(['higher_capacity_busy','migration_opportunity','affinity_capacity','lower_capacity'].includes(reason))
+            add(time,['阻塞线程核簇供给不足',label],details);
+          else if(supplyFamilies[reason]||['priority_inversion','unknown_priority'].includes(reason))
+            add(time,['阻塞线程供给不足',label],details);
+          else add(time,['阻塞线程根因待确认'],[label,details].filter(Boolean).join('，'),true);
+        }else if(waiting&&name.startsWith('wait_')){
+          const id=name.slice(5),source=byId(id);
+          add(time,[source?.root_cause||data.wait_titles?.[id]||'同步等待原因待确认'],details,false,source,undefined,
+            {root_cause_id:id,wait_specialty:id});
+        }else if(waiting){
+          const saved=context.length===1?context[0]:null;
+          add(time,[saved?.root_cause||(group==='d'?'D状态阻塞':'原因待确认')],[label,details].filter(Boolean).join('，'),true,null,saved);
+        }else add(time,[],[label,details].filter(Boolean).join('，'),true);
+      }
+    }
+    if(fullLedger)return rows;
+    if(!delta&&data.duration_us>0){
+      let left=10000;
+      for(const row of rows){
+        row.share=Math.floor(row.impact_us*10000/data.duration_us);
+        left-=row.share;
+      }
+      const remainder=row=>row.impact_us*10000%data.duration_us;
+      for(const row of [...rows].sort((a,b)=>remainder(b)-remainder(a)).slice(0,left))row.share++;
+    }
+    // Compute shares on the complete ledger. Only single-frame display uses the native admission threshold.
+    const minimum=data.impact_threshold_us??Math.ceil((data.duration_us||0)/20);
+    // All wait states share one heading. A known limit with an unknown source
+    // is still a classified cause, unlike a pending cause at any depth.
+    const pending=row=>/(?:原因|根因)待确认$/.test(row.levels.at(-1));
+    // Keep the signed ledger through all parent/child reconciliation. Improvements
+    // neither fill vacant TOP slots nor suppress unresolved regressions.
+    const candidates=rows.filter(row=>!row.frame_entry&&!row.missingWaitDetail&&(!delta||row.impact_us>0));
+    const classified=new Set(candidates.filter(row=>!pending(row)).map(row=>row.levels[0]));
+    const eligible=candidates.filter(row=>(delta||row.impact_us>=minimum)&&!(classified.has(row.levels[0])&&pending(row)));
+    eligible.sort((a,b)=>b.impact_us-a.impact_us);
+    // Rank on the exclusive ledger only. A broader finding supplies context once.
+    const shown=new Set();
+    const annotated=new Set();
+  return eligible.slice(0,5).map(({source,parent,...row})=>{
+      row.amount=duration(row.impact_us)+(row.share==null?'':' · '+(row.share/100).toFixed(2)+'%');
+      row.evidence=row.details;
+      if(source&&!shown.has(source)){
+        shown.add(source);
+        if(source.evidence){
+          row.evidence=delta&&row.details.includes('新增问题')?[row.details,source.evidence].join('；'):source.evidence;
+        }
+        row={...source,...row,report_rank:undefined};
+      }
+      if(parent&&!shown.has(parent)){
+        shown.add(parent);
+        if(!row.root_cause_id)row={...parent,...row,report_rank:undefined};
+        if(parent.evidence)row.summary_evidence=parent.root_cause+'（汇总证据）：'+parent.evidence;
+      }
+      row.evidence=['影响时长 '+row.amount,row.evidence].filter(Boolean).join('，');
+      for(const side of delta?['target_','baseline_']:['']){
+        const prefix=side==='target_'?'目标帧':side==='baseline_'?'基线帧':'';
+        const group=row.attribution_group;
+      if(!row.frame_entry&&!(classified.has(row.levels[0])&&pending(row))&&!annotated.has(side+group)){
+        annotated.add(side+group);
+        const overlaps=group==='load'?data[side+'interrupt_overlap_us']:data[side+'wait_context_us']?.[group];
+        // Vector overlaps describe the entire frame. Keep the old absolute
+        // admission threshold for that context, never for a signed work delta.
+        const threshold=group==='load'?Math.ceil(data[side+'duration_us']/20):1;
+        const items=Object.entries(overlaps||{}).filter(([,us])=>us>=threshold).sort((a,b)=>b[1]-a[1]).slice(0,3);
+        const notes=[];
+        for(const [id,us] of items){
+          const label=group==='load'?'IRQ '+id:data.wait_titles?.[id]||id;
+          if(row.levels.includes(label)&&!delta&&row.impact_us===us)continue;
+          notes.push(label+' '+measured(us));
+        }
+        if(notes.length)row.evidence+='；'+prefix+(group==='load'?'帧内线程与中断重叠':'同类等待点位覆盖')+
+          '（不累加）'+notes.join('、');
+      }
+      if(row.wait_specialty){
+        const stages=(data[side+'linked_stages']||[]).filter(stage=>stage.id===row.wait_specialty);
+        if(stages.length)row.evidence+='；'+prefix+'关联记录 '+stages.slice(0,3).map(stage=>
+          JSON.stringify(stage.detail.id)+'（TID '+stage.thread_id+'）').join('、');
+      }
+      const links=row[side+'lifecycle']||[];
+      for(const link of links.slice(0,2)){
+        row.evidence+='；'+prefix+(link.family==='lock'?'持锁关系':'关联任务')+' '+JSON.stringify(link.id)+
+          ' 与该线程自身阻塞贡献重叠 '+measured(link.overlap_us)+'（不累加）';
+      }
+      const condition=row[side+'condition_evidence'];
+      if(condition&&!row.evidence.includes(condition))row.evidence+='；'+prefix+condition;
+      const draws=row[side+'surface_draws'];
+        if(draws?.length){
+          row.evidence+='；'+prefix+'OnDraw 按节点所属进程统计的排他 Running '+draws.slice(0,3).map(d=>
+            (d.process_name||d.surface)+'（PID '+d.pid+'） '+measured(d.running_us)).join('、');
+        }
+        const pairs=row[side+'priority_pairs']||[];
+        for(const pair of pairs){
+          const detail='阻塞线程优先级 '+(pair.blocker_priority??'未记录')+'（TID '+pair.blocker_tid+'），'+
+            '主线程优先级 '+(pair.main_priority??'未记录')+'（TID '+pair.main_tid+'）';
+          row.evidence+='；'+prefix+detail+(pairs.length>1?'，累计 '+measured(pair.duration_us):'');
+        }
+      }
+      return row;
+    });
+  }
+
+  function frameCostLabels(){
+    return {load:'负载',supply:'供给不足',sleep:'Sleep 阻塞',d:'D 状态阻塞',lock:'锁阻塞',io:'IO 阻塞',unresolved:'原因待确认'};
+  }
+  function hasFrameMatch(item){
+    const match=item?.baseline_match;
+    return Boolean(match?.matched||match?.reference_only);
+  }
+
+  function framePairAttribution(item){
+    const difference=item?.target?.frame_attribution_difference||item?.target?.frame_information?.frame_attribution_difference||
+      item?.difference_investigation?.frame_attribution_difference;
+    if(difference?.status==='new_frame')
+      return !hasFrameMatch(item)&&!item.baseline_match?.not_applicable?difference:null;
+    return hasFrameMatch(item)?difference:null;
+  }
+
+  // Decorate only displayed regressions, after ledger grouping, admission and ranking.
+  function differenceRow(row,newIssue){
+    const levels=[...row.levels];
+    const leaf=levels.pop();
+    if(newIssue)levels.push('新增'+leaf);
+    else if(/(?:原因|根因)待确认$/.test(leaf))levels.push('耗时增加，'+leaf);
+    else if(/(?:增加|变多|加重|延长)$/.test(leaf))levels.push(leaf);
+    else if(leaf.endsWith('高负载'))levels.push(leaf.slice(0,-3)+'负载增加');
+    else if(/(?:时间|耗时|负载|损失|延迟)$/.test(leaf))levels.push(leaf+'增加');
+    else if(/(?:阻塞|竞争|等待|被占用)$/.test(leaf))levels.push(leaf+'时间增加');
+    else levels.push(leaf+'影响时长增加');
+    return {...row,levels,root_cause:levels.join('·')};
+  }
+
+  function pairedCauseTables(row, difference, target, baseline){
+    const group=row.attribution_group;
+    const {lock,worker,part,children,role}=row.traceBinding||{};
+    const rows=[];
+    const name=row.levels.slice(1).join('·')||row.root_cause;
+    const ms=us=>us==null?null:us/1000;
+    if(lock){
+      rows.push({name,metric:'锁等待',unit:'ms',target:ms(lock.target_us),baseline:ms(lock.baseline_us),delta:ms(lock.delta_us)});
+      const leader=side=>side?.lock_groups?.find(r=>r.role===lock.role&&
+        r.lock_group[0]===lock.lock_group[0]&&r.lock_group[1]===lock.lock_group[1])?.leader;
+      const describe=peer=>peer&&(peer.title||peer.thread_name)+'（TID '+peer.thread_id+'）';
+      const t=leader(target),b=leader(baseline);
+      if(t||b){
+        rows.push({name,metric:'最大贡献关联线程',target:describe(t),baseline:describe(b)});
+        rows.push({name,metric:'该侧线程贡献',unit:'ms',target:ms(t?.contribution_us),baseline:ms(b?.contribution_us)});
+      }
+    }else if(group==='load'&&role){
+      // Use the same function subtraction as the signed remainder, separately by role.
+      const residual=side=>{
+        if(!side?.breakdown_us?.load)return null;
+        return (side.breakdown_us.load[role]||0)-(side.functions||[]).reduce(
+          (sum,fn)=>fn.role===role?sum+fn.load_us:sum,0);
+      };
+      rows.push({name,metric:'未归集负载',unit:'ms',target:ms(residual(target)),
+        baseline:ms(residual(baseline)),delta:ms(row.impact_us)});
+    }else if(worker){
+      rows.push({name,metric:'阻塞贡献',unit:'ms',target:ms(worker.target_us),baseline:ms(worker.baseline_us),delta:ms(worker.impact_us)});
+    }else if(part==='common_parent'||group==='io'){
+      const signed=difference.ranking?.find(r=>r.group===group&&r.part==='common_parent');
+      rows.push({name,metric:'等待时长',unit:'ms',target:ms(target?.totals_us?.[group]??signed?.target_us),
+        baseline:ms(baseline?.totals_us?.[group]??signed?.baseline_us),delta:ms(row.impact_us)});
+      if(children){
+        for(const child of row.waitDetails?.slice(0,3)||[]){
+          if(child.target_us==null)continue;
+          rows.push({name:child.thread_name,metric:child.mechanism,unit:'ms',target:ms(child.target_us),
+            baseline:ms(child.baseline_us),delta:ms(child.impact_us)});
+        }
+      }
+    }else if(group==='supply'){
+      const cluster=Object.hasOwn(difference.cluster_us||{},part);
+      const signed=difference.ranking?.find(r=>r.group===group&&r.part===part);
+      const value=side=>cluster?side?.cluster_us:side?.breakdown_us?.supply;
+      const amount=(side,fallback)=>value(side)?value(side)[part]??0:fallback;
+      rows.push({name,metric:'供给损失',unit:'ms',target:ms(amount(target,signed?.target_us)),
+        baseline:ms(amount(baseline,signed?.baseline_us)),delta:ms(row.impact_us)});
+    }
+    return rows.length?[{title:'影响时长',rows}]:[];
+  }
+
+  function displayedFrameRows(item,fullLedger=false){
+    const difference=framePairAttribution(item);
+    if(fullLedger&&difference?.status==='new_frame')return frameAttributionRows(item.target,false,true);
+    if(difference?.status==='new_frame')return frameAttributionRows(item.target)?.map(row=>({
+      comparison_tables:[{title:'未匹配基线，按零记账',rows:[{name:row.root_cause,metric:'影响时长',unit:'ms',
+        target:row.impact_us/1000,baseline:0,delta:row.impact_us/1000}]}],
+      ...differenceRow(row,true),amount:'+'+row.amount,evidence:row.evidence.replace(/^影响时长 /,'影响时长 +')
+    }));
+    if(difference?.status!=='measured')return frameAttributionRows(item?.target);
+    const ioTitles=new Set([item.target,item.baseline].map(side=>
+      (side?.frame_attribution||side?.frame_information?.frame_attribution)?.display_titles?.io).filter(Boolean));
+    const rows=frameAttributionRows({frame_attribution_difference:difference,analysis_results:item.difference_results,
+      baselineLedger:item.baseline?.frame_attribution||item.baseline?.frame_information?.frame_attribution,
+      ioTitle:ioTitles.size===1?[...ioTitles][0]:null},true,fullLedger);
+    if(fullLedger||!rows)return rows;
+    const ledger=side=>side?.frame_attribution||side?.frame_information?.frame_attribution;
+    return rows.map(row=>{
+      const result=differenceRow(row,row.newIssue);
+      if(row.attribution_group==='supply'&&row.traceBinding?.part==='higher_capacity_busy'){
+        result.target_occupant_groups=ledger(item.target)?.occupant_groups;
+        result.baseline_occupant_groups=ledger(item.baseline)?.occupant_groups;
+      }
+      if(!row.comparison_tables?.length){
+        result.comparison_tables=pairedCauseTables(row,difference,ledger(item.target),ledger(item.baseline));
+      }
+      return result;
+    });
+  }
+
+  function emptyFrameDifference(difference){
+    const us=difference.duration_us;
+    return '帧长差异 '+(us>0?'+':'')+(us/1000).toFixed(3)+' ms，暂无可展示的劣化根因';
   }
 
 function frameInformation(info={}){
@@ -1859,31 +2484,78 @@ function durationRange(bounds){
     if(!SHOW_FRAME_KEY_EVIDENCE)return "";
     const locks=groupLockEvents(Array.isArray(cause?.lock_events)?cause.lock_events:[]);
     const files=savedIoObjects(cause);
-    if(!fact&&!locks.length&&!files.length)return "";
+    const observed=[];
+    for(const io of cause?.io_details||[]){
+      for(const [label,list] of [['等待期间同期访问',io.overlapping_files],['帧内关联',io.scope_files]]){
+        for(const file of list||[])if(!files.some(row=>row.file===file&&row.thread_id===io.thread_id))
+          observed.push(`<tr><td>${esc(file)}</td><td>${esc(io.thread_id)}</td><td>${label}</td></tr>`);
+      }
+    }
+    const fileContext=observed.length?
+      `<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">IO 相关文件</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>文件路径／dev ino</th><th>TID</th><th>关联范围</th></tr></thead><tbody>${observed.join('')}</tbody></table></div><p class="muted">仅确认文件关联，无法确定各文件的等待时长。</p></div>`:
+      cause?.io_details&&!files.length&&!fact?.io_file?.length?'<div class="muted">IO等待文件：Trace 未提供可关联的文件路径或 dev/ino。</div>':'';
+    if(!matched&&!fact&&!locks.length&&!files.length&&!fileContext)return "";
     fact=fact||{};
     if(files.length)fact={...fact,io_file:[]};
     const ioEvidence=files.length?`<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">IO等待文件</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>文件路径／dev ino</th><th>请求次数</th><th>折算影响时长</th></tr></thead><tbody>${files.map(row=>`<tr><td>${esc(row.file)}${row.thread_id!=null?`<br><span class="muted">${esc(row.thread_name||"线程")}（TID ${esc(row.thread_id)}）</span>`:""}</td><td>${esc(row.count??'未提供')}</td><td>${row.impact_duration_ns!=null?`${esc(displayNumber(row.impact_duration_ns/1e6))} ms`:'未提供'}</td></tr>`).join('')}</tbody></table></div><p class="muted">IO影响为折算时长。</p></div>`:'';
     const lockEvidence=locks.length?`<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">锁竞争</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>锁类型</th><th>锁名称／等待位置</th><th>持锁线程</th><th>次数</th><th>累计等待时长</th></tr></thead><tbody>${locks.map(event=>`<tr><td>${event.lock_kind==='art_runtime_lock'?'ART 内部锁':'Java Monitor'}</td><td>${esc(event.lock_name)}${event.wait_location?`<br>${esc(event.wait_location)}`:''}${event.blocking_from?`<br>等待调用：${esc(event.blocking_from)}`:''}${event.lock_kind==='java_monitor'?'<br>锁对象标识未提供，不能确认是否为同一对象':''}</td><td>${event.owner_tid!=null?`${esc(event.owner_thread_name||'线程')}（TID ${esc(event.owner_tid)}）`:event.owner_runtime_name?`${esc(event.owner_runtime_name)}（ART 线程 ID ${esc(event.owner_runtime_id)}，Linux TID 未确认）`:'未提供'}</td><td>${event.count}</td><td>${event.wall_duration_ms!=null?`${esc(displayNumber(event.wall_duration_ms))} ms（墙钟并集）`:'未提供'}${event.count>1?`<details><summary>查看 ${event.count} 个片段</summary>${event.segments.map(segment=>`<div>${segment.start_ns!=null&&segment.end_ns!=null?`${esc(displayNumber(segment.start_ns/1e6))} ～ ${esc(displayNumber(segment.end_ns/1e6))} ms；${esc(displayNumber((segment.end_ns-segment.start_ns)/1e6))} ms（墙钟）`:'时间未提供'}</div>`).join('')}</details>`:''}</td></tr>`).join('')}</tbody></table></div></div>`:'';
     const num=v=>v==null?'未提供':displayNumber(v)+' ms';
     const labels={cnt:'调用次数',running_time:'Running',total_time:'总时长',cost:'阻塞时长',runnable_time:'Runnable',sleep_time:'Sleep',d_time:'D',io_time:'IO',caller:'caller',count:'次数',cpu_load:'等效大核运行时长'};
-    const otherFunctions=matched?'':(Array.isArray(fact.other_functions)&&fact.other_functions.length?`<div class="table-wrap"><table><thead><tr><th>函数</th><th>Running</th><th>调用次数</th></tr></thead><tbody>${fact.other_functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(num(v.running_time))}</td><td>${esc(v.cnt??"未提供")}</td></tr>`).join('')}</tbody></table></div>`:'');
-    const compactValue=v=>v==null?'—':typeof v==='number'?displayNumber(v):String(v);
-    const metricCell=r=>{
-      if(!r)return '— / — / —';
-      const delta=r.delta==null?'—':`${Number(r.delta)>0?'+':''}${compactValue(r.delta)}`;
-      return `${esc(compactValue(r.target))} / ${esc(compactValue(r.baseline))} / ${esc(delta)}`;
-    };
-    const comparison=(fact.comparison_tables||[]).map(t=>{
-      const rows=Array.isArray(t.rows)?t.rows:[];
-      const metrics=[...new Set(rows.map(r=>r.metric).filter(Boolean))];
-      const names=[...new Set(rows.map(r=>r.name).filter(Boolean))];
-      const lookup=new Map(rows.map(r=>[`${r.name}\u0000${r.metric}`,r]));
-      const unitFor=metric=>rows.find(r=>r.metric===metric)?.unit||'';
-      return `<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">${esc(t.title)}对比</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>对象</th>${metrics.map(metric=>`<th>${esc(labels[metric]||metric)}${unitFor(metric)?`（${esc(unitFor(metric))}）`:''}<small>目标 / 基线 / 差值</small></th>`).join('')}</tr></thead><tbody>${names.map(name=>`<tr><td>${esc(name)}</td>${metrics.map(metric=>`<td>${metricCell(lookup.get(`${name}\u0000${metric}`))}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
+    const worker=cause?.load_worker;
+    const otherFunctions=!matched&&fact.other_functions?.length?`
+      ${worker?`<div class="root-cause-evidence-title">${esc(worker)} 函数负载</div>`:''}
+      <div class="table-wrap"><table class="function-evidence"><thead><tr><th>函数</th><th>${worker?'排他 Running':'Running'}</th>${worker?'<th>等效大核负载</th>':''}<th>调用次数</th></tr></thead>
+      <tbody>${fact.other_functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(num(v.running_time))}</td>${worker?`<td>${esc(equivalentRunningText(v))}</td>`:''}<td>${esc(v.cnt??"未提供")}</td></tr>`).join('')}</tbody></table></div>`:'';
+    const tables=[...(fact.comparison_tables||[])];
+    if(matched){
+      const sides=['target','baseline'];
+      const functions=sides.map(side=>new Map((cause?.[side+'_other_functions']||[]).map(v=>[v.function_name,v])));
+      const rows=[];
+      for(const name of new Set(functions.flatMap(m=>[...m.keys()]))){
+        const [t,b]=functions.map(m=>m.get(name));
+        for(const [key,metric,unit] of [['running_time','排他 Running','ms'],['cpu_load','等效大核负载','ms'],['cnt','调用次数','']]){
+          if(t?.[key]==null&&b?.[key]==null&&key!=='cpu_load')continue;
+          const value=v=>key==='cpu_load'&&v&&v.equivalent_running_status&&v.equivalent_running_status!=='complete'
+            ?equivalentRunningText(v):v?.[key];
+          const target=value(t),baseline=value(b);
+          rows.push({name,metric,unit,target,baseline,delta:typeof target==='number'&&typeof baseline==='number'?target-baseline:null});
+        }
+      }
+      if(rows.length)tables.push({title:(cause.load_worker||'阻塞线程')+' 函数负载',rows});
+      const ioRows=[];
+      const io=sides.map(side=>cause?.[side+'_io_details']||[]);
+      for(const role of new Set(io.flat().map(r=>r.role))){
+        const [t,b]=io.map(list=>list.find(r=>r.role===role));
+        const name=({main:'主线程',render:'渲染线程',rs_main:'RS 主线程',rs_render:'RS 渲染线程'})[role]||cause.load_worker||'IO';
+        if(t?.waits!=null||b?.waits!=null)ioRows.push({name,metric:'等待次数',target:t?.waits,baseline:b?.waits,
+          delta:t?.waits!=null&&b?.waits!=null?t.waits-b.waits:null});
+        for(const [field,metric] of [['overlapping_files','等待期间同期访问'],['scope_files','帧内关联']]){
+          if(t?.[field]?.length||b?.[field]?.length)ioRows.push({name,metric,target:t?.[field]?.join('、'),baseline:b?.[field]?.join('、')});
+        }
+      }
+      const objects=sides.map(side=>savedIoObjects({io_objects:cause?.[side+'_io_objects']}));
+      if(objects.some(list=>list.length)){
+        const [target,baseline]=objects.map(list=>list.map(v=>v.file+
+          (v.count!=null?'，'+v.count+' 次':'')+(v.impact_duration_ns!=null?'，折算 '+(v.impact_duration_ns/1e6).toFixed(3)+' ms':'')).join('、'));
+        ioRows.push({name:'IO等待文件',metric:'请求及影响',target,baseline});
+      }
+      if(ioRows.length)tables.push({title:'IO 阻塞',rows:ioRows});
+    }
+    const comparison=tables.map(t=>{
+      const body=(t.rows||[]).map(r=>{
+        const value=v=>v==null||v===''?'未提供':typeof v!=='number'?String(v):
+          r.unit==='ms'?v.toFixed(3):Number.isInteger(v)?String(v):displayNumber(v);
+        const delta=r.delta==null?'—':(r.delta>0?'+':'')+value(r.delta);
+        return '<tr><td>'+esc(r.name)+'</td><td>'+esc(labels[r.metric]||r.metric)+(r.unit?'（'+esc(r.unit)+'）':'')+
+          '</td><td>'+esc(value(r.target))+'</td><td>'+esc(value(r.baseline))+'</td><td>'+esc(delta)+'</td></tr>';
+      }).join('');
+      return body?'<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">'+esc(t.title)+
+        '对比</div><div class="table-wrap"><table class="paired-evidence-table"><thead><tr><th>对象</th><th>指标</th>'+
+        '<th>目标</th><th>基线</th><th>差值（目标−基线）</th></tr></thead><tbody>'+body+'</tbody></table></div></div>':'';
     }).join('');
 const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${fact.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.blockers)&&fact.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞线程</th><th>阻塞</th><th>Running</th><th>Runnable</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${fact.blockers.map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.io_file)&&fact.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${fact.io_file.map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(fact.high_load_threads)&&fact.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th>${fact.high_load_threads.some(v=>v.running_time!=null)?'<th>CPU占用时长</th>':''}<th>等效大核运行时长</th></tr></thead><tbody>${fact.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td>${fact.high_load_threads.some(v=>v.running_time!=null)?`<td>${esc(num(v.running_time))}</td>`:''}<td>${esc(equivalentRunningText(v))}</td></tr>`).join("")}</tbody></table></div>`:""}`;
-    if(!lockEvidence&&!ioEvidence&&!comparison&&!otherFunctions&&!targetOnly)return "";
-    return `<div class="root-cause-evidence"><div class="root-cause-evidence-label">关键证据</div>${lockEvidence}${ioEvidence}${comparison}${otherFunctions}${targetOnly}</div>`;
+    if(!lockEvidence&&!ioEvidence&&!fileContext&&!comparison&&!otherFunctions&&!targetOnly)return "";
+    return `<div class="root-cause-evidence"><div class="root-cause-evidence-label">关键证据</div>${lockEvidence}${ioEvidence}${fileContext}${comparison}${otherFunctions}${targetOnly}</div>`;
   }
 
   function mergedConclusionDetails(cause){
@@ -1974,16 +2646,41 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const mechanism=cause.root_cause_id?.replace(/^blocker_/,'');
       const idle=mechanism==='cpu_not_migrated_to_higher_capacity';
       const detail=cause.investigation_detail;
-      if((!idle&&mechanism!=='cpu_higher_capacity_occupied')||!detail?.placements?.length)return original;
+      const occupantTable=detail=>detail?.top_occupants_by_cpu?.length?
+        `<div class="table-wrap"><table class="cpu-occupants">
+          <thead><tr><th>候选核</th><th>占用时长前三名（仅计实测重叠区间）</th></tr></thead>
+          <tbody>${detail.top_occupants_by_cpu.map(core=>`<tr><td>CPU ${esc(core.cpu)}</td><td>${core.threads.map(t=>
+            `<span>${esc(t.thread_name||'')}（TID ${esc(t.thread_id)}） ${(t.occupied_ns/1e6).toFixed(3)} ms</span>`).join('、')}</td></tr>`).join('')}</tbody></table></div>`:
+        '<div class="muted">未记录完整占用时长，无法排名。</div>';
+      const participants=matched?[...(cause.target_occupant_groups||[]).map(p=>({...p,side:'目标帧'})),
+        ...(cause.baseline_occupant_groups||[]).map(p=>({...p,side:'基线帧'}))]:cause.occupant_groups;
+      if(matched&&participants.length){
+        const byCpu=new Map();
+        for(const p of participants){
+          const role=p.role==='blocker'?'阻塞线程':p.role==='main'?'主线程':'渲染线程';
+          for(const core of p.top_occupants_by_cpu||[]){
+            if(!byCpu.has(core.cpu))byCpu.set(core.cpu,{'目标帧':[],'基线帧':[]});
+            const title=p.side+role+'（TID '+esc(p.thread_id)+'）核簇供给损失 '+(p.loss_us/1000).toFixed(3)+' ms';
+            const threads=core.threads.map(t=>esc(t.thread_name||'')+'（TID '+esc(t.thread_id)+'） '+(t.occupied_ns/1e6).toFixed(3)+' ms');
+            byCpu.get(core.cpu)[p.side].push([title,...threads].join('<br>'));
+          }
+        }
+        if(byCpu.size)return original+'<div class="root-cause-evidence"><div class="table-wrap">'+
+          '<table class="paired-evidence-table cpu-occupants"><thead><tr><th>候选核</th><th>目标</th><th>基线</th></tr></thead><tbody>'+
+          [...byCpu].map(([cpu,cell])=>'<tr><td>CPU '+esc(cpu)+'</td><td>'+(cell['目标帧'].join('<br>')||'未提供')+
+            '</td><td>'+(cell['基线帧'].join('<br>')||'未提供')+'</td></tr>').join('')+'</tbody></table></div>'+
+          '<div class="muted">每核列出实测重叠时长前三名。不同核的重叠时长不能相加为供给损失。</div></div>';
+      }
+      const tables=participants?.length?participants.map(p=>
+        `<div class="root-cause-evidence-title">${p.side||''}${p.role==='blocker'?'阻塞线程':p.role==='main'?'主线程':'渲染线程'}（TID ${esc(p.thread_id)}）核簇供给损失 ${(p.loss_us/1000).toFixed(3)} ms</div>`+occupantTable(p)
+      ).join('')+'<div class="muted">不同候选核可同时被占用，重叠时长不能相加为供给损失。</div>':idle?'':occupantTable(detail);
+      const ranking=tables?`<div class="root-cause-evidence">${tables}</div>`:'';
+      if((!idle&&mechanism!=='cpu_higher_capacity_occupied')||!detail?.placements?.length)
+        return original+(participants?.length?ranking:'');
       const parent=cause.investigation_parent;
       const dependency=parent?.family==='wakeup_dependency' && !cause.thread_name && (idle || !parent.contribution_ns)?
         `<div class="analysis-result-evidence">依赖线程 ${esc(parent.worker_name||'')} TID ${esc(parent.worker_tid)}${parent.waiting_thread_id!=null?' · 等待方 TID '+esc(parent.waiting_thread_id):''}</div>`:'';
-      const ranking=idle?'':detail.top_occupants_by_cpu?.length?
-        `<div class="frame-scheduler-table-wrap"><table class="frame-scheduler-table">
-          <thead><tr><th>候选核</th><th>占用时长前三名（仅计实测重叠区间）</th></tr></thead>
-          <tbody>${detail.top_occupants_by_cpu.map(core=>`<tr><th scope="row">CPU ${esc(core.cpu)}</th><td>${core.threads.map(t=>
-            `${esc(t.thread_name||'')}（TID ${esc(t.thread_id)}） ${(t.occupied_ns/1e6).toFixed(3)} ms`).join('、')}</td></tr>`).join('')}</tbody></table></div>`:
-        '<div class="muted">未记录完整占用时长，无法排名。</div>';
+
 
       function cpuList(values){
         const ids=[...new Set(values)].sort((a,b)=>a-b),parts=[];
@@ -2045,13 +2742,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const seen=new Set();
     // Keep independently measured lock groups; retain original evidence ranks.
     const rows=Array.isArray(results)?results.filter(r=>{
+      if(r.attribution_group)return true;
       const key=r.lock_group?JSON.stringify([r.root_cause_id,r.lock_group,r.root_cause_thread_id??r.thread_id]):r.root_cause;
       if(seen.has(key))return false;
       seen.add(key);
       return true;
-    }).filter((row,index)=>index<5||row.state_supplement):[];
+    }).slice(0,5):[];
     if(!rows.length&&!summary)return "";
     const facts=Array.isArray(evidenceFacts)?evidenceFacts:[];
+    const usedFacts=new Set();
     const resultItem=(index,body)=>`<article class="analysis-result-item">
       <div class="analysis-result-index">${esc(index)}</div>
       <div class="analysis-result-body">${body}</div>
@@ -2061,13 +2760,38 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       <div class="analysis-result-list">
         ${summary?resultItem(rows.length?'Δ':1,summary):''}
         ${rows.map((r,idx)=>{
-          const fact=r.state_supplement?null:facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id)||facts.find(f=>Number(f.rank)===Number(r.rank??results.indexOf(r)+1));
-          return resultItem(r.report_rank??idx+1,`
-            <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(causeTitle(r.root_cause||"待确认"))}</div>
+          const name=r.trace_point?r.root_cause:r.attribution_group?r.levels.map(level=>causeTitle(level)).join('·'):causeTitle(r.root_cause||"待确认");
+          let fact;
+          if(r.attribution_group){
+            const candidates=facts.filter(f=>r.root_cause_id&&f.root_cause_id===r.root_cause_id&&
+              (!f.root_cause_scope||f.root_cause_scope===r.root_cause_scope)&&
+              (f.thread_id==null||r.thread_id==null||f.thread_id===r.thread_id)&&
+              (!f.native_decision_id||!r.native_decision_id||f.native_decision_id===r.native_decision_id));
+            const saved=candidates.length===1?candidates[0]:candidates.find(f=>f.native_decision_id&&f.native_decision_id===r.native_decision_id)||
+              candidates.find(f=>!f.native_decision_id&&Number(f.rank)===Number(r.rank));
+            if(saved&&!usedFacts.has(saved)){
+              usedFacts.add(saved);
+              fact=saved;
+            }
+            if(r.other_functions?.length&&(r.load_worker||!fact?.other_functions?.length))fact={...fact,other_functions:r.other_functions};
+            if(r.comparison_tables?.length)fact={...fact,comparison_tables:r.comparison_tables};
+          }else if(!r.state_supplement){
+            fact=facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id)||facts.find(f=>Number(f.rank)===Number(r.rank??results.indexOf(r)+1));
+          }
+          const dependencyOccupancy=r.investigation_parent?.family==='wakeup_dependency' &&
+            r.investigation_parent.contribution_ns && r.measurement_basis==='running_with_all_allowed_higher_capacity_occupied';
+      const waits=(r.waitDetails||[]).map(w=>'<div class="analysis-result-evidence" data-wait-change><strong>'+
+        esc(w.title)+'</strong>　'+esc(w.text)+'</div>');
+      return resultItem(r.report_rank??idx+1,`
+            <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(name)}</div>
               ${frequencyCapEvidence(r)}
-              ${r.investigation_parent?.family==='wakeup_dependency' && r.investigation_parent.contribution_ns && r.measurement_basis==='running_with_all_allowed_higher_capacity_occupied'?
+              ${dependencyOccupancy&&r.attribution_group?'<div class="analysis-result-evidence">影响时长 '+esc(r.amount)+'</div>':''}
+              ${dependencyOccupancy?
                 `<div class="analysis-result-evidence">等待方 TID ${esc(r.investigation_parent.waiting_thread_id)} 与依赖线程 ${esc(r.investigation_parent.worker_name||'')} TID ${esc(r.investigation_parent.worker_tid)} 关联的等待共 ${displayNumber(r.investigation_parent.contribution_ns/1e6)} ms。其中 ${displayNumber(r.impact_duration_ns/1e6)} ms 内，依赖线程运行在低算力核，允许切入的高算力核均忙。重叠时长不代表可节省时间。</div>`:
                 r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
+        ${waits.slice(0,3).join('')}
+        ${waits.length>3?'<details class="analysis-result-evidence"><summary>其余 '+(waits.length-3)+' 项阻塞增量</summary>'+waits.slice(3).join('')+'</details>':''}
+        ${r.summary_evidence?'<div class="analysis-result-evidence">'+esc(r.summary_evidence)+'</div>':''}
               ${investigationDetails(r)}
             ${workerEvidence(r)}
             ${mergedConclusionDetails(r)}
@@ -2139,7 +2863,18 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const num=v=>v==null?'未提供':displayNumber(v)+' ms';
     return `<details class="frame-key-evidence" open><summary>关键证据 · ${esc(frameDisplayName(i,0))}</summary><p class="muted">仅展示直接支撑当前结论的核心函数、线程或文件；完整明细请打开 Trace 查看。累计统计不表示阶段先后顺序或唤醒关系。</p>${factDiff}${i.baseline_match?.matched?'<p class="muted">函数、文件按名称／路径对应；线程按唯一同名统计项对应，不证明因果关系。同名不唯一、未提供或未对应的值不计算差值。</p>':""}${(i.baseline_match?.matched?[]:facts).map(f=>`<div class="evidence-fact"><span class="muted">根因 ${esc(f.rank??"")} · 支撑数据</span>${Array.isArray(f.functions)&&f.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${f.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.blockers)&&f.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞主线程的线程</th><th>阻塞时长</th><th>Running</th><th>Runnable</th><th>Sleep</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${f.blockers.map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.sleep_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.io_file)&&f.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${f.io_file.map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(f.high_load_threads)&&f.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th><th>等效大核运行时长</th></tr></thead><tbody>${f.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(equivalentRunningText(v))}</td></tr>`).join("")}</tbody></table></div>`:""}</div>`).join('')}</details>`;
   }
-  function targetFrameAnalysis(target, title, evidence){
+  function targetFrameAnalysis(target, title, evidence, attribution=frameAttributionRows(target)){
+    if(attribution?.length===0){
+      const warning=target.trace_loss_observed?'Trace 完整性不足。':'';
+      return `<div class="analysis-result-group"><div class="analysis-result-group-title">${esc(title)}</div><p class="muted">${warning}无符合展示条件的单帧根因（单项影响至少占帧长的 5%）。</p></div>`;
+    }
+    if(attribution?.length){
+      if(target.trace_loss_observed&&!attribution.some(r=>[r.evidence,r.summary_evidence].some(s=>s?.includes('Trace 完整性不足')))){
+        const first=attribution[0];
+        first.evidence='Trace 完整性不足；以下为调查记录，估算时长仅供参考。'+first.evidence;
+      }
+      return analysisResultList(attribution,title,evidence?.length?evidence:target.key_evidence||[],false);
+    }
     const local=target?.frame_local_observation;
     return local?.domain==='frame_local_absolute'
       ? analysisResultList([local,...(target.analysis_results||[]).filter(row=>row.state_supplement)],"帧内执行观测（不表示版本劣化）",[],false)
@@ -2154,9 +2889,24 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   function frameDifferenceAnalysis(i){
     const investigation=i.difference_investigation||{};
     const {status,explained_ns,unexplained_ns}=investigation;
-    if(status==='baseline_jank_not_compared'||status==='reference_only'||!i.baseline_match?.matched||
-       i.baseline?.correspondence_use==='reference_only')return '';
-    const results=i.conclusion_mode==='difference'?i.difference_results:[];
+    const difference=framePairAttribution(i);
+    if(difference?.status==='new_frame'){
+      const title='差异分析 · 新增问题（未匹配基线帧） · +'+(difference.duration_us/1000).toFixed(3)+' ms';
+      return targetFrameAnalysis(i.target,title,i.key_evidence,displayedFrameRows(i));
+    }
+    if(!hasFrameMatch(i))return '';
+    if(difference?.status==='measured'){
+      const rows=displayedFrameRows(i);
+      const scope=difference.window_basis_changed?' · 两侧帧窗口口径不同':'';
+      if(!rows?.length)
+        return '<div class="analysis-result-group"><div class="analysis-result-group-title">差异分析'+scope+'</div><p class="muted">'+esc(emptyFrameDifference(difference))+'</p></div>';
+      const title=difference.duration_us<0?"差异分析 · 整帧耗时下降，以下为局部劣化":"差异分析";
+      return analysisResultList(rows,title+scope,i.key_evidence||[],true);
+    }
+    if(status==='baseline_jank_not_compared'||difference?.status==='incompatible_frame_scope')return '';
+    const results=i.conclusion_mode==='difference'?i.difference_results?.map(row=>
+      row.contribution_delta_ns>0
+        ?differenceRow({...row,levels:[row.root_cause]},row.baseline_contribution_ns===0):row):[];
     const current=i.target?.frame_duration_ms,base=i.baseline?.frame_duration_ms;
     const signed=ms=>(ms>0?'+':'')+ms.toFixed(3)+' ms';
     const attr=investigation.attribution;
@@ -2166,13 +2916,13 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const ms=ns=>(ns/1e6).toFixed(3)+' ms',change=ns=>signed(ns/1e6);
       const describe=rows=>rows.map(([key,value])=>state[key]+' '+change(value)).join(' · ');
       const p=attr.primary;
-      const lines=['分析窗口 '+change(attr.wall_delta_ns)+'（目标 '+ms(attr.target_ns)+'，基线 '+ms(attr.baseline_ns)+'）'];
-      let lead='分析窗口耗时变化';
+      const lines=[];
+      let lead='耗时变化';
       const cause=attr.matched_rank&&results?.find(row=>row.rank===attr.matched_rank);
       if(p?.state){
         lead=cause?cause.root_cause:(p.label||phase[p.phase]+'主线程 '+state[p.state]+' 耗时增加').replace(/主线程(?=CPU|IO)/,'主线程 ');
-        if(p.phase!=='whole_frame')lines[0]+='，其中'+phase[p.phase]+' '+change(p.phase_delta_ns);
-        lines[0]+='。'+phase[p.phase]+'主线程 '+state[p.state]+' '+change(p.delta_ns)+'（从 '+ms(p.baseline_ns)+' 增至 '+ms(p.target_ns)+'）';
+        if(p.phase!=='whole_frame')lines.push(phase[p.phase]+' '+change(p.phase_delta_ns));
+        lines.push(phase[p.phase]+'主线程 '+state[p.state]+' '+change(p.delta_ns)+'（从 '+ms(p.baseline_ns)+' 增至 '+ms(p.target_ns)+'）');
         if(p.kind==='unknown_cpu_execution'){
           lines.push('该阶段无具体函数点位覆盖的 Running '+change(p.unmarked_delta_ns)+'，尚不能定位到具体函数。');
         }else if(p.state==='sleep'&&!cause){
@@ -2181,7 +2931,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       }else if(p?.kind==='scheduler_gap'){
         lead=p.label||'主线程调度记录不完整';
         if(p.phase!=='whole_frame'){
-          lines[0]+='，其中'+phase[p.phase]+' '+change(p.phase_delta_ns);
+          lines.push(phase[p.phase]+' '+change(p.phase_delta_ns));
           const observed=attr.phases.find(r=>r.phase===p.phase).state_deltas_ns;
           const measured=describe(Object.entries(observed).filter(([,n])=>Math.abs(n)>=500).sort((a,b)=>b[1]-a[1]));
           if(measured)lines.push('该阶段主线程已记录的变化　'+measured);
@@ -2201,7 +2951,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       }
       const headline='<div class="analysis-result-root">'+esc(lead)+'</div>';
       const evidence=line=>'<div class="analysis-result-evidence">'+esc(line)+'</div>';
-      lines[0]+='。';
       const summary=headline+lines.map(evidence).join('');
       const totals=increases?evidence('整窗主线程 '+increases):'';
       const breakdown=attr.phases.every(r=>r.state_deltas_ns)?`<details class="analysis-result-evidence frame-delta-details"><summary>主线程分段核对</summary>
@@ -2217,7 +2966,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }
     const parts=[];
     if(Number.isFinite(current)&&Number.isFinite(base)){
-      parts.push(`<strong>分析窗口 ${signed(current-base)}</strong>（目标 ${current.toFixed(3)} ms，基线 ${base.toFixed(3)} ms）`);
       const windows=['target','baseline'].map(side=>{
         const {start_ns:start,end_ns:end,callback_start_ns:a,callback_end_ns:b}=i[side].frame_timing||{};
         if(!(start<=a&&a<b&&b<=end))return null;
@@ -2373,9 +3121,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const x=us=>55+width*us/limit;
     const edge=(us,j)=>x(Math.max(0,Math.min(lanes[j].end,us)));
     const seconds=t=>(t/1e6).toFixed(2)+' s';
-    const reference=item.baseline_match?.reference_only;
-    const paired=b!=null&&(reference||item.baseline_match?.matched);
-    const state=paired?(reference?'仅供参考':'确认匹配'):'未匹配';
+    const paired=b!=null&&hasFrameMatch(item);
+    const state=paired?'已匹配':'未匹配';
     const selectedStages=lanes.map(({bands},j)=>bands.findIndex(s=>s.a<=binding.positions[j]&&binding.positions[j]<s.z));
     let selectedRelation='阶段对应不确定';
     const parts=[];
@@ -2564,20 +3311,20 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     if(!focus)for(const peer of drawingPeers.get(binding.series_id)||[]){
       const [at,to]=peer.drawing_timeline.positions;
       if(at===t)continue;
-      const px=x(at),match=peer.baseline_match||{};
-      if(to==null||(!match.matched&&!match.reference_only))continue;
-      const solid=match.matched&&!match.reference_only,color=solid?'#087e75':'#98620a';
-      line(px,163,x(to),184,color,1.4,solid?'none':'3 2');
-      parts.push(`<circle cx="${x(to)}" cy="184" r="3.5" stroke="${color}" fill="${solid?color:'white'}"><title>${solid?'确认':'参考'} ${esc(frameIdentityLabel(peer.baseline))} · ${seconds(to)}</title></circle>`);
+      const px=x(at);
+      if(to==null||!hasFrameMatch(peer))continue;
+      const color='#087e75';
+      line(px,163,x(to),184,color,1.4);
+      parts.push(`<circle cx="${x(to)}" cy="184" r="3.5" stroke="${color}" fill="${color}"><title>已匹配 ${esc(frameIdentityLabel(peer.baseline))} · ${seconds(to)}</title></circle>`);
     }
     parts.push('</g>');
     const captions=[];
-    const selected=(j,at,color,hollow)=>{
+    const selected=(j,at,color)=>{
       const px=x(at);
       const side=j?'baseline':'target',id=item[side]?.vsync_id??'';
       const [,us]=lanes[j].frames.find(([stamp])=>stamp===at);
       const bottom=117+j*171,top=bottom-height(us);
-      const caption=(j?(hollow?'本次参考帧':'本次匹配帧'):'本次目标帧')+' '+frameIdentityLabel(item[side]);
+      const caption=(j?'本次匹配帧':'本次目标帧')+' '+frameIdentityLabel(item[side]);
       const dir=px>55+width/2?-1:1,cy=bottom-66;
       const angle=Math.atan2(top-cy,-dir*42);
       const dx=Math.cos(angle),dy=Math.sin(angle);
@@ -2591,15 +3338,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         <text x="${px+dir*145}" y="${cy+4.5}" text-anchor="middle" style="fill:white;font-size:13px;font-weight:700">${esc(caption)}</text>`);
       parts.push(`<g data-drawing-point="${side}" data-frame-id="${esc(id)}" transform="translate(${px} ${top})">
         <title>${esc(caption)} · ${seconds(at)} · ${durationLabel(us)}</title>
-        <circle r="8" fill="white"/><circle r="5.5" stroke="${color}" stroke-width="2.5" fill="${hollow?'white':color}"/></g>`);
+        <circle r="8" fill="white"/><circle r="5.5" stroke="${color}" stroke-width="2.5" fill="${color}"/></g>`);
     };
     const u=x(t);
-    selected(0,t,'#bd402c',false);
+    selected(0,t,'#bd402c');
     if(paired){
-      const v=x(b),color=reference?'#98620a':'#087e75',dash=reference?'4 3':'none';
-      line(u,163,v,184,color,2.8,dash);
-      selected(1,b,color,reference);
-      parts.push(`<circle cx="${v}" cy="184" r="3.5" stroke="${color}" fill="${reference?'white':color}"/>`);
+      const v=x(b),color='#087e75';
+      line(u,163,v,184,color,2.8);
+      selected(1,b,color);
+      parts.push(`<circle cx="${v}" cy="184" r="3.5" stroke="${color}" fill="${color}"/>`);
     }
     lanes.forEach(({frames},j)=>{
       const color='#bd402c',y=117+j*171;
@@ -2624,7 +3371,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     label(497,379,'操作时长（s）');
     parts.push('</g>');
     return `<section class="drawing-timeline">
-      <header>操作内帧分布与阶段　${esc(data.execution_id||'')}　${state} · 目标 ${esc(frameIdentityLabel(item.target))} ${seconds(t)}${paired?' → '+(reference?'参考 ':'基线 ')+esc(frameIdentityLabel(item.baseline))+' '+seconds(b):''}
+      <header>操作内帧分布与阶段　${esc(data.execution_id||'')}　${state} · 目标 ${esc(frameIdentityLabel(item.target))} ${seconds(t)}${paired?' → 基线 '+esc(frameIdentityLabel(item.baseline))+' '+seconds(b):''}
       ${paired?`<span class="drawing-views" role="group" aria-label="时间轴视图">
         <button type="button" data-drawing-focus="full" aria-pressed="${!focus}">全程</button>
         <button type="button" data-drawing-focus="focus" aria-pressed="${focus}">聚焦选帧</button>
@@ -2636,7 +3383,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         <span style="color:#bd402c">■ 丢帧（浅色为其他丢帧）</span>
         <span style="color:#7050b0">▼ 关键事件</span>${hasAnimation?'<span style="color:#7050b0">▬ 动效区间</span>':''}
         ${lanes.some(l=>l.bands.some((b,i)=>i&&!b.eventStart))?'<span>┆ 绘制行为分界</span>':''}
-        <span style="color:#087e75">● 实线确认</span><span style="color:#98620a">○ 虚线参考</span></div>
+        <span style="color:#087e75">● 已匹配</span></div>
       <div class="drawing-scroll"><svg viewBox="0 -26 ${canvas} 413" ${focus?`style="width:${canvas/994*100}%;min-width:${canvas/994*780}px" data-center="${(x(t)+x(b))/2/canvas}"`:''} role="img" aria-label="操作内目标与基线的绘制帧长、阶段和原始选帧位置">${parts.join('')}</svg></div>
       ${shortStages.length?'<p>'+esc(shortStages.join('　·　'))+'</p>':''}
       ${eventNotes.size?`<div class="drawing-events">${Array.from(eventNotes.values(),({detail,role,times})=>`<span><b>${esc(detail)}</b>　${esc(times.join(' / '))} · ${esc(role)}</span>`).join('')}</div>
@@ -2649,7 +3396,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const capture=i.capture_label??i.unbound_operation?.capture_label;
     const executionLabel=execution!=null?'执行 ID '+execution:capture?'执行 ID 未提供（原始采集 '+capture+'）':'执行 ID 未提供';
     const singleDataset=Boolean(i?.baseline_match?.not_applicable&&!i.baseline_traces?.some(trace=>trace.trace_url));
-    const matched=Boolean(i?.baseline_match?.matched||i?.baseline_match?.reference_only);
+    const matched=hasFrameMatch(i);
     const score=i?.baseline_match?.score;
 
     const verified=i.operation_frame_match;
@@ -2667,18 +3414,17 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       groupPanel={...groupPanel,scheduler_threads:[{role:'main',available:true,thread_id:groupPanel.scheduler_range_thread_id,metrics}]};
     }
     const independent=side==='baseline'?[]:i.independent_samples||[];
-    const referenceOnly=String(i.baseline_match?.reason||'').includes('兜底')||i.baseline_match?.reference_only||i?.baseline?.correspondence_use==='reference_only';
     const priority=i.baseline_match?.baseline_priority&&baselinePriorityLabel[i.baseline_match.baseline_priority];
     const priorityBadge=priority&&!singleDataset&&!selectedBaseline&&!option?.preview
       ? '<span class="status-badge">'+priority+'</span>':'';
     const badge=singleDataset?"":
-      selectedBaseline||referenceOnly?'<span class="status-badge status-unmatched">基线仅供参考</span>':
+      selectedBaseline?'<span class="status-badge status-unmatched">基线候选预览</span>':
       verified?.basis==='single_control'?'<span class="status-badge">单样本对照</span>':
       verified?.basis==='comparable_group'?'<span class="status-badge">对照组 · '+candidates.length+' 帧</span>':matched
       ? `<span class="status-badge status-matched">已匹配${candidates.length>1?' · 一对多':score!=null?` · ${(Number(score)*100).toFixed(1)}%`:""}</span>`
       : `<span class="status-badge status-unmatched">未匹配基线</span>`;
 
-    // A ranked preview leaves the link on the selected baseline, including reference frames.
+    // A ranked preview leaves the link on the selected baseline.
     const current=option?.detail?.baseline||groupPanel||(candidatePanel?candidateDetails(i).baseline:i.baseline);
     const matchedFrame=matched||selectedBaseline
       ? (option?.preview?options[0].detail?.baseline:current) : null;
@@ -2713,7 +3459,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       <div class="frame-body">
         ${i.execution_check&&i.execution_check.status!=='执行证据不足，仅对比已对齐阶段'
           ?`<details><summary>执行核对 · ${esc(i.execution_check.status)}。原始匹配仅表示帧对应关系。</summary>${esc(i.execution_check.detail)}</details>`:''}
-        ${i.matching_review&&i.matching_review.review_origin!=='native_saved'?`<p class="muted">匹配复核：${esc(({retain:'保留原匹配',reference_only:'仅作参考',no_correspondence:'无对应帧',insufficient:'匹配未确认',target_only:'单版本'})[i.matching_review.decision]||'未确认')}。${esc(i.matching_review.reason||'')}${i.difference_investigation?.status==='matching_review_withdrawn'?' 原匹配的双帧差异结论已撤下，保留单帧原生事实。':''}</p>`:''}
+        ${i.matching_review&&i.matching_review.review_origin!=='native_saved'?`<p class="muted">匹配复核：${esc(({retain:'保留原匹配',reference_only:'保留原匹配',no_correspondence:'无对应帧',insufficient:'匹配未确认',target_only:'单版本'})[i.matching_review.decision]||'未确认')}。${esc(i.matching_review.reason||'')}${i.difference_investigation?.status==='matching_review_withdrawn'?' 原匹配的双帧差异结论已撤下，保留单帧原生事实。':''}</p>`:''}
         ${verified?.reason?`<p class="muted">${esc(verified.reason)}</p>`:''}
         <div class="compare-grid">
           ${versionPanel("target",i.target||{},side==='baseline'?"基线版本":"目标版本",!matched,
@@ -2727,11 +3473,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
               <section class="frame-analysis-column baseline-candidate-analysis" aria-label="基线帧分析">${candidateAnalysis(activeBaseline)}</section>
             </div>`
           : matched&&!candidatePanel
-          ? pairedFrameAnalysis(i)+(referenceOnly?'':frameDifferenceAnalysis(i))
+          ? pairedFrameAnalysis(i)+frameDifferenceAnalysis(i)
+          : side!=='baseline'&&framePairAttribution(i)?.status==='new_frame'?frameDifferenceAnalysis(i)
           : targetFrameAnalysis(i.target,side==='baseline'?"基线帧根因":i.interval_label?"分析结论":"单帧分析",i.key_evidence)}
           ${independent.length?analysisResultList([],independent[0].scope==='operation'?'同操作独立对照（非帧对）':'同执行锚点间独立对照（非帧对）',[],true,
             independent.map(sample=>'<div class="analysis-result-evidence" data-independent-sample>'+esc(sample.observation||'缺少唯一可核实的双侧执行范围，无法比较。')+'</div>').join('')):''}
-          ${!referenceOnly&&selectedBaseline&&activeBaseline&&(i.difference_investigation?.attribution||i.conclusion_mode==='difference'&&i.difference_results?.length)?
+          ${selectedBaseline&&activeBaseline&&(framePairAttribution(i)?.status==='measured'||i.difference_investigation?.attribution||i.conclusion_mode==='difference'&&i.difference_results?.length)?
             `<details class="analysis-result-group"><summary>预分析差异${i.baseline?.vsync_id!=null?' · 基线 VSync '+esc(i.baseline.vsync_id):''}</summary>
               ${frameDifferenceAnalysis(i)}</details>`:''}
           ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}
@@ -2906,7 +3653,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         if(roots.size&&!roots.has(causeClusterKey(getFrameFirstConclusion(i))))return false;
         if(mechanisms.size&&![i.target,i.baseline].some(frame=>frame?.special_frame_tags?.some(tag=>mechanisms.has(tag.id))))return false;
         if(radarKinds.size&&!i.target?.harmony_radar_hits?.some(hit=>radarKinds.has(hit.kind)))return false;
-        const matched=i.baseline_match?.matched||i.baseline_match?.reference_only;
+        const matched=hasFrameMatch(i);
         const matchState=matched?'matched':i.baseline_match?.not_applicable?null:'unmatched';
         if(matchStates.size&&!matchStates.has(matchState))return false;
         if(baselineStates.size){
@@ -3167,6 +3914,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function getFrameRootCauses(item){
+    const displayed=displayedFrameRows(item);
+    if(displayed)return displayed.map(row=>row.root_cause);
     const problems=(item?.target?.problem_causes||[]).map(x=>x.label).filter(Boolean);
     if(item?.baseline_match?.matched){
       if(item.difference_investigation?.attribution)return [getFrameFirstConclusion(item)];
@@ -3176,6 +3925,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function getFrameFirstConclusion(item){
+    const displayed=displayedFrameRows(item);
+    if(displayed){
+      if(displayed.length)return displayed[0].root_cause;
+      const difference=framePairAttribution(item);
+      return difference?.status==='measured'?emptyFrameDifference(difference):'无符合展示条件的单帧根因';
+    }
     const attr=item.baseline_match?.matched&&item.difference_investigation?.attribution;
     if(attr&&!attr.matched_rank)return attr.primary?.label||'差异原因待确认';
     if(item.baseline_match?.matched&&item.conclusion_mode==='difference'&&item.difference_results?.length){
@@ -3256,6 +4011,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
 
   function getFrameSearchText(item,firstCauseOnly=false){
+    const displayed=displayedFrameRows(item);
+    if(firstCauseOnly&&displayed)return [displayed[0]?.root_cause||getFrameFirstConclusion(item),displayed[0]?.evidence].filter(Boolean).join(' ').toLowerCase();
     if(firstCauseOnly){
       if(item?.baseline_match?.matched&&item.difference_investigation?.attribution&&!item.difference_investigation.attribution.matched_rank)
         return getFrameFirstConclusion(item).toLowerCase();
@@ -3266,9 +4023,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ? target.frame_local_observation : target.analysis_results?.[0];
       return [getFrameFirstConclusion(item),first?.evidence].filter(Boolean).join(' ').toLowerCase();
     }
-    const results=item?.baseline_match?.matched
+    const results=displayed||(item?.baseline_match?.matched
       ? (item?.difference_results||[])
-      : (item?.target?.analysis_results||[]);
+      : (item?.target?.analysis_results||[]));
 
     const schedulerNames=[
       ...(item?.target?.scheduler_states||[]).map(x=>x?.name),

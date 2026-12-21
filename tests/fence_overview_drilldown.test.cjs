@@ -30,6 +30,7 @@ function exercise(kind,basis,expected){
     querySelector:selector=>selector==='[data-page-target="frame"]'?{click:()=>context.renderFrames()}:null,
     querySelectorAll:selector=>selector==='.core-drill-btn'?[button]:[]};
   vm.createContext(context);
+  vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),context);
   vm.runInContext(source.slice(source.indexOf('  const setOptions ='),source.indexOf('  // Page navigation')),context);
   for(const name of ['getFrameFirstConclusion','getFrameRootCauses','causeClusterKey','getFrameSearchText','cascadeFrame','renderFrames','bindCoreIssueActions']){
     vm.runInContext(source.match(new RegExp('  function '+name+'\\([^]*?\\n  \\}'))[0],context);

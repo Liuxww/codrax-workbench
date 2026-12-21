@@ -8,6 +8,7 @@ const start = script.indexOf('  function frameCard(');
 const frameCard = script.slice(start, script.indexOf('\n  }', start) + 4);
 const received = [];
 const context = {
+  frame: {},
   cpuStageContext:()=>'',frameDisplayName: () => 'synthetic', versionPanel: () => '', unmatchedPanel: () => '',
   frameSolutionList: () => '', frameMechanismBadges: () => '', frameComparisonButton: () => '',
   analysisResultList: rows => { received.push(rows); return '原始根因'; },
@@ -15,6 +16,7 @@ const context = {
 vm.createContext(context);
 const analysisHelpers = script.slice(script.indexOf('  function targetFrameAnalysis('), start);
 const diagnosisHelpers = script.slice(script.indexOf('  function ohFrameDiagnosis('), script.indexOf('  function frameKeyEvidence('));
+vm.runInContext(script.slice(script.indexOf('function frameAttributionRows('),script.indexOf('function frameInformation(')),context);
 vm.runInContext(helpers + diagnosisHelpers + analysisHelpers + frameCard, context);
 const roots = [{root_cause: '确定性结论'}];
 const candidate = {conclusion: '<script>候选</script>', reason: '<未知因果>', evidence_ids: ['fact<1>']};

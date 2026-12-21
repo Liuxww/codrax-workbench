@@ -205,7 +205,9 @@ async function main(){
     await metric.selectOption('baseline');
     await min.fill('20');
     await max.fill('20');
-    await count(0);
+    // beta-scroll has a selected reference baseline. alpha-switch still has two candidates.
+    await count(1);
+    assert.match(await page.locator('#frameList').textContent(),/Beta 客户端/);
     await max.fill('40.4');
     await min.fill('40.4');
     await count(1);

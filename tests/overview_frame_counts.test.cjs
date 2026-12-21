@@ -22,6 +22,7 @@ Object.assign(context,{items:report.frame.items,REPORT_DATA:report,framePage:1,F
   document:{getElementById:id=>({frFilterRootCause:context.frr,frSearch:context.frs}[id]||null),
     querySelector:()=>({click:()=>context.renderFrames()}),querySelectorAll:selector=>selector==='.core-drill-btn'?buttons:[]}});
 vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),context);
 vm.runInContext(source.slice(source.indexOf('  const setOptions ='),source.indexOf('  // Page navigation')),context);
 for(const name of ['getFrameFirstConclusion','getFrameRootCauses','causeClusterKey','frameIdentityLabel','getFrameSearchText','cascadeFrame','renderFrames','bindCoreIssueActions']){
   vm.runInContext(source.match(new RegExp('  function '+name+'\\([^]*?\\n  \\}'))[0],context);

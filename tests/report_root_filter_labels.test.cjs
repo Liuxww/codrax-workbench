@@ -10,6 +10,7 @@ const context={...Object.fromEntries(['fra','frc','fro','frr','frm','frb','frs',
   document:{getElementById:()=>null},compareReportFrames:()=>0,frameCard:item=>item.frame_key,
   frRadar:null};
 vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),context);
 vm.runInContext(source.slice(source.indexOf('  const displayNumber'),source.indexOf('  function focusReportFrame')),context);
 for(const name of ['getFrameFirstConclusion','getFrameSearchText','causeClusterKey','cascadeFrame','renderFrames']){
   vm.runInContext(source.match(new RegExp('  function '+name+'\\([^]*?\\n  \\}'))[0],context);
