@@ -75,6 +75,9 @@ def test_dependency_priority_witness_does_not_overwrite_supported_worker_cause(t
     outcome, _ = branch(tmp_path, 'sleep_priority')
     finding = outcome['analysis']['startup_calculations']['findings'][0]
     nested = finding['primary_conclusion']['sleep_detail']['root_cause']
+    assert nested['mechanism'] == 'priority_inversion'
+    assert nested['priority_relation']['kernel_branch'] == 1
+    nested = nested['local_root_cause']
     assert nested['mechanism'] == 'priority_insufficiency'
     assert nested['status'] == 'supported'
     assert nested['priority_detail']['competitors']
