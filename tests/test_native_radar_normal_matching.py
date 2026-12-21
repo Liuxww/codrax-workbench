@@ -49,7 +49,8 @@ def test_radar_operation_uses_containing_frame_with_main_comm(tmp_path,platform,
     saved=prepare(result,manifest)['analysis']['findings']
     assert next(row for row in saved if row['start_ns']==findings[1]['start_ns'])[
         'scope']['operation_binding_reason']=='frame_outside_operation_intervals'
-    assert not result['analysis'].get('operation_threshold_counts')
+    threshold, = result['analysis']['operation_threshold_counts']
+    assert (threshold['operation_name'], threshold['detector'], threshold['sample_count']) == ('open','radar_count',1)
     rows=_saved_operations(tmp_path,result)
     assert {row['atom_scene_operation']:row['target_count'] for row in rows}=={
         'open':1,'未提供操作':1}
