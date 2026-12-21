@@ -1,5 +1,28 @@
 # codrax 接口契约与验收 V1
 
+### 帧卡调度证据的保存范围
+
+三平台在帧分析、帧对比较和缩略图准备完成后保存帧卡。每个参与线程的
+`frequency_supply.running_halves_ns` 按 [CPU, kHz, 前半段 ns, 后半段 ns] 保存
+原始 `intervals` 在该帧 [start_ns, end_ns) 内的运行时长，中点向下取整。
+帧卡频点范围在移除区间前写入 frame_information。旧结果仍可按原区间生成同一统计。
+限频来源、生效上限和提频交接仍使用 limit_intervals、active_limit_intervals、ramp_intervals。
+
+候选审计保留每个原始下标、准入与拒绝原因、线程、机制、影响、函数量测和交接引用。
+同一帧的范围和参与线程由外层 frame_analysis 提供。审计不重复携带现场事件树、
+函数逐调用引用或每个候选的 frame_scope_identity。已显示的结论、等待链和帧对差异独立保存。
+
+索引结果仅在 paths 明确登记的帧卡 frame_attribution 位置将单个账本作为一条证据入池。
+ResultReader 展开为独立字典。旧文件内联账本继续支持。单个 HTML 平台段内，重复账本以
+frame_information.frame_attribution_ref 指向 [列表名, 下标或候选键, target 或 baseline]，
+脚本在导航和绘制前恢复原字段。只共享完整内容一致的账本，差异和窗口仍绑定原卡片。
+
+鸿蒙、卓易通和安卓均在原生帧对比较完成后投影。帧卡检查点、analysis.json 的帧卡和离线 HTML
+保留分类账本、等待证据及差异结果。frame_attribution.scheduler 逐事件数组仅供计算；
+持久化 scheduler_names 按 TID 首次出现取名，competition_peers 按 entry、waiter_tid 和竞争线程
+thread_id 累计 overlap_us，保留首次出现顺序。页面按组及所选线程合并后排序展示前三名。
+从旧检查点发布和从旧分析文件重建报告时执行相同投影，原文件不变。逐事件调查仍需对应 Trace。
+
 ### 双版本操作的双侧影响量测
 
 鸿蒙 UI、鸿蒙 RS、卓易通客体和安卓分别按域、基线状态归集。原生 `wait_rows.sleep/d` 在同平台、同线程角色及算力可比的帧对中，按进程、归一线程名 `worker_key` 和机制匹配。基线账本没有对应问题时该项记零，保留 `baseline_thread_name` 供核对有对应项的实际线程。缺少整侧账本或同键存在歧义时不推断同一线程的差额。部分分支剪枝时，已观察到的增量仍可作为 `common_parent` 的下层证据。父项只记一次，子项只列正差，故其和可能大于净差。锁按等待角色和锁键比较，关联线程不等于已确认的持锁者。

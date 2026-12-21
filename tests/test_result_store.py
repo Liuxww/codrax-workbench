@@ -12,6 +12,24 @@ def fixture():
             'states':[[0,200,'running']]}) for i in range(5)])
 
 
+def test_frame_ledger_pool_preserves_independent_cards_and_indexed_reads(tmp_path):
+    path = tmp_path/'analysis.json'
+    data = fixture()
+    for i, row in enumerate(data['findings']):
+        ledger = dict(duration_us=200, functions=[dict(name='same-call', calls=1+(i==4))])
+        row['frame_card'] = dict(target=dict(frame_attribution=ledger))
+    write_result(path, data)
+    assert path.read_bytes().count(b'same-call') == 2
+    reader = ResultReader(path)
+    assert reader.read(('findings',)) == {'findings':data['findings']}
+    assert reader.finding_at(4) == data['findings'][4]
+    assert list(reader.iter_findings(['1','3'])) == data['findings'][1:4:2]
+    expanded = reader.read()
+    assert expanded == data
+    expanded['findings'][0]['frame_card']['target']['frame_attribution']['functions'].clear()
+    assert expanded['findings'][1] == data['findings'][1]
+
+
 def test_operation_gap_codes_round_trip_all_windows_and_metadata_rewrites(tmp_path):
     from perfsage.vnext.result_writer import update_fields
     def windows(result):

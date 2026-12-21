@@ -5,7 +5,7 @@ import logging
 from concurrent.futures import Future,ThreadPoolExecutor,wait
 from contextlib import contextmanager,nullcontext
 from threading import Event,Lock,local
-from .frame_card_records import SCHEMA
+from .frame_card_records import SCHEMA, project_card_ledgers
 from .operation_coverage import execution_lookup, operation_execution_coverage, unbound_operation
 from .frame_problem_index import project_index, version_problem_groups
 from .platform_scope import application_display_name, frame_application_label
@@ -23,7 +23,9 @@ class CardRecords:
     def __iter__(self):
         for index in range(len(self.source.references)):
             for row in self.source.iter_records(index):
-                if row.get('frame_card') is not None:yield row
+                if row.get('frame_card') is not None:
+                    project_card_ledgers(row['frame_card'])
+                    yield row
     def close(self):self.source.__exit__(None,None,None)
     def summary_records(self,*,platform=None):
         """All finalized target/baseline records, excluding large Trace evidence."""

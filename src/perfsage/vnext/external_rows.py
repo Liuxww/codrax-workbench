@@ -14,7 +14,7 @@ def encode_rows(value,encoder,*,row_transform=None):
     Report mappings can contain disk rows; their ordinary lists contain only
     JSON values. Preserve the encoder's key order, separators and escaping.
     Indented/unsupported mappings retain the standard iterator contract.
-    Optional presentation transforms run on one disk row at a time.
+    Optional presentation transforms receive the list, index and one disk row.
     """
     if encoder.indent is not None:
         yield from encoder.iterencode(value);return
@@ -22,7 +22,7 @@ def encode_rows(value,encoder,*,row_transform=None):
         yield '['
         for index,row in enumerate(value):
             if index:yield encoder.item_separator
-            yield encoder.encode(row_transform(row) if row_transform else row)
+            yield encoder.encode(row_transform(value,index,row) if row_transform else row)
         yield ']'
     elif isinstance(value,dict) and all(isinstance(key,str) for key in value):
         yield '{'

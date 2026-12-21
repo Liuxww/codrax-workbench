@@ -1,4 +1,17 @@
 (() => {
+  // Restore shared ledgers before the first render, including baseline-only cards.
+  for(const cards of [REPORT_DATA.frame?.items,REPORT_DATA.frame?.baseline_items,
+                      Object.values(REPORT_DATA.frame?.candidate_details||{})]){
+    for(const item of cards||[]){
+      for(const side of ['target','baseline']){
+        const info=item[side]?.frame_information;
+        if(!info?.frame_attribution_ref)continue;
+        const [list,index,owner]=info.frame_attribution_ref;
+        info.frame_attribution=REPORT_DATA.frame[list][index][owner].frame_information.frame_attribution;
+        delete info.frame_attribution_ref;
+      }
+    }
+  }
   // Keep evidence projection/data generation intact. Flip this single switch
   // when the frame-level key-evidence UI is ready to be re-enabled.
 const SHOW_FRAME_KEY_EVIDENCE = true;

@@ -4,6 +4,16 @@ import json
 
 SCHEMA='frame-card-checkpoint/1'
 
+SUMMARY_CANDIDATE_FIELDS = ('mechanism', 'root_cause_id', 'impact_duration_ns', 'impact_basis',
+    'impact_admission', 'thread_id', 'impact_kind', 'mechanism_proven', 'critical_path',
+    'contribution_id', 'resource_id', 'start_evidence_ref', 'end_evidence_ref', 'producer_wait_ranges')
+FUNCTION_MEASUREMENTS = ('name', 'function_key', 'exclusive_running_ns', 'equivalent_exclusive_running_ns',
+    'uncovered_exclusive_running_ns', 'inclusive_wall_ns', 'calls')
+AUDIT_FIELDS = SUMMARY_CANDIDATE_FIELDS + ('reason', 'status', 'outcome', 'thread_role', 'scheduler_state',
+    'state_selected', 'observed_ns', 'candidate_impact_ns', 'impact_threshold_ns', 'root_cause_scope',
+    'impact_group', 'impact_is_additive', 'participant_thread_ids', 'function', 'evidence', 'source_id')
+
+
 def _callback_start(finding):
     scope=finding.get('scope') or {}
     stamp=scope.get('do_frame_start_ns',scope.get('receive_vsync_start_ns'))
@@ -90,6 +100,46 @@ def drawing_timelines(analysis,by_id):
     return registry,timelines
 
 
+def project_card_ledgers(page):
+    """Keep calculated evidence on new cards and replayed checkpoints."""
+    from ..report_frame_info import display_ledger, frame_information
+    from .report_conclusions import running_frequency_halves
+    for name in ('target','baseline'):
+        frame = page.get(name)
+        if not frame:
+            continue
+        if ledger := frame.get('frame_attribution'):
+            frame['frame_attribution'] = display_ledger(ledger)
+        info = frame.get('frame_information') or {}
+        if ledger := info.get('frame_attribution'):
+            frame['frame_information'] = dict(info, frame_attribution=display_ledger(ledger))
+        analysis = frame.get('frame_analysis')
+        if not analysis:
+            continue
+        saved = frame['frame_analysis'] = dict(analysis)
+        if 'candidate_audit' in analysis:
+            # Keep one result per original index: handoff refs use the array position.
+            audit = saved['candidate_audit'] = []
+            for candidate in analysis['candidate_audit']:
+                item = {key:candidate[key] for key in AUDIT_FIELDS if key in candidate}
+                if detail := candidate.get('function_detail'):
+                    item['function_detail'] = {key:detail[key] for key in FUNCTION_MEASUREMENTS if key in detail}
+                audit.append(item)
+        for index, part in enumerate(analysis.get('participants', ())):
+            supply = part.get('frequency_supply') or {}
+            if 'intervals' not in supply:
+                continue
+            if saved['participants'] is analysis['participants']:
+                if not info:
+                    frequency = frame_information(frame).get('cpu_frequency')
+                    if frequency:
+                        frame['frame_information'] = dict(cpu_frequency=frequency)
+                saved['participants'] = list(analysis['participants'])
+            compact = dict(supply)
+            compact['running_halves_ns'] = running_frequency_halves(analysis, compact.pop('intervals'))
+            saved['participants'][index] = dict(part, frequency_supply=compact)
+
+
 def visible_card(page):
     """Keep the dependency closure of the current frame renderer only."""
     if page is None:return None
@@ -127,6 +177,7 @@ def visible_card(page):
             if frame is not None and (not isinstance(frame,dict) or frame.get('schema')!='frame-work-analysis/1' or frame.get('decision_scope')!='frame'):
                 raise ValueError('saved frame analysis has an unsupported native schema')
             page[name]['analysis_results']=[cause(row) for row in page[name].get('analysis_results',[])]
+    project_card_ledgers(page)
     if 'difference_results' in page:
         page['difference_results']=[cause(row) for row in page['difference_results']]
     return page
@@ -227,6 +278,10 @@ def prepare(outcome,manifest):
                 if context:page[name]['summary_context']=context
                 else:page[name].pop('summary_context',None)
                 info=frame_information(page[name],finding=finding)
+                # The saved card already carries the ledger at frame scope.
+                # HTML projection moves it into frame_information on export.
+                for key in ('frame_attribution','frame_attribution_difference'):
+                    if page[name].get(key):info.pop(key,None)
                 if info:page[name]['frame_information']=info
                 scope=finding.get('scope') or {}
                 if scope.get('harmony_radar_hits'):

@@ -1,6 +1,6 @@
 """Indexed evidence, independent of analysis and presentation.
 
-Only derived evidence lists are pooled. Mutable analysis callers explicitly
+Derived evidence lists and frame ledgers are pooled. Mutable analysis callers explicitly
 materialize independent records; read-only callers can select top-level fields
 or observations without decoding the whole evidence population. A result file
 is self-contained for archive, copy and restoration. During progressive
@@ -403,6 +403,8 @@ class ResultReader:
                 rows=json.loads(b'['+b','.join(blobs)+b']')
                 if any(tag==1 and not isinstance(row,dict) for (tag,_),row in zip(target[location[-1]],rows)):
                     raise ValueError('invalid result evidence record')
+                if location[-1]=='frame_attribution':
+                    rows, = rows
                 target[location[-1]]=rows
         return result
     def _field_bounds(self,span):
@@ -601,6 +603,8 @@ class ResultReader:
                         else:
                             rows.append(pool[value]);owned[value]=1
                     else:raise ValueError('invalid result evidence reference')
+                if location[-1]=='frame_attribution':
+                    rows, = rows
                 target[location[-1]]=rows
             for key in RESERVED:result.pop(key,None)
             return _expand_operation_gaps(result)

@@ -207,7 +207,17 @@ def test_same_function_keeps_thread_call_identity_and_saved_report(tmp_path):
     report=adapt(trace_result(analysis,manifest),explanation_source=lambda *args,**kwargs:{})
     card=next(item for item in report['frame']['items'] if item['target'].get('frame_analysis'))
     saved=visible_card(json.loads(json.dumps(card)))
-    assert saved['target']['frame_analysis']==card['target']['frame_analysis']
+    compact=saved['target']['frame_analysis']
+    original=card['target']['frame_analysis']
+    assert compact['work_states_ns']==original['work_states_ns']
+    assert len(compact['candidate_audit'])==len(original['candidate_audit'])
+    for entry,raw in zip(compact['candidate_audit'],original['candidate_audit']):
+        assert all(entry.get(k)==raw.get(k) for k in ('thread_id','mechanism','outcome','impact_duration_ns'))
+        if raw.get('function_detail'):
+            detail=entry['function_detail']
+            assert detail.get('function_key')==raw['function_detail'].get('function_key')
+            assert 'source_call_refs' not in detail
+    assert all('intervals' not in p.get('frequency_supply',{}) for p in compact['participants'])
     assert '不等于帧墙钟收益' in json.dumps(saved,ensure_ascii=False)
 
 

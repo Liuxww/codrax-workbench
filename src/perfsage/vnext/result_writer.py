@@ -96,7 +96,7 @@ def write_indexed(path,value,*,frame_payload=None,seal=False):
     try:
         with _evidence_pool(path.parent) as (intern,payloads):
             def encoded(item,prefix):
-                locations=list(_lists(item))
+                locations=list(_lists(item,pool_ledgers=prefix[0]=='findings'))
                 if not locations:return item
                 root=dict(item) if isinstance(item,dict) else list(item)
                 for location,rows in locations:

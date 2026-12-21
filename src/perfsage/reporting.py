@@ -383,14 +383,33 @@ class ReportRenderer:
                 if result is evidence:result=dict(evidence)
                 result[side]={'_codrax_lazy_window':identity}
             return result
+        # References are local to this platform section. Keep only the digest
+        # and address of the first full ledger, never all frame objects.
+        ledger_locations = {}
+        def share_ledgers(item, field, position):
+            for side in ('target', 'baseline'):
+                info = (item.get(side) or {}).get('frame_information') or {}
+                ledger = info.get('frame_attribution')
+                if not ledger:
+                    continue
+                encoded = json.dumps(ledger, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+                digest = sha256(encoded).digest()
+                if digest in ledger_locations:
+                    info['frame_attribution_ref'] = ledger_locations[digest]
+                    del info['frame_attribution']
+                else:
+                    ledger_locations[digest] = (field, position, side)
+            return item
+
         if candidate_details := (report_data.get('frame') or {}).get('candidate_details'):
             details={}
             for identity,item in candidate_details.items():
                 item=_compact_frame_item(item)
                 if evidence:=shared_evidence(item.get('trace_evidence')):
                     item=dict(item,trace_evidence=evidence)
-                details[identity]=item
+                details[identity]=share_ledgers(item, 'candidate_details', identity)
             report_data=dict(report_data,frame=dict(report_data['frame'],candidate_details=details))
+
         # Both versions use the same bounded compaction and evidence sidecars.
         for field in ('items','baseline_items'):
             items=(report_data.get('frame') or {}).get(field) or []
@@ -422,7 +441,8 @@ class ReportRenderer:
             elif items:
                 if not isinstance(items,JsonRows):
                     report_data=dict(report_data,frame=dict(report_data['frame'],
-                        **{field:[_compact_frame_item(item) for item in items]}))
+                        **{field:[share_ledgers(_compact_frame_item(item), field, pos)
+                                  for pos, item in enumerate(items)]}))
         environment, template, context = self._template(report_data, report_title)
         marker = '__CODRAX_STREAMED_REPORT_PAYLOAD_72dc93__'
         original = environment.filters['tojson']
@@ -447,9 +467,16 @@ class ReportRenderer:
         yield prefix
         encoder = json.JSONEncoder(**dict(environment.policies['json.dumps_kwargs'],
             ensure_ascii=False,separators=(',',':')))
+        def project_row(rows, position, row):
+            item = _compact_frame_item(row)
+            for field in ('items', 'baseline_items'):
+                if rows is (report_data.get('frame') or {}).get(field):
+                    return share_ledgers(item, field, position)
+            return item
+
         def encode(value):
             from .vnext.external_rows import encode_rows
-            tokens=encode_rows(value,encoder,row_transform=_compact_frame_item)
+            tokens=encode_rows(value,encoder,row_transform=project_row)
             while True:
                 batch=tuple(islice(tokens,128))
                 if not batch: break

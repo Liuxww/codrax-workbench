@@ -15,6 +15,89 @@ from perfsage.vnext.external_rows import JsonRows
 ROOT=Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize('platform', ['harmony','guest','android'])
+def test_saved_frequency_halves_and_candidate_refs(platform):
+    from perfsage.vnext.frame_card_records import visible_card
+    from perfsage.vnext.report_conclusions import _running_clocks
+    from perfsage.vnext.version_summary import _frame
+
+    supply = dict(schema='cpu-frequency-supply/1', limit_intervals=[dict(limit_origin='ipa')],
+        intervals=[dict(cpu=1, domain_id=1, frequency=1200000, start_ns=l, end_ns=r)
+                   for l,r in [(0,13),(14,18),(19,21)]])
+    detail = dict(name='layout', exclusive_running_ns=7, calls=2, source_call_refs=['raw'])
+    analysis = dict(schema='frame-work-analysis/1', decision_scope='frame', start_ns=10, end_ns=21,
+        participants=[dict(thread_id=4,thread_role='main',frequency_supply=supply)],
+        candidate_audit=[dict(reason='below_threshold',frame_scope_identity={'raw':1}),
+                         dict(thread_id=4,root_cause_id='function_load',function_detail=detail)])
+    page = dict(target=dict(platform=platform,frame_analysis=analysis,analysis_results=[]))
+    original = deepcopy(page)
+    card = visible_card(page)
+    assert page == original and visible_card(card) == card
+    assert _frame(dict(frame_card=page)) == _frame(dict(frame_card=card))
+    saved = card['target']['frame_analysis']
+    freq = saved['participants'][0]['frequency_supply']
+    assert freq['running_halves_ns'] == [[1,1200000,4,5]]
+    assert 'intervals' not in freq and freq['limit_intervals'] == supply['limit_intervals']
+    assert _running_clocks(analysis,analysis['participants'],[4]) == _running_clocks(analysis,saved['participants'],[4])
+    assert saved['candidate_audit'][0] == dict(reason='below_threshold')
+    assert saved['candidate_audit'][1]['function_detail'] == dict(name='layout',exclusive_running_ns=7,calls=2)
+
+
+@pytest.mark.parametrize('lazy',[True,False])
+def test_repeated_ledger_restored_before_navigation(tmp_path,lazy):
+    import subprocess
+    data=json.loads((ROOT/'sample_report_data.json').read_text(encoding='utf-8'))
+    frame=data['frame']
+    card=frame['items'][0]
+    card['target']['frame_attribution']=dict(duration_us=12345,totals_us=dict(supply=71))
+    frame['baseline_items']=[deepcopy(card)]
+    frame['candidate_details']={'ref':deepcopy(card)}
+    frame['items']=[card,deepcopy(card)]
+    frame['items'][1]['target']['frame_attribution']['totals_us']['supply']=72
+    html=''.join(ReportRenderer().chunks(data,lazy_evidence=lazy,scratch_dir=tmp_path))
+    payload=re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S)[1]
+    assert payload.count('"frame_attribution_ref"') == 2
+    script=html[html.index('// Restore shared ledgers'):html.index('// Keep evidence projection')]
+    subprocess.run(['node','-'],input='const REPORT_DATA='+payload+';\n'+script+"""
+const assert=require('node:assert/strict'), f=REPORT_DATA.frame;
+const ledger=i=>i.target.frame_information.frame_attribution;
+assert.equal(ledger(f.items[0]).totals_us.supply,71);
+assert.equal(ledger(f.items[1]).totals_us.supply,72);
+assert.deepEqual(ledger(f.baseline_items[0]),ledger(f.candidate_details.ref));
+""",encoding='utf8',check=True)
+
+
+def test_saved_and_replayed_scheduling_evidence_matches_legacy_html_projection():
+    from perfsage.report_html_projection import project_frame_fields
+    from perfsage.vnext.frame_card_records import visible_card
+    from perfsage.vnext.frame_card_report import CardRecords
+    from types import SimpleNamespace
+
+    def event(entry, tid, name, overlap):
+        return dict(entry=entry, thread_id=tid, thread_name=name, start_us=100,
+                    parts_us=dict(cpu_competition=overlap),
+                    cpu_occupants=[dict(thread_id=9, thread_name='peer', overlap_us=overlap)])
+
+    ledger = dict(totals_us={'supply': 30}, scheduler=[
+        event('supply', 1, 'main', 4), event('sleep', 2, 'worker', 5),
+        event('supply', 1, 'renamed', 6), event('supply', 2, 'worker', 20),
+        event('sleep', 3, 'other', 0)])
+    page = dict(target=dict(frame_attribution=ledger, analysis_results=[]),
+                baseline=dict(frame_information=dict(frame_attribution=ledger), analysis_results=[]))
+    original = deepcopy(page)
+    saved = visible_card(page)
+    source = SimpleNamespace(references=[0], iter_records=lambda index: iter([dict(frame_card=deepcopy(page))]))
+    assert next(iter(CardRecords(source)))['frame_card'] == saved
+    assert project_frame_fields(page) == project_frame_fields(saved)
+    assert original == page
+    result = saved['target']['frame_attribution']
+    assert result == saved['baseline']['frame_information']['frame_attribution']
+    assert 'scheduler' not in result and result['totals_us'] == ledger['totals_us']
+    assert result['scheduler_names'] == {'1':'main', '2':'worker', '3':'other'}
+    assert [(p['entry'], p['waiter_tid'], p['thread_id'], p['overlap_us']) for p in result['competition_peers']] == [
+        ('supply', 1, 9, 10), ('sleep', 2, 9, 5), ('supply', 2, 9, 20)]
+
+
 @pytest.mark.parametrize('external',[False,True])
 @pytest.mark.parametrize('count',[2,256])
 def test_saved_kernel_inputs_stay_saved_and_windows_share_only_exact_content(tmp_path,external,count):

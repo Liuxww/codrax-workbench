@@ -3,7 +3,7 @@ import json
 
 from .analysis.result_formatting import io_object_label
 from .report_frame_evidence import compact_dense_marks, compact_dependency_io, merge_component_build
-from .report_frame_info import frame_information
+from .report_frame_info import display_ledger, frame_information
 
 
 IO_FIELDS=frozenset(('file','file_path','path','dev','ino','ino_text','count',
@@ -176,6 +176,8 @@ def project_frame_fields(item):
         info = frame_information(value, window=window)
         if info:
             ledger = info.get('frame_attribution') or {}
+            if ledger:
+                ledger = info['frame_attribution'] = display_ledger(ledger)
             if ledger.get('sparse_work'):
                 from .vnext.frame_local_projection import running_observation_text
                 info['frame_attribution'] = dict(ledger, sparse_work={

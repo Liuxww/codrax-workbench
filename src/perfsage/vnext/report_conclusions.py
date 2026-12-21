@@ -316,25 +316,36 @@ def _sample_scene(frame,tags,stages):
     return ''
 
 
+def running_frequency_halves(frame, intervals):
+    """CPU and frequency residence in each half of the exact frame, in ns."""
+    from collections import defaultdict
+    start,end=frame['start_ns'],frame['end_ns']
+    middle=(start+end)//2
+    observed=defaultdict(lambda:[0,0])
+    for interval in intervals:
+        cpu,frequency=interval.get('cpu'),interval.get('frequency')
+        if type(cpu) is not int or cpu<0 or type(frequency) is not int or frequency<=0:continue
+        left,right=max(start,interval['start_ns']),min(end,interval['end_ns'])
+        if right<=left:continue
+        observed[cpu,frequency][0]+=max(0,min(right,middle)-left)
+        observed[cpu,frequency][1]+=max(0,right-max(left,middle))
+    return [[cpu,khz,early,late] for (cpu,khz),(early,late) in observed.items()]
+
+
 def _running_clocks(frame,participants,thread_ids):
     from collections import defaultdict
 
     roles={'main':'主线程','application':'应用线程','render':'渲染线程',
            'rs_main':'RS 主线程','rs_render':'RS 渲染线程','composition':'合成线程'}
-    start,end=frame['start_ns'],frame['end_ns']
-    middle=(start+end)//2
     clocks=defaultdict(lambda:[0,0]);main={}
     for participant in participants:
         tid=participant['thread_id']
         if tid not in thread_ids:continue
-        observed=defaultdict(lambda:[0,0])
-        for interval in (participant.get('frequency_supply') or {}).get('intervals') or ():
-            cpu,frequency=interval.get('cpu'),interval.get('frequency')
-            if type(cpu) is not int or cpu<0 or type(frequency) is not int or frequency<=0:continue
-            left,right=max(start,interval['start_ns']),min(end,interval['end_ns'])
-            if right<=left:continue
-            observed[cpu,frequency][0]+=max(0,min(right,middle)-left)
-            observed[cpu,frequency][1]+=max(0,right-max(left,middle))
+        supply=participant.get('frequency_supply') or {}
+        halves=supply.get('running_halves_ns')
+        if halves is None:
+            halves=running_frequency_halves(frame,supply.get('intervals') or ())
+        observed={(cpu,khz):[early,late] for cpu,khz,early,late in halves}
         if not observed:continue
         role=roles.get(participant.get('thread_role'),f'TID {tid}')
         for (cpu,frequency),(early,late) in sorted(observed.items()):

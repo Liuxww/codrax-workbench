@@ -13,16 +13,18 @@ FIELDS=frozenset(('functions','nodes','edges','states','events','records','slice
                   'blocker_ranking','segments'))
 
 
-def _lists(value,path=()):
+def _lists(value,path=(),*,pool_ledgers=False):
     if isinstance(value,dict):
         for key,child in value.items():
-            if key in FIELDS and isinstance(child,list):yield path+(key,),child
+            if pool_ledgers and key=='frame_attribution' and isinstance(child,dict) and path[:1]==('frame_card',):
+                yield path+(key,),[child]
+            elif key in FIELDS and isinstance(child,list):yield path+(key,),child
             elif isinstance(child,(dict,list)):
-                yield from _lists(child,path+(key,))
+                yield from _lists(child,path+(key,),pool_ledgers=pool_ledgers)
     elif isinstance(value,list):
         for index,child in enumerate(value):
             if isinstance(child,(dict,list)):
-                yield from _lists(child,path+(index,))
+                yield from _lists(child,path+(index,),pool_ledgers=pool_ledgers)
 
 
 def encode(checkpoint):

@@ -1378,16 +1378,12 @@ def _frame(row):
         if analysis := source.get('frame_analysis'):
             compact = {key: analysis[key] for key in ('start_ns', 'end_ns', 'work_states_ns',
                 'unknown_ns', 'impact_threshold_ns', 'work_coverage', 'supply') if key in analysis}
+            from .frame_card_records import SUMMARY_CANDIDATE_FIELDS, FUNCTION_MEASUREMENTS
             compact['candidate_audit'] = []
             for candidate in analysis.get('candidate_audit', []):
-                item = {key: candidate[key] for key in ('mechanism', 'root_cause_id',
-                    'impact_duration_ns', 'impact_basis', 'impact_admission', 'thread_id', 'impact_kind',
-                    'mechanism_proven', 'critical_path', 'contribution_id', 'resource_id', 'start_evidence_ref',
-                    'end_evidence_ref', 'producer_wait_ranges') if key in candidate}
+                item = {key: candidate[key] for key in SUMMARY_CANDIDATE_FIELDS if key in candidate}
                 if detail := candidate.get('function_detail'):
-                    item['function_detail'] = {key: detail[key] for key in ('name', 'function_key',
-                        'exclusive_running_ns', 'equivalent_exclusive_running_ns',
-                        'uncovered_exclusive_running_ns', 'inclusive_wall_ns', 'calls') if key in detail}
+                    item['function_detail'] = {key: detail[key] for key in FUNCTION_MEASUREMENTS if key in detail}
                 compact['candidate_audit'].append(item)
             output['frame_analysis'] = compact
         if presentation := source.get('presentation_validation'):

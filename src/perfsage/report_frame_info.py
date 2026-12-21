@@ -2,6 +2,31 @@
 from collections import defaultdict
 
 
+def display_ledger(ledger):
+    """Project scheduler events after native pair comparison, including old saved cards."""
+    if 'scheduler' not in ledger:
+        return ledger
+    result = dict(ledger)
+    names, peers = {}, {}
+    for row in result.pop('scheduler'):
+        tid = row['thread_id']
+        names.setdefault(str(tid), row.get('thread_name'))
+        if not (row.get('parts_us') or {}).get('cpu_competition'):
+            continue
+        for peer in row.get('cpu_occupants', ()):
+            # First occurrence breaks ties in the report's stable top-three sort.
+            key = row['entry'], tid, peer['thread_id']
+            if key not in peers:
+                peers[key] = dict(entry=row['entry'], waiter_tid=tid, thread_id=peer['thread_id'],
+                                  thread_name=peer.get('thread_name'), overlap_us=0)
+            peers[key]['overlap_us'] += peer['overlap_us']
+    if names:
+        result['scheduler_names'] = names
+    if peers:
+        result['competition_peers'] = list(peers.values())
+    return result
+
+
 def _nearby_events(context, start, end):
     if not isinstance(start, int) or not isinstance(end, int) or end <= start:
         return []
