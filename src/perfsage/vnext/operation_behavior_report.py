@@ -87,9 +87,8 @@ def issue_operands(target, baseline, delta):
                     record(('supply',part),_NAMES[part],0 if side else amount,amount if side else 0)
         if amount := source.get('totals_us',{}).get('io'):
             roles = dict.fromkeys(_ROLES.get(r['role'],r['role']) for r in source.get('io_details',()))
-            files = dict.fromkeys(p for r in source.get('io_details',()) for p in r.get('overlapping_files',()))
             record(('io',),'IO 阻塞',0 if side else amount,amount if side else 0,
-                   '' if side else '、'.join([*roles,*list(files)[:3]]))
+                   '' if side else '、'.join(roles))
     for group in ('sleep','d'):
         for r in (target if new else delta).get('wait_rows',{}).get(group,()):
             mechanism = _NAMES.get(r['part'].removeprefix('blocker_'))

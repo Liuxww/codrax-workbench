@@ -243,7 +243,7 @@ def test_attribution_replaces_existing_card_rows(tmp_path):
     script = r"""
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const item=JSON.parse(fs.readFileSync(0,'utf8'));
-const source=fs.readFileSync(process.argv[1],'utf8');
+const source=fs.readFileSync(process.argv[2],'utf8');
 const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
 const context={esc:String,causeTitle:String,displayNumber:String};
 vm.createContext(context);
@@ -431,8 +431,8 @@ const ioCard=io=>context.analysisResultList(context.frameAttributionRows({frame_
   io_details:[{role:'main',thread_id:101,waits:1,...io}]
 }}),'目标帧根因',[],false);
 const associated=ioCard({overlapping_files:['/data/a'],scope_files:['dev 1:2 ino 3']});
-assert(associated.includes('/data/a')&&associated.includes('dev 1:2 ino 3'));
-assert(associated.includes('仅确认文件关联')&&!associated.includes('折算影响时长'));
+assert(!associated.includes('/data/a')&&!associated.includes('dev 1:2 ino 3'));
+assert(!associated.includes('IO 相关文件')&&!associated.includes('折算影响时长'));
 assert(ioCard({}).includes('未提供可关联的文件路径'));
 assert.equal((flat.match(/class="analysis-result-evidence"/g)||[]).length,supply.length);
 assert(flat.includes('<div class="analysis-result-evidence">'+supply[0].evidence+'</div>'));
@@ -523,9 +523,9 @@ const workerCard=context.targetFrameAnalysis({frame_attribution:{duration_us:400
   other_functions:[{function_name:'WorkerDecode',running_time:3,cpu_load:2.125,cnt:1},
    {function_name:'Uncovered',running_time:0.1,equivalent_running_status:'unavailable',cnt:1}]},
  {part:'blocker_io_wait',thread_id:33,thread_name:'Worker',impact_us:1000,exclusive_us:4000,episodes:1,
-  io_details:[{thread_id:33,overlapping_files:['/worker/file']}]}
+  io_objects:[{thread_id:33,file:'/worker/file'}],io_details:[{thread_id:33,overlapping_files:['/unrelated']}]}
  ]}}},'单帧分析',[]);
-assert(workerCard.includes('WorkerDecode')&&workerCard.includes('/worker/file'));
+assert(workerCard.includes('WorkerDecode')&&workerCard.includes('/worker/file')&&!workerCard.includes('/unrelated'));
 assert(workerCard.includes('Worker 函数负载')&&workerCard.includes('等效大核负载'));
 assert(workerCard.includes('2.125 ms')&&workerCard.includes('无法计算（运行区间缺少频率数据）'));
 assert(!boundHtml.includes('等效大核负载'));
@@ -689,7 +689,9 @@ added.baseline_match={not_applicable:true};
 assert.equal(context.frameDifferenceAnalysis(added),'');
 """
     source = Path(__file__).resolve().parents[1] / "static/report.js"
-    process = subprocess.run(["node", "-e", script, str(source)], input=json.dumps(item),
+    runner = tmp_path / "frame-attribution.cjs"
+    runner.write_text(script, encoding="utf8")
+    process = subprocess.run(["node", str(runner), str(source)], input=json.dumps(item),
                              encoding="utf8", capture_output=True)
     assert process.returncode == 0, process.stderr
 

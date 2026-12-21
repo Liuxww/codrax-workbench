@@ -57,7 +57,7 @@ struct InversionEvidence {
 struct Worker {
     InversionEvidence inversion;
     I depth=0;
-    std::vector<Span> running,exclusive,responsibility,delegated,io_ranges;
+    std::vector<Span> running,exclusive,responsibility,delegated;
     Amounts states,contexts;
     std::set<I> episodes;
     Amounts parts;
@@ -341,7 +341,7 @@ struct Participant {
     std::vector<const Value*> segments;
     struct Context {I start,end;std::string name;};
     std::vector<Context> contexts;
-    std::vector<Span> running,io_ranges;
+    std::vector<Span> running;
     std::map<I,FrameWorkTag> tags;
     std::set<I> frame_entries;
     std::vector<Context> wait_tags;
@@ -701,7 +701,6 @@ void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* loc
                         else if(s->kind==5){
                             book.io[branch].add(tid,*s,t);
                             if(local)local->io+=t;
-                            else worker.io_ranges.emplace_back(left,right);
                         }
                         else parts[s->kind==4?"d":truncated?"truncated":"unexpanded"]+=t;
                     });
@@ -1136,7 +1135,7 @@ Value split_running(const analysis::CpuFrequencyDomains* domains,const ControlVi
 
 Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,const ScopeEvidence& evidence,
         const ComparisonFrameWork& selected,const Value& finding,const analysis::CpuFrequencyDomains* domains,
-        const ControlView& control,const ConstraintFactsSource* constraints,bool allow_work_observation,const FrameIoAccess& io_access) {
+        const ControlView& control,const ConstraintFactsSource* constraints,bool allow_work_observation) {
     const auto& store=*source.store;
     const auto& direct=get(scope.observation,"scope");
     const auto& meta=direct.null()?get(get(scope.observation,"metric"),"scope"):direct;
@@ -1201,7 +1200,6 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         else if(state->kind==5) {
             book.trace_ranges.emplace_back(Array{"io","io",owner.tid,a/1000,b/1000});
             book.io[{"io",{owner.tid,0},owner.tid}].add(owner.tid,*state,us);
-            owner.io_ranges.emplace_back(a,b);
             owner.record_context(book,"io",a,b);
         }
         else if(state->kind==3||state->kind==4) {
@@ -1261,26 +1259,13 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     for(const auto& [key,io]:book.io)
         io.finish(std::get<0>(key)=="io"?book.groups["io"]:book.workers.at(key).parts,frame_us,classify_io);
     Array workers,switches,io_details;
-    for(const auto& [id,p]:owners)if(!p.io_ranges.empty()) {
-        const auto& io=book.io.at({"io",{id,0},id});
-        std::set<std::string> paths;
-        for(const auto& file:rows(get(get(p.finding,"kernel_wait_context"),"file_accesses"))) {
-            const auto path=get(file,"file_path").text();
-            if(path.empty()||get(file,"issuer_tid").integer()!=id)continue;
-            const auto a=get(file,"start_ns").integer(),b=get(file,"end_ns").integer();
-            for(auto [l,r]:p.io_ranges)if(a<r&&b>l){paths.insert(path);break;}
-        }
-        std::set<std::string> identities;
-        for(const auto& request:rows(get(get(p.finding,"kernel_wait_context"),"io_requests"))) {
-            auto ino=get(request,"ino_text").text();
-            if(ino.empty())ino=get(request,"ino").text();
-            const auto dev=get(request,"dev").text();
-            if(!dev.empty()&&!ino.empty())identities.insert("dev "+dev+" ino "+ino);
-        }
-        Array files;for(const auto& path:paths)files.emplace_back(path);
+    for(const auto& owner:owners) {
+        const auto id=owner.first;
+        const auto at=book.io.find({"io",{id,0},id});
+        if(at==book.io.end())continue;
+        const auto& io=at->second;
         Value detail=Object{{"thread_id",id},{"role",id==scope.tid?"main":"render"},{"waits",io.count},
-            {"longest_complete_us",io.longest},{"overlapping_files",std::move(files)}};
-        if(!identities.empty())detail["scope_files"]=Array(identities.begin(),identities.end());
+            {"longest_complete_us",io.longest}};
         if(classify_io) {
             detail["small_waits"]=io.small_count;
             detail["small_us"]=io.small;
@@ -1487,17 +1472,6 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                             const auto& files=get(get(*saved,"evidence"),"io_files");
                             if(!rows(files).empty())row["io_objects"]=files;
                         }
-                    }
-                    if(part=="io_wait") {
-                        // Query only the exclusive IO fragments admitted by this wakeup chain.
-                        const auto access=io_access(tid,w.io_ranges);
-                        std::set<std::string> paths;
-                        for(const auto& file:rows(get(access,"file_accesses"))) {
-                            if(get(file,"issuer_tid").integer()!=tid)continue;
-                            const auto path=get(file,"file_path").text();
-                            if(!path.empty())paths.insert(path);
-                        }
-                        row["io_details"]=Array{Object{{"thread_id",tid},{"overlapping_files",Array(paths.begin(),paths.end())}}};
                     }
                 }
                 wait_rows[entry].items().push_back(std::move(row));
@@ -1925,7 +1899,7 @@ Value attribution_difference(const Value& target,const Value& baseline) {
             row["worker_key"]=std::get<2>(key);
             if(y)row["baseline_thread_id"]=y->at("thread_id");
             if(y)row["baseline_thread_name"]=y->at("thread_name");
-            for(const char* field:{"other_functions","io_details","io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle"}) {
+            for(const char* field:{"other_functions","io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle"}) {
                 auto& fields=std::get<Object>(row.data);
                 fields.erase(field);
                 if(x&&!get(*x,field).null())row[std::string("target_")+field]=x->at(field);

@@ -365,8 +365,9 @@ def test_io_compares_files_and_missing_baseline_file_is_zero(tmp_path):
                                                (1.04, 200, 100, 'S', 120)],
              points=points + [(1.031, io_reason), (1.035, added)]),
         dict(duration=.04, switches=switches, points=points))
-    files = finding['frame_attribution']['io_details'][0]['scope_files']
-    assert len(files) == 2 and all(name.startswith('dev 123:456 ino ') for name in files)
+    io = finding['frame_attribution']['io_details'][0]
+    assert io['waits'] and 'scope_files' not in io and 'overlapping_files' not in io
+    assert 'file_accesses' not in finding.get('kernel_wait_context', {})
     causes = finding['comparison']['investigation']['local_observations']
     cause = next(c for c in causes if c['state'] == 'io')
     assert cause['mechanism'] == 'io_blocking'

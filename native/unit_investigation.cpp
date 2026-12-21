@@ -685,18 +685,15 @@ public:
             std::make_unique<perfsage::analysis::IoAccessIndex>(*generation.entry->store,control_.cancelled);
         const auto& access=*generation.io_access_index;
         auto blocks=access.requests(tid,start,end,scopes,257,control_.cancelled);
-        auto files=access.file_accesses(tid,start,end,scopes,257,control_.cancelled);
-        const bool block_truncated=blocks.size()>256,file_truncated=files.size()>256;
+        const bool block_truncated=blocks.size()>256;
         if(block_truncated)blocks.resize(256);
-        if(file_truncated)files.resize(256);
-        Array block_rows,file_rows;
+        Array block_rows;
         for(const auto* row:blocks)block_rows.push_back(perfsage::analysis::io_access_fact_projection(*row));
-        for(const auto* row:files)file_rows.push_back(perfsage::analysis::io_access_fact_projection(*row));
-        return Object{{"block_requests",std::move(block_rows)},{"file_accesses",std::move(file_rows)},
+        return Object{{"block_requests",std::move(block_rows)},
             {"access_evidence",Object{{"schema","io-access-context/1"},
                 {"association","same_thread_and_io_scope_overlap_not_file_or_wait_owner_proof"},
                 {"block_family_present",!generation.entry->store->metadata.at("block_requests").null()},
-                {"block_requests_truncated",block_truncated},{"file_accesses_truncated",file_truncated}}}};
+                {"block_requests_truncated",block_truncated}}}};
     }
     const ControlView& control()const{return control_;}
 private:
@@ -4878,11 +4875,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             auto* port=dynamic_cast<UnitQueryPort*>(&query);
             projected.finding["frame_attribution"]=frame_attribution(source,scope,*display_evidence,joint,
                 projected.finding,port?port->measured_domains(scope.source_index):nullptr,control,
-                port?port->measured_constraints(scope.source_index):nullptr,observation_allowed,
-                [&](I tid,const std::vector<std::pair<I,I>>& ranges) {
-                    return port?port->io_access_context(scope.source_index,tid,ranges.front().first,ranges.back().second,ranges)
-                               :Value::object();
-                });
+                port?port->measured_constraints(scope.source_index):nullptr,observation_allowed);
         }
         findings.push_back(std::move(projected.finding));
         for(auto& row:frame_decisions)decisions.push_back(std::move(row));

@@ -22,7 +22,7 @@ def _part(row, part, us):
         fn = row['other_functions'][0]
         text += f'（{fn["function_name"]} 排他 Running {fn["running_time"]:.3f} ms）'
     if part == 'io_wait':
-        paths = [p for d in row.get('io_details', ()) for p in d.get('overlapping_files', ())]
+        paths = [item['file'] for item in row.get('io_objects', ()) if item.get('file')]
         if paths:
             text += '（' + '、'.join(paths[:2]) + '）'
     if part == 'higher_capacity_busy':

@@ -37,10 +37,12 @@ for(const value of ['函数对比','measure','21.00','6.00','15.00'])assert(comp
 assert(comparison.includes('<th>目标</th><th>基线</th><th>差值（目标−基线）</th>'));
 assert(comparison.includes('<td>21.000</td><td>6.000</td><td>+15.000</td>'));
 const ioDiff=context.compactCauseEvidence(null,true,{
+  target_io_objects:[{file:'/wait-target',count:2}],baseline_io_objects:[{file:'/wait-base',count:1}],
   target_io_details:[{role:'main',waits:3,overlapping_files:['/target']}],
   baseline_io_details:[{role:'main',waits:2,overlapping_files:['/base']}]
 });
-assert(ioDiff.includes('<td>/target</td><td>/base</td>'));
+assert(!ioDiff.includes('/target')&&!ioDiff.includes('/base'));
+assert(ioDiff.includes('/wait-target')&&ioDiff.includes('/wait-base'));
 assert(ioDiff.includes('<td>3</td><td>2</td><td>+1</td>'));
 const cards=context.analysisResultList(
   [{root_cause_id:'CAUSE-A',root_cause:'A问题',evidence:'A结论'},{root_cause_id:'CAUSE-B',root_cause:'B问题',evidence:'B结论'}],

@@ -2088,7 +2088,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
             const evidenceFields={};
             if(workerRow){
               for(const prefix of delta?['target_','baseline_']:['']){
-                for(const field of ['other_functions','io_objects','io_details','occupant_groups','priority_pairs','surface_draws','lifecycle']){
+                for(const field of ['other_functions','io_objects','occupant_groups','priority_pairs','surface_draws','lifecycle']){
                   const key=prefix+field;
                   if(workerRow[key]?.length)evidenceFields[key]=workerRow[key];
                 }
@@ -2590,15 +2590,7 @@ function durationRange(bounds){
     if(!SHOW_FRAME_KEY_EVIDENCE)return "";
     const locks=groupLockEvents(Array.isArray(cause?.lock_events)?cause.lock_events:[]);
     const files=savedIoObjects(cause);
-    const observed=[];
-    for(const io of cause?.io_details||[]){
-      for(const [label,list] of [['等待期间同期访问',io.overlapping_files],['帧内关联',io.scope_files]]){
-        for(const file of list||[])if(!files.some(row=>row.file===file&&row.thread_id===io.thread_id))
-          observed.push(`<tr><td>${esc(file)}</td><td>${esc(io.thread_id)}</td><td>${label}</td></tr>`);
-      }
-    }
-    const fileContext=observed.length?
-      `<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">IO 相关文件</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>文件路径／dev ino</th><th>TID</th><th>关联范围</th></tr></thead><tbody>${observed.join('')}</tbody></table></div><p class="muted">仅确认文件关联，无法确定各文件的等待时长。</p></div>`:
+    const fileContext=
       cause?.io_details&&!files.length&&!fact?.io_file?.length?'<div class="muted">IO等待文件：Trace 未提供可关联的文件路径或 dev/ino。</div>':'';
     if(!matched&&!fact&&!locks.length&&!files.length&&!fileContext)return "";
     fact=fact||{};
@@ -2635,9 +2627,6 @@ function durationRange(bounds){
         const name=({main:'主线程',render:'渲染线程',rs_main:'RS 主线程',rs_render:'RS 渲染线程'})[role]||cause.load_worker||'IO';
         if(t?.waits!=null||b?.waits!=null)ioRows.push({name,metric:'等待次数',target:t?.waits,baseline:b?.waits,
           delta:t?.waits!=null&&b?.waits!=null?t.waits-b.waits:null});
-        for(const [field,metric] of [['overlapping_files','等待期间同期访问'],['scope_files','帧内关联']]){
-          if(t?.[field]?.length||b?.[field]?.length)ioRows.push({name,metric,target:t?.[field]?.join('、'),baseline:b?.[field]?.join('、')});
-        }
       }
       const objects=sides.map(side=>savedIoObjects({io_objects:cause?.[side+'_io_objects']}));
       if(objects.some(list=>list.length)){

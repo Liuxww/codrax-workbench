@@ -12,6 +12,24 @@ from perfsage.reporting import ReportRenderer, _compact_frame_item
 from perfsage.report_frame_info import frame_information
 
 
+def test_saved_io_associations_are_not_republished_as_wait_files():
+    old = dict(thread_id=8, waits=2, overlapping_files=['/concurrent'], scope_files=['dev 1 ino 2'])
+    obj = dict(file='/wait', count=2, impact_duration_ns=1000000)
+    card = dict(frame_information=dict(
+        frame_attribution=dict(io_details=[old], wait_rows=dict(sleep=[
+            dict(io_details=[old], io_objects=[obj])])),
+        frame_attribution_difference=dict(io_changes=[dict(target=old, baseline=old)],
+            wait_rows=dict(d=[dict(target_io_details=[old], baseline_io_details=[old],
+                                   target_io_objects=[obj])]))))
+    before = deepcopy(card)
+    result = frame_information(card)
+    assert card == before
+    assert 'overlapping_files' not in json.dumps(result) and 'scope_files' not in json.dumps(result)
+    assert result['frame_attribution']['io_details'] == [dict(thread_id=8, waits=2)]
+    assert result['frame_attribution']['wait_rows']['sleep'][0] == dict(io_objects=[obj])
+    assert result['frame_attribution_difference']['wait_rows']['d'][0] == dict(target_io_objects=[obj])
+
+
 def test_matched_frame_preserves_callback_boundary_and_blocker_for_lazy_render():
     cause=dict(root_cause_id='blocker_cpu_higher_capacity_occupied',
                measurement_basis='estimated_migration_saved_running',impact_duration_ns=36,

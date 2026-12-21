@@ -473,7 +473,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         for(const io of book.io_details||[]){
           const spans=book.trace_ranges_us?ranges.filter(r=>r[0]==='io'&&r[2]===io.thread_id).map(r=>r.slice(3)):
             [[origin,origin+w.duration_ms*1000]];
-          mark(io.thread_id,spans,['Io'],io.overlapping_files?.join('、'));
+          mark(io.thread_id,spans,['Io']);
         }
       }else if(group==='unresolved'&&(part==='missing'||part==='unknown')){
         const gaps=[];

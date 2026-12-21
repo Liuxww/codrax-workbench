@@ -73,7 +73,7 @@ thread_id 累计 overlap_us，保留首次出现顺序。页面按组及所选�
 
 三平台函数负载在原分组内通过 `trace_points_us` 记录实际 Trace 点位及其等效负载，报告以点位命名，匹配键不变。鸿蒙 RS 同帧绘制及等待链渲染线程的 `surface_draws` 按 OpenHarmony `ExtractPid(nodeId)` 汇总 OnDraw 与已归属 Running 的排他交集。嵌套图层只计最内层，跳过绘制不计。pid 为节点所属进程，process_name 为可观测进程名，surface、node_id、source_line 为样例，running_us 为实测 CPU 微秒，不能叠加到等效影响时长或直接认定为应用自身执行。差异行分别保留 target_ 和 baseline_ 字段，跨帧不按 PID 配对。
 
-单帧 `occupant_groups` 按参与线程保留 `role`、`thread_id`、核簇占用损失 `loss_us` 和原始 `top_occupants_by_cpu`。各候选核的重叠时长可并行，不累加为损失。`io_details[].overlapping_files` 为等待期间同线程访问路径，`scope_files` 为该线程分析范围内的文件标识。两者仅作关联证据，不替代原有 IO 文件折算，不参与 TOP 排序或时长分配。
+单帧 `occupant_groups` 按参与线程保留 `role`、`thread_id`、核簇占用损失 `loss_us` 和原始 `top_occupants_by_cpu`。各候选核的重叠时长可并行，不累加为损失。IO 阻塞仅保留原有 IO 等待文件、请求次数与折算影响时长，帧账本不再采集同期访问路径或帧内关联文件标识。函数标题复用原生 Et 事件名，去除实例数值，保留原始点位证据。缩略图按同一次函数调用画框，排他 Running 仍按原始分段计算。
 
 已调查的普通帧与基线参考帧可附加 `frame_attribution`（frame-attribution/1）。原首因、准入、顺序和查询预算继续独立生效。按半开区间端点取整到微秒，`totals_us` 的 load、supply、sleep、d、lock、io、unresolved 合计等于 `duration_us`。各组 `breakdown_us` 分项只在组内相加。未覆盖状态、无算力数据的 Running 保留在未判明项。缺少整个对象表示未分析。
 
@@ -8389,7 +8389,7 @@ SourceSnapshotVerifier只管有界源码字节、UTF-8、hash和精确块核验�
 不变。细节和来源见[三个专项交接](../agent-tasks/resource-solutions-rs2/README.md)。
 SourceQueryGeneration按需创建IoAccessIndex，使用同一source-local mutex序列化索引
 初始化/可变查询标志；仅在既有D-IO scopes内追加kernel_wait_context.block_requests、
-file_accesses、access_evidence。每查询最多投影256条，溢出显式标记；不增加取证窗口、
+access_evidence。每查询最多投影256条，溢出显式标记；不增加取证窗口、
 不把完成线程当等待责任主体，不把块设备范围当文件pread偏移，不叠加旧影响时长。
 
 block_requests持久化于既有generation 4通用metadata；无端点不合成时长，旧存储缺族

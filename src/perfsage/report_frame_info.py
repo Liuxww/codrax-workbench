@@ -2,6 +2,25 @@
 from collections import defaultdict
 
 
+def _without_related_files(ledger):
+    """Remove superseded IO associations from old report cards, keeping measured wait objects."""
+    def wait(row):
+        return {key: value for key, value in row.items() if key not in ('overlapping_files', 'scope_files')}
+
+    result = dict(ledger)
+    if ledger.get('io_details'):
+        result['io_details'] = [wait(row) for row in ledger['io_details']]
+    if ledger.get('io_changes'):
+        result['io_changes'] = [dict(row, target=wait(row['target']), baseline=wait(row['baseline']))
+                                for row in ledger['io_changes']]
+    if ledger.get('wait_rows'):
+        obsolete = ('io_details', 'target_io_details', 'baseline_io_details')
+        result['wait_rows'] = {
+            group: [{k: v for k, v in row.items() if k not in obsolete} if any(k in row for k in obsolete) else row
+                    for row in rows] for group, rows in ledger['wait_rows'].items()}
+    return result
+
+
 def display_ledger(ledger):
     """Project scheduler events after native pair comparison, including old saved cards."""
     if 'scheduler' not in ledger:
@@ -124,7 +143,9 @@ def frame_information(frame, *, finding=None, window=None):
     for key in ('frame_attribution', 'frame_attribution_difference'):
         value = finding.get(key) or frame.get(key) or comparison.get(key)
         if value:
-            attribution[key] = value
+            attribution[key] = _without_related_files(value)
+        elif saved.get(key):
+            attribution[key] = _without_related_files(saved[key])
     if saved and not finding.get('native_frame_work_facts'):
         return {**{key: value for key, value in saved.items() if key != 'nearby_events'}, **attribution,
                 **({'nearby_events': events} if events else {})}
