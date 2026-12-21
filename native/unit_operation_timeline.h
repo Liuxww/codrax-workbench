@@ -166,6 +166,63 @@ inline bool replay_interaction(Point& p,std::string_view s,std::string_view app)
     return true;
 }
 
+// Replay-only hints. Retain a structural identifier, never route parameters,
+// arbitrary navigation names, View text or resource payloads.
+inline bool replay_page(Point& p,std::string_view s,bool inflating) {
+    const auto identifier=[](std::string_view value) {
+        return !value.empty()&&value.size()<=100&&value!="NA"&&
+            value.find_first_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")==0&&
+            value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")==value.npos;
+    };
+    if(p.layer=="harmony") {
+        if(s.substr(0,2)=="H:")s.remove_prefix(2);
+        static constexpr std::string_view router="Router Page from ",nav="NavDestination Page from ",
+            main="Router Main Page: ",load="load page: ";
+        const auto leaf=[&](std::string_view path) {
+            path=path.substr(0,path.find_first_of("?#,;(|"));
+            const auto key=path.substr(path.rfind('/')+1);
+            return identifier(key)?std::string(key):std::string{};
+        };
+        if(s.substr(0,router.size())==router||s.substr(0,nav.size())==nav) {
+            const bool destination=s.substr(0,nav.size())==nav;
+            s.remove_prefix(destination?nav.size():router.size());
+            const auto sep=s.find(" to ");
+            if(sep==s.npos)return false;
+            const auto from=leaf(s.substr(0,sep)),to=leaf(s.substr(sep+4));
+            if(to.empty())return false;
+            p.kind=destination?"nav_destination":"router_page";
+            if(!from.empty())p.params["from"]=from;
+            p.params["component"]=to;
+        } else if(s.substr(0,main.size())==main||s.substr(0,load.size())==load) {
+            const bool loading=s.substr(0,load.size())==load;
+            const auto key=leaf(s.substr(loading?load.size():main.size()));
+            if(key.empty())return false;
+            p.kind=loading?"route_load":"router_main";
+            p.params["component"]=key;
+        } else return false;
+        return true;
+    }
+    static constexpr std::string_view create="performCreate:";
+    const bool activity=s.substr(0,create.size())==create;
+    if(activity)s.remove_prefix(create.size());
+    else if(!inflating)return false;
+    if(s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$")!=s.npos)return false;
+    const auto key=s.substr(s.rfind('.')+1);
+    if(!identifier(key))return false;
+    if(!activity){
+        static constexpr std::string_view suffixes[]={"View","Layout","Button","Bar","Text","List","Pager",
+            "Image","Grid","Group","Panel","Widget","Spinner","CheckBox","Recycler","Switch","ViewPager2",
+            "Player","Drawer","Container","Card","Holder","SeekBar","RadioGroup","Space","Tabs","TabHost",
+            "Indicator","Toolbar","Scroll","Tab","Item","Icon"};
+        if(std::none_of(std::begin(suffixes),std::end(suffixes),[&](auto suffix){
+            return key.size()>=suffix.size()&&key.substr(key.size()-suffix.size())==suffix;
+        }))return false;
+    }
+    p.kind=activity?"activity_create":"view_type";
+    p.params["component"]=std::string(key);
+    return true;
+}
+
 inline bool describe(Point& p,const std::string& name) {
     std::string_view s(name);
     if(s.substr(0,2)=="H:")s.remove_prefix(2);
@@ -325,6 +382,50 @@ inline void check(const ControlView& control) {
     if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation timeline cancelled");
 }
 
+// Output hints belong to the operation owner, including its worker threads.
+// Never copy Surface names, web addresses, codec payloads or player metadata.
+using ReplayStreams=std::map<std::pair<std::string,I>,Array>;
+inline const char* replay_output(std::string_view s,std::string_view worker,bool harmony) {
+    if(harmony&&s.substr(0,2)=="H:")s.remove_prefix(2);
+    const auto starts=[&](std::string_view prefix){return s.substr(0,prefix.size())==prefix;};
+    const auto named=[&](std::string_view part){return worker.find(part)!=worker.npos;};
+    if(harmony){
+        if(starts("AudioRenderer::Write|"))return "audio_write";
+        constexpr std::string_view enqueue="AudioRenderer::Enqueue dataLength:";
+        if(s=="AudioRenderer::Write"||(starts(enqueue)&&s.size()>enqueue.size()&&
+           s[enqueue.size()]>='1'&&s[enqueue.size()]<='9'))return "audio_write";
+        if(starts("KeyAction AudioRenderer::Start "))return "audio_start";
+        if(starts("KeyAction AudioRenderer::Pause")||starts("KeyAction AudioRenderer::Stop ")||
+           starts("KeyAction AudioRenderer::Release "))return "audio_stop";
+        if(starts("WebPattern::OnVisibleAreaChange,")){
+            if(s.find("isVisible: 1")!=s.npos)return "web_visible";
+            if(s.find("isVisible: 0")!=s.npos)return "web_hidden";
+        }
+        if(starts("WebPattern::OnDirtyLayoutWrapperSwap,"))return "web_layout";
+        if((starts("int")||starts("void")||starts("OHOS::")||starts("PreviewOutput"))&&s.find("PreviewOutputListenerManager::OnFrame")!=s.npos){
+            if(s.find("::OnFrameStarted(")!=s.npos||s.find("::OnFrameResumed(")!=s.npos)return "preview_start";
+            if(s.find("::OnFrameEnded(")!=s.npos||s.find("::OnFramePaused(")!=s.npos||
+               s.find("::OnFrameError(")!=s.npos)return "preview_end";
+        }
+        if(starts("HiPlayerImpl::Play")||starts("HiPlayerImpl::Resume"))return "player_start";
+        if(starts("HiPlayerImpl::Stop")||starts("HiPlayerImpl::Reset")||starts("HiPlayerImpl::Pause|")||s=="HiPlayerImpl::Pause"||
+           starts("HiPlayerImpl::Freeze"))return "player_stop";
+    }else{
+        if(s=="AwContents.onDraw"||s=="HardwareRenderer::DrawAndSwap")return "web_draw";
+        if(s=="MediaCodec::renderOutputBufferAndRelease#native")return "video_render";
+        if(s=="aaWrNow")return "audio_write";
+    }
+    const bool flush=harmony?starts("NativeWindowFlushBuffer"):
+        s=="eglSwapBuffers"||s=="eglSwapBuffersWithDamageKHR";
+    const bool surface=!harmony&&starts("onFrameAvailable - ")&&s.find("SurfaceView[")!=s.npos;
+    if(flush||surface){
+        if((surface||harmony)&&(named("VOut")||named("VideoOut")||named("VideoRender")||named("VideoSink")))return "video_output";
+        if(named("CameraPreview")||named("CameraRender"))return "preview_output";
+        if(named("Map-GL")||named("MapGL")||named("MapRender"))return "map_output";
+    }
+    return nullptr;
+}
+
 inline Value scan(const facts::Store& store,const Value& source,const Value& query,
                   I start,I end,const ControlView& control,const Value* aligned=nullptr) {
     auto platform=source.at("analysis_platform").text();
@@ -341,7 +442,13 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         throw std::invalid_argument("invalid operation timeline source, scope or bounds");
     std::vector<Point> points;
     const bool replay=query.at("replay_interactions").integer()!=0;
-    const auto observe=[&](const std::string& name,I stamp,I finish,I tid,I pid,I line) {
+    ReplayStreams streams;
+    // Legacy Android compositor slots and camera service calls are context only.
+    // Match an exact package boundary and a camera component before correlating.
+    const auto surfacePrefix="SurfaceView - "+app+"/";
+    std::vector<std::pair<I,I>> requests;
+    std::vector<std::tuple<I,I,I>> cameraSlots;
+    const auto observe=[&](const std::string& name,I stamp,I finish,I tid,I pid,I line,bool inflating=false) {
         const bool host=name.compare(0,2,"H:")==0;
         const std::string layer=mixed?(host?"host":"guest"):oh?"harmony":"android";
         const auto selected=owners.at(layer).integer();
@@ -349,11 +456,21 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         const bool cuj=replay&&!name.compare(0,2,"J<");
         if(!cuj&&query.at("context").text()!="all"&&!owner&&!host&&!oh&&name.compare(0,12,"notifyMotion")&&name.compare(0,18,"publishMotionEvent"))return;
         Point p{stamp,tid,pid,line,finish,layer,{},{}};
+        if(replay&&owner&&tid==thread&&stamp>=origin&&replay_page(p,name,inflating)){
+            // An inflated class can also carry an existing UI marker (ComposeView).
+            if(inflating){
+                Point marker{stamp,tid,pid,line,finish,layer,{},{}};
+                if(describe(marker,name))points.push_back(std::move(marker));
+            }
+            points.push_back(std::move(p));
+            return;
+        }
         if(replay&&(cuj||host||oh)&&replay_interaction(p,name,app)){
             points.push_back(std::move(p));
             return;
         }
-        if(!describe(p,name))return;
+        if(replay&&owner&&!oh&&tid==thread&&name=="Choreographer#doFrame")p.kind="do_frame";
+        else if(!describe(p,name))return;
         const auto& k=p.kind;
         if(!owner&&k!="touch"&&k!="input_notify"&&k!="input_dispatch"&&k!="launch_from_icon"&&
            k!="first_frame_report"&&k!="scene_jank"&&k!="bounds"&&k!="starting_window_add"&&
@@ -363,10 +480,40 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
     };
     for(const auto& [tid,calls]:store.function_threads()) {
         check(control);
+        const auto* worker=replay?store.thread_name(tid):nullptr;
+        const auto ownerPid=owners.at(mixed?"guest":oh?"harmony":"android").integer();
+        const bool views=replay&&!oh&&tid==thread;
+        I inflateEnd=-1;
         auto it=std::lower_bound(calls.begin(),calls.end(),start,[](const auto& f,I at){return f.start()<at;});
         for(;it!=calls.end()&&it->start()<end;++it) {
             if((it->line&4095)==0)check(control);
-            observe(it->name,it->start(),it->closed?it->end():-1,tid,it->pid,it->line);
+            if(replay&&!oh&&!mixed&&ownerPid>0&&!app.empty()&&it->start()>=origin&&it->start()<stop&&it->closed){
+                const std::string_view s=it->name;
+                if(s=="camera3->process_capture_request")requests.emplace_back(it->start(),it->line);
+                else if(s.substr(0,surfacePrefix.size())==surfacePrefix){
+                    const auto suffix=s.substr(surfacePrefix.size());
+                    const auto colon=suffix.find(": ");
+                    const auto component=suffix.substr(0,colon);
+                    if(colon!=s.npos&&component.substr(component.rfind('.')+1).find("Camera")!=s.npos&&
+                       suffix.size()>colon+2&&suffix.find_first_not_of("0123456789",colon+2)==s.npos)
+                        cameraSlots.emplace_back(it->start(),tid,it->line);
+                }
+            }
+            if(replay&&ownerPid>0&&it->pid==ownerPid&&it->start()>=origin&&it->start()<stop&&
+               (!mixed||it->name.compare(0,2,"H:")!=0)){
+                if(const auto* kind=replay_output(it->name,worker?std::string_view(*worker):std::string_view{},oh)){
+                    auto& samples=streams[{kind,tid}];
+                    const auto us=(it->start()-origin)/1000;
+                    // Audio activity drives an indicator, not a waveform or a sample count.
+                    if(std::string_view(kind)!="audio_write"||samples.empty()||us-samples.back().items()[0].integer()>=50000)
+                        samples.emplace_back(Array{us,it->line});
+                }
+            }
+            const bool synchronous=views&&it->closed&&!it->asynchronous;
+            if(synchronous&&it->name=="inflate"&&it->pid==owners.at(mixed?"guest":"android").integer())
+                inflateEnd=std::max<I>(inflateEnd,it->end());
+            observe(it->name,it->start(),it->closed?it->end():-1,tid,it->pid,it->line,
+                    synchronous&&it->start()<inflateEnd&&it->end()<=inflateEnd);
         }
     }
     for(const auto row:store.event_rows("instant_markers")) {
@@ -517,7 +664,7 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         clock=Object{{"source_id",source.at("source_id")},{"peer",lane.at("peer")},
             {"thread_id",thread},{"start_ns",origin},{"end_ns",stop},
             {"first_ns",callbacks.front().at("_vnext_start_ns")},{"missing",lane.at("missing")}};
-    return Object{{"schema","operation-timeline/1"},{"source_id",source.at("source_id")},{"platform",platform},
+    Value result=Object{{"schema","operation-timeline/1"},{"source_id",source.at("source_id")},{"platform",platform},
         {"drawing_clock",std::move(clock)},
         {"side",side},{"application",app},{"execution_id",query.at("execution_id")},{"operation",query.at("operation")},{"marker_pids",owners},
         {"trace_integrity",store.metadata.at("trace_integrity")},{"clock","trace_ns"},{"origin_ns",origin},{"operation_end_ns",stop},{"duration_ns",stop-origin},
@@ -528,6 +675,25 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         {"coverage",Object{{"counts",std::move(coverage)},{"unbound_lane_points",I(measurements.size())},
             {"touch_coordinates",coordinate_points?"observed":"not_observed"},{"orphan_contacts",incomplete},
             {"presentation","not_evaluated"},{"host_guest_frame_link",mixed?"unknown":"not_applicable"}}}};
+    if(!requests.empty()&&!cameraSlots.empty()){
+        std::sort(requests.begin(),requests.end());
+        std::sort(cameraSlots.begin(),cameraSlots.end());
+        std::size_t next=0,used=0;
+        Array samples;
+        for(auto [stamp,worker,line]:cameraSlots){
+            while(next<requests.size()&&requests[next].first<=stamp)++next;
+            if(next<2||next==used||stamp-requests[next-2].first>150000000)continue;
+            used=next;
+            samples.emplace_back(Array{(stamp-origin)/1000,line,requests[next-1].second,worker});
+        }
+        if(!samples.empty())streams[{"preview_candidate",0}]=std::move(samples);
+    }
+    if(!streams.empty()){
+        Array media;
+        for(auto& [key,samples]:streams)media.emplace_back(Array{key.first,key.second,std::move(samples)});
+        result["media_tracks"]=std::move(media);
+    }
+    return result;
 }
 
 // Compact projections only. Neither raw Trace events nor replay annotations

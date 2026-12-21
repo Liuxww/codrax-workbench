@@ -62,6 +62,134 @@ def test_replay_systemui_async_track_does_not_need_application_pid(tmp_path, mon
     assert point[2:5] == ['android', {'scene': 'SPLIT_SCREEN_RESIZE', 'duration_us': 10000}, 'context']
 
 
+def test_harmony_route_leaves_are_replay_only_and_owner_scoped(tmp_path, monkeypatch):
+    from perfsage import native_unit
+    from test_operation_timeline import scan
+
+    marks = [(1, 100, 100, 'H:load page: pages/Home?key=secret'),
+             (5, 100, 100, 'H:Router Main Page: pages/Home'),
+             (9, 100, 100, 'H:Router Page from pages/Home to pages/AlbumPage#secret'),
+             (13, 100, 100, 'H:NavDestination Page from AlbumPage to PhotoGrid'),
+             (17, 100, 100, 'H:NavDestination Page from PhotoGrid to private title'),
+             (21, 101, 100, 'H:Router Main Page: OtherThread'),
+             (25, 100, 200, 'H:Router Main Page: OtherOwner')]
+    args = dict(platform='harmony', owners={'harmony': 100})
+    assert not scan(tmp_path, marks, **args)['events']
+    execute = native_unit.execute
+
+    def replay(request, **kwargs):
+        request['operation_timeline']['replay_interactions'] = 1
+        return execute(request, **kwargs)
+
+    monkeypatch.setattr(native_unit, 'execute', replay)
+    events = scan(tmp_path, marks, **args)['events']
+    assert [(e['kind'], e['params']) for e in events] == [
+        ('route_load', {'component': 'Home'}), ('router_main', {'component': 'Home'}),
+        ('router_page', {'from': 'Home', 'component': 'AlbumPage'}),
+        ('nav_destination', {'from': 'AlbumPage', 'component': 'PhotoGrid'})]
+
+
+@pytest.mark.parametrize('platform,layer', [('aosp', 'android'), ('guest', 'guest')])
+def test_replay_view_types_require_owner_inflation(tmp_path, monkeypatch, platform, layer):
+    import test_native_frame_matching_m02 as m02
+    trace = m02._trace
+
+    def write(path, frames):
+        trace(path, frames)
+        rows = path.read_text(encoding='utf8').splitlines(keepends=True)
+        markers = ['performCreate:org.sample.EntryActivity', '', 'org.sample.OutsideView', '',
+                   'inflate', 'org.sample.FancyImageView', '', 'org.sample.FancyImageView', '',
+                   'private data Button', '', 'androidx.compose.ui.platform.ComposeView', '', '',
+                   'H:Router Page from NA to pages/HostPage', '']
+        for index, name in enumerate(markers):
+            body = 'B|100|' + name if name else 'E|100'
+            rows.append(f'com.example.app-100 (100) [000] .... {1.002+index*.0001:.9f}: print: {body}\n')
+        path.write_text(''.join(sorted(rows, key=lambda line: float(line.split('.... ')[1].split(':')[0]))),
+                        encoding='utf8')
+
+    monkeypatch.setattr(m02, '_trace', write)
+    outcome, manifest, _ = run_raw(tmp_path, [('main', 'target', [(41, 1., .08, ('RV Scroll',))])],
+                                   operations=True, frame_cards=True, overrides={'frame_platform': platform})
+    row, = prepare(outcome, manifest)['analysis']['user_operation_replays']
+    assert [e[1:5] for e in row['events'] if e[1] in {'activity_create', 'view_type', 'router_page'}] == [
+        ['activity_create', layer, {'component': 'EntryActivity'}, 'owner'],
+        ['view_type', layer, {'component': 'FancyImageView'}, 'owner'],
+        ['view_type', layer, {'component': 'ComposeView'}, 'owner']]
+    assert any(e[1] == 'compose' for e in row['events'])
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+def test_media_tracks_require_output_evidence_on_owner_threads(tmp_path, monkeypatch, platform):
+    import test_native_frame_matching_m02 as m02
+    trace = m02._trace
+
+    def write(path, frames):
+        trace(path, frames)
+        text = path.read_text(encoding='utf8')
+        if platform == 'harmony':
+            text = text.replace('Choreographer#doFrame ', 'H:ReceiveVsync name:WM_app vsyncId:')
+        rows = text.splitlines(keepends=True)
+        for i, (thread, pid, marker) in enumerate([
+            ('VideoOutput', 100, 'onFrameAvailable - SurfaceView[private]'),
+            ('RenderThread', 100, 'onFrameAvailable - SurfaceView[private]'),
+            ('CameraPreview', 100, 'eglSwapBuffers'),
+            ('MapRender', 100, 'eglSwapBuffersWithDamageKHR'),
+            ('VideoOutput', 200, 'onFrameAvailable - SurfaceView[private]'),
+            ('CameraManager', 100, 'transact[android.hardware.ICameraService:2]'),
+            ('Worker', 100, 'canEnhanceWebView'),
+        ]):
+            name = 'H:NativeWindowFlushBuffer|M12' if platform == 'harmony' else marker
+            for j, body in enumerate([f'B|{pid}|{name}', 'E']):
+                rows.append(f'{thread}-{300+i} ({pid}) [000] .... {1.01+i*.003+j*.001:.9f}: print: {body}\n')
+        path.write_text(''.join(sorted(rows, key=lambda line: float(line.split('.... ')[1].split(':')[0]))),
+                        encoding='utf8')
+
+    monkeypatch.setattr(m02, '_trace', write)
+    markers = ('H:AudioRenderer::Write', 'H:WebPattern::OnVisibleAreaChange, webId: 4, isVisible: 1',
+               'H:int OHOS::CameraStandard::PreviewOutputListenerManager::OnFrameStarted()',
+               'H:int OHOS::CameraStandard::PreviewOutputListenerManager::OnFrameEnded(int)',
+               'H:AudioRenderer::Enqueue dataLength:0 bufLength:128') if platform == 'harmony' else (
+                   'aaWrNow', 'AwContents.onDraw', 'MediaCodec::renderOutputBufferAndRelease#native',
+                   'H:AudioRenderer::Write', 'H:WebPattern::OnVisibleAreaChange, webId: 4, isVisible: 1')
+    outcome, manifest, _ = run_raw(tmp_path, [('main', 'target', [(41, 1., .08, markers)])],
+                                   operations=True, frame_cards=True, overrides={'frame_platform': platform})
+    row, = prepare(outcome, manifest)['analysis']['user_operation_replays']
+    tracks = row['media_tracks']
+    expected = {'video_output': 300, 'preview_output': 302, 'map_output': 303, 'audio_write': 100}
+    expected.update({'web_visible': 100, 'preview_start': 100, 'preview_end': 100} if platform == 'harmony'
+                    else {'web_draw': 100, 'video_render': 100})
+    assert len(tracks) == len(expected)
+    assert {kind: tid for kind, tid, samples in tracks} == expected
+    assert all(len(samples) == 1 and samples[0][1] > 0 for _, _, samples in tracks)
+    assert 'private' not in str(tracks)
+
+
+def test_legacy_camera_context_needs_repeated_requests_and_exact_surface_package(tmp_path, monkeypatch):
+    from perfsage import native_unit
+    from test_operation_timeline import scan
+    execute = native_unit.execute
+
+    def replay(request, **kwargs):
+        request['operation_timeline']['replay_interactions'] = 1
+        return execute(request, **kwargs)
+
+    monkeypatch.setattr(native_unit, 'execute', replay)
+    events = [(1, 100, 100, 'Choreographer#doFrame'),
+              (4, 101, 200, 'camera3->process_capture_request'),
+              (7, 102, 300, 'SurfaceView - org.sample/.CameraActivity: 1'),
+              (9, 101, 200, 'camera3->process_capture_request'),
+              (11, 102, 300, 'SurfaceView - org.sample.extra/.CameraActivity: 1'),
+              (13, 102, 300, 'SurfaceView - org.sample/.VideoActivity: 1'),
+              (15, 102, 300, 'SurfaceView - org.sample/.CameraActivity: 1')]
+    receipt = scan(tmp_path, events, platform='android', owners={'android': 100})
+    assert receipt['frames'][0]['frame_id'] is None
+    assert receipt['frames'][0]['offset_us'] == 1
+    track, = receipt['media_tracks']
+    assert track[:2] == ['preview_candidate', 0]
+    point, = track[2]
+    assert point[0] == 15 and point[3] == 102
+
+
 def test_smooth_operation_still_has_a_replay(tmp_path):
     frames = [(21, 1., .01, ('RV Scroll',)), (22, 1.1, .01, ('RV OnLayout',))]
     outcome, manifest, _ = run_raw(tmp_path, [('smooth', 'target', frames)],

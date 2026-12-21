@@ -127,6 +127,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,const Contro
         std::map<std::pair<std::string,std::string>,I> previous;
         std::map<std::string,std::pair<std::string,I>> focused;
         Array surfaces;
+        std::set<std::string> inflatedTypes;
         std::map<std::string,std::size_t> nodes;
         for(const auto& event:events) {
             const I offset=event.at("offset_ns").integer();
@@ -150,6 +151,8 @@ inline Value project(const SourceSet& sources,const Value& profiles,const Contro
             if(k=="touch"||k=="do_frame"||k=="receive_vsync")continue;
             const auto& params=event.at("params");
             const I at=event.at("offset_ns").integer()/1000;
+            if(k=="activity_create"||k=="performPause")inflatedTypes.clear();
+            if(k=="view_type"&&!inflatedTypes.insert(params.at("component").text()).second)continue;
             if(k=="surface_focus"){
                 if(offset<0)continue;
                 auto& last=focused[event.at("layer").text()];
@@ -177,6 +180,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,const Contro
             {"frames",std::move(frames)},{"stages",std::move(raw["drawing_stages"])},{"platform",platform}};
         rec["stage_basis"]=track?"operation_alignment":"single_drawing";
         if(!surfaces.empty())rec["rs_surfaces"]=std::move(surfaces);
+        if(!raw.at("media_tracks").null())rec["media_tracks"]=std::move(raw["media_tracks"]);
         if(track) {
             rec["missing"]=track->at("missing");
             if(!track->at("behavior_boundaries").null())rec["behavior_boundaries"]=track->at("behavior_boundaries");

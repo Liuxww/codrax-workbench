@@ -3,6 +3,64 @@ const assert=require('node:assert/strict');
 require('../static/user_operation_replay.js');
 const {buildCase,timeline}=globalThis.PerfSageReplay;
 
+test('page artwork follows owner navigation and seeks backwards without future controls',()=>{
+  const view=(platform,events)=>timeline({run:{side:'target'},cards:[],raw:{platform,gestures:[],
+    events:events.map(([kind,component,layer=platform,scope='owner'],i)=>[i*10,kind,layer,{component},scope,i])}}).visual;
+  const {pageAt}=globalThis.PerfSageReplay;
+  const h=view('harmony',[['route_load','MapPage'],['router_page','MapPage'],['node_update','SearchBar'],
+    ['nav_destination','AlbumPage'],['image_loaded','Image'],['render_task','Image']]);
+  assert.equal(pageAt(h,0),undefined);
+  assert.equal(pageAt(h,50).pictures,1);
+  assert.equal(pageAt(h,40).pictures,0);
+  assert.equal(pageAt(h,30).kind,'gallery');
+  assert.equal(pageAt(h,30).search,false);
+  assert.equal(pageAt(h,20).search,true);
+  assert.equal(pageAt(h,10).kind,'map');
+  assert.equal(pageAt(h,10).search,false);
+  const g=view('guest',[['router_main','MapPage','host'],['activity_create','ChatActivity'],
+    ['view_type','SongListView'],['performResume','example.Home'],['activity_create','Other'],
+    ['performResume','example.Other'],['view_type','VideoView','guest','context']]);
+  assert.equal(pageAt(g,10),undefined);
+  assert.equal(pageAt(g,40).kind,'music');
+  assert.equal(pageAt(g,60).kind,'list');
+  assert.equal(pageAt(view('android',[['view_type','VideoView']]),0).kind,'video');
+});
+
+test('output tracks override image hints on their own clock without predicting future frames',()=>{
+  const {mediaAt}=globalThis.PerfSageReplay;
+  const v=timeline({run:{side:'target'},cards:[],raw:{platform:'guest',gestures:[],
+    events:[[1,'view_type','guest',{component:'ImageView'},'owner',1]],
+    media_tracks:[['video_output',14,[[100,2],[200,3]]],['audio_write',16,[[150,4]]],
+      ['audio_stop',16,[[180,6]]],['player_stop',17,[[250,7]]]]}}).visual;
+  assert.equal(mediaAt(v,99,10).kind,'feed');
+  assert.equal(mediaAt(v,100,10).kind,'video');
+  assert.equal(mediaAt(v,170,10).source.i,1);
+  assert.equal(mediaAt(v,170,10).audio.line,4);
+  assert.equal(mediaAt(v,200,10).audio,null);
+  assert.equal(mediaAt(v,200,10).source.i,2);
+  assert.equal(mediaAt(v,250,10).kind,'feed');
+  assert.equal(mediaAt(v,100,10).source.line,2);
+});
+
+test('camera, web, audio and map cues have independent visibility boundaries',()=>{
+  const {mediaAt}=globalThis.PerfSageReplay;
+  const v={pages:[[1,{kind:'map'}]],media:[
+    ['map_output',3,[[10,10]]],['preview_start',4,[[20,11]]],['preview_end',4,[[30,12]]],
+    ['web_layout',5,[[33,13]]],['web_visible',5,[[40,14]]],['web_hidden',5,[[50,15]]],
+    ['audio_start',6,[[60,16]]],['audio_write',6,[[70,17]]],['preview_candidate',0,[[80,18,19,7]]]]};
+  assert.equal(mediaAt(v,10,10).source.kind,'map_output');
+  assert.equal(mediaAt(v,20,20).kind,'camera');
+  assert.equal(mediaAt(v,40,33).kind,'map');
+  assert.equal(mediaAt(v,40,40).kind,'web');
+  assert.equal(mediaAt(v,60,60).kind,'map');
+  assert.equal(mediaAt(v,60,60).audio,null);
+  assert.equal(mediaAt(v,70,70).audio.tid,6);
+  assert.equal(mediaAt(v,80,80).source.request,19);
+  assert.equal(mediaAt(v,1000000,1000000).source,undefined);
+  assert.equal(mediaAt({pages:[],media:[['map_output',3,[[10,2]]]]},10,10),undefined);
+});
+
+
 const run=(side,id,source)=>({
   test_case_name:'用例',side,test_case_execution_id:'internal-'+id,display_execution_id:id,
   source_ids:[source],operation_sequence:[[1,'打开'],[2,'返回'],[3,'打开']]

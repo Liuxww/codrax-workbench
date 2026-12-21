@@ -160,6 +160,8 @@ globalThis.PerfSageReplay=(()=>{
     return op.timeline;
   }
   const pointTitles={
+    router_main:'主页面',router_page:'页面路由',nav_destination:'导航目标',route_load:'请求加载',
+    activity_create:'创建页面',view_type:'布局类型',
     system_interaction:'系统交互',
     surface_focus:'系统窗口焦点',
     input_notify:'系统收到输入',input_dispatch:'输入派发',input_delivery:'应用收到输入',
@@ -421,6 +423,216 @@ globalThis.PerfSageReplay=(()=>{
     home.querySelector('div').style.transform='translateX('+offset*100+'%)';
     return windows;
   }
+  // Build page history once, in event order. Keep creation and route requests
+  // distinct from navigation, and never borrow the host UI for a guest page.
+  const pageEvidence=new Set(['router_main','router_page','nav_destination','performResume']);
+  const artNames={map:'地图',gallery:'相册',music:'音乐',chat:'消息',video:'视频',feed:'图文',list:'列表',camera:'取景',web:'网页'};
+  function pageHistory(signals,platform){
+    const steps=[];
+    let component='',evidence='',feature='',kind='list',search=false,tabs=false,pictures=0;
+    let pending=false;
+    for(const [us,event,,,layer,params,scope,line] of signals){
+      if(scope!=='owner'||(platform==='guest'&&layer!=='guest'))continue;
+      const name=params.component||'';
+      const route=pageEvidence.has(event)&&name;
+      const control=event==='view_type'||event==='node_update';
+      if(event==='activity_create'){pending=true;continue;}
+      if(!route&&!control&&(event!=='render_task'||pending||kind!=='gallery'||pictures>=21))continue;
+      if(pending||(route&&component&&name!==component)){
+        component='';evidence='';feature='';kind='list';search=tabs=false;pictures=0;pending=false;
+      }
+      if(route)component=name;
+      if(control){
+        search||=/Search(?:Bar|View|Box|Field|Input)/i.test(name);
+        tabs||=/Tab(?:Bar|Page|Host|Layout)|BottomNav/i.test(name);
+      }
+      if(event==='render_task')pictures++;
+      // Template choice is illustrative. Generic names alone never prove a business action.
+      const hint=/Map(?:Widget|Page|View|Root|Tab)|NavigationMap|GeoMap/i.test(name)?'map':
+        /Gallery|Photo(?:s|Grid|Page|Picker)|Album(?:Set|Grid|Page)|CameraRoll/i.test(name)?'gallery':
+        /Music|Lyric|SongList|TrackList|AudioPlayer|MiniBar.*Button/i.test(name)?'music':
+        /Chat|Conversation|Messenger|MessageList/i.test(name)?'chat':
+        /CameraPreview|CameraView$/.test(name)?'camera':
+        /WebView$|WebPage$/.test(name)?'web':
+        /Video(?:Feed|View|Player|Page)|ShortVideo/i.test(name)?'video':
+        /ImageView|ImageCard|FeedItem|PictureView/i.test(name)?'feed':'';
+      if(hint&&(!feature||kind==='feed'||hint!=='feed'&&route)){
+        kind=hint;feature=name;
+      }
+      if(!component&&!control&&!feature)continue;
+      if(control&&!evidence)evidence=name;
+      const last=steps.at(-1)?.[1];
+      if(last&&last.kind===kind&&last.component===component&&last.search===search&&
+         last.tabs===tabs&&last.pictures===pictures&&last.feature===feature&&last.evidence===evidence)continue;
+      steps.push([us,{kind,component,evidence,feature,search,tabs,pictures,line,layer}]);
+    }
+    // A static illustration is preferable when the page has no image timing.
+    let progressive=false;
+    for(let i=steps.length-1;i>=0;i--){
+      const page=steps[i][1],next=steps[i+1]?.[1];
+      if(page.component!==next?.component||page.kind!==next?.kind)progressive=false;
+      progressive||=page.pictures>0;
+      page.progressive=progressive;
+    }
+    return steps;
+  }
+  function pageAt(visual,t){
+    return visual?.pages[lastAt(visual.pages,t)-1]?.[1];
+  }
+  // Original offline illustrations. Only fixed artwork and numeric indices enter
+  // this markup. Names from the trace are written separately via textContent.
+  const palettes=[
+    ['#a9daff','#fff6cb','#658bb1','#18476c','#4fadae'],
+    ['#ffd3bd','#fff6db','#d26d68','#603661','#e9a074'],
+    ['#252960','#f9cb86','#7853b3','#242049','#3c5899'],
+    ['#c5edf0','#fff','#77b693','#15564f','#409182'],
+    ['#fece82','#fff4c6','#b25236','#562e39','#dc7c48'],
+    ['#dfdbff','#fff','#9e91de','#55538a','#7e87c8']
+  ];
+  function landscape(index){
+    const [sky,sun,far,near,water]=palettes[index%palettes.length];
+    if(index%4===1)return '<svg viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="'+sky+'"/>'+
+      '<path fill="'+far+'" d="M0 68V26H21V52H38V14H54V57H72V38H86V65H100V100H0Z"/>'+
+      '<path fill="'+near+'" d="M0 100V55H30V68H56V32H78V59H100V100Z"/>'+
+      '<path stroke="'+sun+'" stroke-width="4" stroke-dasharray="6 5" d="M7 66H27M7 75H27M62 40H75M62 49H75M62 58H75M62 67H75M81 74H99"/></svg>';
+    if(index%4===3)return '<svg viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="'+near+'"/>'+
+      '<path stroke="'+far+'" stroke-width="4" d="M50 100Q62 75 50 42"/><path fill="'+water+'" d="M55 93Q25 95 16 63Q54 65 55 93M55 80Q82 77 96 52Q67 54 55 80"/>'+
+      '<g fill="'+sky+'"><circle cx="50" cy="23" r="17"/><circle cx="32" cy="42" r="17"/><circle cx="68" cy="42" r="17"/><circle cx="50" cy="56" r="17"/></g><circle fill="#ffbe53" cx="50" cy="41" r="11"/></svg>';
+    const ridge=index%3===0?'M0 58L23 20 45 42 66 13 100 59Z':
+      'M0 45Q20 13 47 42T100 30V70H0Z';
+    const foreground=index%2?'<path d="M0 89Q17 65 45 72T100 53V100H0Z"/>':
+      '<path d="M0 54L20 60 42 79 76 84 100 76V100H0Z"/><path d="M9 68l6-35 7 35zm13 4 5-27 6 27z"/>';
+    return '<svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice" aria-hidden="true">'+
+      '<path fill="'+sky+'" d="M0 0h100v100H0Z"/><circle fill="'+sun+'" cx="'+(index%2?30:72)+'" cy="27" r="14"/>'+
+      '<path fill="'+far+'" d="'+ridge+'"/><path fill="'+water+'" d="M0 54h100v46H0Z"/>'+
+      '<path d="M51 58h25m-18 5h31M38 68h19M7 18h17m-10 4h16" stroke="white" opacity=".52" stroke-width="2"/>'+
+      '<g fill="'+near+'">'+foreground+'</g></svg>';
+  }
+  const cityArt=`<svg viewBox="0 0 200 340" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <rect width="200" height="340" fill="#eaeef4"/>
+    <path fill="#bce8cb" d="M-10 63l49-14 11 60-42 14zM124 151l62-13 14 42-74 9zM10 223l55-15 7 45-53 6z"/>
+    <path fill="none" stroke="#fff" stroke-width="3" d="M-8 74L207 25M-10 120L210 68M-5 172L200 118M0 228L208 177M-10 282L210 225M10 0L84 320M45 0L120 320M83 0L155 308M122 0L194 305M162 0L210 196"/>
+    <path fill="none" stroke="#94d4ff" stroke-width="17" d="M-10 188C70 162 80 249 160 192S145 90 213 70"/>
+    <g fill="none" stroke-width="6" stroke="#fff"><path d="M-20 152L220 95M67 -5L151 350M-10 252L210 202"/></g>
+    <path fill="none" stroke-width="3" stroke="#f9c473" d="M-20 152L220 95M67 -5L151 350M-10 252L210 202"/>
+    <g font-size="8" fill="#48617b"><text x="15" y="96">绿洲公园</text><text x="112" y="88">艺术中心</text><text x="34" y="165">中央广场</text><text x="126" y="168">滨河绿地</text><text x="70" y="221">星河路</text></g>
+    <g fill="#3282ea" stroke="white" stroke-width="2"><circle cx="104" cy="145" r="7"/><circle cx="123" cy="76" r="4"/><circle cx="38" cy="149" r="4"/></g>
+    <circle cx="104" cy="145" r="23" fill="#348bf5" opacity=".16"/><path fill="#2164da" d="M104 129l-6 11 6-3 6 3z"/>
+  </svg>`;
+  const artTitles=['山海之间','日落时分','夜色漫游','森林来信','夏日微风','紫色晨曦'];
+  const mediaLabels={video_output:'视频缓冲到达',video_render:'视频送显请求',audio_write:'音频写入',
+    audio_start:'音频启动请求',audio_stop:'音频暂停或停止',player_start:'播放请求',player_stop:'播放停止或暂停',
+    preview_output:'预览渲染',preview_start:'预览回调开始',preview_end:'预览回调结束',preview_candidate:'相机预览候选',
+    web_draw:'网页绘制',web_layout:'网页布局',web_visible:'网页可见回调',web_hidden:'网页隐藏',map_output:'地图渲染'};
+  // Surfaces have their own cadence. A submitted buffer is not a display fence.
+  function mediaAt(visual,t,content){
+    const base=pageAt(visual,content);
+    if(!visual?.media?.length)return base;
+    const last={};
+    for(const [kind,tid,samples] of visual.media){
+      const i=lastAt(samples,kind.startsWith('web_')?content:t);
+      if(!i)continue;
+      const [us,line,request,worker]=samples[i-1];
+      if(!last[kind]||us>last[kind].us)last[kind]={kind,tid:worker||tid,us,line,request,i};
+    }
+    const newer=(x,y)=>x&&(!y||x.us>y.us);
+    const recent=(point,until,clock=t)=>point&&clock-point.us<until;
+    let source,kind;
+    const show=(key,point)=>{
+      if(newer(point,source)){source=point;kind=key;}
+    };
+    for(const v of [last.video_output,last.video_render]){
+      if(recent(v,800000)&&newer(v,last.player_stop))show('video',v);
+    }
+    if(recent(last.preview_output,800000)&&newer(last.preview_output,last.preview_end))show('camera',last.preview_output);
+    if(newer(last.preview_start,last.preview_end))show('camera',last.preview_start);
+    if(recent(last.preview_candidate,300000))show('camera',last.preview_candidate);
+    if(newer(last.web_visible,last.web_hidden))show('web',last.web_visible);
+    if(recent(last.web_draw,800000,content)&&newer(last.web_draw,last.web_hidden))show('web',last.web_draw);
+    if(recent(last.map_output,900000)&&base?.kind==='map')show('map',last.map_output);
+    const audio=recent(last.audio_write,250000)&&newer(last.audio_write,last.audio_stop)?last.audio_write:null;
+    if(!source&&!audio)return base;
+    return {...base,kind:kind||base?.kind||'list',source,audio};
+  }
+  // Each update is sampled on a recorded output, including reverse seeks.
+  const voyage=`<svg viewBox="0 0 164 340" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <path fill="#7896c2" d="M0 0h164v340H0z"/>
+    <path fill="#efad92" d="M0 152Q76 93 164 134V340H0z"/>
+    <circle cx="107" cy="136" r="32" fill="#ffe5aa"/>
+    <g class="ra-drift" fill="#ffefdc" opacity=".8"><path d="M8 76q4-9 12-6 6-12 15-1 11-3 14 7zm97 19q6-9 11-6 5-10 12 0 9-3 12 6z"/></g>
+    <path fill="#986f92" d="M0 144l23-15 26 19 19-8 33 18 36-18 27 13v50H0z"/>
+    <path fill="#584e80" d="M0 146q56 15 98 38l66-28v41H0z"/>
+    <path fill="#45829d" d="M0 182h164v158H0z"/>
+    <path fill="#ffcd9f" opacity=".8" d="M93 183h23l-6 4 12 5-22 2 14 6-36 4 30-10-12-4 8-3z"/>
+    <g class="ra-boat"><path d="M-16 0h36l-6 6H-10z" fill="#182f50"/><path fill="#fff5e2" d="M0-42V-3H-14zM3-33L16-3H3z"/><path stroke="white" opacity=".65" d="M-34 7H9M-10 10H3"/></g>
+    <path fill="#233850" d="M0 219l48 31 58 25 58-23v88H0z"/>
+    <path fill="#132639" d="M0 256l43 8 67 33 54-22v65H0z"/>
+  </svg>`;
+  function drawPage(art,state,position,panX,panY){
+    art.hidden=!state;
+    if(!state)return;
+    const {kind,search,tabs,pictures}=state;
+    const gallery=kind==='gallery',map=kind==='map',video=kind==='video';
+    const camera=kind==='camera',web=kind==='web';
+    const offset=map||video||camera||web?0:Math.floor(position);
+    const key=[kind,search,tabs,offset,pictures,!!state.audio].join('/');
+    if(art.dataset.key!==key){
+      art.dataset.key=key;
+      art.dataset.skin=kind;
+      const title={map:'附近',music:'我的音乐',gallery:'相册',chat:'消息',feed:'推荐',list:'首页',video:'精选',camera:'取景',web:'网页'}[kind];
+      const heading='<div class="ra-top">9:41 <span>▴ ◒ ▰</span></div>'+
+        (!map?'<div class="ra-title">'+title+'<span>＋　···</span></div>':'')+
+        (search&&!video&&!camera&&!web?'<div class="ra-search">⌕　搜索</div>':'');
+      let body='';
+      if(map){
+        body='<div class="ra-city">'+cityArt+'</div><div class="ra-locate">◎</div>'+
+          '<div class="ra-place">探索附近<span>路线</span><div>美食　　 酒店　　 加油　　 更多</div></div>';
+      }else if(video||camera){
+        body='<div class="ra-poster">'+(video?voyage:landscape(0))+'</div>'+(video?
+          '<div class="ra-video">♡<br>⋯<br>↗</div><div class="ra-sub">海上日落<br><small>风吹过的傍晚</small></div>':
+          '<div class="ra-grid"></div><div class="ra-shutter">◉</div>');
+      }else if(web){
+        body='<div class="ra-address">‹　　　阅读　　　　↻</div><div class="ra-clip"><div class="ra-reader">'+
+          ['湖畔的清晨','傍晚的街道','夜色与星光','花开的时候'].map((title,i)=>
+            '<div>'+title+'</div>'+landscape(i)+'<p></p><p></p><p></p>').join('')+'</div></div>';
+      }else{
+        const music=kind==='music',chat=kind==='chat';
+        const banner=music?'<div class="ra-album">'+landscape(2)+'<div>每日精选<br><small>轻听 · 舒缓</small></div>▷</div>':
+          gallery?'<div class="ra-month">最近项目</div>':chat?'':'<div class="ra-month">为你推荐</div>';
+        let rows='';
+        for(let i=0;i<(gallery?21:8);i++){
+          const index=((offset*(gallery?3:1)+i)%12+12)%12;
+          const image=landscape(index);
+          if(gallery){
+            rows+='<div class="ra-photo'+(i>=pictures&&state.progressive?' pending':'')+'">'+image+'</div>';
+            continue;
+          }
+          const text=chat?['小组讨论','周末计划','收藏','旅行手记','工作消息','通知'][index%6]:
+            music?artTitles[index%6]:['城市漫步','旅途随记','生活灵感','一周精选','今日动态','最新消息'][index%6];
+          rows+='<div class="ra-row">'+image+'<div>'+text+'<small>'+
+            (music?'Studio '+(index+1):chat?'查看消息':'更新于今天')+'</small></div><span>'+(music?'⋮':chat?'·':'›')+'</span></div>';
+        }
+        body=banner+'<div class="ra-clip"><div class="ra-items">'+rows+'</div></div>';
+      }
+      const bottom=!video&&!camera&&!web&&(tabs||map||kind==='music')?'<div class="ra-nav">'+
+        (map?'首页　　 附近　　 我的':(kind==='music')?'♫　 随心听　　　　 ▷':'首页　　 发现　　 我的')+'</div>':'';
+      art.innerHTML=heading+body+bottom+(state.audio?'<div class="ra-audio">♫　音频写入 <i></i><i></i><i></i><i></i></div>':'');
+    }
+    const frame=state.source?.i||0;
+    if(video){
+      const p=frame/120;
+      art.querySelector('.ra-boat').setAttribute('transform','translate('+(80-55*Math.cos(p*3))+' '+(219+2*Math.sin(p*24))+')');
+      art.querySelector('.ra-drift').setAttribute('transform','translate('+(15*Math.sin(p*2))+' 0)');
+    }
+    if(camera)art.querySelector('.ra-poster svg').style.transform='scale(1.14) translate('+
+      (4*Math.sin(frame/45))+'%,'+(1.3*Math.sin(frame/18))+'%)';
+    if(web)art.querySelector('.ra-reader').style.transform='translateY('+Math.min(0,panY-46*position)+'px)';
+    if(state.audio)art.querySelectorAll('.ra-audio i').forEach((bar,i)=>bar.style.height=(3+(i*7+state.audio.i*3)%11)+'px');
+    if(map)art.querySelector('.ra-city svg>circle').setAttribute('r',18+frame%12);
+    const items=art.querySelector('.ra-items');
+    if(items)items.style.transform='translate('+panX+'px,'+(panY+(offset-position)*(gallery?55:46))+'px)';
+    if(map)art.querySelector('.ra-city').style.transform='translate('+panX+'px,'+panY+'px)';
+  }
   function presentation(raw){
     const points=[],signals=[],sizes=new Map(),images=[],components=[],transforms=[];
     const seen=new Set();
@@ -443,8 +655,9 @@ globalThis.PerfSageReplay=(()=>{
       if(!title)continue;
       const event=[at,kind,'',null,layer,params,scope,line];
       signals.push(event);
-      const key=layer+kind;
+      const key=layer+kind+(kind==='view_type'?params.component:'');
       if(!seen.has(key)||pageKinds.has(kind)||kind==='focus_change'||kind==='starting_window_remove'||
+         pageEvidence.has(kind)||kind==='activity_create'||kind==='route_load'||
          kind==='surface_focus'||kind==='system_interaction'||kind==='animation_start'||kind==='animation_end'||kind==='scene_jank')points.push(event);
       seen.add(key);
     }
@@ -592,7 +805,9 @@ globalThis.PerfSageReplay=(()=>{
         travel.push({start:at,end:at+350000,base:prev?scrollPosition(prev,prev.end):0,direction});
       }
     }
-    return {points,signals,actions,display,surfaces,primary,components,images,contacts,bounds,travel,drags,tasks,demoTap,inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
+    const pages=pageHistory(signals,raw.platform);
+    const media=(raw.media_tracks||[]).slice().sort((a,b)=>a[2][0][0]-b[2][0][0]);
+    return {points,signals,actions,pages,media,display,surfaces,primary,components,images,contacts,bounds,travel,drags,tasks,demoTap,inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
   }
   // The saved RV Scroll stream coalesces callbacks in 250 ms buckets.
   // Distances are in simulated rows. Ease into motion and coast to a stop.
@@ -770,6 +985,15 @@ globalThis.PerfSageReplay=(()=>{
       if(trail.angle!=null)arrow.setAttribute('transform','translate('+trail.tip+') rotate('+trail.angle+')');
     }
     const {content,at,gap}=screenClock(track,t);
+    const art=page.querySelector('.replay-art'),state=mediaAt(visual,gap?.display?at:t,content);
+    const captionLine=screen.closest('.replay-lane').querySelector('.replay-page-source');
+    const pageName=state?.component?.split('.').at(-1);
+    const evidence=state?.feature!==state?.component&&state?.feature||state?.evidence;
+    const output=state?.source||state?.audio;
+    captionLine.textContent=state?[output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,artNames[state.kind]+'示意'].filter(Boolean).join(' · '):'';
+    captionLine.title=state?[state.component,evidence,output?'线程 '+output.tid:null,'Trace 行 '+(output?.line??state.line),
+      output?.request?'同期相机服务请求行 '+output.request+'，未确认会话归属':null].filter(Boolean).join(' · '):'';
+    art.hidden=!state;
     const life=track.life[lastAt(track.life,at)-1];
     const pause=screen.querySelector('.replay-pause');
     pause.hidden=!gap;
@@ -918,6 +1142,8 @@ globalThis.PerfSageReplay=(()=>{
           panX+=dx*164*settle;panY+=dy*340*settle;
         }
       }
+      const artPosition=range?(state?.kind==='gallery'?range.first/3:range.first):position;
+      drawPage(art,state,artPosition,panX,panY);
       const surface=page.querySelector('.replay-surface');
       surface.style.transform=panX||panY?'translate('+panX+'px,'+panY+'px)':'';
       const row=Math.floor(position);
@@ -1008,10 +1234,10 @@ globalThis.PerfSageReplay=(()=>{
             <div class="task-neighbor"></div><div class="task-next"></div><i>×</i></div>
           <div class="replay-surfaces"></div>
           <div class="replay-page"><div class="replay-overlay" hidden></div><div class="replay-splash" hidden><strong></strong><span>启动中</span></div><b></b><div class="replay-search" hidden>⌕　搜索</div><div class="replay-surface"><div class="replay-hero"></div><div class="replay-tabs" hidden>●　　　 ○　　　 ○</div>
-          <div class="replay-cadence"><span></span><div><i></i></div></div><div class="replay-activity"></div><div class="replay-viewport"><div class="replay-cells">${'<i></i>'.repeat(6)}</div></div></div></div><div class="replay-pause" hidden></div><div class="replay-alert" hidden></div><div class="replay-action" hidden></div></div><div class="replay-contacts"></div></div>
+          <div class="replay-cadence"><span></span><div><i></i></div></div><div class="replay-activity"></div><div class="replay-viewport"><div class="replay-cells">${'<i></i>'.repeat(6)}</div></div></div><div class="replay-art" hidden></div></div><div class="replay-pause" hidden></div><div class="replay-alert" hidden></div><div class="replay-action" hidden></div></div><div class="replay-contacts"></div></div>
           <small>模拟页面 · 按已记录的回调更新</small></div>
         <div class="replay-info"><strong class="replay-time"></strong><small></small><h3></h3><p></p>
-          <div class="replay-geometry"></div><div class="replay-detail"></div><div class="replay-scenes"></div><div class="replay-phases"></div>
+          <div class="replay-page-source"></div><div class="replay-geometry"></div><div class="replay-detail"></div><div class="replay-scenes"></div><div class="replay-phases"></div>
           <div class="replay-chart"><canvas width="1100" height="146"></canvas><i></i></div>
           <div class="replay-janks"></div><div class="replay-key"></div><div class="replay-markers"></div>
         </div>
@@ -1152,6 +1378,7 @@ globalThis.PerfSageReplay=(()=>{
       const visual=track.visual;
       const plane=$('.replay-surfaces');
       $('.replay-geometry').hidden=!visual?.primary;
+      $('.replay-page-source').hidden=!visual?.pages.length&&!visual?.media.length;
       $('.replay-detail').hidden=!track.marks.some(m=>frameDetail(m.card?.target))&&!(focus!=null&&frameDetail(item.target));
       plane.replaceChildren();
       for(const [role] of visual?.surfaces||[]){
@@ -1194,6 +1421,23 @@ globalThis.PerfSageReplay=(()=>{
       });
       const box=$('.replay-markers');box.replaceChildren();
       const scenes=$('.replay-scenes');scenes.replaceChildren();
+      for(const [kind,tid,samples] of visual?.media||[]){
+        const [us,line,request,worker]=samples[0];
+        const stamp=kind.startsWith('web_')?track.completions.find(p=>p[0]>=us)?.[0]??us:us;
+        const b=buttons(scenes,mediaLabels[kind]+' '+seconds(us),()=>seek(toShared(stamp)));
+        b.title='线程 '+(worker||tid)+' · Trace 行 '+line+' · '+samples.length+' 个采样点'+
+          (request?' · 同期相机请求行 '+request+'，未确认会话归属':'');
+        b.className='media-link';
+      }
+      let lastPage='';
+      for(const e of visual?.signals||[]){
+        if(!pageEvidence.has(e[1])||e[6]!=='owner'||!e[5].component||e[5].component===lastPage)continue;
+        lastPage=e[5].component;
+        const time=track.completions.find(p=>p[0]>=e[0])?.[0]??e[0];
+        const b=buttons(scenes,lastPage.split('.').at(-1)+' '+seconds(e[0]),()=>seek(toShared(time)));
+        b.title=[layers[e[4]],pointTitles[e[1]],e[5].from,lastPage,'Trace 行 '+e[7]].filter(Boolean).join(' · ');
+        b.className='page-link';
+      }
       for(const a of visual?.actions||[]){
         if(a.scene==='SCBDesktop')continue;
         const b=buttons(scenes,a.label+' '+seconds(a.at),()=>seek(toShared(a.at)));
@@ -1346,5 +1590,5 @@ globalThis.PerfSageReplay=(()=>{
     }
     dialog.showModal();
   }
-  return {open,buildCase,timeline,counterpart,phaseGuide,convertTime,screenClock,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt};
+  return {open,buildCase,timeline,counterpart,phaseGuide,convertTime,screenClock,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt,pageAt,mediaAt};
 })();
