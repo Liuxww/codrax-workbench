@@ -12,7 +12,7 @@ from perfsage.vnext.task_publication import PublicationGate
 from test_native_parallel_1_sources_scopes import _config, FACT_TRACE
 
 
-@pytest.mark.parametrize('failure', ['heartbeat', 'heartbeat_delayed_monitor', 'owner'])
+@pytest.mark.parametrize('failure', ['heartbeat', 'heartbeat_delayed_monitor', 'owner', 'expiry'])
 def test_trace_native_checkpoint_observes_lost_authority_before_commit(tmp_path, monkeypatch, failure):
     trace = tmp_path / 'trace.ftrace'
     trace.write_bytes(FACT_TRACE.read_bytes())
@@ -34,15 +34,18 @@ def test_trace_native_checkpoint_observes_lost_authority_before_commit(tmp_path,
             return activate(self, *args, **kwargs)
         monkeypatch.setattr(TaskHeartbeat, 'activate', delayed_monitor)
     execute = native_unit.execute
-    def controlled(request, *, cancelled):
-        outcome = execute(request, cancelled=cancelled)
+    def controlled(request, *, cancelled, **options):
+        outcome = execute(request, cancelled=cancelled, **options)
         if failure.startswith('heartbeat'):
             children[0].terminate()
             children[0].wait(timeout=3)
         else:
             with closing(sqlite3.connect(str(database))) as db:
                 with db:
-                    db.execute('UPDATE window_task SET owner=? WHERE run_id=?', ('replacement', task['run_id']))
+                    if failure == 'expiry':
+                        db.execute('UPDATE window_task SET lease_until=0 WHERE run_id=?', (task['run_id'],))
+                    else:
+                        db.execute('UPDATE window_task SET owner=? WHERE run_id=?', ('replacement', task['run_id']))
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
             try:
@@ -66,6 +69,10 @@ def test_trace_native_checkpoint_observes_lost_authority_before_commit(tmp_path,
             tasks.execute_window_task(workspace, task['run_id'], defer_retention=True)
         if isinstance(caught.value,sqlite3.OperationalError):
             assert children[0].poll() is not None and str(caught.value)=='disk I/O error'
+    elif failure == 'expiry':
+        from perfsage.vnext.task_heartbeat import LeaseExpired
+        with pytest.raises(LeaseExpired):
+            tasks.execute_window_task(workspace, task['run_id'], defer_retention=True)
     else:
         result = tasks.execute_window_task(workspace, task['run_id'], defer_retention=True)
         assert result['status'] != 'completed'

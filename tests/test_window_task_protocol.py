@@ -39,7 +39,7 @@ def test_completed_trace_facade_resumes_only_unfinished_summary(tmp_path,monkeyp
     task=tasks.submit_trace_task(workspace,'completed-summary',[str(trace)],configuration={})
     execution=execution_directory(workspace,task['run_id'],'trace',None);execution.mkdir(parents=True,exist_ok=True)
     (execution/'import.json').write_text(json.dumps(dict(run_id=task['run_id'],config=dict(
-        summary_architecture='langchain-framewise-codrax/1',analysis_intensity='medium'))),'utf8')
+        summary_architecture='langchain-framewise-codrax/1',analysis_intensity='medium',report_summary_scope='version'))),'utf8')
     write_result(execution/'analysis.json',dict(run_id=task['run_id'],kind='trace',frame_card_schema=SCHEMA,
         overview=dict(operation_comparison=dict(status='available',rows=[])),findings=[]))
     if terminal:(execution/'summary-progress.json').write_text(json.dumps(dict(run_id=task['run_id'],terminal_published=True)),'utf8')

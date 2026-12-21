@@ -353,6 +353,11 @@ class Scheduler:
                         current=request_cancel(db,job_id,expected_attempt=job['attempt'],stop_running=True,
                             error_code='resource_limit' if exceeded else None)
                         if current is None or current['status'] in TERMINAL:continue
+                    logging.getLogger(__name__).warning(
+                        'task_stop job_id=%s attempt=%s run_id=%s reason=%s diagnostic=%s',
+                        job_id,job['attempt'],job['engine_run_id'],
+                        'resource_limit' if exceeded else 'authorization_lost' if not permitted else 'cancel_requested',
+                        diagnostic)
             code=tree.process.poll()
             if code is not None:
                 if not stopped[job_id]:
@@ -632,6 +637,8 @@ class Scheduler:
                 job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
                 if job['status'] in TERMINAL:continue
                 request_cancel(db,job_id,expected_attempt=job['attempt'],stop_running=True)
+            logging.getLogger(__name__).warning('task_stop job_id=%s attempt=%s run_id=%s reason=scheduler_shutdown',
+                                                job_id,job['attempt'],job['engine_run_id'])
             self._cancel_engine(job)
             item['cancel_begin']=time.monotonic()
         deadline=time.monotonic()+self.limits['stop_grace_seconds']

@@ -67,7 +67,11 @@ def test_default_budget_allows_real_agent_sized_tree_and_user_cancel_reaps_it(st
         scheduler._poll()
         tree.process.wait(timeout=10)
         deadline=time.monotonic()+10
-        while not tree.stopped() and time.monotonic()<deadline:time.sleep(.02)
+        # Windows job accounting and the OS process list can observe exit at
+        # different instants. Require both within the same cleanup deadline.
+        while time.monotonic()<deadline:
+            if tree.stopped() and not any(psutil.pid_exists(pid) for pid in owned_descendants):break
+            time.sleep(.02)
         assert tree.stopped()
         assert all(not psutil.pid_exists(pid) for pid in owned_descendants)
     finally:

@@ -184,7 +184,62 @@ def test_python310_style_busy_without_errorcode_does_not_replay_transaction_body
     assert len(attempts)==2 and bodies==['once']
 
 
-def test_heartbeat_retries_real_writer_contention_within_live_lease(tmp_path,monkeypatch):
+def test_expiry_before_heartbeat_notification_is_retryable(tmp_path,monkeypatch,caplog):
+    from perfsage.vnext import mode_execution
+    workspace,run_id,database=submitted(tmp_path)
+    def working(rows,run,*,cancelled,**kwargs):
+        update(database,'UPDATE window_task SET lease_until=?',(time.time()-1,))
+        if cancelled():return {'status':'cancelled'}
+        pytest.fail('expired worker continued')
+    monkeypatch.setattr(mode_execution,'run_rows',working)
+    with pytest.raises(RuntimeError,match='lease expired') as failure:
+        tasks.execute_window_task(workspace,run_id,defer_retention=True)
+    assert failure.value.code=='lease_expired' and failure.value.retryable
+    assert run_id in caplog.text and 'remaining_s=' in caplog.text and 'cancel_requested=0' in caplog.text
+    with closing(sqlite3.connect(str(database))) as db:
+        assert db.execute('SELECT status,cancel_requested,lease_until FROM window_task').fetchone()==('failed',0,0)
+    monkeypatch.setattr(mode_execution,'run_rows',lambda *a,**kw:dict(status='completed'))
+    assert tasks.execute_window_task(workspace,run_id,resume=True,defer_retention=True)['status']=='completed'
+
+
+def test_expiry_during_terminal_write_cannot_complete(tmp_path,monkeypatch):
+    from perfsage.vnext import mode_execution
+    from perfsage.vnext.task_heartbeat import TaskHeartbeat,LeaseExpired
+    workspace,run_id,database=submitted(tmp_path)
+    close=TaskHeartbeat.close
+    def expire_after_close(self):
+        if not self.closed:
+            close(self)
+            update(database,'UPDATE window_task SET lease_until=0')
+    monkeypatch.setattr(TaskHeartbeat,'close',expire_after_close)
+    monkeypatch.setattr(mode_execution,'run_rows',lambda *a,**kw:dict(status='completed'))
+    with pytest.raises(LeaseExpired,match='terminal'):
+        tasks.execute_window_task(workspace,run_id,defer_retention=True)
+    with closing(sqlite3.connect(str(database))) as db:
+        assert db.execute('SELECT status,cancel_requested FROM window_task').fetchone()==('failed',0)
+
+
+def test_renewal_in_flight_is_confirmed_before_stopping(tmp_path,monkeypatch,caplog):
+    from concurrent.futures import ThreadPoolExecutor
+    from perfsage.vnext import mode_execution
+    workspace,run_id,database=submitted(tmp_path)
+    def working(rows,run,*,cancelled,**kwargs):
+        before=time.time()+.2
+        update(database,'UPDATE window_task SET lease_until=?',(before,))
+        with ThreadPoolExecutor(1) as pool,closing(sqlite3.connect(str(database))) as writer:
+            writer.execute('UPDATE window_task SET lease_until=? WHERE lease_until>?',(time.time()+60,time.time()))
+            time.sleep(max(0,before-time.time())+.02)
+            probe=pool.submit(cancelled)
+            time.sleep(.1)
+            writer.commit()
+            assert probe.result(timeout=2) is False
+        return dict(status='completed')
+    monkeypatch.setattr(mode_execution,'run_rows',working)
+    assert tasks.execute_window_task(workspace,run_id,defer_retention=True)['status']=='completed'
+    assert 'lease_rechecked' in caplog.text
+
+
+def test_heartbeat_retries_real_writer_contention_within_live_lease(tmp_path,monkeypatch,caplog):
     from perfsage.vnext import mode_execution
     workspace,run_id,database=submitted(tmp_path)
     monkeypatch.setattr(tasks,'TASK_LEASE_SECONDS',2)
@@ -207,6 +262,7 @@ def test_heartbeat_retries_real_writer_contention_within_live_lease(tmp_path,mon
         deadline=time.monotonic()+1
         while lease()<=original and time.monotonic()<deadline:time.sleep(.01)
         assert lease()>original
+        assert 'lease_renewal_delayed' in caplog.text
         with publication_guard():pass
         return {'status':'completed'}
     monkeypatch.setattr(mode_execution,'run_rows',working)
@@ -243,6 +299,7 @@ def test_heartbeat_never_revives_expired_lease_after_real_writer_lock(tmp_path,m
     monkeypatch.setattr(mode_execution,'run_rows',working)
     with pytest.raises(RuntimeError) as failure:tasks.execute_window_task(workspace,run_id,defer_retention=True)
     assert 'phase=' in str(failure.value) and 'contention_retries=' in str(failure.value)
+    assert failure.value.code=='lease_expired' and failure.value.retryable
     assert 'since_renewal_s=' in str(failure.value) and 'database_wait_s=' in str(failure.value)
     assert observed==[True]
     with closing(sqlite3.connect(str(database))) as db:

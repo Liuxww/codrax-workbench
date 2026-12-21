@@ -22,6 +22,20 @@ def test_stale_mapping_cannot_overwrite_or_cancel_replacement_attempt(service,mo
     assert calls==[]
 
 
+def test_worker_keeps_retryable_expiry_code(service,monkeypatch,capsys):
+    from perfsage.vnext.task_heartbeat import LeaseExpired
+    from test_workbench_execution import prepared_request
+    request,_=prepared_request(service,'trace')
+    selected=create_job(service,'expired',request)
+    def expire(*args,**kwargs):
+        raise LeaseExpired('task lease expired during execution')
+    monkeypatch.setattr(worker.tasks,'execute_task',expire)
+    worker.execute_job(service,selected['id'],1)
+    with service.db() as db:
+        assert tuple(db.execute("SELECT status,error_code,cancel_requested FROM jobs WHERE id='expired'").fetchone())==('failed','lease_expired',0)
+    assert 'error_code=lease_expired retryable=True' in capsys.readouterr().out
+
+
 def test_worker_keeps_original_failure_when_failure_registration_also_fails(service,monkeypatch):
     selected=create_job(service,'failure',{})
     primary=ValueError('original frozen request failure')
@@ -56,7 +70,7 @@ def test_worker_cleanup_failure_keeps_registered_original_diagnostic(service,mon
     selected=create_job(service,'close-failure',{})
     primary=ValueError('original analysis failure')
     class Lifecycle:
-        def __init__(self,*a):pass
+        def __init__(self,*a,download_admission=None):pass
         def close(self):raise OSError('source close failed')
     monkeypatch.setattr(worker,'validate_request',lambda *a:{})
     monkeypatch.setattr(version_source_lifecycle,'owns_versions',lambda *a:True)

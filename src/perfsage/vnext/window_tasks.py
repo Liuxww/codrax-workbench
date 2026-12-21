@@ -27,7 +27,7 @@ TASK_DATABASE='window-tasks.sqlite'
 VERSION='window-task/1'
 TASK_LEASE_SECONDS=120
 HEARTBEAT_INTERVAL_SECONDS=20
-HEARTBEAT_RETRY_SECONDS=1
+HEARTBEAT_RETRY_SECONDS=.1
 LOG=logging.getLogger(__name__)
 
 
@@ -408,8 +408,8 @@ def lookup_window_task(workspace,request_id):
 def cancel_window_task(workspace,run_id):
     catalog=_catalog(workspace)
     with PublicationGate(workspace,run_id).hold():
-        with catalog.db(write=False) as db:request,status,_,_=_task(db,run_id)
-        if status in ('completed','partial'):return window_task_status(workspace,run_id)
+        with catalog.db(write=False) as db:request,status,requested,_=_task(db,run_id)
+        if requested or status in ('completed','partial'):return window_task_status(workspace,run_id)
         with catalog.db() as db:
             db.execute("UPDATE window_task SET cancel_requested=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END WHERE run_id=?",(run_id,))
     from ..runtime_storage import execution_directory
@@ -441,6 +441,8 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
     if execution_workers is not None and (type(execution_workers) is not int or not 1<=execution_workers<=64):
         raise ValueError('execution_workers must be an integer in 1..64')
     if type(capture_case_receipt) is not bool:raise ValueError('derived receipt request must be boolean')
+    from .task_heartbeat import HeartbeatFailed,LeaseExpired
+    from .catalog import is_database_contention
     catalog=_catalog(workspace);owner=uuid4().hex
     gate=PublicationGate(workspace,run_id)
     with gate.hold():
@@ -483,8 +485,8 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
     completed_sources=set()
     def fail_heartbeat(error):
         heartbeat_state['error']=error;heartbeat_failed.set()
-        try:LOG.error('window_task heartbeat_failed run_id=%s error_type=%s reason=%s',
-                      run_id,type(error).__name__,error,
+        try:LOG.error('window_task heartbeat_failed run_id=%s owner=%s db=%s code=%s error_type=%s reason=%s',
+                      run_id,owner,catalog.path,getattr(error,'code','task_heartbeat_failed'),type(error).__name__,error,
                       exc_info=(type(error),error,error.__traceback__))
         except Exception:pass  # Diagnostic handlers cannot erase the failure signal.
     def check_heartbeat():
@@ -493,7 +495,8 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             except RuntimeError as error:fail_heartbeat(error)
         if heartbeat_failed.is_set():
             error=heartbeat_state['error']
-            raise RuntimeError('task heartbeat failed before publication: %s: %s' %
+            kind=LeaseExpired if isinstance(error,LeaseExpired) else HeartbeatFailed
+            raise kind('task heartbeat failed before publication: %s: %s' %
                                (type(error).__name__,error)) from error
     readers=local()
     @contextmanager
@@ -519,9 +522,45 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             # reports exit. Preserve that authority failure and the IO context.
             check_heartbeat()
             raise
+    def authority_loss(control,stage):
+        cancelled,current,state,until=control
+        remaining=until-time()
+        if cancelled:reason='cancel_requested'
+        elif current!=owner:reason='owner_superseded'
+        elif state!='running':reason='not_running'
+        elif remaining<=0:reason='lease_expired'
+        else:return None
+        LOG.warning('window_task authority_lost run_id=%s stage=%s reason=%s owner=%s current_owner=%s '
+                    'status=%s cancel_requested=%d lease_until=%.6f remaining_s=%.3f heartbeat_pid=%s db=%s',
+                    run_id,stage,reason,owner,current,state,cancelled,until,remaining,heartbeat.process.pid,catalog.path)
+        return reason
+
+    def check_authority(stage):
+        control=lease_control()
+        cancelled,current,state,until=control
+        if not cancelled and current==owner and state=='running' and until<=time():
+            # A WAL reader can see the old deadline while renewal commits.
+            # Wait for that writer once, without reviving an expired owner.
+            try:
+                with closing(sqlite3.connect(str(catalog.path),timeout=1)) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    control=_task_lease_control(db,run_id)
+                    db.rollback()
+            except sqlite3.OperationalError as error:
+                if not is_database_contention(error):raise
+                LOG.warning('window_task renewal_confirmation_busy run_id=%s owner=%s error=%s',run_id,owner,error)
+                control=lease_control()
+            check_heartbeat()
+            if control[3]>until:
+                LOG.warning('window_task lease_rechecked run_id=%s old_until=%.6f new_until=%.6f',run_id,until,control[3])
+        reason=authority_loss(control,stage)
+        if reason=='lease_expired':
+            raise LeaseExpired('task lease expired during %s run_id=%s owner=%s lease_until=%.6f' %
+                               (stage,run_id,owner,control[3]))
+        return reason
+
     def is_cancelled():
-        cancelled,current,state,until=lease_control()
-        return cancelled or current!=owner or state!='running' or until<=time()
+        return check_authority('execution') is not None
     def commit(path,batch):
         with publication_guard():
             checkpoint=run/('checkpoint-'+stable_id('source',path)+'.json')
@@ -542,11 +581,10 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
         # Owner transitions share this per-task gate. Slow publication never
         # holds the workspace-wide SQLite writer lock.
         with gate.hold():
-            cancelled,current,state,until=lease_control()
-            if current!=owner:raise RuntimeError('task lease superseded before publication')
-            if cancelled:raise RuntimeError('task cancelled before publication')
-            if state!='running':raise RuntimeError('task is not running before publication')
-            if until<=time():raise RuntimeError('task lease expired before publication')
+            reason=check_authority('publication')
+            if reason=='owner_superseded':raise RuntimeError('task lease superseded before publication')
+            if reason=='cancel_requested':raise RuntimeError('task cancelled before publication')
+            if reason=='not_running':raise RuntimeError('task is not running before publication')
             # Claim/cancel/terminal owner transitions share this gate. Each
             # small file checkpoint needs fencing reads, not a workspace writer.
             yield
@@ -629,8 +667,9 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
         final='cancelled' if is_cancelled() else _terminal_status(result,request['kind'])
     except Exception as exc:
         failure=exc;cancelled=False
-        with preserve_failure(exc,'task_failure_cancel_probe',run_id=run_id,owner=owner):
-            cancelled=not heartbeat_failed.is_set() and is_cancelled()
+        if not isinstance(exc,HeartbeatFailed) and not heartbeat_failed.is_set():
+            with preserve_failure(exc,'task_failure_cancel_probe',run_id=run_id,owner=owner):
+                cancelled=is_cancelled()
         if cancelled:final='cancelled'
         else:
             with preserve_failure(exc,'task_failure_registration',run_id=run_id,owner=owner):
@@ -640,12 +679,15 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
         with preserve_failure(failure,'task_heartbeat_close',run_id=run_id,owner=owner):heartbeat.close()
     with gate.hold():
         with catalog.db() as db:
-            state=db.execute('SELECT owner,cancel_requested,status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()
+            state=db.execute('SELECT cancel_requested,owner,status,lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()
             check_heartbeat()
             # Admission may have waited behind another workspace writer. An
             # expired worker cannot promote its late result to completed.
-            if state and (state[1] or state[2]!='running' or state[3]<=time()):final='cancelled'
+            reason=authority_loss(state,'terminal')
+            if reason:final='failed' if reason=='lease_expired' else 'cancelled'
             changed=db.execute("UPDATE window_task SET status=?,lease_until=0 WHERE run_id=? AND owner=? AND status='running'",(final,run_id,owner)).rowcount
+    if reason=='lease_expired':
+        raise LeaseExpired('task lease expired during terminal update run_id=%s owner=%s' % (run_id,owner))
     if changed and final=='completed' and not defer_retention:
         from ..result_retention import clean_completed_run
         clean_completed_run(execution_directory(workspace,run_id,request['kind'],request.get('runtime_storage')),final)

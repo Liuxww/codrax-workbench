@@ -693,6 +693,9 @@ def execute_job(store,job_id,attempt,*,summary_model=None,compute_admission=None
                         db.execute("UPDATE datasets SET status=?,error_code=? WHERE id=? AND status!='ready'",
                                    ('cancelled' if current['cancel_requested'] else 'failed',getattr(exc,'code','worker_failed'),job['dataset_id']))
             error_code=getattr(exc,'code','worker_failed')
+            if error_code in ('lease_expired','task_heartbeat_failed'):
+                print('stage=task_control status=failed job_id=%s attempt=%s error_code=%s retryable=%s reason=%s' %
+                      (job_id,attempt,error_code,getattr(exc,'retryable',False),exc),flush=True)
             if isinstance(exc,MemoryError) and job['kind']=='analysis':
                 error_code='analysis_memory_exhausted'
                 # No returned outcome: do not invent zero/failed source counts.

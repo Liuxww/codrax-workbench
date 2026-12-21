@@ -144,20 +144,28 @@ def test_superseded_exited_root_does_not_abandon_owned_descendants(store):
     tree.close=lambda:None
     with store.db(write=True) as db:db.execute("UPDATE jobs SET attempt=2 WHERE id='owned-0'")
     scheduler._poll()
+    wait_stopped(trees)
+    scheduler._poll()  # Reap only after the independent stop timer confirms exit.
     assert tree.killed and 'owned-0' not in scheduler.active
     with store.db() as db:
         row=db.execute("SELECT attempt,status FROM jobs WHERE id='owned-0'").fetchone()
         assert row['attempt']==2 and row['status']=='running'
 
 
-def test_superseded_tree_stays_reserved_until_descendants_exit(store):
+def test_superseded_tree_stays_reserved_until_descendants_exit(store,caplog):
     scheduler,trees=active(store)
     scheduler.limits['max_tree_rss_bytes']=100
     tree=trees[0];tree.process.poll=lambda:1
     tree.stopped=lambda:False;tree.close=lambda:pytest.fail('live descendants lost ownership')
     with store.db(write=True) as db:db.execute("UPDATE jobs SET attempt=2 WHERE id='owned-0'")
-    with pytest.raises(RuntimeError,match='exit is not confirmed'):scheduler._poll()
+    scheduler._poll()
+    assert scheduler.active['owned-0']['stop_failed'].wait(2)
+    assert 'exit is not confirmed' in caplog.text
     assert tree.killed and 'owned-0' in scheduler.active
+    tree.stopped=lambda:True
+    tree.close=lambda:None
+    scheduler._poll()
+    assert 'owned-0' not in scheduler.active
 
 
 def test_resource_reason_survives_catalog_failure_and_process_exit(store,monkeypatch):
