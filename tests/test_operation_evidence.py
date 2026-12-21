@@ -251,11 +251,11 @@ def test_operation_summary_keeps_phase_investigation_when_agent_appends_conclusi
                   test=dict(status='insufficient_comparable_executions'),phase_investigation=phase)
     summary, details = operation_ledger.render_sections(packet,operation=dict(target_count=4,baseline_count=0))
     assert '绘帧前 ART 类相关 CPU 时间增加' in summary and '19.90–20.90 ms' in summary
-    assert 'VSync 回调前的延迟待定位' in summary
+    assert 'Trace 信息不足以核实回调前的原因' in summary
     assert '>差异统计</h3>' in details and 'class="root-cause-table"' in details
     assert '<th scope="col">基线参照</th>' in details
     assert '每帧至少多 19.90–20.90 ms' in details
-    assert 'VSync 回调前延迟待定位' in details and '<summary>查看证据</summary>' in details
+    assert '绘帧间隔与 VSync 回调' in details and '<summary>查看证据</summary>' in details
     assert '查看 Trace 原始证据' not in details and 'transact[6/1]' not in details
     revised = operation_ledger.revise_summary(summary,[dict(status='succeeded',answer_markdown='## 结论\n追加核实的事实')])
     assert revised.replace('<li>追加核实的事实</li>', '<!-- operation-agent-conclusions -->')==summary
@@ -307,7 +307,7 @@ def test_operation_ledger_projects_art_locks_from_older_trace_receipts():
     summary, details = operation_ledger.render_sections(packet, operation=header)
     assert summary.count('ART InternTable锁竞争')==1
     assert '目标 1 帧，独占等待 8.00 ms，基线 1 帧，独占等待 2.00 ms' in summary
-    assert '8.00 ms 的锁等待，持锁方名称和源码位置待确认' in summary
+    assert '8.00 ms 的锁等待' in summary and '持锁方名称和源码位置待确认' in summary
     assert 'VSync 123' not in summary and '2419' not in summary
     assert 'ClassLinker dex' not in summary
     assert '重复操作名' not in summary
@@ -540,12 +540,12 @@ def test_operation_summary_reports_coverage_without_crossing_or_variation_for_di
     packet = dict(frames=frames,trace_reads=1,reconciliation=operation_ledger.reconciliation(frames),
                   test=dict(status='measured',method='independent_permutation',effect_frames_per_execution=1.4,
                             p_value=0.04,holm_p_value=0.119),strict_normal_pair_count=1)
-    summary,_ = operation_ledger.render_sections(packet,operation=dict(target_count=1,baseline_count=0),
+    summary,coverage_detail = operation_ledger.render_sections(packet,operation=dict(target_count=1,baseline_count=0),
                                                  coverage=dict(common_executions=0))
-    for kind in ('root-increase','unresolved'):
-        assert summary.count(f'data-conclusion-kind="{kind}"')==1
+    assert summary.count('data-conclusion-kind="root-increase"') == 1
+    assert 'Trace 证据覆盖' in coverage_detail
     assert '临界帧跨线' not in summary and 'Holm' not in summary
-    assert '尚未核查系统 VSync 投递、渲染提交与呈现、上游等待来源' in summary
+    assert '尚未核查系统 VSync 投递、渲染提交与呈现、上游等待来源' in coverage_detail
     packet['samples'] = [dict(side=side, jank=count)
                          for side, counts in (('target', [5, 3, 3, 3, 3]), ('baseline', [2, 3, 1, 2, 2]))
                          for count in counts]
@@ -557,7 +557,7 @@ def test_operation_summary_reports_coverage_without_crossing_or_variation_for_di
     assert '基线缺少可对比的 2 次用例执行（<code>missing&lt;a&gt;</code>、<code>missing-b</code>）' in summary
     assert '涉及目标 17 帧丢帧。仅基线执行涉及 10 帧丢帧。' in summary
     assert 'baseline-c' not in summary
-    assert detail == '' and '临界帧跨线' not in summary
+    assert 'Trace 证据覆盖' in detail and '临界帧跨线' not in summary
     assert '没有同执行对照' in summary
 
 
@@ -584,7 +584,7 @@ def test_operation_variation_pairs_only_shared_execution_ids(monkeypatch):
     summary, detail = operation_ledger.render_sections(packet, operation=dict(target_count=108, baseline_count=93),
         coverage=dict(common_executions=2,target_only_frames=99,baseline_only_frames=88,comparable_frame_count_delta=4))
     assert '共有执行丢帧差 +4 帧' in summary and '2 对共有执行的等长窗口' in summary
-    assert '1 对正常帧与丢帧已匹配' in summary and detail == ''
+    assert '1 对正常帧与丢帧已匹配' in detail and '双侧同口径的判定值未能核实' in detail
 
 
 def test_saved_normal_to_jank_transition_requires_same_execution():
@@ -614,7 +614,7 @@ def test_operation_summary_explains_renderthread_work_during_main_thread_wait():
     summary, details = operation_ledger.render_sections(packet, operation=dict(target_count=1, baseline_count=0))
     assert '等待 76.51 ms，期间 RenderThread 占用 CPU 72.99 ms' in summary
     assert '<code>CircleOp</code> 11.53 ms' in summary and '<code>cache_hit</code> 9.76 ms' in summary
-    assert '基线对应帧待核实' in summary and 'Trace 信息不足' in summary
+    assert '基线对应帧待核实' in summary and 'Trace 信息不足' in details
     assert '最长等待 76.51 ms' in details and '<code>CircleOp</code> 11.53 ms' in details
     alternate = dict(wake, end_ns=5_541_000, waker_scheduler=dict(scheduler, running_ns=5_490_000),
                      waker_state_slices=[dict(name='prepareTree', running_ns=3_190_000)])
