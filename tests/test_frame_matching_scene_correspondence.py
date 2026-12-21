@@ -245,12 +245,10 @@ def test_system_window_does_not_borrow_app_bind_first_frame(tmp_path):
          frame(902, 1.30, .001, redraw, tid=300, name='ll.splashscreen')],
         target_calls=((100, 'bindApplication', 1.10, 1.11),),
         baseline_calls=((100, 'bindApplication', 1.15, 1.16),))
-    matching, row, reference = match_for(result, 41)
-    assert matching['counts']['unmatched'] == 0
-    assert reference['frame_identity'] == 901
-    assert row['selection_tier'] != 'key_event_first_frame'
-    assert row['selection_evidence']['target_window_phase'] == 'first_layout'
-    assert row['selection_evidence']['baseline_window_phase'] == 'first_layout'
+    # Shell splash screens are excluded at application-frame admission.
+    matching = result['analysis']['comparison_contract']['frame_matching']
+    assert not result['analysis']['metrics']
+    assert not matching['rows'] and not matching['baseline_references']
 
 
 def test_window_phase_conflict_retains_only_available_frame(tmp_path):
