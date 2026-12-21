@@ -14,6 +14,7 @@
 #include "unit_frame_work_facts.h"
 #include "unit_supplementary_explanations.h"
 #include "unit_frame_matching.h"
+#include "unit_replay_projection.h"
 #include "unit_fragments.h"
 #include "unit_tools.h"
 #include "unit_grouping.h"
@@ -536,7 +537,7 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
         for(const auto* key:{"status","execution_status","run_id","analysis_fingerprint","sources","findings",
                 "groups","comparison_contract","jank_detection","analysis_mode","analysis_execution_contract",
                 "problem_aggregation_version","overview_conclusion_basis","frame_result_schema","frame_card_schema",
-            "frame_results_reused","analysis_pruning","scenario_catalog","operation_startup_states","operation_threshold_counts","operation_frame_profiles",
+            "frame_results_reused","analysis_pruning","scenario_catalog","operation_startup_states","operation_threshold_counts","operation_frame_profiles","user_operation_replays",
                 "detected_frame_counts_by_platform"})
             if(!analysis.at(key).null())page.emplace(key,std::move(analysis[key]));
         if(!analysis.at("frame_count_summary").null())page.emplace("frame_count_summary",std::move(analysis["frame_count_summary"]));
@@ -627,6 +628,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     Value frame_context=Value::object();
     Value startup_states=Value::array();
     Value operation_profiles=Value::array();
+    Value user_replays=Value::array();
     std::vector<Array> startup_binds;
     Value threshold_projection=Object{{"counts",Array{}},{"interval_operations",Array{}}};
     std::optional<operation_analysis::FrameMatchPlan> catalogue_matches;
@@ -656,6 +658,23 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     if(request.at("kind").text()=="trace"&&planning_mode.null())
         scenario_catalog=operation_analysis::resolve_scenario_operations(sources,range_input,control);
     const bool operation_thresholds=request.at("kind").text()=="trace"&&!range_input.at("local_scopes").items().empty();
+    const auto collect_replays=[&](const Value* matching) {
+        const auto* cards=std::get_if<bool>(&request.at("frame_cards_only").data);
+        if(!operation_thresholds||!cards||!*cards)return;
+        if(has_baseline)user_replays=user_replay::project(sources,operation_profiles,control,matching);
+        else {
+            // The count projection retains only janks. Playback also needs smooth operations.
+            if(!plan.frames)return;
+            std::vector<std::size_t> main_frames;
+            for(std::size_t i=0;i<plan.frames->rows.size();++i) {
+                if((i&4095u)==0)check(control);
+                if(plan.frames->rows[i].application_main)main_frames.push_back(i);
+            }
+            const auto bindings=operation_analysis::bind_jank_operations(sources,plan,range_input,control,true,&main_frames);
+            auto profiles=operation_analysis::operation_frame_profiles(sources,plan,bindings,{},control);
+            user_replays=user_replay::project(sources,profiles,control);
+        }
+    };
     if(operation_thresholds&&(threshold_mode=="frame_interval"||threshold_mode=="jank_event_sync"))
         config["jank_detection"]["_operation_threshold_counts"]=I(1);
     if(windowed) {
@@ -697,6 +716,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
             }
             projecting("frame_fact_ranges");
         }
+        collect_replays(catalogue_matches?&catalogue_matches->document:nullptr);
         std::map<std::size_t,std::vector<std::pair<I,I>>> windows;
         const I margin=window_request.integer()*1000000;
         for(std::size_t index=0;index<plan.scopes.size();++index) {
@@ -824,6 +844,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     auto comparisons=operation_analysis::plan_comparisons(sources,plan,evidence,range_input,config,budget,control,
         windowed?&catalogue_matches:nullptr,single_version_bindings?&*single_version_bindings:nullptr,
         !windowed&&has_baseline&&operation_thresholds?&operation_profiles:nullptr);check(control);
+    if(!windowed)collect_replays(has_baseline?&comparisons.contract.at("frame_matching"):nullptr);
     single_version_bindings.reset();
     // Metric and observation IDs are already frozen. Publish the same operation
     // coordinates on the detector metric and its observation as on the finding.
@@ -1068,6 +1089,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
         analysis["detected_frame_counts_by_platform"]=*counts;
     if(!scenario_catalog.null())analysis["scenario_catalog"]=std::move(scenario_catalog);
     if(!startup_states.items().empty())analysis["operation_startup_states"]=std::move(startup_states);
+    if(!user_replays.items().empty())analysis["user_operation_replays"]=std::move(user_replays);
     if(!operation_profiles.items().empty())analysis["operation_frame_profiles"]=std::move(operation_profiles);
     if(!threshold_projection.at("counts").items().empty())
         analysis["operation_threshold_counts"]=std::move(threshold_projection["counts"]);

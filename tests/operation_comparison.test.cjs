@@ -42,7 +42,7 @@ test('startup marks follow saved target and baseline evidence, not the operation
  const row={...rows[0],atom_scene_operation:'冷启动',startup_state_comparison:{
    basis:'native_startup_state_evidence',status:'different',counts:{target:{hot:2},baseline:{cold:1}}}};
  const html=fixture([row,rows[1]]).body.innerHTML;
- assert.match(html,/冷启动<div class="operation-startup".*目标 · 热启动.*基线 · 冷启动.*启动条件不同.*<td>20<\/td><td>8<\/td>/);
+ assert.match(html,/冷启动<\/button><div class="operation-startup".*目标 · 热启动.*基线 · 冷启动.*启动条件不同.*<td>20<\/td><td>8<\/td>/);
  assert.equal(html.match(/operation-startup/g).length,1);
  assert.doesNotMatch(fixture([row],true,false).body.innerHTML,/基线|启动条件不同/);
 });
@@ -863,7 +863,7 @@ const mixed=[
  {atom_scene_operation:'tie-mid',frame_count_delta:3,baseline_count:5}
 ];
 const ordered=fixture(mixed);
-const names=ordered.body.innerHTML.split('<tr>').slice(1).map(x=>x.split('</td>')[2].replace('<td>',''));
+const names=Array.from(ordered.body.innerHTML.matchAll(/data-replay-scope="operation"[^>]*>([^<]+)<\/button>/g),m=>m[1]);
 assert.deepEqual(names,['largest','tie-low','tie-mid','tie-high','zero']);
 ordered.click('next');assert(ordered.body.innerHTML.includes('negative'));
 const statistics=fixture(mixed.map(row=>({...row,operation_statistics:{html:`<p>${row.atom_scene_operation}统计</p>`},

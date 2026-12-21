@@ -88,6 +88,21 @@ class SavedFrameCards(JsonRows):
         if isinstance(index,slice):return [self[i] for i in range(*index.indices(len(self)))]
         row=self.reader.finding_at(self.positions[index])
         card=dict(row['frame_card'],frame_count=row.get('count',1))
+        # Preserve the owning callback clock even for baseline-only and unpaired cards.
+        # The analysis window may start on a different frame.
+        from .frame_card_records import _callback_start
+        scope=row.get('scope') or {}
+        replay={'source_id':row.get('source_id'),'thread_id':row.get('thread_id')}
+        start,end=scope.get('operation_start_us'),scope.get('operation_end_us')
+        if start is not None and end is not None and start<end:
+            replay.update(start_us=start,end_us=end)
+        timestamp=_callback_start(row)
+        if timestamp is not None:
+            replay['callback_us']=timestamp//1000
+        if (scope.get('detector')=='present_fence' and scope.get('presentation_status')=='observed'
+                and scope.get('frame_association')=='unique_do_frame_ending_in_present_gap'):
+            replay['display_gap_us']=[scope['previous_fence_signal_ns']//1000,scope['next_fence_signal_ns']//1000]
+        card['replay_clock']=replay
         execution=self.executions.get((row['side'],row.get('source_id'))) if self.executions else None
         if execution:
             for field in ('display_execution_id','capture_label'):
@@ -121,7 +136,7 @@ def _project_case(source,index):
             unit=source.references[index]['unit_identity'],phase='read_metadata',records=0) as progress:
         meta,records=source.read_case(index,['status','sources','overview_conclusion_basis','frame_card_schema',
             'frame_count_summary','detected_frame_counts_by_platform','operation_startup_states','operation_frame_profiles',
-            'operation_threshold_counts','operation_radar_threshold_counts','scenario_catalog','drawing_series','operation_alignment'])
+            'operation_threshold_counts','operation_radar_threshold_counts','scenario_catalog','drawing_series','operation_alignment','user_operation_replays'])
         if meta.get('frame_card_schema')!=SCHEMA:
             raise NativeUnitRejected('committed case does not contain final frame-page records')
         progress.observe(dict(phase='read_records'))
@@ -244,6 +259,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             startup_states=[]
             scenario_catalogs=[]
             operation_profiles=[]
+            user_replays=[]
             operation_alignment=[]
             drawing_series={}
             threshold_counts=[]
@@ -282,6 +298,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     if meta.get('scenario_catalog'):
                         scenario_catalogs.append(meta['scenario_catalog'])
                     startup_states.extend(meta.get('operation_startup_states') or [])
+                    user_replays.extend(meta.get("user_operation_replays") or ())
                     operation_profiles.extend(meta.get('operation_frame_profiles') or [])
                     operation_alignment.extend(meta.get('operation_alignment') or [])
                     drawing_series.update(meta.get('drawing_series') or {})
@@ -423,6 +440,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         operation_marker_review={key:[item for c in scenario_catalogs for item in c[key]]
                                                  for key in ('incomplete','conflicts')}) if scenario_catalogs else {}),
                 frame_problem_index=problem_index,
+                **({'user_operation_replays':user_replays} if user_replays else {}),
                 **({'drawing_series':drawing_series} if drawing_series else {}),
                 coverage=dict(invalid_traces=sum(bool(row.get('skipped_invalid')) for row in sources)),
                 report_layout=data['report_layout'],overview=data['overview'],frame_page_overview=data['frame']['overview'],
@@ -600,7 +618,7 @@ class FrameReportScan:
 
 
 REPORT_FIELDS=('report_layout','overview','frame_page_overview','baseline_frame_cards_available',
-               'status','sources','platform_reports','effective_operation_scopes','drawing_series')
+               'status','sources','platform_reports','effective_operation_scopes','drawing_series','user_operation_replays')
 
 
 def render_chunks(path,transform=None,projection=None,*,gap_collection_status=None,frame_scan=None,run_dir=None):
@@ -649,6 +667,9 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
                            executions=executions)
     data=dict(report_layout=meta['report_layout'],overview=meta['overview'],
         frame=dict(overview=meta['frame_page_overview'],items=[]))
+    if meta.get('user_operation_replays'):
+        data['frame']['user_operation_replays']=[r for r in meta['user_operation_replays']
+            if platform_view is None or r['report_platform']==platform_view['key']]
     if meta.get('drawing_series'):data['frame']['drawing_series']=meta['drawing_series']
     if frame_scan.saved_targets:
         from .ledger_overview import VERSION

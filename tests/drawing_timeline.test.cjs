@@ -186,3 +186,7 @@ series.captures.target[1]={source_id:'t2',first_us:3000000};
 const unknown=context.drawingTimeline(item,false);
 assert.doesNotMatch(unknown,/data-capture-gap=|灰底/);
 assert.match(unknown,/部分采集边界未知/);
+
+for(const view of [full,focus,unpaired]){
+  assert.match(view,/data-drawing-replay>▷ 用户操作回放<\/button>/);
+}

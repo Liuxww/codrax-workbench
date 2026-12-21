@@ -1,0 +1,232 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+require('../static/user_operation_replay.js');
+const {buildCase,timeline}=globalThis.PerfSageReplay;
+
+const run=(side,id,source)=>({
+  test_case_name:'用例',side,test_case_execution_id:'internal-'+id,display_execution_id:id,
+  source_ids:[source],operation_sequence:[[1,'打开'],[2,'返回'],[3,'打开']]
+});
+const card=(source,ordinal,at)=>({
+  frame_key:source+at,app_name:'App',test_scene_name:'用例',atom_scene_operation:ordinal===2?'返回':'打开',
+  operation_ordinal:ordinal,replay_clock:{source_id:source,start_us:1000,end_us:2000,callback_us:at},
+  target:{frame_duration_ms:0.1,root_cause:'绘制'}
+});
+
+test('multiple executions and repeated names share exactly one timeline per operation',()=>{
+  const items=[card('a',3,1010),card('a',3,1400),card('a',1,1050),card('z',2,1300),
+    {...card('other',1,1250),test_scene_name:'其他用例'}];
+  const other=card('b',3,1450);
+  const report={frame:{items,baseline_items:[other]},overview:{operation_execution_coverage:{
+    operation_index_coverage:[run('target','10','z'),run('target','2','a'),run('baseline','2','b')]}}};
+  const {runs,owners}=buildCase(report,'用例');
+  assert.deepEqual(runs.map(r=>r.display),['2','10','2']);
+  assert.deepEqual(runs.map(r=>r.operations.length),[3,3,3]);
+  assert.equal(owners.size,5);
+  const current=owners.get(items[0]);
+  assert.equal(current.op,runs[0].operations[2]);
+  assert.equal(current.op,owners.get(items[1]).op);
+  assert.notEqual(current.op,owners.get(items[2]).op);
+  assert.equal(owners.get(other).run.side,'baseline');
+  assert.equal(timeline(current.op),timeline(owners.get(items[1]).op));
+  assert.deepEqual(timeline(current.op).marks.map(m=>m.at),[10,400]);
+  assert.equal(timeline(runs[0].operations[1]).end,0);
+});
+test('saved drawing positions and baseline card links override analysis timing',()=>{
+  const a=card('a',1,1999),b=card('b',1,1999);
+  a.drawing_timeline={series_id:'pair',positions:[250,310]};
+  const series={execution_id:'internal-2',baseline_source:'b',baseline_jank_cards:{310:b.frame_key},
+    target:'250,100,1;900,25;',baseline:'310,95,1;',intervals:[],operation_duration_us:[1000,1000],
+    events:{target:[[5,'click','',1]],baseline:[]}};
+  const doc={frame:{items:[a],baseline_items:[b],drawing_series:{pair:series}},
+    overview:{operation_execution_coverage:{operation_index_coverage:[run('target','2','a'),run('baseline','2','b')]}}};
+  const {owners}=buildCase(doc,'用例');
+  for(const [item,expected] of [[a,250],[b,310]]){
+    const {op,ref}=owners.get(item);
+    assert.deepEqual(timeline(op).marks.map(m=>m.at),[expected]);
+    assert.equal(ref.at,expected);
+  }
+  assert.equal(timeline(owners.get(a).op).events[0][1],'click');
+});
+test('single version keeps unrecorded frames unknown and excludes the end boundary',()=>{
+  const a=card('a',1,2000),b=card('a',1,1200);
+  delete b.replay_clock.callback_us;
+  const {owners}=buildCase({frame:{items:[a,b]}},'用例');
+  assert.equal(timeline(owners.get(a).op).marks.length,0);
+  assert.equal(owners.get(b).ref.at,undefined);
+});
+test('overview alignment can play without any jank cards',()=>{
+  const lane={execution_id:'internal-2',target:{source_id:'a',start_ns:2000,end_ns:12000,
+    events:[[1,'gesture','DispatchTouchEvent:up',0]],stages:[[0,10]]}};
+  const row={test_scene_name:'用例',atom_scene_operation:'返回',operation_alignment:[lane]};
+  const {runs}=buildCase({overview:{operation_execution_coverage:{operation_index_coverage:[run('target','2','a')]},
+    operation_comparison:{rows:[row]}}},'用例');
+  assert.equal(runs.length,1);
+  const track=timeline(runs[0].operations[1]);
+  assert.equal(track.end,10);
+  assert.deepEqual(track.events,lane.target.events);
+});
+test('native user events retain layer, coordinate coverage, timing and gestures without an app table',()=>{
+  for(const [platform,layer] of [['guest','host'],['harmony','harmony'],['android','android']]){
+    const observed=platform!=='android';
+    const raw={test_scene_name:'新应用',side:'target',source_id:'raw',platform,execution_id:'private-key',
+      app_name:'any.pkg',operation_index:'1',atom_scene_operation:'拖动',start_ns:100000,end_ns:1100000,
+      frames:'110,15;150,17;',stages:[[0,1000]],events:[
+        [1,'input_delivery',layer,{},'owner',10],
+        [2,'bounds',layer,{width:800,height:1200},'context',11],
+        [4,'node_update',layer,{component:'SomePage'},'owner',13],
+        [80,'scene_jank',layer,{max_frame_ms:68},'context',23]],
+      gestures:observed?[['complete',layer,[[2,110,300],[47,110,140]]]]:[]};
+    const coverage={operation_index_coverage:[{test_case_name:'新应用',side:'target',display_execution_id:'E1',
+      source_ids:['raw'],operation_sequence:[[1,'拖动']]}]};
+    const doc={frame:{user_operation_replays:[raw]},overview:{operation_execution_coverage:coverage}};
+    const {runs}=buildCase(doc,'新应用');
+    assert.equal(runs[0].operations.length,1);
+    const track=timeline(runs[0].operations[0]);
+    assert.equal(track.frames.length,2);
+    assert.equal(track.end,1000);
+    assert.equal(track.visual.contacts.length,observed?1:0);
+    assert.equal(track.events[0][4],layer);
+    assert.equal(track.marks.length,0);
+    assert.equal(track.visual.components[0][1],'SomePage');
+  }
+});
+
+
+test('only launch-linked Stack nodes move the app, never sibling widgets or another layer',()=>{
+  const scale=(t,id,from,to,layer='host')=>[t,'scale',layer,{tag:'Stack',node_id:id,from:[from,from],to:[to,to]},'context'];
+  const raw={test_scene_name:'scene',source_id:'a',side:'target',atom_scene_operation:'open',
+    start_ns:0,end_ns:5000000000,frames:'',gestures:[],events:[
+      [0,'launch_from_icon','host',{},'package'],[10000,'starting_window_add','host',{},'context'],
+      scale(11000,7,.15,1),[1200000,'performResume','guest',{},'owner'],
+      scale(2300000,8,.25,1),scale(2400000,7,.2,1,'guest'),scale(3100000,7,1,.8)]};
+  const {runs}=buildCase({frame:{user_operation_replays:[raw]}},'scene');
+  const view=timeline(runs[0].operations[0]).visual;
+  assert.deepEqual(view.transforms.map(e=>e[0]),[3100000]);
+});
+
+test('native replay joins only the reported jank on its callback clock, including the saved cause',()=>{
+  const raw={side:'target',source_id:'a',test_scene_name:'用例',operation_index:'1',
+    atom_scene_operation:'打开',app_name:'App',start_ns:1000000000,end_ns:5000000000,
+    thread_id:88,frames:'160000,352000;160300,351700;900000,15000;',gestures:[],
+    events:[[250000,'scene_jank','host',{max_frame_ms:120},'context',10]]};
+  const item={...card('a',1,0),replay_clock:{source_id:'a',callback_us:1160000},
+    target:{frame_duration_ms:346.599,root_cause:'测量高负载'}};
+  const other={...item,replay_clock:{source_id:'a',thread_id:99,callback_us:1160300}};
+  const report={frame:{user_operation_replays:[raw],items:[item,other]}};
+  const {runs,owners}=buildCase(report,'用例');
+  const op=runs[0].operations[0];
+  assert.equal(owners.get(item).op,op);
+  const {marks}=timeline(op);
+  assert.deepEqual(marks.map(m=>m.at),[160000]);
+  assert.equal(owners.get(other).ref.otherThread,true);
+  assert.equal(marks[0].duration,346599);
+  assert.equal(marks[0].card.target.root_cause,'测量高负载');
+});
+
+test('side by side follows saved operation alignment across executions, never a display ID alone',()=>{
+  const target=run('target','2','a'), other=run('baseline','2','b'), paired=run('baseline','7','c');
+  const lane={operation_ordinal:3,target:{source_id:'a',start_ns:0,end_ns:1000000},
+    baseline:{source_id:'c',start_ns:0,end_ns:600000}};
+  const row={test_scene_name:'用例',atom_scene_operation:'打开',operation_alignment:[lane]};
+  const {runs}=buildCase({overview:{operation_execution_coverage:{operation_index_coverage:[target,other,paired]},
+    operation_comparison:{rows:[row]}}},'用例');
+  const [a,b,c]=runs.map(r=>r.operations[2]);
+  const {counterpart}=globalThis.PerfSageReplay;
+  assert.equal(counterpart(runs,a),c);
+  assert.equal(counterpart(runs,c),a);
+  assert.equal(counterpart(runs,b),undefined);
+  assert.equal(counterpart(runs,runs[0].operations[0]),undefined);
+  assert.equal(timeline(a).end,1000);
+  assert.equal(timeline(c).end,600);
+});
+
+test('pre-roll exposes the recorded gesture without shifting frame or operation clocks',()=>{
+  const raw={side:'target',source_id:'a',test_scene_name:'用例',operation_index:'1',
+    atom_scene_operation:'打开',start_ns:1000000000,end_ns:2000000000,frames:'100000,40000;',
+    prelude_start_us:-600000,context_launch_us:-340000,
+    gestures:[['complete','host',[[-400000,50,71],[-350000,50,71]]]],
+    events:[[-340000,'launch_from_icon','host',{},'context'],[-330000,'bounds','host',{width:100,height:150},'context']]};
+  const item={...card('a',1,0),replay_clock:{source_id:'a',callback_us:1100000}};
+  const {owners}=buildCase({frame:{user_operation_replays:[raw],items:[item]}},'用例');
+  const track=timeline(owners.get(item).op);
+  assert.equal(track.start,-600000);
+  assert.equal(track.end,1000000);
+  assert.equal(track.visual.launch,-340000);
+  assert.equal(track.visual.contacts[0].a,-400000);
+  assert.deepEqual(track.marks.map(m=>m.at),[100000]);
+});
+
+const {phaseGuide,convertTime,screenClock,frameDetail}=globalThis.PerfSageReplay;
+test('shared event clock preserves backward context, both clocks and ambiguous boundaries',()=>{
+  const lane=(offset,layer='host')=>({end:1000,visual:{
+    bounds:{width:100,height:200},
+    contacts:[{layer,state:'complete',a:-offset,b:0,coords:[[-offset,12,20],[0,13,21]]},
+      {layer,state:'complete',a:offset,b:offset+50,coords:[[offset,11,60],[offset+50,11,20]]}],
+    signals:[[300,'page_show',null,null,layer,{},'owner'],[400,'page_show',null,null,layer,{},'owner'],
+      [500,'focus_change',null,null,layer,{},'context']] }});
+  const map=phaseGuide(lane(100),lane(200));
+  assert.deepEqual(map.map(p=>p.title),['点按','操作起点','向上滑动']);
+  for(const key of ['a','b'])for(const t of [-500,-57,0,21,100,201,900]){
+    assert.equal(convertTime(map,convertTime(map,t,key,'shared'),'shared',key),t);
+  }
+  assert.equal(phaseGuide(lane(100),lane(100,'guest')).length,1);
+  const a={end:500,events:[[100,'resume'],[200,'pause']]};
+  const b={end:500,events:[[100,'pause'],[200,'resume']]};
+  assert.equal(phaseGuide(a,b).length,1);
+});
+test('content waits for callback completion and skips intermediate updates during display gap',()=>{
+  const track={completions:[[10],[30],[50]],holds:[{from:20,to:60,display:true}]};
+  assert.equal(screenClock(track,8).content,-1);
+  assert.equal(screenClock(track,59).content,10);
+  assert.equal(screenClock(track,60).content,50);
+  assert.equal(screenClock(track,60).gap,undefined);
+  const op={run:{side:'target'},raw:{events:[],gestures:[],frames:'0,10;20,40;',start_ns:1000000,end_ns:1100000},
+    cards:[{clock:{callback_us:1020,display_gap_us:[1010,1070]},card:{target:{}}}]};
+  assert.deepEqual(timeline(op).holds,[{from:10,to:70,display:true}]);
+});
+test('only named owner dialog events supply an overlay candidate',()=>{
+  const op={run:{side:'target'},cards:[],raw:{gestures:[],events:[
+    [100,'performResume','android',{component:'app.Home'},'owner'],
+    [120,'focus_change','android',{},'owner'],
+    [140,'performResume','android',{component:'app.AlertDialog'},'context'],
+    [160,'performResume','android',{component:'app.ConsentDialog'},'owner']
+  ]}};
+  const track=timeline(op);
+  assert.deepEqual(track.visual.overlays,[track.life.at(-1)]);
+  assert.equal(track.visual.overlays[0][0],160);
+});
+test('frame detail preserves original state order and uses recorded evidence only',()=>{
+  const states=[{name:'running',value:5},{name:'io',value:12}];
+  assert.equal(frameDetail({scheduler_states:states,frame_attribution:{admitted:[{group:'lock'}],
+    blockers:[{thread_name:'worker',exclusive_us:3000}]}}),'锁等待 · IO 等待 12.0 ms · 阻塞线程 worker 3.0 ms');
+  assert.equal(states[0].name,'running');
+  assert.equal(frameDetail({}),'');
+});
+
+test('fingerless list scroll survives intervening layout and prefetch but expires between bursts',()=>{
+  const {scrollAt}=globalThis.PerfSageReplay;
+  const raw={gestures:[],events:[
+    [0,'list_layout','android',{},'owner'],[100,'scroll','android',{},'owner'],
+    [200,'prefetch','android',{},'owner'],[270100,'scroll','android',{},'owner'],
+    [800000,'scroll','android',{},'context'],[900000,'scroll_by','harmony',{},'owner']
+  ]};
+  const v=timeline({run:{side:'target'},cards:[],raw}).visual;
+  assert.equal(scrollAt(v,0),undefined);
+  assert.equal(scrollAt(v,260000)[0],100);
+  assert.equal(scrollAt(v,620099)[0],270100);
+  assert.equal(scrollAt(v,620100),undefined);
+  assert.equal(scrollAt(v,800000),undefined);
+  assert.equal(scrollAt(v,900000)[1],'scroll_by');
+});
+
+test('unknown scroll rolls rows up, stays put between bursts and follows a downward touch',()=>{
+  const {scrollPosition}=globalThis.PerfSageReplay;
+  const raw={gestures:[['complete','android',[[900000,41,30],[1100000,40,110]]]],
+    events:[0,260000,1000000].map(t=>[t,'scroll','android',{},'owner'])};
+  const [up,down]=timeline({run:{side:'target'},cards:[],raw}).visual.travel;
+  assert.equal(up.direction,0);
+  assert.ok(scrollPosition(up,300000)>scrollPosition(up,200000));
+  assert.equal(scrollPosition(up,700000),scrollPosition(down,1000000));
+  assert.ok(scrollPosition(down,1200000)<scrollPosition(down,1000000));
+});

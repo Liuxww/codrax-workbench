@@ -4608,9 +4608,7 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
                 else if(marker.touch!=Touch::none) {
                     // MOVE can be delivered repeatedly at the same location.
                     // Report net displacement, never infer a recognized swipe.
-                    static const std::regex xy(R"(\bpointX=(-?\d+(?:\.\d+)?)\s+pointY=(-?\d+(?:\.\d+)?)(?=\s|,|$))");
-                    std::optional<std::pair<double,double>> point;
-                    if(std::regex_search(call.name,match,xy))point={{std::stod(match[1]),std::stod(match[2])}};
+                    const auto point=oh_frame_events::coordinates(call.name);
                     if(marker.touch==Touch::down)contacts[marker.pointer]=Contact{point};
                     else if(auto found=contacts.find(marker.pointer);found!=contacts.end()) {
                         auto& track=found->second;
@@ -4800,6 +4798,13 @@ struct StartupWindow {
             {"trace_point",std::string(name)}});
     }
 };
+
+A single_drawing_stages(const A& callbacks,I duration_us,const ControlView& control) {
+    A spans;
+    if(!callbacks.empty())for(const auto& s:drawing_stages(callbacks,0,duration_us,true,control))
+        spans.emplace_back(A{s.begin,s.end,s.level,0,false});
+    return spans;
+}
 
 V operation_behavior(const facts::Store& store,const std::string& platform,I start,I end,
                      const ControlView& control) {
@@ -5333,9 +5338,11 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
     return result;
 }
 
+}
+
 // A pair ID can cover several adjacent display spans. Only the common
 // prefix preceding a recorded conflict is available for paired investigation.
-A drawing_windows(const V& lane,const std::string& application) {
+A drawing_windows(const V& lane,const std::string& application,std::size_t columns) {
     using Span=std::pair<I,I>;
     std::map<I,std::array<Span,2>> windows;
     for(int side=0;side<2;++side) {
@@ -5343,7 +5350,7 @@ A drawing_windows(const V& lane,const std::string& application) {
         const auto origin=clock.at("start_ns").integer();
         for(const auto& stage:clock.at("stages").items()) {
             const auto& parts=stage.items();
-            if(parts.size()!=7)throw std::invalid_argument("invalid operation drawing stage");
+            if(parts.size()!=columns)throw std::invalid_argument("invalid operation drawing stage");
             const auto pair=parts[3].integer();
             if(pair<=0||truthy(&parts[4]))continue;
             auto begin=parts[0].integer(),end=parts[1].integer();
@@ -5383,6 +5390,7 @@ A drawing_windows(const V& lane,const std::string& application) {
     return segments;
 }
 
+namespace {
 V align_behavior_rows(const A& captures,const BehaviorRows& rows,const std::string& application,
                       const A& replacements,bool operation_boundaries,const ControlView& control,
                       const V* drawing=nullptr) {

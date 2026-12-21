@@ -27,6 +27,8 @@ V compare_operation_landmarks(const A&,const ControlView&);
 V operation_behavior(const facts::Store&,const std::string& platform,std::int64_t start_ns,
                      std::int64_t end_ns,const ControlView&);
 V compare_operation_behavior(A,const std::string& application,const ControlView&);
+A single_drawing_stages(const A& callbacks,I duration_us,const ControlView&);
+A drawing_windows(const V& lane,const std::string& application,std::size_t columns=7);
 // Called after the controller has measured references. Unknown/partial facts
 // remain partial; normal baseline controls are not fabricated zero rows.
 void complete_frame_comparisons(ComparisonPlan&,const EvidenceSet&,const ControlView&);

@@ -316,6 +316,7 @@ def prepare(outcome,manifest):
                 'on_vsync_start_ns','previous_do_frame_end_ns','frame_window_reason',
                 'marker_start_ns','marker_end_ns','declared_jank_frames','jank_frame_period_ms',
                 'receive_vsync_start_ns','receive_vsync_end_ns','vsync_id','render_tid',
+                'presentation_status','frame_association','previous_fence_signal_ns','next_fence_signal_ns',
                 'harmony_radar_hits','actual_frame_ns','severity_window_ns','skipped_frame_time_ms')}
         # Keep native units alongside the page so the renderer stays independent of the exchange.
         if page:
@@ -349,6 +350,8 @@ def prepare(outcome,manifest):
         frame_card_schema=SCHEMA,frame_cards_prepared=True,run_id=manifest['run_id'],
         overview_conclusion_basis=analysis.get('overview_conclusion_basis'),
         sources=source_rows,findings=records)
+    if analysis.get('user_operation_replays'):
+        page_metadata['user_operation_replays']=analysis['user_operation_replays']
     if drawing_series:page_metadata['drawing_series']=drawing_series
     matching=(analysis.get('comparison_contract') or {}).get('frame_matching') or {}
     if matching.get('operation_alignment'):

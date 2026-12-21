@@ -1,11 +1,18 @@
 #pragma once
 #include <regex>
+#include <optional>
 #include <string>
 
 namespace perfsage::oh_frame_events {
 // Application-side ArkUI TouchType, NOT MMI PointerAction. Ownership and
 // completed synchronous-call admission belong to the caller's source/threads.
 enum class Touch { none, down, up, move, cancel };
+inline std::optional<std::pair<double,double>> coordinates(const std::string& name) {
+    static const std::regex xy(R"(\bpointX=(-?\d+(?:\.\d+)?)\s+pointY=(-?\d+(?:\.\d+)?)(?=\s|,|$))");
+    std::smatch match;
+    if(!std::regex_search(name,match,xy))return std::nullopt;
+    return std::make_pair(std::stod(match[1]),std::stod(match[2]));
+}
 struct Marker {
     const char* phase="";
     const char* lifecycle_name="";

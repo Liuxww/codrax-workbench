@@ -312,9 +312,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     if(reason&&!(item.reason==='operation_catalog_empty'&&item.index_status==='missing_catalog'))parts.push(reason);
     return parts.join(' · ');
   }
-  function operationCell(row,hasBaseline){
+  function operationCell(row,hasBaseline,link){
     if(row.unbound_executions?.length)return '未绑定操作';
-    const name=esc(row.atom_scene_operation);
+    const name=link('operation',esc(row.atom_scene_operation));
     const startup=row.startup_state_comparison;
     if(!startup&&!row.atom_scene_operation?.includes('启动'))return name;
     const sides=hasBaseline?['target','baseline']:['target'];
@@ -339,6 +339,10 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const legacyAgent=row=>!hasBaseline&&row?.operation_evidence?.schema==='single-version-summary/1'
       &&row.operation_evidence.summary_html ? null : row?.agent_analysis;
     const rows=[...(comparison.rows||[])];
+    body.addEventListener('click',event=>{
+      const trigger=event.target.closest('[data-replay-row]');
+      if(trigger)globalThis.PerfSageReplay.open(REPORT_DATA,rows[Number(trigger.dataset.replayRow)],trigger.dataset.replayScope);
+    });
     rows.sort((a,b)=>hasBaseline
       ? (b.frame_count_delta??-Infinity)-(a.frame_count_delta??-Infinity)||a.baseline_count-b.baseline_count
       : b.target_count-a.target_count);
@@ -1252,9 +1256,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           ? (operationGenerating?'结论生成中':agent.synthesis_status==='partial'?'部分完成':agent.synthesis_status==='unavailable'?'未形成可靠归纳':'')
           : agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:analysisAvailable?'':missingAnalysis;
         const analysis=`${analysisAvailable?`<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`:''}${analysisStatus?` <span class="muted">${analysisStatus}</span>`:''}`;
-        const operation=operationCell(row,hasBaseline);
-        if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${operation}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
-        return `<tr><td>${esc(row.app_name)}</td><td>${esc(row.test_scene_name)}</td><td>${operation}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
+        const link=(scope,label)=>`<button type="button" class="replay-link" data-replay-row="${(page-1)*pageSize+index}" data-replay-scope="${scope}" title="用户操作回放">${label}</button>`;
+        const caseName=link('case',esc(row.test_scene_name));
+        const operation=operationCell(row,hasBaseline,link);
+        if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${caseName}</td><td>${operation}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
+        return `<tr><td>${esc(row.app_name)}</td><td>${caseName}</td><td>${operation}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
       }).join('')||`<tr><td colspan="${hasBaseline?7:5}">暂无操作记录</td></tr>`;
       pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
       pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});
@@ -3500,6 +3506,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     parts.push('</g>');
     return `<section class="drawing-timeline">
       <header>操作内帧分布与阶段　${esc(data.execution_id||'')}　${state} · 目标 ${esc(frameIdentityLabel(item.target))} ${seconds(t)}${paired?' → 基线 '+esc(frameIdentityLabel(item.baseline))+' '+seconds(b):''}
+      <button type="button" class="pager-btn replay-open" data-drawing-replay>▷ 用户操作回放</button>
       ${paired?`<span class="drawing-views" role="group" aria-label="时间轴视图">
         <button type="button" data-drawing-focus="full" aria-pressed="${!focus}">全程</button>
         <button type="button" data-drawing-focus="focus" aria-pressed="${focus}">聚焦选帧</button>
@@ -3577,6 +3584,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           <div class="frame-title">
             <h2>${i.interval_label?`区间：${esc(i.interval_label)}`:`帧 ID：${esc(frameDisplayName(i,idx))}`}</h2>
               ${badge}${priorityBadge}
+              <button type="button" class="pager-btn replay-open" data-replay-frame="${index}">▷ 用户操作回放</button>
               ${frameMechanismBadges(i.target)}
               ${frameMechanismBadges(activeBaseline?.baseline||i.baseline, '基线 · ')}
           </div>
@@ -3658,6 +3666,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }
   }
   frlist?.addEventListener('click',async event=>{
+    const replay=event.target.closest('[data-replay-frame],[data-drawing-replay]');
+    if(replay){
+      const index=replay.dataset.replayFrame??replay.closest('[id^="frame-thumbnail-"]').id.slice('frame-thumbnail-'.length);
+      globalThis.PerfSageReplay.open(REPORT_DATA,visibleFrames[Number(index)],'frame');
+      return;
+    }
     const feedback=event.target.closest('[data-feedback-card]');
     if(feedback && feedbackLoad){
       const item=visibleFrames[Number(feedback.dataset.feedbackCard)];
