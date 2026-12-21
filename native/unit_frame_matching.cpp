@@ -3711,8 +3711,9 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
             }
             return spans;
         };
-        auto left=short_window?A{A{l,u,0,0,false}}:mark(target,x,0);
-        auto right=short_window?A{A{r,v,0,0,false}}:mark(baseline,y,1);
+        // Clang 10 treats A{A{...}} as a flat vector. Keep one row per stage.
+        auto left=short_window?A{V(A{l,u,0,0,false})}:mark(target,x,0);
+        auto right=short_window?A{V(A{r,v,0,0,false})}:mark(baseline,y,1);
         if(k==1&&l>0)left.insert(left.begin(),V(A{0,l,-1,0,false}));
         if(k==1&&r>0)right.insert(right.begin(),V(A{0,r,-1,0,false}));
         if(!cuts[0].empty()) {

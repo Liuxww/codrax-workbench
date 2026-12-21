@@ -1751,8 +1751,8 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         // Read the same context as operation resources, but admit only [start,end).
         constexpr I context_ns=200000000;
         policy["_frame_fact_ranges"]=Object{{source.at("source_id").text(),
-            Array{Array{std::max<I>(0,start-context_ns),
-                        std::min(end,(std::numeric_limits<I>::max)()-context_ns)+context_ns}}}};
+            Array{Value(Array{std::max<I>(0,start-context_ns),
+                        std::min(end,(std::numeric_limits<I>::max)()-context_ns)+context_ns})}}};
     }
     const auto& match_ranges=request.at("operation_match_ranges");
     const auto& needed=request.at("operation_match_required_frames");

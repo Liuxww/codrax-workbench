@@ -86,6 +86,24 @@ def compare(lanes, *, loss=False, clipped=False):
 
 
 @pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+@pytest.mark.parametrize('duration,end_us,jank',[(.005,45000,0),(.080,120000,1)])
+def test_short_window_keeps_one_stage_per_side(tmp_path,platform,duration,end_us,jank):
+    family='harmony' if platform=='harmony' else 'aosp'
+    out=execute(tmp_path,[frame(1,1.04,duration,platform=family)],
+        [frame(2,1.05,.005,platform=family)],selected_platform=platform,
+        windowed=True,frame_cards=True,application_name='com.example.app',
+        operation_windows=[(1,1000000,1300000)])
+    match=out['analysis']['comparison_contract']['frame_matching']
+    span,=match['drawing_stages']
+    lane,=match['operation_alignment']
+    assert span['signal']=='window'
+    assert span['target']==[[0,end_us,0,0,False]]
+    assert span['baseline']==[[0,55000,0,0,False]]
+    assert lane['target']['stages']==[[0,end_us,0,0,False,1,jank]]
+    assert lane['baseline']['stages']==[[0,55000,0,0,False,1,0]]
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
 @pytest.mark.parametrize('case',['normal','baseline_jank','onset','tail','missing','neither','other_app'])
 def test_operation_alignment_without_target_jank(tmp_path,platform,case):
     family='harmony' if platform=='harmony' else 'aosp'
