@@ -180,7 +180,8 @@ def test_event_sequences_do_not_mix_threads(tmp_path, windowed):
         (39, 1., .001, ('ActivityResume',)), (41, 1.01, .15, ('BusinessPaint',))])], [
         thread(300, 300, frames=[(899, 1., .001, ('ActivityResume',)),
                                 (901, 1.01, .005, ('BusinessPaint',))]),
-        thread(400, 400, frames=[(899, .9, .001, ('OtherPaint',)),
+        # Keep both 901s in the ordinary tier so identity, not P3, decides.
+        thread(400, 400, frames=[(899, .995, .001, ('OtherPaint',)),
                                 (901, 1.005, .001, ('OtherPaint',))]),
     ], windowed)
     row, = matching['rows']
@@ -276,6 +277,8 @@ def test_native_process_identity_survives_report_projection(tmp_path):
 
 def test_independent_trace_sequences_use_their_own_operation_origin(tmp_path):
     request = request_for(tmp_path, [thread(100, 100)], [thread(300, 300, frames=[
+        # Both alternatives need a preceding callback to compete in P3.
+        (900, 1., .001, ('OtherPaint',)),
         (901, 1.5, .01, ('BusinessPaint',)), (902, 2.5, .01, ('BusinessPaint',))])])
     path = tmp_path/'target-shifted.db'
     database(path, [thread(200, 200, frames=[(41, 101.5, .08, ('BusinessPaint',))])])
