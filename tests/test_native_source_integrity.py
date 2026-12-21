@@ -98,7 +98,8 @@ def test_captured_policy_is_used_instead_of_frequency_correlation(tmp_path, kind
     assert domain['confidence'] == 'confirmed'
     assert domain['reference_kind'] == 'hardware_max'
     assert domain['reference_frequency'] == 4_000_000
-    assert counterfactual['counterfactual_estimate_ns'] == 75_000_000
+    assert counterfactual['frequency_total_saved_ns'] == 75_000_000
+    assert counterfactual['counterfactual_estimate_ns'] == 150_000_000 - counterfactual['compute_saved_ns']
     assert finding['primary_conclusion']['status'] == 'supported'
 
 
@@ -235,6 +236,8 @@ def test_binary_header_policy_is_consumed_by_the_same_native_rule(tmp_path, part
         (0, 'cpu_frequency', 100, dict(cpu_id=0, state=1_000_000)),
         (1, 'cpu_frequency_limits', 100, dict(cpu_id=0, min=300000, max=1_000_000)),
         (2, 'sched_switch', 100, dict(prev_pid=0, prev_prio=120, prev_state='R', next_pid=100, next_prio=120)),
+        (100_000, 'print', 100, dict(buf='B|100|Choreographer#doFrame 40')),
+        (200_000, 'print', 100, dict(buf='E')),
         (1_000_000, 'print', 100, dict(buf='B|100|Choreographer#doFrame 41')),
         (149_999_999, 'print', 100, dict(buf='B|100|KnownWork')),
         (150_000_000, 'print', 100, dict(buf='E')),
