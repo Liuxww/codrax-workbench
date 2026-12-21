@@ -161,6 +161,7 @@ def project_frame_fields(item):
     """Project one card for HTML, after conclusion formatting is complete."""
     if not isinstance(item,dict):return item
     result=dict(item)
+    result.pop('ledger_heads', None)  # Publication index only. Cards render the complete ledger.
     evidence = item.get('trace_evidence') or {}
     windows = evidence
     for side in ('target','baseline'):

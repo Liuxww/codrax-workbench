@@ -1689,6 +1689,7 @@ function schedulerMetrics(data){
       </table></div></details>`;
   }
 
+// BEGIN SHARED FRAME PROJECTION
 function frameAttributionRows(frame,delta=false,fullLedger=false){
     const key=delta?'frame_attribution_difference':'frame_attribution';
     const data=frame?.[key]||frame?.frame_information?.[key];
@@ -2126,7 +2127,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
     const minimum=data.impact_threshold_us??Math.ceil((data.duration_us||0)/20);
     // All wait states share one heading. A known limit with an unknown source
     // is still a classified cause, unlike a pending cause at any depth.
-    const pending=row=>/(?:原因|根因)待确认$/.test(row.levels.at(-1));
+    const pending=row=>/(?:原因|根因)待确认$/.test(row.levels[row.levels.length-1]);
     // Keep the signed ledger through all parent/child reconciliation. Improvements
     // neither fill vacant TOP slots nor suppress unresolved regressions.
     const candidates=rows.filter(row=>!row.frame_entry&&!row.missingWaitDetail&&(!delta||row.impact_us>0));
@@ -2268,7 +2269,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
         }
       }
     }else if(group==='supply'){
-      const cluster=Object.hasOwn(difference.cluster_us||{},part);
+      const cluster=Object.prototype.hasOwnProperty.call(difference.cluster_us||{},part);
       const signed=difference.ranking?.find(r=>r.group===group&&r.part===part);
       const value=side=>cluster?side?.cluster_us:side?.breakdown_us?.supply;
       const amount=(side,fallback)=>value(side)?value(side)[part]??0:fallback;
@@ -2278,10 +2279,10 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
     return rows.length?[{title:'影响时长',rows}]:[];
   }
 
-  function displayedFrameRows(item,fullLedger=false){
+  function displayedFrameRows(item,fullLedger=false,singleRows=null){
     const difference=framePairAttribution(item);
     if(fullLedger&&difference?.status==='new_frame')return frameAttributionRows(item.target,false,true);
-    if(difference?.status==='new_frame')return frameAttributionRows(item.target)?.map(row=>({
+    if(difference?.status==='new_frame')return (singleRows??frameAttributionRows(item.target))?.map(row=>({
       comparison_tables:[{title:'未匹配基线，按零记账',rows:[{name:row.root_cause,metric:'影响时长',unit:'ms',
         target:row.impact_us/1000,baseline:0,delta:row.impact_us/1000}]}],
       ...differenceRow(row,true),amount:'+'+row.amount,evidence:row.evidence.replace(/^影响时长 /,'影响时长 +')
@@ -2307,6 +2308,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
     });
   }
 
+  // END SHARED FRAME PROJECTION
   function frameRootStatistics(ids,cards,regression){
     const groups=new Map();
     let missing=0;

@@ -320,6 +320,8 @@ def prepare(outcome,manifest):
                     record.setdefault('workbench_main_states', {})[role] = measured
         record['frame_card']=visible_card(page)
         records.append(record)
+    from .ledger_overview import project_heads
+    project_heads(record.get('frame_card') for record in records)
     source_rows = []
     for raw_source in analysis.get('sources', []):
         source = {k: v for k, v in raw_source.items() if k in

@@ -144,7 +144,9 @@ def _frame_summary(frame):
         if objects:result['io_objects']=[io_entry(row) for row in objects if isinstance(row,dict)]
         return result
 
-    summary={key:frame[key] for key in ('frame_key','frame_count','baseline_match','conclusion_mode','app_name','frame_application_label','test_scene_name','operation_ordinal','atom_scene_operation') if key in frame}
+    from .ledger_overview import project_heads
+    project_heads((frame,))
+    summary={key:frame[key] for key in ('ledger_heads','frame_key','frame_count','baseline_match','conclusion_mode','app_name','frame_application_label','test_scene_name','operation_ordinal','atom_scene_operation') if key in frame}
     if frame.get('difference_results'):
         summary['difference_results']=[compact(frame['difference_results'][0])]
     if attr:=(frame.get('difference_investigation') or {}).get('attribution'):

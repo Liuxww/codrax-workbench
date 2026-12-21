@@ -1,0 +1,62 @@
+"""Use the offline frame card's own selection code for saved report summaries."""
+import json
+from functools import lru_cache
+
+
+VERSION = "card-ledger-heads/1"
+
+
+@lru_cache(maxsize=1)
+def _projection_source():
+    from ..reporting import ReportRenderer
+    script = (ReportRenderer().static_dir / 'report.js').read_text('utf8')
+    start = script.index('// BEGIN SHARED FRAME PROJECTION')
+    end = script.index('// END SHARED FRAME PROJECTION', start)
+    return script[start:end] + """
+    (text => {
+      const card = JSON.parse(text);
+      const head = rows => {
+        const row = rows?.[0];
+        if (!row) return null;
+        const worker = row.waitDetails?.[0];
+        const evidence = worker ? [row.evidence,worker.title,worker.text].filter(Boolean).join('\\n') : row.evidence;
+        return {label:row.root_cause, impact_us:row.impact_us,
+          mechanism:row.attribution_group, evidence};
+      };
+      const difference = framePairAttribution(card);
+      const single = frameAttributionRows(card.target);
+      return JSON.stringify({
+        single:head(single),
+        difference:['measured','new_frame'].includes(difference?.status)
+          ? head(displayedFrameRows(card,false,single)) : null
+      });
+    })
+    """
+
+
+def project_heads(cards):
+    """One isolated JS context per batch. Only ledger rows and their evidence cross the boundary."""
+    from ..report_html_projection import project_frame_fields
+    select = None
+    for card in cards:
+        if not card or 'ledger_heads' in card:
+            continue
+        target = card.get('target') or {}
+        info = target.get('frame_information') or {}
+        ledger = target.get('frame_attribution') or info.get('frame_attribution')
+        if not ledger or not ledger.get('totals_us') or not ledger.get('breakdown_us'):
+            continue
+        if select is None:
+            import quickjs
+            select = quickjs.Context().eval(_projection_source())
+        baseline = card.get('baseline') or {}
+        delta = (target.get('frame_attribution_difference') or info.get('frame_attribution_difference')
+                 or (card.get('difference_investigation') or {}).get('frame_attribution_difference'))
+        data = dict(target=dict(frame_attribution=ledger, frame_attribution_difference=delta,
+                                analysis_results=target.get('analysis_results')),
+                    baseline=dict(frame_attribution=baseline.get('frame_attribution') or
+                                  (baseline.get('frame_information') or {}).get('frame_attribution')),
+                    baseline_match=card.get('baseline_match'), difference_results=card.get('difference_results'))
+        # Include the same worker evidence, sparse work and cause details as the offline card.
+        projected = project_frame_fields(data)
+        card['ledger_heads'] = json.loads(select(json.dumps(projected, ensure_ascii=False, separators=(',', ':'))))
