@@ -230,3 +230,70 @@ test('unknown scroll rolls rows up, stays put between bursts and follows a downw
   assert.equal(scrollPosition(up,700000),scrollPosition(down,1000000));
   assert.ok(scrollPosition(down,1200000)<scrollPosition(down,1000000));
 });
+
+test('illustrative cold launch does not fabricate input evidence or turn a resume into a launch',()=>{
+  const view=events=>timeline({run:{side:'target'},cards:[],raw:{gestures:[],events}});
+  const activity=[500000,'activityStart','android',{},'owner'];
+  const track=view([[110000,'input_dispatch','android',{action:'0'},'context'],
+    [300000,'bind','android',{},'owner'],activity,[700000,'queue_buffer','android',{},'owner']]);
+  assert.equal(track.visual.demoTap.a,110000);
+  assert.equal(track.visual.start,300000);
+  assert.equal(track.visual.ready,700000);
+  assert.equal(track.visual.launch,undefined);
+  assert.equal(track.visual.contacts.length,0);
+  assert.equal(view([activity]).visual.demoTap,null);
+  assert.equal(view([[0,'ability_start','harmony',{},'owner']]).start,-260000);
+});
+test('system swipes follow measured coordinates and same-layer animations only',()=>{
+  const raw={gestures:[['complete','harmony',[[100,10,99],[200,20,59]]]],
+    events:[[0,'bounds','harmony',{width:80,height:100},'context'],
+      [201,'animation_start','harmony',{scene:'GESTURE_TO_RECENTS'},'context'],
+      [202,'animation_start','guest',{scene:'CLEAR_1_RECENT_ANI'},'context']]};
+  const v=timeline({run:{side:'target'},cards:[],raw}).visual;
+  assert.equal(v.drags[0].type,'recents');
+  assert.deepEqual(globalThis.PerfSageReplay.fingerPosition(v.drags[0],150),[15,79]);
+});
+
+test('touch trails follow the finger clock, rewind, fade, and omit taps',()=>{
+  const {touchTrail}=globalThis.PerfSageReplay;
+  const bounds={width:328,height:680};
+  const c={a:0,b:200000,coords:[[0,100,500],[100000,120,400],[200000,200,300]]};
+  assert.equal(touchTrail(c,bounds,-1),null);
+  assert.equal(touchTrail(c,bounds,150000).points,'50,250 60,200 80,175');
+  assert.deepEqual(touchTrail(c,bounds,50000).tip,[55,225]);
+  assert.equal(touchTrail(c,bounds,540000).opacity,.5);
+  assert.equal(touchTrail(c,bounds,700000),null);
+  assert.equal(touchTrail({...c,coords:[[0,100,500],[200000,101,499]]},bounds,200000),null);
+});
+
+test('pause needs a low-motion tail and an observed task scene on the same layer',()=>{
+  const view=(scene,layer='harmony',lastY=504)=>{
+    const raw={gestures:[['complete','harmony',[[0,200,990],[120000,200,500],[180000,201,502],[230000,201,lastY]]]],
+      events:[[0,'bounds','harmony',{width:500,height:1000},'context'],
+        [235000,'animation_start',layer,{scene},'context'],
+        [900000,'animation_start',layer,{scene:'GESTURE_TO_HOME'},'context']]};
+    return timeline({run:{side:'target'},cards:[],raw}).visual;
+  };
+  const task=view('GESTURE_TO_RECENTS').tasks[0];
+  assert.equal(task.begin,120000);
+  assert.equal(task.recents.b-task.begin,110000);
+  assert.equal(task.end,900000);
+  assert.equal(view('GESTURE_TO_HOME').tasks.length,0);
+  assert.equal(view('GESTURE_TO_RECENTS','guest').drags[0].type,'content');
+  assert.equal(view('GESTURE_TO_RECENTS','harmony',410).tasks[0].recents.hold,undefined);
+});
+test('a task clear cannot identify an app from a neighboring window or stop alone',()=>{
+  const view=(node,scope)=>{
+    const raw={gestures:[],events:[
+      [0,'launch_from_icon','harmony',{},'package'],[1,'starting_window_add','harmony',{},'context'],
+      [2,'scale','harmony',{tag:'Stack',node_id:10,from:[.2,.2],to:[1,1]},'context'],
+      [700000,'animation_start','harmony',{scene:'GESTURE_TO_RECENTS'},'context'],
+      [900000,'animation_start','harmony',{scene:'CLEAR_1_RECENT_ANI'},'context'],
+      [910000,'scale','harmony',{tag:'Stack',node_id:node,from:[.6,.6],to:[.3,.3]},'context'],
+      [920000,'ability_stop','harmony',{},scope]]};
+    return timeline({run:{side:'target'},cards:[],raw}).visual.tasks[0].removesApp;
+  };
+  assert.equal(view(10,'owner'),true);
+  assert.equal(view(11,'owner'),false);
+  assert.equal(view(10,'context'),false);
+});

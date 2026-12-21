@@ -156,7 +156,7 @@ globalThis.PerfSageReplay=(()=>{
       else if(duration>0)holds.push({from:m.at,to:m.at+duration,display:false});
     }
     holds.sort((a,b)=>a.from-b.from);
-    op.timeline={completions,holds,start:raw?.prelude_start_us??0,end,events,frames,stages,life,visual,marks:[...marks.values()].sort((a,b)=>a.at-b.at)};
+    op.timeline={completions,holds,start:Math.min(raw?.prelude_start_us??0,visual?.demoTap?visual.demoTap.a-150000:0),end,events,frames,stages,life,visual,marks:[...marks.values()].sort((a,b)=>a.at-b.at)};
     return op.timeline;
   }
   const pointTitles={
@@ -220,13 +220,26 @@ globalThis.PerfSageReplay=(()=>{
     const bounds=Array.from(sizes.values()).filter(x=>x.width>=maxX&&x.height>=maxY)
       .sort((x,y)=>y.n-x.n||y.width*y.height-x.width*x.height)[0];
     const launch=raw.context_launch_us??signals.find(e=>e[1]==='launch_from_icon'&&e[6]!=='context')?.[0];
-    const start=signals.find(e=>e[0]>=launch&&['animation_start','starting_window_add'].includes(e[1]))?.[0]??launch;
-    const ready=signals.find(e=>e[0]>=launch&&e[6]!=='context'&&
+    // A cold process start can illustrate a launch, but cannot prove a launcher tap.
+    // Keep the illustration out of the measured contact stream and phase anchors.
+    const bind=signals.find(e=>e[1]==='bind'&&e[6]==='owner');
+    const startup=signals.find(e=>e[6]==='owner'&&(e[1]==='ability_start'||
+      (e[1]==='activityStart'&&bind&&bind[4]===e[4]&&bind[0]<=e[0])));
+    const inferred=launch==null&&startup&&!signals.some(e=>e[0]<startup[0]&&e[6]==='owner'&&
+      ['page_show','performResume','buffer_available','queue_buffer'].includes(e[1]));
+    const origin=inferred?(startup[1]==='activityStart'?bind[0]:startup[0]):launch;
+    const start=signals.find(e=>e[0]>=origin&&e[0]-origin<500000&&
+      (e[1]==='starting_window_add'||(e[1]==='animation_start'&&/LAUNCH|START/.test(e[5].scene))))?.[0]??origin;
+    const ready=signals.find(e=>e[0]>=origin&&e[6]!=='context'&&
       ['buffer_available','queue_buffer','page_show','first_frame_report'].includes(e[1]))?.[0];
-    const icon=contacts.findLast(c=>c.b<=launch&&launch-c.b<300000&&c.state==='complete');
+    const icon=contacts.findLast(c=>c.b<=origin&&origin-c.b<300000&&c.state==='complete'&&
+      Math.hypot(c.coords.at(-1)[1]-c.coords[0][1],c.coords.at(-1)[2]-c.coords[0][2])<12);
+    const down=signals.findLast(e=>e[0]<=origin&&origin-e[0]<500000&&e[1]==='input_dispatch'&&e[5].action==='0');
+    const demoTap=start!=null&&(!icon||!bounds)&&!contacts.some(c=>c.a<=start&&c.b>=start-200000)?
+      {a:down?.[0]??start-110000,b:start,x:38,y:42}:null;
     // A Stack can also be a widget or a sibling in the task switcher.
     // Follow only the opening transform's node on its own layer.
-    const opening=signals.find(e=>e[0]>=launch&&e[1]==='starting_window_add');
+    const opening=signals.find(e=>e[0]>=origin&&e[1]==='starting_window_add');
     const windowMotion=[],openingMotion={};
     const animation=signals.find(e=>e[0]>=start&&e[0]-start<100000&&e[1]==='animation_start'&&
       (!opening||e[4]===opening[4])&&/LAUNCH|START/i.test(e[5].scene));
@@ -252,6 +265,54 @@ globalThis.PerfSageReplay=(()=>{
       ['performResume','performPause','performStop','node_update'].includes(e[1]));
     const inputs=signals.filter(e=>['input_dispatch','input_delivery'].includes(e[1]));
     const scrolls=signals.filter(e=>e[6]!=='context'&&(e[1]==='scroll'||e[1]==='scroll_by'));
+    // Scene markers select the system interaction. A slow upward drag alone
+    // must never turn a home gesture or an app scroll into a task switch.
+    const tasks=[];
+    for(const [at,kind,,,layer,params] of signals){
+      if(kind!=='animation_start')continue;
+      const scene=params.scene||'';
+      if(scene==='GESTURE_TO_RECENTS'){
+        tasks.push({at,layer,end:Infinity});
+      }else{
+        const task=tasks.findLast(task=>task.layer===layer&&task.end===Infinity);
+        if(!task)continue;
+        if(scene==='CLEAR_1_RECENT_ANI'&&task.clear==null)task.clear=at;
+        if(/TO_HOME|TO_DESKTOP|RECENTS?_TO_APP|LAUNCH_FROM_ICON/.test(scene))task.end=at;
+      }
+    }
+    const drags=[];
+    for(const c of contacts){
+      if(!bounds||c===icon||c.coords.length<2)continue;
+      const first=c.coords[0],last=c.coords.at(-1);
+      if(Math.hypot(last[1]-first[1],last[2]-first[2])<12)continue;
+      const near=at=>at>=c.a&&at<=c.b+120000;
+      const task=tasks.findLast(q=>q.layer===c.layer&&(near(q.at)||near(q.clear)));
+      const type=!task?'content':near(task.clear)?'dismiss':'recents';
+      const drag={...c,type};
+      if(task&&c.state==='complete'&&last[2]<first[2]){
+        task[type]=drag;
+        // A low-motion tail within 0.6% of the viewport marks a visible pause.
+        // The observed samples and the original lift time remain unchanged.
+        if(type==='recents'){
+          let i=c.coords.length-1;
+          while(i>0&&Math.hypot((c.coords[i-1][1]-last[1])/bounds.width,
+                (c.coords[i-1][2]-last[2])/bounds.height)<=.006)i--;
+          if(i>0&&last[0]-c.coords[i][0]>=80000)drag.hold=c.coords[i][0];
+        }
+      }
+      drags.push(drag);
+    }
+    for(const task of tasks){
+      const {at,clear,layer}=task;
+      task.begin=task.recents?.hold??at;
+      task.exit=clear==null?Infinity:signals.find(e=>e[1]==='animation_end'&&e[4]===layer&&e[0]>clear&&
+        e[0]<task.end&&e[5].scene==='RECENT_REALIGN_ANI')?.[0]??clear+250000;
+      // Only animate the app card away when the tracked launch node also
+      // shrinks during removal and the owning application actually stops.
+      task.removesApp=clear!=null&&windowMotion.some(([t,k,p,l])=>l===layer&&k==='scale'&&
+        t>=clear&&t<task.exit&&p.to[0]<p.from[0])&&signals.some(e=>e[6]==='owner'&&
+        e[4]===layer&&e[1]==='ability_stop'&&e[0]>=clear&&e[0]<Math.min(task.end,clear+500000));
+    }
     // Build simulated travel once per burst so seeking produces the same viewport.
     const travel=[];
     for(const [at,,,,layer] of scrolls){
@@ -267,7 +328,7 @@ globalThis.PerfSageReplay=(()=>{
         travel.push({start:at,end:at+350000,base:prev?scrollPosition(prev,prev.end):0,direction});
       }
     }
-    return {points,signals,components,images,contacts,bounds,travel,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
+    return {points,signals,components,images,contacts,bounds,travel,drags,tasks,demoTap,inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
   }
   // The saved RV Scroll stream coalesces callbacks in 250 ms buckets.
   // Distances are in simulated rows. Ease into motion and coast to a stop.
@@ -283,6 +344,26 @@ globalThis.PerfSageReplay=(()=>{
     if(!visual)return;
     const point=visual.scrolls[lastAt(visual.scrolls,t)-1];
     if(point&&t-point[0]<350000)return point;
+  }
+  function fingerPosition(c,t){
+    const j=lastAt(c.coords,t),a=c.coords[Math.max(0,j-1)],b=c.coords[j]||a;
+    const r=Math.max(0,Math.min(1,(t-a[0])/(b[0]-a[0]||1)));
+    return [a[1]+(b[1]-a[1])*r,a[2]+(b[2]-a[2])*r];
+  }
+  // Rebuild from the lane clock so pause, reverse seeks and slow motion show the same path.
+  function touchTrail(c,bounds,t){
+    if(t<c.a||t>=c.b+500000)return null;
+    const project=(x,y)=>[164*x/bounds.width,340*y/bounds.height];
+    const points=[];
+    const end=lastAt(c.coords,t);
+    for(let i=0;i<end;i++)points.push(project(c.coords[i][1],c.coords[i][2]));
+    const tip=project(...fingerPosition(c,t));
+    points.push(tip);
+    const [x,y]=points[0];
+    if(!points.some(p=>Math.hypot(p[0]-x,p[1]-y)>=2))return null;
+    const tail=points.findLast(p=>Math.hypot(tip[0]-p[0],tip[1]-p[1])>=6);
+    const angle=tail?Math.atan2(tip[1]-tail[1],tip[0]-tail[0])*180/Math.PI:null;
+    return {points:points.join(' '),x,y,tip,angle,opacity:Math.min(1,(c.b+500000-t)/320000)};
   }
   function gestureLabel(c,t){
     if(t<c.a)return '准备触摸';
@@ -389,20 +470,40 @@ globalThis.PerfSageReplay=(()=>{
     const dx=motion==='left'?-1:motion==='right'?1:0,dy=motion==='up'?-1:motion==='down'?1:0;
     const delta=Math.min(1,dt/320000);
     const active=visual?.contacts.filter(c=>c.a-100000<=t&&t<=c.b+135000)||[];
+    const demo=visual?.demoTap;
+    const showingTap=demo&&t>=demo.a-100000&&t<=demo.b+125000&&!active.length;
+    const recent=visual?.tasks.findLast(q=>q.begin<=t&&t<q.end);
+    const holding=recent?.recents?.hold!=null&&t<recent.recents.b;
+    const deck=screen.querySelector('.replay-tasks');
+    deck.hidden=!recent;
     const dots=screen.parentElement.querySelectorAll('.replay-touch');
     for(const [i,dot] of dots.entries()){
-      const point=active[i];
-      dot.hidden=!point||!visual.bounds;
+      const point=active[i]||(i===0&&showingTap?demo:null);
+      dot.hidden=!point||(point!==demo&&!visual.bounds);
       if(dot.hidden)continue;
-      const coords=point.coords,j=lastAt(coords,t);
-      const a=coords[Math.max(0,j-1)],b=coords[j]||a;
-      const r=Math.max(0,Math.min(1,(t-a[0])/(b[0]-a[0]||1)));
-      dot.style.left=(a[1]+(b[1]-a[1])*r)/visual.bounds.width*100+'%';
-      dot.style.top=(a[2]+(b[2]-a[2])*r)/visual.bounds.height*100+'%';
+      const [x,y]=point===demo?[demo.x,demo.y]:fingerPosition(point,t);
+      dot.style.left=(point===demo?x:x/visual.bounds.width*100)+'%';
+      dot.style.top=(point===demo?y:y/visual.bounds.height*100)+'%';
       const lift=Math.max(0,(point.a-t)/100000,(t-point.b)/135000);
       dot.style.opacity=1-lift;
       dot.style.transform='translateY('+(-12*lift)+'px) scale('+(1+lift*.18)+')';
       dot.classList.toggle('pressed',t>=point.a&&t<=point.b);
+      const held=holding&&point.coords===recent.recents.coords;
+      dot.classList.toggle('holding',held);
+      if(held)dot.style.setProperty('--held',360*(t-recent.begin)/(recent.recents.b-recent.begin)+'deg');
+    }
+    for(const svg of screen.parentElement.querySelectorAll('.replay-trail')){
+      const contact=visual.contacts[svg.dataset.contact];
+      const trail=touchTrail(contact,visual.bounds,t);
+      svg.style.display=trail?'block':'none';
+      if(!trail)continue;
+      svg.style.opacity=trail.opacity;
+      const [edge,line,origin,arrow]=svg.children;
+      edge.setAttribute('points',trail.points);
+      line.setAttribute('points',trail.points);
+      origin.setAttribute('cx',trail.x);origin.setAttribute('cy',trail.y);
+      arrow.style.display=t>=contact.b&&trail.angle!=null?'block':'none';
+      if(trail.angle!=null)arrow.setAttribute('transform','translate('+trail.tip+') rotate('+trail.angle+')');
     }
     const {content,at,gap}=screenClock(track,t);
     const life=track.life[lastAt(track.life,at)-1];
@@ -415,14 +516,15 @@ globalThis.PerfSageReplay=(()=>{
     let zoom=1;
     let shift='';
     const home=screen.querySelector('.replay-home'),splash=screen.querySelector('.replay-splash');
-    home.hidden=visual?.launch==null;
+    home.hidden=visual?.start==null;
     const closed=life?.[1]==='ability_stop'||life?.[1]==='page_hide'||life?.[1]==='stop';
     const background=life?.[1]==='ability_pause'||life?.[1]==='pause'||life?.[1]==='performPause';
-    const leave=background||closed?Math.min(1,(at-life[0])/210000):0;
+    const leave=!recent&&(background||closed)?Math.min(1,(at-life[0])/210000):0;
     page.style.opacity=String(1-leave);
-    page.classList.toggle('background',background||closed);
+    page.classList.toggle('background',!recent&&(background||closed));
+    page.classList.toggle('in-tasks',!!recent);
     page.hidden=(!home.hidden&&t<visual.start)||leave===1;
-    splash.hidden=home.hidden||at>=(visual.ready??visual.opened);
+    splash.hidden=home.hidden||at>=(Math.max(visual.ready??0,visual.opened));
     if(!visual){page.dataset.layout='';for(const el of page.querySelectorAll('.replay-search,.replay-tabs'))el.hidden=true;}
     const caption=screen.querySelector('.replay-splash span');
     caption.textContent=visual?.signals.some(e=>e[1]==='starting_window_remove'&&e[0]<=t)?'等待应用内容':'启动窗口';
@@ -441,17 +543,70 @@ globalThis.PerfSageReplay=(()=>{
       }
       if(!home.hidden){
         const icon=home.querySelector('strong'),coords=visual.icon?.coords[0];
-        const x=coords&&visual.bounds?coords[1]/visual.bounds.width*100:50;
-        const y=coords&&visual.bounds?coords[2]/visual.bounds.height*100:50;
+        const x=coords&&visual.bounds?coords[1]/visual.bounds.width*100:demo?.x??50;
+        const y=coords&&visual.bounds?coords[2]/visual.bounds.height*100:demo?.y??50;
         icon.style.left=x+'%';icon.style.top=y+'%';
-        icon.classList.toggle('pressed',!!visual.icon&&t>=visual.icon.a&&t<visual.start);
+        icon.classList.toggle('pressed',t>=(demo||visual.icon)?.a&&t<visual.start);
         if(t>=visual.start&&t<visual.opened){
           const {scale,translate}=visual.openingMotion;
           const remaining=command=>Math.min(1,(visual.opened-t)/Math.max(1,visual.opened-(command?.[0]??visual.start)))**3;
           zoom=1- (1-(scale?.[2].from[0]??.13))*remaining(scale);
-          const vx=translate&&visual.bounds?translate[2].from[0]/visual.bounds.width*100:x-50;
-          const vy=translate&&visual.bounds?translate[2].from[1]/visual.bounds.height*100:y-50;
+          const vx=coords||demo?x-50:translate&&visual.bounds?translate[2].from[0]/visual.bounds.width*100:0;
+          const vy=coords||demo?y-50:translate&&visual.bounds?translate[2].from[1]/visual.bounds.height*100:0;
           shift='translate('+(vx*remaining(translate))+'%,'+(vy*remaining(translate))+'%)';
+        }
+      }
+      // System gestures move the task window. App gestures update only on completed frames.
+      const entering=visual.tasks.findLast(q=>q.recents&&q.recents.a<=t&&t<q.recents.b);
+      if(entering){
+        const drag=entering.recents,[x,y]=fingerPosition(drag,t),first=drag.coords[0];
+        const dx=(x-first[1])/visual.bounds.width,dy=(y-first[2])/visual.bounds.height;
+        if(!visual.transforms.length)zoom=1+Math.max(-.32,dy*1.7);
+        const tx=dx+(first[1]/visual.bounds.width-.5)*(1-zoom);
+        const ty=dy+(first[2]/visual.bounds.height-.5)*(1-zoom);
+        shift='translate('+(tx*100)+'%,'+(ty*100)+'%)';
+      }
+      if(recent){
+        const {at,begin,clear,exit,dismiss,removesApp}=recent;
+        const ease=u=>1-(1-Math.max(0,Math.min(1,u)))**3;
+        const enter=ease((t-at)/270000);
+        const progress=clear!=null?Math.max(0,Math.min(1,(t-clear)/(exit-clear))):0;
+        if(!removesApp&&clear!=null&&t>=clear){
+          const lastScale=visual.transforms.findLast(e=>e[0]<clear&&e[1]==='scale');
+          zoom=lastScale?.[2].to[0]??.62;
+        }
+        const target=dismiss?dismiss.coords[0][1]/visual.bounds.width-.5:0;
+        const side=target<0?-1:1;
+        const offset=side*Math.max(0,Math.abs(target)-.28);
+        const x=removesApp?offset:dismiss?-side*.21:0;
+        deck.querySelector('i').hidden=holding;
+        deck.querySelector('b').style.opacity=deck.querySelector('span').style.opacity=enter;
+        const card=deck.querySelector('.task-neighbor');
+        const after=deck.querySelector('.task-next');
+        deck.style.opacity=ease((t-begin)/180000);
+        const move=ease(progress);
+        const from=removesApp?x-side*.69:x+side*.69;
+        card.style.left=(50+100*from*(removesApp?1-move:1))+'%';
+        after.style.left=(50+100*(removesApp?from*(1-move)-side*.69:side*.69))+'%';
+        card.style.opacity=enter;
+        after.style.opacity=removesApp?enter:move;
+        if(!entering){
+          const startX=recent.recents?(recent.recents.coords.at(-1)[1]-recent.recents.coords[0][1])/visual.bounds.width:0;
+          let dx=0,dy=0;
+          if(dismiss&&t>=dismiss.a){
+            const [px,py]=fingerPosition(dismiss,t);
+            dx=(px-dismiss.coords[0][1])/visual.bounds.width;
+            dy=(py-dismiss.coords[0][2])/visual.bounds.height;
+          }
+          const lift=dy-progress*progress*1.15;
+          if(!removesApp){
+            card.style.transform='translate(-50%,'+(lift*160)+'%)';
+            card.style.opacity=enter*(1-move);
+          }else card.style.transform='translateX(-50%)';
+          const tx=removesApp?x+dx:x*(1-move);
+          shift='translate('+((startX*(1-enter)+tx*enter)*100)+'%,'+(removesApp?lift*100:0)+'%)';
+          if(!visual.transforms.length)zoom=1-.38*enter;
+          if(removesApp&&progress===1)page.hidden=true;
         }
       }
       const count=lastAt(visual.components,content),pictures=lastAt(visual.images,content);
@@ -479,9 +634,28 @@ globalThis.PerfSageReplay=(()=>{
         (signal[6]==='context'?'上下文 · ':layers[signal[4]]+' · ')+eventName(signal).slice(0,12):'等待事件';
       screen.querySelector('.replay-activity').textContent=shown;
       const slots=cells.children;
-      const simulate=kind==='list'&&!range&&visual.travel.length>0;
+      const drags=visual.drags.filter(c=>c.type==='content'&&c.a<=content);
+      const simulate=kind==='list'&&!range&&(visual.travel.length>0||drags.length>0);
       cells.classList.toggle('scrolling',simulate);
-      const position=simulate&&burst?scrollPosition(burst,content):0;
+      let position=simulate&&burst?scrollPosition(burst,content):0;
+      let panX=0,panY=0;
+      for(const drag of drags){
+        const [x,y]=fingerPosition(drag,content);
+        const dx=(x-drag.coords[0][1])/visual.bounds.width;
+        const dy=(y-drag.coords[0][2])/visual.bounds.height;
+        if(simulate&&Math.abs(dy)>=Math.abs(dx)){
+          // Replace simulated travel while a measured drag owns this interval.
+          const until=Math.min(drag.b,content);
+          for(const b of visual.travel)if(b.start<until&&b.end>drag.a)
+            position-=scrollPosition(b,until)-scrollPosition(b,drag.a);
+          position-=dy*340/46;
+        }else{
+          const settle=Math.max(0,1-Math.max(0,content-drag.b)/260000);
+          panX+=dx*164*settle;panY+=dy*340*settle;
+        }
+      }
+      const surface=page.querySelector('.replay-surface');
+      surface.style.transform=panX||panY?'translate('+panX+'px,'+panY+'px)':'';
       const row=Math.floor(position);
       const labels=components.filter(n=>!/SearchBar|TabBar|Root$|Container$|Map(?:Widget|Page|View)/i.test(n));
       for(let j=0;j<slots.length;j++){
@@ -512,10 +686,20 @@ globalThis.PerfSageReplay=(()=>{
     const direction=scrolling&&visual.travel.findLast(b=>b.start<=t)?.direction;
     const input=visual?.inputs[lastAt(visual.inputs,t)-1];
     const cue=screen.querySelector('.replay-action');
-    cue.textContent=active.length?gestureLabel(active[0],t):
+    cue.textContent=holding?'上滑停顿 · '+Math.round((t-recent.begin)/1000)+' ms':
+      recent&&t>=recent.at&&t<(recent.dismiss?.a??recent.clear??recent.end)?'已进入多任务':
+      recent&&t>=recent.exit?'任务卡片已移除':
+      recent&&recent.clear!=null&&t>=recent.clear&&t<recent.exit?'移除一张任务卡片':
+      showingTap?'模拟点击 · 启动应用':
+      active.length&&visual.drags.some(c=>c.coords===active[0].coords&&c.type==='recents')?'上滑进入最近任务':
+      active.length&&visual.drags.some(c=>c.coords===active[0].coords&&c.type==='dismiss')?'上滑移除任务卡片':
+      active.length?gestureLabel(active[0],t):
+      visual?.inferred&&t<visual.start?'模拟桌面 · 等待启动':
       scrolling?(scrolling[1]==='scroll'?'列表滚动':'请求滚动')+(direction?' · 跟随触点':' · 模拟上滑'):
       input&&t-input[0]<350000?'收到输入 · 位置未知':'';
-    cue.hidden=!cue.textContent;
+    cue.style.bottom=visual?.bounds&&active.some(c=>c.coords[0][2]>.72*visual.bounds.height)?'75%':'';
+    const taskStatus=recent&&['已进入多任务','任务卡片已移除'].includes(cue.textContent);
+    cue.hidden=!cue.textContent||taskStatus;
     return cue.textContent;
   }
   function eventName([,kind,meaning,,layer,params]){
@@ -546,8 +730,10 @@ globalThis.PerfSageReplay=(()=>{
       <section class="replay-lane"><div class="replay-heading"></div><div class="replay-body">
         <div class="replay-device"><div class="replay-shell"><div class="replay-screen">
           <div class="replay-home" hidden><div>${'<i></i>'.repeat(20)}</div><strong></strong></div>
-          <div class="replay-page"><div class="replay-overlay" hidden></div><div class="replay-splash" hidden><strong></strong><span>启动中</span></div><b></b><div class="replay-search" hidden>⌕　搜索</div><div class="replay-hero"></div><div class="replay-tabs" hidden>●　　　 ○　　　 ○</div>
-          <div class="replay-cadence"><span></span><div><i></i></div></div><div class="replay-activity"></div><div class="replay-viewport"><div class="replay-cells">${'<i></i>'.repeat(6)}</div></div></div><div class="replay-pause" hidden></div><div class="replay-alert" hidden></div><div class="replay-action" hidden></div></div><div class="replay-contacts"></div></div>
+          <div class="replay-tasks" hidden><b>最近任务</b><span>界面示意</span>
+            <div class="task-neighbor"></div><div class="task-next"></div><i>×</i></div>
+          <div class="replay-page"><div class="replay-overlay" hidden></div><div class="replay-splash" hidden><strong></strong><span>启动中</span></div><b></b><div class="replay-search" hidden>⌕　搜索</div><div class="replay-surface"><div class="replay-hero"></div><div class="replay-tabs" hidden>●　　　 ○　　　 ○</div>
+          <div class="replay-cadence"><span></span><div><i></i></div></div><div class="replay-activity"></div><div class="replay-viewport"><div class="replay-cells">${'<i></i>'.repeat(6)}</div></div></div></div><div class="replay-pause" hidden></div><div class="replay-alert" hidden></div><div class="replay-action" hidden></div></div><div class="replay-contacts"></div></div>
           <small>模拟页面 · 按已记录的回调更新</small></div>
         <div class="replay-info"><strong class="replay-time"></strong><small></small><h3></h3><p></p>
           <div class="replay-detail"></div><div class="replay-phases"></div>
@@ -639,7 +825,7 @@ globalThis.PerfSageReplay=(()=>{
       start=Math.min(...views.map(v=>v.track.start||0));
       if(start<0){
         note.hidden=false;
-        note.textContent='浅紫区为操作前的采集上下文，不计入操作耗时。'+(paired?'两侧按操作零点同步，非逐帧配对。':'');
+        note.textContent='浅紫区为操作前的上下文或模拟启动前奏，不计入操作耗时。'+(paired?'两侧按操作零点同步，非逐帧配对。':'');
       }
       const anchors=paired?phaseGuide(views[0].track,views[1].track):[];
       const aligned=byPhase&&anchors.length>1;
@@ -675,7 +861,7 @@ globalThis.PerfSageReplay=(()=>{
       const focus=focused?.toShared(focused.focus);
       slider.min=start;slider.max=end;
       slider.disabled=toggle.disabled=restart.disabled=!end;
-      const hasInput=views.some(v=>v.track.visual?.contacts.length);
+      const hasInput=views.some(v=>v.track.visual?.contacts.length||v.track.visual?.start!=null);
       t=start<0||hasInput?start:focus!=null?Math.max(0,focus-650000):0;
       playing=!!end;
       previous=performance.now();paint();
@@ -696,11 +882,20 @@ globalThis.PerfSageReplay=(()=>{
       $('.replay-home strong').textContent=$('.replay-splash strong').textContent=
         title.includes('.')?title.split('.').at(-1).slice(0,2):title.slice(0,2);
       $('.replay-contacts').replaceChildren();
-      for(const contact of visual?.contacts||[]){
+      for(let i=0;i<(visual?.contacts.length||0)+(visual?.demoTap?1:0);i++){
         const dot=document.createElement('span');dot.className='replay-touch';dot.hidden=true;
         dot.innerHTML='<svg viewBox="0 0 64 102"><path d="M32 99Q30 87 14 73L2 56Q0 47 9 49L19 56 9 14Q8 6 15 6Q20 6 22 14L28 35Q32 29 39 35Q44 32 50 39Q57 37 59 47Q65 67 57 80L60 94" fill="#ffdbb7" stroke="#bc7859" stroke-width="1.5"/><path d="M13 16Q13 8 18 12L20 19 15 20" fill="#ffefe4"/></svg>';
         $('.replay-contacts').append(dot);
       }
+      if(visual?.bounds)visual.contacts.forEach((contact,i)=>{
+        if(contact.coords.length<2)return;
+        $('.replay-contacts').insertAdjacentHTML('beforeend',`<svg class="replay-trail" data-contact="${i}" viewBox="0 0 164 340" preserveAspectRatio="none" aria-hidden="true"
+          fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <polyline stroke="white" stroke-width="5.5"/><polyline stroke="#225eef" stroke-width="3"/>
+          <circle r="4" fill="#00a79a" stroke="white" stroke-width="1.6"/>
+          <path d="M-7 -5 L0 0 -7 5" stroke="#225eef" stroke-width="3"/>
+        </svg>`);
+      });
       $('.replay-activity').textContent='';
       for(const cell of $('.replay-cells').children){cell.textContent='';cell.className='';}
       const {marks,events,frames,stages,end}=track;
@@ -779,7 +974,10 @@ globalThis.PerfSageReplay=(()=>{
       $('.replay-info p').textContent=!end?'仅保留了目录或帧卡，无法确定完整操作时序。':
         current?[cause||'未保存该帧根因',current.duration?('帧长 '+(current.duration/1000).toFixed(2)+' ms'):'',
           stage>=0?'绘制段 '+(stage+1):'',slowed?'慢放 8 倍':''].filter(Boolean).join(' · '):
+        t<0&&track.visual?.demoTap?'模拟启动前奏 · 不计入操作耗时':
         t<0?'操作前的采集上下文 · 不计入操作耗时与丢帧统计':
+        track.visual?.demoTap&&t<track.visual.opened?'启动过程示意 · 桌面点击位置未经 Trace 确认':
+        action&&track.visual?.tasks.some(q=>q.begin<=t&&t<q.end)?'多任务动效来自 Trace · 相邻卡片与布局为示意':
         action&&track.visual.contacts.length?'触点来自 Trace · 手指起落与页面为示意':
         selected&&selected.op===op&&focus==null?'已定位操作，缺少当前帧在操作中的位置。':
         event?.[6]==='context'?'上下文事件，未确认归属当前应用':
@@ -814,7 +1012,15 @@ globalThis.PerfSageReplay=(()=>{
       const slow=speed.selectedIndex===0&&marks.some(m=>t>=m.at-50000&&t<m.until);
       const gesture=speed.selectedIndex===0&&views.some(v=>v.track.visual?.contacts.some(c=>t>=v.toShared(c.a-110000)&&t<=v.toShared(c.b+140000)));
       const scrolling=speed.selectedIndex===0&&views.some(v=>scrollAt(v.track.visual,v.toLocal(t)));
-      const rate=slow?0.125:gesture?0.24:scrolling?0.5:speed.selectedIndex===2?2:1;
+      const launch=speed.selectedIndex===0&&views.some(v=>{
+        const ui=v.track.visual,local=v.toLocal(t);
+        return ui?.start!=null&&local>=ui.start-450000&&local<ui.opened;
+      });
+      const hold=speed.selectedIndex===0&&views.some(v=>{
+        const local=v.toLocal(t);
+        return v.track.visual?.tasks.some(q=>q.recents?.hold!=null&&q.begin<=local&&local<q.recents.b);
+      });
+      const rate=slow?0.125:hold?0.14:gesture?0.24:launch?0.4:scrolling?0.5:speed.selectedIndex===2?2:1;
       // Enter the slow segment even after a long browser frame.
       const next=t+Math.max(0,now-previous)*1000*rate;
       const crossed=speed.selectedIndex===0&&marks.find(m=>t<m.at&&m.at<=next);
@@ -840,5 +1046,5 @@ globalThis.PerfSageReplay=(()=>{
     }
     dialog.showModal();
   }
-  return {open,buildCase,timeline,counterpart,phaseGuide,convertTime,screenClock,frameDetail,scrollAt,scrollPosition};
+  return {open,buildCase,timeline,counterpart,phaseGuide,convertTime,screenClock,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail};
 })();
