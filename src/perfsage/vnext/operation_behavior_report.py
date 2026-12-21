@@ -326,6 +326,15 @@ def drawing_observations(lanes):
                 phases.append(f'{begin/1e6:.2f}–{end/1e6:.2f} s {frames} 帧（丢帧 {jank}），{state}')
             if phases:
                 text += '。按帧起点归段，' + '、'.join(phases)
+            if boundaries := clock.get('behavior_boundaries'):
+                labels = {'focus_change': '窗口焦点变化', 'visibility': '窗口可见性变化',
+                          'page_show': '页面显示', 'page_hide': '页面隐藏',
+                          'performStart': '组件启动', 'performResume': '组件恢复',
+                          'performPause': '组件暂停', 'performStop': '组件停止',
+                          'ability_foreground': '进入前台', 'ability_background': '进入后台'}
+                text += '。双侧对齐的行为边界为' + '、'.join(
+                    f'{at / 1e6:.3f} s {labels.get(kind.partition(":")[0], kind)}'
+                    for at, kind in boundaries)
             if clock['missing']:
                 text+='。排除局部区间 '+'、'.join(f'{a/1e6:.3f}–{b/1e6:.3f} s' for a,b in clock['missing'])
             sides.append(text)

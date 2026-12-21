@@ -49,7 +49,7 @@ def drawing_timelines(analysis,by_id):
                 unmatched_offsets[key]=set(span['unmatched_target_us'])
         if key in lanes:
             lanes[key]['intervals'].append({name:span[name] for name in
-                ('target','baseline','signal','click','missing') if name in span})
+                ('target','baseline','signal','click','missing','lifecycle_boundary') if name in span})
     if not lanes:return {},{}
     # Unselected baseline janks have no matching row. Bind their own cards on
     # the callback clock, which can differ from the radar analysis window.

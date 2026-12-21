@@ -5,6 +5,7 @@
 #include "unit_supplementary_explanations.h"
 #include "unit_frame_experience.h"
 #include "unit_frame_matching.h"
+#include "unit_operation_timeline.h"
 #include "unit_harmony_startup_phases.h"
 #include "unit_content_paths.h"
 #include "unit_lifecycle_facts.h"
@@ -793,6 +794,8 @@ static Value compare_frame_work(const Array& pairs,const ControlView& control) {
 
 Value compare_operation_evidence(const Value& request,const ControlView& control) {
     using facts::Array;using facts::Object;
+    if(!request.at("operation_timelines").null())
+        return timeline::compare(request.at("operation_timelines"),control);
     if(const auto* pairs=std::get_if<Array>(&request.at("frame_depth_pairs").data))
         return frame_depth::compare(*pairs,control);
     if(!request.at("operation_match_pairs").null())
@@ -1691,6 +1694,10 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const bool defer_binder=defer_binder_flag&&*defer_binder_flag;
     const auto* behavior_flag=std::get_if<bool>(&request.at("operation_behavior_only").data);
     const bool behavior=behavior_flag&&*behavior_flag;
+    const auto& timeline_query=request.at("operation_timeline");
+    if(!timeline_query.null()&&(!behavior||!request.at("operation_behavior_windows").null()||
+       !request.at("startup_frames").null()))
+        throw std::invalid_argument("operation timeline requires a single behavior query");
     const auto& batch=request.at("operation_behavior_windows");
     const auto* behavior_windows=std::get_if<Array>(&batch.data);
     bool startup=!request.at("startup_frames").null();
@@ -1918,6 +1925,8 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
             return Object{{"schema","native-operation-trace-gap/1"},{"reason","operation_window_no_trace_events"}};
         throw std::runtime_error("summary scan native source load failed: "+source_view.diagnostics.at("error").text());
     }
+    if(!timeline_query.null())
+        return timeline::scan(*source_view.store,source,timeline_query,start,end,control);
     if(!overview.empty()) {
         const auto& store=*source_view.store;
         Value result;

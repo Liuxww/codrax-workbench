@@ -1,4 +1,5 @@
 #include "unit_frame_matching.h"
+#include "unit_operation_timeline.h"
 #include "unit_finding_source_lanes.h"
 #include "unit_execution_progress.h"
 #ifdef near
@@ -3246,7 +3247,7 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
     const auto ta=limit(target),tb=limit(baseline);
     std::map<I,I> paired_times;
     for(const auto& e:b)if(e.pair>0&&!e.ambiguous)paired_times[e.pair]=I(std::llround(e.stamp));
-    struct Boundary {I first,second;bool click=false;};
+    struct Boundary {I first,second;bool click=false;std::string lifecycle{};};
     std::vector<Boundary> bounds{{start_a,start_b}};
     // A paired event can locate a sustained change seen on just one
     // clock. Require drawing on both sides, never split empty time.
@@ -3270,6 +3271,39 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
         for(const auto& bin:bins)if(bin.size()<5)return 0;
         return 2*direction(median(bins[0]),median(bins[1]),median(bins[2]),median(bins[3]));
     };
+    // A named transition belongs to the drawing clock, not to the candidate
+    // gate. Only use one unambiguous occurrence on each physical lane.
+    using Times=std::map<std::string,std::vector<I>>;
+    const auto transitions=[](const A& rows) {
+        Times times;
+        const auto& source=rows.front().at("_vnext_source_id");
+        for(const auto& row:rows) {
+            if(row.at("_vnext_source_id").text()!=source.text())return Times{};
+            if(const auto* marks=array(get(row,"_phase_callbacks")))
+                for(const auto& mark:*marks)times[str(mark,"key")].push_back(mark.at("us").integer());
+        }
+        return times;
+    };
+    const auto left_marks=transitions(target),right_marks=transitions(baseline);
+    std::vector<Boundary> candidates;
+    for(const auto& [name,times]:left_marks) {
+        auto peer=right_marks.find(name);
+        if(times.size()!=1||peer==right_marks.end()||peer->second.size()!=1)continue;
+        const auto x=times.front(),y=peer->second.front();
+        if(x<=value(target.front(),"_operation_offset_us")||x>value(target.back(),"_operation_offset_us")||
+           y<=value(baseline.front(),"_operation_offset_us")||y>value(baseline.back(),"_operation_offset_us"))continue;
+        candidates.push_back({x,y,false,name});
+    }
+    std::sort(candidates.begin(),candidates.end(),[](const auto& x,const auto& y){return x.first<y.first;});
+    for(const auto& c:candidates) {
+        if(std::min({c.first-bounds.back().first,c.second-bounds.back().second,ta-c.first,tb-c.second})<1000000)continue;
+        const auto crosses=[&](I x,I y){return (x<c.first)!=(y<c.second)||(x==c.first)!=(y==c.second);};
+        if(std::any_of(candidates.begin(),candidates.end(),[&](const auto& d){return crosses(d.first,d.second);}))continue;
+        if(std::any_of(a.begin(),a.end(),[&](const auto& e){
+            return e.pair>0&&!e.ambiguous&&paired_times.count(e.pair)&&crosses(I(std::llround(e.stamp)),paired_times.at(e.pair));
+        }))continue;
+        bounds.push_back(c);
+    }
     std::array<std::vector<I>,2> anchors;
     for(const auto& e:a)if(e.pair>0&&!e.ambiguous&&paired_times.count(e.pair)) {
         const auto x=I(std::llround(e.stamp)),y=paired_times.at(e.pair);
@@ -3282,10 +3316,12 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
             anchors[0].push_back(x);
             anchors[1].push_back(y);
         }
-        if(std::min({x-bounds.back().first,y-bounds.back().second,ta-x,tb-y})<1000000)continue;
+        const auto next=std::upper_bound(bounds.begin(),bounds.end(),x,[](I t,const auto& edge){return t<edge.first;});
+        if(next==bounds.begin()||std::min({x-(next-1)->first,y-(next-1)->second,
+            (next==bounds.end()?ta:next->first)-x,(next==bounds.end()?tb:next->second)-y})<1000000)continue;
         const auto left=change(target,x),right=change(baseline,y);
         if(left&&right&&(*left||*right)&&(!*left||!*right||*left==*right))
-            bounds.push_back({x,y,e.kind=="click"});
+            bounds.insert(next,{x,y,e.kind=="click"});
     }
     for(int side=0;side<2&&!anchors[side].empty();++side) {
         auto next=anchors[side].begin();
@@ -3405,7 +3441,11 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
                 const auto range=event_range(anchors[0],x[i]);
                 if(range!=event_range(anchors[1],y[j]))return std::nullopt;
                 if(range.first!=range.second&&(left_shapes[i].empty()||right_shapes[j].empty()))return std::nullopt;
-                if(range.first!=range.second||(k+1<bounds.size()&&x.size()==1))
+                // A single phase between two landmarks or beginning at a
+                // shared lifecycle transition has an observed correspondence.
+                const bool lifecycle_start=!bounds[k-1].lifecycle.empty()&&
+                    !left_shapes[i].empty()&&!right_shapes[j].empty();
+                if(range.first!=range.second||(x.size()==1&&(k+1<bounds.size()||lifecycle_start)))
                     return std::array<double,3>{1.,1.,-drawing_distance(left_shapes[i],right_shapes[j])};
             }
             if(!x[i].level||x[i].level!=y[j].level)return std::nullopt;
@@ -3734,6 +3774,7 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
         V item=O{
             {"click",bounds[k-1].click},{"signal",short_window?"window":!refine?"event":density?"density":"load"},
             {"target",std::move(left)},{"baseline",std::move(right)}};
+        if(!bounds[k-1].lifecycle.empty())item["lifecycle_boundary"]=bounds[k-1].lifecycle;
         if(!missing.empty())item["missing"]=std::move(missing);
         evidence.intervals.push_back(std::move(item));
     }
@@ -4663,6 +4704,36 @@ void annotate_events(A& frames,const V& source_events,const facts::Store& store,
         const std::set<std::int64_t>& frame_threads,double origin,bool operation,
         const FrameDirectory::HarmonyAnimations& animations) {
     auto events=observed_events(source_events,store,app,frame_threads,origin,operation);
+    if(operation&&!frames.empty()&&frame_threads.size()==1&&
+       str(store.metadata.at("trace_integrity"),"status")!="loss_observed") {
+        const auto tid=*frame_threads.begin();
+        const auto& calls=store.function_rows(tid);
+        const auto duration=value(frames.front(),"_matching_operation_duration_us");
+        const auto start=I(std::llround(origin*1000.));
+        const bool harmony=str(frames.front(),"_frame_platform")=="harmony";
+        A marks;
+        std::string resumed;
+        auto it=std::lower_bound(calls.begin(),calls.end(),start,[](const auto& f,I t){return f.start()<t;});
+        for(;it!=calls.end()&&it->start()-start<duration*1000.;++it) {
+            if(!it->closed||it->asynchronous)continue;
+            std::string_view raw=it->name;
+            if(raw.substr(0,2)=="H:") {
+                if(!harmony)continue;
+                raw.remove_prefix(2);
+            }
+            if(harmony) {
+                if(raw.find("JsUIAbility::On")==raw.npos&&raw.find("onPage")!=0)continue;
+            } else if(raw.find("perform")!=0&&raw.find("MSG_WINDOW_FOCUS_CHANGED")!=0&&
+                      raw.find("onWindowFocusChanged")!=0&&raw.find("windowFocusChanged")!=0&&
+                      raw.find(" visibilityChanged oldVisibility=")==raw.npos)continue;
+            timeline::Point point{it->start(),tid,it->pid,it->line,it->end(),{},{},{}};
+            if(!timeline::describe(point,it->name))continue;
+            const auto name=timeline::phase_identity(point,resumed);
+            if(name.empty())continue;
+            marks.emplace_back(O{{"us",(it->start()-start)/1000},{"key",name}});
+        }
+        if(!marks.empty())frames.front()["_phase_callbacks"]=std::move(marks);
+    }
     const auto interaction=[](const std::string& kind){return kind=="click"||kind=="swipe"||kind=="gesture";};
     std::map<double,std::size_t> duplicates;for(const auto& e:events)++duplicates[value(e,"timestamp")];std::map<std::string,int> ordinal;A annotated;for(auto& e:events){const auto kind=str(e,"kind");e["ordinal"]=++ordinal[kind];annotated.push_back(e);}
     std::map<double,std::size_t> input_duplicates,lifecycle_duplicates;for(const auto& e:events)++(interaction(str(e,"kind"))?input_duplicates:lifecycle_duplicates)[value(e,"timestamp")];
@@ -5302,10 +5373,13 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
                 info["before_first_ns"]=lane->frames.front()->start_ns-*op.start_ns;
                 info["after_last_ns"]=std::max<I>(0,*op.end_ns-lane->frames.back()->end_ns);
             }
-            A stages,missing;
+            A stages,missing,boundaries;
             for(auto i:indices) {
                 const auto& span=audit[i];
-                for(const auto& s:span.at(label).items()) {
+                const auto& spans=span.at(label).items();
+                if(!spans.empty()&&has(span,"lifecycle_boundary"))
+                    boundaries.emplace_back(A{spans.front().items()[0],span.at("lifecycle_boundary")});
+                for(const auto& s:spans) {
                     const auto& fields=s.items();
                     const auto from=*op.start_ns+fields[0].integer()*1000;
                     const auto until=*op.start_ns+fields[1].integer()*1000;
@@ -5321,6 +5395,7 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
                     if(str(gap,"side")==label)missing.emplace_back(A{gap.at("start_us"),gap.at("end_us")});
                 if(const auto* ev=get(span,"events"))info["events"]=ev->at(label);
             }
+            if(!boundaries.empty())info["behavior_boundaries"]=std::move(boundaries);
             info["stages"]=std::move(stages);
             info["missing"]=std::move(missing);
             record[label]=std::move(info);

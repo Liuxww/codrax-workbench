@@ -3293,7 +3293,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         const ink=stop?'#bd402c':color,stage='第'+(index+1)+'段';
         const range=seconds(a)+' – '+seconds(z);
         const caption=stage+'　'+range+'　'+name;
-        const startReason=!index?'操作起点':eventStart?'对齐的关键事件':stop?'无对应阶段':
+        const phase=data.intervals[bands[index].group].lifecycle_boundary;
+        const transition=phase&&({focus_change:'窗口焦点变化',visibility:'窗口可见性变化',
+          page_show:'页面显示',page_hide:'页面隐藏',performStart:'启动',performResume:'恢复',
+          performPause:'暂停',performStop:'停止',ability_foreground:'进入前台',ability_background:'进入后台'})[phase.split(':')[0]];
+        const startReason=!index?'操作起点':eventStart&&transition?'两侧对齐的'+transition:eventStart?'对齐的关键事件':stop?'无对应阶段':
           local?'本侧绘制行为变化，与前段共享匹配范围，已对齐的起点除外':'绘制行为变化';
         const {group,part,pair,event,until}=bands[index];
         const peers=lanes[1-j].bands;
