@@ -401,7 +401,8 @@ def test_operation_ledger_is_gated_to_investigating_summary(tmp_path, monkeypatc
         assert not include_frame_evidence
         resource_calls.append(saved_flow['stages'])
         return dict(stages=[dict(execution_id='r',index=0,
-            families={'system_cpu':dict(target=None, baseline=None, shared_metrics=[])})])
+            families={name:dict(target=None, baseline=None, shared_metrics=[])
+                      for name in ('system_cpu','application_cpu')})])
     monkeypatch.setattr(operation_resources, 'collect', collect)
     monkeypatch.setattr(operation_execution_flow, 'review_execution_flow', lambda *args, **kwargs: flow)
     monkeypatch.setattr(operation_execution_flow, 'limit_to_comparable_flow', lambda plan, flow: plan)
