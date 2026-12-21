@@ -365,8 +365,14 @@ def synthetic_summary_message(message):
             phase='version-plan'
         return dict(role='assistant',content=json.dumps(answer)),phase
     if isinstance(initial,dict) and initial.get('scope')=='operation_comparison' and 'findings' in initial:
-        assert initial['issue_order']==list(initial['findings'])==['1']
-        answer=dict(priorities={'1':'P3'},overview=[dict(finding_id='1',text=initial['draft_overview']+' 界面测量负载增加。')])
+        assert list(initial['findings'])==['1']
+        if 'issue_order' in initial:
+            assert initial['issue_order']==['1']
+        else:
+            assert initial['regression_by_status'] and initial['unique_target_frames']
+        # Keep the publication marker without copying frame counts into the priority sentence.
+        marker=initial['draft_overview'].split()[0]
+        answer=dict(priorities={'1':'P3'},overview=[dict(finding_id='1',text=marker+' 界面测量负载增加。')])
         return dict(role='assistant',content=json.dumps(answer)),'operation-priority'
     if isinstance(initial,dict) and initial.get('phase') in ('first','revised'):
         from perfsage.vnext.operation_summary_evidence import EVIDENCE_SCHEMA
@@ -374,6 +380,9 @@ def synthetic_summary_message(message):
         assert [row['role'] for row in messages]==['system','user']
         phase=initial['phase']
         fields={'schema','scope','phase','facts','investigation','omitted_facts'}
+        if initial['scope']=='operation_comparison' and 'frame_count_balance' in initial:
+            fields.add('frame_count_balance')
+            assert initial['frame_count_balance']['text'].strip()
         if 'evidence_lookup' in initial:
             assert message['tools']
             fields.update(('frame_followup','evidence_lookup','focus_questions'))

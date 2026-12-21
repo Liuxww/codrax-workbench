@@ -91,12 +91,14 @@ def test_owned_mode_keeps_planning_excluded(tmp_path,mode):
 
 
 @pytest.mark.parametrize('scenario',['fence_window','version_target','version_comparison'])
-def test_deployment_service_scenario_uses_real_owned_kernel(tmp_path,scenario):
+def test_deployment_service_scenario_uses_real_owned_kernel(tmp_path_factory,scenario):
     import json
     from pathlib import Path
     from perfsage.vnext import configuration
     from release_probe import ACCEPTANCE_TRACE
     from release_probe_service import probe_service_scenarios, synthetic_agent
+    # Leave room for the version report's content-addressed frame files on Windows.
+    tmp_path=tmp_path_factory.mktemp('svc')
     config=json.loads(Path(configuration.__file__).with_name('default_config.json').read_text(encoding='utf8'))
     config.update(workers=1,backend='python',llm={'enabled':False},history_runs=[])
     config['jank_detection']['mode']='frame_duration'
@@ -107,5 +109,5 @@ def test_deployment_service_scenario_uses_real_owned_kernel(tmp_path,scenario):
         if name==scenario:completed.append(action())
     # Reuse the deployment's actual upload/task/checkpoint/reduce/report and
     # loopback model path. This is a focused scenario, not a sealed release.
-    probe_service_scenarios(tmp_path/'service',config,ACCEPTANCE_TRACE,selected,calls)
+    probe_service_scenarios(tmp_path/'s',config,ACCEPTANCE_TRACE,selected,calls)
     assert len(completed)==1

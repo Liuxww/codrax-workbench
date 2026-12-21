@@ -146,7 +146,7 @@ def test_pinned_release_environment_reaches_real_stream64_worker(tmp_path):
     root=tmp_path/'release with spaces';package=root/'src/perfsage'
     package.mkdir(parents=True);(package/'__init__.py').write_text('')
     source=Path(__file__).resolve().parents[1]/'src/perfsage'
-    for name in ('native_library.py','interval_ops.py','native_unit.py','memory_observation.py'):
+    for name in ('native_library.py','interval_ops.py','native_unit.py','memory_observation.py','trace_clock.py'):
         shutil.copy2(source/name,package/name)
     library=root/'build/libperfsage_vnext.so';library.parent.mkdir()
     shutil.copy2(discover_native_library(),library)

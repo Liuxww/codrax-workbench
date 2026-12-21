@@ -212,6 +212,37 @@ def test_synthetic_frame_review_preserves_candidate_ids():
     assert all(row['action']=='investigate' and row['verification']=='mechanism' for row in decisions)
 
 
+@pytest.mark.parametrize('phase',['first','revised'])
+def test_synthetic_paired_summary_accepts_frame_balance_and_rejects_unknown_fields(phase):
+    from release_probe_service import synthetic_summary_message
+    from perfsage.vnext.operation_summary_evidence import EVIDENCE_SCHEMA
+
+    payload=dict(schema=EVIDENCE_SCHEMA,scope='operation_comparison',phase=phase,
+        facts={'F1':dict(kind='execution_coverage')},investigation={},omitted_facts=0,
+        frame_count_balance=dict(text='双方均丢帧 1 对。',target_frames=[dict(status='jank')]),
+        evidence_lookup={},frame_followup=[],focus_questions=[])
+    def request():
+        return synthetic_summary_message(dict(tools=[dict(type='function')],
+            messages=[dict(role='system'),dict(role='user',content=json.dumps(payload))]))
+    assert request()[1]=='operation-'+phase
+    payload['unexpected']=True
+    with pytest.raises(AssertionError,match='unexpected'):
+        request()
+
+
+@pytest.mark.parametrize('ranking',[dict(issue_order=['1']),
+    dict(regression_by_status=[dict(status='jank',frames=1)],unique_target_frames={'a':dict(finding_ids=['1'])})])
+def test_synthetic_priority_keeps_revision_marker_without_frame_counts(ranking):
+    from release_probe_service import synthetic_summary_message
+    payload=dict(scope='operation_comparison',findings={'1':dict(title='测量负载')},
+        draft_overview='SYNTHETIC_OPERATION_SUMMARY_REVISED 目标丢帧 1 帧。',**ranking)
+    message,phase=synthetic_summary_message(dict(messages=[dict(role='user',content=json.dumps(payload))]))
+    assert phase=='operation-priority'
+    answer=json.loads(message['content'])
+    assert answer['priorities']=={'1':'P3'}
+    assert answer['overview']==[dict(finding_id='1',text='SYNTHETIC_OPERATION_SUMMARY_REVISED 界面测量负载增加。')]
+
+
 def test_synthetic_operation_revision_cites_required_saved_evidence():
     from release_probe_service import synthetic_summary_message
     from perfsage.vnext.operation_summary import _validate
