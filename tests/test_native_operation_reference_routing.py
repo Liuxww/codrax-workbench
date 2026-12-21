@@ -4,17 +4,18 @@ import pytest
 from test_native_cleanup_matching_sync import execute, frame, match_for, write_trace
 
 
-def test_no_events_uses_reference_without_claiming_equivalence(tmp_path):
+def test_selected_baseline_without_window_stays_paired_but_unmeasured(tmp_path):
     result = execute(tmp_path, [frame(41, 1.5, .08)],
-                     [frame(901, 1.5, .01), frame(902, 1.8, .2, ('Other',))])
+                     [frame(901, 1.5, .01), frame(902, 1.8, .2, ('Other',))], frame_cards=True)
     matching, row, reference = match_for(result, 41)
     assert row['matching_route'] == 'aligned'
-    assert row['correspondence_use'] == 'reference_only'
+    assert row['correspondence_use'] == 'matched'
     assert reference['frame_identity'] == 901
     finding = next(f for f in result['analysis']['findings']
                    if f['observation_id'] == row['target_observation_id'])
-    assert finding['comparison']['status'] == 'reference_only'
-    assert finding['comparison']['investigation']['causes'] == []
+    assert finding['comparison']['status'] == 'paired'
+    assert finding['scope']['frame_window_status'] == 'unavailable'
+    assert 'frame_attribution_difference' not in finding
     assert matching['route_counts'] == dict(aligned=1, unmatched=0)
 
 
@@ -36,7 +37,7 @@ def test_reference_capacity_exhaustion_does_not_reuse_baseline(tmp_path):
     assert len(matching['rows']) == 2
     matched=[row for row in matching['rows'] if row['status']!='unmatched']
     assert len(matched)==1 and matching['counts']['unmatched']==1
-    assert all(row['matching_route'] == 'aligned' and row['correspondence_use'] == 'reference_only' for row in matched)
+    assert all(row['matching_route'] == 'aligned' and row['correspondence_use'] == 'matched' for row in matched)
     assert len({row['baseline_observation_id'] for row in matched}) == 1
     assert len(matching['baseline_references']) == 1
 
@@ -77,7 +78,7 @@ def test_missing_events_on_baseline_allow_reference(tmp_path):
         [frame(901, 1.5, .01)])
     _, row, _ = match_for(result, 41)
     assert row['matching_route'] == 'aligned'
-    assert row['correspondence_use'] == 'reference_only'
+    assert row['correspondence_use'] == 'matched'
 
 
 @pytest.mark.parametrize('windowed', [False, True])
@@ -164,15 +165,37 @@ def test_cross_execution_never_borrows_a_frame_even_if_already_admitted(tmp_path
     else:assert matching['baseline_references']==[]
 
 
-def test_report_does_not_count_reference_as_match(tmp_path):
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+def test_no_baseline_in_operation_counts_whole_target_ledger_as_new(tmp_path, platform):
+    lane = 'harmony' if platform == 'harmony' else 'aosp'
+    result = execute(tmp_path,
+        [frame(40, 1., .008, platform=lane), frame(41, 1.5, .08, platform=lane)],
+        [frame(900, 1., .008, platform=lane), frame(901, 1.5, .01, platform=lane)],
+        selected_platform=platform, baseline_operation='close', frame_cards=True)
+    _, match, baseline = match_for(result, 41)
+    assert match['status'] == 'unmatched' and baseline is None
+    target = next(f for f in result['analysis']['findings']
+                  if f['observation_id'] == match['target_observation_id'])
+    ledger = target['frame_attribution']
+    delta = target['frame_attribution_difference']
+    assert delta['status'] == 'new_frame'
+    assert delta['baseline_duration_us'] == delta['decrease_us'] == 0
+    assert delta['duration_us'] == delta['increase_us'] == ledger['duration_us']
+    assert delta['totals_us'] == ledger['totals_us']
+    assert delta['breakdown_us'] == ledger['breakdown_us']
+
+
+def test_report_counts_selected_baseline_as_match(tmp_path):
     from perfsage.vnext.legacy_report_adapter import adapt
-    result = execute(tmp_path, [frame(41, 1.5, .08)], [frame(901, 1.5, .01)])
+    result = execute(tmp_path, [frame(40, 1., .008), frame(41, 1.5, .08)],
+                     [frame(900, 1., .008), frame(901, 1.5, .01)], frame_cards=True)
     report = adapt(result['analysis'])
     overview = report['frame']['overview']
-    assert overview['matched_frame_count'] == 0
-    assert overview['reference_frame_count'] == 1
+    assert overview['matched_frame_count'] == 1
+    assert 'reference_frame_count' not in overview
     assert overview['unmatched_frame_count'] == 0
     card, = report['frame']['items']
-    assert card['baseline_match']['reference_only'] is True
-    assert card['baseline_match']['matched'] is False
-    assert card['baseline']['correspondence_use'] == 'reference_only'
+    assert card['baseline_match']['matched'] is True
+    assert 'reference_only' not in card['baseline_match']
+    assert card['target']['frame_attribution_difference']['status'] == 'measured'
+    assert card['target']['frame_attribution_difference']['duration_us'] == 70000

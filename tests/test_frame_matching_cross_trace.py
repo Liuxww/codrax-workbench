@@ -90,7 +90,7 @@ def test_existing_operation_time_mapping_handles_capture_clock_offsets(tmp_path)
 def test_missing_baseline_segment_retains_reference_with_provenance(tmp_path):
     _,_,matching=execute_split(tmp_path,missing_baseline=True)
     row,=matching['rows']
-    assert row['correspondence_use']=='reference_only'
+    assert row['correspondence_use']=='matched'
     assert row['baseline_frame_ref']['source_id']=='b-suffix'
     assert matching['counts']['unmatched']==0
 
@@ -177,14 +177,18 @@ def test_unmatched_frame_binds_only_its_own_capture_context():
     stages=[dict(target_source='t',baseline_source=side,target_tid=1,baseline_tid=2,
                  target_origin_ns=0,baseline_origin_ns=0,target_points='100,4;200,7;',
                  baseline_points=points,unmatched_target_us=offsets)
-            for side,points,offsets in [('early','50,3;',[]),('late','210,3;',[200])]]
+            for side,points,offsets in [('early','50,3;',[]),('late','210,3,1;',[200])]]
     analysis={'comparison_contract':{'frame_matching':{
         'drawing_stages':stages,'rows':[{'target_observation_id':'lost'}]}}}
+    baseline=dict(side='baseline',metric_kind='jank',source_id='late',thread_id=2,
+                  start_ns=220000,scope={'do_frame_start_ns':210000})
     series,links=drawing_timelines(analysis,{'lost':dict(source_id='t',thread_id=1,
-        scope={'receive_vsync_start_ns':200000})})
+        scope={'receive_vsync_start_ns':200000}), 'right':baseline,
+        'other-source':dict(baseline,source_id='early'),'other-thread':dict(baseline,thread_id=3)})
     assert links['lost']['positions']==[200]
-    assert series[links['lost']['series_id']]['baseline']=='210,3;'
+    assert series[links['lost']['series_id']]['baseline']=='210,3,1;'
     lane=series[links['lost']['series_id']]
+    assert lane['baseline_jank_cards']=={'210':'right'}
     assert (lane['baseline_source'],lane['baseline_tid'])==('late',2)
 
 

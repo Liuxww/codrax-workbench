@@ -851,11 +851,11 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
             tool('read_frame_match_context','分页读取匹配复核需要的已保存操作、事件上下文；不查询Trace。',investigations.context,
                 dict(type='object',properties=dict(target_observation_id=dict(type='string'),part=dict(type='integer',minimum=0,default=0)),
                     required=['target_observation_id'],additionalProperties=False)),
-            tool('review_frame_matches','逐帧复核保存匹配；保留、降为参考、无对应或证据不足，不扩大统计。可分批提交，完成前禁止深查。',investigations.review,
+            tool('review_frame_matches','逐帧复核保存匹配，选定基线的帧对一律保留。可分批提交，完成前禁止深查。',investigations.review,
                 dict(type='object',properties=dict(frame_reviews=dict(type='array',minItems=1,maxItems=32,items=dict(
                     type='object',additionalProperties=False,required=['target_observation_id','decision','candidate_observation_id','reason'],properties=dict(
                         target_observation_id=dict(type='string'),candidate_observation_id=dict(type='string'),
-                        decision=dict(enum=['retain','reference_only','no_correspondence','insufficient','target_only']),
+                        decision=dict(enum=['retain','no_correspondence','insufficient','target_only']),
                         reason=dict(type='string',minLength=1,maxLength=1000))))),required=['frame_reviews'],additionalProperties=False))])
     if investigations is not None and not framewise:
         def read_agent_analysis(investigation_id, part=0):
@@ -1077,8 +1077,8 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
                 stage_schema=next(t.args_schema for t in tools if t.name=='review_frame_matches')
                 frame_review_guide=next((section for section in comparison_guide.split('\n## ')
                                          if section.startswith('第三步 · 帧匹配复核')), '')
-                stage_instruction=('逐帧核对已交付的操作、事件及匹配证据。已有严格配对仅在证据充分时提交retain，'
-                    '有旧候选但证据不足时保留原引用并降为reference_only。'
+                stage_instruction=('逐帧核对已交付的操作、事件及匹配证据。'
+                    '有已选定的基线时用 retain 保留原帧对，说明匹配依据。'
                     '用reason写清具体步骤和采集区间、原始依据及断点。'
                     + ('\n\n## '+frame_review_guide+'\n\n' if frame_review_guide else ''))
                 request=request.override(tools=[],tool_choice='none',
@@ -1274,7 +1274,7 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
         if framewise:
             matching_instructions=('你负责操作已有事实的快速总结和全部目标帧的匹配复核。'
                 '使用list_frame_matches/read_frame_match_context检查保存候选及事件/操作依据，按批提交review_frame_matches。'
-                'retain只保留已有严格匹配；已有基线必须保留，证据不充分只能降为reference_only，不能撤掉基线变成无匹配。'
+                '已有选定基线时用 retain 保留匹配，证据局限写入 reason。'
                 '原本没有基线才用no_correspondence/insufficient，不发明新基线。'
                 '单版本不复核基线。全部目标帧复核完后输出操作总结JSON。') if investigations.matching_review_enabled else (
                 '你负责根据已保存的操作事实生成总结JSON。沿用宿主已确定的帧对应、执行与采集记录和数值，使用已提供的证据引用。')

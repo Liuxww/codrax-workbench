@@ -809,7 +809,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                         continue
                     frame_ids[frame_id]=None
                     match=row.get('comparison') or {}
-                    if match.get('matched') and not match.get('reference_only') and frame_id in plan.candidates:
+                    if (match.get('matched') or match.get('reference_only')) and frame_id in plan.candidates:
                         frame_ids[plan.candidates[frame_id]]=None
                 for frame_id in frame_ids:
                     row=plan.rows[frame_id]

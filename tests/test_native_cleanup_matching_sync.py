@@ -187,7 +187,7 @@ def test_equal_behavior_prefers_nearer_radar_reference_and_keeps_duration_featur
     assert row['frame_duration_features']['baseline']['actual_duration_ns']==5000000
     assert row['status']=='baseline_normal'
     assert reference['end_ns']-reference['start_ns']==104400000
-    assert row['correspondence_use']=='reference_only'
+    assert row['correspondence_use']=='matched'
     position=row['selection_evidence']['position_reference']
     assert position['basis']=='trusted_operation_progress'
     assert position['residual_us']==0
@@ -338,7 +338,7 @@ def test_uncalibrated_reference_uses_priority_then_position(tmp_path,start,durat
     assert row['quality']=='low'
     if expected==901:assert row['match_basis']=='same_operation_position'
     assert row['baseline_priority']==priority
-    assert reference['correspondence_use']=='reference_only'
+    assert reference['correspondence_use']=='matched'
 
 
 def test_harmony_does_not_use_aosp_jank_count_for_duration(tmp_path):
@@ -496,7 +496,7 @@ def test_drawing_neighborhood_without_click_requires_distinct_local_change(tmp_p
     _,row,_=match_for(result,180)
     evidence=row['selection_evidence']['drawing_neighborhood']
     assert evidence['confirmed']==(peer=='same')
-    assert row['correspondence_use']==('matched' if peer=='same' else 'reference_only')
+    assert row['correspondence_use']=='matched'
     if peer=='same':
         assert row['selection_tier']=='drawing_neighborhood'
         assert evidence['shape_error']==0 and evidence['stage_delta_us']==0
@@ -953,7 +953,7 @@ def test_uncalibrated_batch_obeys_unique_reference_capacity(tmp_path):
     matching=result['analysis']['comparison_contract']['frame_matching']
     matched=[row for row in matching['rows'] if row['status']!='unmatched']
     assert len(matching['rows'])==2 and len(matched)==1
-    assert all(row['matching_route']=='aligned' and row['correspondence_use']=='reference_only' for row in matched)
+    assert all(row['matching_route']=='aligned' and row['correspondence_use']=='matched' for row in matched)
     assert len(matching['baseline_references'])==1
     assert len({row['baseline_observation_id'] for row in matched})==1
 
@@ -1023,6 +1023,6 @@ def test_fixed_target_centers_contribute_to_normalized_reference_score(tmp_path,
         assert term['affinity']==pytest.approx(max(0.,cosine-term['strongest_other_cosine']))
         assert evidence['identity_score']==pytest.approx((term['original_score']+.24*term['affinity'])/1.24)
         assert term['weight']==pytest.approx(.24/1.24)
-        assert row['correspondence_use']=='reference_only'
+        assert row['correspondence_use']=='matched'
         references.append(reference['frame_identity'])
     assert references[0]<references[1]

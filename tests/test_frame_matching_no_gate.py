@@ -47,7 +47,7 @@ def test_uncalibrated_equal_scores_do_not_prefer_longest_reference(tmp_path,work
     assert row['status'] == 'baseline_jank'
     assert row['baseline_frame_ref']['source_id'] == 'baseline-short'
     assert row['baseline_frame_ref']['end_ns'] - row['baseline_frame_ref']['start_ns'] == 64000000
-    assert row['correspondence_use'] == 'reference_only'
+    assert row['correspondence_use'] == 'matched'
     assert document['counts']['unmatched'] == 0
 
 
@@ -78,7 +78,7 @@ def test_longest_fallback_does_not_starve_later_target(tmp_path,work):
     assert len({r['baseline_observation_id'] for r in document['rows']}) == 2
 
 
-def test_missing_swipe_calibration_is_reference_only(tmp_path):
+def test_missing_swipe_calibration_keeps_selected_matches(tmp_path):
     swipe = ('ACTION_DOWN', 'ACTION_MOVE', 'ACTION_UP')
     _, _, document = one_pair(tmp_path, operations=True,
         target=[(1, .95, .001, swipe), (41, 1., .08, ('TargetA',)),
@@ -91,7 +91,7 @@ def test_missing_swipe_calibration_is_reference_only(tmp_path):
     # Even the correctly located first callback has no shared paint work.
     first, = [r for r in document['rows'] if r['selection_tier'] == 'key_event_first_frame']
     assert first['similarity_components']['main'] == 0.
-    assert all(r['correspondence_use'] == 'reference_only' for r in document['rows'])
+    assert all(r['correspondence_use'] == 'matched' for r in document['rows'])
 
 
 def test_missing_input_capture_is_not_proof_of_failed_execution(tmp_path):

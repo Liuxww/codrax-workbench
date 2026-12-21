@@ -174,7 +174,7 @@ def test_radar_only_classifies_counts_above_six_as_jank(tmp_path, windowed, coun
     _, row, reference = match_for(result, 41)
     assert row['status'] == ('baseline_jank' if count == 7 else 'baseline_normal')
     assert reference['frame_identity'] == 901
-    assert row['correspondence_use'] == 'reference_only'
+    assert row['correspondence_use'] == 'matched'
 
 
 @pytest.mark.parametrize('windowed', [False, True])
@@ -190,7 +190,7 @@ def test_radar_priority_skips_disjoint_jank_only(tmp_path, windowed, count):
     assert row['status'] == 'baseline_normal'
     assert row['baseline_priority'] == ('long_ordinary' if count==7 else 'radar_normal')
     assert row['preanalysis_candidates'][0]['baseline_priority']==row['baseline_priority']
-    assert row['correspondence_use']=='reference_only'
+    assert row['correspondence_use']=='matched'
     population=next(source for source in matching['matching_audit']['population']['sources']
                     if source['side']=='baseline')
     assert population['anomaly_frames']==int(count==7)

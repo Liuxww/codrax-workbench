@@ -38,7 +38,7 @@ _RENDER_STATES = dict(running_ns='占用 CPU', runnable_ns='等 CPU', sleep_ns='
 def verified_saved_causes(row):
     """Accept a self-contained native attribution for the exact saved window."""
     comparison = row.get('comparison') or {}
-    if comparison.get('matched') is not True or comparison.get('reference_only'):
+    if not (comparison.get('matched') or comparison.get('reference_only')):
         return []
     duration = row['end_ns'] - row['start_ns']
     boundary = dict(source_id=row['source_id'], thread_id=row['thread_id'],
@@ -54,7 +54,7 @@ def _verified_saved_baseline(row, sources):
     match = row.get('comparison') or {}
     baseline = row.get('baseline') or {}
     source_id = baseline.get('source_id')
-    if (row.get('side') != 'target' or match.get('matched') is not True or match.get('reference_only')
+    if (row.get('side') != 'target' or not (match.get('matched') or match.get('reference_only'))
             or sources.get(source_id, {}).get('side') != 'baseline'
             or not baseline.get('observation_id')):
         return None
@@ -1417,7 +1417,7 @@ def build(context, plan, operation, check):
 
 def _strict_normal_baseline(row, sources):
     comparison, baseline = row.get('comparison') or {}, row.get('baseline') or {}
-    if (comparison.get('matched') is True and not comparison.get('reference_only')
+    if ((comparison.get('matched') or comparison.get('reference_only'))
             and baseline.get('frame_status') == 'normal'):
         execution = sources[row['source_id']].get('test_case_execution_id')
         source = sources.get(baseline.get('source_id'), {})
@@ -3636,7 +3636,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             lo, hi = min(transitions.values()), max(transitions.values())
             delta_text = f'{lo:+.2f}' if lo == hi else f'{lo:+.2f} 至 {hi:+.2f}'
             findings.append(Candidate('threshold-crossing', len(transitions),0,None,
-                             f'<li data-conclusion-kind="threshold-crossing">{len(transitions)} 个严格匹配样本由基线正常帧变为目标丢帧，'
+                             f'<li data-conclusion-kind="threshold-crossing">{len(transitions)} 个匹配样本由基线正常帧变为目标丢帧，'
                              f'帧时长变化 {delta_text} ms。距判定阈值尚未核实。</li>'))
         if execution_flow is None and (different_coverage or (no_shared and has_case_comparison)):
             shared_delta = coverage.get('comparable_frame_count_delta')
@@ -3672,7 +3672,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             strict = 0 if no_shared else (packet or {}).get('strict_normal_pair_count', 0)
             if strict and not crossings:
                 ledger_details += ('<details><summary>帧判定对照覆盖</summary>'
-                    f'<p>{strict} 对正常帧与丢帧已有严格匹配，双侧同口径的判定值未能核实。</p></details>')
+                    f'<p>{strict} 对正常帧与丢帧已匹配，双侧同口径的判定值未能核实。</p></details>')
             investigated = [row for row in (packet or {}).get('frames', ())
                             if row['side']=='target' and row.get('trace')]
             stages = {key:Counter() for key in _CHECK_LABELS}

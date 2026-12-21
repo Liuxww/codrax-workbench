@@ -261,7 +261,7 @@ def _matching_reference_markdown(plan,group):
             continue
         if candidate:
             baseline=plan.frame(candidate)
-            label+='；基线参考匹配帧 %s，TID %s'%(_agent_frame_label(plan.rows[candidate]),display(baseline.get('thread_id')))
+            label+='；匹配基线帧 %s，TID %s'%(_agent_frame_label(plan.rows[candidate]),display(baseline.get('thread_id')))
             if match.get('score') is not None:label+='；原生相似分数 %s'%match['score']
         else:label+='；未建立逐帧对应，'+('本次只有两个 Trace 窗口对照，' if len(group['windows'])>1 else '')+'不能把区间对照写成已确认的帧对'
         lines.append('- '+label+'。')
@@ -657,16 +657,15 @@ class FramewisePlan:
         for identity in self.targets:
             if identity not in self.reviews:
                 candidate=self.candidates.get(identity) or ''
-                self.reviews[identity]=dict(target_observation_id=identity,decision='reference_only' if candidate else 'insufficient',
+                self.reviews[identity]=dict(target_observation_id=identity,decision='retain' if candidate else 'insufficient',
                     candidate_observation_id=candidate,reason=reason,
                     review_origin='fallback_saved_reference' if candidate else 'fallback_target_only')
 
     def use_native_matching(self,*,persist=True):
-        """Bypass model review without changing saved pairs or their strictness."""
+        """Keep the selected native baseline without asking the model to reselect it."""
         for identity in self.targets:
             candidate=self.candidates.get(identity) or ''
-            match=self.rows[identity].get('comparison') or {}
-            decision=('retain' if match.get('matched') and not match.get('reference_only') else 'reference_only') if candidate else (
+            decision='retain' if candidate else (
                 'insufficient' if self.operation.get('has_baseline',True) else 'target_only')
             self.reviews[identity]=dict(target_observation_id=identity,decision=decision,
                 candidate_observation_id=candidate,reason='跳过模型匹配复核，沿用内核原始匹配。',review_origin='native_saved')
@@ -710,17 +709,13 @@ class FramewisePlan:
                 raise ValueError('comparison uncertainty must use insufficient/no_correspondence, not single-version target_only')
             original_decision=decision
             saved_candidate=self.candidates.get(identity)
-            if saved_candidate and decision not in ('retain','reference_only'):
+            if saved_candidate:
                 if candidate and candidate!=saved_candidate:raise ValueError('matching review cannot invent or borrow a baseline')
-                decision='reference_only';candidate=saved_candidate
-            if decision in ('retain','reference_only'):
-                if not candidate or candidate!=self.candidates.get(identity):raise ValueError('matching review cannot invent or borrow a baseline')
-                match=self.rows[identity].get('comparison') or {}
-                if decision=='retain' and (not match.get('matched') or match.get('reference_only')):
-                    raise ValueError('a saved reference cannot become a strict match')
-                a,b=self.frame(identity),self.frame(candidate)
-                if decision=='retain' and (not a['execution_id'] or a['execution_id']!=b['execution_id']):
-                    raise ValueError('strict matching requires the same saved execution identity')
+                if decision in ('retain','reference_only') and not candidate:
+                    raise ValueError('matching review must identify the saved baseline')
+                decision='retain';candidate=saved_candidate
+            elif decision in ('retain','reference_only'):
+                raise ValueError('matching review cannot invent or borrow a baseline')
             elif candidate:raise ValueError('target-only/unresolved review must not carry a baseline')
             pending[identity]=dict(target_observation_id=identity,decision=decision,
                 candidate_observation_id=candidate,reason=item['reason'])
@@ -1518,15 +1513,8 @@ def invoke_framewise_summary(settings,directory,packet,timeout,cancelled,*,task_
     except native_unit.NativeUnitCancelled:raise
     except Exception as exc:error=dict(error_type=type(exc).__name__,error=str(exc))
     check_cancelled(cancelled)
-    # A stage review may have no admitted pair while the wider operation
-    # investigation still has a saved reference inside its permitted window.
-    for identity,candidate in plan.candidates.items():
-        review=plan.reviews.get(identity)
-        if (review and (plan.rows[identity].get('comparison') or {}).get('reference_only')
-                and not review.get('candidate_observation_id') and not review.get('candidate_observation_ids')):
-            plan.reviews[identity]=dict(review,decision='reference_only',candidate_observation_id=candidate)
     matching_complete=plan.ready
-    if not matching_complete:plan.finish_unconfirmed('匹配复核未完成；已有基线保留作参考，原本无基线的帧按单帧调查。')
+    if not matching_complete:plan.finish_unconfirmed('匹配复核未完成，沿用已保存的帧匹配结果。')
     if plan.decide_frames is not None:
         plan.frame_decisions=plan.decide_frames()
     if plan.resume_investigation:

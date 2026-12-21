@@ -65,7 +65,7 @@ def review_labels(row):
                         parts.append('帧内覆盖 '+'、'.join(
                             f"{k} {sample['markers_per_mille'].get(k,0)/10:g}%" for k in labels))
             if p['side']=='target' and 'matched' in p:
-                parts.append(f"匹配 {p['matched']}、参考 {p['reference_only']}、未匹配 {p['unmatched']}")
+                parts.append(f"匹配 {p['matched']}、未匹配 {p['unmatched']}")
             return '，'.join(parts)
         window='（录制范围，无法确认前置步骤）' if any(p.get('window_basis')=='capture_envelope' for p in (t,b)) else ''
         results.append(dict(status=status,refs=alert.get('frame_refs',[]),
@@ -153,7 +153,7 @@ def review_facts(row):
         for side in ('target','baseline'):
             profile=alert[side]
             example[side]={k:profile[k] for k in ('platform','duration_ns','whole','first_5s',
-                'matched','reference_only','unmatched','window_basis','framework_startup') if k in profile}
+                'matched','unmatched','window_basis','framework_startup') if k in profile}
         examples.append(example)
     flow=(row.get('operation_evidence') or {}).get('execution_flow') or {}
     result=dict(kind='execution_validity',step=1,case=row['test_scene_name'],

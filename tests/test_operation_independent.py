@@ -67,14 +67,15 @@ def test_independent_series_do_not_use_selected_candidate_or_missing_as_zero():
     assert compare()['status']=='unknown'
 
 
-def test_fallback_never_converts_to_paired_or_cross_execution(tmp_path):
+def test_selected_fallback_is_paired_and_unmatched_never_borrows_cross_execution(tmp_path):
     import json
     f=dict(conclusions=[dict(root_cause_id='cpu_supply')],comparison={'matched':True,'reason':'最长兜底'},
            metric_kind='jank',side='target',observation_id='T',thread_id=1,source_id='t',start_ns=1,end_ns=5,
            scope=dict(application_environment='guest'),frame_metrics={'vsync_id':1})
-    assert independent.needs_comparison(f)
+    assert not independent.needs_comparison(f)
     assert not independent.needs_comparison(dict(f,comparison={'matched':True}))
-    assert independent.needs_comparison(dict(f,comparison={'matched':False}))
+    f['comparison']={'matched':False}
+    assert independent.needs_comparison(f)
     path=tmp_path/'in.jsonl'
     path.write_text('{}\n'+json.dumps(f)+'\n'+json.dumps(dict(f,side='baseline',source_id='b')),encoding='utf8')
     inputs=SimpleNamespace(sources=dict(t=dict(side='target',test_case_execution_id='1'),

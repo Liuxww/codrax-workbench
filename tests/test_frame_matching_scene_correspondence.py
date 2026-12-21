@@ -87,7 +87,7 @@ def test_matching_quantity_kept_when_only_opposite_scene_candidate_exists(tmp_pa
     matching, row, reference = match_for(result, 41)
     assert matching['counts']['unmatched'] == 0
     assert reference['frame_identity'] == 901
-    assert row['correspondence_use'] == 'reference_only'
+    assert row['correspondence_use'] == 'matched'
 
 
 def test_radar_window_overlapping_previous_frame_locates_exact_vsync(tmp_path):
@@ -123,7 +123,7 @@ def test_selected_pair_cannot_borrow_other_candidates_event_calibration(tmp_path
     assert matching['counts']['unmatched'] == 0
     assert reference['frame_identity'] == 902
     assert row['matching_route'] == 'aligned'
-    assert row['correspondence_use'] == 'reference_only'
+    assert row['correspondence_use'] == 'matched'
 
 
 def test_distant_anchor_is_context_for_reference_behavior(tmp_path):
@@ -136,7 +136,7 @@ def test_distant_anchor_is_context_for_reference_behavior(tmp_path):
     matching, row, reference = match_for(result, 41)
     assert matching['counts']['unmatched'] == 0
     assert reference['frame_identity'] == 902
-    assert row['correspondence_use'] == 'reference_only'
+    assert row['correspondence_use'] == 'matched'
     evidence=row['selection_evidence']
     assert evidence['reference_position_residual_us'] > 1_000_000
     assert evidence['reference_event_time_weight'] < 1e-6
@@ -167,7 +167,7 @@ def test_ambiguous_behavior_uses_position_for_reference(tmp_path, selected_platf
     _, match, reference = match_for(result, 41)
     assert reference['frame_identity'] == 902
     assert match['matching_route'] == 'aligned'
-    assert match['correspondence_use'] == 'reference_only'
+    assert match['correspondence_use'] == 'matched'
     evidence = match['selection_evidence']['position_reference']
     assert evidence['near_behavior_candidates'] >= 2
     assert evidence['residual_us'] == pytest.approx(0.)
@@ -230,7 +230,7 @@ def test_preceding_burst_supports_pair_beyond_local_context(tmp_path, selected_p
     assert set(evidence['shared_points']) == {'LoadMetadata', 'ReadPayload', 'CacheDecoded'}
     assert evidence['target_start_ns'] == 1080000000
     assert row['selection_evidence']['identity_score'] > evidence['local_identity_score']
-    assert row['correspondence_use'] == 'reference_only'
+    assert row['correspondence_use'] == 'matched'
 
 
 def test_system_window_does_not_borrow_app_bind_first_frame(tmp_path):
@@ -257,7 +257,7 @@ def test_window_phase_conflict_retains_only_available_frame(tmp_path):
     matching, row, reference = match_for(result, 41)
     assert matching['counts']['unmatched'] == 0
     assert reference['frame_identity'] == 901
-    assert row['correspondence_use'] == 'reference_only'
+    assert row['correspondence_use'] == 'matched'
     assert row['quality'] == 'low'
 
 
@@ -296,7 +296,7 @@ def test_reference_prefers_relayout_scene_over_nearer_ordinary_draw(tmp_path,win
     assert row['selection_evidence']['target_window_phase']=='relayout'
     assert row['selection_evidence']['baseline_window_phase']=='relayout'
     assert row['selection_evidence']['window_phase_support']==1
-    assert row['correspondence_use']=='reference_only'
+    assert row['correspondence_use']=='matched'
 
 
 @pytest.mark.parametrize('markers',[('draw-VRI[Document]',),('AnimationOnly',)])

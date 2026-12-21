@@ -1269,8 +1269,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                            **{key:comparison['frame_match'][key] for key in ('preanalysis_candidates',)
                               if key in (comparison.get('frame_match') or {})},
                            interval_label=interval.get('interval_label') if interval else None,
-                           baseline_match=(dict(matched=bool(baseline) and comparison.get('frame_correspondence_use')!='reference_only',
-                                                reference_only=bool(baseline) and comparison.get('frame_correspondence_use')=='reference_only',
+                           baseline_match=(dict(matched=bool(baseline),
                                                 reason=short_reason if baseline else
                                                 (comparison.get('frame_match') or {}).get('reason_summary') or
                                                 ('基线 Trace 采集未覆盖该时段'
@@ -1279,7 +1278,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                                 score=comparison.get('frame_match_score'),
                                                 **({'codrax_context':codrax_context} if codrax_context is not None else {}),
                                                 **{key:value for key,value in (comparison.get('frame_match') or {}).items()
-                                                   if key in ('target_thread_identity','baseline_thread_identity','baseline_priority','operation_behavior','matching_conditions')})
+                                                   if key in ('target_thread_identity','baseline_thread_identity','baseline_priority','operation_behavior','matching_conditions','reference_scope')})
                                            if profile['has_baseline'] else dict(not_applicable=True,
                                                **({'codrax_context':codrax_context} if codrax_context is not None else {}))),
                            difference_results=differences if mode == 'difference' else [],
@@ -1288,6 +1287,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                            conclusion_mode=mode,
                            key_evidence=([dict(rank=primary_rank, root_cause_id=primary.get('root_cause_id','unknown'),
                                                root_cause_scope=primary.get('root_cause_scope','unresolved'),
+                                               native_decision_id=primary.get('native_decision_id'),
+                                               thread_id=primary.get('thread_id'),
                                                high_load_threads=high_load_threads, io_file=io_other_files,
                                                other_functions=other_functions)]
                                          if primary_rank and (high_load_threads or io_other_files or other_functions) else []),
@@ -1441,13 +1442,10 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
     delta = totals.target - totals.baseline if has_baseline else None
     compact=frames.iter_summaries if hasattr(frames,'iter_summaries') else lambda:iter(frames)
     matched = sum(bool(row['baseline_match'].get('matched')) for row in compact()) if has_baseline else 0
-    referenced = sum(bool(row['baseline_match'].get('reference_only')) for row in compact()) if has_baseline else 0
-    unmatched = sum(not row['baseline_match'].get('matched') and not row['baseline_match'].get('reference_only') for row in compact()) if has_baseline else 0
+    unmatched = len(frames) - matched if has_baseline else 0
     frame_overview = dict(
         comparison_enabled=has_baseline, target_frame_count=len(frames),
         matched_frame_count=matched, unmatched_frame_count=unmatched,
-        reference_frame_count=referenced,
-        reference_ratio=round(referenced / max(1, len(frames)) * 100, 1) if has_baseline else 0,
         match_ratio=round(matched / max(1, len(frames)) * 100, 1) if has_baseline else 0,
         unmatched_ratio=round(unmatched / max(1, len(frames)) * 100, 1) if has_baseline else 0)
     if (result.get('jank_detection') or {}).get('mode')=='jank_event_sync':

@@ -131,7 +131,7 @@ def project_frame_review(card, reviews):
                           start is not None and original.get('start_ns',start+1)<=start<original.get('end_ns',start))
         reason = match.get('reason') or ('已通过操作总结的帧匹配复核' if candidates else
             (old_match.get('reason') if not old_match.get('matched') else None) or '操作总结复核未匹配到基线帧')
-        baseline_match = dict(matched=bool(candidates),reference_only=False,reason=reason)
+        baseline_match = dict(matched=bool(candidates),reason=reason)
         if 'codrax_context' in old_match:
             context = old_match['codrax_context']
             if same_frame:
@@ -162,11 +162,7 @@ def project_frame_review(card, reviews):
     if decision == 'retain':
         # A retained match has no changed pair-dependent analysis.
         return dict(card, matching_review=review)
-    reference = bool(card.get('baseline'))
-    if reference and decision != 'reference_only':
-        review=dict(review,original_decision=decision,decision='reference_only')
-        decision='reference_only'
-    if reference:
+    if card.get('baseline'):
         baseline = card.get('baseline') or {}
         candidates = saved['baseline_frames']
         if candidates:
@@ -176,8 +172,9 @@ def project_frame_review(card, reviews):
             if (baseline.get('observation_id') not in aliases or
                     review.get('candidate_observation_id') != candidate.get('observation_id')):
                 return card  # Never replace/relabel an old baseline from a review.
+        return dict(card, matching_review=dict(review, decision='retain', original_decision=decision))
     page = dict(card, matching_review=review,
-        baseline_match=dict(matched=False, reference_only=reference,
+        baseline_match=dict(matched=False,
             reason=review.get('reason') or '匹配复核未确认原对应关系',
             **({'codrax_context':card['baseline_match']['codrax_context']} if 'codrax_context' in (card.get('baseline_match') or {}) else {}),
             **({'not_applicable':True} if decision == 'target_only' else {})),
@@ -187,12 +184,9 @@ def project_frame_review(card, reviews):
     page.pop('work_measurement_comparison',None)
     page['key_evidence']=[{k:v for k,v in row.items() if k!='comparison_tables'}
                           for row in card.get('key_evidence') or []]
-    if reference:
-        page['baseline']=dict(card['baseline'],correspondence_use='reference_only')
-    else:
-        page['baseline']=None
-        if card.get('trace_evidence'):
-            page['trace_evidence']={k:v for k,v in card['trace_evidence'].items() if k!='baseline'}
+    page['baseline']=None
+    if card.get('trace_evidence'):
+        page['trace_evidence']={k:v for k,v in card['trace_evidence'].items() if k!='baseline'}
     return page
 
 

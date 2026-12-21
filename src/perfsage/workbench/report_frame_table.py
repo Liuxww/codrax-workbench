@@ -89,18 +89,18 @@ def query_cards(path, report, query, excerpt_id, check, charge):
                 metrics = {k:str(v) for k,v in values.items()}
                 match = card.get('baseline_match') or {}
                 baseline = card.get('baseline') if side == 'target' else None
-                paired = bool(baseline and match.get('matched') is True and not match.get('reference_only'))
+                paired = bool(baseline and (match.get('matched') or match.get('reference_only')))
                 other = delta = None
                 label = '目标' if side == 'target' else '基线'
                 text = f"{platform} {fields['application']} {fields['operation']}｜{cause}"
-                for name, item in [(label, frame)] + ([('确认基线', baseline)] if paired else []):
-                    if name == '确认基线':
+                for name, item in [(label, frame)] + ([('匹配基线', baseline)] if paired else []):
+                    if name == '匹配基线':
                         evidence, values = _measurements(item, cause)
                         other = values.get(metric)
                     text += (f"｜{name} {item.get('source_id')} VSync {item.get('vsync_id')} "
                              + ' '.join(f'{k}={v}' for k,v in values.items()) + ' ms；' + evidence[:320])
                 if side == 'target' and not paired:
-                    text += '｜基线仅参考' if match.get('reference_only') else '｜无确认基线'
+                    text += '｜未匹配基线'
                 text = _PRIVATE.sub('[路径省略]', text)
                 if len(text) > 1600:
                     return dict(result, status='incomplete', message='帧证据过长，请按原文路径核验。')

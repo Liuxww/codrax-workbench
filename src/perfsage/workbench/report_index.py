@@ -488,8 +488,6 @@ def _trace_scope(db, path, requested, cache, cancelled, charge_read, *, review_p
             peer=card.get('baseline') or {}
             review=card.get('operation_frame_match') or {}
             grade=saved_pair_grade(match)
-            if peer.get('correspondence_use')=='reference_only':
-                grade='reference_only'
             if grade=='confirmed':
                 candidates=review.get('candidates') or []
                 if len(candidates)>1:

@@ -344,7 +344,9 @@ def test_operation_ledger_preserves_verified_dual_side_evidence():
     causes = operation_ledger.verified_saved_differences(row, sources)
     assert causes[0]['baseline_observation_id'] == 'normal'
     assert causes[0]['contribution_delta_ns'] == 100
-    row['comparison']['reference_only'] = True
+    row['comparison'] = dict(matched=False, reference_only=True)
+    assert operation_ledger.verified_saved_differences(row, sources) == causes
+    row['comparison'] = dict(matched=False)
     assert operation_ledger.verified_saved_differences(row, sources) == []
 
 
@@ -581,7 +583,7 @@ def test_operation_variation_pairs_only_shared_execution_ids(monkeypatch):
     summary, detail = operation_ledger.render_sections(packet, operation=dict(target_count=108, baseline_count=93),
         coverage=dict(common_executions=2,target_only_frames=99,baseline_only_frames=88,comparable_frame_count_delta=4))
     assert '共有执行丢帧差 +4 帧' in summary and '2 对共有执行的等长窗口' in summary
-    assert '1 对正常帧与丢帧已有严格匹配' in summary and detail == ''
+    assert '1 对正常帧与丢帧已匹配' in summary and detail == ''
 
 
 def test_saved_normal_to_jank_transition_requires_same_execution():

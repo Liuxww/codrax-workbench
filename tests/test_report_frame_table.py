@@ -15,7 +15,7 @@ def card(number, value, *, match=True, name='布局', source='A'):
                     problem_causes=[dict(label=name, impact_ns=load*1000000)],
                     metrics=[dict(name='custom', value=load+2, unit=' ms')])
     return dict(target=frame(number,value),baseline=frame(number+1,5),
-                baseline_match=dict(matched=True,reference_only=not match),
+                baseline_match=dict(matched=match,reference_only=not match),
                 atom_scene_operation='操作甲',app_name='测试')
 
 
@@ -37,11 +37,11 @@ def test_rows_pairing_citations_and_followup(reports,section,platform):
         refs=ReportReferences()
         result=session.read(job,'调查',document=dict(frames=dict(cause='布局',metric='自定义负载',side='target')))
         page=refs.register(result,'调查')['frame_page']
-        assert page['changes']=={'增加':1,'减少':1}
+        assert page['changes']=={'增加':2,'减少':1}
         assert page['groups']==[(platform,'操作甲',3)]
-        assert [r['delta'] for r in page['rows']]==[None,'3','-2']
+        assert [r['delta'] for r in page['rows']]==['7','3','-2']
         answer=refs.finish('调查结果 {{F1}}')
-        assert '| 20 | 12 | — | — | — | 操作甲 | [1]' in answer['reply']
+        assert '| 20 | 12 | 21 | 5 | 7 | 操作甲 | [1]' in answer['reply']
         assert f'10（{platform} B） | 8 | 11 | 5 | 3 | 操作甲 | [2]' in answer['reply']
         validate_sources(answer['sources'])
         validate_context(answer['inquiry_context'])

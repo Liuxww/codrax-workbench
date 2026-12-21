@@ -64,23 +64,19 @@ def test_ordinary_trace_frame_results_use_the_same_identity_projection():
 
 
 @pytest.mark.parametrize('decision',['no_correspondence','insufficient','reference_only'])
-def test_review_withdraws_old_pair_results_without_mutating_native_data(decision):
+def test_review_keeps_saved_pair_and_results_without_mutating_native_data(decision):
     data=sample(decision);original=copy.deepcopy(data)
     projected=project_reviewed_frames(data)
     card=projected['frame']['items'][0]
     assert data==original
     assert projected['overview']==data['overview']
     assert card['target']==data['frame']['items'][0]['target']
-    assert not card['baseline_match']['matched']
-    assert card['difference_results']==[]
-    assert card['difference_investigation']['status']=='matching_review_withdrawn'
-    assert card['conclusion_mode']=='target'
-    assert 'work_measurement_comparison' not in card
-    assert card['key_evidence']==[dict(root_cause='native target',functions=[1])]
-    assert card['baseline']['observation_id']=='baseline-alias'
-    assert card['baseline']['correspondence_use']=='reference_only'
-    assert card['baseline_match']['reference_only']
-    assert card['matching_review']['decision']=='reference_only'
+    assert card['baseline_match']['matched']
+    assert card['matching_review']['decision']=='retain'
+    assert card['matching_review']['original_decision']==decision
+    for field in ('baseline','difference_results','difference_investigation','conclusion_mode',
+                  'work_measurement_comparison','key_evidence'):
+        assert card[field]==original['frame']['items'][0][field]
     assert card['trace_evidence']['baseline']==data['frame']['items'][0]['trace_evidence']['baseline']
     # Streaming renderer encoding must use the reviewed row, not the list facade.
     from perfsage.vnext.external_rows import encode_rows
@@ -132,7 +128,7 @@ def test_operation_review_updates_public_match_and_drops_stale_pair_evidence(bas
     matched=basis!='shared_points'
     assert projected['frame']['operation_matching_applied']
     assert shown['baseline_match']['matched']==matched
-    assert not shown['baseline_match']['reference_only']
+    assert 'reference_only' not in shown['baseline_match']
     assert [c['frame_id'] for c in shown['operation_frame_match']['candidates']]==(ids if matched else [])
     assert shown['target']==original['frame']['items'][0]['target']
     assert shown['baseline']==(card['baseline'] if keeps_original else None)
@@ -151,7 +147,7 @@ def test_common_report_adapter_applies_review_and_keeps_input_immutable(monkeypa
     data=sample();original=copy.deepcopy(data)
     def chunks(self, report, **kwargs):
         assert report['frame']['items'][0]['baseline']['observation_id']=='baseline-alias'
-        assert report['frame']['items'][0]['difference_results']==[]
+        assert report['frame']['items'][0]['difference_results']==original['frame']['items'][0]['difference_results']
         assert report['overview']==original['overview']
         yield 'reviewed report'
     monkeypatch.setattr(ReportRenderer,'chunks',chunks)
@@ -176,11 +172,10 @@ def test_real_report_payload_uses_reviewed_card(tmp_path):
     html=''.join(_render_projected(data,{},None,scratch_dir=tmp_path))
     payload=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S)[1])
     shown=payload['frame']['items'][0]
-    assert shown['difference_results']==[]
-    expected_baseline=dict(card['baseline'],correspondence_use='reference_only') if card.get('baseline') else None
-    assert shown['baseline']==expected_baseline
-    assert shown['matching_review']['decision']==('reference_only' if card.get('baseline') else 'insufficient')
-    assert 'OLD_PAIR_SENTINEL' not in html
+    assert shown['difference_results']==card['difference_results']
+    assert shown['baseline']==card['baseline']
+    assert shown['matching_review']['decision']=='retain'
+    assert 'OLD_PAIR_SENTINEL' in html
     assert '已匹配基线' in html
     assert '含同操作参考' not in html
     assert data==original
@@ -190,5 +185,5 @@ def test_only_originally_unmatched_frame_stays_single():
     data=sample('insufficient');data['frame']['items'][0]['baseline']=None
     card=project_reviewed_frames(data)['frame']['items'][0]
     assert card['baseline'] is None
-    assert not card['baseline_match']['reference_only']
+    assert 'reference_only' not in card['baseline_match']
     assert card['difference_results']==[]

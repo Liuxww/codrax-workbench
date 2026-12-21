@@ -132,8 +132,8 @@ def test_resume_completes_only_missing_selected_operation_summary(tmp_path,monke
         dict(causal_claim=True,impact_admission='admitted',root_cause='布局负载',function='layout',
              evidence=['saved paired observation'],target_contribution_ns=30000000,
              baseline_contribution_ns=10000000,contribution_delta_ns=20000000)])
-    # The same measurements on a reference frame cannot establish a paired increase.
-    result['findings'].rows[0]['frame_card']=dict(target,baseline_match=dict(matched=True,reference_only=True))
+    # Only a missing selection excludes this operation from pair-based recovery.
+    result['findings'].rows[0]['frame_card']=dict(target,baseline_match=dict(matched=False),baseline=None)
     calls=[]
     async def reply(settings,prompt,payload,check,*,validate,**kwargs):
         calls.append(payload['phase'])

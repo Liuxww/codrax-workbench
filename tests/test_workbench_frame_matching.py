@@ -175,7 +175,7 @@ def test_html_summary_preserves_reference_and_partial_coverage():
             match={'matched':False,'reference_only':True,'score':.9})],next_cursor=None)
     html=render_summary(result)
     assert '<script>' not in html and '&lt;script&gt;' in html
-    assert '同操作参考' in html and '覆盖不完整' in html and '未提供' in html
+    assert '已匹配' in html and '同操作参考' not in html and '覆盖不完整' in html and '未提供' in html
     assert 'Vsync ID：123' in html and '目标丢帧数' in html
     assert '不能代表完整版本差异' in html
 

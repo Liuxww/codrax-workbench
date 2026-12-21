@@ -72,12 +72,12 @@ def test_full_baseline_sparse_target_coverage(tmp_path, monkeypatch, mode,
                    for row in matching['rows'] if row['status'] == 'unmatched')
 
 
-def test_report_can_show_40_percent_with_baselines_for_every_target(tmp_path, monkeypatch):
+def test_report_counts_all_selected_baselines_regardless_of_calibration(tmp_path, monkeypatch):
     monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS', str(tmp_path / 'markers.sqlite'))
     report = run_population(tmp_path, 'frame_duration', calibrate_first_two=True, report=True)
     overview = report['frame']['overview']
     assert overview['target_frame_count'] == 5
-    assert overview['matched_frame_count'] == 2
-    assert overview['reference_frame_count'] == 3
+    assert overview['matched_frame_count'] == 5
+    assert 'reference_frame_count' not in overview
     assert overview['unmatched_frame_count'] == 0
-    assert overview['match_ratio'] == 40
+    assert overview['match_ratio'] == 100

@@ -441,7 +441,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         ?renderOperationSummary(revision,parts[0],totals||'',background)
         :'';
       const depth=depthRows.length?'<details class="operation-frame-depth"><summary>工作台逐帧耗时核对</summary>'+
-        '<p>各项量测用于定位耗时。剩余时间包含缺测，不等于可优化时长。帧对差异仅限确认对应的样本。</p>'+
+        '<p>各项量测用于定位耗时。剩余时间包含缺测，不等于可优化时长。帧对差异使用已选定的基线帧。</p>'+
         depthRows.map(row=>'<p><strong>'+esc((row.scope==='paired_frame'?'帧对 · 目标 ':'单帧 ')+(row.vsync??'未记录帧号'))+
           '</strong>　'+esc(row.text)+'</p>').join('')+'</details>':'';
       const content=stats=>(evidence.focus_html||'')+summaryHtml+depth+'<section>'+title+stats.replace(title,'')+

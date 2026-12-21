@@ -1867,9 +1867,10 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         }
         return truthy(get(*position,"after_ambiguous"));
     };
+    std::set<std::size_t> available;
     const auto emit_match=[&](std::size_t k,std::size_t j,bool reused) {
         const auto i=selected_indices[k];
-        const auto& v=facts[k][j];used.insert(i);O components;for(const auto& c:v.components)components[c.first]=c.second;const auto identity_features=aligned_feature_score(v.components,identity_coefficients);components["observed_similarity"]=identity_features.observed;components["feature_coverage"]=identity_features.coverage;if(const auto temporal=event_position_cost(a[i].frame,b[j].frame,sigma,tau)){components["event_time_weight"]=temporal->time_weight;if(temporal->progress)components["event_progress_deviation"]=*temporal->progress;if(temporal->right)components["next_event_distance_us"]=*temporal->right;}const bool position=v.components.count("position_correspondence");const bool timed=(v.components.count("event_position_cost")||v.components.count("event_relative_distance_us"))&&(v.components.at("duration_fallback")>0||prefer_longer||v.components.count("reference_location_only"));const auto basis=timed?"event_relative_time_fallback":v.components.at("duration_fallback")>0?"longest_baseline_fallback":position?(v.components.at("identity_score")>=model.minimum?"position_and_behavior":"position"):operation&&v.components.at("identity_score")<model.minimum?"operation_anchors":"behavior";A reasons=v.reasons;if(reused)reasons.emplace_back("该基线帧已确认对应另一目标帧，本次仅作参考");else if(prefer_longer||v.components.at("duration_fallback")>0)reasons.emplace_back("同档内按最长基线帧兜底，保持一对一顺序");else reasons.emplace_back("同档内按关键事件、位置和行为择优，基线帧不重复");if(partition.target[i])reasons.emplace_back("同一事件时间片："+partition.boundaries[partition.target[i]-1].name);V match=O{{"target_index",std::int64_t(i)},{"baseline_index",std::int64_t(j)},{"target_frame_key",key(a[i].frame)},{"baseline_frame_key",key(b[j].frame)},{"score",std::nearbyint(v.score*10000)/10000},{"quality",v.components.at("duration_fallback")>0||(value(model.diagnostics,"background_count")>=64&&!truthy(get(model.diagnostics,"separable")))?"low":"medium"},{"reasons",std::move(reasons)},{"similarity_components",std::move(components)},{"event_segment",std::int64_t(partition.target[i])},{"pair_difference",difference(a[i].frame,b[j].frame)},{"match_basis",basis}};if(event_priority) {
+        const auto& v=facts[k][j];used.insert(i);O components;for(const auto& c:v.components)components[c.first]=c.second;const auto identity_features=aligned_feature_score(v.components,identity_coefficients);components["observed_similarity"]=identity_features.observed;components["feature_coverage"]=identity_features.coverage;if(const auto temporal=event_position_cost(a[i].frame,b[j].frame,sigma,tau)){components["event_time_weight"]=temporal->time_weight;if(temporal->progress)components["event_progress_deviation"]=*temporal->progress;if(temporal->right)components["next_event_distance_us"]=*temporal->right;}const bool position=v.components.count("position_correspondence");const bool timed=(v.components.count("event_position_cost")||v.components.count("event_relative_distance_us"))&&(v.components.at("duration_fallback")>0||prefer_longer||v.components.count("reference_location_only"));const auto basis=timed?"event_relative_time_fallback":v.components.at("duration_fallback")>0?"longest_baseline_fallback":position?(v.components.at("identity_score")>=model.minimum?"position_and_behavior":"position"):operation&&v.components.at("identity_score")<model.minimum?"operation_anchors":"behavior";A reasons=v.reasons;if(reused)reasons.emplace_back("该基线帧同时匹配另一目标帧");else if(prefer_longer||v.components.at("duration_fallback")>0)reasons.emplace_back("同档内按最长基线帧兜底，保持一对一顺序");else reasons.emplace_back("同档内按关键事件、位置和行为择优，基线帧不重复");if(partition.target[i])reasons.emplace_back("同一事件时间片："+partition.boundaries[partition.target[i]-1].name);V match=O{{"target_index",std::int64_t(i)},{"baseline_index",std::int64_t(j)},{"target_frame_key",key(a[i].frame)},{"baseline_frame_key",key(b[j].frame)},{"score",std::nearbyint(v.score*10000)/10000},{"quality",v.components.at("duration_fallback")>0||(value(model.diagnostics,"background_count")>=64&&!truthy(get(model.diagnostics,"separable")))?"low":"medium"},{"reasons",std::move(reasons)},{"similarity_components",std::move(components)},{"event_segment",std::int64_t(partition.target[i])},{"pair_difference",difference(a[i].frame,b[j].frame)},{"match_basis",basis}};if(event_priority) {
             // Numerical handoff only. New optional diagnostics are admitted
             // after every pre-existing audit row has had its budget chance.
             match["_key_event_signal"]=A{v.key_event_weight,v.key_event_similarity,candidate_ranking_score(v,true)};
@@ -1970,7 +1971,6 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         }
         if(event_priority&&v.components.count("scene_conflict")&&v.components.at("scene_conflict")>0) {
             match["quality"]="low";
-            match["correspondence_use"]="reference_only";
         }
         const bool selected_calibrated=!event_priority||v.event_adjacent()||key_event_priority(a[i].frame,b[j].frame)>=2||
             has_paired_semantic_bracket(i,j);
@@ -2062,21 +2062,21 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 match["reason_summary"]="靠近同一对齐事件，按事件前后的绘制帧序号对应";
             else if(confirmed&&selected_calibrated&&!v.event_adjacent()&&!v.behavior_rank)
                 match["reason_summary"]="按对齐事件的相对时间或区间进度选择";
-            match["correspondence_use"]=confirmed?"matched":"reference_only";
+            if(confirmed&&!reused&&str(match,"selection_tier")!="longest_fallback")available.insert(j);
             if(!confirmed) {
                 match["quality"]="low";
                 if(v.components.count("reference_location_only"))match["match_basis"]="same_operation_position";
-                match["reason_summary"]=v.components.count("ordinal_reference")?"紧邻同一对齐事件，但两侧丢帧窗口无共同点位，仅供参考":
-                    located_ambiguity?"多个候选的行为接近，按时间或进度选择参考帧":
-                    trajectory_reference?"同位置附近的连续点位变化更相似，供参考":
-                    competition_reference?"相对于同一操作的其他目标帧更接近，供参考":
-                    svd_reference?"帧前点位和跨帧变化的低维行为模式更接近，仅供参考":
-                    episode_reference?"帧前后共同行为组的相对时序更接近，仅供参考":
-                    v.components.count("input_sequence_gap")?"输入事件不齐，同一区间仍有实测帧，仅供参考":
-                    anchor_ambiguous?"相邻事件存在多种对齐，仅供参考":
-                    v.event_adjacent()?"紧邻同一对齐事件，帧行为证据不足，仅供参考":
-                    v.components.count("reference_location_only")?"同操作位置接近，行为证据不足，仅供参考":
-                    "当前帧对证据不足以确认对应，仅供参考";
+                match["reason_summary"]=v.components.count("ordinal_reference")?"紧邻同一对齐事件，但两侧丢帧窗口无共同点位":
+                    located_ambiguity?"多个候选的行为接近，按时间或进度选择基线帧":
+                    trajectory_reference?"同位置附近的连续点位变化更相似":
+                    competition_reference?"相对于同一操作的其他目标帧更接近":
+                    svd_reference?"帧前点位和跨帧变化的低维行为模式更接近":
+                    episode_reference?"帧前后共同行为组的相对时序更接近":
+                    v.components.count("input_sequence_gap")?"输入事件不齐，同一区间仍有实测帧":
+                    anchor_ambiguous?"相邻事件存在多种对齐":
+                    v.event_adjacent()?"紧邻同一对齐事件，帧行为证据不足":
+                    v.components.count("reference_location_only")?"同操作位置接近，行为证据不足":
+                    "按同一操作内的候选得分选择";
                 if(eligible&&!selected_calibrated) {
                     if(drawing_reason.empty()) {
                         if(!phase||phase!=int_at(b[j].frame,"_drawing_landmark"))
@@ -2085,7 +2085,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                             drawing_reason="缺少同一窗口行为或跨越了配对事件";
                         else drawing_reason="帧内行为相似度不足";
                     }
-                    match["reason_summary"]=drawing_reason+"，仅供参考";
+                    match["reason_summary"]=drawing_reason;
                 }
                 if(located_ambiguity) {
                     const bool by_event=v.components.at("reference_location_uses_event")>0.;
@@ -2141,28 +2141,23 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         if(audit_budget.admit(event_cost,4)){match["segment_basis"]=audit_boundary(partition,partition.target[i]);
             match["sequence_coverage"]=O{{"target",audit_sequence(a[i])},{"baseline",audit_sequence(b[j])}};}
         if(reused) {
-            match["correspondence_use"]="reference_only";
             match["quality"]="low";
             match["route_reason"]="confirmed_baseline_reused";
             match["selection_tier"]="reuse_reference";
             match["reason_summary"]=v.early_ordinal_match?
-                "同一对齐事件附近绘制帧序号一致，基线帧已被其他目标帧确认使用，仅供参考":
-                "帧行为高度相似，基线帧已被其他目标帧确认使用，仅供参考";
+                "同一对齐事件附近绘制帧序号一致，基线帧同时匹配其他目标帧":
+                "帧行为高度相似，基线帧同时匹配其他目标帧";
         }
         if(align_operations)match["_sequence_score"]=v.score;
-        {auto context=normalized_trace_context(aligned_trace_context(a[i].frame,&b[j].frame),str(match,"correspondence_use")=="matched");if(!context.null())match["codrax_context"]=std::move(context);}
+        match["correspondence_use"]="matched";
+        {auto context=normalized_trace_context(aligned_trace_context(a[i].frame,&b[j].frame),true);if(!context.null())match["codrax_context"]=std::move(context);}
         matches.push_back(std::move(match));
     };
     for(const auto& [k,j]:ordered)emit_match(k,j,false);
 
-    // Freeze the one-to-one solution, including its sequence score. Only a
-    // confirmed owner can lend its frame once. A reference never lends again.
+    // Only strong one-to-one anchors can lend a baseline once. This affects selection only.
     if(aligned_operation&&event_priority&&!ordered.empty()&&ordered.size()<selected_indices.size()) {
         std::map<std::size_t,std::size_t> sequence(ordered.begin(),ordered.end());
-        std::set<std::size_t> available;
-        for(std::size_t p=0;p<ordered.size();++p)
-            if(str(matches[p],"correspondence_use")=="matched"&&str(matches[p],"selection_tier")!="longest_fallback")
-                available.insert(ordered[p].second);
         std::vector<std::size_t> requests;
         for(std::size_t k=0;k<selected_indices.size();++k) {
             const auto i=selected_indices[k],j=first_candidate[k];
@@ -5793,16 +5788,15 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             if(const auto candidates=ranked_candidates_by_scope.find(target->second);candidates!=ranked_candidates_by_scope.end())
                 row["preanalysis_candidates"]=candidates->second;
             if(has(match,"selection_evidence"))row["selection_evidence"]=match.at("selection_evidence");
-            if(has(match,"matching_route"))for(const auto* field:{"matching_route","route_reason","correspondence_use"})row[field]=match.at(field);
+            if(has(match,"matching_route"))for(const auto* field:{"matching_route","route_reason"})row[field]=match.at(field);
+            row["correspondence_use"]="matched";
             if(cleanup_policy) {
                 row["target_thread_identity"]=matching_thread_identity(prepared[target_frames.at(target->second)]);
                 row["baseline_thread_identity"]=matching_thread_identity(prepared[base->second]);
             }
-            if(str(match,"correspondence_use")=="reference_only") {
-                row["reference_scope"]=members.reference?"cross_execution":"same_execution";
-                if(members.reference){row["route_reason"]="same_execution_baseline_unavailable";
-                    row["reason_summary"]="对应执行基线缺失，使用已提取的跨执行同操作参考帧";}
-            }
+            row["reference_scope"]=members.reference?"cross_execution":"same_execution";
+            if(members.reference){row["route_reason"]="same_execution_baseline_unavailable";
+                row["reason_summary"]="对应执行基线缺失，匹配其他执行的同操作基线帧";}
             if(has(match,"selection_tier"))row["selection_tier"]=match.at("selection_tier");
             if(cleanup_policy) {
                 const auto feature=[](const V& frame) {
@@ -5871,7 +5865,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 }
             }}
             if(!has(reference_scope,"application"))reference_scope["application"]=std::get<0>(entry.first);auto& object=std::get<O>(reference_scope.data);for(const auto* field:{"do_frame_vsync_id","vsync_id","frame_vsync_id","frame_ids"})object.erase(field);reference_scope["platform"]=prepared[base->second].at("_frame_platform");reference_scope[str(prepared[base->second],"_frame_platform")=="harmony"?"vsync_id":"do_frame_vsync_id"]=frame.frame_identity;V identity=O{{"observation_id",reference_id},{"metric_id",stable_integer_identity("frame-reference-metric",V(reference_id))},{"trace_id",std::filesystem::u8path(str(source.descriptor,"path")).stem().u8string()},{"sample_id",copy(get(metric_payload(plan.scopes[target->second].observation),"sample_id"))},{"metric_definition_id",copy(get(metric_payload(plan.scopes[target->second].observation),"metric_definition_id"))},{"source_id",sid},{"side","baseline"},{"purpose","baseline_frame_reference"},{"metric_kind","jank_reference"},{"count",detection_state==1?1:0},{"is_anomalous",detection_state==1},{"thread_id",frame.tid},{"frame_identity",frame.frame_identity},{"start_ns",frame.start_ns},{"end_ns",frame.end_ns},{"scope",reference_scope},{"match_status",status},{"analysis_depth","shallow"},{"top_function",str(prepared[base->second],"function_name")}};identity["operation_alignment"]=O{{"status",operations.operation_key(base->second).empty()?"unmatched":"matched"},{"reason",operations.alignment_reason(base->second)}};if(cleanup_policy){identity["selection_tier"]=copy(get(match,"selection_tier"));
-                identity["correspondence_use"]=str(match,"correspondence_use")=="reference_only"||str(match,"selection_tier")=="longest_fallback"?"reference_only":"matched";}ScopeRequest request;request.source_index=frame.source_index;request.tid=frame.tid;request.ranges={{frame.tid,frame.start_ns,frame.end_ns}};request.profile="shallow";request.identity=identity;apply_baseline_jank_window(request,prepared[base->second]);identity=request.identity;bool duplicate=false;for(const auto& prior:output.references)if(str(prior.identity,"observation_id")==reference_id)duplicate=true;if(!duplicate){output.references.push_back(std::move(request));references.push_back(std::move(identity));}}
+                identity["correspondence_use"]="matched";}ScopeRequest request;request.source_index=frame.source_index;request.tid=frame.tid;request.ranges={{frame.tid,frame.start_ns,frame.end_ns}};request.profile="shallow";request.identity=identity;apply_baseline_jank_window(request,prepared[base->second]);identity=request.identity;bool duplicate=false;for(const auto& prior:output.references)if(str(prior.identity,"observation_id")==reference_id)duplicate=true;if(!duplicate){output.references.push_back(std::move(request));references.push_back(std::move(identity));}}
     }
     // Retain one directory row per distinct baseline producer, not every
     // callback. Rejected threads need no additional Trace or feature queries.

@@ -130,8 +130,7 @@ def _project_case(source,index):
                 # Keep the report projection identical to _frame_summary.
                 summary['target'].pop('vsync_id',None)
                 if _baseline_jank(row):baseline_summaries[row['observation_id']]=summary
-                summary=dict(summary,baseline_match={key:bool((summary.get('baseline_match') or {}).get(key))
-                    for key in ('matched','reference_only')})
+                summary=dict(summary,baseline_match=dict(matched=bool((summary.get('baseline_match') or {}).get('matched'))))
                 row=dict(row,frame_card=summary)
             rows.append(row)
             if len(rows)%128==0:progress.observe(dict(phase='read_records',records=len(rows)))

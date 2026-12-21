@@ -281,7 +281,7 @@ def collect(inputs, plan, flow, check, *, include_frame_evidence=True, stage_sca
             context = match.get('codrax_context') or {}
             baseline = row.get('baseline') or {}
             other = prior.get(baseline.get('observation_id'))
-            if (other and match.get('matched') is True and not match.get('reference_only')
+            if (other and (match.get('matched') or match.get('reference_only'))
                     and context.get('baseline_frame_confirmed') is True
                     and context.get('execution_id') == stage['execution_id']
                     and baseline.get('source_id') == stage['coverage']['baseline']['source_id']

@@ -377,7 +377,7 @@ def result_schema(phase):
     properties = dict(answer_markdown=dict(text), evidence_refs=refs,
                       unknowns=dict(type='array', items=dict(text)))
     if phase == 'matching':
-        properties.update(decision=dict(enum=['retain', 'reference_only', 'no_correspondence', 'insufficient']),
+        properties.update(decision=dict(enum=['retain', 'no_correspondence', 'insufficient']),
                           candidate_observation_id=text)
     elif phase == 'triage':
         properties.update(needs_deep=dict(type='boolean'), question=dict(type='string'),

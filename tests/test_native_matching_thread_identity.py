@@ -257,7 +257,7 @@ def test_aligned_group_selects_one_thread_with_complete_ordered_coverage(tmp_pat
     assert matching['counts'] == dict(baseline_normal=3, baseline_jank=0, unmatched=0)
     assert matching['route_counts'] == dict(aligned=3, unmatched=0)
     assert {row['baseline_thread_identity']['thread_id'] for row in matching['rows']} == {200}
-    assert all(row['correspondence_use'] == 'reference_only' for row in matching['rows'])
+    assert all(row['correspondence_use'] == 'matched' for row in matching['rows'])
 
 
 def test_native_process_identity_survives_report_projection(tmp_path):

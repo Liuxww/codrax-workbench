@@ -887,7 +887,7 @@
         "event applicability: participant process lifecycle only; explicit app dispatcher recipient preserved; existing VRI marker map provides first_layout/relayout/redraw soft conflict and positive same-window phase support for references; unknown is neutral; global count precedes stage consistency; capture_envelope bounds are not business endpoints; no scan or fact-query expansion",
         "scene events reuse existing lightweight iteration: window focus/visibility and package-owned service component; SDK service delivery is not a scene boundary; radar overlap links resolve by original VSYNC",
         "trace_frame_jank_features(selected source/TID): bilateral count x period including subthreshold; actual bounds and independent anomaly population preserved",
-        "longest fallback is reference_only; no confirmed-equivalence work deltas",
+        "selected baseline is matched regardless of route; unselected candidates are excluded",
         "complete_frame_comparisons(measured references): CoverageCheckedDeltas",
         "metric pairing and frame correspondence: independent contracts; reference scope uses real baseline bindings",
         "identity scoring /1: shared group-applicable model weight denominator; observed similarity times feature coverage; missing channels stay absent; reference uses group-applicable role equal weights; no admission or extraction change",

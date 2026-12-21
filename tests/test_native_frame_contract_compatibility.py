@@ -40,14 +40,14 @@ def units(tmp_path, monkeypatch):
 @pytest.mark.parametrize('reverse',[False,True])
 def test_no_baseline_empty_and_paired_units_reduce_together(tmp_path,monkeypatch,reverse):
     produced,manifest=units(tmp_path,monkeypatch)
-    assert {p[2]['algorithm'] for p in produced}=={'exact_operation_frame_correspondence/3'}
+    assert {p[2]['algorithm'] for p in produced}=={'exact_operation_frame_correspondence/5-no-gate'}
     assert produced[0][2]['counts']['unmatched']==1
     assert produced[1][2]['target_jank_frames']==0
     references=[p[4] for p in produced]
     if reverse:references.reverse()
     result=_reduce(manifest,references,'m02-fingerprint',native_unit.implementation_identity(),cancelled=lambda:False)
     contract=result['comparison_contract']['frame_matching']
-    assert contract['algorithm']=='exact_operation_frame_correspondence/3'
+    assert contract['algorithm']=='exact_operation_frame_correspondence/5-no-gate'
     expected={row['target_observation_id']:row for p in produced for row in p[2]['rows']}
     actual={row['target_observation_id']:row for row in contract['rows']}
     assert actual.keys()==expected.keys()

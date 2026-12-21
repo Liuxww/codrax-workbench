@@ -24,4 +24,4 @@ def test_radar_precedes_ordinary_and_behavior_orders_same_tier(tmp_path,split_ba
     assert row['status']=='baseline_normal'
     assert matching['counts']['unmatched']==0
     assert len(matching['baseline_references'])==1
-    assert row['correspondence_use']=='reference_only'
+    assert row['correspondence_use']=='matched'

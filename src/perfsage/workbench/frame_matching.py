@@ -90,7 +90,7 @@ def _read_page(path, limit, cursor, observation_id=None):
         version_comparison=overview.get('version_comparison') or {},
         operation_comparison=overview.get('operation_comparison') or {},
         items=items,limit=limit,cursor=cursor,next_cursor=next_cursor,
-        accounting='沿用已发布报告的帧匹配和汇总；同操作参考不计入严格匹配。缺失结果不补0，匹配评分不是准确率。')
+        accounting='所有选定基线的目标帧统一计入匹配。未匹配目标帧按新增问题记账。匹配评分不是准确率。')
 
 
 def render_summary(result):
@@ -107,14 +107,17 @@ def render_summary(result):
                 ('frame_duration_ms','耗时（ms）'),('frame_status','帧状态'))
         return '；'.join(label+'：'+str(frame[key]) for key,label in fields if key in frame) or '未提供'
     def match_label(match):
-        status=('不适用' if match.get('not_applicable') else '严格匹配' if match.get('matched') else
-                '同操作参考' if match.get('reference_only') else '未匹配' if 'matched' in match else '未提供')
+        status=('不适用' if match.get('not_applicable') else '已匹配' if match.get('matched') or match.get('reference_only') else
+                '未匹配' if 'matched' in match else '未提供')
         return status+'；'+str(match.get('reason') or '')+('；评分：'+str(match['score'])
                                                        if match.get('score') is not None else '')
-    summary=result['summary']
+    summary=dict(result['summary'])
+    if 'reference_frame_count' in summary:
+        summary['matched_frame_count']+=summary.pop('reference_frame_count')
+        summary['match_ratio']=round(100*summary['matched_frame_count']/max(1,summary['target_frame_count']),1)
     labels={'comparison_enabled':'启用基线对比','target_frame_count':'目标帧记录数',
-        'matched_frame_count':'严格匹配帧数','reference_frame_count':'同操作参考帧数',
-        'unmatched_frame_count':'未匹配帧数','match_ratio':'严格匹配比例（%）'}
+        'matched_frame_count':'已匹配帧数',
+        'unmatched_frame_count':'未匹配帧数','match_ratio':'匹配比例（%）'}
     metrics=''.join('<tr><th>'+text(label)+'</th><td>'+text(summary.get(key))+'</td></tr>'
                     for key,label in labels.items())
     matches=table(['目标身份','应用／用例／操作','目标帧','基线帧','匹配结果'],(

@@ -17,7 +17,7 @@ _STATES={'io_blocking':('io_wait_ns','主线程 I/O 等待'),
 def needs_comparison(frame):
     match=frame.get('comparison') or {}
     return (frame.get('side')=='target' and frame.get('metric_kind')=='jank' and frame.get('count',1)>0
-            and (not match.get('matched') or match.get('reference_only') or '兜底' in (match.get('reason') or ''))
+            and not (match.get('matched') or match.get('reference_only'))
             and any(_issues(frame)))
 
 

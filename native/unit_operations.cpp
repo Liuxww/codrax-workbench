@@ -23,7 +23,7 @@ V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const 
     std::map<Location,int> correspondence;
     for(const auto& [index,row]:matches) {
         const auto& s=plan.scopes.at(index);
-        const int kind=str(row,"status")=="unmatched"?2:str(row,"correspondence_use")=="reference_only"?1:0;
+        const int kind=str(row,"status")=="unmatched"?1:0;
         if(s.frame_links.empty())correspondence[{s.source_index,s.tid,s.start_ns,s.end_ns}]=kind;
         for(const auto& link:s.frame_links)if(link.tid==s.tid)
             correspondence[{s.source_index,s.tid,link.start_ns,link.end_ns}]=kind;
@@ -53,7 +53,7 @@ V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const 
         const auto platform=key.second==2?"harmony":str(descriptor,"frame_platform")=="aosp"?"aosp":"guest";
         const auto lease=sources.acquire(op.source_index);
         const auto* calls=lease.store?&lease.store->function_rows(first.tid):nullptr;
-        std::array<I,3> counts{};
+        std::array<I,2> counts{};
         I other=0;
         for(const auto& [tid,items]:producers)if(tid!=first.tid)other+=I(items.size());
         V row=O{{"source_id",op.source_id},{"side",op.side},{"platform",platform},
@@ -127,7 +127,7 @@ V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const 
         }
         row["whole"]=snapshot();
         if(*op.end_ns>=cut&&row.at("first_5s").null())row["first_5s"]=row.at("whole");
-        row["matched"]=counts[0];row["reference_only"]=counts[1];row["unmatched"]=counts[2];
+        row["matched"]=counts[0];row["unmatched"]=counts[1];
         rows.emplace_back(std::move(row));
     }
     return rows;

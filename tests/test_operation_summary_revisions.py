@@ -918,7 +918,7 @@ def test_saved_lookup_reads_all_frames_and_only_matched_baselines(tmp_path):
     function = dict(name='measure', calls=2, exclusive_running_ns=2350000)
     frames = [dict(observation_id=str(i), side='target', metric_kind='jank', start_ns=0, end_ns=100,
                    frame_metrics=dict(vsync_id=i),
-                   comparison=dict(matched=True, reference_only=i!=2),
+                   comparison=dict(matched=i!=0, reference_only=i==1),
                    baseline=dict(vsync_id=42, frame_analysis=dict(candidate_audit=[dict(function_detail=function)])),
                    conclusions=[dict(root_group_ref='same', root_cause='wait', evidence='worker Runnable 3 ms')])
               for i in range(3)]
@@ -928,7 +928,8 @@ def test_saved_lookup_reads_all_frames_and_only_matched_baselines(tmp_path):
     prepared = _prepare_operation_summary(row, SETTINGS, lambda:None, has_baseline=True,
                                           investigation=investigation, source_inputs=None)
     catalog = prepared['payload']['evidence_lookup']['saved_frames']
-    assert set(catalog) == {'0','1','2','2/baseline'}
+    assert set(catalog) == {'0','1','2','1/baseline','2/baseline'}
+    assert catalog['1/baseline']['paired_target_id'] == '1'
     assert catalog['2/baseline']['paired_target_id'] == '2'
     read = next(tool for tool in prepared['tools'] if tool.__name__ == 'read_saved_frame_details')
     result = read(['2', '2/baseline'])

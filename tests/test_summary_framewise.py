@@ -154,7 +154,7 @@ def test_published_frame_resume_dispatches_only_frames_without_valid_html(tmp_pa
     assert frames[0]==saved and frames[1]['report']==report
 
 
-def test_native_matching_bypass_preserves_strict_reference_and_unmatched(tmp_path,monkeypatch):
+def test_native_matching_keeps_all_selected_pairs_and_unmatched(tmp_path,monkeypatch):
     _,packet,owner=plan(tmp_path,baseline=True)
     for target,base,strict in [('f0','b0',True),('f1','b1',False)]:
         owner.candidates[target]=base
@@ -165,7 +165,7 @@ def test_native_matching_bypass_preserves_strict_reference_and_unmatched(tmp_pat
     monkeypatch.setattr('perfsage.vnext.summary_agent.invoke_summary',forbidden)
     def run(deadline,cancelled):
         assert owner.ready
-        assert [owner.reviews[i]['decision'] for i in owner.targets]==['retain','reference_only','insufficient']
+        assert [owner.reviews[i]['decision'] for i in owner.targets]==['retain','retain','insufficient']
         assert [owner.reviews[i]['candidate_observation_id'] for i in owner.targets]==['b0','b1','']
         return [owner.record(i,'succeeded',answer_markdown='saved Codrax result') for i in owner.targets]
     monkeypatch.setattr(owner,'run',run)
@@ -237,11 +237,11 @@ def test_review_cannot_remove_an_existing_baseline(tmp_path,decision):
     owner.candidates['f0']='b0';owner.inventory()
     owner.review([dict(target_observation_id='f0',decision=decision,candidate_observation_id='',reason='not confirmed')])
     review=owner.reviews['f0']
-    assert review['decision']=='reference_only' and review['candidate_observation_id']=='b0'
+    assert review['decision']=='retain' and review['candidate_observation_id']=='b0'
     assert review['original_decision']==decision
     assert owner.record('f0','pending')['baseline_frames'][0]['observation_id']=='b0'
     owner.reviews.clear();owner.finish_unconfirmed('model failed')
-    assert owner.reviews['f0']['decision']=='reference_only'
+    assert owner.reviews['f0']['decision']=='retain'
     assert owner.reviews['f0']['candidate_observation_id']=='b0'
     assert owner.reviews['f1']['decision']=='insufficient' and not owner.reviews['f1']['candidate_observation_id']
 

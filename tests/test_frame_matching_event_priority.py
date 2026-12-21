@@ -58,7 +58,7 @@ def test_navigation_adjacency_can_outweigh_distant_previous_resume(tmp_path,plat
     _,row,ref=match_for(result,41)
     assert ref['frame_identity']==91
     assert row['selection_evidence']['same_ordinal_before']==1
-    assert row['correspondence_use']==('matched' if shared_work=='full' else 'reference_only')
+    assert row['correspondence_use']=='matched'
     if shared_work=='partial':
         assert 0 < row['similarity_components']['identity_score'] < .45
 
@@ -189,7 +189,7 @@ def test_strong_frame_keeps_capacity_against_later_event_neighbor(tmp_path,platf
     _, neighbor, shared_ref = match_for(result,41)
     assert baseline['frame_identity'] == shared_ref['frame_identity'] == 90
     assert owner['correspondence_use'] == 'matched'
-    assert neighbor['correspondence_use'] == 'reference_only'
+    assert neighbor['correspondence_use'] == 'matched'
     assert neighbor['route_reason'] == 'confirmed_baseline_reused'
     assert neighbor['baseline_observation_id'] == owner['baseline_observation_id']
     assert neighbor['selection_evidence']['same_ordinal_before'] == 1
@@ -282,7 +282,7 @@ def test_repeated_click_ambiguity_ends_at_next_paired_event(
     assert b_ref['frame_identity'] == baseline_click_frame
     assert c_ref['frame_identity'] == 93
     assert after_b['matching_route'] == after_c['matching_route'] == 'aligned'
-    assert after_b['correspondence_use'] == 'reference_only'
+    assert after_b['correspondence_use'] == 'matched'
     assert after_c['correspondence_use'] == 'matched'
     for row in (after_b, after_c):
         ranked = row['preanalysis_candidates']
@@ -345,7 +345,7 @@ def test_missing_swipe_with_start_delay_does_not_confirm_shifted_frames(
         if marker_only:
             for vsync, expected in [(44, 804), (47, 807)]:
                 _, row, reference = match_for(result, vsync)
-                assert row['correspondence_use'] == 'reference_only'
+                assert row['correspondence_use'] == 'matched'
                 assert reference['frame_identity'] == expected
         else:
             assert row['status'] == 'unmatched'
@@ -360,7 +360,7 @@ def test_missing_swipe_with_start_delay_does_not_confirm_shifted_frames(
     else:
         for vsync in (42, 43, 44):
             _, row, _ = match_for(result, vsync)
-            assert row['correspondence_use'] == 'reference_only'
+            assert row['correspondence_use'] == 'matched'
             assert row['selection_evidence']['target_event_position']['before_ambiguous']
             assert row['preanalysis_candidates']
     for vsync, expected in [(45, 805), (50, 810), (90, 890)]:
@@ -430,7 +430,7 @@ def test_two_callbacks_can_disambiguate_only_with_shared_rhythm(tmp_path, platfo
             position = row.get('selection_evidence', {}).get('target_event_position', {})
             assert 'before_work_aligned' not in position
             if work == 'periodic':
-                assert row.get('correspondence_use') != 'matched'
+                assert (row.get('correspondence_use') == 'matched') == (reference is not None)
     _, row, reference = match_for(result, 90)
     assert row['correspondence_use'] == 'matched'
     assert reference['frame_identity'] == 890

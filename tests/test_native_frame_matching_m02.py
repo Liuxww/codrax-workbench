@@ -160,7 +160,8 @@ def test_shared_anchor_original_refs_components_method_and_normal_control(tmp_pa
     business = finding['comparison']['frame_match']
     business_fields = {'score', 'quality', 'reasons', 'reason_summary', 'pair_difference', 'match_basis',
                        'equivalent_baseline_frame_keys', 'target_observation_id', 'baseline_observation_id',
-                       'status', 'codrax_context', 'preanalysis_candidates'}
+                       'status', 'correspondence_use', 'reference_scope', 'codrax_context', 'preanalysis_candidates', 'baseline_priority'}
+    assert business['baseline_priority'] == 'ordinary'
     assert business == {key: row[key] for key in business_fields}
     assert [c['frame_id'] for c in business['preanalysis_candidates']] == [901]
     assert business['codrax_context'] == row['codrax_context']
@@ -194,9 +195,18 @@ def test_inserted_normal_frame_changes_neither_formal_cardinality_nor_detector_p
 
 
 def test_missing_frame_is_unmatched_and_never_reuses_a_baseline(tmp_path):
-    _, _, document = one_pair(tmp_path,
+    _, analysis, document = one_pair(tmp_path,
         target=[(41, 1., .08, ('BusinessPaint',)), (42, 1.4, .08, ('BusinessPaint',))])
     assert document['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=1)
+    added, = (f for f in analysis['findings'] if
+              f.get('comparison', {}).get('frame_match', {}).get('status') == 'unmatched')
+    delta = added['frame_attribution_difference']
+    ledger = added['frame_attribution']
+    assert delta['status'] == 'new_frame' and delta['basis'] == 'unmatched_target'
+    assert delta['baseline_duration_us'] == delta['decrease_us'] == 0
+    assert delta['increase_us'] == delta['duration_us'] == ledger['duration_us']
+    assert delta['totals_us'] == ledger['totals_us']
+    assert delta['breakdown_us'] == ledger['breakdown_us']
     paired = [row for row in document['rows'] if row['status'] != 'unmatched']
     assert len({row['baseline_observation_id'] for row in paired}) == 1
     rejected, = document['matching_audit']['unmatched_evidence']
@@ -460,7 +470,7 @@ def test_uncalibrated_multi_source_rows_cannot_share_one_reference(tmp_path):
     assert len(document['baseline_references']) == 1
     matched=[row for row in document['rows'] if row['status']!='unmatched']
     assert len(matched)==1 and matched[0]['matching_route']=='aligned'
-    assert matched[0]['correspondence_use']=='reference_only'
+    assert matched[0]['correspondence_use']=='matched'
     assert len(document['matching_audit']['unmatched_evidence'])==1
 
 
@@ -480,7 +490,7 @@ def test_ubiquitous_marker_without_distinctive_control_does_not_confirm_correspo
     assert document['counts'] == dict(baseline_jank=0, baseline_normal=1, unmatched=0)
     row, = document['rows']
     assert row['matching_route'] == 'aligned'
-    assert row['correspondence_use'] == 'reference_only'
+    assert row['correspondence_use'] == 'matched'
     assert document['matching_audit']['unmatched_evidence'] == []
     assert document['matching_audit']['groups'][0]['baseline_frame_count'] == 7
     assert len(document['matching_audit']['population']['sources']) == 8

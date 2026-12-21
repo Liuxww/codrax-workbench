@@ -1619,8 +1619,7 @@ std::vector<Array> startup_bind_evidence(const SourceSet& sources,const ScopePla
         if(operation_analysis::observation_metric_kind(scope.observation)=="jank")
             add(scope.source_index,scope.observation);
     for(const auto& request:references)
-        if(request.identity.at("purpose").text()=="baseline_frame_reference"&&
-           request.identity.at("correspondence_use").text()!="reference_only")
+        if(request.identity.at("purpose").text()=="baseline_frame_reference")
             add(request.source_index,request.identity);
 
     std::vector<Array> evidence(sources.entries.size());

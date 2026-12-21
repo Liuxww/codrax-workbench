@@ -40,14 +40,14 @@ def test_reuse_only_within_supported_sequence(tmp_path, platform, scene):
         assert not extra
         return
     assert len(extra) == 1
-    assert extra[0]['correspondence_use'] == 'reference_only'
+    assert extra[0]['correspondence_use'] == 'matched'
     assert extra[0]['baseline_observation_id'] == owner['baseline_observation_id']
     assert sum(r.get('baseline_observation_id') == owner['baseline_observation_id'] for r in doc['rows']) == 2
     analysis = prepare(result, dict(run_id='matching-sync'))['analysis']
     cards = {r['observation_id']: r['frame_card'] for r in analysis['findings'] if r.get('frame_card')}
     shared = cards[extra[0]['target_observation_id']]
     assert shared['target']['vsync_id'] == 42
-    assert shared['difference_investigation']['status'] == 'reference_only'
-    assert shared['baseline_match']['reference_only']
-    assert not shared['baseline_match']['matched']
+    assert shared['baseline_match']['matched']
+    assert 'reference_only' not in shared['baseline_match']
+    assert shared['target']['frame_attribution_difference']['status'] == 'measured'
     assert cards[owner['target_observation_id']]['baseline_match']['matched']

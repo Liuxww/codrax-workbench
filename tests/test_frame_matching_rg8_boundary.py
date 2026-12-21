@@ -295,7 +295,7 @@ def test_dispatcher_gesture_and_application_swipe_share_only_the_same_ordinal(tm
     assert len(rows(analysis, 'baseline_normal')) == 3
     assert rows(analysis, 'unmatched') == []
     assert all(row['matching_route'] == 'aligned' for row in rows(analysis, 'baseline_normal'))
-    assert any(row['correspondence_use'] == 'reference_only' for row in rows(analysis, 'baseline_normal'))
+    assert any(row['correspondence_use'] == 'matched' for row in rows(analysis, 'baseline_normal'))
 
 
 def test_input_local_ordinal_mismatch_aligns_the_shared_event_time(tmp_path):

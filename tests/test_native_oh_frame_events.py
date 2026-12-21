@@ -109,7 +109,7 @@ def test_oh_different_lifecycle_phases_cannot_force_correspondence(tmp_path):
         baseline_markers=[(.99,'H:JsUIAbility::OnBackground')])
     document=result['analysis']['comparison_contract']['frame_matching']
     row,=document['rows']
-    assert row['correspondence_use']=='reference_only'
+    assert row['correspondence_use']=='matched'
     assert row['selection_evidence']['scene_conflict']>0
 
 

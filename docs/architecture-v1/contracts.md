@@ -224,7 +224,7 @@ OpenHarmony 和卓易通宿主缺少同等窗口证据时不使用这条补充�
 
 同执行、同操作的有序分配完成后，保留原帧对、顺序和线程序列评分。未分配目标的首选有效候选若已确认给其他目标，且帧行为高度相似或紧邻同一对齐事件、绘制帧序号相同，可额外提供一次参考。候选不得跨越对齐事件、明确冲突的阶段或已有帧对。多个目标竞争时优先采用相同事件附近的同序帧，再比较行为相似度和原排序分。参考帧不能继续出借。
 
-只靠行为相似不能把基线首帧或末帧向已观测范围外延伸。复用行沿用 `correspondence_use=reference_only`，并标注 `route_reason=confirmed_baseline_reused`、`selection_tier=reuse_reference`。同一基线观测只保存一次，帧对用途取各自的匹配行。复用不增加确认匹配数，也不作为确认差异的依据。
+只靠行为相似不能把基线首帧或末帧向已观测范围外延伸。复用行使用 `correspondence_use=matched`，并标注 `route_reason=confirmed_baseline_reused`、`selection_tier=reuse_reference`。同一基线观测只保存一次，帧对用途取各自的匹配行。复用增加匹配目标数，每个目标独立计算差异。
 
 P1 按帧对判断。两侧帧前及帧内都有有效行为点位、但没有同角色共享点位时，排除此对（`disjoint_jank_behavior`），按后续档位继续选择。该基线帧仍可分给其他目标。雷达上报标记不作为共享行为。任一侧缺少有效点位时不认定完全不同。存在共享行为且未跨配对事件时，局部阶段差异不取消 P1 优先级，匹配用途仍保留原有校准和场景限制。关键事件远近冲突始终优先排除。
 
@@ -748,7 +748,7 @@ group 与 wait_ns。基线补查计入既有 frame_followup 查询次数。覆�
 文件定位只使用该来源上能关联等待的文件页和请求链。缺名称、设备或 inode 时保留缺口。鸿蒙、安卓、卓易通均以本侧
 实际采集为准，安卓 ART 锁语义不套用到无对应点位的平台，卓易通客体线程不得直接作为宿主调度身份。
 帧内量测 `pair_examples` 附在本操作对应的根因组或供给量测内，保留两侧观察 ID、VSync 及基线丢帧状态。
-只读配对已核实的双侧原生记录，排除仅供参考和低分兜底。按角色分别对照主线程同名唯一函数的排他 CPU 与调用次数、
+只读配对已核实的双侧原生记录，包含所有已匹配帧。按角色分别对照主线程同名唯一函数的排他 CPU 与调用次数、
 主线程 I/O 等待，供给只比较相同估算口径且完整覆盖的参与线程。各组展示增量样本并保留反向对照。
 缺少任一侧不能按零补齐。双方丢帧仅解释帧内局部差异，不能单独证明新增丢帧。不得用帧长或根因组总数代替。
 操作小结绑定 `operation_evidence.supply_breakdown`。操作与版本总述只概括正文问题，供给分项放在对应问题下。
@@ -1506,7 +1506,7 @@ TF-IDF 和至多 32 维的截断 SVD 投影，两侧使用同一投影。存在�
 同操作的有序分配完成后，缺少关键事件校准的帧可以复用应用线程已提取的点位组。
 在相容候选池中用点位组相对帧起点的偏移计算相似度，扣除候选池背景后参与排序。
 重新选择限制在原有相邻帧对之间，保留一对一顺序。证据接近时仍按配对事件时间或操作
-进度给参考。重新选中的帧为 `reference_only`，选中依据的 `point_episode` 记录原行为分、
+进度选帧。重新选中的帧为 `matched`，选中依据的 `point_episode` 记录原行为分、
 时序相似度和候选池背景。缺少组证据时沿用既有结果。安卓、卓易通和鸿蒙各自沿用
 平台原有帧边界和线程归属。该计算复用已提取的点位组。分析指纹为
 `exact-operation-thread-event-routing/15-relative-point-episodes`。
@@ -1517,7 +1517,7 @@ TF-IDF 和至多 32 维的截断 SVD 投影，两侧使用同一投影。存在�
 且缺少可确认对应的事件或区间证据，可在原有有序一对一分配中优先选位置接近的参考帧。
 优先使用双方无重复歧义的配对事件计算时间或事件内进度差，缺少可比较事件时可用双方
 可信操作边界计算进度差。最近位置的残差须在现有匹配时间容差内，超出容差时保留行为
-排序。结果 `correspondence_use=reference_only`，
+排序。结果 `correspondence_use=matched`，
 `selection_evidence.position_reference` 给出定位依据、距离、近似候选数量和有界备选。
 分析指纹为 `exact-operation-thread-event-routing/14-ambiguous-position-reference`。
 
@@ -1575,7 +1575,7 @@ counts 对新增状态仅返回非零项。操作状态与帧前独立标记分�
 对齐的事件重设位置坐标。配对事件和局部时间或进度用于定位候选，已有局部行为特征
 通过同一个评分和有序一对一分配选帧。场景冲突和位置覆盖用于候选排序，缺少事件
 不触发另一套评分。结果 `matching_route=aligned`，`correspondence_use` 是帧对用途，
-证据不足时为 `reference_only`，正式差异归因仍按确认用途准入。历史结果中的旧路由
+选定帧对统一参与差异归因，保留原匹配依据和证据局限。历史结果中的旧路由
 可读。分析指纹为 `exact-operation-thread-event-routing/12-unified-event-alignment`。
 
 ## 2026-11-19 Running 段调度优先级
@@ -1615,8 +1615,7 @@ Python 运行编排统一复用 `codrax_runtime.invocation_timeout_seconds`，�
 参考帧先比较场景冲突、窗口阶段和能否在搜索范围内分配，窗内按帧内与帧前行为择优。
 不再比较位置档、窗口内绝对位置残差、操作相对时间差或事件时间分。
 行为证据相同时保留原有雷达与帧长辅助规则，以及稳定顺序。整行候选都缺少共有
-行为证据时，可在场景约束内按位置提供参考，并明确说明依据。参考帧仍是
-`reference_only`，严格路径及整组单调一对一约束沿用既有契约。
+行为证据时，可在场景约束内按位置提供参考，并明确说明依据。选定后按已匹配处理，整组单调一对一约束沿用既有契约。
 
 已保存的历史位置档仍可读。新结果该字段为空，位置残差、事件时间权重和搜索窗口用于复核。
 分析指纹升级为 `exact-operation-thread-event-routing/10-reference-behavior-ranking`，
@@ -1778,7 +1777,7 @@ Facade 仅在显式 resume 且待补总结时越过 completed 快返；原生检
 
 入选深查的操作读取保存事实及匹配候选，排除已确认的测试执行/操作覆盖差异。
 当前入口沿用原生匹配。其余全部目标丢帧提交 Codrax，不能再只挑代表帧。原本有基线的帧必须保留
-该基线；不充分、无对应等意见只能将原候选降为 `reference_only`。双侧裁片齐备时，
+该基线，证据局限保留在复核意见中。双侧裁片齐备时，
 已有核验帧对且裁片完整覆盖的目标沿用所列双侧帧范围。其余可定位的编号 doFrame
 逐帧调用 Codrax 原生选帧，再按工具返回的双侧查询测量。搜索范围为各自阶段或操作窗口
 与裁片导出收据覆盖的交集，用各自 Trace 时钟的半开区间。已保存参考帧仅作线索。
@@ -2124,7 +2123,7 @@ C++ ScopePlanner 在检测完成时统一写入 FrameDirectory，目标、基线
 雷达标记、已有匹配窗口时长、行为分数、相对位置和稳定顺序选择；计数为 0 或 ≤6 的
 有效标记也有标记优先级。无效计数不提供该优先级。候选展示与最终 strict/fallback
 选择共用 C++ 排序函数。严格路径保留最大可达覆盖、单调一对一；参考可复用且不抢占
-严格容量。没有校准仍为 reference_only，不计严格匹配率，不触发确认性差异调查。
+严格容量。选定帧统一计入匹配率和差异分析。
 现有计数/onVsync/前帧结束窗口、首帧缺窗语义、首因、预算和取消边界不变。
 
 无新 C ABI、配置项或结果状态；可选算法审计新增 candidate_preference。
@@ -10764,8 +10763,7 @@ Cross-version TIDs need not be equal. Missing/ambiguous names or frame types sta
 
 C++ ranking is key-event first subsequent frame, corresponding event vicinity within one second,
 existing admitted candidates, then longest available candidate. Assignment remains monotone one-to-one;
-insufficient candidates stay unmatched. `selection_tier=longest_fallback` has low confidence and
-`correspondence_use=reference_only`; numerical work comparisons must not claim confirmed equivalence.
+insufficient candidates stay unmatched. Selected longest-fallback pairs participate in the same comparisons as other matches.
 
 For AOSP/guest frames, valid Trace jank counts times configured period provide the matching duration
 on both sides, including counts below the jank threshold. Harmony and missing/invalid counts use actual
@@ -10986,7 +10984,7 @@ operation-agent-summary/14-llm-ranked-baseline-table 恢复既有直连模型流
 C++ 在已有轻扫匹配特征上先决定每个目标帧的路径。已有配对关键事件的首帧／近事件
 位置，或双侧明确语义边界夹定的区间，走 strict；严格配对失败也不转 fallback。
 严格配对先完成，参考行不占用其一对一顺序容量，不扩充严格路径既有特征权重人口。
-没有有效校准时只建立同操作 reference_only 参考，复用已有主／渲染行为及上下文，
+没有有效校准时保留同操作内的选帧依据，复用已有主／渲染行为及上下文，
 行为得分优先、操作相对位置辅助，不按最长基线帧强制选择。每目标最多一条参考，
 可重复引用同一基线；基线观测和查询按原身份去重，参考不证明同义帧、退化或因果。
 既有不确定检测状态不伪装为正常。原第一根因保留。
@@ -11001,8 +10999,7 @@ C++ 在已有轻扫匹配特征上先决定每个目标帧的路径。已有配�
 匹配行新增 matching_route、route_reason、correspondence_use；参考行以 reference_scope
 区分同执行/跨执行，均属必需业务字段，
 不随可选审计裁剪；route_counts 单列 strict/fallback/unmatched。既有 counts 保持
-基线状态清单口径，不作为严格匹配率；报告按 matched/reference_only 分开统计，
-参考不计入匹配率、不触发确认性差异调查。现有最长帧 reference_only 兼容门禁保留。
+基线状态清单口径。报告只统计已匹配和未匹配，所有选定帧对参与差异分析。
 分析指纹升级 exact-operation-thread-event-routing/7-existing-facts-reference，解析
 缓存和轻扫提取版本不变。部署原生库和配套 Python／报告资源后重跑生效；旧结果
 不自动重算。回退整套上一版本及原生库，缓存由分析指纹隔离。
@@ -11936,7 +11933,7 @@ aggregate 覆盖度校正和 fit 改造等属于另行评估事项，不能把�
 焦点和组件属于其 package 的 serviceCreate 可作为有语义的 navigation 事件；SDK
 服务异步交付不作为场景边界。仅复用已有
 事件遍历，不增加来源扫描或事实查询。已配对事件的阶段冲突保留为择优惩罚，不再
-被同操作的宽松兼容结果无声覆盖；冲突候选只可作为 reference_only 保持覆盖。
+被同操作的宽松兼容结果无声覆盖；冲突信息留在选择证据中，选定帧统一参与差异分析。
 帧匹配轻量事件与 `operation_landmarks` 共用 `pair_operation_events`。对同类、
 同语义的连续点击或滑动（`click`、`gesture`、`swipe`），若两侧观测次数不同且较短
 序列至少有两项、全部参与事件配对，复用事件歧义容差（16,667 微秒）核对相对时序。
@@ -11993,7 +11990,7 @@ aggregate 覆盖度校正和 fit 改造等属于另行评估事项，不能把�
 时间/进度融合采用显式先验：有可比较位置代价时，位置占比为
 0.2+0.6*key_event_weight；靠近双侧共同事件时较高，远离时衰减到进度辅助占比。
 这不是标注训练出的概率；最终候选必须自己满足既有事件校准或双侧语义区间条件，
-否则保持 reference_only，不能借用其他候选的校准结论。
+否则仅保留实际选帧依据，不能借用其他候选的校准结论。
 调用内容、前后上下文继续提供对应证据，目标独有异常不是必须在基线出现的条件；
 雷达和帧长仍为辅助依据。原始 doFrame VSYNC 优先于雷达扩展窗口的重叠帧定位，
 不能因窗口覆盖前序帧而拒绝已存在的目标帧。本次不改变根因规则与雷达检测阈值。
@@ -12967,7 +12964,7 @@ frame_duration_features 对鸿蒙有效上报记录 matching_start_ns、matching
 
 ## 2026-12-16 基线帧分档与有序分配
 
-原生内核在已有操作身份、线程和平台范围内按基线物理帧分档。检测为丢帧的优先级最高（jank），雷达模式下有效点位已归属且未触发丢帧的正常帧其次（radar_normal），其余已检测的正常帧最后（ordinary）。未知状态不充当普通帧。帧状态仍使用 baseline_jank / baseline_normal。基线档位与目标帧、基线帧的对应可信度独立，reference_only 不计入正式匹配。
+原生内核在已有操作身份、线程和平台范围内按基线物理帧分档。检测为丢帧的优先级最高（jank），雷达模式下有效点位已归属且未触发丢帧的正常帧其次（radar_normal），其余已检测的正常帧最后（ordinary）。未知状态不充当普通帧。帧状态仍使用 baseline_jank / baseline_normal。基线档位用于候选排序，选定后统一计入匹配。
 
 安卓和卓易通客体使用 doFrame 关联的有效计数，零和等于计数阈值均属未超阈值。鸿蒙和卓易通宿主按应用与 RenderService 分开。UI 卡顿要求 filterType 为 0，RS 卡顿保留现有回调和渲染周期归属，卡顿超过 100 ms 才命中。动效按原场景、标识及半开窗口选取最长帧，要求上报和实测均超过 33 ms 才命中。有效报告未达到条件时只标记归属帧。重复命中取最高档。无可用帧归属的报告不按时间就近借用。
 
