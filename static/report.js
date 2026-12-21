@@ -1860,14 +1860,15 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
             if(marker==='FrameNode'&&fn.specialty==='oh_ui_render_task_execution')label='RenderTask';
             // A transaction label carries an identity, not a function name.
             if(fn.specialty==='oh_rs_transaction_handling')label=fn.display_title;
-            label=label.replace(/ [\w.]+:[-\d].*$/,'');
+            label=loadPointTitle(label.replace(/ [\w.]+:[-\d].*$/,''),fn.display_title);
+            if(!label)continue;
             markers.set(label,(markers.get(label)||0)+time);
           }
           const names=[...markers.keys()].sort((a,b)=>markers.get(b)-markers.get(a)||a.localeCompare(b));
           const primary=names[0];
           const term=['measure','layout','draw','android_rv_create','android_rv_bind'].includes(fn.specialty)&&viewTerms.get(primary);
           const point=primary?(term&&names.length===1?term+'（'+primary+'）':primary+(names.length>1?'等':'')):'';
-          const cause=point?point+'高负载':original?.root_cause||source?.root_cause||fn.display_title||(!delta&&fn===functions[0]&&title)||name+'高负载';
+          const cause=point?point+'高负载':loadPointTitle(original?.root_cause||source?.root_cause||fn.display_title||(!delta&&fn===functions[0]&&title)||name+'高负载');
           const facts=[partLabel(fn.role)];
           if(delta){
             facts.push(comparisonText(fn));
@@ -2198,6 +2199,20 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
       }
       return row;
     });
+  }
+
+  function causeClusterKey(title){
+    return String(title||'').replace(/(?<![A-Za-z0-9_])(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)(?![A-Za-z0-9_])/g,'{n}');
+  }
+
+  function loadPointTitle(label,displayTitle){
+    // Et points end before the caller. The native title uses the complete record.
+    if(/^(?:H:)?Et:/.test(label)&&displayTitle)label=displayTitle.replace(/高负载$/,'');
+    // Apply the same numeric boundaries as the overview. Keep GLES2 and GLES3 distinct.
+    const key=causeClusterKey(label);
+    if(!key.includes('{n}')&&!key.includes('<number>'))return label;
+    return key.replace(/(?:\{n\}|<number>)/g,'').replace(/\[\s*\]|\(\s*\)/g,'')
+      .replace(/,+/g,',').replace(/[\s,:#-]+(?=高负载$|$)/,'').replace(/\s+/g,' ').trim();
   }
 
   function frameCostLabels(){
@@ -4009,10 +4024,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     document.addEventListener("DOMContentLoaded",()=>{initIssueList();renderSingleRootCauseChart();renderApplicationDonutChart();});
   }else{
     initIssueList();renderSingleRootCauseChart();renderApplicationDonutChart();
-  }
-
-  function causeClusterKey(title){
-    return String(title||'').replace(/(?<![A-Za-z0-9_])(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)(?![A-Za-z0-9_])/g,'{n}');
   }
 
   function getFrameRootCauses(item){

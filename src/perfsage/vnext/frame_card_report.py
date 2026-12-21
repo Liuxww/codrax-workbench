@@ -502,6 +502,9 @@ class FrameReportScan:
         # jank. Only the detected inventory belongs in the baseline list.
         if card is None or (side!='target' and not _baseline_jank(row)):return
         self.positions[side].append(index)
+        if self.refresh_heads and 'ledger_heads' in card:
+            card=card.copy()
+            del card['ledger_heads']
         if side=='target' and self.refresh_heads:
             from .ledger_overview import project_heads
             project_heads((card,))

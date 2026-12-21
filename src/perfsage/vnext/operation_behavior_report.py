@@ -58,12 +58,18 @@ def issue_operands(target, baseline, delta):
         entry['baseline_us'] += prior
         if detail:
             entry['detail'] = detail
+    format_point = None
     for row in (target.get('functions', ()) if new else delta.get('function_changes', ())):
         if row.get('frame_entry'):
             continue
         role, name = row['role'], row['name']
         points = row.get('trace_points_us' if new else 'target_trace_points_us') or row.get('baseline_trace_points_us') or {}
         point = next(iter(points)) if len(points)==1 else name
+        if re.search(r'[0-9]|<number>|(?:^|:)Et:', point):
+            if format_point is None:
+                from .ledger_overview import load_point_formatter
+                format_point = load_point_formatter()
+            point = format_point(point, row.get('display_title'))
         record(('load',role,name),point,row['load_us' if new else 'target_us'],0 if new else row['baseline_us'])
     for side, source in enumerate((target,baseline)):
         for lock in source.get('lock_groups', ()):

@@ -88,6 +88,23 @@ assert.deepEqual([remainder.target,remainder.baseline,remainder.delta],[0.089,0,
 const unpaired={frame_attribution:{duration_us:2000,totals_us:{io:2000},breakdown_us:{io:{}}},
   frame_attribution_difference:{status:'new_frame',duration_us:2000}};
 assert.match(ctx.displayedFrameRows({target:unpaired})[0].root_cause,/新增/);
+const eventName='H:Et:123,1000000,1000010,RefreshProduct,1,[page.cpp(Update:20)]';
+const eventTitle='RefreshProduct事件回调处理（提交自 page.cpp::Update）';
+const eventFn={role:'main',name:eventName,raw_name:eventName,load_us:2000,calls:1,
+  display_title:eventTitle+'高负载',trace_points_us:{'Et:123,1000000,1000010,RefreshProduct,1,':2000}};
+const costs={duration_us:2000,totals_us:{load:2000},breakdown_us:{load:{main:2000}}};
+const eventFrame={frame_attribution:{...costs,functions:[eventFn]}};
+assert.equal(ctx.frameAttributionRows(eventFrame)[0].root_cause,'高负载·'+eventTitle+'高负载');
+assert.equal(ctx.frameAttributionRows(eventFrame)[0].traceBinding.fn.raw_name,eventName);
+eventFrame.frame_attribution_difference={...costs,status:'measured',function_changes:[{
+  ...eventFn,target_us:2000,baseline_us:500,delta_us:1500,target_trace_points_us:eventFn.trace_points_us,
+  baseline_trace_points_us:{'Et:345,2000000,2000010,RefreshProduct,1,':500}}]};
+assert.equal(ctx.displayedFrameRows({target:eventFrame,baseline_match:{matched:true}})[0].root_cause,
+  '高负载·'+eventTitle+'负载增加');
+for(const label of ['GLES2 123','GLES2 456','GLES2 0xabc']){
+  const fn={...eventFn,name:label,raw_name:label,display_title:label+'高负载',trace_points_us:{[label]:2000}};
+  assert.equal(ctx.frameAttributionRows({frame_attribution:{...costs,functions:[fn]}})[0].root_cause,'高负载·GLES2高负载');
+}
 assert.equal(ctx.displayedFrameRows({target:unpaired})[0].comparison_tables[0].rows[0].baseline,0);
 assert.doesNotMatch(ctx.frameAttributionRows(unpaired)[0].root_cause,/新增|增加/);
 const insufficient={status:'执行证据不足，仅对比已对齐阶段',detail:'执行详情'};

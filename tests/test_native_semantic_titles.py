@@ -49,6 +49,9 @@ def semantic_result(tmp_path_factory):
     def span(a, b, name):
         event(a, f'print: B|100|{name}')
         event(b, 'print: E')
+    # The exclusive ledger needs a measured CPU supply to admit a load title.
+    for stamp in (.89, 1.2 + len(CASES)*.2):
+        event(stamp, 'cpu_frequency: state=2000000 cpu_id=0')
     event(.9, 'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R '
               '==> next_comm=app next_pid=100 next_prio=120')
     for index, (name, _) in enumerate(CASES):
@@ -89,6 +92,13 @@ def test_known_aliases_unknown_fallback_and_final_card(semantic_result, index, c
     assert len(causes) == 1, causes
     primary = causes[0]
     assert primary['root_cause'] == expected, primary
+    if raw.startswith('H:Et:'):
+        from perfsage.vnext.operation_behavior_report import issue_operands
+        card = finding['frame_card']
+        assert card['ledger_heads']['single']['label'] == '高负载·' + expected
+        ledger = card['target']['frame_attribution']
+        operands = issue_operands(ledger, {}, dict(status='new_frame'))
+        assert expected[:-3] in [item['title'] for item in operands]
     chart = finding['frame_card']['trace_evidence']['target']
     assert raw in {event.get('name') for track in chart['tracks'] for event in track['events']}
     assert primary['impact_duration_ns'] == 98_000_000

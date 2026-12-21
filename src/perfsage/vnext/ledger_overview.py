@@ -3,7 +3,7 @@ import json
 from functools import lru_cache
 
 
-VERSION = "card-ledger-heads/1"
+VERSION = "card-ledger-heads/2"
 
 
 @lru_cache(maxsize=1)
@@ -12,7 +12,19 @@ def _projection_source():
     script = (ReportRenderer().static_dir / 'report.js').read_text('utf8')
     start = script.index('// BEGIN SHARED FRAME PROJECTION')
     end = script.index('// END SHARED FRAME PROJECTION', start)
-    return script[start:end] + """
+    return script[start:end]
+
+
+def load_point_formatter():
+    """Format operation evidence with the same point labels as frame cards."""
+    import quickjs
+    source = _projection_source()
+    start = source.index('function causeClusterKey(')
+    end = source.index('function frameCostLabels(', start)
+    return quickjs.Context().eval(source[start:end] + 'loadPointTitle')
+
+
+_SELECT_HEADS = """
     (text => {
       const card = JSON.parse(text);
       const head = rows => {
@@ -48,7 +60,7 @@ def project_heads(cards):
             continue
         if select is None:
             import quickjs
-            select = quickjs.Context().eval(_projection_source())
+            select = quickjs.Context().eval(_projection_source() + _SELECT_HEADS)
         baseline = card.get('baseline') or {}
         delta = (target.get('frame_attribution_difference') or info.get('frame_attribution_difference')
                  or (card.get('difference_investigation') or {}).get('frame_attribution_difference'))

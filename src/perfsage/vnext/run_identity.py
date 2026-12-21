@@ -29,7 +29,7 @@ def _analysis_fingerprint(manifest,backend):
             root_event_marks="native-call-refs-and-saved-supply-bands/2",
             clock_alignment=CLOCK_ALIGNMENT_VERSION,
             frame_comparison_scope='exact-operation-thread-event-routing/42-drawing-tiebreak',
-            frame_overview='card-ledger-heads/1',
+            frame_overview='card-ledger-heads/2',
             frame_difference_admission='matched-or-new-frame/3',
             frame_delta_attribution='frame-delta-attribution/2',
             frame_supply_attribution='exclusive-supply/4',
