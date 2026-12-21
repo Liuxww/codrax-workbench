@@ -38,7 +38,11 @@ frame_information.frame_attribution_ref 指向 [列表名, 下标或候选键, t
 脚本在导航和绘制前恢复原字段。只共享完整内容一致的账本，差异和窗口仍绑定原卡片。
 
 鸿蒙、卓易通和安卓均在原生帧对比较完成后投影。帧卡检查点、analysis.json 的帧卡和离线 HTML
-保留分类账本、等待证据及差异结果。frame_attribution.scheduler 逐事件数组仅供计算；
+保留分类账本、等待证据及差异结果。三平台单帧与差异 TOP 共用标题投影。
+entry_blockers 和 wait_rows 中，线程展示名与原名不同时输出 display_thread_name 和
+display_waiter，复用原生线程规范化及结论标题清理规则。锁与持锁线程的 title 同样清理。
+原始线程名、线程 ID、锁键、配对、耗时及排序保持原义。旧账本可省略展示字段。
+frame_attribution.scheduler 逐事件数组仅供计算；
 持久化 scheduler_names 按 TID 首次出现取名，competition_peers 按 entry、waiter_tid 和竞争线程
 thread_id 累计 overlap_us，保留首次出现顺序。页面按组及所选线程合并后排序展示前三名。
 从旧检查点发布和从旧分析文件重建报告时执行相同投影，原文件不变。逐事件调查仍需对应 Trace。

@@ -7,6 +7,7 @@ namespace perfsage::unit::grouping {
 std::string canonical_name(const std::string&);
 std::string canonical_caller(const std::string&);
 std::string canonical_thread(const std::string&);
+std::string conclusion_display_text(const std::string& raw,const std::string& mechanism);
 facts::Value concrete_signature(const facts::Value& hypothesis);
 // Fixed mechanism identities for saved frame cards, independent of adaptive batches.
 facts::Value frame_problem_index(const facts::Value& request,const ControlView& control);

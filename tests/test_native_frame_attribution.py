@@ -358,6 +358,22 @@ assert.equal(waitSwap[0].root_cause,'同步等待·Render被WorkerA阻塞，Work
 assert.equal(waitSwap[0].impact_us,3500);
 assert.equal(waitSwap.length,1);
 assert(waitSwap[0].evidence.includes('新增问题'));
+const numbered={part:'blocker_load',thread_name:'OS_IPC_1_2184',display_thread_name:'OS_IPC',
+  waiter:'Render-23',display_waiter:'Render',thread_id:2184,episodes:1,exclusive_us:3500,impact_us:3500};
+const numberedLedger={revision:5,duration_us:3500,totals_us:{sleep:3500},
+  breakdown_us:{sleep:{blocker_load:3500}},wait_rows:{sleep:[numbered]}};
+const numberedSingle=context.frameAttributionRows({frame_attribution:numberedLedger})[0];
+assert.equal(numberedSingle.root_cause,'同步等待·Render被OS_IPC阻塞，OS_IPC线程高负载');
+assert(numberedSingle.evidence.includes('OS_IPC_1_2184（TID 2184）'));
+const numberedDelta=context.frameAttributionRows({frame_attribution_difference:{...numberedLedger,
+  status:'measured',wait_rows:{sleep:[{...numbered,thread_name:'cgi-ui-4',display_thread_name:'cgi-ui',
+  baseline_us:500,target_us:4000}]}}},true)[0];
+assert.equal(numberedDelta.root_cause,'同步等待·Render被cgi-ui阻塞，cgi-ui线程高负载');
+assert.equal(numberedDelta.levels.join('·'),numberedDelta.root_cause);
+assert.equal(numberedDelta.impact_us,3500);
+assert.equal(context.frameTitleText('ART InternTable锁竞争，TP-CPUBound-2线程优先级反转'),
+  'ART InternTable锁竞争，TP-CPUBound线程优先级反转');
+assert.equal(context.frameTitleText('GLES3高负载'),'GLES3高负载');
 assert.equal(residual[0].impact_us,6000);
 const first=context.frameAttributionRows({function_name:'FixedA',
   analysis_results:[{root_cause:'SlowTail高负载',root_cause_id:'function_load',evidence:'SlowTail：原证据'}],
@@ -824,6 +840,25 @@ def test_frame_specialty_files_and_wait_union(tmp_path, platform):
     assert ledger["wait_context_us"]["sleep"][ident] == 30000
     assert sum(ledger["breakdown_us"]["sleep"].values()) == 30000
     assert sum(ledger["totals_us"].values()) == ledger["duration_us"]
+
+
+@pytest.mark.parametrize("platform", ["harmony", "guest", "aosp"])
+def test_numbered_blocker_preserves_trace_identity(tmp_path, platform):
+    from test_native_frame_difference import trace, _native
+    target, baseline = tmp_path / "target.ftrace", tmp_path / "base.ftrace"
+    frequency = [(.9, 2000), (1.12, 2000)]
+    trace(target, platform=platform, duration=.08, frequency=frequency, switches=[
+        (1.005, 100, 200, "S", 120), (1.035, 200, 100, "S", 120)])
+    target.write_text(target.read_text(encoding="utf8").replace("Worker", "Worker123"), encoding="utf8")
+    trace(baseline, platform=platform, duration=.02, frequency=frequency)
+    result = _native(tmp_path, target, baseline, config_overrides={"frame_platform": platform})
+    frame = next(r for r in result["findings"] if r["side"] == "target" and r["metric_kind"] == "jank")
+    ledger = frame["frame_attribution"]
+    for rows in (ledger["entry_blockers"]["sleep"], ledger["wait_rows"]["sleep"],
+                 frame["frame_attribution_difference"]["wait_rows"]["sleep"]):
+        worker = next(row for row in rows if row["thread_id"] == 200)
+        assert worker["thread_name"] == "Worker123"
+        assert worker["display_thread_name"] == "Worker"
 
 
 def test_frame_evidence_is_not_capped_before_ledger_projection():

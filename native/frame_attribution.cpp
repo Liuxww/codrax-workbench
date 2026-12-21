@@ -1370,11 +1370,11 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             if(mechanism=="priority_inversion")
                 leader["priority_pairs"]=w.inversion.rows(scope.tid,instance.first);
             if(!worker.empty()&&cause!="原因待确认")
-                leader["title"]=(mechanism=="load"||mechanism=="io_wait")?cause:thread+cause;
+                leader["title"]=(mechanism=="load"||mechanism=="io_wait")?cause:grouping::conclusion_display_text(thread+cause,mechanism);
         }
         const auto residual=account.duration-total(parts);
         if(residual)parts["unexpanded"]+=residual;
-        lock_groups.emplace_back(Object{{"lock_group",Array{kind,key}},{"title",lock_title(kind,key)},
+        lock_groups.emplace_back(Object{{"lock_group",Array{kind,key}},{"title",grouping::conclusion_display_text(lock_title(kind,key),"lock")},
             {"thread_id",waiter},{"role",waiter==scope.tid?"main":"render"},
             {"duration_us",account.duration},{"parts_us",amounts(parts)},{"leader",std::move(leader)},
             {"intervals_us",std::move(account.intervals)}});
@@ -1413,6 +1413,12 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             {"intervals_us",std::move(spans)},{"episodes",I(w.episodes.size())}});
         if(!links.empty())entry_ranking[entry].items().back()["lifecycle"]=links;
         if(entry!="lock") {
+            auto& blocker=entry_ranking[entry].items().back();
+            const auto worker=name(tid).text(),subject=name(waiter).text();
+            const auto display_worker=grouping::conclusion_display_text(grouping::canonical_thread(worker),"sleep_dependency");
+            const auto display_waiter=grouping::conclusion_display_text(grouping::canonical_thread(subject),"sleep_dependency");
+            if(display_worker!=worker)blocker["display_thread_name"]=display_worker;
+            if(display_waiter!=subject)blocker["display_waiter"]=display_waiter;
             Amounts mechanisms;
             for(const auto& [part,t]:w.parts) {
                 const bool io=part=="long_io"||part=="other_short_io"||part=="frequent_small_io"||part=="unknown_length_io";
@@ -1423,6 +1429,8 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                 row["role"]=waiter==scope.tid?"main":"render";
                 row["waiting_thread_id"]=waiter;
                 row["waiter"]=name(waiter);
+                if(display_worker!=worker)row["display_thread_name"]=display_worker;
+                if(display_waiter!=subject)row["display_waiter"]=display_waiter;
                 row["part"]="blocker_"+part;
                 if(rs&&harmony&&part=="load"&&name(tid).text().find("RSUniRender")==0) {
                     auto draws=worker_draws(store,tid,w.running,control);

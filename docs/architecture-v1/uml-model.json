@@ -2158,6 +2158,7 @@
         "frame_attribution(SourceEntry, ScopeDescriptor, ScopeEvidence, ComparisonFrameWork, finding, CpuFrequencyDomains, ControlView, ConstraintFactsSource, allow_work_observation, FrameIoAccess) -> frame-attribution/1",
         "sparse_work by role: unknown_cpu_execution, observed_work_ns, covered_running_ns, unexplained_running_ns, coverage_ratio",
         "wait_rows worker evidence: other_functions (running_time, cpu_load, equivalent_running_status, cnt), io_objects and io_details scoped by worker and side",
+        "entry_blockers and wait_rows: optional display_thread_name and display_waiter from grouping::canonical_thread and conclusion_display_text. Raw names and thread IDs identify evidence. Differences carry the observed side's labels.",
         "wait_rows and lock_groups: exclusive worker cluster attribution, occupant_groups scoped by worker and candidate CPU, target_ and baseline_ evidence on differences",
         "priority_pairs by worker or lock leader: main_tid, main_priority, blocker_tid, blocker_priority, duration_us; target_ and baseline_ on differences",
         "trace_points_us per function group; RS surface_draws by node owner pid with process_name, surface, node_id, source_line and exclusive running_us; target_ and baseline_ on differences",

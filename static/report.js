@@ -1763,9 +1763,9 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
       let newPart=false,traceBinding={};
       const add=(us,levels,details='',supplement=false,source=null,parent=context.length===1?context[0]:null,extra)=>{
         if(!us)return;
-        const path=[heading,...levels];
+        const path=[heading,...levels.map(level=>frameTitleText(level)||'已记录活动')];
         if(group==='load'&&levels.length&&!/(?:高负载|原因待确认|根因待确认)$/.test(levels[0])){
-          path[1]=levels[0].replace(/(?:占用关键帧|耗时)$/,'').trimEnd()+'高负载';
+          path[1]=path[1].replace(/(?:占用关键帧|耗时)$/,'').trimEnd()+'高负载';
         }
         if(waiting)details=[category,details].filter(Boolean).join('，');
         rows.push({root_cause:path.join('·'),levels:path,impact_us:us,details,source,parent,
@@ -1970,10 +1970,11 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
           }
           if(contributor){
             const worker=contributor.thread_name||(workerRow?.thread_id!=null?'TID '+workerRow.thread_id:'');
-            const relation='被'+worker+'阻塞';
+            // Bind evidence by the original identity even if two workers share a title.
+            const rawRelation='被'+worker+'阻塞';
             const related=sources.filter(row=>isDependency(row)&&
               (row.root_cause_thread_id==null||row.root_cause_thread_id===contributor.thread_id)&&
-              row.root_cause.includes(relation));
+              row.root_cause.includes(rawRelation));
             const workerId=row=>row.root_cause_id?.replace(/^blocker_/,'');
             dependency=related.find(row=>
               (reason==='load'&&['function_load','thread_high_load'].includes(workerId(row)))||
@@ -1990,14 +1991,16 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
             const [tid]=tids;
             const owner=tids.size===1&&(data.scheduler_names?.[tid]||
               labels[frame.scheduler_threads?.find(thread=>thread.thread_id===tid)?.role]);
-            const subject=saved?.root_cause.split(relation)[0]||workerRow?.waiter||owner||'线程';
+            const subject=saved?.root_cause.split(rawRelation)[0]||contributor.display_waiter||workerRow?.waiter||owner||'线程';
             if(worker){
+              const workerTitle=contributor.display_thread_name||contributor.thread_name||'未知线程';
+              const relation='被'+workerTitle+'阻塞';
               if(reason==='lower_capacity')relationTitle=subject+relation+'，核簇供给不足';
               else if(saved)relationTitle=saved.root_cause;
               else if(original&&contributor.mechanism===reason&&original.includes('阻塞，')){
                 relationTitle=original.replace(/^线程(?=被)/,()=>subject).replace(/^gc_completion_wait(?=被)/,'GC完成等待');
               }else{
-                const thread=worker.endsWith('线程')?worker:worker+'线程';
+                const thread=workerTitle.endsWith('线程')?workerTitle:workerTitle+'线程';
                 const cause=reason==='load'?thread+'高负载':reason==='io_wait'?thread+'IO阻塞':
                   ['unexpanded','truncated','unresolved','cycle','ambiguous','handoff','d'].includes(reason)?
                     '阻塞线程根因待确认':supplyFamilies[reason]||label;
@@ -2214,8 +2217,12 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
   function loadPointTitle(label,displayTitle){
     // Et points end before the caller. The native title uses the complete record.
     if(/^(?:H:)?Et:/.test(label)&&displayTitle)label=displayTitle.replace(/高负载$/,'');
+    return frameTitleText(label);
+  }
+
+  function frameTitleText(label){
     // Apply the same numeric boundaries as the overview. Keep GLES2 and GLES3 distinct.
-    const key=causeClusterKey(label);
+    const key=causeClusterKey(label).replace(/(?:[_#-](?:\{n\}|\d+))+(?![A-Za-z0-9_])/g,'{n}');
     if(!key.includes('{n}')&&!key.includes('<number>'))return label;
     return key.replace(/(?:\{n\}|<number>)/g,'').replace(/\[\s*\]|\(\s*\)/g,'')
       .replace(/,+/g,',').replace(/[\s,:#-]+(?=高负载$|$)/,'').replace(/\s+/g,' ').trim();

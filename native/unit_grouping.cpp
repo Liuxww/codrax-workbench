@@ -359,6 +359,8 @@ std::string without_title_amounts(const std::string& text) {
     return output;
 }
 
+} // namespace
+
 // Final user-facing titles omit numeric data. Raw names, evidence, signatures,
 // counts and durations remain unchanged and available in the details.
 std::string conclusion_display_text(const std::string& raw,const std::string& mechanism) {
@@ -400,6 +402,7 @@ std::string conclusion_display_text(const std::string& raw,const std::string& me
     return title.empty()&&!raw.empty()?"已记录活动":title;
 }
 
+namespace {
 // Freeze the pre-existing adaptive group key while correcting its displayed
 // name. The additional cause-category directory owns the new presentation key.
 std::string frozen_feature_label(const V& hypothesis) {
