@@ -3,8 +3,10 @@
 #include "oh_frame_events.h"
 #include "ordered_pairs.h"
 #include <charconv>
+#include <locale>
 #include <regex>
 #include <set>
+#include <sstream>
 
 namespace perfsage::unit::timeline {
 using facts::Array;
@@ -112,9 +114,15 @@ inline bool replay_interaction(Point& p,std::string_view s,std::string_view app)
             };
             I x,y,w,h;
             std::uint64_t id;
-            double alpha;
             if(!parse(x,", ")||!parse(y,", ")||!parse(w,", ")||!parse(h,"), id:")||
-               !parse(id,", alpha:[")||!parse(alpha,"]")||!(alpha>=0&&alpha<=1)||w<=0||h<=0)return false;
+               !parse(id,", alpha:[")||w<=0||h<=0)return false;
+            // Older libstdc++ only provides integer from_chars.
+            const auto close=s.find(']');
+            if(close==s.npos||!close||s.front()=='+')return false;
+            std::istringstream input{std::string(s.substr(0,close))};
+            input.imbue(std::locale::classic());
+            double alpha;
+            if(!(input>>std::noskipws>>alpha)||!input.eof()||!(alpha>=0&&alpha<=1))return false;
             if(wallpaper&&(x||y))return false;
             auto role=window?"window":wallpaper?"display":"card";
             if(window&&p.layer=="harmony"&&!app.empty()){
