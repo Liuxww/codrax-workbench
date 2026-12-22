@@ -368,3 +368,39 @@ def test_display_gap_needs_observation_and_unique_callback(status, association, 
     clock = SavedFrameCards(reader, positions=[0])[0]['replay_clock']
     assert clock['callback_us'] == 1200
     assert clock.get('display_gap_us') == ([1000, 7000] if visible else None)
+
+
+def test_short_swipe_retains_boundaries_only_for_exact_app_channel(tmp_path):
+    def publish(channel, action):
+        return f'publishMotionEvent(inputChannel=aa3 {channel} (server), action={action})'
+
+    # The fixture comm is exactly 15 bytes. Require its actual package witness.
+    names = ['launching: org.com.example.app', publish('PointerEventDispatcher0', '0'),
+             publish('org.com.example.app.other/Other', '1')]
+    names.extend(publish('org.com.example.app/Main', action) for action in ('0','2','2','1'))
+    outcome, manifest, _ = run_raw(tmp_path, [('main','target',[(41,1.,.08,tuple(names))])],
+                                   operations=True, frame_cards=True)
+    row, = prepare(outcome, manifest)['analysis']['user_operation_replays']
+    events = [e[3] for e in row['events'] if e[1]=='input_dispatch']
+    assert [e['action'] for e in events if e.get('app_channel')] == ['0','2','1']
+    assert 'channel_package' not in str(events)
+
+
+@pytest.mark.parametrize('platform,layer', [('guest','guest'),('aosp','android')])
+def test_dispatch_channel_matching_is_replay_only(tmp_path, monkeypatch, platform, layer):
+    from perfsage import native_unit
+    from test_operation_timeline import scan
+    marks = [(i*5, 200, 200, 'publishMotionEvent(inputChannel=ab '+name+' (server), action=ACTION_MOVE)')
+             for i,name in enumerate(['org.sample/Home','org.sample.more/View','PointerEventDispatcher0'],1)]
+    args = dict(platform=platform, owners={layer:100})
+    assert not any('app_channel' in e['params'] for e in scan(tmp_path,marks,**args)['events'])
+    execute = native_unit.execute
+
+    def replay(request, **kwargs):
+        request['operation_timeline']['replay_interactions'] = 1
+        return execute(request, **kwargs)
+
+    monkeypatch.setattr(native_unit, 'execute', replay)
+    rows = scan(tmp_path, marks, **args)['events']
+    assert [e['params'].get('app_channel') for e in rows] == [1,None,None]
+    assert all(e['scope']=='context' and e['layer']==layer for e in rows)

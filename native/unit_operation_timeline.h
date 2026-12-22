@@ -606,6 +606,20 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         }
         if(replay&&owner&&!oh&&tid==thread&&name=="Choreographer#doFrame")p.kind="do_frame";
         else if(!describe(p,name))return;
+        // AOSP InputTransport publishes the same action to monitor channels.
+        // Keep only the structural package until identity resolution below.
+        if(replay&&(layer=="android"||layer=="guest")&&p.kind=="input_dispatch"){
+            constexpr std::string_view prefix="publishMotionEvent(inputChannel=";
+            std::string_view channel=name;
+            if(channel.substr(0,prefix.size())==prefix){
+                channel.remove_prefix(prefix.size());
+                const auto slash=channel.find('/');
+                if(slash!=channel.npos){
+                    const auto pkg=channel.substr(0,slash);
+                    p.params["channel_package"]=std::string(pkg.substr(pkg.rfind(' ')+1));
+                }
+            }
+        }
         const auto& k=p.kind;
         if(!owner&&k!="touch"&&k!="input_notify"&&k!="input_dispatch"&&k!="launch_from_icon"&&
            k!="first_frame_report"&&k!="scene_jank"&&k!="bounds"&&k!="starting_window_add"&&
@@ -680,6 +694,15 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         const bool owner=selected>0&&selected==p.pid;
         const bool subject=k=="first_frame_report"&&selected>0&&p.params["subject_pid"].integer()==selected;
         const bool launch=k=="launch_from_icon"&&!resolved.empty()&&p.params["package"].text()==resolved;
+        if(replay&&k=="input_dispatch"){
+            const auto it=p.params.find("channel_package");
+            if(it!=p.params.end()){
+                const auto pkg=it->second.text();
+                p.params.erase(it);
+                if(!resolved.empty()&&pkg==resolved&&pkg.find('.')!=std::string::npos&&
+                   (resolved!=app||app.size()!=facts::package_comm_length))p.params["app_channel"]=1;
+            }
+        }
         const bool inside=p.stamp>=origin&&p.stamp<stop;
         const auto phase=inside&&owner&&p.tid==thread?phase_identity(p,resumed[p.layer]):std::string();
         Value params=std::move(p.params);

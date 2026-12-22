@@ -81,7 +81,11 @@ store|Google_Play 029569 com.android.vending
   }
   function forOperation(raw,fallback){
     const identity=raw?.application_identity;
-    if(!identity)return lookup(raw?.app_name||fallback);
+    if(!identity){
+      // Older projections may carry only the 15-character comm in app_name.
+      // A scene label passed as fallback is not a process observation.
+      return lookup(raw?.app_name||fallback)??suffixes.get(raw?.app_name)??undefined;
+    }
     if(!identity.name)return undefined;
     if(identity.basis==='short_name')return suffixes.get(identity.name)??undefined;
     return lookup(identity.name);

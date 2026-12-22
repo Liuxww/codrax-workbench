@@ -181,8 +181,9 @@ globalThis.PerfSageReplay=(()=>{
       while(pending.length){
         const current=pending.pop();
         const prior=current.devicePrevious?.visual.checkpoint;
-        current.visual=presentation(current.raw,current.previous?prior:prior?.device);
-        if(!current.visual.taskLaunch)current.visual.profile=artwork.forOperation(current.raw,current.app);
+        const profile=artwork.forOperation(current.raw,current.app);
+        current.visual=presentation(current.raw,current.previous?prior:prior?.device,profile);
+        if(!current.visual.taskLaunch)current.visual.profile=profile;
       }
     }
     const side=op.run.side,series=op.series,track=op.track;
@@ -655,13 +656,24 @@ globalThis.PerfSageReplay=(()=>{
     const burst=travel[lastAt(travel,t)-1]?.[1];
     let rows=burst?scrollPosition(burst,t):0;
     const drag=swipes[lastAt(swipes,t)-1]?.[1];
-    if(!drag)return {rows,clip:0};
-    const {a,b,height,base,index,step,coords}=drag;
+    const turn=motion.turns[lastAt(motion.turns,t)-1]?.[1];
+    let clip=0;
+    if(turn){
+      const {a,b,index,step}=turn;
+      if(turn.coords){
+        const dy=(turn.coords[0][2]-fingerPosition(turn,t)[1])/turn.height;
+        const settle=Math.min(1,Math.max(0,t-b)/180000);
+        clip=index+step+(Math.max(-1,Math.min(1,dy))-step)*(1-settle)**3;
+      }else{
+        const progress=Math.min(1,(t-a)/(b-a));
+        clip=index+step*progress*progress*(3-2*progress);
+      }
+    }
+    if(!drag)return {rows,clip};
+    const {b,height,base,coords}=drag;
     const fraction=(coords[0][2]-fingerPosition(drag,t)[1])/height;
     const replaced=travel[lastAt(travel,Math.min(t,b))-1]?.[1];
     rows+=base+fraction*340/46+drag.begin-(replaced?scrollPosition(replaced,Math.min(t,b)):0);
-    const settle=Math.min(1,Math.max(0,t-b)/180000);
-    const clip=index+step+(Math.max(-1,Math.min(1,fraction))-step)*(1-settle)**3;
     return {rows,clip};
   }
   function pageOffset(visual,state,t){
@@ -1001,7 +1013,7 @@ globalThis.PerfSageReplay=(()=>{
     if(items)items.style.transform='translate('+panX+'px,'+(panY+(offset-position)*(gallery?55:46))+'px)';
     if(map)art.querySelector('.ra-city').style.transform='translate('+panX+'px,'+panY+'px)';
   }
-  function presentation(raw,checkpoint){
+  function presentation(raw,checkpoint,profile){
     const points=[],signals=[],sizes=new Map(),transforms=[];
     const seen=new Set();
     for(const [at,kind,layer,params,scope,line] of raw.events){
@@ -1337,7 +1349,7 @@ globalThis.PerfSageReplay=(()=>{
     }
     const indexed=travel.map(b=>[b.start,b]);
     const swipes=[];
-    let base=0,index=0;
+    let base=0;
     for(const drag of drags){
       if(drag.type!=='content'||drag.a<swipes.at(-1)?.[1].b)continue;
       const first=drag.coords[0],last=drag.coords.at(-1);
@@ -1350,11 +1362,74 @@ globalThis.PerfSageReplay=(()=>{
       };
       const begin=at(a),height=bounds.height;
       const step=Math.abs(dy)>=height*.15?Math.sign(dy):0;
-      swipes.push([a,{...drag,base,index,begin,height,step}]);
+      swipes.push([a,{...drag,base,begin,height,step}]);
       base+=dy/height*340/46+begin-at(b);
-      index+=step;
     }
-    const motion={travel:indexed,swipes};
+    // Only the short-video illustration advances by pages. A host contact
+    // never becomes a guest gesture, an alignment landmark or an app fact.
+    const turns=[];
+    if(profile?.type==='short'){
+      // Keep publisher and receiver streams separate. Only a verified app
+      // channel may supply actions from the Android system dispatcher.
+      const delivery=[],sequences=[],open=new Map(),blocked=[];
+      for(const e of inputs){
+        const [t,kind,,,layer,p]=e;
+        if(raw.platform==='guest'&&layer!=='guest')continue;
+        if(kind==='input_dispatch'?!p.app_channel:!local(e))continue;
+        const action=String(p.action??'').replace(/^ACTION_/,'');
+        if(!action){if(kind!=='input_dispatch')delivery.push(e);continue;}
+        if(action==='DOWN'||action==='0')open.set(kind,{a:t,layer});
+        else if(action==='MOVE'||action==='2'){
+          const seq=open.get(kind);
+          if(seq)seq.move??=t;
+        }else{
+          const seq=open.get(kind);
+          open.delete(kind);
+          if(!seq)continue;
+          if((action==='UP'||action==='1')&&seq.move!=null&&t>seq.a)
+            sequences.push([seq.a,{...seq,b:t,step:1,simulated:true}]);
+          else blocked.push([seq.a,t]);
+        }
+      }
+      sequences.sort((x,y)=>x[0]-y[0]);
+      const overlaps=(events,a,b)=>events[lastAt(events,b)-1]?.[0]>=a;
+      if(raw.platform==='guest'&&bounds)for(const c of drags){
+        if(c.layer!=='host'||c.type!=='unbound'||c.state!=='complete')continue;
+        const {a,b,coords}=c,first=coords[0],last=coords.at(-1);
+        const dy=first[2]-last[2];
+        if(Math.abs(dy)<=Math.abs(first[1]-last[1])||focus[lastAt(focus,a)-1]?.[1]||
+           !overlaps(scrolls,a,b+120000)&&!overlaps(delivery,a,b)&&
+           !sequences.some(([,seq])=>seq.a<b&&seq.b>a&&seq.move<=b+120000))continue;
+        if(contacts.some(other=>other.coords!==coords&&other.a<b&&other.b>a)||
+           blocked.some(([start,end])=>start<b&&end>a))continue;
+        const height=bounds.height;
+        turns.push([a,{a,b,coords,height,step:Math.abs(dy)>=height*.15?Math.sign(dy):0,host:true}]);
+      }
+      turns.push(...swipes);
+      // The action sequence supplies timing, never coordinates. A measured
+      // contact wins, including a horizontal swipe, a cancellation or Home.
+      let lastEnd=-Infinity,contactIndex=0;
+      for(const [a,seq] of sequences){
+        while(contactIndex<contacts.length&&contacts[contactIndex].b<a)contactIndex++;
+        if(a<lastEnd||contacts[contactIndex]?.a<=seq.b||focus[lastAt(focus,a)-1]?.[1]||
+           blocked.some(([start,end])=>start<seq.b&&end>a))continue;
+        turns.push([a,seq]);lastEnd=seq.b;
+      }
+      // One turn per scroll burst without a bound contact. Do not add a
+      // second turn for inertia, or turn a horizontal/system gesture upward.
+      let cursor=0;
+      for(const burst of travel){
+        const {start:a,end:b}=burst;
+        while(cursor<contacts.length&&contacts[cursor].b+250000<a)cursor++;
+        if(contacts[cursor]?.a<=b||b<=a||
+           sequences.some(([,seq])=>seq.a<b&&seq.b+250000>=a))continue;
+        turns.push([a,{a,b,step:-(burst.direction||-1),simulated:true}]);
+      }
+      turns.sort((x,y)=>x[0]-y[0]);
+      let index=0;
+      for(const [,turn] of turns){turn.index=index;index+=turn.step;}
+    }
+    const motion={travel:indexed,swipes,turns};
     const span=(raw.end_ns-raw.start_ns)/1000;
     const {steps:pages,page,pending,stopped,offset}=pageHistory(signals,raw.platform,start==null?checkpoint:null,motion,span);
     const openTask=tasks.findLast(q=>q.end===Infinity&&q.confirmedAt!==Infinity);
@@ -1957,6 +2032,8 @@ globalThis.PerfSageReplay=(()=>{
     const observed=phone.windows.length;
     deck.querySelector('span').textContent=observed?'RS · '+observed+' 个窗口':'界面示意';
     const scrolling=scrollAt(visual,t);
+    const turns=visual?.motion.turns;
+    const turn=turns?.[lastAt(turns,t)-1]?.[1];
     const direction=scrolling&&visual.travel.findLast(b=>b.start<=t)?.direction;
     const cue=screen.querySelector('.replay-action');
     const input=visual?.inputs[lastAt(visual.inputs,t)-1];
@@ -1984,6 +2061,8 @@ globalThis.PerfSageReplay=(()=>{
       active.length&&active[0].type==='dismiss'?'上滑移除任务卡片':
       active[0]?.type==='home'?'上滑回桌面':
       interaction?interaction:
+      turn?.move!=null&&t<=turn.b&&state?.kind==='video'&&!state.live?'触摸移动 · 模拟上滑':
+      turn?.host&&t<=turn.b&&state?.kind==='video'&&!state.live?'宿主滑动 · 画面联动示意':
       active.filter(c=>c.a<=t&&t<=c.b).length>1?'多指触摸':
       active.length?gestureLabel(active[0],t)+(active[0].type==='unbound'?' · 目标未知':''):
       visual?.inferred&&t>=visual.start&&t<visual.opened?'启动 · 入口未确认':
@@ -2369,6 +2448,7 @@ globalThis.PerfSageReplay=(()=>{
         action&&track.visual?.tasks.some(q=>q.begin<=t&&t<q.end)?'多任务动效来自 Trace · 相邻卡片与布局为示意':
         action&&track.visual.contacts.length?'触点来自 Trace · 手指起落与页面为示意':
         selected&&selected.op===op&&focus==null?'已定位操作，缺少当前帧在操作中的位置。':
+        event?.[1]==='input_dispatch'&&event[5]?.app_channel?'输入派发至应用通道 · 未确认控件消费':
         event?.[6]==='context'?'上下文事件，未确认归属当前应用':
         stage>=0?'绘制段 '+(stage+1)+' · '+seconds(stages[stage][0])+' – '+seconds(stages[stage][1]):
         events.length?'按已保存的事件时间回放':'未保存手势，按已有帧时间回放';
@@ -2403,7 +2483,12 @@ globalThis.PerfSageReplay=(()=>{
     function tick(now){
       const slow=speed.selectedIndex===0&&marks.some(m=>t>=m.at-50000&&t<m.until);
       const gesture=speed.selectedIndex===0&&views.some(v=>v.track.visual?.contacts.some(c=>t>=v.toShared(c.a-110000)&&t<=v.toShared(c.b+140000)));
-      const scrolling=speed.selectedIndex===0&&views.some(v=>scrollAt(v.track.visual,v.toLocal(t)));
+      const scrolling=speed.selectedIndex===0&&views.some(v=>{
+        const ui=v.track.visual,at=v.toLocal(t);
+        if(scrollAt(ui,at))return true;
+        const turns=ui?.motion.turns,turn=turns?.[lastAt(turns,at)-1]?.[1];
+        return turn?.simulated&&at<=turn.b;
+      });
       const launch=speed.selectedIndex===0&&views.some(v=>{
         const ui=v.track.visual,local=v.toLocal(t);
         return ui?.start!=null&&local>=ui.start-450000&&local<ui.opened;

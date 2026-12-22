@@ -170,6 +170,9 @@ inline Value project(const SourceSet& sources,const Value& profiles,
         Array surfaces;
         std::set<std::string> inflatedTypes;
         std::map<std::string,std::size_t> nodes;
+        // Preserve gesture boundaries even when DOWN, MOVE and UP all fall
+        // inside the normal 250 ms input bucket. Keep only the first MOVE.
+        bool dispatchMoving=false,deliveryMoving=false;
         std::string lastListener;
         I listenerAt=-1;
         for(const auto& event:events) {
@@ -211,7 +214,19 @@ inline Value project(const SourceSet& sources,const Value& profiles,
             }
             if(k=="render_task"&&params.at("preceding_load_ref").null())continue;
             // Collapse bursts of repeated UI work for navigation only. The frame clock stays lossless.
-            if(at>=0&&(k=="layout"||k=="inflate"||k=="draw"||k=="draw_layer"||k=="render_frame"||
+            bool boundary=false;
+            if(at>=0&&((k=="input_dispatch"&&params.at("app_channel").integer()==1)||
+                       (k=="input_delivery"&&event.at("scope").text()=="owner"))){
+                const auto action=params.at("action").text();
+                auto& moving=k=="input_dispatch"?dispatchMoving:deliveryMoving;
+                const bool move=action=="2"||action=="MOVE"||action=="ACTION_MOVE";
+                boundary=move||action=="0"||action=="1"||action=="3"||action=="DOWN"||action=="UP"||
+                    action=="CANCEL"||action.rfind("ACTION_",0)==0||action.rfind("POINTER_",0)==0||
+                    action=="5"||action=="6"||action=="261"||action=="262";
+                if(move&&moving)continue;
+                if(boundary)moving=move;
+            }
+            if(!boundary&&at>=0&&(k=="layout"||k=="inflate"||k=="draw"||k=="draw_layer"||k=="render_frame"||
                k=="render_surface"||k=="queue_buffer"||k=="buffer_available"||k=="compose"||k=="create_view"||
                k=="prefetch"||k=="list_layout"||k=="scroll"||k=="input_notify"||
                k=="input_dispatch"||k=="input_delivery"||k=="thumbnail_query"||k=="decode_start")) {

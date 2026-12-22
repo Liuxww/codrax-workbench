@@ -2661,6 +2661,7 @@
       "implementation": "src/perfsage/vnext/frame_card_records.py",
       "members": [
         "Carry user_operation_replays from native/unit_replay_projection.h once per source and operation into the saved frame checkpoint",
+        "Replay-only Android/guest publishMotionEvent exact package match -> input_dispatch.app_channel -> compact input boundaries -> short-video illustration. Host coordinates stay host-owned.",
         "timeline::replay_page -> owner drawing thread events (Harmony modal, field and text node, Android and guest Activity and touch listener) -> user_replay::project -> static/user_operation_replay.js page history -> offline audit_user_replay.cjs. No inference flows back into frame matching or analysis.",
         "facts::PackageIndex -> native-operation-applications/1 -> operation count projection -> replay primarySource and per-source candidates. facts::PackageIndex -> OperationBindings, frame matching lifecycle and timeline::scan -> resolved_application -> replay application_identity (catalogue only for decoration). OperationBindings -> user_replay::project -> timeline::scan for uncovered observed intervals only. system_events has no application thread, frames or stages. Device continuity is separate from application history.",
         "prepare: reuse existing final frame formatter once before checkpointing",

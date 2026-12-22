@@ -155,9 +155,12 @@ test('17 source occurrences yield 11 steps, keeping alternate frame clocks and r
 
 test('catalogue suffixes only decorate unresolved comm, never override a conflict',()=>{
   const {forOperation,lookup}=globalThis.PerfSageArtwork;
-  for(const pkg of ['com.huawei.hmos.photos','com.xiaomi.smarthome','com.ss.android.ugc.aweme.lite','com.tencent.qqmusic.activity']){
+  for(const pkg of ['com.huawei.hmos.photos','com.xiaomi.smarthome','com.ss.android.ugc.aweme','com.ss.android.ugc.aweme.lite','com.tencent.qqmusic.activity']){
     const name=pkg.slice(-15);
     assert.equal(lookup(name),undefined);
+    assert.equal(forOperation({app_name:name}),lookup(pkg));
+    assert.equal(forOperation(undefined,name),undefined);
+    assert.equal(forOperation({app_name:name,application_identity:{name:'',basis:'ambiguous'}}),undefined);
     assert.equal(forOperation({application_identity:{name,basis:'short_name'}}),lookup(pkg));
     assert.equal(forOperation({application_identity:{name:name.slice(1),basis:'short_name'}}),undefined);
     assert.equal(forOperation({app_name:pkg,application_identity:{name:'',basis:'conflict'}},pkg),undefined);
@@ -1048,4 +1051,54 @@ test('a task clear cannot identify an app from a neighboring window or stop alon
   assert.equal(view(10,'owner'),true);
   assert.equal(view(11,'owner'),false);
   assert.equal(view(10,'context'),false);
+});
+
+test('guest short video follows host vertical motion only with guest evidence, once per swipe',()=>{
+  const raw={platform:'guest',app_name:'com.ss.android.ugc.aweme.lite',
+    rs_surfaces:[['display',1,[[0,0,0,500,1000,1000]]]],start_ns:0,end_ns:3000000000,
+    gestures:[['complete','host',[[100000,250,850],[400000,250,150]]],
+      ['complete','host',[[900000,250,150],[1200000,250,850]]]]};
+  const view=(events,patch={})=>timeline({run:{side:'target'},cards:[],raw:{...raw,...patch,events}}).visual;
+  const scroll=t=>[t,'scroll','guest',{},'owner'];
+  const events=[scroll(210000),scroll(440000),[960000,'input_delivery','guest',{},'owner']];
+  const v=view(events),pos=(v,t)=>pageOffset(v,pageAt(v,t),t).clip;
+  assert.equal(v.profile.name,'抖音极速版');
+  assert.equal(v.motion.swipes.length,0);
+  assert.deepEqual(v.drags.map(x=>x.type),['unbound','unbound']);
+  assert.deepEqual([1500000,1050000,820000,250000,0].map(t=>pos(v,t)),[0,.65,1,.35,0]);
+  assert.equal(view([]).motion.turns.length,0);
+  assert.equal(view([[210000,'scroll','host',{},'owner']]).motion.turns.length,0);
+  assert.equal(view([[210000,'scroll','guest',{},'context']]).motion.turns.length,0);
+  assert.equal(view(events,{app_name:'com.tencent.mm'}).motion.turns.length,0);
+  const noFinger=view([scroll(100000),scroll(350000),scroll(1100000)],{gestures:[]});
+  assert.deepEqual([1600000,900000,400000,0].map(t=>pos(noFinger,t)),[2,1,.5,0]);
+  assert.equal(noFinger.contacts.length,0);
+});
+
+test('Android and guest app actions drive one estimated turn without borrowing system channels',()=>{
+  for(const platform of ['android','guest']){
+    const sequence=(actions,kind='input_dispatch',matched=1)=>actions.map((action,i)=>
+      [10000+i*50000,kind,platform,{action,app_channel:matched},kind==='input_delivery'?'owner':'context']);
+    const view=(events,gestures=[])=>timeline({run:{side:'target'},cards:[],raw:{
+      platform,events,gestures,app_name:'com.ss.android.ugc.aweme.lite',start_ns:0,end_ns:1e9,
+      rs_surfaces:[['display',1,[[0,0,0,500,1000,1000]]]]}}).visual;
+    const up=sequence(['0','2','1']);
+    const owner=sequence(['ACTION_DOWN','ACTION_MOVE','ACTION_UP'],'input_delivery');
+    const v=view([...up,...owner,[125000,'scroll',platform,{},'owner']].sort((a,b)=>a[0]-b[0]));
+    assert.equal(v.motion.turns.length,1);
+    assert.equal(v.contacts.length,0);
+    assert.equal(pageOffset(v,undefined,60000).clip,.5);
+    assert.equal(view(owner).motion.turns.length,1);
+    assert.equal(view(sequence(['DOWN','MOVE','UP'],'input_dispatch',0)).motion.turns.length,0);
+    for(const actions of [['0','1'],['0','2','3'],['DOWN','MOVE'],['0','261','2','1']])
+      assert.equal(view(sequence(actions)).motion.turns.length,0);
+    if(platform==='guest'){
+      const down=view(up,[['complete','host',[[0,200,120],[120000,200,800]]]]);
+      assert.equal(pageOffset(down,undefined,400000).clip,-1);
+      const cancelled=sequence(['0','2','3']);
+      cancelled.splice(1,0,[30000,'input_delivery','guest',{},'owner']);
+      assert.equal(view(cancelled,[['complete','host',[[0,200,120],[120000,200,800]]]]).motion.turns.length,0);
+      assert.equal(view(up,[['complete','host',[[0,20,120],[120000,400,120]]]]).motion.turns.length,0);
+    }
+  }
 });
