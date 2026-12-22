@@ -125,6 +125,38 @@ def test_replay_rs_draw_alpha(tmp_path, monkeypatch, platform, layer):
     assert all(e['layer'] == layer and e['params']['node'] == '18446744073709551615' for e in draws)
 
 
+@pytest.mark.parametrize('platform,layer,pid', [('harmony','harmony',100),('guest','guest',20),('aosp','android',20)])
+def test_owner_only_replay_overlay_focus_and_activity(tmp_path, monkeypatch, platform, layer, pid):
+    from perfsage import native_unit
+    from test_operation_timeline import scan
+
+    names = ['H:PlayDefaultModalIn Finished', 'H:PlayDefaultModalOut Finished',
+             'H:[TextField:7] on focus', 'H:CloseKeyboard[targetId:7]',
+             'H:Modal lifecycle onWillAppear', 'H:[TextField:8] on focus secret',
+             'performNewIntent', 'performDestroy:org.sample.Home', 'performDestroy:org.sample.Home?secret',
+             'H:TextPattern::ActTextOnClick id:31', 'View.onTouchListener#onTouch - EditText, eventId - -35',
+             'View.onTouchListener#onTouch - private content, eventId - 7']
+    marks = [(i*4+1,100,pid,name) for i,name in enumerate(names)]
+    marks.extend([(60,101,pid,names[0]),(65,100,99,names[6]),(70,101,pid,names[6])])
+    args = dict(platform=platform,owners={layer:pid})
+    kinds = {'field_focus','custom_keyboard_close','modal_visible','modal_removed','activity_intent','activity_destroy',
+             'text_click','touch_listener'}
+    assert not any(e['kind'] in kinds for e in scan(tmp_path, marks, **args)['events'])
+    execute = native_unit.execute
+
+    def replay(request, **kwargs):
+        request['operation_timeline']['replay_interactions'] = 1
+        return execute(request, **kwargs)
+
+    monkeypatch.setattr(native_unit, 'execute', replay)
+    rows = scan(tmp_path, marks, **args)['events']
+    expected = [('modal_visible',{}),('modal_removed',{}),('field_focus',{'node_id':7}),
+                ('custom_keyboard_close',{'node_id':7}),('text_click',{'node_id':31})] if platform=='harmony' else [
+                    ('activity_intent',{}),('activity_destroy',{'component':'org.sample.Home'}),
+                    ('touch_listener',{'component':'EditText','event_id':-35})]
+    assert [(e['kind'],e['params']) for e in rows if e['kind'] in kinds] == expected
+
+
 def test_harmony_route_leaves_are_replay_only_and_owner_scoped(tmp_path, monkeypatch):
     from perfsage import native_unit
     from test_operation_timeline import scan

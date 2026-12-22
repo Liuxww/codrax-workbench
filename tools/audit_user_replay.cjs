@@ -10,16 +10,38 @@ function audit(input){
   const rows=frame.user_operation_replays;
   if(!Array.isArray(rows)||!rows.length)throw new Error('No user_operation_replays in input');
   const issues=[];
-  let operations=0,samples=0,paired=0;
-  for(const scene of new Set(rows.map(r=>r.test_scene_name))){
-    const {runs}=buildCase({frame,overview:input.overview},scene);
+  let operations=0,samples=0,paired=0,targets=0,flagged=0;
+  const coverage={gesture:0,touchTarget:0,route:0,control:0,media:0,window:0,focus:0};
+  const cases=new Map(),reasons={};
+  for(const row of rows){
+    if(!cases.has(row.test_scene_name))cases.set(row.test_scene_name,[]);
+    cases.get(row.test_scene_name).push(row);
+  }
+  for(const [scene,group] of cases){
+    const {runs}=buildCase({frame:{...frame,user_operation_replays:group},overview:input.overview||frame.overview},scene);
     for(const run of runs){
       const seen=new Set();
       for(const op of run.operations){
         const track=timeline(op),v=track.visual;
-        if(!v)continue;
+        const found=new Set();
+        const flag=(reason,us)=>{
+          if(found.has(reason))return;
+          if(!found.size)flagged++;
+          found.add(reason);
+          reasons[reason]=(reasons[reason]||0)+1;
+          issues.push({reason,scene,side:run.side,execution:run.display??run.id,ordinal:op.ordinal,source:op.source,us});
+        };
         operations++;
-        const flag=(reason,us)=>issues.push({reason,side:run.side,execution:run.id,ordinal:op.ordinal,source:op.source,us});
+        if(run.side==='target')targets++;
+        if(!v){flag('missing_replay',0);continue;}
+        const kinds=new Set(v.signals.filter(e=>e[6]==='owner'&&(v.platform!=='guest'||e[4]==='guest')).map(e=>e[1]));
+        coverage.gesture+=Number(v.contacts.some(c=>c.state==='complete'));
+        coverage.touchTarget+=Number(kinds.has('touch_listener')||kinds.has('text_click'));
+        coverage.route+=Number(['router_main','router_page','nav_destination','performResume'].some(k=>kinds.has(k)));
+        coverage.control+=Number(kinds.has('view_type')||kinds.has('node_update'));
+        coverage.media+=Number(!!v.media.length);
+        coverage.window+=Number(!!v.sessions.length||kinds.has('modal_visible')||!!v.primary);
+        coverage.focus+=Number(kinds.has('field_focus'));
         const key=JSON.stringify([op.ordinal,op.name]);
         if(seen.has(key))flag('duplicate_step',0);
         seen.add(key);
@@ -38,18 +60,27 @@ function audit(input){
         }
         // Probe event boundaries in addition to a display-rate sweep.
         const times=new Set([track.start,track.end]);
-        for(let t=track.start;t<track.end;t+=16667)times.add(t);
-        for(const [t] of track.events)if(t>=track.start&&t<=track.end)times.add(t);
+        // Limit the uniform sweep for long captures. Always retain observed boundaries.
+        const stride=Math.max(16667,Math.ceil((track.end-track.start)/1800));
+        for(let t=track.start;t<track.end;t+=stride)times.add(t);
+        for(const series of [track.events,v.pages,v.signals])for(const [t] of series)if(t>=track.start&&t<=track.end)times.add(t);
         const ordered=[...times].sort((a,b)=>a-b);
         const snapshot=t=>{
           const s=phoneStateAt(track,t);
           const p=pageOffset(v,s.pageState,s.content);
           const kind=s.recent?'tasks':s.page?s.splash?'launch':'app':s.home?'home':'blank';
           return [kind,s.pageState?.component,s.panel?.view,s.floating.map(x=>x.panel.windowKey),
-            s.primary?.rect,p.rows,p.clip];
+            s.primary?.rect,p.rows,p.clip,s.pageState?.modal?.line,s.pageState?.field,s.pageState?.kind];
         };
         const history=[];
-        let previous,prior,changed;
+        let previous,prior,changed,lastRoute,priorRoute,routeAt;
+        for(const [t,page] of v.pages){
+          const name=page?.component;
+          if(!name){lastRoute=priorRoute=undefined;continue;}
+          if(lastRoute===name)continue;
+          if(name===priorRoute&&t-routeAt<80000)flag('check_short_route',routeAt);
+          priorRoute=lastRoute;lastRoute=name;routeAt=t;
+        }
         for(const t of ordered){
           const state=snapshot(t),kind=state[0];
           samples++;
@@ -69,21 +100,36 @@ function audit(input){
           const [a,b]=[drag.coords[0],drag.coords.at(-1)];
           const start=phoneStateAt(track,drag.a),end=phoneStateAt(track,drag.b);
           if(!start.page||!end.page||start.pageState?.component!==end.pageState?.component||
-             end.pageState?.range||end.content<=start.content)continue;
+             start.pageState?.modal||end.pageState?.modal||end.pageState?.range||end.content<=start.content)continue;
           const delta=pageOffset(v,end.pageState,end.content).rows-pageOffset(v,start.pageState,start.content).rows;
           if(delta*(a[2]-b[2])<=0)flag('check_touch_direction',drag.a);
         }
       }
     }
   }
-  return {operations,samples,paired,issues};
+  // Pass share measures consistency of checked operations, never visual fidelity.
+  return {operations,samples,paired,targets,coverage,flagged,reasons,
+    unpairedTargets:targets-paired,passPercent:operations?Math.round(10000*(operations-flagged)/operations)/100:null,issues};
 }
 module.exports=audit;
 if(require.main===module){
   if(process.argv.length<3)throw new Error('Expected at least one replay JSON file');
+  const summary={files:0,failed:0,operations:0,samples:0,paired:0,targets:0,flagged:0,coverage:{},reasons:{}};
   for(const file of process.argv.slice(2)){
-    const result=audit(JSON.parse(fs.readFileSync(file,'utf8')));
-    console.log(JSON.stringify({file,...result}));
-    if(result.issues.length||!result.operations)process.exitCode=1;
+    try{
+      const result=audit(JSON.parse(fs.readFileSync(file,'utf8')));
+      console.log(JSON.stringify({file,...result}));
+      summary.files++;
+      for(const key of ['operations','samples','paired','targets','flagged'])summary[key]+=result[key];
+      for(const key of ['coverage','reasons'])for(const [name,n] of Object.entries(result[key]))
+        summary[key][name]=(summary[key][name]||0)+n;
+      if(result.issues.length||!result.operations)process.exitCode=1;
+    }catch(error){
+      summary.failed++;process.exitCode=1;
+      console.error(JSON.stringify({file,error:error.message}));
+    }
   }
+  summary.unpairedTargets=summary.targets-summary.paired;
+  summary.passPercent=summary.operations?Math.round(10000*(summary.operations-summary.flagged)/summary.operations)/100:null;
+  console.log(JSON.stringify({summary}));
 }

@@ -248,6 +248,10 @@ globalThis.PerfSageReplay=(()=>{
   }
   const pointTitles={
     router_main:'主页面',router_page:'页面路由',nav_destination:'导航目标',route_load:'请求加载',
+    text_click:'文本节点点击回调',touch_listener:'控件收到触摸',
+    modal_visible:'模态页进入完成',modal_removed:'模态页退出完成',
+    field_focus:'输入框获得焦点',custom_keyboard_close:'关闭自定义键盘',
+    activity_destroy:'销毁页面',activity_intent:'收到新请求',
     activity_create:'创建页面',view_type:'布局类型',
     system_interaction:'系统交互',
     surface_focus:'系统窗口焦点',
@@ -661,6 +665,7 @@ globalThis.PerfSageReplay=(()=>{
     return {rows,clip};
   }
   function pageOffset(visual,state,t){
+    if(state?.modal)return state.modal.offset;
     const pos=pageMotion(visual.motion,t);
     const offset=state?.offset||visual.motion.offset;
     return {rows:pos.rows+offset.rows,clip:pos.clip+offset.clip};
@@ -669,7 +674,11 @@ globalThis.PerfSageReplay=(()=>{
     // Immutable stack entries allow a backward seek without undoing mutations.
     // Creating/inflating an Activity prepares controls, but cannot display it.
     const steps=[];
-    let page=checkpoint?.page,pending=checkpoint?.pending;
+    let page=checkpoint?.page,pending=checkpoint?.pending,stopped=checkpoint?.stopped;
+    // Same-named activities have no instance token. Invalidate saved state on
+    // destruction, and only resume the immediately stopped activity by name.
+    const clearTransient=x=>({...x,modal:undefined,field:undefined});
+    const sameActivity=(a,b)=>a===b||a&&!a.includes('.')&&a===b?.split('.').at(-1);
     motion.offset=checkpoint?.offset||{rows:0,clip:0};
     const save=(entry,t)=>{
       const pos=pageMotion(motion,t);
@@ -683,21 +692,63 @@ globalThis.PerfSageReplay=(()=>{
     const empty=()=>({kind:'list',component:'',feature:'',evidence:'',pictures:0,search:false,tabs:false});
     for(const [us,event,,,layer,params,scope,line] of signals){
       if(scope!=='owner'||(platform==='guest'&&layer!=='guest'))continue;
+      if(event==='activity_destroy'){
+        const name=params.component;
+        if(!name)continue;
+        if(stopped?.component===name)stopped=undefined;
+        if(sameActivity(pending?.created,name))pending=undefined;
+        if(page?.component===name){
+          page=undefined;steps.push([us,null]);
+        }else if(page?.parent){
+          // A destroyed ancestor cannot supply a later back-navigation snapshot.
+          let prior=page.parent;
+          while(prior&&prior.component!==name)prior=prior.parent;
+          if(prior)page={...page,parent:null};
+        }
+        continue;
+      }
+      if(event==='modal_visible'||event==='modal_removed'||event==='field_focus'||event==='custom_keyboard_close'){
+        if(event==='custom_keyboard_close'&&(page?.field==null||page.field!==params.node_id))continue;
+        if(event==='modal_removed'&&!page?.modal||event==='modal_visible'&&page?.modal)continue;
+        const base=page||empty();
+        if(event==='modal_visible'){
+          page={...base,modal:{offset:save(base,us),line},field:undefined};
+        }else if(event==='modal_removed'){
+          const pos=pageMotion(motion,us),saved=page.modal.offset;
+          page={...clearTransient(base),offset:{rows:saved.rows-pos.rows,clip:saved.clip-pos.clip}};
+        }else page={...base,field:event==='field_focus'?params.node_id:undefined};
+        page={...page,layer,line,inherited:false};
+        steps.push([us,page]);
+        continue;
+      }
+      if(event==='performPause'||event==='page_hide'||event==='ability_pause'){
+        if(page&&(page.modal||page.field!=null)&&(!params.component||params.component===page.component)){
+          page=clearTransient(page);steps.push([us,page]);
+        }
+        continue;
+      }
       if(event==='ability_stop'||event==='performStop'||event==='stop'){
-        if(pending?.created&&pending.created===params.component)pending=undefined;
+        if(pending?.created&&sameActivity(pending.created,params.component))pending=undefined;
         if(!params.component||params.component===page?.component){
+          stopped=event==='performStop'&&params.component&&page?
+            {...clearTransient(page),offset:save(page,us)}:undefined;
           page=undefined;if(!params.component)pending=undefined;
           steps.push([us,null]);
         }
         continue;
       }
-      if(event==='activity_create'){pending={...empty(),created:params.component};continue;}
+      if(event==='activity_create'){
+        stopped=undefined;
+        pending={...empty(),created:params.component};
+        continue;
+      }
       const name=params.component||'',leaf=name.split(/[./]/).at(-1);
       const route=pageEvidence.has(event)&&name;
       const control=event==='view_type'||event==='node_update';
       const range=event==='active_range'&&params.first!=null&&params.last>=params.first;
       const picture=event==='render_task'&&!pending&&page?.kind==='gallery'&&page.pictures<21;
       if(!route&&!control&&!range&&!picture)continue;
+      if(page?.modal&&!route&&!pending)continue;
       let next=pending||page||empty();
       if(route){
         const changed=page?.component!==name;
@@ -706,9 +757,11 @@ globalThis.PerfSageReplay=(()=>{
         if(root&&page?.component&&!pending)next=empty();
         if(pending){
           const created=pending.created;
-          const same=created===name||!created?.includes('.')&&created===leaf;
+          const same=sameActivity(created,name);
           next=!created||same?pending:empty();
           pending=undefined;
+        }else if(!page&&event==='performResume'&&stopped?.component===name){
+          next=stopped;
         }else if(changed&&page?.component){
           // Reuse an observed predecessor only on a compatible navigation.
           // A route name alone does not prove the OS popped a particular task.
@@ -717,10 +770,11 @@ globalThis.PerfSageReplay=(()=>{
           if(params.from&&!root)while(prior&&prior.component!==name)prior=prior.parent;
           next=prior?.component===name?prior:empty();
         }
+        stopped=undefined;
         if(changed||root||next!==page){
           const restored=next!==page&&next.component===name&&!root;
           const parent=root?null:restored?next.parent:changed&&page?.component?
-            {...page,offset:save(page,us)}:next.parent;
+            {...clearTransient(page),offset:page.modal?.offset||save(page,us)}:next.parent;
           const pos=pageMotion(motion,us);
           const offset={rows:(restored?next.offset.rows:0)-pos.rows,clip:(restored?next.offset.clip:0)-pos.clip};
           next={...next,parent,offset,component:name,since:us,inherited:false};
@@ -755,7 +809,7 @@ globalThis.PerfSageReplay=(()=>{
       progressive||=current.pictures>0;
       current.progressive=progressive;
     }
-    return {steps,page,pending,offset:save(page,span)};
+    return {steps,page,pending,stopped,offset:save(page,span)};
   }
   function pageAt(visual,t){
     return visual?.pages[lastAt(visual.pages,t)-1]?.[1];
@@ -1148,7 +1202,8 @@ globalThis.PerfSageReplay=(()=>{
     const overlays=signals.filter(e=>local(e)&&e[5].component&&
       /(?:Dialog|Popup|Sheet)(?:Activity|Page|View)?$/i.test(e[5].component)&&
       ['performResume','performPause','performStop','node_update'].includes(e[1]));
-    const inputs=signals.filter(e=>['input_dispatch','input_delivery'].includes(e[1]));
+    const inputs=signals.filter(e=>['input_dispatch','input_delivery'].includes(e[1])||
+      local(e)&&(e[1]==='touch_listener'||e[1]==='text_click'));
     const scrolls=signals.filter(e=>local(e)&&(e[1]==='scroll'||e[1]==='scroll_by'||
       (e[1]==='system_interaction'&&e[5].scene==='ACE_FLING')||
       (e[1]==='animation_start'&&e[5].scene==='APP_LIST_FLING')||
@@ -1301,7 +1356,7 @@ globalThis.PerfSageReplay=(()=>{
     }
     const motion={travel:indexed,swipes};
     const span=(raw.end_ns-raw.start_ns)/1000;
-    const {steps:pages,page,pending,offset}=pageHistory(signals,raw.platform,start==null?checkpoint:null,motion,span);
+    const {steps:pages,page,pending,stopped,offset}=pageHistory(signals,raw.platform,start==null?checkpoint:null,motion,span);
     const openTask=tasks.findLast(q=>q.end===Infinity&&q.confirmedAt!==Infinity);
     const recent=openTask&&{layer:openTask.layer,at:openTask.at-span,confirmedAt:openTask.confirmedAt-span};
     modes.clear();
@@ -1329,7 +1384,7 @@ globalThis.PerfSageReplay=(()=>{
     const compose=signals.find(e=>local(e)&&e[1]==='compose')?.[0];
     const removed=signals.find(e=>e[1]==='starting_window_remove'&&e[0]>=start&&(!entry||e[4]===entry[4]))?.[0];
     const media=(raw.media_tracks||[]).slice().sort((a,b)=>a[2][0][0]-b[2][0][0]);
-    return {platform:raw.platform,points,signals,actions,panels,pages,media,compose,removed,display,skipOpeningUntil,surfaces,widgets,desktopCards,desktopTrack,primary,closingWindow,contacts,slots,bounds,travel,drags,tasks,focus,systemOnly,taskLaunch,taskWindow,desktopPage,motion,sessions:[...sessions.values()],checkpoint:{page,pending,offset,modes,windows:activeWindows,device:nextDevice},inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
+    return {platform:raw.platform,points,signals,actions,panels,pages,media,compose,removed,display,skipOpeningUntil,surfaces,widgets,desktopCards,desktopTrack,primary,closingWindow,contacts,slots,bounds,travel,drags,tasks,focus,systemOnly,taskLaunch,taskWindow,desktopPage,motion,sessions:[...sessions.values()],checkpoint:{page,pending,stopped,offset,modes,windows:activeWindows,device:nextDevice},inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
   }
   // The saved RV Scroll stream coalesces callbacks in 250 ms buckets.
   // Distances are in simulated rows. Ease into motion and coast to a stop.
@@ -1439,7 +1494,9 @@ globalThis.PerfSageReplay=(()=>{
       for(const [at,kind,,,layer,params,scope] of visual?.signals||track.events||[]){
         if(scope==='context'||at<0)continue;
         const key=[layer,kind,params?.component||''].join(':');
-        if(scope==='owner'&&params?.component&&['router_page','router_main','nav_destination'].includes(kind)){
+        if(scope==='owner'&&(kind==='modal_visible'||kind==='modal_removed')){
+          add(key,at,pointTitles[kind]);
+        }else if(scope==='owner'&&params?.component&&['router_page','router_main','nav_destination'].includes(kind)){
           add(key+':'+(params.from||''),at,'页面切换');
         }else if(kind==='buffer_available'&&!buffer){
           add(key,at,'首次缓冲可用');buffer=true;
@@ -1705,7 +1762,7 @@ globalThis.PerfSageReplay=(()=>{
     const pageName=state?.component?.split('.').at(-1);
     const evidence=state?.feature!==state?.component&&state?.feature||state?.evidence;
     const output=state?.source||state?.audio;
-    captionLine.textContent=state?[state.inherited?'延续上段':null,state.sharedLayout?'同路由共用素材':null,output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,state.live?'直播间示意':state.poster?'短视频封面示意':artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
+    captionLine.textContent=state?[state.inherited?'延续上段':null,state.sharedLayout?'同路由共用素材':null,state.modal?'模态页':null,state.field!=null?'输入框焦点':null,output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,state.live?'直播间示意':state.poster?'短视频封面示意':artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
     captionLine.title=state?[state.component,evidence,output?'线程 '+output.tid:null,(output?.line??state.line)!=null?'Trace 行 '+(output?.line??state.line):null,
       output?.request?'同期相机服务请求行 '+output.request+'，未确认会话归属':null].filter(Boolean).join(' · '):'';
     art.hidden=!state;
@@ -1826,7 +1883,9 @@ globalThis.PerfSageReplay=(()=>{
       tabs.hidden=!state?.tabs;
       const overlay=visual.overlays[lastAt(visual.overlays,at)-1];
       // A widget update alone is insufficient to assert a dialog was shown.
-      if(overlay&&overlay[1]==='performResume'&&life===overlay&&content>=overlay[0]){
+      if(state?.modal){
+        card.hidden=false;card.textContent='模态页 · 内容示意';
+      }else if(overlay&&overlay[1]==='performResume'&&life===overlay&&content>=overlay[0]){
         card.hidden=false;card.textContent=overlay[5].component.split('.').at(-1);
       }
       const signal=visual.signals[lastAt(visual.signals,at)-1];
@@ -1834,8 +1893,8 @@ globalThis.PerfSageReplay=(()=>{
         (signal[6]==='context'?'上下文 · ':layers[signal[4]]+' · ')+eventName(signal).slice(0,12):'等待事件';
       screen.querySelector('.replay-activity').textContent=shown;
       const slots=cells.children;
-      const pose=twoFingerPose(visual,content);
-      const drags=visual.drags.filter(c=>c.type==='content'&&c.a>=since&&c.a<=content&&!(pose&&content<=c.b));
+      const pose=!state?.modal&&twoFingerPose(visual,content);
+      const drags=state?.modal?[]:visual.drags.filter(c=>c.type==='content'&&c.a>=since&&c.a<=content&&!(pose&&content<=c.b));
       const simulate=kind==='list'&&!range&&(!!burst||drags.length>0);
       cells.classList.toggle('scrolling',simulate);
       const offset=pageOffset(visual,state,content);
@@ -1852,6 +1911,7 @@ globalThis.PerfSageReplay=(()=>{
       }
       const artPosition=range?(state?.kind==='gallery'?range.first/3:range.first):position;
       drawPage(art,splash.hidden?state:null,artPosition,panX,panY,placeholder?null:visual.profile,offset.clip);
+      art.classList.toggle('has-input-focus',state?.field!=null);
       const surface=page.querySelector('.replay-surface');
       const target=art.hidden?surface:art;
       art.style.transform=surface.style.transform='';
@@ -1898,8 +1958,11 @@ globalThis.PerfSageReplay=(()=>{
     deck.querySelector('span').textContent=observed?'RS · '+observed+' 个窗口':'界面示意';
     const scrolling=scrollAt(visual,t);
     const direction=scrolling&&visual.travel.findLast(b=>b.start<=t)?.direction;
-    const input=visual?.inputs[lastAt(visual.inputs,t)-1];
     const cue=screen.querySelector('.replay-action');
+    const input=visual?.inputs[lastAt(visual.inputs,t)-1];
+    cue.title=input&&t-input[0]<350000?[layers[input[4]],pointTitles[input[1]],input[5].component,
+      input[5].event_id!=null?'事件 '+input[5].event_id:null,input[5].node_id!=null?'节点 '+input[5].node_id:null,
+      'Trace 行 '+input[7]].filter(Boolean).join(' · '):'';
     const systemPanel=screen.querySelector('.replay-system:not(.replay-session)');
     const layersOnScreen=screen.getElementsByClassName('replay-session');
     for(let i=0;i<phone.floating.length;i++){
@@ -1925,7 +1988,8 @@ globalThis.PerfSageReplay=(()=>{
       active.length?gestureLabel(active[0],t)+(active[0].type==='unbound'?' · 目标未知':''):
       visual?.inferred&&t>=visual.start&&t<visual.opened?'启动 · 入口未确认':
       scrolling?(scrolling[1]==='scroll_by'?'请求滚动':'列表滚动')+(direction?' · 跟随触点':' · 模拟上滑'):
-      input&&t-input[0]<350000?'收到输入 · 位置未知':'';
+      input&&t-input[0]<350000?(input[1]==='touch_listener'?input[5].component+' 收到触摸':
+        input[1]==='text_click'?'文本节点点击回调':'收到输入 · 位置未知'):'';
     const keyboard=phone.panel?.view==='keys';
     cue.style.bottom=keyboard||visual?.bounds&&active.some(c=>c.coords[0][2]>.72*visual.bounds.height)?'75%':'';
     const taskStatus=recent&&cue.textContent==='已进入多任务';
@@ -2206,6 +2270,12 @@ globalThis.PerfSageReplay=(()=>{
       }
       let lastPage='';
       for(const e of visual?.signals||[]){
+        if(['modal_visible','modal_removed','field_focus','custom_keyboard_close','activity_intent','activity_destroy'].includes(e[1])&&e[6]==='owner'&&
+           (op.raw?.platform!=='guest'||e[4]==='guest')){
+          const b=buttons(scenes,pointTitles[e[1]]+' '+seconds(e[0]),()=>seek(toShared(e[0])));
+          b.title=[layers[e[4]],e[5].component,e[5].node_id!=null?'节点 '+e[5].node_id:null,'Trace 行 '+e[7]].filter(Boolean).join(' · ');
+          b.className='page-link';
+        }
         if(!pageEvidence.has(e[1])||e[6]!=='owner'||!e[5].component||e[5].component===lastPage||
           op.raw?.platform==='guest'&&e[4]!=='guest')continue;
         lastPage=e[5].component;

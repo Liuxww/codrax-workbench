@@ -1475,6 +1475,8 @@ button,input,select{font:inherit}
 .user-replay .replay-time{float:right;font-size:12px;color:#315c99;font-variant-numeric:tabular-nums}
 .user-replay .replay-detail{font-size:12px;color:#a13628;line-height:17px;height:34px;overflow:auto}
 .user-replay .replay-pause{position:absolute;bottom:54px;left:50%;transform:translateX(-50%);z-index:3;border-radius:6px;background:#fff2ed;color:#ac3120;padding:4px 7px;font-size:11px;white-space:nowrap;font-weight:bold}
+.user-replay .replay-art.has-input-focus .ra-search{outline:2px solid #3775ed}
+.user-replay .replay-art.has-input-focus:not(:has(.ra-search)):after{content:"│ 输入框已聚焦";position:absolute;inset:auto 8px 14% 8px;background:#fff;color:#1753ae;padding:7px;border:1px solid #3775ed;border-radius:9px;font-size:10px}
 .user-replay .replay-overlay:not([hidden]){position:absolute;z-index:2;inset:32% 10px auto;background:white;padding:16px 9px;color:#264878;border-radius:12px;box-shadow:0 0 0 240px #18284466}
 .user-replay .replay-overlay:after{content:"";display:block;height:30px;border-bottom:7px solid #416cef;background:linear-gradient(transparent 40%,#dadfed 40% 60%,transparent 60%)}
 .user-replay .replay-search{margin-top:7px;background:white;border-radius:12px;color:#6c83a3;padding:4px 9px}

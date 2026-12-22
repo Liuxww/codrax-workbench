@@ -258,6 +258,26 @@ inline bool replay_page(Point& p,std::string_view s,bool inflating) {
     };
     if(p.layer=="harmony") {
         if(s.substr(0,2)=="H:")s.remove_prefix(2);
+        // OverlayManager reports completion after OnAppear / removal. A
+        // will-appear request or a layout pass alone cannot open a modal.
+        if(s=="PlayDefaultModalIn Finished"||s=="PlayDefaultModalOut Finished"){
+            p.kind=s=="PlayDefaultModalIn Finished"?"modal_visible":"modal_removed";
+            return true;
+        }
+        constexpr std::string_view field="[TextField:",close="CloseKeyboard[targetId:";
+        constexpr std::string_view click="TextPattern::ActTextOnClick id:";
+        const bool textClick=s.substr(0,click.size())==click;
+        if(textClick||s.substr(0,field.size())==field||s.substr(0,close.size())==close){
+            const bool focus=s.front()=='[';
+            s.remove_prefix(textClick?click.size():s.find(':')+1);
+            I node=0;
+            const auto result=std::from_chars(s.data(),s.data()+s.size(),node);
+            if(result.ec!=std::errc{}||node<0||
+               s.substr(result.ptr-s.data())!=(textClick?"":focus?"] on focus":"]"))return false;
+            p.kind=textClick?"text_click":focus?"field_focus":"custom_keyboard_close";
+            p.params["node_id"]=node;
+            return true;
+        }
         static constexpr std::string_view router="Router Page from ",nav="NavDestination Page from ",
             main="Router Main Page: ",load="load page: ";
         const auto leaf=[&](std::string_view path) {
@@ -284,7 +304,33 @@ inline bool replay_page(Point& p,std::string_view s,bool inflating) {
         } else return false;
         return true;
     }
-    static constexpr std::string_view create="performCreate:";
+    constexpr std::string_view listener="View.onTouchListener#onTouch - ",event=", eventId - ";
+    if(s.substr(0,listener.size())==listener){
+        s.remove_prefix(listener.size());
+        const auto pos=s.find(event);
+        if(pos==s.npos||!identifier(s.substr(0,pos)))return false;
+        I id=0;
+        const auto parsed=std::from_chars(s.data()+pos+event.size(),s.data()+s.size(),id);
+        if(parsed.ec!=std::errc{}||parsed.ptr!=s.data()+s.size())return false;
+        // Dispatch to a listener does not imply it consumed the event.
+        p.kind="touch_listener";
+        p.params["component"]=std::string(s.substr(0,pos));
+        p.params["event_id"]=id;
+        return true;
+    }
+    if(s=="performNewIntent"){
+        p.kind="activity_intent";
+        return true;
+    }
+    static constexpr std::string_view create="performCreate:",destroy="performDestroy:";
+    if(s.substr(0,destroy.size())==destroy){
+        s.remove_prefix(destroy.size());
+        if(s.empty()||s.size()>255||!identifier(s.substr(s.rfind('.')+1))||
+           s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$")!=s.npos)return false;
+        p.kind="activity_destroy";
+        p.params["component"]=std::string(s);
+        return true;
+    }
     const bool activity=s.substr(0,create.size())==create;
     if(activity)s.remove_prefix(create.size());
     else if(!inflating)return false;

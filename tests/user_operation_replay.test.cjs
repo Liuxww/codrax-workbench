@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 require('../static/replay_artwork.js');
 require('../static/user_operation_replay.js');
 const {buildCase,timeline}=globalThis.PerfSageReplay;
-const {phoneStateAt,pageOffset,illustratedPage,pairedLayouts}=globalThis.PerfSageReplay;
+const {phoneStateAt,pageOffset,illustratedPage,pairedLayouts,pageAt}=globalThis.PerfSageReplay;
 
 test('offline replay audit flags a brief return to the launcher at the event boundary',()=>{
   const audit=require('../tools/audit_user_replay.cjs');
@@ -14,6 +14,58 @@ test('offline replay audit flags a brief return to the launcher at the event bou
   raw.events=[[500000,'surface_focus','harmony',{scene:'SCBDesktop'},'context'],
     [530000,'ability_resume','harmony',{},'owner']];
   assert.deepEqual(audit([raw]).issues.map(x=>[x.reason,x.us]),[['check_short_transition',500000]]);
+});
+
+test('stopped activity resumes its own controls and position until recreation or destruction',()=>{
+  for(const platform of ['guest','android']){
+    const e=(t,k,component)=>[t,k,platform,{component},'owner'];
+    const events=[e(0,'performResume','pkg.A'),e(2,'view_type','SongListView'),
+      e(3,'performStop','pkg.A'),e(4,'performResume','pkg.A'),e(5,'activity_intent'),
+      e(6,'performResume','pkg.B'),e(7,'activity_destroy','pkg.A'),e(8,'performResume','pkg.A'),
+      e(9,'view_type','MapView'),e(10,'activity_create','A'),e(11,'performResume','pkg.A')];
+    const v=timeline({run:{side:'target'},cards:[],raw:{platform,events,gestures:[]}}).visual;
+    assert.equal(pageAt(v,3),null);
+    assert.equal(pageAt(v,5).kind,'music');
+    assert.equal(pageAt(v,8).kind,'list');
+    assert.equal(pageAt(v,11).kind,'list');
+  }
+});
+
+test('modal and input focus are bound to owner, page and node across operation boundaries',()=>{
+  const e=(t,k,node_id,scope='owner')=>[t,k,'harmony',{node_id},scope];
+  const raw={platform:'harmony',source_id:'s',side:'target',test_scene_name:'flow',execution_id:2,
+    operation_index:1,atom_scene_operation:'a',app_name:'app',thread_id:6,start_ns:0,end_ns:1000000,
+    gestures:[],events:[[0,'router_main','harmony',{component:'Main'},'owner'],
+    e(1,'modal_visible',0,'context'),e(2,'field_focus',7),e(3,'custom_keyboard_close',8),
+    e(4,'custom_keyboard_close',7),e(5,'modal_visible'),e(6,'node_update')]};
+  const next={...raw,operation_index:2,atom_scene_operation:'b',start_ns:raw.end_ns,end_ns:2000000,
+    events:[e(10,'modal_removed'),e(11,'field_focus',1),[12,'router_page','harmony',{component:'Detail',from:'Main'},'owner']]};
+  const [a,b]=buildCase({frame:{user_operation_replays:[raw,next]}},'flow').runs[0].operations.map(x=>timeline(x).visual);
+  assert.ok(!pageAt(a,1).modal);
+  assert.equal(pageAt(a,3).field,7);
+  assert.equal(pageAt(a,4).field,undefined);
+  assert.ok(pageAt(b,0).modal);
+  assert.ok(!pageAt(b,10).modal);
+  assert.equal(pageAt(b,12).field,undefined);
+});
+
+test('batch metrics separate listener callbacks from gestures and flag brief route reversals',()=>{
+  const audit=require('../tools/audit_user_replay.cjs');
+  const raw={platform:'guest',source_id:'s',side:'target',test_scene_name:'flow',execution_id:1,
+    operation_index:1,atom_scene_operation:'a',app_name:'app',thread_id:6,start_ns:0,end_ns:1000000000,
+    gestures:[],events:[[0,'performResume','guest',{component:'A'},'owner'],
+    [50000,'touch_listener','guest',{component:'EditText',event_id:7},'owner'],
+    [60000,'performResume','guest',{component:'B'},'owner'],
+    [70000,'performResume','guest',{component:'A'},'owner']]};
+  const report=audit([raw,{...raw,test_scene_name:'other',events:[[1,'text_click','host',{node_id:1},'owner']]}]);
+  assert.equal(report.operations,2);
+  assert.equal(report.coverage.touchTarget,1);
+  assert.equal(report.coverage.gesture,0);
+  assert.equal(report.paired,0);
+  assert.equal(report.passPercent,50);
+  assert.deepEqual(report.reasons,{check_short_route:1});
+  assert.equal(report.issues[0].scene,'flow');
+  assert.equal(report.issues[0].us,60000);
 });
 
 test('independent floating and PiP modes survive an adjacent cut and end by session ID',()=>{

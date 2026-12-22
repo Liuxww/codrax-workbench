@@ -170,6 +170,8 @@ inline Value project(const SourceSet& sources,const Value& profiles,
         Array surfaces;
         std::set<std::string> inflatedTypes;
         std::map<std::string,std::size_t> nodes;
+        std::string lastListener;
+        I listenerAt=-1;
         for(const auto& event:events) {
             const I offset=event.at("offset_ns").integer();
             if(event.at("kind").text()=="rs_draw"){
@@ -192,6 +194,11 @@ inline Value project(const SourceSet& sources,const Value& profiles,
             if(k=="touch"||k=="do_frame"||k=="receive_vsync")continue;
             const auto& params=event.at("params");
             const I at=event.at("offset_ns").integer()/1000;
+            if(k=="touch_listener"){
+                const auto component=params.at("component").text();
+                if(listenerAt>=0&&at-listenerAt<100000&&component==lastListener)continue;
+                listenerAt=at;lastListener=component;
+            }
             if(k=="activity_create"||k=="performPause")inflatedTypes.clear();
             if(k=="view_type"&&!inflatedTypes.insert(params.at("component").text()).second)continue;
             if(k=="surface_focus"){
