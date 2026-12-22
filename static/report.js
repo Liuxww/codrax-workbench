@@ -2650,12 +2650,21 @@ function durationRange(bounds){
   function compactCauseEvidence(fact, matched, cause){
     if(!SHOW_FRAME_KEY_EVIDENCE)return "";
     const locks=groupLockEvents(Array.isArray(cause?.lock_events)?cause.lock_events:[]);
-    const files=savedIoObjects(cause);
+    function buildItems(items,side){
+      if(!items?.length)return '';
+      return `<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">${side}BuildItem TOP5（按累计排他 Running 排序）</div><div class="table-wrap"><table class="horizontal-evidence-table">
+        <thead><tr><th>组件名</th><th>调用次数</th><th>排他 Running (ms)</th><th>等效负载 (ms)</th></tr></thead>
+        <tbody>${items.slice(0,5).map(item=>`<tr><td>${esc(item.component)}</td><td>${esc(item.calls)}</td>
+          <td>${(item.running_us/1000).toFixed(3)}</td><td>${item.load_us==null?'—':(item.load_us/1000).toFixed(3)}</td></tr>`).join('')}</tbody></table></div></div>`;
+    }
+    const builds=`${buildItems(cause?.build_items,'')}${buildItems(cause?.target_build_items,'目标帧 ')}${buildItems(cause?.baseline_build_items,'基线帧 ')}`;
+    const isBuild=!!builds||cause?.root_cause_id==='harmony_custom_build'||cause?.traceBinding?.fn?.specialty==='harmony_custom_build';
+    const files=isBuild?[]:savedIoObjects(cause);
     const fileContext=
-      cause?.io_details&&!files.length&&!fact?.io_file?.length?'<div class="muted">IO等待文件：Trace 未提供可关联的文件路径或 dev/ino。</div>':'';
-    if(!matched&&!fact&&!locks.length&&!files.length&&!fileContext)return "";
+      !isBuild&&cause?.io_details&&!files.length&&!fact?.io_file?.length?'<div class="muted">IO等待文件：Trace 未提供可关联的文件路径或 dev/ino。</div>':'';
+    if(!builds&&!matched&&!fact&&!locks.length&&!files.length&&!fileContext)return "";
     fact=fact||{};
-    if(files.length)fact={...fact,io_file:[]};
+    if(isBuild||files.length)fact={...fact,io_file:[]};
     const ioEvidence=files.length?`<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">IO等待文件</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>文件路径／dev ino</th><th>请求次数</th><th>折算影响时长</th></tr></thead><tbody>${files.slice(0,5).map(row=>`<tr><td>${esc(row.file)}${row.thread_id!=null?`<br><span class="muted">${esc(row.thread_name||"线程")}（TID ${esc(row.thread_id)}）</span>`:""}</td><td>${esc(row.count??'未提供')}</td><td>${row.impact_duration_ns!=null?`${esc(displayNumber(row.impact_duration_ns/1e6))} ms`:'未提供'}</td></tr>`).join('')}</tbody></table></div><p class="muted">IO影响为折算时长。</p></div>`:'';
     const lockEvidence=locks.length?`<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">锁竞争</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>锁类型</th><th>锁名称／等待位置</th><th>持锁线程</th><th>次数</th><th>累计等待时长</th></tr></thead><tbody>${locks.slice(0,5).map(event=>`<tr><td>${event.lock_kind==='art_runtime_lock'?'ART 内部锁':'Java Monitor'}</td><td>${esc(event.lock_name)}${event.wait_location?`<br>${esc(event.wait_location)}`:''}${event.blocking_from?`<br>等待调用：${esc(event.blocking_from)}`:''}${event.lock_kind==='java_monitor'?'<br>锁对象标识未提供，不能确认是否为同一对象':''}</td><td>${event.owner_tid!=null?`${esc(event.owner_thread_name||'线程')}（TID ${esc(event.owner_tid)}）`:event.owner_runtime_name?`${esc(event.owner_runtime_name)}（ART 线程 ID ${esc(event.owner_runtime_id)}，Linux TID 未确认）`:'未提供'}</td><td>${event.count}</td><td>${event.wall_duration_ms!=null?`${esc(displayNumber(event.wall_duration_ms))} ms（墙钟并集）`:'未提供'}${event.count>1?`<details><summary>查看 ${event.count} 个片段</summary>${event.segments.map(segment=>`<div>${segment.start_ns!=null&&segment.end_ns!=null?`${esc(displayNumber(segment.start_ns/1e6))} ～ ${esc(displayNumber(segment.end_ns/1e6))} ms；${esc(displayNumber((segment.end_ns-segment.start_ns)/1e6))} ms（墙钟）`:'时间未提供'}</div>`).join('')}</details>`:''}</td></tr>`).join('')}</tbody></table></div></div>`:'';
     const num=v=>v==null?'未提供':displayNumber(v)+' ms';
@@ -2682,14 +2691,14 @@ function durationRange(bounds){
       }
       if(rows.length)tables.push({title:(cause.load_worker||'阻塞线程')+' 函数负载',rows});
       const ioRows=[];
-      const io=sides.map(side=>cause?.[side+'_io_details']||[]);
+      const io=isBuild?[]:sides.map(side=>cause?.[side+'_io_details']||[]);
       for(const role of new Set(io.flat().map(r=>r.role))){
         const [t,b]=io.map(list=>list.find(r=>r.role===role));
         const name=({main:'主线程',render:'渲染线程',rs_main:'RS 主线程',rs_render:'RS 渲染线程'})[role]||cause.load_worker||'IO';
         if(t?.waits!=null||b?.waits!=null)ioRows.push({name,metric:'等待次数',target:t?.waits,baseline:b?.waits,
           delta:t?.waits!=null&&b?.waits!=null?t.waits-b.waits:null});
       }
-      const objects=sides.map(side=>savedIoObjects({io_objects:cause?.[side+'_io_objects']}));
+      const objects=isBuild?[]:sides.map(side=>savedIoObjects({io_objects:cause?.[side+'_io_objects']}));
       if(objects.some(list=>list.length)){
         const [target,baseline]=objects.map(list=>list.map(v=>v.file+
           (v.count!=null?'，'+v.count+' 次':'')+(v.impact_duration_ns!=null?'，折算 '+(v.impact_duration_ns/1e6).toFixed(3)+' ms':'')).join('、'));
@@ -2710,8 +2719,8 @@ function durationRange(bounds){
         '<th>目标</th><th>基线</th><th>差值（目标−基线）</th></tr></thead><tbody>'+body+'</tbody></table></div></div>':'';
     }).join('');
 const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${fact.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.blockers)&&fact.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞线程</th><th>阻塞</th><th>Running</th><th>Runnable</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${fact.blockers.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.io_file)&&fact.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${fact.io_file.slice(0,5).map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(fact.high_load_threads)&&fact.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th>${fact.high_load_threads.some(v=>v.running_time!=null)?'<th>CPU占用时长</th>':''}<th>等效大核运行时长</th></tr></thead><tbody>${fact.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td>${fact.high_load_threads.some(v=>v.running_time!=null)?`<td>${esc(num(v.running_time))}</td>`:''}<td>${esc(equivalentRunningText(v))}</td></tr>`).join("")}</tbody></table></div>`:""}`;
-    if(!lockEvidence&&!ioEvidence&&!fileContext&&!comparison&&!otherFunctions&&!targetOnly)return "";
-    return `<div class="root-cause-evidence"><div class="root-cause-evidence-label">关键证据</div>${lockEvidence}${ioEvidence}${fileContext}${comparison}${otherFunctions}${targetOnly}</div>`;
+    if(!builds&&!lockEvidence&&!ioEvidence&&!fileContext&&!comparison&&!otherFunctions&&!targetOnly)return "";
+    return `<div class="root-cause-evidence"><div class="root-cause-evidence-label">关键证据</div>${builds}${lockEvidence}${ioEvidence}${fileContext}${comparison}${otherFunctions}${targetOnly}</div>`;
   }
 
   function mergedConclusionDetails(cause){
@@ -2797,13 +2806,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function analysisResultList(results, title, evidenceFacts, matched, summary=''){
-    function buildItems(items,side){
-      if(!items?.length)return '';
-      return `<div class="table-wrap"><table><caption>${side}BuildItem TOP5（按累计排他 Running 排序）</caption>
-        <thead><tr><th>组件名</th><th>调用次数</th><th>排他 Running (ms)</th><th>等效负载 (ms)</th></tr></thead>
-        <tbody>${items.map(item=>`<tr><td>${esc(item.component)}</td><td>${esc(item.calls)}</td>
-          <td>${(item.running_us/1000).toFixed(3)}</td><td>${item.load_us==null?'—':(item.load_us/1000).toFixed(3)}</td></tr>`).join('')}</tbody></table></div>`;
-    }
     function investigationDetails(cause){
       const original=cause.evidence_details?`<details class="analysis-result-evidence"><summary>完整调查记录</summary><p>${esc(cause.evidence_details)}</p></details>`:'';
       const mechanism=cause.root_cause_id?.replace(/^blocker_/,'');
@@ -2953,7 +2955,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
               ${dependencyOccupancy?
                 `<div class="analysis-result-evidence">等待方 TID ${esc(r.investigation_parent.waiting_thread_id)} 与依赖线程 ${esc(r.investigation_parent.worker_name||'')} TID ${esc(r.investigation_parent.worker_tid)} 关联的等待共 ${displayNumber(r.investigation_parent.contribution_ns/1e6)} ms。其中 ${displayNumber(r.impact_duration_ns/1e6)} ms 内，依赖线程运行在低算力核，允许切入的高算力核均忙。重叠时长不代表可节省时间。</div>`:
                 r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
-        ${buildItems(r.build_items,'')}${buildItems(r.target_build_items,'目标帧 ')}${buildItems(r.baseline_build_items,'基线帧 ')}
         ${waits.slice(0,3).join('')}
         ${waits.length>3?'<details class="analysis-result-evidence"><summary>其余 '+(waits.length-3)+' 项阻塞增量</summary>'+waits.slice(3).join('')+'</details>':''}
         ${r.summary_evidence?'<div class="analysis-result-evidence">'+esc(r.summary_evidence)+'</div>':''}
