@@ -198,7 +198,7 @@ def warm_mapped_inputs(assets, *, max_trace_bytes, cancelled):
             asset.update(status='failed',error=str(error),snapshot_validation='copy_failed_or_changed')
 
 
-def read_window_inputs(sources, assets, *, reservation, max_trace_bytes, cancelled):
+def read_window_inputs(sources, assets, *, reservation, max_trace_bytes, cancelled, shared_open=None):
     """Read staged raw inputs before granting compute slots, in manifest order."""
     from ctypes import c_ubyte
     from os import fstat
@@ -212,7 +212,8 @@ def read_window_inputs(sources, assets, *, reservation, max_trace_bytes, cancell
         if asset.get('status') not in ('observed','discovered'):continue
         _check(cancelled)
         try:
-            with open(_native_path(asset['path']), 'rb', buffering=0) as stream:
+            with (shared_open(asset) if shared_open else open(_native_path(asset['path']), 'rb', buffering=0)) as stream:
+                if stream is None:continue
                 size=fstat(stream.fileno()).st_size
                 if not size or size>min(reservation,max_trace_bytes):continue
                 started=perf_counter()

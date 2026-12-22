@@ -23,7 +23,6 @@ from .local_tools import collect as collect_local_tools, io_converter_config as 
 from .trace_converter import validate_config as validate_trace_conversion_config
 from .run_store import read_json, write_json, append_event
 from .run_control import _raise_if_cancelled
-from .source_snapshot import _validated_source
 LOG=logging.getLogger("perfsage.vnext")
 
 def _configuration(path=None):

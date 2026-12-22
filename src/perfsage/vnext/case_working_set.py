@@ -1,4 +1,6 @@
 """Task-owned Trace copies; external inputs and their cache identities stay intact."""
+from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
 import os
 import logging
@@ -9,7 +11,8 @@ from perfsage.result_retention import _owned_files
 from perfsage.runtime_storage import artifact_directory,run_storage
 from perfsage.stage_cache_vnext import _native_path
 from .source_prefetch import SourcePrefetch
-from .source_snapshot import _source_location_error
+from .source_snapshot import _source_location_error, _source_snapshot_error
+from .task_publication import open_slot
 
 
 def _cifs_servers():
@@ -169,6 +172,7 @@ class WorkingSetPrefetch(SourcePrefetch):
         run=Path(run).resolve()
         storage=run_storage(run)
         self.copy_workers=storage.get('copy_workers_per_server',8)
+        self.control=storage.get('control')
         self.states={}
         self.buffer_candidates=set()
         self.servers = _cifs_servers()
@@ -206,9 +210,17 @@ class WorkingSetPrefetch(SourcePrefetch):
         pools=[ThreadPoolExecutor(max_workers=lanes,thread_name_prefix='shared-copy') for _ in range(count)]
         self.copy_pools={key:pools[index%count] for index,key in enumerate(mounts)}
         self._copy_executors=pools
+        self.slot_roots={}
+        if self.control:
+            for kind,server in mounts:
+                if kind=='cifs':
+                    root=Path(self.control)/'io-capacity'/('cifs-'+sha256(server.encode()).hexdigest())
+                    root.mkdir(parents=True,exist_ok=True)
+                    self.slot_roots[kind,server]=root
         logging.getLogger('perfsage.vnext').warning(
-            'stage=shared_copy_pool mounts=%d pools=%d workers_per_pool=%d total_workers=%d',
-            len(mounts),count,lanes,count*lanes)
+            'stage=shared_copy_pool mounts=%d pools=%d workers_per_pool=%d total_workers=%d '
+            'shared_cifs_servers=%d slots_per_server=%d',
+            len(mounts),count,lanes,count*lanes,len(self.slot_roots),self.copy_workers)
         return None  # This adapter owns per-mount pools, drained by the hook.
 
     def _shutdown_pool(self):
@@ -253,14 +265,43 @@ class WorkingSetPrefetch(SourcePrefetch):
         """The private read buffer replaces the staging file, including on remote mounts."""
         self.buffer_candidates.add(id(job))
 
+    @contextmanager
+    def _read_slot(self,source):
+        # Each workbench task has its own executors. Use the local control
+        # disk for cross-process admission, including aliases of one server.
+        root=self.slot_roots.get(_mount_key(source,self.servers))
+        if root is None:
+            yield
+            return
+        while True:
+            self._check()
+            for index in range(self.copy_workers):
+                slot=open_slot(root/f'{index}.lock')
+                if slot is not None:
+                    with slot:
+                        yield
+                    return
+            self.stop.wait(.05)
+
+    @contextmanager
+    def _open_buffer(self,source):
+        with self._read_slot(source):
+            error=_source_snapshot_error(source,probe_readable=False)
+            if error:
+                source.update(status='failed',error=error,snapshot_validation='changed_or_missing')
+                yield None
+                return
+            # The real read checks readability. Do not open the share twice.
+            with open(_native_path(source['path']),'rb',buffering=0) as stream:
+                yield stream
+
     def read_buffers(self,job,*,reservation,max_trace_bytes,cancelled):
-        from .source_snapshot import _validated_source
         from .source_preparation import read_window_inputs
         sources=job['request']['manifest']['sources']
         def read():
-            rows=[dict(_validated_source(source)) for source in sources]
+            rows=[dict(source) for source in sources]
             buffers=read_window_inputs(sources,rows,reservation=reservation,
-                max_trace_bytes=max_trace_bytes,cancelled=cancelled)
+                max_trace_bytes=max_trace_bytes,cancelled=cancelled,shared_open=self._open_buffer)
             # A changed size may no longer fit the lease. Never pass a live
             # shared file to the native mapped-input path in that case.
             if any(buf is None and row.get('status') in ('observed','discovered')
@@ -278,7 +319,6 @@ class WorkingSetPrefetch(SourcePrefetch):
         return self._submit_copies(job)
 
     def _submit_copies(self,job):
-        from .source_snapshot import _source_snapshot_error
         sources=job['batch']['sources'];unit=job['request']['unit_identity']
         root,batch=_stage_root(self.directories[id(job)],unit)
         device=self.devices[self.directories[id(job)]]
@@ -286,11 +326,13 @@ class WorkingSetPrefetch(SourcePrefetch):
                                                 unit,device,self.free[device])
         futures=[];unique={}
         self.states[id(job)]=dict(unit=unit,sources=sources,futures=futures,claimed=False)
+        def copy(source):
+            with self._read_slot(source):
+                return _stage_source(root,batch,unit,source,_source_snapshot_error,self._check)
         for source in sources:
             key=(source['source_id'],source['path'])
             if key not in unique:
-                unique[key]=self.copy_pools[_mount_key(source, self.servers)].submit(
-                    _stage_source,root,batch,unit,source,_source_snapshot_error,self._check)
+                unique[key]=self.copy_pools[_mount_key(source, self.servers)].submit(copy,source)
             futures.append(unique[key])
         return futures
 
@@ -313,7 +355,6 @@ class WorkingSetPrefetch(SourcePrefetch):
             return super().ready(job)
 
     def acquired_job(self,job):
-        from .source_snapshot import _source_snapshot_error
         with self.guard:
             if self.error is not None:raise self.error
             if id(job) in self.buffer_candidates:
@@ -322,7 +363,9 @@ class WorkingSetPrefetch(SourcePrefetch):
         rows=[]
         for source,future in zip(state['sources'],state['futures']):
             self._check();row=dict(future.result())
-            error=_source_snapshot_error(source) or _source_snapshot_error(row)
+            with self._read_slot(source):
+                error=_source_snapshot_error(source)
+            error=error or _source_snapshot_error(row)
             if error:row.update(status='failed',error=error,snapshot_validation='changed_or_missing')
             rows.append(row)
         return rows

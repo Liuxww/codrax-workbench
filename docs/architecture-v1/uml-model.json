@@ -2733,6 +2733,7 @@
         "SourcePrefetch specialization: shared version-pipeline admission, ready, retire and cancellation; file copying remains adapter-owned",
         "prefer_buffer(job), read_buffers(job, reservation, max_trace_bytes, cancelled): same-device immutable raw window inputs use private bytes under the shared pool and input lease; release after native consumption or retain isolated mapped copies on fallback",
         "ThreadPoolExecutor: Linux CIFS/SMB3 endpoint or discovery st_dev, copy_workers_per_server defaults to 8 with 64 threads per run maximum",
+        "_read_slot(source): task_publication.open_slot on the workbench control disk shares the per-server limit across runs for buffer reads, copies and original rechecks. read_window_inputs(shared_open) validates the path and reads under one slot per source.",
         "weight reuses size_bytes including zero, then discovery fingerprint size; stat only legacy sources without either; source pool shutdown hook drains every mount before cleanup",
         "ready(job) / acquired_job(job) / contains_job(job) / release(job): case admission hooks; ordered descriptors, no parsed facts; source-list APIs inherited unchanged",
         "lookahead: at most one unit per compute worker, initial free bytes accounted per device across aliases",

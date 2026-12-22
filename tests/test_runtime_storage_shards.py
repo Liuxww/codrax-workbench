@@ -136,17 +136,29 @@ def test_real_scheduler_retires_raw_copy_before_save_and_reuses_empty_unit(run,t
     assert len(calls)==1
 
 
-def test_failed_direct_unit_retains_copy_for_recovery(run,tmp_path,monkeypatch):
+@pytest.mark.parametrize('mode',['mapped','buffered'])
+def test_failed_direct_unit_retains_copy_for_recovery(run,tmp_path,monkeypatch,mode):
+    layout=run_storage(run)
+    layout['window_input_mode']=mode
+    (run/'import.json').write_text(json.dumps(dict(_runtime_storage=layout)),encoding='utf8')
     planned=jobs(tmp_path/'shared',1)
     planned[0]['request'].update(final_frame_results=True)
+    source=Path(planned[0]['batch']['sources'][0]['path'])
+    expected=source.read_bytes()
     def failed(request,**options):
+        assert ('window_inputs' in options)==(mode=='buffered')
         raise RuntimeError('analysis failed before publication')
     monkeypatch.setattr(native_unit,'execute',failed)
     with pytest.raises(RuntimeError,match='analysis failed before publication'):
         native_execution._execute_jobs(run,planned,dict(budgets=dict(max_trace_bytes=1024*1024)),
                                        1,nullcontext,lambda:False,resume=False)
     directory=artifact_directory(run,'case-inputs',unit='u0')
-    assert list((directory/'u0').rglob('*.ftrace'))
+    assert source.read_bytes()==expected
+    copies=list((directory/'u0').rglob('*.ftrace'))
+    if mode=='mapped':
+        assert len(copies)==1 and copies[0].read_bytes()==expected
+    else:
+        assert not copies
 
 
 def test_series_scans_independent_sources_once_in_parallel(run,monkeypatch):
