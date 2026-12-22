@@ -492,32 +492,19 @@ globalThis.PerfSageReplay=(()=>{
     }
     return actions;
   }
-  function paintInteraction(screen,visual,t,recent){
+  function paintInteraction(screen,visual,t,{panel:action,measured,cue}){
     const panel=screen.querySelector('.replay-system');
-    const latest=visual?.actions.findLast(a=>a.at<=t);
-    const cue=latest&&t<latest.until&&latest.scene!=='SCBDesktop'?latest.label:'';
-    const action=visual?.actions.findLast(a=>a.at<=t&&(a.view||a.scene==='SCBDesktop'||
-      a.scene.startsWith('WMS_')||a.scene==='OPEN_APP'||a.scene==='CLOSE_APP'));
-    const active=action&&t<action.until;
-    const desktop=!screen.querySelector('.replay-home').hidden&&screen.querySelector('.replay-page').hidden;
-    panel.hidden=!active||!action.view||!!recent||(desktop&&['bounce','home'].includes(action.view))||
-      (action.view==='home'&&(visual.start!=null||visual.closingWindow))||
-      (action.view==='icon'&&visual.start!=null&&t<visual.opened);
-    if(panel.hidden)return cue;
+    panel.hidden=!action;
+    if(!action)return cue;
     const {at,until,view,scene}=action;
     if(panel.dataset.view!==view){
       panel.dataset.view=view;
       panel.firstElementChild.innerHTML=artwork.system(view);
     }
     const el=panel.firstElementChild;
-    // WMS updates share the action lifetime, independent of the RS draw timeout.
-    const measured=action.rects&&visual.display&&(motionRect(action.rects,t)||
-      action.rects[2][lastAt(action.rects[2],t)-1]);
     panel.classList.toggle('positioned',!!measured);
     if(!action.rects&&el.style.width)el.style.cssText='';
     if(action.rects){
-      panel.hidden=!measured;
-      if(!measured)return cue;
       const [,x,y,w,h]=measured;
       const {width,height}=visual.display;
       // Preserve the measured origin and size. Clip at the phone boundary.
@@ -579,55 +566,25 @@ globalThis.PerfSageReplay=(()=>{
     const u=(t-a[0])/(b[0]-a[0]);
     return a.map((v,i)=>i>0&&i<6?v+(b[i]-v)*u:v);
   }
-  function paintSurfaces(screen,visual,t,recent,page,deck,home){
+  function paintSurfaces(screen,visual,t,{windows,primary,desktop:onDesktop},page,deck,home){
     const plane=screen.querySelector('.replay-surfaces');
     const {width,height}=visual.display;
-    const desktop=visual.focus[lastAt(visual.focus,t)-1];
-    const onDesktop=!recent&&!(visual.taskLaunch?.[0]<=t)&&
-      (t<visual.launch||desktop?.[1]&&(visual.start==null||desktop[0]>visual.start));
-    let windows=0,primary=false;
-    const viewport=viewportAt(visual,t,recent)||visual.closingWindow||(!recent&&visual.taskWindow);
-    const first=visual.primary?.[2][0];
-    if(visual.taskWindow&&t<visual.taskWindow[2][0][0])page.hidden=true;
-    // Let the measured opening own the first visible frame, instead of
-    // drawing an opaque simulated launch and then restarting at low alpha.
-    if(first&&visual.start!=null&&t>=visual.start&&t<first[0]&&
-       first[0]<=visual.opened&&first[5]<1000)page.hidden=true;
-    for(const [i,surface] of visual.surfaces.entries()){
-      const tile=plane.children[i];
-      tile.hidden=true;
-      if(!recent&&surface!==viewport)continue;
-      // A late candidate is not a second launch. Keep the already open
-      // page until the expanding surface catches up with it.
-      if(!recent&&surface===visual.primary&&t<visual.skipOpeningUntil)continue;
-      const rect=motionRect(surface,t);
-      if(!rect)continue;
-      const [stamp,x,y,w,h,alpha,line]=rect;
-      const tail=rect===surface[2].at(-1)&&(alpha<1000||onDesktop&&surface!==viewport)?
-        1-(t-stamp)/100000:1;
-      if(x>=width||y>=height||x+w<=0||y+h<=0)continue;
-      windows++;
-      if(surface===viewport){
-        // This is a candidate viewport, never an ownership or input hit test.
-        page.hidden=false;
-        if(surface===visual.closingWindow)home.hidden=false;
-        page.style.opacity=alpha/1000*tail;
+    for(const tile of plane.children)tile.hidden=true;
+    for(const draw of windows){
+      const {i,rect,opacity}=draw;
+      const [,x,y,w,h,,line]=rect;
+      if(draw===primary){
+        page.style.opacity=opacity;
         page.style.transform='translate('+((x+w/2)/width*100-50)+'%,'+((y+h/2)/height*100-50)+'%) scale('+w/width+','+h/height+')';
-        primary=true;
         continue;
       }
+      const tile=plane.children[i];
       tile.hidden=false;
       Object.assign(tile.style,{left:x/width*100+'%',top:y/height*100+'%',
-        width:w/width*100+'%',height:h/height*100+'%',opacity:alpha/1000*tail});
-      tile.title='RS '+surface[1]+' · '+x+', '+y+' · '+w+' × '+h+' · Trace 行 '+line;
+        width:w/width*100+'%',height:h/height*100+'%',opacity});
+      tile.title='RS '+visual.surfaces[i][1]+' · '+x+', '+y+' · '+w+' × '+h+' · Trace 行 '+line;
     }
-    deck.classList.toggle('measured',!!windows);
-    if(!primary&&recent&&(windows||visual.systemOnly))page.hidden=true;
-    if(!primary&&visual.primary&&recent&&t>visual.primary[2].at(-1)[0]+100000)page.hidden=true;
-    if(onDesktop){
-      home.hidden=false;
-      if(!primary)page.hidden=true;
-    }
+    deck.classList.toggle('measured',!!windows.length);
     const drag=onDesktop&&visual.drags.findLast(c=>c.type==='desktop'&&c.a<=t&&t<c.b+220000&&
       Math.abs(c.coords.at(-1)[1]-c.coords[0][1])>Math.abs(c.coords.at(-1)[2]-c.coords[0][2]));
     const offset=desktopOffset(visual,t,drag);
@@ -658,7 +615,6 @@ globalThis.PerfSageReplay=(()=>{
         item.hidden=occupied.some(([l,top,r,b])=>x>l-width*.07&&x<r+width*.07&&y>top-height*.04&&y<b+height*.04);
       }
     }
-    return windows;
   }
   function desktopOffset(visual,t,drag){
     const {width}=visual.display;
@@ -1010,13 +966,26 @@ globalThis.PerfSageReplay=(()=>{
       (e[1]==='activityStart'&&bind&&bind[4]===e[4]&&bind[0]<=e[0])));
     const modes=new Map(launch==null?checkpoint?.modes:undefined);
     const actions=interactionTimeline(signals,modes);
+    const panels=[];
+    for(const action of actions){
+      if(!action.view&&action.scene!=='SCBDesktop'&&!action.scene.startsWith('WMS_')&&
+         action.scene!=='OPEN_APP'&&action.scene!=='CLOSE_APP')continue;
+      const prior=panels.at(-1)?.[1];
+      // Consecutive RS focus samples extend a single panel, not its entrance.
+      if(action.kind==='surface_focus'&&prior?.kind===action.kind&&prior.scene===action.scene&&
+         prior.layer===action.layer&&action.at<prior.until){
+        prior.until=action.until;
+      }else panels.push([action.at,action.kind==='surface_focus'?{...action}:action]);
+    }
     // An unowned full-screen window shrinking into the desktop can move
     // the placeholder already on screen. Do not bind it to a guest app.
     let closingWindow;
-    if(raw.platform!=='guest'&&launch==null&&!primary&&surfaces.length===1){
-      const s=surfaces[0],first=s[2][0],last=s[2].at(-1);
-      if(first[3]===display.width&&first[4]===display.height&&last[3]<first[3]&&last[4]<first[4]&&
-        actions.some(a=>a.scene==='SCBDesktop'&&a.at>=first[0]&&a.at<=last[0]))closingWindow=s;
+    if(raw.platform!=='guest'&&surfaces.length===1){
+      const s=surfaces[0],last=s[2].at(-1);
+      if(last[3]<display.width&&last[4]<display.height){
+        const full=s[2].findLast(p=>p[3]===display.width&&p[4]===display.height&&p[5]>0);
+        if(full&&actions.some(a=>a.scene==='SCBDesktop'&&a.at>=full[0]&&a.at<=last[0]))closingWindow=s;
+      }
     }
     // Focus is independent of an app's pause callback and of RS geometry.
     const device=checkpoint?.device||checkpoint;
@@ -1027,15 +996,15 @@ globalThis.PerfSageReplay=(()=>{
     for(const e of signals){
       if(e[1]==='surface_focus'&&e[5].scene==='SCBDesktop'&&displayLayer(e))
         focus.push([e[0],true]);
-      else if(e===entry||local(e)&&['ability_resume','page_show','performResume'].includes(e[1])||
+      else if(e===entry||displayLayer(e)&&local(e)&&['ability_resume','page_show','performResume'].includes(e[1])||
           displayLayer(e)&&e[1]==='system_interaction'&&['OPEN_APP','LAUNCHER_APP_LAUNCH_FROM_ICON',
-            'LAUNCHER_APP_LAUNCH_FROM_RECENTS'].includes(e[5].scene))focus.push([e[0],false]);
-      else if(e[4]==='android'&&e[1]==='system_interaction'&&e[5].duration_us>0&&
+            'LAUNCHER_APP_LAUNCH_FROM_RECENT','LAUNCHER_APP_LAUNCH_FROM_RECENTS'].includes(e[5].scene))focus.push([e[0],false]);
+      else if(displayLayer(e)&&e[4]==='android'&&e[1]==='system_interaction'&&e[5].duration_us>0&&
           ['LAUNCHER_APP_CLOSE_TO_HOME','LAUNCHER_APP_CLOSE_TO_HOME_FALLBACK'].includes(e[5].scene)&&
           e[0]+e[5].duration_us<=(raw.end_ns-raw.start_ns)/1000)
         focus.push([e[0]+e[5].duration_us,true]);
     }
-    if(raw.platform==='android'||raw.platform==='aosp')focus.sort((a,b)=>a[0]-b[0]);
+    if(!entry&&launch!=null)focus.push([launch,false]);
     const desktopEvidence=launch!=null||focus.some(f=>f[1]);
     const widgets=display&&desktopEvidence?raw.rs_surfaces.filter(s=>s[0]==='card'&&s[2][0][3]<display.width*.99):[];
     // Reuse only the last visible rectangle, never the previous sample stream.
@@ -1110,6 +1079,7 @@ globalThis.PerfSageReplay=(()=>{
     // animation or the previous finger, or assume which card is being cleared.
     const tasks=start==null&&device?.recent?[{...device.recent,end:Infinity}]:[];
     for(const [at,kind,,,layer,params] of signals){
+      if(raw.platform==='guest'&&layer!=='host')continue;
       if(kind!=='animation_start'&&kind!=='system_interaction')continue;
       const scene=params.scene||'';
       if(scene==='GESTURE_TO_RECENTS'||scene==='ENTER_RECENT'||scene==='LAUNCHER_APP_SWIPE_TO_RECENTS'){
@@ -1128,6 +1098,10 @@ globalThis.PerfSageReplay=(()=>{
         }
       }
     }
+    for(const task of tasks)if(task.toHome&&task.end!==Infinity)
+      focus.push([task.end,true]);
+    if(launch!=null&&start>launch)focus.push([start,false]);
+    focus.sort((a,b)=>a[0]-b[0]);
     const drags=[];
     for(const c of contacts){
       if(!bounds||c===icon||c.coords.length<2)continue;
@@ -1246,7 +1220,7 @@ globalThis.PerfSageReplay=(()=>{
     const compose=signals.find(e=>local(e)&&e[1]==='compose')?.[0];
     const removed=signals.find(e=>e[1]==='starting_window_remove'&&e[0]>=start&&(!entry||e[4]===entry[4]))?.[0];
     const media=(raw.media_tracks||[]).slice().sort((a,b)=>a[2][0][0]-b[2][0][0]);
-    return {points,signals,actions,pages,media,compose,removed,display,skipOpeningUntil,surfaces,widgets,desktopCards,desktopTrack,primary,closingWindow,contacts,slots,bounds,travel,drags,tasks,focus,systemOnly,taskLaunch,taskWindow,desktopPage,checkpoint:{page,pending,modes,device:nextDevice},inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
+    return {points,signals,actions,panels,pages,media,compose,removed,display,skipOpeningUntil,surfaces,widgets,desktopCards,desktopTrack,primary,closingWindow,contacts,slots,bounds,travel,drags,tasks,focus,systemOnly,taskLaunch,taskWindow,desktopPage,checkpoint:{page,pending,modes,device:nextDevice},inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
   }
   // The saved RV Scroll stream coalesces callbacks in 250 ms buckets.
   // Distances are in simulated rows. Ease into motion and coast to a stop.
@@ -1426,7 +1400,73 @@ globalThis.PerfSageReplay=(()=>{
     }
     return visual.primary;
   }
-  function paintPhone(screen,track,t,event,op){
+  // Resolve the display once per sampled instant. Renderers only apply this
+  // decision. A measured rectangle cannot grant focus or revive a closed app.
+  function phoneStateAt(track,t){
+    const v=track.visual;
+    const {content,at,gap}=screenClock(track,t);
+    const life=track.life[lastAt(track.life,at)-1];
+    const recent=v?.tasks.findLast(q=>q.begin<=t&&t<(q.visibleUntil??q.end));
+    const focus=v?.focus[lastAt(v.focus,t)-1];
+    const returning=!recent&&v?.tasks.findLast(q=>q.toHome&&q.end<=t&&t<q.end+180000&&
+      !(focus?.[0]>q.end&&!focus[1])&&!(v.launch>=q.end&&v.launch<=t));
+    const before=v?.launch!=null&&t<v.start;
+    const desktop=!recent&&(before||!!focus?.[1]);
+    const unknownTask=!recent&&!desktop&&v?.taskLaunch?.[0]<=t;
+    const waiting=v?.media.length&&!v.signals.length&&!v.contacts.length&&
+      t<v.media[0][2][0][0]&&/^(preview_candidate|preview_output|video_output|video_render|web_draw)$/.test(v.media[0][0]);
+    const awaitingDraw=v?.start!=null&&content<v.start&&track.completions.length&&
+      track.completions.at(-1)[0]>=v.start;
+    const splash=!recent&&!desktop&&(unknownTask||!!waiting||!!awaitingDraw||
+      (v?.start!=null&&at<Math.max(v.ready??0,v.opened)));
+    const pageState=mediaAt(v,gap?.display?at:t,content,life);
+    const closed=life&&['ability_stop','performStop','stop'].includes(life[1])&&
+      !track.handoffs.has(life)&&(!life[5]?.component||!pageState?.component||life[5].component===pageState.component);
+    const background=!recent&&(closed||['ability_pause','pause','performPause'].includes(life?.[1]));
+    // A component stop without any destination is not proof of home.
+    const leave=!recent&&closed&&v?.launch!=null&&life[0]>=v.launch?Math.min(1,(at-life[0])/210000):0;
+    const viewport=v?.display&&(viewportAt(v,t,recent)||v.closingWindow||(!recent&&v.taskWindow));
+    const first=v?.primary?.[2][0];
+    const pending=first&&v.start!=null&&t>=v.start&&t<first[0]&&first[0]<=v.opened&&first[5]<1000;
+    const removed=recent?.removesApp&&t>=recent.exit;
+    const windows=[];
+    let primary;
+    if(v?.display&&!before&&!pending){
+      for(const [i,surface] of v.surfaces.entries()){
+        if(!recent&&surface!==viewport)continue;
+        if(surface===viewport&&(removed||leave===1||(!recent&&surface===v.primary&&t<v.skipOpeningUntil)))continue;
+        const rect=motionRect(surface,t);
+        if(!rect)continue;
+        const [stamp,x,y,w,h,alpha]=rect;
+        if(x>=v.display.width||y>=v.display.height||x+w<=0||y+h<=0)continue;
+        // Only a measured closing transition may remain over the launcher.
+        if(desktop&&surface!==v.closingWindow)continue;
+        const tail=rect===surface[2].at(-1)&&alpha<1000?1-(t-stamp)/100000:1;
+        const draw={i,rect,opacity:alpha/1000*tail};
+        if(surface===viewport)primary=draw;
+        windows.push(draw);
+      }
+    }
+    const taskPlaceholder=recent&&!primary&&(windows.length||v.systemOnly||
+      v.primary&&t>v.primary[2].at(-1)[0]+100000);
+    const page=!removed&&!pending&&!taskPlaceholder&&leave<1&&(!desktop||!!primary)&&
+      !(v?.taskWindow&&t<v.taskWindow[2][0][0]&&!recent);
+    const home=desktop||v?.launch!=null||!!pending||!!(primary&&viewport===v.closingWindow);
+    const latest=v?.actions.findLast(a=>a.at<=t);
+    const cue=latest&&t<latest.until&&latest.scene!=='SCBDesktop'?latest.label:'';
+    let panel=v?.panels[lastAt(v.panels,t)-1]?.[1];
+    if(!panel?.view||recent||t>=panel.until||
+       panel.view==='home'||(desktop&&panel.view==='bounce')||
+       (panel.view==='cards'&&(unknownTask||returning))||
+       (panel.view==='icon'&&v.start!=null)||
+       (panel.scope==='owner'&&desktop&&panel.at<focus?.[0]))panel=undefined;
+    const measured=panel?.rects&&v.display&&(motionRect(panel.rects,t)||
+      panel.rects[2][lastAt(panel.rects[2],t)-1]);
+    if(panel?.rects&&!measured)panel=undefined;
+    return {content,at,gap,life,pageState,background,leave,desktop,home,page,splash,waiting,unknownTask,
+      recent,returning,viewport,windows,primary,panel,measured,cue};
+  }
+  function paintPhone(screen,track,t,event,phone){
     const visual=track.visual;
     const page=screen.querySelector('.replay-page'),cells=screen.querySelector('.replay-cells');
     const dt=event?t-event[0]:Infinity;
@@ -1435,10 +1475,9 @@ globalThis.PerfSageReplay=(()=>{
     const delta=Math.min(1,dt/320000);
     const touches=visual?.slots.map(s=>s[lastAt(s,t)-1]?.[1])||[];
     const active=touches.filter(c=>c&&t<=c.b+135000).sort((a,b)=>b.a-a.a);
-    const recent=visual?.tasks.findLast(q=>q.begin<=t&&t<(q.visibleUntil??q.end));
+    const {recent,returning,life,at,content,gap,waiting,unknownTask,leave,pageState:observedPage}=phone;
     const holding=recent?.recents?.hold!=null&&t<recent.recents.b;
     const deck=screen.querySelector('.replay-tasks');
-    const returning=!recent&&visual?.tasks.findLast(q=>q.toHome&&q.end<=t&&t<q.end+180000);
     deck.hidden=!recent&&!returning;
     if(returning){
       deck.style.opacity=1-(t-returning.end)/180000;
@@ -1474,13 +1513,10 @@ globalThis.PerfSageReplay=(()=>{
       arrow.style.display=t>=contact.b&&trail.angle!=null?'block':'none';
       if(trail.angle!=null)arrow.setAttribute('transform','translate('+trail.tip+') rotate('+trail.angle+')');
     }
-    const {content,at,gap}=screenClock(track,t);
     const art=page.querySelector('.replay-art');
-    const life=track.life[lastAt(track.life,at)-1];
-    const observedPage=mediaAt(visual,gap?.display?at:t,content,life);
     // Launcher control updates belong to the desktop behind a closing
     // unowned window. They must not replace its contents mid-transition.
-    const placeholder=visual?.closingWindow&&!visual.profile&&t<=visual.closingWindow[2].at(-1)[0]+100000&&
+    const placeholder=visual?.closingWindow&&!visual.primary&&!visual.profile&&t<=visual.closingWindow[2].at(-1)[0]+100000&&
       !observedPage?.source&&!observedPage?.audio;
     // The launch window is on the system clock. Do not replace it with a
     // generic grid while the first application frame is still outstanding.
@@ -1502,23 +1538,13 @@ globalThis.PerfSageReplay=(()=>{
     let zoom=1;
     let shift='';
     const home=screen.querySelector('.replay-home'),splash=screen.querySelector('.replay-splash');
-    home.hidden=visual?.launch==null;
+    home.hidden=!phone.home;
     home.querySelector('strong').hidden=!visual?.icon||!visual?.bounds;
-    const closed=life?.[1]==='ability_stop'||life?.[1]==='performStop'||life?.[1]==='stop';
-    const background=life?.[1]==='ability_pause'||life?.[1]==='pause'||life?.[1]==='performPause';
-    const leaving=closed&&!track.handoffs.has(life);
-    const leave=!recent&&leaving&&(!life[5]?.component||!state?.component||life[5].component===state.component)?Math.min(1,(at-life[0])/210000):0;
     page.style.opacity=String(1-leave);
-    page.classList.toggle('background',!recent&&(background||leaving));
+    page.classList.toggle('background',!!phone.background);
     page.classList.toggle('in-tasks',!!recent);
-    page.hidden=(!home.hidden&&t<visual.start)||leave===1;
-    const unknownTask=visual?.taskLaunch&&t>=visual.taskLaunch[0]&&!recent;
-    const waiting=visual?.media.length&&!visual.signals.length&&!visual.contacts.length&&
-      t<visual.media[0][2][0][0]&&/^(preview_candidate|preview_output|video_output|video_render|web_draw)$/.test(visual.media[0][0]);
-    const awaitingDraw=visual?.start!=null&&content<visual.start&&track.completions.length&&
-      track.completions.at(-1)[0]>=visual.start;
-    splash.hidden=!unknownTask&&!waiting&&!awaitingDraw&&
-      (visual?.start==null||at>=Math.max(visual.ready??0,visual.opened));
+    page.hidden=!phone.page;
+    splash.hidden=!phone.splash;
     if(!visual){page.dataset.layout='';for(const el of page.querySelectorAll('.replay-search,.replay-tabs'))el.hidden=true;}
     const caption=screen.querySelector('.replay-splash span');
     caption.textContent=unknownTask?'从最近任务打开 · 应用未确认':waiting?'等待首个画面点位':
@@ -1536,7 +1562,7 @@ globalThis.PerfSageReplay=(()=>{
         if(kind==='scale')zoom=v[0];
         else if(visual.bounds)shift='translate('+v[0]/visual.bounds.width*100+'%,'+v[1]/visual.bounds.height*100+'%)';
       }
-      if(!home.hidden){
+      if(visual.launch!=null){
         const icon=home.querySelector('strong'),coords=visual.icon?.coords[0];
         const x=coords&&visual.bounds?coords[1]/visual.bounds.width*100:50;
         const y=coords&&visual.bounds?coords[2]/visual.bounds.height*100:50;
@@ -1602,7 +1628,6 @@ globalThis.PerfSageReplay=(()=>{
           const tx=removesApp?x+dx:x*(1-move);
           shift='translate('+((startX*(1-enter)+tx*enter)*100)+'%,'+(removesApp?lift*100:0)+'%)';
           if(!visual.transforms.length)zoom=1-.38*enter;
-          if(removesApp&&progress===1)page.hidden=true;
         }
       }
       const pictures=state?.pictures||0;
@@ -1693,16 +1718,14 @@ globalThis.PerfSageReplay=(()=>{
       cells.style.transform='translate('+dx*delta*20+'px,'+dy*delta*42+'px)';
     }
     page.style.transform=shift+' scale('+(zoom*(1-.22*leave))+')';
-    const observed=visual?.display&&paintSurfaces(screen,visual,t,recent,page,deck,home);
-    if(visual&&!visual.display&&!recent&&!unknownTask&&visual.focus[lastAt(visual.focus,t)-1]?.[1]){
-      home.hidden=false;page.hidden=true;
-    }
+    if(visual?.display)paintSurfaces(screen,visual,t,phone,page,deck,home);
+    const observed=phone.windows.length;
     deck.querySelector('span').textContent=observed?'RS · '+observed+' 个窗口':'界面示意';
     const scrolling=scrollAt(visual,t);
     const direction=scrolling&&visual.travel.findLast(b=>b.start<=t)?.direction;
     const input=visual?.inputs[lastAt(visual.inputs,t)-1];
     const cue=screen.querySelector('.replay-action');
-    const interaction=paintInteraction(screen,visual,t,recent);
+    const interaction=paintInteraction(screen,visual,t,phone);
     cue.textContent=holding?'上滑停顿 · '+Math.round((t-recent.begin)/1000)+' ms':
       recent&&t>=recent.at&&t<(recent.dismiss?.a??recent.clear??recent.end)?(t>=recent.confirmedAt?'已进入多任务':'多任务动效'):
       recent&&t>=recent.exit?'任务移除动效结束':
@@ -2059,9 +2082,9 @@ globalThis.PerfSageReplay=(()=>{
       const event=events[lastAt(events,t)-1];
       const stage=stages.findIndex(s=>s[0]<=t&&t<s[1]);
       const name=event&&((event[6]==='context'?'上下文 · ':'')+(layers[event[4]]?layers[event[4]]+' · ':'')+eventName(event));
-      const action=paintPhone($('.replay-screen'),track,t,event,op);
-      const geometry=$('.replay-geometry'),primary=track.visual&&viewportAt(track.visual,t,
-        track.visual.tasks.some(q=>q.begin<=t&&t<q.end));
+      const phone=phoneStateAt(track,t);
+      const action=paintPhone($('.replay-screen'),track,t,event,phone);
+      const geometry=$('.replay-geometry'),primary=phone.viewport;
       geometry.hidden=!primary;
       const rect=primary&&surfaceAt(primary,t);
       geometry.textContent=rect?'RS　('+rect[1]+', '+rect[2]+')　'+rect[3]+' × '+rect[4]+' px　α '+rect[5]/1000:'';
@@ -2157,5 +2180,5 @@ globalThis.PerfSageReplay=(()=>{
     }
     dialog.showModal();
   }
-  return {open,buildCase,timeline,counterpart,phaseGuide,convertTime,screenClock,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt,motionRect,pageAt,mediaAt,twoFingerPose,desktopOffset,nextCaseOperation,illustratedPage};
+  return {open,buildCase,timeline,counterpart,phaseGuide,convertTime,screenClock,phoneStateAt,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt,motionRect,pageAt,mediaAt,twoFingerPose,desktopOffset,nextCaseOperation,illustratedPage};
 })();

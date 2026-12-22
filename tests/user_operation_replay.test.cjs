@@ -757,6 +757,66 @@ test('short video home uses a static poster without borrowing the peer playback 
   assert.equal(illustratedPage(profile,{kind:'list',component:'消息'}).kind,'list');
 });
 
+test('one display decision prevents RS from appearing before launch or restoring an exited page',()=>{
+  const {phoneStateAt}=globalThis.PerfSageReplay;
+  for(const platform of ['harmony','guest','android']){
+    const layer=platform==='guest'?'host':platform;
+    const events=[[100000,'launch_from_icon',layer,{},'package'],
+      [120000,'starting_window_add',layer,{},'context'],
+      [300000,'page_show',platform,{},'owner'],
+      platform==='android'?[900000,'system_interaction',layer,{scene:'LAUNCHER_APP_CLOSE_TO_HOME',duration_us:100000},'context']:
+        [1000000,'surface_focus',layer,{scene:'SCBDesktop'},'context']];
+    if(platform==='guest')events.push([1030000,'performResume','guest',{component:'Main'},'owner']);
+    const rs=[['display',1,[[0,0,0,600,1200,1000]]],['candidate',2,[
+      [0,0,0,600,1200,1000],[520000,0,0,600,1200,1000],[1050000,0,0,600,1200,1000]]]];
+    const make=surfaces=>timeline({run:{side:'target'},cards:[],raw:{platform,events,gestures:[],
+      start_ns:0,end_ns:1600000000,rs_surfaces:surfaces}});
+    const a=make(rs),b=make([]);
+    const view=(track,t)=>{
+      const s=phoneStateAt(track,t);
+      return s.recent?'tasks':!s.page&&s.home?'home':s.splash?'launch':'app';
+    };
+    for(const [t,expected] of [[0,'home'],[160000,'launch'],[530000,'app'],[1050000,'home'],[530000,'app'],[0,'home']]){
+      assert.equal(view(a,t),expected);
+      assert.equal(view(b,t),expected);
+    }
+    assert.equal(phoneStateAt(a,1050000).windows.length,0);
+    assert.equal(phoneStateAt(a,530000).windows.length,1);
+  }
+});
+
+test('a measured shrinking window completes over home without drawing a second launcher sheet',()=>{
+  const {phoneStateAt}=globalThis.PerfSageReplay;
+  const raw={platform:'harmony',gestures:[],events:[
+    [10000,'animation_start','harmony',{scene:'LAUNCHER_APP_SWIPE_TO_HOME'},'context'],
+    [45000,'surface_focus','harmony',{scene:'SCBDesktop'},'context']],
+    rs_surfaces:[['display','d',[[0,0,0,500,1000,1000]]],['candidate','a',[
+      [0,0,0,500,1000,1000],[60000,20,40,400,800,900],[130000,80,100,100,200,100]]]]};
+  const track=timeline({run:{side:'target'},cards:[],raw});
+  assert.equal(phoneStateAt(track,12000).panel,undefined);
+  const mid=phoneStateAt(track,60000);
+  assert.ok(mid.home&&mid.page&&mid.primary);
+  assert.equal(mid.primary.opacity,.9);
+  const after=phoneStateAt(track,231000);
+  assert.ok(after.home&&!after.page&&!after.primary);
+});
+
+test('task exits and repeated focus samples are stable under backwards seeks',()=>{
+  const {phoneStateAt}=globalThis.PerfSageReplay;
+  const raw={platform:'harmony',gestures:[],start_ns:0,end_ns:2300000000,events:[
+    [100,'system_interaction','harmony',{scene:'ENTER_RECENT'},'context'],
+    [350000,'animation_start','harmony',{scene:'EXIT_RECENT_2_HOME_ANI'},'context'],
+    ...[700000,920000,1230000].map(t=>[t,'surface_focus','harmony',{scene:'SCBControlCenter'},'context']),
+    [1450000,'surface_focus','harmony',{scene:'SCBDesktop'},'context']]};
+  const t=timeline({run:{side:'target'},raw,cards:[]});
+  assert.equal(phoneStateAt(t,1400000).panel.at,700000);
+  assert.equal(phoneStateAt(t,1450000).panel,undefined);
+  assert.equal(phoneStateAt(t,920000).panel.at,700000);
+  assert.ok(phoneStateAt(t,550000).desktop);
+  assert.ok(phoneStateAt(t,349999).recent);
+  assert.equal(t.visual.checkpoint.device.desktop,true);
+});
+
 test('guest content uses only a unique launch-linked host viewport',()=>{
   const host=['window','5',[[250000,100,20,180,410,120,8]]];
   const raw={platform:'guest',gestures:[],events:[[100,'launch_from_icon','host',{},'package']],
