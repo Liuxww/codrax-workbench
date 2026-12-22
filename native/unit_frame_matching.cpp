@@ -132,7 +132,7 @@ const char* matching_thread_rejection(const V& target,const V& baseline) {
     if(attributed||!a.empty()||!b.empty()) {
         if(a.empty()||b.empty())return a.empty()&&b.empty()?"两侧应用归属均未确定":
             a.empty()?"目标应用归属未确定":"基线应用归属未确定";
-        if(a!=b&&!facts::matches_package_comm_suffix(a,b)&&!facts::matches_package_comm_suffix(b,a))
+        if(!facts::same_application(a,b))
             return "两侧匹配使用的应用名不一致，且不符合包名截断规则";
         if(str(target,"thread_role")=="main"&&str(baseline,"thread_role")=="main")return nullptr;
         if(attributed)return str(target,"thread_role")!="main"?
@@ -4609,7 +4609,7 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
     std::set<std::int64_t> selected=frame_threads,participant_processes;
     for(const auto tid:frame_threads)if(const auto* pid=store.process_id(tid))participant_processes.insert(*pid);
     bool app_recipient=false;
-    for(const auto& p:store.thread_names())if(p.second==app||(p.second.size()>=8&&app.size()>=p.second.size()&&app.compare(app.size()-p.second.size(),p.second.size(),p.second)==0)) {
+    for(const auto& p:store.thread_names())if(facts::same_application(p.second,app)) {
         const auto* pid=store.process_id(p.first);
         if(frame_threads.count(p.first)||(pid&&participant_processes.count(*pid))){selected.insert(p.first);app_recipient=true;}
     }
@@ -4886,7 +4886,6 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
         return std::lower_bound(calls.begin(),calls.end(),start,
             [](const auto& call,I time){return call.start()<time;});
     };
-    static const std::regex launch(R"(^(?:startProcess:\s*|launching:\s*)([\w.]+))");
     static const std::regex activity(R"(^(activity(Start|Resume|Pause|Pasue|Stop)|perform(Start|Resume|Pause|Stop):([^ ]+))$)",std::regex::icase);
     static const std::regex ability(R"((?:^|\s|:)JsUIAbility::On(Start|Foreground|Background|Stop|SceneCreated|SceneDestroyed)\b)");
     static const std::regex stage(R"((?:^|[^\w])(onWindowStageCreate|onWindowStageWillDestroy|onWindowStageDestroy)\b)");
@@ -4902,15 +4901,16 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
     for(const auto& thread:store.function_threads()) {
         check_cancelled(control);
         for(auto it=first_in(thread.second);it!=thread.second.end()&&it->start()<end;++it) {
-            std::smatch match;
-            if((it->name.rfind("startProcess:",0)==0||it->name.rfind("launching:",0)==0)&&
-                    std::regex_search(it->name,match,launch))packages.emplace(match[1].str(),&*it);
+            const auto package=facts::launch_package(it->name);
+            if(!package.empty())packages.emplace(std::string(package),&*it);
         }
     }
     const auto ref=[](const facts::Function& call) {
         return O{{"trace_point",call.name},{"timestamp_ns",call.start()},{"end_ns",call.end()},
             {"line",call.line},{"end_line",call.end_line},{"thread_id",call.tid},{"marker_pid",call.pid}};
     };
+    facts::PackageIndex package_index;
+    for(const auto& item:packages)package_index.add(item.first);
     struct Owner {std::string app,comm;I pid;const facts::Function* package_marker;};
     std::map<I,Owner> owners;
     for(const auto& [tid,comm]:store.thread_names()) {
@@ -4918,19 +4918,10 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
         if(!pid||*pid!=tid||comm.empty())continue;
         auto name=str(process_names,std::to_string(tid));
         if(name.empty())name=comm;
-        const facts::Function* witness=nullptr;
-        for(const auto& [package,marker]:packages) {
-            if(package==name||(name.size()>=8&&package.size()>name.size()&&
-                    package.compare(package.size()-name.size(),name.size(),name)==0)) {
-                if(witness) {witness=nullptr;break;}
-                witness=marker;
-            }
-        }
-        if(witness) {
-            std::smatch match;
-            std::regex_search(witness->name,match,launch);
-            name=match[1].str();
-        }
+        name=package_index.resolve(name);
+        if(name.empty())continue;
+        const auto found=packages.find(name);
+        const auto* witness=found==packages.end()?nullptr:found->second;
         owners.emplace(tid,Owner{name,comm,tid,witness});
     }
     struct Signal {const facts::Function* call;std::string app,layer,category,phase,kind,object,stream;
@@ -5163,8 +5154,7 @@ V operation_landmarks(const facts::Store& store,const std::string& app,I start,I
     std::set<I> app_threads;
     bool observed=false;
     for(const auto& [tid,name]:store.thread_names()) {
-        if(name==app||(name.size()>=8&&app.size()>=name.size()&&
-                       app.compare(app.size()-name.size(),name.size(),name)==0))
+        if(facts::same_application(name,app))
             app_threads.insert(tid);
     }
     for(const auto tid:app_threads) {
@@ -5235,7 +5225,7 @@ namespace {
 using BehaviorRows=std::array<std::vector<const V*>,2>;
 
 bool same_behavior_application(std::string_view lhs,std::string_view rhs) {
-    return lhs==rhs||facts::matches_package_comm_suffix(lhs,rhs)||facts::matches_package_comm_suffix(rhs,lhs);
+    return facts::same_application(lhs,rhs);
 }
 
 // Keep the physical capture and thread clocks. A scoring group can include
@@ -5357,7 +5347,8 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
         V record=O{{"app_name",first_string(scope,{"application","application_name","app_name"})},
             {"test_scene_name",first_string(scope,{"test_case_name","test_case","test_scene_name"})},
             {"atom_scene_operation",first_string(scope,{"operation_name","atom_scene_operation","operation"})},
-            {"execution_id",scalar_key(get(scope,"test_case_execution_id"))},{"platform",first.platform}};
+            {"execution_id",scalar_key(get(scope,"test_case_execution_id"))},{"platform",first.platform},
+            {"operation_ordinal",scope.at("operation_index").null()?scope.at("operation_ordinal"):scope.at("operation_index")}};
         if(str(record,"app_name").empty())record["app_name"]=first.app;
         for(int side=0;side<2;++side) {
             const auto* lane=side?pair.second:pair.first;
@@ -5475,19 +5466,12 @@ V align_behavior_rows(const A& captures,const BehaviorRows& rows,const std::stri
     if(!application.empty())observed_names.insert(application);
     for(const auto& side:rows)for(const auto* event:side)
         observed_names.insert(event->at("application").text());
-    std::map<std::string,std::string> canonical_names;
-    for(const auto& package:observed_names) {
-        if(package.size()<=facts::package_comm_length)continue;
-        const auto comm=package.substr(package.size()-facts::package_comm_length);
-        if(!observed_names.count(comm))continue;
-        const auto [match,inserted]=canonical_names.emplace(comm,package);
-        // Preserve the observed comm if several packages share this suffix.
-        if(!inserted)match->second.clear();
-    }
+    facts::PackageIndex names;
+    for(const auto& package:observed_names)if(package.size()>facts::package_comm_length)names.add(package);
     const auto canonical=[&](const V& event) {
         const auto name=event.at("application").text();
-        const auto match=canonical_names.find(name);
-        return match==canonical_names.end()||match->second.empty()?name:match->second;
+        const auto resolved=names.resolve(name);
+        return resolved.empty()?name:resolved;
     };
     const auto key=[&](const V& event) {
         return event.at("layer").text()+"\n"+(application.empty()?canonical(event):application)+"\n"+

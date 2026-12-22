@@ -10,7 +10,7 @@ T = 1_000_000_000
 
 
 def scan(tmp_path, marks, *, side='single', platform='guest', owners=None,
-         drawing=None, origin=T, operation='open'):
+         drawing=None, origin=T, operation='open', application='org.sample'):
     path = tmp_path / (side+'.ftrace')
     rows = []
     for us, tid, pid, name in marks:
@@ -18,10 +18,26 @@ def scan(tmp_path, marks, *, side='single', platform='guest', owners=None,
             rows.append(f' app-{tid} ( {tid}) [000] .... 1.{stamp:06d}: tracing_mark_write: {body}\n')
     path.write_text(''.join(rows), encoding='utf8')
     return read_timeline(dict(path=str(path), format='text_ftrace', source_id=side, platform=platform), {},
-                         side=side, application='org.sample', operation=operation, execution_id='A',
+                         side=side, application=application, operation=operation, execution_id='A',
                          marker_pids=owners or {'guest': 20, 'host': 10}, drawing_tid=100,
                          origin_ns=origin, operation_end_ns=T+100000, observation_ns=(T,T+100000),
                          drawing=drawing)
+
+
+@pytest.mark.parametrize('platform', ['harmony','android','guest'])
+def test_scoped_package_witnesses(tmp_path,platform):
+    tail='example.package'
+    def launch(package):
+        return ('H:[Window]startSceneFromIcon bundleName:' if platform=='harmony' else 'launching: ')+package
+    def resolve(*names):
+        return scan(tmp_path,[(5+i*3,30,30,name) for i,name in enumerate(names)],
+                    application=tail,platform=platform,owners={platform:20})['resolved_application']
+    a,b='org.'+tail,'com.'+tail
+    assert resolve(launch(a),launch(a))==a
+    assert resolve(launch(a),launch(b))==''
+    assert resolve(launch(a+':worker'),'performResume:'+a+'.Activity')==tail
+    if platform=='guest':
+        assert resolve('H:[Window]startSceneFromIcon bundleName:'+a)==tail
 
 
 def test_guest_namespace_callback_clock_and_privacy(tmp_path):

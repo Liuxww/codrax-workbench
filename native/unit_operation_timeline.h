@@ -1,5 +1,6 @@
 #pragma once
 #include "unit_frame_matching.h"
+#include "package_identity.h"
 #include "oh_frame_events.h"
 #include "ordered_pairs.h"
 #include <charconv>
@@ -346,7 +347,9 @@ inline bool describe(Point& p,const std::string& name) {
         if(starts("notifyMotion(id="))a["event_id"]=token("id=");
         else number("event_id","eventId");
     } else if(s.find("startSceneFromIcon bundleName:")!=s.npos) {
-        k="launch_from_icon";a["package"]=token("bundleName:");p.anchor=true;
+        const auto package=token("bundleName:");
+        if(package.empty()||s.find(package+":",s.find("bundleName:")+11)!=s.npos)return false;
+        k="launch_from_icon";a["package"]=package;p.anchor=true;
     } else if(s.find("JsUIAbility::On")!=s.npos) {
         auto marker=oh_frame_events::parse(starts("virtual ")?"H:"+std::string(s.substr(8)):"H:"+std::string(s));
         if(!*marker.phase)return false;
@@ -524,6 +527,9 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
     std::vector<Point> points;
     const bool replay=query.at("replay_interactions").integer()!=0;
     ReplayStreams streams;
+    facts::PackageIndex packages;
+    const bool truncated=app.size()==facts::package_comm_length;
+    if(truncated)packages.add(query.at("framework_package").text());
     // Legacy Android compositor slots and camera service calls are context only.
     // Match an exact package boundary and a camera component before correlating.
     const auto surfacePrefix="SurfaceView - "+app+"/";
@@ -531,6 +537,8 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
     std::vector<std::tuple<I,I,I>> cameraSlots;
     const auto observe=[&](const std::string& name,I stamp,I finish,I tid,I pid,I line,bool inflating=false) {
         const bool host=name.compare(0,2,"H:")==0;
+        if(truncated&&!oh&&!host&&stamp>=origin&&stamp<stop&&
+           !name.empty()&&(name.front()=='s'||name.front()=='l'))packages.add(facts::launch_package(name));
         const std::string layer=mixed?(host?"host":"guest"):oh?"harmony":"android";
         const auto selected=owners.at(layer).integer();
         const bool owner=selected>0&&selected==pid;
@@ -605,6 +613,11 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
     std::stable_sort(points.begin(),points.end(),[](const Point& x,const Point& y) {
         return std::tie(x.stamp,x.line,x.tid)<std::tie(y.stamp,y.line,y.tid);
     });
+    // A host icon may corroborate an exact guest package for animation,
+    // but cannot expand a guest comm or supply its frame owner.
+    if(truncated&&oh)for(const auto& p:points)
+        if(p.kind=="launch_from_icon"&&p.stamp<stop)packages.add(p.params.at("package").text());
+    const auto resolved=packages.resolve(app);
     Array events,gestures,frames,callbacks,anchors,intervals;
     std::map<std::tuple<std::string,I,I,std::string,I>,std::size_t> contacts;
     std::map<std::pair<std::string,I>,I> previous;
@@ -620,7 +633,7 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         const auto selected=owners.at(p.layer).integer();
         const bool owner=selected>0&&selected==p.pid;
         const bool subject=k=="first_frame_report"&&selected>0&&p.params["subject_pid"].integer()==selected;
-        const bool launch=k=="launch_from_icon"&&!app.empty()&&p.params["package"].text()==app;
+        const bool launch=k=="launch_from_icon"&&!resolved.empty()&&p.params["package"].text()==resolved;
         const bool inside=p.stamp>=origin&&p.stamp<stop;
         const auto phase=inside&&owner&&p.tid==thread?phase_identity(p,resumed[p.layer]):std::string();
         Value params=std::move(p.params);
@@ -747,7 +760,7 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
             {"first_ns",callbacks.front().at("_vnext_start_ns")},{"missing",lane.at("missing")}};
     Value result=Object{{"schema","operation-timeline/1"},{"source_id",source.at("source_id")},{"platform",platform},
         {"drawing_clock",std::move(clock)},
-        {"side",side},{"application",app},{"execution_id",query.at("execution_id")},{"operation",query.at("operation")},{"marker_pids",owners},
+        {"side",side},{"application",app},{"resolved_application",resolved},{"execution_id",query.at("execution_id")},{"operation",query.at("operation")},{"marker_pids",owners},
         {"trace_integrity",store.metadata.at("trace_integrity")},{"clock","trace_ns"},{"origin_ns",origin},{"operation_end_ns",stop},{"duration_ns",stop-origin},
         {"requested_ns",Array{start,end}},{"trace_bounds_ns",Array{store.first,store.last}},
         {"events",std::move(events)},{"gestures",std::move(gestures)},{"frames",std::move(frames)},
@@ -795,7 +808,10 @@ inline Value compare(const Value& timelines,const ControlView& control) {
     std::map<decltype(key(t)),std::array<int,2>> frequency;
     for(const auto& a:x)++frequency[key(a)][0];
     for(const auto& a:y)++frequency[key(a)][1];
-    const bool scope=!t.at("application").text().empty()&&t.at("application").text()==b.at("application").text()&&
+    const auto identity=[](const Value& row){
+        return row.at("resolved_application").null()?row.at("application").text():row.at("resolved_application").text();
+    };
+    const bool scope=!identity(t).empty()&&identity(t)==identity(b)&&
         t.at("platform").text()==b.at("platform").text()&&!t.at("execution_id").text().empty()&&
         t.at("execution_id").text()==b.at("execution_id").text()&&!t.at("operation").text().empty()&&
         t.at("operation").text()==b.at("operation").text();

@@ -67,6 +67,11 @@ V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const 
             {"atom_scene_operation",name},{"execution_id",scalar_key(get(scope,"test_case_execution_id"))},
             {"operation_index",scalar_key(get(scope,"operation_index"))},{"window_basis",scope.at("operation_window_basis")},
             {"start_ns",*op.start_ns},{"end_ns",*op.end_ns},{"duration_ns",*op.end_ns-*op.start_ns}};
+        const auto bound=op.frame_owners.find({first.frame_platform,first.tid});
+        if(bound!=op.frame_owners.end()&&str(bound->second,"status")=="ambiguous_suffix")
+            row["identity_conflict"]=true;
+        else if(facts::package_label(actual)&&facts::package_label(declared)&&!facts::same_application(actual,declared))
+            row["identity_conflict"]=true;
         // A framework label and creation of a process are separate facts.
         // Never substitute a host launch or infer a precondition from either.
         if(key.second==1&&lease.store&&!actual.empty()) {
@@ -171,8 +176,7 @@ V screen_operation_profiles(const V& records,const ControlView& control) {
         if(different(t.at("duration_ns").integer(),b.at("duration_ns").integer(),2))signals.insert("duration");
         const auto ta=str(t,"observed_application"),ba=str(b,"observed_application");
         const auto conflict=[](const std::string& a,const std::string& b) {
-            return !a.empty()&&!b.empty()&&a!=b&&!facts::matches_package_comm_suffix(a,b)
-                &&!facts::matches_package_comm_suffix(b,a);
+            return !a.empty()&&!b.empty()&&!facts::same_application(a,b);
         };
         const bool identity=conflict(ta,ba)||conflict(ta,str(t,"app_name"))||conflict(ba,str(b,"app_name"));
         for(auto field:{"whole","first_5s"}) {
@@ -1226,11 +1230,15 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
             const auto event=std::lower_bound(found->second.begin(),found->second.end(),*operation.start_ns);
             return event!=found->second.end()&&*event<*operation.end_ns;
         };
+        facts::PackageIndex packages;
+        packages.add(expected);
         std::size_t recipients=0;
         bool named_peer=false;
         for(const auto& [tid,producer]:population.producers) {
             if(received(tid))++recipients;
             const auto code=producer.first->application_code;
+            if(code>=0&&plan.frames->applications[code].size()>facts::package_comm_length)
+                packages.add(plan.frames->applications[code]);
             if(code>=0&&!expected.empty()&&plan.frames->applications[code]==expected) {
                 named_peer=true;
                 if(producer.frames>=2*(population.total-producer.frames)&&facts::package_label(expected))
@@ -1247,7 +1255,12 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
             const bool input=received(tid);
             // Input and drawing volume can resolve a missing name, never
             // reassign an observed package to the operation's declared app.
-            if(facts::package_label(name))continue;
+            if(facts::package_label(name)) {
+                if(packages.resolve(name).empty())
+                    operation.frame_owners[{family.second,tid}]=O{{"status","ambiguous_suffix"},
+                        {"application",V()},{"recorded_name",name}};
+                continue;
+            }
             const bool supported=input?recipients==1:!recipients&&producer.render;
             const bool inferred=!expected.empty()&&expected!="<...>"&&!named_peer&&supported&&
                 producer.frames>=2*(population.total-producer.frames);

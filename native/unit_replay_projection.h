@@ -113,8 +113,12 @@ inline Value project(const SourceSet& sources,const Value& profiles,
         Object owners;
         if(pid>0)owners[guest&&harmony?"host":layer]=pid;
         const auto side=row.at("side").text()=="baseline"?"baseline":"target";
+        const auto observed=row.at("observed_application").text();
+        const auto declared_app=row.at("app_name").text();
+        const bool conflict=!row.at("identity_conflict").null();
+        const auto app=conflict?std::string():facts::matches_package_comm_suffix(declared_app,observed)?observed:declared_app;
         Value query=Object{{"origin_ns",start},{"operation_end_ns",end},{"drawing_tid",tid},
-            {"marker_pids",std::move(owners)},{"side",side},{"application",row.at("app_name")},{"replay_interactions",1}};
+            {"marker_pids",std::move(owners)},{"side",side},{"application",app},{"framework_package",row.at("framework_startup").null()?Value():row.at("framework_startup").at("application")},{"replay_interactions",1}};
         // Look back for the launch gesture without moving the operation clock.
         // Only a matching package launch or a contact crossing zero admits pre-roll.
         const I observe=!system&&(guest||harmony)?std::max<I>(0,start-4000000000LL):start;
@@ -129,13 +133,13 @@ inline Value project(const SourceSet& sources,const Value& profiles,
                       kind=="input_dispatch"||kind=="input_notify";
            }))continue;
         I launch=0,prelude=0;
-        const auto app=row.at("app_name").text();
+        const auto resolved=raw.at("resolved_application").text();
         for(const auto& e:events) {
             const I offset=e.at("offset_ns").integer();
             if(offset>=0)break;
             if(e.at("kind").text()!="launch_from_icon")continue;
             const auto package=e.at("params").at("package").text();
-            launch=(!app.empty()&&(app==package||facts::matches_package_comm_suffix(app,package)))?offset:0;
+            launch=(!resolved.empty()&&resolved==package)?offset:0;
         }
         prelude=launch;
         Array signals,contacts;
@@ -215,6 +219,10 @@ inline Value project(const SourceSet& sources,const Value& profiles,
         }
         Value rec=Object{{"events",std::move(signals)},{"gestures",std::move(contacts)},
             {"frames",std::move(frames)},{"stages",std::move(raw["drawing_stages"])},{"platform",platform}};
+        rec["application_identity"]=Object{{"name",resolved},{"observed",observed},
+            {"basis",conflict?"conflict":resolved.empty()?(app.empty()?"unknown":"ambiguous"):
+                resolved!=app?"framework_suffix":app.size()==facts::package_comm_length?"short_name":
+                app==observed?"observed":"declared"}};
         rec["stage_basis"]=system?"system_events":track?"operation_alignment":"single_drawing";
         if(!surfaces.empty())rec["rs_surfaces"]=std::move(surfaces);
         if(!raw.at("media_tracks").null())rec["media_tracks"]=std::move(raw["media_tracks"]);

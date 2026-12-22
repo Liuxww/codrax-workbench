@@ -40,18 +40,54 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
             unbound.setdefault((group,event),context)
         encoded.append((group,event,count if side=='target' else 0,
                         count if side=='baseline' else 0,count if side=='target' else -count))
+    # Reconcile distinct keys once, before projecting counts. The native port
+    # never receives event arrays, cards or the underlying trace.
+    alignment=list(alignment)
+    threshold_counts=list(threshold_counts)
+    keys=dict.fromkeys(groups)
+    keys.update(dict.fromkeys(excluded))
+    keys.update(dict.fromkeys((x['app_name'],x['test_scene_name'],x['atom_scene_operation']) for x in alignment))
+    keys.update(dict.fromkeys(operation_key({'scope':x}) for x in threshold_counts))
+    aliases={}
+    ambiguous=set()
+    if len(keys)>1 and any(len(k[0] or '')==15 for k in keys):
+        from .. import native_unit
+        contexts_by_name={}
+        request=[dict(app=app,group=str(contexts_by_name.setdefault((scene,name),len(contexts_by_name))))
+                 for app,scene,name in keys]
+        names=native_unit.execute(dict(schema='native-operation-applications/1',keys=request))['names']
+        for key,app in zip(keys,names,strict=True):
+            if not app:ambiguous.add(key)
+            elif app!=key[0]:aliases[key]=(app,*key[1:])
+    if aliases:
+        previous=groups
+        groups={}
+        remap=[groups.setdefault(aliases.get(k,k),len(groups)) for k in previous]
+        encoded=[(remap[g],*rest) for g,*rest in encoded]
+        unbound={(remap[g],event):key for (g,event),key in unbound.items()}
+        excluded={aliases.get(k,k):reason for k,reason in excluded.items()}
     gaps=[dict(app_name=key[0],test_scene_name=key[1],atom_scene_operation=key[2],reason=reason)
           for key,reason in excluded.items()]
-    if gaps:
+    if excluded:
         excluded_groups={groups[key] for key in excluded if key in groups}
         encoded=[item for item in encoded if item[0] not in excluded_groups]
     if not encoded and gaps:
         return dict(unavailable,count_exclusions=gaps)
     aligned={}
+    seen={}
     for lane in alignment:
-        key=lane['app_name'],lane['test_scene_name'],lane['atom_scene_operation']
-        if all(key) and key not in excluded:
-            aligned.setdefault(key,[]).append(lane)
+        original=lane['app_name'],lane['test_scene_name'],lane['atom_scene_operation']
+        key=aliases.get(original,original)
+        if not all(key) or key in excluded or (key in ambiguous and key not in groups):continue
+        if key!=original:lane=dict(lane,app_name=key[0])
+        # Compare payloads only on repeated clocks. A different peer, time,
+        # stage or thread is evidence worth keeping.
+        clock=tuple((lane.get(side) or {}).get(field) for side in ('target','baseline')
+                    for field in ('source_id','thread_id','start_ns','end_ns'))
+        bucket=seen.setdefault((key,lane.get('execution_id'),lane.get('operation_ordinal'),clock),[])
+        if lane in bucket:continue
+        bucket.append(lane)
+        aligned.setdefault(key,[]).append(lane)
     if not encoded and not aligned:
         return dict(status='available',rows=[],count_comparison_available=complete and target_total==baseline_total==0)
     values=project_counts(encoded,len(groups),1) if encoded else ()
@@ -101,14 +137,14 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
                            for i,r in enumerate(rows)],1,0)
     if totals is None:return unavailable
     available=complete and not gaps and int(totals[0])==target_total and int(totals[1])==baseline_total
-    _attach_threshold_counts(rows, threshold_counts)
+    _attach_threshold_counts(rows, threshold_counts, aliases)
     rows.sort(key=lambda r:(-r['frame_count_delta'],r['baseline_count'],r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
     result=dict(status='available',rows=rows,count_comparison_available=bool(available))
     if gaps:result['count_exclusions']=gaps
     return result
 
 
-def _attach_threshold_counts(rows, counts):
+def _attach_threshold_counts(rows, counts, aliases):
     groups={}
     near_frames={}
     definitions={}
@@ -116,6 +152,7 @@ def _attach_threshold_counts(rows, counts):
     for identity, receipt in enumerate(counts):
         side=receipt['side']
         key=operation_key({'scope':receipt})
+        key=aliases.get(key,key)
         detector=receipt.get('detector','radar_count')
         near_frames.setdefault(key,[]).extend(dict(frame,side=side) for frame in receipt.get('near_normal_frames',()))
         threshold=receipt['threshold']

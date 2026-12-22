@@ -7,6 +7,23 @@ def row(identity,side,operation,count=1,app='App',case='Case'):
                 scope=dict(application=app,test_case_name=case,operation_name=operation))
 
 
+def test_alignment_comm_group_preserves_sources_and_collisions():
+    tail='example.package'
+    app='org.'+tail
+    lane=dict(app_name=tail,test_scene_name='Case',atom_scene_operation='Open',
+              execution_id=1,operation_ordinal=2,platform='guest',
+              target=dict(source_id='s',thread_id=4,start_ns=1,end_ns=10,frames=0,stages=[]))
+    other=dict(lane,target=dict(lane['target'],source_id='other'))
+    records=[row('a','target','Open',app=app),row('b','baseline','Open',app=tail)]
+    result=projection.operation_comparison(records,1,1,alignment=[lane,dict(lane),other])
+    item,=result['rows']
+    assert item['app_name']==app and item['target_count']==item['baseline_count']==1
+    assert [x['target']['source_id'] for x in item['operation_alignment']]==['s','other']
+    records=[records[0],row('b','baseline','Open',app='net.'+tail)]
+    result=projection.operation_comparison(records,1,1,alignment=[lane])
+    assert len(result['rows'])==2 and not any('operation_alignment' in x for x in result['rows'])
+
+
 def test_native_operation_counts_union_sides_dedup_and_sort(monkeypatch):
     actual=projection.project_counts;calls=[]
     def native(*args):

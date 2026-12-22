@@ -71,6 +71,21 @@ store|Google_Play 029569 com.android.vending
     }
   }
   const lookup=id=>aliases.get(id?.trim().toLowerCase());
+  // Only decoration may use a catalogue-only guess. Never feed it back to
+  // ownership, timeline joins, page continuity or frame matching.
+  const suffixes=new Map();
+  for(const [id,profile] of aliases){
+    if(id.length<15||!id.includes('.')||!/^[a-z0-9_.]+$/.test(id))continue;
+    const tail=id.slice(-15);
+    suffixes.set(tail,suffixes.has(tail)?null:profile);
+  }
+  function forOperation(raw,fallback){
+    const identity=raw?.application_identity;
+    if(!identity)return lookup(raw?.app_name||fallback);
+    if(!identity.name)return undefined;
+    if(identity.basis==='short_name')return suffixes.get(identity.name)??undefined;
+    return lookup(identity.name);
+  }
   // Replay route leaves are structural identifiers. Match entire identifiers,
   // never substrings of a screen name, operation label or control text.
   const routeIds=new Map(`通讯录:Contacts 发现:Discover 我:Me 聊天:Chat 服务:Services 微信:WeChat
@@ -386,5 +401,5 @@ WPS|最近 文档 表格 演示 PDF 新建 云文档 我的|新建 文字 表格
     el.style.transform='perspective(380px) translate('+x+'%,'+y+'%) scale('+z+') rotateY('+turn+'deg)'+
       (view==='rotate'?' rotate('+90*u+'deg)':'');
   }
-  return {lookup,catalog,panelFor,illustration,desktop,glyph,system,pose};
+  return {lookup,forOperation,catalog,panelFor,illustration,desktop,glyph,system,pose};
 })();

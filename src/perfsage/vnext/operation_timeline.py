@@ -54,7 +54,7 @@ def compare_timelines(target, baseline, *, cancelled=lambda: False):
     """Send just measured landmarks to the ordered comparison kernel."""
     fields = ('schema', 'source_id', 'platform', 'side', 'application', 'operation',
               'execution_id', 'duration_ns', 'trace_integrity', 'anchors', 'drawing_clock', 'drawing_stages')
-    projection = {side: {key: row[key] for key in fields}
+    projection = {side: {**{key: row[key] for key in fields}, 'resolved_application': row.get('resolved_application')}
                   for side, row in (('target', target), ('baseline', baseline))}
     return native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
                                     operation_timelines=projection), cancelled=cancelled)

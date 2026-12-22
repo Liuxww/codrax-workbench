@@ -17,22 +17,27 @@ globalThis.PerfSageReplay=(()=>{
       return run;
     }
     function operation(run,name,ordinal,source,app){
+      if(ordinal==='')ordinal=null;
       const matches=run.operations.filter(op=>op.name===name&&
-        (ordinal==null||op.ordinal==null||String(op.ordinal)===String(ordinal))&&
-        (!app||!op.app||op.app===app||(source&&op.source===source))&&(!source||!op.source||source===op.source));
-      let op=matches.length===1?matches[0]:null;
-      if(!op){
-        op={run,name,cards:[]};
-        run.operations.push(op);
+        (ordinal==null||op.ordinal==null||String(op.ordinal)===String(ordinal)));
+      let slot=matches.length===1?matches[0]:null;
+      if(!slot){
+        slot={name,ordinal,candidates:[]};
+        run.operations.push(slot);
       }
-      op.ordinal??=ordinal;
+      slot.ordinal??=ordinal;
+      if(arguments.length===3)return;
+      let op=slot.candidates.find(c=>c.source===source);
+      if(!op){
+        op={run,name,source,app,cards:[],raws:[],tracks:[]};
+        slot.candidates.push(op);
+      }
       op.app||=app;
-      op.source||=source;
       return op;
     }
     for(const row of coverage){
       if(row.test_case_name!==scene)continue;
-      const run=addRun(row.side,row.test_case_execution_id,row.display_execution_id,row.capture_label);
+      const run=owner(row.side,null,row.test_case_execution_id,row.display_execution_id,row.capture_label);
       for(const sid of row.source_ids||[])bySource.set(row.side+':'+sid,run);
       for(const [ordinal,name] of row.operation_sequence||[])operation(run,name,ordinal);
     }
@@ -54,8 +59,11 @@ globalThis.PerfSageReplay=(()=>{
           const track=lane[side];
           if(!track)continue;
           const run=owner(side,track.source_id,lane.execution_id);
+          // Older lanes without an ordinal cannot distinguish repeated names.
+          // Keep these in the overview, never append a phantom step.
+          if(lane.operation_ordinal==null&&run.operations.filter(x=>x.name===row.atom_scene_operation).length>1)continue;
           const op=operation(run,row.atom_scene_operation,lane.operation_ordinal,track.source_id,row.app_name);
-          if(!op.track||track.main){op.track=track;op.lane=lane;}
+          op.tracks.push({track,lane});
         }
       }
     }
@@ -64,7 +72,7 @@ globalThis.PerfSageReplay=(()=>{
       const run=owner(raw.side,raw.source_id,raw.execution_id);
       const ordinal=raw.operation_index==null||raw.operation_index===''?null:raw.operation_index;
       const op=operation(run,raw.atom_scene_operation,ordinal,raw.source_id,raw.app_name);
-      if(!op.raw||raw.thread_id===op.track?.thread_id)op.raw=raw;
+      op.raws.push(raw);
     }
     const baseline=new Map();
     for(const series of Object.values(frame.drawing_series||{})){
@@ -88,13 +96,50 @@ globalThis.PerfSageReplay=(()=>{
           op.series=series;
           if(side==='target'&&series.baseline_source){
             const other=bySource.get('baseline:'+series.baseline_source);
-            const peer=other?.operations.find(x=>x.name===op.name&&x.source===series.baseline_source);
+            const peer=other?.operations.find(x=>x.name===op.name&&
+              (card.operation_ordinal==null||String(x.ordinal)===String(card.operation_ordinal)))?.candidates.find(x=>x.source===series.baseline_source);
             if(peer&&!peer.series)peer.series=series;
           }
         }
       }
     }
     for(const run of runs){
+      // One business step can have multiple recordings and multiple producers.
+      // Keep each clock intact. Never attach a card to another recording's frames.
+      const scores=new Map();
+      for(const slot of run.operations)for(const op of slot.candidates){
+        op.ordinal=slot.ordinal;
+        op.candidates=slot.candidates;
+        for(const raw of op.raws){
+          // Count once, without allocating a frame array.
+          let n=0;
+          const frames=raw.frames||'';
+          for(let i=frames.indexOf(';');i>=0;i=frames.indexOf(';',i+1))n++;
+          if(!op.raw||n>op.frameCount){op.raw=raw;op.frameCount=n;}
+        }
+        const compatible=op.tracks.filter(({track})=>!op.raw||
+          (op.raw.thread_id===track.thread_id&&
+           (track.start_ns==null||op.raw.start_ns==null||track.start_ns===op.raw.start_ns)));
+        const best=compatible.sort((a,b)=>Number(!!b.track.main)-Number(!!a.track.main)||
+          (b.track.frames||0)-(a.track.frames||0))[0];
+        if(best)Object.assign(op,best);
+        op.frameCount=Math.max(op.frameCount||0,op.track?.frames||0);
+        op.quality=op.frameCount||op.raw?.gestures?.length||op.raw?.events?.length||op.series?2:op.cards.length||op.raw?1:0;
+        if(!op.source)continue;
+        const score=scores.get(op.source)||{source:op.source,coverage:0,frames:0};
+        score.coverage+=Number(op.quality===2);
+        score.frames+=op.frameCount;
+        scores.set(op.source,score);
+      }
+      run.sourceCount=scores.size;
+      run.primarySource=[...scores.values()].sort((a,b)=>b.coverage-a.coverage||b.frames-a.frames||
+        compare(a.source,b.source))[0]?.source;
+      run.operations=run.operations.map(slot=>{
+        const best=slot.candidates.sort((a,b)=>b.quality-a.quality||
+          Number(b.source===run.primarySource)-Number(a.source===run.primarySource)||
+          b.frameCount-a.frameCount||compare(a.source,b.source))[0];
+        return best||{run,name:slot.name,ordinal:slot.ordinal,cards:[]};
+      });
       run.operations.sort((a,b)=>(a.ordinal??Infinity)-(b.ordinal??Infinity));
       // Only adjacent cuts of the same physical track share presentation state.
       // Missing operations, independent captures and comparison peers are barriers.
@@ -118,7 +163,7 @@ globalThis.PerfSageReplay=(()=>{
   // Pair only on a saved alignment or a shared drawing series, never by display order.
   function counterpart(runs,op){
     if(!op)return;
-    const peers=runs.filter(r=>r.side!==op.run.side).flatMap(r=>r.operations).filter(o=>
+    const peers=runs.filter(r=>r.side!==op.run.side).flatMap(r=>r.operations).flatMap(o=>o.candidates||[o]).filter(o=>
       o.name===op.name&&(o.ordinal==null||op.ordinal==null||String(o.ordinal)===String(op.ordinal))&&
       (op.lane&&op.lane===o.lane||op.series&&op.series===o.series));
     if(peers.length===1&&timeline(peers[0]).end)return peers[0];
@@ -1727,7 +1772,8 @@ globalThis.PerfSageReplay=(()=>{
     let run,op,t=0,playing=false,raf,previous,start,end,views,marks,compareBoth=true;
     let byPhase=true;
     const versions=['target','baseline'].filter(s=>runs.some(r=>r.side===s));
-    const matches=x=>x.name===item.atom_scene_operation&&(!item.app_name||!x.app||x.app===item.app_name);
+    const matches=x=>x.name===item.atom_scene_operation&&
+      (item.operation_ordinal==null||String(x.ordinal)===String(item.operation_ordinal));
     const continuous=scope==='case',auto=$('.replay-auto');
     auto.onclick=()=>auto.setAttribute('aria-pressed',String(auto.getAttribute('aria-pressed')!=='true'));
     const preferred=selected?.run||runs.find(r=>scope==='operation'&&r.operations.some(x=>matches(x)&&playable(x)))||
@@ -1771,7 +1817,7 @@ globalThis.PerfSageReplay=(()=>{
     }
     function load(next){
       cancelAnimationFrame(raf);
-      op=next;
+      op=selected&&next?.candidates?.includes(selected.op)?selected.op:next;
       const ref=op===selected?.op?selected?.ref:op?.cards.find(c=>!c.otherThread);
       const main=op?timeline(op):null;
       const peer=main?.end&&!ref?.otherThread?counterpart(runs,op):null;
@@ -1850,7 +1896,8 @@ globalThis.PerfSageReplay=(()=>{
       const owner=op?.run||run;
       root.dataset.side=owner.side;
       $('.replay-heading').textContent=(owner.side==='target'?'目标':'基线')+'　'+label(owner)+'　·　'+
-        seconds(track.end)+'　·　'+track.marks.length+' 处丢帧';
+        seconds(track.end)+'　·　'+track.marks.length+' 处丢帧'+
+        (owner.sourceCount>1&&op?.source?' · '+(op.source===owner.primarySource?'主录制':'其他录制'):'');
       canvas.onclick=e=>seek(Math.min(toShared(track.end),start+span*e.offsetX/canvas.clientWidth));
       const visual=track.visual;
       const plane=$('.replay-surfaces');
@@ -1867,7 +1914,7 @@ globalThis.PerfSageReplay=(()=>{
         visual?.primary?'RS 矩形实测 · 窗口归属推测 · 模拟内容':
         visual?.bounds&&visual.contacts.length?'实测触点 · 尺寸推算 · 模拟页面':
         visual?.contacts.length?'缺少窗口尺寸 · 仅标触摸时刻':'模拟页面 · 无可定位触点';
-      const profile=visual?.taskLaunch?undefined:artwork.lookup(op?.raw?.app_name||op?.app||scene);
+      const profile=visual?.taskLaunch?undefined:artwork.forOperation(op?.raw,op?.app||scene);
       if(visual)visual.profile=profile;
       const icon=artwork.desktop($('.replay-home'),visual,profile);
       const title=visual?.taskLaunch?'任务':profile?.name||op?.app||scene||'应用';

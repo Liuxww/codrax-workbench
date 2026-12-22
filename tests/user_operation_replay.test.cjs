@@ -4,6 +4,40 @@ require('../static/replay_artwork.js');
 require('../static/user_operation_replay.js');
 const {buildCase,timeline}=globalThis.PerfSageReplay;
 
+test('17 source occurrences yield 11 steps, keeping alternate frame clocks and repeated names',()=>{
+  const scene='Case',side='target',execution_id='7',full='com.huawei.hmos.photos';
+  const steps=Array.from({length:11},(_,i)=>[i+1,'Tap']);
+  const coverage={test_case_name:scene,side,test_case_execution_id:execution_id,operation_sequence:steps};
+  const raws=['B','A'].flatMap(source_id=>steps.slice(0,source_id==='B'?6:11).map(([operation_index,atom_scene_operation])=>({
+    test_scene_name:scene,side,execution_id,source_id,operation_index,atom_scene_operation,
+    thread_id:1,app_name:source_id==='A'?full:full.slice(-15),frames:'1,2;'.repeat(source_id==='B'?3:2)
+  })));
+  const card={test_scene_name:scene,atom_scene_operation:'Tap',operation_ordinal:2,replay_clock:{source_id:'B'}};
+  const lane={execution_id,operation_ordinal:2,target:{source_id:'B',thread_id:1,frames:3}};
+  const overview={operation_execution_coverage:{operation_index_coverage:['A','B'].map(s=>({...coverage,source_ids:[s]}))},
+    operation_comparison:{rows:[{test_scene_name:scene,atom_scene_operation:'Tap',app_name:'Desktop',operation_alignment:[lane,lane,{...lane,operation_ordinal:null}]}]}};
+  const {runs,owners}=buildCase({overview,frame:{user_operation_replays:raws,items:[card]}},scene);
+  assert.equal(runs.length,1);
+  assert.equal(runs[0].primarySource,'A');
+  assert.equal(runs[0].operations.length,11);
+  assert.equal(runs[0].operations[1].candidates.length,2);
+  assert.equal(runs[0].operations[1].source,'A');
+  assert.equal(runs[0].operations[1].cards.length,0);
+  assert.equal(owners.get(card).op.raw.source_id,'B');
+  assert.equal(owners.get(card).op.track,lane.target);
+});
+
+test('catalogue suffixes only decorate unresolved comm, never override a conflict',()=>{
+  const {forOperation,lookup}=globalThis.PerfSageArtwork;
+  for(const pkg of ['com.huawei.hmos.photos','com.xiaomi.smarthome','com.ss.android.ugc.aweme.lite','com.tencent.qqmusic.activity']){
+    const name=pkg.slice(-15);
+    assert.equal(lookup(name),undefined);
+    assert.equal(forOperation({application_identity:{name,basis:'short_name'}}),lookup(pkg));
+    assert.equal(forOperation({application_identity:{name:name.slice(1),basis:'short_name'}}),undefined);
+    assert.equal(forOperation({app_name:pkg,application_identity:{name:'',basis:'conflict'}},pkg),undefined);
+  }
+});
+
 test('direct seeks restore a route and its list only across adjacent cuts of one execution',()=>{
   const {pageAt}=globalThis.PerfSageReplay;
   const route=(at,component,from)=>[at,'router_page','harmony',{component,from},'owner'];

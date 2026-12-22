@@ -1792,6 +1792,24 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         else if(request.at("schema").text()=="native-summary-frame-scan-request/1")publish(scan_summary_frames(request,control));
         else if(request.at("schema").text()=="native-operation-evidence-comparison-request/1")
             publish(compare_operation_evidence(request,control));
+        else if(request.at("schema").text()=="native-operation-applications/1") {
+            // Only distinct display keys cross this port. Never serialize lane events or frames.
+            const auto& keys=request.at("keys").items();
+            std::map<std::string,perfsage::facts::PackageIndex> candidates;
+            for(const auto& key:keys) {
+                check(control);
+                const auto app=key.at("app").text();
+                if(app.size()>perfsage::facts::package_comm_length)
+                    candidates[key.at("group").text()].add(app);
+            }
+            perfsage::facts::Array names;
+            for(const auto& key:keys) {
+                const auto app=key.at("app").text();
+                const auto match=candidates.find(key.at("group").text());
+                names.emplace_back(match==candidates.end()?app:match->second.resolve(app));
+            }
+            publish(Object{{"names",std::move(names)}});
+        }
         else if(request.at("schema").text()=="native-operation-screen-request/1")
             publish(operation_analysis::screen_operation_profiles(request.at("records"),control));
         else if(request.at("schema").text()=="native-startup-state-comparison-request/1")
