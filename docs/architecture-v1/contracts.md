@@ -6752,8 +6752,12 @@ status、reason、impact_duration_ns、impact_threshold_ns 和 decision_audit.ga
 报告投影使用冻结的任务平台生成卓易通标题，关联状态单独显示。
 
 范围规划在已唯一关联点击的原生调用链中生成 `response_ns`、`response_evidence`
-和可选 `response_endpoint`。鸿蒙只接纳点击所在 TID 上抬手后首个桌面 ReceiveVsync 的子树事务、唯一
-有效 RS 消费、同进程同 VSync Render／Commit 和精确 Fence 等待结束；缓存、跳过、
+和可选 `response_endpoint`。鸿蒙和卓易通的鸿蒙宿主优先取已匹配抬手 DispatchTouchEvent
+子树内同线程、同桌面进程的第一笔事务，此时由点击证据和 `desktop_transaction`
+标明来源，不填 `desktop_receive`。仅在抬手内没有桌面事务时取点击线程抬手后首个
+ReceiveVsync 的子树事务并保存 `desktop_receive`。两条路径均要求唯一有效 RS 消费、
+同进程同 VSync Render／Commit 和精确 Fence 等待结束。该等待结束是响应边界，
+不能证明物理送显时间。首笔事务缺证时不顺延到后续事务或回调。缓存、跳过、
 重复代次和缺链不补值。Android 桌面通过明确包名的 QueuedBuffer 或完整主线程包名
 确认唯一进程，使用同进程完整 swapBuffers 结束作为
 `desktop_owned_swapBuffers_fallback`，明确 `presentation_claim=false`。输入分发进程

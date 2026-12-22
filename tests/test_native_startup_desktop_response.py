@@ -100,7 +100,29 @@ def test_guest_response_ignores_earlier_vsync_on_another_desktop_thread(tmp_path
         extra=span(11,1,'DesktopWorker',2.987,2.993,'H:ReceiveVsync name:worker vsyncId:9'))
 
 
-def _harmony_response_case(tmp_path,selected,platform,base_override=None,*,click_start=3.0,extra=()):
+@pytest.mark.parametrize('platform',['guest','openharmony'])
+@pytest.mark.parametrize('consumed',[True,False])
+def test_up_transaction_precedes_vsync_and_cannot_be_replaced(tmp_path,platform,consumed):
+    extra=span(1,1,'com.ohos.sceneboard',3.0001,3.0002,'H:MarshRSTransactionData transactionFlag:[1,8]')
+    extra+=span(1,1,'com.ohos.sceneboard',3.0021,3.0022,'H:MarshRSTransactionData transactionFlag:[1,9]')
+    extra+=span(300,300,'RSMain',3.0003,3.0039,'H:ReceiveVsync name:rs vsyncId:8')
+    extra+=span(300,300,'RSMain',3.0004,3.0005,
+                'H:RSMainThread::ProcessCommandUni '+('[1,8]' if consumed else 'cache [1,8]'))
+    extra+=span(301,300,'RSUniRender',3.0006,3.0011,'H:Render vsyncId:8')
+    extra+=span(302,300,'HardwareThread',3.0012,3.0019,'H:CommitLayers vsyncId:8')
+    extra+=span(302,300,'HardwareThread',3.0013,3.0014,'H:PresentFence_0 7')
+    extra+=span(303,300,'FenceTracker',3.002,3.0035,'H:Waiting for PresentFence_0 7')
+    row=_harmony_response_case(tmp_path,True,platform,extra=extra,direct=True)['startups'][0]
+    if consumed:
+        assert row['observation']['response_ns']==3_003_500_000
+        assert row['report_measurements']['response']==3_500_000
+        assert '[1,8]' in row['response_endpoint']['desktop_transaction']['name']
+        assert 'desktop_receive' not in row['response_endpoint']
+    else:
+        assert row['observation'].get('response_ns') is None
+
+
+def _harmony_response_case(tmp_path,selected,platform,base_override=None,*,click_start=3.0,extra=(),direct=False):
     extra=list(extra)
     extra+=span(1,1,'com.ohos.sceneboard',3.004,3.012,'H:ReceiveVsync name:WM now:1 vsyncId:10')
     extra+=span(1,1,'com.ohos.sceneboard',3.006,3.007,'H:MarshRSTransactionData transactionFlag:[1,10] timestamp:1')
@@ -123,6 +145,7 @@ def _harmony_response_case(tmp_path,selected,platform,base_override=None,*,click
     row=result['startups'][0]
     assert row['observation']['desktop_association']['status']=='matched'
     assert row['observation']['desktop_association']['evidence_ref']['process_id']==1
+    if direct:return result
     if selected:
         assert row['observation']['response_ns']==3_035_000_000
         assert row['report_measurements']['response']==3_035_000_000-round(click_start*1e9)

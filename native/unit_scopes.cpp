@@ -4372,20 +4372,32 @@ void append_desktop_response(const Store& store,const StartupClick& click,I uppe
         {"start_ns",p.row->start()},{"end_ns",p.row->end()},{"name",p.row->name}});};
     HarmonyPresentationResult result;
     if(click.harmony) {
-        // First ReceiveVsync on the click thread after UP, its transaction, and the
-        // unique RS consumption cycle. Never advance to a later good cycle.
+        // UP can flush several transactions synchronously before the next vsync.
+        // Bind the first one to this dispatch, never substitute a later good frame.
         std::optional<HarmonyPointRef> receive;
         const auto& rows=store.function_rows(click.tid);
+        const auto& dispatch=rows[click.function_index];
+        std::vector<std::pair<perfsage::TransactionIdentity,HarmonyPointRef>> transactions;
         for(std::size_t i=0;i<rows.size();++i) {
             check_cancelled(control);
             const auto& fn=rows[i];
-            if(!fn.closed||fn.asynchronous||fn.start()<click.time||fn.end()>upper||
-               fn.name.find("ReceiveVsync")==std::string::npos)continue;
-            if(!receive||fn.start()<receive->row->start())receive=HarmonyPointRef{click.tid,i,&fn};
+            if(!fn.closed||fn.asynchronous||fn.start()<click.time||fn.end()>upper)continue;
+            const HarmonyPointRef point{click.tid,i,&fn};
+            if(fn.name.find("ReceiveVsync")!=std::string::npos&&
+               (!receive||fn.start()<receive->row->start()))receive=point;
+            if(fn.end()>dispatch.end()||fn.name.find("MarshRSTransactionData")==std::string::npos)continue;
+            const auto parent=harmony_find_ancestor(store,point,[](const Function& f){
+                return f.name.find("DispatchTouchEvent")!=std::string::npos;});
+            if(!parent||parent->row!=&dispatch)continue;
+            std::vector<perfsage::TransactionIdentity> ids;
+            if(!perfsage::transaction_identities(fn.name,ids)||ids.size()!=1)return;
+            if(ids[0].first==click.pid&&
+               (transactions.empty()||fn.start()<transactions.front().second.row->start()))
+                transactions.assign(1,{ids[0],point});
         }
-        if(!receive)return;
-        std::vector<std::pair<perfsage::TransactionIdentity,HarmonyPointRef>> transactions;
-        for(std::size_t i=0;i<rows.size();++i) {
+        const bool direct=!transactions.empty();
+        if(!direct&&!receive)return;
+        if(!direct)for(std::size_t i=0;i<rows.size();++i) {
             const auto& fn=rows[i];
             if(!fn.closed||fn.asynchronous||fn.start()<receive->row->start()||fn.end()>receive->row->end()||
                fn.name.find("MarshRSTransactionData")==std::string::npos)continue;
@@ -4405,7 +4417,7 @@ void append_desktop_response(const Store& store,const StartupClick& click,I uppe
                 check_cancelled(control);
                 for(std::size_t i=0;i<thread.second.size();++i) {
                     const auto& fn=thread.second[i];
-                    if(!fn.closed||fn.asynchronous||fn.start()<receive->row->start()||fn.start()>=upper)continue;
+                    if(!fn.closed||fn.asynchronous||fn.start()<(direct?click.time:receive->row->start())||fn.start()>=upper)continue;
                     if(fn.name.find("MarshRSTransactionData")!=std::string::npos) {
                         std::vector<perfsage::TransactionIdentity> ids;
                         if(perfsage::transaction_identities(fn.name,ids)&&
@@ -4427,7 +4439,7 @@ void append_desktop_response(const Store& store,const StartupClick& click,I uppe
         if(!cycle)return;
         result=harmony_first_application_presentation(store,click.pid,click.time,upper,&*cycle);
         if(result.timestamp_ns<0)return;
-        result.evidence["desktop_receive"]=point_value(*receive);
+        if(!direct)result.evidence["desktop_receive"]=point_value(*receive);
         result.evidence["desktop_transaction"]=submitted;
         result.evidence["rs_command"]=consumed;
         result.evidence["rs_receive"]=point_value(*cycle);
