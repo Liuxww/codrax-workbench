@@ -397,7 +397,7 @@ def test_root_impact_and_linked_samples_do_not_authorize_frame_cause_or_count():
 
 def test_measured_stage_must_be_named_and_merged_with_same_topic_statistics():
     facts = dict(F1=dict(kind='measurement', metric='FlushLayoutTask', caliber='closed_sync_span',
-                        difference='+5 ms', topic='phase:flushlayouttask'),
+                        difference='+5 ms', topic='phase:flushlayouttask', affected=['frame-1']),
                  F2=dict(kind='preanalysis_root', name='布局高负载', topic='phase:flushlayouttask',
                          target=dict(affected='2 帧')))
     def validate(items):
@@ -405,6 +405,7 @@ def test_measured_stage_must_be_named_and_merged_with_same_topic_statistics():
     with pytest.raises(ValueError, match='must name its measured metric'):
         validate([dict(text='完整同步区间耗时多 5 ms。', claim='measurement', refs=['F1'])])
     measurement = dict(text='FlushLayoutTask 多 5 ms。', claim='measurement', refs=['F1'])
+    assert validate([measurement])['items']
     with pytest.raises(ValueError, match='same primary topic'):
         validate([measurement, dict(text='布局高负载影响 2 帧。', claim='mechanism', refs=['F2'])])
     combined = dict(measurement, text='FlushLayoutTask 多 5 ms，预分析记录布局高负载影响 2 帧。',
@@ -1126,6 +1127,20 @@ def test_blocking_pattern_uses_native_leader_and_only_resolved_net_changes(group
     assert '未定位' not in summary['overview']['text']
 
 
+@pytest.mark.parametrize('version', [False, True])
+def test_wait_sample_keeps_issue_label_separate(version):
+    from perfsage.vnext.blocking_evidence import present_wait_evidence
+    facts = dict(F1=dict(operation='启动', blocking_detail='等待 Worker'),
+                 F2=dict(operation='启动', blocking_detail=dict(title='等待', text='Worker 持锁')))
+    item = dict(refs=['F1', 'F2'], title='锁等待', text='等待增加')
+    present_wait_evidence(dict(items=[item]), facts, version=version)
+    assert item['title'] == '锁等待'
+    if version:
+        assert item['text'] == '等待增加\n启动，Worker 持锁'
+    else:
+        assert item['sample_observations'] == ['Worker 持锁']
+
+
 @pytest.mark.parametrize('group', ['sleep','d'])
 def test_wait_increase_keeps_known_workers_under_pruned_parent(group):
     from perfsage.vnext.blocking_evidence import wait_increases
@@ -1540,9 +1555,9 @@ def test_version_summary_uses_accepted_measurements_from_both_operations(monkeyp
     html,warning=compose_version_findings(rows, SETTINGS, lambda: None)
     assert len(calls)==1
     if unsupported:
-        assert '目标样本多 987 ms。' in html and '观察到差异。' in html
+        assert not html
         assert all(reason in warning for reason in ('unbound quantity','at least two operations',"claim 'measurement'"))
-        assert 'published_with_warning' in caplog.text and 'summary_model_retry' not in caplog.text
+        assert 'status=rejected' in caplog.text and 'summary_model_retry' not in caplog.text
     else:
         assert '两个启动样本都在 measure 阶段更慢。' in html and warning is None
 

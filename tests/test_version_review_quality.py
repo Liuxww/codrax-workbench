@@ -64,6 +64,58 @@ def run_graph(monkeypatch, facts, prior, operations, answer):
         {'offline':True},facts,prior,lambda:None,dict(operations=operations)))
 
 
+def test_version_wait_operands_and_signed_stage_change_require_own_evidence():
+    wait=dict(kind='preanalysis_root',pair_summary=dict(observation='同锁点账本 3.912 → 33.945 ms'))
+    stage=dict(kind='measurement',scope='comparable_stage',metric='running_ns',
+               execution='1.3.1.5',stage_index=0,difference_ns=-160324000,difference='-160.324 ms')
+    check=operation_summary.unbound_quantities
+    assert not check('同锁点从 3.912 ms 升至 33.945 ms',[wait],version=True)
+    assert check('同锁点 9.912 → 33.945 ms',[wait],version=True)
+    assert not check('执行 1.3.1.5 第 1 阶段减少 160.324 ms',[stage],version=True)
+    assert check('执行 1.3.1.4 第 1 阶段减少 160.324 ms',[stage],version=True)
+    assert check('运行增加 160.324 ms',[stage],version=True)
+    assert check('运行 160.324 ms',[stage],version=True)
+
+
+def test_version_repairs_only_the_invalid_issue(monkeypatch):
+    facts={f'F{i}':dict(operation='启动',kind='preanalysis_root',name='锁等待') for i in range(6)}
+    def answer(p):
+        if 'edits' in p:
+            assert list(p['edits'])==['1.issue']
+            return {'1.issue':dict(claim='mechanism',refs=['F0'],text='锁等待增加')}
+        if 'draft' in p:
+            return dict(revised=None,decisions=[])
+        if 'facts' in p:
+            return dict(overview='等待增加',overview_refs=['F0'],items=[dict(priority='P1',title='锁等待',
+                        text='锁等待增加',reason='已核实',claim='measurement',refs=list(facts))])
+        return dict(groups=[dict(question='等待',refs=list(facts))])
+    result=run_graph(monkeypatch,facts,[],{},answer)
+    assert not result.get('validation_warning')
+    assert result['items'][0]['refs']==['F0'] and result['items'][0]['claim']=='mechanism'
+
+
+def test_version_group_repair_rebinds_review_decisions(monkeypatch):
+    facts={ref:dict(operation=label,kind='root',topic=topic)
+           for ref,label,topic in [('F1','甲','lock'),('F2','乙','lock'),('F3','乙','io')]}
+    prior=[dict(operation='乙',findings=[dict(decision_key='D1',review_id='lock',refs=['F2']),
+                                       dict(decision_key='D2',review_id='io',refs=['F3'])])]
+    def answer(p):
+        if 'edits' in p:
+            assert set(p['facts'])=={'F1','F2'}
+            return {'1.issue':dict(claim='mechanism',refs=['F1','F2'],text='甲乙均有锁等待')}
+        if 'draft' in p:
+            return dict(revised=None,decisions=[['D1',2,'乙锁等待'],['D2',3,'乙 IO']])
+        if 'facts' in p:
+            return dict(overview='甲乙均有等待',overview_refs=['F1','F2'],items=[
+                dict(priority='P1',title=text,text=text,reason='已核实',claim='mechanism',refs=[ref])
+                for ref,text in [('F1','甲锁等待'),('F2','乙锁等待'),('F3','乙 IO')]])
+        return dict(groups=[dict(question='等待',refs=list(facts))])
+    result=run_graph(monkeypatch,facts,prior,{},answer)
+    assert not result.get('validation_warning')
+    assert [item['refs'] for item in result['items']]==[['F1','F2'],['F3']]
+    assert [d['issue'] for d in result['version_agent']['audit']['dispositions']]==[1,2]
+
+
 def test_cpu_example_is_complete_without_secondary_series():
     from perfsage.vnext.version_summary import _saved_findings
     cpu=dict(identity='frame',frame_id=189272,candidates=[125439],basis='retain',

@@ -166,6 +166,25 @@ def test_version_uses_cited_source_and_links_back_to_exact_operation(tmp_path, m
     assert 'data-version-operation-row="0"' in summary['html']
 
 
+def test_version_keeps_drawing_boundary_cited_only_by_operation_overview(tmp_path, monkeypatch):
+    from perfsage.vnext.finding_evidence import resolve_source
+    row = sample()
+    boundary = dict(kind='application_behavior', step=2,
+                    drawing_observation='双侧对齐的行为边界为目标 2.150 s 页面显示，基线 2.450 s 页面显示')
+    row = operation._finish_operation(row, row['operation_evidence'],
+        dict(overview=dict(text='双侧均有页面显示记录', refs=['F9']),
+             items=[dict(text='主线程布局负载', refs=['F2'])]),
+        {'F9': boundary, 'F2': dict(kind='measurement', metric='layout')}, 'revised', 'revision', {}, None)
+    async def request(settings, facts, prior, check, catalog):
+        ref, = [key for key, fact in facts.items() if fact.get('drawing_observation')]
+        return dict(overview=dict(text='两侧均记录到页面显示。', refs=[ref]),
+                    items=[dict(text='主线程布局负载。', refs=['F1'])])
+    monkeypatch.setattr(operation, 'request_version_findings', request)
+    summary = publish(tmp_path, monkeypatch, [row], settings=dict(endpoints=[dict(id='test')]))
+    ir = summary['finding_ir']
+    assert resolve_source(row, ir['bindings'][ir['overview']['refs'][0]]) == boundary
+
+
 def test_version_does_not_merge_reference_or_unmeasured_zero(monkeypatch):
     from perfsage.vnext import summary_agent
     async def request(settings,prompt,payload,check,**kwargs):
@@ -512,15 +531,15 @@ def test_review_is_per_finding_even_with_identical_evidence(tmp_path,monkeypatch
     monkeypatch.setattr(ChatOpenAI,'ainvoke',respond)
     settings=dict(endpoints=[dict(id='test',model='fixture',api_key='offline',url='https://offline.invalid/chat/completions')])
     summary=publish(tmp_path,monkeypatch,[row],settings=settings)
+    if response=='uncited':
+        assert summary['editor_receipt']['status']=='deterministic_fallback'
+        assert summary['synthesis_status']=='partial'
+        assert '绘制变慢' not in summary['html'] and 'finding_ir' not in summary
+        return
     ir=summary['finding_ir']
     audit=summary['version_agent']['audit']
     first,second=ir['operation_findings']
     assert first['review_id']!=second['review_id']
-    if response=='uncited':
-        assert audit['unresolved']==['D1'] and not ir['items'][0]['refs']
-        assert [d['review_id'] for d in audit['dispositions']]==[second['review_id']]
-        assert summary['editor_receipt']['status']=='published_with_warning'
-        return
     assert audit['dispositions'][0]['review_id']==first['review_id']
     assert audit['dispositions'][0]['version_finding_id']==ir['items'][0]['finding_id']
     if response=='separate':
@@ -824,6 +843,26 @@ def test_version_warning_checks_priority_reason_against_read_evidence(monkeypatc
     result=asyncio.run(operation.request_version_findings({},facts,[],lambda:None))
     assert calls==[True] and '999 ms' in result['validation_warning']
     assert result['items'][0]['refs']==['F1']
+
+
+def test_unresolved_field_review_blocks_version_publication(tmp_path,monkeypatch):
+    from perfsage.vnext import summary_agent
+    row=sample()
+    row=operation._finish_operation(row,row['operation_evidence'],
+        dict(overview=dict(text='已保存观察',refs=['F1']),items=[dict(text='绘制负载',refs=['F1'])]),
+        dict(F1=dict(kind='root',point='draw')),'revised','revision',{},None)
+    async def respond(*args,**kwargs):
+        return dict(overview='待修订的版本总述',overview_refs=['F1'],items=[
+            dict(title='绘制',priority='P1',text='待修订的版本结论',reason='有记录',
+                 claim='mechanism',refs=['F1'])],
+            _version_run=dict(evidence_reads=[['F1']],audit=dict(dispositions=[],unresolved=[],
+                field_review=dict(requested=['1.text'],applied=[]))))
+    monkeypatch.setattr(summary_agent,'request_operation_json',respond)
+    summary=publish(tmp_path,monkeypatch,[row],settings=dict(endpoints=[dict(id='test')]))
+    assert summary['editor_receipt']['status']=='deterministic_fallback'
+    assert '待修订' not in summary['html'] and 'finding_ir' not in summary
+    receipt=json.loads(next(tmp_path.glob('version-investigation-*/completed.json')).read_bytes())
+    assert '1.text' in receipt['error']['message']
 
 
 @pytest.mark.parametrize('platform',['guest','host','aosp','harmony'])

@@ -185,7 +185,7 @@ def test_summary_online_and_download_projection_is_self_contained_and_escaped(tr
         data['overview']['agent_version_summary']=dict(status='failed',transport=transport,error=private_error,
             error_type='RuntimeError',html=private_error)
         failed_html=ReportRenderer().render(data)
-        assert '<p role="status">总结未生成</p>' in failed_html
+        assert '<p role="status">版本总结生成失败' in failed_html
         assert '丢帧总结' in failed_html and 'codrax agent' in failed_html
         assert 'version summary agent report missing' not in failed_html
         assert '/srv/private' not in failed_html and 'private' not in failed_html
@@ -216,21 +216,20 @@ def test_langchain_rollup_reads_saved_codrax_results_without_trace_or_deep_tools
     from perfsage.vnext import summary_agent
     rows,packet=facts(tmp_path)
     packet.update(analysis_task='version_investigation_summary',has_baseline=False,summary_from_operations_only=True,
-        operation_summaries=[dict(operation_id='op',status='succeeded',auxiliary_statistics=[dict(native_count=3)],
+        operation_summaries=[dict(operation_id='op',status='succeeded',synthesis=answer(rows),auxiliary_statistics=[dict(native_count=3)],
             frame_results=[dict(answer_markdown='CODRAX_SAVED_ROOT_FINDING',status='succeeded')])])
     observed=[]
     class Model(FakeMessagesListChatModel):
         def bind_tools(self,tools,**kwargs):
             observed.extend(tool.name for tool in tools);return self
     responses=[AIMessage(content='',tool_calls=[dict(name='read_operation_summary',args=dict(operation_id='op'),id='saved')])]
-    responses += [AIMessage(content='',tool_calls=[dict(name='read_evidence',args=dict(observation_id='f'+str(i)),id=str(i))]) for i in range(3)]
     responses += [AIMessage(content=json.dumps(answer(rows),ensure_ascii=False)) for _ in range(2)]
     monkeypatch.setattr(langchain_openai,'ChatOpenAI',lambda **kw:Model(responses=responses))
     settings=dict(endpoints=[dict(id='fake',url='https://model.invalid/v1/chat/completions',model='fake',api_key='test')])
     report=summary_agent.invoke_summary(settings,tmp_path,packet,None,lambda:False,task_name='saved version rollup')
     assert report['synthesis_status']=='complete'
     assert 'read_operation_summary' in observed
-    assert not set(observed)&{'scan_operation_frames','investigate_operation','read_codrax_analysis','list_frame_matches'}
+    assert not set(observed)&{'read_evidence','scan_operation_frames','investigate_operation','read_codrax_analysis','list_frame_matches'}
     receipt=json.loads((tmp_path/'response.json').read_text('utf8'))
     saved=next(tool for tool in receipt['tools'] if tool['tool']=='read_operation_summary')
     assert 'CODRAX_SAVED_ROOT_FINDING' in json.dumps(saved,ensure_ascii=False)

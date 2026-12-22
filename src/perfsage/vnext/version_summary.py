@@ -1063,7 +1063,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         operations=summaries,overview=global_overview,has_baseline=has_baseline,
         model=model_identity(settings) if settings else None,policy=summary_agent.policy_identity(version=True),
         **(dict(saved_projection=(TWO_STEP_POLICY,summary_editor.POLICY)) if unified else {}),
-        **(dict(operation_summary_policy=operation_summary_policy,version_evidence_validation='paged-finding-review/20',
+        **(dict(operation_summary_policy=operation_summary_policy,version_evidence_validation='paged-finding-review/22',
                 operation_revisions=[stable_id('revision',revision) for revision in revisions])
            if operation_summary_policy else {}),
         **(dict(operation_story_review=1) if any(r.get('operation_story') for r in revisions) else {}),

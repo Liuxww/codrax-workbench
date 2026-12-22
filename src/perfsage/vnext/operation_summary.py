@@ -23,6 +23,7 @@ POLICY = 'operation-summary-revisions/89'
 OPERATION_OUTPUT_TOKENS = 8192
 OPERATION_REPAIR_OUTPUT_TOKENS = 16384
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
+_SHARED_MS = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)(?=\s*→\s*[+-]?\d+(?:\.\d+)?\s*ms)')
 _STAGE_CLOCK = re.compile(
     r'(?<![.\d])(?:(\d+(?:\.\d+)?)\s*(?:秒|s)?\s*[至到–—~～-]\s*)?'
     r'(\d+(?:\.\d+)?)\s*(?:秒|s(?![a-z]))', re.I)
@@ -667,6 +668,8 @@ def _bounded_facts(facts, max_bytes):
 
 
 def _quantities(text):
+    if '→' in text:
+        text = _SHARED_MS.sub(r'\1 ms', text)
     return {(Decimal(number) * (1000 if unit == '秒' else 1), '帧' if unit == '帧' else 'ms')
             for number, unit in _QUANTITY.findall(text)}
 
@@ -760,6 +763,8 @@ class _EvidenceConflict(ValueError):
 
 
 def unbound_quantities(text, bound, operation_context=None, *, version=False, supported=None):
+    if '→' in text:
+        text = _SHARED_MS.sub(r'\1 ms', text)
     measured=[f for f in bound if f.get('kind')!='investigation_excerpt']
     missing = set()
     clock_spans = []
@@ -806,7 +811,7 @@ def unbound_quantities(text, bound, operation_context=None, *, version=False, su
     # duration. Never add its magnitude to the pool of supported values.
     stages = [f for f in measured if f.get('kind') == 'measurement' and f.get('scope') == 'comparable_stage'
               and f.get('stage_index') is not None and 'difference_ns' in f]
-    if stages and not version:
+    if stages:
         def check_change(match):
             verb, amounts, last_unit = match.groups()
             clause = re.split(r'[。！？；;\n]', text[:match.start()])[-1]
@@ -815,6 +820,8 @@ def unbound_quantities(text, bound, operation_context=None, *, version=False, su
             candidates = [f for f in stages if f['metric'] == metric]
             if not candidates:
                 return match[0]
+            if version and (execution := re.search(r'执行\s*(\d+(?:\.\d+)*)', clause)):
+                candidates = [f for f in candidates if str(f.get('execution')) == execution[1]]
             spans = [span for pos, span in clock_spans if match.start() - len(clause) <= pos < match.start()]
             labels = re.findall(r'阶段\s*(\d+(?:\s*[、和与及]\s*(?:阶段\s*)?\d+)*)', clause)
             indices = [int(n) for n in re.findall(r'\d+', labels[-1])] if labels else []
@@ -890,6 +897,27 @@ def version_repair_values(text, bound, missing):
     return list(dict.fromkeys(keep)),incomplete
 
 
+def _finding_issues(claim, title, text, refs, primary, *, version, planned=False):
+    if not planned and len(refs) > 5:
+        yield 'keep each item focused: cite one primary evidence and at most four supporting facts'
+    if primary.get('kind') == 'frame_context':
+        yield 'operation summary uses top-level frame timing as a finding'
+    frame_example = version and primary.get('kind')=='saved_frame_observation' and 'exclusive_cpu' in primary
+    if not (_claim_supported(claim, primary) or (frame_example and claim=='measurement'
+            and primary['function'].casefold() in text.casefold()
+            and _quantities(primary['exclusive_cpu']) & _quantities(text))):
+        yield (f"claim {claim!r} is not supported by its first ref of kind {primary.get('kind')!r}. "
+               "Use measurement for a measurement, mechanism for root or preanalysis_root, "
+               "frame_cause for a confirmed root, behavior for a verified behavior difference, "
+               "or cite a report excerpt as supporting evidence.")
+    visible_metric = ''.join((title+' '+text).casefold().split())
+    if (claim=='measurement' and not frame_example and (metric:=primary.get('metric'))
+            and ''.join(metric.casefold().split()) not in visible_metric
+            and not (primary.get('source')=='supply_breakdown' and 'cpu供给损失' in visible_metric)):
+        yield (f'a measurement finding must name its measured metric (metric), not its caliber. '
+               f'Include {metric!r} verbatim for {refs[0]}.')
+
+
 def _validate(answer, facts, *, version=False, planned=False, operation_context=None):
     if not isinstance(answer, dict) or set(answer) != {'overview', 'overview_refs', 'items'}:
         raise ValueError('invalid operation summary fields')
@@ -956,23 +984,14 @@ def _validate(answer, facts, *, version=False, planned=False, operation_context=
         finding = entry(item['text'], item['refs'], 190, folded=planned,supporting_text=item.get('supporting_text',''))
         if item.get('priority') in ('P1','P2','P3'):
             finding['priority']=item['priority']
-        if not planned and len(finding['refs']) > 5:
-            evidence_issue('keep each item focused: cite one primary evidence and at most four supporting facts')
         primary = facts[finding['refs'][0]] if finding['refs'] and finding['refs'][0] == item['refs'][0] else {}
         if not version and (primary.get('kind')=='investigation_excerpt' or
                             re.match(r'^(?:[Cc]odrax\s*(?:agent\s*)?)?调查(?:报告)?记录\s*[:：]',finding['text'])):
             raise ValueError('Integrate the observation into the related finding using its primary evidence; '
                              'cite the excerpt as support. An excerpt alone may qualify the overview.')
-        if primary.get('kind') == 'frame_context':
-            evidence_issue('operation summary uses top-level frame timing as a finding')
-        frame_example = version and primary.get('kind')=='saved_frame_observation' and 'exclusive_cpu' in primary
-        if not (_claim_supported(item['claim'], primary) or (frame_example and item['claim']=='measurement'
-                and primary['function'].casefold() in finding['text'].casefold()
-                and _quantities(primary['exclusive_cpu']) & _quantities(finding['text']))):
-            evidence_issue(f"claim {item['claim']!r} is not supported by its first ref of kind {primary.get('kind')!r}. "
-                             "Use measurement for a measurement, mechanism for root or preanalysis_root, "
-                             "frame_cause for a confirmed root, behavior for a verified behavior difference, "
-                             "or cite a report excerpt as supporting evidence.")
+        for issue in _finding_issues(item['claim'], item.get('title',''), finding['text'], finding['refs'],
+                                     primary, version=version, planned=planned):
+            evidence_issue(issue)
         if primary.get('kind')=='preanalysis_root' and primary.get('category') and primary.get('name'):
             finding['preanalysis_root']={'category':primary['category'],'name':primary['name']}
         if not version and (group:=primary.get('root_group_ref')):
@@ -984,12 +1003,6 @@ def _validate(answer, facts, *, version=False, planned=False, operation_context=
                 if (support.get('kind') in ('investigation_excerpt', 'saved_frame_observation') and membership and
                         not any(accepted_groups.intersection(groups) for groups in membership.values())):
                     raise ValueError('the supporting evidence and its preanalysis finding must share an observation')
-        visible_metric=''.join((item.get('title','')+' '+finding['text']).casefold().split())
-        if (item['claim']=='measurement' and not frame_example and (metric:=primary.get('metric'))
-                and ''.join(metric.casefold().split()) not in visible_metric
-                and not (primary.get('source')=='supply_breakdown' and 'cpu供给损失' in visible_metric)):
-            evidence_issue(f'a measurement finding must name its measured metric (metric), not its caliber. '
-                             f'Include {metric!r} verbatim for {finding["refs"][0]}.')
         if topic := primary.get('topic'):
             if topic in topics:
                 raise ValueError(f'merge findings with the same primary topic into one focused item: {topic}')
@@ -1004,8 +1017,9 @@ def _validate(answer, facts, *, version=False, planned=False, operation_context=
         for ref in finding['refs']:
             fact = facts[ref]
             for record in (fact, fact.get('target'), fact.get('baseline')):
-                if isinstance(record, dict):
-                    affected.update(value for value, unit in _quantities(record.get('affected', '')) if unit == '帧')
+                # Frame attribution stores observation IDs here, not a formatted count.
+                if isinstance(record, dict) and isinstance(record.get('affected'), str):
+                    affected.update(value for value, unit in _quantities(record['affected']) if unit == '帧')
         stated = {int(value) for value in re.findall(r'影响\s*(\d+)\s*帧', finding['text'])}
         if not stated <= affected:
             evidence_issue('operation summary reports affected frames without an affected-frame statistic')
@@ -1031,8 +1045,7 @@ def _validate(answer, facts, *, version=False, planned=False, operation_context=
             item['text'] = '调查记录：' + item['text']
     if warnings:
         warning = ' | '.join(dict.fromkeys(warnings))
-        LOG.warning('stage=version_summary_composition status=published_with_warning reason=%s', warning)
-        return dict(overview=overview, items=items, validation_warning=warning)
+        return dict(overview=overview, items=items, validation_warning=warning, evidence_error=warning)
     return dict(overview=overview, items=items)
 
 
@@ -3737,6 +3750,16 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
             for fact in level:
                 if fact:
                     preferred[evidence_id(op_id,fact)] = fact
+        # Drawing boundaries can be cited only in the operation overview.
+        revision = legacy.get('operation_summary') or {}
+        ir = revision.get('finding_ir')
+        if ir and ir['input_id'] == revision.get('input_id'):
+            for ref in ir['overview']['refs']:
+                binding = ir['bindings'][ref]
+                fact = binding.get('fact') or {}
+                if (fact.get('drawing_observation') and binding['operation_id'] == op_id
+                        and evidence_id(op_id, fact) == binding['evidence_id']):
+                    preferred[binding['evidence_id']] = fact
         if preferred:
             evidence = [*preferred.values(), *(fact for fact in evidence if evidence_id(op_id, fact) not in preferred)]
         if profile:=legacy.get('supply_breakdown'):
@@ -3880,6 +3903,10 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
     if not summary:
         return dict(html='', reason='invalid_response',
                     error=dict(stage='version_summary_composition', type='EmptySummary'))
+    if error := summary.get('evidence_error'):
+        LOG.warning('stage=version_summary_composition status=rejected reason=%s', error)
+        return dict(html='', reason='invalid_response', validation_warning=error, delivery=delivery,
+                    error=dict(stage='version_summary_composition', type='InvalidSummaryResponse', message=error))
     from .attribution_review import preserve
     preserve(summary,facts)
     from .attribution_review import apply_version_priorities
@@ -4341,6 +4368,7 @@ review_required 表示操作小结的部分数值未通过核验，只保留线�
 按 catalog.execution_account 的同次操作统计差值，应用行为变化不扣帧。不能将执行或采集差异当作劣化。局部问题不强行归为共性。
 execution_reviews 中 excluded 的本次执行不支持双侧归因。不要把应用事件、帧量、耗时差异当作测试差异。
 原始丢帧计数照常保留。启动类型、帧行为差异和证据不足均不能单独判为测试失败。
+drawing_observation 中的行为边界相对各自操作起点。对齐只表示共同事件，不能据此推定帧对、阻塞或性能劣化。
 按 operation_id 对照 comparable_operations 的净增分布和 catalog.operations。页面会展示净变化及主要贡献用例，
 总述直接指出最值得调查的变化和跨用例判断，避免重复用例排名、占比或统计表。
 操作净增与问题归因分开。净增为零的用例只能佐证共性或反例。execution_duration_delta 是测试条件限制。
@@ -4443,13 +4471,10 @@ preanalysis_root.target.affected 是涉及帧数，recorded_impact 是该项记�
                     valid.append(decision)
             audit['dispositions']=valid
             edits=audit.get('field_review',{})
-            if '0.overview' in edits.get('requested',[]) and '0.overview' not in edits['applied']:
-                result['validation_warning']=' | '.join(filter(None,[result.get('validation_warning'),
-                    'version overview evidence review unresolved']))
-            for key in edits.get('requested',[]):
-                if key.endswith('.text') and key not in edits['applied']:
-                    result['validation_warning']=' | '.join(filter(None,[result.get('validation_warning'),
-                        f'version measurement review unresolved: {key}']))
+            rejected = [key for key in edits.get('requested',[]) if key not in edits['applied']]
+            if rejected:
+                result['evidence_error'] = result['validation_warning'] = ' | '.join(filter(None, [
+                    result.get('validation_warning'), 'version evidence review unresolved: '+', '.join(rejected)]))
             if pending:=audit['unresolved']:
                 result['validation_warning']=' | '.join(filter(None,[result.get('validation_warning'),
                     f'version audit has {len(pending)} unresolved operation findings']))

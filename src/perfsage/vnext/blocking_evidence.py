@@ -340,7 +340,8 @@ def attach_wait_evidence(facts, evidence):
 def present_wait_evidence(summary, facts, *, version=False):
     """Keep the cross-frame finding in the body and a cited example in evidence."""
     for item in summary['items']:
-        details = [facts[r] for r in item['refs'] if facts[r].get('blocking_detail')]
+        # Issue comparisons carry a short label, not a measured wait sample.
+        details = [facts[r] for r in item['refs'] if isinstance(facts[r].get('blocking_detail'), dict)]
         if not details:
             continue
         first = details[0]['blocking_detail']

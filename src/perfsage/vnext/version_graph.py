@@ -218,6 +218,14 @@ decisions 格式为 [["D1",1,"相同工作已核实"],["D2",0,"仅见局部线�
             '\n仍有影响判断的盲点时，自主追加调阅尚未读取的证据，'
             '仅返回 {"read_refs":["F2"]}。证据充分就直接交稿。' if more else
             '\n核验结束，按已读事实直接交稿。')
+        topics = {}
+        for ref in state['inspected']:
+            if topic := facts[ref].get('topic'):
+                topics.setdefault(topic, []).append(ref)
+        if repeated := [group for group in topics.values() if len(group)>1]:
+            instruction += (f'\n以下每组编号共享 topic，组内至多一个编号可作为首引用：{repeated}。'
+                            '同一主题跨操作写在一项内，保留各自场景与反例，不能合计不同范围的量值。'
+                            '每项最多五个引用。首引用为 preanalysis_root 时用 mechanism。')
         result = await ask(instruction,**context,groups=state['groups'],
                            facts={r:facts[r] for r in state['inspected']})
         if more and 'read_refs' in result:
@@ -277,16 +285,16 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
 按 catalog.operations 的 focus_questions 逐项核对 criterion、预期信号与反例。核查总述有无遗漏用户明确要求的改善、持平和反向操作。
 若与操作同范围量测方向相反、遗漏关键反例或把假设当成收益，在 revised 中直接修订相关总述或发现。只引用本轮已读 facts。
 缺触发、归属或体验证据时，在对应结论中说清缺口。补查相邻操作只作线索，不能计入原操作的净变化。""")
-        if not single and isinstance(draft.get('items'),list):
+        if isinstance(draft.get('items'),list):
             primaries={}
             for number,item in enumerate(draft['items'],1):
                 if isinstance(item,dict) and isinstance(item.get('refs'),list) and item['refs']:
                     ref=item['refs'][0]
                     if isinstance(ref,str) and (topic:=facts.get(ref,{}).get('topic')):
-                        primaries.setdefault(topic,[]).append(number)
+                        primaries.setdefault(topic,[]).append((number,ref))
             repeated=[positions for positions in primaries.values() if len(positions)>1]
             if repeated:
-                instruction+=f'草稿中这些条目首证据 topic 重复（从 1 编号）{repeated}。必须在 revised 中按主题归并，核对操作差距、引用和终稿编号。'
+                instruction+=f'草稿中这些条目首证据 topic 重复（条目序号、首引用）{repeated}。每组只能保留一条，必须在 revised 中按主题归并，核对操作差距、引用和终稿编号。'
         review=await ask(instruction,**background,draft=draft,checklist=checklist,unavailable_refs=unavailable,
                          facts={r:facts[r] for r in inspected})
         result=review.get('revised') or state['draft']
@@ -350,7 +358,7 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
         return dict(answer=result)
 
     async def reconcile(state):
-        from .operation_summary import _quantities, unbound_quantities, version_repair_values
+        from .operation_summary import _finding_issues, _quantities, unbound_quantities, version_repair_values
         answer=state['answer']
         run=answer['_version_run']
         if run['audit']['decision_error']:
@@ -360,11 +368,41 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
         pairing_gaps=('未配对','无配对','缺少配对','没有配对')
         edits={}
         fields={}
+        # The reviewer may still split a topic by operation. Request one joint
+        # correction, retaining the first (highest priority) issue's position.
+        topics={}
+        for i,item in enumerate(answer['items'],1):
+            refs=item.get('refs')
+            if isinstance(refs,list) and refs and isinstance(refs[0],str) and (topic:=seen.get(refs[0],{}).get('topic')):
+                topics.setdefault(topic,[]).append(i)
+        merged={}
+        for group in topics.values():
+            if len(group)<2:
+                continue
+            members=[answer['items'][i-1] for i in group]
+            refs=list(dict.fromkeys(r for item in members for r in item['refs']))
+            if not all(r in seen for r in refs):
+                continue
+            key=f'{group[0]}.issue'
+            edits[key]=dict(original=members,refs=refs,scope_issue='同主题多条，归并为一条；保留每项首引用及跨操作反例。')
+            fields[key]=(members[0],'issue',[seen[r] for r in refs],operations)
+            merged.update(dict.fromkeys(group,group[0]))
         for i,item in enumerate([answer,*answer.get('items',[])]):
+            if i in merged:
+                continue
             refs=item.get('refs' if i else 'overview_refs')
             if not isinstance(refs,list) or not refs or not all(isinstance(r,str) and r in seen for r in refs):
                 continue
             bound=[facts[r] for r in refs]
+            issues = list(_finding_issues(item['claim'], item.get('title',''), item.get('text',''),
+                                         refs, bound[0], version=True)) if i and 'claim' in item else []
+            if i and len(item.get('text') or '') > 190:
+                issues.append('正文超长，只保留一个有代表性的场景和一组量测。')
+            if issues:
+                key=f'{i}.issue'
+                edits[key]=dict(original=item,refs=refs,scope_issue=issues)
+                fields[key]=(item,'issue',bound,operations)
+                continue
             for field in (('title','text','reason','limit') if i else ('overview',)):
                 value=item.get(field)
                 if not isinstance(value,str):
@@ -406,8 +444,7 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
                 fields['0.overview']=(answer,'overview',[],None)
         if not edits:
             return {}
-        # Use only the cited details. A failed edit leaves the original text for
-        # the normal warning path, without restarting the investigation.
+        # Unresolved edits block publication. Keep the draft for validation only.
         run['model_turns']+=1
         receipt=run['audit']['field_review']=dict(requested=list(edits),applied=[])
         if gap and 'candidates' in edits.get('0.overview',{}):
@@ -420,8 +457,15 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
             patch=await ask('仅修订 edits 中列出的字段。每项只用自己 refs 中的 facts，按 scope_issue 修正范围，删除无引用的数值和依赖它的判断，'
                 'preserve 中的量值必须逐个保留原精度、单位和对应场景。'+scope_rule+
                 '总述用一句简短中文，不列数字或编号。'
-                '保留其他已证实的量值、原意和证据边界。不得替换成其他样本的数字或增加新结论。'
+                '保留原意和证据边界。不得替换成其他样本的数字或增加新结论。'
+                'reason 和 limit 只写定性短句，不写数字。每个键都必须返回，不能漏掉单独的字段。'
                 '返回原键到修订后完整短句的 JSON 对象，如 {"2.limit":"仅核实了部分样本。"}。'
+                '对于 N.issue，返回含 title、text、reason、limit、claim、refs 的完整对象。保持首引用和问题不变，'
+                '若 original 为数组，按首项的优先级合成一项，保留各项首引用，不跨场景合计。'
+                'N.issue 的 text 必须压缩到 90 字以内，只举一个操作的一组数据，其他操作用一句话交代趋势与反例。'
+                '禁止拼接原文、逐操作列数或列多个代表帧，明细表会展示各操作数据。title、reason、limit 各不超过 35 字。'
+                '只从原引用选至多五条，删去未保留引用对应的描述。root、preanalysis_root、paired_lock 用 mechanism，'
+                'measurement、operation_measurement 用 measurement，正文写明首证据的 metric 原名。'
                 '若 0.overview 有 candidates，该字段必须返回 {"text":"一句总述","refs":["F1","F2"]}。'
                 '只从 candidates 选不同操作、不同用例的直接依据，并依此改写总述。可概括差异，不能强行归因。'
                 '若无法跨用例核实，省略该键，切勿拼凑引用。',
@@ -436,6 +480,19 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
             return dict(answer=answer)
         for key,(item,field,bound,context) in fields.items():
             text=patch.get(key)
+            if field=='issue':
+                if not isinstance(text,dict):
+                    continue
+                refs=text.get('refs')
+                original=edits[key]['original']
+                if not (isinstance(refs,list) and refs and refs[0]==item['refs'][0]
+                        and all(ref in edits[key]['refs'] for ref in refs)
+                        and (not isinstance(original,list) or all(part['refs'][0] in refs for part in original))):
+                    continue
+                # The final validator checks the replacement against the reduced citation set.
+                item.update({k:text[k] for k in ('title','text','reason','limit','claim','refs') if k in text})
+                receipt['applied'].append(key)
+                continue
             if 'candidates' in edits[key]:
                 if not isinstance(text,dict):
                     continue
@@ -458,6 +515,14 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
                     item['overview_refs']=refs
                     receipt['overview_sources']['after']=refs
                 receipt['applied'].append(key)
+        if merged and all(f'{i}.issue' in receipt['applied'] for i in set(merged.values())):
+            kept={i:item for i,item in enumerate(answer['items'],1) if merged.get(i,i)==i}
+            positions={old:new for new,old in enumerate(kept,1)}
+            for decision in run['audit']['dispositions']:
+                if old:=decision['issue']:
+                    decision['issue']=positions[merged.get(old,old)]
+            receipt['merged_into']=merged
+            answer['items']=list(kept.values())
         return dict(answer=answer)
 
     graph = StateGraph(Review)
