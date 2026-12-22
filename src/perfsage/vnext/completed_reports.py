@@ -140,12 +140,14 @@ class CompletedReportSource:
                 # With no inode mappings only display branches (notably blocker
                 # IO objects) need enrichment. Keep both raw measurement trees
                 # for version/operation evidence without walking them again.
-                projected=self.io_paths.project_for_summary(row)
+                projected=self.io_paths.project_for_summary(row) if '"blocking_chain"' in raw else row
                 card=row.get('frame_card') or {}
                 for side in ('target','baseline'):
                     frame=card.get(side) or {}
                     if 'frame_analysis' in frame:
-                        projected['frame_card'][side]['frame_analysis']=frame['frame_analysis']
+                        # Keep the same field order on the freshly decoded row
+                        # even when there was no display work to do.
+                        projected['frame_card'][side]['frame_analysis']=frame.pop('frame_analysis')
                 yield projected
             else:
                 yield self.io_paths.project(row)

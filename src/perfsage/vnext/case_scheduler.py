@@ -238,16 +238,27 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         for index,(future,_) in inputs.items():
                             if future.done() and (future.cancelled() or future.exception() is not None):
                                 future.result()  # Surface preparation failure before ordered tool waits.
-                        waiting=[i for i in range(cursor,len(jobs)) if i not in input_submitted]
+                        # A ready unit is blocked on tree USS. Retry its grant
+                        # before starting reads that would consume more headroom.
+                        waiting=([] if wait_reason=='memory_headroom' else
+                                 [i for i in range(cursor,len(jobs)) if i not in input_submitted])
                         raw_ready=[i for i in waiting if ready(jobs[i])]
                         # With bypass disabled, ready successors cannot run to
                         # free this window: the delayed head needs a place too.
                         protect_input=bool(waiting and waiting[0] not in raw_ready and (not ready_bypass or ordered or ordered_followup))
                         room_units=2*input_workers-len(inputs)-int(protect_input)
                         room_threads=input_workers-sum(not f.done() for f,_ in inputs.values())-int(protect_input)
+                        # Don't buffer another full Trace batch behind a full
+                        # compute lease. Ordered callers need the head reservation
+                        # above, even when later reads have already filled the pool.
+                        pace_buffers=prepared_weight is not None and ready_slots and ready_bypass and not (ordered or ordered_followup)
+                        read_slots=capacity-reserved-sum(limits[id(jobs[i])] for i,(_,w) in inputs.items() if w)
                         for index in raw_ready:
                             if room_units<=0 or room_threads<=0:break
                             weight=weight_for(jobs[index])
+                            if pace_buffers and weight:
+                                if read_slots<=0:break
+                                read_slots-=limits[id(jobs[index])]
                             head_weight=(weight_for(jobs[waiting[0]])
                                          if protect_input else 0)
                             if byte_capacity is not None and resident_bytes+weight+head_weight>byte_capacity:
@@ -333,6 +344,11 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                          if protect_head else 0)
                             if resident_bytes+weight+head_weight>byte_capacity:
                                 record_wait('ordered_head' if protect_head else 'resident_storage');break
+                        # The final private batch cannot widen its native load
+                        # after a prior projection returns its temporary slots.
+                        if (input_pool is not None and pace_buffers and share_pending and weight
+                                and len(submitted)+1==len(jobs) and not preparing and room<limits[id(job)]):
+                            record_wait('completion_backpressure');break
                         record_wait(None)
                         slots=min(room,limits[id(job)],max(1,len(job['batch']['sources'])))
                         if ready_slots:

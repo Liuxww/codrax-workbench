@@ -4,6 +4,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <limits>
+#include <memory>
 #define BOOST_CONTAINER_NO_LIB
 #include <boost/container/map.hpp>
 #include <boost/container/flat_map.hpp>
@@ -68,15 +69,25 @@ class CompactRows {
     friend struct FactWireReader;
     friend class Store;
     struct Cell {std::uint64_t bits=0;std::uint8_t type=0;};
-    struct Row {std::size_t offset;std::uint32_t schema;};
-    std::vector<std::uint64_t> cells_;
-    std::vector<std::uint8_t> types_;
-    std::vector<Row> rows_;
+    struct Row {std::size_t offset;std::uint32_t schema;bool nested=false;};
+    // Row offsets address packed cells, independent of the durable encoding.
+    std::vector<std::uint8_t> cells_;
+    // The common row index is one word. Outliers retain full offsets/schema
+    // IDs in wide_rows_; sort moves only references in either case.
+    std::vector<std::uint64_t> rows_;
+    std::vector<Row> wide_rows_;
+    std::vector<std::array<std::int64_t,2>> line_pairs_;
     std::vector<std::vector<std::string>> schemas_;
     std::map<std::vector<std::string>,std::uint32_t> schema_ids_;
     std::vector<std::string> strings_;
     std::map<std::string,std::size_t> string_ids_;
     std::vector<Value> fallback_;
+    void append_row(Row);
+    Row resolve_row(std::uint64_t)const noexcept;
+    void append_cell(Cell);
+    std::size_t cell_offset(const Row&,std::size_t column)const noexcept;
+    Cell read_cell(std::size_t& cursor)const noexcept;
+    Value cell_value(Cell)const;
     Value field_row(const Row&,const std::string&)const;
 public:
     void append(Value);
@@ -182,23 +193,82 @@ public:
     bool is_wide()const noexcept{return source_==wide_tag;}
     I line()const noexcept{return is_wide()?wide_->line:source_;}
 };
-struct State : SchedulerFields<StateTag> {
+// Most closed scheduler intervals fit one clock segment. Share that segment
+// and pack CPU -1..253 beside it. A wide row keeps both original endpoint
+// identities even across clock segments or with large SQLite/SYS references.
+struct State : StateTag {
+private:
+    using I=std::int64_t;
+    struct Lines {std::uint32_t start,end;};
+    struct Wide {I start,end,cpu;ClockSegment last;};
     std::uint32_t start_us,end_us;
-    ClockSegment first,last;
-    State(std::int64_t a,std::int64_t b,std::int64_t l,std::int64_t el,std::int64_t c,int k)
-        :SchedulerFields(l,el,c,{k}) {
-        start_us=first.encode(a);
-        end_us=last.encode(b);
+    ClockSegment first;
+    std::uint8_t cpu_code;
+    union {Lines lines_;Wide* wide_;};
+public:
+    static constexpr std::size_t wide_bytes=sizeof(Wide);
+    State(I a,I b,I l,I el,I c,int k):StateTag{k}{
+        ClockSegment last;
+        start_us=first.encode(a);end_us=last.encode(b);
+        if(std::uint64_t(l)<=UINT32_MAX&&std::uint64_t(el)<=UINT32_MAX&&c>=-1&&c<=253&&
+           first.low==last.low&&first.middle==last.middle&&first.high==last.high){
+            cpu_code=std::uint8_t(c+1);
+            lines_={std::uint32_t(l),std::uint32_t(el)};
+        }else{
+            cpu_code=UINT8_MAX;wide_=new Wide{l,el,c,last};
+        }
     }
-    std::int64_t end_line()const noexcept{return first_value();}
-    std::int64_t cpu()const noexcept{return second_value();}
-    void set_end(std::int64_t ns){end_us=last.encode(ns);}
-    std::int64_t start()const noexcept{return first.decode(start_us);}
-    std::int64_t end()const noexcept{return last.decode(end_us);}
+    State(const State& row):State(row.start(),row.end(),row.line(),row.end_line(),row.cpu(),row.kind){}
+    State(State&& row)noexcept:StateTag(row),start_us(row.start_us),end_us(row.end_us),first(row.first),cpu_code(row.cpu_code){
+        if(is_wide()){wide_=row.wide_;row.cpu_code=0;row.lines_={};}
+        else lines_=row.lines_;
+    }
+    State& operator=(const State& row){return *this=State(row);}
+    State& operator=(State&& row)noexcept{
+        if(this==&row)return *this;
+        if(is_wide())delete wide_;
+        kind=row.kind;start_us=row.start_us;end_us=row.end_us;first=row.first;cpu_code=row.cpu_code;
+        if(is_wide()){wide_=row.wide_;row.cpu_code=0;row.lines_={};}
+        else lines_=row.lines_;
+        return *this;
+    }
+    ~State(){if(is_wide())delete wide_;}
+    bool is_wide()const noexcept{return cpu_code==UINT8_MAX;}
+    I line()const noexcept{return is_wide()?wide_->start:lines_.start;}
+    I end_line()const noexcept{return is_wide()?wide_->end:lines_.end;}
+    I cpu()const noexcept{return is_wide()?wide_->cpu:I(cpu_code)-1;}
+    void set_end(I ns){*this=State(start(),ns,line(),end_line(),cpu(),kind);}
+    I start()const noexcept{return first.decode(start_us);}
+    I end()const noexcept{return (is_wide()?wide_->last:first).decode(end_us);}
+};
+// Synchronous calls have no cookie. Keep this sparse string owned by its
+// function so copies and reordered rows never borrow a parser's buffer.
+class FunctionCookie {
+    std::unique_ptr<std::string> text_;
+public:
+    FunctionCookie()=default;
+    explicit FunctionCookie(std::string text){
+        if(!text.empty())text_=std::make_unique<std::string>(std::move(text));
+    }
+    FunctionCookie(const FunctionCookie& other):FunctionCookie(other.text()){}
+    FunctionCookie(FunctionCookie&&)noexcept=default;
+    FunctionCookie& operator=(FunctionCookie&&)noexcept=default;
+    FunctionCookie& operator=(const FunctionCookie& other){return *this=FunctionCookie(other);}
+    FunctionCookie& operator=(std::string_view value){return *this=FunctionCookie(std::string(value));}
+    bool empty()const noexcept{return !text_;}
+    const std::string& text()const noexcept{
+        static const std::string empty_text;
+        return text_?*text_:empty_text;
+    }
+    bool operator==(std::string_view value)const noexcept{return text()==value;}
+    bool operator!=(std::string_view value)const noexcept{return !(*this==value);}
+    std::size_t rfind(std::string_view value,std::size_t pos)const noexcept{return text().rfind(value,pos);}
+    operator Value()const{return Value(text());}
 };
 struct Function {
     std::int64_t line=0,end_line=0,tid=0,finish=-1,pid=0,parent=-1;
-    std::string name,cookie;
+    std::string name;
+    FunctionCookie cookie;
     std::uint32_t start_us=0,end_us=0;
     ClockSegment first,last;
     bool asynchronous=false,closed=false;

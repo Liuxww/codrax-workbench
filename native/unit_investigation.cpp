@@ -1424,24 +1424,35 @@ Array compact_function_groups(const ScopeEvidence& evidence,bool with_bounds=fal
     Array result;
     if(!evidence.function_loads.data||evidence.function_loads.size%6||
             !evidence.names.data||evidence.function_loads.size/6>evidence.names.size)return result;
-    for(std::size_t group=0;group<evidence.function_loads.size/6;++group) {
+    const auto groups=evidence.function_loads.size/6;
+    if(!groups)return result;
+    result.reserve(groups);
+    const auto count=evidence.calls.data&&evidence.calls.size%9==0&&
+        evidence.source_calls.data&&evidence.source_calls.size%2==0?
+        std::min(evidence.calls.size/9,evidence.source_calls.size/2):0;
+    // Index the existing rows once. Prepending in reverse keeps first-seen
+    // source IDs in the original order even for disjoint scope ranges.
+    std::vector<std::size_t> first_call(groups,count),next_call(count);
+    for(std::size_t i=count;i-- > 0;) {
+        const I group=evidence.calls.data[i*9+6];
+        if(group<0||std::size_t(group)>=groups)continue;
+        auto& head=first_call[std::size_t(group)];
+        next_call[i]=head;head=i;
+    }
+    for(std::size_t group=0;group<groups;++group) {
         const auto* row=evidence.function_loads.data+group*6;Array source_ids;std::set<I> unique;
-        bool measurement_complete=true,has_calls=false;
+        const bool has_calls=first_call[group]!=count;
+        bool measurement_complete=evidence.calls.size/9==evidence.source_calls.size/2;
         I first=evidence.scope.end_ns,last=evidence.scope.start_ns;
-        if(evidence.calls.data&&evidence.calls.size%9==0&&evidence.source_calls.data&&evidence.source_calls.size%2==0) {
-            const auto count=std::min(evidence.calls.size/9,evidence.source_calls.size/2);
-            if(evidence.calls.size/9!=evidence.source_calls.size/2)measurement_complete=false;
-            for(std::size_t i=0;i<count;++i)if(evidence.calls.data[i*9+6]==I(group)) {
-                has_calls=true;
-                if(with_bounds) {
-                    first=std::min(first,evidence.calls.data[i*9]);
-                    last=std::max(last,evidence.calls.data[i*9+1]);
-                }
-                if(!evidence.call_states.data||evidence.call_states.size<count*6||evidence.call_states.data[i*6+5]!=0)
-                    measurement_complete=false;
-                const I source_call=evidence.source_calls.data[i*2+1];
-                if(source_call>=0&&unique.insert(source_call).second)source_ids.emplace_back(source_call);
+        for(std::size_t i=first_call[group];i<count;i=next_call[i]) {
+            if(with_bounds) {
+                first=std::min(first,evidence.calls.data[i*9]);
+                last=std::max(last,evidence.calls.data[i*9+1]);
             }
+            if(!evidence.call_states.data||evidence.call_states.size<count*6||evidence.call_states.data[i*6+5]!=0)
+                measurement_complete=false;
+            const I source_call=evidence.source_calls.data[i*2+1];
+            if(source_call>=0&&unique.insert(source_call).second)source_ids.emplace_back(source_call);
         }
         result.emplace_back(Object{{"name",evidence.names.data[group]},{"calls",row[0]},
             {"wall_ns",row[1]},{"running_ns",row[2]},
@@ -1449,8 +1460,8 @@ Array compact_function_groups(const ScopeEvidence& evidence,bool with_bounds=fal
             {"equivalent_exclusive_running_ns",evidence.decision_loads.data[group*6+1]},
             {"uncovered_exclusive_running_ns",evidence.uncovered_work.data[group]},
             {"inclusive_running_ns",row[2]},{"inclusive_wall_ns",row[1]},
-            {"eligible_calls",row[5]},{"measurement_complete",has_calls&&measurement_complete},
-            {"source_call_ids",std::move(source_ids)}});
+            {"eligible_calls",row[5]},{"measurement_complete",has_calls&&measurement_complete}});
+        result.back()["source_call_ids"]=std::move(source_ids);
         if(with_bounds&&has_calls) {
             result.back()["start_ns"]=first;result.back()["end_ns"]=last;
         }
@@ -1730,6 +1741,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         const WindowPreviewSeeds* content_seeds=nullptr,const std::string& source_id={},
         const Value* conclusions=nullptr,const std::map<I,std::set<I>>* evidence_calls=nullptr) {
     Array tracks,relations,content_marks;I observed=0,emitted=0,relation_count=0,unavailable_relations=0;
+    tracks.reserve(participants.size()*2);
     bool truncated=false,coverage_complete=true;std::set<I> visible,base_threads;
     std::set<std::string> seen_relations;
     for(const auto& part:participants){visible.insert(part.first.tid);base_threads.insert(part.first.tid);}
@@ -1855,14 +1867,21 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         for(std::size_t index=0;index<all_states.size();++index)
             if(value_text(all_states[index].at("state"))=="unknown")selected.insert(index);
         const auto count=std::min<std::size_t>(std::max<std::size_t>(selected.size(),std::min<std::size_t>(1024,180+io_pinned)),all_states.size());
-        std::vector<std::size_t> ranked_states(all_states.size());
-        std::iota(ranked_states.begin(),ranked_states.end(),std::size_t(0));
-        std::stable_sort(ranked_states.begin(),ranked_states.end(),[&](auto a,auto b){
-            const auto duration=[&](auto i){return value_int(all_states[i].at("end_ns"),0)-value_int(all_states[i].at("start_ns"),0);};
-            return duration(a)>duration(b);
-        });
-        for(const auto index:ranked_states)if(selected.size()<count)selected.insert(index);
-        Array states;
+        if(count==all_states.size()) {
+            for(std::size_t index=0;index<count;++index)selected.insert(index);
+        } else if(selected.size()<count) {
+            std::vector<std::size_t> ranked_states(all_states.size());
+            std::iota(ranked_states.begin(),ranked_states.end(),std::size_t(0));
+            std::stable_sort(ranked_states.begin(),ranked_states.end(),[&](auto a,auto b){
+                const auto duration=[&](auto i){return value_int(all_states[i].at("end_ns"),0)-value_int(all_states[i].at("start_ns"),0);};
+                return duration(a)>duration(b);
+            });
+            for(const auto index:ranked_states) {
+                if(selected.size()==count)break;
+                selected.insert(index);
+            }
+        }
+        Array states;states.reserve(selected.size());
         const auto& priority_points=store.point_rows("priorities",tid);
         const auto& saved_states=store.state_rows(tid);
         const bool sql_source=store.metadata.at("source_ref_kind").text()=="sqlite_row_id";
@@ -1937,10 +1956,13 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 if(!omitted.empty()&&value_int(omitted.back().at("end_ns"),0)==a)omitted.back()["end_ns"]=b;
                 else omitted.emplace_back(Object{{"start_ns",a},{"end_ns",b}});
             }
-            Value track=raw;track["omitted_state_ranges"]=std::move(omitted);
+            Value track=Value::object();
+            for(const auto& field:std::get<Object>(raw.data))
+                if(field.first!="states"&&field.first!="functions"&&field.first!="_calls")track[field.first]=field.second;
+            track["omitted_state_ranges"]=std::move(omitted);
             track["omitted_state_count"]=I(all_states.size()-selected.size());track["omitted_state_ns"]=omitted_ns;
-            track["state_selection"]="duration_descending_with_evidence_anchors/1";std::get<Object>(track.data).erase("states");
-            std::get<Object>(track.data).erase("functions");track["thread_key"]=key;track["thread_name"]=recorded_name?*recorded_name:key;
+            track["state_selection"]="duration_descending_with_evidence_anchors/1";
+            track["thread_key"]=key;track["thread_name"]=recorded_name?*recorded_name:key;
             track["kind"]="state";track["events"]=std::move(states);tracks.push_back(std::move(track));
         }
     };
@@ -1956,15 +1978,18 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         state_track(raw,local.tid,I(value_array(raw.at("states")).size()));
         const auto& functions=store.function_rows(local.tid);
         std::set<I> candidates;
-        if(evidence.source_calls.data&&evidence.source_calls.size%2==0)
-            for(std::size_t index=0;index<evidence.source_calls.size/2;++index) {
-                const auto call=evidence.source_calls.data[index*2+1];
-                if(call>=0&&std::size_t(call)<functions.size()) {
-                    const auto& fn=functions[std::size_t(call)];
-                    if(fn.start()<scope.end_ns&&fn.end()>scope.start_ns&&
-                            !perfsage::non_stack_marker(fn.name,fn.asynchronous))candidates.insert(call);
-                }
-            }
+        const auto include_call=[&](I call) {
+            if(call<0||std::size_t(call)>=functions.size())return;
+            const auto& fn=functions[std::size_t(call)];
+            if(fn.start()<scope.end_ns&&fn.end()>scope.start_ns&&
+                    !perfsage::non_stack_marker(fn.name,fn.asynchronous))candidates.insert(call);
+        };
+        if(!raw.at("_calls").null()) {
+            for(const auto& id:raw.at("_calls").items())include_call(id.integer());
+        } else if(evidence.source_calls.data&&evidence.source_calls.size%2==0) {
+            for(std::size_t index=1;index<evidence.source_calls.size;index+=2)
+                include_call(evidence.source_calls.data[index]);
+        }
         std::set<I> pinned;bool pinned_gap=false;
         if(evidence_calls) {
             const auto found=evidence_calls->find(local.tid);
@@ -1987,35 +2012,40 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 }
             }
         }
-        observed+=I(candidates.size());std::vector<I> ranked(candidates.begin(),candidates.end());
-        std::stable_sort(ranked.begin(),ranked.end(),[&](I a,I b){
-            if(pinned.count(a)!=pinned.count(b))return bool(pinned.count(a));
-            const auto& x=functions[std::size_t(a)];const auto& y=functions[std::size_t(b)];
-            const auto dx=std::min(scope.end_ns,x.end())-std::max(scope.start_ns,x.start());
-            const auto dy=std::min(scope.end_ns,y.end())-std::max(scope.start_ns,y.start());
-            return dx!=dy?dx>dy:x.start()<y.start();
-        });
-        std::set<I> selected;
+        observed+=I(candidates.size());
         const bool complete_render=value_text(raw.at("thread_role"))=="render";
-        if(complete_render)selected=candidates;
-        else {
-        // Recorded conclusion calls precede context and ancestor decoration.
-        // Keep the existing cap even for an unusually large evidence set.
-        if(evidence_calls)for(const I index:pinned)if(selected.size()<80)selected.insert(index);
-        for(const auto index:ranked) {
-            std::set<I> chain;I current=index;
-            while(current>=0&&std::size_t(current)<functions.size()&&candidates.count(current)&&chain.insert(current).second)
-                current=functions[std::size_t(current)].parent;
-            std::set<I> combined=selected;combined.insert(chain.begin(),chain.end());
-            if(combined.size()<=80)selected=std::move(combined);
+        const bool limit=!complete_render&&candidates.size()>80;
+        std::set<I> limited;
+        if(limit) {
+            std::vector<I> ranked(candidates.begin(),candidates.end());
+            std::stable_sort(ranked.begin(),ranked.end(),[&](I a,I b){
+                if(pinned.count(a)!=pinned.count(b))return bool(pinned.count(a));
+                const auto& x=functions[std::size_t(a)];const auto& y=functions[std::size_t(b)];
+                const auto dx=std::min(scope.end_ns,x.end())-std::max(scope.start_ns,x.start());
+                const auto dy=std::min(scope.end_ns,y.end())-std::max(scope.start_ns,y.start());
+                return dx!=dy?dx>dy:x.start()<y.start();
+            });
+            // Keep the whole ancestor chain or none of it, including when
+            // a recorded conclusion already pinned one of its members.
+            if(evidence_calls)for(const I index:pinned)if(limited.size()<80)limited.insert(index);
+            for(const auto index:ranked) {
+                if(limited.size()==80)break;
+                std::set<I> chain;I current=index;
+                std::size_t size=limited.size();
+                while(current>=0&&std::size_t(current)<functions.size()&&candidates.count(current)&&chain.insert(current).second) {
+                    if(!limited.count(current)&&++size>80)break;
+                    current=functions[std::size_t(current)].parent;
+                }
+                if(size<=80)limited.insert(chain.begin(),chain.end());
+            }
         }
-        }
+        const auto& selected=limit?limited:candidates;
         const bool sql=value_text(store.metadata.at("source_ref_kind"))=="sqlite_row_id";
         const auto event_id=[&](I index) {
             const auto identity=sql?functions[std::size_t(index)].line:index;
             return std::string("function:")+(local.tid==scope.tid?"":key+":")+std::to_string(identity);
         };
-        Array slices;
+        Array slices;slices.reserve(selected.size());
         for(const auto index:selected) {
             const auto& fn=functions[std::size_t(index)];I depth=0,parent=fn.parent;std::set<I> seen;
             while(selected.count(parent)&&seen.insert(parent).second) {++depth;parent=functions[std::size_t(parent)].parent;}
@@ -2044,7 +2074,8 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 return value_int(a.at("start_ns"),0)<value_int(b.at("start_ns"),0);
             });
             Value track=Object{{"thread_key",key},{"thread_name",name},{"kind","slice"},
-                {"thread_id",local.tid},{"thread_role",raw.at("thread_role")},{"events",std::move(slices)}};
+                {"thread_id",local.tid},{"thread_role",raw.at("thread_role")}};
+            track["events"]=std::move(slices);
             if(bounded_preview) {
                 track["call_budget"]=value_text(raw.at("thread_role"))=="render"?Value():Value(80);track["pinned_call_count"]=I(pinned.size());
                 track["calls_truncated"]=candidates.size()>selected.size()||value_bool(member(raw,"calls_truncated"));
@@ -2057,6 +2088,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
     }
     // Add only endpoints of the already-selected scoped relations. Read the
     // immutable scheduler index in this same display window, not the whole Trace.
+    facts::reserve_value_append(tracks,visible.size()-base_threads.size());
     for(const I tid:visible)if(!base_threads.count(tid)) {
         check_cancel(control);const auto& rows=store.state_rows(tid);
         const auto first=std::lower_bound(rows.begin(),rows.end(),scope.start_ns,
@@ -2109,9 +2141,10 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             states.push_back(std::move(state));
         });
         const I requested=scope.end_ns-scope.start_ns;
-        Value raw=Object{{"thread_id",tid},{"thread_role","dependency"},{"states",std::move(states)},
+        Value raw=Object{{"thread_id",tid},{"thread_role","dependency"},
             {"coverage",Object{{"requested_ns",requested},{"known_ns",known},{"unknown_ns",requested-known},
                 {"complete",known==requested}}}};
+        raw["states"]=std::move(states);
         state_track(raw,tid,count);
     }
     unavailable_relations+=value_int(member(dependency_graph,"excluded_relation_count"),0)+
@@ -2121,10 +2154,12 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
     coverage_complete&=unavailable_relations==0&&!value_bool(member(dependency_graph,"truncated"),false);
     Value result=Object{{"schema","native-frame-preview-facts/1"},
         {"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
-        {"main_thread_key",std::to_string(scope.tid)},{"tracks",std::move(tracks)},
+        {"main_thread_key",std::to_string(scope.tid)},
         {"event_count",emitted},{"observed_event_count",observed},{"truncated",truncated},
-        {"relations",std::move(relations)},{"relations_truncated",relation_count>64||value_bool(member(dependency_graph,"truncated"))},
+        {"relations_truncated",relation_count>64||value_bool(member(dependency_graph,"truncated"))},
         {"coverage_complete",coverage_complete},{"unavailable_relation_count",unavailable_relations}};
+    result["tracks"]=std::move(tracks);
+    result["relations"]=std::move(relations);
     Array fixed_ids,causal_ids,relation_ids;std::set<I> fixed;
     for(std::size_t part=0;part<participants.size();++part)
         if(value_text(member(native_tracks[part],"thread_role"))!="dependency")fixed.insert(participants[part].first.tid);
@@ -2138,6 +2173,46 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
     if(content_seeds)result["selection_events"]=std::move(content_marks);
     qualify_preview_source(result,source_id);
     return result;
+}
+
+void finish_frame_preview(Value& preview,bool complete,Value links) {
+    preview["status"]=complete&&value_bool(preview.at("coverage_complete"))&&
+        !value_bool(preview.at("truncated"))&&!value_bool(preview.at("relations_truncated"))?"complete":"partial";
+    preview["frame_links"]=std::move(links);
+}
+
+// Only direct cards with a resident Store use this path. The exact ranges,
+// call identities and admitted wake paths were frozen during investigation.
+// This projection does not issue a query or rerun any dependency decisions.
+void publish_card_preview(const SourceSet& sources,Value& finding,const ControlView& control) {
+    if(member(finding,"_card_preview").null())return;
+    auto saved=std::get<Object>(finding.data).extract("_card_preview");
+    auto& input=saved.mapped();
+    const auto source=sources.acquire(std::size_t(input.at("source_index").integer()));
+    ScopeDescriptor window;
+    window.tid=input.at("thread_id").integer();
+    window.start_ns=input.at("start_ns").integer();window.end_ns=input.at("end_ns").integer();
+    auto& tracks=input["tracks"].items();
+    std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>> participants;
+    participants.reserve(tracks.size());
+    for(std::size_t i=0;i<tracks.size();++i) {
+        check_cancel(control);
+        auto& track=tracks[i];
+        auto& fields=std::get<Object>(track.data);
+        ScopeDescriptor local;local.tid=track.at("thread_id").integer();
+        local.start_ns=fields.extract("_start").mapped().integer();
+        local.end_ns=fields.extract("_end").mapped().integer();
+        auto evidence=std::make_shared<ScopeEvidence>();
+        if(track.at("states").null()) {
+            evidence->metadata["ranges"]=track.at("scope_ranges");
+            track["states"]=exact_state_timeline(*source.store,local,exact_ranges(*evidence,local),control);
+        }
+        participants.emplace_back(std::move(local),std::move(evidence));
+    }
+    auto preview=frame_preview(*source.store,window,tracks,participants,input.at("graph"),control,
+        std::numeric_limits<std::size_t>::max(),nullptr,input.at("source_id").text(),&input);
+    finish_frame_preview(preview,value_bool(input.at("complete")),std::move(input["frame_links"]));
+    finding["frame_trace_window"]=std::move(preview);
 }
 
 ProjectedFrame project_absolute_frame(const ScopeDescriptor& scope,const ScopeEvidence& evidence,
@@ -3025,7 +3100,17 @@ void refresh_published_previews(const SourceSet& sources,Value& findings,const C
     for(auto& finding:findings.items()) {
         check_cancel(control);
         if(value_bool(member(finding,"frame_result_complete")))continue;
+        if(!member(finding,"_card_preview").null()) {
+            publish_card_preview(sources,finding,control);
+            if(!member(finding,"frame_components").null())
+                for(auto& component:finding["frame_components"].items())
+                    publish_card_preview(sources,component["finding"],control);
+        }
         refresh_lifecycle_worker_preview(sources,finding,control);
+        // This is the first publication pass after all validation rounds.
+        // A lifecycle refresh may already have published the updated preview.
+        if(!member(member(finding,"native_frame_work_facts"),"_defer_card_evidence").null())
+            finding_projection::copy_frame_evidence(finding["result"],finding);
         const bool sparse=std::any_of(value_array(member(finding,"native_frame_explanations")).begin(),
             value_array(member(finding,"native_frame_explanations")).end(),[](const Value& cause){
                 return value_text(member(cause,"root_cause_id")).rfind("sparse_blocker_running_",0)==0;
@@ -3164,11 +3249,12 @@ static Value short_fence_scope_finding(const SourceEntry& source,const ScopeDesc
     project_saved_content(finding,scope.observation,source,control);
     const auto ranges=exact_ranges(measured,scope);
     const auto* name=source.store->thread_name(scope.tid);
-    Array tracks{Object{{"thread_id",scope.tid},{"thread_role",scope.frame_links.empty()?"thread":"main"},
+    Array tracks;
+    tracks.emplace_back(Object{{"thread_id",scope.tid},{"thread_role",scope.frame_links.empty()?"thread":"main"},
         {"thread_key","native-thread:"+std::to_string(scope.tid)},
         {"thread_name",name?Value(*name):Value()},{"scope_ranges",member(measured.metadata,"ranges")},
-        {"states",exact_state_timeline(*source.store,scope,ranges,control)},
-        {"functions",compact_function_groups(measured)},{"coverage",member(measured.metadata,"coverage")}}};
+        {"coverage",member(measured.metadata,"coverage")}});
+    tracks.back()["states"]=exact_state_timeline(*source.store,scope,ranges,control);
     Array links;for(const auto& link:scope.frame_links)links.emplace_back(Object{{"thread_id",link.tid},
         {"frame_identity",link.frame_identity},{"start_ns",link.start_ns},{"end_ns",link.end_ns},{"role",link.role}});
     finding["frame_timeline"]=Object{{"status",scope.frame_links.empty()?"scope_only":"frame_linked"},
@@ -3309,7 +3395,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         const EvidenceSet& evidence,const ComparisonPlan& comparison,ScopeQueryPort& query,
         const Value& analysis_policy,Value& budget_state,const ControlView& control,
         const std::string& requested_profile,const std::string& only_observation={},
-        bool comparison_component=false,bool frame_participant=false) {
+        bool comparison_component=false,bool frame_participant=false,bool defer_render_preview=false) {
     const ScopeDescriptor* type_scope=nullptr;
     const char* type_stage="initialization";
     try {
@@ -3317,6 +3403,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
     facts::reserve_value_append(findings,plan.scopes.size());
     const auto query_budget=resolved_query_budget(analysis_policy);
     const bool compact_frequencies=value_bool(member(member(analysis_policy,"_native_execution"),"frame_cards_only"));
+    const bool direct_cards=value_bool(member(member(analysis_policy,"_native_execution"),"direct_cards"));
     Object dependency_queries;
     std::map<std::string,const Value*> completed_frames;
     I completed_count=0;
@@ -3402,9 +3489,10 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 }
                 auto work=frame_work_facts(*source.store,scope,*base,control);
                 for(const auto& part:joined.components) {
-                    const auto facts=frame_work_facts(*source.store,part.scope,*part.evidence,control);
+                    auto part_work=frame_work_facts(*source.store,part.scope,*part.evidence,control);
                     if(work.at("associated_render_functions").null())work["associated_render_functions"]=Array{};
-                    for(auto fn:facts.at("functions").items()) {
+                    facts::reserve_value_append(work["associated_render_functions"].items(),part_work.at("functions").items().size());
+                    for(auto& fn:part_work["functions"].items()) {
                         fn["association"]="vsync_linked_render_thread";
                         work["associated_render_functions"].push(std::move(fn));
                     }
@@ -3415,10 +3503,11 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     Array gaps;
                     const auto context=query_aosp_frame_context(source,scope,*measured,query,control,"all",analysis_policy,gaps);
                     for(const auto& part:context) {
-                        const auto facts=frame_work_facts(*source.store,part.scope,*part.evidence,control);
+                        auto part_work=frame_work_facts(*source.store,part.scope,*part.evidence,control);
                         const char* field=part.thread_id==scope.tid?"associated_pre_frame_functions":"associated_render_functions";
                         if(work.at(field).null())work[field]=Array{};
-                        for(auto fn:facts.at("functions").items()) {
+                        facts::reserve_value_append(work[field].items(),part_work.at("functions").items().size());
+                        for(auto& fn:part_work["functions"].items()) {
                             fn["association"]=part.thread_id==scope.tid?"preceding_application_frame":"vsync_linked_render_thread";
                             fn["evidence_scope"]="aosp_frame_context";
                             fn["context_start_ns"]=part.scope.start_ns;fn["context_end_ns"]=part.scope.end_ns;
@@ -3575,11 +3664,6 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 {"status","insufficient"},{"reason","comparison_measurement_or_state_deltas_incomplete"}});
             break;
         }
-        for(const auto& delta:scope_deltas) {
-            const auto found=std::find_if(names.begin(),names.end(),[&](const auto& name){return perfsage::analysis::function_load_key(name)==delta.name;});if(found==names.end())continue;
-            const auto index=std::size_t(found-names.begin());
-            deltas[index*2]=double(delta.equivalent_exclusive_running_delta_ns);deltas[index*2+1]=double(delta.call_delta);
-        }
         if(joint.ready&&paired) {
             bool recomputed=false;
             for(const auto& item:comparison.items)if(item.target_scope==i) {
@@ -3663,22 +3747,34 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     scope_deltas.push_back({name,target_running-perfsage::microsecond_ns(median(std::move(baseline_running))),
                         target_calls-median(std::move(baseline_calls))});
                 }
-                std::fill(deltas.begin(),deltas.end(),0.0);
-                for(const auto& delta:scope_deltas) {
-                    const auto local_position=std::find_if(names.begin(),names.end(),[&](const auto& name){return perfsage::analysis::function_load_key(name)==delta.name;});
-                    if(local_position!=names.end()) {
-                        const auto position=std::size_t(local_position-names.begin());
-                        deltas[position*2]=double(delta.equivalent_exclusive_running_delta_ns);deltas[position*2+1]=double(delta.call_delta);
-                    }
-                }
                 paired=true;recomputed=true;break;
             }
             if(!recomputed) {
                 paired=false;scope_deltas.clear();std::fill(state_deltas.begin(),state_deltas.end(),0);
-                std::fill(deltas.begin(),deltas.end(),0.0);
                 diagnostics.emplace_back(Object{{"ordinal",I(scope.ordinal)},
                     {"status","insufficient"},
                     {"reason","comparison_joint_responsibility_measurement_unavailable"}});
+            }
+        }
+        // Resolve only the final responsibility deltas. Both consumers use
+        // the first raw name in each load group, in the original delta order.
+        std::vector<I> paired_functions;
+        if(!scope_deltas.empty()) {
+            std::map<std::string_view,I> positions;
+            for(const auto& delta:scope_deltas)positions.emplace(delta.name,-1);
+            for(std::size_t j=0;j<names.size();++j) {
+                if((j&1023u)==0)check_cancel(control);
+                const auto found=positions.find(perfsage::analysis::function_load_key(names[j]));
+                if(found!=positions.end()&&found->second<0)found->second=I(j);
+            }
+            paired_functions.reserve(scope_deltas.size()*3);
+            for(const auto& delta:scope_deltas) {
+                const I index=positions.at(delta.name);
+                if(index>=0) {
+                    deltas[std::size_t(index)*2]=double(delta.equivalent_exclusive_running_delta_ns);
+                    deltas[std::size_t(index)*2+1]=double(delta.call_delta);
+                }
+                paired_functions.insert(paired_functions.end(),{index,delta.equivalent_exclusive_running_delta_ns,0});
             }
         }
         // The numeric ABI requires owned output buffers even with zero names.
@@ -3752,12 +3848,6 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             for(std::size_t s=0;s<5;++s) {
                 state_columns[10+s*2]=I(s);state_columns[11+s*2]=state_deltas[s];
             }
-        }
-        std::vector<I> paired_functions;
-        for(const auto& delta:scope_deltas) {
-            const auto found=std::find_if(names.begin(),names.end(),[&](const auto& name){return perfsage::analysis::function_load_key(name)==delta.name;});
-            paired_functions.insert(paired_functions.end(),{found==names.end()?-1:I(found-names.begin()),
-                delta.equivalent_exclusive_running_delta_ns,0});
         }
         node.abi_version=1;node.states=state_columns.data();node.state_count=5;node.delta_count=paired?5:0;
         node.paired=I(paired);node.tid=scope.tid;
@@ -4027,7 +4117,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                         blocker->priority_flags[3]==child->packet->priority_flags[3];
                 };
                 // D-wakeup blocker rows remain part of the published investigation.
-                prepared.project=[child,analysis_policy,store,control,&query,
+                prepared.project=[child,&analysis_policy,store,control,&query,
                         compact=compact_frequencies&&!d_wait](const perfsage::analysis::DependencyNodeFacts& dependency_facts,
                         const PerfsageFrameOutput& output) {
                     const char* child_stage="project_frame";
@@ -4041,10 +4131,10 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     child_stage="buffer_dependencies";
                     append_buffer_dependencies(facts,child->scope,*child->evidence,dependency_facts.sleep_evidence,
                         query,analysis_policy,control);
-                    for(const auto& field:std::get<Object>(facts.data))result.finding[field.first]=field.second;
+                    for(auto& field:std::get<Object>(facts.data))result.finding[field.first]=std::move(field.second);
                     result.finding["thread_identity"]=child->thread_identity;
                     result.finding["supply_counterfactual"]=member(result.finding.at("primary_conclusion"),"supply_counterfactual");
-                    return result.finding;
+                    return std::move(result.finding);
                     } catch(const std::bad_variant_access& error) {
                         scope_type_error("dependency_project",child_stage,&child->scope,error);
                     }
@@ -4265,13 +4355,28 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         Value witness;
         if(compare_frame) {
             witness=Object{{"thread_id",scope.tid},{"states_ns",member(projected.finding,"states_ns")}};
-            for(const char* key:{"native_scheduler_selection","evidence","hypotheses","primary_conclusion","analysis_policy"})
-                witness[key]=member(projected.finding,key);
+            // Only the pair consumes this private projection. Keep the original
+            // finding intact, including its complete hypotheses and dependency graph.
+            witness["native_scheduler_selection"]=member(projected.finding,"native_scheduler_selection");
+            witness["analysis_policy"]=Value::object();
+            for(const char* key:{"_constraints","constraints"})
+                finding_projection::copy_present(witness["analysis_policy"],member(projected.finding,"analysis_policy"),key);
+            witness["evidence"]=Value::object();
+            for(const char* key:{"java_lock","io_files","d_waits"})
+                finding_projection::copy_present(witness["evidence"],member(projected.finding,"evidence"),key);
+            Array sleep_rows;
+            for(const auto& row:value_array(member(projected.finding,"hypotheses"))) {
+                const auto& detail=member(row,"sleep_detail");
+                if(!detail.null())sleep_rows.emplace_back(Object{})["sleep_detail"]=detail;
+            }
+            witness["hypotheses"]=std::move(sleep_rows);
+            witness["primary_conclusion"]=Value::object();
+            finding_projection::copy_present(witness["primary_conclusion"],member(projected.finding,"primary_conclusion"),"sleep_detail");
             if(!scope.frame_links.empty())
                 witness["difference_window"]=measure_difference_window(*store,scope,*display_evidence,control);
             witness["functions"]=compact_function_groups(*measured,true);
-            witness["resource_context"]=Object{{"runnable_running_threads",measured->metadata.at("runnable_running_threads")},
-                {"runnable_observations",measured->metadata.at("runnable_observations")}};
+            witness["resource_context"]=Value::object();
+            witness["resource_context"]["runnable_running_threads"]=measured->metadata.at("runnable_running_threads");
             witness["supply_counterfactual"]=Object{{"branch",running_numbers[0]},
                 {"impact_duration_ns",running_numbers[4]},{"counterfactual_estimate_ns",running_numbers[5]},
                 {"threshold_ns",running_numbers[6]},{"coverage_ratio",running_ratios[0]}};
@@ -4297,14 +4402,24 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     {"start_ns",spans.front().first},{"end_ns",spans.back().second}});
             }
             witness["java_locks"]=std::move(lock_rows);
-            auto blockers=member(projected.finding.at("sleep_investigation"),"blocker_ranking");
-            if(!std::holds_alternative<Array>(blockers.data))blockers=Array{};
-            const auto& top=member(projected.finding.at("sleep_investigation"),"top_blocker");
-            for(auto& blocker:blockers.items())if(value_int(member(blocker,"thread_id"),-1)==value_int(member(top,"thread_id"),-2))
-                blocker["result"]=member(top,"result");
+            const auto& sleep=projected.finding.at("sleep_investigation");
+            const auto& ranking=value_array(member(sleep,"blocker_ranking"));
+            const auto& top=member(sleep,"top_blocker");
+            Array blockers;blockers.reserve(ranking.size());
+            for(const auto& row:ranking) {
+                auto& blocker=blockers.emplace_back(Object{});
+                for(const auto* key:{"thread_id","thread_name","contribution_ns","segment_contributions"})
+                    finding_projection::copy_present(blocker,row,key);
+                const bool is_top=value_int(member(row,"thread_id"),-1)==value_int(member(top,"thread_id"),-2);
+                const auto& result=member(is_top?top:row,"result");
+                blocker["result"]=Value::object();
+                for(const auto* key:{"primary_conclusion","blocker_state_observation"})
+                    finding_projection::copy_present(blocker["result"],result,key);
+            }
             witness["blockers"]=std::move(blockers);
         }
-        if(joint_measurement)projected.finding["frame_work_measurements"]=projected.decisions;
+        if(unified_frame)projected.finding["frame_work_measurements"]=std::move(projected.decisions);
+        else if(frame_participant)projected.finding["frame_work_measurements"]=projected.decisions;
         if(joint.attempted) {
             projected.finding["frame_responsibility_status"]=joint.status;
             if(std::holds_alternative<Object>(joint.responsibility.data))
@@ -4320,24 +4435,35 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         std::vector<Value> frame_measurements;frame_measurements.reserve(joint.components.size()+1);
         std::vector<FrameWorkParticipant> frame_participants;
         const auto retain_measurement=[&](I tid,const char* role,const ScopeEvidence* facts,const Value& finding) {
-            frame_measurements.emplace_back(Object{{"frame_work_measurements",member(finding,"frame_work_measurements")},
-                {"frame_work_supply",member(finding,"frame_work_supply")},
-                {"frame_work_supply_allowed",member(finding,"frame_work_supply_allowed")}});
+            auto& snapshot=frame_measurements.emplace_back(Object{});
+            for(const auto* key:{"frame_work_measurements","frame_work_supply","frame_work_supply_allowed"})
+                snapshot[key]=member(finding,key);
             if(tid==scope.tid) {
                 const auto& blocker=member(member(finding,"sleep_investigation"),"top_blocker");
-                frame_measurements.back()["main_wait"]=member(blocker,"representative_segment");
+                snapshot["main_wait"]=member(blocker,"representative_segment");
             }
-            frame_participants.push_back({tid,role,facts,&frame_measurements.back()});
+            frame_participants.push_back({tid,role,facts,&snapshot});
         };
         if(unified_frame)retain_measurement(scope.tid,"main",measured.get(),
             paired?absolute_projection.finding:projected.finding);
-        const char* main_role=scope.frame_links.empty()?"thread":"main";
-        for(const auto& row:projected.decisions.items())
-            append_frame_unique(frame_decisions,row,scope.tid,main_role,"thread_evidence");
-        for(const auto& row:projected.receipts.items())
-            append_frame_unique(frame_receipts,row,scope.tid,main_role,"additional_scope_evidence");
+        // Only analyze_frame_work supplies unified decisions and receipts.
+        // Keep the measurements above, skip the discarded participant merge.
+        if(!unified_frame) {
+            const char* main_role=scope.frame_links.empty()?"thread":"main";
+            for(auto& row:projected.decisions.items())
+                append_frame_unique(frame_decisions,std::move(row),scope.tid,main_role,"thread_evidence");
+            for(auto& row:projected.receipts.items())
+                append_frame_unique(frame_receipts,std::move(row),scope.tid,main_role,"additional_scope_evidence");
+        }
+        const bool direct_frame=direct_cards&&(scope.purpose=="jank"||scope.purpose=="baseline_frame_reference");
+        // Content previews carry their own pinned call sets and admission audit.
+        // Leave those and evictable sources on the original eager path.
+        const bool defer_preview=(direct_frame||defer_render_preview)&&
+            source.entry->residency_index==std::size_t(-1)&&
+            value_array(member(member(scope.observation,"content_path_validation"),"paths")).empty();
         if(joint.ready) {
             Array components,render_tids;
+            facts::reserve_value_append(components,joint.components.size());
             const auto state_values=[](const ScopeEvidence& facts) {
                 Object states;for(std::size_t state=0;state<kStateNames.size();++state)
                     states[kStateNames[state]]=facts.states_ns[state];
@@ -4350,7 +4476,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 EvidenceSet component_evidence;component_evidence.scopes.push_back(joined.evidence);
                 ComparisonPlan component_comparison;
                 auto component=investigate_scopes_impl(sources,component_plan,component_evidence,
-                    component_comparison,query,analysis_policy,budget_state,control,effective_profile,{},compare_frame,unified_frame);
+                    component_comparison,query,analysis_policy,budget_state,control,effective_profile,{},compare_frame,unified_frame,defer_preview);
                 Array frame_identities;for(const auto identity:joined.frame_identities)frame_identities.emplace_back(identity);
                 render_tids.emplace_back(joined.thread_id);
                 thread_states.emplace_back(Object{{"thread_id",joined.thread_id},
@@ -4371,17 +4497,20 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                     if(unified_frame)retain_measurement(joined.thread_id,"render",joined.evidence.get(),component_finding);
                     component_finding["thread_role"]="render";
                     component_finding["frame_identities"]=frame_identities;
-                    components.emplace_back(Object{{"thread_id",joined.thread_id},
-                        {"thread_role","render"},{"frame_identities",std::move(frame_identities)},
-                        {"finding",std::move(component_finding)}});
+                    Object part{{"thread_id",joined.thread_id},{"thread_role","render"}};
+                    part.emplace("frame_identities",std::move(frame_identities));
+                    part.emplace("finding",std::move(component_finding));
+                    components.emplace_back(std::move(part));
                 }
-                for(const auto& row:component.decisions.items()) {
-                    append_frame_unique(frame_decisions,row,joined.thread_id,"render","thread_evidence");
-                    if(!unified_frame&&value_text(member(row,"status"))=="supported")preview_component_bindings.insert(
-                        preview_cause_binding(scope_identity(joined.scope),joined.thread_id,row));
+                if(!unified_frame) {
+                    for(auto& row:component.decisions.items()) {
+                        if(value_text(member(row,"status"))=="supported")preview_component_bindings.insert(
+                            preview_cause_binding(scope_identity(joined.scope),joined.thread_id,row));
+                        append_frame_unique(frame_decisions,std::move(row),joined.thread_id,"render","thread_evidence");
+                    }
+                    for(auto& row:component.explanation_receipts.items())
+                        append_frame_unique(frame_receipts,std::move(row),joined.thread_id,"render","additional_scope_evidence");
                 }
-                for(const auto& row:component.explanation_receipts.items())
-                    append_frame_unique(frame_receipts,row,joined.thread_id,"render","additional_scope_evidence");
                 if(component.diagnostics.at("status").text()=="partial")
                     diagnostics.emplace_back(Object{{"ordinal",I(scope.ordinal)},
                         {"status","insufficient"},{"reason","render_component_investigation_partial"},
@@ -4402,20 +4531,22 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         }
         const auto make_track=[&](const ScopeDescriptor& track_scope,const ScopeEvidence& track_evidence,
                 const char* role) {
-            const auto track_ranges=exact_ranges(track_evidence,track_scope);
             const auto* thread_name=source.store->thread_name(track_scope.tid);
-            return Value(Object{{"thread_id",track_scope.tid},{"thread_role",role},
+            // frame_preview builds slices from source_calls, never from aggregate groups.
+            Value track=Object{{"thread_id",track_scope.tid},{"thread_role",role},
                 {"thread_key","native-thread:"+std::to_string(track_scope.tid)},
                 {"thread_name",thread_name?Value(*thread_name):Value()},
                 {"scope_ranges",track_evidence.metadata.at("ranges")},
-                {"states",exact_state_timeline(*source.store,track_scope,track_ranges,control)},
-                {"functions",compact_function_groups(track_evidence)},
-                {"coverage",track_evidence.metadata.at("coverage")}});
+                {"coverage",track_evidence.metadata.at("coverage")}};
+            if(!defer_preview)track["states"]=exact_state_timeline(*source.store,track_scope,
+                exact_ranges(track_evidence,track_scope),control);
+            return track;
         };
         Array frame_links;for(const auto& link:scope.frame_links)frame_links.emplace_back(Object{
             {"thread_id",link.tid},{"frame_identity",link.frame_identity},
             {"start_ns",link.start_ns},{"end_ns",link.end_ns},{"role",link.role}});
-        Array tracks{make_track(scope,*display_evidence,scope.frame_links.empty()?"thread":"main")};
+        Array tracks;tracks.reserve(1+joint.components.size());
+        tracks.push_back(make_track(scope,*display_evidence,scope.frame_links.empty()?"thread":"main"));
         std::vector<std::pair<ScopeDescriptor,std::shared_ptr<const ScopeEvidence>>> preview_participants{{scope,display_evidence}};
         if(joint.ready)for(const auto& component:joint.components)
         {
@@ -4544,9 +4675,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                         ComparisonPlan none;
                         auto analyzed=investigate_scopes_impl(sources,local_plan,local_facts,none,query,local_policy,budget_state,control,"all");
                         if(!analyzed.findings.items().empty()) {
-                            const auto& child=analyzed.findings.items().front();Value saved=Object{};
+                            auto& child=analyzed.findings.items().front();Value saved=Object{};
                             for(const char* key:{"thread_id","thread_name","start_ns","end_ns","states_ns","unknown_ns","primary_conclusion","hypotheses","sleep_investigation","thread_identity","resource_context","native_scheduler_selection"})
-                                if(!member(child,key).null())saved[key]=member(child,key);
+                                if(!member(child,key).null())saved[key]=std::move(child[key]);
                             receipt["result"]=std::move(saved);receipt["analysis_status"]="analyzed";receipt["reason"]=Value();
                             remaining=std::min(remaining,value_int(member(child,"dependency_remaining_nodes"),remaining));
                         }
@@ -4559,27 +4690,40 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         }
         append_buffer_dependencies(frame_work,scope,*measured,projected.finding.at("sleep_investigation"),
             query,analysis_policy,control);
-        // Only the root card owns this graph. Nested worker and render scopes
-        // have their own waiters and must never resolve through a parent.
+        // sleep_facts resolves the marker against the owning finding. A direct
+        // render participant has its own graph, never its parent's graph.
+        const bool card_root=!frame_participant&&scope.purpose!="aosp_frame_context"&&scope.purpose!="lock_owner_dependency";
+        const bool direct_participant=direct_cards&&frame_participant&&scope.purpose=="render_component";
         if(!projected.finding.at("sleep_investigation").null()) {
-            if(!frame_participant&&scope.purpose!="aosp_frame_context"&&
-                    scope.purpose!="lock_owner_dependency"&&
-                    value_bool(member(member(analysis_policy,"_native_execution"),"share_frame_sleep")))
+            if(direct_participant||(card_root&&value_bool(member(member(analysis_policy,"_native_execution"),"share_frame_sleep"))))
                 frame_work["_sleep_from_finding"]=true;
             else frame_work["sleep_investigation"]=projected.finding.at("sleep_investigation");
         }
-        for(const auto* key:{"d_wakeup_investigation","thread_identity","android_frame_scope","joint_frame_scope","frame_components","states_ns","unknown_ns"})
+        // The direct finalizer discards the work-fact mirrors. Deferred
+        // checkpoints still need their original, pre-suppression snapshots.
+        if(card_root&&direct_cards)frame_work["_defer_card_evidence"]=true;
+        else if(!direct_participant)for(const auto* key:{"d_wakeup_investigation","frame_components"})
+            if(!projected.finding.at(key).null())frame_work[key]=projected.finding.at(key);
+        for(const auto* key:{"thread_identity","android_frame_scope","joint_frame_scope","states_ns","unknown_ns"})
             if(!projected.finding.at(key).null())frame_work[key]=projected.finding.at(key);
         if(const auto* name=store->thread_name(scope.tid))frame_work["thread_name"]=*name;
         if(const auto* pid=store->process_id(scope.tid))if(const auto* name=store->thread_name(*pid))frame_work["process_name"]=*name;
-        Array render_work;
-        for(const auto& component:value_array(projected.finding.at("frame_components"))) {
-            const auto& facts=member(member(component,"finding"),"native_frame_work_facts");
-            for(auto function:value_array(member(facts,"functions"))){
-                function["association"]="vsync_linked_render_thread";render_work.push_back(std::move(function));
+        if(direct_frame) {
+            // Supplementary work can read the owning components in frame order.
+            // Indices survive population moves; no pointer leaves this finding.
+            frame_work["_card_context_calls"]=Array{};
+        } else {
+            Array render_work;
+            for(const auto& component:value_array(projected.finding.at("frame_components"))) {
+                const auto& work=member(member(component,"finding"),"native_frame_work_facts");
+                const auto& functions=value_array(member(work,"functions"));
+                facts::reserve_value_append(render_work,functions.size());
+                for(auto function:functions){
+                    function["association"]="vsync_linked_render_thread";render_work.push_back(std::move(function));
+                }
             }
+            frame_work["associated_render_functions"]=std::move(render_work);
         }
-        frame_work["associated_render_functions"]=std::move(render_work);
         Array context_gaps,context_components;
         const auto context=incarnations>1?std::vector<JointFrameEvidence::Component>{}:
             query_aosp_frame_context(source,scope,*display_evidence,query,control,profile,analysis_policy,context_gaps);
@@ -4591,43 +4735,61 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             auto extra=investigate_scopes_impl(sources,context_plan,context_evidence,context_comparison,
                 query,analysis_policy,budget_state,control,effective_profile);
             const char* role=part.thread_id==scope.tid?"main":"render";
-            for(const auto& decision:extra.decisions.items()) {
+            if(!unified_frame)for(auto& decision:extra.decisions.items()) {
                 I impact=value_int(decision.at("impact_duration_ns"),0);
                 if(impact==0)impact=value_int(decision.at("candidate_impact_ns"),0);
                 if(impact==0)impact=value_int(member(member(decision,"function_detail"),"equivalent_exclusive_running_ns"),0);
                 if(value_text(decision.at("status"))=="supported"&&
                     impact>=perfsage::unit::scoped_impact_threshold(scope)) {
-                    append_frame_unique(frame_decisions,decision,part.thread_id,role,"thread_evidence");
                     preview_component_bindings.insert(preview_cause_binding(scope_identity(part.scope),part.thread_id,decision));
+                    append_frame_unique(frame_decisions,std::move(decision),part.thread_id,role,"thread_evidence");
                 }
             }
-            for(const auto& receipt:extra.explanation_receipts.items())
-                append_frame_unique(frame_receipts,receipt,part.thread_id,role,"additional_scope_evidence");
-            auto context_facts=frame_work_facts(*store,part.scope,*part.evidence,control);
-            const char* field=part.thread_id==scope.tid?"associated_pre_frame_functions":"associated_render_functions";
-            if(frame_work.at(field).null())frame_work[field]=Array{};
-            for(auto fn:context_facts.at("functions").items()) {
-                fn["association"]=part.thread_id==scope.tid?"preceding_application_frame":"vsync_linked_render_thread";
-                fn["evidence_scope"]="aosp_frame_context";
-                fn["context_start_ns"]=part.scope.start_ns;fn["context_end_ns"]=part.scope.end_ns;
-                frame_work[field].push(std::move(fn));
+            if(!unified_frame)for(auto& receipt:extra.explanation_receipts.items())
+                append_frame_unique(frame_receipts,std::move(receipt),part.thread_id,role,"additional_scope_evidence");
+            if(direct_frame) {
+                check_cancel(control);
+                // Context scopes have no frame links: the child used this exact
+                // bounded evidence, without joint-frame Sleep subtraction.
+                auto& refs=frame_work["_card_context_calls"].items();
+                if(!extra.findings.items().empty()&&!member(member(extra.findings.items().front(),
+                        "native_frame_work_facts"),"functions").null()) {
+                    refs.emplace_back(I(context_components.size()));
+                } else {
+                    // An unassessed scope can still have measured markers.
+                    auto work=frame_work_facts(*store,part.scope,*part.evidence,control);
+                    auto& record=refs.emplace_back(Object{{"thread_role",role},
+                        {"start_ns",part.scope.start_ns},{"end_ns",part.scope.end_ns}});
+                    record["functions"]=std::move(work["functions"]);
+                }
+            } else {
+                auto context_facts=frame_work_facts(*store,part.scope,*part.evidence,control);
+                const char* field=part.thread_id==scope.tid?"associated_pre_frame_functions":"associated_render_functions";
+                if(frame_work.at(field).null())frame_work[field]=Array{};
+                facts::reserve_value_append(frame_work[field].items(),context_facts.at("functions").items().size());
+                for(auto& fn:context_facts["functions"].items()) {
+                    fn["association"]=part.thread_id==scope.tid?"preceding_application_frame":"vsync_linked_render_thread";
+                    fn["evidence_scope"]="aosp_frame_context";
+                    fn["context_start_ns"]=part.scope.start_ns;fn["context_end_ns"]=part.scope.end_ns;
+                    frame_work[field].push(std::move(fn));
+                }
             }
             if(!extra.findings.items().empty()) {
                 Object component{{"thread_id",part.thread_id},{"thread_role",role},
                     {"start_ns",part.scope.start_ns},{"end_ns",part.scope.end_ns}};
                 component.emplace("finding",std::move(extra.findings.items().front()));
-                component.emplace("continuation",std::move(extra.continuation));
-                component.emplace("diagnostics",std::move(extra.diagnostics));
+                if(!direct_frame) {
+                    component.emplace("continuation",std::move(extra.continuation));
+                    component.emplace("diagnostics",std::move(extra.diagnostics));
+                }
                 context_components.emplace_back(std::move(component));
             }
         }
         if(!context_components.empty())projected.finding["aosp_frame_context_components"]=std::move(context_components);
         if(!context_gaps.empty())projected.finding["aosp_frame_context_gaps"]=std::move(context_gaps);
-        projected.finding["resource_context"]=Object{
-            {"resource_measurements",measured->metadata.at("resource_measurements")},
-            {"runnable_running_threads",measured->metadata.at("runnable_running_threads")},
-            {"runnable_observations",measured->metadata.at("runnable_observations")},
-            {"fact_family_status",measured->metadata.at("fact_family_status")}};
+        projected.finding["resource_context"]=Value::object();
+        for(const auto* key:{"resource_measurements","runnable_running_threads","runnable_observations","fact_family_status"})
+            projected.finding["resource_context"][key]=measured->metadata.at(key);
         projected.finding["frame_timeline"]=Object{
             {"status",scope.frame_links.empty()?"scope_only":"frame_linked"},
             {"start_ns",scope.start_ns},{"end_ns",scope.end_ns},{"frame_links",frame_links},
@@ -4724,7 +4886,6 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             frame_decisions=std::move(frame.decisions);frame_receipts=std::move(frame.receipts);
             projected.finding["conclusion_order"]="impact_descending";
             projected.finding["validation_hypotheses"]=frame_decisions;
-            preview_component_bindings.clear();
             for(const auto& decision:frame_decisions)for(const auto& component:joint.components)
                 if(value_int(member(decision,"thread_id"),-1)==component.thread_id)
                     preview_component_bindings.insert(preview_cause_binding(scope_identity(component.scope),component.thread_id,decision));
@@ -4828,19 +4989,42 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             preview_scope.start_ns=std::min(preview_scope.start_ns,part.first.start_ns);
             preview_scope.end_ns=std::max(preview_scope.end_ns,part.first.end_ns);
         }
-        projected.finding["frame_trace_window"]=frame_preview(*source.store,preview_scope,tracks,preview_participants,
-            conclusion_preview_graph(projected.finding,scope.tid,control,&preview_component_bindings),control,content_preview_audit.null()?std::numeric_limits<std::size_t>::max():8,
-            content_preview_audit.null()?nullptr:&content_seeds,value_text(source.descriptor.at("source_id")),&projected.finding);
-        if(!content_preview_audit.null()) {
-            auto& preview=projected.finding["frame_trace_window"];qualify_preview_source(preview,value_text(source.descriptor.at("source_id")));
-            preview["content_preview_audit"]=content_preview_audit;preview["threads_truncated"]=content_seeds.threads_truncated;
-            preview["truncated"]=value_bool(preview.at("truncated"))||content_seeds.threads_truncated;
+        auto graph=conclusion_preview_graph(projected.finding,scope.tid,control,&preview_component_bindings);
+        if(defer_preview) {
+            Value input=Object{{"source_index",I(scope.source_index)},{"source_id",source.descriptor.at("source_id")},
+                {"thread_id",scope.tid},{"start_ns",preview_scope.start_ns},{"end_ns",preview_scope.end_ns},
+                {"complete",trace_window_complete},{"hypotheses",Array{}}};
+            // Capture pre-validation IO pins, not a later, possibly suppressed verdict.
+            for(const auto& cause:value_array(projected.finding.at("hypotheses")))
+                if(value_text(member(cause,"mechanism"))=="io_blocking")
+                    input["hypotheses"].push(Object{{"mechanism","io_blocking"},{"status",member(cause,"status")},
+                        {"thread_id",member(cause,"thread_id")}});
+            for(std::size_t i=0;i<preview_participants.size();++i) {
+                const auto& part=preview_participants[i];auto& track=tracks[i];
+                track["_start"]=part.first.start_ns;track["_end"]=part.first.end_ns;
+                const auto calls=part.second->source_calls;
+                Array ids;ids.reserve(calls.size/2);
+                if(calls.data&&calls.size%2==0)for(std::size_t j=1;j<calls.size;j+=2) {
+                    if((j&8191u)==1u)check_cancel(control);
+                    ids.emplace_back(calls.data[j]);
+                }
+                track["_calls"]=std::move(ids);
+            }
+            input["tracks"]=std::move(tracks);input["graph"]=std::move(graph);
+            input["frame_links"]=std::move(frame_links);
+            projected.finding["_card_preview"]=std::move(input);
+        } else {
+            auto preview=frame_preview(*source.store,preview_scope,tracks,preview_participants,graph,control,
+                content_preview_audit.null()?std::numeric_limits<std::size_t>::max():8,
+                content_preview_audit.null()?nullptr:&content_seeds,value_text(source.descriptor.at("source_id")),&projected.finding);
+            if(!content_preview_audit.null()) {
+                qualify_preview_source(preview,value_text(source.descriptor.at("source_id")));
+                preview["content_preview_audit"]=content_preview_audit;preview["threads_truncated"]=content_seeds.threads_truncated;
+                preview["truncated"]=value_bool(preview.at("truncated"))||content_seeds.threads_truncated;
+            }
+            finish_frame_preview(preview,trace_window_complete,std::move(frame_links));
+            projected.finding["frame_trace_window"]=std::move(preview);
         }
-        projected.finding["frame_trace_window"]["status"]=trace_window_complete&&
-            value_bool(projected.finding["frame_trace_window"].at("coverage_complete"),false)&&
-            !value_bool(projected.finding["frame_trace_window"].at("truncated"),false)&&
-            !value_bool(projected.finding["frame_trace_window"].at("relations_truncated"),false)?"complete":"partial";
-        projected.finding["frame_trace_window"]["frame_links"]=std::move(frame_links);
         type_stage="frame_causal_function_projection";
         const I top=function_order[0];
         projected.finding["top_function"]=top>=0&&std::size_t(top)<names.size()&&
@@ -4876,6 +5060,32 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             projected.finding["frame_attribution"]=frame_attribution(source,scope,*display_evidence,joint,
                 projected.finding,port?port->measured_domains(scope.source_index):nullptr,control,
                 port?port->measured_constraints(scope.source_index):nullptr,observation_allowed);
+        }
+        if(direct_frame&&!projected.finding.at("aosp_frame_context_components").null()) {
+            // The parent preview has consumed the admitted component paths.
+            // Direct cards discard these contexts after Buffer, IO and resource
+            // advice. Keep their exact call rows and attribution inputs, without
+            // retaining a second preview, query receipt or scheduler projection.
+            for(auto& component:projected.finding["aosp_frame_context_components"].items()) {
+                auto& child=component["finding"];
+                auto& fields=std::get<Object>(child.data);
+                Object saved;
+                for(const auto* key:{"thread_id","thread_identity","start_ns","end_ns",
+                        "primary_conclusion","hypotheses","kernel_wait_context"}) {
+                    auto node=fields.extract(key);
+                    if(!node.empty())saved.insert(std::move(node));
+                }
+                if(auto it=fields.find("native_frame_work_facts");it!=fields.end()) {
+                    auto& work=std::get<Object>(it->second.data);
+                    Object retained;
+                    for(const auto* key:{"functions","buffer_backpressure","buffer_release_facts"}) {
+                        auto node=work.extract(key);
+                        if(!node.empty())retained.insert(std::move(node));
+                    }
+                    saved.emplace("native_frame_work_facts",std::move(retained));
+                }
+                child=std::move(saved);
+            }
         }
         findings.push_back(std::move(projected.finding));
         for(auto& row:frame_decisions)decisions.push_back(std::move(row));
@@ -5019,11 +5229,12 @@ void append_frame_differences(const ScopePlan& plan,ComparisonPlan& comparisons,
         }
         investigation["target_observation_id"]=member(match,"target_observation_id");
         investigation["baseline_observation_id"]=baseline_id;
-        item.comparison["investigation"]=investigation;
+        item.comparison["investigation"]=std::move(investigation);
         for(auto& finding:output.findings.items())
             if(value_text(member(finding,"observation_id"))==value_text(member(target_scope.observation,"observation_id")))
                 finding["comparison"]=item.comparison;
     }
+    measurements.clear();
     // Completed reference frames can arrive via a promotion, outside the witness loop.
     std::map<std::string,const Value*> measured;
     // A jank reference can have its own ID but share the exact measured frame.
@@ -5613,12 +5824,12 @@ static InvestigationResults investigate_requested_scopes_serial(const SourceSet&
             Value finding_result=Object{{"thread_id",scope.tid},{"start_time_us",scope.start_ns/1000},
                 {"end_time_us",scope.end_ns/1000},{"frame_start_ns",scope.start_ns},
                 {"frame_end_ns",scope.end_ns}};
-            finding_projection::copy_sleep_result(finding_result,finding);
+            finding_projection::project_frame_evidence(finding_result,finding);
             for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
-                    "d_wakeup_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
-                    "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
+                    "dependency_remaining_nodes","dependency_diagnostic","thread_identity",
+                    "frame_responsibility","frame_responsibility_status","render_thread_ids",
                     "android_frame_scope","joint_frame_scope","frame_analysis","frame_attribution","analysis_states_ns","frame_display_states_ns","frame_display_unknown_ns",
-                    "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wait_chain","wakeup_source_graph","dependency_continuation",
+                    "functions","resource_context","kernel_wait_context","frame_timeline","wait_chain","dependency_continuation",
                     "decision_ids","selection","investigation_plan","query_profile","analysis_depth",
                     "validation_hypotheses","source_status","target_jank_frame","confirmed_impact_ns",
                     "analysis_purpose","metric_kind","metric_id","count","scope"})
@@ -5729,6 +5940,7 @@ InvestigationResults investigate_requested_scopes(const SourceSet& sources,const
     if(failed)std::rethrow_exception(failed->error);
     InvestigationResults result;
     Array findings,decisions,receipts,optimizations,diagnostics,eligible;
+    facts::reserve_value_append(findings,new_requests.size());
     std::array<Array*,6> output{{&findings,&decisions,&receipts,&optimizations,&diagnostics,&eligible}};
     std::vector<std::size_t> owner(new_requests.size());
     for(std::size_t lane=0;lane<lanes.size();++lane)for(auto index:lanes[lane])owner[index]=lane;

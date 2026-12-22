@@ -286,7 +286,12 @@ def test_duplicate_unit_is_idempotent_but_conflicting_duplicate_is_rejected():
         "source-a",
         [{"observation_id": "frame-a", "duration_ns": 100}],
     )
-    assert len(_reduce([receipt, receipt])["native_scope_measurements"]) == 1
+    result = _reduce([receipt, receipt])
+    assert "scope_views" not in result
+    [measured] = result["native_scope_measurements"]
+    expected = receipt["payload"]["scope_views"][0]
+    for key in ("observation_id", "source_id", "measurement_status", "scope"):
+        assert measured[key] == expected[key]
     changed = json.loads(json.dumps(receipt))
     changed["payload"]["target_observation_durations"][0]["duration_ns"] = 101
     with pytest.raises(native_unit.NativeUnitRejected):

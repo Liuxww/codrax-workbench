@@ -156,7 +156,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 if reserve_input():
                     with timing.phase('window_input_read',request['unit_identity'],0,len(needed)):
                         buffered_sources,window_inputs=shared_prefetch.read_buffers(job,reservation=reservation,
-                            max_trace_bytes=config['budgets']['max_trace_bytes'],cancelled=stopped)
+                            max_trace_bytes=config['budgets']['max_trace_bytes'],cancelled=stopped,stream_lease=input_resources)
                     if buffered_sources is None:input_resources.close()
                 reservation=0  # On refusal or overflow use the isolated mapped copy.
             with timing.phase('source_prepare',request['unit_identity'],0,len(request['manifest']['sources'])):
@@ -179,10 +179,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 if any(buffer is not None for buffer in buffers):
                     window_inputs=buffers
         if window_inputs is not None:
-            LOG.warning('stage=window_input_read unit=%s resident_sources=%d source_count=%d resident_bytes=%d shared_buffer=%s',
-                request['unit_identity'],sum(buffer is not None for buffer in window_inputs),len(assets),
-                sum(len(buffer) for buffer in window_inputs if buffer is not None),
-                buffered_sources is not None)
+            resident=[len(buf) for buf in window_inputs if buf is not None and not isinstance(buf,native_unit.BlockInput)]
+            LOG.warning('stage=window_input_read unit=%s resident_sources=%d source_count=%d resident_bytes=%d shared_buffer=%s sequential_sources=%d',
+                request['unit_identity'],len(resident),len(assets),sum(resident),buffered_sources is not None,
+                sum(isinstance(buf,native_unit.BlockInput) for buf in window_inputs))
         if (direct and request.get('frame_fact_window_ms')
                 and _supports_frame_fact_windows(request,assets)):
             # Freshly written private copies have just passed through the file
@@ -240,8 +240,12 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             ','.join(sorted({str(row.get('format') or 'unknown') for row in assets})))
         append_event(run,run_id=request['manifest']['run_id'],stage=stage,status='running',unit_identity=request['unit_identity'])
         streamed_reference=None
-        window_inputs=prepared.pop('window_inputs',None)
-        native_options={'window_inputs':window_inputs} if window_inputs is not None else {}
+        # Only the input worker's private buffers can be consumed during the call.
+        # Keep the input reservation until compute finishes so freeing bytes
+        # during investigation does not immediately trigger another prefetch.
+        native_options={}
+        if prepared.get('window_inputs') is not None:
+            native_options['window_inputs']=native_unit.ConsumableInputs(prepared.pop('window_inputs'))
         try:
             with compute(slots) as active_slots, timing.phase('native_execute',request['unit_identity'],active_slots,len(request['manifest']['sources'])):
                 request['execution_slots']=active_slots
@@ -268,7 +272,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 request['manifest']['run_id'],request['unit_identity'],len(failed_sources),source_ids,type(exc).__name__)
             raise
         finally:
-            native_options.clear();window_inputs=None
+            native_options.clear()
             discard_input(prepared)
         complete_compute()
         if prepared['shared_buffer']:

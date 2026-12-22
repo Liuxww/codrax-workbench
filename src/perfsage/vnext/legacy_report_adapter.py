@@ -955,11 +955,12 @@ def _saved_frame_conclusions(finding, explanations=()):
 
 
 def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons, mechanism_results, explanation_audit,
-                    *, baseline_pages=None):
+                    *, baseline_pages=None, baseline_janks=None):
     """Project eligible target frames, their comparisons and supplied explanations."""
     frames = []
     from .paired_frame_report import baseline_jank_index,saved_baseline_jank
-    baseline_janks=baseline_jank_index(by_id.values())
+    if baseline_janks is None:
+        baseline_janks=baseline_jank_index(by_id.values())
     for finding in findings:
         if (finding.get('side') != 'target' or finding['observation_id'] not in frame_members or
                 finding.get('metric_kind') != 'jank'):

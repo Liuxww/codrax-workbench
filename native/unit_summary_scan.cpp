@@ -1593,20 +1593,38 @@ static void attach_operation_render_wait(const facts::Store& store,I tid,Value& 
     wake["waker_state_slices"]=std::move(work["operation_state_slices"]);
 }
 
-static Value bind_before_frame(const facts::Store& store,I thread,I stamp,const ControlView& control) {
-    const auto& calls=store.function_rows(thread);
-    auto at=std::lower_bound(calls.begin(),calls.end(),stamp,
-        [](const auto& row,I time){return row.start()<time;});
-    while(at!=calls.begin()) {
-        operation_analysis::check_cancelled(control);
-        const auto& call=*--at;
-        if(call.name=="bindApplication"&&!call.asynchronous)
-            return Object{{"state","cold_marker_observed"},{"reason","bind_application_before_frame"},
-                {"basis","trace_header_thread_bind_application"},{"marker_ns",call.start()},
-                {"marker_source_line",call.line}};
+// Scoped to one source lease. The last synchronous bind before end also
+// answers every frame in (marker.start, end], even across repeated windows.
+struct BindPrefix {
+    const facts::Store& store;
+    I thread=0,end=0;
+    const facts::Function* marker=nullptr;
+
+    Value before(I tid,I stamp,const ControlView& control) {
+        if(thread!=tid||(marker&&stamp<=marker->start())) {
+            thread=tid;end=0;marker=nullptr;
+        }
+        if(stamp>end) {
+            const auto& calls=store.function_rows(tid);
+            auto at=std::lower_bound(calls.begin(),calls.end(),stamp,
+                [](const auto& row,I time){return row.start()<time;});
+            while(at!=calls.begin()) {
+                operation_analysis::check_cancelled(control);
+                const auto& call=*--at;
+                if(end&&call.start()<end)break;
+                if(call.name=="bindApplication"&&!call.asynchronous) {
+                    marker=&call;
+                    break;
+                }
+            }
+            end=stamp;
+        }
+        if(!marker)return {};
+        return Object{{"state","cold_marker_observed"},{"reason","bind_application_before_frame"},
+            {"basis","trace_header_thread_bind_application"},{"marker_ns",marker->start()},
+            {"marker_source_line",marker->line}};
     }
-    return {};
-}
+};
 
 std::vector<Array> startup_bind_evidence(const SourceSet& sources,const ScopePlan& plan,
         const std::vector<ScopeRequest>& references,const ControlView& control) {
@@ -1636,7 +1654,7 @@ std::vector<Array> startup_bind_evidence(const SourceSet& sources,const ScopePla
             operation_analysis::check_cancelled(control);
             if(*it>lease.store->last||*it<lease.store->first)continue;
             if(marker.null()||marker.at("marker_ns").integer()>=*it) {
-                marker=bind_before_frame(*lease.store,thread,*it,control);
+                marker=BindPrefix{*lease.store}.before(thread,*it,control);
                 if(marker.null())break;
                 marker["thread_id"]=thread;
             }
@@ -1820,8 +1838,9 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         }
     }
     if(resources) {
-        if(control.summary_facts&&request.at("reuse_source_only").integer()==1)
-            policy["_summary_open_only"]=I(1);
+        const bool source_only=control.summary_facts&&request.at("reuse_source_only").integer()==1;
+        if(source_only)policy["_summary_open_only"]=I(1);
+        bool stages_only=source_only&&!database&&source.at("_summary_shared_store").integer()==1;
         constexpr I context_ns=200000000;
         std::vector<Span> context;
         for(const auto& window:resource_windows.items()) {
@@ -1832,14 +1851,30 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
             // Aggregation still intersects only the admitted stage windows.
             context.emplace_back(std::max<I>(0,first-context_ns),
                 std::min(last,(std::numeric_limits<I>::max)()-context_ns)+context_ns);
-            if(const auto* frames=std::get_if<Array>(&window.at("frames").data))
+            const auto* frames=std::get_if<Array>(&window.at("frames").data);
+            if(!frames||!frames->empty()||!window.at("trend_thread_id").null()||window.at("evidence_only").integer()==1)
+                stages_only=false;
+            if(frames)
                 for(const auto& frame:*frames)if(frame.at("runnable_detail").integer()==1||frame.at("frame_depth").integer()==1)
                     policy["_operation_preemption"]=I(1);
         }
         if(context.empty())throw std::invalid_argument("operation resource query requires a stage window");
-        Array ranges;
-        for(const auto& [first,last]:interval_union(std::move(context)))ranges.emplace_back(Array{first,last});
-        policy["_frame_fact_ranges"]=Object{{source.at("source_id").text(),std::move(ranges)}};
+        if(stages_only) {
+            // Consult the full shared Store first. On a miss keep the same
+            // whole-source decoding (including SYS scheduler context), but
+            // let this source-only batch release it without a private snapshot.
+            auto& fields=std::get<Object>(policy.data);
+            fields.erase("_frame_catalogue_only");
+            fields.erase("_frame_fact_ranges");
+            fields.erase("_frame_selected_windows");
+            fields["_summary_scoped_store"]=I(1);
+            fields["_summary_shared_store"]=I(1);
+            fields["_operation_preemption"]=I(1);
+        } else {
+            Array ranges;
+            for(const auto& [first,last]:interval_union(std::move(context)))ranges.emplace_back(Array{first,last});
+            policy["_frame_fact_ranges"]=Object{{source.at("source_id").text(),std::move(ranges)}};
+        }
     }
     const auto* work_frames=std::get_if<Array>(&request.at("operation_work_frames").data);
     std::map<std::tuple<I,I,I>,const Value*> work_requests;
@@ -2093,6 +2128,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     if(resources)
         return operation_resources::measure(*source_view.store,Object{{"application",application},
             {"explanation_policy",policy.at("explanation_policy")}},source,resource_windows,control);
+    BindPrefix binds{*source_view.store};
     const auto read_landmarks=[&](I start,I end,const Value& startup_frames) {
         const auto& store=*source_view.store;
         auto platform=source.at("analysis_platform").text();
@@ -2130,7 +2166,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                     if(harmony) {
                         finding=harmony_operation_startup_state(store,thread,start,stamp,control,true);
                     } else {
-                        finding=bind_before_frame(store,thread,stamp,control);
+                        finding=binds.before(thread,stamp,control);
                         if(finding.null())finding=Object{{"state","unknown"},{"reason","bind_application_not_observed"},
                             {"basis","trace_header_thread_bind_application"}};
                     }

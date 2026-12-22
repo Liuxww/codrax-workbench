@@ -249,8 +249,139 @@ def test_reusable_units_do_not_create_an_external_copy_directory(tmp_path):
     assert not external.exists()
 
 
+@pytest.mark.parametrize('format,split',[('text',1),('text',73),('text',4096),('sys',23)])
+def test_block_input_preserves_lines_pages_and_frame_results(tmp_path,format,split):
+    from contextlib import ExitStack
+    from perfsage import native_unit
+    if format=='text':
+        from test_native_text_window_facts import request
+    else:
+        from test_native_window_facts import request
+        from perfsage.sys_trace import FILE_HEADER,SEGMENT_HEADER
+
+    value=request(tmp_path,True,False) if format=='text' else request(tmp_path,True)
+    value.update(frame_fact_window_ms=None,execution_slots=2)
+    paths=[]
+    for asset in value['input_assets']:
+        path=Path(asset['path'])
+        data=path.read_bytes()
+        if format=='text':
+            data=data.replace(b'\r\n',b'\n').rstrip(b'\n').replace(b'\n',b'\r\n')
+            lines,remainder=divmod(4*1024*1024-split,8192)
+            padding=(b'#'+b' '*8189+b'\r\n')*lines
+            if remainder:padding+=b'#'+b' '*(remainder-3)+b'\r\n'
+            data=padding+data
+        else:
+            # Force a raw page across a block boundary, then evict it before
+            # the timestamp merge consumes its first event.
+            pos=FILE_HEADER.size
+            while True:
+                kind,length=SEGMENT_HEADER.unpack_from(data,pos)
+                pos+=SEGMENT_HEADER.size
+                if kind==4:break
+                pos+=length
+            padding=256*1024-split-pos-SEGMENT_HEADER.size
+            empty=5*1024*1024
+            data=(data[:FILE_HEADER.size]+SEGMENT_HEADER.pack(32,padding)+bytes(padding)+
+                  data[FILE_HEADER.size:]+SEGMENT_HEADER.pack(4,empty)+bytes(empty))
+        path.write_bytes(data)
+        paths.append(path)
+    expected=native_unit.execute(value)['analysis']
+    assert expected['status']=='succeeded' and expected['findings']
+    with ExitStack() as lease:
+        inputs=native_unit.ConsumableInputs()
+        for path in paths:
+            moved=path.rename(path.with_suffix('.opened'))
+            stream=lease.enter_context(moved.open('rb',buffering=0))
+            inputs.append(native_unit.BlockInput(stream,moved.stat().st_size))
+        actual=native_unit.execute(value,window_inputs=inputs)['analysis']
+        assert not inputs
+    for analysis in (expected,actual):
+        for finding in analysis['findings']:
+            for row in (finding,finding.get('result',{})):
+                measures=row.get('resource_context',{}).get('resource_measurements',{})
+                measures.get('runnable_contention',{}).pop('elapsed_ns',None)
+    assert actual==expected
+
+
+def test_block_input_cancel_and_window_rejection(tmp_path):
+    from perfsage import native_unit
+    from test_native_text_window_facts import request
+    value=request(tmp_path,False,False)
+    path=Path(value['input_assets'][0]['path'])
+    with path.open('rb',buffering=0) as stream:
+        inputs=native_unit.ConsumableInputs([native_unit.BlockInput(stream,path.stat().st_size)])
+        with pytest.raises(native_unit.NativeUnitCancelled):
+            native_unit.execute(value,window_inputs=inputs,cancelled=lambda:True)
+        value['frame_fact_window_ms']=200
+        with pytest.raises(native_unit.NativeUnitRejected,match='single pass'):
+            native_unit.execute(value,window_inputs=inputs)
+        assert stream.tell()==0
+
+
+@pytest.mark.parametrize('shared,window',[(False,None),(True,None),(False,200)])
+def test_large_text_production_input_lifetime(tmp_path,monkeypatch,shared,window):
+    from perfsage import native_unit
+    from perfsage.source_identity import KIND,LOCAL_KIND
+    from test_native_text_window_facts import request
+    data=request(tmp_path,False,False)
+    data.pop('input_assets')
+    data['frame_fact_window_ms']=window
+    sources=data['manifest']['sources']
+    source,=sources
+    path=Path(source['path'])
+    path.write_bytes((b'#'+b' '*8190+b'\n')*1024+path.read_bytes())
+    identity=immutable_identity(path,'input',fingerprint(path.stat()),kind=KIND if shared else LOCAL_KIND)
+    source.update(file_identity=identity,size_bytes=path.stat().st_size,sha256=identity['key'])
+    config=data['manifest']['config']
+    run=tmp_path/'run';run.mkdir()
+    original=native_unit.execute
+    opened=[]
+    def checked(value,*,cancelled,window_inputs):
+        item,=window_inputs
+        if shared or window:
+            assert len(item)==source['size_bytes']
+            path.unlink()
+        else:
+            assert isinstance(item,native_unit.BlockInput)
+            opened.append(item.stream)
+        outcome=original(value,cancelled=cancelled,window_inputs=window_inputs)
+        assert not window_inputs
+        return outcome
+    monkeypatch.setattr(native_unit,'execute',checked)
+    refs=execution._execute_jobs(run,[dict(request=data,batch=dict(sources=sources))],
+        config,1,nullcontext,lambda:False,resume=False)
+    assert refs[0]['frames']>0
+    if not shared and not window:assert len(opened)==1 and opened[0].closed
+
+
+def test_large_text_lease_and_short_read(tmp_path):
+    from contextlib import ExitStack
+    from perfsage import native_unit
+    from perfsage.vnext.source_preparation import read_window_inputs
+    from test_native_text_window_facts import request
+    value=request(tmp_path,False,False)
+    value['frame_fact_window_ms']=None
+    path=Path(value['input_assets'][0]['path'])
+    size=9*1024*1024
+    with path.open('ab') as f:f.truncate(size)
+    with ExitStack() as lease:
+        buffers=read_window_inputs(value['manifest']['sources'],value['input_assets'],
+            reservation=size,max_trace_bytes=size,cancelled=lambda:False,stream_lease=lease)
+        source,=buffers
+        assert isinstance(source,native_unit.BlockInput)
+        assert source.stream.tell()==0 and source.size==size
+        path.write_bytes(b"")
+        analysis=native_unit.execute(value,window_inputs=native_unit.ConsumableInputs(buffers))['analysis']
+        assert analysis['status']=='failed'
+        assert analysis['sources'][0]['status']=='failed'
+        assert 'short sequential Trace read' in analysis['sources'][0]['error']
+    assert source.stream.closed
+
+
 @pytest.mark.parametrize('format',['text_ftrace','openharmony_sys'])
-def test_window_native_borrows_prepared_bytes_without_reopening_source(tmp_path,format):
+@pytest.mark.parametrize('window',[None,200])
+def test_window_native_borrows_prepared_bytes_without_reopening_source(tmp_path,format,window):
     from perfsage import native_unit
     from perfsage.vnext.source_preparation import read_window_inputs
 
@@ -260,7 +391,7 @@ def test_window_native_borrows_prepared_bytes_without_reopening_source(tmp_path,
     else:
         from test_native_window_facts import request
         value=request(tmp_path,True)
-    value.update(frame_fact_window_ms=200,execution_slots=2)
+    value.update(frame_fact_window_ms=window,execution_slots=2)
     def semantic_analysis(result):
         analysis=result['analysis']
         for finding in analysis['findings']:
@@ -277,6 +408,20 @@ def test_window_native_borrows_prepared_bytes_without_reopening_source(tmp_path,
     assert all(buffer is not None for buffer in buffers)
     for asset in assets:Path(asset['path']).unlink()
     assert semantic_analysis(native_unit.execute(value,window_inputs=buffers))==baseline
+    assert all(buffer is not None for buffer in buffers)
+    notifications=[]
+    class RecordedInputs(native_unit.ConsumableInputs):
+        def consumed(self,index):
+            super().consumed(index)
+            notifications.append(index)
+    count=len(buffers)
+    private=RecordedInputs(buffers)
+    buffers.clear()
+    assert semantic_analysis(native_unit.execute(value,window_inputs=private))==baseline
+    assert not private
+    assert notifications[-1]==count
+    released=list(range(count)) if window is None else []
+    assert sorted(notifications[:-1])==released
 
 
 def test_shared_input_budget_covers_reads_and_native_borrowing(tmp_path,monkeypatch):
@@ -493,6 +638,7 @@ def test_direct_shared_raw_native_window_survives_original_removal(tmp_path,monk
         assert not any(a.get('local_copy_identity') for a in request['input_assets'])
         for source in sources:Path(source['path']).unlink()
         outcome=original(request,cancelled=cancelled,window_inputs=window_inputs)
+        assert not window_inputs
         assert outcome['analysis']['status']=='succeeded'
         observed.extend(outcome['analysis']['findings'])
         return outcome

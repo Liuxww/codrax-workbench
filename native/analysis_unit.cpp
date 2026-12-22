@@ -384,10 +384,13 @@ void merge_investigation(InvestigationResults& current,InvestigationResults inco
     }
 }
 namespace {
-void require_trace_fields(const Value& result){
+void require_trace_fields(const Value& result,bool direct_cards){
     for(const auto* key:{"schema","status","sources","metrics","findings","decisions","optimizations",
-            "groups","formal_groups","scope_views","coverage","hypothesis_validation","impact_attribution",
-            "grouping_coverage","comparison_contract"})
+            "groups","comparison_contract"})
+        if(result.at(key).null())throw std::runtime_error(std::string("native unit omitted business field: ")+key);
+    if(direct_cards)return;
+    for(const auto* key:{"formal_groups","scope_views","coverage","hypothesis_validation","impact_attribution",
+            "grouping_coverage"})
         if(result.at(key).null())throw std::runtime_error(std::string("native unit omitted business field: ")+key);
 }
 void bind_observation_identities(ScopePlan& plan,const SourceSet& sources){
@@ -554,7 +557,8 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
     }
 }
 
-static Value execute_unit_impl(const Value& request,const ControlView& input_control,bool owned){
+static Value execute_unit_impl(const Value& request,const ControlView& input_control,bool owned,
+        void (*inputs_consumed)(std::size_t)=nullptr){
     MemoryObservation memory("execute");
     const char* stage="request_validation";
     const char* projection_substage=nullptr;
@@ -752,7 +756,14 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
         sources=SourceSet();memory.mark("frame_catalogue_released");
         enter("window_fact_load");
         sources=load_sources(manifest.at("sources"),request.at("input_assets"),load_policy,control);check(control);
-        control.window_indexes->clear();control.window_indexes=nullptr;
+    }
+    // load_sources has joined the readers. Window indexes still borrow text
+    // offsets and SYS readers until the second pass has finished.
+    if(control.window_indexes) {
+        const auto count=control.window_indexes->size();
+        control.window_indexes->clear();
+        control.window_indexes=nullptr;
+        if(inputs_consumed)inputs_consumed(count);
     }
     memory.mark("trace_loaded");
     const auto& source_rows=array(manifest.at("sources"),"manifest.sources");
@@ -932,6 +943,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     }
     if(cards&&*cards) {
         root_policy["_native_execution"]["frame_cards_only"]=true;
+        if(direct_cards)root_policy["_native_execution"]["direct_cards"]=true;
         root_policy["_native_execution"]["share_frame_sleep"]=direct_cards||owned;
         bool enabled=false;
         if(const auto* model=std::get_if<Object>(&root_policy.at("_model_candidate_policy").data))
@@ -1059,23 +1071,20 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
                 throw std::runtime_error("native population finalization requested additional evidence");
         }
     }
-    // Ordinary root promotions own the existing dependency-query receipts.
-    // Difference witnesses can reuse those receipts, but must not populate
-    // them first for roots whose ordinary projection has yet to run.
-    if(request.at("kind").text()=="trace")investigate_differences();
+    if(request.at("kind").text()=="trace") {
+        // Population validation was the last query consumer. Differences use
+        // the completed findings and comparison receipts, never query columns.
+        queries.reset();
+        for(auto& measured:evidence.scopes)measured.reset();
+        for(auto& additional:evidence.additional)additional.evidence.reset();
+        memory.mark("trace_queries_released");
+        investigate_differences();
+    }
     // Keep only rounds actually executed by this controller, including a final
     // no-request round. Neither the reducer nor publication invents iterations.
     if(!independent_windows&&!direct_cards) {
         population.analysis_fields["deep_investigation_plan"]["rounds"]=population_rounds;
         population.receipt["deep_investigation_plan"]["rounds"]=std::move(population_rounds);
-    }
-    // All trace query consumers have completed. Keep additional request identities
-    // for result partitioning, without retaining their measured column owners.
-    if(request.at("kind").text()=="trace") {
-        queries.reset();
-        for(auto& measured:evidence.scopes)measured.reset();
-        for(auto& additional:evidence.additional)additional.evidence.reset();
-        memory.mark("trace_queries_released");
     }
     // Startup has no later RS queries. ScopeEvidence owns its measured columns;
     // release query indexes/caches before constructing the result/receipt copies.
@@ -1201,8 +1210,9 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     // after those consumers finish, instead of retaining a second full copy.
     if(!trace_mode)partition_findings(false);
     projecting("business_optimizations");
-    for(const auto& optimization:array(investigation.optimizations,"investigation optimizations"))
-        if(original_observations.count(optimization.at("observation_id").text()))business_optimizations.push_back(optimization);
+    array(investigation.optimizations,"investigation optimizations");
+    for(auto& optimization:investigation.optimizations.items())
+        if(original_observations.count(optimization.at("observation_id").text()))business_optimizations.push_back(std::move(optimization));
     {
         projecting("fixed_result_fields");
         // Window calculations own the public raw display facts. Keep the
@@ -1225,11 +1235,11 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
         fixed["metrics"]=plan.metrics;
         fixed["metric_associations"]=plan.metric_associations;
         fixed["present_fence_quality"]=plan.fence_quality;
-        fixed["decisions"]=investigation.decisions;
+        fixed["decisions"]=std::move(investigation.decisions);
         fixed["external_frame_resolution"]=std::move(public_resolutions);
         fixed["fragment_inventory"]=plan.fragment_inventory;
         fixed["frame_inventory"]=plan.frame_inventory;
-        fixed["comparison_contract"]=comparisons.contract;
+        fixed["comparison_contract"]=std::move(comparisons.contract);
         if(!trace_mode) {
             fixed["scope_findings"]=std::move(business_findings);
             fixed["validation_findings"]=std::move(validation_findings);
@@ -1410,7 +1420,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
         memory.mark("trace_facts_released");
         memory.mark(request.at("defer_frame_explanations").null()?"trace_explanations_projected":"trace_explanations_request_checked");
         projecting("require_trace_fields");
-        require_trace_fields(analysis);
+        require_trace_fields(analysis,direct_cards);
         // The final explanation projection owns the optimization portfolio.
     }
     projecting("completed_frame_metadata");
@@ -1614,7 +1624,8 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
         PerfsageAnalysisUnitResult* result,bool reduce,std::size_t limit,
         ResultProgressObserver observer,void* observer_context,PerfsageResultWriter writer,void* writer_context,
         OwnedUnitOutcome* borrowed,OwnedUnitOutcome** retained,SummaryFactCache* summary_facts,
-        const WindowRawInput* window_inputs,std::size_t window_input_count) noexcept {
+        const WindowRawInput* window_inputs,std::size_t window_input_count,void (*inputs_consumed)(std::size_t),
+        const std::intptr_t* input_files) noexcept {
     if(!result)return 2;*result={nullptr,0,nullptr};
     if(retained)*retained=nullptr;
     MemoryObservation memory(reduce?"reduce_boundary":"execute_boundary","request_and_locals_released");
@@ -1697,9 +1708,19 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
                window_input_count!=request.at("manifest").at("sources").items().size())
                 throw std::invalid_argument("prepared raw inputs require a frame or inventory request in manifest source order");
             window_indexes.resize(window_input_count);
-            for(std::size_t i=0;i<window_input_count;++i)if(window_inputs[i].data)
-                window_indexes[i].raw=std::make_shared<const MappedInput>(window_inputs[i].data,
-                    window_inputs[i].size,(std::numeric_limits<std::uint64_t>::max)());
+            for(std::size_t i=0;i<window_input_count;++i) {
+                auto& input=window_indexes[i];
+                if(window_inputs[i].data) {
+                    input.raw=std::make_shared<const MappedInput>(window_inputs[i].data,
+                        window_inputs[i].size,(std::numeric_limits<std::uint64_t>::max)());
+                } else if(input_files&&window_inputs[i].size) {
+                    if(!request.at("frame_fact_window_ms").null())
+                        throw std::invalid_argument("sequential input requires a single pass");
+                    input.file=input_files[i];
+                    input.source_bytes=window_inputs[i].size;
+                } else continue;
+                if(request.at("frame_fact_window_ms").null())input.release_source=inputs_consumed;
+            }
             control.window_indexes=&window_indexes;
         }
         if(summary_facts) {
@@ -1844,9 +1865,9 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             // execute_unit retains the complete kind/rows/evidence validation.
             if(request.at("schema").text()!="native-analysis-unit-request/1"||
                     !request.at("planning_mode").null())throw std::invalid_argument("invalid owned analysis request");
-            auto owned=std::make_unique<OwnedUnitOutcome>();owned->value=execute_unit_impl(request,control,true);
+            auto owned=std::make_unique<OwnedUnitOutcome>();owned->value=execute_unit_impl(request,control,true,inputs_consumed);
             publish(checkpoint_header(owned->value));*retained=owned.release();
-        }else publish(execute_unit(request,control));
+        }else publish(execute_unit_impl(request,control,false,inputs_consumed));
         return 0;
     }catch(const Cancelled& error){try{publish(Object{{"error_code","cancelled"},{"error",error.what()}},false);}catch(...){}return 5;}
     catch(const facts::ResultEncodingCancelled& error){
@@ -1903,15 +1924,26 @@ PERFSAGE_KERNEL int perfsage_execute_analysis_unit_owned(const char* bytes,std::
         perfsage::facts::result_transport_limit,nullptr,nullptr,nullptr,nullptr,nullptr,&retained);
     *outcome=retained;return code;
 }
-PERFSAGE_KERNEL int perfsage_execute_analysis_unit_window_inputs(const char* bytes,std::size_t size,
+PERFSAGE_KERNEL int perfsage_execute_analysis_unit_read_files(const char* bytes,std::size_t size,
         const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,void** outcome,
-        const perfsage::unit::WindowRawInput* inputs,std::size_t input_count){
+        const perfsage::unit::WindowRawInput* inputs,std::size_t input_count,void (*inputs_consumed)(std::size_t),
+        const std::intptr_t* input_files){
     perfsage::unit::OwnedUnitOutcome* retained=nullptr;
     const auto code=perfsage::unit::bounded_analysis_unit_boundary(bytes,size,cancelled,result,false,
         perfsage::facts::result_transport_limit,nullptr,nullptr,nullptr,nullptr,nullptr,outcome?&retained:nullptr,
-        nullptr,inputs,input_count);
+        nullptr,inputs,input_count,inputs_consumed,input_files);
     if(outcome)*outcome=retained;
     return code;
+}
+PERFSAGE_KERNEL int perfsage_execute_analysis_unit_consume_sources(const char* bytes,std::size_t size,
+        const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,void** outcome,
+        const perfsage::unit::WindowRawInput* inputs,std::size_t input_count,void (*inputs_consumed)(std::size_t)){
+    return perfsage_execute_analysis_unit_read_files(bytes,size,cancelled,result,outcome,inputs,input_count,inputs_consumed,nullptr);
+}
+PERFSAGE_KERNEL int perfsage_execute_analysis_unit_window_inputs(const char* bytes,std::size_t size,
+        const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,void** outcome,
+        const perfsage::unit::WindowRawInput* inputs,std::size_t input_count){
+    return perfsage_execute_analysis_unit_consume_sources(bytes,size,cancelled,result,outcome,inputs,input_count,nullptr);
 }
 PERFSAGE_KERNEL int perfsage_native_outcome_tools(const char* bytes,std::size_t size,
         const std::uint32_t* cancelled,PerfsageAnalysisUnitResult* result,void* outcome){

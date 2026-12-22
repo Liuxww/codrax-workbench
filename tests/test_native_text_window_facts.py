@@ -22,6 +22,7 @@ class Header(ctypes.Structure):
 
 
 @pytest.mark.parametrize('entry,terminator', [
+    ('perfsage_lex_ftrace', b''),
     ('perfsage_lex_ftrace', b'\n'),
     ('perfsage_lex_ftrace_headers', b''),
     ('perfsage_lex_ftrace_headers', b'\r\n'),
@@ -44,6 +45,98 @@ def test_hash_prefixed_thread_is_an_event(entry, terminator):
             assert row.timestamp_ns == 1_000_001_000
             assert (row.tid, row.cpu) == (22, 4)
             assert data[row.name_start:row.name_start + row.name_length] == b'#worker'
+
+
+@pytest.mark.parametrize('line', [
+    b'app-100 (100) [000] .... 1.000001: sched_switch: prev_comm=app prev_pid=100 prev_state=R+ ==> next_comm=Acquire Fence next_pid=22',
+    b'app-100 [001] .... 1.000001: sched_wakeup: comm=app pid=100 success=2 target_cpu=0',
+    '  CPU worker-42 (42) [003] .... 2.000002: print: B|42|绘制  \r'.encode(),
+    b'#worker-22 [004] .... 3.000003: print: E',
+    b'#worker malformed', b'# tracer: nop', b'CPU: 2', b' \t\r', b'',
+    b'app-100 [000] .... 1.000001: print: B|100|\xff', b'# tracer: nop\0',
+])
+def test_full_single_line_matches_batch_lexer(line):
+    lex = ctypes.CDLL(os.environ['PERFSAGE_NATIVE_LIBRARY']).perfsage_lex_ftrace
+    lex.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(Header),
+                    ctypes.c_size_t, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+
+    def scan(data, capacity, limit, provide_output):
+        row, count = Header(), ctypes.c_size_t(17)
+        ctypes.memset(ctypes.byref(row), 0x5A, ctypes.sizeof(row))
+        status = lex(data, len(data), ctypes.byref(row) if provide_output else None,
+                     capacity, limit, ctypes.byref(count))
+        return status, count.value, tuple(getattr(row, name) for name, _ in Header._fields_)
+
+    # A final LF selects the existing batch scanner without adding a record.
+    length = len(line.removesuffix(b'\r'))
+    for args in [(1, length, True), (0, length, True), (1, length, False),
+                 (1, max(0, length - 1), True)]:
+        assert scan(line, *args) == scan(line + b'\n', *args), args
+
+
+def test_lexer_checks_each_byte_in_ascii_runs_and_exact_integer_limits():
+    lex = ctypes.CDLL(os.environ['PERFSAGE_NATIVE_LIBRARY']).perfsage_lex_ftrace
+    lex.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(Header),
+                    ctypes.c_size_t, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    row, count = Header(), ctypes.c_size_t()
+
+    def scan(line):
+        return lex(line, len(line), ctypes.byref(row), 1, 4096, ctypes.byref(count))
+
+    prefix = b'worker-42\t( 42 ) [007]\t....\t12.000123456: print: B|42|'
+    for offset in range(8):
+        start = prefix + b'x' * (8 + offset)
+        for invalid in (b'\x00', b'\xff', b'\xc0\x80', b'\xed\xa0\x80', b'\xf4\x90\x80\x80'):
+            assert scan(start + invalid + b'y' * 16) == 5
+        assert scan(start + '绘制🙂'.encode() + b'y' * 16) == 0
+        assert row.valid and row.timestamp_ns == 12_000_123_000
+    switch = (b'app-1 [001] .... 1.1: sched_switch: prev_pid=1\tprev_prio=-2 '
+              b'prev_state=R+ ==> next_pid=')
+    assert scan(switch + b'9223372036854775807') == 0
+    assert (row.semantic_status, row.semantic_b, row.semantic_c, row.prev_state) == (1, 2**63-1, -2, 2)
+    for bad in (b'9223372036854775808', b'+1', b'11x', b'', b'7 next_pid=7'):
+        assert scan(switch + bad) == 0 and row.semantic_status == 2
+
+
+def test_text_event_storage_clears_optional_fields_and_preserves_comm(tmp_path):
+    from test_native_unit_sources_production import execute
+    from test_native_io_solution_rs2 import facts_path, read_facts
+
+    info = '0xfff,0,0x0,0'
+    switch = ('sched_switch: prev_comm=Render Thread prev_pid=10 prev_prio=-2 prev_state=R+ '
+              '==> next_comm=Render Thread next_pid=10')
+    events = [switch + ' next_prio=120 next_info=' + info,
+              'print: B|10|' + '绘' * 400, 'print: E', switch,
+              'sched_wakeup: comm=ignored pid=21 success=0 target_cpu=0',
+              'sched_waking: comm="新 Worker" pid=21 prio=110 target_cpu=2']
+    text = ''.join(f'container-10 (10) [000] .... 1.{n:06d}: {event}\n'
+                   for n, event in enumerate(events, 1))
+    execute(tmp_path, text=text)
+    facts = read_facts(facts_path(tmp_path))
+    assert facts['thread_names']['10'] == 'Render Thread'
+    assert facts['thread_names']['21'] == '新 Worker'
+    assert facts['functions']['10'][0]['name'] == '绘' * 400
+    assert facts['next_info']['10'] == [[1_000_001_000, info, 1], [1_000_004_000, '', 4]]
+    assert [(p[1], p[2]) for p in facts['priorities']['10']] == [(-2, 1), (120, 1), (-2, 4)]
+    assert [wake['source_line'] for wake in facts['wakes']['21']] == [6]
+
+
+def test_binder_pairing_breaks_ties_without_reordering_source_events(tmp_path):
+    from test_native_unit_sources_production import execute
+    from test_native_io_solution_rs2 import facts_path, read_facts
+
+    # Two CPUs report a receive first in file order. Only the private pairing
+    # order may place the matching send first at the same microsecond.
+    execute(tmp_path, text=(
+        'rx-20 (20) [001] .... 1.000002100: binder_transaction_received: transaction=7\n'
+        'tx-10 (10) [000] .... 1.000001000: binder_transaction: transaction=8 dest_proc=20\n'
+        'tx-10 (10) [000] .... 1.000002900: binder_transaction: transaction=7 dest_proc=20\n'
+        'rx-20 (20) [001] .... 1.000003000: binder_transaction_received: transaction=8\n'))
+    facts = read_facts(facts_path(tmp_path))
+    assert [event['source_line'] for event in facts['binder_events']] == [2, 1, 3, 4]
+    assert [(pair['transaction'], pair['evidence_lines']) for pair in facts['binder_pairs']['pairs']] == [
+        (7, [3, 1]), (8, [2, 4])]
+    assert facts['binder_pairs']['ambiguous'] == []
 
 
 def test_ftrace_export_treats_hash_prefixed_thread_as_timed_event(tmp_path):

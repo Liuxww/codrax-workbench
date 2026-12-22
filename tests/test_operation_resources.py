@@ -470,6 +470,51 @@ def test_main_cpu_zero_requires_continuous_scheduler_evidence(tmp_path, lost):
     assert '主线程调度记录不完整' in html and '主线程 CPU 运行时间为' not in html
 
 
+@pytest.mark.parametrize('platform,fmt', [('aosp', 'text_ftrace'), ('guest', 'text_ftrace'),
+                                         ('harmony', 'text_ftrace'), ('harmony', 'openharmony_sys')])
+def test_stage_only_resources_use_existing_store_without_saving_cold_snapshot(tmp_path, capfd, platform, fmt):
+    from perfsage.vnext.summary_sources import SummarySourceInputs
+    from test_sys_native_facts import capture, sw
+
+    if fmt == 'openharmony_sys':
+        path = capture(tmp_path/'stage.sys', [
+            (1000, 'sched_switch', 12, sw(0, 12)),
+            (2000, 'print', 12, dict(buf='B|12|work')),
+            (6000, 'print', 12, dict(buf='E')),
+            (9000, 'sched_switch', 12, sw(12, 0, 'S')),
+        ], names={12:'app'}, processes={12:12})
+    else:
+        path = tmp_path/'stage.ftrace'
+        # Both scheduler endpoints lie beyond the normal 200 ms window padding.
+        path.write_text(
+            'idle-0 (0) [000] .... 0.500: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=12 next_prio=120\n'
+            'app-12 (12) [000] .... 1.000002: print: B|12|work\n'
+            'app-12 (12) [000] .... 1.000006: print: E\n'
+            'app-12 (12) [000] .... 1.500: sched_switch: prev_comm=app prev_pid=12 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n',
+            encoding='utf-8')
+    source = dict(source_id='s', path=str(path), format=fmt, platform=platform, status='observed', side='target')
+    inputs = SummarySourceInputs(tmp_path, dict(sources=[source], config=dict(frame_platform=platform)))
+    windows = [dict(id=i, start_ns=lo, end_ns=hi, frames=[]) for i, (lo, hi) in enumerate(
+        [(1_000_003_000, 1_000_005_000), (1_000_005_000, 1_000_007_000)])]
+    request = dict(schema='native-summary-frame-scan-request/1', source=source, configuration=inputs.configuration,
+                   catalogue_application='app', thread_id=0, start_ns=windows[0]['start_ns'],
+                   end_ns=windows[-1]['end_ns'], operation_resource_windows=windows)
+    with inputs.cached(workers=1):
+        inputs.operation_behavior_batch('s', [dict(id='op', start_ns=1_000_001_000, end_ns=1_000_009_000,
+            startup_frames=[dict(observation_id='f', thread_id=12, start_ns=1_000_003_000)])], lambda:None)
+        capfd.readouterr()
+        cold = inputs.execute(dict(request, reuse_source_only=1), cancelled=lambda:False)
+        log = capfd.readouterr().err
+        assert 'status=saved' not in log and 'status=hit' not in log
+        assert not list(tmp_path.rglob('*.psfacts'))
+        assert [row['id'] for row in cold['windows']] == [0, 1]
+        full = inputs.execute(request, cancelled=lambda:False)
+        assert 'native_summary_shared_store_build' in capfd.readouterr().err
+        warm = inputs.execute(dict(request, reuse_source_only=1), cancelled=lambda:False)
+        assert 'status=hit source=s storage=memory' in capfd.readouterr().err
+        assert cold == full == warm
+
+
 @pytest.mark.parametrize('platform,layer', [('aosp', 'native'), ('harmony', 'native'),
                                            ('guest', 'host_or_guest_unresolved')])
 def test_native_resource_query_batches_stages_and_clips_scheduler_intervals(tmp_path, platform, layer, capfd):

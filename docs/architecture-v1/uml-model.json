@@ -607,6 +607,8 @@
     "LocalKernelClient": {
       "kind": "adapter",
       "members": [
+        "ConsumableInputs -> perfsage_execute_analysis_unit_consume_sources: release each private full text or SYS buffer by manifest index after its last read and SYS Reader destruction. The source count signals that all readers have joined, including both window passes. Keep quota until return. Ordinary buffers stay borrowed.",
+        "WorkingSetPrefetch -> BlockInput -> ConsumableInputs -> perfsage_execute_analysis_unit_read_files: single-pass local sources use one leased file handle per manifest index. TextBlocks preserves line boundaries and lookahead. SysBlocks reads by file offset for the ordered page merge. Release after readers join on success, cancellation or failure.",
         "open(facts, context): SessionHandle",
         "analyze_batch(session, batch, cancel): ResultBatchRef",
         "close(session): void",

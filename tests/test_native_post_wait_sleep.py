@@ -102,6 +102,7 @@ def test_guest_d_chain_attributes_nested_wait_to_upstream(tmp_path):
                               platform='guest', upstream=True)
     frame = next(f for f in outcome['analysis']['findings'] if f.get('frame_components'))
     record = frame['frame_components'][0]['finding']['d_wakeup_investigation']
+    assert frame['result']['frame_components'] == frame['frame_components']
     ledger = frame['frame_attribution']
     contributions = ledger['wait_rows']['d']
     assert {r['thread_id']: r['other_functions'][0]['function_name']
@@ -126,6 +127,7 @@ def test_harmony_d_wait_uses_receive_vsync_thread(tmp_path):
     outcome, _ = analyze_wait(tmp_path, True, True, final=True, render_d=True, platform='harmony')
     frame = next(f for f in outcome['analysis']['findings'] if f.get('d_wakeup_investigation'))
     assert frame['scope']['platform'] == 'openharmony'
+    assert frame['result']['d_wakeup_investigation'] == frame['d_wakeup_investigation']
     ledger = frame['frame_attribution']
     assert sum(r['impact_us'] for r in ledger['wait_rows']['d']) == ledger['totals_us']['d'] == 79000
     segment = frame['d_wakeup_investigation']['segments'][0]

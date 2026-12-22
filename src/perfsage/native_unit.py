@@ -3,6 +3,8 @@ import ctypes
 import json
 import sys
 import logging
+from dataclasses import dataclass
+from typing import BinaryIO
 from contextlib import contextmanager
 from time import perf_counter
 from threading import Thread
@@ -28,6 +30,33 @@ class _Result(ctypes.Structure):
 
 class _WindowInput(ctypes.Structure):
     _fields_ = [('data', ctypes.c_void_p), ('size', ctypes.c_uint64)]
+
+
+@dataclass
+class BlockInput:
+    stream: BinaryIO
+    size: int
+
+    def native_handle(self):
+        if sys.platform=='win32':
+            from msvcrt import get_osfhandle
+            return get_osfhandle(self.stream.fileno())
+        return self.stream.fileno()
+
+
+class ConsumableInputs(list):
+    """Private buffers and open block inputs for one native call."""
+
+    def consumed(self,index):
+        # Parallel text readers release their own slot. The final notification
+        # after joining all readers uses the one-past-end index.
+        if index==len(self):
+            self.clear()
+        else:
+            self[index]=None
+
+
+_InputsConsumed = ctypes.CFUNCTYPE(None,ctypes.c_size_t)
 
 
 # ctypes.string_at has used a signed C int/long length on supported Python
@@ -197,12 +226,26 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
             ctypes.POINTER(_Result))+((ctypes.c_void_p,) if owned is not None else ())+(writer_type,ctypes.c_void_p)+((ctypes.c_void_p,ctypes.c_void_p) if reducing else ())
         call.restype=ctypes.c_int
     elif window_inputs is not None:
-        call=getattr(library,'perfsage_execute_analysis_unit_window_inputs',None)
+        consume=isinstance(window_inputs,ConsumableInputs)
+        block_input=any(isinstance(raw,BlockInput) for raw in window_inputs)
+        name=('perfsage_execute_analysis_unit_read_files' if block_input else
+              'perfsage_execute_analysis_unit_consume_sources' if consume else
+              'perfsage_execute_analysis_unit_window_inputs')
+        call=getattr(library,name,None)
         if call is None:raise NativeUnitUnavailable('原生窗口输入能力未编入运行库；需要配套构建')
+        if block_input and not consume:
+            raise NativeUnitRejected('block inputs require private ownership')
+        consumed=(_InputsConsumed(window_inputs.consumed),) if consume else ()
+        if block_input:
+            files=(ctypes.c_ssize_t*len(window_inputs))(*(
+                raw.native_handle() if isinstance(raw,BlockInput) else -1 for raw in window_inputs))
+            consumed+=(files,)
         call.argtypes=(ctypes.c_char_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_uint32),ctypes.POINTER(_Result),
-                       ctypes.POINTER(ctypes.c_void_p),ctypes.POINTER(_WindowInput),ctypes.c_size_t)
+                       ctypes.POINTER(ctypes.c_void_p),ctypes.POINTER(_WindowInput),ctypes.c_size_t)+(
+                       (_InputsConsumed,) if consume else ())+((ctypes.POINTER(ctypes.c_ssize_t),) if block_input else ())
         call.restype=ctypes.c_int
         raw_inputs=(_WindowInput*len(window_inputs))(*(
+            _WindowInput(None,raw.size) if isinstance(raw,BlockInput) else
             _WindowInput(ctypes.addressof(raw),len(raw)) if raw is not None else _WindowInput()
             for raw in window_inputs))
     elif owned is not None or retained is not None:
@@ -225,7 +268,7 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
             elif owned is not None:completed['code']=call(*args,owned._pointer())
             elif window_inputs is not None:
                 completed['code']=call(*args,ctypes.byref(retained) if retained is not None else None,
-                                       raw_inputs,len(raw_inputs))
+                                       raw_inputs,len(raw_inputs),*consumed)
             elif retained is not None:completed['code']=call(*args,ctypes.byref(retained))
             else:completed['code']=call(*args,observer,None) if observer is not None else call(*args)
             completed['elapsed_s']=perf_counter()-started

@@ -29,6 +29,9 @@ private:
     using I=std::int64_t;
     struct Row {I start,end;std::size_t position;};
     struct Axis {std::vector<Row> rows;std::vector<I> maximum_end;std::size_t leaves=1;};
+    // Only internal pruning needs maximum ends. A leaf covers a short run
+    // of sorted rows; its exact half-open matches are read from the rows.
+    static constexpr std::size_t rows_per_leaf=16;
     const facts::Store* store_;
     mutable std::array<std::unique_ptr<Axis>,family_count> axes_;
     mutable std::map<I,Axis> function_axes_;
@@ -74,13 +77,17 @@ private:
     }
     static void build(Axis& axis,const std::uint32_t* stop) {
         std::size_t comparisons=0;
-        std::sort(axis.rows.begin(),axis.rows.end(),[&](const Row& a,const Row& b) {
+        const auto less=[&](const Row& a,const Row& b) {
             poll(stop,comparisons++);return a.start!=b.start?a.start<b.start:a.position<b.position;
-        });
-        while(axis.leaves<axis.rows.size())axis.leaves*=2;
+        };
+        if(!std::is_sorted(axis.rows.begin(),axis.rows.end(),less))std::sort(axis.rows.begin(),axis.rows.end(),less);
+        const auto blocks=(axis.rows.size()+rows_per_leaf-1)/rows_per_leaf;
+        while(axis.leaves<blocks)axis.leaves*=2;
         axis.maximum_end.assign(axis.leaves*2,-1);
         for(std::size_t i=0;i<axis.rows.size();++i) {
-            poll(stop,i);axis.maximum_end[axis.leaves+i]=axis.rows[i].end;
+            poll(stop,i);
+            auto& maximum=axis.maximum_end[axis.leaves+i/rows_per_leaf];
+            maximum=std::max(maximum,axis.rows[i].end);
         }
         for(std::size_t i=axis.leaves;i-->1;) {
             poll(stop,i);axis.maximum_end[i]=std::max(axis.maximum_end[i*2],axis.maximum_end[i*2+1]);
@@ -89,8 +96,15 @@ private:
     static void visit(const Axis& axis,std::size_t node,std::size_t left,std::size_t right,
             std::size_t upper,I start,Selection& result,std::size_t& visited,const std::uint32_t* stop) {
         poll(stop,visited++);
-        if(left>=upper||axis.maximum_end[node]<=start)return;
-        if(right-left==1){result.positions.push_back(axis.rows[left].position);return;}
+        if(left*rows_per_leaf>=upper||axis.maximum_end[node]<=start)return;
+        if(right-left==1){
+            const auto limit=std::min(upper,right*rows_per_leaf);
+            for(auto i=left*rows_per_leaf;i<limit;++i){
+                poll(stop,visited++);
+                if(axis.rows[i].end>start)result.positions.push_back(axis.rows[i].position);
+            }
+            return;
+        }
         const auto middle=left+(right-left)/2;
         visit(axis,node*2,left,middle,upper,start,result,visited,stop);
         visit(axis,node*2+1,middle,right,upper,start,result,visited,stop);

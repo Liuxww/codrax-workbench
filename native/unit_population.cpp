@@ -2835,12 +2835,13 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
     std::map<std::string,const V*> requested_findings;
     std::map<std::string,std::string> request_by_scope;
     std::set<std::string> ambiguous_requested_findings;
+    std::set<std::string> request_keys;
+    for(const auto& extra:evidence.additional)if(object(&extra.request.identity))
+        request_keys.insert(canonical_request_identity(extra.request.identity).json());
     if(const auto* findings=array(&investigation.findings))for(const auto& finding:*findings) {
         if(const auto* identity=get(finding,"request_identity");identity&&object(identity)) {
             const auto key=canonical_request_identity(*identity).json();
-            if(std::any_of(evidence.additional.begin(),evidence.additional.end(),[&](const auto& extra) {
-                return object(&extra.request.identity)&&canonical_request_identity(extra.request.identity).json()==key;
-            })) {
+            if(request_keys.count(key)) {
                 if(const auto [found,inserted]=requested_findings.emplace(key,&finding);!inserted&&
                    found->second->json()!=finding.json())ambiguous_requested_findings.insert(key);
                 if(const auto* scope=get(finding,"scope_identity")) {
@@ -2927,8 +2928,9 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         }
     }
 
+    const bool direct_cards=truthy(execution?get(*execution,"direct_cards"):nullptr);
     A matrix,hypothesis_rows,normal_control_matrix;
-    std::set<std::string> explained;
+    std::set<std::string> explained,candidate_explained,complete_hypothesis_ids;
     for(const auto& [key,hypothesis]:hypotheses) {
         std::set<std::string> target_support,baseline_support,target_unknown,baseline_unknown;
         for(const auto index:relevant) {
@@ -2942,11 +2944,12 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
                 receipts_by_id[id],key,hypothesis.mechanism,application_association_complete(descriptor.observation));
             const auto& status=assessment.status;const auto& reason=assessment.reason;const auto& impact=assessment.impact;
             if(side=="target"&&status=="supported"&&target_ids.count(id)) {
-                target_support.insert(id);explained.insert(id);
+                target_support.insert(id);candidate_explained.insert(id);
             }
             if(side=="baseline"&&status=="supported")baseline_support.insert(id);
             if(side=="target"&&target_ids.count(id)&&(status=="unassessed"||status=="insufficient"))target_unknown.insert(id);
             if(side=="baseline"&&(status=="unassessed"||status=="insufficient"))baseline_unknown.insert(id);
+            if(direct_cards)continue;
             matrix.emplace_back(O{{"hypothesis_key",key},{"hypothesis_id","hypothesis:"+key},
                 {"observation_id",id},{"side",side},{"status",status},{"reason",reason},
                 {"impact_duration_ns",impact}});
@@ -2982,12 +2985,20 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
             const auto side=normal?std::string("target"):str(request.identity,"side");
             if(side=="baseline"&&status=="supported")baseline_support.insert(id);
             if(side=="baseline"&&(status=="insufficient"||status=="unassessed"))baseline_unknown.insert(id);
+            if(direct_cards)continue;
             V row=O{{"hypothesis_key",key},{"hypothesis_id","hypothesis:"+key},
                 {"observation_id",id},{"side",side},{"metric_kind",normal?"jank_control":"jank_reference"},
                 {"role",normal?"normal_control":"baseline_reference"},{"request_identity",request.identity},
                 {"scope_identity",request.identity},{"status",status},{"reason",reason},
                 {"impact_duration_ns",assessment.impact}};
-            matrix.push_back(row);if(normal)normal_control_matrix.push_back(std::move(row));
+            if(normal)normal_control_matrix.push_back(row);
+            matrix.push_back(std::move(row));
+        }
+        // Only selected targets enter target_support. Additional controls and
+        // references have distinct observation IDs and cannot explain a target.
+        if(target_unknown.empty()) {
+            explained.insert(target_support.begin(),target_support.end());
+            if(!direct_cards)complete_hypothesis_ids.insert("hypothesis:"+key);
         }
         A target_rows,baseline_rows,target_gaps,baseline_gaps;
         for(const auto& id:target_support)target_rows.emplace_back(id);
@@ -3005,17 +3016,8 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
             {"validation_complete",target_unknown.empty()},{"baseline_validation_complete",baseline_unknown.empty()}});
     }
 
-    const auto candidate_explained=explained;
-    std::set<std::string> complete_hypothesis_ids;
-    for(const auto& hypothesis:hypothesis_rows)if(truthy(get(hypothesis,"validation_complete")))
-        complete_hypothesis_ids.insert(str(hypothesis,"id"));
-    explained.clear();
-    for(const auto& row:matrix)if(str(row,"side")=="target"&&str(row,"status")=="supported"&&
-            complete_hypothesis_ids.count(str(row,"hypothesis_id"))&&target_ids.count(str(row,"observation_id")))
-        explained.insert(str(row,"observation_id"));
     A candidate_unexplained;
     for(const auto& id:target_ids)if(!candidate_explained.count(id))candidate_unexplained.emplace_back(id);
-    const bool direct_cards=truthy(execution?get(*execution,"direct_cards"):nullptr);
     A target_ids_value,unexplained_ids,representatives_value,target_durations;
     for(const auto& id:target_ids) {
         if(!explained.count(id))unexplained_ids.emplace_back(id);
@@ -3031,15 +3033,18 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
     for(const auto& id:representative_ids)representatives_value.emplace_back(id);
     const auto explained_target=static_cast<std::int64_t>(explained.size());
     V validation=V(O{{"schema","hypothesis-validation/1"},{"rounds",V::array()},
-        {"hypotheses",V(std::move(hypothesis_rows))},{"target_jank_frames",static_cast<std::int64_t>(target_ids.size())},
-        {"explained_target_frames",explained_target},{"unexplained_target_observation_ids",V(std::move(unexplained_ids))},
+        {"target_jank_frames",static_cast<std::int64_t>(target_ids.size())},
+        {"explained_target_frames",explained_target},
         {"candidate_explained_target_frames",static_cast<std::int64_t>(candidate_explained.size())},
-        {"candidate_unexplained_target_observation_ids",V(std::move(candidate_unexplained))},
-        {"representative_observation_ids",V(std::move(representatives_value))},
         {"coverage_ratio",std::round(static_cast<double>(explained_target)/std::max<std::size_t>(1,target_ids.size())*10000.)/10000.},
-        {"matrix",V(std::move(matrix))},{"normal_control_matrix",V(std::move(normal_control_matrix))},
-        {"unkeyed_receipts",V(unkeyed_receipts)},
         {"signature_catalogue_complete",unkeyed_receipts.empty()}});
+    validation["hypotheses"]=std::move(hypothesis_rows);
+    validation["unexplained_target_observation_ids"]=std::move(unexplained_ids);
+    validation["candidate_unexplained_target_observation_ids"]=std::move(candidate_unexplained);
+    validation["representative_observation_ids"]=std::move(representatives_value);
+    validation["matrix"]=std::move(matrix);
+    validation["normal_control_matrix"]=std::move(normal_control_matrix);
+    validation["unkeyed_receipts"]=std::move(unkeyed_receipts);
 
     // Residual representative requests are bounded by the already-frozen
     // per-branch budget. An absent exact signature stays unknown after query.
@@ -3242,6 +3247,46 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
     }
     const bool terminal=output.next_requests.empty();
     output.complete=terminal;
+    A groups,formal_groups;
+    std::set<std::string> grouped_targets;
+    if(const auto* rows=array(get(validation,"hypotheses")))for(const auto& hypothesis:*rows) {
+        const auto* supported=array(get(hypothesis,"target_supported_observation_ids"));
+        if(!supported||supported->empty())continue;
+        A selected_support;
+        for(const auto& item:*supported)if(target_ids.count(string(&item)))selected_support.push_back(item);
+        if(selected_support.empty())continue;
+        const auto selected_count=static_cast<std::int64_t>(selected_support.size());
+        auto group=O{{"id",copy(get(hypothesis,"id"))},{"name",copy(get(hypothesis,"title"))},
+            {"cause",copy(get(hypothesis,"title"))},
+            {"mechanism",copy(get(hypothesis,"mechanism"))},{"signature_key",copy(get(hypothesis,"signature_key"))},
+            {"status",truthy(get(hypothesis,"validation_complete"))?V("supported"):V("insufficient")},
+            {"affected_observation_ids",V(std::move(selected_support))},{"affected_frames",selected_count},
+            {"validation_complete",copy(get(hypothesis,"validation_complete"))}};
+        for(const auto& item:*supported)if(target_ids.count(string(&item)))grouped_targets.insert(string(&item));
+        if(!direct_cards&&truthy(get(hypothesis,"validation_complete")))formal_groups.emplace_back(group);
+        groups.emplace_back(std::move(group));
+    }
+    const bool query_gaps=std::any_of(scopes.scopes.begin(),scopes.scopes.end(),[&](const auto& descriptor) {
+        const auto id=observation_id(descriptor.observation);if(!target_ids.count(id))return false;
+        const auto found=index_by_id.find(id);return found==index_by_id.end()||found->second>=evidence.scopes.size()||!evidence.scopes[found->second];
+    });
+    const bool comparison_gaps=std::any_of(comparisons.items.begin(),comparisons.items.end(),[](const auto& item) {
+        const auto status=str(item.comparison,"status");
+        return (status=="paired"||status=="cohort")&&
+            (str(item.comparison,"measurement_status")=="target_measurement_unavailable"||
+             str(item.comparison,"measurement_status")=="baseline_measurement_unavailable"||
+             str(item.comparison,"measurement_coverage")=="partial");
+    });
+    const auto result_status=(explained.size()==target_ids.size()&&!query_gaps&&!comparison_gaps)?"complete":"partial";
+    // A direct card checkpoint publishes groups, never a population receipt.
+    // All signature checks, history decisions and next requests are complete.
+    if(direct_cards) {
+        check_cancelled(control);
+        output.analysis_fields["schema"]="native-analysis-unit-analysis/1";
+        output.analysis_fields["status"]=result_status;
+        output.analysis_fields["groups"]=std::move(groups);
+        return output;
+    }
     A requested_value;for(const auto& id:requested_ids)requested_value.emplace_back(id);
     validation["rounds"]=V(A{O{{"round",round+1},{"seed_observation_ids",V(requested_value)},
         {"hypotheses_total",static_cast<std::int64_t>(hypotheses.size())},
@@ -3399,25 +3444,6 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         {"coverage_ratio",0.0},
         {"reason","cross_frame_pattern_candidates_not_provided"},
         {"uncovered_observation_ids",V(std::move(uncovered_pattern_ids))}});
-    A groups,formal_groups;
-    std::set<std::string> grouped_targets;
-    if(const auto* rows=array(get(validation,"hypotheses")))for(const auto& hypothesis:*rows) {
-        const auto* supported=array(get(hypothesis,"target_supported_observation_ids"));
-        if(!supported||supported->empty())continue;
-        A selected_support;
-        for(const auto& item:*supported)if(target_ids.count(string(&item)))selected_support.push_back(item);
-        if(selected_support.empty())continue;
-        const auto selected_count=static_cast<std::int64_t>(selected_support.size());
-        auto group=O{{"id",copy(get(hypothesis,"id"))},{"name",copy(get(hypothesis,"title"))},
-            {"cause",copy(get(hypothesis,"title"))},
-            {"mechanism",copy(get(hypothesis,"mechanism"))},{"signature_key",copy(get(hypothesis,"signature_key"))},
-            {"status",truthy(get(hypothesis,"validation_complete"))?V("supported"):V("insufficient")},
-            {"affected_observation_ids",V(std::move(selected_support))},{"affected_frames",selected_count},
-            {"validation_complete",copy(get(hypothesis,"validation_complete"))}};
-        for(const auto& item:*supported)if(target_ids.count(string(&item)))grouped_targets.insert(string(&item));
-        groups.emplace_back(group);
-        if(truthy(get(hypothesis,"validation_complete")))formal_groups.emplace_back(std::move(group));
-    }
     A unexplained_group_ids;
     for(const auto& id:target_ids)if(!grouped_targets.count(id))unexplained_group_ids.emplace_back(id);
     const bool grouping_accounted=grouped_targets.size()+unexplained_group_ids.size()==target_ids.size();
@@ -3754,18 +3780,6 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
     std::int64_t known_target=0;
     for(std::size_t i=0;i<scopes.scopes.size();++i)
         if(target_ids.count(ids[i])&&i<evidence.scopes.size()&&evidence.scopes[i])++known_target;
-    const bool query_gaps=std::any_of(scopes.scopes.begin(),scopes.scopes.end(),[&](const auto& descriptor) {
-        const auto id=observation_id(descriptor.observation);if(!target_ids.count(id))return false;
-        const auto found=index_by_id.find(id);return found==index_by_id.end()||found->second>=evidence.scopes.size()||!evidence.scopes[found->second];
-    });
-    const bool comparison_gaps=std::any_of(comparisons.items.begin(),comparisons.items.end(),[](const auto& item) {
-        const auto status=str(item.comparison,"status");
-        return (status=="paired"||status=="cohort")&&
-            (str(item.comparison,"measurement_status")=="target_measurement_unavailable"||
-             str(item.comparison,"measurement_status")=="baseline_measurement_unavailable"||
-             str(item.comparison,"measurement_coverage")=="partial");
-    });
-    const auto result_status=(explained.size()==target_ids.size()&&!query_gaps&&!comparison_gaps)?"complete":"partial";
     V coverage=V(O{{"target_jank_frames",static_cast<std::int64_t>(target_ids.size())},
         {"explained_target_frames",explained_target},{"unexplained_target_frames",static_cast<std::int64_t>(target_ids.size()-explained.size())},
         {"known_scope_frames",known_target},{"query_gaps",query_gaps},
@@ -3785,7 +3799,6 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
             if(finding!=requested_findings.end()&&str(*finding->second,"analysis_depth")=="deep")
                 materialized_deep_ids.insert(id);
         }
-        if(direct_cards)continue;
         A ranges;for(const auto& range:item.request.ranges)
             ranges.emplace_back(O{{"thread_id",range.tid},{"start_ns",range.start_ns},{"end_ns",range.end_ns}});
         request_ledger.emplace_back(O{{"observation_id",id.empty()?V():V(id)},
@@ -3825,19 +3838,26 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         {"supported_observation_ids",values(supported_representative_ids)},
         {"validation_target_ids",values(validation_target_ids)},{"residual_seed_ids",values(residual_seed_ids)},
         {"requested_fact_ids",values(requested_fact_ids)}}};
-    auto analysis=V(O{{"schema","native-analysis-unit-analysis/1"},{"status",result_status},
-        {"population_discovery",comparisons.population_discovery},
-        {"representative_plan",comparisons.representative_plan},
-        {"deep_investigation_plan",deep_plan_for_analysis},
-        {"hypothesis_validation",validation},{"impact_attribution",attribution},
-        {"pattern_impact_attribution",pattern_attribution},
-        {"cross_frame_patterns",V(cross_frame_patterns)},
-        {"normal_control_matrix",copy(get(validation,"normal_control_matrix"))},
-        {"history_reviews",selected_history_review},
-        {"groups",V(std::move(groups))},{"formal_groups",V(std::move(formal_groups))},
-        {"scope_views",V(std::move(scope_views))},{"coverage",coverage},
-        {"grouping_coverage",grouping_coverage},
-        {"frame_comparisons",V(comparison_rows)}});
+    // Map initializer lists copy their const elements, including whole evidence trees.
+    // Transfer the finished collections once, after the last cross-frame lookup.
+    auto& analysis=output.analysis_fields;
+    analysis["schema"]="native-analysis-unit-analysis/1";
+    analysis["status"]=result_status;
+    analysis["population_discovery"]=comparisons.population_discovery;
+    analysis["representative_plan"]=comparisons.representative_plan;
+    analysis["deep_investigation_plan"]=std::move(deep_plan_for_analysis);
+    analysis["normal_control_matrix"]=copy(get(validation,"normal_control_matrix"));
+    analysis["hypothesis_validation"]=std::move(validation);
+    analysis["impact_attribution"]=std::move(attribution);
+    analysis["pattern_impact_attribution"]=std::move(pattern_attribution);
+    analysis["cross_frame_patterns"]=std::move(cross_frame_patterns);
+    analysis["history_reviews"]=std::move(selected_history_review);
+    analysis["groups"]=std::move(groups);
+    analysis["formal_groups"]=std::move(formal_groups);
+    analysis["scope_views"]=std::move(scope_views);
+    analysis["coverage"]=std::move(coverage);
+    analysis["grouping_coverage"]=std::move(grouping_coverage);
+    analysis["frame_comparisons"]=std::move(comparison_rows);
     const auto requested_kind=execution?str(*execution,"kind"):std::string();
     const bool startup_mode=requested_kind=="startup"||std::any_of(scopes.scopes.begin(),scopes.scopes.end(),[](const auto& scope) {
         return scope.purpose=="startup"||observation_metric_kind(scope.observation,scope.purpose)=="startup";
@@ -3856,33 +3876,26 @@ PopulationOutput validate_population(const ScopePlan& scopes,const EvidenceSet& 
         analysis["window_calculations"]=build_window_calculations(scopes,evidence,comparisons,investigation);
         project_window_execution(analysis);
     }
-    output.analysis_fields=std::move(analysis);
-    if(direct_cards)return output; // Investigation decisions and next_requests are already complete.
-    output.continuation=V(O{{"round",round+1},{"terminal",terminal},
-        {"requested_observation_ids",V(requested_value)},
-        {"unexplained_target_observation_ids",copy(get(validation,"unexplained_target_observation_ids"))}});
-    output.receipt=V(O{{"schema","native-analysis-unit-population-receipt/1"},
-        {"population_discovery",comparisons.population_discovery},
-        {"representative_plan",comparisons.representative_plan},
-        {"deep_investigation_plan",deep_plan_for_analysis},
-        {"hypothesis_validation",validation},{"impact_attribution",attribution},
-        {"pattern_impact_attribution",pattern_attribution},
-        {"cross_frame_patterns",V(std::move(cross_frame_patterns))},
-        {"normal_control_matrix",copy(get(validation,"normal_control_matrix"))},
-        {"history_reviews",std::move(selected_history_review)},
-        {"groups",copy(get(output.analysis_fields,"groups"))},
-        {"formal_groups",copy(get(output.analysis_fields,"formal_groups"))},
-        {"scope_views",copy(get(output.analysis_fields,"scope_views"))},
-        {"coverage",copy(get(output.analysis_fields,"coverage"))},
-        {"grouping_coverage",copy(get(output.analysis_fields,"grouping_coverage"))},
-        {"frame_comparisons",V(std::move(comparison_rows))},
-        {"target_observation_ids",V(std::move(target_ids_value))},
-        {"target_observation_durations",V(std::move(target_durations))},
-        {"query_request_ledger",V(std::move(request_ledger))},
-        {"analysis_status",result_status},
-        {"complete",terminal}});
-    if(startup_mode)output.receipt["startup_calculations"]=copy(get(output.analysis_fields,"startup_calculations"));
-    if(fence_mode)output.receipt["window_calculations"]=copy(get(output.analysis_fields,"window_calculations"));
+    output.continuation["round"]=round+1;
+    output.continuation["terminal"]=terminal;
+    output.continuation["requested_observation_ids"]=std::move(requested_value);
+    output.continuation["unexplained_target_observation_ids"]=
+        analysis.at("hypothesis_validation").at("unexplained_target_observation_ids");
+    // Only the full receipt needs a separate snapshot before business projection.
+    auto& receipt=output.receipt;
+    receipt["schema"]="native-analysis-unit-population-receipt/1";
+    for(const auto* key:{"population_discovery","representative_plan","deep_investigation_plan",
+            "hypothesis_validation","impact_attribution","pattern_impact_attribution","cross_frame_patterns",
+            "normal_control_matrix","history_reviews","groups","formal_groups","scope_views","coverage",
+            "grouping_coverage","frame_comparisons"})
+        receipt[key]=analysis.at(key);
+    receipt["target_observation_ids"]=std::move(target_ids_value);
+    receipt["target_observation_durations"]=std::move(target_durations);
+    receipt["query_request_ledger"]=std::move(request_ledger);
+    receipt["analysis_status"]=result_status;
+    receipt["complete"]=terminal;
+    if(startup_mode)receipt["startup_calculations"]=analysis.at("startup_calculations");
+    if(fence_mode)receipt["window_calculations"]=analysis.at("window_calculations");
     return output;
 }
 

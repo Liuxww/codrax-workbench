@@ -21,6 +21,7 @@
 #include "trace_source_metadata.h"
 #include "event_decode_registry.h"
 #include "mapped_input.h"
+#include "window_source_index.h"
 #include "analysis_unit_contract.h"
 #include "unit_json.h"
 #include "sys_text_export.h"
@@ -40,24 +41,22 @@ struct SysRow { std::uint64_t stamp,line,body_offset,body_size; std::int64_t pid
 struct SysFilemap { std::uint64_t stamp,offset,ino,major,minor; std::int64_t tid,cpu,order; };
 namespace {
 // Keep offsets relative to the original mapped file, including annotations.
-std::uint64_t sys_container_offset(const unsigned char* data,std::uint64_t size,
+template<class Number>
+std::uint64_t find_sys_container(Number number,std::uint64_t size,
         const std::uint32_t* cancelled=nullptr) {
-    const auto number=[&](std::uint64_t p,unsigned n) {
-        std::uint64_t v=0;for(unsigned i=0;i<n;++i)v|=std::uint64_t(data[p+i])<<(i*8);return v;
-    };
     const auto header=[&](std::uint64_t p) {
         return p<=size&&size-p>=20&&number(p,2)&&((number(p+8,4)>>1)&31);
     };
     if(size>=12&&(number(0,2)==0xdf49||number(0,2)==0x1234))return 0;
     if(header(0)) {
         const auto magic=number(0,2);
-        if(magic==0xdf49||magic==0x1234||(data[2]==1&&number(4,2)==1&&number(16,4)<=size-20))return 0;
+        if(magic==0xdf49||magic==0x1234||(number(2,1)==1&&number(4,2)==1&&number(16,4)<=size-20))return 0;
     }
     const auto limit=std::min<std::uint64_t>(size,1024*1024);unsigned candidates=0;
     for(std::uint64_t p=1;p<limit&&size-p>=20;++p) {
         if((p&4095u)==0&&cancelled&&*cancelled)throw std::runtime_error("native SYS decode cancelled");
         const auto magic=number(p,2);
-        if((magic!=0xdf49&&magic!=0x1234)||!header(p)||data[p+2]!=1||number(p+4,2)!=1)continue;
+        if((magic!=0xdf49&&magic!=0x1234)||!header(p)||number(p+2,1)!=1||number(p+4,2)!=1)continue;
         if(++candidates>64)throw std::runtime_error("too many HiTrace header candidates in annotation prefix");
         bool formats=false,raw=false,valid=true;std::uint64_t at=p+12;unsigned sections=0;
         while(at<size) {
@@ -115,9 +114,65 @@ static std::uint64_t checked_stamp(std::uint64_t base,std::uint64_t delta) {
 // The absolute record offset breaks timestamp ties as in the Python heap.
 using Cursor=std::tuple<std::uint64_t,std::uint64_t,std::uint64_t,std::uint64_t>;
 constexpr std::uint64_t raw_page_size=4096;
+// The timestamp merge jumps between CPU sections. Keep a bounded set of
+// active blocks with one page of overlap for unaligned section starts.
+struct SysBlocks {
+    static constexpr std::size_t span=256*1024;
+    struct Block {
+        std::uint64_t start=0,used=0;
+        std::unique_ptr<unsigned char[]> bytes;
+    };
+    std::array<Block,16> blocks{};
+    std::uint64_t clock=0;
+    const perfsage::unit::WindowSourceIndex& source;
+    const std::uint32_t* cancelled;
+    SysBlocks(const perfsage::unit::WindowSourceIndex& input,const std::uint32_t* flag)
+        :source(input),cancelled(flag){}
+    void read(std::uint64_t pos,unsigned char* dst,std::size_t length)const {
+        while(length) {
+            if(cancelled&&*cancelled)throw std::runtime_error("trace parsing cancelled");
+            auto count=std::min(length,span+raw_page_size);
+            auto n=source.read_block(pos,dst,count);
+            if(!n||n>count)throw std::runtime_error("short SYS block read");
+            pos+=n;dst+=n;length-=n;
+        }
+    }
+    const unsigned char* get(std::uint64_t pos) {
+        auto start=pos/span*span;
+        auto* victim=&blocks.front();
+        for(auto& block:blocks) {
+            if(block.start==start&&block.bytes) {
+                block.used=++clock;
+                return block.bytes.get()+(pos-start);
+            }
+            if(block.used<victim->used)victim=&block;
+        }
+        if(!victim->bytes)victim->bytes.reset(new unsigned char[span+raw_page_size]);
+        read(start,victim->bytes.get(),std::min<std::uint64_t>(span+raw_page_size,source.source_bytes-start));
+        victim->start=start;victim->used=++clock;
+        return victim->bytes.get()+(pos-start);
+    }
+};
 struct Page { std::uint64_t stamp,offset,base,cpu; };
 struct Reader {
     const unsigned char* data; std::uint64_t size,line=0,maximum,position=0;
+    std::unique_ptr<SysBlocks> blocks;
+    const unsigned char* active=nullptr;
+    std::uint64_t active_start=0;
+    const unsigned char* at(std::uint64_t p) {
+        if(data)return data+p;
+        if(!active||p-active_start>=SysBlocks::span) {
+            active_start=p/SysBlocks::span*SysBlocks::span;
+            active=blocks->get(active_start);
+        }
+        return active+(p-active_start);
+    }
+    std::string section(std::uint64_t offset,std::size_t length)const {
+        if(data)return std::string(reinterpret_cast<const char*>(data+offset),length);
+        std::string text(length,'\0');
+        blocks->read(offset,reinterpret_cast<unsigned char*>(text.data()),length);
+        return text;
+    }
     std::vector<Page> pages;
     std::priority_queue<Cursor,std::vector<Cursor>,std::greater<Cursor>> heap;
     std::unordered_map<std::uint32_t,Format> formats;
@@ -126,10 +181,11 @@ struct Reader {
     std::vector<SysFilemap> filemaps;
     bool advance=false; Cursor prior;
     Reader(const unsigned char* p,std::uint64_t n,std::uint64_t budget):data(p),size(n),maximum(budget) {}
-    std::uint64_t number(std::uint64_t p,std::uint64_t n) const {
+    std::uint64_t number(std::uint64_t p,std::uint64_t n) {
         if(p>size || n>size-p || n>8) throw std::runtime_error("raw event exceeds page");
         std::uint64_t value=0;
-        for(std::uint64_t i=0;i<n;++i) value|=std::uint64_t(data[p+i])<<(8*i);
+        const auto* src=at(p);
+        for(std::uint64_t i=0;i<n;++i) value|=std::uint64_t(src[i])<<(8*i);
         return value;
     }
     void add(std::uint64_t cursor,std::uint64_t page_index) {
@@ -178,7 +234,8 @@ struct Reader {
                 auto location=integer(record,length,f,true);offset=location&65535;size_=(location>>16)&65535;
                 if(offset>length || size_>length-offset) return {};
             }
-            const char* p=reinterpret_cast<const char*>(data+record+offset);
+            if(!size_)return {};
+            const char* p=reinterpret_cast<const char*>(at(record+offset));
             const void* zero=std::memchr(p,0,static_cast<std::size_t>(size_));
             return std::string_view(p,zero ? static_cast<const char*>(zero)-p : static_cast<std::size_t>(size_));
     }
@@ -212,10 +269,10 @@ struct Reader {
         if(f.flags&2)return std::string(string_field(record,length,f));
         auto value=integer(record,length,f);
         if(f.flags&8) {
-            std::ostringstream out;out<<"0x";
-            if((f.flags&1) && signed_bits(value)<0) out<<'-'<<std::hex<<(~value+1);
-            else out<<std::hex<<value;
-            return out.str();
+            char buffer[19]={'0','x','-'};
+            const bool negative=(f.flags&1)&&signed_bits(value)<0;
+            auto end=std::to_chars(buffer+2+negative,buffer+sizeof(buffer),negative?~value+1:value,16).ptr;
+            return std::string(buffer,end);
         }
         return f.flags&1 ? std::to_string(signed_bits(value)) : std::to_string(value);
     }
@@ -327,7 +384,11 @@ SYS_API int perfsage_sys_decoder_abi() noexcept {return 2;}
 SYS_API int perfsage_sys_header_offset(const unsigned char* data,std::uint64_t size,
         std::uint64_t* output) noexcept {
     if(!data||!output)return 2;
-    try {*output=sys_container_offset(data,size);return 0;}catch(...) {return 2;}
+    try {
+        Reader reader(data,size,0);
+        *output=find_sys_container([&](auto p,auto n){return reader.number(p,n);},size);
+        return 0;
+    }catch(...) {return 2;}
 }
 
 #ifndef PERFSAGE_REFERENCE_PARSERS_ONLY
@@ -380,15 +441,15 @@ std::uint64_t load_sys_metadata(Reader& reader,std::uint64_t max_bytes,std::uint
     std::map<std::int64_t,std::string>& names,std::map<std::int64_t,std::int64_t>& processes,
     std::vector<SysSegment>& segments,perfsage::facts::Store& captured_metadata,
     perfsage::facts::Array& section_inventory) {
-    const auto* data=reader.data;const auto size=reader.size;
+    const auto size=reader.size;
     if(size<12)throw std::runtime_error("truncated HiTrace file header");
-    const auto header_offset=sys_container_offset(data,size,cancelled);
+    const auto header_offset=find_sys_container([&](auto p,auto n){return reader.number(p,n);},size,cancelled);
     const auto cpus=(reader.number(header_offset+8,4)>>1)&31;
     if(!cpus)throw std::runtime_error("invalid HiTrace CPU count");
         const auto metadata_text=[&](std::uint64_t offset,std::uint64_t length) {
             // Annotation/header metadata is bounded independently of raw pages.
             if(length>1024*1024)return;
-            const std::string text(reinterpret_cast<const char*>(data+offset),std::size_t(length));
+            const auto text=reader.section(offset,std::size_t(length));
             if(!perfsage::facts::valid_utf8(text)||text.find('\0')!=std::string::npos)return;
             std::istringstream lines(text);std::string line;std::int64_t position=0;
             while(std::getline(lines,line)) {
@@ -405,9 +466,9 @@ std::uint64_t load_sys_metadata(Reader& reader,std::uint64_t max_bytes,std::uint
             if(++section_count>max_events)throw FactsBudgetExceeded("HiTrace metadata section budget exceeded");
             section_inventory.emplace_back(perfsage::facts::Object{{"type",std::int64_t(type)},{"size",std::int64_t(length)}});
             if(type==33)metadata_text(p,length);
-            if(type==1)sys_formats(reader,std::string(reinterpret_cast<const char*>(data+p),std::size_t(length)),event_names);
+            if(type==1)sys_formats(reader,reader.section(p,std::size_t(length)),event_names);
             else if(type==2||type==3){
-                std::istringstream rows(std::string(reinterpret_cast<const char*>(data+p),std::size_t(length)));std::string row;
+                std::istringstream rows(reader.section(p,std::size_t(length)));std::string row;
                 while(std::getline(rows,row)){
                     row.erase(std::remove(row.begin(),row.end(),'\t'),row.end());row=sys_trim(row);const auto split=row.find(' ');
                     if(split==std::string::npos)continue;
@@ -617,10 +678,10 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
     const std::uint32_t* cancelled,const char* const* present_names,std::size_t present_count,
     const char* const* present_fields,int present_continuous,void** output,int metadata_only,
     const std::int64_t* ranges=nullptr,std::size_t range_count=0,std::shared_ptr<void>* shared_index=nullptr,
-    bool startup_catalogue=false)noexcept{
+    bool startup_catalogue=false,const perfsage::unit::WindowSourceIndex* source=nullptr)noexcept{
     if(output)*output=nullptr;sys_facts_error.clear();
     try{
-        if(!output||!data)throw std::runtime_error("invalid HiTrace fact build input");
+        if(!output||(!data&&!source))throw std::runtime_error("invalid HiTrace fact build input");
         if(size>max_bytes||size>std::uint64_t((std::numeric_limits<std::size_t>::max)()))
             throw FactsBudgetExceeded("trace byte budget exceeded");
         if(max_events>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
@@ -629,6 +690,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         auto index=indexed?std::static_pointer_cast<SysFactIndex>(*shared_index):
             std::make_shared<SysFactIndex>(data,size,max_events);
         auto& [reader,event_names,names,processes,captured_metadata,section_inventory,decode_plans,records,wide_records,header_offset]=*index;
+        if(source)reader.blocks=std::make_unique<SysBlocks>(*source,cancelled);
         if(!indexed) {
         std::vector<SysSegment> segments;
         header_offset=load_sys_metadata(reader,max_bytes,max_events,cancelled,event_names,
@@ -710,6 +772,13 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         // Each fixed SYS format overwrites the same fields on every valid
         // row. Reuse their map nodes locally, never in the shared index.
         std::unordered_map<std::uint32_t,perfsage::facts::Event> header_events;
+        // Scheduler formats are fixed for this decode pass. Bind field slots
+        // after all flat_map insertions, preserving wire order and alias precedence.
+        struct SchedulerRow {
+            perfsage::facts::Event event{};
+            std::vector<std::pair<const Field*,std::string*>> fields;
+        };
+        std::unordered_map<std::uint32_t,SchedulerRow> scheduler_rows;
         while(indexed?line<record_count:reader.next(cursor)){
             if(indexed) {
                 const auto location=wide?wide_records[line]:records[line];
@@ -841,10 +910,32 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 last_observed=static_cast<std::int64_t>(timestamp);
                 continue;
             }
-            perfsage::facts::Event e{std::int64_t(timestamp),0,std::int64_t(cpu),std::int64_t(line),event_name,"","",{}};
+            perfsage::facts::Event ordinary{};
+            SchedulerRow* reuse=nullptr;
+            if(format.scheduler&&!outside&&!decode_plan.text_body&&!decode_plan.present) {
+                auto [it,inserted]=scheduler_rows.try_emplace(id);
+                reuse=&it->second;
+                if(inserted) {
+                    auto& fields=reuse->event.fields;
+                    for(const auto& field:format.fields)
+                        if(field.name.rfind("common_",0)!=0)fields.try_emplace(field.output_name());
+                    for(const auto& field:format.fields) {
+                        if(field.name=="common_pid")reuse->fields.emplace_back(&field,nullptr);
+                        else if(field.name.rfind("common_",0)!=0)
+                            reuse->fields.emplace_back(&field,&fields.at(field.output_name()));
+                    }
+                }
+            }
+            auto& e=reuse?reuse->event:ordinary;
+            e.stamp=std::int64_t(timestamp);e.tid=0;e.cpu=std::int64_t(cpu);e.line=std::int64_t(line);e.kind=event_name;
             std::vector<std::pair<std::string,std::string>> values;
             try{
-                for(const auto& field:format.fields){
+                if(reuse) {
+                    for(const auto& [field,destination]:reuse->fields) {
+                        if(destination)*destination=reader.field(record,length,*field);
+                        else e.tid=reader.signed_integer(record,length,*field);
+                    }
+                } else for(const auto& field:format.fields){
                     if(field.name=="common_pid")e.tid=reader.signed_integer(record,length,field);
                     if(field.name.rfind("common_",0)==0)continue;
                     if(decode_plan.marker_body) {
@@ -931,6 +1022,13 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
      catch(const std::exception& e){sys_facts_error=e.what();return 1;}catch(...){sys_facts_error="native SYS fact allocation failed";return 1;}
 }
 
+int perfsage_sys_block_facts_build(const perfsage::unit::WindowSourceIndex& source,
+    std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
+    const std::uint32_t* cancelled,const char* const* names,std::size_t count,
+    const char* const* fields,int continuous,void** output)noexcept {
+    return sys_facts_build(nullptr,source.source_bytes,max_bytes,max_events,max_line,cancelled,
+        names,count,fields,continuous,output,0,nullptr,0,nullptr,false,&source);
+}
 SYS_API int perfsage_sys_facts_build(const unsigned char* data,std::uint64_t size,
     std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
     const std::uint32_t* cancelled,const char* const* present_names,std::size_t present_count,

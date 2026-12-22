@@ -2,12 +2,15 @@
 #include "unit_clock.h"
 #include "unit_operations_detail.h"
 #include "analysis_evidence.h"
+#include "resource_measurement_index.h"
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 
 using namespace perfsage::unit;
 using V=perfsage::facts::Value;using O=perfsage::facts::Object;using A=perfsage::facts::Array;
@@ -28,6 +31,7 @@ void verify_builder_finalization(){
     emit(31,1,"binder_transaction",{{"transaction","8"}});
     emit(32,2,"binder_transaction_received",{{"transaction","8"}});
     emit(40,1,"binder_transaction",{{"transaction","9"}});
+    emit(41,2,"binder_transaction_received",{{"transaction","7"}});
     // Append buffers and discarded-marker tails must not remain reserved for
     // the complete query lifetime. Compare resource ownership and fact values.
     builder.store.states[77].reserve(8192);
@@ -49,7 +53,7 @@ void verify_builder_finalization(){
     assert(store.timelines.at("priorities").at(77).capacity()<8192);
     assert(store.timelines.at("priorities").at(77)[0].a()==10);
     const auto events=store.event_rows("binder_events");
-    assert(events.size()==8&&events[0].at("event").text()=="binder_transaction_received");
+    assert(events.size()==9&&events[0].at("event").text()=="binder_transaction_received");
     const auto& paired=store.metadata.at("binder_pairs");
     const auto pairs=store.event_rows("binder_pairs");
     assert(pairs.size()==2);
@@ -57,7 +61,273 @@ void verify_builder_finalization(){
     assert(pairs[0].at("evidence_lines").items()[0].integer()==2);
     assert(pairs[0].at("evidence_lines").items()[1].integer()==1);
     assert(pairs[1].at("start_ns").integer()==20&&pairs[1].at("end_ns").integer()==21);
-    assert(paired.at("ambiguous").items().size()==3);
+    const auto& ambiguous=paired.at("ambiguous").items();
+    assert(ambiguous.size()==4&&ambiguous[0].at("sends").integer()==2);
+    assert(ambiguous[1].at("sends").integer()==0&&ambiguous[1].at("receive_line").integer()==9);
+    assert(ambiguous[2].at("send_lines").json()=="[5,6]"&&ambiguous[3].at("send_lines").json()=="[8]");
+}
+
+void verify_wait_and_event_order(){
+    using namespace perfsage::facts;
+    Builder builder;
+    auto& states=builder.store.states[10];
+    states.emplace_back(6000000,7000000,30,31,-1,4);
+    states.emplace_back(1000000,5001000,10,11,-1,4);
+    states.emplace_back(4000000,5000000,20,21,-1,4);
+    for(I line=1;line<=4;++line)
+        builder.consume({5000000,10,0,line,"sched_blocked_reason","main","raw "+std::to_string(line),
+            {{"pid","10"},{"caller","io_schedule"},{"io_wait",line==1?"1":"0"}}});
+    builder.finish({},{});
+    const auto reasons=builder.store.blocked_rows(10);
+    // Containment wins over proximity. At the exclusive end, starts at
+    // exactly +/-1ms are eligible and the source line breaks the tie.
+    assert(reasons.size()==4&&reasons[0].at("wait_start_line").integer()==10);
+    assert(states[1].kind==5&&reasons[0].at("caller").text()=="io_schedule");
+    assert(reasons[1].at("wait_start_line").integer()==20&&states[2].kind==4);
+    assert(reasons[2].at("wait_start_line").integer()==30);
+    assert(reasons[3].at("wait_start_ns").null()&&reasons[3].at("raw").text()=="raw 4");
+
+    CompactRows rows;
+    rows.append(O{{"time",20},{"tag","first"}});
+    rows.append(O{{"extra",1},{"time",10},{"tag","other"}});
+    rows.append(O{{"time",20},{"tag","second"}});
+    rows.append(O{{"time",V()},{"tag","null"}});
+    rows.sort("time");
+    assert(rows.field(0,"tag").text()=="null"&&rows.field(1,"tag").text()=="other");
+    assert(rows.field(2,"tag").text()=="first"&&rows.field(3,"tag").text()=="second");
+}
+
+void verify_marker_order(){
+    perfsage::facts::Builder builder;I line=0;
+    const auto emit=[&](I tid,I us,const char* body,I cpu=0){
+        builder.consume({us*1000,tid,cpu,++line,"print","app",body,{}});
+    };
+    emit(10,1,"B|10|parent");emit(10,2,"B|10|child");emit(10,3,"E");emit(10,4,"E");
+    emit(10,4,"B|10|sibling");emit(10,5,"E");
+    emit(20,6,"S|20|async|1");emit(20,7,"B|20|open");emit(20,8,"B|20|kept");
+    emit(20,9,"E");emit(21,10,"F|20|async|1");
+    emit(20,11,"S|20|async|1");emit(21,12,"F|20|async|1");
+    emit(30,15,"B|30|later");emit(30,16,"E");
+    emit(30,13,"B|30|earlier",1);emit(30,14,"E",1);
+    builder.finish({},{});
+    const auto& ordered=builder.store.function_rows(10);
+    assert(ordered.size()==3&&ordered[0].name=="parent"&&ordered[1].parent==0);
+    assert(ordered[2].name=="sibling"&&ordered[2].parent==-1);
+    const auto& mixed=builder.store.function_rows(20);
+    assert(builder.store.open_markers==1&&mixed.size()==3);
+    assert(mixed[0].asynchronous&&mixed[0].finish==21&&mixed[0].start()==6000);
+    assert(mixed[1].name=="kept"&&mixed[1].parent==-1&&mixed[2].start()==11000);
+    const auto& reordered=builder.store.function_rows(30);
+    assert(reordered.size()==2&&reordered[0].name=="earlier"&&reordered[1].name=="later");
+}
+
+void verify_packed_states(){
+    using perfsage::facts::State;
+    static_assert(sizeof(State)<=24,"scheduler row grew beyond the packed layout");
+    constexpr I segment=(I{1}<<32)*1000;
+    State short_row(segment+1999,segment+3999,0,UINT32_MAX,253,1);
+    assert(!short_row.is_wide()&&short_row.cpu()==253&&short_row.line()==0&&short_row.end_line()==UINT32_MAX);
+    assert(short_row.start()==segment+1000&&short_row.end()==segment+3000);
+    State cross(segment-1000,segment+2000,12,13,-1,3);
+    assert(cross.is_wide()&&cross.start()==segment-1000&&cross.end()==segment+2000);
+    State copied=cross;
+    cross.set_end(segment-1);
+    assert(!cross.is_wide()&&cross.end()==segment-1000&&cross.cpu()==-1);
+    assert(copied.is_wide()&&copied.end()==segment+2000&&copied.kind==3);
+    short_row=copied;
+    copied.set_end(INT64_MAX);
+    assert(copied.end()==INT64_MAX/1000*1000&&short_row.end()==segment+2000);
+    State wide(1000,2000,INT64_MAX,INT64_MAX-1,INT64_MAX,4);
+    std::vector<State> rows;
+    rows.push_back(std::move(wide));rows.push_back(short_row);rows.push_back(cross);
+    std::swap(rows[0],rows[2]);
+    assert(!rows[0].is_wide()&&rows[1].line()==12&&rows[1].end_line()==13);
+    assert(rows[2].cpu()==INT64_MAX&&rows[2].line()==INT64_MAX&&rows[2].end_line()==INT64_MAX-1);
+    rows[2]=rows[0];
+    assert(!rows[2].is_wide()&&rows[2].kind==3&&rows[2].cpu()==-1);
+}
+
+void verify_resource_index_blocks(){
+    using Index=perfsage::analysis::ResourceMeasurementIndex;
+    perfsage::facts::Store store;
+    auto& calls=store.functions[10];
+    // Three blocks, including a partial tail. Reverse insertion and repeated
+    // starts exercise original ordinal order independently of tree traversal.
+    for(I i=34;i>=0;--i){
+        const auto start=(i/2)*10000,end=i==0?300000:start+5000;
+        store.append_event("cpu_idle_intervals",O{{"start_ns",start},{"end_ns",end}});
+        calls.emplace_back(start,end,1,2,10,-1,10,-1,"call","",i==17,i!=16);
+    }
+    Index index(store);
+    std::uint32_t cancelled=1;
+    bool stopped=false;
+    try{index.select_functions(10,0,1000,&cancelled);}catch(const std::runtime_error&){stopped=true;}
+    assert(stopped);
+    for(I t=0;t<310000;t+=5000){
+        std::vector<std::size_t> all,functions;
+        for(std::size_t i=0;i<calls.size();++i){
+            const auto& row=calls[i];
+            if(row.start()>=t+10000||row.end()<=t)continue;
+            all.push_back(i);
+            if(row.closed&&!row.asynchronous)functions.push_back(i);
+        }
+        const auto hits=index.select(Index::idle,{{t,t+6000},{t+5000,t+10000}},nullptr);
+        assert(hits.positions==all);
+        assert(index.select_functions(10,t,t+10000,nullptr).positions==functions);
+    }
+}
+
+void verify_sparse_function_and_evidence(){
+    using namespace perfsage::facts;
+    static_assert(sizeof(FunctionCookie)==sizeof(void*));
+    Function original;
+    assert(original.cookie.empty()&&original.cookie=="");
+    original.cookie="0|exact";
+    Function copied=original;
+    original.cookie="";
+    assert(original.cookie.empty()&&copied.cookie.rfind("0|",0)==0);
+    const V projected=O{{"cookie",copied.cookie}};
+    assert(projected.at("cookie").text()=="0|exact");
+    const auto large=std::string(160,'x');
+    copied.cookie=large;
+    std::vector<Function> functions;
+    functions.push_back(std::move(copied));
+    functions.push_back(original);
+    std::swap(functions[0],functions[1]);
+    assert(functions[0].cookie.empty()&&functions[1].cookie==large);
+
+    CompactRows rows;
+    const V mixed=O{{"time",20},{"first",A{I(INT64_MIN),I(INT64_MAX)}},{"second",A{7,7}},
+                    {"other",A{true,9}},{"empty",A{}},{"label","keep"}};
+    const V earlier=O{{"time",10},{"first",A{3,4}}};
+    rows.append(mixed);
+    rows.append(mixed);
+    rows.replace_last(earlier);
+    rows.append(O{{"time",20},{"second",A{1,2}}});
+    rows.sort("time");
+    assert(rows.project(0).json()==earlier.json()&&rows.project(1).json()==mixed.json());
+    assert(rows.field(2,"second").json()=="[1,2]"&&rows.field(2,"first").null());
+    auto detached=rows.field(1,"first");detached.items()[0]=0;
+    assert(rows.field(1,"first").items()[0].integer()==INT64_MIN);
+}
+
+void verify_compact_storage(const std::filesystem::path& root){
+    using namespace perfsage::facts;
+    Builder builder;
+    builder.consume({1000,10,0,1,"print","task","B|10|function after wire metadata",{}});
+    builder.consume({2000,10,0,2,"print","task","E",{}});
+    builder.consume({3000,10,0,3,"print","task","S|10|async|0|long-raw-cookie-token",{}});
+    builder.consume({4000,11,0,4,"print","receiver","F|10|async|0|long-raw-cookie-token",{}});
+    builder.consume({5000,10,0,5,"binder_transaction","task","",{{"transaction","111"}}});
+    builder.consume({6000,11,0,6,"binder_transaction_received","receiver","",{{"transaction","111"}}});
+    auto& store=builder.store;
+    const auto event=[](I i){
+        return V(O{{"timestamp_ns",i*1000},{"dev","1:2"},{"ino_text",std::string(60,'x')+std::to_string(i)}});
+    };
+    for(I i=0;i<257;++i)store.append_event("filemap_events",event(i));
+    constexpr I segment=(I{1}<<32)*1000;
+    store.states[10].emplace_back(1000,2000,1,2,-1,2);
+    store.states[10].emplace_back(segment-1000,segment+1000,1,2,254,1);
+    const V scalars=O{{"a",V()},{"b",false},{"c",true},{"d",0},{"e",255},{"f",256},
+        {"g",65535},{"h",65536},{"i",I(UINT32_MAX)},{"j",I(UINT32_MAX)+1},
+        {"k",I(INT64_MIN)},{"l",I(INT64_MAX)},{"m",-0.0},{"n",1.25},{"z","label"}};
+    const V nested=O{{"start_ns",1000},{"first",A{1,2}},{"second",O{{"id","nested"}}}};
+    store.append_event("interrupt_intervals",nested);
+    store.replace_last_event("interrupt_intervals",scalars);
+    store.append_event("interrupt_intervals",nested);
+    store.append_event("instant_markers",scalars);
+    store.append_event("instant_markers",nested);
+    for(const auto* family:{"interrupt_intervals","instant_markers"}){
+        const auto rows=store.event_rows(family);
+        for(const auto& [name,value]:std::get<O>(scalars.data))
+            assert(rows[0].at(name).json()==value.json());
+        assert(rows[0].project().json()==scalars.json()&&rows[1].project().json()==nested.json());
+    }
+    store.next_info.threads["10"].reserve(8192);
+    store.next_info.append("10",1000,"0x01,0,1",1);
+    store.blocked["10"].append(O{{"raw","observed text"},{"timestamp_ns",1000}});
+    const auto wire=[&](const Store& data,const char* filename){
+        const auto path=root/filename;
+        data.save(path.u8string());
+        std::ifstream input(path,std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>());
+    };
+    const auto original=wire(store,"original.psfacts");
+    const auto before=store.estimated_resident_bytes();
+    store.compact_event_family("filemap_events");
+    assert(store.estimated_resident_bytes()<before);
+    assert(wire(store,"compact.psfacts")==original);
+    builder.finish({},{});
+    assert(store.next_info.rows(10).capacity()<8192);
+    assert(store.event_rows("filemap_events")[256].project().json()==event(256).json());
+    const auto saved=wire(store,"before.psfacts");
+    auto restored=Store::load((root/"before.psfacts").u8string());
+    const auto& states=restored.state_rows(10);
+    assert(states.size()==2&&states[0].cpu()==-1&&states[1].cpu()==254);
+    assert(states[1].start()==segment-1000&&states[1].end()==segment+1000&&states[1].end_line()==2);
+    for(const auto* family:{"interrupt_intervals","instant_markers"}){
+        const auto rows=restored.event_rows(family);
+        assert(rows.size()==2&&rows[0].project().json()==scalars.json()&&rows[1].project().json()==nested.json());
+        assert(std::signbit(std::get<double>(rows[0].at("m").data)));
+    }
+    assert(restored.function_rows(10).at(0).name=="function after wire metadata");
+    assert(restored.function_rows(10).at(0).cookie.empty());
+    const auto& async=restored.function_rows(10).at(1);
+    assert(async.asynchronous&&async.finish==11&&async.cookie=="0|long-raw-cookie-token");
+    assert(restored.event_rows("binder_pairs").size()==1);
+    assert(restored.event_rows("binder_pairs")[0].at("evidence_lines").json()=="[5,6]");
+    assert(restored.blocked_rows(10)[0].at("raw").text()=="observed text");
+    assert(restored.next_info.texts.at(restored.next_info.rows(10).at(0).text_id)=="0x01,0,1");
+    assert(wire(restored,"after.psfacts")==saved);
+    // A write after compaction must reuse the old IDs. Duplicating a text
+    // in the compact wire dictionary would make the subsequent load fail.
+    restored.append_event("filemap_events",event(1));
+    restored.replace_last_event("filemap_events",event(257));
+    restored.append_event("filemap_events",event(0));
+    restored.save((root/"extended.psfacts").u8string());
+    const auto extended=Store::load((root/"extended.psfacts").u8string());
+    const auto events=extended.event_rows("filemap_events");
+    assert(events.size()==259&&events[257].project().json()==event(257).json());
+    assert(events[258].project().json()==event(0).json());
+}
+
+void verify_text_scheduler(const std::filesystem::path& root){
+    const auto path=root/"scheduler.ftrace";
+    std::ofstream stream(path,std::ios::binary);
+    stream<<"header-10 ( 100) [000] .... 0001.1: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=S ==> next_comm=Acquire Fence next_pid=10 next_prio=99 next_info=0x400,0,0\n"
+          <<"alias-10 ( 100) [000] .... 1.100001987: sched_waking: comm=\"guest task\" pid=11 prio=80 target_cpu=001\n"
+          <<"guest-11 ( 110) [001] .... 1.100002: print: B|11|frame\n"
+          <<"<...>-11 ( 110) [001] .... 1.100003: print: E\n"
+          <<"header-only-33 ( 330) [001] .... 1.100004: cpu_frequency: state=123 cpu_id=1\n";
+    stream.close();
+    const V source=O{{"source_id","scheduler"},{"path",path.u8string()},{"format","text_ftrace"},
+        {"status","observed"},{"sha256","synthetic"},{"side","target"}};
+    for(int mode=0;mode<3;++mode){
+        V policy=O{};
+        if(mode==1)policy["_frame_catalogue_only"]=1;
+        if(mode==2)policy["_frame_fact_ranges"]=O{{"scheduler",A{A{1100000000,1100005000}}}};
+        auto loaded=load_sources(A{source},A{source},policy,ControlView{});
+        if(!loaded.entries[0].store)throw std::runtime_error(loaded.entries[0].descriptor.json());
+        const auto& store=*loaded.entries[0].store;
+        assert(store.names.at(10)=="Acquire Fence"&&store.names.at(11)=="guest task");
+        assert(store.names.at(33)=="header-only"&&store.processes.at(11)==110);
+        assert(store.first==1100000000&&store.last==1100004000);
+        if(mode==1)continue;
+        const auto& wakes=store.wake_rows(11);
+        assert(wakes.size()==1&&wakes[0].stamp==1100001000&&wakes[0].line()==2);
+        assert(store.point_rows("priorities",10).at(0).a()==99);
+        assert(store.next_info.rows(10).size()==1);
+    }
+    const auto boundary=root/"timestamp.ftrace";
+    std::ofstream limits(boundary,std::ios::binary);
+    for(const auto* time:{"-0.1","+1.0","1.1234567890","9223372036.854775808","9223372036.854775807"})
+        limits<<"task-1 [000] .... "<<time<<": cpu_frequency: state=123 cpu_id=0\n";
+    limits.close();
+    V edge=source;edge["path"]=boundary.u8string();edge["sha256"]="limits";
+    const auto loaded=load_sources(A{edge},A{edge},O{},ControlView{});
+    if(!loaded.entries[0].store)throw std::runtime_error(loaded.entries[0].descriptor.json());
+    const auto& store=*loaded.entries[0].store;
+    assert(store.event_count==1&&store.quality_count==4&&store.first==9223372036854775000LL);
 }
 
 void verify_export_supplement(const char* database,const char* raw_path){
@@ -168,6 +438,8 @@ void verify_marker_field_ownership(){
 int main(int argc,char** argv){
     verify_marker_field_ownership();
     verify_builder_finalization();
+    verify_wait_and_event_order();
+    verify_marker_order();
     if(argc==3)verify_export_supplement(argv[1],argv[2]);
     perfsage::facts::Store facts;facts.first=1000000101;
     const V descriptor=O{{"capture_name","record_20261016080000@99999999999999.sys"}};
@@ -191,6 +463,16 @@ int main(int argc,char** argv){
         ("codrax-native-source-test-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(root);
     try {
+        verify_packed_states();
+        verify_resource_index_blocks();
+        verify_sparse_function_and_evidence();
+        verify_compact_storage(root);
+        if(argc==2&&std::string(argv[1])=="--packed-store"){
+            std::filesystem::remove_all(root);
+            std::cout<<"packed state and metadata storage tests passed\n";
+            return 0;
+        }
+        verify_text_scheduler(root);
         A descriptors,assets,operations;
         for(int execution=1;execution<=3;++execution){
             const auto path=root/("record_20261016080000@"+std::to_string(execution)+".ftrace");

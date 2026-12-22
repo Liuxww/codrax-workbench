@@ -3,7 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 import hashlib
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from time import perf_counter
 from perfsage import native_unit
 from .execution_control import check_cancelled as _check
@@ -198,8 +198,9 @@ def warm_mapped_inputs(assets, *, max_trace_bytes, cancelled):
             asset.update(status='failed',error=str(error),snapshot_validation='copy_failed_or_changed')
 
 
-def read_window_inputs(sources, assets, *, reservation, max_trace_bytes, cancelled, shared_open=None):
-    """Read staged raw inputs before granting compute slots, in manifest order."""
+def read_window_inputs(sources, assets, *, reservation, max_trace_bytes, cancelled, shared_open=None,
+                       stream_lease=None):
+    """Prepare private inputs in manifest order, pinning open files for block reads."""
     from ctypes import c_ubyte
     from os import fstat
     from perfsage.stage_cache_vnext import _native_path
@@ -212,10 +213,17 @@ def read_window_inputs(sources, assets, *, reservation, max_trace_bytes, cancell
         if asset.get('status') not in ('observed','discovered'):continue
         _check(cancelled)
         try:
-            with (shared_open(asset) if shared_open else open(_native_path(asset['path']), 'rb', buffering=0)) as stream:
+            with ExitStack() as opened:
+                stream=opened.enter_context(shared_open(asset) if shared_open else
+                                            open(_native_path(asset['path']), 'rb', buffering=0))
                 if stream is None:continue
                 size=fstat(stream.fileno()).st_size
                 if not size or size>min(reservation,max_trace_bytes):continue
+                if stream_lease is not None and size>8*1024*1024 and native_raw_format(asset) in ('text_ftrace','openharmony_sys'):
+                    stream_lease.enter_context(opened.pop_all())
+                    inputs[-1]=native_unit.BlockInput(stream,size)
+                    reservation-=size
+                    continue
                 started=perf_counter()
                 buffer=(c_ubyte*size)()
                 allocated=perf_counter()

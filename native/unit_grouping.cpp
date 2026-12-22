@@ -752,7 +752,7 @@ static void project_business_groups_impl(V& analysis,const V& config,const Findi
     // Frame measurements remain shared with the comparison and frame report.
     // The retired page dimension fold and cause directory are not constructed.
     if(!get(analysis,"native_scope_measurements"))
-        if(const auto* measured=get(analysis,"scope_views"))analysis["native_scope_measurements"]=*measured;
+        if(auto* measured=get(analysis,"scope_views"))analysis["native_scope_measurements"]=std::move(*measured);
     std::get<O>(analysis.data).erase("scope_views");
     analysis["groups"]=V(std::move(groups));analysis["formal_groups"]=V(std::move(formal_groups));
     const auto budget=int_at(field(config,"budgets"),"max_group_candidates").value_or(10000);

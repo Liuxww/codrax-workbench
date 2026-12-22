@@ -101,6 +101,34 @@ def test_final_card_keeps_dominant_sleep_alongside_load_and_supply(tmp_path,shor
     assert len(target['analysis_results'])==len(expected)
 
 
+@pytest.mark.parametrize('window',[None,200])
+def test_direct_card_keeps_joint_evidence_through_validation_and_preview(tmp_path,window):
+    path=joint_supply_trace(tmp_path/'joint-evidence.ftrace')
+    direct,manifest,request=execute(tmp_path,path,baseline=True,final=True,window=window)
+    with native_unit.execute_owned(dict(request,defer_frame_explanations=True)) as owned:
+        deferred=owned.finalize_frames(manifest,lambda:False)
+    expected={row['observation_id']:row for row in deferred['analysis']['findings']}
+    rows=direct['analysis']['findings']
+    assert [row['observation_id'] for row in rows]==list(expected)
+    assert {row['side'] for row in rows if row.get('frame_components')}=={'target','baseline'}
+    for row in rows:
+        saved=expected[row['observation_id']]
+        assert '_defer_card_evidence' not in row.get('native_frame_work_facts',{})
+        # The two executions time their own contention queries independently.
+        for record in (row,saved):
+            for envelope in (record,record['result']):
+                for component in envelope.get('frame_components',[]):
+                    measurements=component['finding']['resource_context']['resource_measurements']
+                    measurements.get('runnable_contention',{}).pop('elapsed_ns',None)
+        for field in ('primary_conclusion','hypotheses','validation_hypotheses','completed_evidence_checks'):
+            assert row.get(field)==saved.get(field)
+        for field in ('frame_components','d_wakeup_investigation','wakeup_source_graph','frame_trace_window'):
+            assert row.get(field)==saved.get(field)
+            assert row['result'].get(field)==saved['result'].get(field)
+            if row.get(field) is not None:
+                assert row['result'][field]==row[field]
+
+
 def test_small_sleep_lock_is_visible_but_not_promoted(tmp_path):
     from test_native_small_lock_wait import wait_trace
     path=wait_trace(tmp_path,'text_ftrace',3)
@@ -142,7 +170,12 @@ def test_one_frame_threshold_full_work_and_supply_hierarchy(tmp_path,short_wait)
     assert sum(h['mechanism']=='cpu_supply' for h in frame['hypotheses'])==1
     assert not any(c['root_cause_id'] in ('resource_frequency_cap','frequency_ramp_delay')
                    for c in frame.get('native_frame_explanations',[]))
-    assert all(p['finding']['decision_scope']=='frame_participant_measurement' for p in frame['frame_components'])
+    [component]=frame['frame_components']
+    child=component['finding']
+    assert component['thread_id']==101
+    assert component['thread_role']==child['thread_role']=='render'
+    assert component['frame_identities'] and component['frame_identities']==child['frame_identities']
+    assert child['decision_scope']=='frame_participant_measurement'
 
 
 @pytest.mark.parametrize('window',[None,200])

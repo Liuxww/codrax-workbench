@@ -18,6 +18,47 @@ def affinity_metric():
         locations=[dict(trace_id='actual.ftrace',unit='ns',start=1001000000,end=1121000000,thread_id=10)])
 
 
+def test_sys_switch_reuse_overwrites_each_payload_and_thread(tmp_path):
+    from test_sys_native_facts import sw
+
+    first, last = '1,100,1,0,0,0,0', 'f,500,2,0,1,3,0'
+    path = capture(tmp_path / 'reuse.sys', [
+        (0, 'sched_switch', 0, dict(sw(0, 1), next_info=first)),
+        (1000000, 'sched_switch', 1, dict(sw(1, 2), next_info=last)),
+        (2000000, 'sched_switch', 2, dict(sw(2, 1), next_info='')),
+        (3000000, 'sched_switch', 1, dict(sw(1, 0), next_info='')),
+    ])
+    _execute(tmp_path, [_source('reuse', path, format='openharmony_sys', platform='harmony')])
+    facts = read_facts(facts_path(tmp_path))
+    assert facts['next_info']['1'] == [[1000000000, first, 1], [1002000000, '', 3]]
+    assert facts['next_info']['2'] == [[1001000000, last, 2]]
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+def test_switch_damage_breaks_continuity_before_next_closed_state(tmp_path, platform):
+    from test_sys_native_facts import sw
+
+    switches = [(0, 0, 10), (1, 0, 10), (1, 11, 20), (1, 20, 0)]
+    if platform == 'harmony':
+        path = capture(tmp_path / 'switch.sys', [
+            (n * 1_000_000, 'sched_switch', prev, sw(prev, nxt))
+            for n, (_, prev, nxt) in enumerate(switches, 1)
+        ], cpus=[cpu for cpu, _, _ in switches], names={10: 'main', 11: 'other', 20: 'worker'},
+           processes={10: 10, 11: 11, 20: 20})
+        _execute(tmp_path, [_source('switch', path, format='openharmony_sys', platform='harmony')])
+    else:
+        text = ''.join(
+            f'task-{prev} [{cpu:03d}] .... 1.{n:03d}: sched_switch: prev_pid={prev} prev_state=R ==> next_pid={nxt}\n'
+            for n, (cpu, prev, nxt) in enumerate(switches, 1))
+        execute(tmp_path, text=text, configure=lambda config: config.update(frame_platform=platform))
+    facts = read_facts(facts_path(tmp_path))
+    counts = facts['quality_reason_counts']
+    assert counts['thread_running_on_multiple_CPUs'] == counts['CPU_switch_discontinuity'] == 1
+    assert not facts['states'].get('10')
+    [closed] = facts['states']['20']
+    assert closed[2] == 'running' and closed[5] == 1
+
+
 def test_same_microsecond_snapshots_clear_once_and_preserve_source_order(tmp_path):
     switch = ('sched_switch: prev_comm=app prev_pid=10 prev_prio=120 prev_state=R '
               '==> next_comm=app next_pid=10 next_prio=120')

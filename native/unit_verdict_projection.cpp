@@ -1053,10 +1053,13 @@ ProjectedFrame project_frame(const ScopeDescriptor& scope,const ScopeEvidence& e
     result.finding=Object{{"conclusion_impact_policy",perfsage::unit::impact_policy_name(perfsage::unit::startup_impact(scope))},
         {"scope_identity",scope_identity(scope)},
         {"thread_id",scope.tid},{"start_ns",scope.start_ns},{"end_ns",scope.end_ns},
-        {"states_ns",state_values(evidence.states_ns)},{"unknown_ns",evidence.unknown_ns},
-        {"primary_conclusion",primary},{"hypotheses",decisions},
-        {"evidence",evidence_value},{"query_coverage",query_coverage},
-        {"analysis_policy",saved_policy(policy)},{"native_scheduler_selection",selection}};
+        {"states_ns",state_values(evidence.states_ns)},{"unknown_ns",evidence.unknown_ns}};
+    result.finding["primary_conclusion"]=std::move(primary);
+    result.finding["hypotheses"]=decisions;
+    result.finding["evidence"]=std::move(evidence_value);
+    result.finding["query_coverage"]=query_coverage;
+    result.finding["analysis_policy"]=saved_policy(policy);
+    result.finding["native_scheduler_selection"]=std::move(selection);
     if(frame_measurement) {
         result.finding["decision_scope"]="frame_participant_measurement";
         result.finding["frame_work_measurements"]=decisions;

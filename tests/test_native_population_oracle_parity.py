@@ -375,13 +375,17 @@ def test_normal_controls_include_non_draw_frame_like_spans_and_uniform_sampling(
     assert analysis["coverage"]["normal_control_observations"] == 5
 
 
-def test_matched_baseline_reference_is_deeply_measured_and_validated_separately(tmp_path):
+def _matched_reference_outcome(tmp_path):
     from test_native_frame_matching_parity import _trace as frame_trace, _native
     target = tmp_path / "target.ftrace"
     baseline = tmp_path / "baseline.ftrace"
     frame_trace(target, [(41, 1., .08, ("ShaderCompile",))], marker_duration=.06)
     frame_trace(baseline, [(901, 1., .01, ("ShaderCompile",))])
-    outcome = _native(tmp_path, target, baseline, raw=True)
+    return _native(tmp_path, target, baseline, raw=True)
+
+
+def test_matched_baseline_reference_is_deeply_measured_and_validated_separately(tmp_path):
+    outcome = _matched_reference_outcome(tmp_path)
     analysis = outcome["analysis"]
     matched = analysis["comparison_contract"]["frame_matching"]["rows"]
     assert len(matched) == 1 and matched[0]["status"] == "baseline_normal"
@@ -397,6 +401,23 @@ def test_matched_baseline_reference_is_deeply_measured_and_validated_separately(
     assert checks and all(row["role"] == "baseline_reference" for row in checks)
     assert all(row["status"] != "refuted" or row["reason"] == "complete_signature_check" for row in checks)
 
+
+def test_population_receipt_preserves_fields_before_business_projection(tmp_path):
+    outcome = _matched_reference_outcome(tmp_path)
+    analysis = outcome["analysis"]
+    payload = outcome["receipt"]["payload"]
+    validation = payload["hypothesis_validation"]
+    assert validation == analysis["hypothesis_validation"]
+    assert payload["normal_control_matrix"] == validation["normal_control_matrix"]
+    assert payload["scope_views"] == analysis["scope_views"]
+    assert payload["deep_investigation_plan"]["rounds"] == analysis["deep_investigation_plan"]["rounds"]
+    assert outcome["continuation"]["population"]["unexplained_target_observation_ids"] == validation["unexplained_target_observation_ids"]
+    # Reduction needs the original rows even after the public projection builds its owner map.
+    assignments = payload["impact_attribution"]["primary_assignment"]
+    assert isinstance(assignments, list)
+    assert analysis["impact_attribution"]["primary_assignment"] == {
+        row["observation_id"]: row["hypothesis_id"] for row in assignments
+    }
 
 
 def test_whole_trace_without_business_scope_does_not_expand_normal_controls(tmp_path):

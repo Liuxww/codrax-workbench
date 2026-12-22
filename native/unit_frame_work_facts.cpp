@@ -137,6 +137,7 @@ Value frame_work_facts(const facts::Store& store,const ScopeDescriptor& scope,
         return sqlite?Value(calls[std::size_t(index)].line):Value(index);
     };
     Value functions=Value::array();
+    functions.items().reserve(evidence.calls.size/9);
     for(std::size_t i=0;i<evidence.calls.size/9;++i) {
         if((i&1023u)==0)poll(control);
         const I* row=evidence.calls.data+i*9;
@@ -160,13 +161,15 @@ Value frame_work_facts(const facts::Store& store,const ScopeDescriptor& scope,
         bounded_states(scheduler,row[0],row[1],[&](const auto& state,I a,I b) {
             if(state.kind>=1&&state.kind<=5)intervals[states[state.kind-1]].push(Array{a,b});
         });
-        functions.push(Object{{"id",identity(source)},{"parent_id",identity(original.parent)},
-            {"name",evidence.names.data[std::size_t(row[6])]},{"thread_id",scope.tid},
-            {"start_ns",row[0]},{"end_ns",row[1]},{"states_ns",std::move(measured)},
-            {"unknown_ns",unknown},{"complete",covered},{"scheduler_coverage_complete",covered},
-            {"marker_complete",original.closed},{"is_async",original.asynchronous},{"async_marker",original.asynchronous},
-            {"source_lines",Array{original.line,original.end_line}},
-            {"state_intervals_ns",std::move(intervals)}});
+        // Build in place: map initializer lists copy even moved interval trees.
+        auto& fn=functions.items().emplace_back(Object{});
+        fn["id"]=identity(source);fn["parent_id"]=identity(original.parent);
+        fn["name"]=evidence.names.data[std::size_t(row[6])];fn["thread_id"]=scope.tid;
+        fn["start_ns"]=row[0];fn["end_ns"]=row[1];fn["states_ns"]=std::move(measured);
+        fn["unknown_ns"]=unknown;fn["complete"]=covered;fn["scheduler_coverage_complete"]=covered;
+        fn["marker_complete"]=original.closed;fn["is_async"]=original.asynchronous;fn["async_marker"]=original.asynchronous;
+        fn["source_lines"]=Array{original.line,original.end_line};
+        fn["state_intervals_ns"]=std::move(intervals);
     }
     Value context=Value::object(),running=Value::array();
     for(std::size_t i=0;i<evidence.running.size;i+=3) {
@@ -213,9 +216,11 @@ Value frame_work_facts(const facts::Store& store,const ScopeDescriptor& scope,
             static_cast<long double>(totals[0])*1000000000.0L>=static_cast<long double>(duration)*100},
         {"short_span_threshold_ns",I(1000000)},{"min_switch_count",20},
         {"min_switches_per_second",100},{"pairs",std::move(pairs)}};
-    Value output=Object{{"functions",std::move(functions)},{"resource_context",std::move(context)},
-        {"scheduler_transitions",std::move(transitions)},
-        {"target_state_intervals_ns",std::move(state_intervals)}};
+    Value output=Value::object();
+    output["functions"]=std::move(functions);
+    output["resource_context"]=std::move(context);
+    output["scheduler_transitions"]=std::move(transitions);
+    output["target_state_intervals_ns"]=std::move(state_intervals);
     if(!get(evidence.metadata,"scenario_evidence").null())
         output["scenario_evidence"]=get(evidence.metadata,"scenario_evidence");
     return output;

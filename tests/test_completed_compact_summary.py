@@ -31,6 +31,33 @@ def sample(tmp_path, deferred=False):
     return req,value
 
 
+@pytest.mark.parametrize('blocker',[False,True])
+def test_summary_without_names_only_projects_blocking_chains(tmp_path,monkeypatch,blocker):
+    req,out=sample(tmp_path,True)
+    frame=out['analysis']['findings'][0]['frame_card']['target']
+    frame['frame_analysis']={'source':'original'}
+    if blocker:
+        frame['blocking_chain']=[dict(thread_name='worker',thread_id=7,
+            root_cause=dict(status='supported',io_detail=dict(file='cached.db',ino=23,dev='8:1')))]
+    ref=completed_frames.save(tmp_path,req,out,nullcontext,lambda:False)
+    with CompletedReportSource([ref],lambda:False) as source:
+        paths=source.io_paths=InodePaths(req['manifest']['sources'],lambda:False)
+        project=paths.project_for_summary
+        visited=[]
+        def traced(row):
+            visited.append(row['observation_id'])
+            return project(row)
+        monkeypatch.setattr(paths,'project_for_summary',traced)
+        rows=list(source.iter_records(0,summary=True))
+    assert visited==(['f0'] if blocker else [])
+    page=rows[0]['frame_card']
+    assert 'trace_evidence' not in page
+    assert page['target']['frame_analysis']==frame['frame_analysis']
+    if blocker:
+        obj,=page['target']['io_objects']
+        assert (obj['file'],obj['thread_id'])==('cached.db',7)
+
+
 @pytest.mark.parametrize('deferred',[False,True])
 def test_compact_aggregate_never_selects_full_records(tmp_path,deferred):
     req,out=sample(tmp_path,deferred)

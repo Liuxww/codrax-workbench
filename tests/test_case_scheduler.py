@@ -196,6 +196,104 @@ def test_memory_wait_is_observable_without_changing_order(caplog):
     assert any('status=ended reason=memory_headroom' in row.message for row in caplog.records)
 
 
+@pytest.mark.parametrize('capacity',[2,4])
+def test_private_pair_reads_follow_compute_capacity(capacity):
+    from threading import Barrier
+    concurrent=capacity//2
+    started=Barrier(concurrent)
+    extra=Event()
+    def read(job):
+        if job['id']==concurrent:extra.set()
+        return job['id']
+    def prepare(job,slots,done,index):
+        if index<concurrent:
+            started.wait(5)
+            early=extra.wait(.2)
+            started.wait(5)
+            assert not early
+        done()
+        return index
+    with prepared_batches(jobs(concurrent+1,size=2),capacity,prepare,lambda _:None,lambda:None,
+            ordered=False,ready_slots=True,slot_limit=lambda job:2,completion_slots=1,
+            deferred_completion=True,input_prepare=read,input_workers=capacity,
+            prepared_weight=lambda job:2,byte_capacity=20) as batches:
+        assert sorted(result for _,result in batches)==list(range(concurrent+1))
+
+
+def test_last_private_pair_takes_back_projection_slot_before_write_finishes():
+    from concurrent.futures import ThreadPoolExecutor
+    projecting=Event()
+    loaded=Event()
+    computing=Event()
+    def project(done):
+        with done.reacquire(maximum=1):
+            projecting.set()
+            assert loaded.wait(5)
+            computing.wait(.25)
+        assert computing.wait(5)
+        return 0
+    def read(job):
+        if job['id']==1:loaded.set()
+        return job['id']
+    def prepare(job,slots,done,index):
+        if index==0:
+            done()
+            return writer.submit(project,done)
+        computing.set()
+        assert slots==2
+        done()
+        return index
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        with prepared_batches(jobs(2,size=2),2,prepare,lambda _:None,lambda:None,
+                ordered=False,ready_slots=True,share_pending=True,completion_slots=1,
+                ready=lambda job:job['id']==0 or projecting.is_set(),
+                deferred_completion=True,input_prepare=read,prepared_weight=lambda job:2,
+                byte_capacity=20) as batches:
+            assert sorted(result for _,result in batches)==[0,1]
+
+
+def test_two_tasks_stop_prefetch_when_compute_waits_for_memory():
+    """Both tasks have one ready input. A second wave would exhaust headroom."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    held=set()
+    lock=Lock()
+    snapshots=[]
+    blocked=Barrier(2,action=lambda:snapshots.append(len(held)),timeout=5)
+
+    def run(task):
+        attempts=0
+        def reserve(job):
+            key=task,job['id']
+            with lock:held.add(key)
+            return 1
+        def release(key):
+            with lock:held.remove(key)
+        def admit():
+            nonlocal attempts
+            attempts+=1
+            if attempts==1:
+                blocked.wait()
+                return False
+            if attempts==2:blocked.wait()
+            return True
+        def compute(job,slots,done,key):
+            release(key)
+            done()
+            return job['id']
+        with prepared_batches(jobs(2,1),1,compute,lambda _:None,lambda:None,
+                ready=lambda job:job['id']==0 or attempts>0,
+                input_prepare=lambda job:(task,job['id']),input_workers=1,discard_input=release,can_admit=admit,
+                byte_capacity=2,prepared_weight=reserve,completion_slots=1,
+                deferred_completion=True) as batches:
+            return [result for _,result in batches]
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        assert list(workers.map(run,range(2)))==[[0,1],[0,1]]
+    assert snapshots==[2,2]
+    assert not held
+
+
 def test_case_cleanup_does_not_delete_other_active_cache_or_external_inputs(tmp_path):
     run=tmp_path/'run';run.mkdir()
     a=dict(cache_scope='run',_case_cache_namespace='abcd')

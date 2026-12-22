@@ -295,13 +295,20 @@ class WorkingSetPrefetch(SourcePrefetch):
             with open(_native_path(source['path']),'rb',buffering=0) as stream:
                 yield stream
 
-    def read_buffers(self,job,*,reservation,max_trace_bytes,cancelled):
+    def read_buffers(self,job,*,reservation,max_trace_bytes,cancelled,stream_lease=None):
         from .source_preparation import read_window_inputs
         sources=job['request']['manifest']['sources']
+        # Shared snapshots must be complete before giving up their read slot.
+        if job['request'].get('frame_fact_window_ms') is not None or any(
+                (s.get('file_identity') or {}).get('kind')==KIND or
+                _mount_key(s,self.servers)[0]=='cifs' or Path(s['path']).drive.startswith('\\\\')
+                for s in sources):
+            stream_lease=None
         def read():
             rows=[dict(source) for source in sources]
             buffers=read_window_inputs(sources,rows,reservation=reservation,
-                max_trace_bytes=max_trace_bytes,cancelled=cancelled,shared_open=self._open_buffer)
+                max_trace_bytes=max_trace_bytes,cancelled=cancelled,shared_open=self._open_buffer,
+                stream_lease=stream_lease)
             # A changed size may no longer fit the lease. Never pass a live
             # shared file to the native mapped-input path in that case.
             if any(buf is None and row.get('status') in ('observed','discovered')

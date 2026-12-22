@@ -524,6 +524,39 @@ def test_summary_reads_instant_application_events_from_shared_store(tmp_path, ca
             elapsed_ns=after['timestamp_ns']-before['timestamp_ns'])]
 
 
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+def test_startup_bind_prefix_matches_independent_frames(tmp_path, platform):
+    from perfsage.vnext.summary_sources import SummarySourceInputs
+
+    path = tmp_path/'binds.ftrace'
+    path.write_text(
+        'app-100 (100) [000] .... 1.000001: print: B|100|bindApplication\n'
+        'app-100 (100) [000] .... 1.000002: print: E\n'
+        'app-100 (100) [000] .... 1.000003: print: B|100|work\n'
+        'app-100 (100) [000] .... 1.000004: print: E\n'
+        'app-100 (100) [000] .... 1.000005: print: B|100|bindApplication\n'
+        'app-100 (100) [000] .... 1.000006: print: E\n'
+        'peer-200 (200) [001] .... 1.000007: print: B|200|work\n'
+        'peer-200 (200) [001] .... 1.000008: print: E\n', encoding='utf-8')
+    source = dict(source_id='trace', side='target', path=str(path), format='text_ftrace',
+                  status='observed', platform=platform)
+    inputs = SummarySourceInputs(tmp_path, dict(sources=[source], config={}))
+    # A bind at exactly the frame start only applies to the next frame.
+    frames = [dict(observation_id=str(i), start_ns=1_000_000_000 + us*1000, thread_id=tid, platform='aosp')
+              for i, (tid, us) in enumerate([(100, 1), (100, 3), (100, 5), (100, 6),
+                                             (100, 7), (100, 5), (200, 7), (100, 7)])]
+    windows = [dict(id=name, start_ns=start, end_ns=1_000_009_000, startup_frames=frames)
+               for name, start in [('operation', 1_000_000_000), ('repeat', 1_000_001_000)]]
+    with inputs.cached():
+        batch = inputs.operation_behavior_batch('trace', windows, lambda:None)
+        expected = [inputs.operation_behavior_batch('trace', [dict(windows[0], startup_frames=[f])],
+                                                     lambda:None)['operation']['startup_frame_evidence'][0]
+                    for f in frames]
+    assert [row.get('marker_source_line') for row in expected] == [None, 1, 1, 5, 5, 1, None, 5]
+    for window in windows:
+        assert batch[window['id']]['startup_frame_evidence'] == expected
+
+
 def test_summary_behavior_catalogue_preserves_native_sys_sources(tmp_path,capfd):
     from perfsage.vnext.summary_sources import SummarySourceInputs
     from test_sys_native_facts import capture,sw

@@ -235,19 +235,23 @@ def prepare(outcome,manifest):
         ((analysis.get('comparison_contract') or {}).get('frame_matching') or {}).get('rows',[])
         if row.get('target_observation_id')}
     unmatched={identity:row.get('reason') for identity,row in matches.items() if row.get('status')=='unmatched'}
-    fresh=[row for row in rows if 'frame_card' not in row]
-    baseline_pages={}
-    pages=_project_frames(fresh,by_id,display,profile,unmatched,mechanisms,audit,baseline_pages=baseline_pages)
-    indexed={page['frame_key']:page for page in pages}
     drawing_series,timelines=drawing_timelines(analysis,by_id)
-    from .paired_frame_report import frame_comparison
-    records=[]
-    for row in rows:
+    from .paired_frame_report import baseline_jank_index,frame_comparison
+    baseline_janks=baseline_jank_index(by_id.values())
+    baseline_pages={}
+    records=[None]*len(rows)
+    # Finish each target while its full page is live. Consume standalone
+    # baseline pages only after the last pair, retaining native record order.
+    for position,row in sorted(enumerate(rows),key=lambda item:item[1].get('side')=='baseline'):
         if '_completed_frame_record' in row:
-            records.append(row['_completed_frame_record'])
+            records[position]=row['_completed_frame_record']
             continue
         identity=row['observation_id']
-        page=row.get('frame_card') if 'frame_card' in row else indexed.get(identity)
+        page=row.get('frame_card')
+        if 'frame_card' not in row and row.get('side')=='target':
+            pages=_project_frames((row,),by_id,display,profile,unmatched,mechanisms,audit,
+                                  baseline_pages=baseline_pages,baseline_janks=baseline_janks)
+            page=pages.pop() if pages else None
         if page and identity in timelines:
             page['drawing_timeline']=timelines[identity]
         candidates=matches.get(identity,{}).get('preanalysis_candidates')
@@ -329,7 +333,7 @@ def prepare(outcome,manifest):
                 if measured:
                     record.setdefault('workbench_main_states', {})[role] = measured
         record['frame_card']=visible_card(page)
-        records.append(record)
+        records[position]=record
     from .ledger_overview import project_heads
     project_heads(record.get('frame_card') for record in records)
     source_rows = []

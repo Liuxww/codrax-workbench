@@ -4,6 +4,7 @@
 // reconstructed by the auditable Python reference state machine instead.
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -121,16 +122,24 @@ enum SchedulerFlags : std::uint32_t {
     HAS_A=1u<<0,HAS_B=1u<<1,HAS_C=1u<<2,HAS_D=1u<<3,HAS_STATE=1u<<4,HAS_SUCCESS=1u<<5
 };
 
-static bool digits(const char* data,std::size_t a,std::size_t b) {
-    if (a>=b) return false;
-    for (auto i=a;i<b;++i) if (!std::isdigit(static_cast<unsigned char>(data[i]))) return false;
-    return true;
+static bool trace_space(unsigned char c) {
+    // Avoid a CRT classification call for every printable ASCII byte.
+    return c==' '||((c<' '||c>=0x80)&&std::isspace(c));
 }
 
 static bool valid_utf8_without_nul(const char* data,std::size_t size) {
     // Validate bytes in native code so the Python wrapper does not allocate a
     // complete decoded copy before it starts consuming the columnar rows.
     for (std::size_t i=0;i<size;) {
+        // A word of nonzero ASCII needs no per-byte UTF-8 decoding. Fall
+        // through at the first possible NUL or multibyte sequence.
+        while(size-i>=sizeof(std::uint64_t)) {
+            std::uint64_t word;
+            std::memcpy(&word,data+i,sizeof(word));
+            if((word|(word-0x0101010101010101ULL))&0x8080808080808080ULL)break;
+            i+=sizeof(word);
+        }
+        if(i==size)break;
         const auto lead=static_cast<unsigned char>(data[i]);
         if (lead==0) return false;
         if (lead<0x80) {++i;continue;}
@@ -151,15 +160,15 @@ static bool valid_utf8_without_nul(const char* data,std::size_t size) {
     return true;
 }
 static void trim(const char* data,std::size_t& a,std::size_t& b) {
-    while (a<b && std::isspace(static_cast<unsigned char>(data[a]))) ++a;
-    while (b>a && std::isspace(static_cast<unsigned char>(data[b-1]))) --b;
+    while (a<b && trace_space(data[a])) ++a;
+    while (b>a && trace_space(data[b-1])) --b;
 }
 static bool number(const char* data,std::size_t a,std::size_t b,std::int64_t& out) {
-    if (!digits(data,a,b)) return false;
+    if (a>=b) return false;
     std::int64_t value=0;
     for (auto i=a;i<b;++i) {
-        const auto digit=static_cast<std::int64_t>(data[i]-'0');
-        if (value>(INT64_MAX-digit)/10) return false;
+        const auto digit=static_cast<unsigned>(data[i]-'0');
+        if (digit>9||value>INT64_MAX/10||(value==INT64_MAX/10&&digit>INT64_MAX%10)) return false;
         value=value*10+digit;
     }
     out=value;return true;
@@ -202,16 +211,16 @@ static void parse_scheduler_fields(const char* data,std::size_t kind_a,std::size
     row.semantic_status=1;row.success=-1;
     std::size_t cursor=body_a;
     while (cursor<body_b) {
-        while (cursor<body_b && std::isspace(static_cast<unsigned char>(data[cursor]))) ++cursor;
+        while (cursor<body_b && trace_space(data[cursor])) ++cursor;
         const auto name_a=cursor;
-        while (cursor<body_b && data[cursor]!='=' && !std::isspace(static_cast<unsigned char>(data[cursor]))) ++cursor;
+        while (cursor<body_b && data[cursor]!='=' && !trace_space(data[cursor])) ++cursor;
         if (cursor>=body_b || data[cursor]!='=') {
-            while (cursor<body_b && !std::isspace(static_cast<unsigned char>(data[cursor]))) ++cursor;
+            while (cursor<body_b && !trace_space(data[cursor])) ++cursor;
             continue;
         }
         const auto name_b=cursor++;
         const auto value_a=cursor;
-        while (cursor<body_b && !std::isspace(static_cast<unsigned char>(data[cursor]))) ++cursor;
+        while (cursor<body_b && !trace_space(data[cursor])) ++cursor;
         const auto value_b=cursor;
         std::uint32_t flag=0;std::int64_t* target=nullptr;
         if (row.semantic_kind==SCHED_SWITCH) {
@@ -300,38 +309,39 @@ static bool parse_header(const char* data,std::size_t begin,std::size_t end,Perf
         open=static_cast<std::size_t>(std::find(data+open,data+b,'[')-data);
         if(open>=b)return false;
         auto cursor=open+1;
-        while(cursor<b&&std::isspace(static_cast<unsigned char>(data[cursor])))++cursor;
+        while(cursor<b&&trace_space(data[cursor]))++cursor;
         const auto cpu_a=cursor;
-        while(cursor<b&&std::isdigit(static_cast<unsigned char>(data[cursor])))++cursor;
+        while(cursor<b&&data[cursor]>='0'&&data[cursor]<='9')++cursor;
         const auto cpu_b=cursor;
-        while(cursor<b&&std::isspace(static_cast<unsigned char>(data[cursor])))++cursor;
+        while(cursor<b&&trace_space(data[cursor]))++cursor;
         if(cursor<b&&data[cursor]==']'&&number(data,cpu_a,cpu_b,cpu)){close=cursor;break;}
         ++open;
     }
 
     // The event name is preceded by flags and a decimal timestamp. Locate the
     // timestamp colon first, then the event-name colon.
-    std::size_t cursor=close+1;while (cursor<b && std::isspace(static_cast<unsigned char>(data[cursor]))) ++cursor;
-    while (cursor<b && !std::isspace(static_cast<unsigned char>(data[cursor]))) ++cursor; // flags
-    while (cursor<b && std::isspace(static_cast<unsigned char>(data[cursor]))) ++cursor;
-    const auto time_a=cursor;
-    while (cursor<b && data[cursor]!=':' && !std::isspace(static_cast<unsigned char>(data[cursor]))) ++cursor;
-    if (cursor>=b || data[cursor]!=':') return false;
-    const auto time_b=cursor++;
-    const auto dot=static_cast<std::size_t>(std::find(data+time_a,data+time_b,'.')-data);
-    if (dot>=time_b) return false;
-    std::int64_t seconds=0,fraction=0;if (!number(data,time_a,dot,seconds) || !number(data,dot+1,time_b,fraction)) return false;
-    const auto fraction_digits=time_b-(dot+1);if (!fraction_digits || fraction_digits>9) return false;
+    std::size_t cursor=close+1;while (cursor<b && trace_space(data[cursor])) ++cursor;
+    while (cursor<b && !trace_space(data[cursor])) ++cursor; // flags
+    while (cursor<b && trace_space(data[cursor])) ++cursor;
+    // Unsigned from_chars stops at the exact separator without rescanning
+    // the seconds and fraction. Signs and missing digits remain invalid.
+    std::uint64_t seconds=0,fraction=0;
+    const auto whole=std::from_chars(data+cursor,data+b,seconds);
+    if(whole.ec!=std::errc{}||whole.ptr==data+b||*whole.ptr!='.')return false;
+    const auto part=std::from_chars(whole.ptr+1,data+b,fraction);
+    if(part.ec!=std::errc{}||part.ptr==data+b||*part.ptr!=':')return false;
+    const auto fraction_digits=std::size_t(part.ptr-(whole.ptr+1));if(fraction_digits>9)return false;
+    cursor=std::size_t(part.ptr-data)+1;
     for (std::size_t i=fraction_digits;i<9;++i) fraction*=10;
     if (seconds>(INT64_MAX-fraction)/1000000000LL) return false;
 
-    while (cursor<b && std::isspace(static_cast<unsigned char>(data[cursor]))) ++cursor;
-    const auto kind_a=cursor;while (cursor<b && data[cursor]!=':' && !std::isspace(static_cast<unsigned char>(data[cursor]))) ++cursor;
+    while (cursor<b && trace_space(data[cursor])) ++cursor;
+    const auto kind_a=cursor;while (cursor<b && data[cursor]!=':' && !trace_space(data[cursor])) ++cursor;
     const auto kind_b=cursor;if (kind_a==kind_b) return false;
     while (cursor<b && data[cursor]!=':') ++cursor;
     if (cursor>=b) return false;
     ++cursor;
-    while (cursor<b && std::isspace(static_cast<unsigned char>(data[cursor]))) ++cursor;
+    while (cursor<b && trace_space(data[cursor])) ++cursor;
     const auto body_a=cursor;
 
     // Canonical prefix is comm-TID, optionally followed by "( TGID )".
@@ -348,7 +358,7 @@ static bool parse_header(const char* data,std::size_t begin,std::size_t end,Perf
     std::size_t name_a=prefix_a,name_b=dash-1;trim(data,name_a,name_b);
 
     row.name_start=name_a;row.name_length=name_b-name_a;row.kind_start=kind_a;row.kind_length=kind_b-kind_a;
-    row.body_start=body_a;row.body_length=b-body_a;row.timestamp_ns=perfsage::microsecond_ns(seconds*1000000000LL+fraction);
+    row.body_start=body_a;row.body_length=b-body_a;row.timestamp_ns=perfsage::microsecond_ns(std::int64_t(seconds*1000000000ULL+fraction));
     row.tid=tid;row.cpu=cpu;row.valid=1;
     if(semantics) {
         parse_scheduler_fields(data,kind_a,kind_b,body_a,b,row);
@@ -955,6 +965,25 @@ EXPORT int perfsage_trace_lexer_abi() { return 3; }
 EXPORT int perfsage_lex_ftrace(const char* data,std::size_t size,PerfSageTraceLine* output,
                                std::size_t capacity,std::size_t max_line_bytes,std::size_t* required) {
     if (!data || !required) return 1;
+    // Full text acquisition passes one physical line at a time. Keep scan_rows'
+    // validation order and write ordinary events directly into the caller's row.
+    if (!std::memchr(data,'\n',size)) {
+        if (!valid_utf8_without_nul(data,size)) return 5;
+        const auto end=size-(size && data[size-1]=='\r');
+        if (end>max_line_bytes) return 3;
+        std::size_t a=0,b=end;trim(data,a,b);
+        if (a==b) {*required=0;return 0;}
+        // An event name can look like metadata. Parse it before deciding to
+        // omit the line, without touching output for actual metadata.
+        const bool metadata=is_ftrace_metadata(std::string_view(data+a,b-a));
+        PerfSageTraceLine scratch;
+        auto& row=output && capacity && !metadata ? *output : scratch;
+        row={};row.line_length=end;row.line_number=1;
+        if (!parse_header(data,0,end,row) && metadata) {*required=0;return 0;}
+        *required=1;
+        if (metadata && capacity && output) *output=row;
+        return capacity?0:2;
+    }
     std::vector<PerfSageTraceLine> rows;const auto code=scan_rows(data,size,max_line_bytes,rows);
     if (code) return code;
     *required=rows.size();const auto copied=std::min(capacity,rows.size());

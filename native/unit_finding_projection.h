@@ -15,9 +15,17 @@ inline const Value& member(const Value& value,const char* key) {
 inline void copy_present(Value& target,const Value& source,const char* key) {
     if(!member(source,key).null())target[key]=member(source,key);
 }
-inline void copy_sleep_result(Value& result,const Value& finding) {
-    if(member(member(finding,"native_frame_work_facts"),"_sleep_from_finding").null())
-        copy_present(result,finding,"sleep_investigation");
+// Validation reads the envelope's states and continuation. Card explanations
+// read these trees on the finding itself, until preview publication.
+inline void copy_frame_evidence(Value& result,const Value& finding) {
+    for(const auto* key:{"frame_components","d_wakeup_investigation","wakeup_source_graph"})
+        copy_present(result,finding,key);
+    if(member(result,"frame_trace_window").null())copy_present(result,finding,"frame_trace_window");
+}
+inline void project_frame_evidence(Value& result,const Value& finding) {
+    const auto& work=member(finding,"native_frame_work_facts");
+    if(member(work,"_sleep_from_finding").null())copy_present(result,finding,"sleep_investigation");
+    if(member(work,"_defer_card_evidence").null())copy_frame_evidence(result,finding);
 }
 }
 
@@ -78,12 +86,12 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
         for(const auto* key:{"thread_name","process_name"}) {
             copy_present(finding,observation,key);copy_present(result,observation,key);
         }
-        copy_sleep_result(result,finding);
+        project_frame_evidence(result,finding);
         for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
-                "d_wakeup_investigation","dependency_remaining_nodes","dependency_diagnostic","thread_identity",
-                "frame_components","frame_responsibility","frame_responsibility_status","render_thread_ids",
+                "dependency_remaining_nodes","dependency_diagnostic","thread_identity",
+                "frame_responsibility","frame_responsibility_status","render_thread_ids",
                 "android_frame_scope","joint_frame_scope","frame_display_states_ns","frame_display_unknown_ns",
-                "functions","resource_context","kernel_wait_context","frame_timeline","frame_trace_window","wakeup_source_graph","dependency_continuation",
+                "functions","resource_context","kernel_wait_context","frame_timeline","dependency_continuation",
                 "decision_ids","selection","investigation_plan","query_profile","analysis_depth",
                 "validation_hypotheses","source_status","continuation","analysis_purpose","metric_kind",
                 "metric_id","count","scope","physical_execution_identity","content_paths","content_path_validation","presentation_validation","content_submission_summaries"})

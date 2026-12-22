@@ -84,27 +84,35 @@ std::string frame_marker_template(std::string text) {
 }
 
 Value exclusive_frame_work(const Value& input,const Value& target_running_intervals,const ControlView& control,bool by_call,FunctionCompute* compute) {
-    std::map<std::string,A> threads;for(const auto& row:rows(input)) {
+    // The input outlives the calculation, including the by-call identity lookup.
+    std::map<std::string,std::vector<const V*>> threads;for(const auto& row:rows(input)) {
         if(!object(&row))throw std::invalid_argument("native frame work needs raw function objects");
-        threads[tid_key(row)].push_back(row);
+        threads[tid_key(row)].push_back(&row);
     }
     std::map<std::string,V> combined;
     std::map<std::string,const V*> originals;
     for(const auto& thread:threads) {
         const auto& calls=thread.second;std::map<std::string,const V*> markers;
-        for(const auto& row:calls)if(!work(row)&&!field(row,"id").null())markers[id_key(row,"id")]=&row;
+        std::vector<const V*> stack_calls;
+        stack_calls.reserve(calls.size());
+        for(const auto* row:calls) {
+            if(work(*row))stack_calls.push_back(row);
+            else if(!field(*row,"id").null())markers[id_key(*row,"id")]=row;
+        }
         std::map<std::string,std::vector<const V*>> children;
-        for(const auto& row:calls)if(work(row)) {
-            auto parent=id_key(row,"parent_id");std::set<std::string> seen;
+        for(const auto* row:stack_calls) {
+            auto parent=id_key(*row,"parent_id");std::set<std::string> seen;
             while(markers.count(parent)&&seen.insert(parent).second)parent=id_key(*markers.at(parent),"parent_id");
-            children[parent].push_back(&row);
+            children[parent].push_back(row);
         }
         std::vector<I> bounds,amounts,offsets{0},child_bounds,child_running,scheduler,identities;
         std::map<std::string,I> names,call_ids;std::vector<std::string> ordered_names;std::map<std::string,A> source_ids;
         std::size_t polled=0;
-        for(const auto& row:calls) {
+        check_cancelled(control);
+        for(const auto* call_row:stack_calls) {
+            const auto& row=*call_row;
             if((polled++&1023u)==0)check_cancelled(control);
-            if(!work(row)||!flag(field(row,"marker_complete"),true))continue;
+            if(!flag(field(row,"marker_complete"),true))continue;
             const auto left=integer(&field(row,"start_ns")),right=integer(&field(row,"end_ns"));
             if(!left||!right||*left<0||*right<*left||*right>maximum)throw std::invalid_argument("invalid native frame-work function interval");
             bounds.insert(bounds.end(),{*left,*right});amounts.push_back(integer_or(field(field(row,"states_ns"),"running")));
@@ -134,12 +142,13 @@ Value exclusive_frame_work(const Value& input,const Value& target_running_interv
                 result["uncovered_exclusive_running_ns"]=std::max<I>(0,raw-compute->groups[i].covered);
             }
             if(by_call)for(const char* key:{"id","thread_id","start_ns","end_ns","name"})result[key]=field(*originals.at(ordered_names[i]),key);
-            auto identifiers=rows(field(result,"source_ids"));const auto& added=source_ids[ordered_names[i]];identifiers.insert(identifiers.end(),added.begin(),added.end());result["source_ids"]=std::move(identifiers);
+            auto& identifiers=result["source_ids"].items();const auto& added=source_ids[ordered_names[i]];
+            identifiers.insert(identifiers.end(),added.begin(),added.end());
             const std::array<const char*,6> fields{{"calls","running_ns","wall_ns","inclusive_running_ns","inclusive_wall_ns","leaf_calls"}};
             for(std::size_t k=0;k<fields.size();++k)result[fields[k]]=checked_add(integer_or(field(result,fields[k])),output[i*6+k]);
         }
     }
-    A out;for(auto& entry:combined)out.push_back(std::move(entry.second));
+    A out;out.reserve(combined.size());for(auto& entry:combined)out.push_back(std::move(entry.second));
     std::stable_sort(out.begin(),out.end(),[](const auto& a,const auto& b){return std::make_tuple(-integer_or(field(a,"running_ns")),-integer_or(field(a,"wall_ns")),str(a,"name"))<
         std::make_tuple(-integer_or(field(b,"running_ns")),-integer_or(field(b,"wall_ns")),str(b,"name"));});return out;
 }

@@ -72,15 +72,18 @@ const V &sleep_facts(const V &finding) {
   const auto &raw = facts(finding);
   return f(f(raw, "_sleep_from_finding").null() ? raw : finding, "sleep_investigation");
 }
-V worker_context(const V& finding) {
-  const auto* fields=std::get_if<O>(&finding.data);
-  if(!fields)return finding;
+V worker_context(const V& finding,const V& worker) {
+  // Only investigated_causes recurses. It inherits the frame scope, admission
+  // policy and comparison, but uses the worker's own calls and sleep graph.
   O context;
-  // The worker supplies its own facts, including any nested sleep graph.
-  for(const auto& field:*fields)
-    if(field.first!="thread_id"&&field.first!="native_frame_work_facts"&&
-       field.first!="result"&&field.first!="sleep_investigation"&&field.first!="evidence")
-        context.emplace(field.first,field.second);
+  for(const auto* key:{"start_ns","end_ns","source_id","scope","scope_identity",
+          "analysis_purpose","conclusion_impact_policy","constraints","comparison",
+          "decision_scope","completed_comparison_facts","hypotheses"})
+    if(!f(finding,key).null())context.emplace(key,f(finding,key));
+  context.emplace("frame_analysis",O{{"schema",f(f(finding,"frame_analysis"),"schema")}});
+  context.emplace("primary_conclusion",O{{"mechanism",f(f(finding,"primary_conclusion"),"mechanism")}});
+  context.emplace("result",worker);
+  context.emplace("evidence",f(worker,"evidence"));
   return V(std::move(context));
 }
 std::string fixed(double value, int precision = 2) {
@@ -194,22 +197,32 @@ struct Slice {
 std::string measurement_key(const V& row) {
   return V(A{f(row,"thread_id"),f(row,"id"),f(row,"name"),f(row,"start_ns"),f(row,"end_ns")}).json();
 }
-std::map<std::string,OhCallWork> exclusive_calls(const V& functions,const ControlView& control={},
+std::map<std::string,OhCallWork> exclusive_calls(const V& input,const ControlView& control={},
                                                 FunctionCompute* compute=nullptr) {
-  A runs,unique;std::set<std::string> seen;std::map<I,std::vector<Span>> by_thread;
+  const auto& functions=rows(input);
+  A runs;V unique;std::set<std::string> seen;std::map<I,std::vector<Span>> by_thread;
   // This adapter requests one measurement per physical call. Repeated fact
   // rows must not be summed by the shared aggregate projection before the
   // candidate merger has a chance to deduplicate that same call.
-  for(const auto& row:rows(functions)) {
-    if(!seen.insert(measurement_key(row)).second)continue;
-    unique.push_back(row);
+  // Most bounded scopes already contain exactly one row per call. Borrow
+  // those rows until measurement finishes; only copy on an actual duplicate.
+  for(auto it=functions.begin();it!=functions.end();++it) {
+    const auto& row=*it;
+    if(!seen.insert(measurement_key(row)).second) {
+      if(unique.null()) {
+        unique=V::array();unique.items().reserve(functions.size());
+        unique.items().insert(unique.items().end(),functions.begin(),it);
+      }
+      continue;
+    }
+    if(!unique.null())unique.push(row);
     for(const auto& span:rows(f(f(row,"state_intervals_ns"),"running")))
       if(rows(span).size()==2)by_thread[integer(row,"thread_id")].emplace_back(rows(span)[0].integer(),rows(span)[1].integer());
   }
   for(auto& thread:by_thread)for(const auto& span:unite(std::move(thread.second)))
     runs.emplace_back(O{{"thread_id",thread.first},{"start_ns",span.first},{"end_ns",span.second}});
   std::map<std::string,OhCallWork> measured;
-  const auto calls=exclusive_frame_work(unique,runs,control,true,compute);
+  const auto calls=exclusive_frame_work(unique.null()?input:unique,std::move(runs),control,true,compute);
   for(const auto& row:rows(calls))measured.emplace(measurement_key(row),OhCallWork(row));
   return measured;
 }
@@ -338,28 +351,43 @@ void bind_saved_marker_references(const V& finding,A& markers,const ControlView&
     marker["source_id"]=f(ref,"source_id");marker["source_function_ref"]=ref;
   }
 }
-std::vector<Slice> slices(const V &finding, bool render = false) {
+// Direct cards keep each measured call on its owning thread. The public
+// and deferred representations still carry the original flattened arrays.
+template<class Visit>
+void card_call_groups(const V& finding,bool render,Visit visit) {
+  if(render)for(const auto& part:rows(f(finding,"frame_components")))
+    visit(f(f(f(part,"finding"),"native_frame_work_facts"),"functions"),nullptr);
+  const auto& contexts=rows(f(finding,"aosp_frame_context_components"));
+  for(const auto& ref:rows(f(facts(finding),"_card_context_calls"))) {
+    const auto* index=std::get_if<I>(&ref.data);
+    const auto& part=index?contexts.at(std::size_t(*index)):ref;
+    if((text(part,"thread_role")=="render")!=render)continue;
+    const auto& source=index?f(f(part,"finding"),"native_frame_work_facts"):part;
+    visit(f(source,"functions"),&part);
+  }
+}
+std::vector<Slice> slices(const V &finding, bool render = false,const V* blocker_calls=nullptr) {
   std::vector<Slice> out;
   const auto tid = integer(finding, "thread_id", -1),
              start = integer(finding, "start_ns"),
              end = integer(finding, "end_ns");
-  const auto append_rows=[&](const A& selected_rows) {
+  const auto append_rows=[&](const V& selected_rows,bool linked=false,const V* bound=nullptr) {
   const bool own_oh=!render&&platform(finding)=="openharmony";
   auto compute=own_oh?oh_function_compute(f(f(facts(finding),"resource_context"),"frequency_supply")):FunctionCompute(0);
   const auto measured=exclusive_calls(selected_rows,{},own_oh?&compute:nullptr);
-  for (const auto &row : selected_rows) {
+  for (const auto &row : rows(selected_rows)) {
     if (!flag(f(row, "marker_complete"), true) ||
         perfsage::non_stack_marker(text(row, "name"),
                                    flag(f(row, "async_marker"))))
       continue;
-    if (render && text(row, "association") != "vsync_linked_render_thread")
+    if (render && !linked && text(row, "association") != "vsync_linked_render_thread")
       continue;
     if (!render && !f(row, "thread_id").null() &&
         integer(row, "thread_id") != tid)
       continue;
     const bool context=text(row,"evidence_scope")=="aosp_frame_context";
-    const I left=context?integer(row,"context_start_ns",start):start;
-    const I right=context?integer(row,"context_end_ns",end):end;
+    const I left=bound?integer(*bound,"start_ns"):context?integer(row,"context_start_ns",start):start;
+    const I right=bound?integer(*bound,"end_ns"):context?integer(row,"context_end_ns",end):end;
     const I a = std::max(left, integer(row, "start_ns")),
             b = std::min(right, integer(row, "end_ns"));
     if (b <= a)
@@ -390,8 +418,33 @@ std::vector<Slice> slices(const V &finding, bool render = false) {
         }
   }
   };
-  append_rows(rows(f(facts(finding),render ? "associated_render_functions" : "functions")));
-  if(!render)append_rows(rows(f(facts(finding),"associated_pre_frame_functions")));
+  const auto& work=facts(finding);
+  if(!render)append_rows(blocker_calls?*blocker_calls:f(work,"functions"));
+  if(f(work,"_card_context_calls").null()) {
+    append_rows(f(work,render?"associated_render_functions":"associated_pre_frame_functions"));
+  } else {
+    // Keep the original single exclusive calculation across ALL render
+    // groups, including a tail that can share parents with the callback.
+    std::vector<std::pair<const V*,const V*>> groups;
+    std::size_t count=0;
+    card_call_groups(finding,render,[&](const V& calls,const V* context){
+      if(rows(calls).empty())return;
+      groups.emplace_back(&calls,context);count+=rows(calls).size();
+    });
+    if(groups.size()==1)append_rows(*groups.front().first,true,groups.front().second);
+    else if(!groups.empty()) {
+      V joined=V::array();joined.items().reserve(count);
+      for(const auto& group:groups)for(const auto& fn:rows(*group.first)) {
+        auto& row=joined.items().emplace_back(fn);
+        if(group.second) {
+          row["evidence_scope"]="aosp_frame_context";
+          row["context_start_ns"]=f(*group.second,"start_ns");
+          row["context_end_ns"]=f(*group.second,"end_ns");
+        }
+      }
+      append_rows(joined,true);
+    }
+  }
   return out;
 }
 std::vector<Slice> matching(const std::vector<Slice> &value,
@@ -733,7 +786,7 @@ void aosp_work_candidates(std::vector<Candidate>& out,const std::vector<Slice>& 
   }
 }
 std::vector<Candidate> candidates(const V &finding, bool blockers = true,
-                                  bool common = false) {
+                                  bool common = false,const V* blocker_calls=nullptr) {
   if(!f(finding,"completed_comparison_facts").null()) {
     const auto& saved=f(finding,"completed_comparison_facts");
     if(text(saved,"schema")!="completed-comparison-facts/1")
@@ -749,7 +802,7 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
   const auto kind = platform(finding);
   if (kind.empty() && !common)
     return {};
-  auto own = slices(finding), render = slices(finding, true);
+  auto own = slices(finding,false,blocker_calls), render = slices(finding, true);
   auto path = own;
   path.insert(path.end(), render.begin(), render.end());
   std::vector<Candidate> out;
@@ -985,31 +1038,20 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
     }
   if (blockers) {
     const auto &raw = facts(finding);
-    A fallback;
-    const V *dependencies = &f(raw, "causal_dependency_functions");
-    if (dependencies->null()) {
-      const auto &top = f(sleep_facts(finding), "top_blocker");
-      if (!top.null()) {
-        auto blocker = top;
-        blocker["functions"] = f(f(top, "result"), "functions");
-        fallback.push_back(std::move(blocker));
-      }
-      dependencies = nullptr;
-    }
-    const auto &selected = dependencies ? rows(*dependencies) : fallback;
-    for (const auto &blocker : selected) {
+    // Only the measured calls enter blocker marker matching. Do not clone
+    // its result graph or inherit the worker's independent resource context.
+    const auto append_blocker=[&](const V& blocker,const V& functions) {
       const I contribution = integer(blocker, "contribution_ns");
-      if (contribution <= 0 || rows(f(blocker, "functions")).empty())
-        continue;
+      if (contribution <= 0 || rows(functions).empty())return;
       V child = O{{"scope", f(finding, "scope")},
                   {"thread_id", f(blocker, "thread_id")},
                   {"start_ns", f(finding, "start_ns")},
-                  {"end_ns", f(finding, "end_ns")},
-                  {"result", O{{"functions", f(blocker, "functions")}}}};
+                  {"end_ns", f(finding, "end_ns")}};
       auto name = normalized_thread(text(blocker, "thread_name"));
       if (name.empty())
         name = "阻塞线程";
-      for (auto row : candidates(child, false)) {
+      auto measured=candidates(child,false,false,&functions);
+      for (auto& row : measured) {
         row.impact = std::min(row.impact, contribution);
         // UI and RenderThread shader work belongs to the same mechanism.
         // Keep the causal thread and wakeup contribution in evidence only.
@@ -1029,7 +1071,13 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
         }
         out.push_back(std::move(row));
       }
-    }
+    };
+    const auto& dependencies=f(raw,"causal_dependency_functions");
+    if(dependencies.null()) {
+      const auto& top=f(sleep_facts(finding),"top_blocker");
+      append_blocker(top,f(f(top,"result"),"functions"));
+    } else for(const auto& blocker:rows(dependencies))
+      append_blocker(blocker,f(blocker,"functions"));
   }
   return out;
 }
@@ -2448,6 +2496,11 @@ V identify(V cause, const V &context, bool report=false, bool normalize=true, bo
     for (const auto &row : rows(f(raw, key)))
       if (!f(row, "thread_id").null())
         participants.insert(scalar(f(row, "thread_id")));
+  if(!f(raw,"_card_context_calls").null())
+    card_call_groups(context,true,[&](const V& calls,const V*){
+      for(const auto& row:rows(calls))if(!f(row,"thread_id").null())
+        participants.insert(scalar(f(row,"thread_id")));
+    });
   const auto &sleep = sleep_facts(context);
   for (const auto &row : rows(f(sleep, "blocker_ranking")))
     if (!f(row, "thread_id").null())
@@ -3018,22 +3071,22 @@ Value project_saved_report_conclusions(const Value& request,const ControlView& c
 }
 
 namespace {
-A mechanism_causes(const V &finding, const V *baseline,
+A mechanism_causes(const V &finding, const std::vector<Candidate>* baseline,
                    const std::vector<Candidate> &own,
                    const V &policy) {
-  auto ordered = own;
+  std::vector<const Candidate*> ordered;ordered.reserve(own.size());
+  for(const auto& row:own)ordered.push_back(&row);
   std::stable_sort(ordered.begin(), ordered.end(),
-                   [](const Candidate &a, const Candidate &b) {
-                     return a.impact != b.impact ? a.impact > b.impact
-                                                 : a.id < b.id;
+                   [](const Candidate* a, const Candidate* b) {
+                     return a->impact != b->impact ? a->impact > b->impact
+                                                 : a->id < b->id;
                    });
-  std::map<std::string, Candidate> references;
-  if (baseline)
-    for (const auto &row : candidates(*baseline))
-      references[row.id] = row;
+  std::map<std::string,I> references;
+  if(baseline)for(const auto& row:*baseline)references[row.id]=row.impact;
   A out;
   std::set<std::pair<std::string,I>> emitted;
-  for (const auto &row : ordered) {
+  for (const auto* candidate : ordered) {
+    const auto& row=*candidate;
     const I tid=row.marks.empty()?integer(finding,"thread_id"):integer(row.marks.front(),"thread_id");
     if (row.impact < threshold(finding, policy) || !emitted.emplace(row.id,tid).second)
       continue;
@@ -3045,7 +3098,7 @@ A mechanism_causes(const V &finding, const V *baseline,
     const auto base = references.find(row.id);
     if (base != references.end())
       evidence += std::string(row.id=="harmony_custom_build"?"；基线全部 BuildItem 合计 ":"；基线 ")+
-                  fixed(double(base->second.impact) / 1e6) + " ms";
+                  fixed(double(base->second) / 1e6) + " ms";
     out.push_back(classify_lock(
         O{{"root_cause", row.title},
           {"root_cause_id", row.id},
@@ -3521,57 +3574,35 @@ A linked_stage_causes(const V &finding, const V &policy, bool ledger=false) {
 }
 
 struct WorkRule {
-  std::string id, title, pattern, source;
+  std::string id, title, source;
   I selector;
 };
 const std::vector<WorkRule> work_rules = {
     {"database_query", "数据库执行耗时",
-     "(?:sqlite3_step|SQLiteConnection[.#]execute(?:For\\w+)?|RdbStore::(?:"
-     "Query|ExecuteSql))\\b",
      "https://www.sqlite.org/lang_transaction.html", 1},
     {"database_lock", "数据库连接或锁等待",
-     "(?:SQLiteConnectionPool[.#]waitForConnection(?:Locked)?|sqlite3_blocking_"
-     "step)\\b",
      "https://www.sqlite.org/lang_transaction.html", 28},
     {"storage_sync", "文件持久化等待",
-     "(?:^|[ :.#])(?:fsync|fdatasync|FileChannel[.#]force)\\b",
      "https://www.sqlite.org/lang_transaction.html", 28},
     {"database_commit", "数据库事务提交耗时",
-     "(?:SQLiteSession[.#]endTransaction|sqlite3BtreeCommitPhase(?:One|Two))"
-     "\\b",
      "https://www.sqlite.org/lang_transaction.html", 31},
     {"json_parse", "JSON解析耗时",
-     "(?:JSON[.:#]+(?:parse|Parse)|cJSON_Parse(?:WithOpts)?|nlohmann::.*"
-     "\\bparse)\\b",
      "https://github.com/openharmony/arkcompiler_ets_runtime", 1},
     {"data_serialize", "数据序列化耗时",
-     "(?:JSON[.:#]+(?:stringify|Stringify)|cJSON_Print(?:Unformatted)?|"
-     "ObjectOutputStream[.#]writeObject)\\b",
      "https://github.com/openharmony/arkcompiler_ets_runtime", 1},
     {"compression", "数据压缩或解压耗时",
-     "(?:zlib::(?:inflate|deflate)|Brotli(?:DecoderDecompress|EncoderCompress)|"
-     "ZSTD_(?:decompress|compress)|LZ4_(?:decompress_safe|compress_default))"
-     "\\b",
      "https://perfetto.dev/docs/data-sources/cpu-scheduling", 1},
     {"crypto", "加解密计算耗时",
-     "(?:EVP_(?:Encrypt|Decrypt)(?:Update|Final_ex)|AES_(?:encrypt|decrypt)|"
-     "Cipher[.#]doFinal)\\b",
      "https://perfetto.dev/docs/data-sources/cpu-scheduling", 1},
     {"data_sort", "数据排序耗时",
-     "(?:std::(?:stable_sort|sort)|Arrays[.#]sort|Collections[.#]sort)\\b",
      "https://perfetto.dev/docs/data-sources/cpu-scheduling", 1},
     {"object_allocation", "对象分配耗时",
-     "(?:art::gc::Heap::AllocObject\\w*|ObjectFactory::New\\w+)\\b",
      "https://github.com/openharmony/arkcompiler_ets_runtime", 1},
     {"runtime_pause", "运行时暂停等待",
-     "(?:WaitForGcToComplete|WaitForGC|SuspendAll|StopTheWorld|"
-     "SafepointSynchronize::begin)\\b",
      "https://github.com/openharmony/arkcompiler_ets_runtime", 28},
     {"memory_page_fault", "缺页处理耗时",
-     "(?:handle_mm_fault|do_swap_page|major_page_fault)\\b",
      "https://perfetto.dev/docs/data-sources/cpu-scheduling", 31},
     {"memory_direct_reclaim", "直接内存回收耗时",
-     "(?:try_to_free_pages|do_try_to_free_pages|direct[ _]reclaim)\\b",
      "https://perfetto.dev/docs/data-sources/cpu-scheduling", 31},
 };
 
@@ -3581,23 +3612,16 @@ A function_work_causes(const V &finding, const V &policy,
   const I start = integer(finding, "start_ns"),
           end = integer(finding, "end_ns"), tid = integer(finding, "thread_id"),
           minimum = 1;
-  const auto measured=exclusive_calls(functions,control);
+  const auto measured=exclusive_calls(f(facts(finding),"functions"),control);
   std::vector<I> packed, states, selectors;
-  std::vector<std::regex> patterns;
-  for (const auto &rule : work_rules) {
-    patterns.emplace_back(rule.pattern);
-    selectors.push_back(rule.selector);
-  }
+  for (const auto &rule : work_rules)selectors.push_back(rule.selector);
   static const std::vector<std::string> names{"running", "runnable", "sleep",
                                               "d", "io"};
   for (std::size_t i = 0; i < functions.size(); ++i) {
     operation_analysis::check_cancelled(control);
     const auto &function = functions[i];
     const auto name = std::string(perfsage::hitrace_name(text(function, "name")));
-    I mask = 0;
-    for (std::size_t rule = 0; rule < patterns.size(); ++rule)
-      if (std::regex_search(name, patterns[rule]))
-        mask |= I(1) << rule;
+    const I mask = analysis::supplementary_marker_mask(name);
     const bool work = !perfsage::non_stack_marker(
                    name, flag(f(function, "async_marker"))),
                eligible = work && flag(f(function, "marker_complete"), true) &&
@@ -3677,7 +3701,7 @@ A function_work_causes(const V &finding, const V &policy,
         const auto key=measurement_key(function),name=std::string(perfsage::hitrace_name(text(function,"name")));
         const auto amount=measured.find(key);
         if(integer(function,"thread_id",tid)==tid&&amount!=measured.end()&&
-            std::regex_search(name,patterns.at(std::size_t(code)))&&seen.insert(key).second)impact+=amount->second.running;
+            (analysis::supplementary_marker_mask(name)&(I(1)<<code))&&seen.insert(key).second)impact+=amount->second.running;
       }
     }
     if(impact<threshold(finding,policy))continue;
@@ -4018,7 +4042,7 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
     for (std::size_t offset = 0; offset < sizes[3]; ++offset) {
       const auto &record = records.at(std::size_t(columns[3][offset]));
       for (const auto &worker : rows(f(record, "worker_results"))) {
-        auto child = worker_context(finding);
+        auto child = worker_context(finding,worker);
         child["thread_id"] = f(record, "worker_tid");
         child["start_ns"] = f(worker, "start_time_us").null()
                                 ? f(worker, "start_ns")
@@ -4026,9 +4050,6 @@ A scenario_causes(const V &finding, const V &policy, const ControlView &control,
         child["end_ns"] = f(worker, "end_time_us").null()
                               ? f(worker, "end_ns")
                               : V(I(real(f(worker, "end_time_us")) * 1000));
-        child["native_frame_work_facts"] = worker;
-        child["result"] = worker;
-        child["evidence"] = f(worker, "evidence");
         for (auto cause :
              investigated_causes(child, policy, control, depth + 1)) {
           const V parent = O{{"family", f(record, "family")},
@@ -4263,11 +4284,8 @@ A investigated_causes(const V &finding, const V &policy,
           contribution <
               I(real(f(policy, "explanation_min_duration_ms"), 1) * 1e6))
         continue;
-      auto child = worker_context(finding);
+      auto child = worker_context(finding,worker);
       child["thread_id"] = f(blocker, "thread_id");
-      child["native_frame_work_facts"] = worker;
-      child["result"] = worker;
-      child["evidence"] = f(worker, "evidence");
       for (auto cause :
            investigated_causes(child, policy, control, depth + 1)) {
         if(flag(f(cause,"context_only"))) {
@@ -4829,7 +4847,16 @@ void supplementary_frame_explanations_to(const FindingRowReader& findings,const 
       if(cached)decoded=read_candidate_cache(std::move(*cached));
       selected=&decoded;
     } else selected=&memory_cache.at(id);
-    V causes = mechanism_causes(finding, baseline, *selected, local_policy);
+    // The first pass already measured eligible baselines, with the same
+    // candidate order. Completed tokens and non-target rows still resolve
+    // through their original facts instead of a different observation.
+    std::vector<Candidate> restored;
+    const std::vector<Candidate>* reference=nullptr;
+    if(baseline) {
+      if(!cache&&frame_explanation_target(*baseline))reference=&memory_cache.at(baseline_id);
+      else {restored=candidates(*baseline);reference=&restored;}
+    }
+    V causes = mechanism_causes(finding, reference, *selected, local_policy);
     const auto &hypotheses = rows(f(finding, "hypotheses"));
     if (hypotheses.empty() ||
         text(hypotheses.front(), "mechanism") != "excluded_by_constraint") {
