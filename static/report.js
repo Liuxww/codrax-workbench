@@ -1203,7 +1203,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
             <p>同一帧可涉及多类根因，各行帧数不可相加。</p>
             <table><thead><tr><th>根因</th><th>目标帧数</th>${comparisonHeaders}</tr></thead><tbody>${rows}</tbody></table></section>`;
         }
-        documentHtml||=`<!doctype html><meta charset="utf-8"><p>${esc(analysis?.conclusion||'')}</p>`;
+        documentHtml||=`<!doctype html><meta charset="utf-8"><p>${esc(analysis?.conclusion||
+          (!analysis&&!evidence?'本报告未提供该操作的小结，仅保留绘制观测。':''))}</p>`;
         const single=!hasBaseline&&evidence?.schema==='single-version-summary/1';
         const group=single&&(ov.trace_frame_analysis?.groups||[]).find(item=>
           item.app_name===row.app_name&&item.test_scene_name===row.test_scene_name&&item.atom_scene_operation===row.atom_scene_operation);
@@ -1248,14 +1249,15 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const analysisDelta=adjusted?comparableDelta:noSharedExecution?coverage.raw_frame_count_delta:rawDelta;
         const missingAnalysis=row.execution_checks?.length?'':!hasBaseline?(row.target_count>0?'未生成分析':'无丢帧，未触发'):analysisDelta==null?'数量不可用，未触发':analysisDelta<=0?'差值未增加，未触发':
           (page-1)*pageSize+index>=5?'未纳入总结范围':'未生成分析';
-        const analysisAvailable=agent?.status==='succeeded'||Boolean(row.drawing_observations?.length||row.operation_statistics?.html||
+        const analysisAvailable=agent?.status==='succeeded'||Boolean(row.operation_statistics?.html||
           row.operation_statistics?.retained_statistics||
           row.operation_evidence?.operation_summary?.overview?.text||row.operation_evidence?.focus_html||
           row.operation_evidence?.summary_html||row.operation_evidence?.details_html||row.operation_evidence?.html);
         const analysisStatus=agent?.status==='succeeded'
           ? (operationGenerating?'结论生成中':agent.synthesis_status==='partial'?'部分完成':agent.synthesis_status==='unavailable'?'未形成可靠归纳':'')
           : agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:analysisAvailable?'':missingAnalysis;
-        const analysis=`${analysisAvailable?`<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">查看分析</button>`:''}${analysisStatus?` <span class="muted">${analysisStatus}</span>`:''}`;
+        const action=analysisAvailable?'查看分析':row.drawing_observations?.length?'查看绘制分布':'';
+        const analysis=`${action?`<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">${action}</button>`:''}${analysisStatus?` <span class="muted">${analysisStatus}</span>`:''}`;
         const link=(scope,label)=>`<button type="button" class="replay-link" data-replay-row="${(page-1)*pageSize+index}" data-replay-scope="${scope}" title="用户操作回放">${label}</button>`;
         const caseName=link('case',esc(row.test_scene_name));
         const operation=operationCell(row,hasBaseline,link);

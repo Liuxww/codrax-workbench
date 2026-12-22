@@ -528,6 +528,7 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
     """Optional narratives cannot prevent publication of the native report."""
     from .run_control import cancellation_requested
     statistics_only=statistics_only or context.manifest.get('config',{}).get('analysis_intensity')=='low'
+    recovery={}
     def check():check_cancelled(lambda:cancelled() or cancellation_requested(context.run))
     try:
         check()
@@ -587,7 +588,7 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
                 inputs.configuration=dict(inputs.configuration,frame_platform=platform)
             with inputs.cached(workers=_statistics_workers(context)):
                 return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress,source_inputs=inputs,
-                                      resume_investigation=resume_investigation)
+                                      resume_investigation=resume_investigation,recovery=recovery)
         return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress)
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:
@@ -595,6 +596,7 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
         if resume_investigation:raise
         LOG.exception('stage=report_summary status=failed phase=prepare_or_publish')
         overview=_clean(result['overview'])
+        overview.update(recovery)
         if statistics_only:return dict(result,overview=overview)
         if result.get('kind')!='fence-gap' and not version_summary._version_scope(context.manifest):
             selected=select(overview,has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,
@@ -1250,7 +1252,8 @@ def recover_frame_questions(row, key, inputs, check, limit):
     return dict(row, operation_evidence=dict(evidence, frame_followup=local))
 
 
-def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,source_inputs=None,resume_investigation=False):
+def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,source_inputs=None,resume_investigation=False,
+                   recovery=None):
     from .operation_summary import compose_operation_summary
 
     if not version_summary._eligible(context.manifest,result) or result.get('kind')=='fence-gap':
@@ -1332,6 +1335,9 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             application_settings=config,html_operations=identities)
         overview=snapshot['overview']
         comparison=overview.get('operation_comparison') or {}
+        # Preserve only this run's completed output if a later stage fails.
+        if recovery is None:recovery={}
+        recovery['operation_comparison']=dict(comparison)
         if focus and custom:
             focus=analysis_focus.allocate_followup(focus,comparison.get('rows',()))
             for key in focus.get('backfill',()):
@@ -1417,6 +1423,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         saved_selection=identities.copy() if saved_quick_summary else set()
         with ThreadPoolExecutor(max_workers=max(1,len(identities)),thread_name_prefix='operation-prose') as pool:
             rows=list(pool.map(edit_selected,comparison.get('rows',())))
+        recovery['operation_comparison']['rows']=rows
         def available_flows(candidates):
             flows={}
             for row in candidates:
@@ -1481,6 +1488,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                            and op['operation_id'] in eligible_flows and op['operation_id'] not in focus.get('statistics_only',())])
             eligible_flows={key:eligible_flows[key] for key in focus['deep_operations'] if key in eligible_flows}
         overview=dict(overview,operation_comparison=dict(comparison,rows=rows))
+        recovery['operation_comparison']=overview['operation_comparison']
         if version_requested and not saved_quick_summary:
             from .version_comparison_scope import account as account_scope
             by_id={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):row
@@ -1499,6 +1507,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 version_summary.publish_problem_groups(summary,directory,rows,result['frame_problem_index'])
             overview.update(version_execution_account=account,agent_version_summary=summary)
         overview['operation_summary_completed_stages']=COMPARISON_SUMMARY_STAGES
+        recovery['operation_summary_completed_stages']=COMPARISON_SUMMARY_STAGES
         if focus:
             # This snapshot precedes both admission and version synthesis.
             analysis_focus.publish(overview,focus,final=focus.get('policy') not in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14') and not (eligible_flows and enabled))

@@ -231,6 +231,27 @@ def test_framewise_publication_preserves_operation_selection_without_deep_tasks(
             assert '同类根因增量' not in evidence['summary_html']
 
 
+def test_version_failure_keeps_completed_operation_summaries(tmp_path,monkeypatch):
+    from perfsage.reporting import _project_codrax_reports
+    context,result=setup(tmp_path,[8,2])
+    context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
+    for row in result['overview']['operation_comparison']['rows']:
+        row['drawing_observations']=['绘制记录']
+    monkeypatch.setattr(ops,'model_settings',lambda *_:None)
+    def fail(*args,**kwargs):
+        raise ValueError('version projection failed')
+    monkeypatch.setattr(version_summary,'_deterministic_version_summary',fail)
+    overview=ops.add_summaries(context,result)['overview']
+    assert overview['agent_version_summary']['error']=='version projection failed'
+    projected=_project_codrax_reports(overview,True,lambda html:None)
+    assert len(projected['operation_comparison']['rows'])==2
+    for row in projected['operation_comparison']['rows']:
+        assert row['operation_statistics']['html']
+        assert row['operation_evidence']['operation_summary']['overview']['text']
+        assert row['operation_evidence']['details_html']
+        assert row['drawing_observations']==['绘制记录']
+
+
 def test_summary_keeps_platform_from_the_matched_normal_baseline_card():
     from perfsage.vnext.version_summary import _frame
     row=Records([1]).rows[0]
