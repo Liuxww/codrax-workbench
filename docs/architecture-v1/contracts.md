@@ -1,5 +1,19 @@
 # codrax 接口契约与验收 V1
 
+### BuildItem 明细与 GC、Shader 分类
+
+鸿蒙帧账本的 `harmony_custom_build` 函数和独立构建根因可附带 `build_items`。
+各自按原归因范围内有执行贡献的组件名累计，排他 Running 降序，同值按名称升序，最多五项。
+每项含 `component`、`calls`、`running_us`，频点完整时提供 `load_us`。未知组件仍计入总量。
+双侧分别输出 `target_build_items`、`baseline_build_items`，不按名次配对。
+安卓和卓易通客体不推断鸿蒙组件。三平台按各自可见的执行和等待点位归入 GC 或 Shader，
+保留原账本分项。只有明确 miss 事件才标缓存未命中，加载或编译联合点位不拆分。
+
+三平台在单侧同帧、同等待方、同 Sleep 或 D 状态和同阻塞分项内，Binder 按进程 PID，
+OS_IPC 按线程 TID 合并 `wait_rows`，在 TOP5 筛选前累计排他贡献。
+合并行的 `members` 保留各线程原始证据，`entry_blockers` 保留逐线程区间。
+双侧各自汇总，保留已有跨 Trace 的进程名、线程类别和唯一性要求，不能用 PID 或 TID 直接配对。
+
 ### Trace 缩略图与单帧 TOP
 
 鸿蒙 UI 和 RS、卓易通客体、安卓共用同一帧账本。原生内核附加微秒半开区间，

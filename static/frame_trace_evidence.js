@@ -463,7 +463,8 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         mark(lock.thread_id,spans,['Sleep','D'],[lock.lock_group[1],lead?.thread_name&&'关联线程 '+lead.thread_name].filter(Boolean).join(' · '));
         if(lead?.thread_id!=null)markWorker(lead,lock.thread_id,lead.mechanism,spans);
       }else if(worker){
-        markWorker(worker,worker.waiting_thread_id,part.replace(/^blocker_/,''));
+        for(const member of worker.members||[worker])
+          markWorker(member,member.waiting_thread_id,part.replace(/^blocker_/,''));
       }else if(group==='sleep'||group==='d'){
         markStates(ranges.filter(r=>r.length===5&&r[0]===group&&r[1]===part),group==='sleep'?['Sleep']:['D']);
       }else if(group==='supply'){

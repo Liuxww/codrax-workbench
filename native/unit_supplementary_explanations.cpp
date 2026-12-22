@@ -464,7 +464,10 @@ std::vector<Candidate> read_candidate_cache(V value) {
 void annotate_candidate(V& cause,const Candidate& row) {
   O detail;
   if(!row.contribution_intervals.empty())detail["intervals"]=row.contribution_intervals;
-  if(!row.component_observations.empty())detail["component_observations"]=row.component_observations;
+  if(!row.component_observations.empty()) {
+    if(row.id=="harmony_custom_build")cause["build_items"]=row.component_observations;
+    else detail["component_observations"]=row.component_observations;
+  }
   if(!detail.empty())cause["investigation_detail"]=std::move(detail);
   if(row.direction.empty())return;
   cause["optimization_direction"]=row.direction;cause["verification"]=row.verification;
@@ -515,6 +518,7 @@ void candidate(std::vector<Candidate> &output, const std::string &id,
   if(oh_load) {
     auto& result=output.back();
     auto [label,measurement]=load.describe(title);
+    if(id=="harmony_custom_build")result.component_observations=load.builds.top();
     result.title=std::move(label);
     result.detail=measurement+"；"+result.detail;
     result.marker.clear();
@@ -4494,14 +4498,20 @@ FrameWorkTag frame_work_tag(std::string_view raw,bool harmony,bool render) {
     if(name.rfind("FlushRenderTask",0)==0||name.rfind("FrameNode::RenderTask",0)==0)
       return {"oh_ui_render_task_execution","UI渲染更新任务高负载"};
   }
+  if(name=="ShaderCache::Miss"||name=="ShaderCache::miss"||name=="ShaderCache::load miss"||
+     name=="shader_cache: cache miss"||name=="Shader cache miss")
+    return {"shader_cache_miss","Shader 缓存未命中"};
+  if(harmony&&(name=="shader_cache: load/compile shaders, use_cache:0"||
+               name=="shader_cache: load/compile shaders, use_cache:1"))
+    return {"shader_cache_cpu","Shader 加载或编译"};
+  const auto gc=analysis::gc_marker_kind(name);
+  if(gc==0||(harmony&&name=="SuspendTime::WaitGCFinished"))return {"gc_completion_wait","等待GC完成",true};
+  if(gc>0)return {"gc_execution","GC执行耗时"};
   const auto mask=analysis::supplementary_marker_mask(name);
   for(std::size_t i=0;i<work_rules.size();++i)if(mask&(I(1)<<i)) {
     const auto& rule=work_rules[i];
     return {rule.id,rule.title,rule.selector==28};
   }
-  const auto gc=analysis::gc_marker_kind(name);
-  if(gc==0)return {"gc_completion_wait","等待GC完成",true};
-  if(gc>0)return {"gc_execution","GC执行耗时"};
   const auto net=analysis::network_marker_kind(name);
   if(net>=0) {
     static constexpr const char* keys[]={"network_connect","network_dns","network_processing","network_response_wait","network_tls"};

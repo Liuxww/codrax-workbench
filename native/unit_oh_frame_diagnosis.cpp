@@ -357,6 +357,8 @@ Value oh_frame_execution_explanations(const Value& finding,const ControlView& co
                 {"investigation_detail",Object{{"phase_id",phases[i].id},{"accounting",std::string_view(axis)=="running"
                     ?"function_exclusive_running":"innermost_observed_stage_partition"},
                     {"references",total.refs},{"state",axis},{"delay_owner_claim",false},{"presentation_claim",false}}}});
+            if(id=="oh_ui_build_execution"&&!work[i].builds.components.empty())
+                result.items().back()["build_items"]=work[i].builds.top();
         };
         emit(phases[i].id,phases[i].title,work[i].running,"running");
         if(has_wait_phase(i))emit(std::string(phases[i].id)+"_wait",std::string(phases[i].title)+"阻塞等待",

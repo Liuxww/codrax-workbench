@@ -2153,6 +2153,8 @@
     "NativeFrameAttribution": {
       "kind": "cpp",
       "members": [
+        "wait_rows by state, waiter, mechanism and local Binder PID / OS_IPC TID -> members -> entry_blockers intervals for each original thread",
+        "BuildItems.top() -> functions[].build_items and function_changes[].target_build_items / baseline_build_items. GC and Shader specialty -> runtimeIssue in shared report projection.",
         "Trace thumbnail: trace_ranges_us, functions[].execution_windows_us, lock_groups[].intervals_us and scheduler[].parts_intervals_us -> display_ledger ready_ranges_us -> attributionWindow by source, side and displayed rank",
         "OpenHarmony preview: UI main only, RS main and render (FrameDirectory.rs_cycles by source-local callback -> rs_attribution_cycle -> rs_render). Baseline references use their own row. Other threads require displayed single-frame evidence.",
         "frame_attribution(SourceEntry, ScopeDescriptor, ScopeEvidence, ComparisonFrameWork, finding, CpuFrequencyDomains, ControlView, ConstraintFactsSource, allow_work_observation, FrameIoAccess) -> frame-attribution/1",

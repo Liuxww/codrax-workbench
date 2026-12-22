@@ -1765,8 +1765,11 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
       let newPart=false,traceBinding={};
       const add=(us,levels,details='',supplement=false,source=null,parent=context.length===1?context[0]:null,extra)=>{
         if(!us)return;
-        const path=[heading,...levels.map(level=>frameTitleText(level)||'已记录活动')];
-        if(group==='load'&&levels.length&&!/(?:高负载|原因待确认|根因待确认)$/.test(levels[0])){
+        const issue=runtimeIssue(extra?.wait_specialty||traceBinding.fn?.specialty||
+          (levels[0]?.startsWith('GC完成等待被')||levels[0]?.startsWith('GC: Wait For Completion ')?'gc_completion_wait':null));
+        const path=issue||[heading,...levels.map(level=>frameTitleText(level)||'已记录活动')];
+        if(issue)details=[levels[0],details].filter(Boolean).join('，');
+        if(!issue&&group==='load'&&levels.length&&!/(?:高负载|原因待确认|根因待确认)$/.test(levels[0])){
           path[1]=path[1].replace(/(?:占用关键帧|耗时)$/,'').trimEnd()+'高负载';
         }
         if(waiting)details=[category,details].filter(Boolean).join('，');
@@ -1894,6 +1897,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
           traceBinding={fn};
           add(us,[cause],facts.join('，'),false,source,fn.specialty?(original||leaf||work||build):severalPaths?original:work||build,
             {...comparison,newIssue:delta&&fn.baseline_us===0,trace_point:point,surface_draws:fn.surface_draws,
+              build_items:fn.build_items,target_build_items:fn.target_build_items,baseline_build_items:fn.baseline_build_items,
             condition_evidence:fn.condition_evidence,target_condition_evidence:fn.target_condition_evidence,
             baseline_condition_evidence:fn.baseline_condition_evidence,
               target_surface_draws:fn.target_surface_draws,baseline_surface_draws:fn.baseline_surface_draws});
@@ -1974,7 +1978,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
             const worker=contributor.thread_name||(workerRow?.thread_id!=null?'TID '+workerRow.thread_id:'');
             // Bind evidence by the original identity even if two workers share a title.
             const rawRelation='被'+worker+'阻塞';
-            const related=sources.filter(row=>isDependency(row)&&
+            const related=contributor.worker_key&&contributor.worker_key===contributor.display_thread_name?[]:sources.filter(row=>isDependency(row)&&
               (row.root_cause_thread_id==null||row.root_cause_thread_id===contributor.thread_id)&&
               row.root_cause.includes(rawRelation));
             const workerId=row=>row.root_cause_id?.replace(/^blocker_/,'');
@@ -2013,7 +2017,9 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
               r.thread_id===contributor.thread_id&&(!workerRow?.waiting_thread_id||r.waiting_thread_id===workerRow.waiting_thread_id))||dependencyParent;
             if(workerRow){
               // The mechanism total may also include other workers.
-              facts.unshift(delta?comparisonText(workerRow):
+              if(workerRow.members)facts.unshift('目标成员 '+workerRow.members.map(m=>m.thread_name+'（TID '+m.thread_id+'） '+measured(m.impact_us)).join('、'));
+              if(workerRow.baseline_members)facts.push('基线成员 '+workerRow.baseline_members.map(m=>m.thread_name+'（TID '+m.thread_id+'） '+measured(m.impact_us)).join('、'));
+              facts.unshift(delta?comparisonText(workerRow):workerRow.members?workerRow.worker_key+'，共 '+workerRow.episodes+' 段':
                 (worker||'未知线程')+'（TID '+contributor.thread_id+'），累计自身贡献 '+measured(workerRow.exclusive_us)+'，共 '+workerRow.episodes+' 段');
             }else facts.unshift('本项贡献最大的是 '+(worker||'未知线程')+'（TID '+contributor.thread_id+'），累计 '+
               measured(contribution)+'，共 '+contributor.episodes+' 段');
@@ -2032,7 +2038,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
           facts.push(...scheduling);
           const peers=new Map();
           for(const peer of data.competition_peers||[]){
-              if(peer.entry!==group||(workerRow&&peer.waiter_tid!==workerRow.thread_id))continue;
+              if(peer.entry!==group||(workerRow&&!(workerRow.members||[workerRow]).some(m=>m.thread_id===peer.waiter_tid)))continue;
               const id=peer.thread_id;
               if(!peers.has(id))peers.set(id,{...peer,overlap_us:0});
               peers.get(id).overlap_us+=peer.overlap_us;
@@ -2216,7 +2222,20 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
     return String(title||'').replace(/(?<![A-Za-z0-9_])(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)(?![A-Za-z0-9_])/g,'{n}');
   }
 
-  function loadPointTitle(label,displayTitle){
+  function runtimeIssue(id){
+    switch(id){
+      case 'gc_execution': return ['GC','执行高负载'];
+      case 'gc_completion_wait': return ['GC','等待完成'];
+      case 'gc_pause': return ['GC','停顿'];
+      case 'shader_compile': return ['Shader','编译'];
+      case 'shader_cache_miss': return ['Shader','缓存未命中（Cache Miss）'];
+      case 'shader_cache_cpu': return ['Shader','缓存处理（命中情况未知）'];
+    }
+  }
+
+  function loadPointTitle(label,displayTitle,id){
+    const issue=runtimeIssue(id);
+    if(issue)return issue.join('·');
     // Et points end before the caller. The native title uses the complete record.
     if(/^(?:H:)?Et:/.test(label)&&displayTitle)label=displayTitle.replace(/高负载$/,'');
     return frameTitleText(label);
@@ -2751,6 +2770,13 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function analysisResultList(results, title, evidenceFacts, matched, summary=''){
+    function buildItems(items,side){
+      if(!items?.length)return '';
+      return `<div class="table-wrap"><table><caption>${side}BuildItem TOP5（按累计排他 Running 排序）</caption>
+        <thead><tr><th>组件名</th><th>调用次数</th><th>排他 Running (ms)</th><th>等效负载 (ms)</th></tr></thead>
+        <tbody>${items.map(item=>`<tr><td>${esc(item.component)}</td><td>${esc(item.calls)}</td>
+          <td>${(item.running_us/1000).toFixed(3)}</td><td>${item.load_us==null?'—':(item.load_us/1000).toFixed(3)}</td></tr>`).join('')}</tbody></table></div>`;
+    }
     function investigationDetails(cause){
       const original=cause.evidence_details?`<details class="analysis-result-evidence"><summary>完整调查记录</summary><p>${esc(cause.evidence_details)}</p></details>`:'';
       const mechanism=cause.root_cause_id?.replace(/^blocker_/,'');
@@ -2870,7 +2896,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       <div class="analysis-result-list">
         ${summary?resultItem(rows.length?'Δ':1,summary):''}
         ${rows.map((r,idx)=>{
-          const name=r.trace_point?r.root_cause:r.attribution_group?r.levels.map(level=>causeTitle(level)).join('·'):causeTitle(r.root_cause||"待确认");
+          const issue=!r.attribution_group&&runtimeIssue(r.root_cause_id);
+          const name=issue?issue.join('·'):r.trace_point?r.root_cause:r.attribution_group?r.levels.map(level=>causeTitle(level)).join('·'):causeTitle(r.root_cause||"待确认");
           let fact;
           if(r.attribution_group){
             const candidates=facts.filter(f=>r.root_cause_id&&f.root_cause_id===r.root_cause_id&&
@@ -2899,6 +2926,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
               ${dependencyOccupancy?
                 `<div class="analysis-result-evidence">等待方 TID ${esc(r.investigation_parent.waiting_thread_id)} 与依赖线程 ${esc(r.investigation_parent.worker_name||'')} TID ${esc(r.investigation_parent.worker_tid)} 关联的等待共 ${displayNumber(r.investigation_parent.contribution_ns/1e6)} ms。其中 ${displayNumber(r.impact_duration_ns/1e6)} ms 内，依赖线程运行在低算力核，允许切入的高算力核均忙。重叠时长不代表可节省时间。</div>`:
                 r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
+        ${buildItems(r.build_items,'')}${buildItems(r.target_build_items,'目标帧 ')}${buildItems(r.baseline_build_items,'基线帧 ')}
         ${waits.slice(0,3).join('')}
         ${waits.length>3?'<details class="analysis-result-evidence"><summary>其余 '+(waits.length-3)+' 项阻塞增量</summary>'+waits.slice(3).join('')+'</details>':''}
         ${r.summary_evidence?'<div class="analysis-result-evidence">'+esc(r.summary_evidence)+'</div>':''}

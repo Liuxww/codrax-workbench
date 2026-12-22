@@ -26,6 +26,23 @@ OhCallWork::OhCallWork(const Value& call):
     equivalent(call.at("equivalent_exclusive_running_ns").integer(running)),
     uncovered(call.at("uncovered_exclusive_running_ns").integer(running)) {}
 
+facts::Array BuildItems::top() const {
+    std::vector<decltype(components)::const_iterator> order;
+    for(auto it=components.begin();it!=components.end();++it)order.push_back(it);
+    std::stable_sort(order.begin(),order.end(),[](auto a,auto b){
+        return a->second.running>b->second.running;
+    });
+    facts::Array rows;
+    for(auto it:order) {
+        const auto& [component,item]=*it;
+        rows.emplace_back(facts::Object{{"component",component},{"calls",item.calls},
+            {"running_us",item.running/1000}});
+        if(!item.uncovered)rows.back()["load_us"]=item.load/1000;
+        if(rows.size()==5)break;
+    }
+    return rows;
+}
+
 void OhLoad::add(std::string_view marker,const OhCallWork& work) {
     ++calls;
     running+=work.running;
@@ -37,7 +54,15 @@ void OhLoad::add(std::string_view marker,const OhCallWork& work) {
     OhObjectIdentity object;
     if(decode_oh_object(marker,object)==OhParseStatus::object) {
         switch(object.kind) {
-            case OhObjectKind::build:action="构建";break;
+            case OhObjectKind::build: {
+                action="构建";
+                auto& item=builds.components[object.component];
+                item.running+=work.running;
+                item.load+=work.equivalent;
+                item.uncovered+=work.uncovered;
+                ++item.calls;
+                break;
+            }
             case OhObjectKind::recycle:action="复用构建";break;
             case OhObjectKind::update:action="更新";break;
             case OhObjectKind::measure:action=name.find("CreateTask")==0?"创建测量任务":"测量";break;

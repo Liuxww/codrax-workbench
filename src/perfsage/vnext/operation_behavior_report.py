@@ -65,11 +65,11 @@ def issue_operands(target, baseline, delta):
         role, name = row['role'], row['name']
         points = row.get('trace_points_us' if new else 'target_trace_points_us') or row.get('baseline_trace_points_us') or {}
         point = next(iter(points)) if len(points)==1 else name
-        if re.search(r'[0-9]|<number>|(?:^|:)Et:', point):
+        if (row.get('specialty') or '').startswith(('gc_', 'shader_')) or re.search(r'[0-9]|<number>|(?:^|:)Et:', point):
             if format_point is None:
                 from .ledger_overview import load_point_formatter
                 format_point = load_point_formatter()
-            point = format_point(point, row.get('display_title'))
+            point = format_point(point, row.get('display_title'), row.get('specialty'))
         record(('load',role,name),point,row['load_us' if new else 'target_us'],0 if new else row['baseline_us'])
     for side, source in enumerate((target,baseline)):
         for lock in source.get('lock_groups', ()):
@@ -96,7 +96,8 @@ def issue_operands(target, baseline, delta):
                 continue
             key = (group,r['role'],r.get('process_name'),r.get('worker_key',r['thread_name']),r['part'])
             who = r.get('waiter') or _ROLES.get(r['role'],r['role'])
-            record(key,who+'被'+r['thread_name']+'阻塞，'+mechanism,
+            worker = r.get('display_thread_name') or r['thread_name']
+            record(key,who+'被'+worker+'阻塞，'+mechanism,
                    r['impact_us' if new else 'target_us'],0 if new else r['baseline_us'])
     return list(values.values())
 

@@ -127,6 +127,33 @@ def test_build_item_component_contributions_in_frame_card(tmp_path):
         assert 'TileV3 10.00 ms' in row['evidence'] and 'Badge 6.00 ms' in row['evidence']
         assert '未识别组件 3.00 ms' in row['evidence']
         assert 'Pool' not in row['root_cause'] and 'Screen' not in row['root_cause']
+        assert [(item['component'], item['calls'], item['running_us']) for item in row['build_items']] == [
+            ('TileV3', 2, 10000), ('Badge', 1, 6000)]
+
+
+def test_build_item_top_five_before_marker_cap(tmp_path):
+    spans = [(1.003+i*.001, 1.0035+i*.001,
+              f'CustomNode:BuildItem [Item{i % 6}][self:{i}][parent:9]') for i in range(17)]
+    spans.append((1.020, 1.023, 'CustomNode:BuildItem [Last][self:21][parent:9]'))
+    frame = next(f for f in execute(tmp_path, with_frequency=True, build_spans=spans)['analysis']['findings']
+                 if f['thread_id'] == 100)
+    fn = next(row for row in frame['frame_attribution']['functions'] if row.get('specialty') == 'harmony_custom_build')
+    assert fn['calls'] == 18
+    assert [item['component'] for item in fn['build_items']] == ['Last', 'Item0', 'Item1', 'Item2', 'Item3']
+    assert fn['build_items'][1] == dict(component='Item0', calls=3, running_us=1500, load_us=1500)
+
+
+@pytest.mark.parametrize('marker,expected', [
+    ('PartialGC::Mark', 'gc_execution'), ('glCompileShader', 'shader_compile'),
+    ('ShaderCache::Miss', 'shader_cache_miss'),
+    ('shader_cache: load/compile shaders, use_cache:0', 'shader_cache_cpu'),
+    ('shader_cache: load/compile shaders, use_cache:1', 'shader_cache_cpu'),
+])
+def test_runtime_issue_specialty(tmp_path, marker, expected):
+    result = execute(tmp_path, with_frequency=True, build_spans=[(1.003, 1.022, marker)])
+    frame = next(f for f in result['analysis']['findings'] if f['thread_id'] == 100)
+    assert any(row.get('specialty') == expected and row['running_us'] == 19000
+               for row in frame['frame_attribution']['functions'])
 
 
 def test_build_item_keeps_unrelated_build_work_separate(tmp_path):

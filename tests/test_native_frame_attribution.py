@@ -386,7 +386,7 @@ const dependency={analysis_results:[{root_cause_scope:'blocking_dependency',root
   frame_attribution:{duration_us:2000,totals_us:{sleep:2000},breakdown_us:{sleep:{blocker_load:2000}},
     display_titles:{sleep:'gc_completion_wait被Worker阻塞，Worker线程高负载'},
     entry_blockers:{sleep:[{thread_name:'Worker',thread_id:25,mechanism:'load',episodes:1,exclusive_us:2000,parts_us:{load:2000}}]}}};
-assert.equal(context.frameAttributionRows(dependency)[0].root_cause,'同步等待·'+dependency.analysis_results[0].root_cause);
+assert.equal(context.frameAttributionRows(dependency)[0].root_cause,'GC·等待完成');
 const workerSupply=context.frameAttributionRows({
   analysis_results:[{root_cause_scope:'blocking_dependency',root_cause_id:'cpu_supply',root_cause_thread_id:25,
     root_cause:'UI被Worker阻塞，供给不足',evidence:'累计阻塞贡献 20.77 ms'}],
@@ -411,7 +411,8 @@ for(const rows of [named,blockedDelta]){
   assert(rows.some(r=>r.root_cause.endsWith('限频'))&&rows.some(r=>r.root_cause.endsWith('提频慢')));
 }
 dependency.analysis_results=[];
-assert.equal(context.frameAttributionRows(dependency)[0].root_cause,'同步等待·GC完成等待被Worker阻塞，Worker线程高负载');
+assert.equal(context.frameAttributionRows(dependency)[0].root_cause,'GC·等待完成');
+assert.match(context.frameAttributionRows(dependency)[0].evidence,/GC完成等待被Worker阻塞/);
 const supply=context.frameAttributionRows({frame_attribution:{
   duration_us:11804,totals_us:{supply:11804},
   breakdown_us:{supply:{cluster:6810,wake_queue:4039,preempted:879,other_ready:76}},
@@ -859,6 +860,42 @@ def test_numbered_blocker_preserves_trace_identity(tmp_path, platform):
         worker = next(row for row in rows if row["thread_id"] == 200)
         assert worker["thread_name"] == "Worker123"
         assert worker["display_thread_name"] == "Worker"
+
+
+@pytest.mark.parametrize("platform", ["harmony", "guest", "aosp"])
+@pytest.mark.parametrize("pool", ["binder", "different_pid", "ipc"])
+def test_pool_blockers(tmp_path, platform, pool):
+    from test_native_frame_difference import trace, _native
+    target, baseline = tmp_path / "target.ftrace", tmp_path / "base.ftrace"
+    frequency = [(.9, 2000), (1.12, 2000)]
+    trace(target, platform=platform, duration=.08, frequency=frequency, switches=[
+        (1.005, 100, 200, "S", 120), (1.015, 200, 100, "S", 120),
+        (1.020, 100, 201, "S", 120), (1.035, 201, 100, "S", 120),
+        (1.040, 100, 200, "S", 120), (1.045, 200, 100, "S", 120)])
+    data = target.read_text(encoding="utf8")
+    for tid in (200, 201):
+        pid = 101 if pool == "different_pid" and tid == 201 else 100
+        name = f"OS_IPC_1_{tid}" if pool == "ipc" else f"binder:{pid}_{tid-199}"
+        data = data.replace(f"Worker-{tid} (100)", f"{name}-{tid} ({pid})")
+        for side in ("prev", "next"):
+            data = data.replace(f"Worker {side}_pid={tid}", f"{name} {side}_pid={tid}")
+    target.write_text(data, encoding="utf8")
+    trace(baseline, platform=platform, duration=.02, frequency=frequency)
+    result = _native(tmp_path, target, baseline, config_overrides={"frame_platform": platform})
+    frame = next(r for r in result["findings"] if r["side"] == "target" and r["metric_kind"] == "jank")
+    ledger = frame["frame_attribution"]
+    rows = ledger["wait_rows"]["sleep"]
+    assert len(ledger["entry_blockers"]["sleep"]) == 2
+    assert sum(r["impact_us"] for r in rows) == 30000
+    if pool == "binder":
+        row, = rows
+        assert row["worker_key"] == "Binder PID100"
+        assert {m["thread_id"] for m in row["members"]} == {200, 201}
+        assert row["episodes"] == 3
+    elif pool == "different_pid":
+        assert {r["worker_key"]: r["impact_us"] for r in rows} == {"Binder PID100": 15000, "Binder PID101": 15000}
+    else:
+        assert {r["worker_key"]: r["impact_us"] for r in rows} == {"OS_IPC TID200": 15000, "OS_IPC TID201": 15000}
 
 
 def test_frame_evidence_is_not_capped_before_ledger_projection():

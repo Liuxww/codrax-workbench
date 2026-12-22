@@ -12,8 +12,14 @@ struct OhCallWork {
     OhCallWork()=default;
     explicit OhCallWork(const Value& call);
 };
+struct BuildItems {
+    struct Item { I running=0,load=0,calls=0,uncovered=0; };
+    std::map<std::string,Item> components;
+    facts::Array top() const;
+};
 // Each producer supplies its own measured calls before the marker display cap.
 struct OhLoad {
+    BuildItems builds;
     I calls=0,running=0,equivalent=0,uncovered=0;
     std::map<std::pair<std::string,std::string>,I> parts;
     void add(std::string_view marker,const OhCallWork& work);

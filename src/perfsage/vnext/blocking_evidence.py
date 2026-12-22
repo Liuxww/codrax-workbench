@@ -46,7 +46,7 @@ def wait_increases(delta):
             if part not in _NAMES:
                 continue
             waiter = r.get('waiter') or _ROLES.get(r['role'],r['role'])
-            worker = r['thread_name']
+            worker = r.get('display_thread_name') or r['thread_name']
             amounts = (f"目标 {r['target_us']/1000:.3f} ms，基线 {r['baseline_us']/1000:.3f} ms")
             change = '新增' if r['baseline_us']==0 else '增加'
             evidence = {k[7:]:v for k,v in r.items() if k.startswith('target_')}
@@ -70,8 +70,10 @@ def blocking_evidence(target, delta, baseline):
             continue
         leader = ranked[0]
         def same_worker(r):
-            return all(r.get(k) == leader.get(k) for k in ('thread_id','incarnation','waiting_thread_id'))
-        parts = [r for r in target.get('wait_rows', {}).get(group, ()) if same_worker(r)]
+            return not r.get('members') and not r.get('baseline_members') and all(
+                r.get(k) == leader.get(k) for k in ('thread_id','incarnation','waiting_thread_id'))
+        parts = [member for r in target.get('wait_rows', {}).get(group, ())
+                 for member in r.get('members', (r,)) if same_worker(member)]
         if not parts or not leader.get('thread_name'):
             continue
         parts.sort(key=lambda r: -r['impact_us'])

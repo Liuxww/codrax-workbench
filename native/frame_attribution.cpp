@@ -15,6 +15,8 @@
 #include "unit_oh_frame_diagnosis.h"
 #include "function_load_identity.h"
 #include "hitrace_name.h"
+#include "oh_trace_semantics.h"
+#include "oh_object_evidence.h"
 #include <charconv>
 #include <cctype>
 #include <algorithm>
@@ -942,6 +944,7 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
     std::set<I,decltype(by_start)> active(by_start);
     struct Group {I us=0,raw=0,count=0,partial=0,wall=0,line=0;bool wrapper=false,entry=false;std::string original,example_path;FrameWorkTag tag;Amounts leaves,points;std::set<std::string> transactions;SurfaceDraws draws;Array ranges;};
     std::map<std::tuple<std::string,std::string,std::string>,Group> groups;
+    BuildItems builds;
     std::set<I> counted;
     I cursor=0,assigned=0,marked_running=0,wrapper_load=0;
     for(const auto& cut:cuts) {
@@ -998,7 +1001,17 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 if(tag&&tag->id=="oh_rs_draw_execution")g.draws.add(fn,raw/1000);
                 if(tag)g.points[execution_point(fn.name)]+=us;
                 if(tag&&tag->id=="oh_rs_transaction_handling")g.transactions.insert(std::string(hitrace_name(fn.name)));
-                if(counted.insert(id).second) {
+                const bool first=counted.insert(id).second;
+                if(tag&&tag->id=="harmony_custom_build") {
+                    OhObjectIdentity object;
+                    if(decode_oh_object(fn.name,object)==OhParseStatus::object) {
+                        auto& item=builds.components[object.component];
+                        item.running+=raw;
+                        item.load+=us*1000;
+                        item.calls+=first;
+                    }
+                }
+                if(first) {
                     ++g.count;g.wall+=(fn.end()-fn.start())/1000;
                     const auto* c=ev.calls.data+9*owner;
                     if(fn.start()<c[0]||fn.end()>c[1])++g.partial;
@@ -1033,6 +1046,8 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
             result["specialty"]=g.tag.id;result["display_title"]=g.tag.title;
             result["exclusive_leaves_us"]=amounts(g.leaves);
             result["trace_points_us"]=amounts(g.points);
+            if(g.tag.id=="harmony_custom_build"&&!builds.components.empty())
+                result["build_items"]=builds.top();
             if(!g.draws.by_pid.empty())result["surface_draws"]=g.draws.rows(store);
         }
         else functions.back()["trace_points_us"]=Object{{execution_point(g.original),g.us}};
@@ -1380,6 +1395,8 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             {"intervals_us",std::move(account.intervals)}});
         if(!lock_occupants.empty())lock_groups.back()["occupant_groups"]=std::move(lock_occupants);
     }
+    // Pool identities are local to this ledger. Keep the raw workers for trace marks.
+    std::map<std::tuple<std::string,I,std::string,std::string>,std::size_t> pool_rows;
     for(auto& [key,w]:book.workers) {
         const auto& [entry,instance,waiter]=key;
         const I tid=instance.first;
@@ -1415,7 +1432,13 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         if(entry!="lock") {
             auto& blocker=entry_ranking[entry].items().back();
             const auto worker=name(tid).text(),subject=name(waiter).text();
-            const auto display_worker=grouping::conclusion_display_text(grouping::canonical_thread(worker),"sleep_dependency");
+            const auto family=grouping::canonical_thread(worker);
+            std::string pool;
+            if(family=="binder"||family=="HwBinder") {
+                const auto* pid=store.process_id(tid);
+                if(pid&&*pid>0)pool=(family=="binder"?"Binder PID":"HwBinder PID")+std::to_string(*pid);
+            } else if(family=="OS_IPC")pool="OS_IPC TID"+std::to_string(tid);
+            const auto display_worker=pool.empty()?grouping::conclusion_display_text(family,"sleep_dependency"):pool;
             const auto display_waiter=grouping::conclusion_display_text(grouping::canonical_thread(subject),"sleep_dependency");
             if(display_worker!=worker)blocker["display_thread_name"]=display_worker;
             if(display_waiter!=subject)blocker["display_waiter"]=display_waiter;
@@ -1482,7 +1505,30 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                         }
                     }
                 }
-                wait_rows[entry].items().push_back(std::move(row));
+                auto& records=wait_rows[entry].items();
+                if(!pool.empty()) {
+                    row["worker_key"]=pool;
+                    const auto [pos,first]=pool_rows.emplace(std::make_tuple(entry,waiter,pool,part),records.size());
+                    if(!first) {
+                        auto& sum=records[pos->second];
+                        if(get(sum,"members").null()) {
+                            Value member=sum;
+                            sum["members"]=Array{std::move(member)};
+                        }
+                        for(auto field:{"impact_us","exclusive_us","episodes","responsibility_us","delegated_us"})
+                            sum[field]=sum.at(field).integer()+row.at(field).integer();
+                        for(auto field:{"other_functions","io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle"}) {
+                            const auto& extra=rows(get(row,field));
+                            if(extra.empty())continue;
+                            if(get(sum,field).null())sum[field]=Array{};
+                            auto& all=sum[field].items();
+                            all.insert(all.end(),extra.begin(),extra.end());
+                        }
+                        sum["members"].items().push_back(std::move(row));
+                        continue;
+                    }
+                }
+                records.push_back(std::move(row));
             }
         }
         if(!exclusive)continue;
@@ -1620,7 +1666,7 @@ Array compare_work(const Value& target,const Value& baseline) {
             {"target_us",x},{"baseline_us",y},{"delta_us",x-y},{"target_calls",n},{"baseline_calls",m}};
         const auto& exemplar=row?*row:*ref;
         if(flag(get(exemplar,"frame_entry")))diff["frame_entry"]=true;
-        for(const char* field:{"trace_points_us","surface_draws","condition_evidence"}) {
+        for(const char* field:{"trace_points_us","surface_draws","condition_evidence","build_items"}) {
             if(row&&!get(*row,field).null())diff[std::string("target_")+field]=row->at(field);
             if(ref&&!get(*ref,field).null())diff[std::string("baseline_")+field]=ref->at(field);
         }
@@ -1904,7 +1950,8 @@ Value attribution_difference(const Value& target,const Value& baseline) {
             const I a=x?x->at("impact_us").integer():0,b=y?y->at("impact_us").integer():0;
             // Zero deltas still count on both sides of an operation comparison.
             auto row=x?*x:*y;
-            row["worker_key"]=std::get<2>(key);
+            if(get(row,"worker_key").null())row["worker_key"]=std::get<2>(key);
+            if(y&&!get(*y,"members").null())row["baseline_members"]=y->at("members");
             if(y)row["baseline_thread_id"]=y->at("thread_id");
             if(y)row["baseline_thread_name"]=y->at("thread_name");
             for(const char* field:{"other_functions","io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle"}) {
