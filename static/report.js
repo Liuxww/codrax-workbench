@@ -1698,7 +1698,7 @@ function schedulerMetrics(data){
   }
 
 // BEGIN SHARED FRAME PROJECTION
-function frameAttributionRows(frame,delta=false,fullLedger=false){
+function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false){
     const key=delta?'frame_attribution_difference':'frame_attribution';
     const data=frame?.[key]||frame?.frame_information?.[key];
     if(!data?.totals_us||!data.breakdown_us||(delta&&data.status!=='measured'))return null;
@@ -1949,9 +1949,9 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
         parts.push(['blocker_io_wait',ioParts.reduce((sum,[,us])=>sum+us,0)]);
       }
       const projected=data.wait_rows?.[group];
-      if(projected&&(!parts.some(([key])=>key==='common_parent')||(!fullLedger&&total<=0))){
-        // A net improvement can mask a new worker regression. A positive
-        // rolled-up parent already shows those workers as its children.
+      if(projected&&(!fullLedger||!parts.some(([key])=>key==='common_parent'))){
+        // Rank measured workers on their own deltas. Only the full ledger
+        // uses the rolled-up net wait, which includes offsetting changes.
         const original=parts.filter(([key])=>key.startsWith('blocker_')).reduce((s,[,us])=>s+us,0);
         parts=parts.filter(([key])=>!key.startsWith('blocker_')&&(fullLedger||key!=='common_parent'));
         const residual=original-projected.reduce((s,r)=>s+r.impact_us,0);
@@ -1997,7 +1997,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
             const [tid]=tids;
             const owner=tids.size===1&&(data.scheduler_names?.[tid]||
               labels[frame.scheduler_threads?.find(thread=>thread.thread_id===tid)?.role]);
-            const subject=saved?.root_cause.split(rawRelation)[0]||contributor.display_waiter||workerRow?.waiter||owner||'线程';
+            const subject=saved?.root_cause.split(rawRelation)[0]||contributor.display_waiter||workerRow?.waiter||owner||labels[workerRow?.role]||'线程';
             if(worker){
               const workerTitle=contributor.display_thread_name||contributor.thread_name||'未知线程';
               const relation='被'+workerTitle+'阻塞';
@@ -2148,7 +2148,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
     const pending=row=>/(?:原因|根因)待确认$/.test(row.levels[row.levels.length-1]);
     // Keep the signed ledger through all parent/child reconciliation. Improvements
     // neither fill vacant TOP slots nor suppress unresolved regressions.
-    const candidates=rows.filter(row=>!row.frame_entry&&!row.missingWaitDetail&&(!delta||row.impact_us>0));
+    const candidates=rows.filter(row=>!row.frame_entry&&!row.missingWaitDetail&&(!(delta||newFrame)||(!stateOnlyDifference(row)&&row.impact_us>0)));
     const classified=new Set(candidates.filter(row=>!pending(row)).map(row=>row.levels[0]));
     const eligible=candidates.filter(row=>(delta||row.impact_us>=minimum)&&!(classified.has(row.levels[0])&&pending(row)));
     eligible.sort((a,b)=>b.impact_us-a.impact_us);
@@ -2216,6 +2216,13 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
       }
       return row;
     });
+  }
+
+  function stateOnlyDifference(row){
+    const group=row.attribution_group,part=row.traceBinding?.part;
+    if(row.levels.length<2||group==='running'||group==='unresolved')return true;
+    if(group==='sleep'||group==='d')return part==='common_parent'||row.state_supplement;
+    return group==='supply'&&['ready','ready_unknown','unknown_priority','other_ready'].includes(part);
   }
 
   function causeClusterKey(title){
@@ -2331,7 +2338,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false){
   function displayedFrameRows(item,fullLedger=false,singleRows=null){
     const difference=framePairAttribution(item);
     if(fullLedger&&difference?.status==='new_frame')return frameAttributionRows(item.target,false,true);
-    if(difference?.status==='new_frame')return (singleRows??frameAttributionRows(item.target))?.map(row=>({
+    if(difference?.status==='new_frame')return (singleRows?.every(row=>!stateOnlyDifference(row))?singleRows:frameAttributionRows(item.target,false,false,true))?.map(row=>({
       comparison_tables:[{title:'未匹配基线，按零记账',rows:[{name:row.root_cause,metric:'影响时长',unit:'ms',
         target:row.impact_us/1000,baseline:0,delta:row.impact_us/1000}]}],
       ...differenceRow(row,true),amount:'+'+row.amount,evidence:row.evidence.replace(/^影响时长 /,'影响时长 +')
@@ -3042,7 +3049,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       return analysisResultList(rows,title+scope,i.key_evidence||[],true);
     }
     if(status==='baseline_jank_not_compared'||difference?.status==='incompatible_frame_scope')return '';
-    const results=i.conclusion_mode==='difference'?i.difference_results?.map(row=>
+    const results=i.conclusion_mode==='difference'?i.difference_results?.filter(row=>!row.state_supplement).map(row=>
       row.contribution_delta_ns>0
         ?differenceRow({...row,levels:[row.root_cause]},row.baseline_contribution_ns===0):row):[];
     const current=i.target?.frame_duration_ms,base=i.baseline?.frame_duration_ms;
@@ -3058,7 +3065,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       let lead='耗时变化';
       const cause=attr.matched_rank&&results?.find(row=>row.rank===attr.matched_rank);
       if(p?.state){
-        lead=cause?cause.root_cause:(p.label||phase[p.phase]+'主线程 '+state[p.state]+' 耗时增加').replace(/主线程(?=CPU|IO)/,'主线程 ');
+        lead=cause?cause.root_cause:'差异原因待确认';
         if(p.phase!=='whole_frame')lines.push(phase[p.phase]+' '+change(p.phase_delta_ns));
         lines.push(phase[p.phase]+'主线程 '+state[p.state]+' '+change(p.delta_ns)+'（从 '+ms(p.baseline_ns)+' 增至 '+ms(p.target_ns)+'）');
         if(p.kind==='unknown_cpu_execution'){
@@ -3100,6 +3107,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           <td>${ms(r.baseline.end_ns-r.baseline.start_ns)}</td><td>${change(r.delta_ns)}</td>
           ${Object.keys(state).map(k=>'<td>'+change(r.state_deltas_ns[k])+'</td>').join('')}
           <td>${change(r.target.unknown_ns-r.baseline.unknown_ns)}</td></tr>`).join('')}</tbody></table></div></details>`:totals;
+      if(!cause)return '<div class="analysis-result-group"><div class="analysis-result-group-title">差异分析</div>'+
+        '<p class="muted">'+esc(lead)+'</p>'+lines.map(evidence).join('')+breakdown+'</div>';
       return analysisResultList([],"差异分析",[],true,summary+breakdown);
     }
     const parts=[];

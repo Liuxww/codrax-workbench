@@ -3349,8 +3349,8 @@ Python的independent_frame_page复用完整单帧报告装配，独立基线卡�
 
 在主阶段逐项核对双侧完整的同名独占 Running 或同调用者 Java 等待。单侧较大的点位不遮蔽合格双侧候选，并列不报唯一主因。准入后保留基线区间 `baseline_start_ns`、`baseline_end_ns` 和函数的 `function_detail.baseline_calls`。目标局部补查可展示未标记 Running 和切出后直接运行的线程，最多三条。重叠不量化可节省耗时。鸿蒙、安卓及卓易通宿主和客体分别绑定对应来源，不跨侧或跨层补量。
 
-帧页将准入机制及其双侧值融入差异分析，保留分段核对。第一结论与问题概览无准入机制时
-使用原生 primary.label 描述现象，不给确定性影响量。操作和版本消费 main_state_deltas_ns，
+帧页将准入机制及其双侧值融入差异分析，保留分段核对。差异根因和问题概览无准入机制时
+不以 primary.label 或调度状态汇总补位。状态差仅供调查，Sleep 和 D 的具体阻塞方按原生双侧贡献差展示，完整账本保留净差。操作和版本消费 main_state_deltas_ns，
 包含负差，携带整窗、主要阶段、缺测和状态。历史分段卡沿用已保存的 matched_rank，
 不在 Python 或 JS 重新判断多数。无分段字段的历史数据沿用旧契约。Android、卓易通客体
 按各自 doFrame，鸿蒙按 ReceiveVsync，宿主独立取证。重算须使用新分析身份及配套库。

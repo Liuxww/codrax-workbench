@@ -58,7 +58,15 @@ assert.equal(changed[0].root_cause,'高负载·测量负载增加');
 assert.match(changed[1].root_cause,/IO阻塞时间增加/);
 assert.equal(changed[2].root_cause,'同步等待·新增Test锁竞争');
 assert.equal(ctx.displayedFrameRows(changeItem,true)[0].root_cause,'高负载·测量高负载');
-// Net waits occupy one slot. A new worker may cost more than the net change.
+// State totals remain in the ledger, even when no mechanism can be ranked.
+for(const [group,part] of [['running','common_parent'],['sleep','common_parent'],['d','common_parent'],
+  ['d','unresolved'],['supply','ready'],['supply','ready_unknown']]){
+  const frame={baseline_match:{matched:true},target:{frame_attribution_difference:{
+    status:'measured',totals_us:{[group]:6000},breakdown_us:{[group]:{[part]:6000}}}}};
+  assert.equal(ctx.displayedFrameRows(frame,true)[0].impact_us,6000);
+  assert.equal(ctx.displayedFrameRows(frame).length,0,group+'/'+part);
+}
+// A new worker may cost more than the net change.
 const worker={part:'blocker_priority_inversion',role:'main',waiter:'UI',thread_name:'Worker',
   target_us:4000,baseline_us:0,impact_us:4000};
 const waits={...signed,totals_us:{sleep:2500,lock:1000},breakdown_us:{sleep:{common_parent:2500},lock:{}},
@@ -68,8 +76,8 @@ const waits={...signed,totals_us:{sleep:2500,lock:1000},breakdown_us:{sleep:{com
 const pairedWait={baseline_match:{matched:true},target:{frame_attribution_difference:waits}};
 const parents=ctx.displayedFrameRows(pairedWait);
 assert.equal(parents.length,2);
-assert.equal(parents[0].impact_us,2500);
-assert.match(parents[0].waitDetails[0].title,/Worker阻塞，优先级反转新增/);
+assert.equal(parents[0].impact_us,4000);
+assert.match(parents[0].root_cause,/新增UI被Worker阻塞，优先级反转/);
 assert.match(parents[1].waitDetails[0].title,/Worker 高负载/);
 assert.equal(ctx.displayedFrameRows(pairedWait,true).reduce((sum,r)=>sum+r.impact_us,0),3500);
 waits.blocking_evidence=[];
@@ -161,7 +169,8 @@ const unavailable=ctx.frameCard({...item,baseline:{}},0);
 assert(unavailable.includes('未提供该基线帧的分析结论'));
 assert(!unavailable.includes('baseline cause'));
 const differenceCard={...item,baseline:{...item.baseline,frame_status:'normal'},
-  conclusion_mode:'difference',difference_results:[{root_cause:'difference cause'}]};
+  target:{...item.target,frame_duration_ms:100},conclusion_mode:'difference',
+  difference_results:[{root_cause:'负载·difference cause',impact_duration_ns:20000000}]};
 const difference=ctx.frameCard(differenceCard,0);
 assert(difference.includes('difference cause')&&difference.includes('基线帧根因'));
 assert(difference.includes('baseline cause')&&difference.includes('&lt;baseline evidence&gt;'));
@@ -190,16 +199,17 @@ const attribution={schema:'frame-delta-attribution/2',wall_delta_ns:248281000,ta
   main_state_deltas_ns:{running:236963000,sleep:-2000000,io:13318000}};
 const deltaCard=ctx.frameCard({...longFrame,difference_investigation:{status:'unexplained',attribution}},0);
 const deltaPanel=deltaCard.slice(deltaCard.indexOf('差异分析'));
-assert.match(deltaPanel,/analysis-result-list">\s*<article class="analysis-result-item">\s*<div class="analysis-result-index">1<\/div>\s*<div class="analysis-result-body"><div class="analysis-result-root">回调前主线程 Running 耗时增加<\/div>/);
+assert(!deltaPanel.includes('analysis-result-root">回调前主线程 Running 耗时增加'));
+assert(deltaPanel.includes('差异原因待确认'));
 assert(!deltaPanel.includes('NaN'));
 for(const token of ['回调前主线程 Running +228.570 ms','无具体函数点位覆盖的 Running +227.705 ms','回调前 +237.878 ms',
    '整窗主线程 Running +236.963 ms','Sleep -2.000 ms'])assert(deltaCard.includes(token),token);
 for(const token of ['局部差异与证据','局部机制','difference cause'])assert(!deltaCard.includes(token),token);
-const dominant=ctx.frameCard({...longFrame,difference_results:[{rank:1,root_cause:'布局高负载',
+const dominant=ctx.frameCard({...longFrame,difference_results:[{rank:1,root_cause:'高负载·布局高负载',impact_duration_ns:200000000,
   target_contribution_ns:201000000,baseline_contribution_ns:1000000,contribution_delta_ns:200000000}],
   difference_investigation:{status:'partial',attribution:{...attribution,matched_rank:1,
     primary:{...attribution.primary,kind:'state_increase',unmarked_delta_ns:0}}}},0);
-assert(dominant.includes('class="analysis-result-root">布局负载增加</div>'));
+assert(dominant.includes('class="analysis-result-root">高负载·布局负载增加</div>'));
 assert(dominant.includes('同阶段实测贡献从 1.000 ms 增至 201.000 ms'));
 assert(!dominant.includes('局部差异与证据')&&dominant.includes('只能解释部分变化'));
 const incomplete=ctx.frameCard({...item,difference_investigation:{status:'incomplete',attribution:{

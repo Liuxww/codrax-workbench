@@ -225,7 +225,7 @@ def test_unconfirmed_saved_local_cause_is_not_an_overview_or_summary_mechanism()
                  difference_investigation=dict(status='partial',attribution=attr,state_deltas_ns={'running':999}),
                  difference_results=[stale])
     assert not project_saved_conclusions(frame)['difference_results']
-    assert problem_overview.displayed_frame_problem(frame)['label']==primary['label']
+    assert problem_overview.displayed_frame_problem(frame) is None
     row = dict(frame,comparison=frame['baseline_match'],frame_metrics={},side='target',observation_id='current')
     sources = {'b':dict(side='baseline')}
     assert not operation_ledger.verified_saved_differences(row,sources)

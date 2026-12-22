@@ -135,10 +135,9 @@ def _difference_problem(frame):
         causes=admitted_differences(frame)
         if frame.get('conclusion_mode')=='difference' and causes:
             return displayed_problem(dict(analysis_results=causes))
-        attr=(frame.get('difference_investigation') or {}).get('attribution')
-        if attr:
-            label=(attr.get('primary') or {}).get('label','差异原因待确认')
-            return displayed_problem(dict(analysis_results=[dict(root_cause=label,root_cause_id='unknown')]))
+        if (frame.get('difference_investigation') or {}).get('attribution'):
+            return None
+    return single_frame_problem(frame)
 
 
 def _ledger_problem(head):
@@ -173,7 +172,7 @@ def displayed_frame_problem(frame):
         heads=frame['ledger_heads']
         paired=match.get('matched') or match.get('reference_only') or heads['difference']
         return _ledger_problem(heads['difference' if paired else 'single'])
-    return _difference_problem(frame) or single_frame_problem(frame)
+    return _difference_problem(frame)
 
 
 def _root_counts(entries,labels):

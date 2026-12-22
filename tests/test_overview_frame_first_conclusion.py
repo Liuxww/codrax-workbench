@@ -142,6 +142,6 @@ def test_wait_without_worker_detail_cannot_outrank_visible_regression():
     del detailed['ledger_heads']
     project_heads([detailed])
     head=detailed['ledger_heads']['difference']
-    assert 'Sleep' in head['label']
-    assert '主线程被Worker阻塞' in head['evidence']
-    assert '目标 9.000 ms，基线 1.000 ms' in head['evidence']
+    assert '负载增加' in head['label']
+    assert '主线程被Worker阻塞' in head['label']
+    assert '基线 1.000 ms → 目标 9.000 ms' in head['evidence']
