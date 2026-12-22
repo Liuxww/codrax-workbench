@@ -344,6 +344,19 @@ test('requested apps have distinct offline menus with complete shortcut coverage
   assert.doesNotMatch(illustration(lookup('Shopee'),()=>'',0,'<img src=x>'),/<img/);
 });
 
+test('three swipes and tab changes keep motion cues without inventing a notification panel',()=>{
+  for(const platform of ['harmony','guest','android']){
+    const layer=platform==='guest'?'host':platform;
+    const scenes=[...Array(3).fill(['APP_SWIPER_SCROLL','APP_SWIPER_FLING']).flat(),
+      'APP_TAB_SWITCH','SETTINGS_PAGE_SCROLL','TASKBAR_EXPAND','TASKBAR_COLLAPSE'];
+    const events=scenes.map((scene,i)=>[i*400000,'animation_start',layer,{scene},'owner']);
+    events.push([5000000,'surface_focus',layer,{scene:'status_bar_notification_panel'},'context']);
+    const {actions}=timeline({run:{side:'target'},cards:[],raw:{platform,gestures:[],events}}).visual;
+    assert.deepEqual(actions.slice(0,-1).map(a=>a.scene),scenes);
+    assert.deepEqual(actions.filter(a=>a.view).map(a=>a.view),['shade']);
+  }
+});
+
 test('window animation, split and PiP stay separate from ordinary RS draws',()=>{
   const {system,pose}=globalThis.PerfSageArtwork;
   const raw={gestures:[],platform:'android',events:['DESKTOP_MODE_DRAG_WINDOW','PIP_TRANSITION','SPLIT_SCREEN_ENTER','UNKNOWN']
@@ -707,6 +720,41 @@ test('card draw bounds alone never create floating widgets over a launcher',()=>
     rs_surfaces:[['display','1',[[0,0,0,1260,2844,1000,0]]],['card','2',samples],['window','3',samples]]};
   const v=timeline({run:{side:'target'},cards:[],raw}).visual;
   assert.deepEqual(v.surfaces,[raw.rs_surfaces[2]]);
+});
+
+test('launch keeps the open viewport through a late RS expansion and an internal lifecycle handoff',()=>{
+  const events=[
+    [100000,'launch_from_icon','harmony',{},'package'],
+    [120000,'starting_window_add','harmony',{},'context'],
+    [400000,'page_show','harmony',{},'owner'],
+    [850000,'ability_stop','harmony',{},'owner'],
+    [1250000,'ability_resume','harmony',{},'owner']
+  ];
+  const window=['candidate','2',[[620000,200,300,100,200,20],[690000,0,0,600,1200,1000]]];
+  const render=()=>timeline({run:{side:'target'},cards:[],raw:{platform:'harmony',gestures:[],events,
+    rs_surfaces:[['display','1',[[0,0,0,600,1200,1000]]],window]}});
+  const track=render();
+  assert.equal(track.visual.skipOpeningUntil,690000);
+  assert.equal(globalThis.PerfSageReplay.surfaceAt(window,620000)[5],20);
+  assert.equal(track.handoffs.size,1);
+  events.splice(4,0,[910000,'surface_focus','harmony',{scene:'SCBDesktop'},'context']);
+  assert.equal(render().handoffs.size,0);
+  window[2][0][0]=250000;
+  assert.equal(render().visual.skipOpeningUntil,undefined);
+});
+
+test('short video home uses a static poster without borrowing the peer playback evidence',()=>{
+  const {illustratedPage}=globalThis.PerfSageReplay;
+  const profile=globalThis.PerfSageArtwork.lookup('com.ss.android.ugc.aweme');
+  const observed={kind:'video',source:{kind:'video_output',i:2}};
+  const baseline=illustratedPage(profile,{kind:'list',component:'MainActivity'});
+  assert.equal(illustratedPage(profile,observed),observed);
+  assert.equal(baseline.kind,observed.kind);
+  assert.equal(baseline.poster,true);
+  assert.equal(baseline.source,undefined);
+  assert.equal(illustratedPage(profile,{kind:'chat'}).kind,'chat');
+  assert.equal(illustratedPage(profile,{kind:'web'}).kind,'web');
+  assert.equal(illustratedPage(profile,{kind:'list',component:'消息'}).kind,'list');
 });
 
 test('guest content uses only a unique launch-linked host viewport',()=>{

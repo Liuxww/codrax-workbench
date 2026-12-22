@@ -190,6 +190,17 @@ globalThis.PerfSageReplay=(()=>{
     const events=[...(series?.events?.[side]||track?.events||[]),...(visual?.points||[])].sort((a,b)=>a[0]-b[0]);
     const life=events.filter(e=>e[6]!=='context'&&pageKinds.has(e[1])&&
       (raw?.platform!=='guest'||e[4]==='guest'));
+    // Component teardown during an in-app handoff does not close the
+    // whole window. A desktop transition or a new launch breaks the handoff.
+    const handoffs=new Set();
+    for(let i=0;visual&&i+1<life.length;i++){
+      const stop=life[i],next=life[i+1];
+      if(!['ability_stop','performStop','stop'].includes(stop[1])||stop[4]!==next[4]||
+         !['ability_resume','performResume','activityResume','resume','page_show'].includes(next[1]))continue;
+      if(!visual.focus.some(([at,desktop])=>desktop&&at>=stop[0]&&at<=next[0])&&
+         !visual.actions.some(a=>a.at>=stop[0]&&a.at<=next[0]&&
+           (a.view==='home'||['CLOSE_APP','OPEN_APP','LAUNCHER_APP_LAUNCH_FROM_ICON'].includes(a.scene))))handoffs.add(stop);
+    }
     const clock=op.cards.find(x=>x.clock.start_us!=null)?.clock;
     const bounds=track?.start_ns!=null?track:raw;
     const origin=bounds?.start_ns!=null?bounds.start_ns/1000:clock?.start_us;
@@ -229,7 +240,7 @@ globalThis.PerfSageReplay=(()=>{
       else if(duration>0)holds.push({from:m.at,to:m.at+duration,display:false});
     }
     holds.sort((a,b)=>a.from-b.from);
-    op.timeline={completions,holds,start:op.devicePrevious?0:Math.min(raw?.prelude_start_us??0,0),end,events,frames,stages,life,visual,marks:[...marks.values()].sort((a,b)=>a.at-b.at)};
+    op.timeline={completions,holds,start:op.devicePrevious?0:Math.min(raw?.prelude_start_us??0,0),end,events,frames,stages,life,handoffs,visual,marks:[...marks.values()].sort((a,b)=>a.at-b.at)};
     return op.timeline;
   }
   const pointTitles={
@@ -302,7 +313,7 @@ globalThis.PerfSageReplay=(()=>{
     'LAUNCHER_OPEN_ALL_APPS':['打开应用抽屉','drawer'],
     'LAUNCHER_ALL_APPS_SCROLL':['应用抽屉滚动','drawer'],
     'LAUNCHER_APP_LAUNCH_FROM_WIDGET':['小组件启动动效','widget'],
-    'SETTINGS_PAGE_SCROLL':['设置页滚动','row'],
+    'SETTINGS_PAGE_SCROLL':['设置页滚动'],
     'LOCKSCREEN_UNLOCK_ANIMATION':['解锁动效','lock'],
     'SHADE_APP_LAUNCH_FROM_HISTORY_BUTTON':['从通知历史启动','shade'],
     'SHADE_APP_LAUNCH_FROM_MEDIA_PLAYER':['从媒体面板启动','shade'],
@@ -334,8 +345,8 @@ globalThis.PerfSageReplay=(()=>{
     'SETTINGS_TOGGLE':['设置开关','toggle'],
     'SHADE_DIALOG_OPEN':['系统面板弹窗','popup'],
     'USER_DIALOG_OPEN':['用户弹窗','popup'],
-    'TASKBAR_EXPAND':['任务栏展开','row'],
-    'TASKBAR_COLLAPSE':['任务栏收起','row'],
+    'TASKBAR_EXPAND':['任务栏展开'],
+    'TASKBAR_COLLAPSE':['任务栏收起'],
     'SHADE_CLEAR_ALL':['清空通知','shade'],
     'LAUNCHER_UNLOCK_ENTRANCE_ANIMATION':['解锁进入桌面','home'],
     'LOCKSCREEN_OCCLUSION':['锁屏遮挡','lock'],
@@ -400,10 +411,11 @@ globalThis.PerfSageReplay=(()=>{
     'LAUNCHER_APP_SWIPE_TO_HOME':['上滑回桌面','home'],
     'LAUNCHER_APP_BACK_TO_HOME':['返回桌面','home'],
     'LAUNCHER_APP_LAUNCH_FROM_RECENT':['从最近任务启动','cards'],
-    'APP_SWIPER_SCROLL':['页面滑动','row'],
-    'APP_SWIPER_FLING':['翻页惯性','row'],
+    // In-page motion has no independent system surface.
+    'APP_SWIPER_SCROLL':['页面滑动'],
+    'APP_SWIPER_FLING':['翻页惯性'],
     'APP_LIST_FLING':['列表惯性滑动'],
-    'APP_TAB_SWITCH':['标签切换','row'],
+    'APP_TAB_SWITCH':['标签切换'],
     'LAUNCHER_OVER_SCROLL':['桌面越界滑动','bounce'],
     'LAUNCHER_SPRINGBACK_SCROLL':['桌面回弹','bounce'],
     'L:TracestartAppCenter':['应用中心入口','drawer'],
@@ -488,7 +500,7 @@ globalThis.PerfSageReplay=(()=>{
       a.scene.startsWith('WMS_')||a.scene==='OPEN_APP'||a.scene==='CLOSE_APP'));
     const active=action&&t<action.until;
     const desktop=!screen.querySelector('.replay-home').hidden&&screen.querySelector('.replay-page').hidden;
-    panel.hidden=!active||!action.view||!!recent||(desktop&&['row','bounce','home'].includes(action.view))||
+    panel.hidden=!active||!action.view||!!recent||(desktop&&['bounce','home'].includes(action.view))||
       (action.view==='home'&&(visual.start!=null||visual.closingWindow))||
       (action.view==='icon'&&visual.start!=null&&t<visual.opened);
     if(panel.hidden)return cue;
@@ -585,6 +597,9 @@ globalThis.PerfSageReplay=(()=>{
       const tile=plane.children[i];
       tile.hidden=true;
       if(!recent&&surface!==viewport)continue;
+      // A late candidate is not a second launch. Keep the already open
+      // page until the expanding surface catches up with it.
+      if(!recent&&surface===visual.primary&&t<visual.skipOpeningUntil)continue;
       const rect=motionRect(surface,t);
       if(!rect)continue;
       const [stamp,x,y,w,h,alpha,line]=rect;
@@ -1058,6 +1073,15 @@ globalThis.PerfSageReplay=(()=>{
     const finish=animation&&signals.find(e=>e[0]>animation[0]&&e[1]==='animation_end'&&
       e[4]===animation[4]&&e[5].scene===animation[5].scene);
     const opened=finish?.[0]??start+340000;
+    const samples=primary?.[2],firstDraw=samples?.[0];
+    let skipOpeningUntil;
+    if(start!=null&&firstDraw?.[0]>opened&&firstDraw[5]<1000){
+      const full=samples.find(s=>s[5]===1000&&s[3]>=display.width&&s[4]>=display.height);
+      if(full&&firstDraw[3]<full[3]&&firstDraw[4]<full[4]&&
+         !actions.some(a=>a.at>=start&&a.at<=full[0]&&
+           (a.scene==='CLOSE_APP'||a.scene==='SCBDesktop'||a.view==='window'||a.view==='pip'||a.view==='split')))
+        skipOpeningUntil=full[0];
+    }
     if(opening){
       const nodes=new Map();
       for(const command of transforms){
@@ -1222,7 +1246,7 @@ globalThis.PerfSageReplay=(()=>{
     const compose=signals.find(e=>local(e)&&e[1]==='compose')?.[0];
     const removed=signals.find(e=>e[1]==='starting_window_remove'&&e[0]>=start&&(!entry||e[4]===entry[4]))?.[0];
     const media=(raw.media_tracks||[]).slice().sort((a,b)=>a[2][0][0]-b[2][0][0]);
-    return {points,signals,actions,pages,media,compose,removed,display,surfaces,widgets,desktopCards,desktopTrack,primary,closingWindow,contacts,slots,bounds,travel,drags,tasks,focus,systemOnly,taskLaunch,taskWindow,desktopPage,checkpoint:{page,pending,modes,device:nextDevice},inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
+    return {points,signals,actions,pages,media,compose,removed,display,skipOpeningUntil,surfaces,widgets,desktopCards,desktopTrack,primary,closingWindow,contacts,slots,bounds,travel,drags,tasks,focus,systemOnly,taskLaunch,taskWindow,desktopPage,checkpoint:{page,pending,modes,device:nextDevice},inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
   }
   // The saved RV Scroll stream coalesces callbacks in 250 ms buckets.
   // Distances are in simulated rows. Ease into motion and coast to a stop.
@@ -1376,6 +1400,18 @@ globalThis.PerfSageReplay=(()=>{
     return [domain,major&&labels[major.name]+' '+Number(major.duration_ms??major.value).toFixed(1)+' ms',
       blocker?'阻塞线程 '+blocker.thread_name+' '+(blocker.exclusive_us/1000).toFixed(1)+' ms':fn].filter(Boolean).join(' · ');
   }
+  function illustratedPage(profile,observed){
+    // A category poster is not evidence of video playback. Only measured
+    // output advances the video. Keep routed panels and other media intact.
+    if(profile?.type==='short'&&(!observed||observed.kind==='list'||
+       (observed.kind==='feed'&&observed.feature!==observed.component))&&
+       !observed?.search&&!artwork.panelFor(profile,observed?.component))
+      return {...observed,kind:'video',poster:true};
+    const fallback=['gallery','map'].includes(profile?.type)?profile.type:'list';
+    if(!observed)return profile?.shortcuts?{kind:fallback}:null;
+    return observed.kind==='list'&&!observed.feature&&fallback!=='list'?
+      {...observed,kind:fallback}:observed;
+  }
   function viewportAt(visual,t,recent){
     // A task card can slide in from either edge before the callback.
     const next=!recent&&visual.tasks.find(q=>q.begin>t);
@@ -1448,17 +1484,12 @@ globalThis.PerfSageReplay=(()=>{
       !observedPage?.source&&!observedPage?.audio;
     // The launch window is on the system clock. Do not replace it with a
     // generic grid while the first application frame is still outstanding.
-    const skin=visual?.profile?.type;
-    const fallback=skin==='gallery'||skin==='map'?skin:'list';
-    const state=placeholder?{kind:'list'}:observedPage?
-      (observedPage.kind==='list'&&!observedPage.feature&&fallback!=='list'?
-        {...observedPage,kind:fallback}:observedPage):
-      visual?.profile?.shortcuts&&(visual.start==null||at>=visual.opened)?{kind:fallback}:null;
+    const state=placeholder?{kind:'list'}:illustratedPage(visual?.profile,observedPage);
     const captionLine=screen.closest('.replay-lane').querySelector('.replay-page-source');
     const pageName=state?.component?.split('.').at(-1);
     const evidence=state?.feature!==state?.component&&state?.feature||state?.evidence;
     const output=state?.source||state?.audio;
-    captionLine.textContent=state?[state.inherited?'延续上段':null,output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
+    captionLine.textContent=state?[state.inherited?'延续上段':null,output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,state.poster?'短视频封面示意':artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
     captionLine.title=state?[state.component,evidence,output?'线程 '+output.tid:null,(output?.line??state.line)!=null?'Trace 行 '+(output?.line??state.line):null,
       output?.request?'同期相机服务请求行 '+output.request+'，未确认会话归属':null].filter(Boolean).join(' · '):'';
     art.hidden=!state;
@@ -1475,9 +1506,10 @@ globalThis.PerfSageReplay=(()=>{
     home.querySelector('strong').hidden=!visual?.icon||!visual?.bounds;
     const closed=life?.[1]==='ability_stop'||life?.[1]==='performStop'||life?.[1]==='stop';
     const background=life?.[1]==='ability_pause'||life?.[1]==='pause'||life?.[1]==='performPause';
-    const leave=!recent&&closed&&(!life[5]?.component||!state?.component||life[5].component===state.component)?Math.min(1,(at-life[0])/210000):0;
+    const leaving=closed&&!track.handoffs.has(life);
+    const leave=!recent&&leaving&&(!life[5]?.component||!state?.component||life[5].component===state.component)?Math.min(1,(at-life[0])/210000):0;
     page.style.opacity=String(1-leave);
-    page.classList.toggle('background',!recent&&(background||closed));
+    page.classList.toggle('background',!recent&&(background||leaving));
     page.classList.toggle('in-tasks',!!recent);
     page.hidden=(!home.hidden&&t<visual.start)||leave===1;
     const unknownTask=visual?.taskLaunch&&t>=visual.taskLaunch[0]&&!recent;
@@ -1619,7 +1651,7 @@ globalThis.PerfSageReplay=(()=>{
         }
       }
       const artPosition=range?(state?.kind==='gallery'?range.first/3:range.first):position;
-      drawPage(art,state,artPosition,panX,panY,placeholder?null:visual.profile);
+      drawPage(art,splash.hidden?state:null,artPosition,panX,panY,placeholder?null:visual.profile);
       const surface=page.querySelector('.replay-surface');
       const target=art.hidden?surface:art;
       art.style.transform=surface.style.transform='';
@@ -2125,5 +2157,5 @@ globalThis.PerfSageReplay=(()=>{
     }
     dialog.showModal();
   }
-  return {open,buildCase,timeline,counterpart,phaseGuide,convertTime,screenClock,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt,motionRect,pageAt,mediaAt,twoFingerPose,desktopOffset,nextCaseOperation};
+  return {open,buildCase,timeline,counterpart,phaseGuide,convertTime,screenClock,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt,motionRect,pageAt,mediaAt,twoFingerPose,desktopOffset,nextCaseOperation,illustratedPage};
 })();

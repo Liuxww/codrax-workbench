@@ -363,7 +363,6 @@ WPS|最近 文档 表格 演示 PDF 新建 云文档 我的|新建 文字 表格
       case 'split':return mini+'<footer>━━━</footer>'+mini;
       case 'cards':return mini;
       case 'device':case 'home':case 'bounce':return sheet+pad(icons);
-      case 'row':return pad('推荐　　　发现')+rows;
       default:return '';
     }
   }
@@ -386,7 +385,6 @@ WPS|最近 文档 表格 演示 PDF 新建 云文档 我的|新建 文字 表格
       case 'drawer':case 'keys':y=100*d;break;
       case 'quick':case 'panel':case 'shade':y=-100*d;break;
       case 'cards':x=36*d;z=.95+.05*d;break;
-      case 'row':x=20*d;break;
       case 'split':z=1-.08*d;break;
       case 'capture':z=1-.72*u;x=-30*u;y=48*u;break;
       case 'rotate':z=1-.45*u;break;
