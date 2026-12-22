@@ -23,10 +23,23 @@ struct Point {
 
 // Only the replay projection requests these system events. A CUJ tag can
 // contain private application data, so retain only known interaction names.
-inline bool replay_interaction(Point& p,std::string_view s,std::string_view app) {
+inline bool replay_interaction(Point& p,std::string_view s,std::string_view app,bool owner) {
     if(s.substr(0,2)=="H:")s.remove_prefix(2);
     s=s.substr(0,s.find('|'));
+    const auto scene=[&](const char* key) {
+        p.kind="system_interaction";
+        p.params["scene"]=key;
+        if(p.end>p.stamp)p.params["duration_us"]=(p.end-p.stamp)/1000;
+        return true;
+    };
     if(p.layer=="android"||p.layer=="guest") {
+        // InsetsController request, animation and CUJ are distinct observations.
+        if(owner){
+            // The FromApi marker is also emitted for non-IME inset types.
+            if(s=="IC.showRequestFromIme")return scene("IME_REQUEST_SHOW");
+            if(s=="IC.hideRequestFromIme")return scene("IME_REQUEST_HIDE");
+            if(s=="InsetsAnimation: ime")return scene("IME_ANIMATION");
+        }
         if(s.substr(0,2)!="J<"||s.back()!='>')return false;
         s.remove_prefix(2);
         s.remove_suffix(1);
@@ -91,6 +104,66 @@ inline bool replay_interaction(Point& p,std::string_view s,std::string_view app)
         };
         if(!known.count(s))return false;
     } else {
+        const auto take=[&](std::string_view prefix) {
+            if(s.substr(0,prefix.size())!=prefix)return false;
+            s.remove_prefix(prefix.size());
+            return true;
+        };
+        const auto number=[&](I& v,std::string_view delimiter) {
+            const auto r=std::from_chars(s.data(),s.data()+s.size(),v);
+            if(r.ec!=std::errc{})return false;
+            s.remove_prefix(r.ptr-s.data());
+            return take(delimiter);
+        };
+        if(owner&&take("UserEvent InputTime:")){
+            I input,accept;
+            if(!number(input," AcceptTime:")||!number(accept," InputType:"))return false;
+            if(s=="ClickGesture")return scene("ACE_CLICK");
+            if(s=="LongPressGesture")return scene("ACE_LONG_PRESS");
+            if(s=="PanGesture")return scene("ACE_PAN");
+            if(s=="SwipeGesture")return scene("ACE_SWIPE");
+            if(s=="PinchGesture")return scene("ACE_PINCH");
+            if(s=="RotationGesture")return scene("ACE_ROTATE");
+            return false;
+        }
+        if(owner&&take("RequestKeyboard[id:")){
+            I field,window;
+            return number(field,"][WId:")&&number(window,"]")&&s.empty()&&scene("IME_REQUEST_SHOW");
+        }
+        if(owner&&take("RequestCustomKeyboard[id:")){
+            I field;
+            return number(field,"]")&&s.empty()&&scene("IME_REQUEST_SHOW");
+        }
+        if(owner&&take("Scrollable ")){
+            if(take("friction animation start, start:"))return scene("ACE_FLING");
+            if(take("spring animation start, start:"))return scene("ACE_SPRING");
+            return false;
+        }
+        // WindowMode, not WindowModeType or the supported-mode bitmask.
+        if(owner&&take("WMS::WindowModeUpdate::ClientRecv::UpdateWindowMode id=")){
+            I id,mode,style,index;
+            if(!number(id," mode=")||!number(mode," splitStyle=")||!number(style," splitIndex=")||
+               !number(index,"")||!s.empty()||id<=0)return false;
+            p.params["window_id"]=id;
+            switch(mode){
+                case 1:return scene("WMS_FULLSCREEN");
+                case 100:case 101:case 105:return scene("WMS_SPLIT");
+                case 102:return scene("WMS_FLOATING");
+                case 103:return scene("WMS_PIP");
+                default:return scene("WMS_OTHER_MODE");
+            }
+        }
+        // Service-side rectangles use persistent session ids, not RS node ids.
+        const bool keyboard=take("KeyboardSession::SetSurfaceBounds id:");
+        if(keyboard||take("SceneSession::OnNextVsyncReceivedWhenDrag id:")||
+           take("SceneSession::OnMoveDragCallback id:")){
+            I id,x,y,w,h,reason;
+            if(!number(id," [")||!number(x,", ")||!number(y,", ")||!number(w,", ")||
+               !number(h,"] reason:")||!number(reason,"")||!s.empty()||id<=0||w<=0||h<=0)return false;
+            p.params["window_id"]=id;
+            p.params["rect"]=Array{x,y,w,h};
+            return scene(keyboard?"WMS_KEYBOARD_BOUNDS":"WMS_DRAG_BOUNDS");
+        }
         static constexpr std::string_view consume="[SCB]consumeEvent ";
         static constexpr std::string_view draw="RSSurfaceRenderNodeDrawable::OnDraw[";
         if(s.substr(0,draw.size())==draw) {
@@ -473,7 +546,7 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
             points.push_back(std::move(p));
             return;
         }
-        if(replay&&(cuj||host||oh)&&replay_interaction(p,name,app)){
+        if(replay&&(cuj||host||oh||owner)&&replay_interaction(p,name,app,owner)){
             points.push_back(std::move(p));
             return;
         }

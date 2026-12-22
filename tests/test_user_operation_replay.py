@@ -62,6 +62,69 @@ def test_replay_systemui_async_track_does_not_need_application_pid(tmp_path, mon
     assert point[2:5] == ['android', {'scene': 'SPLIT_SCREEN_RESIZE', 'duration_us': 10000}, 'context']
 
 
+@pytest.mark.parametrize('platform,layer', [('android','android'), ('guest','guest'), ('harmony','harmony')])
+def test_replay_input_and_session_markers_keep_layer_and_owner(tmp_path, monkeypatch, platform, layer):
+    from perfsage import native_unit
+    from test_operation_timeline import scan
+
+    mode = 'H:WMS::WindowModeUpdate::ClientRecv::UpdateWindowMode id=97 mode=102 splitStyle=0 splitIndex=-1'
+    drag = 'H:SceneSession::OnMoveDragCallback id:97 [-5, 200, 450, 600] reason:3'
+    keys = 'H:KeyboardSession::SetSurfaceBounds id:51 [0, 101, 450, 300] reason:0'
+    click = 'H:UserEvent InputTime:100 AcceptTime:160 InputType:ClickGesture'
+    names = [mode, drag, keys, click, click.replace('AcceptTime', 'OverTime'),
+             'H:RequestKeyboard[id:123][WId:97]', 'H:Scrollable friction animation start, start:10, end:0, vel:5, id:2, tag:private',
+             mode+'private', drag.replace('450', '-1'), click+'Private']
+    if platform != 'harmony':
+        names = ['IC.showRequestFromApi', 'IC.showRequestFromIme', 'InsetsAnimation: ime',
+                 'InsetsAnimation: statusBars', 'IC.hideRequestFromIme', 'IC.hideRequestFromApi']
+        if platform == 'guest':
+            names += [drag, keys, click, mode]
+    marks = [(i*3+2,100,100,s) for i,s in enumerate(names)]
+    marks.extend([(71,201,201,click),(74,201,201,mode),(77,201,201,'IC.showRequestFromIme')])
+    args = dict(platform=platform, owners={layer:100})
+    assert not any(e['kind']=='system_interaction' for e in scan(tmp_path,marks,**args)['events'])
+    execute = native_unit.execute
+
+    def replay(request, **kwargs):
+        request['operation_timeline']['replay_interactions'] = 1
+        return execute(request, **kwargs)
+
+    monkeypatch.setattr(native_unit, 'execute', replay)
+    events = [e for e in scan(tmp_path,marks,**args)['events'] if e['kind']=='system_interaction']
+    expected = ['WMS_FLOATING','WMS_DRAG_BOUNDS','WMS_KEYBOARD_BOUNDS','ACE_CLICK','IME_REQUEST_SHOW','ACE_FLING']
+    if platform != 'harmony':
+        expected = ['IME_REQUEST_SHOW','IME_ANIMATION','IME_REQUEST_HIDE']
+        if platform == 'guest':
+            expected += ['WMS_DRAG_BOUNDS','WMS_KEYBOARD_BOUNDS']
+    assert [e['params']['scene'] for e in events] == expected
+    assert all(e['layer']==('host' if platform=='guest' and e['params']['scene'].startswith('WMS_') else layer)
+               for e in events)
+    if platform != 'android':
+        rect = next(e['params'] for e in events if e['params']['scene']=='WMS_DRAG_BOUNDS')
+        assert rect['window_id']==97 and rect['rect']==[-5,200,450,600]
+    assert 'private' not in str(events)
+
+
+@pytest.mark.parametrize('platform,layer', [('harmony', 'harmony'), ('guest', 'host'), ('android', 'android')])
+def test_replay_rs_draw_alpha(tmp_path, monkeypatch, platform, layer):
+    from perfsage import native_unit
+    from test_operation_timeline import scan
+    execute = native_unit.execute
+
+    def replay(request, **kwargs):
+        request['operation_timeline']['replay_interactions'] = 1
+        return execute(request, **kwargs)
+
+    monkeypatch.setattr(native_unit, 'execute', replay)
+    prefix = 'H:RSSurfaceRenderNodeDrawable::OnDraw[WindowScene_1sample](-1, 0, 20, 30), id:18446744073709551615, alpha:['
+    fields = ['0]', '0.625]', '1e-1]', '1]', ']', '1.01]', '-0.1]', '0.5x]', '0.5', '+0.5]', ' 0.5]', 'nan]']
+    marks = [(3*i+1, 100, 100, prefix+field) for i, field in enumerate(fields)]
+    result = scan(tmp_path, marks, platform=platform, owners={layer: 100})
+    draws = [e for e in result['events'] if e['kind'] == 'rs_draw']
+    assert [e['params']['rect'][4] for e in draws] == ([] if platform == 'android' else [0, 625, 100, 1000])
+    assert all(e['layer'] == layer and e['params']['node'] == '18446744073709551615' for e in draws)
+
+
 def test_harmony_route_leaves_are_replay_only_and_owner_scoped(tmp_path, monkeypatch):
     from perfsage import native_unit
     from test_operation_timeline import scan

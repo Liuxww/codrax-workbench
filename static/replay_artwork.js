@@ -148,12 +148,18 @@ store|Google_Play 029569 com.android.vending
     const icon=names.indexOf(profile?.name);
     const order=[6,7,8,10,4,5,2,11].filter(i=>i!==icon);
     for(let j=0;j<24;j++){
-      const col=j%4,dock=j>=20,x=.14+.24*col,y=dock?.92:.23+.137*Math.floor(j/4);
+      const col=j%4,dock=j>=20,x=.14+.24*col,y=dock ? .92 : .23+.137*Math.floor(j/4);
       if(Math.abs(x-ax)<.17&&Math.abs(y-ay)<.1)continue;
       if(widgets.some(s=>{const [,l,t,w,h]=s[2][0];return x>(l/display.width-.09)&&x<((l+w)/display.width+.09)&&y>(t/display.height-.06)&&y<((t+h)/display.height+.06)}))continue;
       const i=dock?[3,9,0,1][col]:order.shift();
       if(i==null||i===icon)continue;
-      grid.insertAdjacentHTML('beforeend','<label style="left:'+100*x+'%;top:'+100*y+'%">'+glyph(i)+(dock?'':names[i])+'</label>');
+      grid.insertAdjacentHTML('beforeend','<label class="'+(dock?'dock':'desktop-item')+'" style="left:'+100*x+'%;top:'+100*y+'%">'+glyph(i)+(dock?'':names[i])+'</label>');
+    }
+    if(visual?.desktopTrack){
+      for(const [j,i] of [0,2,4,6,10,7,5,8].entries()){
+        const x=14+24*(j%4)+visual.desktopTrack.side*100,y=56+14*Math.floor(j/4);
+        grid.insertAdjacentHTML('beforeend','<label class="desktop-item" style="left:'+x+'%;top:'+y+'%">'+glyph(i)+names[i]+'</label>');
+      }
     }
     return icon;
   }

@@ -4,6 +4,99 @@ require('../static/replay_artwork.js');
 require('../static/user_operation_replay.js');
 const {buildCase,timeline}=globalThis.PerfSageReplay;
 
+test('case playback skips missing operations and only advances through same-side IDs when enabled',()=>{
+  const scene='连播', coverage=[], raw=[];
+  for(const [side,id] of [['target',10],['target',2],['target',3],['baseline',2]]){
+    const source=side+id;
+    coverage.push({side,test_case_name:scene,test_case_execution_id:id,display_execution_id:id,
+      source_ids:[source],operation_sequence:[[1,'启动'],[2,'缺失'],[3,'滑动']]});
+    if(id!==3)for(const [operation_index,atom_scene_operation] of [[3,'滑动'],[1,'启动']]){
+      raw.push({side,source_id:source,test_scene_name:scene,execution_id:id,operation_index,atom_scene_operation});
+    }
+  }
+  const {runs}=buildCase({frame:{user_operation_replays:raw},
+    overview:{operation_execution_coverage:{operation_index_coverage:coverage}}},scene);
+  const {nextCaseOperation:next}=globalThis.PerfSageReplay;
+  assert.deepEqual(runs.map(r=>r.id),[2,3,10,2]);
+  assert.equal(next(runs,runs[0],0,false),runs[0].operations[2]);
+  assert.equal(next(runs,runs[0],2,false),undefined);
+  assert.equal(next(runs,runs[0],2,true),runs[2].operations[0]);
+  assert.equal(next(runs,runs[2],2,true),undefined);
+  assert.equal(next(runs,runs[3],2,true),undefined);
+});
+
+test('session bounds follow an owner mode only until its replacement, without cross-layer joins',()=>{
+  const rect=[12,34,100,300];
+  const markers=[
+    [0,'WMS_DRAG_BOUNDS',4],[10,'WMS_FLOATING',4],[20,'WMS_DRAG_BOUNDS',5],
+    [30,'WMS_DRAG_BOUNDS',4,'host'],[40,'WMS_DRAG_BOUNDS',4],[50,'WMS_DRAG_BOUNDS',4],
+    [60,'WMS_FULLSCREEN',4],[70,'WMS_DRAG_BOUNDS',4],[80,'WMS_KEYBOARD_BOUNDS',7]
+  ];
+  const events=markers.map(([t,scene,window_id,layer='harmony'])=>{
+    const geometry=scene.endsWith('_BOUNDS');
+    return [t,'system_interaction',layer,{scene,window_id,rect:geometry?rect:null},geometry?'context':'owner',t];
+  });
+  const {actions}=timeline({run:{side:'target'},cards:[],raw:{events,gestures:[]}}).visual;
+  assert.deepEqual(actions.map(a=>a.scene),['WMS_FLOATING','WMS_DRAG_BOUNDS','WMS_FULLSCREEN','WMS_KEYBOARD_BOUNDS']);
+  assert.deepEqual(actions[1].rects[2].map(r=>r[0]),[40,50]);
+  assert.equal(actions[3].view,'keys');
+});
+
+test('IME requests have no keyboard illustration and only same-layer CUJs pair',()=>{
+  const events=['IME_REQUEST_SHOW','IME_ANIMATION','IME_INSETS_SHOW_ANIMATION','IME_INSETS_HIDE_ANIMATION','IME_INSETS_HIDE_ANIMATION']
+    .map((scene,i)=>[i*1000000,'system_interaction',i===3?'host':'guest',{scene},'owner',i]);
+  const {actions}=timeline({run:{side:'target'},cards:[],raw:{platform:'guest',events,gestures:[]}}).visual;
+  assert.deepEqual(actions.map(a=>a.view),[undefined,undefined,'keys','keys','keys']);
+  assert.equal(actions[2].until,4000000);
+});
+
+test('pinch requires recognizer and simultaneous contacts on one layer, and rewinds deterministically',()=>{
+  const {twoFingerPose}=globalThis.PerfSageReplay;
+  const v={bounds:{width:200,height:200},actions:[{at:10,layer:'harmony',scene:'ACE_PINCH'}],
+    contacts:[{layer:'harmony',a:0,b:100,coords:[[0,50,100],[100,0,100]]},
+      {layer:'harmony',a:0,b:100,coords:[[0,150,100],[100,200,100]]}]};
+  assert.equal(twoFingerPose(v,9),undefined);
+  assert.equal(twoFingerPose(v,101),undefined);
+  assert.deepEqual(twoFingerPose(v,50),{origin:'50% 50%',transform:'scale(1.5)'});
+  v.contacts[1].layer='guest';
+  assert.equal(twoFingerPose(v,50),undefined);
+});
+
+test('two fingers move the zoom centre without also dragging the underlying list',()=>{
+  const raw={events:[[10,'system_interaction','harmony',{scene:'ACE_PINCH'},'owner']],
+    rs_surfaces:[['display','d',[[0,0,0,200,200,1000]]]],
+    gestures:[50,150].map(x=>['complete','harmony',[[0,x,100],[100,x*1.5-30,120]]])};
+  const v=timeline({run:{side:'target'},cards:[],raw}).visual;
+  assert.equal(v.drags.length,0);
+  assert.equal(globalThis.PerfSageReplay.twoFingerPose(v,100).transform,'translate(10%,10%) scale(1.5)');
+});
+
+test('only widget rendering holds a gap between draws, respecting hides, track ends and rewind',()=>{
+  const {motionRect,surfaceAt}=globalThis.PerfSageReplay;
+  const a=[0,10,10,30,30,1000],b=[600000,10,10,30,30,1000];
+  const card=['card','c',[a,[300000,10,10,30,30,0],b]];
+  assert.equal(motionRect(card,200000),a);
+  assert.equal(surfaceAt(card,200000),undefined);
+  assert.equal(motionRect(['window','w',card[2]],200000),undefined);
+  assert.equal(motionRect(card,300000),undefined);
+  assert.equal(motionRect(card,500000),undefined);
+  assert.equal(motionRect(card,800000),undefined);
+  assert.equal(motionRect(card,200000),a);
+});
+
+test('desktop cards supply a single measured displacement independent of finger deltas',()=>{
+  const {desktopOffset}=globalThis.PerfSageReplay;
+  const events=[[0,'surface_focus','harmony',{scene:'SCBDesktop'},'context'],
+    [1,'animation_start','harmony',{scene:'APP_SWIPER_SCROLL'},'context']];
+  const raw={events,gestures:[],rs_surfaces:[['display','d',[[0,0,0,500,1000,1000]]],
+    ['card','c',[[100,20,50,460,210,1000],[20100,-480,50,460,210,1000]]]]};
+  const v=timeline({run:{side:'target'},cards:[],raw}).visual;
+  assert.equal(desktopOffset(v,0),0);
+  assert.equal(desktopOffset(v,10100),-.5);
+  assert.equal(desktopOffset(v,300000),-1);
+  assert.equal(desktopOffset(v,100),0);
+});
+
 test('offline artwork uses exact identities, never operation substrings or arbitrary markup',()=>{
   const {catalog,lookup,illustration}=globalThis.PerfSageArtwork;
   for(const p of catalog){
