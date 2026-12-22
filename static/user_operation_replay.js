@@ -390,9 +390,18 @@ globalThis.PerfSageReplay=(()=>{
         if(shown)shown.until=at;
         ime.delete(layer);
       }
+      // A close callback can occur without the corresponding panel ever
+      // appearing in the capture. Keep its label, never open a new overlay.
+      const closing=view&&/HIDE|COLLAPSE$|CLOSE|EXIT|DISAPPEAR|LOCKSCREEN_UNLOCK/.test(scene)&&
+        !scene.endsWith('EXPAND_COLLAPSE')&&view!=='pip'&&view!=='home';
+      if(closing){
+        const prev=actions.findLast(a=>a.layer===layer&&(a.view||a.scene==='SCBDesktop'||
+          a.scene.startsWith('WMS_')||a.scene==='OPEN_APP'||a.scene==='CLOSE_APP'));
+        if(prev?.view!==view||prev.closing||prev.until<at)view=undefined;
+      }
       // Display duration is illustrative. Do not extend the measured operation.
       // A WMS mode callback measures client work, not the duration of the transition.
-      actions.push({at,layer,scene,label,view,line,scope,kind,duration:scene.startsWith('WMS_')?360000:duration_us||360000,
+      actions.push({at,layer,scene,label,view,line,scope,kind,closing,duration:scene.startsWith('WMS_')?360000:duration_us||360000,
         until:at+Math.max(520000,duration_us||0)});
       if(scene==='IME_INSETS_SHOW_ANIMATION')ime.set(layer,actions.at(-1));
     }
@@ -407,6 +416,7 @@ globalThis.PerfSageReplay=(()=>{
     const active=action&&t<action.until;
     const desktop=!screen.querySelector('.replay-home').hidden&&screen.querySelector('.replay-page').hidden;
     panel.hidden=!active||!action.view||!!recent||(desktop&&['row','bounce','home'].includes(action.view))||
+      (action.view==='home'&&(visual.start!=null||visual.closingWindow))||
       (action.view==='icon'&&visual.start!=null&&t<visual.opened);
     if(panel.hidden)return cue;
     const {at,until,view,scene}=action;
@@ -432,8 +442,7 @@ globalThis.PerfSageReplay=(()=>{
       return cue;
     }
     const q=Math.min(1,(t-at)/action.duration);
-    const reverse=/HIDE|COLLAPSE$|CLOSE|EXIT|DISAPPEAR|LOCKSCREEN_UNLOCK/.test(scene)&&
-      !scene.endsWith('EXPAND_COLLAPSE')&&view!=='pip';
+    const reverse=action.closing;
     let u=reverse?(1-q)**2:1-(1-q)**3;
     // An identified panel can follow its own drag. A drag never identifies a panel.
     const panelDrag=action.kind==='surface_focus'||scene.endsWith('EXPAND_COLLAPSE')||
@@ -460,7 +469,7 @@ globalThis.PerfSageReplay=(()=>{
       el.style.transform='translate('+(x-drag.coords[0][1])/visual.bounds.width*164+'px,'+
         (y-drag.coords[0][2])/visual.bounds.height*340+'px)';
     }
-    panel.style.opacity=Math.min(1,(until-t)/95000);
+    panel.style.opacity=Math.min(reverse?1-q:1,(until-t)/95000);
     return cue;
   }
   // RS observations are per surface. Never infer split-screen or z-order
@@ -481,7 +490,7 @@ globalThis.PerfSageReplay=(()=>{
       if(surface[0]==='card'&&b&&samples[i-1]?.[5])return samples[i-1];
       return;
     }
-    if(!b?.[5]||b[0]-a[0]>85000)return a;
+    if(!b||b[0]-a[0]>85000)return a;
     const u=(t-a[0])/(b[0]-a[0]);
     return a.map((v,i)=>i>0&&i<6?v+(b[i]-v)*u:v);
   }
@@ -493,18 +502,26 @@ globalThis.PerfSageReplay=(()=>{
       !visual.signals.some(e=>e[0]>desktop.at&&e[0]<=t&&e[6]==='owner'&&
         ['ability_resume','page_show','performResume'].includes(e[1]))));
     let windows=0,primary=false;
-    const viewport=viewportAt(visual,t,recent);
+    const viewport=viewportAt(visual,t,recent)||visual.closingWindow;
+    const first=visual.primary?.[2][0];
+    // Let the measured opening own the first visible frame, instead of
+    // drawing an opaque simulated launch and then restarting at low alpha.
+    if(first&&visual.start!=null&&t>=visual.start&&t<first[0]&&
+       first[0]<=visual.opened&&first[5]<1000)page.hidden=true;
     for(const [i,surface] of visual.surfaces.entries()){
       const tile=plane.children[i],rect=motionRect(surface,t);
       tile.hidden=true;
       if(!rect)continue;
-      const [,x,y,w,h,alpha,line]=rect;
+      const [stamp,x,y,w,h,alpha,line]=rect;
+      const tail=rect===surface[2].at(-1)&&(alpha<1000||onDesktop&&surface!==viewport)?
+        1-(t-stamp)/100000:1;
       if(x>=width||y>=height||x+w<=0||y+h<=0)continue;
       windows++;
       if(surface===viewport){
         // This is a candidate viewport, never an ownership or input hit test.
         page.hidden=false;
-        page.style.opacity=alpha/1000;
+        if(surface===visual.closingWindow)home.hidden=false;
+        page.style.opacity=alpha/1000*tail;
         page.style.transform='translate('+((x+w/2)/width*100-50)+'%,'+((y+h/2)/height*100-50)+'%) scale('+w/width+','+h/height+')';
         primary=true;
         continue;
@@ -512,7 +529,7 @@ globalThis.PerfSageReplay=(()=>{
       if(!recent&&!visual.primary&&!onDesktop)continue;
       tile.hidden=false;
       Object.assign(tile.style,{left:x/width*100+'%',top:y/height*100+'%',
-        width:w/width*100+'%',height:h/height*100+'%',opacity:alpha/1000});
+        width:w/width*100+'%',height:h/height*100+'%',opacity:alpha/1000*tail});
       tile.title='RS '+surface[1]+' · '+x+', '+y+' · '+w+' × '+h+' · Trace 行 '+line;
     }
     deck.classList.toggle('measured',!!windows);
@@ -529,23 +546,28 @@ globalThis.PerfSageReplay=(()=>{
     const offset=desktopOffset(visual,t,drag);
     home.style.setProperty('--desktop-shift',offset*164+'px');
     const occupied=[];
-    for(const [i,s] of visual.widgets.entries()){
+    for(const [i,layout] of visual.desktopCards.entries()){
       const tile=home.firstElementChild.children[i];
+      const {surface:s,left,initial}=layout;
       const p=motionRect(s,t);
-      tile.hidden=!p;
-      if(!p)continue;
-      const [,x,y,w,h]=p;
+      // A redraw is not a creation event. Keep the layout between draws,
+      // but never carry a visible card through an explicit zero alpha.
+      const sample=p||s[2][lastAt(s[2],t)-1]||(initial?s[2][0]:null);
+      tile.hidden=!sample?.[5];
+      if(tile.hidden)continue;
+      const [,x,y,w,h]=visual.desktopTrack?s[2][0]:sample;
+      const l=visual.desktopTrack?left:x;
       // Nested ArkTSCardNodes may describe the same area. Avoid drawing
       // two illustrative widgets at the same centre; retain both raw tracks.
-      tile.hidden=occupied.some(([l,top,r,b])=>x+w/2>l&&x+w/2<r&&y+h/2>top&&y+h/2<b);
+      tile.hidden=occupied.some(([min,top,r,b])=>l+w/2>min&&l+w/2<r&&y+h/2>top&&y+h/2<b);
       if(tile.hidden)continue;
-      occupied.push([x,y,x+w,y+h]);
-      Object.assign(tile.style,{left:100*x/width+'%',top:100*y/height+'%',
-        width:100*w/width+'%',height:100*h/height+'%',opacity:p[5]/1000});
+      occupied.push([l,y,l+w,y+h]);
+      Object.assign(tile.style,{left:100*l/width+'%',top:100*y/height+'%',
+        width:100*w/width+'%',height:100*h/height+'%',opacity:sample[5]/1000});
     }
     if(visual.desktopTrack){
       for(const item of home.querySelectorAll('.desktop-item')){
-        const x=(parseFloat(item.style.left)/100+offset)*width,y=parseFloat(item.style.top)/100*height;
+        const x=parseFloat(item.style.left)/100*width,y=parseFloat(item.style.top)/100*height;
         item.hidden=occupied.some(([l,top,r,b])=>x>l-width*.07&&x<r+width*.07&&y>top-height*.04&&y<b+height*.04);
       }
     }
@@ -674,7 +696,7 @@ globalThis.PerfSageReplay=(()=>{
     preview_output:'预览渲染',preview_start:'预览回调开始',preview_end:'预览回调结束',preview_candidate:'相机预览候选',
     web_draw:'网页绘制',web_layout:'网页布局',web_visible:'网页可见回调',web_hidden:'网页隐藏',map_output:'地图渲染'};
   // Surfaces have their own cadence. A submitted buffer is not a display fence.
-  function mediaAt(visual,t,content){
+  function mediaAt(visual,t,content,life){
     const base=pageAt(visual,content);
     if(!visual?.media?.length)return base;
     const last={};
@@ -695,11 +717,22 @@ globalThis.PerfSageReplay=(()=>{
     }
     if(recent(last.preview_output,800000)&&newer(last.preview_output,last.preview_end))show('camera',last.preview_output);
     if(newer(last.preview_start,last.preview_end))show('camera',last.preview_start);
-    if(recent(last.preview_candidate,300000))show('camera',last.preview_candidate);
+    if(recent(last.preview_candidate,300000)&&newer(last.preview_candidate,last.preview_end))show('camera',last.preview_candidate);
     if(newer(last.web_visible,last.web_hidden))show('web',last.web_visible);
     if(recent(last.web_draw,800000,content)&&newer(last.web_draw,last.web_hidden))show('web',last.web_draw);
     if(recent(last.map_output,900000)&&base?.kind==='map')show('map',last.map_output);
     const audio=recent(last.audio_write,250000)&&newer(last.audio_write,last.audio_stop)?last.audio_write:null;
+    // Expiry of the output cue is not a navigation event. With no underlying
+    // page, freeze only the most recent illustration, never the evidence.
+    if(!source&&!base){
+      const frame=[last.video_output,last.video_render,last.preview_output,last.preview_candidate,last.web_draw]
+        .reduce((p,v)=>newer(v,p)?v:p,undefined);
+      if(frame&&(!life||life[0]<=frame.us)){
+        const skin=frame.kind==='web_draw'?'web':frame.kind.startsWith('video_')?'video':'camera';
+        const stop=skin==='web'?last.web_hidden:skin==='video'?last.player_stop:last.preview_end;
+        if(newer(frame,stop))return {kind:skin,heldFrame:frame.i,audio};
+      }
+    }
     if(!source&&!audio)return base;
     return {...base,kind:kind||base?.kind||'list',source,audio};
   }
@@ -724,7 +757,8 @@ globalThis.PerfSageReplay=(()=>{
     const gallery=kind==='gallery',map=kind==='map',video=kind==='video';
     const camera=kind==='camera',web=kind==='web';
     const offset=map||video||camera||web?0:Math.floor(position);
-    const key=[kind,search,tabs,offset,pictures,!!state.audio,profile?.name].join('/');
+    const panel=artwork.panelFor(profile,state.component);
+    const key=[kind,search,tabs,offset,pictures,!!state.audio,profile?.name,panel].join('/');
     if(art.dataset.key!==key){
       art.dataset.key=key;
       art.dataset.skin=kind;
@@ -747,7 +781,7 @@ globalThis.PerfSageReplay=(()=>{
           ['湖畔的清晨','傍晚的街道','夜色与星光','花开的时候'].map((title,i)=>
             '<div>'+title+'</div>'+landscape(i)+'<p></p><p></p><p></p>').join('')+'</div></div>';
       }else if(profile&&['list','feed'].includes(kind)){
-        body=artwork.illustration(profile,landscape,offset);
+        body=artwork.illustration(profile,landscape,offset,panel);
       }else{
         const music=kind==='music',chat=kind==='chat';
         const banner=music?'<div class="ra-album">'+landscape(2)+'<div>每日精选<br><small>轻听 · 舒缓</small></div>▷</div>':
@@ -771,7 +805,7 @@ globalThis.PerfSageReplay=(()=>{
         (map?'首页　　 附近　　 我的':(kind==='music')?'♫　 随心听　　　　 ▷':'首页　　 发现　　 我的')+'</div>':'';
       art.innerHTML=heading+body+bottom+(state.audio?'<div class="ra-audio">♫　音频写入 <i></i><i></i><i></i><i></i></div>':'');
     }
-    const frame=state.source?.i||0;
+    const frame=state.source?.i??state.heldFrame??0;
     if(video){
       const p=frame/120;
       art.querySelector('.ra-boat').setAttribute('transform','translate('+(80-55*Math.cos(p*3))+' '+(219+2*Math.sin(p*24))+')');
@@ -849,6 +883,14 @@ globalThis.PerfSageReplay=(()=>{
     const startup=signals.find(e=>e[6]==='owner'&&(e[1]==='ability_start'||
       (e[1]==='activityStart'&&bind&&bind[4]===e[4]&&bind[0]<=e[0])));
     const actions=interactionTimeline(signals);
+    // An unowned full-screen window shrinking into the desktop can move
+    // the placeholder already on screen. Do not bind it to a guest app.
+    let closingWindow;
+    if(raw.platform!=='guest'&&launch==null&&!primary&&surfaces.length===1){
+      const s=surfaces[0],first=s[2][0],last=s[2].at(-1);
+      if(first[3]===display.width&&first[4]===display.height&&last[3]<first[3]&&last[4]<first[4]&&
+        actions.some(a=>a.scene==='SCBDesktop'&&a.at>=first[0]&&a.at<=last[0]))closingWindow=s;
+    }
     const desktopEvidence=launch!=null||actions.some(a=>a.scene==='SCBDesktop');
     const widgets=display&&desktopEvidence?raw.rs_surfaces.filter(s=>s[0]==='card'&&s[2][0][3]<display.width*.99):[];
     let desktopTrack;
@@ -922,7 +964,10 @@ globalThis.PerfSageReplay=(()=>{
         if(scene==='CLEAR_1_RECENT_ANI'&&task.clear==null)task.clear=at;
         if(['GESTURE_TO_HOME','EXIT_RECENT','EXIT_RECENT_2_HOME_ANI','LAUNCHER_APP_LAUNCH_FROM_RECENT',
           'LAUNCHER_APP_LAUNCH_FROM_RECENTS','LAUNCHER_APP_LAUNCH_FROM_ICON','LAUNCHER_APP_CLOSE_TO_HOME',
-          'LAUNCHER_APP_SWIPE_TO_HOME','LAUNCHER_APP_BACK_TO_HOME','OPEN_APP'].includes(scene))task.end=at;
+          'LAUNCHER_APP_SWIPE_TO_HOME','LAUNCHER_APP_BACK_TO_HOME','OPEN_APP'].includes(scene)){
+          task.end=at;
+          task.toHome=scene.includes('HOME');
+        }
       }
     }
     const drags=[];
@@ -978,9 +1023,23 @@ globalThis.PerfSageReplay=(()=>{
         travel.push({start:at,end:at+350000,base:prev?scrollPosition(prev,prev.end):0,direction});
       }
     }
+    // Store card positions in the launcher's scrolling coordinate space.
+    // A node first drawn during a swipe already includes the page translation.
+    // Reconstruct the initial background from the first desktop transition,
+    // never from a later swipe or a new card fading in. This is presentation
+    // only: surfaceAt still reports no evidence before the first draw.
+    const boundary=start!=null?Math.min(opened,primary?.[2][0][0]??Infinity):
+      closingWindow?.[2].at(-1)[0]??-Infinity;
+    const firstSwipe=actions.find(a=>a.scene==='APP_SWIPER_SCROLL')?.at??Infinity;
+    const desktopCards=widgets.map(surface=>{
+      const [at,x,,,,alpha]=surface[2][0];
+      const offset=desktopTrack?desktopOffset({display,desktopTrack,widgets,actions},at):0;
+      const initial=alpha===1000&&at<=boundary&&at<firstSwipe;
+      return {surface,left:x-offset*display.width,initial};
+    });
     const pages=pageHistory(signals,raw.platform);
     const media=(raw.media_tracks||[]).slice().sort((a,b)=>a[2][0][0]-b[2][0][0]);
-    return {points,signals,actions,pages,media,display,surfaces,widgets,desktopTrack,primary,components,images,contacts,bounds,travel,drags,tasks,demoTap,inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
+    return {points,signals,actions,pages,media,display,surfaces,widgets,desktopCards,desktopTrack,primary,closingWindow,components,images,contacts,bounds,travel,drags,tasks,demoTap,inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
   }
   // The saved RV Scroll stream coalesces callbacks in 250 ms buckets.
   // Distances are in simulated rows. Ease into motion and coast to a stop.
@@ -1135,8 +1194,15 @@ globalThis.PerfSageReplay=(()=>{
       blocker?'阻塞线程 '+blocker.thread_name+' '+(blocker.exclusive_us/1000).toFixed(1)+' ms':fn].filter(Boolean).join(' · ');
   }
   function viewportAt(visual,t,recent){
-    if(recent){
-      const visible=visual.surfaces.filter(s=>s[0]==='candidate'&&surfaceAt(s,t));
+    // A task card can slide in from either edge before the callback.
+    const next=!recent&&visual.tasks.find(q=>q.begin>t);
+    if(recent||next){
+      const visible=visual.surfaces.filter(s=>{
+        if(s[0]!=='candidate'||!surfaceAt(s,t))return false;
+        if(recent)return true;
+        const [,x,,w]=s[2][0];
+        return (x+w<=0||x>=visual.display.width)&&surfaceAt(s,next.begin);
+      });
       if(visible.length===1)return visible[0];
     }
     return visual.primary;
@@ -1154,7 +1220,13 @@ globalThis.PerfSageReplay=(()=>{
     const recent=visual?.tasks.findLast(q=>q.begin<=t&&t<q.end);
     const holding=recent?.recents?.hold!=null&&t<recent.recents.b;
     const deck=screen.querySelector('.replay-tasks');
-    deck.hidden=!recent;
+    const returning=!recent&&visual?.tasks.findLast(q=>q.toHome&&q.end<=t&&t<q.end+180000);
+    deck.hidden=!recent&&!returning;
+    if(returning){
+      deck.style.opacity=1-(t-returning.end)/180000;
+      deck.querySelector('b').style.opacity=deck.querySelector('span').style.opacity=1;
+      deck.querySelector('i').hidden=false;
+    }
     const dots=screen.parentElement.querySelectorAll('.replay-touch');
     for(const [i,dot] of dots.entries()){
       const point=active[i]||(i===0&&showingTap?demo:null);
@@ -1185,16 +1257,24 @@ globalThis.PerfSageReplay=(()=>{
       if(trail.angle!=null)arrow.setAttribute('transform','translate('+trail.tip+') rotate('+trail.angle+')');
     }
     const {content,at,gap}=screenClock(track,t);
-    const art=page.querySelector('.replay-art'),state=mediaAt(visual,gap?.display?at:t,content);
+    const art=page.querySelector('.replay-art');
+    const life=track.life[lastAt(track.life,at)-1];
+    const observedPage=mediaAt(visual,gap?.display?at:t,content,life);
+    // Launcher control updates belong to the desktop behind a closing
+    // unowned window. They must not replace its contents mid-transition.
+    const placeholder=visual?.closingWindow&&t<=visual.closingWindow[2].at(-1)[0]+100000&&
+      !observedPage?.source&&!observedPage?.audio;
+    const state=placeholder?{kind:'list'}:observedPage||
+      (visual?.profile?.shortcuts&&content>=(visual.start==null?0:visual.opened)&&
+        !visual.ranges.length&&!visual.widgets.length?{kind:'list'}:null);
     const captionLine=screen.closest('.replay-lane').querySelector('.replay-page-source');
     const pageName=state?.component?.split('.').at(-1);
     const evidence=state?.feature!==state?.component&&state?.feature||state?.evidence;
     const output=state?.source||state?.audio;
-    captionLine.textContent=state?[output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,artNames[state.kind]+'示意'].filter(Boolean).join(' · '):'';
-    captionLine.title=state?[state.component,evidence,output?'线程 '+output.tid:null,'Trace 行 '+(output?.line??state.line),
+    captionLine.textContent=state?[output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
+    captionLine.title=state?[state.component,evidence,output?'线程 '+output.tid:null,(output?.line??state.line)!=null?'Trace 行 '+(output?.line??state.line):null,
       output?.request?'同期相机服务请求行 '+output.request+'，未确认会话归属':null].filter(Boolean).join(' · '):'';
     art.hidden=!state;
-    const life=track.life[lastAt(track.life,at)-1];
     const pause=screen.querySelector('.replay-pause');
     pause.hidden=!gap;
     if(gap)pause.textContent=(gap.display?'显示信号间隔':'模拟停顿')+' '+((t-gap.from)/1000).toFixed(0)+' ms';
@@ -1212,10 +1292,13 @@ globalThis.PerfSageReplay=(()=>{
     page.classList.toggle('background',!recent&&(background||closed));
     page.classList.toggle('in-tasks',!!recent);
     page.hidden=(!home.hidden&&t<visual.start)||leave===1;
-    splash.hidden=home.hidden||at>=(Math.max(visual.ready??0,visual.opened));
+    const waiting=visual?.media.length&&!visual.signals.length&&!visual.contacts.length&&
+      t<visual.media[0][2][0][0]&&/^(preview_candidate|preview_output|video_output|video_render|web_draw)$/.test(visual.media[0][0]);
+    splash.hidden=!waiting&&(home.hidden||at>=(Math.max(visual.ready??0,visual.opened)));
     if(!visual){page.dataset.layout='';for(const el of page.querySelectorAll('.replay-search,.replay-tabs'))el.hidden=true;}
     const caption=screen.querySelector('.replay-splash span');
-    caption.textContent=visual?.signals.some(e=>e[1]==='starting_window_remove'&&e[0]<=t)?'等待应用内容':'启动窗口';
+    caption.textContent=waiting?'等待首个画面点位':
+      visual?.signals.some(e=>e[1]==='starting_window_remove'&&e[0]<=t)?'等待应用内容':'启动窗口';
     if(visual){
       const current=lastAt(visual.transforms,t);
       for(let i=current-1,done=new Set();i>=0&&done.size<2;i--){
@@ -1236,6 +1319,7 @@ globalThis.PerfSageReplay=(()=>{
         icon.style.left=x+'%';icon.style.top=y+'%';
         icon.classList.toggle('pressed',t>=(demo||visual.icon)?.a&&t<visual.start);
         if(t>=visual.start&&t<visual.opened){
+          page.style.opacity*=Math.min(1,(t-visual.start)/95000);
           const {scale,translate}=visual.openingMotion;
           const remaining=command=>Math.min(1,(visual.opened-t)/Math.max(1,visual.opened-(command?.[0]??visual.start)))**3;
           zoom=1- (1-(scale?.[2].from[0]??.13))*remaining(scale);
@@ -1344,7 +1428,7 @@ globalThis.PerfSageReplay=(()=>{
         }
       }
       const artPosition=range?(state?.kind==='gallery'?range.first/3:range.first):position;
-      drawPage(art,state,artPosition,panX,panY,visual.profile);
+      drawPage(art,state,artPosition,panX,panY,placeholder?null:visual.profile);
       const surface=page.querySelector('.replay-surface');
       const target=art.hidden?surface:art;
       art.style.transform=surface.style.transform='';

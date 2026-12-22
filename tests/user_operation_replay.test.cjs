@@ -46,8 +46,35 @@ test('IME requests have no keyboard illustration and only same-layer CUJs pair',
   const events=['IME_REQUEST_SHOW','IME_ANIMATION','IME_INSETS_SHOW_ANIMATION','IME_INSETS_HIDE_ANIMATION','IME_INSETS_HIDE_ANIMATION']
     .map((scene,i)=>[i*1000000,'system_interaction',i===3?'host':'guest',{scene},'owner',i]);
   const {actions}=timeline({run:{side:'target'},cards:[],raw:{platform:'guest',events,gestures:[]}}).visual;
-  assert.deepEqual(actions.map(a=>a.view),[undefined,undefined,'keys','keys','keys']);
+  assert.deepEqual(actions.map(a=>a.view),[undefined,undefined,'keys',undefined,'keys']);
   assert.equal(actions[2].until,4000000);
+});
+
+test('close-only signals cannot create an overlay, even with another layer active',()=>{
+  const events=['CLOSE_DESKTOP_FOLDER','L:TraceopenFolder','CLOSE_FOLDER_ANI','CLOSE_FOLDER_ANI','CLOSE_FOLDER_ANI']
+    .map((scene,i)=>[i*100000,'system_interaction',i===2?'guest':'host',{scene},'context']);
+  const {actions}=timeline({run:{side:'target'},cards:[],raw:{events,gestures:[]}}).visual;
+  assert.deepEqual(actions.map(a=>a.view),[undefined,'folder',undefined,'folder',undefined]);
+  assert.equal(actions[3].closing,true);
+});
+
+test('a single measured desktop exit can animate the placeholder without claiming ownership',()=>{
+  const screen=['display','1',[[0,0,0,500,1000,1000]]];
+  const shrinking=['window','2',[[100,0,0,500,1000,1000],[300,30,45,80,160,120]]];
+  const raw={gestures:[],events:[[200,'surface_focus','harmony',{scene:'SCBDesktop'},'context']],
+    rs_surfaces:[screen,shrinking]};
+  const view=()=>timeline({run:{side:'target'},cards:[],raw}).visual;
+  assert.equal(view().closingWindow,shrinking);
+  assert.equal(view().primary,null);
+  raw.rs_surfaces.push(['card','4',[[210,30,90,160,60,1000]]]);
+  assert.equal(view().desktopCards[0].initial,true);
+  raw.events.push([205,'animation_start','harmony',{scene:'APP_SWIPER_SCROLL'},'context']);
+  assert.equal(view().desktopCards[0].initial,false);
+  raw.platform='guest';
+  assert.equal(view().closingWindow,undefined);
+  raw.platform='harmony';
+  raw.rs_surfaces.push(['window','3',shrinking[2]]);
+  assert.equal(view().closingWindow,undefined);
 });
 
 test('pinch requires recognizer and simultaneous contacts on one layer, and rewinds deterministically',()=>{
@@ -97,6 +124,38 @@ test('desktop cards supply a single measured displacement independent of finger 
   assert.equal(desktopOffset(v,100),0);
 });
 
+test('only opaque desktop layout cards from the opening are present before a launch',()=>{
+  const events=[[500000,'launch_from_icon','harmony',{},'package']];
+  const raw={events,gestures:[],rs_surfaces:[
+    ['display','d',[[0,0,0,800,1600,1000]]],
+    ['candidate','app',[[560000,200,400,400,800,100]]],
+    ['card','static',[[530000,55,300,220,180,1000]]],
+    ['card','hidden',[[510000,20,50,100,120,0]]],
+    ['card','fade',[[520000,20,50,100,120,300]]],
+    ['card','later',[[900000,15,250,150,180,1000]]]]};
+  const v=timeline({run:{side:'target'},cards:[],raw}).visual;
+  assert.deepEqual(v.desktopCards.map(c=>c.initial),[true,false,false,false]);
+  assert.equal(globalThis.PerfSageReplay.surfaceAt(v.desktopCards[0].surface,0),undefined);
+});
+
+test('sparse siblings and a late incoming card use the same page translation in both directions',()=>{
+  const {desktopOffset}=globalThis.PerfSageReplay;
+  for(const sign of [-1,1]){
+    const events=[[0,'surface_focus','harmony',{scene:'SCBDesktop'},'context'],
+      [100,'animation_start','harmony',{scene:'APP_SWIPER_SCROLL'},'context']];
+    const raw={events,gestures:[],rs_surfaces:[
+      ['display','d',[[0,0,0,800,1600,1000]]],
+      ['card','static',[[0,350,500,180,100,1000],[40000,350,500,180,100,1000]]],
+      ['card','moving',[[0,40,50,720,220,1000],[40000,40+800*sign,50,720,220,1000]]],
+      ['card','incoming',[[10000,40-600*sign,50,720,220,1000]]]]};
+    const v=timeline({run:{side:'target'},cards:[],raw}).visual;
+    const projected=t=>v.desktopCards.map(c=>c.left+desktopOffset(v,t)*v.display.width);
+    assert.deepEqual(projected(40000),[350+800*sign,40+800*sign,40]);
+    assert.deepEqual(projected(20000),[350+400*sign,40+400*sign,40-400*sign]);
+    assert.deepEqual(projected(10000),[350+200*sign,40+200*sign,40-600*sign]);
+  }
+});
+
 test('offline artwork uses exact identities, never operation substrings or arbitrary markup',()=>{
   const {catalog,lookup,illustration}=globalThis.PerfSageArtwork;
   for(const p of catalog){
@@ -109,6 +168,38 @@ test('offline artwork uses exact identities, never operation substrings or arbit
   assert.equal(lookup('com.ss.android.ugc.aweme.lite.other'),undefined);
   assert.equal(lookup('从设置进入微信'),undefined);
   assert.equal(lookup('<img onerror=alert(0)>'),undefined);
+});
+
+test('requested apps have distinct offline menus with complete shortcut coverage',()=>{
+  const {lookup,panelFor,illustration}=globalThis.PerfSageArtwork;
+  const apps='支付宝 应用市场 负一屏 高德 百度 备忘录 bilibili 浏览器 相机 大众点评 网易云 deepseek 抖音极速 抖音商城 米家 momo taptap 元宝 卓易通 滴滴出行 豆瓣 抖音 番茄 红果免费短剧 华为日历 华为阅读 华为视频 华为音乐 华为商城 剪映 京东 今日头条 快手 酷狗音乐 华为桌面 美团 图库 拼多多 爱奇艺 QQ QQ浏览器 QQ音乐 设置 淘宝 腾讯新闻 腾讯视频 主题 同花顺 王者荣耀 天气 微博 唯品会 微信 WPS 小红书 咸鱼 小艺 携程 知乎 google google_photo shopee'.split(' ').map(n=>lookup(n.replace('_',' ')));
+  assert.equal(new Set(apps).size,62);
+  for(const app of apps){
+    assert.equal(new Set(app.shortcuts).size,8,app.name);
+    for(const key of app.shortcuts)assert.ok(app.panels.has(key),app.name+'/'+key);
+    assert.equal(app.routes.size,app.panels.size,app.name);
+    for(const [id,key] of app.routes){
+      assert.match(id,/^[a-z][a-z0-9]*$/);
+      assert.equal(panelFor(app,id+'Page'),key);
+    }
+    for(const [key,controls] of app.panels){
+      assert.equal(panelFor(app,'pages/'+key),key);
+      assert.equal(new Set(controls).size,4,app.name+'/'+key);
+      const html=illustration(app,()=>'',0,key);
+      for(const label of controls)assert.ok(html.includes(label),app.name+'/'+key+'/'+label);
+    }
+  }
+  assert.equal(panelFor(lookup('支付宝'),'点击地铁'),undefined);
+  assert.equal(panelFor(lookup('支付宝'),'MetroPage'),'地铁');
+  assert.equal(panelFor(lookup('支付宝'),'com.example.TransferToBankActivity'),'转到银行卡');
+  assert.equal(panelFor(lookup('支付宝'),'NotMetroPage'),undefined);
+  assert.equal(panelFor(lookup('微信'),'MetroPage'),undefined);
+  assert.equal(panelFor(lookup('支付宝'),'pages/转到银行卡'),'转到银行卡');
+  assert.equal(panelFor(lookup('微信'),'pages/转到银行卡'),undefined);
+  assert.equal(lookup('com.google.android.apps.photos'),lookup('Google Photo'));
+  assert.notEqual(lookup('Google'),lookup('Chrome'));
+  assert.notEqual(lookup('Google Photos'),lookup('图库'));
+  assert.doesNotMatch(illustration(lookup('Shopee'),()=>'',0,'<img src=x>'),/<img/);
 });
 
 test('window animation, split and PiP stay separate from ordinary RS draws',()=>{
@@ -163,6 +254,27 @@ test('output tracks override image hints on their own clock without predicting f
   assert.equal(mediaAt(v,200,10).source.i,2);
   assert.equal(mediaAt(v,250,10).kind,'feed');
   assert.equal(mediaAt(v,100,10).source.line,2);
+});
+
+test('an expired visual cue freezes only its illustration without reviving a stopped output',()=>{
+  const {mediaAt}=globalThis.PerfSageReplay;
+  for(const [track,stop,kind] of [
+    ['preview_candidate','preview_end','camera'],['preview_output','preview_end','camera'],
+    ['video_output','player_stop','video'],['video_render','player_stop','video'],['web_draw','web_hidden','web']
+  ]){
+    const v={pages:[],media:[[track,5,[[100,1],[1200000,2]]]]};
+    assert.equal(mediaAt(v,90,90),undefined);
+    const held=mediaAt(v,980000,980000);
+    assert.equal(held.kind,kind);
+    assert.equal(held.heldFrame,1);
+    assert.equal(held.source,undefined);
+    assert.equal(mediaAt(v,1200000,1200000).source.i,2);
+    assert.equal(mediaAt(v,980000,980000,[700000,'page_hide']),undefined);
+    v.media.push([stop,5,[[120,3]]]);
+    assert.equal(mediaAt(v,130,130),undefined);
+    assert.equal(mediaAt(v,980000,980000),undefined);
+    assert.equal(mediaAt(v,110,110).source.i,1);
+  }
 });
 
 test('camera, web, audio and map cues have independent visibility boundaries',()=>{
@@ -466,6 +578,15 @@ test('guest content uses only a unique launch-linked host viewport',()=>{
   raw.events[0][2]='host';
   raw.rs_surfaces.push(['window','6',host[2]]);
   assert.equal(view().primary,null);
+});
+
+test('a short RS fade reaches transparent smoothly without changing the evidence sample',()=>{
+  const {motionRect,surfaceAt}=globalThis.PerfSageReplay;
+  const surface=['candidate','1',[[0,0,0,500,1000,1000],[20000,0,0,500,1000,0]]];
+  assert.equal(motionRect(surface,10000)[5],500);
+  assert.equal(surfaceAt(surface,10000)[5],1000);
+  assert.equal(motionRect(surface,20000),undefined);
+  assert.equal(motionRect(surface,5000)[5],750);
 });
 
 test('RS geometry is source-local and expires without future or hidden draws',()=>{
