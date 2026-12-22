@@ -3,6 +3,80 @@ const assert=require('node:assert/strict');
 require('../static/replay_artwork.js');
 require('../static/user_operation_replay.js');
 const {buildCase,timeline}=globalThis.PerfSageReplay;
+const {phoneStateAt,pageOffset,illustratedPage,pairedLayouts}=globalThis.PerfSageReplay;
+
+test('offline replay audit flags a brief return to the launcher at the event boundary',()=>{
+  const audit=require('../tools/audit_user_replay.cjs');
+  const raw={source_id:'s',test_scene_name:'case',execution_id:4,side:'target',thread_id:2,platform:'harmony',
+    gestures:[],app_name:'app',start_ns:0,end_ns:1000000000,operation_index:1,atom_scene_operation:'open',events:[]};
+  assert.throws(()=>audit([]),/No user_operation_replays/);
+  assert.deepEqual(audit([raw]).issues,[]);
+  raw.events=[[500000,'surface_focus','harmony',{scene:'SCBDesktop'},'context'],
+    [530000,'ability_resume','harmony',{},'owner']];
+  assert.deepEqual(audit([raw]).issues.map(x=>[x.reason,x.us]),[['check_short_transition',500000]]);
+});
+
+test('independent floating and PiP modes survive an adjacent cut and end by session ID',()=>{
+  const event=(at,scene,window_id,rect)=>[at,'system_interaction','harmony',{scene,window_id,rect},rect?'context':'owner'];
+  const a={source_id:'s',test_scene_name:'case',execution_id:4,side:'target',thread_id:2,platform:'harmony',
+    rs_surfaces:[['display',1,[[0,0,0,500,1000,1000]]]],gestures:[],app_name:'app',
+    start_ns:0,end_ns:1000000000,operation_index:1,atom_scene_operation:'open',
+    events:[event(10,'WMS_FLOATING',7),event(20,'WMS_DRAG_BOUNDS',7,[20,30,200,300]),
+      event(30,'WMS_PIP',9),event(40,'WMS_KEYBOARD_BOUNDS',77,[0,800,500,200])]};
+  const b={...a,start_ns:a.end_ns,end_ns:2000000000,operation_index:2,atom_scene_operation:'close',
+    events:[event(100,'WMS_FULLSCREEN',7),event(200,'WMS_SPLIT',9),event(300,'WMS_FULLSCREEN',9)]};
+  const cuts=patch=>buildCase({frame:{user_operation_replays:[a,{...b,...patch}]}},'case').runs[0].operations;
+  const [one,two]=cuts({});
+  const at=t=>phoneStateAt(timeline(two),t).floating.map(x=>x.panel.view);
+  assert.deepEqual(at(400),[]);
+  assert.deepEqual(at(201),['split']);
+  assert.deepEqual(at(150),['pip']);
+  assert.deepEqual(at(0),['window','pip']);
+  assert.equal(phoneStateAt(timeline(two),0).floating[0].measured[1],20);
+  assert.equal(phoneStateAt(timeline(one),900000).floating.length,2);
+  assert.equal(phoneStateAt(timeline(cuts({thread_id:3})[1]),0).floating.length,0);
+});
+
+test('three paired swipes advance the simulated feed, not the desktop, and restore on multi-level return',()=>{
+  for(const platform of ['guest','android','harmony']){
+    const route=(at,component,from)=>[at,'router_page',platform,{component,from},'owner'];
+    const times=[100000,500000,900000];
+    const gestures=times.map(t=>['complete',platform,[[t,250,850],[t+150000,250,150]]]);
+    const events=[route(0,'Main'),...times.map(t=>[t+50000,'animation_start',platform,{scene:'APP_SWIPER_SCROLL'},'owner']),
+      route(1300000,'LiveRoomPage','Main'),route(1400000,'SearchPage','LiveRoomPage'),route(1500000,'Main','SearchPage')];
+    const raw={source_id:'s',test_scene_name:'case',execution_id:5,side:'target',thread_id:2,platform,
+      rs_surfaces:[['display',1,[[0,0,0,500,1000,1000]]]],gestures,events,app_name:'抖音',
+      start_ns:0,end_ns:1800000000,operation_index:1,atom_scene_operation:'browse'};
+    const next={...raw,events:[],gestures:[],operation_index:2,atom_scene_operation:'next',start_ns:raw.end_ns,end_ns:2000000000};
+    const ops=buildCase({frame:{user_operation_replays:[raw,next]}},'case').runs[0].operations;
+    const after=timeline(ops[1]),track=timeline(ops[0]);
+    const pos=(t,x=track)=>pageOffset(x.visual,phoneStateAt(x,t).pageState,t);
+    assert.equal(pos(0,after).clip,3);
+    assert.equal(pos(1510000).clip,3);
+    assert.equal(pos(1350000).clip,0);
+    assert.equal(illustratedPage(track.visual.profile,phoneStateAt(track,1350000).pageState).live,true);
+    assert.ok(phoneStateAt(track,1450000).pageState.search);
+    assert.equal(pos(1510000).rows,pos(1250000).rows);
+    assert.deepEqual([1250000,850000,450000,0].map(t=>pos(t).clip),[3,2,1,0]);
+    assert.ok(pos(175000).clip>0&&pos(175000).clip<1);
+  }
+});
+
+test('paired layouts require matching app, platform and route and carry no media facts',()=>{
+  const profile=globalThis.PerfSageArtwork.lookup('微信');
+  const raw={component:'DetailPage',kind:'list'};
+  const other={...raw,kind:'chat',feature:'MessageList',line:33};
+  const left={platform:'android',profile,pages:[[1,raw]]},right={...left,pages:[[2,other]]};
+  const shared=pairedLayouts(left,right);
+  assert.deepEqual(illustratedPage(profile,raw,shared),{...raw,kind:'chat',sharedLayout:true});
+  for(const patch of [{platform:'guest'},{profile:null},{pages:[[2,{...other,component:'Other'}]]}]){
+    assert.equal(pairedLayouts(left,{...right,...patch}).size,0);
+  }
+  const lane=(at,from)=>({end:1000,visual:{platform:'android',contacts:[],signals:[
+    [at,'router_page',null,null,'android',{component:'Detail',from},'owner']]}});
+  assert.equal(phaseGuide(lane(50,'a'),lane(150,'a'))[1].shared,150);
+  assert.equal(phaseGuide(lane(50,'a'),lane(150,'b')).length,1);
+});
 
 test('17 source occurrences yield 11 steps, keeping alternate frame clocks and repeated names',()=>{
   const scene='Case',side='target',execution_id='7',full='com.huawei.hmos.photos';
@@ -623,6 +697,16 @@ test('shared event clock preserves backward context, both clocks and ambiguous b
   const b={end:500,events:[[100,'pause'],[200,'resume']]};
   assert.equal(phaseGuide(a,b).length,1);
 });
+test('later route delays do not stretch identical repeated input intervals',()=>{
+  const lane=(end,layer='host')=>({end:1200,visual:{bounds:{width:100,height:200},
+    contacts:[100,300,500].map(a=>({layer,state:'complete',a,b:a+100,coords:[[a,11,170],[a+100,11,20]]})),
+    signals:[[end,'router_page',null,null,'host',{component:'LiveRoomPage'},'owner']]}});
+  const map=phaseGuide(lane(1000),lane(800));
+  assert.equal(convertTime(map,550,'shared','b'),550);
+  assert.equal(convertTime(map,1000,'shared','b'),800);
+  assert.equal(phaseGuide(lane(1000),lane(800,'guest')).length,2);
+});
+
 test('content waits for callback completion and skips intermediate updates during display gap',()=>{
   const track={completions:[[10],[30],[50]],holds:[{from:20,to:60,display:true}]};
   assert.equal(screenClock(track,8).content,-1);
