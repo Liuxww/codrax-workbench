@@ -45,6 +45,7 @@ static = [
   "static/report.css",
   "static/report.js",
   "static/resource_tables.js",
+  "static/replay_artwork.js",
   "static/user_operation_replay.js",
   "static/startup_navigation.js",
 ]

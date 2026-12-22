@@ -282,7 +282,7 @@ class ReportRenderer:
         """Template, style sheet and scripts in their actual embedding order."""
         return (self.template_dir / "report.html", self.static_dir / "report.css",
                 *(self.static_dir / name for name in
-                  ("frame_trace_evidence.js", "resource_tables.js", "user_operation_replay.js",
+                  ("frame_trace_evidence.js", "resource_tables.js", "replay_artwork.js", "user_operation_replay.js",
                    "report.js", "local_trace.js")))
 
     def _template(self, report_data, report_title):

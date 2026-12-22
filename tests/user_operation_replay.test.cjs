@@ -1,7 +1,37 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
+require('../static/replay_artwork.js');
 require('../static/user_operation_replay.js');
 const {buildCase,timeline}=globalThis.PerfSageReplay;
+
+test('offline artwork uses exact identities, never operation substrings or arbitrary markup',()=>{
+  const {catalog,lookup,illustration}=globalThis.PerfSageArtwork;
+  for(const p of catalog){
+    assert.equal(lookup(p.name),p);
+    assert.doesNotMatch(illustration(p,()=>'',-12),/undefined|NaN/);
+  }
+  assert.equal(lookup('com.amap.hmapp').name,'高德地图');
+  assert.equal(lookup('com.tencent.qqmusic.activity').type,'music');
+  assert.equal(lookup('com.ss.android.ugc.aweme.lite').name,'抖音极速版');
+  assert.equal(lookup('com.ss.android.ugc.aweme.lite.other'),undefined);
+  assert.equal(lookup('从设置进入微信'),undefined);
+  assert.equal(lookup('<img onerror=alert(0)>'),undefined);
+});
+
+test('window animation, split and PiP stay separate from ordinary RS draws',()=>{
+  const {system,pose}=globalThis.PerfSageArtwork;
+  const raw={gestures:[],platform:'android',events:['DESKTOP_MODE_DRAG_WINDOW','PIP_TRANSITION','SPLIT_SCREEN_ENTER','UNKNOWN']
+    .map((scene,i)=>[i*900000,'system_interaction','android',{scene,duration_us:600000},'context'])};
+  const v=timeline({run:{side:'target'},cards:[],raw}).visual;
+  assert.deepEqual(v.actions.map(a=>a.view),['window','pip','split']);
+  assert.equal(v.actions[0].duration,600000);
+  assert.equal(new Set(v.actions.map(a=>system(a.view))).size,3);
+  const el={style:{}};
+  const sample=t=>{pose(el,'window',v.actions[0].scene,t);return el.style.transform;};
+  const first=sample(.25);
+  assert.notEqual(first,sample(.9));
+  assert.equal(first,sample(.25));
+});
 
 test('page artwork follows owner navigation and seeks backwards without future controls',()=>{
   const view=(platform,events)=>timeline({run:{side:'target'},cards:[],raw:{platform,gestures:[],
