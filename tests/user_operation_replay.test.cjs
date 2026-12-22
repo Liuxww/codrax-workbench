@@ -4,6 +4,114 @@ require('../static/replay_artwork.js');
 require('../static/user_operation_replay.js');
 const {buildCase,timeline}=globalThis.PerfSageReplay;
 
+test('direct seeks restore a route and its list only across adjacent cuts of one execution',()=>{
+  const {pageAt}=globalThis.PerfSageReplay;
+  const route=(at,component,from)=>[at,'router_page','harmony',{component,from},'owner'];
+  const first={test_scene_name:'scenario',execution_id:7,source_id:'s',thread_id:31,app_name:'app',
+    platform:'harmony',side:'target',operation_index:1,atom_scene_operation:'a',gestures:[],
+    start_ns:0,end_ns:100000,events:[route(1,'Home'),[2,'active_range','harmony',{first:3,last:6},'owner'],
+      route(50,'Detail','Home')]};
+  const next={...first,operation_index:2,atom_scene_operation:'b',start_ns:100000,end_ns:200000,
+    prelude_start_us:-50,events:[route(-10,'Stale'),route(20,'Home','Detail')]};
+  const ops=patch=>buildCase({frame:{user_operation_replays:[first,{...next,...patch}]}},'scenario')
+    .runs.flatMap(r=>r.operations);
+  const [a,b]=ops({});
+  const t=timeline(b);
+  assert.equal(t.start,0);
+  assert.equal(pageAt(t.visual,20).range.first,3);
+  assert.equal(pageAt(t.visual,0).component,'Detail');
+  assert.equal(pageAt(t.visual,0).inherited,true);
+  assert.equal(pageAt(timeline(a).visual,80).component,'Detail');
+  assert.equal(timeline(b),t);
+  for(const patch of [{start_ns:100001},{start_ns:99999},{source_id:'other'},{execution_id:8},
+    {thread_id:32},{operation_index:3},{platform:'guest'},{app_name:'other'},{side:'baseline'}]){
+    const other=ops(patch).find(o=>o.name==='b');
+    assert.equal(other.previous,undefined);
+    assert.equal(pageAt(timeline(other).visual,20)?.range,undefined);
+  }
+  assert.equal(pageAt(timeline(ops({events:[route(20,'Home','Unknown')]})[1]).visual,20).range,undefined);
+});
+
+test('device continuity survives app changes without transferring app controls or inventing input',()=>{
+  const base={test_scene_name:'case',source_id:'capture',execution_id:'run',platform:'harmony',
+    side:'target',gestures:[],rs_surfaces:[['display','screen',[[0,0,0,500,1000,1000]]]]};
+  const a={...base,operation_index:1,atom_scene_operation:'a',app_name:'appA',thread_id:10,
+    start_ns:0,end_ns:1000000,events:[[0,'router_page','harmony',{component:'ChatPage'},'owner'],
+      [1,'surface_focus','harmony',{scene:'SCBDesktop'},'context'],
+      [2,'animation_start','harmony',{scene:'APP_SWIPER_SCROLL'},'context']],
+    rs_surfaces:[...base.rs_surfaces,['card','tile',[[10,-450,200,100,200,1000],[950,50,200,100,200,1000]]]]};
+  const b={...base,operation_index:2,atom_scene_operation:'b',app_name:'launcher',thread_id:null,
+    stage_basis:'system_events',start_ns:a.end_ns,end_ns:2000000,
+    events:[[55,'system_interaction','harmony',{scene:'ENTER_RECENT'},'context']]};
+  const c={...b,operation_index:3,atom_scene_operation:'c',app_name:'appB',
+    start_ns:b.end_ns,end_ns:3000000,events:[[50,'animation_start','harmony',
+      {scene:'LAUNCHER_APP_LAUNCH_FROM_RECENT'},'context']],
+    rs_surfaces:[...base.rs_surfaces,['window','task',[[80,50,200,320,600,1000],[950,0,0,500,1000,1000]]]]};
+  const ops=buildCase({frame:{user_operation_replays:[a,b,c]}},'case').runs[0].operations;
+  const last=timeline(ops[2]),mid=timeline(ops[1]);
+  assert.equal(mid.visual.desktopPage,-1);
+  assert.deepEqual(mid.visual.focus,[[-Infinity,true]]);
+  assert.equal(mid.visual.desktopCards.length,1);
+  assert.equal(mid.visual.pages.length,0);
+  assert.equal(mid.frames.length,0);
+  assert.equal(mid.marks.length,0);
+  assert.equal(last.visual.tasks[0].end,50);
+  assert.equal(last.visual.tasks[0].visibleUntil,80);
+  assert.equal(last.visual.contacts.length,0);
+  assert.equal(last.visual.pages.length,0);
+});
+
+test('Android home needs a completed transition and guest events cannot set host focus',()=>{
+  for(const [platform,layer,duration,expected] of [['android','android',60,true],
+      ['android','android',200,false],['guest','guest',60,false]]){
+    const raw={platform,stage_basis:'system_events',gestures:[],start_ns:0,end_ns:100000,
+      events:[[10,'system_interaction',layer,{scene:'LAUNCHER_APP_CLOSE_TO_HOME',duration_us:duration},'context']]};
+    const {visual}=timeline({raw,cards:[],run:{side:'target'}});
+    assert.equal(!!visual.checkpoint.device.desktop,expected);
+    assert.equal(visual.contacts.length,0);
+  }
+});
+
+test('only confirmed recents and identified floating sessions carry across a cut',()=>{
+  const signal=(at,scene,window_id,rect)=>[at,'system_interaction','harmony',{scene,window_id,rect},'owner'];
+  function cut(scene){
+    const raw={platform:'harmony',thread_id:11,execution_id:1,source_id:'source',app_name:'app',side:'target',
+      operation_index:1,test_scene_name:'test',atom_scene_operation:'a',start_ns:0,end_ns:100000,gestures:[],
+      events:[signal(20,scene),signal(40,'WMS_FLOATING',8)]};
+    const rect=[20,40,50,80];
+    const next={...raw,operation_index:2,atom_scene_operation:'b',start_ns:100000,end_ns:200000,
+      events:[signal(5,'WMS_DRAG_BOUNDS',7,rect),signal(7,'WMS_DRAG_BOUNDS',8,rect),signal(90,'EXIT_RECENT')]};
+    return timeline(buildCase({frame:{user_operation_replays:[raw,next]}},'test').runs[0].operations[1]).visual;
+  }
+  const confirmed=cut('ENTER_RECENT');
+  assert.equal(confirmed.tasks[0].confirmedAt,-80);
+  assert.equal(confirmed.tasks[0].end,90);
+  assert.deepEqual(confirmed.actions.filter(a=>a.rects).map(a=>a.rects[1]),[8]);
+  assert.equal(cut('GESTURE_TO_RECENTS').tasks.length,0);
+});
+
+test('pending controls never leak across activities, stop or another runtime',()=>{
+  const {pageAt}=globalThis.PerfSageReplay;
+  for(const platform of ['android','guest']){
+    const events=['activity_create','view_type','performResume','performStop'].map((k,i)=>
+      [i,k,platform,{component:['old.Home','SongListView','new.Detail','new.Detail'][i]},'owner']);
+    const v=timeline({run:{side:'target'},cards:[],raw:{platform,events,gestures:[]}}).visual;
+    assert.equal(pageAt(v,1),undefined);
+    assert.equal(pageAt(v,2).kind,'list');
+    assert.equal(pageAt(v,3),null);
+  }
+});
+
+test('a contact alone cannot move content and disjoint trails reuse one slot',()=>{
+  const gestures=['cancelled','complete','complete'].map((k,i)=>[k,'harmony',[[i*1e6,30,90],[i*1e6+100,30,12]]]);
+  const events=[[0,'bounds','harmony',{width:80,height:100},'context'],
+    [90,'scroll','harmony',{},'owner'],[2000090,'scroll','harmony',{},'owner']];
+  const v=timeline({run:{side:'target'},cards:[],raw:{platform:'harmony',gestures,events}}).visual;
+  assert.deepEqual(v.drags.map(d=>d.type),['unbound','unbound','content']);
+  assert.equal(v.slots.length,1);
+  assert.equal(v.travel[0].direction,0);
+});
+
 test('case playback skips missing operations and only advances through same-side IDs when enabled',()=>{
   const scene='连播', coverage=[], raw=[];
   for(const [side,id] of [['target',10],['target',2],['target',3],['baseline',2]]){
@@ -231,7 +339,7 @@ test('page artwork follows owner navigation and seeks backwards without future c
   assert.equal(pageAt(h,20).search,true);
   assert.equal(pageAt(h,10).kind,'map');
   assert.equal(pageAt(h,10).search,false);
-  const g=view('guest',[['router_main','MapPage','host'],['activity_create','ChatActivity'],
+  const g=view('guest',[['router_main','MapPage','host'],['activity_create','Home'],
     ['view_type','SongListView'],['performResume','example.Home'],['activity_create','Other'],
     ['performResume','example.Other'],['view_type','VideoView','guest','context']]);
   assert.equal(pageAt(g,10),undefined);
@@ -246,13 +354,13 @@ test('output tracks override image hints on their own clock without predicting f
     events:[[1,'view_type','guest',{component:'ImageView'},'owner',1]],
     media_tracks:[['video_output',14,[[100,2],[200,3]]],['audio_write',16,[[150,4]]],
       ['audio_stop',16,[[180,6]]],['player_stop',17,[[250,7]]]]}}).visual;
-  assert.equal(mediaAt(v,99,10).kind,'feed');
+  assert.equal(mediaAt(v,99,10).kind,'list');
   assert.equal(mediaAt(v,100,10).kind,'video');
   assert.equal(mediaAt(v,170,10).source.i,1);
   assert.equal(mediaAt(v,170,10).audio.line,4);
   assert.equal(mediaAt(v,200,10).audio,null);
   assert.equal(mediaAt(v,200,10).source.i,2);
-  assert.equal(mediaAt(v,250,10).kind,'feed');
+  assert.equal(mediaAt(v,250,10).kind,'list');
   assert.equal(mediaAt(v,100,10).source.line,2);
 });
 
@@ -381,7 +489,7 @@ test('native user events retain layer, coordinate coverage, timing and gestures 
     assert.equal(track.visual.contacts.length,observed?1:0);
     assert.equal(track.events[0][4],layer);
     assert.equal(track.marks.length,0);
-    assert.equal(track.visual.components[0][1],'SomePage');
+    assert.equal(globalThis.PerfSageReplay.pageAt(track.visual,4)?.evidence,platform==='guest'?undefined:'SomePage');
   }
 });
 
@@ -529,13 +637,13 @@ test('illustrative cold launch does not fabricate input evidence or turn a resum
   const activity=[500000,'activityStart','android',{},'owner'];
   const track=view([[110000,'input_dispatch','android',{action:'0'},'context'],
     [300000,'bind','android',{},'owner'],activity,[700000,'queue_buffer','android',{},'owner']]);
-  assert.equal(track.visual.demoTap.a,110000);
+  assert.equal(track.visual.demoTap,undefined);
   assert.equal(track.visual.start,300000);
   assert.equal(track.visual.ready,700000);
   assert.equal(track.visual.launch,undefined);
   assert.equal(track.visual.contacts.length,0);
-  assert.equal(view([activity]).visual.demoTap,null);
-  assert.equal(view([[0,'ability_start','harmony',{},'owner']]).start,-260000);
+  assert.equal(view([activity]).visual.start,undefined);
+  assert.equal(view([[0,'ability_start','harmony',{},'owner']]).start,0);
 });
 test('system swipes follow measured coordinates and same-layer animations only',()=>{
   const raw={gestures:[['complete','harmony',[[100,10,99],[200,20,59]]]],
@@ -645,7 +753,7 @@ test('pause needs a low-motion tail and an observed task scene on the same layer
   assert.equal(task.recents.b-task.begin,110000);
   assert.equal(task.end,900000);
   assert.equal(view('GESTURE_TO_HOME').tasks.length,0);
-  assert.equal(view('GESTURE_TO_RECENTS','guest').drags[0].type,'content');
+  assert.equal(view('GESTURE_TO_RECENTS','guest').drags[0].type,'unbound');
   assert.equal(view('GESTURE_TO_RECENTS','harmony',410).tasks[0].recents.hold,undefined);
 });
 test('a task clear cannot identify an app from a neighboring window or stop alone',()=>{

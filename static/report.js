@@ -334,6 +334,26 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const body=document.getElementById('operationComparisonRows');
     const pager=document.getElementById('operationComparisonPager');
     if(!body||!pager)return;
+    // A case with only system events may have no jank row or frame card.
+    const replayCases=new Map();
+    for(const raw of REPORT_DATA.frame?.user_operation_replays||[]){
+      if(raw.test_scene_name&&!replayCases.has(raw.test_scene_name))replayCases.set(raw.test_scene_name,raw);
+    }
+    const header=body.closest('section')?.querySelector('.panel-header');
+    if(header&&replayCases.size){
+      const controls=document.createElement('div');
+      const picker=document.createElement('select');
+      picker.setAttribute('aria-label','回放用例');
+      for(const name of replayCases.keys())picker.add(new Option(name,name));
+      if(replayCases.size>1)controls.append(picker);
+      const button=document.createElement('button');
+      button.type='button';
+      button.className='pager-btn replay-open';
+      button.textContent='▷ 用户操作回放';
+      button.onclick=()=>globalThis.PerfSageReplay.open(REPORT_DATA,replayCases.get(picker.value),'case');
+      controls.append(button);
+      header.append(controls);
+    }
     const comparison=ov.operation_comparison||{};
     const hasBaseline=Boolean(REPORT_DATA.report_layout?.has_baseline);
     const legacyAgent=row=>!hasBaseline&&row?.operation_evidence?.schema==='single-version-summary/1'

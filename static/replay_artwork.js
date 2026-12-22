@@ -294,26 +294,22 @@ WPS|最近 文档 表格 演示 PDF 新建 云文档 我的|新建 文字 表格
       grid.append(tile);
     }
     const origin=visual?.icon?.coords[0],bounds=visual?.bounds;
-    const ax=origin&&bounds?origin[1]/bounds.width:visual?.demoTap?.x/100;
-    const ay=origin&&bounds?origin[2]/bounds.height:visual?.demoTap?.y/100;
     const icon=names.indexOf(profile?.name);
-    const order=[6,7,8,10,4,5,2,11].filter(i=>i!==icon);
-    for(let j=0;j<24;j++){
-      const col=j%4,dock=j>=20,x=.14+.24*col,y=dock ? .92 : .23+.137*Math.floor(j/4);
-      if(Math.abs(x-ax)<.17&&Math.abs(y-ay)<.1)continue;
-      if(!dock&&widgets.some(({surface,left:l})=>{
-        const [,,t,w,h]=surface[2][0];
-        return x>(l/display.width-.09)&&x<((l+w)/display.width+.09)&&y>(t/display.height-.06)&&y<((t+h)/display.height+.06);
-      }))continue;
-      const i=dock?[3,9,0,1][col]:order.shift();
-      if(i==null||i===icon)continue;
-      grid.insertAdjacentHTML('beforeend','<label class="'+(dock?'dock':'desktop-item')+'" style="left:'+100*x+'%;top:'+100*y+'%">'+glyph(i)+(dock?'':names[i])+'</label>');
-    }
-    if(visual?.desktopTrack){
-      for(const [j,i] of [0,2,4,6,10,7,5,8].entries()){
-        const x=14+24*(j%4)+visual.desktopTrack.side*100,y=56+14*Math.floor(j/4);
+    // A launch or a card redraw may obscure a slot but never reorder the grid.
+    const pages=visual?.desktopTrack?[0,visual.desktopTrack.side]:[0];
+    for(const side of pages){
+      const order=((visual?.desktopPage||0)+side)%2?[0,2,4,6,10,7,5,8]:[6,7,8,10,4,5,2,11];
+      for(const [j,i] of order.entries()){
+        const x=14+24*(j%4)+side*100,y=56+14*Math.floor(j/4);
+        if(!side&&origin&&bounds&&(i===icon||Math.abs(x/100-origin[1]/bounds.width)<.17&&
+           Math.abs(y/100-origin[2]/bounds.height)<.1))continue;
         grid.insertAdjacentHTML('beforeend','<label class="desktop-item" style="left:'+x+'%;top:'+y+'%">'+glyph(i)+names[i]+'</label>');
       }
+    }
+    for(const [col,i] of [3,9,0,1].entries()){
+      const x=14+24*col;
+      if(origin&&bounds&&Math.abs(x/100-origin[1]/bounds.width)<.17&&origin[2]/bounds.height>.82)continue;
+      grid.insertAdjacentHTML('beforeend','<label class="dock" style="left:'+x+'%;top:92%">'+glyph(i)+'</label>');
     }
     return icon;
   }

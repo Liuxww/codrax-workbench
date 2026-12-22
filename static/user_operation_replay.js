@@ -38,7 +38,8 @@ globalThis.PerfSageReplay=(()=>{
     }
     function owner(side,sid,id,display,capture){
       const key=side+':'+sid;
-      if(sid&&bySource.has(key))return bySource.get(key);
+      const known=sid&&bySource.get(key);
+      if(known&&(id==null||known.id==null||String(known.id)===String(id)))return known;
       const candidates=runs.filter(r=>r.side===side&&(
         id!=null?String(r.id)===String(id):display!=null?String(r.display)===String(display):
         capture&&r.capture===capture));
@@ -95,6 +96,20 @@ globalThis.PerfSageReplay=(()=>{
     }
     for(const run of runs){
       run.operations.sort((a,b)=>(a.ordinal??Infinity)-(b.ordinal??Infinity));
+      // Only adjacent cuts of the same physical track share presentation state.
+      // Missing operations, independent captures and comparison peers are barriers.
+      for(let i=1;i<run.operations.length;i++){
+        const prev=run.operations[i-1],op=run.operations[i],a=prev.raw,b=op.raw;
+        if(a&&b&&a.source_id&&a.source_id===b.source_id&&a.platform===b.platform&&
+          a.execution_id!=null&&a.execution_id!==''&&a.execution_id===b.execution_id&&
+          prev.ordinal!=null&&+op.ordinal===+prev.ordinal+1&&a.end_ns===b.start_ns&&
+          a.start_ns<a.end_ns&&b.start_ns<b.end_ns){
+          // Desktop and task state belong to the display. Routes, controls and
+          // window modes belong to the application on one measured thread.
+          op.devicePrevious=prev;
+          if(a.thread_id>0&&a.thread_id===b.thread_id&&a.app_name&&a.app_name===b.app_name)op.previous=prev;
+        }
+      }
     }
     runs.sort((a,b)=>a.side!==b.side?(a.side==='target'?-1:1):compare(label(a),label(b)));
     return {runs,owners};
@@ -111,13 +126,25 @@ globalThis.PerfSageReplay=(()=>{
   const slowEnd=m=>m.at+Math.min(180000,Math.max(m.duration||0,90000));
   function timeline(op){
     if(op.timeline)return op.timeline;
+    // A direct jump uses the same checkpoints as continuous playback.
+    // Cache only presentation facts for preceding operations, not frame lanes.
+    if(op.raw&&!op.visual){
+      const pending=[];
+      for(let cursor=op;cursor&&!cursor.visual;cursor=cursor.devicePrevious)pending.push(cursor);
+      while(pending.length){
+        const current=pending.pop();
+        const prior=current.devicePrevious?.visual.checkpoint;
+        current.visual=presentation(current.raw,current.previous?prior:prior?.device);
+      }
+    }
     const side=op.run.side,series=op.series,track=op.track;
-    const raw=op.raw,visual=raw?presentation(raw):null;
+    const raw=op.raw,visual=op.visual;
     const frames=(series?.[side]||raw?.frames||'').split(';').filter(Boolean).map(point=>point.split(',').map(Number));
     const stages=track?.stages?.length?track.stages:series?.intervals?.length?
       series.intervals.flatMap(interval=>interval[side]||[]):raw?.stages||[];
     const events=[...(series?.events?.[side]||track?.events||[]),...(visual?.points||[])].sort((a,b)=>a[0]-b[0]);
-    const life=events.filter(e=>e[6]!=='context'&&pageKinds.has(e[1]));
+    const life=events.filter(e=>e[6]!=='context'&&pageKinds.has(e[1])&&
+      (raw?.platform!=='guest'||e[4]==='guest'));
     const clock=op.cards.find(x=>x.clock.start_us!=null)?.clock;
     const bounds=track?.start_ns!=null?track:raw;
     const origin=bounds?.start_ns!=null?bounds.start_ns/1000:clock?.start_us;
@@ -157,7 +184,7 @@ globalThis.PerfSageReplay=(()=>{
       else if(duration>0)holds.push({from:m.at,to:m.at+duration,display:false});
     }
     holds.sort((a,b)=>a.from-b.from);
-    op.timeline={completions,holds,start:Math.min(raw?.prelude_start_us??0,visual?.demoTap?visual.demoTap.a-150000:0),end,events,frames,stages,life,visual,marks:[...marks.values()].sort((a,b)=>a.at-b.at)};
+    op.timeline={completions,holds,start:op.devicePrevious?0:Math.min(raw?.prelude_start_us??0,0),end,events,frames,stages,life,visual,marks:[...marks.values()].sort((a,b)=>a.at-b.at)};
     return op.timeline;
   }
   const pointTitles={
@@ -347,9 +374,9 @@ globalThis.PerfSageReplay=(()=>{
     'Systemui:TraceclickNotificationEvent':['点击通知','shade'],
     'Systemui:TracestartVolumePanel':['音量面板','slider'],
   }));
-  function interactionTimeline(signals){
+  function interactionTimeline(signals,modes){
     const actions=[];
-    const modes=new Map(),tracks=new Map(),ime=new Map();
+    const tracks=new Map(),ime=new Map();
     for(const [at,kind,,,layer,params,scope,line] of signals){
       if(kind!=='system_interaction'&&kind!=='animation_start'&&kind!=='surface_focus')continue;
       const {scene,duration_us}=params;
@@ -362,7 +389,8 @@ globalThis.PerfSageReplay=(()=>{
       const windowKey=layer+'/'+params.window_id;
       if(scene.startsWith('WMS_')&&!params.rect){
         if(scope!=='owner')continue;
-        modes.set(windowKey,scene);
+        if(scene==='WMS_FLOATING'&&params.window_id!=null)modes.set(windowKey,scene);
+        else modes.delete(windowKey);
         tracks.delete(windowKey);
       }
       if(scene==='WMS_DRAG_BOUNDS'||scene==='WMS_KEYBOARD_BOUNDS'){
@@ -448,7 +476,7 @@ globalThis.PerfSageReplay=(()=>{
     const panelDrag=action.kind==='surface_focus'||scene.endsWith('EXPAND_COLLAPSE')||
       scene==='Systemui:TracestartDropdownPanel'||scene==='LAUNCHER_OPEN_ALL_APPS';
     if(visual.bounds&&panelDrag&&['quick','shade','panel','feed','drawer'].includes(view)){
-      const c=visual.contacts.findLast(c=>c.layer===action.layer&&c.a<=at&&at<=c.b&&c.coords.length>1);
+      const c=visual.contacts.findLast(c=>c.state==='complete'&&c.layer===action.layer&&c.a<=at&&at<=c.b&&c.coords.length>1);
       if(c){
         const [x,y]=fingerPosition(c,t),first=c.coords[0];
         const dx=(x-first[1])/visual.bounds.width,dy=(y-first[2])/visual.bounds.height;
@@ -463,7 +491,7 @@ globalThis.PerfSageReplay=(()=>{
     }
     artwork.pose(el,view,scene,u);
     const drag=view==='window'&&visual.bounds&&scene.includes('DRAG')&&
-      visual.contacts.findLast(c=>c.layer===action.layer&&c.a<=t&&c.b>=at&&c.coords.length>1);
+      visual.contacts.findLast(c=>c.state==='complete'&&c.layer===action.layer&&c.a<=t&&c.b>=at&&c.coords.length>1);
     if(drag){
       const [x,y]=fingerPosition(drag,t);
       el.style.transform='translate('+(x-drag.coords[0][1])/visual.bounds.width*164+'px,'+
@@ -497,20 +525,22 @@ globalThis.PerfSageReplay=(()=>{
   function paintSurfaces(screen,visual,t,recent,page,deck,home){
     const plane=screen.querySelector('.replay-surfaces');
     const {width,height}=visual.display;
-    const desktop=visual.actions.findLast(a=>a.at<=t&&a.scene==='SCBDesktop');
-    const onDesktop=!recent&&(t<visual.start||(desktop&&desktop.at>(visual.start??-Infinity)&&
-      !visual.signals.some(e=>e[0]>desktop.at&&e[0]<=t&&e[6]==='owner'&&
-        ['ability_resume','page_show','performResume'].includes(e[1]))));
+    const desktop=visual.focus[lastAt(visual.focus,t)-1];
+    const onDesktop=!recent&&!(visual.taskLaunch?.[0]<=t)&&
+      (t<visual.launch||desktop?.[1]&&(visual.start==null||desktop[0]>visual.start));
     let windows=0,primary=false;
-    const viewport=viewportAt(visual,t,recent)||visual.closingWindow;
+    const viewport=viewportAt(visual,t,recent)||visual.closingWindow||(!recent&&visual.taskWindow);
     const first=visual.primary?.[2][0];
+    if(visual.taskWindow&&t<visual.taskWindow[2][0][0])page.hidden=true;
     // Let the measured opening own the first visible frame, instead of
     // drawing an opaque simulated launch and then restarting at low alpha.
     if(first&&visual.start!=null&&t>=visual.start&&t<first[0]&&
        first[0]<=visual.opened&&first[5]<1000)page.hidden=true;
     for(const [i,surface] of visual.surfaces.entries()){
-      const tile=plane.children[i],rect=motionRect(surface,t);
+      const tile=plane.children[i];
       tile.hidden=true;
+      if(!recent&&surface!==viewport)continue;
+      const rect=motionRect(surface,t);
       if(!rect)continue;
       const [stamp,x,y,w,h,alpha,line]=rect;
       const tail=rect===surface[2].at(-1)&&(alpha<1000||onDesktop&&surface!==viewport)?
@@ -526,22 +556,19 @@ globalThis.PerfSageReplay=(()=>{
         primary=true;
         continue;
       }
-      if(!recent&&!visual.primary&&!onDesktop)continue;
       tile.hidden=false;
       Object.assign(tile.style,{left:x/width*100+'%',top:y/height*100+'%',
         width:w/width*100+'%',height:h/height*100+'%',opacity:alpha/1000*tail});
       tile.title='RS '+surface[1]+' · '+x+', '+y+' · '+w+' × '+h+' · Trace 行 '+line;
     }
     deck.classList.toggle('measured',!!windows);
-    if(windows&&!primary&&recent)page.hidden=true;
+    if(!primary&&recent&&(windows||visual.systemOnly))page.hidden=true;
     if(!primary&&visual.primary&&recent&&t>visual.primary[2].at(-1)[0]+100000)page.hidden=true;
-    if(windows&&!recent&&!primary&&visual.primary)page.hidden=true;
     if(onDesktop){
       home.hidden=false;
       if(!primary)page.hidden=true;
     }
-    home.querySelector('strong').hidden=visual.start==null;
-    const drag=onDesktop&&visual.drags.findLast(c=>c.a<=t&&t<c.b+220000&&
+    const drag=onDesktop&&visual.drags.findLast(c=>c.type==='desktop'&&c.a<=t&&t<c.b+220000&&
       Math.abs(c.coords.at(-1)[1]-c.coords[0][1])>Math.abs(c.coords.at(-1)[2]-c.coords[0][2]));
     const offset=desktopOffset(visual,t,drag);
     home.style.setProperty('--desktop-shift',offset*164+'px');
@@ -552,11 +579,11 @@ globalThis.PerfSageReplay=(()=>{
       const p=motionRect(s,t);
       // A redraw is not a creation event. Keep the layout between draws,
       // but never carry a visible card through an explicit zero alpha.
-      const sample=p||s[2][lastAt(s[2],t)-1]||(initial?s[2][0]:null);
+      const sample=p||s[2][lastAt(s[2],t)-1]||layout.prior||(initial?s[2][0]:null);
       tile.hidden=!sample?.[5];
       if(tile.hidden)continue;
       const [,x,y,w,h]=visual.desktopTrack?s[2][0]:sample;
-      const l=visual.desktopTrack?left:x;
+      const l=sample===layout.prior?sample[1]:visual.desktopTrack?left:x;
       // Nested ArkTSCardNodes may describe the same area. Avoid drawing
       // two illustrative widgets at the same centre; retain both raw tracks.
       tile.hidden=occupied.some(([min,top,r,b])=>l+w/2>min&&l+w/2<r&&y+h/2>top&&y+h/2<b);
@@ -565,7 +592,7 @@ globalThis.PerfSageReplay=(()=>{
       Object.assign(tile.style,{left:100*l/width+'%',top:100*y/height+'%',
         width:100*w/width+'%',height:100*h/height+'%',opacity:sample[5]/1000});
     }
-    if(visual.desktopTrack){
+    if(visual.desktopCards.length){
       for(const item of home.querySelectorAll('.desktop-item')){
         const x=parseFloat(item.style.left)/100*width,y=parseFloat(item.style.top)/100*height;
         item.hidden=occupied.some(([l,top,r,b])=>x>l-width*.07&&x<r+width*.07&&y>top-height*.04&&y<b+height*.04);
@@ -598,54 +625,84 @@ globalThis.PerfSageReplay=(()=>{
   // distinct from navigation, and never borrow the host UI for a guest page.
   const pageEvidence=new Set(['router_main','router_page','nav_destination','performResume']);
   const artNames={map:'地图',gallery:'相册',music:'音乐',chat:'消息',video:'视频',feed:'图文',list:'列表',camera:'取景',web:'网页'};
-  function pageHistory(signals,platform){
+  function pageHistory(signals,platform,checkpoint){
+    // Immutable stack entries allow a backward seek without undoing mutations.
+    // Creating/inflating an Activity prepares controls, but cannot display it.
     const steps=[];
-    let component='',evidence='',feature='',kind='list',search=false,tabs=false,pictures=0;
-    let pending=false;
+    let page=checkpoint?.page,pending=checkpoint?.pending;
+    if(page){
+      page={...page,inherited:true,since:-Infinity};
+      steps.push([-Infinity,page]);
+    }
+    const empty=()=>({kind:'list',component:'',feature:'',evidence:'',pictures:0,search:false,tabs:false});
     for(const [us,event,,,layer,params,scope,line] of signals){
       if(scope!=='owner'||(platform==='guest'&&layer!=='guest'))continue;
-      const name=params.component||'';
+      if(event==='ability_stop'||event==='performStop'||event==='stop'){
+        if(pending?.created&&pending.created===params.component)pending=undefined;
+        if(!params.component||params.component===page?.component){
+          page=undefined;if(!params.component)pending=undefined;
+          steps.push([us,null]);
+        }
+        continue;
+      }
+      if(event==='activity_create'){pending={...empty(),created:params.component};continue;}
+      const name=params.component||'',leaf=name.split(/[./]/).at(-1);
       const route=pageEvidence.has(event)&&name;
       const control=event==='view_type'||event==='node_update';
-      if(event==='activity_create'){pending=true;continue;}
-      if(!route&&!control&&(event!=='render_task'||pending||kind!=='gallery'||pictures>=21))continue;
-      if(pending||(route&&component&&name!==component)){
-        component='';evidence='';feature='';kind='list';search=tabs=false;pictures=0;pending=false;
+      const range=event==='active_range'&&params.first!=null&&params.last>=params.first;
+      const picture=event==='render_task'&&!pending&&page?.kind==='gallery'&&page.pictures<21;
+      if(!route&&!control&&!range&&!picture)continue;
+      let next=pending||page||empty();
+      if(route){
+        const changed=page?.component!==name;
+        const connected=!params.from||params.from===page?.component;
+        const root=event==='router_main'||!connected;
+        if(root&&page?.component&&!pending)next=empty();
+        if(pending){
+          const created=pending.created;
+          const same=created===name||!created?.includes('.')&&created===leaf;
+          next=!created||same?pending:empty();
+          pending=undefined;
+        }else if(changed&&page?.component){
+          // Reuse an observed predecessor only on a compatible navigation.
+          // A route name alone does not prove the OS popped a particular task.
+          next=!root&&page.parent?.component===name?page.parent:empty();
+        }
+        if(changed||root||next!==page){
+          const parent=root?null:next===page?.parent?next.parent:changed&&page?.component?page:next.parent;
+          next={...next,parent,component:name,since:us,inherited:false};
+        }
       }
-      if(route)component=name;
-      if(control){
-        search||=/Search(?:Bar|View|Box|Field|Input)/i.test(name);
-        tabs||=/Tab(?:Bar|Page|Host|Layout)|BottomNav/i.test(name);
-      }
-      if(event==='render_task')pictures++;
-      // Template choice is illustrative. Generic names alone never prove a business action.
-      const hint=/Map(?:Widget|Page|View|Root|Tab)|NavigationMap|GeoMap/i.test(name)?'map':
-        /Gallery|Photo(?:s|Grid|Page|Picker)|Album(?:Set|Grid|Page)|CameraRoll/i.test(name)?'gallery':
-        /Music|Lyric|SongList|TrackList|AudioPlayer|MiniBar.*Button/i.test(name)?'music':
-        /Chat|Conversation|Messenger|MessageList/i.test(name)?'chat':
-        /CameraPreview|CameraView$/.test(name)?'camera':
-        /WebView$|WebPage$/.test(name)?'web':
-        /Video(?:Feed|View|Player|Page)|ShortVideo/i.test(name)?'video':
-        /ImageView|ImageCard|FeedItem|PictureView/i.test(name)?'feed':'';
-      if(hint&&(!feature||kind==='feed'||hint!=='feed'&&route)){
-        kind=hint;feature=name;
-      }
-      if(!component&&!control&&!feature)continue;
-      if(control&&!evidence)evidence=name;
-      const last=steps.at(-1)?.[1];
-      if(last&&last.kind===kind&&last.component===component&&last.search===search&&
-         last.tabs===tabs&&last.pictures===pictures&&last.feature===feature&&last.evidence===evidence)continue;
-      steps.push([us,{kind,component,evidence,feature,search,tabs,pictures,line,layer}]);
+      // Package namespaces and generic image controls say nothing about a page.
+      const hint=/Map(?:Widget|Page|View|Root|Tab)|NavigationMap|GeoMap/i.test(leaf)?'map':
+        /Gallery|Photo(?:s|Grid|Page|Picker)|Album(?:Set|Grid|Page)|CameraRoll/i.test(leaf)?'gallery':
+        /Music|Lyric|SongList|TrackList|AudioPlayer|MiniBar.*Button/i.test(leaf)?'music':
+        /Chat|Conversation|Messenger|MessageList/i.test(leaf)?'chat':
+        /CameraPreview|CameraView$/.test(leaf)?'camera':
+        /WebView$|WebPage$/.test(leaf)?'web':
+        /Video(?:Feed|View|Player|Page)|ShortVideo/i.test(leaf)?'video':
+        /ImageCard|FeedItem|PictureView/i.test(leaf)?'feed':'';
+      const search=next.search||control&&/Search(?:Bar|View|Box|Field|Input)/i.test(leaf);
+      const tabs=next.tabs||control&&/Tab(?:Bar|Page|Host|Layout)|BottomNav/i.test(leaf);
+      const feature=hint&&(!next.feature||next.kind==='feed'||hint!=='feed'&&route)?name:next.feature;
+      const evidence=next.evidence||(control?name:'');
+      if(!range&&!picture&&next===page&&feature===page.feature&&search===page.search&&
+         tabs===page.tabs&&evidence===page.evidence)continue;
+      next={...next,inherited:false,layer,line,evidence,search,tabs,feature,kind:feature!==next.feature?hint:next.kind,
+        pictures:next.pictures+Number(!!picture),range:range?params:next.range};
+      if(pending){pending=next;continue;}
+      page=next;
+      steps.push([us,page]);
     }
-    // A static illustration is preferable when the page has no image timing.
     let progressive=false;
     for(let i=steps.length-1;i>=0;i--){
-      const page=steps[i][1],next=steps[i+1]?.[1];
-      if(page.component!==next?.component||page.kind!==next?.kind)progressive=false;
-      progressive||=page.pictures>0;
-      page.progressive=progressive;
+      const current=steps[i][1],next=steps[i+1]?.[1];
+      if(!current)continue;
+      if(current.component!==next?.component||current.kind!==next?.kind)progressive=false;
+      progressive||=current.pictures>0;
+      current.progressive=progressive;
     }
-    return steps;
+    return {steps,page,pending};
   }
   function pageAt(visual,t){
     return visual?.pages[lastAt(visual.pages,t)-1]?.[1];
@@ -820,10 +877,11 @@ globalThis.PerfSageReplay=(()=>{
     if(items)items.style.transform='translate('+panX+'px,'+(panY+(offset-position)*(gallery?55:46))+'px)';
     if(map)art.querySelector('.ra-city').style.transform='translate('+panX+'px,'+panY+'px)';
   }
-  function presentation(raw){
-    const points=[],signals=[],sizes=new Map(),images=[],components=[],transforms=[];
+  function presentation(raw,checkpoint){
+    const points=[],signals=[],sizes=new Map(),transforms=[];
     const seen=new Set();
     for(const [at,kind,layer,params,scope,line] of raw.events){
+      if(checkpoint&&at<0)continue;
       if(kind==='bounds'){
         const {width,height}=params;
         if(width>0&&height>0){
@@ -836,8 +894,6 @@ globalThis.PerfSageReplay=(()=>{
         if(params.tag==='Stack')transforms.push([at,kind,params,layer]);
         continue;
       }
-      if(kind==='render_task')images.push([at]);
-      if(kind==='node_update'&&params.component)components.push([at,params.component]);
       const title=pointTitles[kind]||({bind:'绑定应用',navigation:'导航'})[kind];
       if(!title)continue;
       const event=[at,kind,'',null,layer,params,scope,line];
@@ -851,13 +907,20 @@ globalThis.PerfSageReplay=(()=>{
     const contacts=[];
     let maxX=0,maxY=0;
     for(const [state,layer,samples] of raw.gestures){
-      if(!samples.length)continue;
+      if(!samples.length||checkpoint&&samples.at(-1)[0]<0)continue;
       const coords=samples.filter(p=>p[1]!=null&&p[2]!=null);
       const a=samples[0][0],b=samples.at(-1)[0];
       const kind=state==='complete'?'contact':state;
       points.push([a,kind,'',null,layer,{},'context']);
       for(const [,x,y] of coords){maxX=Math.max(x,maxX);maxY=Math.max(y,maxY);}
       if(coords.length)contacts.push({a,b,coords,layer,state});
+    }
+    // Allocate DOM slots by simultaneous touches, including the trail decay.
+    const slots=[];
+    for(const c of contacts){
+      const slot=slots.find(s=>s.at(-1)[1].b+500000<=c.a);
+      if(slot)slot.push([c.a,c]);
+      else slots.push([[c.a,c]]);
     }
     const observed=(raw.rs_surfaces||[]).find(s=>s[0]==='display')?.[2][0];
     const display=observed&&{width:observed[3],height:observed[4]};
@@ -867,7 +930,10 @@ globalThis.PerfSageReplay=(()=>{
     const candidates=surfaces.filter(s=>s[0]==='candidate');
     const bounds=display&&display.width>=maxX&&display.height>=maxY?display:Array.from(sizes.values()).filter(x=>x.width>=maxX&&x.height>=maxY)
       .sort((x,y)=>y.n-x.n||y.width*y.height-x.width*x.height)[0];
-    const launch=raw.context_launch_us??signals.find(e=>e[1]==='launch_from_icon'&&e[6]!=='context')?.[0];
+    const entry=signals.find(e=>e[1]==='launch_from_icon'&&e[6]!=='context'&&
+      (raw.platform!=='guest'||e[4]==='guest'||e[6]==='package'));
+    const launch=(checkpoint?undefined:raw.context_launch_us)??entry?.[0];
+    const local=e=>e[6]==='owner'&&(raw.platform!=='guest'||e[4]==='guest');
     const openingCandidates=candidates.length>1&&launch!=null?
       candidates.filter(s=>s[2][0]?.[0]>=launch&&s[2][0][0]-launch<=250000):candidates;
     // On a mixed trace the RS viewport belongs to the host. Only illustrate
@@ -879,10 +945,11 @@ globalThis.PerfSageReplay=(()=>{
     const primary=openingCandidates.length===1?openingCandidates[0]:hostWindows.length===1?hostWindows[0]:null;
     // A cold process start can illustrate a launch, but cannot prove a launcher tap.
     // Keep the illustration out of the measured contact stream and phase anchors.
-    const bind=signals.find(e=>e[1]==='bind'&&e[6]==='owner');
-    const startup=signals.find(e=>e[6]==='owner'&&(e[1]==='ability_start'||
+    const bind=signals.find(e=>e[1]==='bind'&&local(e));
+    const startup=signals.find(e=>local(e)&&(e[1]==='ability_start'||
       (e[1]==='activityStart'&&bind&&bind[4]===e[4]&&bind[0]<=e[0])));
-    const actions=interactionTimeline(signals);
+    const modes=new Map(launch==null?checkpoint?.modes:undefined);
+    const actions=interactionTimeline(signals,modes);
     // An unowned full-screen window shrinking into the desktop can move
     // the placeholder already on screen. Do not bind it to a guest app.
     let closingWindow;
@@ -891,14 +958,36 @@ globalThis.PerfSageReplay=(()=>{
       if(first[3]===display.width&&first[4]===display.height&&last[3]<first[3]&&last[4]<first[4]&&
         actions.some(a=>a.scene==='SCBDesktop'&&a.at>=first[0]&&a.at<=last[0]))closingWindow=s;
     }
-    const desktopEvidence=launch!=null||actions.some(a=>a.scene==='SCBDesktop');
+    // Focus is independent of an app's pause callback and of RS geometry.
+    const device=checkpoint?.device||checkpoint;
+    const sameScreen=display&&device?.width===display.width&&device.height===display.height;
+    const focus=device?.desktop?[[-Infinity,true]]:[];
+    const systemOnly=raw.stage_basis==='system_events';
+    const displayLayer=e=>raw.platform!=='guest'||e[4]==='host';
+    for(const e of signals){
+      if(e[1]==='surface_focus'&&e[5].scene==='SCBDesktop'&&displayLayer(e))
+        focus.push([e[0],true]);
+      else if(e===entry||local(e)&&['ability_resume','page_show','performResume'].includes(e[1])||
+          displayLayer(e)&&e[1]==='system_interaction'&&['OPEN_APP','LAUNCHER_APP_LAUNCH_FROM_ICON',
+            'LAUNCHER_APP_LAUNCH_FROM_RECENTS'].includes(e[5].scene))focus.push([e[0],false]);
+      else if(e[4]==='android'&&e[1]==='system_interaction'&&e[5].duration_us>0&&
+          ['LAUNCHER_APP_CLOSE_TO_HOME','LAUNCHER_APP_CLOSE_TO_HOME_FALLBACK'].includes(e[5].scene)&&
+          e[0]+e[5].duration_us<=(raw.end_ns-raw.start_ns)/1000)
+        focus.push([e[0]+e[5].duration_us,true]);
+    }
+    if(raw.platform==='android'||raw.platform==='aosp')focus.sort((a,b)=>a[0]-b[0]);
+    const desktopEvidence=launch!=null||focus.some(f=>f[1]);
     const widgets=display&&desktopEvidence?raw.rs_surfaces.filter(s=>s[0]==='card'&&s[2][0][3]<display.width*.99):[];
+    // Reuse only the last visible rectangle, never the previous sample stream.
+    // Keep it separate from the measured RS tracks and geometry readout.
+    const priorCards=sameScreen&&desktopEvidence?device.cards:null;
     let desktopTrack;
     if(widgets.length&&actions.some(a=>a.scene==='APP_SWIPER_SCROLL')){
       for(const surface of widgets){
         const first=surface[2][0];
-        if(first[1]<0||first[1]+first[3]>display.width)continue;
+        const inside=x=>x>=0&&x+first[3]<=display.width;
         for(const sample of surface[2]){
+          if(!inside(first[1])&&!inside(sample[1]))continue;
           const dx=sample[1]-first[1];
           if(Math.abs(dx)>display.width/2&&Math.abs(dx)>(desktopTrack?.distance||0))
             desktopTrack={surface,distance:Math.abs(dx),side:-Math.sign(dx)};
@@ -908,18 +997,16 @@ globalThis.PerfSageReplay=(()=>{
     const inferred=launch==null&&startup&&!actions.some(a=>a.kind!=='surface_focus'&&a.at<=startup[0]&&startup[0]-a.at<1500000)&&!signals.some(e=>e[0]<startup[0]&&e[6]==='owner'&&
       ['page_show','performResume','buffer_available','queue_buffer'].includes(e[1]));
     const origin=inferred?(startup[1]==='activityStart'?bind[0]:startup[0]):launch;
-    const start=signals.find(e=>e[0]>=origin&&e[0]-origin<500000&&
+    const start=signals.find(e=>e[0]>=origin&&e[0]-origin<500000&&(!entry||e[4]===entry[4])&&
       (e[1]==='starting_window_add'||(e[1]==='animation_start'&&/LAUNCH|START/.test(e[5].scene))))?.[0]??origin;
-    const ready=signals.find(e=>e[0]>=origin&&e[6]!=='context'&&
+    const ready=signals.find(e=>e[0]>=origin&&local(e)&&
       ['buffer_available','queue_buffer','page_show','first_frame_report'].includes(e[1]))?.[0];
-    const icon=contacts.findLast(c=>c.b<=origin&&origin-c.b<300000&&c.state==='complete'&&
+    const icon=launch==null?undefined:contacts.findLast(c=>c.layer===(entry?.[4]??(raw.platform==='guest'?'host':raw.platform))&&c.b<=origin&&origin-c.b<300000&&c.state==='complete'&&
       Math.hypot(c.coords.at(-1)[1]-c.coords[0][1],c.coords.at(-1)[2]-c.coords[0][2])<12);
-    const down=signals.findLast(e=>e[0]<=origin&&origin-e[0]<500000&&e[1]==='input_dispatch'&&e[5].action==='0');
-    const demoTap=start!=null&&(!icon||!bounds)&&!contacts.some(c=>c.a<=start&&c.b>=start-200000)?
-      {a:down?.[0]??start-110000,b:start,x:38,y:42}:null;
     // A Stack can also be a widget or a sibling in the task switcher.
     // Follow only the opening transform's node on its own layer.
-    const opening=signals.find(e=>e[0]>=origin&&e[1]==='starting_window_add');
+    const opening=signals.find(e=>e[0]>=origin&&e[0]-origin<500000&&e[1]==='starting_window_add'&&
+      (!entry||e[4]===entry[4]));
     const windowMotion=[],openingMotion={};
     const animation=signals.find(e=>e[0]>=start&&e[0]-start<100000&&e[1]==='animation_start'&&
       (!opening||e[4]===opening[4])&&/LAUNCH|START/i.test(e[5].scene));
@@ -938,19 +1025,21 @@ globalThis.PerfSageReplay=(()=>{
         if(nodes.get(kind)===params.node_id&&at>=opened)windowMotion.push(command);
       }
     }
-    const ranges=signals.filter(e=>e[1]==='active_range'&&e[5].first!=null&&e[5].last>=e[5].first);
-    const lists=signals.filter(e=>['list_layout','create_view','scroll','prefetch','reach_end'].includes(e[1]));
-    const overlays=signals.filter(e=>e[6]==='owner'&&e[5].component&&
+    const ranges=signals.filter(e=>local(e)&&e[1]==='active_range'&&e[5].first!=null&&e[5].last>=e[5].first);
+    const lists=signals.filter(e=>local(e)&&['list_layout','create_view','scroll','prefetch','reach_end'].includes(e[1]));
+    const overlays=signals.filter(e=>local(e)&&e[5].component&&
       /(?:Dialog|Popup|Sheet)(?:Activity|Page|View)?$/i.test(e[5].component)&&
       ['performResume','performPause','performStop','node_update'].includes(e[1]));
     const inputs=signals.filter(e=>['input_dispatch','input_delivery'].includes(e[1]));
-    const scrolls=signals.filter(e=>e[6]!=='context'&&(e[1]==='scroll'||e[1]==='scroll_by'||
+    const scrolls=signals.filter(e=>local(e)&&(e[1]==='scroll'||e[1]==='scroll_by'||
       (e[1]==='system_interaction'&&e[5].scene==='ACE_FLING')||
       (e[1]==='animation_start'&&e[5].scene==='APP_LIST_FLING')||
       (e[1]==='system_interaction'&&e[5].scene==='SETTINGS_PAGE_SCROLL')));
     // Scene markers select the system interaction. A slow upward drag alone
     // must never turn a home gesture or an app scroll into a task switch.
-    const tasks=[];
+    // Only a confirmed task switch survives a cut. Do not replay the entry
+    // animation or the previous finger, or assume which card is being cleared.
+    const tasks=start==null&&device?.recent?[{...device.recent,end:Infinity}]:[];
     for(const [at,kind,,,layer,params] of signals){
       if(kind!=='animation_start'&&kind!=='system_interaction')continue;
       const scene=params.scene||'';
@@ -976,15 +1065,24 @@ globalThis.PerfSageReplay=(()=>{
       const first=c.coords[0],last=c.coords.at(-1);
       if(Math.hypot(last[1]-first[1],last[2]-first[2])<12)continue;
       const near=at=>at>=c.a&&at<=c.b+120000;
-      const task=tasks.findLast(q=>q.layer===c.layer&&(near(q.at)||near(q.clear)));
-      const type=!task?'content':near(task.clear)?'dismiss':'recents';
+      const complete=c.state==='complete';
+      const task=complete&&first[2]-last[2]>Math.abs(first[1]-last[1])&&
+        tasks.findLast(q=>q.layer===c.layer&&c.a<q.end&&(near(q.at)||near(q.clear)));
+      const home=complete&&actions.some(a=>a.layer===c.layer&&near(a.at)&&
+        ['GESTURE_TO_HOME','LAUNCHER_APP_SWIPE_TO_HOME'].includes(a.scene));
+      const desktop=desktopEvidence&&actions.some(a=>a.layer===c.layer&&near(a.at)&&a.scene==='APP_SWIPER_SCROLL');
+      const linked=complete&&(raw.platform!=='guest'||c.layer==='guest')&&
+        (scrolls.some(e=>e[4]===c.layer&&near(e[0]))||ranges.some(e=>e[4]===c.layer&&near(e[0]))||
+         actions.some(a=>a.layer===c.layer&&near(a.at)&&a.scene==='ACE_PAN'));
+      const type=task?(near(task.clear)?'dismiss':'recents'):home?'home':desktop&&complete?'desktop':linked?'content':'unbound';
       // A recognized two-finger gesture must not also scroll the list as two
       // independent swipes before recognition or after either contact ends.
-      if(type==='content'&&actions.some(a=>a.layer===c.layer&&a.at>=c.a&&a.at<=c.b&&
+      if(!task&&actions.some(a=>a.layer===c.layer&&a.at>=c.a&&a.at<=c.b&&
         (a.scene==='ACE_PINCH'||a.scene==='ACE_ROTATE')&&contacts.some(other=>
           other!==c&&other.layer===c.layer&&other.a<=a.at&&a.at<=other.b)))continue;
+      c.type=type;
       const drag={...c,type};
-      if(task&&c.state==='complete'&&last[2]<first[2]){
+      if(task){
         task[type]=drag;
         // A low-motion tail within 0.6% of the viewport marks a visible pause.
         // The observed samples and the original lift time remain unchanged.
@@ -1011,7 +1109,8 @@ globalThis.PerfSageReplay=(()=>{
     // Build simulated travel once per burst so seeking produces the same viewport.
     const travel=[];
     for(const [at,,,,layer] of scrolls){
-      const contact=contacts.findLast(c=>c.layer===layer&&c.a<=at+50000&&at<=c.b+250000);
+      const contact=contacts.findLast(c=>c.state==='complete'&&c.layer===layer&&c.a<=at&&at<=c.b+250000&&
+        (!c.type||c.type==='content'));
       const first=contact?.coords[0],last=contact?.coords.at(-1);
       const dy=contact?last[2]-first[2]:0;
       const direction=Math.abs(dy)>=12&&Math.abs(dy)>Math.abs(last[1]-first[1])?Math.sign(dy):0;
@@ -1031,15 +1130,54 @@ globalThis.PerfSageReplay=(()=>{
     const boundary=start!=null?Math.min(opened,primary?.[2][0][0]??Infinity):
       closingWindow?.[2].at(-1)[0]??-Infinity;
     const firstSwipe=actions.find(a=>a.scene==='APP_SWIPER_SCROLL')?.at??Infinity;
+    const desktopPage=sameScreen?device.desktopPage:0;
     const desktopCards=widgets.map(surface=>{
       const [at,x,,,,alpha]=surface[2][0];
       const offset=desktopTrack?desktopOffset({display,desktopTrack,widgets,actions},at):0;
       const initial=alpha===1000&&at<=boundary&&at<firstSwipe;
-      return {surface,left:x-offset*display.width,initial};
+      const prior=priorCards?.get(surface[1]);
+      return {surface,left:x-offset*display.width,initial,prior};
     });
-    const pages=pageHistory(signals,raw.platform);
+    const cards=new Map();
+    if(display&&desktopEvidence){
+      const dx=desktopTrack?desktopOffset({display,desktopTrack,widgets,actions},Infinity)*display.width:0;
+      for(const {surface,left} of desktopCards){
+        const sample=surface[2].at(-1),x=desktopTrack?left+dx:sample[1];
+        if(sample[5]&&x<display.width&&x+sample[3]>0)
+          cards.set(surface[1],[0,x,...sample.slice(2)]);
+      }
+      if(priorCards&&!desktopTrack){
+        const updated=new Set(widgets.map(s=>s[1]));
+        for(const [id,sample] of priorCards){
+          if(updated.has(id))continue;
+          desktopCards.push({surface:['card',id,[sample]],left:sample[1],initial:true});
+          cards.set(id,sample);
+        }
+      }
+    }
+    const {steps:pages,page,pending}=pageHistory(signals,raw.platform,start==null?checkpoint:null);
+    const openTask=tasks.findLast(q=>q.end===Infinity&&q.confirmedAt!==Infinity);
+    const span=(raw.end_ns-raw.start_ns)/1000;
+    const recent=openTask&&{layer:openTask.layer,at:openTask.at-span,confirmedAt:openTask.confirmedAt-span};
+    const nextDevice={desktop:focus.at(-1)?.[1],recent,cards,width:display?.width,height:display?.height,
+      desktopPage:desktopPage+(desktopTrack?.side||0)};
+    const taskLaunch=systemOnly&&signals.find(e=>displayLayer(e)&&
+      (e[1]==='animation_start'||e[1]==='system_interaction')&&
+      ['LAUNCHER_APP_LAUNCH_FROM_RECENT','LAUNCHER_APP_LAUNCH_FROM_RECENTS'].includes(e[5].scene));
+    // A single expanding surface can drive geometry, never the app identity.
+    const expanding=taskLaunch&&surfaces.filter(s=>{
+      const first=s[2][0],last=s[2].at(-1);
+      return first[0]<=taskLaunch[0]+500000&&last[0]>=taskLaunch[0]&&first[3]<last[3]&&
+        last[3]===display.width&&last[4]===display.height&&last[5]>0;
+    });
+    const taskWindow=expanding?.length===1?expanding[0]:null;
+    // Keep the task deck up until the first draw of the entering window.
+    const exit=taskWindow&&tasks.find(q=>q.layer===taskLaunch[4]&&q.end===taskLaunch[0]);
+    if(exit)exit.visibleUntil=Math.max(exit.end,taskWindow[2][0][0]);
+    const compose=signals.find(e=>local(e)&&e[1]==='compose')?.[0];
+    const removed=signals.find(e=>e[1]==='starting_window_remove'&&e[0]>=start&&(!entry||e[4]===entry[4]))?.[0];
     const media=(raw.media_tracks||[]).slice().sort((a,b)=>a[2][0][0]-b[2][0][0]);
-    return {points,signals,actions,pages,media,display,surfaces,widgets,desktopCards,desktopTrack,primary,closingWindow,components,images,contacts,bounds,travel,drags,tasks,demoTap,inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
+    return {points,signals,actions,pages,media,compose,removed,display,surfaces,widgets,desktopCards,desktopTrack,primary,closingWindow,contacts,slots,bounds,travel,drags,tasks,focus,systemOnly,taskLaunch,taskWindow,desktopPage,checkpoint:{page,pending,modes,device:nextDevice},inferred,transforms:windowMotion,launch,start,ready,icon,inputs,openingMotion,opened,ranges,lists,scrolls,overlays};
   }
   // The saved RV Scroll stream coalesces callbacks in 250 ms buckets.
   // Distances are in simulated rows. Ease into motion and coast to a stop.
@@ -1066,7 +1204,7 @@ globalThis.PerfSageReplay=(()=>{
   function twoFingerPose(visual,t){
     if(!visual.bounds||visual.contacts.length<2)return;
     const pair=visual.contacts.filter(c=>c.a<=t&&t<=c.b);
-    if(pair.length!==2||pair[0].layer!==pair[1].layer)return;
+    if(pair.length!==2||pair[0].layer!==pair[1].layer||pair[0].layer==='host')return;
     const start=Math.max(pair[0].a,pair[1].a);
     const gesture=visual.actions.findLast(a=>a.at>=start&&a.at<=t&&a.layer===pair[0].layer&&
       (a.scene==='ACE_PINCH'||a.scene==='ACE_ROTATE'));
@@ -1214,10 +1352,9 @@ globalThis.PerfSageReplay=(()=>{
     const motion=event?.[2]?.match(/^DispatchTouchEvent:(up|down|left|right)/)?.[1];
     const dx=motion==='left'?-1:motion==='right'?1:0,dy=motion==='up'?-1:motion==='down'?1:0;
     const delta=Math.min(1,dt/320000);
-    const active=visual?.contacts.filter(c=>c.a-100000<=t&&t<=c.b+135000)||[];
-    const demo=visual?.demoTap;
-    const showingTap=demo&&t>=demo.a-100000&&t<=demo.b+125000&&!active.length;
-    const recent=visual?.tasks.findLast(q=>q.begin<=t&&t<q.end);
+    const touches=visual?.slots.map(s=>s[lastAt(s,t)-1]?.[1])||[];
+    const active=touches.filter(c=>c&&t<=c.b+135000).sort((a,b)=>b.a-a.a);
+    const recent=visual?.tasks.findLast(q=>q.begin<=t&&t<(q.visibleUntil??q.end));
     const holding=recent?.recents?.hold!=null&&t<recent.recents.b;
     const deck=screen.querySelector('.replay-tasks');
     const returning=!recent&&visual?.tasks.findLast(q=>q.toHome&&q.end<=t&&t<q.end+180000);
@@ -1229,12 +1366,12 @@ globalThis.PerfSageReplay=(()=>{
     }
     const dots=screen.parentElement.querySelectorAll('.replay-touch');
     for(const [i,dot] of dots.entries()){
-      const point=active[i]||(i===0&&showingTap?demo:null);
-      dot.hidden=!point||(point!==demo&&!visual.bounds);
+      const point=active[i];
+      dot.hidden=!point||!visual.bounds;
       if(dot.hidden)continue;
-      const [x,y]=point===demo?[demo.x,demo.y]:fingerPosition(point,t);
-      dot.style.left=(point===demo?x:x/visual.bounds.width*100)+'%';
-      dot.style.top=(point===demo?y:y/visual.bounds.height*100)+'%';
+      const [x,y]=fingerPosition(point,t);
+      dot.style.left=(x/visual.bounds.width*100)+'%';
+      dot.style.top=(y/visual.bounds.height*100)+'%';
       const lift=Math.max(0,(point.a-t)/100000,(t-point.b)/135000);
       dot.style.opacity=1-lift;
       dot.style.transform='translateY('+(-12*lift)+'px) scale('+(1+lift*.18)+')';
@@ -1244,8 +1381,8 @@ globalThis.PerfSageReplay=(()=>{
       if(held)dot.style.setProperty('--held',360*(t-recent.begin)/(recent.recents.b-recent.begin)+'deg');
     }
     for(const svg of screen.parentElement.querySelectorAll('.replay-trail')){
-      const contact=visual.contacts[svg.dataset.contact];
-      const trail=touchTrail(contact,visual.bounds,t);
+      const contact=touches[svg.dataset.contact];
+      const trail=contact&&contact.coords.length>1&&touchTrail(contact,visual.bounds,t);
       svg.style.display=trail?'block':'none';
       if(!trail)continue;
       svg.style.opacity=trail.opacity;
@@ -1262,16 +1399,21 @@ globalThis.PerfSageReplay=(()=>{
     const observedPage=mediaAt(visual,gap?.display?at:t,content,life);
     // Launcher control updates belong to the desktop behind a closing
     // unowned window. They must not replace its contents mid-transition.
-    const placeholder=visual?.closingWindow&&t<=visual.closingWindow[2].at(-1)[0]+100000&&
+    const placeholder=visual?.closingWindow&&!visual.profile&&t<=visual.closingWindow[2].at(-1)[0]+100000&&
       !observedPage?.source&&!observedPage?.audio;
-    const state=placeholder?{kind:'list'}:observedPage||
-      (visual?.profile?.shortcuts&&content>=(visual.start==null?0:visual.opened)&&
-        !visual.ranges.length&&!visual.widgets.length?{kind:'list'}:null);
+    // The launch window is on the system clock. Do not replace it with a
+    // generic grid while the first application frame is still outstanding.
+    const skin=visual?.profile?.type;
+    const fallback=skin==='gallery'||skin==='map'?skin:'list';
+    const state=placeholder?{kind:'list'}:observedPage?
+      (observedPage.kind==='list'&&!observedPage.feature&&fallback!=='list'?
+        {...observedPage,kind:fallback}:observedPage):
+      visual?.profile?.shortcuts&&(visual.start==null||at>=visual.opened)?{kind:fallback}:null;
     const captionLine=screen.closest('.replay-lane').querySelector('.replay-page-source');
     const pageName=state?.component?.split('.').at(-1);
     const evidence=state?.feature!==state?.component&&state?.feature||state?.evidence;
     const output=state?.source||state?.audio;
-    captionLine.textContent=state?[output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
+    captionLine.textContent=state?[state.inherited?'延续上段':null,output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
     captionLine.title=state?[state.component,evidence,output?'线程 '+output.tid:null,(output?.line??state.line)!=null?'Trace 行 '+(output?.line??state.line):null,
       output?.request?'同期相机服务请求行 '+output.request+'，未确认会话归属':null].filter(Boolean).join(' · '):'';
     art.hidden=!state;
@@ -1284,21 +1426,26 @@ globalThis.PerfSageReplay=(()=>{
     let zoom=1;
     let shift='';
     const home=screen.querySelector('.replay-home'),splash=screen.querySelector('.replay-splash');
-    home.hidden=visual?.start==null;
-    const closed=life?.[1]==='ability_stop'||life?.[1]==='page_hide'||life?.[1]==='stop';
+    home.hidden=visual?.launch==null;
+    home.querySelector('strong').hidden=!visual?.icon||!visual?.bounds;
+    const closed=life?.[1]==='ability_stop'||life?.[1]==='performStop'||life?.[1]==='stop';
     const background=life?.[1]==='ability_pause'||life?.[1]==='pause'||life?.[1]==='performPause';
-    const leave=!recent&&(background||closed)?Math.min(1,(at-life[0])/210000):0;
+    const leave=!recent&&closed&&(!life[5]?.component||!state?.component||life[5].component===state.component)?Math.min(1,(at-life[0])/210000):0;
     page.style.opacity=String(1-leave);
     page.classList.toggle('background',!recent&&(background||closed));
     page.classList.toggle('in-tasks',!!recent);
     page.hidden=(!home.hidden&&t<visual.start)||leave===1;
+    const unknownTask=visual?.taskLaunch&&t>=visual.taskLaunch[0]&&!recent;
     const waiting=visual?.media.length&&!visual.signals.length&&!visual.contacts.length&&
       t<visual.media[0][2][0][0]&&/^(preview_candidate|preview_output|video_output|video_render|web_draw)$/.test(visual.media[0][0]);
-    splash.hidden=!waiting&&(home.hidden||at>=(Math.max(visual.ready??0,visual.opened)));
+    const awaitingDraw=visual?.start!=null&&content<visual.start&&track.completions.length&&
+      track.completions.at(-1)[0]>=visual.start;
+    splash.hidden=!unknownTask&&!waiting&&!awaitingDraw&&
+      (visual?.start==null||at>=Math.max(visual.ready??0,visual.opened));
     if(!visual){page.dataset.layout='';for(const el of page.querySelectorAll('.replay-search,.replay-tabs'))el.hidden=true;}
     const caption=screen.querySelector('.replay-splash span');
-    caption.textContent=waiting?'等待首个画面点位':
-      visual?.signals.some(e=>e[1]==='starting_window_remove'&&e[0]<=t)?'等待应用内容':'启动窗口';
+    caption.textContent=unknownTask?'从最近任务打开 · 应用未确认':waiting?'等待首个画面点位':
+      visual?.removed<=t?'等待应用内容':'启动窗口';
     if(visual){
       const current=lastAt(visual.transforms,t);
       for(let i=current-1,done=new Set();i>=0&&done.size<2;i--){
@@ -1314,17 +1461,17 @@ globalThis.PerfSageReplay=(()=>{
       }
       if(!home.hidden){
         const icon=home.querySelector('strong'),coords=visual.icon?.coords[0];
-        const x=coords&&visual.bounds?coords[1]/visual.bounds.width*100:demo?.x??50;
-        const y=coords&&visual.bounds?coords[2]/visual.bounds.height*100:demo?.y??50;
+        const x=coords&&visual.bounds?coords[1]/visual.bounds.width*100:50;
+        const y=coords&&visual.bounds?coords[2]/visual.bounds.height*100:50;
         icon.style.left=x+'%';icon.style.top=y+'%';
-        icon.classList.toggle('pressed',t>=(demo||visual.icon)?.a&&t<visual.start);
+        icon.classList.toggle('pressed',t>=visual.icon?.a&&t<visual.start);
         if(t>=visual.start&&t<visual.opened){
           page.style.opacity*=Math.min(1,(t-visual.start)/95000);
           const {scale,translate}=visual.openingMotion;
           const remaining=command=>Math.min(1,(visual.opened-t)/Math.max(1,visual.opened-(command?.[0]??visual.start)))**3;
           zoom=1- (1-(scale?.[2].from[0]??.13))*remaining(scale);
-          const vx=coords||demo?x-50:translate&&visual.bounds?translate[2].from[0]/visual.bounds.width*100:0;
-          const vy=coords||demo?y-50:translate&&visual.bounds?translate[2].from[1]/visual.bounds.height*100:0;
+          const vx=coords?x-50:translate&&visual.bounds?translate[2].from[0]/visual.bounds.width*100:0;
+          const vy=coords?y-50:translate&&visual.bounds?translate[2].from[1]/visual.bounds.height*100:0;
           shift='translate('+(vx*remaining(translate))+'%,'+(vy*remaining(translate))+'%)';
         }
       }
@@ -1381,21 +1528,20 @@ globalThis.PerfSageReplay=(()=>{
           if(removesApp&&progress===1)page.hidden=true;
         }
       }
-      const count=lastAt(visual.components,content),pictures=lastAt(visual.images,content);
-      const range=visual.ranges[lastAt(visual.ranges,content)-1]?.[5];
+      const pictures=state?.pictures||0;
+      const range=state?.range;
+      const since=state?.since??-Infinity;
       const list=visual.lists[lastAt(visual.lists,content)-1];
-      const burst=visual.travel.findLast(b=>b.start<=content);
-      const components=[...new Set(visual.components.slice(0,count).map(c=>c[1]))];
-      const has=pattern=>components.some(name=>pattern.test(name));
-      const kind=has(/Map(?:Widget|Page|View)/i)?'map':range||list||burst?'list':pictures?'gallery':
-        visual.signals.some(e=>e[1]==='compose'&&e[0]<=content)?'compose':'content';
+      const burst=visual.travel.findLast(b=>b.start<=content&&b.start>=since);
+      const kind=state?.kind==='map'?'map':range||list?.[0]>=since||burst?'list':pictures?'gallery':
+        visual.compose<=content?'compose':'content';
       page.dataset.layout=kind;
       const header=page.querySelector('.replay-hero');
       const component=life?.[5]?.component?.split('.').at(-1);
       header.textContent=component||({map:'地图视图',list:'列表视图',gallery:'图片视图',compose:'Compose 页面',content:'应用页面'})[kind];
       const search=page.querySelector('.replay-search'),tabs=page.querySelector('.replay-tabs');
-      search.hidden=!has(/SearchBar|SearchBox/i);
-      tabs.hidden=!has(/TabBar|TabPage|BottomNavigation/i);
+      search.hidden=!state?.search;
+      tabs.hidden=!state?.tabs;
       const overlay=visual.overlays[lastAt(visual.overlays,at)-1];
       // A widget update alone is insufficient to assert a dialog was shown.
       if(overlay&&overlay[1]==='performResume'&&life===overlay&&content>=overlay[0]){
@@ -1407,8 +1553,8 @@ globalThis.PerfSageReplay=(()=>{
       screen.querySelector('.replay-activity').textContent=shown;
       const slots=cells.children;
       const pose=twoFingerPose(visual,content);
-      const drags=visual.drags.filter(c=>c.type==='content'&&c.a<=content&&!(pose&&content<=c.b));
-      const simulate=kind==='list'&&!range&&(visual.travel.length>0||drags.length>0);
+      const drags=visual.drags.filter(c=>c.type==='content'&&c.a>=since&&c.a<=content&&!(pose&&content<=c.b));
+      const simulate=kind==='list'&&!range&&(!!burst||drags.length>0);
       cells.classList.toggle('scrolling',simulate);
       let position=simulate&&burst?scrollPosition(burst,content):0;
       let panX=0,panY=0;
@@ -1445,7 +1591,7 @@ globalThis.PerfSageReplay=(()=>{
         }
       }
       const row=Math.floor(position);
-      const labels=components.filter(n=>!/SearchBar|TabBar|Root$|Container$|Map(?:Widget|Page|View)/i.test(n));
+      const labels=state?.evidence?[state.evidence]:[];
       for(let j=0;j<slots.length;j++){
         const cell=slots[j];
         cell.hidden=!!range&&j>range.last-range.first;
@@ -1462,8 +1608,8 @@ globalThis.PerfSageReplay=(()=>{
       // The active range is an index, not a pixel measurement.
       if(range){
         const i=lastAt(visual.ranges,content)-1,prev=visual.ranges[i-1];
-        const jump=prev&&range.parent_id===prev[5].parent_id?range.first-prev[5].first:0;
-        cells.style.transform='translateY('+(Math.sign(jump)*36*Math.max(0,1-(content-visual.ranges[i][0])/180000))+'px)';
+        const jump=visual.ranges[i]?.[5]===range&&prev&&range.parent_id===prev[5].parent_id?range.first-prev[5].first:0;
+        cells.style.transform='translateY('+(Math.sign(jump)*36*Math.max(0,1-(content-(visual.ranges[i]?.[0]??content))/180000))+'px)';
       }else cells.style.transform=simulate?'translateY('+((row-position)*46)+'px)':'';
     }else{
       cells.classList.remove('scrolling');
@@ -1471,6 +1617,9 @@ globalThis.PerfSageReplay=(()=>{
     }
     page.style.transform=shift+' scale('+(zoom*(1-.22*leave))+')';
     const observed=visual?.display&&paintSurfaces(screen,visual,t,recent,page,deck,home);
+    if(visual&&!visual.display&&!recent&&!unknownTask&&visual.focus[lastAt(visual.focus,t)-1]?.[1]){
+      home.hidden=false;page.hidden=true;
+    }
     deck.querySelector('span').textContent=observed?'RS · '+observed+' 个窗口':'界面示意';
     const scrolling=scrollAt(visual,t);
     const direction=scrolling&&visual.travel.findLast(b=>b.start<=t)?.direction;
@@ -1481,13 +1630,13 @@ globalThis.PerfSageReplay=(()=>{
       recent&&t>=recent.at&&t<(recent.dismiss?.a??recent.clear??recent.end)?(t>=recent.confirmedAt?'已进入多任务':'多任务动效'):
       recent&&t>=recent.exit?'任务移除动效结束':
       recent&&recent.clear!=null&&t>=recent.clear&&t<recent.exit?'移除一张任务卡片':
-      showingTap?'模拟点击 · 启动应用':
-      active.length&&visual.drags.some(c=>c.coords===active[0].coords&&c.type==='recents')?'上滑进入最近任务':
-      active.length&&visual.drags.some(c=>c.coords===active[0].coords&&c.type==='dismiss')?'上滑移除任务卡片':
+      active.length&&active[0].type==='recents'?'上滑进入最近任务':
+      active.length&&active[0].type==='dismiss'?'上滑移除任务卡片':
+      active[0]?.type==='home'?'上滑回桌面':
       interaction?interaction:
       active.filter(c=>c.a<=t&&t<=c.b).length>1?'多指触摸':
-      active.length?gestureLabel(active[0],t):
-      visual?.inferred&&t<visual.start?'模拟桌面 · 等待启动':
+      active.length?gestureLabel(active[0],t)+(active[0].type==='unbound'?' · 目标未知':''):
+      visual?.inferred&&t>=visual.start&&t<visual.opened?'启动 · 入口未确认':
       scrolling?(scrolling[1]==='scroll_by'?'请求滚动':'列表滚动')+(direction?' · 跟随触点':' · 模拟上滑'):
       input&&t-input[0]<350000?'收到输入 · 位置未知':'';
     const panel=screen.querySelector('.replay-system');
@@ -1713,27 +1862,28 @@ globalThis.PerfSageReplay=(()=>{
         const tile=document.createElement('div');tile.hidden=true;tile.dataset.role=role;plane.append(tile);
       }
       $('.replay-device small').textContent=ref?.otherThread?'仅当前帧 · 与操作主线程不同':track.local?'仅当前帧 · 缺少完整操作时序':
+        visual?.systemOnly?'系统事件 · 无应用绘制帧 · 界面示意':
         visual?.primary?.[0]==='window'?'宿主 RS 候选窗口 · 客体内容模拟':
         visual?.primary?'RS 矩形实测 · 窗口归属推测 · 模拟内容':
         visual?.bounds&&visual.contacts.length?'实测触点 · 尺寸推算 · 模拟页面':
         visual?.contacts.length?'缺少窗口尺寸 · 仅标触摸时刻':'模拟页面 · 无可定位触点';
-      const profile=artwork.lookup(op?.raw?.app_name||op?.app||scene);
+      const profile=visual?.taskLaunch?undefined:artwork.lookup(op?.raw?.app_name||op?.app||scene);
       if(visual)visual.profile=profile;
       const icon=artwork.desktop($('.replay-home'),visual,profile);
-      const title=profile?.name||scene||op?.app||'应用';
+      const title=visual?.taskLaunch?'任务':profile?.name||op?.app||scene||'应用';
       for(const el of [$('.replay-home strong'),$('.replay-splash strong')]){
         el.style.background=profile?.color||'';
         if(icon>=0)el.innerHTML=artwork.glyph(icon);
         else el.textContent=title.includes('.')?title.split('.').at(-1).slice(0,2):title.slice(0,2);
       }
       $('.replay-contacts').replaceChildren();
-      for(let i=0;i<(visual?.contacts.length||0)+(visual?.demoTap?1:0);i++){
+      for(let i=0;i<(visual?.slots.length||0);i++){
         const dot=document.createElement('span');dot.className='replay-touch';dot.hidden=true;
         dot.innerHTML='<svg viewBox="0 0 64 102"><path d="M32 99Q30 87 14 73L2 56Q0 47 9 49L19 56 9 14Q8 6 15 6Q20 6 22 14L28 35Q32 29 39 35Q44 32 50 39Q57 37 59 47Q65 67 57 80L60 94" fill="#ffdbb7" stroke="#bc7859" stroke-width="1.5"/><path d="M13 16Q13 8 18 12L20 19 15 20" fill="#ffefe4"/></svg>';
         $('.replay-contacts').append(dot);
       }
-      if(visual?.bounds)visual.contacts.forEach((contact,i)=>{
-        if(contact.coords.length<2)return;
+      if(visual?.bounds)visual.slots.forEach((slot,i)=>{
+        if(!slot.some(([,c])=>c.coords.length>1))return;
         $('.replay-contacts').insertAdjacentHTML('beforeend',`<svg class="replay-trail" data-contact="${i}" viewBox="0 0 164 340" preserveAspectRatio="none" aria-hidden="true"
           fill="none" stroke-linecap="round" stroke-linejoin="round">
           <polyline stroke="white" stroke-width="5.5"/><polyline stroke="#225eef" stroke-width="3"/>
@@ -1765,7 +1915,8 @@ globalThis.PerfSageReplay=(()=>{
       }
       let lastPage='';
       for(const e of visual?.signals||[]){
-        if(!pageEvidence.has(e[1])||e[6]!=='owner'||!e[5].component||e[5].component===lastPage)continue;
+        if(!pageEvidence.has(e[1])||e[6]!=='owner'||!e[5].component||e[5].component===lastPage||
+          op.raw?.platform==='guest'&&e[4]!=='guest')continue;
         lastPage=e[5].component;
         const time=track.completions.find(p=>p[0]>=e[0])?.[0]??e[0];
         const b=buttons(scenes,lastPage.split('.').at(-1)+' '+seconds(e[0]),()=>seek(toShared(time)));
@@ -1850,9 +2001,8 @@ globalThis.PerfSageReplay=(()=>{
       $('.replay-info p').textContent=!end?'仅保留了目录或帧卡，无法确定完整操作时序。':
         current?[cause||'未保存该帧根因',current.duration?('帧长 '+(current.duration/1000).toFixed(2)+' ms'):'',
           stage>=0?'绘制段 '+(stage+1):'',slowed?'慢放 8 倍':''].filter(Boolean).join(' · '):
-        t<0&&track.visual?.demoTap?'模拟启动前奏 · 不计入操作耗时':
         t<0?'操作前的采集上下文 · 不计入操作耗时与丢帧统计':
-        track.visual?.demoTap&&t<track.visual.opened?'启动过程示意 · 桌面点击位置未经 Trace 确认':
+        track.visual?.inferred&&t<track.visual.opened?'启动过程示意 · 入口未确认':
         $('.replay-tasks.measured:not([hidden])')?'RS 绘制矩形 · 内容与层叠次序为示意':
         action&&track.visual?.tasks.some(q=>q.begin<=t&&t<q.end)?'多任务动效来自 Trace · 相邻卡片与布局为示意':
         action&&track.visual.contacts.length?'触点来自 Trace · 手指起落与页面为示意':

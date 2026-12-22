@@ -1,5 +1,6 @@
 #pragma once
 #include "unit_operation_timeline.h"
+#include "unit_operations_detail.h"
 #include "package_identity.h"
 
 // Presentation only. Reuse the catalogue lease and the common operation clock.
@@ -7,7 +8,8 @@
 namespace perfsage::unit::user_replay {
 using facts::Array;
 using facts::Object;
-inline Value project(const SourceSet& sources,const Value& profiles,const ControlView& control,
+inline Value project(const SourceSet& sources,const Value& profiles,
+                     const operation_analysis::OperationBindings& bindings,const ControlView& control,
                      const Value* matching=nullptr) {
     // A physical clock can participate in multiple comparisons. A replay
     // without a selected peer must not borrow an arbitrary peer's cuts.
@@ -49,6 +51,34 @@ inline Value project(const SourceSet& sources,const Value& profiles,const Contro
     std::vector<const Value*> tracks;
     for(const auto& row:profiles.items())tracks.push_back(&row);
     for(const auto& entry:extra)tracks.push_back(&entry.second);
+    // A catalogue interval can have input and compositor activity without an
+    // application frame. Never assign it a drawing thread or borrow a peer.
+    using Interval=std::tuple<std::string,std::string,I,I>;
+    std::set<Interval> covered;
+    for(const auto* row:tracks)
+        covered.emplace(row->at("side").text(),row->at("source_id").text(),
+                        row->at("start_ns").integer(),row->at("end_ns").integer());
+    Array missing;
+    for(const auto& op:bindings.operations) {
+        using namespace operation_analysis;
+        if(op.status!="observed"||!op.start_ns||!op.end_ns||
+           !covered.emplace(op.side,op.source_id,*op.start_ns,*op.end_ns).second)continue;
+        const auto& desc=sources.entries[op.source_index].descriptor;
+        auto platform=first_string(desc,{"analysis_platform","platform","frame_platform"});
+        if(platform=="openharmony")platform="harmony";
+        if(platform=="aosp")platform="android";
+        if(platform!="harmony"&&platform!="android"&&platform!="guest")continue;
+        const auto& scope=op.scope;
+        missing.emplace_back(Object{{"source_id",op.source_id},{"side",op.side},{"platform",platform},
+            {"report_platform",desc.at("auto_frame_groups").integer()?platform:""},
+            {"start_ns",*op.start_ns},{"end_ns",*op.end_ns},
+            {"test_scene_name",first_string(scope,{"test_case_name","test_scene_name","test_case","case_name"})},
+            {"app_name",first_string(scope,{"application","application_name","app_name","app"})},
+            {"atom_scene_operation",first_string(scope,{"operation_name","atom_scene_operation","operation"})},
+            {"operation_index",scalar_key(get(scope,"operation_index"))},
+            {"execution_id",scalar_key(get(scope,"test_case_execution_id"))}});
+    }
+    for(const auto& row:missing)tracks.push_back(&row);
     Array result;
     for(const auto* profile:tracks) {
         const auto& row=*profile;
@@ -60,7 +90,8 @@ inline Value project(const SourceSet& sources,const Value& profiles,const Contro
         const auto& source=sources.entries[pos].descriptor;
         const I start=row.at("start_ns").integer(),end=row.at("end_ns").integer();
         const I tid=row.at("thread_id").integer(),first=row.at("first_frame_ns").integer();
-        if(start<0||end<=start||tid<=0)continue;
+        const bool system=row.at("thread_id").null();
+        if(start<0||end<=start||(!system&&tid<=0))continue;
         const auto& calls=lease.store->function_rows(tid);
         auto call=std::lower_bound(calls.begin(),calls.end(),first,
             [](const auto& c,I t){return c.start()<t;});
@@ -73,7 +104,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,const Contro
         const std::string layer=harmony?"harmony":guest?"guest":"android";
         const std::string platform=guest?"guest":layer;
         I pid=0;
-        for(;call!=calls.end()&&call->start()==first;++call) {
+        for(;!system&&call!=calls.end()&&call->start()==first;++call) {
             const std::string_view name=call->name;
             if(harmony?name.find("ReceiveVsync")!=name.npos:name.find("doFrame")!=name.npos) {
                 pid=call->pid;break;
@@ -86,11 +117,17 @@ inline Value project(const SourceSet& sources,const Value& profiles,const Contro
             {"marker_pids",std::move(owners)},{"side",side},{"application",row.at("app_name")},{"replay_interactions",1}};
         // Look back for the launch gesture without moving the operation clock.
         // Only a matching package launch or a contact crossing zero admits pre-roll.
-        const I observe=(guest||harmony)?std::max<I>(0,start-4000000000LL):start;
+        const I observe=!system&&(guest||harmony)?std::max<I>(0,start-4000000000LL):start;
         const auto lane=aligned.find(clock(side,row));
-        const auto* track=lane==aligned.end()?nullptr:lane->second;
+        const auto* track=system||lane==aligned.end()?nullptr:lane->second;
         auto raw=timeline::scan(*lease.store,Object{{"source_id",sid},{"platform",platform}},query,observe,end,control,track);
         const auto& events=raw.at("events").items();
+        if(system&&raw.at("gestures").items().empty()&&
+           std::none_of(events.begin(),events.end(),[](const auto& e){
+               const auto kind=e.at("kind").text();
+               return kind=="system_interaction"||kind=="animation_start"||kind=="launch_from_icon"||
+                      kind=="input_dispatch"||kind=="input_notify";
+           }))continue;
         I launch=0,prelude=0;
         const auto app=row.at("app_name").text();
         for(const auto& e:events) {
@@ -178,7 +215,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,const Contro
         }
         Value rec=Object{{"events",std::move(signals)},{"gestures",std::move(contacts)},
             {"frames",std::move(frames)},{"stages",std::move(raw["drawing_stages"])},{"platform",platform}};
-        rec["stage_basis"]=track?"operation_alignment":"single_drawing";
+        rec["stage_basis"]=system?"system_events":track?"operation_alignment":"single_drawing";
         if(!surfaces.empty())rec["rs_surfaces"]=std::move(surfaces);
         if(!raw.at("media_tracks").null())rec["media_tracks"]=std::move(raw["media_tracks"]);
         if(track) {

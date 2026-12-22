@@ -661,10 +661,12 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     const auto collect_replays=[&](const Value* matching) {
         const auto* cards=std::get_if<bool>(&request.at("frame_cards_only").data);
         if(!operation_thresholds||!cards||!*cards)return;
-        if(has_baseline)user_replays=user_replay::project(sources,operation_profiles,control,matching);
+        if(has_baseline||!plan.frames) {
+            const auto bindings=operation_analysis::bind_jank_operations(sources,plan,range_input,control,false);
+            user_replays=user_replay::project(sources,operation_profiles,bindings,control,matching);
+        }
         else {
             // The count projection retains only janks. Playback also needs smooth operations.
-            if(!plan.frames)return;
             std::vector<std::size_t> main_frames;
             for(std::size_t i=0;i<plan.frames->rows.size();++i) {
                 if((i&4095u)==0)check(control);
@@ -672,7 +674,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
             }
             const auto bindings=operation_analysis::bind_jank_operations(sources,plan,range_input,control,true,&main_frames);
             auto profiles=operation_analysis::operation_frame_profiles(sources,plan,bindings,{},control);
-            user_replays=user_replay::project(sources,profiles,control);
+            user_replays=user_replay::project(sources,profiles,bindings,control);
         }
     };
     if(operation_thresholds&&(threshold_mode=="frame_interval"||threshold_mode=="jank_event_sync"))

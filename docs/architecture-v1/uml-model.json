@@ -2661,6 +2661,7 @@
       "implementation": "src/perfsage/vnext/frame_card_records.py",
       "members": [
         "Carry user_operation_replays from native/unit_replay_projection.h once per source and operation into the saved frame checkpoint",
+        "OperationBindings -> user_replay::project -> timeline::scan for uncovered observed intervals only. system_events has no application thread, frames or stages. Device continuity is separate from application history.",
         "prepare: reuse existing final frame formatter once before checkpointing",
         "project_card_ledgers: persist first thread names and ordered competition overlap totals after native comparison, including publication from old checkpoints",
         "Keep candidate order, decisions and handoff references. Store running_frequency_halves per participant after frame_information captures frequency ranges. Resolve identical HTML ledgers within the selected platform before rendering.",
