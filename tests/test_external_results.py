@@ -16,6 +16,57 @@ def project_report(path):
     return _project_report(path)
 
 
+def test_report_spool_replays_rows_before_and_after_rollover(tmp_path,monkeypatch):
+    import tempfile
+    opened=[]
+    original=tempfile.TemporaryFile
+    def capture(*args,**kwargs):
+        stream=original(*args,**kwargs)
+        opened.append(stream)
+        return stream
+    monkeypatch.setattr(tempfile,'TemporaryFile',capture)
+    data=[{'text':'中文'}, {'text':'界'*1024}, {'n':3}]
+    with JsonRows(directory=tmp_path,spool_bytes=128) as rows:
+        rows.append_row(data[0])
+        assert rows[0]==data[0] and not opened
+        rows.append_row(data[1])
+        assert len(opened)==1 and rows[0]==data[0]
+        rows.append_row(data[2])
+        assert list(rows)==data
+        assert [json.loads(raw) for raw in rows.iter_encoded()]==data
+    assert opened[0].closed and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize('paired',[False,True])
+def test_final_report_replays_first_encoded_field_without_decoding(tmp_path,monkeypatch,paired):
+    import re
+    from pathlib import Path
+    from perfsage.reporting import ReportRenderer
+    data=json.loads((Path(__file__).resolve().parents[1]/'sample_report_data.json').read_bytes())
+    card=deepcopy(data['frame']['items'][0])
+    card['frame_key']="first<&>'"
+    card.pop('trace_evidence',None)
+    data['frame']['items']=[card]
+    data['frame'].pop('baseline_items',None)
+    if paired:
+        data['frame']['baseline_items']=[dict(card,frame_key='baseline')]
+    original=deepcopy(data)
+    reads=[]
+    read=JsonRows.__getitem__
+    def capture(self,index):
+        row=read(self,index)
+        if isinstance(row,dict) and 'frame_key' in row:reads.append(row['frame_key'])
+        return row
+    monkeypatch.setattr(JsonRows,'__getitem__',capture)
+    html=''.join(ReportRenderer().chunks(data,lazy_evidence=True,scratch_dir=tmp_path))
+    payload=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S)[1])
+    assert reads==([card['frame_key']] if paired else [])
+    assert payload['frame']['items'][0]['frame_key']==card['frame_key']
+    assert card['frame_key'] not in html
+    if paired:assert payload['frame']['baseline_items'][0]['frame_key']=='baseline'
+    assert data==original and not list(tmp_path.iterdir())
+
+
 def test_stream_writer_consumes_findings_once_and_keeps_pool_external(tmp_path):
     value=fixture();expected=deepcopy(value);seen=[]
     def rows():

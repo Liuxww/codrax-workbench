@@ -1,4 +1,7 @@
 #include "trace_time.h"
+#include "trace_lexer_line.h"
+#include "event_decode_registry.h"
+#include <boost/container/flat_set.hpp>
 #include "analysis_unit_contract.h"
 #include "unit_execution_progress.h"
 #include "unit_source_lanes.h"
@@ -60,7 +63,83 @@ int perfsage_sys_block_facts_build(const perfsage::unit::WindowSourceIndex&,std:
     const char* const*,int,void**)noexcept;
 int perfsage_sys_indexed_facts_build(const unsigned char*,std::uint64_t,std::uint64_t,
     std::uint64_t,std::uint64_t,const std::uint32_t*,const char* const*,std::size_t,
-    const char* const*,int,void**,int,const std::int64_t*,std::size_t,std::shared_ptr<void>&)noexcept;
+    const char* const*,int,void**,int,const std::int64_t*,std::size_t,std::shared_ptr<void>&,
+    const perfsage::unit::WindowSourceIndex*)noexcept;
+
+namespace perfsage::unit {
+// Only the second pass knows the windows. Keep the observations needed
+// across gaps, without a full header index or a retained source buffer.
+struct TextBlockIndex {
+    struct Transition {
+        // The line starts within a 16 KiB span. A zero kind offset keeps the
+        // original wide gap-only transition, including noncanonical layouts.
+        std::uint32_t line:14,cpu:8,state:3,kind_start:7;
+        enum : unsigned { preempted=1,running=2,wakeup=5,waking=6,wakeup_new=7 };
+        struct Wide {std::uint32_t elapsed_us,prev,next;};
+        struct Detail {
+            std::uint16_t elapsed_us,prev,next,tid;
+            std::uint32_t name_start:5,name_length:5,prev_priority:11,next_priority:11;
+        };
+        union {Wide wide;Detail detail;};
+        Wide transition()const {
+            return kind_start?Wide{detail.elapsed_us,detail.prev,detail.next}:wide;
+        }
+        void restore(std::string_view line_text,std::int64_t base,PerfSageTraceLine& row,
+                facts::SchedulerPayload& schedule)const {
+            const bool sw=state<wakeup;
+            row.valid=1;row.cpu=cpu;row.tid=detail.tid;row.line_number=1;row.line_length=line_text.size();
+            row.timestamp_ns=base+std::int64_t(detail.elapsed_us)*1000;
+            row.name_start=detail.name_start;row.name_length=detail.name_length;
+            row.kind_start=kind_start;
+            row.kind_length=sw?sizeof("sched_switch")-1:state==waking?sizeof("sched_waking")-1:
+                state==wakeup_new?sizeof("sched_wakeup_new")-1:sizeof("sched_wakeup")-1;
+            row.body_start=row.kind_start+row.kind_length+2;
+            row.body_length=line_text.size()-row.body_start;
+            // canonical_schedule validated the exact layout on this lease.
+            // Recover only the strings, including the original next_info spelling.
+            const auto body=line_text.substr(row.body_start);
+            schedule.prev=detail.prev;schedule.next=detail.next;
+            schedule.next_priority=int(detail.next_priority)-1024;
+            schedule.pstate.reset();schedule.success.reset();schedule.has_next_comm=true;
+            if(sw) {
+                schedule.prev_priority=int(detail.prev_priority)-1024;
+                schedule.state=state==preempted?"R+":state==running?"R":state==3?"S":"D";
+                constexpr std::size_t from=sizeof("prev_comm=")-1;
+                schedule.prev_comm.assign(body.substr(from,body.find(' ',from)-from));
+                constexpr std::string_view next=" ==> next_comm=",info=" next_info=";
+                const auto begin=body.find(next)+next.size();
+                const auto end=body.find(' ',begin);
+                schedule.next_comm.assign(body.substr(begin,end-begin));
+                const auto extra=body.find(info,end);
+                schedule.has_next_info=extra!=std::string_view::npos;
+                if(schedule.has_next_info)schedule.next_info.assign(body.substr(extra+info.size()));
+                else schedule.next_info.clear();
+            } else {
+                schedule.prev_priority.reset();schedule.prev_comm.clear();schedule.state.clear();
+                schedule.has_next_info=false;schedule.next_info.clear();
+                constexpr std::size_t from=sizeof("comm=")-1;
+                schedule.next_comm.assign(body.substr(from,body.find(' ',from)-from));
+            }
+        }
+    };
+    static_assert(sizeof(Transition)==16);
+    struct SourceLine {
+        std::uint16_t line,offset;
+        std::string bytes;
+    };
+    struct Span {
+        std::size_t start=0,end=0,first_end=0;
+        std::uint64_t first_line=0,next_line=0,events=0;
+        std::int64_t first=-1,last=0,transition_base=0;
+        std::size_t source_bytes=0;
+        bool read=false;
+        std::vector<Transition> transitions;
+        std::vector<SourceLine> source_lines;
+    };
+    std::vector<Span> spans;
+    facts::Value lock_processes,lock_threads;
+};
+}
 
 namespace {
 using perfsage::facts::Array;
@@ -86,19 +165,9 @@ static_assert(parallel_source_weight(2ULL*1024*1024*1024,false)>1024ULL*1024*102
 struct NoUsableEvents:perfsage::EmptyInputError {using perfsage::EmptyInputError::EmptyInputError;};
 struct ParseBudgetExceeded:perfsage::InputSizeLimitExceeded {using perfsage::InputSizeLimitExceeded::InputSizeLimitExceeded;};
 
-struct NativeTraceLine {
-    std::uint64_t line_start,line_length,name_start,name_length,kind_start,kind_length;
-    std::uint64_t body_start,body_length;
-    std::int64_t timestamp_ns,tid,cpu;
-    std::uint32_t line_number,valid;
-    std::int64_t semantic_a,semantic_b,semantic_c,semantic_d;
-    std::int32_t semantic_kind,semantic_status,prev_state,success;
-    std::uint32_t semantic_flags;
-};
+using NativeTraceLine=PerfSageTraceLine;
 
 extern "C" int perfsage_trace_lexer_abi();
-extern "C" int perfsage_lex_ftrace(const char*,std::size_t,NativeTraceLine*,std::size_t,
-                                     std::size_t,std::size_t*);
 extern "C" int perfsage_lex_ftrace_headers(const char*,std::size_t,NativeTraceLine*,std::size_t,
                                      std::size_t,std::size_t*);
 extern "C" int perfsage_decode_ftrace_payload(const char*,std::size_t,NativeTraceLine*);
@@ -745,7 +814,8 @@ struct ThermalFrequencyRequest {
     }
 };
 
-void parse_fields(Event& event,std::string_view body,bool names_only) {
+void parse_fields(Event& event,std::string_view body,bool names_only,
+                  boost::container::flat_set<std::string_view>* validation_keys) {
     auto& fields=event.fields;
     if(event.kind=="sched_switch")fields.reserve(10);
     else if(event.kind=="sched_wakeup"||event.kind=="sched_waking"||event.kind=="sched_wakeup_new")fields.reserve(6);
@@ -782,8 +852,12 @@ void parse_fields(Event& event,std::string_view body,bool names_only) {
             const auto quote=body[cursor++];bool closed=false;
             while(cursor<body.size()) {
                 const auto c=body[cursor++];
-                if(c=='\\'&&cursor<body.size()){value.push_back(body[cursor++]);continue;}
-                if(c==quote){closed=true;break;}value.push_back(c);
+                if(c=='\\'&&cursor<body.size()){
+                    if(!validation_keys)value.push_back(body[cursor]);
+                    ++cursor;continue;
+                }
+                if(c==quote){closed=true;break;}
+                if(!validation_keys)value.push_back(c);
             }
             if(!closed)throw std::runtime_error("unterminated quoted text trace field");
         } else if(const char* terminator=key=="prev_comm"?" prev_pid=":
@@ -795,23 +869,25 @@ void parse_fields(Event& event,std::string_view body,bool names_only) {
             if(stop==std::string::npos) {
                 const auto value_start=cursor;
                 while(cursor<body.size()&&!text_space(body[cursor]))++cursor;
-                value=body.substr(value_start,cursor-value_start);
+                if(!validation_keys)value=body.substr(value_start,cursor-value_start);
             } else {
-                value=body.substr(cursor,stop-cursor);cursor=stop;
+                if(!validation_keys)value=body.substr(cursor,stop-cursor);
+                cursor=stop;
             }
         } else {
             const auto value_start=cursor;
             while(cursor<body.size()&&!text_space(body[cursor]))++cursor;
-            value=body.substr(value_start,cursor-value_start);
+            if(!validation_keys)value=body.substr(value_start,cursor-value_start);
         }
-        // print_phase_delta contains an ordered PMU counter list, not unique
-        // scalar event_id/delta fields. Keep its original body on Event; do
-        // not fabricate a first/last counter in the scalar fact-field index.
-        // Other event kinds and scalar headers retain strict duplicate checks.
+        // Ordered PMU pairs may repeat. Other scalar keys remain unique
+        // even on events retained solely for header/clock observations.
         if(event.kind=="print_phase_delta"&&(key=="event_id"||key=="delta"))continue;
-        if(!fields.emplace(std::string(key),std::move(value)).second)
+        const bool unique=validation_keys?validation_keys->insert(key).second:
+            fields.emplace(std::string(key),std::move(value)).second;
+        if(!unique)
             throw std::runtime_error("duplicate text trace field: "+std::string(key));
     }
+    if(validation_keys)validation_keys->clear(); // views expire at the next block refill
 }
 
 // Preserve absolute offsets while moving only the unfinished suffix. Keep one
@@ -820,10 +896,11 @@ struct TextBlocks {
     std::vector<unsigned char> bytes;
     std::size_t begin=0,end=0,ready=0;
     void refill(std::size_t start,std::size_t size,std::uint64_t max_line,
-            const perfsage::unit::WindowSourceIndex& source,const perfsage::unit::ControlView& control) {
-        constexpr std::size_t chunk=4*1024*1024;
+            const perfsage::unit::WindowSourceIndex& source,const perfsage::unit::ControlView& control,
+            std::size_t chunk) {
         if(bytes.empty())bytes.reserve(chunk+2*std::min<std::uint64_t>(max_line+2,chunk));
         if(end>start)std::memmove(bytes.data(),bytes.data()+(start-begin),end-start);
+        else end=start; // an indexed replay may jump over entire spans
         begin=start;
         while(true) {
             check_cancelled(control);
@@ -863,8 +940,19 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
     if(builder.selected_windows)for(const auto& range:selected.items())
         builder.windows.emplace_back(range.items().at(0).integer(),range.items().at(1).integer());
     const bool header_only=builder.catalogue_only||builder.selected_windows;
-    auto* record_lines=builder.catalogue_only&&window_index?&window_index->text:nullptr;
+    auto* record_lines=mapped&&builder.catalogue_only&&window_index?&window_index->text:nullptr;
     const auto* indexed_lines=builder.selected_windows&&window_index&&window_index->text_complete?&window_index->text:nullptr;
+    using BlockIndex=perfsage::unit::TextBlockIndex;
+    using Step=BlockIndex::Transition;
+    auto recording=!mapped&&builder.catalogue_only?std::make_shared<BlockIndex>():nullptr;
+    // A caller may query several ranges or budgets under the same input lease.
+    const auto* replay=!mapped&&builder.selected_windows?window_index->text_blocks.get():nullptr;
+    if(replay) {
+        // Both passes observe every marker, including those outside all
+        // windows. The catalogue has already resolved these two maps.
+        if(!replay->lock_processes.null())builder.store.metadata["lock_namespace_processes"]=replay->lock_processes;
+        if(!replay->lock_threads.null())builder.store.metadata["lock_namespace_threads"]=replay->lock_threads;
+    }
     // The text header name table is a container/tool-side label. A kernel
     // scheduler comm for the same TID is stronger evidence of what the trace
     // viewer shows and what actually ran.
@@ -883,10 +971,10 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
         }
         builder.present_continuous=boolean_value(config.at("assume_continuous"));
     }
-    std::map<std::int64_t,std::string> names;
-    std::map<std::int64_t,std::int64_t> processes;
+    // One lookup per header. Canonical ordering is only needed at finish.
+    struct HeaderIdentity {std::string name;I process=0;};
+    std::unordered_map<I,HeaderIdentity> identities;
     std::map<std::int64_t,std::int64_t> fork_process_hints;
-    std::map<std::int64_t,bool> process_conflict;
     std::map<I,ThermalFrequencyRequest> thermal_requests;
     std::uint64_t physical_line=1,event_count=0;
     std::uint64_t payload_count=0,skipped_window=0;
@@ -894,23 +982,99 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
     const auto remember_header=[&](const NativeTraceLine& row,std::string_view line) {
         // Only the catalogue skips events whose headers still contribute a
         // name. Every other retained header reaches Builder::consume directly.
-        if(builder.catalogue_only)
-            names[row.tid].assign(line.substr(std::size_t(row.name_start),std::size_t(row.name_length)));
         const auto pid=header_process_id(line,row);
-        if(pid>0) {
-            const auto [found,inserted]=processes.try_emplace(row.tid,pid);
-            if(!inserted&&found->second!=pid)process_conflict[row.tid]=true;
+        if(builder.catalogue_only||pid>0) {
+            auto& identity=identities[row.tid];
+            if(builder.catalogue_only)
+                identity.name.assign(line.substr(std::size_t(row.name_start),std::size_t(row.name_length)));
+            if(pid>0&&identity.process!=pid)
+                identity.process=identity.process==0?pid:-1; // A conflict stays ambiguous.
         }
         return pid;
     };
     // Builder consumes each event synchronously. Reuse the strings and
     // flat_map storage across ordinary lines, never a reference into the input.
     Event event{};
+    perfsage::facts::SchedulerPayload schedule;
+    boost::container::flat_set<std::string_view> validation_keys;
     std::size_t line_start=0;
+    constexpr std::size_t span_bytes=16*1024;
+    static_assert(span_bytes<=(1u<<14)); // Transition::line counts from the start of this span.
+    constexpr std::string_view ipa_clock_marker=": clock_set_rate: ipafreq_c";
+    const auto needs_text=[&](const BlockIndex::Span& span) {
+        return span.read||(span.events&&builder.retains(span.first,span.last+1));
+    };
+    std::size_t replay_span=0,next_step=0,next_source=0;
+    bool previous_limit=false;
+    const BlockIndex::Span* gap=nullptr;
+    const BlockIndex::Span* detail_span=nullptr;
+    BlockIndex::Span* span_record=nullptr;
     while(line_start<size) {
         if((physical_line&4095u)==1u)check_cancelled(control);
-        if(line_start>=block.ready)block.refill(line_start,size,max_line,*window_index,control);
-        const auto* line_data=mapped?mapped->data+line_start:block.bytes.data()+(line_start-block.begin);
+        if(replay&&!gap&&replay_span<replay->spans.size()&&line_start==replay->spans[replay_span].start) {
+            const auto& span=replay->spans[replay_span++];
+            detail_span=nullptr;
+            check_cancelled(control);
+            // A repeat query may lower the budget. Decode the boundary span
+            // in order so an earlier integrity error still wins.
+            if(!needs_text(span)&&span.events+span.source_lines.size()<=max_events-event_count) {
+                if(span.events) {
+                    event_count+=span.events;skipped_window+=span.events;
+                    first_observed=first_observed<0?span.first:std::min(first_observed,span.first);
+                    last_observed=std::max(last_observed,span.last);
+                }
+                gap=&span;next_step=next_source=0;
+            } else if(!span.transitions.empty()) {
+                detail_span=&span;next_step=0;
+            }
+        }
+        // Merge the two sparse streams by physical line. Resource events and
+        // integrity records still go through the ordinary decoder below.
+        const BlockIndex::SourceLine* captured=nullptr;
+        if(gap) {
+            if(next_source<gap->source_lines.size())captured=&gap->source_lines[next_source++];
+            while(next_step<gap->transitions.size()) {
+                const auto& step=gap->transitions[next_step];
+                if(captured&&step.line>=captured->line)break;
+                const auto line=gap->first_line+step.line;
+                const auto transition=step.transition();
+                const auto stamp=gap->transition_base+I(transition.elapsed_us)*1000;
+                if(step.state>=Step::wakeup)builder.wake_thread(stamp,line,transition.next);
+                else builder.switch_threads(stamp,line,step.cpu,transition.prev,transition.next,
+                    step.state==Step::preempted?int(Step::running):int(step.state));
+                ++next_step;
+            }
+            if(!captured) {
+                physical_line=gap->next_line;line_start=gap->end;
+                gap=nullptr;
+                continue;
+            }
+            physical_line=gap->first_line+captured->line;
+            line_start=gap->start+captured->offset;
+        }
+        if(!captured&&line_start>=block.ready) {
+            std::size_t chunk=4*1024*1024;
+            auto read_end=size;
+            if(replay) {
+                // Stop at the known line boundary without fetching the first
+                // (possibly very long) gap row unless it is an IPA candidate.
+                const auto from=std::max(line_start,block.end);
+                for(auto i=replay_span;i<replay->spans.size();++i) {
+                    const auto& next=replay->spans[i];
+                    if(next.start>from+chunk)break;
+                    if(!needs_text(next)) {
+                        read_end=next.first_end;
+                        if(read_end<=from)block.ready=next.start;
+                        else chunk=std::min(chunk,read_end-from);
+                        break;
+                    }
+                }
+            }
+            if(line_start>=block.ready)block.refill(line_start,read_end,max_line,*window_index,control,chunk);
+        }
+        const auto* line_data=captured?reinterpret_cast<const unsigned char*>(captured->bytes.data()):
+            mapped?mapped->data+line_start:block.bytes.data()+(line_start-block.begin);
+        const auto available_end=captured?line_start+captured->bytes.size():block.end;
         auto line_end=line_start;
         const auto* saved_line=indexed_lines?&indexed_lines->at(physical_line-1):nullptr;
         perfsage::unit::SummaryTextRow saved{};
@@ -919,7 +1083,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
             saved=indexed->next();
             line_end=std::size_t(saved.next_offset)-(mapped->data[saved.next_offset-1]=='\n');
         } else {
-            const auto* newline=static_cast<const unsigned char*>(std::memchr(line_data,'\n',block.end-line_start));
+            const auto* newline=static_cast<const unsigned char*>(std::memchr(line_data,'\n',available_end-line_start));
             line_end=newline?line_start+std::size_t(newline-line_data):size;
         }
         auto line_size=line_end-line_start;if(line_size&&line_data[line_size-1]=='\r')--line_size;
@@ -930,10 +1094,30 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
         // existing malformed-line integrity gate, including these same texts.
         const bool atrace_preamble=event_count==0&&
             (raw_line=="capturing trace... done"||raw_line=="TRACE:");
+        if(recording) {
+            if(!span_record||line_start-span_record->start>=span_bytes) {
+                span_record=&recording->spans.emplace_back();
+                span_record->start=line_start;span_record->first_line=physical_line;
+                span_record->first_end=previous_limit&&raw_line.find(ipa_clock_marker)!=std::string_view::npos?
+                    line_end+(line_end<size):line_start;
+            }
+            previous_limit=false;
+            span_record->end=line_end+(line_end<size);
+            span_record->next_line=physical_line+1;
+        }
         if(record_lines)record_lines->push_back({line_end,0,0,0,{},false,false,false});
         if(line_size&&!atrace_preamble) {
             NativeTraceLine row{};std::size_t required=0;
+            bool typed=false,payload_decoded=false;
             int rc=0;
+            if(detail_span&&next_step<detail_span->transitions.size()&&
+                    detail_span->first_line+detail_span->transitions[next_step].line==physical_line) {
+                const auto& step=detail_span->transitions[next_step++];
+                if(step.kind_start) {
+                    step.restore(raw_line,detail_span->transition_base,row,schedule);
+                    typed=payload_decoded=true;required=1;
+                }
+            }
             if(saved_line&&!saved_line->reparse) {
                 required=saved_line->reported;row.valid=saved_line->valid;
                 row.timestamp_ns=saved_line->timestamp;row.tid=saved_line->tid;row.cpu=saved_line->cpu;
@@ -947,8 +1131,17 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
                 row.kind_start=saved.kind_start;row.kind_length=saved.kind_length;
                 row.body_start=saved.body_start;row.body_length=saved.body_length;
                 row.semantic_status=header_only?0:saved.scheduler_status;
-            } else rc=(header_only?perfsage_lex_ftrace_headers:perfsage_lex_ftrace)(
-                raw_line.data(),line_size,&row,1,std::size_t(max_line),&required);
+            } else if(!typed) {
+                // A block catalogue needs both scheduler names and transitions.
+                // The full lexer already produces both for standard layouts.
+                // Invalid payload bytes must still fail only when selected.
+                if(!header_only||recording||replay) {
+                    rc=perfsage::facts::lex_fact_line(raw_line,row,required,&schedule,typed);
+                    payload_decoded=rc==0;
+                }
+                if(header_only&&!payload_decoded)rc=perfsage_lex_ftrace_headers(
+                    raw_line.data(),line_size,&row,1,std::size_t(max_line),&required);
+            }
             if(rc!=0&&rc!=2) {
                 if(rc==5)throw std::runtime_error("text trace is not valid UTF-8 or contains NUL bytes");
                 throw std::runtime_error("native text trace lexing failed with status "+std::to_string(rc));
@@ -965,6 +1158,32 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
                      std::uint16_t(row.body_start),std::uint16_t(row.body_length)},
                     required!=0,row.valid!=0,false};
             }
+            // A single frequency sample used to force a full 16 KiB reread.
+            // Keep only sparse source lines, including an adjacent IPA candidate.
+            // Dense or oversized spans use the file as before.
+            const auto keep_source_line=[&](bool lookahead) {
+                auto& span=*span_record;
+                constexpr std::size_t limit=span_bytes/16;
+                auto end=line_end+(line_end<size);
+                if(lookahead&&end<size) {
+                    const auto* next=line_data+(end-line_start);
+                    const auto* newline=static_cast<const unsigned char*>(std::memchr(next,'\n',available_end-end));
+                    const auto next_end=newline?line_start+std::size_t(newline-line_data):available_end;
+                    const std::string_view following(reinterpret_cast<const char*>(next),next_end-end);
+                    if(following.find(ipa_clock_marker)!=std::string_view::npos)end=next_end;
+                }
+                const auto length=end-line_start;
+                if(length+sizeof(BlockIndex::SourceLine)>limit-span.source_bytes) {
+                    span.read=true;
+                    std::vector<BlockIndex::Transition>().swap(span.transitions);
+                    std::vector<BlockIndex::SourceLine>().swap(span.source_lines);
+                    return;
+                }
+                span.source_bytes+=length+sizeof(BlockIndex::SourceLine);
+                span.source_lines.push_back({std::uint16_t(physical_line-span.first_line),
+                    std::uint16_t(line_start-span.start),std::string(raw_line.data(),length)});
+            };
+            if(span_record&&!span_record->read&&!row.valid)keep_source_line(false);
             if(!required) {
                 perfsage::facts::source_metadata_line(builder.store,raw_line,std::int64_t(physical_line));
             } else {
@@ -980,33 +1199,84 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
                     first_observed=first_observed<0?row.timestamp_ns:std::min(first_observed,row.timestamp_ns);
                     last_observed=std::max(last_observed,row.timestamp_ns);
                     const auto kind=raw_line.substr(std::size_t(row.kind_start),std::size_t(row.kind_length));
+                    if(recording)previous_limit=kind=="cpu_frequency_limits";
                     const bool thermal_limit=kind=="thermal_power_cpu_limit"||kind=="IPA_actor_cpu_limit";
                     const bool marker=kind=="print"||kind=="trace_marker"||kind=="tracing_mark_write"||
                         kind=="tracing_mark_write_xacct"||kind=="xacct_tracing_mark_write";
                     const auto point_end=row.timestamp_ns==(std::numeric_limits<I>::max)()?row.timestamp_ns:row.timestamp_ns+1;
                     const bool in_window=!builder.selected_windows||builder.retains(row.timestamp_ns,point_end);
-                    const bool catalogue_event=marker||kind=="sched_process_fork"||kind=="sched_process_exit"||
-                        kind=="sched_process_free"||kind=="task_newtask"||kind=="trace_event_clock_sync"||
-                        kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking"||
-                        std::find(builder.present_names.begin(),builder.present_names.end(),kind)!=builder.present_names.end();
                     const bool scheduler=kind=="sched_switch"||kind=="sched_wakeup"||kind=="sched_wakeup_new"||kind=="sched_waking";
+                    const bool present=std::find(builder.present_names.begin(),builder.present_names.end(),kind)!=builder.present_names.end();
+                    const bool catalogue_event=marker||scheduler||kind=="sched_process_fork"||kind=="sched_process_exit"||
+                        kind=="sched_process_free"||kind=="task_newtask"||kind=="trace_event_clock_sync"||present;
+                    const bool resource=thermal_limit||perfsage::facts::source_resource_event(kind);
+                    const bool save=span_record&&!span_record->read;
+                    bool keep=resource;
+                    if(scheduler&&(save||!in_window)) {
+                        const bool sw=kind=="sched_switch";
+                        const bool valid=typed||(payload_decoded?row.semantic_status==1:
+                            !perfsage_decode_ftrace_payload(raw_line.data(),line_size,&row)&&row.semantic_status==1);
+                        if(valid&&(sw||typed||row.success!=0)) {
+                            const auto prev=sw?(typed?schedule.prev:row.semantic_a):0;
+                            const auto next=typed?schedule.next:sw?row.semantic_b:row.semantic_a;
+                            const int state=!sw?-1:typed?
+                                (schedule.state=="R"||schedule.state=="R+"?2:schedule.state=="S"?3:schedule.state=="D"?4:0):
+                                (row.prev_state<=2?2:row.prev_state<=4?row.prev_state:0);
+                            if(save) {
+                                auto& span=*span_record;
+                                if(span.transitions.empty())span.transition_base=row.timestamp_ns;
+                                // Text timestamps are normalized to whole microseconds.
+                                const auto delta=row.timestamp_ns-span.transition_base;
+                                if(prev>UINT32_MAX||next>UINT32_MAX||row.cpu>UINT8_MAX||delta<0||delta/1000>UINT32_MAX)
+                                    keep=true;
+                                else {
+                                    auto& step=span.transitions.emplace_back();
+                                    step.line=std::uint32_t(physical_line-span.first_line);
+                                    step.cpu=std::uint32_t(row.cpu);
+                                    step.state=sw?unsigned(state):unsigned(Step::wakeup);
+                                    if(typed&&state!=0&&delta/1000<=UINT16_MAX&&prev<=UINT16_MAX&&next<=UINT16_MAX&&
+                                            std::uint64_t(row.tid)<=UINT16_MAX&&row.name_start<32&&row.name_length<32&&
+                                            row.kind_start>0&&row.kind_start<128&&row.body_start==row.kind_start+row.kind_length+2&&
+                                            row.body_start+row.body_length==line_size&&
+                                            (!sw||(*schedule.prev_priority>=-1024&&*schedule.prev_priority<=1023))&&
+                                            *schedule.next_priority>=-1024&&*schedule.next_priority<=1023) {
+                                        step.kind_start=std::uint32_t(row.kind_start);
+                                        if(!sw)step.state=kind=="sched_waking"?Step::waking:
+                                            kind=="sched_wakeup_new"?Step::wakeup_new:Step::wakeup;
+                                        else if(schedule.state=="R+")step.state=Step::preempted;
+                                        Step::Detail d{};
+                                        d.elapsed_us=std::uint16_t(delta/1000);
+                                        d.prev=std::uint16_t(prev);d.next=std::uint16_t(next);d.tid=std::uint16_t(row.tid);
+                                        d.name_start=std::uint32_t(row.name_start);d.name_length=std::uint32_t(row.name_length);
+                                        d.prev_priority=std::uint32_t(schedule.prev_priority.value_or(0)+1024);
+                                        d.next_priority=std::uint32_t(*schedule.next_priority+1024);
+                                        step.detail=d;
+                                    } else {
+                                        step.kind_start=0;
+                                        step.wide={std::uint32_t(delta/1000),std::uint32_t(prev),std::uint32_t(next)};
+                                    }
+                                }
+                            } else if(sw)builder.switch_threads(row.timestamp_ns,physical_line,row.cpu,prev,next,state);
+                            else builder.wake_thread(row.timestamp_ns,physical_line,next);
+                        }
+                    }
+                    if(save) {
+                        if(keep)keep_source_line(kind=="cpu_frequency_limits");
+                        else {
+                            auto& span=*span_record;
+                            ++span.events;
+                            span.first=span.first<0?row.timestamp_ns:std::min(span.first,row.timestamp_ns);
+                            span.last=std::max(span.last,row.timestamp_ns);
+                        }
+                    }
                     const bool names_only=builder.catalogue_only&&scheduler;
                     const bool record_header=in_window||builder.catalogue_only;
-                    const auto pid=record_header?remember_header(row,raw_line):marker?header_process_id(raw_line,row):0;
-                    if(marker)perfsage::analysis::observe_lock_namespace(builder.store,row.tid,pid,
+                    const auto pid=record_header?remember_header(row,raw_line):marker&&!replay?header_process_id(raw_line,row):0;
+                    if(marker&&!replay)perfsage::analysis::observe_lock_namespace(builder.store,row.tid,pid,
                         raw_line.substr(std::size_t(row.body_start),std::size_t(row.body_length)));
                     if(!in_window)++skipped_window;
-                    // Reuse the lexer's numeric columns, without materializing
-                    // Event, comm, priority, or a field map outside the window.
-                    if(!in_window&&scheduler&&!perfsage_decode_ftrace_payload(raw_line.data(),line_size,&row)&&
-                            row.semantic_status==1) {
-                        if(kind=="sched_switch") {
-                            const int state=row.prev_state<=2?2:row.prev_state<=4?row.prev_state:0;
-                            builder.switch_threads(row.timestamp_ns,physical_line,row.cpu,row.semantic_a,row.semantic_b,state);
-                        } else if(row.success!=0)builder.wake_thread(row.timestamp_ns,physical_line,row.semantic_a);
-                    }
-                    if((in_window||thermal_limit||perfsage::facts::source_resource_event(kind))&&(!builder.catalogue_only||catalogue_event)) {
-                    if(header_only&&!names_only) {
+                    if((in_window||resource)&&(!builder.catalogue_only||catalogue_event)) {
+                    if(header_only&&!names_only&&!payload_decoded) {
                         const auto payload_rc=Indexed?(saved.payload_invalid?5:0):
                             perfsage_decode_ftrace_payload(raw_line.data(),raw_line.size(),&row);
                         if constexpr(Indexed)row.semantic_status=saved.scheduler_status;
@@ -1023,12 +1293,20 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
                     // Switch and wake facts consume only parsed fields. The
                     // lexer already checked the payload on detailed passes.
                     const auto body=span(row.body_start,row.body_length);
-                    if(scheduler)event.body.clear();
-                    else event.body.assign(body);
+                    const auto uses=marker?perfsage::facts::event_uses("print"):
+                        scheduler?perfsage::facts::event_uses("sched_switch"):perfsage::facts::event_uses(kind);
+                    const bool local_payload=thermal_limit||kind=="clock_set_rate";
+                    // Only positional block requests, local resource probes
+                    // and registered raw-body consumers read this text.
+                    if(marker||local_payload||(uses&perfsage::facts::text_body_payload)||kind.substr(0,9)=="block_rq_")
+                        event.body.assign(body);
+                    else event.body.clear();
                     event.fields.clear();
-                    if(!marker) {
-                        parse_fields(event,body,names_only);
-                        if(row.semantic_status==2&&event.kind.rfind("sched_",0)==0) {
+                    event.scheduler=typed&&!present?&schedule:nullptr;
+                    if(!marker&&!event.scheduler) {
+                        const bool consume_fields=scheduler||local_payload||present||(uses&perfsage::facts::analysis_payload);
+                        parse_fields(event,body,names_only,consume_fields?nullptr:&validation_keys);
+                        if(!names_only&&row.semantic_status==2&&event.kind.rfind("sched_",0)==0) {
                             // Force Builder's normal scheduler damage path; a malformed transition
                             // must break continuity instead of being silently ignored.
                             if(event.kind=="sched_switch")event.fields["prev_state"]="__invalid__";
@@ -1040,7 +1318,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
                         if(parent!=event.fields.end()&&child!=event.fields.end()) {
                             try {
                                 const auto parent_pid=std::stoll(parent->second),child_tid=std::stoll(child->second);
-                                if(parent_pid>0&&child_tid>0&&!processes.count(child_tid))
+                                if(parent_pid>0&&child_tid>0)
                                     fork_process_hints.try_emplace(child_tid,parent_pid);
                             } catch(...) { /* Builder records malformed lifecycle facts. */ }
                         }
@@ -1119,15 +1397,15 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
                             }
                         }
                     }
-                    if(kind=="cpu_frequency_limits"&&line_end+1<size) {
+                    if(kind=="cpu_frequency_limits"&&line_end+1<available_end) {
                         // This source emits an IPA clock record immediately after
                         // its matching limit write. The clock cpu_id is not a CPU.
                         const auto* trailing=reinterpret_cast<const char*>(line_data+(line_end-line_start)+1);
-                        const auto* remaining_end=reinterpret_cast<const char*>(line_data+(block.end-line_start));
+                        const auto* remaining_end=reinterpret_cast<const char*>(line_data+(available_end-line_start));
                         const auto* next_end=std::find(trailing,remaining_end,'\n');
                         const std::string_view next(trailing,std::size_t(next_end-trailing));
                         const auto maximum=event.fields.find("max");
-                        if(maximum!=event.fields.end()&&next.find(": clock_set_rate: ipafreq_c")!=std::string_view::npos) {
+                        if(maximum!=event.fields.end()&&next.find(ipa_clock_marker)!=std::string_view::npos) {
                             NativeTraceLine ipa{};
                             std::size_t count=0;
                             if(!perfsage_lex_ftrace_headers(next.data(),next.size(),&ipa,1,std::size_t(max_line),&count)&&
@@ -1147,10 +1425,15 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
                             }
                         }
                     }
-                    builder.consume(std::move(event));
+                    // The full lexer (or its immutable scheduler record) already
+                    // validated every byte. Header-only rows still use the
+                    // normal path, including malformed scheduler payloads.
+                    if(payload_decoded)builder.consume_decoded(event,uses,present,in_window);
+                    else builder.consume(std::move(event));
                     // A single large payload must not pin its capacity for the rest of the source.
                     if(line_size>1024)event=Event{};
                     }
+                    if(typed&&line_size>1024)schedule=perfsage::facts::SchedulerPayload{};
                 }
             }
         }
@@ -1158,10 +1441,15 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
         line_start=line_end+1;++physical_line;
     }
     check_cancelled(control);
+    std::map<I,std::string> names;
+    std::map<I,I> processes;
     std::set<std::int64_t> ambiguous_process_tids;
-    for(const auto& item:process_conflict)if(item.second) {
-        processes.erase(item.first);ambiguous_process_tids.insert(item.first);
+    for(auto& [tid,identity]:identities) {
+        if(builder.catalogue_only)names.emplace(tid,std::move(identity.name));
+        if(identity.process>0)processes.emplace(tid,identity.process);
+        else if(identity.process<0)ambiguous_process_tids.insert(tid);
     }
+    identities.clear();
     // Fork records identify the creator, which may belong to a different
     // process. Preserve the existing fallback only in the absence of a TGID.
     for(const auto& [tid,parent]:fork_process_hints)
@@ -1181,6 +1469,11 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
     auto result=std::make_shared<Store>(std::move(builder.store));
     result->metadata["source_format"]="text_ftrace";
     if(record_lines)window_index->text_complete=true;
+    if(recording) {
+        recording->lock_processes=result->metadata.at("lock_namespace_processes");
+        recording->lock_threads=result->metadata.at("lock_namespace_threads");
+        window_index->text_blocks=std::move(recording);
+    }
     return result;
 }
 
@@ -2206,13 +2499,15 @@ std::shared_ptr<void> build_system_store(const perfsage::MappedInput* mapped,con
         perfsage_sys_operation_scheduler_build:perfsage_sys_window_facts_build;
     // A borrowed raw buffer also has an index owner. Mode 2 is catalogue-only
     // and must never replace full SYS decoding for non-window requests.
-    const auto rc=!mapped?perfsage_sys_block_facts_build(*index,max_bytes,max_events,max_line,
-        control.cancelled,names,name_count,fields,assume_continuous?1:0,&handle):
-        index&&(window_decode||policy.at("_frame_catalogue_only").integer())?
-        perfsage_sys_indexed_facts_build(mapped->data,mapped->size,max_bytes,max_events,max_line,
+    const auto rc=index&&(window_decode||policy.at("_frame_catalogue_only").integer())?
+        perfsage_sys_indexed_facts_build(mapped?mapped->data:nullptr,mapped?mapped->size:index->source_bytes,
+        max_bytes,max_events,max_line,
         control.cancelled,names,name_count,fields,assume_continuous?1:0,&handle,
         !window_decode?2:policy.at("_operation_preemption").integer()==1?4:3,
-        bounds.data(),bounds.size()/2,index->sys):!metadata_only&&window_decode?window_build(
+        bounds.data(),bounds.size()/2,index->sys,mapped?nullptr:index):
+        !mapped?perfsage_sys_block_facts_build(*index,max_bytes,max_events,max_line,
+        control.cancelled,names,name_count,fields,assume_continuous?1:0,&handle):
+        !metadata_only&&window_decode?window_build(
         mapped->data,mapped->size,max_bytes,max_events,max_line,control.cancelled,names,name_count,
         fields,assume_continuous?1:0,&handle,bounds.data(),bounds.size()/2):
         build(mapped->data,mapped->size,max_bytes,max_events,max_line,
@@ -2782,8 +3077,8 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                 if(scoped)load_timing.label=!parser_policy.at("_frame_catalogue_only").integer()?
                     "native_summary_profile_windows":parser_policy.at("_summary_scoped_profile").integer()?
                     "native_summary_profile_catalogue":"native_summary_behavior_catalogue";
-                if(window_index&&!window_index->raw)window_index->text.clear();
                 const bool block_input=window_index&&window_index->source_bytes;
+                if(window_index&&!window_index->raw&&!block_input)window_index->text.clear();
                 auto mapped=block_input?nullptr:window_index&&window_index->raw?window_index->raw:
                     std::make_shared<const perfsage::MappedInput>(control.summary_facts?
                     control.summary_facts->open_input(path,*asset.value):
@@ -2830,7 +3125,8 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                 }
                 // A full SYS decode destroys its Reader before returning the
                 // Store. Only the indexed two-pass path retains raw page views.
-                if(window_index&&window_index->release_source&&!common&&!window_index->sys) {
+                if(window_index&&window_index->release_source&&!common&&!window_index->sys&&
+                   !parser_policy.at("_frame_catalogue_only").integer()) {
                     mapped.reset();
                     window_index->raw.reset();
                     window_index->release_source(index);

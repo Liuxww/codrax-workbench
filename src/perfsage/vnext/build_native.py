@@ -116,9 +116,10 @@ def main(argv=None):
         sources=[source for source in sources if source.name not in ('trace_source_metadata.cpp','cpu_frequency_domains.cpp','decision_projection.cpp','analysis_core.cpp','pair_admission.cpp','trace_engine.cpp','mechanism_investigation.cpp','supplementary_work.cpp','scenario_investigation.cpp','investigation_tree.cpp','frame_engine.cpp','fact_store.cpp','analysis_evidence.cpp','analysis_dependencies.cpp','analysis_session.cpp')]
     if args.reference_kernels:
         sources=[native/name for name in ('interval_ops.cpp','trace_lexer.cpp','sys_decoder.cpp')]
+    sources.append(native/'window_snapshot.cpp')
     def source_snapshot():
         paths=sorted(set(sources)|set(native.glob('*.h'))|
-                     {path for path in (native/'boost').rglob('*') if path.is_file()})
+                     {path for folder in ('boost','third_party') for path in (native/folder).rglob('*') if path.is_file()})
         return {str(path.resolve()):hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
     frozen_sources=source_snapshot()
     args.output.parent.mkdir(parents=True,exist_ok=True)

@@ -2,10 +2,17 @@
 
 #include "analysis_unit_contract.h"
 #include "unit_business.h"
+#include <initializer_list>
 #include <stdexcept>
 
 namespace perfsage::unit {
 namespace finding_projection {
+// The private page transport can remove equal mirrors as each row is
+// completed. Ordinary analysis and recovery callers keep the full envelope.
+void compact_completed_rows(Value& analysis,const ControlView& control,Value* page_aliases,
+                            const Value* page_columns=nullptr);
+void project_page_scheduler(Value& finding,const ControlView& control);
+
 inline const Value& member(const Value& value,const char* key) {
     static const Value absent;
     const auto* fields=std::get_if<facts::Object>(&value.data);
@@ -15,17 +22,32 @@ inline const Value& member(const Value& value,const char* key) {
 inline void copy_present(Value& target,const Value& source,const char* key) {
     if(!member(source,key).null())target[key]=member(source,key);
 }
-// Validation reads the envelope's states and continuation. Card explanations
-// read these trees on the finding itself, until preview publication.
-inline void copy_frame_evidence(Value& result,const Value& finding) {
-    for(const auto* key:{"frame_components","d_wakeup_investigation","wakeup_source_graph"})
-        copy_present(result,finding,key);
-    if(member(result,"frame_trace_window").null())copy_present(result,finding,"frame_trace_window");
+// Population validation reads envelope states and falls back to the finding's
+// continuation. Direct cards never publish continuation fields. Their primary
+// conclusion is frozen immediately before supplementary explanations run.
+template<class Publish>
+inline void publish_frame_evidence(const Value& result,Publish publish) {
+    for(const auto* key:{"frame_components","d_wakeup_investigation","wakeup_source_graph",
+            "functions","resource_context","frame_timeline","validation_hypotheses","source_status"})
+        publish(key);
+    if(member(result,"frame_trace_window").null())publish("frame_trace_window");
 }
-inline void project_frame_evidence(Value& result,const Value& finding) {
+inline void project_frame_evidence(Value& result,Value& finding,std::initializer_list<const char*> extras) {
     const auto& work=member(finding,"native_frame_work_facts");
     if(member(work,"_sleep_from_finding").null())copy_present(result,finding,"sleep_investigation");
-    if(member(work,"_defer_card_evidence").null())copy_frame_evidence(result,finding);
+    if(member(work,"_defer_card_evidence").null()) {
+        publish_frame_evidence(result,[&](const char* key){copy_present(result,finding,key);});
+        copy_present(result,finding,"primary_conclusion");
+        copy_present(result,finding,"dependency_continuation");
+        copy_present(result,finding,"continuation");
+        for(const auto* key:extras)copy_present(result,finding,key);
+    } else {
+        // Keep each envelope's original field set. A baseline reference may
+        // acquire attribution later, during the difference pass.
+        facts::Array keys;
+        for(const auto* key:extras)if(!member(finding,key).null())keys.emplace_back(key);
+        finding["native_frame_work_facts"]["_defer_card_evidence"]=std::move(keys);
+    }
 }
 }
 
@@ -86,15 +108,16 @@ inline void project_finding_envelopes(InvestigationResults& investigation,
         for(const auto* key:{"thread_name","process_name"}) {
             copy_present(finding,observation,key);copy_present(result,observation,key);
         }
-        project_frame_evidence(result,finding);
-        for(const auto* key:{"states_ns","unknown_ns","primary_conclusion","query_coverage","evidence",
+        project_frame_evidence(result,finding,{"content_paths","content_path_validation",
+            "presentation_validation","content_submission_summaries"});
+        for(const auto* key:{"states_ns","unknown_ns","query_coverage","evidence",
                 "dependency_remaining_nodes","dependency_diagnostic","thread_identity",
                 "frame_responsibility","frame_responsibility_status","render_thread_ids",
                 "android_frame_scope","joint_frame_scope","frame_display_states_ns","frame_display_unknown_ns",
-                "functions","resource_context","kernel_wait_context","frame_timeline","dependency_continuation",
+                "kernel_wait_context",
                 "decision_ids","selection","investigation_plan","query_profile","analysis_depth",
-                "validation_hypotheses","source_status","continuation","analysis_purpose","metric_kind",
-                "metric_id","count","scope","physical_execution_identity","content_paths","content_path_validation","presentation_validation","content_submission_summaries"})
+                "analysis_purpose","metric_kind",
+                "metric_id","count","scope","physical_execution_identity"})
             copy_present(result,finding,key);
         finding["result"]=std::move(result);
         finding["comparison_contract_id"]=member(comparisons.contract,"id");

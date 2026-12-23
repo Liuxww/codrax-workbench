@@ -44,6 +44,47 @@ class BlockInput:
         return self.stream.fileno()
 
 
+class Snapshot:
+    """Bounded native blocks, owned by one slot in ConsumableInputs."""
+
+    def __init__(self,stream,size,check):
+        from weakref import finalize
+        library=available_library()
+        if not hasattr(library,'perfsage_snapshot_create'):
+            raise NativeUnitUnavailable('原生压缩快照入口未编入运行库，需要配套构建')
+        create=library.perfsage_snapshot_create
+        create.argtypes=()
+        create.restype=ctypes.c_void_p
+        free=library.perfsage_snapshot_free
+        free.argtypes=(ctypes.c_void_p,)
+        free.restype=None
+        append=library.perfsage_snapshot_append
+        append.argtypes=(ctypes.c_void_p,ctypes.c_void_p,ctypes.c_size_t)
+        append.restype=ctypes.c_int
+        self.pointer=create()
+        if not self.pointer:raise MemoryError('native Trace snapshot')
+        finalize(self,free,self.pointer)
+        self.size=size
+        buffer=(ctypes.c_ubyte*min(size,8*1024*1024))()
+        view=memoryview(buffer).cast('B')
+        remaining=size
+        while remaining:
+            count=min(remaining,len(view))
+            offset=0
+            while offset<count:
+                check()
+                length=stream.readinto(view[offset:count])
+                if not length:raise OSError('short staged Trace read')
+                offset+=length
+            code=append(self.pointer,buffer,count)
+            if code==4:raise MemoryError('native Trace snapshot block')
+            if code:raise NativeUnitRejected('invalid Trace snapshot block')
+            remaining-=count
+
+    def __len__(self):
+        return self.size
+
+
 class ConsumableInputs(list):
     """Private buffers and open block inputs for one native call."""
 
@@ -110,8 +151,42 @@ def implementation_identity():
     return dict(abi=1, artifact_sha256=digest)
 
 
+def _decode_document(text):
+    try:
+        document=json.loads(text)
+    except ValueError as exc:
+        raise NativeUnitRejected('native unit returned invalid UTF-8/JSON') from exc
+    if not isinstance(document,dict):
+        raise NativeUnitRejected('native unit returned a non-object result')
+    return document
+
+
+def _restore_cards(document,cancelled):
+    if '_native_subtree_aliases' in document:
+        from .vnext.checkpoint_codec import _restore_subtrees
+        return _restore_subtrees(document,document.pop('_native_subtree_aliases'),cancelled,read_only=True)
+    return document
+
+
+def frame_card_text(raw):
+    """Decode strictly before dropping the sole queue reference to the bytes."""
+    try:
+        return raw.decode('utf-8')
+    except UnicodeError as exc:
+        raise NativeUnitRejected('native unit returned invalid UTF-8/JSON') from exc
+
+
+def decode_frame_cards(text,cancelled):
+    """Expand the existing private transport only after the projection worker is admitted."""
+    if isinstance(text,bytes):
+        text=frame_card_text(text)
+    document=_decode_document(text)
+    del text
+    return _restore_cards(document,cancelled)
+
+
 def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkpoint=False, on_stream=None,
-            owned=None,retained=None,summary_cache=None,window_inputs=None):
+            owned=None,retained=None,summary_cache=None,window_inputs=None,defer_card_decode=False):
     request_metadata = request if isinstance(request, dict) else {}
     metadata_only=(request_metadata.get('schema')=='native-analysis-tools-request/1' and
                    request_metadata.get('action') in ('prepare','reserve','io_plan'))
@@ -227,8 +302,10 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
         call.restype=ctypes.c_int
     elif window_inputs is not None:
         consume=isinstance(window_inputs,ConsumableInputs)
-        block_input=any(isinstance(raw,BlockInput) for raw in window_inputs)
-        name=('perfsage_execute_analysis_unit_read_files' if block_input else
+        packed=any(isinstance(raw,Snapshot) for raw in window_inputs)
+        block_input=packed or any(isinstance(raw,BlockInput) for raw in window_inputs)
+        name=('perfsage_execute_analysis_unit_read_snapshots' if packed else
+              'perfsage_execute_analysis_unit_read_files' if block_input else
               'perfsage_execute_analysis_unit_consume_sources' if consume else
               'perfsage_execute_analysis_unit_window_inputs')
         call=getattr(library,name,None)
@@ -240,12 +317,17 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
             files=(ctypes.c_ssize_t*len(window_inputs))(*(
                 raw.native_handle() if isinstance(raw,BlockInput) else -1 for raw in window_inputs))
             consumed+=(files,)
+        if packed:
+            snapshots=(ctypes.c_void_p*len(window_inputs))(*(
+                raw.pointer if isinstance(raw,Snapshot) else None for raw in window_inputs))
+            consumed+=(snapshots,)
         call.argtypes=(ctypes.c_char_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_uint32),ctypes.POINTER(_Result),
                        ctypes.POINTER(ctypes.c_void_p),ctypes.POINTER(_WindowInput),ctypes.c_size_t)+(
-                       (_InputsConsumed,) if consume else ())+((ctypes.POINTER(ctypes.c_ssize_t),) if block_input else ())
+                       (_InputsConsumed,) if consume else ())+((ctypes.POINTER(ctypes.c_ssize_t),) if block_input else ())+(
+                       (ctypes.POINTER(ctypes.c_void_p),) if packed else ())
         call.restype=ctypes.c_int
         raw_inputs=(_WindowInput*len(window_inputs))(*(
-            _WindowInput(None,raw.size) if isinstance(raw,BlockInput) else
+            _WindowInput(None,raw.size) if isinstance(raw,(BlockInput,Snapshot)) else
             _WindowInput(ctypes.addressof(raw),len(raw)) if raw is not None else _WindowInput()
             for raw in window_inputs))
     elif owned is not None or retained is not None:
@@ -304,29 +386,33 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
             owner=result.owner;result.owner=None;release(owner)
         memory.mark('native_buffer_released_transport_copy_retained')
         copy_s=perf_counter()-copy_started
+        cards=request_metadata.get('marker_learning_transport') in (
+            'native-frame-card-projection/1','native-frame-card-projection/2')
+        if cards and defer_card_decode and not code:
+            LOG.warning('stage=native_transport operation=%s unit=%s result_bytes=%d native_call_s=%.6f decode=projection',
+                        operation,request_metadata.get('unit_identity'),size,completed['elapsed_s'])
+            return raw
         try:
             decode_started=perf_counter()
             decoded=raw.decode('utf-8')
             del raw
-            document = json.loads(decoded)
+            document = _decode_document(decoded)
             del decoded
             memory.mark('python_result_decoded')
             LOG.warning('stage=native_transport operation=%s action=%s unit=%s request_bytes=%d result_bytes=%d '
                 'encode_s=%.6f native_call_s=%.6f copy_release_s=%.6f decode_s=%.6f',
                 operation,request_metadata.get('action'),request_metadata.get('unit_identity'),len(encoded),size,
                 encode_s,completed['elapsed_s'],copy_s,perf_counter()-decode_started)
-        except (UnicodeError,ValueError) as exc:
+        except UnicodeError as exc:
             raise NativeUnitRejected('native unit returned invalid UTF-8/JSON') from exc
-        if not isinstance(document, dict): raise NativeUnitRejected('native unit returned a non-object result')
         if code:
             raise NativeUnitRejected(document.get('error', 'native analysis unit failed: %s' % code))
         if stream is not None and (type(document.get('streamed_bytes')) is not int or
                                    document['streamed_bytes']!=streamed_bytes):
             raise NativeUnitRejected('native stream length does not match receipt: received=%s receipt=%r' %
                                      (streamed_bytes,document.get('streamed_bytes')))
-        if request_metadata.get('marker_learning_transport')=='native-frame-card-projection/1' and '_native_subtree_aliases' in document:
-            from .vnext.checkpoint_codec import _restore_subtrees
-            document=_restore_subtrees(document,document.pop('_native_subtree_aliases'),cancelled,read_only=True)
+        if cards:
+            document=_restore_cards(document,cancelled)
         if 'checkpoint_codec' in document:
             from .vnext.checkpoint_codec import decode
             document=decode(document)
@@ -347,8 +433,9 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
         memory.mark("request_buffer_released_result_retained")
 
 
-def execute(request, *, cancelled=lambda: False,window_inputs=None):
-    return _invoke(request, 'perfsage_execute_analysis_unit', cancelled,window_inputs=window_inputs)
+def execute(request, *, cancelled=lambda: False,window_inputs=None,defer_card_decode=False):
+    return _invoke(request, 'perfsage_execute_analysis_unit', cancelled,window_inputs=window_inputs,
+                   defer_card_decode=defer_card_decode)
 
 
 def reduce(request, *, cancelled=lambda: False, progress=None):

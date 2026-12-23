@@ -330,12 +330,14 @@ class ReportRenderer:
         from markupsafe import Markup
         from .vnext.external_rows import JsonRows
         self._validate_data(report_data,defer_rows=lazy_evidence)
+        # At most three short-lived streams per platform (two sides and evidence).
+        spool_bytes=4*1024*1024
         LOGGER.info(json.dumps({'stage':'html_render','status':'started'},sort_keys=True))
         sidecars=[]
         def append_sidecar(identity,value):
             nonlocal sidecars
             if not isinstance(sidecars,JsonRows):
-                sidecars=resources.enter_context(JsonRows(directory=scratch_dir))
+                sidecars=resources.enter_context(JsonRows(directory=scratch_dir,spool_bytes=spool_bytes))
             sidecars.append_row((identity,value))
 
         answer_ids={}
@@ -411,13 +413,23 @@ class ReportRenderer:
                 details[identity]=share_ledgers(item, 'candidate_details', identity)
             report_data=dict(report_data,frame=dict(report_data['frame'],candidate_details=details))
 
-        # Both versions use the same bounded compaction and evidence sidecars.
+        environment, template, context = self._template(report_data, report_title)
+        encoder = json.JSONEncoder(**dict(environment.policies['json.dumps_kwargs'],
+            ensure_ascii=False,separators=(',',':')))
+        # Evidence IDs follow target-first ingestion. Ledger references follow
+        # JSON key order, which puts baseline_items first with Jinja defaults.
+        # Spool the first field in its final encoding. Only a target that may
+        # reference a later baseline needs to wait for the baseline's ledger IDs.
+        encoded_rows = None
         for field in ('items','baseline_items'):
             items=(report_data.get('frame') or {}).get(field) or []
             if lazy_evidence and items:
                 count_matching = field=='items' and report_data['frame'].get('operation_matching_applied')
                 matched = unmatched = 0
-                projected=resources.enter_context(JsonRows(directory=scratch_dir))
+                projected=resources.enter_context(JsonRows(directory=scratch_dir,spool_bytes=spool_bytes))
+                defer_ledgers = encoded_rows is not None or (field=='items' and encoder.sort_keys and report_data['frame'].get('baseline_items'))
+                if not defer_ledgers:
+                    encoded_rows = projected
                 for position,item in enumerate(items):
                     if isinstance(items,JsonRows):
                         self._validate_frame(item,"frame.%s[%d]" % (field,position))
@@ -435,7 +447,12 @@ class ReportRenderer:
                         item=dict(item,trace_evidence={'_codrax_lazy_evidence':identity})
                     elif evidence:
                         item=dict(item,trace_evidence=evidence)
-                    projected.append_row(item)
+                    if defer_ledgers:
+                        projected.append_row(item)
+                    else:
+                        # Re-project after replacing the live window with its
+                        # lazy reference. Display-only fields depend on it.
+                        projected.append_row(share_ledgers(_compact_frame_item(item), field, position), encoder=encoder)
                 report_data=dict(report_data,frame=dict(report_data['frame'],**{field:projected}))
                 if count_matching:
                     report_data['frame']['reviewed_match_counts'] = dict(matched=matched,unmatched=unmatched)
@@ -444,7 +461,7 @@ class ReportRenderer:
                     report_data=dict(report_data,frame=dict(report_data['frame'],
                         **{field:[share_ledgers(_compact_frame_item(item), field, pos)
                                   for pos, item in enumerate(items)]}))
-        environment, template, context = self._template(report_data, report_title)
+        context['report_data'] = report_data
         marker = '__CODRAX_STREAMED_REPORT_PAYLOAD_72dc93__'
         original = environment.filters['tojson']
         from jinja2 import pass_eval_context
@@ -466,8 +483,6 @@ class ReportRenderer:
         prefix, suffix = shell.split(marker)
         size=len(prefix.encode('utf-8'))
         yield prefix
-        encoder = json.JSONEncoder(**dict(environment.policies['json.dumps_kwargs'],
-            ensure_ascii=False,separators=(',',':')))
         def project_row(rows, position, row):
             item = _compact_frame_item(row)
             for field in ('items', 'baseline_items'):
@@ -477,7 +492,7 @@ class ReportRenderer:
 
         def encode(value):
             from .vnext.external_rows import encode_rows
-            tokens=encode_rows(value,encoder,row_transform=project_row)
+            tokens=encode_rows(value,encoder,row_transform=project_row,encoded_rows=encoded_rows)
             while True:
                 batch=tuple(islice(tokens,128))
                 if not batch: break

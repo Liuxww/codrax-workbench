@@ -3,6 +3,12 @@
 #include "unit_operations_detail.h"
 #include "analysis_evidence.h"
 #include "resource_measurement_index.h"
+#include "trace_lexer_line.h"
+#include "window_source_index.h"
+#include <cstdio>
+#ifdef _WIN32
+#include <io.h>
+#endif
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -291,6 +297,277 @@ void verify_compact_storage(const std::filesystem::path& root){
     assert(events[258].project().json()==event(0).json());
 }
 
+void verify_scheduler_decode(const std::filesystem::path& root){
+    using namespace perfsage::facts;
+    const auto wire=[&](const Store& data,const char* filename){
+        const auto path=root/filename;
+        data.save(path.u8string());
+        std::ifstream input(path,std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>());
+    };
+    // Force the original text grammar with redundant whitespace. Every
+    // source line, time, identity and projected fact must remain identical.
+    const auto text=[&](bool ordinary){
+        const auto path=root/(ordinary?"ordinary.ftrace":"canonical.ftrace");
+        std::ofstream stream(path,std::ios::binary);
+        const auto gap=ordinary?"  ":" ";
+        stream<<"main-10 ( 100) [000] .... 1.000001: sched_switch: prev_comm=idle prev_pid=0"<<gap
+              <<"prev_prio=120 prev_state=R ==> next_comm=main next_pid=10 next_prio=-2 next_info=0x400,0,0x0,0\r\n"
+              <<"main-10 ( 100) [000] .... 1.000002: sched_switch: prev_comm=main prev_pid=10"<<gap
+              <<"prev_prio=-2 prev_state=S ==> next_comm=worker next_pid=20 next_prio=120\n"
+              <<"worker-20 [000] .... 1.000003: sched_waking: comm=main pid=10"<<gap<<"prio=-3 target_cpu=002\n"
+              <<"worker-20 [000] .... 1.000004: sched_switch: prev_comm=worker prev_pid=20"<<gap
+              <<"prev_prio=120 prev_state=R+ ==> next_comm=main next_pid=10 next_prio=-3\n"
+              <<"main-10 [000] .... 1.000005: print: B|10|frame\n"
+              <<"main-10 [000] .... 1.000006: print: E\n";
+        stream.close();
+        const V source=O{{"source_id","mix"},{"path",path.u8string()},{"format","text_ftrace"},
+            {"status","observed"},{"sha256",ordinary?"ordinary":"canonical"},{"side","target"}};
+        const auto loaded=load_sources(A{source},A{source},O{{"_operation_preemption",1}},ControlView{});
+        if(!loaded.entries[0].store)throw std::runtime_error(loaded.entries[0].descriptor.json());
+        const auto& store=*loaded.entries[0].store;
+        assert(store.wake_rows(10).size()==1&&store.point_rows("wake_priority",10).at(0).a()==-3);
+        assert(store.next_info.rows(10).size()==2);
+        assert(store.event_rows("operation_preemption_switches").size()==1);
+        assert(store.event_count==6&&store.quality_count==0);
+        return wire(store,ordinary?"ordinary.psfacts":"canonical.psfacts");
+    };
+    const auto canonical=text(false),ordinary=text(true);
+    assert(!canonical.empty()&&canonical==ordinary);
+    SchedulerPayload payload;
+    const auto decode=[&](const char* body,bool expected){
+        const std::string line=std::string("worker-20 [000] .... 1.000003: sched_wakeup: ")+body;
+        PerfSageTraceLine row{};std::size_t count=0;bool typed=false;
+        const auto rc=lex_fact_line(line,row,count,&payload,typed);
+        assert(rc==0&&count==1&&row.valid&&typed==expected);
+        return row.semantic_status;
+    };
+    decode("comm=main pid=10 prio=-3 target_cpu=002",true);
+    assert(payload.next_priority==-3&&payload.next==10);
+    assert(decode("comm=\"guest task\" pid=10 prio=-3 target_cpu=002",false)==1);
+    assert(decode("comm=main pid=10 prio=-3 target_cpu=002 pid=11",false)==2);
+    assert(decode("comm=main pid=9223372036854775808 prio=-3 target_cpu=002",false)==2);
+    const auto extra=[&](const std::string& fields,const V& policy){
+        const auto path=root/"extra.ftrace";
+        std::ofstream stream(path,std::ios::binary);
+        stream<<"probe-42 ( 40) [002] .... 1.000009: vendor_probe: "<<fields<<"\n"
+              <<"probe-42 ( 40) [002] .... 1.000010: print_phase_delta: event_id=1 delta=0 event_id=2 delta=7\n";
+        stream.close();
+        const V source=O{{"source_id","probe"},{"path",path.u8string()},{"format","text_ftrace"},
+            {"status","observed"},{"sha256","synthetic-probe"},{"side","target"}};
+        return load_sources(A{source},A{source},policy,ControlView{});
+    };
+    const auto headers=extra("display_id=\"panel A\" slot_index=4",O{});
+    const auto* observed=headers.entries[0].store;
+    assert(observed&&observed->event_count==2&&observed->first==1000009000&&observed->last==1000010000);
+    assert(observed->names.at(42)=="probe"&&observed->processes.at(42)==40);
+    const auto adapted=extra("display_id=\"panel A\" slot_index=4",O{
+        {"present_fence_adapter",O{{"event_names",A{"vendor_probe"}}}}});
+    assert(adapted.entries[0].store&&adapted.entries[0].store->event_rows("present_signals")[0].at("display_id").text()=="panel A");
+    const auto duplicate=extra("value=1 value=2",O{});
+    assert(duplicate.entries[0].descriptor.at("error").text()=="duplicate text trace field: value");
+    const auto quoted=extra("value=\"unfinished",O{});
+    assert(quoted.entries[0].descriptor.at("error").text()=="unterminated quoted text trace field");
+
+    // SYS uses the exact length path when the format bound exceeds the
+    // budget. Decode the very same bytes twice, including packed ninfo.
+    const std::string format=
+        "name: sched_switch\nID: 100\nformat:\n"
+        "field:int common_pid; offset:4; size:4; signed:1;\n"
+        "field:int prev_tid; offset:8; size:4; signed:1;\n"
+        "field:int next_tid; offset:12; size:4; signed:1;\n"
+        "field:int pstate; offset:16; size:4; signed:1;\n"
+        "field:int pprio; offset:20; size:4; signed:1;\n"
+        "field:int nprio; offset:24; size:4; signed:1;\n"
+        "field:long ninfo; offset:28; size:8; signed:0;\nprint fmt: ignored\n"
+        "name: sched_wakeup\nID: 101\nformat:\n"
+        "field:int common_pid; offset:4; size:4; signed:1;\n"
+        "field:int pid; offset:8; size:4; signed:1;\n"
+        "field:int success; offset:12; size:4; signed:1;\n"
+        "field:int prio; offset:16; size:4; signed:1;\n"
+        "field:char unused[128]; offset:20; size:128; signed:0;\nprint fmt: ignored\n";
+    std::string data;
+    const auto put=[&](std::uint64_t value,int bytes=4){
+        for(int i=0;i<bytes;++i)data.push_back(char(value>>(8*i)));
+    };
+    put(0x1234,2);put(1,2);put(1);put(2);
+    put(1);put(format.size());data+=format;put(4);put(4096);
+    const auto page=data.size();
+    put(1000000000,8);put(3*42+2*154,8);put(0,1);
+    const auto sw=[&](int delta,int prev,int next,int state){
+        put(delta);put(36,2);put(100);put(prev);put(prev);put(next);put(state);
+        put(120);put(0xfffffffeu);put(0x1234567800000400ULL,8);
+    };
+    sw(1000,0,10,0);sw(2000,10,20,1);
+    for(int success:{0,1}){
+        put(3000+success*1000);put(148,2);put(101);put(20);put(10);put(success);put(0xfffffffdu);
+        data.append(128,'\0');
+    }
+    sw(5000,20,10,256);
+    data.resize(page+4096);
+    const auto path=root/"scheduler.sys";
+    std::ofstream raw(path,std::ios::binary);raw.write(data.data(),data.size());raw.close();
+    const V source=O{{"source_id","sys"},{"path",path.u8string()},{"format","openharmony_sys"},
+        {"status","observed"},{"sha256","synthetic-sys"},{"side","target"}};
+    const auto sys=[&](int budget){
+        const auto loaded=load_sources(A{source},A{source},O{{"max_record_bytes",budget}},ControlView{});
+        if(!loaded.entries[0].store)throw std::runtime_error(loaded.entries[0].descriptor.json());
+        const auto& store=*loaded.entries[0].store;
+        assert(store.event_count==5&&store.quality_count==0);
+        assert(store.wake_rows(10).size()==1&&store.wake_rows(10)[0].line()==4);
+        assert(store.point_rows("wake_priority",10).at(0).a()==-3);
+        assert(store.next_info.rows(10).size()==2);
+        return wire(store,budget==128?"exact.psfacts":"bound.psfacts");
+    };
+    const auto exact=sys(128),bound=sys(65536);
+    assert(!exact.empty()&&exact==bound);
+    const auto limited=load_sources(A{source},A{source},O{{"max_record_bytes",32}},ControlView{});
+    assert(limited.entries[0].descriptor.at("status").text()=="budget_exhausted");
+
+    // Replay against the independent single-pass selected-window decoder.
+    // A second body alias changes wire-order selection outside the window.
+    // A malformed auxiliary field may still leave a usable outside body.
+    for(int variant=0;variant<3;++variant) {
+        data.resize(page+4096);
+        std::string marker_format="name: print\nID: 102\nformat:\n"
+            "field:int common_pid; offset:4; size:4; signed:1;\n"
+            "field:char buf[32]; offset:8; size:32; signed:0;\n";
+        if(variant==1)marker_format+="field:char str[32]; offset:40; size:32; signed:0;\n";
+        if(variant==2)marker_format+="field:int extra; offset:72; size:4; signed:0;\n";
+        marker_format+="print fmt: ignored\n";
+        const std::string processes="10 100\n20 200\n";
+        put(1);put(marker_format.size());data+=marker_format;
+        put(3);put(processes.size());data+=processes;
+        put(4);put(4096);const auto marker_page=data.size();
+        put(1000000000,8);put(3*78,8);put(0,1);
+        const auto marker=[&](int delta,int tid,const char* body,const char* alias){
+            put(delta);put(72,2);const auto start=data.size();
+            put(102);put(tid);data+=body;data.resize(start+40);data+=alias;data.resize(start+72);
+        };
+        marker(6000,10,"B|7|outside","B|9|alias");
+        marker(7000,20,"B|7|inside","B|8|unused");
+        marker(8000,20,"E","E");
+        data.resize(marker_page+4096);
+        const auto probe=root/("locks-"+std::to_string(variant)+".sys");
+        std::ofstream file(probe,std::ios::binary);file.write(data.data(),data.size());file.close();
+        V asset=source;asset["path"]=probe.u8string();asset["sha256"]=probe.filename().u8string();
+        std::vector<WindowSourceIndex> index(1);
+        ControlView control{};control.window_indexes=&index;
+        const auto catalogue=load_sources(A{asset},A{asset},O{{"_frame_catalogue_only",1}},control);
+        assert(catalogue.entries.front().store&&index.front().sys);
+        V policy=O{{"_frame_fact_ranges",O{{"sys",A{A{1000004000,1000006000},A{1000007000,1000009000}}}}}};
+        const auto replay=load_sources(A{asset},A{asset},policy,control);
+        policy["max_record_bytes"]=128; // force exact-size, generic scheduling fields
+        const auto direct=load_sources(A{asset},A{asset},policy,ControlView{});
+        const auto* a=replay.entries.front().store;
+        const auto* b=direct.entries.front().store;
+        if(!a||!b)throw std::runtime_error(replay.entries.front().descriptor.json()+direct.entries.front().descriptor.json());
+        assert(a->decode_statistics.json()==b->decode_statistics.json());
+        const auto left=wire(*a,"locks-replay.psfacts"),right=wire(*b,"locks-direct.psfacts");
+        assert(!left.empty()&&left==right);
+        const auto& owners=a->metadata.at("lock_namespace_processes");
+        assert(owners.at(variant==1?"9":"7").items().at(0).integer()==100);
+        if(!variant)assert(owners.at("7").items().at(1).integer()==200);
+        if(variant==2)assert(a->quality_count==2);
+    }
+}
+
+void verify_block_windows(const std::filesystem::path& root){
+    const auto text_path=root/"block.ftrace";
+    std::ofstream stream(text_path,std::ios::binary);
+    stream<<"main-10 ( 100) [000] .... 1.000001: sched_switch: prev_comm=idle prev_pid=0 prev_state=R ==> next_comm=main next_pid=10\r\n"
+          <<"main-10 ( 100) [000] .... 1.000002: sched_switch: prev_comm=main prev_pid=10 prev_state=S ==> next_comm=worker next_pid=20\r\n"
+          <<"main-10 ( 100) [000] .... 1.000003: print: B|7|foreign-namespace\r\n"
+          <<"main-10 ( 100) [000] .... 1.000004: print: E\r\n";
+    // The gap spans both the sequential read boundary and many replay
+    // blocks. Its switches and namespace mapping remain observable.
+    const std::string padding(1000,'z');
+    for(int i=0;i<4100;++i)
+        stream<<"worker-20 [000] .... 1.000005: vendor_probe: payload="<<padding<<"\r\n";
+    stream<<"worker-20 [000] .... 1.000006: sched_waking: comm=main pid=10 prio=99 target_cpu=000\n"
+          <<"worker-20 [000] .... 1.000007: sched_switch: prev_comm=worker prev_pid=20 prev_state=R+ ==> next_comm=main next_pid=10\n";
+    for(int i=0;i<200;++i)
+        stream<<"main-10 [000] .... 1.000008: vendor_probe: payload="<<padding<<"\n";
+    stream<<"main-10 [000] .... 1.000009: cpu_frequency: cpu_id=0 state=1000000\n";
+    for(int i=0;i<200;++i)
+        stream<<"main-10 [000] .... 1.000010: vendor_probe: payload="<<padding<<"\n";
+    stream<<"main-10 [000] .... 1.300000: print: B|10|selected\n"
+          <<"main-10 [000] .... 1.300001: print: E\n"
+          <<"main-10 [000] .... 1.300002: sched_switch: prev_comm=main prev_pid=10 prev_state=D ==> next_comm=worker next_pid=20";
+    stream.close();
+    for(bool sys:{false,true}) {
+        const auto path=sys?root/"scheduler.sys":text_path;
+        const V source=O{{"source_id","raw"},{"path",path.u8string()},{"format",sys?"openharmony_sys":"text_ftrace"},
+            {"status","observed"},{"sha256",sys?"synthetic-sys":"synthetic-text"},{"side","target"}};
+#ifdef _WIN32
+        std::FILE* opened=nullptr;
+        _wfopen_s(&opened,path.c_str(),L"rb");
+        std::unique_ptr<std::FILE,decltype(&std::fclose)> file(opened,std::fclose);
+#else
+        std::unique_ptr<std::FILE,decltype(&std::fclose)> file(std::fopen(path.c_str(),"rb"),std::fclose);
+#endif
+        if(!file)throw std::runtime_error("cannot open synthetic block Trace");
+        std::vector<WindowSourceIndex> mapped(1),blocks(1);
+        auto& input=blocks.front();
+#ifdef _WIN32
+        input.file=_get_osfhandle(_fileno(file.get()));
+#else
+        input.file=fileno(file.get());
+#endif
+        input.source_bytes=std::filesystem::file_size(path);
+        ControlView memory{},chunked{};memory.window_indexes=&mapped;chunked.window_indexes=&blocks;
+        const auto wire=[&](const perfsage::facts::Store& store,const char* name){
+            const auto out=root/name;
+            store.save(out.u8string());
+            std::ifstream bytes(out,std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(bytes),std::istreambuf_iterator<char>());
+        };
+        for(int mode=0;mode<4;++mode){
+            V policy=O{};
+            if(!mode)policy["_frame_catalogue_only"]=1;
+            else {
+                const A ranges=mode==2?A{}:sys?A{A{1000004000,1000006000}}:
+                    A{A{1100000000,1500000000}};
+                policy["_frame_fact_ranges"]=O{{"raw",ranges}};
+                if(mode==3)policy["_operation_preemption"]=1;
+            }
+            const auto prior=input.sys;
+            const auto baseline=load_sources(A{source},A{source},policy,memory);
+            const auto actual=load_sources(A{source},A{source},policy,chunked);
+            const auto* expected=baseline.entries.front().store;
+            const auto* found=actual.entries.front().store;
+            if(!expected||!found)throw std::runtime_error(baseline.entries.front().descriptor.json()+actual.entries.front().descriptor.json());
+            assert(!input.raw&&input.text.empty());
+            if(sys)assert(input.sys&&(!mode||input.sys==prior));
+            else assert(input.text_blocks&&mapped[0].text_complete);
+            assert(expected->decode_statistics.json()==found->decode_statistics.json());
+            // Empty windows can still carry source resource points without
+            // any retained event line. Compare their in-memory projection.
+            if(mode==2){
+                assert(expected->project({}).json()==found->project({}).json());
+                assert(found->event_count==0&&found->first==expected->first&&found->last==expected->last);
+                continue;
+            }
+            const auto left=wire(*expected,"mapped.psfacts"),right=wire(*found,"blocks.psfacts");
+            assert(!left.empty()&&left==right);
+            if(mode==1&&!sys){
+                assert(found->metadata.at("lock_namespace_processes").at("7").items().at(0).integer()==100);
+                assert(found->point_rows("cpu_frequencies",0).size()==1);
+                assert(!found->states.at(10).empty());
+            }
+        }
+        const V bounded=O{{"_frame_fact_ranges",O{{"raw",A{}}}},{"max_events",4}};
+        const auto limited=load_sources(A{source},A{source},bounded,chunked);
+        assert(limited.entries[0].descriptor.at("status").text()=="budget_exhausted");
+        const std::uint32_t stop=1;
+        chunked.cancelled=&stop;
+        bool cancelled=false;
+        try{load_sources(A{source},A{source},bounded,chunked);}
+        catch(const std::runtime_error& e){cancelled=std::string(e.what()).find("cancelled")!=std::string::npos;}
+        assert(cancelled);
+    }
+}
+
 void verify_text_scheduler(const std::filesystem::path& root){
     const auto path=root/"scheduler.ftrace";
     std::ofstream stream(path,std::ios::binary);
@@ -467,6 +744,8 @@ int main(int argc,char** argv){
         verify_resource_index_blocks();
         verify_sparse_function_and_evidence();
         verify_compact_storage(root);
+        verify_scheduler_decode(root);
+        verify_block_windows(root);
         if(argc==2&&std::string(argv[1])=="--packed-store"){
             std::filesystem::remove_all(root);
             std::cout<<"packed state and metadata storage tests passed\n";

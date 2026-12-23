@@ -70,7 +70,9 @@ def vendored_candidate(root):
     header=source.parent/'boost/container/small_vector.hpp'
     header.parent.mkdir(parents=True);header.write_bytes(b'controlled vendored header')
     license=source.parent/'boost/LICENSE_1_0.txt';license.write_bytes(b'controlled license')
-    for path in (header,license):
+    codec=source.parent/'third_party/lz4/lz4.c'
+    codec.parent.mkdir(parents=True);codec.write_bytes(b'controlled codec')
+    for path in (header,license,codec):
         value['sources'][str(path.resolve())]=hashlib.sha256(path.read_bytes()).hexdigest()
     receipt.write_text(json.dumps(value),encoding='utf8')
     return library,receipt,header,license,value

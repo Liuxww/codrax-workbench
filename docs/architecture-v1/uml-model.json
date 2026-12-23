@@ -448,7 +448,7 @@
         "checkpoint_codec: v1 payload/v2 budget aliases; full reads independently mutable; resume-only validates aliases without discarded payload copies; old files readable",
         "native checkpoint stream: complete durable v1/v2 bytes, hash only fully written chunks, reject short writes before commit, original identity validation and atomic gate; metadata header only for validation",
         "checkpoint shared-fields/3: native equal-large result mirrors and wait-chain aliases; strict paths, independent mutable restoration; logical outputs unchanged",
-        "result_writer: memory-first private SQLite evidence pool with 512MiB page estimate; same SHA/IDs/codec, ordered disk fallback without backup or iterator replay; close pool/temp on cancel/failure and preserve prior final result"
+        "result_writer: insertion-ordered evidence dictionary, estimated 512 MiB including 256 bytes per unique payload. Preserve SHA/IDs/codec, spill in order to private SQLite without backup or iterator replay. Close pool/temp on cancel/failure and preserve prior final result"
       ]
     },
     "ArtifactRepository": {
@@ -594,6 +594,7 @@
     "KernelClientPort": {
       "kind": "interface",
       "members": [
+        "append_frame_differences -> project_native_frame_explanations -> compact_completed_frame_results: retain the decision ledger for incremental merges, restore frame identities before explanations, then project repeated evidence after per-frame compaction. Internal ownership markers are not published.",
         "open(facts, context): SessionHandle",
         "analyze_batch(session, batch, cancel): ResultBatchRef",
         "close(session): void",
@@ -608,7 +609,10 @@
       "kind": "adapter",
       "members": [
         "ConsumableInputs -> perfsage_execute_analysis_unit_consume_sources: release each private full text or SYS buffer by manifest index after its last read and SYS Reader destruction. The source count signals that all readers have joined, including both window passes. Keep quota until return. Ordinary buffers stay borrowed.",
-        "WorkingSetPrefetch -> BlockInput -> ConsumableInputs -> perfsage_execute_analysis_unit_read_files: single-pass local sources use one leased file handle per manifest index. TextBlocks preserves line boundaries and lookahead. SysBlocks reads by file offset for the ordered page merge. Release after readers join on success, cancellation or failure.",
+        "WorkingSetPrefetch -> ConsumableInputs -> WindowSourceIndex: BlockInput borrows a local file. Snapshot owns a WindowSnapshot containing private 256 KiB LZ4 or raw blocks. perfsage_execute_analysis_unit_read_snapshots accepts both and contiguous inputs in manifest order. The lease outlives its readers.",
+        "TextBlockIndex reuses scheduler fields in selected spans and resolves strings from the original lines. SysWindowRun packs eligible wakeups and idle switches in two words. Other transitions retain full fields or original offsets.",
+        "finding_projection::project_page_scheduler -> frame_card_records._page_ledger: private _scheduler_display columns preserve peer order and expand before page rendering. Full analysis and deferred tools keep original evidence until consumption.",
+        "TextBlockIndex merges scheduler transitions and bounded sparse source lines in physical order. SYS merges cached page batches, discarding provisional facts and ordering the complete inventory on cross-batch regression.",
         "open(facts, context): SessionHandle",
         "analyze_batch(session, batch, cancel): ResultBatchRef",
         "close(session): void",
@@ -635,6 +639,7 @@
         "Workbench streamed reduction releases compute before writing coalesced result chunks and reacquires the same width before resuming native encoding",
         "native reduction consumes completed shard arrays by move after canonical duplicate checks; registered Trace stream reduction stores complete findings and Candidate rows privately, retains computed grouping/history projections, applies sparse edits and streams original rows directly; other global output remains materialized",
         "Trace reduction findings: one-pass ijson decoding into invocation-owned JsonRows; project saved previews per row, close on failure or after publication; published ResultFindings references retain ordering and complete row content",
+        "append_frame_differences -> project_native_frame_explanations -> compact_completed_frame_results: retain the decision ledger for incremental merges, restore frame identities before explanations, then project repeated evidence after per-frame compaction. Internal ownership markers are not published.",
         "Fence reduce stream subtree codec/2: explicit paired request; bounded header; aliases in body stream; restore before public return",
         "High frame intensity: Python freezes codrax.analysis_intensity=high; C++ admits all valid target/baseline jank findings and reserves all without residual/ratio sampling; deterministic first root unchanged",
         "Medium frame intensity: C++ supported_root and impact admission select unresolved target/baseline frames; reserve all without sampling; low disables model dispatch; existing first roots remain unchanged",
@@ -2577,7 +2582,8 @@
       "members": [
         "entries: stable metadata and unit-owned completed Store lifetimes; parser concurrency is separate",
         "windowed SYS/text releases catalogue Stores before strict window hydration; source-local record/line index and read-only raw view survive to the end of hydration; FrameDirectory/FrameMatchPlan keep value identities",
-        "WindowSourceIndex keeps compact text headers with exact per-line reparse for wide fields. SYS reuses format-scoped scheduler identity scratch space for one decode.",
+        "WindowSourceIndex retains reusable text spans through the input lease. Stop reads at gap boundaries while preserving IPA lookahead. SysWindowRun fits a merge checkpoint and gap facts into the existing 1024 offsets or retains the original locations.",
+        "execute -> investigation -> finding_projection.compact_completed_rows: retain paired and ambiguous evidence for validation. Direct page transport releases consumed ledgers and collects row-local aliases in original order. Delayed cards retain recovery data.",
         "acquire(index): SourceLease through borrowed fact consumption",
         "scope measurement and initial root investigation: source-local lanes within min(8, leased workers), sequential per-source scopes, isolated query ledgers/cache locks, original scope-order merge after future drain; no new persistence",
         "loaded(): ordered source lease range",
@@ -2632,6 +2638,7 @@
         "Recovery reads committed results. New raw assets omit cache_directory, so native Store stays in memory. Explicit legacy fact assets remain readable.",
         "frame_result_order(identity,ordinal) streams ordered cards. Commit case_summary_v1 with completed_unit for eligible frames. Invalidate on replacement. Project only summary fields for display and collect inode requests only for mapped inputs.",
         "save: encode/hash outside publication gate; commit at most 500 rows or 4 MiB per SQLite NORMAL/WAL transaction; oversized single row alone; completion header last; user accepts power-loss rollback and rerun",
+        "frame_text(data, observation): read original TEXT or per-card zlib BLOB. SHA-256 and batch limits use uncompressed JSON. Resume and CompletedReportSource verify each restored row before projection.",
         "database_path(run, request): completed-frames/sha256(unit_identity).sqlite; unit writer gate spans save/close; task publication fence only commits header; final checkpoint outside task fence; legacy shared DB read only",
         "cancel/SQL failure: rollback current batch, retain committed batches; log transaction count and max publication lock wait/hold time",
         "load(tokens=all|partial|none): same row and header validation; only build completed-frame-token/1 for the requested consumption path",
@@ -2672,6 +2679,9 @@
         "drawing_timelines: bind baseline_jank_cards by source, thread and callback offset once per shared series for frame-card labels",
         "forward native dominant_states to HTML projection for each side; fill only missing frame states in the root list without repeating partial explanations or changing counts",
         "native-frame-card-projection/1: consume native learning batches and read-only finding aliases for direct and owned finalize; reuse baseline by observation within one case and isolate pair edits",
+        "native-frame-card-projection/2: direct page writer supplies existing audit and function columns. After explanations and call lookup, project component supply witnesses, preserve candidate indices and keep completed cards intact. Transport fields excluded from checkpoint identity",
+        "Page scheduler: freeze display columns once, keep ordered successor observations until the final pair. Text Builder.consume_decoded uses the existing lexer classification and selection. SYS catalogue reuses typed scheduling fields under the same validation budget",
+        "Private frame card publication keeps pending status and saved page tokens. Full analysis replay retains completed_evidence_checks.",
         "direct cards omit population receipt and optional UI/RT ledger after validation; tool intermediates retain both; request owns opaque replay cards until finding assembly",
         "retain exact native-selected external jank scopes without doFrame/vsync markers; verify full scope identity; no frame inference from CPU occupancy",
         "optional frame_count_summary: forward native catalogue source/side/application counts; no baseline root or fact payload for counting",
@@ -2693,6 +2703,7 @@
         "worker-local SQLite caches; at most workers pending summaries; ordered overview projection and atomic publication",
         "use catalogue scalar counts when present; legacy checkpoints fall back to existing frame records without recounting roots",
         "stream final cards into indexed analysis.json, then existing HTML renderer",
+        "Lazy HTML rows: assign window IDs target first and ledger references in output order. JsonRows.append_row(encoder) and encode_rows(encoded_rows) replay the first projected collection with the same compact encoder before HTML escaping",
         "HTML-only export: exclude unused target/baseline frame_analysis and summary_context without mutating saved cards; compact escaped UTF-8 JSON; share exact full trace windows in existing inline JSON blocks via _codrax_lazy_window and bounded eight-block cache; no new class relationship, Trace query or native decision",
         "report_html_projection.project_frame_fields: HTML-only consumer projection after saved conclusion formatting; four problem_causes fields, analysis/difference consumer fields, compact IO identities and measurements; same-conclusion exact IO dedup preserves first source order and distinct version/thread/count/impact; no saved verdict mutation or new class relation",
         "platform_reports: use admitted native frame counts to retain observed platforms with zero jank; render the per-platform jank census and finalized observations through the same overview, operation and frame contracts in one HTML",
@@ -2815,6 +2826,7 @@
       "kind": "orchestrator",
       "members": [
         "SummaryPublication.operation_progress: publish first comparison snapshot per platform, keep operation progress and recovery receipts current, persist one combined terminal report",
+        "Direct final publication: CompletedReportSource.iter_records(on_card) -> CardRecords.publication_rows -> FrameReportScan.packed -> SavedFrameCards. Share up to 4 MiB of verified compressed rows by global position across platforms, reapply display and ledger projections. Misses use ResultReader.",
         "SummaryPublication -> PublishedCardRows -> write_frame_preview: sealed CardRecords or PreviewRows. FrameReportScan.refresh projects current links and metadata. Workbench revisions link verified frames. replace_frame_metadata exports standalone terminal output.",
         "frame_render_identity + report_file_identity: retain HTML only for identical terminal inputs and unchanged files within the same sealed publication. Always export standalone JSON.",
         "MemoryObservation(timing=True).mark(phase): per-boundary wall, thread CPU, process RSS and process IO deltas. publication_commit times the guarded steps separately.",
@@ -3059,6 +3071,7 @@
         "drain all queued actions on failure/cancel; action finally closes native owner before retire",
         "ordered callbacks wait on case threads after writer/device release; drain transferred writes before cancellation returns; callback time remains unit time",
         "submit(outcome, action, unit=None): existing writer/queue limits unchanged; completion_queue records result estimate, admission wait, executor dispatch wait, action duration and unit/byte backpressure reason outside queue lock.",
+        "Eligible parallel direct cards enter CompletionWriters as original UTF-8 bytes with exclusive queue capacity. decode_frame_cards(raw, cancelled) restores aliases on one compute permit before learning.",
         "Python frame-card projection leaves disk_writer, reacquires one existing compute permit, then returns it before result save; preserve queue count/byte backpressure and deferred cleanup ownership"
       ]
     },

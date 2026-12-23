@@ -31,6 +31,37 @@ def sample(tmp_path, deferred=False):
     return req,value
 
 
+def test_terminal_card_reuse_preserves_order_paths_and_overflow(tmp_path,monkeypatch):
+    from perfsage.vnext.result_store import ResultReader,write_result
+    req,out=sample(tmp_path,True)
+    frame=out['analysis']['findings'][0]['frame_card']['target']
+    frame['blocking_chain']=[dict(thread_name='worker',thread_id=7,
+        root_cause=dict(status='supported',io_detail=dict(file='cached.db',ino=23,dev='8:1')))]
+    ref=completed_frames.save(tmp_path,req,out,nullcontext,lambda:False)
+    with CompletedReportSource([ref],lambda:False) as source:
+        source.io_paths=InodePaths(req['manifest']['sources'],lambda:False)
+        db,_,_=source._read_header(0)
+        size=db.execute('SELECT length(data) FROM frame_result ORDER BY ordinal LIMIT 1').fetchone()[0]
+        monkeypatch.setattr(frame_card_report,'_RENDER_CARD_BYTES',size+256)
+        packed={}
+        rows=frame_card_report.CardRecords(source).publication_rows(packed)
+        path=tmp_path/'analysis.json'
+        write_result(path,dict(out['analysis'],findings=rows))
+        assert list(packed)==[0]
+        reader=ResultReader(path)
+        positions=[2,0,1,0]
+        expected=list(frame_card_report.SavedFrameCards(reader,positions=positions))
+        calls=[]
+        read=reader.finding_at
+        def fetch(position):
+            calls.append(position)
+            return read(position)
+        monkeypatch.setattr(reader,'finding_at',fetch)
+        actual=list(frame_card_report.SavedFrameCards(reader,positions=positions,packed=packed))
+        assert actual==expected
+        assert calls==[2,1]
+
+
 @pytest.mark.parametrize('blocker',[False,True])
 def test_summary_without_names_only_projects_blocking_chains(tmp_path,monkeypatch,blocker):
     req,out=sample(tmp_path,True)
@@ -197,6 +228,43 @@ def test_summary_integrity_and_cancel(tmp_path):
         with pytest.raises(NativeUnitRejected,match='summary checksum mismatch'):
             frame_card_report._project_case(source,0)
         assert list(source.iter_records(0))==out['analysis']['findings']
+
+
+def test_mixed_compressed_and_legacy_cards_keep_digest_and_projections(tmp_path):
+    req,out=sample(tmp_path)
+    rows=out['analysis']['findings']
+    rows[0]['frame_card']['target']['frame_analysis']={'source':'原始证据'}
+    ref=completed_frames.save(tmp_path,req,out,nullcontext,lambda:False)
+    with closing(sqlite3.connect(ref['path'])) as db:
+        packed,digest=db.execute('SELECT data,digest FROM frame_result WHERE ordinal=0').fetchone()
+        raw=completed_frames._encode(rows[0])
+        assert isinstance(packed,bytes) and len(packed)<len(raw.encode('utf8'))//2
+        assert completed_frames._digest(raw)==digest
+        db.execute('UPDATE frame_result SET data=? WHERE ordinal=1',(completed_frames._encode(rows[1]),))
+        db.commit()
+    assert completed_frames.load(tmp_path,req,tokens='none')[0]==out
+    with CompletedReportSource([ref],lambda:False) as source:
+        assert source.read(0,['findings'])['findings']==rows
+        assert list(source.iter_records(0))==rows
+        summary=list(source.iter_records(0,summary=True))
+        assert all('trace_evidence' not in row['frame_card'] for row in summary)
+        assert summary[0]['frame_card']['target']['frame_analysis']=={'source':'原始证据'}
+
+
+@pytest.mark.parametrize('bad', ['truncated','replaced'])
+def test_bad_compressed_card_rejected_on_resume_and_publication(tmp_path,bad):
+    req,out=sample(tmp_path)
+    ref=completed_frames.save(tmp_path,req,out,nullcontext,lambda:False)
+    with closing(sqlite3.connect(ref['path'])) as db:
+        first,second=[row[0] for row in db.execute('SELECT data FROM frame_result ORDER BY ordinal LIMIT 2')]
+        db.execute('UPDATE frame_result SET data=? WHERE ordinal=0',(first[:-1] if bad=='truncated' else second,))
+        db.commit()
+    error='corrupt compressed' if bad=='truncated' else 'checksum mismatch'
+    with pytest.raises(NativeUnitRejected,match=error):
+        completed_frames.load(tmp_path,req)
+    with CompletedReportSource([ref],lambda:False) as source:
+        with pytest.raises(NativeUnitRejected,match=error):
+            next(source.iter_records(0,summary=True))
 
 
 def test_inode_index_restores_each_side_against_its_own_map(tmp_path):

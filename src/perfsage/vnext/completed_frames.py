@@ -65,6 +65,15 @@ def _digest(value):
     return hashlib.sha256(value.encode('utf8')).hexdigest()
 
 
+def frame_text(data,observation):
+    """Existing TEXT and per-card zlib BLOBs share the original JSON digest."""
+    if isinstance(data,str):return data
+    try:
+        return zlib.decompress(data).decode('utf8')
+    except (zlib.error,UnicodeDecodeError) as error:
+        raise NativeUnitRejected('corrupt compressed frame result: '+observation) from error
+
+
 def database_path(run,request):
     """Stable unit ownership without treating an external identity as a path."""
     from ..runtime_storage import artifact_directory
@@ -97,6 +106,7 @@ def load(run,request,*,tokens:Literal['all','partial','none']='all'):
         records={}
         for observation,data,digest in db.execute(
                 'SELECT observation,data,digest FROM frame_result WHERE identity=? ORDER BY ordinal',(identity,)):
+            data=frame_text(data,observation)
             if _digest(data)!=digest:raise NativeUnitRejected('completed frame result checksum mismatch: '+observation)
             row=json.loads(data)
             if row.get('observation_id')!=observation or type(row.get('frame_result_complete')) is not bool:
@@ -169,7 +179,8 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
     summaries=None
     paths=None
     has_maps=False
-    if analysis.get('frame_card_schema')==SCHEMA:
+    cards=analysis.get('frame_card_schema')==SCHEMA
+    if cards:
         from .completed_reports import case_summary
         sources=request['manifest']['sources']
         if any(s.get('io_map_deferred') or s.get('io_map_prepared') for s in sources):
@@ -225,6 +236,13 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
             encoding=perf_counter();cpu=thread_time()
             data=_encode(row);encoded=data.encode('utf8')
             size=len(encoded);checksum=hashlib.sha256(encoded).hexdigest()
+            # Compress before entering the writer gate. Keep batch and resume
+            # boundaries based on the original UTF-8 bytes, including on retry.
+            if cards and size>=4096:
+                packed=zlib.compress(encoded,1)
+                if len(packed)<size:data=packed
+                del packed
+            del encoded
             raw_cpu+=thread_time()-cpu;raw_s+=perf_counter()-encoding
             # Only a source with a map can require deferred lookup. Collect from
             # the unabridged card, including chart annotations and both sides.

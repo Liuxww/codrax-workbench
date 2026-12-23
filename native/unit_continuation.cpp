@@ -1,4 +1,5 @@
 #include "unit_continuation.h"
+#include "unit_json.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -150,25 +151,33 @@ analysis::DependencyResult deserialize_result(const V& value) {
 }
 
 Value serialize_continuation_state(const std::vector<DependencyWaitGraphState>& states) {
-    A graph_rows,visited_rows,frontier_rows;graph_rows.reserve(states.size());
+    A graph_rows,visited_rows,frontier_rows;graph_rows.reserve(states.size());visited_rows.reserve(states.size());
     for(const auto& state:states) {
         if(state.nodes.size()%9||state.edges.size()%6||state.frontier.size()%4||
                 state.ranking.size()%8||state.contribution_spans.size()%3)
             throw std::runtime_error("native wait-graph state has an invalid column width");
-        graph_rows.emplace_back(O{{"thread_id",state.thread_id},{"start_ns",state.start_ns},{"end_ns",state.end_ns},
-            {"nodes",integer_column(state.nodes)},{"edges",integer_column(state.edges)},
-            {"frontier",integer_column(state.frontier)},{"ranking",integer_column(state.ranking)},
-            {"contribution_spans",integer_column(state.contribution_spans)},
-            {"truncated",state.truncated}});
-        std::vector<I> visited;visited.reserve(state.nodes.size()/9*3);
+        // Build the signed columns in their final owners. Initializer lists
+        // copy their const elements, including every nested Value array.
+        auto& graph=graph_rows.emplace_back(graph_identity(state));
+        graph["nodes"]=integer_column(state.nodes);graph["edges"]=integer_column(state.edges);
+        graph["frontier"]=integer_column(state.frontier);graph["ranking"]=integer_column(state.ranking);
+        graph["contribution_spans"]=integer_column(state.contribution_spans);
+        graph["truncated"]=state.truncated;
+        auto& visited=visited_rows.emplace_back(V::object());
+        visited["graph"]=graph_identity(state);
+        A nodes;nodes.reserve(state.nodes.size()/9*3);
         for(std::size_t i=0;i<state.nodes.size();i+=9)
-            visited.insert(visited.end(),{state.nodes[i],state.nodes[i+1],state.nodes[i+2]});
-        visited_rows.emplace_back(O{{"graph",graph_identity(state)},{"nodes",integer_column(visited)}});
-        if(!state.frontier.empty())frontier_rows.emplace_back(O{{"graph",graph_identity(state)},
-            {"nodes",integer_column(state.frontier)}});
+            for(std::size_t j=0;j<3;++j)nodes.emplace_back(state.nodes[i+j]);
+        visited["nodes"]=std::move(nodes);
+        if(!state.frontier.empty()) {
+            auto& frontier=frontier_rows.emplace_back(V::object());
+            frontier["graph"]=graph_identity(state);frontier["nodes"]=integer_column(state.frontier);
+        }
     }
-    return O{{"graph_states",std::move(graph_rows)},{"visited",std::move(visited_rows)},
-        {"frontier",std::move(frontier_rows)}};
+    V saved=V::object();
+    saved["graph_states"]=std::move(graph_rows);saved["visited"]=std::move(visited_rows);
+    saved["frontier"]=std::move(frontier_rows);
+    return saved;
 }
 
 const V* find_prior_receipt(const V& previous,const std::string& observation_id) {
@@ -264,35 +273,39 @@ V receipt_signature(const V& identity,const std::string& query_json,
     return signature;
 }
 
-Value make_receipt(const V& identity,const std::string& query_json,const std::string& analysis_hash,I generation,
-        I effective_limit,I graph_allowance,const analysis::DependencyResult& result) {
-    auto state=serialize_continuation_state(result.wait_graph_states);
-    const auto& frontier=get(state,"frontier");
-    bool resumable=false;for(const auto& row:frontier.items())if(!get(row,"nodes").items().empty())resumable=true;
-    A gaps;for(const auto& gap:result.quality_gaps)gaps.push_back(gap);
-    const char* status=result.status==analysis::DependencyStatus::ready?"ready":
-        result.status==analysis::DependencyStatus::cancelled?"cancelled":"unresolved";
-    auto completed=serialize_result(result);
-    V effective_budget=O{{"max_dependency_nodes",effective_limit},
-        {"remaining_dependency_nodes",result.remaining_nodes},
-        {"investigated_dependency_nodes",result.investigated_nodes},
-        {"graph_node_allowance",graph_allowance}};
-    // The signature already owns all graph and evidence fields needed by the
-    // receipt. Hash its original representation before changing the envelope.
-    auto receipt=receipt_signature(identity,query_json,analysis_hash,generation,
-        std::move(state["graph_states"]),std::move(completed),std::move(gaps),
-        std::move(effective_budget),std::move(state["visited"]),std::move(state["frontier"]));
-    const auto integrity=short_hash(receipt.json());
+Value finish_receipt(V receipt,const std::string& query_key,const std::string& integrity) {
+    bool resumable=false;
+    for(const auto& row:get(receipt,"frontier").items())if(!get(row,"nodes").items().empty())resumable=true;
     const V token=resumable?V("native-dependency/1/"+integrity):V();
     receipt["query_identity"]=std::move(receipt["identity"]);
     auto& fields=std::get<O>(receipt.data);
     fields.erase("identity");fields.erase("query_json");
     receipt["schema"]="native-dependency-continuation/1";
-    receipt["query_fingerprint"]=short_hash(query_json);
+    receipt["query_fingerprint"]=query_key;
     receipt["receipt_fingerprint"]=integrity;
-    receipt["status"]=status;receipt["continuation_token"]=token;
-    receipt["eligible_observation_ids"]=resumable?A{get(identity,"observation_id")}:A{};
+    receipt["status"]=get(receipt.at("completed"),"status");receipt["continuation_token"]=token;
+    receipt["eligible_observation_ids"]=resumable?A{get(receipt.at("query_identity"),"observation_id")}:A{};
     return receipt;
+}
+
+Value make_receipt(const V& identity,const std::string& query_json,const std::string& query_key,
+        const std::string& analysis_hash,I generation,I effective_limit,I graph_allowance,
+        const analysis::DependencyResult& result,std::string* packed) {
+    auto state=serialize_continuation_state(result.wait_graph_states);
+    A gaps;for(const auto& gap:result.quality_gaps)gaps.push_back(gap);
+    V effective_budget=O{{"max_dependency_nodes",effective_limit},
+        {"remaining_dependency_nodes",result.remaining_nodes},
+        {"investigated_dependency_nodes",result.investigated_nodes},
+        {"graph_node_allowance",graph_allowance}};
+    auto receipt=receipt_signature(identity,query_json,analysis_hash,generation,
+        std::move(state["graph_states"]),serialize_result(result),std::move(gaps),
+        std::move(effective_budget),std::move(state["visited"]),std::move(state["frontier"]));
+    // The exact bytes used for the fingerprint already contain every column
+    // and the complete outcome. Keep them only for private direct-card replay.
+    auto bytes=receipt.json();
+    const auto integrity=short_hash(bytes);
+    if(packed)*packed=std::move(bytes);
+    return finish_receipt(std::move(receipt),query_key,integrity);
 }
 
 analysis::DependencyResult cached_result(const V& receipt) {
@@ -339,6 +352,9 @@ DependencyExecutionResult execute_dependency_investigation(analysis::DependencyS
     }
 
     const auto has_request=object(continuation_request)!=nullptr;
+    const auto* direct=std::get_if<bool>(&get(execution,"direct_cards").data);
+    const bool pack_initial=direct&&*direct&&get(execution,"compact_dependency_budget").integer()&&
+        !has_request&&previous.null();
     I generation=1,additional_nodes=0;
     if(has_request) {
         if(!integer(get(continuation_request,"generation"),generation)||generation<1||
@@ -441,7 +457,14 @@ DependencyExecutionResult execute_dependency_investigation(analysis::DependencyS
     } else if(query_entry!=queries.end()) {
         if(text(get(query_entry->second,"analysis_fingerprint"))!=analysis_hash)
             throw std::invalid_argument("dependency analysis policy changed for an existing query");
-        const auto& cached_continuation=get(query_entry->second,"initial_continuation");
+        V restored;
+        if(pack_initial)if(const auto* packed=field(query_entry->second,"_initial_signature")) {
+            const auto& bytes=std::get<std::string>(packed->data);
+            // Restore one known query. The existing cached replay below owns
+            // cancellation and returns the original receipt on cancellation.
+            restored=finish_receipt(parse_json(bytes),query_key,short_hash(bytes));
+        }
+        const auto& cached_continuation=restored.null()?get(query_entry->second,"initial_continuation"):restored;
         const auto* cached=get(execution,"compact_dependency_budget").integer()
             ?field(cached_continuation,"completed"):field(query_entry->second,"initial_outcome");
         if(cached) {
@@ -476,8 +499,9 @@ DependencyExecutionResult execute_dependency_investigation(analysis::DependencyS
                 [&](const V& current){return current.json()==gap.json();}))result.quality_gaps.push_back(gap);
     }
     const I receipt_generation=has_request?generation:1;
-    auto receipt=make_receipt(query_identity,query_json,analysis_hash,receipt_generation,effective_limit,
-        has_request?additional_nodes:budget.graph_nodes,result);
+    std::string packed;
+    auto receipt=make_receipt(query_identity,query_json,query_key,analysis_hash,receipt_generation,effective_limit,
+        has_request?additional_nodes:budget.graph_nodes,result,pack_initial?&packed:nullptr);
     V staged_query=query_entry==queries.end()?V::object():query_entry->second;
     auto& query_row=require_object(staged_query,"native dependency query receipt");
     query_row["query_json"]=query_json;query_row["query_identity"]=query_identity;
@@ -488,6 +512,8 @@ DependencyExecutionResult execute_dependency_investigation(analysis::DependencyS
         grant["generation"]=generation;grant["additional_nodes"]=additional_nodes;
         grant["effective_limit"]=effective_limit;grant["outcome"]=serialize_result(result);
         grant["continuation"]=receipt;grants[grant_key]=std::move(grant);
+    } else if(pack_initial) {
+        query_row["_initial_signature"]=std::move(packed);
     } else {
         if(!get(execution,"compact_dependency_budget").integer()) {
             query_row["initial_outcome"]=serialize_result(result);

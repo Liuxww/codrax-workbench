@@ -1201,7 +1201,19 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                     key=baseline['observation_id']
                     if key not in baseline_pages:
                         baseline_pages[key]=independent_frame_page(baseline,profile,mechanism_results,explanation_audit)
-                    baseline_page=deepcopy(baseline_pages[key])
+                    saved=baseline_pages[key]
+                    if saved:
+                        # The ledger and measured events are read-only. Marks,
+                        # thread labels, wake relations and causes are edited
+                        # per pair and must stay independent of the saved page.
+                        measured=saved['target']
+                        chart=(saved.get('trace_evidence') or {}).get('target') or {}
+                        shared={id(measured[field]):measured[field] for field in
+                                ('frame_attribution','frame_attribution_difference','frame_analysis')
+                                if measured.get(field)}
+                        shared.update((id(track['events']),track['events'])
+                                      for track in chart.get('tracks') or [] if track.get('events'))
+                        baseline_page=deepcopy(saved,shared)
             if baseline_page:
                 baseline_data=dict(baseline_page['target'],frame_status=frame_status,match_reason=short_reason)
             else:

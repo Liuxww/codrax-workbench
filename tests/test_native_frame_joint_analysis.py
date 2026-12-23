@@ -111,22 +111,121 @@ def test_direct_card_keeps_joint_evidence_through_validation_and_preview(tmp_pat
     rows=direct['analysis']['findings']
     assert [row['observation_id'] for row in rows]==list(expected)
     assert {row['side'] for row in rows if row.get('frame_components')}=={'target','baseline'}
+    assert selected(direct['analysis'])['frame_analysis']['candidate_audit']
     for row in rows:
         saved=expected[row['observation_id']]
+        audit=row.get('frame_analysis',{}).get('candidate_audit',[])
+        assert audit==saved.get('frame_analysis',{}).get('candidate_audit',[])
+        for candidate in audit:
+            assert candidate['frame_scope_identity']==row['scope_identity']
+        assert row['result'].get('primary_conclusion')==saved['result'].get('primary_conclusion')
         assert '_defer_card_evidence' not in row.get('native_frame_work_facts',{})
+        assert '_paired_function_groups' not in row
         # The two executions time their own contention queries independently.
         for record in (row,saved):
             for envelope in (record,record['result']):
+                measurements=envelope.get('resource_context',{}).get('resource_measurements') or {}
+                measurements.get('runnable_contention',{}).pop('elapsed_ns',None)
                 for component in envelope.get('frame_components',[]):
+                    assert '_paired_function_groups' not in component['finding']
                     measurements=component['finding']['resource_context']['resource_measurements']
                     measurements.get('runnable_contention',{}).pop('elapsed_ns',None)
         for field in ('primary_conclusion','hypotheses','validation_hypotheses','completed_evidence_checks'):
             assert row.get(field)==saved.get(field)
-        for field in ('frame_components','d_wakeup_investigation','wakeup_source_graph','frame_trace_window'):
+        for field in ('frame_components','d_wakeup_investigation','wakeup_source_graph','frame_trace_window',
+                      'functions','resource_context','validation_hypotheses','frame_timeline','source_status'):
             assert row.get(field)==saved.get(field)
             assert row['result'].get(field)==saved['result'].get(field)
             if row.get(field) is not None:
                 assert row['result'][field]==row[field]
+        # Some mirrors belong only to original scopes or only to additions.
+        for field in ('frame_analysis','frame_attribution','content_paths','content_path_validation',
+                      'presentation_validation','content_submission_summaries'):
+            assert (field in row['result']) == (field in saved['result'])
+            assert row['result'].get(field)==saved['result'].get(field)
+
+
+@pytest.mark.parametrize('owned',[False,True],ids=['direct','deferred'])
+def test_joint_card_parallel_projection_matches_full_evidence_in_source_order(tmp_path,owned):
+    from test_marker_learning_transport import stable
+    from perfsage.vnext.frame_card_records import prepare
+
+    path=joint_supply_trace(tmp_path/'joint-projection.ftrace',short_wait=True)
+    direct,manifest,request=execute(tmp_path,path,baseline=True,final=True,window=200)
+    request['execution_slots']=2
+    if owned:
+        with native_unit.execute_owned(dict(request,defer_frame_explanations=True)) as owner:
+            cards=owner.finalize_frames(manifest,lambda:False,execution_slots=2,card_projection=True)
+    else:
+        raw=native_unit.execute(dict(request,marker_learning_transport='native-frame-card-projection/1'),
+                                defer_card_decode=True)
+        aliases=json.loads(raw)['_native_subtree_aliases']
+        positions=[target[2] for target,source in aliases]
+        assert positions==sorted(positions)
+        assert all(target[:3]==source[:3] for target,source in aliases)
+        cards=native_unit.decode_frame_cards(raw,lambda:False)
+    expected=direct['analysis']['findings']
+    actual=cards['analysis']['findings']
+    assert {row['side'] for row in actual}=={'target','baseline'}
+    assert [row['observation_id'] for row in actual]==[row['observation_id'] for row in expected]
+    assert any(row.get('frame_components') for row in actual)
+    for row,original in zip(actual,expected):
+        assert 'completed_evidence_checks' not in row
+        for field in ('primary_conclusion','hypotheses','validation_hypotheses','frame_analysis',
+                      'frame_components','frame_local_conclusion','frame_trace_window','comparison',
+                      'native_frame_explanations','native_frame_explanation_evidence','dominant_states'):
+            assert stable(row.get(field))==stable(original.get(field)),field
+        for field in ('primary_conclusion','frame_components','frame_trace_window','sleep_investigation'):
+            assert stable(row['result'].get(field))==stable(original['result'].get(field)),field
+    assert any(row.get('frame_trace_window') and row['result'].get('frame_trace_window') is row['frame_trace_window']
+               for row in actual)
+    assert any(row.get('frame_components') and row['result'].get('frame_components') is row['frame_components']
+               for row in actual)
+    assert stable(prepare(cards,manifest))==stable(prepare(direct,manifest))
+
+
+@pytest.mark.parametrize('platform',['harmony','guest','aosp'])
+def test_private_page_preserves_scheduler_ranges_and_competitor_order(tmp_path,platform,monkeypatch):
+    from test_native_frame_difference import trace
+    from test_marker_learning_transport import stable
+    from perfsage.report_frame_info import display_ledger
+    from perfsage.vnext.frame_card_records import prepare
+
+    monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS',str(tmp_path/'markers.sqlite'))
+    target,base=tmp_path/'target.ftrace',tmp_path/'base.ftrace'
+    trace(target,platform=platform,duration=.08,switches=[
+        (1.002,100,200,'R+',90),(1.006,200,100,'S',90),
+        (1.012,100,200,'R+',90),(1.016,200,100,'S',90)])
+    trace(base,platform=platform,duration=.032)
+    lines=[line+(' next_info=1,166,1,0,0,0,3' if 'next_pid=100 ' in line else '')
+           for line in target.read_text(encoding='utf8').splitlines()]
+    for t,prev,nxt in [(.99,0,30),(1.003,30,0),(1.005,0,30)]:
+        lines.append(f'thread-{prev} ({prev}) [001] .... {t:.9f}: sched_switch: '
+                     f'prev_pid={prev} prev_prio=120 prev_state=R ==> next_pid={nxt} next_prio=120')
+    lines.sort(key=lambda line:float(line.split('.... ')[1].split(':')[0]))
+    target.write_text('\n'.join(lines)+'\n',encoding='utf8')
+    sources=[_source(side,path,side=side,sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+             for side,path in [('target',target),('baseline',base)]]
+    manifest=dict(run_id='page-ledger',config=dict(_config(),frame_platform=platform),sources=sources,
+                  metrics=[],local_scopes=[],comparison_context={})
+    request=_request(manifest,'page-ledger','page-ledger',native_unit.implementation_identity())
+    request.update(frame_fact_window_ms=200,output_profile='report',final_frame_results=True,
+                   frame_cards_only=True,input_assets=[dict(s,cache_directory=str(tmp_path/'facts'/s['source_id']))
+                                                      for s in sources])
+    full=native_unit.execute(request)
+    private=native_unit.execute(dict(request,marker_learning_transport='native-frame-card-projection/1'))
+    frame=next(r for r in full['analysis']['findings'] if r['side']=='target' and r['metric_kind']=='jank')
+    ledger=frame['frame_attribution']
+    assert len(ledger['scheduler'])>=2
+    identity=frame['observation_id']
+    compact=next(r for r in private['analysis']['findings'] if r['observation_id']==identity)
+    assert 'scheduler' not in compact['frame_attribution']
+    actual=prepare(private,manifest)
+    saved=next(r for r in actual['analysis']['findings'] if r['observation_id']==identity)
+    projected=saved['frame_card']['target']['frame_attribution']
+    assert projected['ready_ranges_us']
+    assert json.dumps(projected,ensure_ascii=False)==json.dumps(display_ledger(ledger),ensure_ascii=False)
+    assert stable(actual)==stable(prepare(full,manifest))
 
 
 def test_small_sleep_lock_is_visible_but_not_promoted(tmp_path):

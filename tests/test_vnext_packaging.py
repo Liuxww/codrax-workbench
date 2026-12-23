@@ -45,6 +45,10 @@ def test_packaging_declares_entry_assets_and_native_sources():
         if path.suffix in ('.cpp','.h'):
             assert path.relative_to(ROOT).as_posix() in packaged,path.name
     assert 'Jinja2' in project
+    lz4 = next(line for line in project.splitlines() if line.startswith('"share/perfsage/native/third_party/lz4" = '))
+    assets = json.loads(lz4.split(' = ', 1)[1])
+    assert {Path(item).name for item in assets} == {'lz4.c', 'lz4.h', 'LICENSE'}
+    assert all((ROOT / item).is_file() for item in assets)
     manifest=(ROOT/'MANIFEST.in').read_text(encoding='utf-8')
     for directory in ('outputs','cache','tmp','.git'):
         assert 'prune '+directory in manifest

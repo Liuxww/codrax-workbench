@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <vector>
 #include <memory>
+#include <optional>
 #include <atomic>
 #include <charconv>
 #include <string_view>
@@ -99,8 +100,12 @@ struct EventDecodePlan {
     const std::string* event_name=nullptr;
     bool payload=false,supplement=false,present=false,text_body=false,source_resource=false;
     bool catalogue=false;
+    std::uint64_t body_bound=0;
     const Field* marker_body=nullptr;
     std::vector<HeaderField> header_fields;
+    // Fixed, numerical fields consumed by the outside-window decoder.
+    std::array<const Field*,3> gap{};
+    std::uint64_t gap_size=0;
 };
 static std::int64_t signed_bits(std::uint64_t value) {
     if(value<=std::uint64_t((std::numeric_limits<std::int64_t>::max)()))return std::int64_t(value);
@@ -197,19 +202,22 @@ struct Reader {
         if(length>end-cursor) throw std::runtime_error("raw event exceeds page");
         heap.emplace(checked_stamp(page.base,delta),cursor,length,page_index);
     }
-    bool next(Cursor& value) {
+    template<class MorePages>
+    bool next(Cursor& value,MorePages&& more_pages) {
         if(advance) {
             advance=false;
             auto [stamp,cursor,length,page_index]=prior;(void)stamp;
             add(cursor+((length+3)&~std::uint64_t(3)),page_index);
         }
-        while(position<pages.size() && (heap.empty() || pages[position].stamp<=std::get<0>(heap.top()))) {
+        while(position<pages.size()||more_pages()) {
+            if(!heap.empty()&&pages[position].stamp>std::get<0>(heap.top()))break;
             add(pages[position].offset+17,position);
             ++position;
         }
         if(heap.empty()) return false;
         value=heap.top();heap.pop();prior=value;advance=true;return true;
     }
+    bool next(Cursor& value) {return next(value,[]{return false;});}
     std::uint64_t integer(std::uint64_t record,std::uint64_t length,const Field& f,bool string=false) {
         if(f.offset<0 || (f.size!=1 && f.size!=2 && f.size!=4 && f.size!=8) ||
            std::uint64_t(f.offset)>length || std::uint64_t(f.size)>length-std::uint64_t(f.offset))
@@ -653,6 +661,122 @@ SYS_API int perfsage_summary_export_sys(void* owner,const char* source_json,cons
       catch(const std::exception& error){sys_export_error=error.what();return 2;}
       catch(...){sys_export_error="unknown native SYS export failure";return 2;}
 }
+namespace {
+// Each complete run has exactly the space previously used by its record
+// offsets. A zero first word (never a valid record location) replaces those
+// offsets only when both a merge checkpoint and all gap facts fit. Restoring
+// the checkpoint uses the normal page heap, including physical offset ties.
+struct SysWindowRun {
+    static constexpr std::size_t count=1024;
+    enum Header { tag,first_location,next_page,steps,end,base_low,base_high,last_us,line_bound,header_size };
+    enum Kind : std::uint32_t { sw,wake,frequency,limits };
+    // A wake uses only two of its twelve auxiliary bits. The upper two tag
+    // short records carrying a single TID and a 16-bit microsecond delta.
+    enum Short : std::uint32_t { short_wake=1,from_idle=2,to_idle=3 };
+    std::array<std::uint32_t,count> words;
+    std::uint64_t base=0;
+    bool fits=false;
+
+    void start(const Reader& r,std::uint32_t first,std::uint64_t stamp) {
+        fits=r.heap.size()<=64;
+        if(!fits)return;
+        base=stamp;
+        words[tag]=0;words[first_location]=first;words[next_page]=std::uint32_t(r.position);
+        words[base_low]=std::uint32_t(base);words[base_high]=std::uint32_t(base>>32);
+        words[last_us]=0;words[line_bound]=0;
+        auto pending=r.heap;
+        std::uint32_t pos=header_size;
+        while(!pending.empty()) {
+            const auto [time,record,length,index]=pending.top();
+            const auto& page=r.pages[index];
+            words[pos++]=std::uint32_t(index*raw_page_size+record-page.offset);
+            words[pos++]=std::uint32_t(time-page.base);
+            words[pos++]=std::uint32_t(length);
+            pending.pop();
+        }
+        words[steps]=words[end]=pos;
+    }
+    static void restore(Reader& r,const std::uint32_t* run) {
+        r.position=run[next_page];r.heap={};
+        for(std::size_t i=header_size;i<run[steps];i+=3) {
+            const auto index=run[i]/raw_page_size;
+            const auto& page=r.pages[index];
+            r.heap.emplace(page.base+run[i+1],page.offset+run[i]%raw_page_size,run[i+2],index);
+        }
+    }
+    bool append(Reader& r,const EventDecodePlan& plan,const Cursor& cursor,
+            std::uint64_t stamp,std::uint32_t offset) {
+        if(stamp<base+std::uint64_t(words[last_us])*1000||(stamp-base)/1000>UINT32_MAX)return false;
+        words[last_us]=std::uint32_t((stamp-base)/1000);
+        if(!plan.source_resource&&!plan.format->scheduler)return true;
+        if(!plan.gap_size||std::get<2>(cursor)<plan.gap_size||plan.body_bound>UINT32_MAX)return false;
+        const auto& name=*plan.event_name;
+        const auto kind=name=="sched_switch"?sw:plan.format->scheduler?wake:name=="cpu_frequency"?frequency:limits;
+        auto& pos=words[end];
+        const auto read=[&](std::size_t n) {
+            return r.integer(std::get<1>(cursor),std::get<2>(cursor),*plan.gap[n]);
+        };
+        const auto a=read(0),b=plan.gap[1]?read(1):0,c=plan.gap[2]?read(2):0;
+        if(a>UINT32_MAX||b>UINT32_MAX||c>UINT32_MAX)return false;
+        const auto cpu=r.pages[std::get<3>(cursor)].cpu;
+        if((kind==sw&&(a>UINT16_MAX||b>UINT16_MAX||c>4095))||
+           (plan.source_resource&&a>4095))return false;
+        words[line_bound]=std::max(words[line_bound],std::uint32_t(plan.body_bound));
+        // Row ordinal (10), CPU (8), event kind (2), pstate or frequency CPU (12).
+        const auto extra=kind==sw?c:plan.source_resource?a:name=="sched_waking"?1:name=="sched_wakeup_new"?2:0;
+        const auto key=offset|std::uint32_t(cpu<<10);
+        if(words[last_us]<=UINT16_MAX&&((kind==wake&&a<=UINT16_MAX)||
+                (kind==sw&&(!a||!b)&&c<1024))) {
+            if(pos+2>count)return false;
+            const auto code=kind==wake?short_wake:!a?from_idle:to_idle;
+            words[pos++]=key|(wake<<18)|std::uint32_t(extra<<20)|(std::uint32_t(code)<<30);
+            words[pos++]=words[last_us]|(std::uint32_t(code==from_idle?b:a)<<16);
+            return true;
+        }
+        if(pos+(kind==limits?4:3)>count)return false;
+        words[pos++]=key|(std::uint32_t(kind)<<18)|std::uint32_t(extra<<20);
+        words[pos++]=words[last_us];
+        words[pos++]=std::uint32_t(kind==sw?a|(b<<16):kind==wake?a:b);
+        if(kind==limits)words[pos++]=std::uint32_t(c);
+        return true;
+    }
+    static std::size_t replay(const std::uint32_t* run,perfsage::facts::Builder& builder,
+            std::int64_t first,std::uint64_t line) {
+        perfsage::facts::Event event{};
+        perfsage::facts::SchedulerPayload payload;
+        std::size_t events=0;
+        for(std::size_t i=run[steps];i<run[end];++events) {
+            const auto key=run[i++];
+            auto kind=(key>>18)&3u,extra=key>>20;
+            const auto code=kind==wake?key>>30:0u;
+            auto delta=run[i++];
+            std::uint32_t value;
+            if(code) {
+                extra&=1023u;
+                if(code!=short_wake)kind=sw;
+                value=code==from_idle?delta&0xffff0000u:delta>>16;
+                delta&=65535u;
+            } else value=run[i++];
+            event.stamp=first+std::int64_t(delta)*1000;
+            event.line=std::int64_t(line+(key&1023u)+1);event.cpu=(key>>10)&255u;
+            if(kind==sw||kind==wake) {
+                event.kind=kind==sw?"sched_switch":extra==1?"sched_waking":
+                    extra==2?"sched_wakeup_new":"sched_wakeup";
+                payload.prev=value&65535u;payload.next=kind==sw?value>>16:value;
+                payload.pstate=extra;event.scheduler=&payload;
+            } else {
+                event.scheduler=nullptr;event.fields.clear();
+                event.kind=kind==limits?"cpu_frequency_limits":"cpu_frequency";
+                event.fields["cpu_id"]=std::to_string(key>>20);
+                event.fields[kind==limits?"min":"state"]=std::to_string(value);
+                if(kind==limits)event.fields["max"]=std::to_string(run[i++]);
+            }
+            builder.consume(std::move(event));
+        }
+        return events;
+    }
+};
+}
 // The buffer is borrowed synchronously. No source event or Python callback crosses
 // the ABI; cancellation is a caller-owned flag checked between bounded batches.
 struct SysFactIndex {
@@ -663,13 +787,14 @@ struct SysFactIndex {
     perfsage::facts::Store captured_metadata;
     perfsage::facts::Array section_inventory;
     std::unordered_map<std::uint32_t,EventDecodePlan> decode_plans;
-    // Keep only merged order. Sections need not start on a page boundary,
+    // Keep merged locations or a same-size SysWindowRun. Sections need not start on a page boundary,
     // so use the sorted page ordinal and the offset within that page.
     // Page ordinals, not file offsets, determine the width. A trace uses
     // exactly one of these vectors for both the catalogue and window pass.
     std::vector<std::uint32_t> records;
     std::vector<std::uint64_t> wide_records;
     std::uint64_t header_offset=0;
+    std::optional<perfsage::facts::Object> catalogue_locks;
     SysFactIndex(const unsigned char* data,std::uint64_t size,std::uint64_t max_events):reader(data,size,max_events){}
 };
 
@@ -689,10 +814,18 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         const bool indexed=shared_index&&*shared_index;
         auto index=indexed?std::static_pointer_cast<SysFactIndex>(*shared_index):
             std::make_shared<SysFactIndex>(data,size,max_events);
-        auto& [reader,event_names,names,processes,captured_metadata,section_inventory,decode_plans,records,wide_records,header_offset]=*index;
-        if(source)reader.blocks=std::make_unique<SysBlocks>(*source,cancelled);
-        if(!indexed) {
+        auto& [input_reader,event_names,names,processes,captured_metadata,section_inventory,decode_plans,records,wide_records,header_offset,catalogue_locks]=*index;
+        auto& reader=input_reader; // C++17 lambdas cannot capture a structured binding.
+        bool catalogue_lock_format=shared_index&&!indexed&&metadata_only==2;
+        const bool reuse_locks=indexed&&metadata_only>=3&&catalogue_locks.has_value();
+        if(source) {
+            // The index owns offsets, never a borrowed pointer into a block
+            // evicted at the end of a previous pass.
+            reader.active=nullptr;
+            reader.blocks=std::make_unique<SysBlocks>(*source,cancelled);
+        }
         std::vector<SysSegment> segments;
+        if(!indexed) {
         header_offset=load_sys_metadata(reader,max_bytes,max_events,cancelled,event_names,
             names,processes,segments,captured_metadata,section_inventory);
         decode_plans.reserve(reader.formats.size());
@@ -707,6 +840,16 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             EventDecodePlan plan;plan.present=present;plan.payload=(uses&perfsage::facts::analysis_payload)||present;
             // The index owns both immutable metadata tables for both passes.
             plan.format=&item.second;plan.event_name=&name;
+            // A conservative bound for "key=value " in the decoded text
+            // budget. Fixed strings cannot exceed a raw page, __data_loc
+            // lengths are 16-bit. Count aliases too. Tight budgets use the
+            // original exact calculation, including the last alias only.
+            for(const auto& field:item.second.fields)if(field.name.rfind("common_",0)!=0) {
+                const auto width=field.ninfo!=NinfoLayout::none?32u:
+                    !(field.flags&2)?20u:(field.flags&4)?65535u:
+                    (std::min)(std::uint64_t(field.size),std::uint64_t(raw_page_size));
+                plan.body_bound+=field.output_name().size()+2+width;
+            }
             plan.source_resource=perfsage::facts::source_resource_event(name);
             plan.catalogue=item.second.marker||item.second.scheduler||present||name=="trace_event_clock_sync"||
                 name=="sched_process_fork"||name=="sched_process_exit"||name=="sched_process_free"||name=="task_newtask";
@@ -714,7 +857,47 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             // fields for validation, preserving alias priority and last value.
             if(item.second.marker&&!present)for(const auto* key:{"str","buffer","buf"})
                 for(const auto& field:item.second.fields)if(field.name==key)plan.marker_body=&field;
+            // The outside-window reader takes the last alias in wire order.
+            // Catalogue decoding uses buf > buffer > str. Keep the original
+            // reader for the whole source if these choices could differ.
+            if(catalogue_lock_format&&item.second.marker&&std::count_if(item.second.fields.begin(),item.second.fields.end(),
+                [](const Field& f){return f.name=="buf"||f.name=="buffer"||f.name=="str";})>1)catalogue_lock_format=false;
             plan.text_body=item.second.marker||(uses&perfsage::facts::text_body_payload);
+            if(source&&catalogue_lock_format&&plan.payload&&!present&&!plan.text_body&&
+                    (item.second.scheduler||plan.source_resource)) {
+                // Restrict reuse to the fixed numeric HM switch, successful
+                // implicit wakes and frequency schemas. Aliases, textual states,
+                // extra resource fields and explicit wake success replay raw.
+                const bool sw=name=="sched_switch",wake=item.second.scheduler&&!sw;
+                const bool limits=name=="cpu_frequency_limits";
+                const std::array<std::string_view,3> keys=sw?
+                    std::array<std::string_view,3>{"prev_tid","next_tid","pstate"}:
+                    wake?std::array<std::string_view,3>{"pid","",""}:
+                    std::array<std::string_view,3>{"cpu_id",limits?"min":"state",limits?"max":""};
+                bool valid=true;
+                for(const auto& field:item.second.fields) {
+                    const auto& key=field.output_name();
+                    if(key.rfind("common_",0)==0&&key!="common_pid")continue;
+                    const auto found=std::find(keys.begin(),keys.end(),key);
+                    if(found==keys.end()&&key!="common_pid") {
+                        if(!item.second.scheduler||key=="success"||key=="prev_pid"||key=="next_pid"||
+                           key=="prev_state"||key=="pid"||key=="prev_tid"||key=="next_tid"||key=="pstate")
+                            valid=false;
+                        continue;
+                    }
+                    if(field.offset<0||field.offset>4096||(field.flags&~1u)||
+                            (field.size!=1&&field.size!=2&&field.size!=4&&field.size!=8)||
+                            (field.size==8&&!(field.flags&1))){valid=false;break;}
+                    plan.gap_size=std::max(plan.gap_size,std::uint64_t(field.offset+field.size));
+                    if(found!=keys.end()) {
+                        auto& slot=plan.gap[std::size_t(found-keys.begin())];
+                        if(slot)valid=false;
+                        slot=&field;
+                    }
+                }
+                for(std::size_t n=0;n<keys.size();++n)if(!keys[n].empty()&&!plan.gap[n])valid=false;
+                if(!valid)plan.gap_size=0;
+            }
             plan.supplement=(uses&perfsage::facts::export_supplement)||present||perfsage::facts::supplemental_header(name);
             if(name=="sched_switch")plan.supplement=std::any_of(item.second.fields.begin(),item.second.fields.end(),
                 [](const auto& field){return field.name=="next_info";});
@@ -738,20 +921,51 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             }
             decode_plans.emplace(item.first,std::move(plan));
         }
-        // Same page ordering and tie key as the original decoder, without a
-        // second inventory pass or a Python metadata parser.
-        for(const auto& s:segments)for(auto p=s.offset;s.size>=4096&&p<=s.offset+s.size-4096;p+=4096){
-            const auto base=reader.number(p,8),cpu=reader.number(p+16,1),delta=reader.number(p+17,4),length=reader.number(p+21,2);
-            if(length)reader.pages.push_back({checked_stamp(base,delta),p,base,cpu});
-        }
-        std::sort(reader.pages.begin(),reader.pages.end(),[](const Page& a,const Page& b){return std::tie(a.stamp,a.offset,a.base,a.cpu)<std::tie(b.stamp,b.offset,b.base,b.cpu);});
         for(const auto& segment:segments)if(segment.size%4096)
             perfsage::facts::note_trace_loss(captured_metadata,"sys_partial_raw_page",1);
         }
+        const auto before=[](const Page& a,const Page& b) {
+            return std::tie(a.stamp,a.offset)<std::tie(b.stamp,b.offset);
+        };
+        std::size_t segment=0;
+        const auto scan_pages=[&](std::uint64_t count) {
+            while(segment<segments.size()&&count) {
+                auto& s=segments[segment];
+                if(s.size<raw_page_size){++segment;continue;}
+                const auto p=s.offset;
+                const auto base=reader.number(p,8),cpu=reader.number(p+16,1);
+                const auto delta=reader.number(p+17,4),length=reader.number(p+21,2);
+                if(length)reader.pages.push_back({checked_stamp(base,delta),p,base,cpu});
+                s.offset+=raw_page_size;s.size-=raw_page_size;--count;
+            }
+        };
+        // Look ahead in half the existing block cache, leaving room for
+        // unfinished page cursors. Start decoding while those blocks are hot.
+        // For potentially wide indexes count nonempty pages before choosing
+        // the record width, as on the mapped path.
+        const bool stream=source&&!indexed&&(!shared_index||size<=(std::uint64_t{1}<<32));
+        const auto finish_inventory=[&] {
+            scan_pages(size/raw_page_size);
+            std::sort(reader.pages.begin(),reader.pages.end(),before);
+        };
+        if(!indexed&&!stream)finish_inventory();
+        bool regressed=false;
+        const auto more_pages=[&] {
+            const auto first=reader.pages.size();
+            while(segment<segments.size()&&reader.pages.size()==first)
+                scan_pages(8*SysBlocks::span/raw_page_size);
+            if(first==reader.pages.size())return false;
+            auto begin=reader.pages.begin()+first;
+            std::sort(begin,reader.pages.end(),before);
+            regressed=first&&before(*begin,reader.pages[first-1]);
+            return !regressed;
+        };
+        for(;;) {
+        bool collect_locks=catalogue_lock_format;
         perfsage::facts::Builder builder;
         for(const auto& item:std::get<perfsage::facts::Object>(captured_metadata.metadata.data))
             builder.store.metadata[item.first]=item.second;
-        builder.store.metadata["sys_sections"]=shared_index?section_inventory:std::move(section_inventory);
+        if(reuse_locks)for(const auto& item:*catalogue_locks)builder.store.metadata[item.first]=item.second;
         std::int64_t first_observed=-1,last_observed=0;
         for(std::size_t i=0;i<present_count;++i){if(!present_names||!present_names[i])throw std::runtime_error("invalid present adapter");builder.present_names.emplace_back(present_names[i]);}
         if(present_fields)for(std::size_t i=0;i<6;++i)builder.present_fields[i]=present_fields[i]?present_fields[i]:"";
@@ -772,29 +986,116 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         // Each fixed SYS format overwrites the same fields on every valid
         // row. Reuse their map nodes locally, never in the shared index.
         std::unordered_map<std::uint32_t,perfsage::facts::Event> header_events;
-        // Scheduler formats are fixed for this decode pass. Bind field slots
-        // after all flat_map insertions, preserving wire order and alias precedence.
+        // Bind destinations once per format in wire order. Node addresses
+        // survive rehash and no destination outlives this decode pass.
+        struct SchedulerField {
+            const Field* field;
+            std::string* text=nullptr;
+            std::int64_t* number=nullptr;
+        };
         struct SchedulerRow {
             perfsage::facts::Event event{};
-            std::vector<std::pair<const Field*,std::string*>> fields;
+            perfsage::facts::SchedulerPayload payload;
+            std::vector<SchedulerField> fields;
+            static bool transition_field(std::string_view key) {
+                return key=="prev_tid"||key=="next_tid"||key=="pstate"||key=="prev_pid"||
+                    key=="next_pid"||key=="prev_state"||key=="pid"||key=="success";
+            }
+            void bind(const Format& format,bool sw,bool bounded,bool outside,bool catalogue) {
+                auto& map=event.fields;
+                const auto include=[outside](const Field& f) {
+                    return f.name.rfind("common_",0)!=0&&(!outside||transition_field(f.output_name()));
+                };
+                for(const auto& field:format.fields)if(include(field))
+                    if(!map.try_emplace(field.output_name()).second)bounded=false;
+                const bool hm=map.count("prev_tid")!=0;
+                bool typed=bounded&&(sw?(map.count(hm?"prev_tid":"prev_pid")&&map.count(hm?"next_tid":"next_pid")&&
+                    map.count(hm?"pstate":"prev_state")):map.count("pid")!=0);
+                if(typed)for(const auto& field:format.fields) {
+                    if(field.name=="common_pid"){fields.push_back({&field,nullptr,&event.tid});continue;}
+                    if(!include(field))continue;
+                    const auto& key=field.output_name();
+                    SchedulerField slot{&field};
+                    if(sw) {
+                        if(key==(hm?"prev_tid":"prev_pid"))slot.number=&payload.prev;
+                        else if(key==(hm?"next_tid":"next_pid"))slot.number=&payload.next;
+                        else if(key==(hm?"pprio":"prev_prio"))slot.number=&payload.prev_priority.emplace();
+                        else if(key==(hm?"nprio":"next_prio"))slot.number=&payload.next_priority.emplace();
+                        else if(hm&&key=="pstate")slot.number=&payload.pstate.emplace();
+                        else if(!hm&&key=="prev_state")slot.text=&payload.state;
+                        else if(key=="prev_comm")slot.text=&payload.prev_comm;
+                        else if(key=="next_comm"){slot.text=&payload.next_comm;payload.has_next_comm=true;}
+                        else if(!catalogue&&key=="next_info"){slot.text=&payload.next_info;payload.has_next_info=true;}
+                    } else {
+                        if(key=="pid")slot.number=&payload.next;
+                        else if(key=="prio")slot.number=&payload.next_priority.emplace();
+                        else if(key=="success")slot.number=&payload.success.emplace();
+                        else if(!catalogue&&key=="comm")slot.text=&payload.next_comm;
+                    }
+                    // A textual, hex or unsigned 64-bit value can fail in
+                    // Builder. Preserve the generic validation and its timing.
+                    if(slot.number&&((field.flags&~1u)||(field.size==8&&!(field.flags&1)))) {
+                        typed=false;break;
+                    }
+                    fields.push_back(slot);
+                }
+                if(typed){event.scheduler=&payload;map.clear();return;}
+                fields.clear();
+                for(const auto& field:format.fields) {
+                    if(field.name=="common_pid")fields.push_back({&field,nullptr,&event.tid});
+                    else if(include(field))fields.push_back({&field,&map.at(field.output_name())});
+                }
+            }
         };
-        std::unordered_map<std::uint32_t,SchedulerRow> scheduler_rows;
-        while(indexed?line<record_count:reader.next(cursor)){
+        // Gap rows only contribute state transitions. Their field set and
+        // damage checks are deliberately narrower than detailed rows.
+        std::unordered_map<std::uint32_t,SchedulerRow> scheduler_rows,transition_rows;
+        SysWindowRun run;
+        bool merging=false;
+        try {
+        while(indexed?line<record_count:reader.next(cursor,more_pages)){
+            if(regressed)break;
+            const auto row_index=std::size_t(line%SysWindowRun::count);
             if(indexed) {
-                const auto location=wide?wide_records[line]:records[line];
-                const auto page_index=location/raw_page_size;
-                const auto& page=reader.pages[page_index];
-                const auto record=page.offset+location%raw_page_size;
-                // The validated source mapping stays alive through window loading.
-                cursor={checked_stamp(page.base,reader.number(record-6,4)),record,reader.number(record-2,2),page_index};
+                auto location=wide?wide_records[line]:records[line];
+                if(!row_index) {
+                    merging=!location;
+                    if(merging) {
+                        const auto* saved=records.data()+line;
+                        using Run=SysWindowRun;
+                        const auto first=std::int64_t(saved[Run::base_low]|
+                            (std::uint64_t(saved[Run::base_high])<<32));
+                        const auto last=first+std::int64_t(saved[Run::last_us])*1000;
+                        if(reuse_locks&&max_events-line>=Run::count&&max_line>=saved[Run::line_bound]&&
+                                !builder.retains(first,last+1)) {
+                            if(cancelled&&*cancelled)throw std::runtime_error("trace parsing cancelled");
+                            const auto payload=Run::replay(saved,builder,first,line);
+                            if(first_observed<0)first_observed=first;
+                            last_observed=last;line+=Run::count;
+                            payload_attempts+=payload;skipped_outside_windows+=Run::count-payload;
+                            continue;
+                        }
+                        Run::restore(reader,saved);
+                        location=saved[Run::first_location];
+                    }
+                }
+                if(merging&&row_index) {
+                    if(!reader.next(cursor))throw std::runtime_error("incomplete indexed HiTrace run");
+                } else {
+                    const auto page_index=location/raw_page_size;
+                    const auto& page=reader.pages[page_index];
+                    const auto record=page.offset+location%raw_page_size;
+                    cursor={checked_stamp(page.base,reader.number(record-6,4)),record,reader.number(record-2,2),page_index};
+                    if(merging){reader.prior=cursor;reader.advance=true;}
+                }
             }
             const auto [raw_timestamp,record,length,page_index]=cursor;
             const auto timestamp=perfsage::microsecond_ns(raw_timestamp);
-            if(!indexed&&length<2)continue;
+            if((!indexed||merging)&&length<2)continue;
             const auto id=std::uint32_t(reader.number(record,2));
             const auto decoded=decode_plans.find(id);
             if(decoded==decode_plans.end()) {
-                if(indexed)throw std::runtime_error("indexed HiTrace event has no format");
+                if(indexed&&!merging)throw std::runtime_error("indexed HiTrace event has no format");
                 continue;
             }
             const auto& decode_plan=decoded->second;
@@ -813,11 +1114,17 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             if((line&4095)==1&&cancelled&&*cancelled)throw std::runtime_error("trace parsing cancelled");
             if(timestamp>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
                 throw std::overflow_error("HiTrace event timestamp exceeds signed 64-bit fact limits");
+            if(source&&collect_locks&&!wide) {
+                if(!row_index)run.start(reader,records.back(),timestamp);
+                if(run.fits)run.fits=run.append(reader,decode_plan,cursor,timestamp,std::uint32_t(row_index));
+                if(run.fits&&row_index+1==SysWindowRun::count)
+                    std::copy_n(run.words.begin(),run.words[SysWindowRun::end],records.end()-SysWindowRun::count);
+            }
             // Keep switch/wake transitions continuous without scheduler details.
             const bool outside=builder.selected_windows&&!builder.retains(
                 static_cast<std::int64_t>(timestamp),static_cast<std::int64_t>(timestamp)+1);
             if(outside&&!decode_plan.source_resource&&!format.scheduler) {
-                if(format.marker) {
+                if(format.marker&&!reuse_locks) {
                     try {
                         std::int64_t tid=0;std::string marker;
                         for(const auto& field:format.fields) {
@@ -841,7 +1148,19 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 if(first_observed<0)first_observed=static_cast<std::int64_t>(timestamp);
                 last_observed=static_cast<std::int64_t>(timestamp);continue;
             }
-            if(!decode_plan.payload||(metadata_only==2&&format.scheduler&&!decode_plan.present)) {
+            // Use the same bound numeric destinations in both passes. The
+            // catalogue only needs identities, but must still visit every
+            // field. Keep the header decoder for aliases, textual numbers
+            // and exact size accounting when the bound exceeds the budget.
+            SchedulerRow* reuse=nullptr;
+            if(decode_plan.payload&&format.scheduler&&!decode_plan.text_body&&!decode_plan.present) {
+                auto [it,inserted]=(outside?transition_rows:scheduler_rows).try_emplace(id);
+                reuse=&it->second;
+                if(inserted)reuse->bind(format,event_name=="sched_switch",decode_plan.body_bound<=max_line,
+                    outside,metadata_only==2);
+            }
+            if(!decode_plan.payload||(metadata_only==2&&format.scheduler&&!decode_plan.present&&
+                    (!reuse||!reuse->event.scheduler))) {
                 if(decode_plan.payload)++payload_attempts;
                 else {
                     ++header_attempts;
@@ -851,10 +1170,15 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 // formatting unused values or allocating body/field maps.
                 std::int64_t tid=0;std::uint64_t body_size=0,body_fields=0;
                 auto& event=header_events[id];
+                const bool bounded=decode_plan.body_bound<=max_line;
                 try {
                     for(const auto& planned:decode_plan.header_fields) {
                         const auto& field=*planned.field;
                         if(planned.identity)tid=reader.signed_integer(record,length,field);
+                        else if(bounded&&!(planned.retain&&planned.body)) {
+                            if((field.flags&2)&&field.ninfo==NinfoLayout::none)reader.string_field(record,length,field);
+                            else reader.integer(record,length,field);
+                        }
                         else {
                             const auto& key=field.output_name();
                             std::size_t size_;
@@ -911,29 +1235,18 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 continue;
             }
             perfsage::facts::Event ordinary{};
-            SchedulerRow* reuse=nullptr;
-            if(format.scheduler&&!outside&&!decode_plan.text_body&&!decode_plan.present) {
-                auto [it,inserted]=scheduler_rows.try_emplace(id);
-                reuse=&it->second;
-                if(inserted) {
-                    auto& fields=reuse->event.fields;
-                    for(const auto& field:format.fields)
-                        if(field.name.rfind("common_",0)!=0)fields.try_emplace(field.output_name());
-                    for(const auto& field:format.fields) {
-                        if(field.name=="common_pid")reuse->fields.emplace_back(&field,nullptr);
-                        else if(field.name.rfind("common_",0)!=0)
-                            reuse->fields.emplace_back(&field,&fields.at(field.output_name()));
-                    }
-                }
-            }
             auto& e=reuse?reuse->event:ordinary;
             e.stamp=std::int64_t(timestamp);e.tid=0;e.cpu=std::int64_t(cpu);e.line=std::int64_t(line);e.kind=event_name;
             std::vector<std::pair<std::string,std::string>> values;
             try{
                 if(reuse) {
-                    for(const auto& [field,destination]:reuse->fields) {
-                        if(destination)*destination=reader.field(record,length,*field);
-                        else e.tid=reader.signed_integer(record,length,*field);
+                    for(const auto& [field,destination,number]:reuse->fields) {
+                        if(number)*number=reader.signed_integer(record,length,*field);
+                        else if((field->flags&2)&&field->ninfo==NinfoLayout::none) {
+                            const auto text=reader.string_field(record,length,*field);
+                            if(destination)destination->assign(text);
+                        } else if(destination)*destination=reader.field(record,length,*field);
+                        else reader.integer(record,length,*field);
                     }
                 } else for(const auto& field:format.fields){
                     if(field.name=="common_pid")e.tid=reader.signed_integer(record,length,field);
@@ -944,8 +1257,7 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                         continue;
                     }
                     const auto& key=field.output_name();
-                    if(outside&&format.scheduler&&key!="prev_tid"&&key!="next_tid"&&key!="pstate"&&
-                       key!="prev_pid"&&key!="next_pid"&&key!="prev_state"&&key!="pid"&&key!="success")continue;
+                    if(outside&&format.scheduler&&!SchedulerRow::transition_field(key))continue;
                     auto value=reader.field(record,length,field);
                     if(decode_plan.text_body&&!format.marker) {
                         e.fields[key]=value;
@@ -958,6 +1270,9 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
                 // Preserve the reference reader's skip/no-continuity-reset
                 // behavior, but do not report complete family coverage when
                 // a recognized binary event could not be decoded.
+                // A bad auxiliary marker field may leave a usable body for
+                // the narrower outside-window reader. Replay in source order.
+                if(format.marker)collect_locks=false;
                 builder.note_quality(std::int64_t(line),"malformed_hitrace_event_payload_skipped");
                 continue;
              }
@@ -967,13 +1282,15 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             // events. Keep the original decoded-text budget without allocating
             // a second key=value representation that no consumer reads.
             std::uint64_t body_size=e.body.size();
-            if(!format.marker&&!decode_plan.text_body) {
+            if(!format.marker&&!decode_plan.text_body&&!e.scheduler) {
                 for(const auto& field:e.fields)body_size+=field.first.size()+1+field.second.size();
                 if(!e.fields.empty())body_size+=e.fields.size()-1;
             }
             if(body_size>max_line)throw FactsBudgetExceeded("decoded event exceeds record budget");
-            const auto name=names.find(e.tid);e.name=e.tid==0?"<idle>":name==names.end()?"<...>":name->second;
-            if(format.marker) {
+            if(!outside||!reuse) {
+                const auto name=names.find(e.tid);e.name=e.tid==0?"<idle>":name==names.end()?"<...>":name->second;
+            }
+            if(format.marker&&!reuse_locks) {
                 const auto process=processes.find(e.tid);
                 perfsage::analysis::observe_lock_namespace(builder.store,e.tid,process==processes.end()?0:process->second,e.body);
                 if(builder.selected_windows&&!builder.retains(e.stamp,e.stamp+1))continue;
@@ -989,8 +1306,32 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             }
             builder.consume(std::move(e));
         }
+        } catch(const std::runtime_error&) {
+            // An unseen earlier page can change which record fails first.
+            // Finish checking page headers before reporting a speculative error.
+            if(!stream||segment==segments.size()||(cancelled&&*cancelled))throw;
+            while(more_pages()){}
+            if(!regressed)throw;
+        }
+        // Also applies when next() stopped with no active cursor.
+        if(regressed) {
+            // No facts have escaped. Retain every scanned header, order the
+            // full directory once and rebuild only the provisional results.
+            finish_inventory();
+            reader.position=0;reader.advance=false;reader.prior={};reader.heap={};
+            records.clear();regressed=false;
+            continue;
+        }
         if(cancelled&&*cancelled)throw std::runtime_error("trace parsing cancelled");
+        builder.store.metadata["sys_sections"]=shared_index?section_inventory:std::move(section_inventory);
         builder.finish(names,processes);
+        if(collect_locks) {
+            auto& locks=catalogue_locks.emplace();
+            for(const auto* key:{"lock_namespace_processes","lock_namespace_threads"}) {
+                const auto& table=builder.store.metadata.at(key);
+                if(!table.null())locks.emplace(key,table);
+            }
+        }
         if(header_offset)builder.store.metadata["sys_annotation_prefix_bytes"]=std::int64_t(header_offset);
         builder.store.decode_statistics=perfsage::facts::Object{
             {"schema",perfsage::facts::event_registry_version},{"status","measured"},
@@ -1013,11 +1354,13 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             builder.store.metadata["fact_windows"]=std::move(selected);
             builder.store.metadata["fact_selection_policy"]="event-time-with-source-resource-state/2";
         }
+        if(source){reader.active=nullptr;reader.blocks.reset();}
         *output=perfsage::facts::own(std::move(builder.store));
         if(shared_index&&!indexed) {
             *shared_index=std::move(index);
         }
         return 0;
+        }
     }catch(const FactsBudgetExceeded& e){sys_facts_error=e.what();return 3;}
      catch(const std::exception& e){sys_facts_error=e.what();return 1;}catch(...){sys_facts_error="native SYS fact allocation failed";return 1;}
 }
@@ -1070,9 +1413,10 @@ int perfsage_sys_indexed_facts_build(const unsigned char* data,std::uint64_t siz
     std::uint64_t max_bytes,std::uint64_t max_events,std::uint64_t max_line,
     const std::uint32_t* cancelled,const char* const* names,std::size_t count,
     const char* const* fields,int continuous,void** output,int mode,
-    const std::int64_t* ranges,std::size_t range_count,std::shared_ptr<void>& index)noexcept {
+    const std::int64_t* ranges,std::size_t range_count,std::shared_ptr<void>& index,
+    const perfsage::unit::WindowSourceIndex* source)noexcept {
     return sys_facts_build(data,size,max_bytes,max_events,max_line,cancelled,names,count,fields,continuous,
-        output,mode,ranges,range_count,&index);
+        output,mode,ranges,range_count,&index,false,source);
 }
 
 int perfsage_sys_operation_scheduler_build(const unsigned char* data,std::uint64_t size,

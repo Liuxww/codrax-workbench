@@ -569,11 +569,14 @@ bool source_resource_event(std::string_view kind) noexcept {
 void Builder::record_switch_constraints(const Event& e,std::int64_t prev,std::int64_t next) {
     if(prev<0||next<0)throw std::runtime_error("negative sched_switch TID");
     if(startup_catalogue)return;
-    const auto info=e.fields.find("next_info");
     if(next){
+        const std::string* info=nullptr;
+        if(e.scheduler){
+            if(e.scheduler->has_next_info)info=&e.scheduler->next_info;
+        }else if(const auto it=e.fields.find("next_info");it!=e.fields.end())info=&it->second;
         const auto key=std::to_string(next);
         auto& table=store.next_info;
-        if(info!=e.fields.end())table.append(key,e.stamp,info->second,e.line);
+        if(info)table.append(key,e.stamp,*info,e.line);
         else {
             // A missing payload clears the previous non-empty constraint once.
             const auto old=table.threads.find(key);
@@ -626,26 +629,37 @@ void Builder::wake_thread(std::int64_t t,std::int64_t l,std::int64_t target,cons
     const auto before=active.find(target);const auto old=before==active.end()?Active{0,0,-1,0}:before->second;
     const bool wait=old.state==3||old.state==4;
     if(wait&&detail) {
-        const auto& f=detail->fields;const auto priority=f.find("prio");std::int64_t p;
-        if(priority!=f.end()&&parse_integer(priority->second,p))
-            store.timelines["wake_priority"][target].push_back({t,p,0,l,0});
+        std::optional<std::int64_t> priority;
+        if(detail->scheduler)priority=detail->scheduler->next_priority;
+        else if(const auto it=detail->fields.find("prio");it!=detail->fields.end()){
+            std::int64_t p;if(parse_integer(it->second,p))priority=p;
+        }
+        if(priority)store.timelines["wake_priority"][target].push_back({t,*priority,0,l,0});
     }
     if(detail)store.wakes[target].emplace_back(t,detail->tid,target,wait?old.start:-1,wait?old.line:-1,l,old.state,
         detail->kind=="sched_wakeup"?1:detail->kind=="sched_wakeup_new"?2:3,false);
     if(before==active.end()||(old.state!=1&&old.state!=2))change(target,t,2,l);
 }
 void Builder::consume(Event&& e){
-    if(e.stamp<0)throw IntegerRangeError("event timestamp is outside the supported signed 64-bit range");
-    if(e.line<=0)throw std::runtime_error("event source line must be positive");
     const auto normalize=[](std::string& value){if(!valid_utf8(value))value=replace_invalid_utf8(value);};
     normalize(e.kind);normalize(e.name);normalize(e.body);
-    for(auto& field:e.fields)normalize(field.second);
+    if(auto* row=e.scheduler){
+        normalize(row->prev_comm);normalize(row->next_comm);
+        normalize(row->state);normalize(row->next_info);
+    }else for(auto& field:e.fields)normalize(field.second);
+    consume_decoded(e,event_uses(e.kind),
+        std::find(present_names.begin(),present_names.end(),e.kind)!=present_names.end(),
+        !selected_windows||retains(e.stamp,e.stamp+1));
+}
+void Builder::consume_decoded(Event& e,unsigned uses,bool present,bool in_window){
+    if(e.stamp<0)throw IntegerRangeError("event timestamp is outside the supported signed 64-bit range");
+    if(e.line<=0)throw std::runtime_error("event source line must be positive");
     if(selected_windows) {
-        if(!retains(e.stamp,e.stamp+1)) {
+        if(!in_window) {
             // SYS passes only transition fields for out-of-window scheduling.
             if(source_resource_event(e.kind)||e.kind=="sched_switch"||e.kind=="sched_wakeup"||
                     e.kind=="sched_waking"||e.kind=="sched_wakeup_new") {
-                try{event(e);}catch(const IntegerRangeError&){throw;}
+                try{event(e,uses,present,false);}catch(const IntegerRangeError&){throw;}
                 catch(const std::runtime_error& error){
                     if(event_uses(e.kind)&analysis_payload)note_trace_loss(store,"malformed_event: "+e.kind,1,e.line);
                     issue(e.line,error.what());
@@ -671,15 +685,14 @@ void Builder::consume(Event&& e){
     // Text headers take priority only while no kernel scheduler comm was seen
     // for the TID; after that the header is the weaker container-side label.
     if(!e.name.empty()&&e.name!="<...>") {
-        if(!scheduler_comm_priority||!scheduler_named.count(e.tid))store.names[e.tid]=e.name;
+        if(!scheduler_comm_priority||!scheduler_names.count(e.tid))store.names[e.tid]=e.name;
     }
     else store.names.try_emplace(e.tid,e.name);
-    const bool marker=e.kind=="print"||e.kind=="trace_marker"||e.kind=="tracing_mark_write"||
-        e.kind=="tracing_mark_write_xacct"||e.kind=="xacct_tracing_mark_write";
+    const bool marker=(uses&marker_payload)!=0;
     if(catalogue_only&&!marker&&e.kind!="trace_event_clock_sync"&&e.kind!="sched_process_fork"&&e.kind!="sched_process_exit"&&e.kind!="sched_process_free"&&e.kind!="task_newtask"&&
        e.kind!="sched_switch"&&e.kind!="sched_wakeup"&&e.kind!="sched_wakeup_new"&&e.kind!="sched_waking"&&
-       std::find(present_names.begin(),present_names.end(),e.kind)==present_names.end())return;
-    try{event(e);}catch(const IntegerRangeError&){throw;}catch(const std::runtime_error& error){
+       !present)return;
+    try{event(e,uses,present,true);}catch(const IntegerRangeError&){throw;}catch(const std::runtime_error& error){
         if(event_uses(e.kind)&analysis_payload)note_trace_loss(store,"malformed_event: "+e.kind,1,e.line);
         if(e.kind.rfind("sched_",0)==0||e.kind=="binder_set_priority")scheduler_damage(e.line,error.what(),{e.tid},e.cpu);
         else if(e.kind=="print"||e.kind=="trace_marker"||e.kind=="tracing_mark_write"||e.kind=="tracing_mark_write_xacct"||e.kind=="xacct_tracing_mark_write"){
@@ -688,9 +701,10 @@ void Builder::consume(Event&& e){
         else issue(e.line,error.what());
     }
 }
-void Builder::event(Event& e){
+void Builder::event(Event& e,unsigned uses,bool present,bool in_window){
     auto& f=e.fields;const auto& k=e.kind;const auto t=e.stamp,l=e.line,tid=e.tid,cpu=e.cpu;
-    const bool marker=(event_uses(k)&marker_payload)!=0;
+    if(!(uses&analysis_payload)&&!present)return; // header already observed by consume()
+    const bool marker=(uses&marker_payload)!=0;
     if(k=="trace_event_clock_sync"||(marker&&trim_view(e.body).rfind("trace_event_clock_sync:",0)==0)){
         static const std::regex key(R"(\brealtime_ts\s*=)");
         static const std::regex value(R"(\brealtime_ts\s*=\s*([0-9]+)(?=\s|$))");
@@ -710,7 +724,7 @@ void Builder::event(Event& e){
             }
         }
     }
-    if(std::find(present_names.begin(),present_names.end(),k)!=present_names.end()){
+    if(present){
         auto get_field=[&](std::size_t i){return present_fields[i].empty()?Value():field(f,present_fields[i]);};
         auto display=get_field(0);if(display.null()||display.text().empty())display="default";
         auto sequence=get_field(2);if(sequence.null()&&present_continuous)sequence="continuous";
@@ -734,16 +748,25 @@ void Builder::event(Event& e){
             {"sequence_id",sequence},{"slot_index",slot},{"refresh_hz",rate},{"virtual_display",virt},{"active_range_known",!sequence.null()},
             {"evidence_ref",Object{{"source_line",l},{"event_name",k},{"signal_ns",t}}}});
     }else if(k=="sched_switch"){
-        const bool hm=f.count("prev_tid");const auto prev=number(f,hm?"prev_tid":"prev_pid",true).integer();
-        const auto nxt=number(f,hm?"next_tid":"next_pid",true).integer();
-        const auto pp=number(f,hm?"pprio":"prev_prio"),np=number(f,hm?"nprio":"next_prio");
+        const auto* decoded=e.scheduler;
+        const bool hm=decoded?decoded->pstate.has_value():f.count("prev_tid")!=0;
+        const auto prev=decoded?decoded->prev:number(f,hm?"prev_tid":"prev_pid",true).integer();
+        const auto nxt=decoded?decoded->next:number(f,hm?"next_tid":"next_pid",true).integer();
+        std::optional<std::int64_t> pp,np;
+        if(decoded){pp=decoded->prev_priority;np=decoded->next_priority;}
+        else{
+            const auto before=number(f,hm?"pprio":"prev_prio"),after=number(f,hm?"nprio":"next_prio");
+            if(!before.null())pp=before.integer();
+            if(!after.null())np=after.integer();
+        }
         std::string_view flag;
-        if(hm){const auto n=number(f,"pstate").integer(-1);flag=n==0?"R":n==1?"S":n==2?"D":n==16?"X":n==256?"R+":"?";}
+        if(hm){const auto n=decoded?*decoded->pstate:number(f,"pstate").integer(-1);flag=n==0?"R":n==1?"S":n==2?"D":n==16?"X":n==256?"R+":"?";}
+        else if(decoded)flag=decoded->state;
         else if(const auto found=f.find("prev_state");found!=f.end())flag=found->second;
         const bool known_state=flag=="R"||flag=="R+"||flag=="S"||flag=="D"||flag=="I"||flag=="X"||
             flag=="Z"||flag=="T"||flag=="t"||flag=="P";
         const int state=flag=="R"||flag=="R+"?2:flag=="S"?3:flag=="D"?4:0;
-        if(selected_windows&&!retains(t,t+1)) {
+        if(!in_window) {
             switch_threads(t,l,cpu,prev,nxt,state);
             return;
         }
@@ -752,24 +775,27 @@ void Builder::event(Event& e){
             return;
         }
         observe(prev,t,l,first_observed);observe(nxt,t,l,first_observed);
-        for(const auto& entry:{std::pair<std::int64_t,const char*>{prev,"prev_comm"},{nxt,"next_comm"}}) {
-            if(entry.first<=0)continue;
-            const auto recorded=f.find(entry.second);
-            if(recorded!=f.end()&&!recorded->second.empty()&&recorded->second!="<...>") {
-                store.names[entry.first]=recorded->second;
-                if(scheduler_comm_priority)scheduler_named.insert(entry.first);
-            }
-        }
+        const auto comm=[&](const char* key)->const std::string*{
+            const auto it=f.find(key);return it==f.end()?nullptr:&it->second;
+        };
+        const auto* next_name=decoded?(decoded->has_next_comm?&decoded->next_comm:nullptr):comm("next_comm");
+        const auto remember=[&](std::int64_t id,const std::string* name){
+            if(id<=0||!name||name->empty()||*name=="<...>")return;
+            if(scheduler_comm_priority)scheduler_names[id]=*name;
+            else store.names[id]=*name;
+        };
+        remember(prev,decoded?&decoded->prev_comm:comm("prev_comm"));
+        remember(nxt,next_name);
         if(catalogue_only)return; // Reuse authoritative names without scheduler facts.
         if(startup_catalogue&&known_state) {
             record_switch_constraints(e,prev,nxt);
             return;
         }
         // Preserve the successor on a preemptive switch without a second switch log.
-        if(!pp.null()||!np.null()){
+        if(pp||np){
             auto& priorities=store.timelines["priorities"];
-            if(!pp.null())priorities[prev].emplace_back(t,pp.integer(),flag=="R+"?nxt:0,l,0);
-            if(!np.null())priorities[nxt].emplace_back(t,np.integer(),0,l,0);
+            if(pp)priorities[prev].emplace_back(t,*pp,flag=="R+"?nxt:0,l,0);
+            if(np)priorities[nxt].emplace_back(t,*np,0,l,0);
         }
         if(flag!="R"&&flag!="R+"&&flag!="S"&&flag!="D") {
             auto& count=std::get<Object>(store.metadata["nonquantitative_state_counts"].data)[std::string(flag)];
@@ -781,21 +807,24 @@ void Builder::event(Event& e){
         if(!known_state)throw std::runtime_error("unknown prev_state");
         if(operation_preemption&&flag=="R+"&&prev>0&&nxt>0&&retains(t,t+1)) {
             store.append_event("operation_preemption_switches",Object{{"source_line",l},{"timestamp_ns",t},{"cpu",cpu},
-                {"prev_tid",prev},{"next_tid",nxt},{"next_comm",field(f,"next_comm")}});
+                {"prev_tid",prev},{"next_tid",nxt},{"next_comm",next_name?Value(*next_name):Value()}});
         }
         switch_threads(t,l,cpu,prev,nxt,state,&e);
     }else if(k=="sched_wakeup"||k=="sched_wakeup_new"||k=="sched_waking"){
-        const auto target=number(f,"pid",true).integer();const auto success=number(f,"success");
-        if(selected_windows&&!retains(t,t+1)) {
-            if(success.null()||success.integer()==1)wake_thread(t,l,target);
+        const auto target=e.scheduler?e.scheduler->next:number(f,"pid",true).integer();
+        const auto success=e.scheduler?e.scheduler->success.value_or(1):number(f,"success").integer(1);
+        if(!in_window) {
+            if(success==1)wake_thread(t,l,target);
             return;
         }
         observe(target,t,l,first_observed);
-        if(!success.null()&&success.integer()!=1){if(success.integer()==0)return;throw std::runtime_error("invalid wakeup success");}
+        if(success!=1){if(success==0)return;throw std::runtime_error("invalid wakeup success");}
         if(scheduler_comm_priority&&target>0) {
-            const auto recorded=f.find("comm");
-            if(recorded!=f.end()&&!recorded->second.empty()&&recorded->second!="<...>") {
-                store.names[target]=recorded->second;scheduler_named.insert(target);
+            const std::string* recorded=nullptr;
+            if(e.scheduler)recorded=&e.scheduler->next_comm;
+            else if(const auto it=f.find("comm");it!=f.end())recorded=&it->second;
+            if(recorded&&!recorded->empty()&&*recorded!="<...>") {
+                scheduler_names[target]=*recorded;
             }
         }
         if(catalogue_only||startup_catalogue)return;
@@ -1156,10 +1185,12 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
         // fallback only when the supplied identity table/header has no name.
         // For text ftrace the supplied table is the header name table, which
         // loses to an observed kernel scheduler comm in scheduler_comm_priority.
-        if(scheduler_comm_priority&&scheduler_named.count(row.first))continue;
+        if(scheduler_comm_priority&&scheduler_names.count(row.first))continue;
         if(found==store.names.end())store.names.emplace(row.first,recorded);
         else if(!recorded.empty()&&recorded!="<...>")found->second=recorded;
     }
+    for(auto& [tid,comm]:scheduler_names)store.names[tid]=std::move(comm);
+    scheduler_names.clear();
     // An explicit thread-to-process identity recovered from the ftrace header
     // is stronger than the PID token embedded in an atrace marker. In
     // particular, RenderThread markers can carry the emitting thread id while

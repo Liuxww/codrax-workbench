@@ -8,7 +8,7 @@ from threading import RLock
 from pathlib import Path
 
 from perfsage.native_unit import NativeUnitRejected
-from .completed_frames import _digest, _read_uri
+from .completed_frames import _digest, _read_uri, frame_text
 from .execution_control import check_cancelled
 from .frame_card_records import SCHEMA
 
@@ -45,11 +45,11 @@ class CompletedReportSource:
         for db in self.connections.values():db.close()
         self.connections.clear()
 
-    def iter_records(self,index,*,summary=False,io_marks=False):
+    def iter_records(self,index,*,summary=False,io_marks=False,on_card=None):
         """Stream final frame-page rows; never build an intermediate case JSON."""
         with self.lock:
             db,identity,saved=self._read_header(index)
-        yield from self._iter_records(db,identity,saved['frame_order'],summary=summary,io_marks=io_marks)
+        yield from self._iter_records(db,identity,saved['frame_order'],summary=summary,io_marks=io_marks,on_card=on_card)
 
     def read_case(self,index,fields):
         """Read case metadata and stream summary rows from the same verified header."""
@@ -106,35 +106,39 @@ class CompletedReportSource:
         for row in self._iter_records(db,identity,order,summary=True,compact=cards):
             yield case_summary(row) if cards else row
 
-    def _iter_records(self,db,identity,order,*,summary,io_marks=False,compact=False):
+    def _iter_records(self,db,identity,order,*,summary,io_marks=False,compact=False,on_card=None):
         position=0
         display=''
         no_names=self.io_paths is not None and not any(self.io_paths.names.values())
         if summary:
-            display=",json_remove(data,'$.frame_card.trace_evidence')"
+            display="json_remove(data,'$.frame_card.trace_evidence')"
             if compact:
                 # Same input as project_for_summary during save. Operation
                 # summaries still read both frame_analysis trees via iter_records.
-                display=(",json_remove(data,'$.frame_card.trace_evidence',"
+                display=("json_remove(data,'$.frame_card.trace_evidence',"
                          "'$.frame_card.target.frame_analysis','$.frame_card.baseline.frame_analysis')")
             elif io_marks:
                 # Keep only the chart annotations needed to request display paths.
-                display=(",json_replace(data,'$.frame_card.trace_evidence',json_object("
+                display=("json_replace(data,'$.frame_card.trace_evidence',json_object("
                     "'target',json_object('evidence_events',json_extract(data,'$.frame_card.trace_evidence.target.evidence_events')),"
                     "'baseline',json_object('evidence_events',json_extract(data,'$.frame_card.trace_evidence.baseline.evidence_events'))))")
-        query='SELECT observation,data,digest'+display+' FROM frame_result WHERE identity=? ORDER BY ordinal'
-        for values in db.execute(query,(identity,)):
+            display='SELECT '+display+' FROM (SELECT ? AS data)'
+        query='SELECT observation,data,digest FROM frame_result WHERE identity=? ORDER BY ordinal'
+        for observation,data,digest in db.execute(query,(identity,)):
             check_cancelled(self.cancelled)
-            observation,raw,digest=values[:3]
             if position>=len(order) or observation!=order[position]:
                 raise NativeUnitRejected('completed frame-page order changed')
+            raw=frame_text(data,observation)
             if _digest(raw)!=digest:raise NativeUnitRejected('completed case frame checksum mismatch: '+observation)
-            row=json.loads(values[3] if summary else raw)
+            row=json.loads(db.execute(display,(raw,)).fetchone()[0] if summary else raw)
             if row.get('observation_id')!=observation:raise NativeUnitRejected('completed frame-page identity changed')
             position+=1
             # With no mapping, only blocking chains can add display objects.
             # Completed rows use the compact JSON encoder's literal field names.
-            if self.io_paths is None or (no_names and not summary and '"blocking_chain"' not in raw):
+            plain=self.io_paths is None or (no_names and not summary and '"blocking_chain"' not in raw)
+            if on_card is not None and not summary and row.get('frame_card') is not None:
+                on_card(data,None if plain else self.io_paths)
+            if plain:
                 yield row
             elif no_names and summary and not io_marks and not compact:
                 # With no inode mappings only display branches (notably blocker
@@ -201,6 +205,7 @@ class CompletedReportSource:
                         'SELECT observation,data,digest FROM frame_result WHERE identity=? ORDER BY ordinal',(identity,)):
                     check_cancelled(self.cancelled)
                     if observation not in wanted:continue
+                    raw=frame_text(raw,observation)
                     if _digest(raw)!=sha:raise NativeUnitRejected('completed case frame checksum mismatch: '+observation)
                     row=json.loads(raw)
                     if row.get('observation_id')!=observation:raise NativeUnitRejected('completed case frame identity mismatch')

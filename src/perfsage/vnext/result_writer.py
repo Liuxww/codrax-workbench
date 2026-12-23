@@ -1,4 +1,4 @@
-"""Stream findings through a private memory-first SQLite evidence pool."""
+"""Stream findings through an ordered evidence pool with SQLite spill."""
 import json
 import hashlib
 import logging
@@ -23,29 +23,37 @@ def _initialize_pool(db):
 
 @contextmanager
 def _evidence_pool(directory):
-    resources=ExitStack();spilled=False
-    try:
-        db=resources.enter_context(closing(sqlite3.connect(':memory:')))
-        _initialize_pool(db)
-        page_size=db.execute('PRAGMA page_size').fetchone()[0]
+    # IDs are assigned in insertion order, including across the spill boundary.
+    with ExitStack() as resources:
+        entries={}
+        used=0
+        db=None
         def intern(blob,digest):
-            nonlocal db,resources,spilled
+            nonlocal db,used
+            if db is None:
+                entry=entries.get(digest)
+                if entry is not None:return entry[0]
+                # Charge the bytes, digest, tuple, integer and mapping slot.
+                used+=len(blob)+256
+                if used<=_MEMORY_POOL_BYTES:
+                    position=len(entries)
+                    entries[digest]=(position,blob)
+                    return position
+                scratch=resources.enter_context(tempfile.TemporaryDirectory(prefix='codrax-result-',dir=str(directory)))
+                db=resources.enter_context(closing(sqlite3.connect(str(Path(scratch)/'pool.sqlite'))))
+                _initialize_pool(db)
+                db.executemany('INSERT INTO evidence(id,digest,payload) VALUES(?,?,?)',
+                               ((i+1,key,data) for key,(i,data) in entries.items()))
+                entries.clear()
             found=db.execute('SELECT id FROM evidence WHERE digest=?',(digest,)).fetchone()
             if found is not None:return found[0]-1
-            if not spilled and db.execute('PRAGMA page_count').fetchone()[0]*page_size+len(blob)+128>_MEMORY_POOL_BYTES:
-                # Reinsert in original ID order, using the existing disposable
-                # DB and transaction policy. No backup/extra committed copy or
-                # replay of the findings iterator is required.
-                with ExitStack() as pending:
-                    scratch=pending.enter_context(tempfile.TemporaryDirectory(prefix='codrax-result-',dir=str(directory)))
-                    target=pending.enter_context(closing(sqlite3.connect(str(Path(scratch)/'pool.sqlite'))))
-                    _initialize_pool(target)
-                    target.executemany('INSERT INTO evidence(id,digest,payload) VALUES(?,?,?)',
-                        db.execute('SELECT id,digest,payload FROM evidence ORDER BY id'))
-                    resources.close();resources=pending.pop_all();db=target;spilled=True
             return db.execute('INSERT INTO evidence(digest,payload) VALUES(?,?)',(digest,blob)).lastrowid-1
-        yield intern,lambda:db.execute('SELECT payload FROM evidence ORDER BY id')
-    finally:resources.close()
+        def payloads():
+            if db is None:
+                for _,blob in entries.values():yield blob
+            else:
+                for blob, in db.execute('SELECT payload FROM evidence ORDER BY id'):yield blob
+        yield intern,payloads
 
 
 def _pack_operation_gaps(overview):
@@ -85,6 +93,7 @@ def _pack_metadata(key,value):
 
 
 def write_indexed(path,value,*,frame_payload=None,seal=False):
+    from .frame_card_records import SCHEMA as CARD_SCHEMA
     from .result_store import SCHEMA,PREVIEW,STORAGE,POOL,INDEX,RESERVED,ENCODER
     if not isinstance(value,dict) or RESERVED.intersection(value):
         raise ValueError('result storage requires an expanded result object')
@@ -93,6 +102,7 @@ def write_indexed(path,value,*,frame_payload=None,seal=False):
     paths=[];fields={};findings=[];offsets=[]
     schema=PREVIEW if frame_payload else SCHEMA
     checksum=hashlib.sha256() if seal else None
+    cards=value.get('frame_card_schema')==CARD_SCHEMA
     try:
         with _evidence_pool(path.parent) as (intern,payloads):
             def encoded(item,prefix):
@@ -124,7 +134,13 @@ def write_indexed(path,value,*,frame_payload=None,seal=False):
                         before=perf_counter()
                         item=encoded(item,prefix)
                         evidence_s+=perf_counter()-before
-                    for chunk in utf8_chunks(item,ENCODER):
+                    # Final cards are already independent checkpoint records.
+                    # Encode one packed card at a time, never the frame population.
+                    if cards and prefix and prefix[0]=='findings':
+                        chunks=utf8_chunks(item,ENCODER,inline=item)
+                    else:
+                        chunks=utf8_chunks(item,ENCODER)
+                    for chunk in chunks:
                         before=perf_counter()
                         put(chunk)
                         write_s+=perf_counter()-before
@@ -143,7 +159,7 @@ def write_indexed(path,value,*,frame_payload=None,seal=False):
                         emit(_pack_metadata(key,item),[key])
                     fields[key]=[field_start,stream.tell()-field_start]
                 put(b',"_codrax_pool":[');pool_start=stream.tell()
-                for position,(blob,) in enumerate(payloads()):
+                for position,blob in enumerate(payloads()):
                     if position:put(b',')
                     start=stream.tell()
                     before=perf_counter()

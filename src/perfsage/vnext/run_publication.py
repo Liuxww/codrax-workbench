@@ -110,7 +110,7 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
         else:
             from .result_store import PreviewRows,write_result
             if result.get('frame_card_schema')==SCHEMA:
-                from .frame_card_report import FrameReportScan
+                from .frame_card_report import CardRecords,FrameReportScan
                 frame_scan=FrameReportScan(result,index_rows=finalized and not terminal)
                 if finalized and finding_reader.snapshot:
                     previous,scan,count,last_key,last_html=finding_reader.snapshot
@@ -127,7 +127,11 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
             def checked_findings():
                 nonlocal read_s,scan_s,count
                 before=perf_counter()
-                for position,row in enumerate(finding_reader()):
+                if terminal and finalized and isinstance(finding_reader.rows,CardRecords):
+                    rows=finding_reader.rows.publication_rows(frame_scan.packed)
+                else:
+                    rows=finding_reader()
+                for position,row in enumerate(rows):
                     fetched=perf_counter()
                     read_s+=fetched-before
                     check_cancelled(stopped)
@@ -362,7 +366,9 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
         context=replace(context,manifest=dict(context.manifest,local_scopes=result['effective_operation_scopes']))
     from .frame_card_records import SCHEMA
     if result.get('frame_card_schema')==SCHEMA:
+        from .frame_card_report import CardRecords
         rows=result['findings']
+        direct_reader=PublishedCardRows(rows) if isinstance(rows,CardRecords) else lambda:iter(rows)
         try:
             if summarize_version and result.get('platform_reports'):
                 return _publish_platform_reports(context,result,rows,cancelled)
@@ -401,7 +407,7 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                     result=without_narratives(result)
                     result=add_summaries(context,result,cancelled=cancelled,statistics_only=True)
                     if context.manifest.get('config',{}).get('analysis_intensity','medium')!='high':
-                        return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
+                        return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=direct_reader,cancelled=cancelled)
                     groups=frame_groups(result,lambda:check_cancelled(cancelled))
                     from .summary_publication import SummaryPublication
                     publication=SummaryPublication(context,result,rows,cancelled,total=sum(len(g['target_ids']) for g in groups))
@@ -428,7 +434,7 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                         summaries.published()
                         return result
                 else:result=add_summaries(context,result,cancelled=cancelled)
-            return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=lambda:iter(rows),cancelled=cancelled)
+            return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=direct_reader,cancelled=cancelled)
         finally:rows.close()
     reviews=result.get('history_reviews')
     if reviews is not None and not isinstance(reviews,dict):

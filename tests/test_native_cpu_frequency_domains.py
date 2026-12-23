@@ -193,6 +193,8 @@ def test_card_investigation_retains_supply_and_exports_replayable_budget(tmp_pat
         owner.write_checkpoint(stream.write, cancelled=lambda: False)
     saved = decode(json.loads(stream.getvalue()))
     budget = saved['receipt']['budget_receipt']
+    assert b'"_initial_signature"' not in stream.getvalue()
+    assert b'"_pending"' not in stream.getvalue()
     assert saved['continuation']['budget_receipt'] == budget
     queries = budget['native_dependency_continuation']['queries']
     observations = saved['continuation']['investigation']['dependency_queries']
@@ -215,8 +217,14 @@ def test_card_investigation_retains_supply_and_exports_replayable_budget(tmp_pat
     with native_unit.execute_owned(dict(request, budget_receipt=budget)) as owner:
         replay = owner.finalize_frames(manifest, lambda: False)
     direct = native_unit.execute(dict(request, defer_frame_explanations=False))
-    for result in (replay, direct):
+    direct_replay = native_unit.execute(dict(request, defer_frame_explanations=False, budget_receipt=budget))
+    fresh = direct['analysis']['findings'][0]
+    for result in (replay, direct, direct_replay):
         finding = result['analysis']['findings'][0]
+        assert finding['frame_result_complete'] == fresh['frame_result_complete']
+        assert finding['completed_evidence_checks'] == fresh['completed_evidence_checks']
+        assert finding['frame_trace_window'] == fresh['frame_trace_window']
+        assert finding['primary_conclusion'] == fresh['primary_conclusion']
         assert 'sleep_investigation' not in finding
         assert '_sleep_from_finding' not in finding['native_frame_work_facts']
         assert finding['result']['sleep_investigation']['segments'] == sleep['segments']

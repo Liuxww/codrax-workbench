@@ -179,10 +179,11 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 if any(buffer is not None for buffer in buffers):
                     window_inputs=buffers
         if window_inputs is not None:
-            resident=[len(buf) for buf in window_inputs if buf is not None and not isinstance(buf,native_unit.BlockInput)]
-            LOG.warning('stage=window_input_read unit=%s resident_sources=%d source_count=%d resident_bytes=%d shared_buffer=%s sequential_sources=%d',
+            resident=[len(buf) for buf in window_inputs if buf is not None and not isinstance(buf,(native_unit.BlockInput,native_unit.Snapshot))]
+            LOG.warning('stage=window_input_read unit=%s resident_sources=%d source_count=%d resident_bytes=%d shared_buffer=%s sequential_sources=%d snapshots=%d',
                 request['unit_identity'],len(resident),len(assets),sum(resident),buffered_sources is not None,
-                sum(isinstance(buf,native_unit.BlockInput) for buf in window_inputs))
+                sum(isinstance(buf,native_unit.BlockInput) for buf in window_inputs),
+                sum(isinstance(buf,native_unit.Snapshot) for buf in window_inputs))
         if (direct and request.get('frame_fact_window_ms')
                 and _supports_frame_fact_windows(request,assets)):
             # Freshly written private copies have just passed through the file
@@ -231,7 +232,13 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         request=dict(request,input_assets=assets)
         if direct and request.get('frame_cards_only'):
             native_unit.require_marker_learning_transport()
-            request['marker_learning_transport']='native-frame-card-projection/1'
+            if postprocess or deferred_io:
+                request['marker_learning_transport']='native-frame-card-projection/1'
+            else:
+                # No tool or IO planner can consume the full findings now.
+                from .frame_card_records import AUDIT_FIELDS, FUNCTION_MEASUREMENTS
+                request['marker_learning_transport']='native-frame-card-projection/2'
+                request['frame_page_columns']=dict(audit=AUDIT_FIELDS,functions=FUNCTION_MEASUREMENTS)
         if config.get('frame_fact_window_ms') is not None and _supports_frame_fact_windows(request,assets):
             request['frame_fact_window_ms']=config['frame_fact_window_ms']
         LOG.warning('stage=frame_fact_route unit=%s kind=%s mode=%s window_ms=%s assets=%d local_copy_assets=%d formats=%s',
@@ -244,6 +251,16 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         # Keep the input reservation until compute finishes so freeing bytes
         # during investigation does not immediately trigger another prefetch.
         native_options={}
+        release_after_analysis=(direct and shared_prefetch is not None and shared_prefetch.contains_job(job)
+                and not saved and not deferred_io and _supports_frame_fact_windows(request,assets)
+                and all(asset.get('local_copy_identity') for asset in assets))
+        # Even a single unit otherwise walks the entire decoded result to
+        # estimate its queue weight. Encoded cards get the existing exclusive
+        # allowance and expand once, after admission. Immediate readers still
+        # need their decoded outcome before the handoff.
+        if (direct and request.get('frame_cards_only')
+                and not postprocess and not deferred_io and not release_after_analysis):
+            native_options['defer_card_decode']=True
         if prepared.get('window_inputs') is not None:
             native_options['window_inputs']=native_unit.ConsumableInputs(prepared.pop('window_inputs'))
         try:
@@ -316,10 +333,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 with compute(local_slots) as final_slots, timing.phase('finalize_frame_results',request['unit_identity'],final_slots,len(request['manifest']['sources'])):
                     outcome=outcome.finalize_frames(request['manifest'],stopped,
                         card_projection=bool(request.get('frame_cards_only')),execution_slots=final_slots)
-        if (direct and shared_prefetch is not None and shared_prefetch.contains_job(job)
-                and not saved and not deferred_io and _supports_frame_fact_windows(request,assets)
-                and all(asset.get('local_copy_identity') for asset in assets)
-                and str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass')):
+        if release_after_analysis and str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass'):
             check()
             with timing.phase('shared_copy_release',request['unit_identity'],0,len(assets)):
                 shared_prefetch.release_copy(job)
@@ -341,12 +355,21 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 target=artifact_directory(run,'completed-frames',unit=request['unit_identity']) if direct else root
                 if direct and request.get('frame_cards_only'):
                     from .frame_card_records import prepare
+                    reacquire=getattr(complete_compute,'reacquire',None)
+                    if isinstance(outcome,bytes):
+                        check()
+                        with reacquire(maximum=1) if reacquire is not None else nullcontext(1) as decode_slots:
+                            with compute(decode_slots), timing.phase('frame_card_decode',request['unit_identity'],decode_slots,len(request['manifest']['sources'])):
+                                # Replace the queue reference before json.loads
+                                # expands the text into the live finding tree.
+                                outcome=native_unit.frame_card_text(outcome)
+                                outcome=native_unit.decode_frame_cards(outcome,stopped)
                     if '_native_marker_learning' not in outcome:
                         raise native_unit.NativeUnitRejected('native marker learning transport missing from completed unit')
                     prepared=outcome.pop('_native_marker_learning')
                     with disk_writer(run,run,stopped):
                         (marker_profiles or record_marker_profiles)(dict(outcome['analysis'],_native_marker_learning=prepared))
-                    reacquire=getattr(complete_compute,'reacquire',None)
+                    del prepared
                     # Python projection is serial. It must neither hold a disk
                     # writer turn nor reserve the unit's original source grant.
                     with reacquire(maximum=1) if reacquire is not None else nullcontext(1) as projection_slots:

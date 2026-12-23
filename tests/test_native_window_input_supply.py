@@ -33,7 +33,8 @@ def test_full_analysis_uses_private_bytes_and_committed_results(tmp_path,monkeyp
     def compute(request,**kwargs):
         assert all('cache_directory' not in a for a in request['input_assets'])
         assert [len(b) for b in kwargs['window_inputs']]==[s['size_bytes'] for s in sources]
-        outcome=execute(request,**kwargs)
+        raw=execute(request,**kwargs)
+        outcome=native_unit.decode_frame_cards(raw,kwargs['cancelled']) if isinstance(raw,bytes) else raw
         assert outcome['analysis']['status']=='succeeded'
         # Identical detection counts can mask catalogue-only SYS decoding.
         # Compare the full evidence against an ordinary mapped source.
@@ -45,7 +46,7 @@ def test_full_analysis_uses_private_bytes_and_committed_results(tmp_path,monkeyp
                     metrics.get('runnable_contention',{}).pop('elapsed_ns',None)
         assert mapped['analysis']==outcome['analysis']
         calls.append(request['unit_identity'])
-        return outcome
+        return raw
     monkeypatch.setattr(native_unit,'execute',compute)
     for resume in (False,True):
         refs=native_execution._execute_jobs(run,[dict(request=job,batch=dict(sources=sources))],
@@ -88,9 +89,10 @@ def test_window_uses_local_readonly_input_before_admission(tmp_path,monkeypatch,
             assert all('local_copy_identity' not in a for a in assets)
         else:
             assert all(a['local_copy_identity'] for a in assets)
-        outcome=execute(request,**kwargs)
+        raw=execute(request,**kwargs)
+        outcome=native_unit.decode_frame_cards(raw,kwargs['cancelled']) if isinstance(raw,bytes) else raw
         results.append(outcome['analysis'])
-        return outcome
+        return raw
     monkeypatch.setattr(source_preparation,'warm_mapped_inputs',warming)
     monkeypatch.setattr(native_unit,'execute',compute)
     try:

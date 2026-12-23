@@ -296,27 +296,43 @@ class WorkingSetPrefetch(SourcePrefetch):
                 yield stream
 
     def read_buffers(self,job,*,reservation,max_trace_bytes,cancelled,stream_lease=None):
-        from .source_preparation import read_window_inputs
+        from .source_preparation import read_window_inputs, native_raw_format
         sources=job['request']['manifest']['sources']
         # Shared snapshots must be complete before giving up their read slot.
-        if job['request'].get('frame_fact_window_ms') is not None or any(
+        if any(
                 (s.get('file_identity') or {}).get('kind')==KIND or
                 _mount_key(s,self.servers)[0]=='cifs' or Path(s['path']).drive.startswith('\\\\')
                 for s in sources):
             stream_lease=None
-        def read():
-            rows=[dict(source) for source in sources]
-            buffers=read_window_inputs(sources,rows,reservation=reservation,
+        # Keep the local SYS page index: a compressed copy costs more than
+        # its sparse rereads. Text pairs can reuse the snapshot for both passes.
+        # Each side owns its slice of the existing reservation and read slots.
+        rows=[dict(source) for source in sources]
+        sizes={s['source_id']:s['size_bytes'] for s in job['batch']['sources']}
+        if (len(sources)>1 and job['request'].get('frame_fact_window_ms')
+                and (stream_lease is None or all(native_raw_format(s)=='text_ftrace' for s in sources))
+                and all(size>8*1024*1024 for size in sizes.values()) and sum(sizes.values())<=reservation):
+            from concurrent.futures import wait
+            pending=[]
+            try:
+                for source,row in zip(sources,rows):
+                    pool=self.copy_pools[_mount_key(source,self.servers)]
+                    pending.append(pool.submit(read_window_inputs,[source],[row],
+                        reservation=sizes[source['source_id']],max_trace_bytes=max_trace_bytes,
+                        cancelled=cancelled,shared_open=self._open_buffer))
+                buffers=[future.result()[0] for future in pending]
+            finally:
+                wait([f for f in pending if not f.cancel()])
+        else:
+            pool=self.copy_pools[_mount_key(sources[0],self.servers)]
+            buffers=pool.submit(read_window_inputs,sources,rows,reservation=reservation,
                 max_trace_bytes=max_trace_bytes,cancelled=cancelled,shared_open=self._open_buffer,
-                stream_lease=stream_lease)
-            # A changed size may no longer fit the lease. Never pass a live
-            # shared file to the native mapped-input path in that case.
-            if any(buf is None and row.get('status') in ('observed','discovered')
-                   for row,buf in zip(rows,buffers)):
-                return None,None
-            return rows,buffers
-        pool=self.copy_pools[_mount_key(sources[0],self.servers)]
-        return pool.submit(read).result()
+                stream_lease=stream_lease).result()
+        # If the source outgrew the reservation, use the isolated copy.
+        if any(buf is None and row.get('status') in ('observed','discovered')
+               for row,buf in zip(rows,buffers)):
+            return None,None
+        return rows,buffers
 
     def _submit(self,job):
         if id(job) in self.buffer_candidates:

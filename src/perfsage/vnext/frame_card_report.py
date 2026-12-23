@@ -2,6 +2,8 @@
 from collections import Counter,defaultdict
 from collections import deque
 import logging
+import json
+import zlib
 from concurrent.futures import Future,ThreadPoolExecutor,wait
 from contextlib import contextmanager,nullcontext
 from threading import Event,Lock,local
@@ -14,6 +16,9 @@ from .external_rows import JsonRows
 from perfsage.native_unit import NativeUnitRejected
 
 
+_RENDER_CARD_BYTES=4*1024*1024
+
+
 class CardRecords:
     """One checked SQLite row at a time; no temporary result stream."""
     def __init__(self,source):
@@ -21,11 +26,24 @@ class CardRecords:
         self.baseline_summaries={}
         self.platform_units=None
     def __iter__(self):
+        return self.publication_rows(None)
+
+    def publication_rows(self,packed):
+        """Keep only verified compressed cards for this publication's HTML pass."""
+        remaining=_RENDER_CARD_BYTES
+        position=0
+        def retain(data,paths):
+            nonlocal remaining
+            if isinstance(data,bytes) and len(data)+256<=remaining:
+                packed[position]=(data,paths)
+                remaining-=len(data)+256
+        options={'on_card':retain} if packed is not None else {}
         for index in range(len(self.source.references)):
-            for row in self.source.iter_records(index):
+            for row in self.source.iter_records(index,**options):
                 if row.get('frame_card') is not None:
                     project_card_ledgers(row['frame_card'])
                     yield row
+                    position+=1
     def close(self):self.source.__exit__(None,None,None)
     def summary_records(self,*,platform=None):
         """All finalized target/baseline records, excluding large Trace evidence."""
@@ -74,8 +92,9 @@ class PlatformFindings:
 
 class SavedFrameCards(JsonRows):
     """The existing renderer's read-only row protocol, backed by final output."""
-    def __init__(self,reader,projection=None,*,positions,baseline_links=None,executions=None):
+    def __init__(self,reader,projection=None,*,positions,baseline_links=None,executions=None,packed=None):
         self.reader=reader
+        self.packed=packed
         self.projection=projection
         self.positions=positions
         self.baseline_links=baseline_links
@@ -86,7 +105,14 @@ class SavedFrameCards(JsonRows):
         for index in range(len(self)):yield self[index]
     def __getitem__(self,index):
         if isinstance(index,slice):return [self[i] for i in range(*index.indices(len(self)))]
-        row=self.reader.finding_at(self.positions[index])
+        position=self.positions[index]
+        if self.packed and position in self.packed:
+            data,paths=self.packed[position]
+            row=json.loads(zlib.decompress(data))
+            if paths is not None:row=paths.project(row)
+            project_card_ledgers(row['frame_card'])
+        else:
+            row=self.reader.finding_at(position)
         card=dict(row['frame_card'],frame_count=row.get('count',1))
         # Preserve the owning callback clock even for baseline-only and unpaired cards.
         # The analysis window may start on a different frame.
@@ -455,9 +481,10 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
 
 class FrameReportScan:
     """Collect the render inputs in the order findings are written."""
-    def __init__(self,result,*,index_rows=False):
+    def __init__(self,result,*,index_rows=False,packed=None):
         from .report_conclusions import PreanalysisDetails
-        self.platforms={platform:FrameReportScan({**result,**scoped,'platform_reports':{}},index_rows=index_rows)
+        self.packed={} if packed is None else packed
+        self.platforms={platform:FrameReportScan({**result,**scoped,'platform_reports':{}},index_rows=index_rows,packed=self.packed)
             for platform,scoped in (result.get('platform_reports') or {}).items()}
         self.frame_offsets=[] if index_rows else None
         self.trace_members={}
@@ -663,7 +690,7 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
     from .report import _render_projected
     positions=frame_scan.positions
     executions=execution_lookup(meta['overview'].get('operation_execution_coverage') or {})
-    frames=SavedFrameCards(reader,projection,positions=positions['target'],baseline_links=frame_scan.baseline_links,
+    frames=SavedFrameCards(reader,projection,positions=positions['target'],packed=frame_scan.packed,baseline_links=frame_scan.baseline_links,
                            executions=executions)
     data=dict(report_layout=meta['report_layout'],overview=meta['overview'],
         frame=dict(overview=meta['frame_page_overview'],items=[]))
@@ -706,6 +733,6 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
     if data['report_layout'].get('has_baseline'):
         data['frame']['baseline_items_available']=meta.get('baseline_frame_cards_available',False)
         if data['frame']['baseline_items_available']:
-            data['frame']['baseline_items']=SavedFrameCards(reader,projection,positions=positions['baseline'],executions=executions)
+            data['frame']['baseline_items']=SavedFrameCards(reader,projection,positions=positions['baseline'],executions=executions,packed=frame_scan.packed)
     yield from _render_projected(data,meta,transform,scratch_dir=reader.path.parent,
         gap_collection_status=gap_collection_status,platform_view=platform_view)

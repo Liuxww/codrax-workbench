@@ -13,6 +13,9 @@
 
 namespace {
 using I=std::int64_t;
+// Store timestamps have microsecond resolution. Keep the two lifetimes
+// and both disjoint queries on that grid, in the kernel's nanosecond units.
+constexpr I us=1000;
 using perfsage::facts::Store;
 using perfsage::facts::Value;
 using perfsage::analysis::DependencyBudget;
@@ -30,7 +33,7 @@ struct FrameMemory {
     PerfsageFrameOutput output{};
 };
 
-PreparedDependencyFrame prepare_frame(const std::array<I,5>& states,I tid,I start=100,I end=300) {
+PreparedDependencyFrame prepare_frame(const std::array<I,5>& states,I tid,I start=100*us,I end=300*us) {
     auto memory=std::make_shared<FrameMemory>();
     for(std::size_t i=0;i<5;++i){memory->states[i*2]=I(i);memory->states[i*2+1]=states[i];}
     memory->output.plans=memory->plans.data();memory->output.wait_plan=memory->wait_plan.data();
@@ -41,7 +44,7 @@ PreparedDependencyFrame prepare_frame(const std::array<I,5>& states,I tid,I star
     prepared.facts.evidence_available=true;prepared.facts.thread_id=tid;
     prepared.facts.start_ns=start;prepared.facts.end_ns=end;
     prepared.facts.states_ns=states;prepared.facts.frame_states_ns=states;
-    prepared.facts.unknown_ns=7;
+    prepared.facts.unknown_ns=7*us;
     prepared.project=[tid](const DependencyNodeFacts& facts,const PerfsageFrameOutput& output){
         Value::Array child_states;for(const auto amount:facts.frame_states_ns)child_states.emplace_back(amount);
         return Value(Value::Object{{"thread_id",tid},{"frame_states_ns",std::move(child_states)},
@@ -56,13 +59,13 @@ Store chain_store(I thread_count=5) {
     const I last_tid=9+thread_count;
     for(I tid=10;tid<=last_tid;++tid) {
         const int state_kind=tid==last_tid?1:3;
-        store.states[tid]={{0,200,10,11,0,state_kind},{220,400,12,13,0,state_kind}};
+        store.states[tid]={{0,200*us,10,11,0,state_kind},{220*us,400*us,12,13,0,state_kind}};
         store.names[tid]=tid==10?"app.main":"Worker"+std::to_string(tid);
         store.processes[tid]=77;
-        store.functions[tid].push_back({0,400,1,2,tid,-1,77,-1,
+        store.functions[tid].push_back({0,400*us,1,2,tid,-1,77,-1,
             tid==10?"Choreographer#doFrame 1":"worker",{},false,true});
         if(tid<last_tid)
-            store.wakes[tid].push_back({300,tid+1,tid,100,20+tid,30+tid,3,1,false});
+            store.wakes[tid].push_back({300*us,tid+1,tid,100*us,20+tid,30+tid,3,1,false});
     }
     return store;
 }
@@ -71,17 +74,17 @@ Value identity(const std::string& snapshot="0123456789abcdef0123456789abcdef0123
         const std::string& observation="observation-continuation-1",bool exact_scopes=true) {
     Value::Array scopes;
     if(exact_scopes) {
-        scopes.emplace_back(Value::Object{{"thread_id",10},{"start_ns",100},{"end_ns",160}});
-        scopes.emplace_back(Value::Object{{"thread_id",10},{"start_ns",240},{"end_ns",300}});
-    } else scopes.emplace_back(Value::Object{{"thread_id",10},{"start_ns",100},{"end_ns",300}});
+        scopes.emplace_back(Value::Object{{"thread_id",10},{"start_ns",100*us},{"end_ns",160*us}});
+        scopes.emplace_back(Value::Object{{"thread_id",10},{"start_ns",240*us},{"end_ns",300*us}});
+    } else scopes.emplace_back(Value::Object{{"thread_id",10},{"start_ns",100*us},{"end_ns",300*us}});
     return Value::Object{{"source_snapshot",Value::Object{{"source_id","synthetic-trace"},{"sha256",snapshot}}},
-        {"observation_id",observation},{"thread_id",10},{"start_ns",100},{"end_ns",300},
+        {"observation_id",observation},{"thread_id",10},{"start_ns",100*us},{"end_ns",300*us},
         {"scopes",std::move(scopes)},{"semantic_version","deep-query/1"}};
 }
 
 DependencyRequest make_request(std::uint32_t* cancelled=nullptr) {
-    static const std::array<I,4> ranges{{100,160,240,300}};
-    DependencyRequest request;request.thread_id=10;request.start_ns=100;request.end_ns=300;
+    static const std::array<I,4> ranges{{100*us,160*us,240*us,300*us}};
+    DependencyRequest request;request.thread_id=10;request.start_ns=100*us;request.end_ns=300*us;
     request.scopes=ranges.data();request.scope_count=2;request.cancelled=cancelled;return request;
 }
 
@@ -112,7 +115,7 @@ DependencyExecutionResult call(perfsage::analysis::DependencySource& source,
         return prepare_frame(facts.frame_states_ns,facts.thread_id,facts.start_ns,facts.end_ns);
     };
     return execute_dependency_investigation(source,request,budget,
-        prepare_frame({{0,0,100,0,0}},request.thread_id,request.start_ns,request.end_ns),
+        prepare_frame({{0,0,100*us,0,0}},request.thread_id,request.start_ns,request.end_ns),
         builder,query_identity,run,state);
 }
 
@@ -159,6 +162,46 @@ void test_incremental_resume_matches_uninterrupted_and_grants_once() {
     assert(completed.result.primary_conclusion.json()==full.result.primary_conclusion.json());
     assert(completed.result.quality_gaps.size()==full.result.quality_gaps.size());
     assert(after_first.json().find("\"initial_outcome\"")!=std::string::npos);
+}
+
+void test_direct_card_signature_replays_exact_receipt_and_grants_once() {
+    for(const I nodes:{I(1),I(64)}) {
+        auto store=chain_store();perfsage::analysis::DependencySource source(store);
+        Value full=Value::object(),state=Value::object();
+        auto policy=execution();policy["direct_cards"]=true;policy["compact_dependency_budget"]=I(1);
+        const auto expected=call(source,make_request(),make_budget(nodes),identity(),execution(),full);
+        const auto first=call(source,make_request(),make_budget(nodes),identity(),policy,state);
+        assert(first.continuation.json()==expected.continuation.json());
+        const auto key=first.continuation.at("query_fingerprint").text();
+        const auto& row=state.at("native_dependency_continuation").at("queries").at(key);
+        assert(!row.at("_initial_signature").text().empty());
+        assert(row.at("initial_outcome").null()&&row.at("initial_continuation").null());
+        const auto before=state.json();
+        std::uint32_t cancelled=1;
+        const auto stopped=call(source,make_request(&cancelled),make_budget(nodes),identity(),policy,state);
+        assert(stopped.result.status==perfsage::analysis::DependencyStatus::cancelled);
+        assert(stopped.continuation.json()==expected.continuation.json());
+        assert(before==state.json());
+        cancelled=0;
+        const auto replay=call(source,make_request(&cancelled),make_budget(nodes),identity(),policy,state);
+        assert(replay.continuation.json()==expected.continuation.json());
+        assert(replay.result.investigation.json()==expected.result.investigation.json());
+        assert(replay.result.primary_conclusion.json()==expected.result.primary_conclusion.json());
+        assert(replay.result.remaining_nodes==expected.result.remaining_nodes);
+        assert(replay.result.investigated_nodes==expected.result.investigated_nodes);
+        assert(before==state.json());
+        if(nodes==1) {
+            auto grant=execution(previous_map(replay.continuation),2,2,selected());
+            const auto reference=call(source,make_request(),make_budget(nodes),identity(),grant,full);
+            grant["direct_cards"]=true;grant["compact_dependency_budget"]=I(1);
+            const auto extended=call(source,make_request(),make_budget(nodes),identity(),grant,state);
+            const auto granted=state.json();
+            const auto again=call(source,make_request(),make_budget(nodes),identity(),grant,state);
+            assert(extended.continuation.json()==reference.continuation.json());
+            assert(again.continuation.json()==reference.continuation.json());
+            assert(state.json()==granted);
+        }
+    }
 }
 
 void test_cancellation_preserves_receipt_and_allows_same_grant_retry() {
@@ -216,8 +259,8 @@ void test_same_tid_disjoint_lifetimes_are_persisted_as_exact_graphs() {
     bool first_life=false,second_life=false,hull=false;
     for(const auto& graph:graphs) {
         const auto start=graph.at("start_ns").integer(),end=graph.at("end_ns").integer();
-        first_life|=start==100&&end==160;second_life|=start==240&&end==300;
-        hull|=start==100&&end==300;
+        first_life|=start==100*us&&end==160*us;second_life|=start==240*us&&end==300*us;
+        hull|=start==100*us&&end==300*us;
     }
     assert(first_life&&second_life&&!hull);
     assert(first.continuation.at("query_identity").at("scopes").json()==identity().at("scopes").json());
@@ -249,7 +292,7 @@ void test_query_transaction_preserves_foreign_state_and_rolls_back_failure() {
     const auto committed=state.json();
     (void)call(source,make_request(),make_budget(32),identity(),execution(),state);
     assert(state.json()==committed); // A cached replay must not create a grant.
-    auto root=prepare_frame({{0,0,100,0,0}},10);
+    auto root=prepare_frame({{0,0,100*us,0,0}},10);
     root.project=[](const DependencyNodeFacts&,const PerfsageFrameOutput&)->Value {throw std::bad_alloc();};
     bool rejected=false;
     try {
@@ -271,6 +314,7 @@ void test_query_transaction_preserves_foreign_state_and_rolls_back_failure() {
 int main() {
     try {
         test_incremental_resume_matches_uninterrupted_and_grants_once();
+        test_direct_card_signature_replays_exact_receipt_and_grants_once();
         test_cancellation_preserves_receipt_and_allows_same_grant_retry();
         test_unselected_observation_retains_old_result();
         test_changed_snapshot_and_non_exact_lifecycle_scopes_are_rejected();

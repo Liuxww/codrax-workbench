@@ -19,6 +19,8 @@
 #include <vector>
 #include <stdexcept>
 #include "trace_time.h"
+#include "trace_lexer_line.h"
+#include "fact_store.h"
 #include "analysis_unit_contract.h"
 #include "mapped_input.h"
 #include "summary_text_index.h"
@@ -31,22 +33,6 @@
 #define EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-struct PerfSageTraceLine {
-    std::uint64_t line_start,line_length;
-    std::uint64_t name_start,name_length;
-    std::uint64_t kind_start,kind_length;
-    std::uint64_t body_start,body_length;
-    std::int64_t timestamp_ns,tid,cpu;
-    std::uint32_t line_number,valid;
-    // Scheduler and marker fields are parsed while the input bytes are already
-    // hot in cache. Python consumes these columns in bulk from the same row
-    // array; there is no per-event native call. semantic_status is 0 for an
-    // unrelated event, 1 for a valid supported event and 2 when a supported
-    // event has malformed/duplicate required fields.
-    std::int64_t semantic_a,semantic_b,semantic_c,semantic_d;
-    std::int32_t semantic_kind,semantic_status,prev_state,success;
-    std::uint32_t semantic_flags;
-};
 
 struct PerfSageStateInterval {
     std::int64_t start_ns,end_ns,tid,cpu;
@@ -958,6 +944,66 @@ EXPORT int perfsage_index_select_functions_alloc(const char* index_utf8,
     const auto bytes=rows.size()*sizeof(rows[0]);*output=static_cast<PerfSageFunctionCandidate*>(std::malloc(bytes));
     if (!*output) return 4;
     std::memcpy(*output,rows.data(),bytes);*output_count=rows.size();return 0;
+}
+
+// Recognize only the fixed ftrace layouts. Other layouts still go through
+// the general semantic checks and the quoted/multiword field parser.
+static bool canonical_schedule(std::string_view kind,std::string_view body,perfsage::facts::SchedulerPayload& out) {
+    const bool sw=kind=="sched_switch";
+    if(!sw&&kind!="sched_wakeup"&&kind!="sched_wakeup_new"&&kind!="sched_waking")return false;
+    auto take=[&](std::string_view prefix,std::string_view& value) {
+        if(body.substr(0,prefix.size())!=prefix)return false;
+        body.remove_prefix(prefix.size());
+        if(body.empty()||body.front()=='"'||body.front()=='\'')return false;
+        std::size_t n=0;
+        while(n<body.size()&&!trace_space(body[n]))++n;
+        value=body.substr(0,n);body.remove_prefix(n);
+        return n!=0;
+    };
+    auto integer=[&](std::string_view prefix,std::int64_t& value,bool priority=false) {
+        std::string_view token;
+        return take(prefix,token)&&(priority?signed_number:number)(token.data(),0,token.size(),value);
+    };
+    std::string_view before,after,state,info;
+    std::int64_t prev=0,next=0,pp=0,np=0;
+    if(sw) {
+        if(!take("prev_comm=",before)||!integer(" prev_pid=",prev)||!integer(" prev_prio=",pp,true)||
+           !take(" prev_state=",state)||!state_code(state.data(),0,state.size())||
+           !take(" ==> next_comm=",after)||!integer(" next_pid=",next)||!integer(" next_prio=",np,true)||
+           (!body.empty()&&!take(" next_info=",info))||!body.empty())return false;
+    } else {
+        std::int64_t cpu=0;
+        if(!take("comm=",after)||!integer(" pid=",next)||!integer(" prio=",np,true)||
+           !integer(" target_cpu=",cpu)||!body.empty())return false;
+    }
+    out.prev=prev;out.next=next;
+    if(sw)out.prev_priority=pp;else out.prev_priority.reset();
+    out.next_priority=np;out.pstate.reset();out.success.reset();
+    out.prev_comm.assign(before);out.next_comm.assign(after);out.has_next_comm=true;
+    out.state.assign(state);out.next_info.assign(info);out.has_next_info=!info.empty();
+    return true;
+}
+
+int perfsage::facts::lex_fact_line(std::string_view line,PerfSageTraceLine& row,std::size_t& required,
+                                   SchedulerPayload* decoded,bool& typed) {
+    typed=false;
+    const auto* data=line.data();
+    if(!valid_utf8_without_nul(data,line.size()))return 5;
+    const auto end=line.size()-(!line.empty()&&line.back()=='\r');
+    std::size_t a=0,b=end;trim(data,a,b);
+    if(a==b){required=0;return 0;}
+    required=1;row.line_length=end;row.line_number=1;
+    if(!parse_header(data,0,end,row,false)) {
+        if(is_ftrace_metadata(line.substr(a,b-a)))required=0;
+        return 0;
+    }
+    // Builder reads markers from the original body. Only the scheduler
+    // damage status is consumed from the semantic columns on this path.
+    typed=decoded&&canonical_schedule(line.substr(row.kind_start,row.kind_length),
+                                      line.substr(row.body_start,row.body_length),*decoded);
+    if(!typed)parse_scheduler_fields(data,row.kind_start,row.kind_start+row.kind_length,
+                                    row.body_start,row.body_start+row.body_length,row);
+    return 0;
 }
 
 EXPORT int perfsage_trace_lexer_abi() { return 3; }

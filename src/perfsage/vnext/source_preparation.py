@@ -225,6 +225,12 @@ def read_window_inputs(sources, assets, *, reservation, max_trace_bytes, cancell
                     reservation-=size
                     continue
                 started=perf_counter()
+                if shared_open and stream_lease is None and size>8*1024*1024 and native_raw_format(asset) in ('text_ftrace','openharmony_sys'):
+                    inputs[-1]=native_unit.Snapshot(stream,size,lambda:_check(cancelled))
+                    LOG.info('stage=window_source_snapshot source=%s bytes=%d elapsed_s=%.6f',
+                        source['source_id'],size,perf_counter()-started)
+                    reservation-=size
+                    continue
                 buffer=(c_ubyte*size)()
                 allocated=perf_counter()
                 view=memoryview(buffer).cast('B')

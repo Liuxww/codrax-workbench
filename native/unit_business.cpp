@@ -1,6 +1,8 @@
 #include "unit_business.h"
+#include "unit_finding_projection.h"
 #include "unit_reduction_inputs.h"
 #include "unit_json.h"
+#include "native_result_transport.h"
 #include "unit_completion.h"
 #include "unit_grouping.h"
 #include "unit_frame_explanations.h"
@@ -20,6 +22,7 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 
 namespace perfsage::unit {
 namespace {
@@ -257,8 +260,68 @@ std::string physical_execution_identity(const Value& source,const Value& scope) 
     return V(A{"physical_execution/1","directory",directory,name,execution}).json();
 }
 
+// The pair comparison was the last reader of individual ledger switches.
+// Supplementary causes use the independent investigation facts. Produce the
+// three display_ledger columns here for private frame pages only,
+// retaining encounter order for names and tied CPU occupants. Full analysis
+// and resumable investigations still own the original scheduler records.
+void finding_projection::project_page_scheduler(Value& finding,const ControlView& control) {
+    if(f(f(finding,"frame_attribution"),"scheduler").null())return;
+    auto& ledger=std::get<O>(finding["frame_attribution"].data);
+    auto scheduler=ledger.extract("scheduler");
+    A names,ranges,peers;
+    ranges.reserve(scheduler.mapped().items().size());
+    std::set<I> named;
+    std::map<std::tuple<std::string,I,I>,std::size_t> positions;
+    for(auto& row:scheduler.mapped().items()) {
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("frame result cancelled");
+        const auto tid=row.at("thread_id").integer();
+        const auto& entry=row.at("entry");
+        if(named.insert(tid).second)names.emplace_back(A{std::to_string(tid),row.at("thread_name")});
+        const auto& spans=rows(row.at("parts_intervals_us"));
+        const auto* parts=std::get_if<O>(&row.at("parts_us").data);
+        if(!spans.empty()) {
+            for(const auto& span:spans) {
+                const auto& values=span.items();
+                ranges.emplace_back(A{entry,values[0],tid,values[1],values[2]});
+            }
+        } else if(!parts||parts->size()<=1) {
+            const auto reason=parts&&!parts->empty()?V(parts->begin()->first):row.at("reason");
+            ranges.emplace_back(A{entry,reason,tid,row.at("start_us"),row.at("end_us")});
+        }
+        if(f(row.at("parts_us"),"cpu_competition").integer()) {
+            for(const auto& peer:rows(row.at("cpu_occupants"))) {
+                const auto id=peer.at("thread_id").integer();
+                auto [pos,first]=positions.try_emplace(std::make_tuple(entry.text(),tid,id),peers.size());
+                if(first)peers.emplace_back(A{entry,tid,id,peer.at("thread_name"),I(0)});
+                auto& total=peers[pos->second].items().back();
+                total=total.integer()+peer.at("overlap_us").integer();
+            }
+        }
+        row=V{};
+    }
+    O display;
+    display.emplace("names",std::move(names));
+    display.emplace("ranges",std::move(ranges));
+    display.emplace("peers",std::move(peers));
+    ledger.emplace("_scheduler_display",std::move(display));
+}
 void compact_completed_frame_results(Value& analysis,const ControlView& control){
-    const auto compact_row=[&](Value& row) {
+    finding_projection::compact_completed_rows(analysis,control,nullptr);
+}
+void finding_projection::compact_completed_rows(Value& analysis,const ControlView& control,Value* page_aliases,
+                                               const Value* page_columns){
+    // Only the direct page consumer supplies its checkpoint field lists.
+    // Freeze the lists once before independent source workers borrow them.
+    std::set<std::string> audit_fields,function_fields;
+    if(page_columns) {
+        for(const auto& key:page_columns->at("audit").items())audit_fields.insert(key.text());
+        for(const auto& key:page_columns->at("functions").items())function_fields.insert(key.text());
+        if(audit_fields.empty()||function_fields.empty())
+            throw std::invalid_argument("frame page projection requires audit and function columns");
+        audit_fields.insert("function_detail");
+    }
+    const auto compact_row=[&](Value& row,A* aliases,std::size_t index) {
     std::set<std::string> display_functions;
     std::set<std::pair<std::string,std::string>> display_calls;
     bool legacy_lock_calls=false;
@@ -279,21 +342,32 @@ void compact_completed_frame_results(Value& analysis,const ControlView& control)
             for(const auto& entry:*fields)self(self,entry.second);
         } else if(const auto* items=std::get_if<A>(&value.data))for(const auto& item:*items)self(self,item);
     };
+    const auto retain_supply=[](Value& source,O& saved) {
+        if(f(f(source,"resource_context"),"frequency_supply").null())return;
+        O context;
+        context.emplace("frequency_supply",std::move(source["resource_context"]["frequency_supply"]));
+        saved.emplace("resource_context",std::move(context));
+    };
     const auto compact=[&](auto&& self,Value& row,bool sleep_witness)->void {
         if(control.cancelled&&*control.cancelled)throw std::runtime_error("frame result cancelled");
         if(auto* fields=std::get_if<O>(&row.data)) {
             // Supply overlays consume this one measured family. The remaining
             // work facts and AOSP context are inputs to completed producers.
             if(auto found=fields->find("native_frame_work_facts");found!=fields->end()) {
-                const auto& resource=f(found->second,"resource_context");
                 O saved;
-                const auto& supply=f(resource,"frequency_supply");
-                if(!supply.null())saved["resource_context"]=O{{"frequency_supply",supply}};
-                A calls;
-                for(const auto& call:rows(f(found->second,"functions")))
-                    if(legacy_lock_calls||display_functions.count(f(call,"name").text())||
-                            display_calls.count({f(call,"thread_id").json(),f(call,"id").json()}))calls.push_back(call);
-                if(std::holds_alternative<A>(f(found->second,"functions").data))saved["functions"]=std::move(calls);
+                retain_supply(found->second,saved);
+                if(std::holds_alternative<A>(f(found->second,"functions").data)) {
+                    auto& measured=found->second["functions"];
+                    if(legacy_lock_calls)saved["functions"]=std::move(measured);
+                    else {
+                        A calls;
+                        for(auto& call:measured.items())
+                            if(display_functions.count(f(call,"name").text())||
+                                    display_calls.count({f(call,"thread_id").json(),f(call,"id").json()}))
+                                calls.push_back(std::move(call));
+                        saved["functions"]=std::move(calls);
+                    }
+                }
                 if(saved.empty())fields->erase(found);
                 else found->second=std::move(saved);
             }
@@ -310,9 +384,8 @@ void compact_completed_frame_results(Value& analysis,const ControlView& control)
                     O saved;
                     for(const auto* key:{"source_id","thread_id","thread_name","start_ns","end_ns",
                             "sleep_investigation"})
-                        if(!f(found->second,key).null())saved[key]=f(found->second,key);
-                    const auto& supply=f(f(found->second,"resource_context"),"frequency_supply");
-                    if(!supply.null())saved["resource_context"]=O{{"frequency_supply",supply}};
+                        if(!f(found->second,key).null())saved[key]=std::move(found->second[key]);
+                    retain_supply(found->second,saved);
                     const auto verdict=[](const Value& input) {
                         O out;
                         for(const auto* key:{"mechanism","status","impact_duration_ns","impact_duration_ms"})
@@ -332,14 +405,93 @@ void compact_completed_frame_results(Value& analysis,const ControlView& control)
         } else if(auto* items=std::get_if<A>(&row.data))for(auto& item:*items)self(self,item,sleep_witness);
     };
         if(!row.at("completed_result_payload").null())return;
+        // Direct cards have one live owner for the preview, components and
+        // measured evidence. Publish their envelope only after this frame's
+        // work facts have been consumed and the shared trees compacted once.
+        const auto deferred=f(f(row,"native_frame_work_facts"),"_defer_card_evidence");
         // Explanation producers have finished reading the root investigation.
         // Its only published owner is now result, and work facts are compacted below.
         if(!f(f(row,"native_frame_work_facts"),"_sleep_from_finding").null())
             row["result"]["sleep_investigation"]=std::move(row["sleep_investigation"]);
         for(const auto* key:{"primary_conclusion","hypotheses","native_frame_explanations","frame_components"})collect(collect,f(row,key));
+        if(page_columns) {
+            // Display calls have been collected. Component findings are now
+            // read only by project_supply_bands, including its blocker walk.
+            const auto keep=[](Value& value,const std::set<std::string>& columns) {
+                auto& fields=std::get<O>(value.data);
+                for(auto it=fields.begin();it!=fields.end();) {
+                    if(columns.count(it->first))++it;
+                    else it=fields.erase(it);
+                }
+            };
+            static const std::set<std::string> supply_fields{
+                "source_id","thread_id","start_ns","end_ns","primary_conclusion","hypotheses",
+                "frame_components","sleep_investigation","native_frame_work_facts","resource_context","result"};
+            const auto project=[&](Value& finding) {
+                auto& fields=std::get<O>(finding.data);
+                for(const auto* key:{"frame_work_measurements","frame_work_supply","d_wakeup_investigation",
+                                     "source_status","wakeup_source_graph"})fields.erase(key);
+                if(!f(finding,"frame_components").null())
+                    for(auto& component:finding["frame_components"].items())
+                        if(!f(component,"finding").null())keep(component["finding"],supply_fields);
+                if(!f(f(finding,"frame_analysis"),"candidate_audit").null())
+                    for(auto& candidate:finding["frame_analysis"]["candidate_audit"].items()) {
+                        keep(candidate,audit_fields);
+                        if(!f(candidate,"function_detail").null())keep(candidate["function_detail"],function_fields);
+                    }
+            };
+            project(row);
+            if(!f(row,"result").null())project(row["result"]);
+        }
         compact(compact,row,false);
+        if(!deferred.null()) {
+            auto& result=row["result"];
+            // These mirrors are known copies by construction. Publish their
+            // existing local alias directly instead of copying and comparing
+            // entire preview/component trees only to erase the copies.
+            const auto publish=[&](const char* key) {
+                const auto& value=f(row,key);
+                if(value.null())return;
+                if(aliases&&(std::holds_alternative<A>(value.data)||std::holds_alternative<O>(value.data))) {
+                    bool large=true;
+                    try {large=facts::bounded_result_json(value,control.cancelled,512).size()>=512;}
+                    catch(const facts::ResultTooLarge&) {}
+                    if(large) {
+                        std::get<O>(result.data).erase(key);
+                        aliases->emplace_back(A{A{"analysis","findings",I(index),"result",key},
+                                                A{"analysis","findings",I(index),key}});
+                        return;
+                    }
+                }
+                result[key]=value;
+            };
+            publish_frame_evidence(result,publish);
+            for(const auto& key:rows(deferred))publish(key.text().c_str());
+        }
     };
-    ArrayFindingEditor(analysis["findings"]).transform_sources(control,compact_row);
+    if(!page_aliases)ArrayFindingEditor(analysis["findings"]).transform_sources(control,
+        [&](Value& row){compact_row(row,nullptr,0);});
+    else {
+        // Restore paths are row-local. Keep the original traversal order even
+        // when independent sources finish on different workers. No complete
+        // population of duplicated result envelopes survives this pass.
+        auto& findings=analysis["findings"].items();
+        std::vector<A> aliases(findings.size());
+        for_finding_sources(findings.size(),control,
+            [&](std::size_t i){return findings[i].at("source_id").text();},
+            [&](std::size_t i){
+                auto& row=findings[i];
+                compact_row(row,&aliases[i],i);
+                std::get<O>(row.data).erase("completed_evidence_checks");
+                auto local=compact_checkpoint_subtrees(row,control,{"analysis","findings",I(i)});
+                for(auto& pair:local.items())aliases[i].push_back(std::move(pair));
+            });
+        std::size_t count=0;
+        for(const auto& local:aliases)count+=local.size();
+        A ordered;ordered.reserve(count);
+        for(auto& local:aliases)for(auto& pair:local)ordered.push_back(std::move(pair));
+        *page_aliases=std::move(ordered);
+    }
     for(const auto* key:{"native_scope_measurements","scope_views","receipt_index"})
         std::get<O>(analysis.data).erase(key);
 }
@@ -349,6 +501,33 @@ void project_native_frame_explanations(Value& analysis,const Value& manifest,con
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control,std::string_view workspace,bool optimization_advice){
     const auto& input=f(analysis,"findings");if(!std::holds_alternative<A>(input.data))return;
     ArrayFindingEditor findings(analysis["findings"]);
+    if(f(analysis,"frame_card_schema").text()=="frame-card-checkpoint/1"&&
+            std::any_of(rows(input).begin(),rows(input).end(),[](const Value& finding) {
+                return !f(f(finding,"native_frame_work_facts"),"_defer_card_evidence").null();
+            })) {
+        // All incremental merges and their exact decision comparisons are
+        // complete. Cards publish the finding-local decisions only. Release
+        // the ledger before expanding observations on surviving frames.
+        analysis["decisions"]=A{};
+        findings.transform_sources(control,[](Value& finding) {
+            if(f(f(finding,"native_frame_work_facts"),"_defer_card_evidence").null())return;
+            const auto& identity=f(finding,"scope_identity");
+            const auto bind=[&](Value& cause) {
+                auto& fields=std::get<O>(cause.data);
+                for(const auto* key:{"scope_identity","frame_scope_identity"}) {
+                    const auto it=fields.find(key);
+                    if(it!=fields.end()&&it->second.null())it->second=identity;
+                }
+            };
+            if(!f(finding,"primary_conclusion").null())bind(finding["primary_conclusion"]);
+            for(const auto* key:{"hypotheses","validation_hypotheses"})
+                if(!f(finding,key).null())for(auto& cause:finding[key].items())bind(cause);
+            if(!f(f(finding,"frame_analysis"),"candidate_audit").null())
+                for(auto& cause:finding["frame_analysis"]["candidate_audit"].items())bind(cause);
+            // Explanations may amend the top-level verdict independently.
+            finding_projection::copy_present(finding["result"],finding,"primary_conclusion");
+        });
+    }
     project_native_frame_explanations(analysis,manifest,control,workspace,findings,optimization_advice);
 }
 void project_native_frame_explanations(Value& analysis,const Value& manifest,const ControlView& control,

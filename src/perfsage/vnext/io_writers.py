@@ -80,7 +80,9 @@ class CompletionWriters:
     def submit(self,value,action,*,unit=None):
         from ..native_unit import NativeOwnedOutcome
         started=monotonic()
-        weight=self.capacity if isinstance(value,NativeOwnedOutcome) else resident_size(value,self.capacity)
+        # Encoded cards expand in the writer. Charge the same exclusive
+        # allowance as an owned native result without walking a Python tree.
+        weight=self.capacity if isinstance(value,(NativeOwnedOutcome,bytes)) else resident_size(value,self.capacity)
         measured=monotonic();wait_reason='none'
         # One oversized result may enter alone; never deadlock on its own size.
         while True:

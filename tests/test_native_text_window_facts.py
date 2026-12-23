@@ -121,6 +121,27 @@ def test_text_event_storage_clears_optional_fields_and_preserves_comm(tmp_path):
     assert [wake['source_line'] for wake in facts['wakes']['21']] == [6]
 
 
+def test_last_kernel_name_wins_and_conflicting_header_pid_stays_unknown(tmp_path):
+    from test_native_unit_sources_production import execute
+    from test_native_io_solution_rs2 import facts_path, read_facts
+
+    text = (
+        'host-20 (10) [000] .... 1.000000: sched_waking: comm=Old pid=20 prio=120 target_cpu=000\n'
+        'host-20 (11) [000] .... 1.001000: print: B|10|工作\n'
+        'host-20 (10) [000] .... 1.002000: print: E\n'
+        'host-20 (10) [000] .... 1.003000: sched_wakeup: comm=新名称 pid=20 prio=-2 target_cpu=000\n'
+        'host-20 (10) [000] .... 1.004000: sched_wakeup: comm=ignored pid=20 success=0 target_cpu=000\n'
+        'other-21 (10) [000] .... 1.005000: print: B|21|work\n'
+        'other-21 (10) [000] .... 1.006000: print: E\n'
+    )
+    execute(tmp_path, text=text)
+    facts = read_facts(facts_path(tmp_path))
+    assert facts['thread_names']['20'] == '新名称'
+    assert '20' not in facts['thread_process_ids']
+    assert facts['thread_process_ids']['21'] == 10
+    assert facts['functions']['20'][0]['name'] == '工作'
+
+
 def test_binder_pairing_breaks_ties_without_reordering_source_events(tmp_path):
     from test_native_unit_sources_production import execute
     from test_native_io_solution_rs2 import facts_path, read_facts
@@ -219,6 +240,106 @@ def semantic(value):
                 and not (k=='source_ids' and isinstance(v,list) and all(isinstance(x,int) for x in v))}
     if isinstance(value,list):return [semantic(v) for v in value]
     return value
+
+
+@pytest.mark.parametrize('container_names', [False, True], ids=['app', 'container'])
+@pytest.mark.parametrize('case', ['sparse', 'dense', 'bad-frequency', 'wide', 'ipa-boundary', 'long-gap', 'over-budget'])
+def test_block_gap_replays_scheduler_resources_and_integrity_in_source_order(tmp_path, container_names, case):
+    from test_shared_working_prefetch import semantic_analysis
+
+    value = request(tmp_path, False, container_names)
+    value['frame_fact_window_ms'] = 200
+    path = tmp_path / 'target.ftrace'
+    # Close the runnable interval inside the selected range using the switch at
+    # 0.9 s. Everything before the padding is outside the selected range.
+    prefix = b'container-main-100 (100) [000] .... ' if container_names else b'com.example.app-100 (100) [000] .... '
+    frequency = b'cpu_frequency: state=1200000 cpu_id=0'
+    if case == 'bad-frequency':
+        frequency = frequency.replace(b'1200000', b'\xff')
+    rows = [
+        b'capturing trace... done', b'TRACE:', b'# tracer: nop',
+        prefix + b'0.001000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R+'
+                 b' ==> next_comm=com.example.app next_pid=100 next_prio=-2 next_info=1,0,0',
+        prefix + b'0.001010: thermal_power_cpu_limit: cpus=01 freq=1200000',
+        prefix + b'0.001020: cpu_frequency_limits: min=500 max=1200000 cpu_id=0',
+        prefix + b'0.001030: clock_set_rate: ipafreq_c1 state=1200000 cpu_id=1',
+        prefix + b'0.001040: sched_switch: prev_comm=com.example.app prev_pid=100 prev_prio=-2'
+                 b' prev_state=S ==> next_comm=Idle Thread next_pid=0 next_prio=120',
+        prefix + b'0.001050: ' + frequency,
+        prefix + b'0.001060: sched_wakeup: comm=com.example.app pid=100 success=0 target_cpu=0',
+        prefix + b'0.001070: sched_waking: comm=com.example.app pid=100 prio=120 target_cpu=0',
+        prefix + b'0.001080: cpu_idle: state=\xff cpu_id=0',
+    ]
+    if case == 'wide':
+        rows.append(b'worker-22 [65536] .... 0.001090: sched_waking: comm=worker pid=22 prio=90 target_cpu=0')
+    if case == 'dense':
+        rows.extend([prefix + b'0.001100: ' + frequency] * 32)
+    if case == 'long-gap':
+        value['manifest']['config']['budgets']['max_record_bytes']=131072
+    if case in ('ipa-boundary', 'long-gap', 'over-budget'):
+        # Force the next row to begin an indexed gap following a raw span.
+        # Only the matching IPA row can affect the preceding limit sample.
+        rows.append(prefix + b'0.001100: cpu_frequency_limits: min=500 max=1300000 cpu_id=0 pad=' + b'x'*17000)
+        rows.append(prefix + (b'0.001120: clock_set_rate: ipafreq_c2 state=1300000 cpu_id=2'
+                              if case == 'ipa-boundary' else b'0.001120: vendor_probe: data=' + b'y'*65536))
+    rows.extend([prefix + b'0.002000: vendor_probe: value=' + b'x' * 1024] * 40)
+    data = b'\r\n'.join(rows + [path.read_bytes().rstrip(b'\r\n')])
+    path.write_bytes(data)
+    value['manifest']['sources'][0]['sha256'] = value['input_assets'][0]['sha256'] = hashlib.sha256(data).hexdigest()
+    buffer = ctypes.create_string_buffer(data, len(data))
+    expected = semantic_analysis(native_unit.execute(value, window_inputs=[buffer]))
+    with path.open('rb', buffering=0) as stream:
+        inputs = native_unit.ConsumableInputs([native_unit.BlockInput(stream, len(data))])
+        actual = semantic_analysis(native_unit.execute(value, window_inputs=inputs))
+        assert not inputs
+    assert actual == expected
+    if case == 'over-budget':
+        assert actual['sources'][0]['status'] == 'budget_exhausted'
+    elif case == 'bad-frequency':
+        assert actual['sources'][0]['status'] == 'failed'
+        assert 'payload decoding failed' in actual['sources'][0]['error']
+    else:
+        assert actual['sources'][0]['status'] == 'observed'
+        assert any(row['metric_kind'] == 'jank' for row in actual['findings'])
+
+
+@pytest.mark.parametrize('container_names', [False, True], ids=['app', 'container'])
+@pytest.mark.parametrize('wake', ['sched_waking', 'sched_wakeup', 'sched_wakeup_new'])
+def test_block_selected_scheduler_matches_original_rows(tmp_path, container_names, wake):
+    from test_shared_working_prefetch import semantic_analysis
+
+    value = request(tmp_path, False, container_names)
+    value['frame_fact_window_ms'] = 200
+    path = tmp_path / 'target.ftrace'
+    rows = path.read_text('utf8').splitlines()
+    at = next(i for i, row in enumerate(rows) if '1.080000000:' in row)
+    app = 'container-main' if container_names else 'com.example.app'
+    prefix = f'{app}-100 (100) [000] .... '
+    worker = 'worker-300 (300) [000] .... '
+    # Begin a new span inside the frame. Mix canonical transitions with a
+    # wide TID, a multiword name and a delta exceeding 65535 microseconds.
+    rows[at:at] = [
+        prefix + '1.009000: vendor_probe: value=' + 'x'*17000,
+        prefix + f'1.010000: sched_switch: prev_comm={app} prev_pid=100 prev_prio=-2 prev_state=S'
+                 ' ==> next_comm=worker next_pid=300 next_prio=120 next_info=1,0,0',
+        worker + f'1.015000: {wake}: comm={app} pid=100 prio=-2 target_cpu=0',
+        worker + '1.016000: sched_waking: comm=other pid=70000 prio=120 target_cpu=0',
+        worker + f'1.020000: sched_switch: prev_comm=worker prev_pid=300 prev_prio=120 prev_state=R+'
+                 f' ==> next_comm={app} next_pid=100 next_prio=-2',
+        prefix + '1.021000: sched_wakeup: comm=Idle Thread pid=300 success=0 target_cpu=0',
+        prefix + '1.079000: sched_waking: comm=worker pid=300 prio=120 target_cpu=0',
+    ]
+    data = '\r\n'.join(rows).encode()
+    path.write_bytes(data)
+    value['manifest']['sources'][0]['sha256'] = value['input_assets'][0]['sha256'] = hashlib.sha256(data).hexdigest()
+    expected = semantic_analysis(native_unit.execute(value, window_inputs=[ctypes.create_string_buffer(data, len(data))]))
+    with path.open('rb', buffering=0) as stream:
+        inputs = native_unit.ConsumableInputs([native_unit.BlockInput(stream, len(data))])
+        actual = semantic_analysis(native_unit.execute(value, window_inputs=inputs))
+        assert not inputs
+    assert actual == expected
+    assert actual['sources'][0]['status'] == 'observed'
+    assert any(row['metric_kind'] == 'jank' for row in actual['findings'])
 
 
 def test_text_recovery_rejects_identity_before_hash_prefix_fix(tmp_path):

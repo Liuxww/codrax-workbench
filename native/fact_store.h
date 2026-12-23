@@ -5,6 +5,7 @@
 #include <unordered_set>
 #include <limits>
 #include <memory>
+#include <optional>
 #define BOOST_CONTAINER_NO_LIB
 #include <boost/container/map.hpp>
 #include <boost/container/flat_map.hpp>
@@ -123,10 +124,19 @@ public:
     Iterator begin()const{return {this,0};}
     Iterator end()const{return {this,size()};}
 };
+// One decoded switch or wake, consumed synchronously. Wake target, comm
+// and priority use the next columns. Missing values remain distinct from 0.
+struct SchedulerPayload {
+    std::int64_t prev=0,next=0;
+    std::optional<std::int64_t> prev_priority,next_priority,pstate,success;
+    std::string prev_comm,next_comm,state,next_info;
+    bool has_next_comm=false,has_next_info=false;
+};
 struct Event {
     std::int64_t stamp,tid,cpu,line;
     std::string kind,name,body;
     Fields fields;
+    SchedulerPayload* scheduler=nullptr;
 };
 // The clock is divided into aligned 2^32 us segments. Each endpoint has
 // its own segment so even a multi-segment span retains a single row identity.
@@ -413,6 +423,9 @@ public:
     bool retains(std::int64_t start,std::int64_t end)const noexcept;
     Builder();
     void consume(Event&&);
+    // Already validated text payload, with the acquisition pass's selection
+    // and event registration. Binary inputs still require normalization.
+    void consume_decoded(Event&,unsigned uses,bool present,bool in_window);
     void switch_threads(std::int64_t stamp,std::int64_t line,std::int64_t cpu,
                         std::int64_t prev,std::int64_t next,int state,const Event* detail=nullptr);
     void wake_thread(std::int64_t stamp,std::int64_t line,std::int64_t target,const Event* detail=nullptr);
@@ -435,12 +448,13 @@ private:
     std::map<std::string,std::vector<Value>> pending_io,interrupts;
     std::map<std::int64_t,Value> idle;
     std::map<std::int64_t,std::pair<std::int64_t,std::int64_t>> scheduler_idle;
-    std::unordered_set<std::int64_t> scheduler_named;
+    // Text comms supersede all header names. Publish each final comm once.
+    std::unordered_map<std::int64_t,std::string> scheduler_names;
     void issue(std::int64_t,const std::string&);
     void scheduler_damage(std::int64_t,const std::string&,const std::vector<std::int64_t>&,std::int64_t);
     void observe(std::int64_t,std::int64_t,std::int64_t,const std::string& = "first_observed_event");
     void change(std::int64_t,std::int64_t,int,std::int64_t,std::int64_t=-1);
     void record_switch_constraints(const Event&,std::int64_t,std::int64_t);
-    void event(Event&);
+    void event(Event&,unsigned uses,bool present,bool in_window);
 };
 }

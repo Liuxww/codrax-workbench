@@ -23,12 +23,17 @@ struct WindowTextLine {
 };
 static_assert(sizeof(WindowTextLine)==40);
 
+struct TextBlockIndex;
+struct WindowSnapshot;
+std::size_t read_snapshot(WindowSnapshot*,std::uint64_t,unsigned char*,std::size_t);
 struct WindowSourceIndex {
+    WindowSnapshot* snapshot=nullptr;
     std::shared_ptr<const MappedInput> raw;
     // One reader per source. Python owns the open file through the input lease.
     std::intptr_t file=-1;
     std::uint64_t source_bytes=0;
     std::size_t read_block(std::uint64_t offset,unsigned char* dst,std::size_t length)const {
+        if(snapshot)return read_snapshot(snapshot,offset,dst,length);
 #ifdef _WIN32
         const auto handle=reinterpret_cast<HANDLE>(file);
         LARGE_INTEGER pos;pos.QuadPart=static_cast<LONGLONG>(offset);
@@ -47,6 +52,7 @@ struct WindowSourceIndex {
     std::vector<WindowTextLine> text;
     std::shared_ptr<void> sys;
     bool text_complete=false;
+    std::shared_ptr<TextBlockIndex> text_blocks;
 };
 
 }

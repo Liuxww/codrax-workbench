@@ -157,7 +157,7 @@ def test_memory_spill_and_disk_pool_keep_identical_bytes_and_single_pass(tmp_pat
         monkeypatch.setattr(result_writer,'_MEMORY_POOL_BYTES',limit)
         path=tmp_path/(label+'.json');result_writer.write_indexed(path,dict(value,findings=rows()))
         assert read_result(path)==before and seen==[str(i) for i in range(24)]
-        assert (len(opened[offset:])==1)==(label=='memory')
+        assert len(opened[offset:])==(0 if label=='memory' else 1)
         outputs.append(path.read_bytes());closed(opened[offset:])
     assert value==before and outputs[0]==outputs[1]==outputs[2]
     assert not list(tmp_path.glob('codrax-result-*')) and not list(tmp_path.glob('*.tmp'))

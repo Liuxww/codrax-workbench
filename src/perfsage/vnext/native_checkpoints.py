@@ -62,7 +62,7 @@ def _request_identity(request):
     # Attempts and task-owned staging locations do not redefine an observation.
     values={key: value for key, value in request.items()
             if key not in ('attempt', 'input_assets', 'continuation', 'budget_receipt', 'execution_slots',
-                           'completed_frame_results', 'marker_learning_transport')}
+                           'completed_frame_results', 'marker_learning_transport', 'frame_page_columns')}
     digest=hashlib.sha256()
     # The same frozen policy is present in every unit. Use CPython's encoder
     # for this metadata while source lists, scopes and plans stay streamed.

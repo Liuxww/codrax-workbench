@@ -27,6 +27,7 @@ def test_python_only_release_reuses_cpp_and_keeps_current_receipt(tmp_path,monke
         'extern "C" EXPORT const char* external_name(){return external_file();}\n')
     (native/'trace_lexer.cpp').write_text(EXPORT+'extern "C" EXPORT int beta(){return 2;}\n')
     (native/'sys_decoder.cpp').write_text('int unused(){return 3;}\n')
+    (native/'window_snapshot.cpp').write_text('int snapshot(){return 4;}\n')
     (first/'orchestration.py').write_text('VERSION=1\n')
     second=tmp_path/'release two';shutil.copytree(first,second)
     (second/'orchestration.py').write_text('VERSION=2\n')
@@ -46,9 +47,9 @@ def test_python_only_release_reuses_cpp_and_keeps_current_receipt(tmp_path,monke
 
     before,original=run(first,1)
     after,reused=run(second,2)
-    assert before['build_stats']['production']['compiled']==3
+    assert before['build_stats']['production']['compiled']==4
     assert after['build_stats']['production']['compiled']==0
-    assert after['build_stats']['production']['cache_hits']==3
+    assert after['build_stats']['production']['cache_hits']==4
     assert original==reused
     assert [Path(name).as_posix() for name in reused[2:4]]==['native/interval_ops.cpp','native/api.h']
     assert Path(reused[4]).is_absolute() and Path(reused[4]).resolve()==external.resolve()
@@ -60,12 +61,12 @@ def test_python_only_release_reuses_cpp_and_keeps_current_receipt(tmp_path,monke
     changed,actual=run(second,3)
     assert actual[:2]==[9,2]
     assert changed['build_stats']['production']['compiled']==1
-    assert changed['build_stats']['production']['cache_hits']==2
+    assert changed['build_stats']['production']['cache_hits']==3
     (second/'native/trace_lexer.cpp').write_text(EXPORT+'extern "C" EXPORT int beta(){return 5;}\n')
     changed,actual=run(second,4)
     assert actual[:2]==[9,5]
     assert changed['build_stats']['production']['compiled']==1
-    assert changed['build_stats']['production']['cache_hits']==2
+    assert changed['build_stats']['production']['cache_hits']==3
     print('cross_release_build_comparison '+json.dumps({
         'initial':before['build_stats'],'python_only':after['build_stats']},sort_keys=True))
 

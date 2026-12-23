@@ -32,7 +32,8 @@ def test_checkpoint_contains_only_frame_page_records_and_renders_without_reducti
         assert not forbidden.intersection(result['analysis'])
         refs.append(completed_frames.save(tmp_path,request,result,nullcontext,lambda:False))
         with sqlite3.connect(completed_frames.database_path(tmp_path,request)) as db:
-            text=''.join(row[0] for row in db.execute('SELECT data FROM frame_result'))
+            text=''.join(completed_frames.frame_text(data,obs)
+                         for obs,data in db.execute('SELECT observation,data FROM frame_result'))
         for field in ('native_frame_work_facts','dependency_continuation','completed_comparison_facts','decision_audit'):
             assert '"'+field+'"' not in text
     def no_reduce(*args,**kwargs):raise AssertionError('card publication cannot call native analysis/reduction')

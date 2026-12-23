@@ -20,10 +20,10 @@ def verify_build_receipt(library,repo):
     if not isinstance(sources,dict) or not sources:raise ValueError('native build source inventory missing: '+str(receipt))
     if any(not isinstance(name,str) or not isinstance(digest,str) for name,digest in sources.items()):
         raise ValueError('native build source inventory must contain path/digest strings: '+str(receipt))
-    # The canonical builder hashes vendored Boost files as well as the
-    # production translation units and top-level headers (including LICENSE).
+    # Match the builder's complete vendor trees, including licenses.
     expected={path.resolve() for path in native.iterdir() if path.suffix in ('.cpp','.h')}
-    expected.update(path.resolve() for path in (native/'boost').rglob('*') if path.is_file())
+    expected.update(path.resolve() for folder in ('boost','third_party')
+                    for path in (native/folder).rglob('*') if path.is_file())
     observed={Path(name).resolve() for name in sources}
     if observed!=expected or len(observed)!=len(sources):
         missing=sorted(str(path) for path in expected-observed)

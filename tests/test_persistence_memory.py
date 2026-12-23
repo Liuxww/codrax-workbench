@@ -53,6 +53,21 @@ def test_request_identity_keeps_stream_order_with_large_policy():
     assert all(len(block)<=65536 for block in utf8_chunks(req,native_checkpoints._ENCODER,inline=config))
 
 
+def test_final_card_encoding_keeps_index_offsets_and_pool_bytes(tmp_path,monkeypatch):
+    from perfsage.vnext.frame_card_records import SCHEMA
+    rows=[dict(observation_id=str(i),frame_card=dict(
+        target=dict(frame_attribution={'name':'中文🙂'*4000}),
+        trace_evidence=dict(events=[{'ns':j,'text':'a"b'} for j in range(2500)])))
+        for i in range(2)]
+    value=dict(frame_card_schema=SCHEMA,findings=rows)
+    with monkeypatch.context() as patch:
+        patch.setattr(result_writer,'utf8_chunks',lambda item,encoder,**kw:utf8_chunks(item,encoder))
+        write_result(tmp_path/'old.json',value)
+    write_result(tmp_path/'new.json',dict(value,findings=iter(rows)))
+    assert (tmp_path/'new.json').read_bytes()==(tmp_path/'old.json').read_bytes()
+    assert ResultReader(tmp_path/'new.json').read()==value
+
+
 @pytest.mark.parametrize('indexed',[True,False])
 def test_metadata_excludes_receipts_and_their_evidence_without_loading(tmp_path,monkeypatch,indexed):
     value=dict(status='completed',receipt_index=[{'functions':[{'name':'do not hydrate'}]}],findings=[])

@@ -206,6 +206,23 @@ def _finish_names(pages,by_id,sources):
     resolve_frame_trace_names(pages,by_id,sources,name_cache=cache,allow_recovery=False,pending=pending)
 
 
+def _page_ledger(ledger):
+    """Expand ordered native display columns into the existing saved card shape."""
+    if not ledger or '_scheduler_display' not in ledger:
+        return ledger
+    result=dict(ledger)
+    columns=result.pop('_scheduler_display')
+    if columns['names']:
+        result['scheduler_names']=dict(columns['names'])
+    if columns['ranges']:
+        result['ready_ranges_us']=columns['ranges']
+    if columns['peers']:
+        result['competition_peers']=[dict(entry=entry,waiter_tid=waiter,thread_id=tid,
+                                           thread_name=name,overlap_us=overlap)
+                                     for entry,waiter,tid,name,overlap in columns['peers']]
+    return result
+
+
 def prepare(outcome,manifest):
     """Project once, before checkpointing; discard the native analysis envelope."""
     from ..report_frame_info import frame_information
@@ -219,9 +236,18 @@ def prepare(outcome,manifest):
         raise NativeUnitRejected('native library lacks final frame-page output; rebuild the paired library')
     if analysis.get('frame_cards_prepared'):return outcome
     raw=[display_row(row) if 'completed_result_payload' in row else row for row in analysis['findings']]
-    # Frame pages read previews from result. Leave the outer native mirrors untouched.
-    projected=[dict(row,result=project_previews(row['result'])) if 'result' in row else project_previews(row)
-               for row in raw]
+    # Both views can share a ledger. Keep the input immutable and expand its
+    # display columns once, before the standalone and paired views diverge.
+    projected=[]
+    for row in raw:
+        view=dict(row,result=project_previews(row['result'])) if 'result' in row else project_previews(row)
+        ledger=row.get('frame_attribution')
+        if ledger:
+            view['frame_attribution']=_page_ledger(ledger)
+        mirror=(view.get('result') or {}).get('frame_attribution')
+        if mirror:
+            view['result']['frame_attribution']=(view['frame_attribution'] if mirror is ledger else _page_ledger(mirror))
+        projected.append(view)
     rows=recover_application_labels(projected,analysis.get('sources') or [],allow_recovery=False)
     by_id={row['observation_id']:row for row in rows}
     profile=_report_profile(dict(analysis,metrics=[]),rows)

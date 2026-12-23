@@ -30,8 +30,9 @@ def replace_format(path,before,after):
 def test_fact_payload_consumers_must_be_registered():
     root=Path(__file__).resolve().parents[1]/'native'
     source=(root/'fact_store.cpp').read_text(encoding='utf-8')
-    body=source.split('void Builder::event(Event& e){',1)[1].split('void Builder::finish(',1)[0]
+    body=source.split('void Builder::event(',1)[1].split('void Builder::finish(',1)[0]
     consumers=set(re.findall(r'\bk=="([^"]+)"',body))
+    assert consumers, 'no event consumers found in Builder::event'
     registry=(root/'event_decode_registry.h').read_text(encoding='utf-8')
     registered=set(re.findall(r'\{"([^"]+)"\s*,',registry))
     assert consumers<=registered,sorted(consumers-registered)

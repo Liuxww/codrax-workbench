@@ -8,7 +8,7 @@ import json
 import tempfile
 
 
-def encode_rows(value,encoder,*,row_transform=None):
+def encode_rows(value,encoder,*,row_transform=None,encoded_rows=None):
     """Use the C encoder inside each bounded disk row, never on its list facade.
 
     Report mappings can contain disk rows; their ordinary lists contain only
@@ -20,9 +20,14 @@ def encode_rows(value,encoder,*,row_transform=None):
         yield from encoder.iterencode(value);return
     if isinstance(value,JsonRows):
         yield '['
-        for index,row in enumerate(value):
-            if index:yield encoder.item_separator
-            yield encoder.encode(row_transform(value,index,row) if row_transform else row)
+        if value is encoded_rows:
+            for index,text in enumerate(value.iter_encoded()):
+                if index:yield encoder.item_separator
+                yield text
+        else:
+            for index,row in enumerate(value):
+                if index:yield encoder.item_separator
+                yield encoder.encode(row_transform(value,index,row) if row_transform else row)
         yield ']'
     elif isinstance(value,dict) and all(isinstance(key,str) for key in value):
         yield '{'
@@ -30,21 +35,28 @@ def encode_rows(value,encoder,*,row_transform=None):
         for index,key in enumerate(keys):
             if index:yield encoder.item_separator
             yield encoder.encode(key);yield encoder.key_separator
-            yield from encode_rows(value[key],encoder,row_transform=row_transform)
+            yield from encode_rows(value[key],encoder,row_transform=row_transform,encoded_rows=encoded_rows)
         yield '}'
     else:
         yield encoder.encode(value)
 
 
 class JsonRows(list):
-    def __init__(self,summary=None,directory=None):
-        self._file=tempfile.TemporaryFile(mode='w+b',buffering=65536,dir=directory)
+    def __init__(self,summary=None,directory=None,*,spool_bytes=0):
+        self._spool_limit=spool_bytes
+        self._file=(tempfile.SpooledTemporaryFile(max_size=spool_bytes,mode='w+b',buffering=65536,dir=directory)
+                    if spool_bytes else tempfile.TemporaryFile(mode='w+b',buffering=65536,dir=directory))
         self._spans=[]
         self._summary=summary;self._summaries=[]
 
-    def append_row(self,row):
-        payload=json.dumps(row,ensure_ascii=False,separators=(',',':')).encode('utf8')
+    def append_row(self,row,*,encoder=None):
+        text=encoder.encode(row) if encoder is not None else json.dumps(row,ensure_ascii=False,separators=(',',':'))
+        payload=text.encode('utf8')
         start=sum(self._spans[-1]) if self._spans else 0
+        # Roll over before a large row can be copied into the memory spool.
+        if self._spool_limit and start+len(payload)>self._spool_limit:
+            self._file.rollover()
+            self._spool_limit=0
         # Sequential ingestion need not seek (and flush) the buffered file for
         # every small row. Reading between appends still restores the end.
         if self._file.tell()!=start:self._file.seek(start)
