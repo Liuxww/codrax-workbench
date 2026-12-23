@@ -1477,7 +1477,7 @@ globalThis.PerfSageReplay=(()=>{
     const id=raw.application_identity;
     const app=id?.name?.split(':')[0];
     return app&&app.includes('.')&&!app.startsWith('.')&&
-      (id.basis==='observed'||id.basis==='framework_suffix'||id.basis==='guest_process'||id.basis==='guest_component'||
+      (id.basis==='observed'||id.basis==='window_owner'||id.basis==='framework_suffix'||id.basis==='guest_process'||id.basis==='guest_component'||
        id.basis==='declared'&&id.observed?.length===15&&id.name.endsWith(id.observed))?app:undefined;
   }
   // Only a package-bearing dispatcher event or corroborated owner evidence

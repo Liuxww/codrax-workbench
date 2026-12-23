@@ -1861,3 +1861,19 @@ test('a guest package hint can select artwork but a component cannot grant focus
   assert.equal(phoneStateAt(t,3000).foreground,undefined);
   assert.equal(phoneStateAt(t,6000).foreground.name,'QQ音乐');
 });
+
+test('client window identity survives a PID change without creating a focus event',()=>{
+  for(const platform of ['guest','android']){
+    const name='org.reader.mobile.news',application_identity={name,basis:'window_owner',observed:name.slice(-15)};
+    const focus=[100,'input_focus',platform,{package:name,state:'true',window_key:9},'context',17];
+    const [first,second]=scriptTracks(name,['进入','浏览'],{
+      0:{platform,application_identity,thread_id:180,events:[focus]},
+      1:{platform,application_identity,thread_id:237,source_id:'second',events:[]}});
+    assert.equal(phoneStateAt(first,50).foreground,undefined);
+    assert.equal(phoneStateAt(first,200).foreground.window,9);
+    const previous=phoneStateAt(second,200).foreground;
+    assert.equal(previous.package,name);
+    assert.equal(previous.reference,true);
+    assert.equal(previous.window,undefined);
+  }
+});

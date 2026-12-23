@@ -867,6 +867,40 @@ struct HarmonyRadarIndex {
     }
 };
 
+// InputConsumer and content capture run in the client. The dispatcher
+// mentions other apps, so only accept client-side component fields.
+struct WindowPackage {
+    std::string name;
+    bool input=false,content=false,draw=false,conflict=false;
+    void observe(std::string_view s,bool main) {
+        constexpr std::string_view message="receiveMessage(inputChannel=",
+            capture="notifyContentCapture(START) for {",surface="DrawFrames setSurfaceName ";
+        const bool rx=main&&s.substr(0,message.size())==message;
+        const bool page=main&&s.substr(0,capture.size())==capture;
+        if(rx){
+            s.remove_prefix(message.size());
+            const auto space=s.find(' ');
+            if(space==s.npos||!space||s.find_first_not_of("0123456789abcdefABCDEF")!=space)return;
+            s.remove_prefix(space+1);
+            const auto comma=s.find(", seq=");
+            if(comma==s.npos)return;
+            s=s.substr(0,comma);
+        }else if(page){
+            if(s.back()!='}')return;
+            s.remove_prefix(capture.size());s.remove_suffix(1);
+        }else if(s.substr(0,surface.size())==surface)s.remove_prefix(surface.size());
+        else return;
+        const auto slash=s.find('/');
+        if(slash==s.npos||slash+1==s.size())return;
+        const auto package=s.substr(0,slash);
+        if(package.find(':')!=package.npos||!perfsage::facts::process_label(package)||
+           s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$",slash+1)!=s.npos)return;
+        if(name.empty())name=package;
+        else if(name!=package)conflict=true;
+        input|=rx;content|=page;draw|=!rx&&!page;
+    }
+};
+
 std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source_index,
     const std::string& platform,std::vector<std::string>& applications,
     std::vector<FrameDirectoryRow>& output,std::map<std::size_t,perfsage::unit::AospFrameWindow>& windows,
@@ -875,6 +909,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     const std::string& requested,Value* completeness,const std::string& kind,
     perfsage::unit::FrameDirectory::InputTimes& input_times,
     perfsage::unit::FrameDirectory::ProcessLaunches& launches,
+    perfsage::unit::FrameDirectory::WindowOwners& window_owners,
     perfsage::unit::FrameDirectory::HarmonyAnimations& animations) {
     const bool fence=kind=="fence-gap"||kind=="fence-window";
     std::vector<FrameRef> found;
@@ -929,6 +964,10 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         const auto* pid=store.process_id(item.first);
         return pid&&*pid==item.first;
     });
+    // Kernel TGID and guest marker PID live in separate namespaces.
+    // This index dies with the source scan, never following a PID to another recording.
+    std::map<std::pair<I,I>,WindowPackage> clients;
+    const bool android_windows=aosp_platform(platform);
     const bool collect_animation=(harmony_platform(platform)||guest)&&(kind.empty()||kind=="trace");
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);if(!pid)continue;
@@ -937,6 +976,14 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         auto& stack_flags=stack_by_thread[thread.first];stack_flags.reserve(thread.second.size());
         for(const auto& fn:thread.second) {
             if((++timing.functions&4095u)==0)check_cancelled(control);
+            if(android_windows&&fn.pid>0&&!fn.asynchronous&&!fn.name().empty()){
+                const std::string_view marker=fn.name();
+                const bool main=thread.first==*pid;
+                if((main&&((marker.front()=='r'&&marker.substr(0,15)=="receiveMessage(")||
+                           (marker.front()=='n'&&marker.substr(0,20)=="notifyContentCapture")))||
+                   (marker.front()=='D'&&marker.substr(0,25)=="DrawFrames setSurfaceName"))
+                    clients[{*pid,fn.pid}].observe(marker,main);
+            }
             if(private_names&&!fn.name().empty()){
                 const std::string_view marker=fn.name();
                 std::string_view name;
@@ -1015,6 +1062,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         const auto cached_stack=stack_by_thread.find(thread.first);
         I previous_frame_end=-1;
         I previous_process=-1;
+        I marker_pid=0;
         for(std::size_t index=0;index<thread.second.size();++index) {
             if((++visited&4095u)==0)check_cancelled(control);
             const auto& fn=thread.second[index];
@@ -1070,6 +1118,8 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
             const auto row_index=output.size();
             bool linked_render=false;
             if(kind=="aosp") {
+                if(!marker_pid)marker_pid=fn.pid;
+                else if(marker_pid!=fn.pid)marker_pid=-1;
                 using Basis=perfsage::unit::AospFrameWindowBasis;
                 std::optional<I> callback_start;
                 const auto callback=callbacks.find({thread.first,fn.pid,identity});
@@ -1130,6 +1180,18 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                 std::uint8_t(kind=="aosp"?1:2),application_main,linked_render});
             found.push_back({row_index,thread.first,identity,fn.start(),fn.end(),std::int64_t(index),pid?*pid:-1,fn.name(),kind});
         }
+        if(!application_main||marker_pid<=0||app.find(':')!=app.npos||
+           (perfsage::facts::package_label(app)&&app.size()!=perfsage::facts::package_comm_length))continue;
+        const auto client=clients.find({thread.first,marker_pid});
+        if(client==clients.end())continue;
+        const auto& w=client->second;
+        // A surface alone may be embedded. Anonymous main threads require
+        // two independent signals. A 15-byte comm already corroborates one.
+        if(!w.input&&!w.content)continue;
+        if(w.conflict)window_owners.emplace(thread.first,std::string());
+        else if(perfsage::facts::matches_package_comm_suffix(app,w.name)||
+                ((app.empty()||app=="main"||app=="<...>")&&(w.draw||(w.input&&w.content))))
+            window_owners.emplace(thread.first,w.name);
     }
     std::stable_sort(found.begin(),found.end(),[](const auto& a,const auto& b){
         return std::tie(a.start,a.tid,a.end,a.source_call)<std::tie(b.start,b.tid,b.end,b.source_call);
@@ -5632,6 +5694,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     std::vector<bool> has_frame_timeline(sources.entries.size(),false);
     directory->input_times.resize(sources.entries.size());
     directory->process_launches.resize(sources.entries.size());
+    directory->window_owners.resize(sources.entries.size());
     directory->harmony_animations.resize(sources.entries.size());
     directory->harmony_windows.resize(sources.entries.size());
     struct SourceFrames {
@@ -5652,7 +5715,8 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             result.refs=collect_frames(sources,source,normalize_platform(entry.descriptor,range_policy),
                 result.applications,result.rows,result.windows,result.stats,worker_control,
                 text(range_policy.at("application_name")),&result.completeness,
-                text(range_input.at("kind")),result.input_times,directory->process_launches[source],directory->harmony_animations[source]);
+                text(range_input.at("kind")),result.input_times,directory->process_launches[source],
+                directory->window_owners[source],directory->harmony_animations[source]);
             result.completeness["scan_complete"]=true;
         }
         return result;

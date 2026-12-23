@@ -567,3 +567,89 @@ def test_guest_process_mapping_and_component_corroboration(tmp_path, monkeypatch
     if expected!='short_name':
         assert row['application_identity']['name']=='org.com.example.app'
     assert not any(e[1]=='input_focus' for e in row['events'])
+
+
+@pytest.mark.parametrize("platform,logical", [("guest", 707), ("guest", 5021), ("aosp", 100)])
+def test_auto_window_package_beats_stale_pid_map_and_matches_baseline(tmp_path, monkeypatch, platform, logical):
+    import test_native_cleanup_matching_sync as fixture
+    from test_operation_frame_owner import producer, owner
+    from test_native_cleanup_matching_sync import match_for
+    from perfsage import native_unit
+    package = "org.shop.client.reader"
+    component = package + "/org.shared.Reader"
+    write, execute = fixture.write_trace, native_unit.execute
+
+    def trace(path, *args, **kwargs):
+        write(path, *args, **kwargs)
+        if path.stem == "target":
+            path.write_text(path.read_text("utf8").replace("B|100|", f"B|{logical}|"), "utf8")
+
+    def stale(request, **kwargs):
+        if "manifest" in request:
+            request["manifest"]["sources"][0]["guest_process_names"] = {str(logical): "bad.shop.client.reader"}
+        return execute(request, **kwargs)
+
+    monkeypatch.setattr(fixture, "write_trace", trace)
+    monkeypatch.setattr(native_unit, "execute", stale)
+    out = fixture.execute(tmp_path, producer(package[-15:]), producer(package, 300),
+                          application_name="", selected_platform=platform, frame_cards=True,
+                          target_calls=[(100, f"receiveMessage(inputChannel=ae03 {component}, seq=0x3, type=FOCUS)", .94, .95),
+                                        (100, "DrawFrames setSurfaceName " + component, .96, .97)])
+    assert owner(out)["application"] == package
+    assert match_for(out, 101)[1]["correspondence_use"] == "matched"
+    analysis = prepare(out, dict(run_id="matching-sync"))["analysis"]
+    lane, = analysis["operation_alignment"]
+    assert lane["target"]["application"] == lane["baseline"]["application"] == package
+    identity = next(row["application_identity"] for row in analysis["user_operation_replays"] if row["side"] == "target")
+    assert identity == dict(basis="window_owner", name=package, observed=package[-15:])
+
+
+@pytest.mark.parametrize('scenario,expected', [
+    ('page', 'window_owner'), ('main', 'window_owner'),
+    ('conflict', 'conflict'), ('foreign_pid', 'short_name'),
+    ('host', 'short_name'), ('surface_only', 'short_name'),
+    ('server', 'short_name'), ('foreign_tgid', 'short_name'),
+])
+def test_automatic_window_identity_is_process_scoped(tmp_path, monkeypatch, scenario, expected):
+    import test_native_cleanup_matching_sync as fixture
+    from test_operation_frame_owner import producer
+    from perfsage import native_unit
+
+    pkg = 'net.example.storefront'
+    page = 'notifyContentCapture(START) for {' + pkg + '/org.sdk.Home}'
+    draw = 'DrawFrames setSurfaceName ' + pkg + '/org.sdk.Home'
+    rx = 'receiveMessage(inputChannel=ad45 ' + pkg + '/org.sdk.Home, seq=0x3, type=FOCUS)'
+    marker = {'server': 'publishFocusEvent(inputChannel=ad45 ' + pkg + '/org.sdk.Home, hasFocus=true)',
+              'surface_only': draw, 'host': 'H:' + rx}.get(scenario, page)
+    signals = [marker]
+    if scenario == 'main':
+        signals.append(rx)
+    if scenario == 'conflict':
+        signals.append(rx.replace('net.example', 'org.example'))
+    write, execute = fixture.write_trace, native_unit.execute
+
+    def trace(path, *args, **kwargs):
+        write(path, *args, **kwargs)
+        text = path.read_text('utf8').replace('B|100|', 'B|709|')
+        if scenario == 'foreign_pid':
+            text = text.replace('B|709|notifyContentCapture', 'B|901|notifyContentCapture')
+        if scenario == 'foreign_tgid':
+            text = ''.join(line.replace('-100 (100)', '-101 (101)') if '0.94' in line or '0.95' in line
+                           else line for line in text.splitlines(True))
+        path.write_text(text, 'utf8')
+
+    def stale(request, **kwargs):
+        if 'manifest' in request and scenario == 'conflict':
+            request['manifest']['sources'][0]['guest_process_names'] = {'709': pkg}
+        return execute(request, **kwargs)
+
+    monkeypatch.setattr(fixture, 'write_trace', trace)
+    monkeypatch.setattr(native_unit, 'execute', stale)
+    out = fixture.execute(tmp_path, producer('main' if scenario == 'main' else pkg[-15:]), None,
+                          selected_platform='guest', application_name='', frame_cards=True,
+                          target_calls=[(100, m, .94+.02*i, .95+.02*i) for i,m in enumerate(signals)])
+    row, = prepare(out, dict(run_id='matching-sync'))['analysis']['user_operation_replays']
+    identity = row['application_identity']
+    assert identity['basis'] == expected
+    assert identity['name'] == (pkg if expected == 'window_owner' else '' if expected == 'conflict' else pkg[-15:])
+    assert not any(e[1]=='input_focus' and e[3].get('package')==pkg for e in row['events'] if scenario != 'server')

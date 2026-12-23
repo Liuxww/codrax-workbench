@@ -213,6 +213,10 @@ struct FrameDirectory {
     struct ProcessLaunch {std::uint8_t platform;I subject;std::string name;};
     using ProcessLaunches=std::multimap<I,ProcessLaunch>;
     std::vector<ProcessLaunches> process_launches;
+    // Source-local AOSP main TID -> package witnessed by that callback process.
+    // An empty value marks competing window identities and blocks fallback.
+    using WindowOwners=std::map<I,std::string>;
+    std::vector<WindowOwners> window_owners;
     // One entry per observed UI or RS interval. Report locations are source-local,
     // and a completed animation need not have a jank report.
     struct HarmonyAnimation {

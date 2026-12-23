@@ -74,6 +74,8 @@ V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const 
             const auto process=bound!=op.frame_owners.end()&&str(bound->second,"status")=="resolved_process"?
                 str(bound->second,"application"):actual;
             if(process!=actual)row["resolved_process"]=process;
+            if(bound!=op.frame_owners.end()&&str(bound->second,"name_source")=="window_owner")
+                row["window_owner"]=process;
             if(facts::package_label(declared)&&
                (facts::package_label(process)||facts::private_comm(process))&&!facts::declared_owner(declared,process))
                 row["identity_conflict"]=true;
@@ -1259,6 +1261,17 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
             if(code<0) {
                 const auto source=sources.acquire(operation.source_index);
                 if(const auto* thread=source.store?source.store->thread_name(tid):nullptr)name=*thread;
+            }
+            if(family.second==1){
+                const auto& clients=plan.frames->window_owners.at(operation.source_index);
+                const auto client=clients.find(tid);
+                if(client!=clients.end()){
+                    const auto& pkg=client->second;
+                    operation.frame_owners[{family.second,tid}]=O{
+                        {"status",pkg.empty()?"ambiguous_suffix":"resolved_process"},
+                        {"application",pkg.empty()?V():V(pkg)},{"recorded_name",name},{"name_source","window_owner"}};
+                    continue;
+                }
             }
             const bool input=received(tid);
             // Input and drawing volume can resolve a missing name, never

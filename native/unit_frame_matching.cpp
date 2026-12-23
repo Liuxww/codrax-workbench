@@ -6097,11 +6097,14 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 const auto app=first_string(record->second->scope,{"application","application_name","app_name"});
                 // A missing or truncated declaration must not split a resolved
                 // producer from the same fully named process on the other side.
-                if(app.empty()||facts::private_comm(app)){
+                if(app.empty()||app=="main"||app.size()==facts::package_comm_length){
                     const auto& owners=record->second->frame_owners;
                     const auto owner=owners.find({frame.frame_platform,frame.tid});
-                    if(owner!=owners.end()&&str(owner->second,"status")=="resolved_process")
-                        return str(owner->second,"application");
+                    if(owner!=owners.end()&&str(owner->second,"status")=="resolved_process"){
+                        const auto process=str(owner->second,"application");
+                        if(app.empty()||facts::private_comm(app)||(str(owner->second,"name_source")=="window_owner"&&
+                           (app=="main"||facts::same_application(app,process))))return process;
+                    }
                 }
                 if(!app.empty())return app;
             }

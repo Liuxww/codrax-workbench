@@ -145,30 +145,31 @@ inline Value project(const SourceSet& sources,const Value& profiles,
         // consult ordinary process metadata if the main thread is the same
         // process in both namespaces. A host PID with the same number is
         // otherwise unrelated. Conflicting evidence is never a fallback.
-        const bool guest_owner=guest&&!harmony&&!conflict&&pid>0&&!child;
+        const auto automatic=conflict?std::string():row.at("window_owner").text();
+        if(!automatic.empty())app=automatic;
+        const bool guest_owner=guest&&!harmony&&!conflict&&pid>0&&!child&&automatic.empty();
         std::string pid_name;
         if(guest_owner){
             const auto key=std::to_string(pid);
             const auto& mapping=source.at("guest_process_names");
-            if(!mapping.null())pid_name=mapping.at(key).text();
             const auto* owner=lease.store->process_id(tid);
             const auto& names=lease.store->metadata.at("process_names");
             if(owner&&*owner==pid&&tid==pid&&!names.null()){
                 const auto name=names.at(key).text();
                 if(facts::process_label(name)&&name.size()!=facts::package_comm_length){
-                    if(pid_name.empty())pid_name=name;
-                    else if(name!=pid_name)pid_name.clear();
+                    pid_name=name;
                 }
             }
+            if(pid_name.empty()&&!mapping.null())pid_name=mapping.at(key).text();
             if(!facts::process_label(pid_name)||pid_name.find(':')!=pid_name.npos||
                (facts::package_label(observed)&&!facts::same_application(observed,pid_name))||
                (facts::package_label(declared_app)&&!facts::declared_owner(declared_app,pid_name)))pid_name.clear();
-            if(!pid_name.empty()&&!facts::package_label(app))app=pid_name;
+
         }
         Value query=Object{{"origin_ns",start},{"operation_end_ns",end},{"drawing_tid",tid},
             {"marker_pids",std::move(owners)},{"side",side},{"application",app},{"framework_package",row.at("framework_startup").null()?Value():row.at("framework_startup").at("application")},{"replay_interactions",1}};
         if(!conflict&&!row.at("resolved_process").null())query["framework_package"]=row.at("resolved_process");
-        if(!pid_name.empty()&&query.at("framework_package").text().empty())query["framework_package"]=pid_name;
+
         // Look back for the launch gesture without moving the operation clock.
         // Only a matching package launch or a contact crossing zero admits pre-roll.
         const I observe=!system&&(guest||harmony)?std::max<I>(0,start-4000000000LL):start;
@@ -205,7 +206,10 @@ inline Value project(const SourceSet& sources,const Value& profiles,
                 for(const auto& [other,f]:others.at({side,sid,start,end,harmony?2:1})){
                     const Clock key{side,sid,other,start,end};
                     if(other==tid||profiled.count(key)||extra.count(key))continue;
-                    const auto& name=directory->applications[f->application_code];
+                    const auto& clients=directory->window_owners.at(pos);
+                    const auto client=clients.find(other);
+                    const bool known=!harmony&&client!=clients.end();
+                    const auto& name=known?client->second:directory->applications[f->application_code];
                     if(!facts::package_label(name))continue;
                     const auto package=harmony?name:packages.resolve(name);
                     if(harmony){
@@ -217,6 +221,10 @@ inline Value project(const SourceSet& sources,const Value& profiles,
                     }else if(!focused.count(package))continue;
                     Value peer=Object{{"app_name",name},{"observed_application",name},{"thread_id",other},
                                       {"first_frame_ns",f->start_ns},{"resolved_process",package}};
+                    if(known){
+                        peer["observed_application"]=directory->applications[f->application_code];
+                        peer["window_owner"]=name;
+                    }
                     for(const auto* field:{"source_id","side","platform","report_platform","start_ns","end_ns",
                         "test_scene_name","atom_scene_operation","operation_index","execution_id"})peer[field]=row.at(field);
                     tracks.push_back(&extra.emplace(key,std::move(peer)).first->second);
@@ -231,8 +239,13 @@ inline Value project(const SourceSet& sources,const Value& profiles,
            }))continue;
         I launch=0,prelude=0;
         auto resolved=raw.at("resolved_application").text();
-        std::string guest_basis;
-        if(!pid_name.empty()&&pid_name==resolved)guest_basis="guest_process";
+        std::string guest_basis=automatic.empty()?"":"window_owner";
+        // A process hint cannot overrule a package established by this recording.
+        if(!pid_name.empty()&&((resolved==app&&(!facts::package_label(app)||
+            facts::matches_package_comm_suffix(app,pid_name)))||(resolved.empty()&&app.empty()))){
+            resolved=pid_name;
+            guest_basis="guest_process";
+        }
         if(guest_owner&&guest_basis.empty()&&(!resolved.empty()||app.empty())&&
            (!facts::package_label(resolved)||resolved.size()==facts::package_comm_length||
             (!facts::package_label(observed)&&resolved==declared_app))){
