@@ -1,6 +1,7 @@
 #include "trace_time.h"
 #include "unit_scope_identity.h"
 #include "package_identity.h"
+#include "window_markers.h"
 #include "aosp_markers.h"
 #include "oh_frame_events.h"
 #include "frame_marker_prefix.h"
@@ -870,9 +871,12 @@ struct HarmonyRadarIndex {
 // InputConsumer and content capture run in the client. The dispatcher
 // mentions other apps, so only accept client-side component fields.
 struct WindowPackage {
-    std::string name;
-    bool input=false,content=false,draw=false,conflict=false;
-    void observe(std::string_view s,bool main) {
+    // Keep changes on the client main thread in timestamp order. Render
+    // threads may draw embedded content and only corroborate an exact name.
+    std::vector<perfsage::unit::FrameDirectory::WindowClaim> changes;
+    std::map<std::string,I,std::less<>> first_draw;
+    bool last_input=false;
+    void observe(std::string_view s,bool main,I stamp) {
         constexpr std::string_view message="receiveMessage(inputChannel=",
             capture="notifyContentCapture(START) for {",surface="DrawFrames setSurfaceName ";
         const bool rx=main&&s.substr(0,message.size())==message;
@@ -895,9 +899,17 @@ struct WindowPackage {
         const auto package=s.substr(0,slash);
         if(package.find(':')!=package.npos||!perfsage::facts::process_label(package)||
            s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$",slash+1)!=s.npos)return;
-        if(name.empty())name=package;
-        else if(name!=package)conflict=true;
-        input|=rx;content|=page;draw|=!rx&&!page;
+        if(!rx&&!page){
+            const auto it=first_draw.find(package);
+            if(it==first_draw.end())first_draw.emplace(package,stamp);
+            else it->second=std::min(it->second,stamp);
+            return;
+        }
+        if(changes.empty()||changes.back().package!=package)
+            changes.push_back({stamp,std::string(package),false});
+        else if(last_input!=rx&&!changes.back().confirmed)
+            changes.push_back({stamp,std::string(package),true});
+        last_input=rx;
     }
 };
 
@@ -972,6 +984,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);if(!pid)continue;
         const bool renderer=collect_animation&&perfsage::unit::render_service_name(store.thread_name(*pid));
+        std::set<std::string_view> pending_focus;
         const auto& harmony_receive=receive_pattern(pid);
         auto& stack_flags=stack_by_thread[thread.first];stack_flags.reserve(thread.second.size());
         for(const auto& fn:thread.second) {
@@ -982,7 +995,38 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                 if((main&&((marker.front()=='r'&&marker.substr(0,15)=="receiveMessage(")||
                            (marker.front()=='n'&&marker.substr(0,20)=="notifyContentCapture")))||
                    (marker.front()=='D'&&marker.substr(0,25)=="DrawFrames setSurfaceName"))
-                    clients[{*pid,fn.pid}].observe(marker,main);
+                    clients[{*pid,fn.pid}].observe(marker,main,fn.start());
+                else if(marker.front()=='p'){
+                    const auto focus=perfsage::window_markers::input_focus(marker);
+                    if(focus.gained)window_owners.focus.push_back({fn.start(),0,std::string(focus.package)});
+                }
+            }
+            if(renderer&&!guest&&!fn.asynchronous){
+                // Only a focused RS node followed by a visible draw on the
+                // same RS thread can identify a candidate. Validate its PID.
+                namespace wm=perfsage::window_markers;
+                auto marker=perfsage::hitrace_name(fn.name());
+                if(marker.substr(0,wm::surface.size())==wm::surface){
+                    marker.remove_prefix(wm::surface.size());
+                    const auto end=marker.find(']');
+                    if(end!=marker.npos){
+                        const auto node=marker.substr(0,end);
+                        if(marker.substr(end,13)=="] isFocus:[1]")pending_focus.insert(node);
+                        else pending_focus.erase(node);
+                    }
+                }else if(!pending_focus.empty()&&marker.substr(0,wm::draw.size())==wm::draw){
+                    marker.remove_prefix(wm::draw.size());
+                    const auto end=marker.find("](");
+                    const auto node=marker.substr(0,end);
+                    wm::Surface rect;
+                    if(end!=marker.npos&&pending_focus.count(node)&&rect.read(marker.substr(end+2))&&rect.visible()){
+                        const auto tid=I(rect.id>>32);
+                        const auto* app=store.thread_name(tid);
+                        if(app&&!wm::instance(*app,node).empty())
+                            window_owners.focus.push_back({fn.start(),tid,{}});
+                        pending_focus.erase(node);
+                    }
+                }
             }
             if(private_names&&!fn.name().empty()){
                 const std::string_view marker=fn.name();
@@ -1185,14 +1229,24 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         const auto client=clients.find({thread.first,marker_pid});
         if(client==clients.end())continue;
         const auto& w=client->second;
-        // A surface alone may be embedded. Anonymous main threads require
-        // two independent signals. A 15-byte comm already corroborates one.
-        if(!w.input&&!w.content)continue;
-        if(w.conflict)window_owners.emplace(thread.first,std::string());
-        else if(perfsage::facts::matches_package_comm_suffix(app,w.name)||
-                ((app.empty()||app=="main"||app=="<...>")&&(w.draw||(w.input&&w.content))))
-            window_owners.emplace(thread.first,w.name);
+        if(w.changes.empty())continue;
+        auto& history=window_owners.clients[thread.first];
+        const bool anonymous=app.empty()||app=="main"||app=="<...>";
+        for(std::size_t i=0;i<w.changes.size();++i){
+            const auto& e=w.changes[i];
+            const bool confirmed=anonymous?e.confirmed:perfsage::facts::matches_package_comm_suffix(app,e.package);
+            if(!history.empty()&&history.back().package==e.package&&history.back().confirmed)continue;
+            history.push_back({e.stamp,e.package,confirmed});
+            if(!anonymous||confirmed)continue;
+            const auto it=w.first_draw.find(e.package);
+            if(it==w.first_draw.end())continue;
+            if(it->second<=e.stamp)history.back().confirmed=true;
+            else if(i+1==w.changes.size()||it->second<w.changes[i+1].stamp)
+                history.push_back({it->second,e.package,true});
+        }
     }
+    std::stable_sort(window_owners.focus.begin(),window_owners.focus.end(),
+        [](const auto& a,const auto& b){return a.stamp<b.stamp;});
     std::stable_sort(found.begin(),found.end(),[](const auto& a,const auto& b){
         return std::tie(a.start,a.tid,a.end,a.source_call)<std::tie(b.start,b.tid,b.end,b.source_call);
     });

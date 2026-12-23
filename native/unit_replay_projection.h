@@ -82,7 +82,8 @@ inline Value project(const SourceSet& sources,const Value& profiles,
     // Counts keep their original primary producer. Only index an additional
     // main thread when the common operation catalogue actually found several.
     using Family=std::tuple<std::string,std::string,I,I,int>;
-    std::map<Family,std::map<I,const FrameDirectoryRow*>> others;
+    struct Peer {const FrameDirectoryRow* frame=nullptr;std::string resolved;};
+    std::map<Family,std::map<I,Peer>> others;
     for(const auto& r:profiles.items())if(r.at("other_main_frames").integer()>0)
         others[{r.at("side").text(),r.at("source_id").text(),r.at("start_ns").integer(),
                 r.at("end_ns").integer(),r.at("platform").text()=="harmony"?2:1}];
@@ -92,13 +93,16 @@ inline Value project(const SourceSet& sources,const Value& profiles,
             if((visited++&4095u)==0)timeline::check(control);
             const auto& f=directory->rows[i];
             const auto& op=bindings.operations[key];
-            if(!f.application_main||f.application_code<0||f.end_ns>*op.end_ns)continue;
+            if(!f.application_main||f.end_ns>*op.end_ns)continue;
             const auto it=others.find({op.side,op.source_id,*op.start_ns,*op.end_ns,f.frame_platform});
             if(it==others.end())continue;
             const auto owner=op.frame_owners.find({f.frame_platform,f.tid});
             if(owner!=op.frame_owners.end()&&owner->second.at("status").text()=="ambiguous_suffix")continue;
-            auto& first=it->second[f.tid];
-            if(!first||first->start_ns>f.start_ns)first=&f;
+            const bool known=owner!=op.frame_owners.end()&&owner->second.at("status").text()=="resolved_process";
+            if(f.application_code<0&&!known)continue;
+            auto& peer=it->second[f.tid];
+            if(!peer.frame&&known)peer.resolved=owner->second.at("application").text();
+            if(!peer.frame||peer.frame->start_ns>f.start_ns)peer.frame=&f;
         }
     }
     Array result;
@@ -151,7 +155,6 @@ inline Value project(const SourceSet& sources,const Value& profiles,
         std::string pid_name;
         if(guest_owner){
             const auto key=std::to_string(pid);
-            const auto& mapping=source.at("guest_process_names");
             const auto* owner=lease.store->process_id(tid);
             const auto& names=lease.store->metadata.at("process_names");
             if(owner&&*owner==pid&&tid==pid&&!names.null()){
@@ -160,11 +163,9 @@ inline Value project(const SourceSet& sources,const Value& profiles,
                     pid_name=name;
                 }
             }
-            if(pid_name.empty()&&!mapping.null())pid_name=mapping.at(key).text();
             if(!facts::process_label(pid_name)||pid_name.find(':')!=pid_name.npos||
                (facts::package_label(observed)&&!facts::same_application(observed,pid_name))||
                (facts::package_label(declared_app)&&!facts::declared_owner(declared_app,pid_name)))pid_name.clear();
-
         }
         Value query=Object{{"origin_ns",start},{"operation_end_ns",end},{"drawing_tid",tid},
             {"marker_pids",std::move(owners)},{"side",side},{"application",app},{"framework_package",row.at("framework_startup").null()?Value():row.at("framework_startup").at("application")},{"replay_interactions",1}};
@@ -203,13 +204,12 @@ inline Value project(const SourceSet& sources,const Value& profiles,
                 const auto id=raw.at("resolved_application").text();
                 if(id.empty()||!(harmony?window:focused.count(id.substr(0,id.find(':')))))continue;
             }else if(!focus_nodes.empty()||!focused.empty()){
-                for(const auto& [other,f]:others.at({side,sid,start,end,harmony?2:1})){
+                for(const auto& [other,peer_info]:others.at({side,sid,start,end,harmony?2:1})){
+                    const auto* f=peer_info.frame;
                     const Clock key{side,sid,other,start,end};
                     if(other==tid||profiled.count(key)||extra.count(key))continue;
-                    const auto& clients=directory->window_owners.at(pos);
-                    const auto client=clients.find(other);
-                    const bool known=!harmony&&client!=clients.end();
-                    const auto& name=known?client->second:directory->applications[f->application_code];
+                    const bool known=!peer_info.resolved.empty();
+                    const auto& name=known?peer_info.resolved:directory->applications[f->application_code];
                     if(!facts::package_label(name))continue;
                     const auto package=harmony?name:packages.resolve(name);
                     if(harmony){
@@ -222,8 +222,8 @@ inline Value project(const SourceSet& sources,const Value& profiles,
                     Value peer=Object{{"app_name",name},{"observed_application",name},{"thread_id",other},
                                       {"first_frame_ns",f->start_ns},{"resolved_process",package}};
                     if(known){
-                        peer["observed_application"]=directory->applications[f->application_code];
-                        peer["window_owner"]=name;
+                        peer["observed_application"]=f->application_code<0?"":directory->applications[f->application_code];
+                        if(name.find(':')==name.npos)peer["window_owner"]=name;
                     }
                     for(const auto* field:{"source_id","side","platform","report_platform","start_ns","end_ns",
                         "test_scene_name","atom_scene_operation","operation_index","execution_id"})peer[field]=row.at(field);
@@ -257,7 +257,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,
                    (!facts::package_label(observed)||facts::same_application(observed,pkg))&&
                    (!facts::package_label(declared_app)||facts::same_application(declared_app,pkg)))candidates.insert(pkg);
             };
-            offer(declared_app);
+            if(declared_app.size()!=facts::package_comm_length)offer(declared_app);
             offer(source.at("application").text());
             offer(source.at("application_name").text());
             for(const auto& e:events)if(e.at("layer").text()=="guest"&&e.at("kind").text()=="input_focus"&&
@@ -273,6 +273,18 @@ inline Value project(const SourceSet& sources,const Value& profiles,
             if(matched.size()==1){
                 resolved=*matched.begin();
                 guest_basis="guest_component";
+            }else if(matched.empty()&&candidates.empty()){
+                // A source hint is last, after focus and owner-side resume.
+                // Never choose it in the presence of an alternative package.
+                const auto& mapping=source.at("guest_process_names");
+                if(!mapping.null()){
+                    const auto hint=mapping.at(std::to_string(pid)).text();
+                    offer(hint);
+                    if(candidates.size()==1){
+                        resolved=hint;
+                        guest_basis="guest_process";
+                    }
+                }
             }
         }
         for(const auto& e:events) {
@@ -403,6 +415,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,
         }
         Value rec=Object{{"events",std::move(signals)},{"gestures",std::move(contacts)},
             {"frames",std::move(frames)},{"stages",std::move(raw["drawing_stages"])},{"platform",platform}};
+        if(!row.at("producer_basis").null())rec["producer_basis"]=row.at("producer_basis");
         rec["application_identity"]=Object{{"name",resolved},{"observed",observed},
             {"basis",!guest_basis.empty()?guest_basis:conflict?"conflict":resolved.empty()?(app.empty()?"unknown":"ambiguous"):
                 resolved!=app&&child&&declared_app!=observed&&facts::declared_owner(declared_app,resolved)?"declared":

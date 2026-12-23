@@ -43,8 +43,13 @@ V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const 
         const auto& scope=op.scope;
         const auto name=first_string(scope,{"operation_name","atom_scene_operation","operation"});
         if(name.empty())continue;
-        auto& frames=std::max_element(producers.begin(),producers.end(),
-            [](const auto& a,const auto& b){return a.second.size()<b.second.size();})->second;
+        const auto preferred=op.primary.find(key.second);
+        auto choice=preferred==op.primary.end()?producers.end():producers.find(preferred->second.tid);
+        // Only complete callbacks enter this profile. A crossing frame may
+        // still participate in matching but cannot displace a playable lane.
+        if(choice==producers.end())choice=std::max_element(producers.begin(),producers.end(),
+            [](const auto& a,const auto& b){return a.second.size()<b.second.size();});
+        auto& frames=choice->second;
         std::sort(frames.begin(),frames.end(),[](auto a,auto b){return a->start_ns<b->start_ns;});
         const auto& first=*frames.front();
         const auto actual=first.application_code<0?"":plan.frames->applications[first.application_code];
@@ -67,6 +72,8 @@ V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const 
             {"atom_scene_operation",name},{"execution_id",scalar_key(get(scope,"test_case_execution_id"))},
             {"operation_index",scalar_key(get(scope,"operation_index"))},{"window_basis",scope.at("operation_window_basis")},
             {"start_ns",*op.start_ns},{"end_ns",*op.end_ns},{"duration_ns",*op.end_ns-*op.start_ns}};
+        if(preferred!=op.primary.end()&&preferred->second.tid==first.tid)
+            row["producer_basis"]=preferred->second.basis;
         const auto bound=op.frame_owners.find({first.frame_platform,first.tid});
         if(bound!=op.frame_owners.end()&&str(bound->second,"status")=="ambiguous_suffix")
             row["identity_conflict"]=true;
@@ -1263,14 +1270,31 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
                 if(const auto* thread=source.store?source.store->thread_name(tid):nullptr)name=*thread;
             }
             if(family.second==1){
-                const auto& clients=plan.frames->window_owners.at(operation.source_index);
+                const auto& clients=plan.frames->window_owners.at(operation.source_index).clients;
                 const auto client=clients.find(tid);
                 if(client!=clients.end()){
-                    const auto& pkg=client->second;
-                    operation.frame_owners[{family.second,tid}]=O{
-                        {"status",pkg.empty()?"ambiguous_suffix":"resolved_process"},
-                        {"application",pkg.empty()?V():V(pkg)},{"recorded_name",name},{"name_source","window_owner"}};
-                    continue;
+                    const auto& history=client->second;
+                    auto first=std::lower_bound(history.begin(),history.end(),*operation.start_ns,
+                        [](const auto& e,I start){return e.stamp<start;});
+                    // No transition in the operation: only an earlier observation
+                    // in this recording can be carried forward, never a future one.
+                    if(first==history.end()||first->stamp>=*operation.end_ns){
+                        if(first!=history.begin())--first;
+                    }
+                    if(first!=history.end()&&first->stamp<*operation.end_ns){
+                        bool confirmed=first->confirmed,collision=false;
+                        for(auto e=first+1;e!=history.end()&&e->stamp<*operation.end_ns;++e){
+                            if(e->package!=first->package){collision=true;break;}
+                            confirmed|=e->confirmed;
+                        }
+                        if(confirmed||collision){
+                            operation.frame_owners[{family.second,tid}]=O{
+                                {"status",collision?"ambiguous_suffix":"resolved_process"},
+                                {"application",collision?V():V(first->package)},{"recorded_name",name},
+                                {"name_source","window_owner"},{"timestamp_ns",first->stamp}};
+                            continue;
+                        }
+                    }
                 }
             }
             const bool input=received(tid);
@@ -1318,6 +1342,34 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
                     owner["application"]=peer->second.first;
                     owner["name_source"]=peer->second.second;
                 }
+            }
+        }
+        if(population.producers.size()<2)continue;
+        // Choose a display producer once. Keep every producer's original
+        // frame counts and matching identity, including non-primary apps.
+        const auto& focus=plan.frames->window_owners.at(operation.source_index).focus;
+        const auto begin=std::lower_bound(focus.begin(),focus.end(),*operation.start_ns,
+            [](const auto& e,I start){return e.stamp<start;});
+        std::tuple<int,bool,I> best{-1,false,0};
+        for(const auto& [tid,p]:population.producers){
+            if(p.first->end_ns>*operation.end_ns)continue;
+            const auto resolved=operation.frame_owners.find({family.second,tid});
+            const auto code=p.first->application_code;
+            const auto app=resolved!=operation.frame_owners.end()?str(resolved->second,"application"):
+                code<0?std::string():plan.frames->applications[code];
+            const bool declared=!expected.empty()&&facts::declared_owner(expected,app);
+            bool focused=false;
+            for(auto e=begin;e!=focus.end()&&e->stamp<*operation.end_ns;++e){
+                if(family.second==2?e->tid==tid:e->tid==0&&facts::declared_owner(e->package,app)){
+                    focused=true;break;
+                }
+            }
+            const bool input=received(tid);
+            const int rank=input?(focused?4:3):focused?2:declared?1:0;
+            const auto score=std::make_tuple(rank,declared,p.frames);
+            if(score>best){
+                best=score;
+                operation.primary[family.second]={tid,input?"input":focused?"focus":declared?"declared":"volume"};
             }
         }
     }

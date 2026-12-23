@@ -12,6 +12,9 @@ struct OperationRecord {
     // Only uncertain producers need an override. Business identity remains unchanged.
     std::map<std::pair<std::uint8_t,I>,V> frame_owners{};
     std::string match_identity{};
+    // Only multi-producer operations need an explicit display preference.
+    struct Primary {I tid;const char* basis;};
+    std::map<std::uint8_t,Primary> primary{};
 };
 struct OperationBindings {
     // Uncatalogued containing frames have no directory index or threshold sample.

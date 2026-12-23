@@ -145,7 +145,7 @@ globalThis.PerfSageReplay=(()=>{
         const prior=priorBySource.get(op.source);
         const text=operationText(op.name);
         const hint=text.includes('小程序');
-        let bestRank=-1,bestHost,bestForeground=false;
+        let bestRank=-1,bestHost,bestForeground=false,bestPrimary=false;
         for(const raw of op.raws){
           const host=miniHost(raw);
           let rank=0;
@@ -175,13 +175,16 @@ globalThis.PerfSageReplay=(()=>{
             us>=0&&layer===raw.platform&&(layer==='harmony'?
               kind==='surface_focus'&&p.scene==='AppWindow'&&p.node&&p.focus_line!=null:
               kind==='input_focus'&&p.state==='true'&&p.package===app));
-          if(bestForeground&&!foreground)continue;
-          if(foreground!==bestForeground||rank>bestRank){
+          // Preserve the shared operation choice when several apps gained
+          // focus. Subsequent switches still follow their own Trace events.
+          const primary=n>0&&(raw.producer_basis==='input'||raw.producer_basis==='focus');
+          if(bestPrimary&&!primary||bestPrimary===primary&&bestForeground&&!foreground)continue;
+          if(primary!==bestPrimary||foreground!==bestForeground||rank>bestRank){
             bestHost=host;
             op.ambiguousHost=false;
           }else if(rank>0&&rank===bestRank&&host!==bestHost)op.ambiguousHost=true;
-          if(foreground!==bestForeground||rank>bestRank||rank===bestRank&&n>op.frameCount){
-            op.raw=raw;op.frameCount=n;bestRank=rank;bestForeground=foreground;
+          if(primary!==bestPrimary||foreground!==bestForeground||rank>bestRank||rank===bestRank&&n>op.frameCount){
+            op.raw=raw;op.frameCount=n;bestRank=rank;bestForeground=foreground;bestPrimary=primary;
           }
         }
         if(bestRank>0&&!op.ambiguousHost){
@@ -279,7 +282,7 @@ globalThis.PerfSageReplay=(()=>{
     return drawingOperation(op,ref.series,ref.clock.thread_id??
       (op.run.side==='baseline'?ref.series.baseline_tid:undefined));
   }
-  // Pair only on a saved alignment or a shared drawing series, never by display order.
+  // A saved alignment or series takes precedence over operation-only playback.
   function counterpart(runs,op){
     if(!op)return;
     const candidates=runs.filter(r=>r.side!==op.run.side).flatMap(r=>r.operations).flatMap(o=>o.candidates||[o]).filter(o=>
@@ -298,6 +301,17 @@ globalThis.PerfSageReplay=(()=>{
     }
     const peers=candidates.filter(o=>op.lane&&op.lane===o.lane||series&&series===o.series);
     if(peers.length===1&&timeline(peers[0]).end)return peers[0];
+
+    // Two recordings of the same business step can have unrelated producers.
+    // Keep their own clocks and layouts. A display ID or list position is not evidence.
+    const independent=o=>o.raw?.platform&&o.raw.execution_id!=null&&o.raw.execution_id!==''&&
+      o.raw.operation_index!=null&&o.raw.operation_index!==''&&o.name&&
+      !o.series?.baseline&&!(o.lane?.target&&o.lane?.baseline);
+    if(peers.length||!independent(op))return;
+    const others=candidates.filter(o=>independent(o)&&o.raw.platform===op.raw.platform&&
+      String(o.raw.execution_id)===String(op.raw.execution_id)&&
+      String(o.raw.operation_index)===String(op.raw.operation_index));
+    if(others.length===1&&timeline(others[0]).end)return {...others[0],stepOnly:true};
   }
   const slowEnd=m=>m.at+Math.min(180000,Math.max(m.duration||0,90000));
   function timeline(op){
@@ -2909,11 +2923,13 @@ globalThis.PerfSageReplay=(()=>{
         note.hidden=false;
         note.textContent='浅紫区为操作前的上下文或模拟启动前奏，不计入操作耗时。'+(paired?'两侧按操作零点同步，非逐帧配对。':'');
       }
-      if(paired){
+      if(paired&&peer.stepOnly){
+        note.textContent='同一执行、同一步骤 · 仅按操作起点并排，未确认阶段或帧对应'+(start<0?' · 浅紫为操作前':'');
+      }else if(paired){
         const layouts=pairedLayouts(views[0].track.visual,views[1].track.visual);
         for(const view of views)view.layouts=layouts;
       }
-      const anchors=paired?phaseGuide(views[0].track,views[1].track):[];
+      const anchors=paired&&!peer.stepOnly?phaseGuide(views[0].track,views[1].track):[];
       const aligned=byPhase&&anchors.length>1;
       const sync=$('.replay-sync');
       sync.replaceChildren();sync.hidden=anchors.length<2;

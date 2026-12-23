@@ -1,6 +1,7 @@
 #pragma once
 #include "unit_frame_matching.h"
 #include "package_identity.h"
+#include "window_markers.h"
 #include "oh_frame_events.h"
 #include "ordered_pairs.h"
 #include <charconv>
@@ -171,12 +172,9 @@ inline bool replay_interaction(Point& p,std::string_view s,std::string_view app,
         // cannot identify an Android guest. Keep the numeric instance locally.
         const auto instance=[&](std::string_view node)->std::string_view {
             if(p.layer!="harmony"||selected<=0||app.find('.')==app.npos)return {};
-            const auto tail=app.substr(app.rfind('.')+1);
-            if(tail.empty()||node.substr(0,tail.size())!=tail)return {};
-            node.remove_prefix(tail.size());
-            return node.find_first_not_of("0123456789")==node.npos?node:std::string_view{};
+            return window_markers::instance(app,node);
         };
-        static constexpr std::string_view draw="RSSurfaceRenderNodeDrawable::OnDraw[";
+        constexpr auto draw=window_markers::draw;
         if(s.substr(0,draw.size())==draw) {
             // RS absDrawRect is left, top, width, height. Occlusion skips,
             // dirty rectangles and child buffers are not window observations.
@@ -189,28 +187,12 @@ inline bool replay_interaction(Point& p,std::string_view s,std::string_view app,
             const auto slot=instance(node);
             if(!window&&!wallpaper&&node!="ArkTSCardNode"&&slot.empty())return false;
             s.remove_prefix(end+2);
-            const auto parse=[&](auto& value,std::string_view next) {
-                const auto result=std::from_chars(s.data(),s.data()+s.size(),value);
-                if(result.ec!=std::errc{})return false;
-                s.remove_prefix(result.ptr-s.data());
-                if(s.substr(0,next.size())!=next)return false;
-                s.remove_prefix(next.size());
-                return true;
-            };
-            I x,y,w,h;
-            std::uint64_t id;
-            if(!parse(x,", ")||!parse(y,", ")||!parse(w,", ")||!parse(h,"), id:")||
-               !parse(id,", alpha:[")||w<=0||h<=0)return false;
-            // Older libstdc++ only provides integer from_chars.
-            const auto close=s.find(']');
-            if(close==s.npos||!close||s.front()=='+')return false;
-            std::istringstream input{std::string(s.substr(0,close))};
-            input.imbue(std::locale::classic());
-            double alpha;
-            if(!(input>>std::noskipws>>alpha)||!input.eof()||!(alpha>=0&&alpha<=1))return false;
+            window_markers::Surface rect;
+            if(!rect.read(s))return false;
+            const auto& [x,y,w,h,id,alpha]=rect;
             if(!slot.empty()){
                 // ExtractPid(nodeId) is the producer. RS itself emits the trace.
-                if(I(id>>32)!=selected||alpha==0||x<=-w||y<=-h)return false;
+                if(!rect.visible()||I(id>>32)!=selected)return false;
                 p.kind="_app_draw";
                 p.params["slot"]=std::string(slot);
                 p.params["node"]=std::to_string(id);
@@ -230,7 +212,7 @@ inline bool replay_interaction(Point& p,std::string_view s,std::string_view app,
             p.params["rect"]=Array{x,y,w,h,I(alpha*1000+0.5)};
             return true;
         }
-        static constexpr std::string_view surface="RSUniDirtyOcclusionUtil::IsParticipateInOcclusion:[";
+        constexpr auto surface=window_markers::surface;
         if(s.substr(0,surface.size())==surface) {
             // Surface focus is an observation, not proof of a swipe.
             s.remove_prefix(surface.size());
@@ -643,24 +625,11 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         // InputTransport publishes focus from the dispatcher, not the app.
         // Accept only a window token plus a structural package/component.
         // The raw channel, title and component never enter the replay.
-        constexpr std::string_view focusPrefix="publishFocusEvent(inputChannel=";
-        if(replay&&!oh&&!host&&stamp<stop&&name.compare(0,focusPrefix.size(),focusPrefix)==0){
-            std::string_view channel(name);
-            channel.remove_prefix(focusPrefix.size());
-            const auto space=channel.find(' '),slash=channel.find('/'),field=channel.find(", hasFocus=");
-            if(!space||space==channel.npos||slash==channel.npos||field==channel.npos||space>=slash||slash>=field||
-               channel.substr(0,space).find_first_not_of("0123456789ABCDEFabcdef")!=channel.npos)return;
-            const auto package=channel.substr(space+1,slash-space-1);
-            auto component=channel.substr(slash+1,field-slash-1);
-            if(component.size()>=9&&component.substr(component.size()-9)==" (server)")component.remove_suffix(9);
-            if(!facts::process_label(package)||package.find(':')!=package.npos||component.empty()||
-               component.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$")!=component.npos)return;
-            const auto state=channel.substr(field+11);
-            if(state!="true)"&&state!="false)"&&state!="true, inTouchMode=true)"&&state!="true, inTouchMode=false)"&&
-               state!="false, inTouchMode=true)"&&state!="false, inTouchMode=false)")return;
-            points.push_back(Point{stamp,tid,pid,line,finish,layer,"input_focus",
-                {{"package",std::string(package)},{"state",state.front()=='t'?"true":"false"},
-                 {"window_key",window_key(channel.substr(0,field))}}});
+        if(replay&&!oh&&!host&&stamp<stop&&name.compare(0,17,"publishFocusEvent")==0){
+            const auto focus=window_markers::input_focus(name);
+            if(!focus.package.empty())points.push_back(Point{stamp,tid,pid,line,finish,layer,"input_focus",
+                {{"package",std::string(focus.package)},{"state",focus.gained?"true":"false"},
+                 {"window_key",window_key(focus.channel)}}});
             return;
         }
         if(!cuj&&query.at("context").text()!="all"&&!owner&&!host&&!oh&&name.compare(0,12,"notifyMotion")&&name.compare(0,18,"publishMotionEvent"))return;

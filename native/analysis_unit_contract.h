@@ -213,9 +213,14 @@ struct FrameDirectory {
     struct ProcessLaunch {std::uint8_t platform;I subject;std::string name;};
     using ProcessLaunches=std::multimap<I,ProcessLaunch>;
     std::vector<ProcessLaunches> process_launches;
-    // Source-local AOSP main TID -> package witnessed by that callback process.
-    // An empty value marks competing window identities and blocks fallback.
-    using WindowOwners=std::map<I,std::string>;
+    // Source-local changes, not per-frame copies. Client identity and
+    // foreground observations are independent. A surface cannot grant either.
+    struct WindowClaim {I stamp;std::string package;bool confirmed;};
+    struct FocusReceipt {I stamp,tid;std::string package;}; // Android channel or RS owner
+    struct WindowOwners {
+        std::map<I,std::vector<WindowClaim>> clients;
+        std::vector<FocusReceipt> focus;
+    };
     std::vector<WindowOwners> window_owners;
     // One entry per observed UI or RS interval. Report locations are source-local,
     // and a completed animation need not have a jank report.

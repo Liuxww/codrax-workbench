@@ -1712,6 +1712,16 @@ test('foreground, artwork and callback clock switch together within a recording 
         [channel(5000,a,'true'),channel(195000,a,'false'),channel(200000,b,'true'),channel(590000,b,'false'),channel(600000,a,'true')]});
     const one=track(a,10,'0,8000;80000,5000;640000,5000;'),two=track(b,20,'250000,20000;');
     const pick=rows=>timeline(buildCase({frame:{user_operation_replays:rows}},'switch').runs[0].operations[0]);
+    for(const basis of ['input','focus']){
+      const selected={...two,producer_basis:basis};
+      for(const rows of [[one,selected],[selected,one]]){
+        const op=buildCase({frame:{user_operation_replays:rows}},'switch').runs[0].operations[0];
+        assert.equal(op.raw.thread_id,20);
+        const view=timeline(op);
+        assert.equal(phoneStateAt(view,100000).foreground.name,'QQ音乐');
+        assert.equal(phoneStateAt(view,400000).foreground.name,'微信');
+      }
+    }
     for(const rows of [[one,two],[two,one],[{...one,frames:'80000,5000;640000,5000;'},{...two,frames:'210000,1000;220000,1000;250000,20000;'}]]){
       const t=pick(rows);
       for(const [us,name,clock] of [[100000,'QQ音乐',80000],[400000,'微信',250000],[800000,'QQ音乐',640000],[400000,'微信',250000]]){
@@ -1875,5 +1885,33 @@ test('client window identity survives a PID change without creating a focus even
     assert.equal(previous.package,name);
     assert.equal(previous.reference,true);
     assert.equal(previous.window,undefined);
+  }
+});
+
+test('independent producers share only an exact replay step, in either direction',()=>{
+  const {counterpart}=globalThis.PerfSageReplay;
+  for(const platform of ['android','guest','harmony']){
+    const t={platform,side:'target',test_scene_name:'checkout',execution_id:'11',operation_index:3,
+      atom_scene_operation:'share',app_name:'org.first',thread_id:100,source_id:'t',
+      frames:'0,12000;',start_ns:0,end_ns:1000000000,events:[],gestures:[]};
+    const b={...t,side:'baseline',execution_id:11,app_name:'org.other',thread_id:200,source_id:'b'};
+    function runs(...rest){
+      return buildCase({frame:{user_operation_replays:[t,...rest]}},t.test_scene_name).runs;
+    }
+    const both=runs(b,{...b,operation_index:5});
+    for(const [i,raw] of [[0,b],[1,t]]){
+      const peer=counterpart(both,both[i].operations[0]);
+      assert.equal(peer.stepOnly,true);
+      assert.equal(peer.raw,raw);
+      assert.equal(peer.lane,undefined);
+      assert.equal(peer.series,undefined);
+    }
+    for(const patch of [{execution_id:'12'},{execution_id:''},{operation_index:4},{operation_index:null},
+                         {atom_scene_operation:'return'},{platform:platform==='guest'?'harmony':'guest'}]){
+      const group=runs({...b,...patch});
+      assert.equal(counterpart(group,group[0].operations[0]),undefined);
+    }
+    const ambiguous=runs(b,{...b,source_id:'other'});
+    assert.equal(counterpart(ambiguous,ambiguous[0].operations[0]),undefined);
   }
 });

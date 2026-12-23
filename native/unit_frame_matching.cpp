@@ -5253,6 +5253,7 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
         std::string app,platform;
         I tid=0;
         bool main=false;
+        const OperationRecord::Primary* preference=nullptr;
         std::vector<const FrameDirectoryRow*> frames;
     };
     std::map<Clock,Lane> lanes;
@@ -5275,6 +5276,8 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
             const auto& desc=sources.entries[op.source_index].descriptor;
             lane.platform=f.frame_platform==2?"harmony":
                 (str(desc,"frame_platform")=="aosp"||str(desc,"platform")=="aosp")?"aosp":"guest";
+            const auto preferred=op.primary.find(f.frame_platform);
+            if(preferred!=op.primary.end())lane.preference=&preferred->second;
             const auto owner=op.frame_owners.find({f.frame_platform,f.tid});
             if(owner!=op.frame_owners.end())lane.app=str(owner->second,"application");
             else if(f.application_code>=0)lane.app=plan.frames->applications.at(f.application_code);
@@ -5308,21 +5311,24 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
         used.insert(t);used.insert(b);
     }
     using Group=std::pair<std::string,std::string>;
-    std::map<Group,std::array<std::vector<Lane*>,2>> pending;
+    using Sides=std::array<std::vector<Lane*>,2>;
+    std::map<Group,Sides> pending;
     for(auto& [clock,lane]:lanes) {
         check_cancelled(control);
         std::sort(lane.frames.begin(),lane.frames.end(),[](auto* x,auto* y){return x->start_ns<y->start_ns;});
-        if(used.count(&lane)||!lane.main||lane.app.empty())continue;
+        if(!lane.main||lane.app.empty())continue;
+        if(lane.preference&&lane.preference->tid!=lane.tid&&
+           std::string_view(lane.preference->basis)!="volume")continue;
         const auto declared=first_string(lane.op->scope,{"application","application_name","app_name"});
         if(!declared.empty()&&!facts::declared_owner(declared,lane.app))continue;
         pending[{lane.op->match_identity,lane.platform}][lane.op->side=="baseline"].push_back(&lane);
     }
     // No requested jank: build only the timing/event rows, never candidate
     // profiles, similarity scores, assignments or synthetic observations.
-    for(const auto& [group,sides]:pending) {
-        if(sides[0].size()!=1||sides[1].size()!=1)continue;
+    const auto align_unique=[&](const Sides& sides) {
+        if(sides[0].size()!=1||sides[1].size()!=1)return;
         auto* t=sides[0].front();auto* b=sides[1].front();
-        if(!same_behavior_application(t->app,b->app))continue;
+        if(used.count(t)||used.count(b)||!same_behavior_application(t->app,b->app))return;
         std::array<A,2> rows;
         for(int side=0;side<2;++side) {
             const auto& lane=*(side?b:t);
@@ -5349,6 +5355,24 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
         publish_drawing_lanes(rows[0],rows[1],{},V(),evidence,audit,joined);
         for(auto i=start;i<audit.size();++i)aligned[{t,b}].push_back(i);
         used.insert(t);used.insert(b);
+    };
+    for(const auto& [group,sides]:pending) {
+        if(sides[0].empty()||sides[1].empty())continue;
+        if(sides[0].size()==1&&sides[1].size()==1) {
+            align_unique(sides);
+            continue;
+        }
+        // Keep the pooled frame search intact. For repeated names only an
+        // explicit, unique step on both sides can align remaining timelines.
+        // Include occupied steps in the ambiguity check, never reassign them.
+        std::map<std::string,Sides> by_step;
+        for(int side=0;side<2;++side)for(auto* lane:sides[side]) {
+            const auto& scope=lane->op->scope;
+            const auto ordinal=scalar_key(get(scope,scope.at("operation_index").null()?
+                                               "operation_ordinal":"operation_index"));
+            if(!ordinal.empty())by_step[ordinal][side].push_back(lane);
+        }
+        for(const auto& [ordinal,steps]:by_step)align_unique(steps);
     }
     for(auto& [clock,lane]:lanes)if(!used.count(&lane)) {
         const auto declared=first_string(lane.op->scope,{"application","application_name","app_name"});
@@ -5373,6 +5397,8 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
             V info=O{{"source_id",op.source_id},{"start_ns",*op.start_ns},{"end_ns",*op.end_ns},
                 {"thread_id",lane->tid},{"main",lane->main},{"application",lane->app},
                 {"frames",I(lane->frames.size())}};
+            if(lane->preference&&lane->preference->tid==lane->tid)
+                info["producer_basis"]=lane->preference->basis;
             if(!lane->frames.empty()) {
                 info["first_ns"]=lane->frames.front()->start_ns;
                 info["last_end_ns"]=lane->frames.back()->end_ns;

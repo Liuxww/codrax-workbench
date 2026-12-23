@@ -642,7 +642,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     std::vector<Array> startup_binds;
     Value threshold_projection=Object{{"counts",Array{}},{"interval_operations",Array{}}};
     std::optional<operation_analysis::FrameMatchPlan> catalogue_matches;
-    std::optional<operation_analysis::OperationBindings> single_version_bindings;
+    std::optional<operation_analysis::OperationBindings> comparison_bindings;
     std::vector<WindowSourceIndex> mapped_indexes;
     if(request.at("kind").text()=="trace" && config.at("frame_platform").text()=="auto" &&
        config.at("frame_platform_by_side").null())config["_auto_frame_groups"]=I(1);
@@ -668,12 +668,13 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     if(request.at("kind").text()=="trace"&&planning_mode.null())
         scenario_catalog=operation_analysis::resolve_scenario_operations(sources,range_input,control);
     const bool operation_thresholds=request.at("kind").text()=="trace"&&!range_input.at("local_scopes").items().empty();
+    const auto* replay_cards=std::get_if<bool>(&request.at("frame_cards_only").data);
+    const bool replay_enabled=operation_thresholds&&replay_cards&&*replay_cards;
     const auto collect_replays=[&](const Value* matching,const operation_analysis::OperationBindings* catalogue=nullptr) {
-        const auto* cards=std::get_if<bool>(&request.at("frame_cards_only").data);
-        if(!operation_thresholds||!cards||!*cards)return;
+        if(!replay_enabled)return;
         if(catalogue) {
             user_replays=user_replay::project(sources,operation_profiles,*catalogue,control,plan.frames.get(),matching);
-        } else if(has_baseline||!plan.frames) {
+        } else if(!plan.frames) {
             const auto bindings=operation_analysis::bind_jank_operations(sources,plan,range_input,control,false);
             user_replays=user_replay::project(sources,operation_profiles,bindings,control,plan.frames.get(),matching);
         }
@@ -707,7 +708,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
                 subtiming.next("operation_threshold_counts");
                 threshold_projection=operation_analysis::operation_threshold_counts(
                     sources,plan,range_input,config.at("jank_detection"),control,
-                    has_baseline?nullptr:&single_version_bindings);
+                    has_baseline?nullptr:&comparison_bindings);
                 std::vector<FrameThresholdSample>().swap(plan.threshold_samples);
             }
             subtiming.next("apply_frame_detail_demand");
@@ -838,7 +839,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
         if(operation_thresholds) {
             threshold_projection=operation_analysis::operation_threshold_counts(
                 sources,plan,range_input,config.at("jank_detection"),control,
-                has_baseline?nullptr:&single_version_bindings);
+                has_baseline?nullptr:&comparison_bindings);
             std::vector<FrameThresholdSample>().swap(plan.threshold_samples);
         }
     }
@@ -870,14 +871,20 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     memory.mark("initial_queries_measured");
     if(evidence.scopes.size()!=plan.scopes.size())throw std::runtime_error("native measurement order/coverage mismatch");
     enter("plan_comparisons");
+    // Keep the comparison's complete frame bindings through projection. A
+    // scope-only rebind loses secondary producers and repeats catalogue work.
+    const bool paired_replay=!windowed&&has_baseline&&replay_enabled;
+    if(paired_replay)
+        comparison_bindings.emplace(operation_analysis::bind_jank_operations(sources,plan,range_input,control));
     auto comparisons=operation_analysis::plan_comparisons(sources,plan,evidence,range_input,config,budget,control,
-        windowed?&catalogue_matches:nullptr,single_version_bindings?&*single_version_bindings:nullptr,
+        windowed?&catalogue_matches:nullptr,comparison_bindings?&*comparison_bindings:nullptr,
         !windowed&&has_baseline&&operation_thresholds?&operation_profiles:nullptr);check(control);
     // plan_comparisons has copied the catalogue document and its target index
     // into the final contract and per-scope comparisons. No later pass borrows it.
     catalogue_matches.reset();
-    if(!windowed)collect_replays(has_baseline?&comparisons.contract.at("frame_matching"):nullptr);
-    single_version_bindings.reset();
+    if(!windowed)collect_replays(has_baseline?&comparisons.contract.at("frame_matching"):nullptr,
+                                paired_replay?&*comparison_bindings:nullptr);
+    comparison_bindings.reset();
     // Metric and observation IDs are already frozen. Publish the same operation
     // coordinates on the detector metric and its observation as on the finding.
     for(const auto& binding:comparisons.operation_bindings.items()) {
