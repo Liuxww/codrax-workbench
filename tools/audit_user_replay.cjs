@@ -11,7 +11,7 @@ function audit(input){
   if(!Array.isArray(rows)||!rows.length)throw new Error('No user_operation_replays in input');
   const issues=[];
   let operations=0,samples=0,paired=0,targets=0,flagged=0;
-  const coverage={gesture:0,touchTarget:0,route:0,control:0,media:0,window:0,focus:0};
+  const coverage={gesture:0,touchTarget:0,route:0,control:0,media:0,window:0,focus:0,appFocus:0,referenceOnly:0,multipleApps:0,web:0,appSwitch:0};
   const cases=new Map(),reasons={};
   for(const row of rows){
     if(!cases.has(row.test_scene_name))cases.set(row.test_scene_name,[]);
@@ -42,6 +42,12 @@ function audit(input){
         coverage.media+=Number(!!v.media.length);
         coverage.window+=Number(!!v.sessions.length||kinds.has('modal_visible')||!!v.primary);
         coverage.focus+=Number(kinds.has('field_focus'));
+        const packages=new Set(v.foreground.flatMap(([,f])=>f?.package&&!f.reference?[f.package]:[]));
+        coverage.appFocus+=Number(!!packages.size);
+        coverage.referenceOnly+=Number(!packages.size&&v.foreground.some(([,f])=>f?.reference));
+        coverage.appSwitch+=Number(packages.size>1);
+        coverage.multipleApps+=Number(!!op.peers?.length);
+        coverage.web+=Number(v.media.some(m=>m[0].startsWith('web_')));
         const key=JSON.stringify([op.ordinal,op.name]);
         if(seen.has(key))flag('duplicate_step',0);
         seen.add(key);
@@ -63,15 +69,27 @@ function audit(input){
         // Limit the uniform sweep for long captures. Always retain observed boundaries.
         const stride=Math.max(16667,Math.ceil((track.end-track.start)/1800));
         for(let t=track.start;t<track.end;t+=stride)times.add(t);
-        for(const series of [track.events,v.pages,v.signals])for(const [t] of series)if(t>=track.start&&t<=track.end)times.add(t);
+        for(const lane of [track,...(track.peers?.values()||[])]){
+          if(!lane)continue;
+          const ui=lane.visual;
+          for(const series of [lane.events,ui.pages,ui.signals,ui.foreground])for(const [t] of series)
+            if(t>=track.start&&t<track.end)times.add(t);
+          for(const [kind,,points] of ui.media)if(kind.startsWith('web_'))for(const [t] of points)times.add(t);
+        }
         const ordered=[...times].sort((a,b)=>a-b);
         const snapshot=t=>{
           const s=phoneStateAt(track,t);
-          const p=pageOffset(v,s.pageState,s.motionAt);
+          const active=s.displayTrack,ui=active.visual,front=s.foreground;
+          const owner=active.raw?.application_identity?.name?.split(':')[0];
+          if(s.unbound)flag('focus_without_producer',t);
+          else if(front?.package&&!front.reference&&owner&&front.package!==owner&&
+                  active.raw.application_identity.basis!=='short_name')flag('foreground_artwork_mismatch',t);
+          if(s.pageState?.kind==='web'&&!s.pageState.component)flag('unrouted_web_takeover',t);
+          const p=pageOffset(ui,s.pageState,s.motionAt);
           const kind=s.recent?'tasks':s.page?s.splash?'launch':'app':s.home?'home':'blank';
-          const skin=kind==='app'&&(s.mini?'mini':s.script?.view||illustratedPage(v.profile,s.pageState)?.kind);
+          const skin=kind==='app'&&(s.mini?'mini':s.script?.view||illustratedPage(ui.profile,s.pageState)?.kind);
           return [kind,s.pageState?.component,s.panel?.view,s.floating.map(x=>x.panel.windowKey),
-            s.primary?.rect,p.rows,p.clip,s.pageState?.modal?.line,s.pageState?.field,skin];
+            s.primary?.rect,p.rows,p.clip,s.pageState?.modal?.line,s.pageState?.field,skin,owner,front?.package,front?.window,!!front?.reference,active.raw?.thread_id,s.motionAt];
         };
         const history=[];
         let previous,prior,changed,lastRoute,priorRoute,routeAt,lastSkin,priorSkin,component;
@@ -85,9 +103,10 @@ function audit(input){
         for(const t of ordered){
           const state=snapshot(t),kind=state[0];
           samples++;
-          if(kind!=='app'||component!==state[1]){
+          const route=[state[10],state[1]].join('/');
+          if(kind!=='app'||component!==route){
             lastSkin=priorSkin=undefined;
-            component=state[1];
+            component=route;
           }
           if(state[9]&&state[9]!==lastSkin){
             if(state[9]===priorSkin)flag('check_same_route_switch',t);
@@ -108,7 +127,7 @@ function audit(input){
         for(const [,drag] of v.motion.swipes){
           const [a,b]=[drag.coords[0],drag.coords.at(-1)];
           const start=phoneStateAt(track,drag.a),end=phoneStateAt(track,drag.b);
-          if(!start.page||!end.page||start.pageState?.component!==end.pageState?.component||
+          if(start.displayTrack!==track||end.displayTrack!==track||!start.page||!end.page||start.pageState?.component!==end.pageState?.component||
              start.pageState?.modal||end.pageState?.modal||end.pageState?.range||end.motionAt<=start.motionAt)continue;
           const delta=pageOffset(v,end.pageState,end.motionAt).rows-pageOffset(v,start.pageState,start.motionAt).rows;
           if(delta*(a[2]-b[2])<=0)flag('check_touch_direction',drag.a);

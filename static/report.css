@@ -1364,6 +1364,7 @@ button,input,select{font:inherit}
 .user-replay .replay-cells i:nth-child(even){filter:hue-rotate(-34deg)}
 .user-replay .replay-shell{position:relative}
 .user-replay .replay-foreground{box-sizing:border-box;width:min(224px,100% - 8px);padding:4px;border-radius:7px;background:#e5ebf4;color:#526685;font-size:12px;font-weight:700;line-height:20px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.user-replay .replay-screen[data-missing]::after{content:attr(data-missing) " · 暂无画面";position:absolute;inset:0;width:auto;height:auto;border-radius:0;display:grid;place-items:center;padding:14px;background:#eaf1fa;color:#395376;text-align:center;overflow-wrap:anywhere;font-size:13px;z-index:100}
 .user-replay .replay-foreground.known{background:#dceaff;color:#1649a5}
 .user-replay [data-side=baseline] .replay-foreground.known{background:#d7f4ec;color:#09695e}
 .user-replay .replay-page{position:relative;border-radius:16px}

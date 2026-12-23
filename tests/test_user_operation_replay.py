@@ -466,6 +466,104 @@ def test_dispatcher_focus_preserves_gain_and_loss_without_titles(tmp_path, monke
     events = scan(tmp_path,marks,platform=platform,owners={layer:100})['events']
     found = [e for e in events if e['kind']=='input_focus']
     assert [(e['layer'],e['params']) for e in found] == ([] if platform=='harmony' else [
-        (layer,{'package':'org.demo','state':'true'}),(layer,{'package':'org.demo','state':'false'}),
-        (layer,{'package':'org.next','state':'true'})])
+        (layer,{'package':'org.demo','state':'true','window_key':1}),
+        (layer,{'package':'org.demo','state':'false','window_key':1}),
+        (layer,{'package':'org.next','state':'true','window_key':2})])
     assert 'SecretPage' not in str(events)
+
+
+def test_two_focused_processes_share_one_operation_without_changing_profiles(tmp_path, monkeypatch):
+    import test_native_frame_matching_m02 as m02
+    trace = m02._trace
+
+    def write(path, frames):
+        trace(path, frames)
+        lines = path.read_text(encoding='utf8').splitlines(keepends=True)
+        def mark(t, label, tid, body):
+            lines.append(f'{label}-{tid} ({tid}) [001] .... {t:.9f}: print: {body}\n')
+        for tid, label in [(321, 'org.other'), (432, 'org.hidden')]:
+            mark(1.08, label, tid, f'B|{tid}|Choreographer#doFrame {tid}')
+            mark(1.09, label, tid, 'E')
+        for i, (token, pkg) in enumerate([('aa1','com.example.app'), ('ab2','org.other')]):
+            stamp = 1.01 + .06*i
+            mark(stamp, 'dispatcher', 600, f'B|600|publishFocusEvent(inputChannel={token} {pkg}/Main, hasFocus=true)')
+            mark(stamp+.0001, 'dispatcher', 600, 'E')
+        path.write_text(''.join(sorted(lines, key=lambda line: float(line.split('.... ')[1].split(':')[0]))), encoding='utf8')
+
+    monkeypatch.setattr(m02, '_trace', write)
+    frames = [(41,1.,.04,()), (42,1.11,.06,())]
+    outcome, manifest, _ = run_raw(tmp_path, [('main','target',frames)], operations=True, frame_cards=True)
+    rows = prepare(outcome, manifest)['analysis']['user_operation_replays']
+    assert {r['thread_id'] for r in rows} == {100,321}
+    other, = [r for r in rows if r['thread_id']==321]
+    assert other['application_identity']['name']=='org.other'
+    assert other['frames']=='180000,10000;'
+    assert other['operation_index']==rows[0]['operation_index']
+    assert 'org.hidden' not in str(rows)
+
+
+@pytest.mark.parametrize('platform,layer', [('guest','guest'),('aosp','android')])
+def test_replay_window_keys_are_local_and_match_dispatch_without_exporting_channels(tmp_path, monkeypatch, platform, layer):
+    from perfsage import native_unit
+    from test_operation_timeline import scan
+    execute = native_unit.execute
+
+    def replay(request, **kwargs):
+        request['operation_timeline']['replay_interactions'] = 1
+        return execute(request, **kwargs)
+
+    monkeypatch.setattr(native_unit, 'execute', replay)
+    names = ['publishFocusEvent(inputChannel=aa1 org.sample/Private, hasFocus=true)',
+             'publishMotionEvent(inputChannel=aa1 org.sample/Private (server), action=DOWN)',
+             'publishMotionEvent(inputChannel=bb2 org.sample/Private (server), action=MOVE)',
+             'publishMotionEvent(inputChannel=aa1 org.sample/Private, action=UP)']
+    ev = scan(tmp_path, [(i*5,200,200,n) for i,n in enumerate(names,1)], platform=platform,owners={layer:100})['events']
+    assert [e['params']['window_key'] for e in ev]==[1,1,2,1]
+    assert 'Private' not in str(ev) and 'aa1' not in str(ev)
+
+
+def test_previous_input_focus_is_state_only_and_does_not_expand_the_operation(tmp_path, monkeypatch):
+    import test_native_frame_matching_m02 as m02
+    trace = m02._trace
+
+    def write(path, frames):
+        trace(path, frames)
+        lines = path.read_text(encoding='utf8').splitlines(keepends=True)
+        lines.extend([' dispatcher-600 (600) [001] .... 0.850000000: print: B|600|publishFocusEvent(inputChannel=42a com.example.app/Main, hasFocus=true)\n',
+                      ' dispatcher-600 (600) [001] .... 0.850010000: print: E\n'])
+        path.write_text(''.join(sorted(lines, key=lambda line: float(line.split('.... ')[1].split(':')[0]))), encoding='utf8')
+
+    monkeypatch.setattr(m02, '_trace', write)
+    outcome, manifest, _ = run_raw(tmp_path, [('main','target',[(41,1.,.08,())])], operations=True, frame_cards=True)
+    row, = prepare(outcome, manifest)['analysis']['user_operation_replays']
+    assert row['focus_context'][0][0:3]==[-50000,'input_focus','android']
+    assert row['focus_context'][0][3]['package']=='com.example.app'
+    assert not any(e[1]=='input_focus' for e in row['events'])
+    assert 'prelude_start_us' not in row and row['frames']=='100000,80000;'
+
+
+@pytest.mark.parametrize('descriptor,component,expected',[
+    ({'guest_process_names':{'100':'org.com.example.app'}},'org.shared.sdk.Reader','guest_process'),
+    ({'application':'org.com.example.app'},'org.com.example.app.feature.Reader','guest_component'),
+    ({'application':'org.com.example.app'},'org.com.example.application.Reader','short_name'),
+    ({'guest_process_names':{'101':'org.com.example.app'}},'org.shared.sdk.Reader','short_name'),
+    ({'guest_process_names':{'100':'org.other.reader'}},'org.shared.sdk.Reader','short_name'),
+])
+def test_guest_process_mapping_and_component_corroboration(tmp_path, monkeypatch, descriptor, component, expected):
+    from perfsage import native_unit
+    execute = native_unit.execute
+
+    def supply(request, **kwargs):
+        if 'manifest' in request:
+            request['manifest']['sources'][0].update(descriptor)
+        return execute(request, **kwargs)
+
+    monkeypatch.setattr(native_unit,'execute',supply)
+    frames=[(21,1.,.08,('performResume:'+component,))]
+    outcome, manifest, _ = run_raw(tmp_path,[('main','target',frames)],operations=True,frame_cards=True,
+                                   overrides={'frame_platform':'guest'})
+    row, = prepare(outcome,manifest)['analysis']['user_operation_replays']
+    assert row['application_identity']['basis']==expected
+    if expected!='short_name':
+        assert row['application_identity']['name']=='org.com.example.app'
+    assert not any(e[1]=='input_focus' for e in row['events'])

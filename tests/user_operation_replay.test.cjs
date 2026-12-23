@@ -544,7 +544,7 @@ test('an expired visual cue freezes only its illustration without reviving a sto
   const {mediaAt}=globalThis.PerfSageReplay;
   for(const [track,stop,kind] of [
     ['preview_candidate','preview_end','camera'],['preview_output','preview_end','camera'],
-    ['video_output','player_stop','video'],['video_render','player_stop','video'],['web_draw','web_hidden','web']
+    ['video_output','player_stop','video'],['video_render','player_stop','video']
   ]){
     const v={pages:[],media:[[track,5,[[100,1],[1200000,2]]]]};
     assert.equal(mediaAt(v,90,90),undefined);
@@ -570,7 +570,9 @@ test('camera, web, audio and map cues have independent visibility boundaries',()
   assert.equal(mediaAt(v,10,10).source.kind,'map_output');
   assert.equal(mediaAt(v,20,20).kind,'camera');
   assert.equal(mediaAt(v,40,33).kind,'map');
-  assert.equal(mediaAt(v,40,40).kind,'web');
+  assert.equal(mediaAt(v,40,40).kind,'map');
+  assert.equal(mediaAt(v,40,40).embeddedWeb.kind,'web_visible');
+  assert.equal(mediaAt(v,60,60).embeddedWeb,undefined);
   assert.equal(mediaAt(v,60,60).kind,'map');
   assert.equal(mediaAt(v,60,60).audio,null);
   assert.equal(mediaAt(v,70,70).audio.tid,6);
@@ -1694,4 +1696,168 @@ test('guest focus cannot displace an observed host desktop until a host transiti
   const [t]=scriptTracks(app,['浏览'],{0:{platform,events}});
   assert.deepEqual([220,420,520,620].map(us=>phoneStateAt(t,us).foreground?.name),
     ['桌面','桌面',undefined,app]);
+});
+
+test('foreground, artwork and callback clock switch together within a recording in either seek direction',()=>{
+  for(const platform of ['android','guest','harmony']){
+    const a='com.tencent.qqmusic',b='com.tencent.mm';
+    const row={source_id:'s',test_scene_name:'switch',execution_id:4,side:'target',platform,gestures:[],
+      start_ns:0,end_ns:1e9,operation_index:1,atom_scene_operation:'切换'};
+    const channel=(at,pkg,state)=>[at,'input_focus',platform,{package:pkg,state},'context'];
+    const surface=(at,scene,tid)=>[at,'surface_focus',platform,{scene,node:String(tid),focus_line:34},'context'];
+    const track=(pkg,tid,frames)=>({...row,thread_id:tid,app_name:pkg,frames,
+      application_identity:{name:pkg,observed:pkg,basis:'observed'},
+      events:platform==='harmony'?(pkg===a?[surface(5000,'AppWindow',tid),surface(195000,'AppBlur',tid),surface(600000,'AppWindow',tid)]:
+        [surface(200000,'AppWindow',tid),surface(590000,'AppBlur',tid)]):
+        [channel(5000,a,'true'),channel(195000,a,'false'),channel(200000,b,'true'),channel(590000,b,'false'),channel(600000,a,'true')]});
+    const one=track(a,10,'0,8000;80000,5000;640000,5000;'),two=track(b,20,'250000,20000;');
+    const pick=rows=>timeline(buildCase({frame:{user_operation_replays:rows}},'switch').runs[0].operations[0]);
+    for(const rows of [[one,two],[two,one],[{...one,frames:'80000,5000;640000,5000;'},{...two,frames:'210000,1000;220000,1000;250000,20000;'}]]){
+      const t=pick(rows);
+      for(const [us,name,clock] of [[100000,'QQ音乐',80000],[400000,'微信',250000],[800000,'QQ音乐',640000],[400000,'微信',250000]]){
+        const state=phoneStateAt(t,us);
+        assert.equal(state.foreground?.name,name);
+        assert.equal(state.displayTrack.visual.profile.name,name);
+        assert.equal(state.motionAt,clock);
+        assert.equal(state.unbound,false);
+      }
+      assert.deepEqual(require('../tools/audit_user_replay.cjs')(rows).reasons,{});
+    }
+    for(const patch of [{source_id:'another'},{start_ns:1000},{side:'baseline'},{execution_id:6}]){
+      const t=pick([one,{...two,...patch}]);
+      assert.notEqual(phoneStateAt(t,400000).displayTrack?.visual.profile?.name,'微信');
+    }
+    if(platform!=='harmony'){
+      assert.ok(phoneStateAt(pick([one]),400000).unbound);
+      assert.ok(require('../tools/audit_user_replay.cjs')([one]).reasons.focus_without_producer);
+    }
+  }
+});
+
+test('window loss and motion stay attached to the dispatch recipient, even inside the same package',()=>{
+  for(const platform of ['android','guest']){
+    const app='com.ss.android.ugc.aweme';
+    const focus=(us,key,state)=>[us,'input_focus',platform,{window_key:key,state,package:app},'context'];
+    const send=(us,key,action)=>[us,'input_dispatch',platform,{action,window_key:key,app_channel:1},'context'];
+    const events=[focus(0,1,'true'),focus(5000,2,'true'),focus(6000,1,'false'),
+      send(10000,2,'DOWN'),send(50000,1,'MOVE'),send(100000,2,'UP')];
+    const [t]=scriptTracks(app,['浏览'],{0:{platform,events,application_identity:{name:app,basis:'observed'}}});
+    assert.equal(phoneStateAt(t,70000).foreground.window,2);
+    assert.equal(t.visual.inputs.length,2);
+    assert.equal(t.visual.motion.turns.length,0);
+  }
+});
+
+test('unrouted web output remains local even when no page has been identified',()=>{
+  for(const platform of ['android','harmony','guest']){
+    const media_tracks=[[platform==='harmony'?'web_visible':'web_draw',7,[[10000,31],[40000,32]]]];
+    const [t]=scriptTracks('org.generic.viewer',['浏览'],{0:{platform,media_tracks}});
+    for(const at of [1000,100000,990000]){
+      const state=phoneStateAt(t,at);
+      assert.notEqual(state.pageState?.kind,'web');
+      assert.equal(state.waiting,false);
+      if(at===100000)assert.equal(state.pageState.embeddedWeb.line,32);
+    }
+  }
+});
+
+test('independent captures never compare clocks or import an input window, peer or stale lifecycle',()=>{
+  const name='org.sample.reader',platform='android',application_identity={name,basis:'observed'};
+  const focus=(at,state)=>[at,'input_focus',platform,{package:name,state,window_key:4},'context',14];
+  const next=(patch={})=>scriptTracks(name,['打开','浏览'],{
+    0:{platform,application_identity,events:[focus(90000,'true')]},
+    1:{platform,application_identity,source_id:'new',thread_id:42,...patch}})[1];
+  for(const start_ns of [0,1e9,2e9,3e9,100e9]){
+    const t=next({start_ns,end_ns:start_ns+1e9,events:[focus(200000,'true')]});
+    const first=phoneStateAt(t,100000).foreground;
+    assert.equal(first.name,name);
+    assert.equal(first.reference,true);
+    assert.equal(first.window,undefined);
+    assert.equal(first.line,undefined);
+    assert.equal(t.visual.coveredAt(100000),false);
+    assert.ok(!phoneStateAt(t,210000).foreground.reference);
+  }
+  assert.equal(phoneStateAt(next({events:[focus(10,'false')]}),200000).foreground,undefined);
+  assert.equal(phoneStateAt(next({application_identity:{name:'org.other.reader',basis:'observed'}}),200000).foreground,undefined);
+  assert.equal(phoneStateAt(next({operation_index:3}),200000).foreground,undefined);
+});
+
+test('a pre-operation focus checkpoint changes no playable time and is invalidated by a recorded loss',()=>{
+  for(const platform of ['android','guest','harmony']){
+    const name='org.sample.reader',application_identity={name,basis:'observed'};
+    const gain=platform==='harmony'?['surface_focus',platform,{scene:'AppWindow',node:'33',focus_line:1},2]:
+      ['input_focus',platform,{package:name,state:'true'},2];
+    const loss=platform==='harmony'?['surface_focus',platform,{scene:'AppBlur'},3]:
+      ['input_focus',platform,{package:name,state:'false'},3];
+    const sample=ctx=>scriptTracks(name,['浏览'],{0:{platform,application_identity,focus_context:ctx}})[0];
+    const t=sample([[-700000,...gain]]);
+    assert.equal(phoneStateAt(t,0).foreground.name,name);
+    assert.equal(t.start,0);
+    assert.equal(t.events.length,0);
+    assert.equal(phoneStateAt(sample([[-700000,...gain],[-2000,...loss]]),0).foreground,undefined);
+  }
+});
+
+test('first open and reopening use the same complete track when the only card belongs to another thread',()=>{
+  const a={test_scene_name:'switch',source_id:'s',execution_id:4,side:'target',platform:'android',gestures:[],
+    start_ns:0,end_ns:1e9,operation_index:1,atom_scene_operation:'browse',thread_id:10,
+    frames:'0,7000;80000,5000;640000,5000;',events:[],app_name:'org.demo.primary'};
+  const card={test_scene_name:'switch',atom_scene_operation:'browse',operation_ordinal:1,
+    replay_clock:{thread_id:20,source_id:'s',start_us:0,callback_us:250000},target:{frame_duration_ms:27}};
+  for(const extra of [[],[{...a,thread_id:20,frames:'250000,27000;'}]]){
+    const {runs,owners}=buildCase({frame:{user_operation_replays:[a,...extra],items:[card]}},'switch');
+    const op=runs[0].operations[0],selected=owners.get(card);
+    for(let i=0;i<2;i++){
+      assert.ok(selected.ref.otherThread);
+      assert.equal(op.cards.find(c=>!c.otherThread),undefined);
+      assert.equal(timeline(op).frames.length,3);
+      assert.equal(timeline(op).marks.length,0);
+      if(extra.length){
+        const view=timeline(globalThis.PerfSageReplay.frameOperation(selected));
+        assert.deepEqual(view.frames,[[250000,27000]]);
+        assert.deepEqual(view.marks.map(m=>m.at),[250000]);
+      }
+    }
+  }
+});
+
+test('page handoffs preserve package focus and an explicit loss retains only a historical label',()=>{
+  for(const platform of ['harmony','android','guest']){
+    const name='org.window.viewer',application_identity={name,basis:'observed'};
+    const gain=platform==='harmony'?['surface_focus',platform,{scene:'AppWindow',node:'4',focus_line:1}]:
+      ['input_focus',platform,{package:name,state:'true',window_key:1}];
+    const loss=platform==='harmony'?['surface_focus',platform,{scene:'AppBlur'}]:
+      ['input_focus',platform,{package:name,state:'false',window_key:1}];
+    const events=[[100,...gain,'context'],[200,platform==='harmony'?'ability_pause':'performPause',platform,{},'owner'],
+      [300,platform==='harmony'?'ability_stop':'performStop',platform,{},'owner'],[400,...loss,'context']];
+    const [t]=scriptTracks(name,['浏览'],{0:{platform,events,application_identity}});
+    for(const at of [120,220,320,430,220,430]){
+      const s=phoneStateAt(t,at);
+      assert.equal(s.foreground?.name,at<400?name:undefined);
+      assert.equal(s.lastForeground?.name,at>=400?name:undefined);
+      assert.equal(t.visual.coveredAt(at),false);
+    }
+  }
+});
+
+test('a launcher transition retains the prior name without claiming the new window',()=>{
+  const events=[[100,'surface_focus','harmony',{scene:'AppWindow',node:'4',focus_line:1},'context'],
+    [200,'system_interaction','harmony',{scene:'CLOSE_APP'},'context']];
+  const name='org.window.viewer';
+  const [t]=scriptTracks(name,['浏览'],{0:{platform:'harmony',events,application_identity:{name,basis:'observed'}}});
+  const s=phoneStateAt(t,300);
+  assert.equal(s.foreground,undefined);
+  assert.equal(s.lastForeground.name,name);
+  assert.equal(s.lastForeground.switching,true);
+});
+
+test('a guest package hint can select artwork but a component cannot grant focus or override the host',()=>{
+  const name='com.tencent.qqmusic',application_identity={name,basis:'guest_component',observed:'main'};
+  const events=[[100,'performResume','guest',{component:name+'.feature.Player'},'owner'],
+    [500,'draw','guest',{activity_draw:1},'owner'],[1000,'focus_change','guest',{state:'true'},'owner'],
+    [5000,'input_focus','guest',{package:name,state:'true'},'context']];
+  const [t]=scriptTracks('main',['浏览'],{0:{platform:'guest',events,application_identity}});
+  assert.equal(t.visual.profile.name,'QQ音乐');
+  assert.equal(phoneStateAt(t,3000).foreground,undefined);
+  assert.equal(phoneStateAt(t,6000).foreground.name,'QQ音乐');
 });

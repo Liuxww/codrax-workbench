@@ -189,6 +189,11 @@ globalThis.PerfSageReplay=(()=>{
           if(!exitsMini(text,bestHost))
             priorBySource.set(op.source,{raw:op.raw,ordinal:op.ordinal,host:bestHost});
         }
+        // Classify the clock before any entry point chooses a default card.
+        // Opening a timeline must not change the result of a later open.
+        for(const ref of op.cards)if((ref.position==null||op.raws.length>1)&&
+          op.raw?.thread_id!=null&&ref.clock.thread_id!=null&&
+          String(ref.clock.thread_id)!==String(op.raw.thread_id))ref.otherThread=true;
         if(op.raw&&op.series){
           if(run.side==='baseline'&&op.series.baseline_tid!=null){
             if(String(op.series.baseline_tid)!==String(op.raw.thread_id))op.series=undefined;
@@ -223,8 +228,17 @@ globalThis.PerfSageReplay=(()=>{
       // Missing operations, independent captures and comparison peers are barriers.
       for(let i=1;i<run.operations.length;i++){
         const prev=run.operations[i-1],op=run.operations[i],a=prev.raw,b=op.raw;
+        // Separate recordings have independent clocks. Keep a labelled
+        // reference only; never compare their timestamps or transfer windows.
+        if(a&&b&&a.source_id!==b.source_id){
+          if(a.side===b.side&&a.platform===b.platform&&a.execution_id!=null&&a.execution_id!==''&&
+             String(a.execution_id)===String(b.execution_id)&&prev.ordinal!=null&&+op.ordinal===+prev.ordinal+1&&
+             replayPackage(b))op.referencePrevious=prev;
+          continue;
+        }
         if(!sameRecording(prev,op,b)||a.end_ns>b.start_ns)continue;
         if(a.end_ns===b.start_ns)op.devicePrevious=prev;
+        else if(b.start_ns-a.end_ns<=b.focus_lookback_us*1000)op.focusPrevious=prev;
         const app=a.application_identity?.name??a.app_name;
         if(a.thread_id>0&&a.thread_id===b.thread_id&&app&&app===(b.application_identity?.name??b.app_name)){
           // A gap may carry the illustration, never measured controls or window state.
@@ -242,7 +256,7 @@ globalThis.PerfSageReplay=(()=>{
   function drawingOperation(op,series,tid){
     const sameThread=row=>tid==null||String(row?.thread_id)===String(tid);
     const raw=sameThread(op.raw)?op.raw:op.raws.find(sameThread);
-    const cards=op.cards.filter(ref=>ref.series===series||!ref.series&&sameThread(ref.clock));
+    const cards=op.cards.filter(ref=>ref.series?ref.series===series:sameThread(ref.clock));
     if(series===op.series&&raw===op.raw&&cards.length===op.cards.length&&
        (!op.track||sameThread(op.track)))return op;
     const view={run:op.run,source:op.source,ordinal:op.ordinal,name:op.name,app:op.app,
@@ -250,6 +264,8 @@ globalThis.PerfSageReplay=(()=>{
     if(op.track&&sameThread(op.track))view.track=op.track;
     if(raw&&raw===op.raw){
       view.devicePrevious=op.devicePrevious;
+      view.focusPrevious=op.focusPrevious;
+      view.referencePrevious=op.referencePrevious;
       view.previous=op.previous;
       view.scriptPrevious=op.scriptPrevious;
       view.miniHost=op.miniHost;
@@ -258,7 +274,8 @@ globalThis.PerfSageReplay=(()=>{
     return view;
   }
   function frameOperation({op,ref}){
-    if(!ref.series?.baseline)return op;
+    if(!ref.series?.baseline&&!(ref.otherThread&&op.raws.some(r=>
+        String(r.thread_id)===String(ref.clock.thread_id)&&r.start_ns===op.raw.start_ns&&r.end_ns===op.raw.end_ns)))return op;
     return drawingOperation(op,ref.series,ref.clock.thread_id??
       (op.run.side==='baseline'?ref.series.baseline_tid:undefined));
   }
@@ -289,19 +306,25 @@ globalThis.PerfSageReplay=(()=>{
     // Cache only presentation facts for preceding operations, not frame lanes.
     if(op.raw&&!op.visual){
       const pending=[];
-      for(let cursor=op;cursor&&!cursor.visual;cursor=cursor.devicePrevious||cursor.scriptPrevious)pending.push(cursor);
+      for(let cursor=op;cursor&&!cursor.visual;cursor=cursor.devicePrevious||cursor.focusPrevious||cursor.referencePrevious||cursor.scriptPrevious)pending.push(cursor);
       while(pending.length){
         const current=pending.pop();
         const prior=current.devicePrevious?.visual.checkpoint;
         const profile=current.ambiguousHost?undefined:artwork.forOperation(current.raw,current.app);
-        const text=operationText(current.name||current.raw.atom_scene_operation);
+        const text=current.sharedForeground?'':operationText(current.name||current.raw.atom_scene_operation);
         const target=text.match(/^(?:(?:冷|温|热)?启动|打开)\s*(.*)$/)?.[1];
         const namedLaunch=target!=null&&!current.ambiguousHost&&
           (!current.raw.application_identity||current.raw.application_identity.name)&&
           (!target||/^(应用|app)$/i.test(target)||profile&&artwork.lookup(target)===profile||
            target===(current.raw.application_identity?.name||current.raw.app_name))&&
           !current.raw.events.some(e=>e[1]==='launch_from_icon');
-        current.visual=presentation(current.raw,current.previous&&!namedLaunch?prior:prior?.device,profile,text);
+        const raw=current.raw;
+        // Only equivalent operation clocks can share a device. A second
+        // recording or a shifted cut remains an independent candidate.
+        if(current.raws?.length>1)current.peers=current.raws.filter(r=>r!==raw&&r.source_id===raw.source_id&&
+          r.platform===raw.platform&&r.side===raw.side&&r.execution_id===raw.execution_id&&
+          r.start_ns===raw.start_ns&&r.end_ns===raw.end_ns&&r.thread_id!==raw.thread_id&&replayPackage(r));
+        current.visual=presentation(raw,current.previous&&!namedLaunch?prior:prior?.device,profile,text,current);
         if(!current.visual.taskLaunch){
           current.visual.profile=profile;
           const v=current.visual;
@@ -355,11 +378,7 @@ globalThis.PerfSageReplay=(()=>{
     const marks=new Map(frames.filter(p=>p[2]===1).map(p=>[p[0],{at:p[0],duration:p[1]}]));
     for(const ref of op.cards){
       // Background producers may share the operation label and clock.
-      if((ref.position==null||op.raws?.length>1)&&raw?.thread_id!=null&&ref.clock.thread_id!=null&&
-          ref.clock.thread_id!==raw.thread_id){
-        ref.otherThread=true;
-        continue;
-      }
+      if(ref.otherThread)continue;
       const callback=ref.clock.callback_us??ref.card.target?.frame_timing?.callback_start_ns/1000;
       const at=ref.position??Math.floor(callback-origin);
       if(!(at>=0&&at<end))continue;
@@ -387,6 +406,23 @@ globalThis.PerfSageReplay=(()=>{
     const prelude=op.devicePrevious?0:Math.min(raw?.prelude_start_us??0,0);
     const start=visual?.launchHint&&visual.start<=prelude?visual.start-240000:prelude;
     op.timeline={completions,holds,start,end,events,frames,stages,life,handoffs,visual,marks:[...marks.values()].sort((a,b)=>a.at-b.at)};
+    if(op.raw){op.timeline.raw=op.raw;op.timeline.package=replayPackage(op.raw);}
+    if(op.peers?.length){
+      const tracks=new Map(),needed=new Set(visual.foreground.map(([,f])=>f?.package).filter(Boolean));
+      for(const peer of op.peers){
+        const app=replayPackage(peer);
+        if(app===op.timeline.package||!needed.has(app))continue;
+        if(tracks.has(app)){tracks.set(app,null);continue;}
+        const peerCards=op.cards.filter(c=>c.clock.thread_id===peer.thread_id)
+          .map(c=>({...c,otherThread:false}));
+        const alt={raw:peer,run:op.run,ordinal:op.ordinal,app:peer.app_name,cards:peerCards,
+          series:peerCards.find(c=>c.series)?.series,sharedForeground:visual.foreground};
+        // Do not project the primary producer's script onto a different app.
+        // Each peer retains its own page, frame completions and media.
+        tracks.set(app,timeline(alt));
+      }
+      if(tracks.size)op.timeline.peers=tracks;
+    }
     return op.timeline;
   }
   const pointTitles={
@@ -1075,11 +1111,9 @@ globalThis.PerfSageReplay=(()=>{
     }
     // A player can draw an embedded WebView (e.g. a comment overlay).
     // Its render clock is not a foreground navigation or a video frame.
-    const script=visual.script?.[lastAt(visual.script,content)-1]?.[1];
-    const player=playing||kind==='camera'||script||base?.kind==='music'||
-      base?.kind==='video'||liveRoute(base?.component)||visual.profile?.type==='short'||
-      visual.profile?.type==='music';
-    const embedded=!routedWeb&&(player||base?.component||base?.modal||visual.mini);
+    // Web output witnesses only a child surface. Require a routed page
+    // to replace the full illustration, even if no prior content is known.
+    const embedded=!routedWeb;
     const webDraw=recent(last.web_draw,800000,content)&&newer(last.web_draw,last.web_hidden)?last.web_draw:null;
     const webVisible=newer(last.web_visible,last.web_hidden)?last.web_visible:null;
     const web=newer(webDraw,webVisible)?webDraw:webVisible;
@@ -1090,11 +1124,11 @@ globalThis.PerfSageReplay=(()=>{
     // page, freeze only the most recent illustration, never the evidence.
     if(!source&&playing&&base)return {...base,kind:'video',heldFrame:video.i,audio,embeddedWeb:web};
     if(!source&&!base){
-      const frame=[last.video_output,last.video_render,last.preview_output,last.preview_candidate,embedded?null:last.web_draw]
+      const frame=[last.video_output,last.video_render,last.preview_output,last.preview_candidate]
         .reduce((p,v)=>newer(v,p)?v:p,undefined);
       if(frame&&(!life||life[0]<=frame.us)){
-        const skin=frame.kind==='web_draw'?'web':frame.kind.startsWith('video_')?'video':'camera';
-        const stop=skin==='web'?last.web_hidden:skin==='video'?last.player_stop:last.preview_end;
+        const skin=frame.kind.startsWith('video_')?'video':'camera';
+        const stop=skin==='video'?last.player_stop:last.preview_end;
         if(newer(frame,stop))return {kind:skin,heldFrame:frame.i,audio,embeddedWeb:embedded?web:null};
       }
     }
@@ -1443,35 +1477,76 @@ globalThis.PerfSageReplay=(()=>{
     const id=raw.application_identity;
     const app=id?.name?.split(':')[0];
     return app&&app.includes('.')&&!app.startsWith('.')&&
-      (id.basis==='observed'||id.basis==='framework_suffix'||
+      (id.basis==='observed'||id.basis==='framework_suffix'||id.basis==='guest_process'||id.basis==='guest_component'||
        id.basis==='declared'&&id.observed?.length===15&&id.name.endsWith(id.observed))?app:undefined;
   }
   // Only a package-bearing dispatcher event or corroborated owner evidence
   // can name an app. An activity resume, route or VRI draw alone cannot.
-  function foregroundHistory(raw,signals,device){
+  function foregroundHistory(raw,signals,device,op){
     const app=replayPackage(raw);
     const history=[];
-    let active,drawn=false,gained=false;
+    let active,last,drawn=false,gained=false;
     const set=(e,name,pkg)=>{
-      const next=name?{name,package:pkg,layer:e[4],line:e[7],focusLine:e[5].focus_line}:undefined;
-      if(next?.name===active?.name&&next?.package===active?.package&&next?.layer===active?.layer)return;
+      // Retain the last observation for the caption, never as permission
+      // to route input, choose a peer or mask another surface after loss.
+      if(!name&&active)last={name:active.name,layer:active.layer,
+        switching:e[1]==='launch_from_icon'||e[1]==='system_interaction',
+        lost:e[1]==='input_focus'||e[1]==='focus_change'||e[5].scene==='AppBlur'};
+      const next=name?{name,package:pkg,layer:e[4],line:e[7],focusLine:e[5].focus_line,
+        window:e[5].window_key??e[5].node,basis:e[1],prior:e[0]<0}:undefined;
+      if(next?.name===active?.name&&next?.package===active?.package&&next?.layer===active?.layer&&
+          next?.window===active?.window&&next?.prior===active?.prior&&!active?.reference)return;
       active=next;
-      history.push([e[0],next]);
+      history.push([e[0],next,next?undefined:last]);
     };
     const show=(e,pkg)=>set(e,artwork.lookup(pkg)?.name||pkg,pkg);
-    if(device?.foreground){
-      active=device.foreground;
+    const prev=op.devicePrevious||op.focusPrevious;
+    const inherited=device?.foreground||op.focusPrevious?.visual.checkpoint.device.foreground;
+    if(inherited&&(!inherited.reference||inherited.package===app)){
+      // Android channel ordinals are local to the projection, never to the run.
+      active={...inherited,prior:true,window:inherited.layer==='harmony'?inherited.window:undefined};
       history.push([-Infinity,active]);
     }
-    for(const e of signals){
-      const [,kind,,,layer,p,scope]=e;
+    const previous=op.referencePrevious?.visual.checkpoint.device;
+    const prior=previous?.foreground;
+    if(prior?.package&&prior.package===app&&!raw.focus_context?.length){
+      // A previous observation supplies context to the reader, never
+      // foreground evidence, input ownership or a producer selection.
+      active={name:prior.name,package:app,layer:prior.layer,reference:true};
+      history.push([-Infinity,active]);
+    }
+    if(!active){
+      last=device?.lastForeground||op.focusPrevious?.visual.checkpoint.device.lastForeground||previous?.lastForeground;
+      if(last)history.push([-Infinity,undefined,last]);
+    }
+    const gap=prev?(prev.raw.end_ns-raw.start_ns)/1000:-Infinity;
+    let observations=signals;
+    if(raw.focus_context&&!op.devicePrevious){
+      const context=raw.focus_context.filter(e=>e[0]>=gap).map(([at,kind,layer,p,line])=>
+        [at,kind,'',null,layer,p,'context',line]);
+      observations=context.concat(signals.filter(e=>e[0]>=0));
+    }
+    if(op.peers?.length){
+      const extra=[];
+      // RS application focus is qualified per producer. Dispatcher focus
+      // is already device-wide and is repeated on the Android tracks.
+      for(const peer of op.peers){
+        if(peer.platform!=='harmony')continue;
+        for(const [at,kind,layer,p,scope,line] of peer.events)
+          if(kind==='surface_focus'&&layer==='harmony'&&(p.scene==='AppWindow'||p.scene==='AppBlur'))
+            extra.push([at,kind,'',null,layer,p,scope,line,replayPackage(peer)]);
+      }
+      if(extra.length)observations=observations.concat(extra).sort((a,b)=>a[0]-b[0]||a[7]-b[7]);
+    }
+    for(const e of observations){
+      const [,kind,,,layer,p,scope,,peer]=e;
       const local=layer===raw.platform&&scope==='owner';
       if(active?.layer==='host'&&layer==='guest')continue;
       if(kind==='surface_focus'&&(raw.platform==='harmony'&&layer==='harmony'||raw.platform==='guest'&&layer==='host')){
         if(p.scene==='AppWindow'){
-          if(layer==='harmony'&&app&&p.node&&p.focus_line!=null)show(e,app);
+          if(layer==='harmony'&&(peer||app)&&p.node&&p.focus_line!=null)show(e,peer||app);
         }else if(p.scene==='AppBlur'){
-          if(layer==='harmony'&&active?.package===app)set(e);
+          if(layer==='harmony'&&active?.package===(peer||app))set(e);
         }else{
           const title=interactionNames.get(p.scene)?.[0];
           if(title?.endsWith('焦点')){
@@ -1481,26 +1556,30 @@ globalThis.PerfSageReplay=(()=>{
         }
       }else if(kind==='input_focus'&&layer===raw.platform&&(layer==='android'||layer==='guest')){
         if(p.state==='true')show(e,p.package);
-        else if(active?.package===p.package)set(e);
+        else if(active?.package===p.package&&
+          (active.window==null||p.window_key==null||active.window===p.window_key))set(e);
         gained=drawn=false;
       }else if(kind==='launch_from_icon'||kind==='system_interaction'&&
         ['OPEN_APP','CLOSE_APP','ENTER_RECENT','EXIT_RECENT','LAUNCHER_APP_LAUNCH_FROM_RECENT','LAUNCHER_APP_LAUNCH_FROM_RECENTS'].includes(p.scene)){
         set(e);gained=drawn=false;
       }else if(local&&['performResume','performPause','performStop','ability_pause','ability_stop'].includes(kind)){
-        if(kind!=='performResume'&&active?.package===app)set(e);
+        // Activity/ability handoff inside the package is not a focus loss.
+        // A stopped fallback without a dispatcher or RS witness is weaker.
+        if((kind==='performStop'||kind==='ability_stop')&&active?.package===app&&
+           active?.window==null&&active?.basis!=='input_focus')set(e);
         gained=drawn=false;
       }else if(local&&app&&(layer==='android'||layer==='guest')){
         if(kind==='draw'&&p.activity_draw)drawn=true;
         else if(kind==='focus_change'&&['true','1','false','0'].includes(p.state)){
           gained=p.state==='true'||p.state==='1';
-          if(!gained&&active?.package===app)set(e);
+          if(!gained&&active?.package===app&&active.basis!=='input_focus')set(e);
         }else continue;
-        if(gained&&drawn&&!active)show(e,app);
+        if(gained&&drawn&&raw.application_identity.basis!=='guest_component'&&(!active||active.reference))show(e,app);
       }
     }
     return history;
   }
-  function presentation(raw,checkpoint,profile,text){
+  function presentation(raw,checkpoint,profile,text,op){
     const points=[],signals=[],sizes=new Map(),transforms=[];
     const identity=raw.application_identity;
     const packageName=identity?identity.name:raw.app_name;
@@ -1539,14 +1618,14 @@ globalThis.PerfSageReplay=(()=>{
     }
     const contacts=[];
     let maxX=0,maxY=0;
-    for(const [state,layer,samples] of raw.gestures){
+    for(const [state,layer,samples,window,scope] of raw.gestures){
       if(!samples.length||checkpoint&&samples.at(-1)[0]<0)continue;
       const coords=samples.filter(p=>p[1]!=null&&p[2]!=null);
       const a=samples[0][0],b=samples.at(-1)[0];
       const kind=state==='complete'?'contact':state;
       points.push([a,kind,'',null,layer,{},'context']);
       for(const [,x,y] of coords){maxX=Math.max(x,maxX);maxY=Math.max(y,maxY);}
-      if(coords.length)contacts.push({a,b,coords,layer,state});
+      if(coords.length)contacts.push({a,b,coords,layer,state,window,scope});
     }
     // Allocate DOM slots by simultaneous touches, including the trail decay.
     const slots=[];
@@ -1631,11 +1710,12 @@ globalThis.PerfSageReplay=(()=>{
     }
     // Focus is independent of an app's pause callback and of RS geometry.
     const device=checkpoint?.device||checkpoint;
-    const foreground=foregroundHistory(raw,signals,device);
-    const app=identity?.name?.split(':')[0];
+    const foreground=op.sharedForeground||foregroundHistory(raw,signals,device,op);
+    const app=replayPackage(raw);
+    const frontAt=us=>foreground[lastAt(foreground,us)-1]?.[1];
     const coveredAt=us=>{
-      const front=foreground[lastAt(foreground,us)-1]?.[1];
-      return !!front&&(!front.package||!!app&&front.package!==app);
+      const front=frontAt(us);
+      return !!front&&!front.reference&&(!front.package||!!app&&front.package!==app);
     };
     const sameScreen=display&&device?.width===display.width&&device.height===display.height;
     const focus=device?.desktop?[[-Infinity,true]]:[];
@@ -1727,9 +1807,13 @@ globalThis.PerfSageReplay=(()=>{
     const overlays=signals.filter(e=>local(e)&&!coveredAt(e[0])&&e[5].component&&
       /(?:Dialog|Popup|Sheet)(?:Activity|Page|View)?$/i.test(e[5].component)&&
       ['performResume','performPause','performStop','node_update'].includes(e[1]));
-    const inputs=signals.filter(e=>e[1]==='input_dispatch'&&e[5].app_channel&&
-      (raw.platform!=='guest'||e[4]==='guest')||local(e)&&
-      ['input_delivery','touch_listener','text_click'].includes(e[1]));
+    const inputs=signals.filter(e=>{
+      if(coveredAt(e[0]))return false;
+      if(e[1]!=='input_dispatch')return local(e)&&['input_delivery','touch_listener','text_click'].includes(e[1]);
+      if(!e[5].app_channel||e[4]!==raw.platform)return false;
+      const front=frontAt(e[0]);
+      return front?.window==null||e[5].window_key==null||e[5].window_key===front.window;
+    });
     const scrolls=signals.filter(e=>local(e)&&!coveredAt(e[0])&&(e[1]==='scroll'||e[1]==='scroll_by'||
       (e[1]==='system_interaction'&&e[5].scene==='ACE_FLING')||
       (e[1]==='animation_start'&&e[5].scene==='APP_LIST_FLING')||
@@ -1777,7 +1861,7 @@ globalThis.PerfSageReplay=(()=>{
       const swiper=actions.find(a=>a.layer===c.layer&&near(a.at)&&a.scene==='APP_SWIPER_SCROLL');
       const desktop=swiper&&swiper.scope!=='owner'&&
         (focus[lastAt(focus,c.a)-1]?.[1]||c.b<=launch||desktopTrack&&desktopEvidence);
-      const linked=complete&&(raw.platform!=='guest'||c.layer==='guest')&&
+      const linked=complete&&!coveredAt(c.a)&&c.scope!=='context'&&(raw.platform!=='guest'||c.layer==='guest')&&
         (scrolls.some(e=>e[4]===c.layer&&near(e[0]))||ranges.some(e=>e[4]===c.layer&&near(e[0]))||
          swiper?.scope==='owner'||actions.some(a=>a.layer===c.layer&&near(a.at)&&a.scene==='ACE_PAN'));
       const type=task?(near(task.clear)?'dismiss':'recents'):home?'home':desktop&&complete?'desktop':linked?'content':'unbound';
@@ -1904,13 +1988,14 @@ globalThis.PerfSageReplay=(()=>{
         const [t,kind,,,layer,p]=e;
         const action=String(p.action??'').replace(/^ACTION_/,'');
         if(!action){if(kind!=='input_dispatch')delivery.push(e);continue;}
-        if(action==='DOWN'||action==='0')open.set(kind,{a:t,layer});
+        const recipient=p.window_key==null?kind:kind+':'+p.window_key;
+        if(action==='DOWN'||action==='0')open.set(recipient,{a:t,layer});
         else if(action==='MOVE'||action==='2'){
-          const seq=open.get(kind);
+          const seq=open.get(recipient);
           if(seq)seq.move??=t;
         }else{
-          const seq=open.get(kind);
-          open.delete(kind);
+          const seq=open.get(recipient);
+          open.delete(recipient);
           if(!seq)continue;
           if((action==='UP'||action==='1')&&seq.move!=null&&t>seq.a)
             sequences.push([seq.a,{...seq,b:t,step:1,simulated:true}]);
@@ -1975,7 +2060,7 @@ globalThis.PerfSageReplay=(()=>{
       const [view,id,points]=action.rects;
       activeWindows.set(key,{...action,rects:[view,id,[[0,...points.at(-1).slice(1)]]]});
     }
-    const nextDevice={foreground:foreground.at(-1)?.[1],desktop:focus.at(-1)?.[1],recent,cards,width:display?.width,height:display?.height,
+    const nextDevice={foreground:foreground.at(-1)?.[1],lastForeground:foreground.at(-1)?.[2],desktop:focus.at(-1)?.[1],recent,cards,width:display?.width,height:display?.height,
       desktopPage:desktopPage+(desktopTrack?.side||0)};
     const taskLaunch=systemOnly&&signals.find(e=>displayLayer(e)&&
       (e[1]==='animation_start'||e[1]==='system_interaction')&&
@@ -2253,6 +2338,13 @@ globalThis.PerfSageReplay=(()=>{
   // Resolve the display once per sampled instant. Renderers only apply this
   // decision. A measured rectangle cannot grant focus or revive a closed app.
   function phoneStateAt(track,t){
+    const history=track.visual?.foreground;
+    const observation=history?.[lastAt(history,t)-1];
+    const active=observation?.[1];
+    const primaryPackage=track.package;
+    const peer=active?.package&&!active.reference&&track.peers?.get(active.package);
+    const unbound=!!(active?.package&&!active.reference&&!peer&&primaryPackage&&primaryPackage!==active.package);
+    if(peer)track=peer;
     const v=track.visual;
     const {content,motionAt,at,gap,pendingDraw}=screenClock(track,t);
     const life=track.life[lastAt(track.life,at)-1];
@@ -2264,9 +2356,9 @@ globalThis.PerfSageReplay=(()=>{
     const desktop=!recent&&(before||!!focus?.[1]||t>=v?.homeHint);
     const unknownTask=!recent&&!desktop&&v?.taskLaunch?.[0]<=t;
     const hintOnly=v?.launchHint&&!v.inferred;
-    const waiting=!hintOnly&&v?.media.length&&!v.signals.length&&!v.contacts.length&&
+    const waiting=!!(!hintOnly&&v?.media.length&&!v.signals.length&&!v.contacts.length&&
       v.script?.[0]?.[0]!==-Infinity&&!v.pages[0]?.[1]?.inherited&&
-      t<v.media[0][2][0][0]&&/^(preview_candidate|preview_output|video_output|video_render|web_draw)$/.test(v.media[0][0]);
+      t<v.media[0][2][0][0]&&/^(preview_candidate|preview_output|video_output|video_render)$/.test(v.media[0][0]));
     const awaitingDraw=!hintOnly&&v?.start!=null&&
       (pendingDraw&&!pageAt(v,content)||content<v.start&&track.completions.length&&track.completions.at(-1)[0]>=v.start);
     const splash=!recent&&!desktop&&(unknownTask||!!waiting||!!awaitingDraw||
@@ -2328,9 +2420,10 @@ globalThis.PerfSageReplay=(()=>{
     const miniStep=visible&&v?.mini?v.mini[lastAt(v.mini,content)-1]:undefined;
     const script=visible&&v?.script?v.script[lastAt(v.script,content)-1]?.[1]:undefined;
     const mini=miniStep?.[1];
-    const foreground=recent?(t>=recent.confirmedAt?{name:'多任务',layer:recent.layer}:undefined):
-      v?.foreground?.[lastAt(v.foreground,t)-1]?.[1];
-    return {content,motionAt,at,gap,life,foreground,pageState,mini,miniStep,script,background,leave,desktop,home,page,splash,waiting,unknownTask,
+    const foreground=recent&&t>=recent.confirmedAt?{name:'多任务',layer:recent.layer}:active;
+    return {content,motionAt,at,gap,life,foreground,lastForeground:foreground?undefined:observation?.[2],displayTrack:track,unbound,
+      pageState:unbound?undefined:pageState,mini:unbound?undefined:mini,miniStep,script:unbound?undefined:script,
+      background,leave,desktop,home,page,splash,waiting,unknownTask,
       recent,returning,viewport,windows,primary,panel,measured,cue,floating};
   }
   function paintPhone(screen,track,t,event,phone){
@@ -2784,8 +2877,8 @@ globalThis.PerfSageReplay=(()=>{
       cancelAnimationFrame(raf);
       op=selected&&next?.candidates?.includes(selected.op)?selected.op:next;
       const current=selected&&op===selected.op?frameOperation(selected):op;
-      const ref=selected&&op===selected.op?current.cards.find(c=>c.card===selected.ref.card):op?.cards.find(c=>!c.otherThread);
       const main=current?timeline(current):null;
+      const ref=selected&&op===selected.op?current.cards.find(c=>c.card===selected.ref.card):op?.cards.find(c=>!c.otherThread);
       const peer=main?.end&&!ref?.otherThread?counterpart(runs,current):null;
       const paired=!!peer&&compareBoth;
       const note=$('.replay-note');
@@ -2861,19 +2954,13 @@ globalThis.PerfSageReplay=(()=>{
       if(playing)raf=requestAnimationFrame(tick);
       else if(continuous)raf=requestAnimationFrame(advance);
     }
-    function renderLane({root,op,track,ref,focus,toShared},span){
-      const $=s=>root.querySelector(s),canvas=$('canvas'),ctx=canvas.getContext('2d');
-      const owner=op?.run||run;
-      root.dataset.side=owner.side;
-      $('.replay-heading').textContent=(owner.side==='target'?'目标':'基线')+'　'+label(owner)+'　·　'+
-        seconds(track.end)+'　·　'+track.marks.length+' 处丢帧'+
-        (owner.sourceCount>1&&op?.source?' · '+(op.source===owner.primarySource?'主录制':'其他录制'):'');
-      canvas.onclick=e=>seek(Math.min(toShared(track.end),start+span*e.offsetX/canvas.clientWidth));
+    function renderDevice(root,op,track,ref){
+      const $=s=>root.querySelector(s);
       const visual=track.visual;
+      root.shownTrack=track;
       const plane=$('.replay-surfaces');
       $('.replay-geometry').hidden=!visual?.primary;
-      $('.replay-page-source').hidden=!visual?.pages.length&&!visual?.media.length;
-      $('.replay-detail').hidden=!track.marks.some(m=>frameDetail(m.card?.target))&&!(focus!=null&&frameDetail(item.target));
+      $('.replay-page-source').hidden=!visual?.pages.length&&!visual?.media.length&&!visual?.foreground.length;
       plane.replaceChildren();
       for(const [role] of visual?.surfaces||[]){
         const tile=document.createElement('div');tile.hidden=true;tile.dataset.role=role;plane.append(tile);
@@ -2886,7 +2973,7 @@ globalThis.PerfSageReplay=(()=>{
         visual?.contacts.length?'缺少窗口尺寸 · 仅标触摸时刻':'模拟页面 · 无可定位触点';
       const profile=visual?visual.profile:artwork.forOperation(op?.raw,op?.app||scene);
       const icon=artwork.desktop($('.replay-home'),visual,profile);
-      const title=visual?.taskLaunch?'任务':op?.ambiguousHost?'应用':profile?.name||op?.app||scene||'应用';
+      const title=visual?.taskLaunch?'任务':op?.ambiguousHost?'应用':profile?.name||track.raw?.app_name||op?.app||scene||'应用';
       for(const el of [$('.replay-home strong'),$('.replay-splash strong')]){
         el.style.background=profile?.color||'';
         if(icon>=0)el.innerHTML=artwork.glyph(icon);
@@ -2909,10 +2996,22 @@ globalThis.PerfSageReplay=(()=>{
       });
       $('.replay-activity').textContent='';
       for(const cell of $('.replay-cells').children){cell.textContent='';cell.className='';}
+      $('.replay-page b').textContent=title;
+    }
+    function renderLane({root,op,track,ref,focus,toShared},span){
+      const $=s=>root.querySelector(s),canvas=$('canvas'),ctx=canvas.getContext('2d');
+      const owner=op?.run||run;
+      root.dataset.side=owner.side;
+      $('.replay-heading').textContent=(owner.side==='target'?'目标':'基线')+'　'+label(owner)+'　·　'+
+        seconds(track.end)+'　·　'+track.marks.length+' 处丢帧'+
+        (owner.sourceCount>1&&op?.source?' · '+(op.source===owner.primarySource?'主录制':'其他录制'):'');
+      canvas.onclick=e=>seek(Math.min(toShared(track.end),start+span*e.offsetX/canvas.clientWidth));
+      const visual=track.visual;
+      renderDevice(root,op,track,ref);
+      $('.replay-detail').hidden=!track.marks.some(m=>frameDetail(m.card?.target))&&!(focus!=null&&frameDetail(item.target));
       const {marks,events,frames,stages,end}=track;
-      $('.replay-page b').textContent=op?.app||scene||'应用';
       $('.replay-hero').textContent=op?.name||'未记录操作';
-      $('.replay-info small').textContent=[platformName[op?.raw?.platform],views.length===1?label(owner):'',frames.length?frames.length+' 个绘制回调':'未保存完整帧序列',
+      $('.replay-info small').textContent=[platformName[op?.raw?.platform],views.length===1?label(owner):'',frames.length?frames.length+' 个绘制回调':track.local?'仅当前帧':visual?.systemOnly?'仅系统事件':'未保存完整帧序列',
         events.length+' 个事件'].filter(Boolean).join(' · ');
       $('.replay-phases').replaceChildren();
       stages.forEach(([a,b],j)=>{
@@ -2995,7 +3094,7 @@ globalThis.PerfSageReplay=(()=>{
         }
       }
     }
-    function paintLane({root,op,track,focus,toShared,layouts},t,span){
+    function paintLane({root,op,track,ref,focus,toShared,layouts},t,span){
       const $=s=>root.querySelector(s);
       const {end,marks,events,stages,frames}=track;
       const current=t<end&&marks.findLast(m=>(m.displayFrom<=t&&t<m.displayTo)||(m.at<=t&&t<m.at+Math.max(90000,m.duration||0)));
@@ -3003,14 +3102,29 @@ globalThis.PerfSageReplay=(()=>{
       const stage=stages.findIndex(s=>s[0]<=t&&t<s[1]);
       const name=event&&((event[6]==='context'?'上下文 · ':'')+(layers[event[4]]?layers[event[4]]+' · ':'')+eventName(event));
       const phone=phoneStateAt(track,t);
-      phone.layouts=layouts;
+      const shown=phone.displayTrack;
+      if(root.shownTrack!==shown)renderDevice(root,op,shown,ref);
+      if(shown===track)phone.layouts=layouts;
       const front=phone.foreground,badge=$('.replay-foreground');
-      const caption='当前前台：'+(front?.name||'未确认')+(front?.layer==='guest'?'（客体）':'');
+      const prior=phone.lastForeground;
+      const caption='当前前台：'+(front?front.name+(front.reference?'（沿用）':front.layer==='guest'?'（客体）':''):
+        prior?(prior.lost||prior.switching)?'切换中 · 原'+prior.name:prior.name+'（沿用）':'未确认');
       if(badge.textContent!==caption)badge.textContent=caption;
-      badge.classList.toggle('known',!!front);
-      badge.title=front?[front.package,layers[front.layer],front.focusLine?'焦点行 '+front.focusLine:'',
+      badge.classList.toggle('known',!!front&&!front.reference);
+      badge.title=prior?(prior.lost?'已失焦，等待下一窗口获焦':prior.switching?'系统切换中，尚未确认新窗口':'尚未确认新的前台，保留上次观测'):
+        front?.reference?'同一执行的上一操作记录 · 本段未重新确认焦点':front?[front.package,layers[front.layer],front.prior?'沿用同录制中先前已确认的焦点':'',front.focusLine?'焦点行 '+front.focusLine:'',
         front.line?'Trace 行 '+front.line:''].filter(Boolean).join(' · '):'未记录可确认前台应用的焦点证据';
-      const action=paintPhone($('.replay-screen'),track,t,event,phone);
+      const screen=$('.replay-screen');
+      const activeEvent=shown===track?event:shown.events[lastAt(shown.events,t)-1];
+      const action=paintPhone(screen,shown,t,activeEvent,phone);
+      if(phone.unbound)screen.dataset.missing=front.name;
+      else delete screen.dataset.missing;
+      if(phone.unbound||shown!==track){
+        const source=$('.replay-page-source');
+        source.hidden=false;
+        source.textContent=phone.unbound?'已确认焦点 · 缺少对应应用轨道':
+          (source.textContent?source.textContent+' · ':'')+'帧图保留原线程';
+      }
       const geometry=$('.replay-geometry'),primary=phone.viewport;
       geometry.hidden=!primary;
       const rect=primary&&surfaceAt(primary,t);

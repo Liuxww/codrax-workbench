@@ -24,7 +24,8 @@ struct Point {
 
 // Only the replay projection requests these system events. A CUJ tag can
 // contain private application data, so retain only known interaction names.
-inline bool replay_interaction(Point& p,std::string_view s,std::string_view app,bool owner,I selected) {
+inline bool replay_interaction(Point& p,std::string_view s,std::string_view app,bool owner,I selected,
+                               std::set<std::string>* focus_nodes=nullptr) {
     if(s.substr(0,2)=="H:")s.remove_prefix(2);
     s=s.substr(0,s.find('|'));
     const auto scene=[&](const char* key) {
@@ -237,6 +238,9 @@ inline bool replay_interaction(Point& p,std::string_view s,std::string_view app,
             if(end==s.npos)return false;
             const auto slot=instance(s.substr(0,end));
             const auto field=s.substr(end,13);
+            // Private prefilter for other bound producers. An RS name by itself
+            // is never exported or accepted as proof of the owner.
+            if(focus_nodes&&field=="] isFocus:[1]")focus_nodes->emplace(s.substr(0,end));
             if(!slot.empty()&&(field=="] isFocus:[1]"||field=="] isFocus:[0]")){
                 p.kind=field=="] isFocus:[1]"?"_app_focus":"_app_blur";
                 p.params["slot"]=std::string(slot);
@@ -583,7 +587,8 @@ inline const char* replay_output(std::string_view s,std::string_view worker,bool
 }
 
 inline Value scan(const facts::Store& store,const Value& source,const Value& query,
-                  I start,I end,const ControlView& control,const Value* aligned=nullptr) {
+                  I start,I end,const ControlView& control,const Value* aligned=nullptr,
+                  std::set<std::string>* focus_nodes=nullptr) {
     auto platform=source.at("analysis_platform").text();
     if(platform.empty())platform=source.at("platform").text();
     const bool mixed=platform=="guest",oh=platform=="harmony"||platform=="openharmony";
@@ -616,6 +621,17 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
     const auto surfacePrefix="SurfaceView - "+app+"/";
     std::vector<std::pair<I,I>> requests;
     std::vector<std::tuple<I,I,I>> cameraSlots;
+    // AOSP publishes focus and motion to the same input channel. Keep
+    // operation-local ordinals only, never the token, title or component.
+    std::map<std::string,I,std::less<>> windows;
+    const auto window_key=[&](std::string_view channel) {
+        if(channel.size()>=9&&channel.substr(channel.size()-9)==" (server)")channel.remove_suffix(9);
+        const auto found=windows.find(channel);
+        if(found!=windows.end())return found->second;
+        const auto key=I(windows.size()+1);
+        windows.emplace(channel,key);
+        return key;
+    };
     const auto observe=[&](const std::string& name,I stamp,I finish,I tid,I pid,I line,bool inflating=false) {
         const bool host=name.compare(0,2,"H:")==0;
         if(truncated&&!oh&&!host&&stamp>=origin&&stamp<stop&&
@@ -628,7 +644,7 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         // Accept only a window token plus a structural package/component.
         // The raw channel, title and component never enter the replay.
         constexpr std::string_view focusPrefix="publishFocusEvent(inputChannel=";
-        if(replay&&!oh&&!host&&stamp>=origin&&stamp<stop&&name.compare(0,focusPrefix.size(),focusPrefix)==0){
+        if(replay&&!oh&&!host&&stamp<stop&&name.compare(0,focusPrefix.size(),focusPrefix)==0){
             std::string_view channel(name);
             channel.remove_prefix(focusPrefix.size());
             const auto space=channel.find(' '),slash=channel.find('/'),field=channel.find(", hasFocus=");
@@ -643,7 +659,8 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
             if(state!="true)"&&state!="false)"&&state!="true, inTouchMode=true)"&&state!="true, inTouchMode=false)"&&
                state!="false, inTouchMode=true)"&&state!="false, inTouchMode=false)")return;
             points.push_back(Point{stamp,tid,pid,line,finish,layer,"input_focus",
-                {{"package",std::string(package)},{"state",state.front()=='t'?"true":"false"}}});
+                {{"package",std::string(package)},{"state",state.front()=='t'?"true":"false"},
+                 {"window_key",window_key(channel.substr(0,field))}}});
             return;
         }
         if(!cuj&&query.at("context").text()!="all"&&!owner&&!host&&!oh&&name.compare(0,12,"notifyMotion")&&name.compare(0,18,"publishMotionEvent"))return;
@@ -657,7 +674,7 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
             points.push_back(std::move(p));
             return;
         }
-        if(replay&&(cuj||host||oh||owner)&&replay_interaction(p,name,app,owner,selected)){
+        if(replay&&(cuj||host||oh||owner)&&replay_interaction(p,name,app,owner,selected,stamp>=origin?focus_nodes:nullptr)){
             points.push_back(std::move(p));
             return;
         }
@@ -675,10 +692,14 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
             std::string_view channel=name;
             if(channel.substr(0,prefix.size())==prefix){
                 channel.remove_prefix(prefix.size());
-                const auto slash=channel.find('/');
-                if(slash!=channel.npos){
-                    const auto pkg=channel.substr(0,slash);
-                    p.params["channel_package"]=std::string(pkg.substr(pkg.rfind(' ')+1));
+                const auto slash=channel.find('/'),space=channel.find(' '),field=channel.find(", action=");
+                if(space>0&&space<slash&&slash<field&&field!=channel.npos&&
+                   channel.substr(0,space).find_first_not_of("0123456789ABCDEFabcdef")==channel.npos){
+                    const auto pkg=channel.substr(space+1,slash-space-1);
+                    if(facts::package_label(pkg)){
+                        p.params["channel_package"]=std::string(pkg);
+                        p.params["window_key"]=window_key(channel.substr(0,field));
+                    }
                 }
             }
         }
@@ -689,15 +710,23 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
            query.at("context").text()!="all")return;
         points.push_back(std::move(p));
     };
+    // Android has no launch pre-roll. Probe just sparse focus markers in
+    // the bounded lead-in without adding callback, input or phase events.
+    const I focus_start=replay&&!mixed&&!oh?query.at("focus_start_ns").integer(start):start;
     for(const auto& [tid,calls]:store.function_threads()) {
         check(control);
         const auto* worker=replay?store.thread_name(tid):nullptr;
         const auto ownerPid=owners.at(mixed?"guest":oh?"harmony":"android").integer();
         const bool views=replay&&!oh&&tid==thread;
         I inflateEnd=-1;
-        auto it=std::lower_bound(calls.begin(),calls.end(),start,[](const auto& f,I at){return f.start()<at;});
+        auto it=std::lower_bound(calls.begin(),calls.end(),focus_start,[](const auto& f,I at){return f.start()<at;});
         for(;it!=calls.end()&&it->start()<end;++it) {
             if((it->line&4095)==0)check(control);
+            if(it->start()<start){
+                if(it->name().compare(0,17,"publishFocusEvent")==0)
+                    observe(it->name(),it->start(),it->end(),tid,it->pid,it->line);
+                continue;
+            }
             if(replay&&!oh&&!mixed&&ownerPid>0&&!app.empty()&&it->start()>=origin&&it->start()<stop&&it->closed){
                 const std::string_view s=it->name();
                 if(s=="camera3->process_capture_request")requests.emplace_back(it->start(),it->line);
@@ -735,7 +764,7 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
     }
     for(const auto row:store.event_rows("instant_markers")) {
         const I t=row.at("timestamp_ns").integer();
-        if(t>=start&&t<end)observe(row.at("name").text(),t,t,row.at("emitter_tid").integer(),
+        if(t>=focus_start&&t<end&&(t>=start||row.at("name").text().compare(0,17,"publishFocusEvent")==0))observe(row.at("name").text(),t,t,row.at("emitter_tid").integer(),
                                    row.at("process_id").integer(),row.at("source_line").integer());
     }
     std::stable_sort(points.begin(),points.end(),[](const Point& x,const Point& y) {
@@ -793,8 +822,9 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
             if(it!=p.params.end()){
                 const auto pkg=it->second.text();
                 p.params.erase(it);
-                if(!resolved.empty()&&pkg==resolved&&pkg.find('.')!=std::string::npos&&
+                if(!resolved.empty()&&pkg==resolved.substr(0,resolved.find(':'))&&pkg.find('.')!=std::string::npos&&
                    (resolved!=app||app.size()!=facts::package_comm_length))p.params["app_channel"]=1;
+                else p.params.erase("window_key");
             }
         }
         const bool inside=p.stamp>=origin&&p.stamp<stop;
