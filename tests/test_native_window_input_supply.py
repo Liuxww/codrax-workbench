@@ -206,7 +206,7 @@ def test_registered_share_still_has_private_copy(tmp_path):
 
 
 @pytest.mark.parametrize('mode',['mapped','buffered','no_headroom','partial'])
-def test_shared_copy_is_read_once_before_compute(tmp_path,monkeypatch,mode):
+def test_shared_copy_skips_redundant_warm_read_before_compute(tmp_path,monkeypatch,mode):
     import json
     from test_shared_working_prefetch import jobs
     from test_native_execution_n01 import _outcome
@@ -225,11 +225,9 @@ def test_shared_copy_is_read_once_before_compute(tmp_path,monkeypatch,mode):
         available=0 if mode=='no_headroom' else 4*1024**2
         monkeypatch.setattr(native_execution,'admission_memory_status',
             lambda *_:dict(available_bytes=available,budget_bytes=None))
-    reads=[]
-    warm=source_preparation.warm_mapped_inputs
+    copies=[]
     def warming(assets,**kwargs):
-        reads.extend(Path(asset['path']) for asset in assets)
-        warm(assets,**kwargs)
+        pytest.fail('private copies and buffered inputs must not be read again for warming')
     def execute(request,**kwargs):
         paths=[Path(asset['path']) for asset in request['input_assets']]
         if mode=='buffered':
@@ -239,13 +237,14 @@ def test_shared_copy_is_read_once_before_compute(tmp_path,monkeypatch,mode):
             assert paths==[source] and not request['input_assets'][0].get('local_copy_identity')
             assert bytes(kwargs['window_inputs'][0])==source.read_bytes()
         else:
-            assert request['input_assets'][0]['local_copy_identity']
+            assert all(asset['local_copy_identity'] for asset in request['input_assets'])
+            assert all(path.is_file() for path in paths)
+            copies.extend(paths)
         if mode in ('buffered','partial'):
             assert kwargs['window_inputs'][0] is not None
-            assert reads==paths[1:]
             if mode=='partial':assert kwargs['window_inputs'][1] is None
         else:
-            assert 'window_inputs' not in kwargs and reads==paths
+            assert 'window_inputs' not in kwargs
         outcome=_outcome(request)
         outcome['analysis'].update(findings=[],frame_result_schema='completed-frame-results/1')
         return outcome
@@ -254,5 +253,6 @@ def test_shared_copy_is_read_once_before_compute(tmp_path,monkeypatch,mode):
     for resume in (False,True):
         refs=native_execution._execute_jobs(run,planned,config,1,nullcontext,lambda:False,resume=resume)
         assert refs[0]['frames']==0
-    assert len(reads)==int(mode!='buffered') and all(not path.exists() for path in reads)
+    assert len(copies)=={'buffered':0,'partial':2,'mapped':1,'no_headroom':1}[mode]
+    assert all(not path.exists() for path in copies)
     assert Path(planned[0]['batch']['sources'][0]['path']).is_file()

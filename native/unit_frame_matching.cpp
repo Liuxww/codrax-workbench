@@ -4126,7 +4126,7 @@ V match_thread_populations(A target,A baseline,const A& display_only,const V& se
 using Function=facts::Function;
 struct ThreadIndex {std::vector<const Function*> rows;std::vector<std::int64_t> identities;std::vector<std::string> names;std::map<std::string,std::size_t> roots;};
 ThreadIndex index_thread(const facts::Store& store,std::int64_t tid) {
-    ThreadIndex index;for(const auto& row:store.function_rows(tid))index.rows.push_back(&row);std::stable_sort(index.rows.begin(),index.rows.end(),[](const auto* a,const auto* b){return a->start()<b->start();});for(const auto* row:index.rows){index.identities.push_back(std::int64_t(row-store.function_rows(tid).data()));auto name=canonical(row->name);if(row->parent<0)++index.roots[name];index.names.push_back(std::move(name));}return index;
+    ThreadIndex index;for(const auto& row:store.function_rows(tid))index.rows.push_back(&row);std::stable_sort(index.rows.begin(),index.rows.end(),[](const auto* a,const auto* b){return a->start()<b->start();});for(const auto* row:index.rows){index.identities.push_back(std::int64_t(row-store.function_rows(tid).data()));auto name=canonical(row->name());if(row->parent<0)++index.roots[name];index.names.push_back(std::move(name));}return index;
 }
 constexpr I burst_lookback_ns=500000000,burst_gap_ns=8000000;
 constexpr std::size_t burst_name_limit=32,burst_frame_limit=6;
@@ -4436,7 +4436,7 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
     const std::vector<std::uint8_t>* detail_mask=nullptr) {
     std::vector<V> result;if(!plan.frames)return result;result.reserve(plan.frames->rows.size());std::map<std::pair<std::size_t,std::int64_t>,std::vector<V*>> threads;
     std::map<std::pair<std::size_t,std::string>,std::size_t> names;
-    for(const auto& frame:plan.frames->rows){if(frame.source_index>=sources.entries.size())throw std::invalid_argument("frame source outside source set");const auto& source=sources.acquire(frame.source_index);std::string name="frame";if(source.store){const auto& calls=source.store->function_rows(frame.tid);if(frame.source_call>=0&&std::size_t(frame.source_call)<calls.size())name=calls[std::size_t(frame.source_call)].name;else for(const auto& call:calls)if(call.start()==frame.start_ns&&call.end()==frame.end_ns){name=call.name;break;}}++names[{frame.source_index,name}];result.emplace_back(O{{"trace_path_id",first_string(source.descriptor,{"source_id","id"})},{"function_name",name},{"_frame_entry_template",canonical(name)},{"thread_id",frame.tid},{"kernel_time",double(frame.start_ns)/1000.},{"function_cost",double(frame.end_ns-frame.start_ns)/1000000.},{"_vnext_start_ns",frame.start_ns},{"_vnext_end_ns",frame.end_ns},{"_vnext_vsync_id",frame.frame_identity},{"_vnext_row_id",frame.source_call},{"_vnext_source_id",first_string(source.descriptor,{"source_id","id"})},{"_frame_platform",name.find("ReceiveVsync")!=std::string::npos||name.find("OnVsyncEvent")!=std::string::npos?"harmony":"aosp"},{"_detection_state",frame.detection_state},{"_observed_jank",frame.detection_state==1}});attach_context_source(result.back(),source);}
+    for(const auto& frame:plan.frames->rows){if(frame.source_index>=sources.entries.size())throw std::invalid_argument("frame source outside source set");const auto& source=sources.acquire(frame.source_index);std::string name="frame";if(source.store){const auto& calls=source.store->function_rows(frame.tid);if(frame.source_call>=0&&std::size_t(frame.source_call)<calls.size())name=calls[std::size_t(frame.source_call)].name();else for(const auto& call:calls)if(call.start()==frame.start_ns&&call.end()==frame.end_ns){name=call.name();break;}}++names[{frame.source_index,name}];result.emplace_back(O{{"trace_path_id",first_string(source.descriptor,{"source_id","id"})},{"function_name",name},{"_frame_entry_template",canonical(name)},{"thread_id",frame.tid},{"kernel_time",double(frame.start_ns)/1000.},{"function_cost",double(frame.end_ns-frame.start_ns)/1000000.},{"_vnext_start_ns",frame.start_ns},{"_vnext_end_ns",frame.end_ns},{"_vnext_vsync_id",frame.frame_identity},{"_vnext_row_id",frame.source_call},{"_vnext_source_id",first_string(source.descriptor,{"source_id","id"})},{"_frame_platform",name.find("ReceiveVsync")!=std::string::npos||name.find("OnVsyncEvent")!=std::string::npos?"harmony":"aosp"},{"_detection_state",frame.detection_state},{"_observed_jank",frame.detection_state==1}});attach_context_source(result.back(),source);}
     for(std::size_t i=0;i<result.size();++i) {
         const auto& physical=plan.frames->rows[i];
         if(physical.radar_observed)result[i]["_radar_observed"]=true;
@@ -4570,8 +4570,8 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
         const auto source=sources.acquire(s);if(!source.store)continue;
         for(const auto& thread:source.store->function_threads())for(const auto& call:thread.second) {
             if((visited++&4095u)==0)check_cancelled(control);
-            if(!maybe_render_draw(call.name))continue;
-            std::smatch match;if(!std::regex_search(call.name,match,draw))continue;
+            if(!maybe_render_draw(call.name()))continue;
+            std::smatch match;if(!std::regex_search(call.name(),match,draw))continue;
             try {
                 const auto identity=std::stoll(match[1].str());
                 owned_draws.push_back(call);const auto* retained=&owned_draws.back();
@@ -4582,7 +4582,7 @@ std::vector<V> prepare_frames(const SourceSet& sources,const ScopePlan& plan,con
     }
     struct RenderLink {std::size_t frame;std::int64_t tid;const Function* call;bool proven;};std::vector<RenderLink> links;std::map<std::tuple<std::size_t,std::int64_t,std::int64_t>,std::set<std::int64_t>> votes;
     for(std::size_t i=0;i<result.size();++i){auto& f=result[i];if(!(plan.comparison_detail_required(i)&&(!detail_mask||detail_mask->at(i)))||str(f,"_frame_platform")=="harmony")continue;const auto& frame=plan.frames->rows[i];const auto store_lease=sources.acquire(frame.source_index);const auto* store=store_lease.store;if(!store)continue;const auto* pid=store->process_id(frame.tid);const auto found=draws.find({frame.source_index,frame.frame_identity});if(found==draws.end())continue;std::vector<std::pair<std::int64_t,const Function*>> candidates;for(const auto& p:found->second){const auto* other=store->process_id(p.first);if(pid&&other&&*pid!=*other)continue;if(p.second->end()>frame.start_ns&&p.second->start()<frame.end_ns+50000000)candidates.push_back(p);}if(candidates.size()!=1)continue;const auto& chosen=candidates.front();const auto* other=store->process_id(chosen.first);links.push_back({i,chosen.first,chosen.second,pid&&other&&*pid==*other});votes[{frame.source_index,frame.tid,chosen.first}].insert(frame.frame_identity);}
-    std::vector<V> render_frames;std::vector<std::size_t> owners;render_frames.reserve(links.size());for(const auto& link:links){const auto& frame=plan.frames->rows[link.frame];if(!link.proven&&votes[{frame.source_index,frame.tid,link.tid}].size()<2)continue;render_frames.emplace_back(O{{"thread_id",link.tid},{"function_name",link.call->name},{"kernel_time",double(link.call->start())/1000.},{"_vnext_start_ns",link.call->start()},{"_vnext_end_ns",link.call->end()},{"_vnext_row_id",draw_identities.at(link.call)}});owners.push_back(link.frame);result[link.frame]["render_frame"]=O{{"thread_id",link.tid},{"name",link.call->name},{"start_ns",link.call->start()},{"end_ns",link.call->end()}};}
+    std::vector<V> render_frames;std::vector<std::size_t> owners;render_frames.reserve(links.size());for(const auto& link:links){const auto& frame=plan.frames->rows[link.frame];if(!link.proven&&votes[{frame.source_index,frame.tid,link.tid}].size()<2)continue;render_frames.emplace_back(O{{"thread_id",link.tid},{"function_name",link.call->name()},{"kernel_time",double(link.call->start())/1000.},{"_vnext_start_ns",link.call->start()},{"_vnext_end_ns",link.call->end()},{"_vnext_row_id",draw_identities.at(link.call)}});owners.push_back(link.frame);result[link.frame]["render_frame"]=O{{"thread_id",link.tid},{"name",link.call->name()},{"start_ns",link.call->start()},{"end_ns",link.call->end()}};}
     threads.clear();for(std::size_t i=0;i<render_frames.size();++i)threads[{plan.frames->rows[owners[i]].source_index,int_at(render_frames[i],"thread_id").value_or(0)}].push_back(&render_frames[i]);for(auto& p:threads)enrich(p.second,index_thread(*sources.acquire(p.first.first).store,p.first.second),control);for(std::size_t i=0;i<render_frames.size();++i)for(const auto* field:{"behavior_profile","behavior_anchor_rows"})result[owners[i]][std::string("_render_")+field]=render_frames[i].at(std::string("_")+field);
     return result;
 }
@@ -4628,11 +4628,11 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
         std::map<std::string,Contact> contacts;
         for(const auto& call:store.function_rows(tid)) {
             std::string kind,touch_label;std::smatch match;
-            if(std::regex_match(call.name,match,lifecycle)) {
+            if(std::regex_match(call.name(),match,lifecycle)) {
                 kind=match[1].str();std::transform(kind.begin(),kind.end(),kind.begin(),[](unsigned char c){return char(std::tolower(c));});
                 if(kind=="pasue")kind="pause";
-            } else if(call.name=="bindApplication")kind="bind";
-            else if(std::regex_search(call.name,match,action)) {
+            } else if(call.name()=="bindApplication")kind="bind";
+            else if(std::regex_search(call.name(),match,action)) {
                 auto act=match[1].str();std::transform(act.begin(),act.end(),act.begin(),[](unsigned char c){return char(std::toupper(c));});
                 if(act=="DOWN")moves=0;else if(act=="MOVE"&&moves>=0)++moves;
                 else if(act=="CANCEL")moves=-1;else if(act=="UP"&&moves>=0){kind=moves?"swipe":"click";moves=-1;}
@@ -4640,16 +4640,16 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
                 static const std::string virtual_ability_prefix="H:virtual ";
                 // Native Harmony captures can carry the full C++ signature.
                 // Normalize the qualifier only for the operation event query.
-                const auto marker=retain_markers&&call.name.rfind(virtual_ability_prefix,0)==0?
-                    oh_frame_events::parse("H:"+call.name.substr(virtual_ability_prefix.size())):
-                    oh_frame_events::parse(call.name);
+                const auto marker=retain_markers&&call.name().rfind(virtual_ability_prefix,0)==0?
+                    oh_frame_events::parse("H:"+call.name().substr(virtual_ability_prefix.size())):
+                    oh_frame_events::parse(call.name());
                 kind=marker.phase;
                 using Touch=oh_frame_events::Touch;
                 if(marker.touch==Touch::cancel)contacts.erase(marker.pointer);
                 else if(marker.touch!=Touch::none) {
                     // MOVE can be delivered repeatedly at the same location.
                     // Report net displacement, never infer a recognized swipe.
-                    const auto point=oh_frame_events::coordinates(call.name);
+                    const auto point=oh_frame_events::coordinates(call.name());
                     if(marker.touch==Touch::down)contacts[marker.pointer]=Contact{point};
                     else if(auto found=contacts.find(marker.pointer);found!=contacts.end()) {
                         auto& track=found->second;
@@ -4671,18 +4671,18 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
                 }
             }
             if(!kind.empty())append_extracted(kind,double(call.start())/1000.-(operation?origin:0.),{},
-                interaction(kind)?touch_label:call.name);
+                interaction(kind)?touch_label:call.name());
             else if(call.closed&&!call.asynchronous) {
-                if(call.name=="MSG_WINDOW_FOCUS_CHANGED"||call.name=="MSG_DISPATCH_APP_VISIBILITY")
-                    append_extracted("navigation",double(call.start())/1000.-(operation?origin:0.),call.name);
-                else if(call.name.rfind("serviceCreate:",0)==0) {
+                if(call.name()=="MSG_WINDOW_FOCUS_CHANGED"||call.name()=="MSG_DISPATCH_APP_VISIBILITY")
+                    append_extracted("navigation",double(call.start())/1000.-(operation?origin:0.),call.name());
+                else if(call.name().rfind("serviceCreate:",0)==0) {
                     // App-owned component identity is a scene landmark. SDK
                     // services can be delivered asynchronously across layouts.
                     const auto field=[&](const std::string& name) {
-                        const auto begin=call.name.find(name+"=");
+                        const auto begin=call.name().find(name+"=");
                         if(begin==std::string::npos)return std::string();
                         const auto start=begin+name.size()+1;
-                        return call.name.substr(start,call.name.find_first_of(" }",start)-start);
+                        return call.name().substr(start,call.name().find_first_of(" }",start)-start);
                     };
                     const auto component=field("className"),package=field("packageName");
                     if(!package.empty()&&component.rfind(package+".",0)==0)
@@ -4694,7 +4694,7 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
     static const std::regex publish("^publishMotionEvent\\(inputChannel=(.*?),\\s*action=([0-9]+)\\)",std::regex::icase);
     struct Motion {double stamp;std::int64_t tid;std::string channel;int action;};std::vector<Motion> numeric;
     std::string app_lower=app;std::transform(app_lower.begin(),app_lower.end(),app_lower.begin(),[](unsigned char c){return char(std::tolower(c));});
-    for(const auto& thread:store.function_threads()){const auto* name=store.thread_name(thread.first);if(!name||name->find("InputDispatcher")==std::string::npos)continue;for(const auto& call:thread.second){std::smatch match;if(!std::regex_search(call.name,match,publish))continue;auto channel=match[1].str();auto lower=channel;std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return char(std::tolower(c));});if(!app_recipient||lower.find(app_lower)==std::string::npos)continue;try{numeric.push_back({double(call.start())/1000.-(operation?origin:0.),thread.first,channel,std::stoi(match[2].str())});}catch(const std::out_of_range&){}}}
+    for(const auto& thread:store.function_threads()){const auto* name=store.thread_name(thread.first);if(!name||name->find("InputDispatcher")==std::string::npos)continue;for(const auto& call:thread.second){std::smatch match;if(!std::regex_search(call.name(),match,publish))continue;auto channel=match[1].str();auto lower=channel;std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return char(std::tolower(c));});if(!app_recipient||lower.find(app_lower)==std::string::npos)continue;try{numeric.push_back({double(call.start())/1000.-(operation?origin:0.),thread.first,channel,std::stoi(match[2].str())});}catch(const std::out_of_range&){}}}
     std::sort(numeric.begin(),numeric.end(),[](const auto& x,const auto& y){return std::tie(x.stamp,x.tid,x.channel,x.action)<std::tie(y.stamp,y.tid,y.channel,y.action);});std::map<std::pair<std::int64_t,std::string>,int> gestures;
     for(const auto& m:numeric){explicit_channel=true;event_owner_tid=m.tid;const auto id=std::make_pair(m.tid,m.channel);if(m.action==0)gestures[id]=0;else if(m.action==2&&gestures.count(id))++gestures[id];else if(m.action==1||m.action==3){const auto previous=gestures.find(id);if(previous==gestures.end())continue;if(m.action==1)append_extracted(previous->second?"gesture":"click",m.stamp);gestures.erase(previous);}}
     std::stable_sort(events.begin(),events.end(),[](const V& a,const V& b){return value(a,"timestamp")<value(b,"timestamp");});
@@ -4716,7 +4716,7 @@ void annotate_events(A& frames,const V& source_events,const facts::Store& store,
         auto it=std::lower_bound(calls.begin(),calls.end(),start,[](const auto& f,I t){return f.start()<t;});
         for(;it!=calls.end()&&it->start()-start<duration*1000.;++it) {
             if(!it->closed||it->asynchronous)continue;
-            std::string_view raw=it->name;
+            std::string_view raw=it->name();
             if(raw.substr(0,2)=="H:") {
                 if(!harmony)continue;
                 raw.remove_prefix(2);
@@ -4727,7 +4727,7 @@ void annotate_events(A& frames,const V& source_events,const facts::Store& store,
                       raw.find("onWindowFocusChanged")!=0&&raw.find("windowFocusChanged")!=0&&
                       raw.find(" visibilityChanged oldVisibility=")==raw.npos)continue;
             timeline::Point point{it->start(),tid,it->pid,it->line,it->end(),{},{},{}};
-            if(!timeline::describe(point,it->name))continue;
+            if(!timeline::describe(point,it->name()))continue;
             const auto name=timeline::phase_identity(point,resumed);
             if(name.empty())continue;
             marks.emplace_back(O{{"us",(it->start()-start)/1000},{"key",name}});
@@ -4836,7 +4836,7 @@ struct StartupWindow {
 
     void observe(const facts::Function& call,I end) {
         if(!call.closed||call.asynchronous||call.start()>=call.end()||call.end()>end)return;
-        const auto name=aosp::name(call.name);
+        const auto name=aosp::name(call.name());
         if(name.find("doFrame")!=std::string_view::npos) {
             static const std::regex marker(aosp::do_frame_pattern,std::regex::icase);
             std::match_results<std::string_view::const_iterator> match;
@@ -4901,12 +4901,12 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
     for(const auto& thread:store.function_threads()) {
         check_cancelled(control);
         for(auto it=first_in(thread.second);it!=thread.second.end()&&it->start()<end;++it) {
-            const auto package=facts::launch_package(it->name);
+            const auto package=facts::launch_package(it->name());
             if(!package.empty())packages.emplace(std::string(package),&*it);
         }
     }
     const auto ref=[](const facts::Function& call) {
-        return O{{"trace_point",call.name},{"timestamp_ns",call.start()},{"end_ns",call.end()},
+        return O{{"trace_point",call.name()},{"timestamp_ns",call.start()},{"end_ns",call.end()},
             {"line",call.line},{"end_line",call.end_line},{"thread_id",call.tid},{"marker_pid",call.pid}};
     };
     facts::PackageIndex package_index;
@@ -4929,7 +4929,7 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
     std::vector<Signal> signals;
     const auto classify=[&](const facts::Function* it,const auto owner) {
         const auto tid=it->tid;
-        const auto& name=it->name;
+        const auto& name=it->name();
         if(name.empty())return;
         std::smatch m,component;
         if(guest&&name.find("startSceneFromIcon")!=std::string::npos&&std::regex_search(name,m,host_launch)) {
@@ -5019,7 +5019,7 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
         if(owner&&pid>0&&*owner!=pid)continue;
         auto& row=point_refs.emplace_back();
         row.set_start(stamp);row.set_end(stamp);row.line=row.end_line=point.at("source_line").integer();
-        row.tid=tid;row.pid=pid;row.name=point.at("name").text();
+        row.tid=tid;row.pid=pid;row.set_name(point.at("name").text());
         const auto count=signals.size();
         classify(&row,owners.find(owner?*owner:tid));
         if(signals.size()==count)point_refs.pop_back();
@@ -5110,9 +5110,9 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
             // named perform callback, as seen in the guest start sequence.
             const bool same_activity=s.category=="lifecycle"&&(old.empty()!=s.object.empty())&&
                 (nested||(old.empty()&&!s.object.empty()&&stamp>raw_end&&
-                          stamp-raw_end<=1000000&&s.call->name.rfind("perform",0)==0));
+                          stamp-raw_end<=1000000&&s.call->name().rfind("perform",0)==0));
             const bool nested_alias=(s.category=="window"||s.phase=="recognition")&&nested&&
-                old==s.object&&raw.at("trace_point").text()!=s.call->name;
+                old==s.object&&raw.at("trace_point").text()!=s.call->name();
             if(same_activity||nested_alias) {
                 if(!s.object.empty())event["name"]=s.object;
                 std::get<A>(event["evidence"].data).emplace_back(evidence.front());
@@ -5121,7 +5121,7 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
         }
         latest[key]=events.size();
         events.emplace_back(O{{"kind",kind},{"category",s.category},{"name",s.object},{"phase",s.phase},
-            {"layer",s.layer},{"application",s.app},{"pid",s.pid},{"trace_point",s.call->name},
+            {"layer",s.layer},{"application",s.app},{"pid",s.pid},{"trace_point",s.call->name()},
             {"timestamp_ns",stamp},{"activation",s.activation||(s.category=="input"&&s.phase=="receive")},
             {"evidence",std::move(evidence)}});
     }
@@ -6252,7 +6252,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         }
         history=effective_frame_marker_history(std::move(history),prior_batches,new_profiles);
         ++aligned;if(const auto* matches=array(get(contract,"matches")))for(const auto& match:*matches){const auto target=scopes_by_key.find(str(match,"target_frame_key"));const auto base=by_key.find(str(match,"baseline_frame_key"));if(target==scopes_by_key.end()||base==by_key.end())continue;const auto& frame=plan.frames->rows[base->second];const auto detection_state=int_at(prepared[base->second],"_detection_state").value_or(frame.detection_state);const auto& source=sources.acquire(frame.source_index);if(detection_state<0)continue;
-            auto capture_extension=std::filesystem::u8path(str(source.descriptor,"path")).extension().u8string();std::transform(capture_extension.begin(),capture_extension.end(),capture_extension.begin(),[](unsigned char c){return char(std::tolower(c));});if(!members.operation&&(capture_extension==".ftrace"||capture_extension==".systrace"||capture_extension==".trace")){const auto target_index=target_frames.at(target->second);const auto& tf=plan.frames->rows[target_index];const auto ts_lease=sources.acquire(tf.source_index);const auto* ts=ts_lease.store;const auto* bs=source.store;bool capture_missing=false;if(ts&&bs&&bs->last>0)for(const auto* marker:{"ActivityResume","ActivityStart","bindApplication"}){std::optional<std::int64_t> ta,ba;for(const auto& call:ts->function_rows(tf.tid))if(call.name==marker&&call.start()<=tf.start_ns)ta=std::max(ta.value_or(call.start()),call.start());for(const auto& call:bs->function_rows(frame.tid))if(call.name==marker&&call.start()<=bs->last)ba=std::max(ba.value_or(call.start()),call.start());if(ta&&ba){capture_missing=tf.start_ns-*ta>bs->last-*ba+100000000;break;}}if(capture_missing&&!event_priority){V missing=O{{"target_observation_id",observation_id(plan.scopes[target->second].observation)},{"status","unmatched"},{"reason","baseline_capture_not_covered"}};rows.push_back(missing);output.by_target_scope[target->second]=missing;completed.insert(target->second);counts["unmatched"]=counts.at("unmatched").integer()+1;continue;}}
+            auto capture_extension=std::filesystem::u8path(str(source.descriptor,"path")).extension().u8string();std::transform(capture_extension.begin(),capture_extension.end(),capture_extension.begin(),[](unsigned char c){return char(std::tolower(c));});if(!members.operation&&(capture_extension==".ftrace"||capture_extension==".systrace"||capture_extension==".trace")){const auto target_index=target_frames.at(target->second);const auto& tf=plan.frames->rows[target_index];const auto ts_lease=sources.acquire(tf.source_index);const auto* ts=ts_lease.store;const auto* bs=source.store;bool capture_missing=false;if(ts&&bs&&bs->last>0)for(const auto* marker:{"ActivityResume","ActivityStart","bindApplication"}){std::optional<std::int64_t> ta,ba;for(const auto& call:ts->function_rows(tf.tid))if(call.name()==marker&&call.start()<=tf.start_ns)ta=std::max(ta.value_or(call.start()),call.start());for(const auto& call:bs->function_rows(frame.tid))if(call.name()==marker&&call.start()<=bs->last)ba=std::max(ba.value_or(call.start()),call.start());if(ta&&ba){capture_missing=tf.start_ns-*ta>bs->last-*ba+100000000;break;}}if(capture_missing&&!event_priority){V missing=O{{"target_observation_id",observation_id(plan.scopes[target->second].observation)},{"status","unmatched"},{"reason","baseline_capture_not_covered"}};rows.push_back(missing);output.by_target_scope[target->second]=missing;completed.insert(target->second);counts["unmatched"]=counts.at("unmatched").integer()+1;continue;}}
             const auto sid=first_string(source.descriptor,{"source_id","id"});const auto reference_id=stable_integer_identity("baseline-frame-reference",A{sid,frame.tid,frame.source_call,frame.start_ns,frame.end_ns});const auto status=detection_state==1?"baseline_jank":"baseline_normal";V row=O{};for(const auto* field:{"score","quality","reasons","reason_summary","pair_difference","match_basis","codrax_context","baseline_priority"})row[field]=copy(get(match,field));
             if(const auto candidates=ranked_candidates_by_scope.find(target->second);candidates!=ranked_candidates_by_scope.end())
                 row["preanalysis_candidates"]=candidates->second;

@@ -240,7 +240,7 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
         std::vector<Edge> edges;
         std::map<std::size_t,std::string> keys;
         auto identity=[&](std::size_t pos)->const std::string& {
-            return grouped?keys.at(pos):calls[pos].name;
+            return grouped?keys.at(pos):calls[pos].name();
         };
         bool thread_seen=false;
         for(const auto position:index.select_functions(tid,start,end,control.cancelled)) {
@@ -248,7 +248,7 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
             thread_seen=true;
             edges.push_back({std::max(start,call.start()),position,true});
             edges.push_back({std::min(end,call.end()),position,false});
-            if(grouped)keys.emplace(position,analysis::function_load_key(call.name));
+            if(grouped)keys.emplace(position,analysis::function_load_key(call.name()));
             if(auto hit=totals.find(identity(position));hit!=totals.end()) {
                 ++hit->second.first;
                 hit->second.second+=std::min(end,call.end())-std::max(start,call.start());
@@ -264,7 +264,7 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
                 [](const auto& call,I time){return call.start()<time;});
             for(;it!=calls.end()&&it->start()<end;++it)
                 if(!it->closed&&!it->asynchronous) {
-                    const auto& name=grouped?analysis::function_load_key(it->name):it->name;
+                    const auto& name=grouped?analysis::function_load_key(it->name()):it->name();
                     if(totals.count(name))incomplete.insert(name);
                 }
         }
@@ -434,15 +434,15 @@ inline Value frame_evidence(const facts::Store& store,analysis::ResourceMeasurem
     const auto& functions=store.function_rows(tid);
     for(const auto position:index.select_functions(tid,start,end,control.cancelled)) {
         const auto& row=functions[position];
-        if(row.name=="mm_vmscan_direct_reclaim"||row.name=="mm_compaction")
-            record("memory","thread_reclaim_or_compaction",row.name,std::max(start,row.start()),
+        if(row.name()=="mm_vmscan_direct_reclaim"||row.name()=="mm_compaction")
+            record("memory","thread_reclaim_or_compaction",row.name(),std::max(start,row.start()),
                 std::min(end,row.end()),row.line,row.end_line);
-        else if(analysis::gc_marker_kind(row.name)==0)
-            record("memory","thread_gc_completion_wait",row.name,std::max(start,row.start()),
+        else if(analysis::gc_marker_kind(row.name())==0)
+            record("memory","thread_gc_completion_wait",row.name(),std::max(start,row.start()),
                 std::min(end,row.end()),row.line,row.end_line);
-        if(row.name!=frame.at("workload").text())continue;
+        if(row.name()!=frame.at("workload").text())continue;
         for(auto it=first_state;it!=last_state;++it)if(it->kind==1)
-            record("application_cpu","function_running",row.name,std::max({start,row.start(),it->start()}),
+            record("application_cpu","function_running",row.name(),std::max({start,row.start(),it->start()}),
                 std::min({end,row.end(),it->end()}),row.line,row.end_line,it->cpu());
     }
     for(const auto& [family,table]:{
@@ -598,7 +598,7 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
                     for(;it!=calls.end()&&it->start()<end;++it) {
                         if(it->asynchronous)continue;
                         observed|=it->closed;
-                        if(!it->closed&&it->name.find("contention")!=std::string::npos)incomplete=true;
+                        if(!it->closed&&it->name().find("contention")!=std::string::npos)incomplete=true;
                     }
                     result["lock_scan_complete"]=observed&&!incomplete&&start>=store.first&&end<=store.last&&
                         integrity.at("status").text()!="loss_observed"&&
@@ -853,8 +853,8 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
                 if(!row.closed||row.asynchronous||row.end()<=lo)continue;
                 // Only explicit captured kernel span names qualify. Do not promote
                 // runtime GC or a wake from a reclaim worker to direct reclaim.
-                if(row.name=="mm_vmscan_direct_reclaim"||row.name=="mm_compaction")
-                    add("memory","explicit_application_span_ns",row.name,"ns",overlap(row.start(),row.end()),row.line);
+                if(row.name()=="mm_vmscan_direct_reclaim"||row.name()=="mm_compaction")
+                    add("memory","explicit_application_span_ns",row.name(),"ns",overlap(row.start(),row.end()),row.line);
             }
         }
         Object families;

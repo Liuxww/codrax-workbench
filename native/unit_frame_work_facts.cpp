@@ -37,10 +37,10 @@ Value summary_context(const facts::Store& store,const ScopeDescriptor& scope,con
     for(;cursor!=calls.end()&&cursor->start()<b&&examined<4096;++cursor,++examined) {
         if((examined&255)==0)poll(control);
         if(!cursor->closed||cursor->asynchronous)continue;
-        const auto kind=summary_event_kind(cursor->name);
+        const auto kind=summary_event_kind(cursor->name());
         if(kind.empty())continue;
         ++observed;
-        if(events.size()<64)events.push_back(Object{{"kind",kind},{"name",cursor->name},
+        if(events.size()<64)events.push_back(Object{{"kind",kind},{"name",cursor->name()},
             {"thread_id",scope.tid},{"start_ns",cursor->start()},{"end_ns",cursor->end()},
             {"source_line",cursor->line},
             {"relation",cursor->end()<=scope.start_ns?"before":cursor->start()>=scope.end_ns?"after":"overlap"}});

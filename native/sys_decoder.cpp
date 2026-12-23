@@ -818,6 +818,13 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         auto& reader=input_reader; // C++17 lambdas cannot capture a structured binding.
         bool catalogue_lock_format=shared_index&&!indexed&&metadata_only==2;
         const bool reuse_locks=indexed&&metadata_only>=3&&catalogue_locks.has_value();
+        // A private snapshot can merge its cached pages again without source IO.
+        // Keep the format, page and lock tables, but no offset per event.
+        const bool store_offsets=shared_index&&!(source&&source->snapshot);
+        const bool replay_offsets=indexed&&store_offsets;
+        if(indexed&&!replay_offsets) {
+            reader.position=0;reader.advance=false;reader.prior={};reader.heap={};
+        }
         if(source) {
             // The index owns offsets, never a borrowed pointer into a block
             // evicted at the end of a previous pass.
@@ -1053,10 +1060,10 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         SysWindowRun run;
         bool merging=false;
         try {
-        while(indexed?line<record_count:reader.next(cursor,more_pages)){
+        while(replay_offsets?line<record_count:reader.next(cursor,more_pages)){
             if(regressed)break;
             const auto row_index=std::size_t(line%SysWindowRun::count);
-            if(indexed) {
+            if(replay_offsets) {
                 auto location=wide?wide_records[line]:records[line];
                 if(!row_index) {
                     merging=!location;
@@ -1091,11 +1098,11 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             }
             const auto [raw_timestamp,record,length,page_index]=cursor;
             const auto timestamp=perfsage::microsecond_ns(raw_timestamp);
-            if((!indexed||merging)&&length<2)continue;
+            if((!replay_offsets||merging)&&length<2)continue;
             const auto id=std::uint32_t(reader.number(record,2));
             const auto decoded=decode_plans.find(id);
             if(decoded==decode_plans.end()) {
-                if(indexed&&!merging)throw std::runtime_error("indexed HiTrace event has no format");
+                if(replay_offsets&&!merging)throw std::runtime_error("indexed HiTrace event has no format");
                 continue;
             }
             const auto& decode_plan=decoded->second;
@@ -1103,18 +1110,16 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             const auto& event_name=*decode_plan.event_name;
             const auto& page=reader.pages[page_index];
             const auto cpu=page.cpu;
-            if(!indexed) {
-                if(shared_index) {
-                    const auto location=page_index*raw_page_size+(record-page.offset);
-                    if(wide)wide_records.push_back(location);
-                    else records.push_back(static_cast<std::uint32_t>(location));
-                }
+            if(!indexed&&store_offsets) {
+                const auto location=page_index*raw_page_size+(record-page.offset);
+                if(wide)wide_records.push_back(location);
+                else records.push_back(static_cast<std::uint32_t>(location));
             }
             if(++line>max_events)throw FactsBudgetExceeded("trace event budget exceeded");
             if((line&4095)==1&&cancelled&&*cancelled)throw std::runtime_error("trace parsing cancelled");
             if(timestamp>std::uint64_t((std::numeric_limits<std::int64_t>::max)()))
                 throw std::overflow_error("HiTrace event timestamp exceeds signed 64-bit fact limits");
-            if(source&&collect_locks&&!wide) {
+            if(store_offsets&&source&&collect_locks&&!wide) {
                 if(!row_index)run.start(reader,records.back(),timestamp);
                 if(run.fits)run.fits=run.append(reader,decode_plan,cursor,timestamp,std::uint32_t(row_index));
                 if(run.fits&&row_index+1==SysWindowRun::count)

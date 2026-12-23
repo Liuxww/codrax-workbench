@@ -48,6 +48,57 @@ def test_prepared_catalog_projects_many_scopes_without_remote_io(tmp_path,monkey
     finally:store.connection.close()
 
 
+def test_scope_paths_resolved_once_per_pass_and_refreshed_next_run(tmp_path,monkeypatch):
+    from perfsage.vnext import local_tools, case_batches
+    directory=tmp_path/'remote'
+    directory.mkdir()
+    sources=[dict(source_id=str(i),side='target',data_directory=str(directory),
+                  prepared_source_id=str(i),business_identity_required=True,
+                  path=str(directory/f'case_{i}'/'hitrace'/'a.sys')) for i in range(32)]
+    scopes=[dict(side='target',test_case_name='case',test_case_execution_id=str(i),
+                 operation_name='tap',data_directory=str(directory),start_us=1,end_us=2)
+            for i in range(len(sources))]
+    coverage=[dict(side='target',data_directory=str(directory))]
+    original=Path.resolve
+    visits=[]
+    def observed(path,*args,**kwargs):
+        if path==directory:visits.append(path)
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'resolve',observed)
+    for run in ('first','second'):
+        visits.clear()
+        facts=local_tools.collect(tmp_path/run,sources,'frame_duration',tmp_path/'tools',
+                                  prepared=dict(scopes=scopes,coverage=coverage))
+        index,_=local_tools._index_scope_records({s['source_id']:s for s in sources},facts['scopes'])
+        assert [rows[0]['test_case_execution_id'] for rows in index.values()]==list(index)
+        assert visits==[directory]
+        case_batches.source_batches(sources,scopes)
+        assert visits==[directory,directory]
+
+
+def test_copied_stepinfo_timeline_reuses_registered_bytes(tmp_path,monkeypatch):
+    import hashlib
+    from perfsage.vnext import local_tools
+    shared=tmp_path/'case_stepinfo.txt'
+    data=json.dumps([dict(test_case_name='case',execution_id=i,operation_name='tap',
+                          start_us=t,end_us=t+100,time_domain='unix')
+                     for i in ('1','2') for t in (1700000000000000,1700000000000500)]).encode()
+    shared.write_bytes(data)
+    sources=[dict(source_id=i,side='target',path=str(tmp_path/f'case_{i}'/'hitrace'/'a.sys'),
+                  operation_files=[str(shared)]) for i in ('1','2')]
+    original=Path.open
+    opens=[]
+    def observed(path,*args,**kwargs):
+        if path==shared:opens.append(path)
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'open',observed)
+    facts=local_tools.collect(tmp_path/'run',sources,'frame_duration',tmp_path/'tools',
+                              stepinfo_digests={str(shared):hashlib.sha256(data).hexdigest()})
+    assert opens==[shared]
+    assert not facts['scopes']
+    assert facts['status']['scope_catalog']['filtered_records']==4
+
+
 def test_registered_trace_submission_reuses_paths_and_auxiliary_digest(tmp_path,monkeypatch):
     remote=tmp_path/'remote';trace=str(remote/'hitrace/a.sys');aux=str(remote/'case_stepinfo.txt')
     identity={'key':'a'*64,'fingerprint':[11,1,123,0,0]}

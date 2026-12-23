@@ -1648,6 +1648,7 @@
       "kind": "cpp",
       "members": [
         "state_rows / function_rows / point_rows: borrowed const facts",
+        "Builder shares exact synchronous marker labels within each frame catalogue or selected-window build. Function.name() borrows an immutable string owned by the call. Each call keeps its own endpoints, source lines, parent and thread.",
         "State and Function: independent endpoint segments (2^32 us) + uint32 offsets; start() and end() expose int64 ns; no row splitting",
         "SchedulerFields: State line/end_line/cpu, Wake line/waker/wait_line, Point line/a/b; signed 32-bit inline triples or exact owned 64-bit values",
         "FactOutput / FactInput: bounded 64 KiB blocks; incremental v5 checksum on write, verify before reading facts",
@@ -2582,7 +2583,7 @@
       "members": [
         "entries: stable metadata and unit-owned completed Store lifetimes; parser concurrency is separate",
         "windowed SYS/text releases catalogue Stores before strict window hydration; source-local record/line index and read-only raw view survive to the end of hydration; FrameDirectory/FrameMatchPlan keep value identities",
-        "WindowSourceIndex retains reusable text spans through the input lease. Stop reads at gap boundaries while preserving IPA lookahead. SysWindowRun fits a merge checkpoint and gap facts into the existing 1024 offsets or retains the original locations.",
+        "WindowSourceIndex retains reusable text spans through the input lease. Stop reads at gap boundaries while preserving IPA lookahead. SYS snapshots replay the sorted page directory from private blocks without per-event offsets. For file and mapped inputs, SysWindowRun fits a merge checkpoint and gap facts into the existing 1024 offsets or retains the original locations.",
         "execute -> investigation -> finding_projection.compact_completed_rows: retain paired and ambiguous evidence for validation. Direct page transport releases consumed ledgers and collects row-local aliases in original order. Delayed cards retain recovery data.",
         "acquire(index): SourceLease through borrowed fact consumption",
         "scope measurement and initial root investigation: source-local lanes within min(8, leased workers), sequential per-source scopes, isolated query ledgers/cache locks, original scope-order merge after future drain; no new persistence",
@@ -2745,7 +2746,8 @@
       "kind": "service",
       "members": [
         "SourcePrefetch specialization: shared version-pipeline admission, ready, retire and cancellation; file copying remains adapter-owned",
-        "prefer_buffer(job), read_buffers(job, reservation, max_trace_bytes, cancelled): same-device immutable raw window inputs use private bytes under the shared pool and input lease; release after native consumption or retain isolated mapped copies on fallback",
+        "prefer_buffer(job), read_buffers(job, reservation, max_trace_bytes, cancelled): paired large raw SYS/text windows use private snapshots under the input lease. A registered pair can mix one admitted buffer with one isolated mapped copy in manifest order.",
+        "acquired_job(job, copy_id=None): copy only the missing side when one registered source is buffered. Keep per-server read slots and completion-based copy release.",
         "ThreadPoolExecutor: Linux CIFS/SMB3 endpoint or discovery st_dev, copy_workers_per_server defaults to 8 with 64 threads per run maximum",
         "_read_slot(source): task_publication.open_slot on the workbench control disk shares the per-server limit across runs for buffer reads, copies and original rechecks. read_window_inputs(shared_open) validates the path and reads under one slot per source.",
         "weight reuses size_bytes including zero, then discovery fingerprint size; stat only legacy sources without either; source pool shutdown hook drains every mount before cleanup",
@@ -2753,7 +2755,7 @@
         "lookahead: at most one unit per compute worker, initial free bytes accounted per device across aliases",
         "release_copy(job): retire consumed shared inputs after successful direct raw analysis and tools, before persistence, excluding deferred IO and recovery",
         "drain before unconsumed cleanup; successful committed working copies released; claimed failures retain recovery bytes",
-        "prepare_sources(staged_sources?, borrow_local?): validated copies or same-device read-only or leased raw sources. Before compute, buffer within budget or warm mapped inputs with one reusable 1 MiB block per preparation task",
+        "prepare_sources(staged_sources?, borrow_local?): validated copies or same-device read-only or leased raw sources. Before compute, buffer within budget or warm borrowed mapped inputs with one reusable 1 MiB block. Skip warm reads for isolated copies.",
         "acquisition-only round-robin by first source mount; ordered tools/callbacks keep original acquisition order; caller jobs, source lists and final references keep their order"
       ]
     },

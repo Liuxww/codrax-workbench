@@ -518,14 +518,14 @@ struct SourceQueryGeneration {
                 throw std::runtime_error("function interval is outside the query contract");
             if(row.start()<0||row.end()<row.start()||row.end()>kMaxExact||row.parent>=I(functions.size())||row.parent==I(i))
                 throw std::runtime_error("invalid function identity in native query generation");
-            if(!facts::valid_utf8(row.name))throw std::runtime_error("function name is not valid UTF-8");
-            const auto name=name_codes.emplace(row.name,I(name_codes.size()));
-            if(name.second)next->source_names.push_back(&row.name);
+            if(!facts::valid_utf8(row.name()))throw std::runtime_error("function name is not valid UTF-8");
+            const auto name=name_codes.emplace(row.name(),I(name_codes.size()));
+            if(name.second)next->source_names.push_back(&row.name());
             const I identity=I(i);
             const I node=I(i)+1;
             const I parent=row.parent<0?0:row.parent+1;
-            const I work=row.asynchronous||perfsage::non_stack_marker(row.name,row.asynchronous)?0:
-                (perfsage::binder_transport_wrapper(row.name)||perfsage::frame_envelope_wrapper(row.name))?2:1;
+            const I work=row.asynchronous||perfsage::non_stack_marker(row.name(),row.asynchronous)?0:
+                (perfsage::binder_transport_wrapper(row.name())||perfsage::frame_envelope_wrapper(row.name()))?2:1;
             calls.insert(calls.end(),{row.start(),row.end(),node,parent,identity,name.first->second,work,I(row.closed)});
         }
         const auto position=state_positions.find(tid);
@@ -1166,7 +1166,7 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
             if(comparison_index)post_wait_seen=indexed_comparison_post_wait_seen(
                 *comparison_index,original,scope.tid,frame.start,frame.end,control);
             else for(const auto& fn:source.store->function_rows(scope.tid))
-                if(fn.closed&&fn.start()<frame.end&&fn.end()>frame.start&&fn.name.find("postAndWait")!=std::string::npos) {
+                if(fn.closed&&fn.start()<frame.end&&fn.end()>frame.start&&fn.name().find("postAndWait")!=std::string::npos) {
                     post_wait_seen=true;break;
                 }
             if(post_wait_seen)return fail(association.status);
@@ -1355,8 +1355,8 @@ std::vector<JointFrameEvidence::Component> query_aosp_frame_context(
         const I index=bounded.source_calls.data[i*2+1];
         if(index<0||std::size_t(index)>=functions.size()||!frame_indices.insert(index).second)continue;
         const auto& fn=functions[std::size_t(index)];
-        if(fn.closed&&!fn.asynchronous&&!perfsage::non_stack_marker(fn.name,fn.asynchronous)&&
-            fn.start()<scope.end_ns&&fn.end()>scope.start_ns&&perfsage::analysis::application_frame_identity(fn.name)>=0)frames.push_back(&fn);
+        if(fn.closed&&!fn.asynchronous&&!perfsage::non_stack_marker(fn.name(),fn.asynchronous)&&
+            fn.start()<scope.end_ns&&fn.end()>scope.start_ns&&perfsage::analysis::application_frame_identity(fn.name())>=0)frames.push_back(&fn);
     }
     std::set<std::tuple<I,I,I>> selected;
     const auto add=[&](I tid,I start,I end,I identity,const char* role) {
@@ -1376,9 +1376,9 @@ std::vector<JointFrameEvidence::Component> query_aosp_frame_context(
         component.evidence=std::move(evidence);output.push_back(std::move(component));
     };
     for(const auto* frame:frames) {
-        check_cancel(control);const I identity=perfsage::analysis::application_frame_identity(frame->name);
+        check_cancel(control);const I identity=perfsage::analysis::application_frame_identity(frame->name());
         const auto count=std::count_if(frames.begin(),frames.end(),[&](const auto* other){
-            return perfsage::analysis::application_frame_identity(other->name)==identity;});
+            return perfsage::analysis::application_frame_identity(other->name())==identity;});
         if(count!=1){gaps.emplace_back(Object{{"reason","aosp_main_frame_identity_ambiguous"},
             {"frame_identity",identity}});continue;}
         const auto render=perfsage::analysis::find_render_thread(*source.store,scope.tid,
@@ -1395,7 +1395,7 @@ std::vector<JointFrameEvidence::Component> query_aosp_frame_context(
                 [](const auto& row,I start){return row.start()<start;});
             for(;it!=functions.begin();) {
                 --it;check_cancel(control);
-                if(!it->closed||it->asynchronous||it->end()>frame->start()||perfsage::analysis::application_frame_identity(it->name)<0)continue;
+                if(!it->closed||it->asynchronous||it->end()>frame->start()||perfsage::analysis::application_frame_identity(it->name())<0)continue;
                 previous=&*it;break;
             }
             if(previous&&scope.purpose=="jank")
@@ -1514,7 +1514,7 @@ void append_content_preview_participant(const SourceEntry& source,const ScopeDes
         std::set<I> chain,seen;I current=index;
         while(current>=0&&std::size_t(current)<functions.size()&&seen.insert(current).second) {
             check_cancel(control);const auto& fn=functions[std::size_t(current)];
-            if(fn.start()<window.end_ns&&fn.end()>window.start_ns&&!perfsage::non_stack_marker(fn.name,fn.asynchronous))chain.insert(current);
+            if(fn.start()<window.end_ns&&fn.end()>window.start_ns&&!perfsage::non_stack_marker(fn.name(),fn.asynchronous))chain.insert(current);
             current=fn.parent;if(seen.size()>=128&&current>=0){ancestor_gap=true;break;}
         }
         auto combined=selected;combined.insert(chain.begin(),chain.end());
@@ -1994,7 +1994,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             if(call<0||std::size_t(call)>=functions.size())return;
             const auto& fn=functions[std::size_t(call)];
             if(fn.start()<scope.end_ns&&fn.end()>scope.start_ns&&
-                    !perfsage::non_stack_marker(fn.name,fn.asynchronous))candidates.insert(call);
+                    !perfsage::non_stack_marker(fn.name(),fn.asynchronous))candidates.insert(call);
         };
         if(!raw.at("_calls").null()) {
             for(const auto& id:raw.at("_calls").items())include_call(id.integer());
@@ -2017,7 +2017,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 I index=seed;std::set<I> seen;
                 while(index>=0&&std::size_t(index)<functions.size()&&seen.insert(index).second) {
                     const auto& fn=functions[std::size_t(index)];
-                    if(fn.start()<scope.end_ns&&fn.end()>scope.start_ns&&!perfsage::non_stack_marker(fn.name,fn.asynchronous)) {
+                    if(fn.start()<scope.end_ns&&fn.end()>scope.start_ns&&!perfsage::non_stack_marker(fn.name(),fn.asynchronous)) {
                         candidates.insert(index);pinned.insert(index);
                     }
                     index=fn.parent;if(seen.size()>=128&&index>=0){pinned_gap=true;break;}
@@ -2062,7 +2062,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             const auto& fn=functions[std::size_t(index)];I depth=0,parent=fn.parent;std::set<I> seen;
             while(selected.count(parent)&&seen.insert(parent).second) {++depth;parent=functions[std::size_t(parent)].parent;}
             const auto id=event_id(index);
-            slices.emplace_back(Object{{"id",id},{"name",fn.name},
+            slices.emplace_back(Object{{"id",id},{"name",fn.name()},
                 {"refkind",sql?"sqlite_row_id":"thread_function_index"},{"source_call_index",index},
                 {"start_ns",std::max(scope.start_ns,fn.start())},{"end_ns",std::min(scope.end_ns,fn.end())},
                 {"duration_ns",fn.closed?Value(fn.end()-fn.start()):Value()},
@@ -6336,7 +6336,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                 std::set<I> chain,ancestry;I current=index;
                 while(current>=0&&std::size_t(current)<functions.size()&&ancestry.insert(current).second) {
                     check_cancel(control);const auto& fn=functions[std::size_t(current)];
-                    if(fn.start()<end&&fn.end()>display_start&&!perfsage::non_stack_marker(fn.name,fn.asynchronous))chain.insert(current);
+                    if(fn.start()<end&&fn.end()>display_start&&!perfsage::non_stack_marker(fn.name(),fn.asynchronous))chain.insert(current);
                     current=fn.parent;if(ancestry.size()>=128&&current>=0){thread_parent_gaps[tid]=true;break;}
                 }
                 std::set<I> combined=selected_calls;combined.insert(chain.begin(),chain.end());
@@ -6434,7 +6434,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
             const I identity=refkind=="sqlite_row_id"?fn.line:frame.source_call;
             application_observations.emplace_back(Object{{"source_id",source_id},{"thread_id",frame.tid},
                 {"refkind",refkind},{"source_call_index",frame.source_call},{"source_line",fn.line},
-                {"frame_identity",frame.frame_identity},{"name",fn.name},
+                {"frame_identity",frame.frame_identity},{"name",fn.name()},
                 {"event_id","function:"+std::to_string(identity)},
                 {"original_start_ns",fn.start()},{"original_end_ns",fn.end()},
                 {"start_ns",std::max(start,fn.start())},{"end_ns",std::min(end,fn.end())},

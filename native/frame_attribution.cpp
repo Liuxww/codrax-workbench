@@ -822,7 +822,7 @@ struct SurfaceDraws {
     std::map<I,Draw> by_pid;
     void add(const facts::Function& f,I us) {
         constexpr std::string_view prefix="RSSurfaceRenderNodeDrawable::OnDraw[";
-        auto n=hitrace_name(f.name);
+        auto n=hitrace_name(f.name());
         if(us<=0||n.substr(0,prefix.size())!=prefix)return;
         const auto end=n.find("](",prefix.size());
         if(end==n.npos)return;
@@ -888,7 +888,7 @@ Array worker_draws(const facts::Store& store,I tid,const std::vector<Span>& runn
     for(auto it=first;it!=calls.end()&&it->start()<spans.back().second;++it) {
         if(control.cancelled&&*control.cancelled)throw std::runtime_error("RS draw evidence cancelled");
         if(!it->closed||it->asynchronous||it->end()<=cursor||
-           hitrace_name(it->name).find("RSSurfaceRenderNodeDrawable::OnDraw")!=0)continue;
+           hitrace_name(it->name()).find("RSSurfaceRenderNodeDrawable::OnDraw")!=0)continue;
         while(!stack.empty()&&stack.back()->end()<=it->start()){
             charge(stack.back()->end());stack.pop_back();
         }
@@ -979,16 +979,16 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 for(const I i:active) {
                     const auto& node=source.at(index(i));
                     if(index(i)==id)break;
-                    const auto label=stage_name(node.name);
+                    const auto label=stage_name(node.name());
                     if(!label.empty())stage=label;
                     if(!path.empty())path+=" / ";
-                    path+=semantic_name(node.name);
+                    path+=semantic_name(node.name());
                 }
-                const auto leaf=stage_name(fn.name);
+                const auto leaf=stage_name(fn.name());
                 if(!leaf.empty())stage=leaf;
                 if(stage.empty())stage="other";
                 if(tag)stage=tag->id;
-                auto& g=groups[{stage,tag?tag->id:semantic_name(fn.name),""}];
+                auto& g=groups[{stage,tag?tag->id:semantic_name(fn.name()),""}];
                 if(us>0){
                     if(!g.ranges.empty()&&g.ranges.back().items()[1].integer()==cursor/1000)
                         g.ranges.back().items()[1]=cut.stamp/1000;
@@ -996,15 +996,15 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 }
                 g.wrapper=wrapper;
                 if(!g.line&&!tag)g.entry=p.frame_entries.count(ev.calls.data[9*owner+6])!=0;
-                if(!g.line){g.line=fn.line;g.original=fn.name;g.example_path=path;if(tag)g.tag=*tag;}
-                if(tag)g.leaves[semantic_name(source.at(index(*active.rbegin())).name)]+=us;
+                if(!g.line){g.line=fn.line;g.original=fn.name();g.example_path=path;if(tag)g.tag=*tag;}
+                if(tag)g.leaves[semantic_name(source.at(index(*active.rbegin())).name())]+=us;
                 if(tag&&tag->id=="oh_rs_draw_execution")g.draws.add(fn,raw/1000);
-                if(tag)g.points[execution_point(fn.name)]+=us;
-                if(tag&&tag->id=="oh_rs_transaction_handling")g.transactions.insert(std::string(hitrace_name(fn.name)));
+                if(tag)g.points[execution_point(fn.name())]+=us;
+                if(tag&&tag->id=="oh_rs_transaction_handling")g.transactions.insert(std::string(hitrace_name(fn.name())));
                 const bool first=counted.insert(id).second;
                 if(tag&&tag->id=="harmony_custom_build") {
                     OhObjectIdentity object;
-                    if(decode_oh_object(fn.name,object)==OhParseStatus::object) {
+                    if(decode_oh_object(fn.name(),object)==OhParseStatus::object) {
                         auto& item=builds.components[object.component];
                         item.running+=raw;
                         item.load+=us*1000;

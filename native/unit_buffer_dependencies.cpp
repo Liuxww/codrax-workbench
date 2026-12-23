@@ -59,7 +59,7 @@ std::vector<Span> unite(std::vector<Span> value) {
 I duration(const std::vector<Span>& v) {I n=0;for(const auto& s:v)n+=s.second-s.first;return n;}
 Array span_rows(const std::vector<Span>& v) {Array out;for(const auto& s:v)out.emplace_back(Array{s.first,s.second});return out;}
 Value proof(const Function& f) {return Object{{"thread_id",f.tid},{"start_ns",f.start()},{"end_ns",f.end()},
-    {"name",f.name},{"source_lines",Array{f.line,f.end_line}}};}
+    {"name",f.name()},{"source_lines",Array{f.line,f.end_line}}};}
 bool permitted(const Value& constraints,I tid) {
     const auto& allowed=get(constraints,"allowed_thread_ids");
     if(allowed.null())return true;
@@ -195,8 +195,8 @@ BufferDependencyIndex::BufferDependencyIndex(const facts::Store& store,const Con
     std::size_t n=0;
     for(const auto& group:store.function_threads())for(const auto& f:group.second) {
         if((n++&1023u)==0)poll(c);
-        if(!f.closed||f.end()<=f.start()||f.asynchronous||perfsage::non_stack_marker(f.name,f.asynchronous))continue;
-        const auto name=perfsage::hitrace_name(f.name);const auto type=kind(name);
+        if(!f.closed||f.end()<=f.start()||f.asynchronous||perfsage::non_stack_marker(f.name(),f.asynchronous))continue;
+        const auto name=perfsage::hitrace_name(f.name());const auto type=kind(name);
         if(type!=Kind::other) {
             auto sequence=number(name,"seq:");
             if(sequence.size()>10||(sequence.size()==10&&sequence>"4294967295"))sequence.clear();
@@ -206,7 +206,7 @@ BufferDependencyIndex::BufferDependencyIndex(const facts::Store& store,const Con
     for(auto& group:d->threads){poll(c);group.second.finish();}
     for(const auto& group:store.function_threads())for(const auto& f:group.second) {
         if((n++&1023u)==0)poll(c);
-        const auto name=perfsage::hitrace_name(f.name);
+        const auto name=perfsage::hitrace_name(f.name());
         if(kind(name)==Kind::release) {
             const auto queue=number(name,"queueId:"),seq=number(name,"seq:");const auto* pid=store.process_id(f.tid);
             if(pid&&*pid>0&&!queue.empty()&&!seq.empty()&&seq.size()<=10&&
@@ -217,7 +217,7 @@ BufferDependencyIndex::BufferDependencyIndex(const facts::Store& store,const Con
         if(sequence.empty()||sequence.size()>10||(sequence.size()==10&&sequence>"4294967295"))continue;
         I parent=f.parent;
         for(int depth=0;parent>=0&&std::size_t(parent)<group.second.size()&&depth<64;++depth) {
-            const auto& owner=group.second[std::size_t(parent)];const auto owner_name=perfsage::hitrace_name(owner.name);
+            const auto& owner=group.second[std::size_t(parent)];const auto owner_name=perfsage::hitrace_name(owner.name());
             if(prefix(owner_name,"AcquireBuffer name:")) {
                 const auto queue=number(owner_name,"queueId:");const auto* pid=store.process_id(f.tid);
                 if(!queue.empty()&&pid&&*pid>0&&
@@ -402,9 +402,9 @@ Value BufferDependencyIndex::investigate(const ScopeDescriptor& scope,const Scop
     for(std::size_t i=0;i<evidence.calls.size/9;++i) {
         poll(c);const I source=evidence.source_calls.data[i*2+1];
         if(source<0||std::size_t(source)>=calls.size())throw std::runtime_error("invalid buffer source call");
-        const auto& call=calls[std::size_t(source)];const auto type=kind(perfsage::hitrace_name(call.name));
+        const auto& call=calls[std::size_t(source)];const auto type=kind(perfsage::hitrace_name(call.name()));
         if((type!=Kind::producer&&type!=Kind::request)||!call.closed||call.asynchronous||
-            perfsage::non_stack_marker(call.name,call.asynchronous)||!visited.insert(source).second)continue;
+            perfsage::non_stack_marker(call.name(),call.asynchronous)||!visited.insert(source).second)continue;
         bool waited=false;
         for(const auto& range:ranges) {
             const I a=std::max(call.start(),range.first),b=std::min(call.end(),range.second);
@@ -705,7 +705,7 @@ Value BufferDependencyIndex::release_facts(const Value& packet,const ScopeDescri
         auto call=std::lower_bound(functions.begin(),functions.end(),permitted_ranges.empty()?release_start:permitted_ranges.front().first,[](const auto& f,I t){return f.start()<t;});
         for(;call!=functions.end()&&call->start()<release_start;++call) {
             poll(c);if(!call->closed||call->asynchronous||call->end()>release_start||call->end()>scope.end_ns||
-                call->end()<=call->start()||perfsage::non_stack_marker(call->name,call->asynchronous))continue;
+                call->end()<=call->start()||perfsage::non_stack_marker(call->name(),call->asynchronous))continue;
             if(std::none_of(permitted_ranges.begin(),permitted_ranges.end(),[&](const auto& r){return r.first<=call->start()&&call->end()<=r.second;}))continue;
             if(samples.size()==128){truncated=true;break;}
             Value sample=proof(*call);I known=0,running=0;

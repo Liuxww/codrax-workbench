@@ -80,7 +80,7 @@ LifecycleFactsSource::LifecycleFactsSource(const facts::Store& store,const Value
     std::vector<PerfsageLifecycleFunction> functions,lock_functions;
     for(const auto& thread:store.function_threads())for(const auto& function:thread.second) {
         if((functions.size()&1023u)==0)poll(control);
-        const auto& name=function.name;
+        const auto& name=function.name();
         constexpr std::string_view marker="contention";
         if(function.end()>function.start()&&std::search(name.begin(),name.end(),marker.begin(),marker.end(),
             [](char actual,char lower){return actual==lower||actual==lower-('a'-'A');})!=name.end()) {
@@ -204,7 +204,7 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
             {"relationship",Object{{"kind","lock_owner_wakeup"},{"waiting_thread_id",row[1]},
                 {"identity",id},{"intervals",Array{Object{{"start_ns",row[3]},{"end_ns",row[4]}}}}}},
             {"lifecycle_contract","public-lock/1"},{"owner_incarnation",row[7]},
-            {"marker",Object{{"name",marker.name},{"thread_id",marker.tid},{"start_ns",marker.start()},{"end_ns",marker.end()},
+            {"marker",Object{{"name",marker.name()},{"thread_id",marker.tid},{"start_ns",marker.start()},{"end_ns",marker.end()},
                 {"source_lines",Array{marker.line,marker.end_line}},{"marker_complete",marker.closed}}},
             {"wake_evidence",Object{{"timestamp_ns",wake.stamp},{"wait_start_ns",wake.wait_start},
                 {"waker_tid",wake.waker()},{"wakee_tid",wake.wakee},{"source_line",wake.line()}}},
@@ -234,7 +234,7 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
         const auto& submit=*data_->tasks[std::size_t(row[1])];const auto& run=*data_->tasks[std::size_t(row[2])];
         tasks.push(Object{{"identity","public-ffrt:"+std::to_string(row[0])},{"submitted_ns",row[3]},
             {"execution_start_ns",row[4]},{"execution_end_ns",row[5]},{"worker_tid",tid},
-            {"submission_marker",submit.name},{"execution_marker",run.name},
+            {"submission_marker",submit.name()},{"execution_marker",run.name()},
             {"submission_evidence",Array{submit.line,submit.end_line}},
             {"execution_evidence",Array{run.line,run.end_line}},
             {"readiness","unobserved"},{"completion","unobserved"},
@@ -303,15 +303,15 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
         for(const auto* fn:lock_thread->second) {
             if(!fn->closed||fn->asynchronous)continue;
             bool overlaps=false;for(const auto& range:spans)overlaps|=fn->start()<range.end_ns&&fn->end()>range.start_ns;
-            if(overlaps){selected.push_back(fn);names.push_back(fn->name.data());lengths.push_back(fn->name.size());}
+            if(overlaps){selected.push_back(fn);names.push_back(fn->name().data());lengths.push_back(fn->name().size());}
         }
         std::vector<I> decoded(selected.size()*14);
         if(perfsage_lock_markers(names.data(),lengths.data(),selected.size(),decoded.data()))throw std::runtime_error("invalid scoped lock-owner markers");
         for(std::size_t i=0;i<selected.size();++i) {
             poll(control);if(!decoded[i*14])continue;const auto& fn=*selected[i];const auto* decoded_row=decoded.data()+i*14;
             const I raw_owner=decoded_row[1];
-            const auto owner_name=decoded_row[7]>0?std::string_view(fn.name).substr(std::size_t(decoded_row[6]),std::size_t(decoded_row[7])):std::string_view{};
-            const auto part=[&](std::size_t slot){return decoded_row[slot+1]>0?fn.name.substr(std::size_t(decoded_row[slot]),std::size_t(decoded_row[slot+1])):std::string();};
+            const auto owner_name=decoded_row[7]>0?std::string_view(fn.name()).substr(std::size_t(decoded_row[6]),std::size_t(decoded_row[7])):std::string_view{};
+            const auto part=[&](std::size_t slot){return decoded_row[slot+1]>0?fn.name().substr(std::size_t(decoded_row[slot]),std::size_t(decoded_row[slot+1])):std::string();};
             const std::string kind=decoded_row[0]==1?"art_runtime_lock":"java_monitor";
             const auto key=decoded_row[0]==1?part(2):!part(10).empty()?part(10):!part(12).empty()?part(12):"Monitor";
             for(const auto& range:spans) {
@@ -323,7 +323,7 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
                     const auto resolution=perfsage::analysis::resolve_lock_owner(store,tid,fn.pid,raw_owner,owner_name,x,y);
                     const I owner=resolution.thread_id;
                     Value observation=Object{{"thread_id",owner>0?Value(owner):Value()},{"owner_tid_raw",raw_owner>0?Value(raw_owner):Value()},
-                        {"waiting_thread_id",tid},{"marker",fn.name},{"start_ns",a},{"end_ns",b},
+                        {"waiting_thread_id",tid},{"marker",fn.name()},{"start_ns",a},{"end_ns",b},
                         {"lock_group",Array{kind,key}},
                         {"intervals",Array{Value(Object{{"start_ns",x},{"end_ns",y}})}},
                         {"owner_source",resolution.source},{"wake_source_line",resolution.wake_line},
@@ -414,7 +414,7 @@ Value LifecycleFactsSource::query_bounded(I tid,const std::vector<ThreadRange>& 
                 if(function.parent>=0&&std::size_t(function.parent)<source_functions.size())
                     parent=sqlite?Value(source_functions[std::size_t(function.parent)].line):Value(function.parent);
                 functions.push(Object{{"id",sqlite?Value(function.line):Value(I(position))},{"parent_id",parent},
-                    {"name",function.name},{"thread_id",worker},{"start_ns",left},{"end_ns",right},
+                    {"name",function.name()},{"thread_id",worker},{"start_ns",left},{"end_ns",right},
                     {"states_ns",std::move(call_measured)},{"unknown_ns",right-left-call_known},
                     {"complete",call_known==right-left},{"scheduler_coverage_complete",call_known==right-left},
                     {"marker_complete",function.closed},{"is_async",function.asynchronous},

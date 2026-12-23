@@ -27,7 +27,7 @@ struct Event {I tid,pid,identity;const Function* call;};
 bool event_order(const Event& a,const Event& b){return std::make_tuple(a.call->start(),a.tid,a.call->end())<std::make_tuple(b.call->start(),b.tid,b.call->end());}
 Value project_event(const Event& row) {
     return Object{{"thread_id",row.tid},{"process_id",row.pid},{"start_ns",row.call->start()},
-        {"end_ns",row.call->end()},{"name",row.call->name},{"source_line",row.call->line}};
+        {"end_ns",row.call->end()},{"name",row.call->name()},{"source_line",row.call->line}};
 }
 I identity(const std::string& name) {
     static const std::regex pattern(R"((?:^|[#.: ])(?:syncAndDrawFrame|drawFrames?)\s+([0-9]+)\b)",std::regex::icase);
@@ -76,17 +76,17 @@ WindowSubmissionIndex::WindowSubmissionIndex(const facts::Store& store,const Con
         if(owner&&is_render_thread)data->render_threads[*owner].insert(thread.first);
         for(const auto& call:thread.second) {
             if((visited++&4095u)==0)check(control);
-            if(!call.closed&&!call.asynchronous&&analysis::application_frame_identity(call.name)>=0)
+            if(!call.closed&&!call.asynchronous&&analysis::application_frame_identity(call.name())>=0)
                 data->unclosed_frames[thread.first].push_back({thread.first,call.pid,-1,&call});
-            if(!call.closed||call.end()<=call.start()||call.asynchronous||perfsage::non_stack_marker(call.name,call.asynchronous))continue;
+            if(!call.closed||call.end()<=call.start()||call.asynchronous||perfsage::non_stack_marker(call.name(),call.asynchronous))continue;
             const I pid=call.pid>0?call.pid:owner?*owner:-1;if(pid<=0)continue;
-            const I main_id=analysis::application_frame_identity(call.name);
+            const I main_id=analysis::application_frame_identity(call.name());
             if(main_id>=0)data->application_frames[thread.first].push_back({thread.first,pid,main_id,&call});
-            if(std::regex_search(call.name,blocking))data->blocking_calls[thread.first].rows.push_back({thread.first,pid,-1,&call});
+            if(std::regex_search(call.name(),blocking))data->blocking_calls[thread.first].rows.push_back({thread.first,pid,-1,&call});
             if(is_render_thread)data->render_threads[pid].insert(thread.first);
-            const I id=identity(call.name);Event event{thread.first,pid,id,&call};
+            const I id=identity(call.name());Event event{thread.first,pid,id,&call};
             if(id>=0){data->frames[{pid,id}].push_back(event);data->render_threads[pid].insert(thread.first);}
-            else if(std::regex_search(call.name,swap)) {
+            else if(std::regex_search(call.name(),swap)) {
                 data->markers[pid].rows.push_back(event);
                 data->thread_markers[{pid,thread.first}].push_back(event);
             }
@@ -360,7 +360,7 @@ Value WindowSubmissionIndex::project(const Value& input,I start,I end,const Cont
                     [](const Event& event,I stamp){return event.call->start()<stamp;});
                 for(;marker!=row_group->second.end()&&marker->call->start()<cursor->call->end();++marker) {
                     if(marker->call->end()>cursor->call->end())continue;
-                    const auto key=std::make_tuple(marker->tid,marker->call->start(),marker->call->end(),marker->call->name);
+                    const auto key=std::make_tuple(marker->tid,marker->call->start(),marker->call->end(),marker->call->name());
                     if(!frame_seen.insert(key).second)continue;++count;
                     if(seen.insert(key).second) {
                         auto projected=project_event(*marker);projected["frame_id"]=std::to_string(id);markers.push_back(std::move(projected));
@@ -446,9 +446,9 @@ Value WindowSubmissionIndex::project(const Value& input,I start,I end,const Cont
             auto cursor=std::lower_bound(calls.begin(),calls.end(),a,[](const Function& call,I stamp){return call.start()<stamp;});
             for(;cursor!=calls.end()&&cursor->start()<b;++cursor) {
                 if(cursor->end()>b||cursor->end()<=cursor->start()||(cursor->start()==a&&cursor->end()==b)||
-                    cursor->asynchronous||perfsage::non_stack_marker(cursor->name,cursor->asynchronous))continue;
-                if(std::regex_search(cursor->name,draw)||
-                    (!std::regex_search(cursor->name,bookkeeping)&&cursor->end()-cursor->start()>=1000000)) {empty=false;break;}
+                    cursor->asynchronous||perfsage::non_stack_marker(cursor->name(),cursor->asynchronous))continue;
+                if(std::regex_search(cursor->name(),draw)||
+                    (!std::regex_search(cursor->name(),bookkeeping)&&cursor->end()-cursor->start()>=1000000)) {empty=false;break;}
             }
         }
         if(empty) {

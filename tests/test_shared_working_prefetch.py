@@ -496,7 +496,8 @@ def test_shared_input_budget_covers_reads_and_native_borrowing(tmp_path,monkeypa
         pool.close()
 
 
-@pytest.mark.parametrize('mode',['same_device','other_device','budget_denied','outgrown'])
+@pytest.mark.parametrize('mode',['same_device','other_device','budget_denied','outgrown',
+                                 'larger_fits','smaller_fits','local_cap'])
 def test_direct_shared_snapshot_never_maps_the_original(tmp_path,monkeypatch,mode):
     from perfsage import native_unit
     from perfsage.workbench.compute_pool import ComputeClient, ComputePool
@@ -510,23 +511,40 @@ def test_direct_shared_snapshot_never_maps_the_original(tmp_path,monkeypatch,mod
         sources[0]['file_identity']['fingerprint'][0]+=1
     if mode=='outgrown':
         with Path(sources[-1]['path']).open('ab') as f:f.write(b'additional bytes')
+    if mode in ('larger_fits','smaller_fits','local_cap'):
+        path=Path(sources[1]['path'])
+        with path.open('ab') as f:f.write(b'additional bytes')
+        identity=immutable_identity(path,'shared',fingerprint(path.stat()))
+        sources[1].update(size_bytes=path.stat().st_size,file_identity=identity,sha256=identity['key'])
+    kept={'outgrown':0,'larger_fits':1,'smaller_fits':0,'local_cap':1}.get(mode)
     run=tmp_path/'run';run.mkdir()
     weight=sum(s['size_bytes'] for s in sources)
-    pool=ComputePool(1,input_capacity=0 if mode=='budget_denied' else weight)
+    grant=sources[kept]['size_bytes'] if mode in ('larger_fits','smaller_fits','local_cap') else weight
+    if mode=='local_cap':
+        monkeypatch.setattr(execution,'admission_memory_status',lambda *_:dict(available_bytes=2*grant,budget_bytes=None))
+    pool=ComputePool(1,input_capacity=0 if mode=='budget_denied' else grant)
     pool.start()
     pool.register('analysis',(1,'analysis'))
     analysis=ComputeClient(pool.address,'analysis',1)
     read=source_preparation.read_window_inputs
     reads=[]
     def checked_read(*args,**kwargs):
-        assert pool._call(lambda:pool.input_used)==weight
+        assert pool._call(lambda:pool.input_used)==grant
         assert pool._call(lambda:pool.compute.used)==0
         reads.append(current_thread().name)
         return read(*args,**kwargs)
 
     def kernel(request,*,cancelled,window_inputs=None):
         assets=request['input_assets']
-        if mode in ('same_device','other_device'):
+        if kept is not None:
+            assert pool._call(lambda:pool.input_used)==grant
+            assert bytes(window_inputs[kept])==Path(sources[kept]['path']).read_bytes()
+            assert window_inputs[1-kept] is None
+            assert not assets[kept].get('local_copy_identity')
+            copy=assets[1-kept]
+            assert copy['local_copy_identity'] and run/'case-inputs/u0' in Path(copy['path']).parents
+            assert Path(copy['path']).read_bytes()==Path(sources[1-kept]['path']).read_bytes()
+        elif mode in ('same_device','other_device'):
             assert all(bytes(b)==Path(s['path']).read_bytes() for s,b in zip(sources,window_inputs))
             assert pool._call(lambda:pool.input_used)==weight
             assert not (run/'case-inputs/u0').exists()
@@ -547,7 +565,8 @@ def test_direct_shared_snapshot_never_maps_the_original(tmp_path,monkeypatch,mod
         assert refs[0]['frames']==0
         assert pool._call(lambda:pool.input_used)==0
         if mode=='budget_denied':assert not reads
-        if mode in ('same_device','other_device','outgrown'):assert len(reads)==1 and reads[0].startswith('shared-copy')
+        else:assert len(reads)==1 and reads[0].startswith('shared-copy')
+        assert not (run/'case-inputs/u0').exists()
         assert all(Path(s['path']).is_file() for s in sources)
     finally:
         pool.close()
@@ -636,7 +655,8 @@ def test_direct_shared_snapshot_cancel_releases_input_lease_and_retries(tmp_path
 
 
 @pytest.mark.parametrize('format',['text_ftrace','openharmony_sys'])
-def test_direct_shared_raw_native_window_survives_original_removal(tmp_path,monkeypatch,format):
+@pytest.mark.parametrize('partial',[False,True])
+def test_direct_shared_raw_native_window_survives_original_removal(tmp_path,monkeypatch,format,partial):
     from perfsage import native_unit
     if format=='text_ftrace':
         from test_native_text_window_facts import request
@@ -652,12 +672,16 @@ def test_direct_shared_raw_native_window_survives_original_removal(tmp_path,monk
     data.pop('input_assets')
     config=data['manifest']['config']
     config['frame_fact_window_ms']=200
+    if partial:
+        cap=max(s['size_bytes'] for s in sources)
+        monkeypatch.setattr(execution,'admission_memory_status',lambda *_:dict(available_bytes=2*cap,budget_bytes=None))
     run=tmp_path/'run';run.mkdir()
     original=native_unit.execute
     observed=[]
     def checked(request,*,cancelled,window_inputs,**options):
-        assert all(b is not None for b in window_inputs)
-        assert not any(a.get('local_copy_identity') for a in request['input_assets'])
+        assert sum(b is None for b in window_inputs)==int(partial)
+        for asset,buf in zip(request['input_assets'],window_inputs):
+            assert bool(asset.get('local_copy_identity'))==(buf is None)
         for source in sources:Path(source['path']).unlink()
         outcome=original(request,cancelled=cancelled,window_inputs=window_inputs,**options)
         assert not window_inputs

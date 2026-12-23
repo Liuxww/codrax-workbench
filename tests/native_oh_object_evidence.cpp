@@ -13,7 +13,7 @@ int main() try {
     store->states[10]={{0,100,1,2,0,1}};
     const auto add=[&](I a,I b,I parent,std::string name){
         perfsage::facts::Function f;f.set_start(a);f.set_end(b);f.parent=parent;f.tid=10;f.pid=10;
-        f.name=std::move(name);f.closed=true;store->functions[10].push_back(std::move(f));
+        f.set_name(std::move(name));f.closed=true;store->functions[10].push_back(std::move(f));
     };
     add(0,100,-1,"H:CustomNodeUpdate name:Card,id:1113");
     add(1,90,0,"H:JSView: ExecuteRerender");add(2,70,1,"H:GC::Mark");

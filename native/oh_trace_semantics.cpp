@@ -132,7 +132,7 @@ std::shared_ptr<const OhObjectBindings> bind_oh_objects(const facts::Store& stor
             if(owners.size()+path.size()>=OhObjectBindings::max_ancestors)
                 return limited(OhObjectBindings::Status::budget_limited);
             ++result->visited_ancestors;
-            OhObjectIdentity parsed;const auto status=decode_oh_object(row.name,parsed);
+            OhObjectIdentity parsed;const auto status=decode_oh_object(row.name(),parsed);
             path.push_back(cursor);
             if(status==Parse::invalid){owner=-2;break;}
             if(status==Parse::object) {

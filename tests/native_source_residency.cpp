@@ -20,7 +20,7 @@ int main() {
             Store store;const I tid=100+index;store.names[tid]="main";store.processes[tid]=tid;
             store.first=0;store.last=100;store.event_count=2;
             perfsage::facts::Function call;call.tid=tid;call.pid=tid;call.set_start(1);call.set_end(50);
-            call.name="Choreographer#doFrame 1";call.closed=true;call.line=1;call.end_line=2;
+            call.set_name("Choreographer#doFrame 1");call.closed=true;call.line=1;call.end_line=2;
             store.functions[tid].push_back(std::move(call));
             store.states[tid].push_back({0,100,1,2,0,1});return store;
         };

@@ -41,7 +41,7 @@ public:
             for(const auto& row:functions) {
                 if((source_rows_scanned++&4095u)==0u)poll(c);
                 if(row.start()==row.end())++count;
-                if(row.closed&&perfsage::analysis::render_frame_identity(row.name)>=0)++count;
+                if(row.closed&&perfsage::analysis::render_frame_identity(row.name())>=0)++count;
             }
         }
         marker_rows=count;
@@ -64,7 +64,7 @@ public:
             // legacy overlap candidate grammar retains interior point rows.
             if(row.start()==row.end())rows.push_back({tid,I(-2),tid,I(n),row.start(),row.end()});
             if(!row.closed)continue;
-            const I identity=perfsage::analysis::render_frame_identity(row.name);if(identity<0)continue;
+            const I identity=perfsage::analysis::render_frame_identity(row.name());if(identity<0)continue;
             const auto* pid=store->process_id(tid);
             rows.push_back({pid?*pid:I(-1),identity,tid,I(n),row.start(),row.end()});
         }
@@ -182,7 +182,7 @@ bool indexed_comparison_post_wait_seen(const ComparisonFrameWorkIndex& i,const S
     bool seen=false;
     visit_comparison_frame_main_functions(i,original,main_tid,c,[&](const auto& rows){
         for(const auto* row:rows)if(row->closed&&row->start()<end&&row->end()>start&&
-            row->name.find("postAndWait")!=std::string::npos){seen=true;break;}
+            row->name().find("postAndWait")!=std::string::npos){seen=true;break;}
     });
     return seen;
 }

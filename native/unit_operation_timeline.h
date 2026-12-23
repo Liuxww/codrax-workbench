@@ -637,7 +637,7 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         for(;it!=calls.end()&&it->start()<end;++it) {
             if((it->line&4095)==0)check(control);
             if(replay&&!oh&&!mixed&&ownerPid>0&&!app.empty()&&it->start()>=origin&&it->start()<stop&&it->closed){
-                const std::string_view s=it->name;
+                const std::string_view s=it->name();
                 if(s=="camera3->process_capture_request")requests.emplace_back(it->start(),it->line);
                 else if(s.substr(0,surfacePrefix.size())==surfacePrefix){
                     const auto suffix=s.substr(surfacePrefix.size());
@@ -649,8 +649,8 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
                 }
             }
             if(replay&&ownerPid>0&&it->pid==ownerPid&&it->start()>=origin&&it->start()<stop&&
-               (!mixed||it->name.compare(0,2,"H:")!=0)){
-                if(const auto* kind=replay_output(it->name,worker?std::string_view(*worker):std::string_view{},oh)){
+               (!mixed||it->name().compare(0,2,"H:")!=0)){
+                if(const auto* kind=replay_output(it->name(),worker?std::string_view(*worker):std::string_view{},oh)){
                     auto& samples=streams[{kind,tid}];
                     const auto us=(it->start()-origin)/1000;
                     // Audio activity drives an indicator, not a waveform or a sample count.
@@ -659,9 +659,9 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
                 }
             }
             const bool synchronous=views&&it->closed&&!it->asynchronous;
-            if(synchronous&&it->name=="inflate"&&it->pid==owners.at(mixed?"guest":"android").integer())
+            if(synchronous&&it->name()=="inflate"&&it->pid==owners.at(mixed?"guest":"android").integer())
                 inflateEnd=std::max<I>(inflateEnd,it->end());
-            observe(it->name,it->start(),it->closed?it->end():-1,tid,it->pid,it->line,
+            observe(it->name(),it->start(),it->closed?it->end():-1,tid,it->pid,it->line,
                     synchronous&&it->start()<inflateEnd&&it->end()<=inflateEnd);
         }
     }

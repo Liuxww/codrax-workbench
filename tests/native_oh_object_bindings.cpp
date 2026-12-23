@@ -40,7 +40,7 @@ std::shared_ptr<perfsage::facts::Store> example() {
     s->states[10]={{0,100,1,2,0,1}};
     const auto add=[&](I a,I b,I parent,std::string name) {
         perfsage::facts::Function f;f.set_start(a);f.set_end(b);f.parent=parent;f.tid=10;f.pid=10;
-        f.name=std::move(name);f.closed=true;s->functions[10].push_back(std::move(f));
+        f.set_name(std::move(name));f.closed=true;s->functions[10].push_back(std::move(f));
     };
     add(0,100,-1,"H:CustomNodeUpdate name:Card,id:1113");
     add(1,90,0,"H:JSView: ExecuteRerender");
@@ -91,14 +91,14 @@ void checks() {
     I work=0;for(const auto& row:e->oh_objects->calls)work+=row.exclusive_running_ns;
     assert(work==80); // Same source call in disjoint fragments is not deduped away.
     store=example();
-    store->functions[10][3].name=store->functions[10][0].name;
+    store->functions[10][3].set_name(store->functions[10][0].name());
     e=query(store,{{10,0,100}},sources,port);
     assert(e->oh_objects->objects.size()==2);
     assert(e->oh_objects->objects[0].identity.node_id==e->oh_objects->objects[1].identity.node_id);
     assert(e->oh_objects->objects[0].source_call!=e->oh_objects->objects[1].source_call);
     assert(e->oh_objects->calls[0].object!=e->oh_objects->calls[3].object);
     // Equal raw labels and node IDs never merge separate recorded marker calls.
-    store=example();store->functions[10][0].name="H:CustomNodeUpdate name:Card,id:bad";
+    store=example();store->functions[10][0].set_name("H:CustomNodeUpdate name:Card,id:bad");
     e=query(store,{{10,0,100}},sources,port);assert(e->oh_objects);
     assert(e->oh_objects->calls.size()==1&&e->oh_objects->objects[0].identity.node_id==1114);
     store=example();store->functions[10][0].asynchronous=true;
@@ -106,7 +106,7 @@ void checks() {
     assert(e->oh_objects->calls.size()==1); // No async-to-sync inheritance.
     store=example();store->states[10]={{0,10,1,2,0,1},{30,100,3,4,0,1}};
     e=query(store,{{10,0,100}},sources,port);assert(e->oh_objects->bound_running_ns==80);
-    store=example();store->functions[10][0].name="business";store->functions[10][3].name="more business";
+    store=example();store->functions[10][0].set_name("business");store->functions[10][3].set_name("more business");
     e=query(store,{{10,0,100}},sources,port);assert(!e->oh_objects);
     store=example();store->functions[10][1].parent=1;
     bool invalid_parent=false;
@@ -120,7 +120,7 @@ void checks() {
     store=example();store->functions[10].clear();store->states[10]={{0,2000,1,2,0,1}};
     for(I i=0;i<I(OhObjectBindings::max_objects)+1;++i) {
         perfsage::facts::Function f;f.set_start(i);f.set_end(i+1);f.tid=10;f.pid=10;f.closed=true;
-        f.name="H:CustomNodeUpdate name:Card,id:"+std::to_string(i);store->functions[10].push_back(std::move(f));
+        f.set_name("H:CustomNodeUpdate name:Card,id:"+std::to_string(i));store->functions[10].push_back(std::move(f));
     }
     e=query(store,{{10,0,2000}},sources,port);
     assert(e->oh_objects->status==OhObjectBindings::Status::budget_limited);

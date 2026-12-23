@@ -52,25 +52,25 @@ I capture(std::string_view text,const char* expression) {
     I n=-1;const auto parsed=std::from_chars(first,last,n);
     return parsed.ec==std::errc()&&parsed.ptr==last?n:-1;
 }
-bool has(const Function& f,const char* text){return perfsage::hitrace_name(f.name).find(text)!=std::string_view::npos;}
-bool named(const Function& f,const char* text){return perfsage::hitrace_name(f.name)==text;}
+bool has(const Function& f,const char* text){return perfsage::hitrace_name(f.name()).find(text)!=std::string_view::npos;}
+bool named(const Function& f,const char* text){return perfsage::hitrace_name(f.name())==text;}
 std::string callback_package(const Function& f) {
-    const auto name=perfsage::hitrace_name(f.name);const auto begin=name.find("SurfaceView[");
+    const auto name=perfsage::hitrace_name(f.name());const auto begin=name.find("SurfaceView[");
     if(begin==std::string_view::npos)return {};
     const auto end=name.find('/',begin+12);if(end==std::string_view::npos)return {};
     return std::string(name.substr(begin+12,end-begin-12));
 }
 bool contains(const Function& f,I stamp){return f.start()<=stamp&&stamp<f.end();}
-bool usable(const Function& f){return f.closed&&f.end()>f.start()&&!f.asynchronous&&!perfsage::non_stack_marker(f.name,f.asynchronous);}
+bool usable(const Function& f){return f.closed&&f.end()>f.start()&&!f.asynchronous&&!perfsage::non_stack_marker(f.name(),f.asynchronous);}
 std::string surface(const Function& f) {
-    const auto name=perfsage::hitrace_name(f.name);
+    const auto name=perfsage::hitrace_name(f.name());
     const auto pos=name.find("name: ");if(pos==std::string_view::npos)return {};
     const auto first=pos+6;const auto last=name.find(" queueId:",first);
     return std::string(name.substr(first,last==std::string_view::npos?last:last-first));
 }
 Value content_proof(const Function& f,const facts::Store& store) {
     Value value=Object{{"thread_id",f.tid},{"start_ns",f.start()},{"end_ns",f.end()},
-        {"source_line",f.line},{"name",f.name},{"source_context","containing_native_source"},
+        {"source_line",f.line},{"name",f.name()},{"source_context","containing_native_source"},
         {"closed",f.closed},{"open_end",!f.closed},{"original_start_ns",f.start()},{"original_end_ns",f.end()}};
     const auto& rows=store.function_rows(f.tid);
     const auto first=reinterpret_cast<std::uintptr_t>(rows.data()),position=reinterpret_cast<std::uintptr_t>(&f);
@@ -103,7 +103,7 @@ bool maybe_vsync_request(std::string_view name) {
 std::string node_identity(const Function& f,bool parent=false,bool draw=false) {
     static const std::regex node(R"(surfaceHandler\(id:\s*([0-9]+)\))"),ancestor(R"(parentNodeId\s*=\s*([0-9]+))"),
         drawn(R"(^RSSurfaceRenderNodeDrawable::OnDraw\[.*\].*?, id:([0-9]+), alpha:)" );
-    const auto name=perfsage::hitrace_name(f.name);
+    const auto name=perfsage::hitrace_name(f.name());
     if(!draw&&name.find(parent?"parentNodeId":"surfaceHandler(id:")==std::string_view::npos)return {};
     std::match_results<std::string_view::const_iterator> match;
     if(!std::regex_search(name.begin(),name.end(),match,draw?drawn:parent?ancestor:node))return {};
@@ -266,14 +266,14 @@ struct ContentPathIndex::Data {
         for(;cursor!=calls.end()&&cursor->start()<composition.end();++cursor) {
             check(control);
             if(has(*cursor,"RSRenderSurfaceLayer::GetDelegateMode in:")&&
-                cursor->name.find(token)!=std::string::npos)return true;
+                cursor->name().find(token)!=std::string::npos)return true;
         }
         return false;
     }
     Value presentation(const Acquired& acquired,const Function& flush,const Function& composition,
             const Function& commit,const Function& wait,const ControlView& control) const {
         if(acquired.node.empty()||!node_in_batch(acquired,composition,control))return Value();
-        const I vsync=capture(commit.name,R"(vsyncId:\s*([0-9]+))");
+        const I vsync=capture(commit.name(),R"(vsyncId:\s*([0-9]+))");
         if(vsync<0)return Value();
         const auto& calls=store->function_rows(acquired.call->tid);
         auto cursor=std::lower_bound(calls.begin(),calls.end(),acquired.call->end(),
@@ -281,7 +281,7 @@ struct ContentPathIndex::Data {
         const Function* recorded_flush=nullptr;bool video=false;
         for(;cursor!=calls.end()&&cursor->start()<commit.start();++cursor) {
             check(control);
-            const auto name=perfsage::hitrace_name(cursor->name);
+            const auto name=perfsage::hitrace_name(cursor->name());
             if(name.rfind("AcquireBuffer name:",0)==0)break;
             if(name=="video node: "+acquired.node)video=true;
             if(name.rfind("RecordFlushTime ",0)!=0||capture(name,R"(vsyncId:\s*([0-9]+))")!=vsync)continue;
@@ -289,14 +289,14 @@ struct ContentPathIndex::Data {
             recorded_flush=&*cursor;
         }
         if(!recorded_flush)return Value();
-        const I stamp=capture(recorded_flush->name,R"(flushTimestamp:\s*([0-9]+))");
+        const I stamp=capture(recorded_flush->name(),R"(flushTimestamp:\s*([0-9]+))");
         if(stamp<flush.start()||stamp>flush.end())return Value();
         const auto records=buffer_present_times.find({pid(commit.tid),stamp});
         if(records==buffer_present_times.end())return Value();
         const Function* record=nullptr;I presented=-1;
         for(const auto* row:records->second) {
             check(control);
-            const I time=capture(row->name,R"(presentTimestamp:\s*([0-9]+))");
+            const I time=capture(row->name(),R"(presentTimestamp:\s*([0-9]+))");
             // The exact producer timestamp and selected Fence interval must
             // agree. Merely returning from any Fence never proves presentation.
             if(time<wait.start()||time>wait.end()||row->start()<time)continue;
@@ -305,7 +305,7 @@ struct ContentPathIndex::Data {
         }
         if(!record)return Value();
         return Object{{"status","presented"},{"presented_ns",presented},{"flush_timestamp_ns",stamp},
-            {"display_id",capture(wait.name,R"(PresentFence_([0-9]+))")},
+            {"display_id",capture(wait.name(),R"(PresentFence_([0-9]+))")},
             {"layer_kind",video?"video":"surface"},{"node_id",acquired.node},
             {"flush_time_ref",proof(*recorded_flush)},{"present_time_ref",proof(*record)},
             {"association","queue_generation_node_cycle_flush_timestamp_fence_interval"}};
@@ -331,7 +331,7 @@ struct ContentPathIndex::Data {
             if(failure)*failure=reason;return {nullptr,nullptr};
         };
         if(pid(wait.tid)<=0)return fail("present_fence_process_identity_unavailable");
-        const I display=capture(wait.name,R"(PresentFence_([0-9]+))"),serial=capture(wait.name,R"(PresentFence_[0-9]+\s+([0-9]+))");
+        const I display=capture(wait.name(),R"(PresentFence_([0-9]+))"),serial=capture(wait.name(),R"(PresentFence_[0-9]+\s+([0-9]+))");
         if(display<0||serial<0)return fail("present_fence_key_unavailable");
         const Function* composition=nullptr;
         const auto fences=fence_keys.find({pid(wait.tid),display,serial});
@@ -366,7 +366,7 @@ struct ContentPathIndex::Data {
         const auto first_wait=std::upper_bound(wait_prefix_end.begin(),wait_prefix_end.end(),start);
         for(std::size_t i=std::size_t(first_wait-wait_prefix_end.begin());i<waits.size();++i) {
             const auto* row=waits[i];if(row->start()>=end)break;if(row->end()<=start)continue;
-            const I domain=capture(row->name,R"(PresentFence_([0-9]+))");
+            const I domain=capture(row->name(),R"(PresentFence_([0-9]+))");
             if(display_domain>=0&&domain!=display_domain)return fail("multiple_present_fence_domains");
             display_domain=domain;
             if(!wait||row->start()>wait->start())wait=row;
@@ -451,7 +451,7 @@ struct ContentPathIndex::Data {
             !draw&&egl?"native_egl":"buffer_producer";
         if(out.tid==out.pid&&path!="oh_native_window")path="main_buffer_producer";
         if(draw) {
-            const I id=capture(draw->name,R"((?:DrawFrames?|drawFrames?|syncAndDrawFrame)\s+([0-9]+))");
+            const I id=capture(draw->name(),R"((?:DrawFrames?|drawFrames?|syncAndDrawFrame)\s+([0-9]+))");
             const Function* main=nullptr;
             const auto candidates=application_ids.find({out.pid,id});
             if(id>=0&&candidates!=application_ids.end())
@@ -506,7 +506,7 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
                 else data->fences.push_back(&f);
             }
             if(!usable(f))continue;
-            const auto semantic=perfsage::hitrace_name(f.name);
+            const auto semantic=perfsage::hitrace_name(f.name());
             if(application_pid<=0&&semantic.rfind("RecordBufferTime ",0)==0) {
                 const I stamp=capture(semantic,R"(flushTimeStamp:\s*([0-9]+))");
                 if(stamp>=0)data->buffer_present_times[{data->pid(f.tid),stamp}].push_back(&f);
@@ -519,7 +519,7 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
             if(named(f,"eglSwapBuffers")||named(f,"eglSwapBuffersWithDamageKHR"))
                 data->egl_swaps[thread.first].push_back(&f);
             if(has(f,"Choreographer#doFrame ")) {
-                const I id=capture(f.name,R"(doFrame\s+([0-9]+))");
+                const I id=capture(f.name(),R"(doFrame\s+([0-9]+))");
                 if(id>=0)data->application_ids[{data->pid(thread.first),id}].push_back(&f);
             }
             if(has(f,"DrawFrame")||has(f,"drawFrame")||has(f,"syncAndDrawFrame")||has(f,"prepareAndDraw "))
@@ -541,12 +541,12 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
             // composer adapters; the kernel comm is not its identity.
             if(semantic.rfind("CommitLayers ",0)==0)data->commits[thread.first].push_back(&f);
             if(semantic.rfind("FlushBuffer name:",0)==0||semantic.rfind("DoFlushBuffer name:",0)==0) {
-                const I queue=capture(f.name,R"(queueId:\s*([0-9]+))"),
-                    seq=capture(f.name,semantic.rfind("DoFlushBuffer",0)==0?R"(seq:\s*([0-9]+))":R"(sequence:\s*([0-9]+))");
+                const I queue=capture(f.name(),R"(queueId:\s*([0-9]+))"),
+                    seq=capture(f.name(),semantic.rfind("DoFlushBuffer",0)==0?R"(seq:\s*([0-9]+))":R"(sequence:\s*([0-9]+))");
                 if(queue>=0&&seq>=0)data->flushes.push_back({&f,queue,seq,surface(f)});
             }
             if(collect_drops&&semantic.rfind("DropBuffer name:",0)==0) {
-                const I queue=capture(f.name,R"(queueId:\s*([0-9]+))"),seq=capture(f.name,R"(seq:\s*([0-9]+))");
+                const I queue=capture(f.name(),R"(queueId:\s*([0-9]+))"),seq=capture(f.name(),R"(seq:\s*([0-9]+))");
                 if(queue>0&&seq>=0)drops.push_back({&f,queue,seq,surface(f)});
             }
             if(collect_drops&&(semantic.rfind("AcquireBuffer name:",0)==0||
@@ -559,21 +559,21 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
                 const I seq=capture(semantic,R"(acquire buffer sequence:\s*([0-9]+))");
                 if(seq>=0)consumed[{data->pid(f.tid),acquire_queue,seq}].push_back(f.start());
             }
-            if(has(f,"ReceiveVsync name:rs ")){last_cycle=capture(f.name,R"(now:\s*([0-9]+))");last_queue=-1;last_acquire=nullptr;}
+            if(has(f,"ReceiveVsync name:rs ")){last_cycle=capture(f.name(),R"(now:\s*([0-9]+))");last_queue=-1;last_acquire=nullptr;}
             if(semantic.rfind("AcquireBuffer name:",0)==0) {
-                last_queue=capture(f.name,R"(queueId:\s*([0-9]+))");last_acquire=&f;
+                last_queue=capture(f.name(),R"(queueId:\s*([0-9]+))");last_acquire=&f;
             }
             // BufferQueue emits this only after a successful dirty-list pop.
             // Unlike the optional RS debug point, the selected sequence is
             // inside the queue's own scope. Preserve that exact queue context.
             if(semantic.rfind("acquire buffer sequence:",0)==0&&last_acquire&&last_queue>=0&&last_cycle>=0&&
                 contains(*last_acquire,f.start())&&f.end()<=last_acquire->end()) {
-                const I seq=capture(f.name,R"(acquire buffer sequence:\s*([0-9]+))");
+                const I seq=capture(f.name(),R"(acquire buffer sequence:\s*([0-9]+))");
                 if(seq>=0)data->acquired.push_back({&f,last_queue,seq,last_cycle,{},{},last_acquire});
             }
             if(has(f,"AcquireBuffer success")&&last_queue>=0&&last_cycle>=0) {
-                const I seq=capture(f.name,R"(seq\s*=\s*([0-9]+))");
-                const I cycle=capture(f.name,R"(acquireTimeStamp\s*=\s*([0-9]+))");
+                const I seq=capture(f.name(),R"(seq\s*=\s*([0-9]+))");
+                const I cycle=capture(f.name(),R"(acquireTimeStamp\s*=\s*([0-9]+))");
                 if(seq>=0&&cycle==last_cycle)data->acquired.push_back({&f,last_queue,seq,cycle,node_identity(f),node_identity(f,true),last_acquire});
                 last_queue=-1;
             }
@@ -584,26 +584,26 @@ ContentPathIndex::ContentPathIndex(const facts::Store& store,const ControlView& 
     for(auto* groups:{&data->producers,&data->draws,&data->callbacks,&data->egl_swaps,&data->compositions,&data->commits,&data->rs_renders,&data->rs_mains})
         for(auto& group:*groups)group.second.finish();
     for(const auto& group:data->draws)for(const auto* call:group.second.rows) {
-        const I id=capture(call->name,R"((?:DrawFrames?|drawFrames?|syncAndDrawFrame)\s+([0-9]+))");
+        const I id=capture(call->name(),R"((?:DrawFrames?|drawFrames?|syncAndDrawFrame)\s+([0-9]+))");
         if(id>=0)data->draw_ids[{data->pid(call->tid),id}].push_back(call);
     }
     for(const auto& group:data->rs_mains)for(const auto* call:group.second.rows) {
-        const I id=capture(call->name,R"(vsyncId:\s*([0-9]+))");
+        const I id=capture(call->name(),R"(vsyncId:\s*([0-9]+))");
         if(id>=0)data->rs_main_ids[{data->pid(call->tid),id}].push_back(call);
     }
     for(const auto& group:data->rs_renders)for(const auto* call:group.second.rows) {
-        const I id=capture(call->name,R"(vsyncId:\s*([0-9]+))");
+        const I id=capture(call->name(),R"(vsyncId:\s*([0-9]+))");
         if(id>=0)data->rs_render_ids[{data->pid(call->tid),id}].push_back(call);
     }
     for(auto* rows:{&data->waits,&data->fences})std::stable_sort(rows->begin(),rows->end(),order);
     for(const auto* wait:data->waits) {
-        const I display=capture(wait->name,R"(PresentFence_([0-9]+))");
+        const I display=capture(wait->name(),R"(PresentFence_([0-9]+))");
         if(data->pid(wait->tid)>0&&display>=0)data->wait_streams[{data->pid(wait->tid),display}].push_back(wait);
     }
     I wait_end=-1;for(const auto* wait:data->waits){wait_end=std::max(wait_end,wait->end());data->wait_prefix_end.push_back(wait_end);}
     for(const auto* fence:data->fences) {
         if((visited++&1023u)==0)check(control);
-        const I display=capture(fence->name,R"(PresentFence_([0-9]+))"),serial=capture(fence->name,R"(PresentFence_[0-9]+\s+([0-9]+))");
+        const I display=capture(fence->name(),R"(PresentFence_([0-9]+))"),serial=capture(fence->name(),R"(PresentFence_[0-9]+\s+([0-9]+))");
         if(display>=0&&serial>=0)data->fence_keys[{data->pid(fence->tid),display,serial}].push_back(fence);
     }
     std::stable_sort(data->flushes.begin(),data->flushes.end(),[](const auto& a,const auto& b){return a.call->start()<b.call->start();});
@@ -782,8 +782,8 @@ Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,boo
             return finish("ambiguous","fence_boundary_domain_ambiguous");
         first=*a;last=*b;stream=&rows;endpoint_display=std::to_string(group.first.second);
         endpoints_adjacent=(*a!=*b)&&std::next(a)==b;
-        first_serial=capture((*a)->name,R"(PresentFence_[0-9]+\s+([0-9]+))");
-        last_serial=capture((*b)->name,R"(PresentFence_[0-9]+\s+([0-9]+))");
+        first_serial=capture((*a)->name(),R"(PresentFence_[0-9]+\s+([0-9]+))");
+        last_serial=capture((*b)->name(),R"(PresentFence_[0-9]+\s+([0-9]+))");
         serial_continuous=first_serial>=0&&last_serial>=0&&last_serial==first_serial+1;
     }
     if(!stream)return finish("unavailable","fence_start_boundaries_not_observed");
@@ -844,10 +844,10 @@ Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,boo
                 if(next<0||(*row)->start()<next){rs_main=*row;next=(*row)->start();ambiguous=false;}
                 else if((*row)->start()==next&&rs_main!=*row)ambiguous=true;
             }
-            const I vsync=rs_main?capture(rs_main->name,R"(vsyncId:\s*([0-9]+))"):-1;
+            const I vsync=rs_main?capture(rs_main->name(),R"(vsyncId:\s*([0-9]+))"):-1;
             if(rs_main&&!ambiguous&&vsync>=0)for(const auto& cycle:cycles)
                 if(d.pid(cycle.commit->tid)==pid&&cycle.composition->start()>=rs_main->start()&&
-                   capture(cycle.commit->name,R"(vsyncId:\s*([0-9]+))")==vsync) {
+                   capture(cycle.commit->name(),R"(vsyncId:\s*([0-9]+))")==vsync) {
                     if(selected&&selected->composition!=cycle.composition)ambiguous=true;selected=&cycle;
                 }
             if(!selected||ambiguous) {
@@ -871,7 +871,7 @@ Value ContentPathIndex::match_fence_window(const Value& frames,I start,I end,boo
             if(!selected||ambiguous)continue;
         }
         if(harmony||request_path) {
-            const I vsync=capture(selected->commit->name,R"(vsyncId:\s*([0-9]+))");
+            const I vsync=capture(selected->commit->name(),R"(vsyncId:\s*([0-9]+))");
             const auto mains=d.rs_main_ids.find({d.pid(selected->commit->tid),vsync});
             if(mains!=d.rs_main_ids.end())for(const auto* call:mains->second)
                 if(call->start()<=selected->composition->start()) {
@@ -914,7 +914,7 @@ std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& 
     const auto context=d.cycle(wait,lower,end,rejected,failure);
     const auto* composition=context.first;const auto* commit=context.second;
     if(!composition||!commit)return result;
-    const I cycle=capture(commit->name,R"(now:\s*([0-9]+))");
+    const I cycle=capture(commit->name(),R"(now:\s*([0-9]+))");
     if(cycle<0)return fail("commit_cycle_identity_unavailable");
     std::set<std::tuple<I,I,I,I,I,I>> seen;
     const auto acquisitions=d.acquisition_cycles.find(cycle);
@@ -932,7 +932,7 @@ std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& 
                 [](const auto* flush,I stamp){return flush->call->start()<stamp;});
             if(cursor!=flushes->second.begin()){--cursor;if((*cursor)->call->start()>=lower)selected=*cursor;}
         }
-        const auto commit_name=perfsage::hitrace_name(commit->name);
+        const auto commit_name=perfsage::hitrace_name(commit->name());
         if(!selected){++rejected["queue_sequence_flush_generation_unavailable_in_lookback"];continue;}
         if(selected->name.empty()){++rejected["flush_surface_identity_unavailable"];continue;}
         if(commit_name.find("Names:"+selected->name+",zorder:")==std::string_view::npos&&
@@ -984,7 +984,7 @@ std::vector<ContentProducer> ContentPathIndex::link_wait(const facts::Function& 
                 if(!render||draw->end()>render->end())continue;
                 static const std::regex vsync(R"(vsyncId:\s*([0-9]+))");
                 const auto identity=[](const Function& f){
-                    const auto name=perfsage::hitrace_name(f.name);std::match_results<std::string_view::const_iterator> m;
+                    const auto name=perfsage::hitrace_name(f.name());std::match_results<std::string_view::const_iterator> m;
                     return std::regex_search(name.begin(),name.end(),m,vsync)?m[1].str():std::string();
                 };
                 if(identity(*render).empty()||identity(*render)!=identity(*commit))continue;
@@ -1048,7 +1048,7 @@ Value ContentPathIndex::fence_stages(I start,I end,I lookback,bool harmony,const
     };
     add(*composition,"composition","present_fence_key_and_call_context");
     if(harmony) {
-        const I vsync=capture(commit->name,R"(vsyncId:\s*([0-9]+))");
+        const I vsync=capture(commit->name(),R"(vsyncId:\s*([0-9]+))");
         const auto select=[&](const auto& groups,const char* role,I earliest)->const Function* {
             const Function* selected=nullptr;bool ambiguous=false;
             if(vsync>=0)for(const auto& group:groups) {
@@ -1057,7 +1057,7 @@ Value ContentPathIndex::fence_stages(I start,I end,I lookback,bool harmony,const
                     [](const Function* call,I stamp){return call->start()<stamp;});
                 for(;cursor!=group.second.rows.end()&&(*cursor)->start()<commit->start();++cursor) {
                     check(control);const auto* call=*cursor;
-                    if(call->end()>commit->start()||capture(call->name,R"(vsyncId:\s*([0-9]+))")!=vsync)continue;
+                    if(call->end()>commit->start()||capture(call->name(),R"(vsyncId:\s*([0-9]+))")!=vsync)continue;
                     if(selected)ambiguous=true;else selected=call;
                 }
             }
@@ -1279,7 +1279,7 @@ Value ContentPathIndex::commit_facts(I start,I end,std::size_t limit,
     Array rows;
     for(const auto* commit:commits) {
         check(control);
-        const auto semantic=perfsage::hitrace_name(commit->name);
+        const auto semantic=perfsage::hitrace_name(commit->name());
         const I declared=capture(semantic,R"(size:\s*([0-9]+))");
         const I now=capture(semantic,R"(now:\s*([0-9]+))");
         const I vsync=capture(semantic,R"(vsyncId:\s*([0-9]+))");
@@ -1380,8 +1380,8 @@ Value ContentPathIndex::fence_wait_pairs(I start,I end,std::size_t limit,const C
             if(full)break;
             const auto next=std::next(cursor);
             if(next==rows.end()||(*next)->start()>=end)continue;
-            const I from_serial=capture((*cursor)->name,R"(PresentFence_[0-9]+\s+([0-9]+))");
-            const I to_serial=capture((*next)->name,R"(PresentFence_[0-9]+\s+([0-9]+))");
+            const I from_serial=capture((*cursor)->name(),R"(PresentFence_[0-9]+\s+([0-9]+))");
+            const I to_serial=capture((*next)->name(),R"(PresentFence_[0-9]+\s+([0-9]+))");
             if(from_serial<0||to_serial!=from_serial+1)continue;
             // Only a real adjacent pair can exceed the cap; a non-pair must not
             // report truncation for observations it would never emit.
@@ -1410,7 +1410,7 @@ Value ContentPathIndex::rs_shader_cache_work(const facts::Array& transactions,co
         if(pid<=0||start<0||end<=start)continue;
         const auto* main=d.enclosing(d.rs_mains,tid,start,true);
         if(!main||end>main->end())continue;
-        const I vsync=capture(main->name,R"(vsyncId:\s*([0-9]+))");
+        const I vsync=capture(main->name(),R"(vsyncId:\s*([0-9]+))");
         const auto renders=d.rs_render_ids.find({pid,vsync});
         if(renders==d.rs_render_ids.end()||renders->second.size()!=1)continue;
         const auto* render=renders->second.front();
@@ -1420,7 +1420,7 @@ Value ContentPathIndex::rs_shader_cache_work(const facts::Array& transactions,co
                 [](const Function& f,I stamp){return f.start()<stamp;});
                 call!=functions.end()&&call->start()<render->end();++call) {
             if(!usable(*call)||call->end()>render->end())continue;
-            const auto name=perfsage::hitrace_name(call->name);
+            const auto name=perfsage::hitrace_name(call->name());
             if(name=="shader_cache: load/compile shaders, use_cache:0"||
                name=="shader_cache: load/compile shaders, use_cache:1")
                 work.emplace_back(Object{{"thread_id",call->tid},{"start_ns",call->start()},{"end_ns",call->end()},
@@ -1462,8 +1462,8 @@ Value ContentPathIndex::observe(I pid,I start,I end,const ControlView& control,I
         const auto first=std::upper_bound(d.wait_prefix_end.begin(),d.wait_prefix_end.end(),start);
         for(std::size_t i=std::size_t(first-d.wait_prefix_end.begin());i<d.waits.size();++i) {
             const auto* row=d.waits[i];if(row->start()>=horizon)break;if(row->end()<=start)continue;
-            const auto key=std::make_pair(capture(row->name,R"(PresentFence_([0-9]+))"),
-                capture(row->name,R"(PresentFence_[0-9]+\s+([0-9]+))"));
+            const auto key=std::make_pair(capture(row->name(),R"(PresentFence_([0-9]+))"),
+                capture(row->name(),R"(PresentFence_[0-9]+\s+([0-9]+))"));
             if(key.first<0||key.second<0||!seen_waits.insert(key).second)continue;
             waits.push_back(row);
         }

@@ -280,7 +280,7 @@ void test_lazy_thread_indexes_and_borrowed_scheduler() {
         auto found=handles.find(tid);if(found!=handles.end())return found->second.get();
         const auto& functions=store.function_rows(tid);std::vector<I> calls;std::map<std::string,I> names;
         for(std::size_t i=0;i<functions.size();++i) {
-            const auto& row=functions[i];const auto name=names.emplace(row.name,I(names.size()));
+            const auto& row=functions[i];const auto name=names.emplace(row.name(),I(names.size()));
             calls.insert(calls.end(),{row.start(),row.end(),I(i+1),row.parent<0?0:row.parent+1,I(i),
                 name.first->second,I(1),I(row.closed)});
         }
@@ -375,7 +375,7 @@ struct BufferTrace {
     static perfsage::facts::Function call(I tid,I start,I end,I line,I parent,std::string name) {
         perfsage::facts::Function function;
         function.set_start(start);function.set_end(end);function.line=line;function.end_line=line+1;
-        function.tid=tid;function.parent=parent;function.name=std::move(name);
+        function.tid=tid;function.parent=parent;function.set_name(std::move(name));
         function.closed=true;function.asynchronous=false;return function;
     }
     void acquire(I queue,I sequence,I sequence_line,I at) {

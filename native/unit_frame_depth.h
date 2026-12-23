@@ -61,10 +61,10 @@ struct Work {
     }
     void open(const std::vector<facts::Function>& calls,std::size_t pos,I first,I last,I begin,I end) {
         const auto& call=calls[pos];
-        if(envelope(call.name))return;
-        Path path{call.name};
+        if(envelope(call.name()))return;
+        Path path{call.name()};
         for(I p=call.parent;p>=0;p=calls[p].parent)
-            if(!envelope(calls[p].name))path.push_back(calls[p].name);
+            if(!envelope(calls[p].name()))path.push_back(calls[p].name());
         std::reverse(path.begin(),path.end());
         auto& row=rows[path];
         if(!row.calls)row.line=call.line;
@@ -297,10 +297,10 @@ inline Value wait_context(const facts::Store& store,analysis::ResourceMeasuremen
         const facts::Function* leaf=nullptr;
         for(auto pos:index.select_functions(tid,a,b,control.cancelled)) {
             const auto& f=calls[pos];
-            if(f.start()<=a&&b<=f.end()&&!Work::envelope(f.name)&&(!leaf||leaf->start()<=f.start()))leaf=&f;
+            if(f.start()<=a&&b<=f.end()&&!Work::envelope(f.name())&&(!leaf||leaf->start()<=f.start()))leaf=&f;
         }
         if(leaf) {
-            longest["waiting_function"]=leaf->name;
+            longest["waiting_function"]=leaf->name();
             longest["function_line"]=leaf->line;
         }
     }
@@ -333,7 +333,7 @@ inline Value wake_chain(const facts::Store& store,analysis::ResourceMeasurementI
         const auto& calls=store.function_rows(actor);
         for(auto pos:index.select_functions(actor,a,b,control.cancelled)) {
             const auto& f=calls[pos];
-            if(f.name=="FullSuspendCheck"&&f.start()<=b&&b<=f.end()) {
+            if(f.name()=="FullSuspendCheck"&&f.start()<=b&&b<=f.end()) {
                 hop["suspend_check"]=Object{{"start_ns",f.start()},{"line",f.line}};
                 break;
             }
@@ -342,7 +342,7 @@ inline Value wake_chain(const facts::Store& store,analysis::ResourceMeasurementI
             const auto& caller=store.function_rows(tid);
             auto next=std::lower_bound(caller.begin(),caller.end(),b,
                 [](const auto& f,I t){return f.start()<t;});
-            if(next!=caller.end()&&next->start()<end&&next->name.rfind("SuspendThreadByThreadId",0)==0)
+            if(next!=caller.end()&&next->start()<end&&next->name().rfind("SuspendThreadByThreadId",0)==0)
                 hop["caller_suspend_marker"]=Object{{"start_ns",next->start()},{"line",next->line}};
         }
         if(!operation_dependency_wait::server_waited(work)) {stop="no_nested_wait";break;}

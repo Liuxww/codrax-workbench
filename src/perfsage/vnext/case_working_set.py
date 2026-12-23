@@ -304,14 +304,22 @@ class WorkingSetPrefetch(SourcePrefetch):
                 _mount_key(s,self.servers)[0]=='cifs' or Path(s['path']).drive.startswith('\\\\')
                 for s in sources):
             stream_lease=None
-        # Keep the local SYS page index: a compressed copy costs more than
-        # its sparse rereads. Text pairs can reuse the snapshot for both passes.
-        # Each side owns its slice of the existing reservation and read slots.
         rows=[dict(source) for source in sources]
         sizes={s['source_id']:s['size_bytes'] for s in job['batch']['sources']}
-        if (len(sources)>1 and job['request'].get('frame_fact_window_ms')
-                and (stream_lease is None or all(native_raw_format(s)=='text_ftrace' for s in sources))
-                and all(size>8*1024*1024 for size in sizes.values()) and sum(sizes.values())<=reservation):
+        if reservation<sum(sizes.values()):
+            # The scheduler admitted one complete side of a registered pair.
+            # Never open the other side for a speculative buffer read.
+            index=next(i for i,s in enumerate(sources) if sizes[s['source_id']]==reservation)
+            source=sources[index]
+            pool=self.copy_pools[_mount_key(source,self.servers)]
+            buffers=[None,None]
+            buffers[index],=pool.submit(read_window_inputs,[source],[rows[index]],
+                reservation=reservation,max_trace_bytes=max_trace_bytes,cancelled=cancelled,
+                shared_open=self._open_buffer).result()
+        # Each side owns its slice of the existing reservation and read slots.
+        elif (len(sources)>1 and job['request'].get('frame_fact_window_ms')
+                and all(size>8*1024*1024 for size in sizes.values())
+                and (stream_lease is None or len(sources)==2 or all(native_raw_format(s)=='text_ftrace' for s in sources))):
             from concurrent.futures import wait
             pending=[]
             try:
@@ -328,10 +336,16 @@ class WorkingSetPrefetch(SourcePrefetch):
             buffers=pool.submit(read_window_inputs,sources,rows,reservation=reservation,
                 max_trace_bytes=max_trace_bytes,cancelled=cancelled,shared_open=self._open_buffer,
                 stream_lease=stream_lease).result()
-        # If the source outgrew the reservation, use the isolated copy.
-        if any(buf is None and row.get('status') in ('observed','discovered')
-               for row,buf in zip(rows,buffers)):
-            return None,None
+        # Keep a successful private read even when its peer outgrew its grant.
+        missing=[i for i,(row,buf) in enumerate(zip(rows,buffers))
+                 if buf is None and row.get('status') in ('observed','discovered')]
+        if missing:
+            if not (len(rows)==2 and job['request'].get('frame_fact_window_ms')
+                    and all((s.get('file_identity') or {}).get('kind')==KIND for s in sources)
+                    and any(buf is not None for buf in buffers)):
+                return None,None
+            index,=missing
+            rows[index],=self.acquired_job(job,copy_id=sources[index]['source_id'])
         return rows,buffers
 
     def _submit(self,job):
@@ -341,8 +355,9 @@ class WorkingSetPrefetch(SourcePrefetch):
             return []
         return self._submit_copies(job)
 
-    def _submit_copies(self,job):
+    def _submit_copies(self,job,copy_id=None):
         sources=job['batch']['sources'];unit=job['request']['unit_identity']
+        if copy_id is not None:sources=[s for s in sources if s['source_id']==copy_id]
         root,batch=_stage_root(self.directories[id(job)],unit)
         device=self.devices[self.directories[id(job)]]
         logging.getLogger('perfsage.vnext').info('stage=shared_copy_device unit=%s device=%s remaining_bytes=%d',
@@ -377,11 +392,11 @@ class WorkingSetPrefetch(SourcePrefetch):
                 if self._storage_full(job,self._weight(job)):self._storage_blocked(job)
             return super().ready(job)
 
-    def acquired_job(self,job):
+    def acquired_job(self,job,*,copy_id=None):
         with self.guard:
             if self.error is not None:raise self.error
             if id(job) in self.buffer_candidates:
-                self._submit_copies(job)
+                self._submit_copies(job,copy_id)
             state=self.states[id(job)];state['claimed']=True
         rows=[]
         for source,future in zip(state['sources'],state['futures']):

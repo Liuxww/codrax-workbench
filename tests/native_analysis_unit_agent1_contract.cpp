@@ -298,7 +298,7 @@ void test_native_text_and_scope_semantics(const std::filesystem::path& dir){
     const auto& store=*sources.entries[0].store;
     const auto& rows=store.function_rows(100);assert(rows.size()==3);
     assert(rows[0].start()==1'000'000'000LL&&rows[0].end()==1'050'000'000LL);
-    assert(rows[0].closed&&rows[1].closed&&rows[0].name=="Choreographer#doFrame 42");
+    assert(rows[0].closed&&rows[1].closed&&rows[0].name()=="Choreographer#doFrame 42");
 
     Value metric=Object{{"source_id","source-text"},{"metric_kind","jank"},
         {"scope",Object{{"do_frame_vsync_id",42}}},
@@ -498,7 +498,7 @@ void test_harmony_frame_identity_and_startup(const std::filesystem::path&){
         assert(scope.observation.at("desktop_association").at("status").text()=="ambiguous");
 
     auto unknown_bundle=std::make_shared<facts::Store>(*store);
-    unknown_bundle->functions[20][1].name="startSceneFromIcon";
+    unknown_bundle->functions[20][1].set_name("startSceneFromIcon");
     SourceSet unknown_bundle_sources;SourceEntry unknown_bundle_entry;
     unknown_bundle_entry.descriptor=Object{{"source_id","unknown-harmony-bundle"},{"platform","harmony"}};
     unknown_bundle_entry.owner=unknown_bundle;unknown_bundle_entry.store=unknown_bundle.get();
@@ -809,8 +809,8 @@ void test_trace_streamer_native_import(const std::filesystem::path& dir){
     assert(store.thread_name(500)&&*store.thread_name(500)=="app");
     const auto& functions=store.function_rows(500);
     assert(functions.size()==4);
-    assert(functions[0].name=="Choreographer#doFrame 1"&&functions[0].line==11);
-    assert(functions[1].name=="B|0|draw"&&functions[1].parent==0&&functions[1].line==12);
+    assert(functions[0].name()=="Choreographer#doFrame 1"&&functions[0].line==11);
+    assert(functions[1].name()=="B|0|draw"&&functions[1].parent==0&&functions[1].line==12);
     assert(functions[3].asynchronous&&functions[3].cookie=="2147483648"&&functions[3].parent==-1);
     assert(store.state_rows(500).size()==4);
     assert(store.state_rows(500)[0].start()==100000&&store.state_rows(500)[0].end()==120000&&

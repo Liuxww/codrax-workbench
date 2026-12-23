@@ -420,7 +420,7 @@ Value window_application_selection(const Store& store,const std::vector<const Fr
             const auto& functions=store.function_rows(tid);
             for(std::size_t i=0;i<functions.size();++i) {
                 if((i&1023)==0)check_cancelled(control);
-                if(std::regex_search(functions[i].name,focus_marker))focus.rows.push_back(&functions[i]);
+                if(std::regex_search(functions[i].name(),focus_marker))focus.rows.push_back(&functions[i]);
             }
             std::stable_sort(focus.rows.begin(),focus.rows.end(),[](const auto* a,const auto* b){return a->start()<b->start();});
             for(const auto* row:focus.rows){maximum=std::max(maximum,row->end());focus.prefix_end.push_back(maximum);}
@@ -430,7 +430,7 @@ Value window_application_selection(const Store& store,const std::vector<const Fr
         const auto first=std::upper_bound(focus.prefix_end.begin(),focus.prefix_end.end(),start);
         for(std::size_t i=std::size_t(first-focus.prefix_end.begin());i<focus.rows.size()&&focus.rows[i]->start()<end;++i)
             if(focus.rows[i]->end()>start&&(!latest||focus.rows[i]->start()>latest->start()))latest=focus.rows[i];
-        if(latest&&!std::regex_search(latest->name,lost))focused.insert(tid);
+        if(latest&&!std::regex_search(latest->name(),lost))focused.insert(tid);
     }
     if(focused.size()==1) {
         for(const auto& entry:grouped)candidate(entry.first,0,I(entry.second.size()),focused.count(entry.first)!=0);
@@ -541,8 +541,8 @@ void select_requested_application(perfsage::unit::ScopePlan& plan,const SourceSe
             if(startup&&!problem_counts[source])for(const auto& thread:entry.store->function_threads()) {
                 if(!requested_application_thread(*entry.store,thread.first,requested))continue;
                 for(const auto& call:thread.second)
-                    if(call.name.find("bindApplication")!=std::string::npos||call.name.find("LaunchAbility")!=std::string::npos||
-                       call.name.find("launching:")!=std::string::npos||call.name.find("activityStart")!=std::string::npos)
+                    if(call.name().find("bindApplication")!=std::string::npos||call.name().find("LaunchAbility")!=std::string::npos||
+                       call.name().find("launching:")!=std::string::npos||call.name().find("activityStart")!=std::string::npos)
                         incomplete_startup=true;
             }
         }
@@ -700,7 +700,7 @@ struct HarmonyRadarIndex {
 
     void observe_animation(const Function& f,bool rs) {
         if(!f.closed||f.end()<f.start())return;
-        const auto name=perfsage::hitrace_name(f.name);
+        const auto name=perfsage::hitrace_name(f.name());
         if(!rs) {
             if(f.asynchronous) {
                 if(f.cookie=="0"||f.cookie.rfind("0|",0)==0)
@@ -782,13 +782,13 @@ struct HarmonyRadarIndex {
 
     void observe_render(const Function& f,const std::vector<Function>& calls) {
         if(!f.closed||f.end()<f.start())return;
-        const auto name=perfsage::hitrace_name(f.name);
+        const auto name=perfsage::hitrace_name(f.name());
         if(!f.asynchronous&&name.rfind("Render vsyncId:",0)==0) {
             static const std::regex vsync(R"(^Render vsyncId:\s*(\d+)\b)");
             if(const auto id=capture(vsync,name)) {
                 const Function* cycle=&f;
                 for(I p=f.parent;p>=0;p=calls[p].parent) {
-                    if(perfsage::hitrace_name(calls[p].name)=="RenderFrame") {cycle=&calls[p];break;}
+                    if(perfsage::hitrace_name(calls[p].name())=="RenderFrame") {cycle=&calls[p];break;}
                 }
                 if(cycle->closed) {
                     auto [it,inserted]=render_cycles.emplace(std::make_pair(f.pid,*id),cycle);
@@ -803,7 +803,7 @@ struct HarmonyRadarIndex {
             if(!ms)return;
             const Function* anchor=nullptr;
             for(I p=f.parent;p>=0;p=calls[p].parent) {
-                const auto parent=perfsage::hitrace_name(calls[p].name);
+                const auto parent=perfsage::hitrace_name(calls[p].name());
                 if(parent.rfind("Render vsyncId:",0)==0)anchor=&calls[p];
                 if(parent=="RenderFrame"||parent.rfind("ReceiveVsync name:rs ",0)==0) {
                     anchor=&calls[p];break;
@@ -914,7 +914,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         ++timing.frame_regex_calls;return std::regex_search(name.begin(),name.end(),pattern);
     };
     const auto non_stack=[&](const Function& fn) {
-        ++timing.marker_checks;return perfsage::non_stack_marker(fn.name,fn.asynchronous);
+        ++timing.marker_checks;return perfsage::non_stack_marker(fn.name(),fn.asynchronous);
     };
     using perfsage::unit::maybe_aosp_frame;
     using perfsage::unit::maybe_frame_marker;
@@ -930,12 +930,12 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         auto& stack_flags=stack_by_thread[thread.first];stack_flags.reserve(thread.second.size());
         for(const auto& fn:thread.second) {
             if((++timing.functions&4095u)==0)check_cancelled(control);
-            if(collect_animation&&(!guest||renderer)&&(fn.asynchronous||fn.name.find("JANK")!=std::string::npos||
-               fn.name.find("Animation ")!=std::string::npos||fn.name.find("EVENT_REPORT_RESPONSE_RS ")!=std::string::npos||
-               (renderer&&fn.name.find("RSJankStats::")!=std::string::npos)))
+            if(collect_animation&&(!guest||renderer)&&(fn.asynchronous||fn.name().find("JANK")!=std::string::npos||
+               fn.name().find("Animation ")!=std::string::npos||fn.name().find("EVENT_REPORT_RESPONSE_RS ")!=std::string::npos||
+               (renderer&&fn.name().find("RSJankStats::")!=std::string::npos)))
                 oh.observe_animation(fn,renderer);
             if(fn.closed&&fn.end()>fn.start()&&!fn.asynchronous) {
-                const I identity=perfsage::analysis::render_frame_identity(fn.name);
+                const I identity=perfsage::analysis::render_frame_identity(fn.name());
                 if(identity>=0)render_frames[{*pid,identity}].push_back({thread.first,&fn});
             }
             // Reuse the existing marker walk. No scheduler decoding or extra
@@ -943,8 +943,8 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
             const bool stack=fn.closed&&fn.end()>fn.start()&&!fn.asynchronous&&!non_stack(fn);
             stack_flags.push_back(static_cast<std::uint8_t>(stack));
             if(stack) {
-                if(fn.pid>0&&(fn.name.find("Vsync")!=std::string::npos||fn.name.find("vsync")!=std::string::npos))
-                    if(const auto id=captured(on_vsync,fn.name))callbacks[{thread.first,fn.pid,*id}].push_back(fn.start());
+                if(fn.pid>0&&(fn.name().find("Vsync")!=std::string::npos||fn.name().find("vsync")!=std::string::npos))
+                    if(const auto id=captured(on_vsync,fn.name()))callbacks[{thread.first,fn.pid,*id}].push_back(fn.start());
             }
             if(const auto count=aosp_jank_count(fn))if(const auto frame=containing_frame(thread.second,fn)) {
                 auto [record,inserted]=counted_frames.emplace(std::make_pair(thread.first,I(frame->index)),CountedMarker{*count,fn.start()});
@@ -953,14 +953,14 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                     else record->second={*count,fn.start()};
                 }
             }
-            if(stack&&maybe_frame_marker(fn.name,"receivevsync")&&captured(harmony_receive,fn.name))
+            if(stack&&maybe_frame_marker(fn.name(),"receivevsync")&&captured(harmony_receive,fn.name()))
                 receive_threads.insert(thread.first);
             // Keep the exact existing spelling/contains condition and admit
             // the same incomplete rows; only move the expensive captures.
-            if(fn.name.find("ReceiveVsync")!=std::string::npos) {
+            if(fn.name().find("ReceiveVsync")!=std::string::npos) {
                 ++timing.receive_candidates;
-                const auto now=captured(receive_now,fn.name);
-                const auto vsync=captured(receive_vsync_id,fn.name);
+                const auto now=captured(receive_now,fn.name());
+                const auto vsync=captured(receive_vsync_id,fn.name());
                 if(now&&vsync) {
                     auto& identity=receive_ids[{*pid,*now}];
                     if(identity.vsync<0)identity.vsync=*vsync;
@@ -1006,35 +1006,35 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                 // Only the otherwise skipped rows need an additional marker
                 // check. Valid rows reuse the established captures below.
                 const bool aosp_marker=completeness&&aosp_candidate&&aosp_platform(platform)&&
-                    perfsage::unit::maybe_raw_aosp_frame(fn.name)&&matches(aosp_frame_marker,fn.name);
+                    perfsage::unit::maybe_raw_aosp_frame(fn.name())&&matches(aosp_frame_marker,fn.name());
                 if(aosp_marker&&!fn.closed){previous_frame_end=-1;previous_process=-1;}
                 const bool oh_marker=completeness&&pid&&harmony_platform(platform)&&
-                    ((maybe_frame_marker(fn.name,"receivevsync")&&captured(harmony_receive,fn.name))||
-                     (maybe_frame_marker(fn.name,"onvsyncevent")&&matches(harmony_frame,perfsage::hitrace_name(fn.name))));
+                    ((maybe_frame_marker(fn.name(),"receivevsync")&&captured(harmony_receive,fn.name()))||
+                     (maybe_frame_marker(fn.name(),"onvsyncevent")&&matches(harmony_frame,perfsage::hitrace_name(fn.name()))));
                 if(aosp_marker||oh_marker)(*completeness)["incomplete_threads"][std::to_string(thread.first)]=true;
                 continue;
             }
-            if(application_main&&!fn.name.empty()) {
-                if(fn.name.front()=='d'&&perfsage::aosp::input_delivery(fn.name))
+            if(application_main&&!fn.name().empty()) {
+                if(fn.name().front()=='d'&&perfsage::aosp::input_delivery(fn.name()))
                     input_times[{1,thread.first}].push_back(fn.start());
-                else if((fn.name.front()=='H'||fn.name.front()=='D')&&
-                        fn.name.find("DispatchTouchEvent")!=std::string::npos&&
-                        perfsage::oh_frame_events::parse(fn.name).touch!=perfsage::oh_frame_events::Touch::none)
+                else if((fn.name().front()=='H'||fn.name().front()=='D')&&
+                        fn.name().find("DispatchTouchEvent")!=std::string::npos&&
+                        perfsage::oh_frame_events::parse(fn.name()).touch!=perfsage::oh_frame_events::Touch::none)
                     input_times[{2,thread.first}].push_back(fn.start());
             }
             I identity=-1;std::string kind;
-            if(aosp_candidate&&aosp_platform(platform)&&maybe_aosp_frame(fn.name)) {
-                const auto id=captured(do_frame,fn.name);if(id){identity=*id;kind="aosp";}
+            if(aosp_candidate&&aosp_platform(platform)&&maybe_aosp_frame(fn.name())) {
+                const auto id=captured(do_frame,fn.name());if(id){identity=*id;kind="aosp";}
             }
             // Harmony app callbacks need a proven thread-to-process identity.
             // System-service callbacks with the same marker spelling must not
             // leak into the application frame directory.
             if(kind.empty()&&pid&&harmony_platform(platform)) {
-                const auto receive=maybe_frame_marker(fn.name,"receivevsync")?captured(harmony_receive,fn.name):std::optional<I>{};
+                const auto receive=maybe_frame_marker(fn.name(),"receivevsync")?captured(harmony_receive,fn.name()):std::optional<I>{};
                 if(receive) {kind="harmony";identity=*receive;}
-                else if(!has_receive&&maybe_frame_marker(fn.name,"onvsyncevent")&&matches(harmony_frame,perfsage::hitrace_name(fn.name))) {
+                else if(!has_receive&&maybe_frame_marker(fn.name(),"onvsyncevent")&&matches(harmony_frame,perfsage::hitrace_name(fn.name()))) {
                     kind="harmony";
-                    const auto now=captured(receive_now,fn.name);
+                    const auto now=captured(receive_now,fn.name());
                     if(now) {
                         const auto match=receive_ids.find({*pid,*now});
                         if(match!=receive_ids.end()&&!match->second.conflict)identity=match->second.vsync;
@@ -1042,8 +1042,8 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                 }
             }
             if(kind.empty()) {
-                if(completeness&&aosp_candidate&&aosp_platform(platform)&&aosp_prefix(fn.name)&&
-                        matches(aosp_frame_marker,fn.name))
+                if(completeness&&aosp_candidate&&aosp_platform(platform)&&aosp_prefix(fn.name())&&
+                        matches(aosp_frame_marker,fn.name()))
                     (*completeness)["incomplete_threads"][std::to_string(thread.first)]=true;
                 continue;
             }
@@ -1099,7 +1099,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                             if(task.thread_id==thread.first||!owner||!std::regex_match(*owner,render_thread)||
                                     task.function->start()<fn.start())continue;
                             static const std::regex draw_marker(R"((?:^|[#.: ])drawFrames?\s+[0-9]+\b)",std::regex::icase);
-                            if(!std::regex_search(task.function->name,draw_marker))continue;
+                            if(!std::regex_search(task.function->name(),draw_marker))continue;
                             if(draw){draw=nullptr;break;}
                             draw=task.function;
                         }
@@ -1115,7 +1115,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
             if(kind=="aosp"){previous_frame_end=fn.end();previous_process=fn.pid;}
             output.push_back({source_index,thread.first,identity,std::int64_t(index),fn.start(),fn.end(),app_code,-1,
                 std::uint8_t(kind=="aosp"?1:2),application_main,linked_render});
-            found.push_back({row_index,thread.first,identity,fn.start(),fn.end(),std::int64_t(index),pid?*pid:-1,fn.name,kind});
+            found.push_back({row_index,thread.first,identity,fn.start(),fn.end(),std::int64_t(index),pid?*pid:-1,fn.name(),kind});
         }
     }
     std::stable_sort(found.begin(),found.end(),[](const auto& a,const auto& b){
@@ -1329,16 +1329,16 @@ std::optional<ContainingFrame> containing_frame(const std::vector<Function>& row
     static const std::regex do_frame(perfsage::aosp::do_frame_pattern,std::regex::icase);
     while(parent>=0&&std::uint64_t(parent)<rows.size()&&visited.insert(parent).second) {
         const auto index=std::size_t(parent);const auto& candidate=rows[index];
-        if(candidate.closed&&!candidate.asynchronous&&!perfsage::non_stack_marker(candidate.name,candidate.asynchronous)&&
+        if(candidate.closed&&!candidate.asynchronous&&!perfsage::non_stack_marker(candidate.name(),candidate.asynchronous)&&
            candidate.start()<=marker.start()&&marker.start()<candidate.end()&&
-           std::regex_search(candidate.name,do_frame))return ContainingFrame{index,"do_frame_ancestor"};
+           std::regex_search(candidate.name(),do_frame))return ContainingFrame{index,"do_frame_ancestor"};
         parent=candidate.parent;
     }
     for(std::size_t i=0;i<rows.size();++i) {
         const auto& candidate=rows[i];
-        if(!candidate.closed||candidate.asynchronous||perfsage::non_stack_marker(candidate.name,candidate.asynchronous)||
+        if(!candidate.closed||candidate.asynchronous||perfsage::non_stack_marker(candidate.name(),candidate.asynchronous)||
            candidate.end()<=candidate.start()||candidate.start()>marker.start()||marker.start()>=candidate.end()||
-           !std::regex_search(candidate.name,do_frame))continue;
+           !std::regex_search(candidate.name(),do_frame))continue;
         if(ancestor)return {};
         ancestor=i;
     }
@@ -1443,8 +1443,8 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
             static const std::regex timeline(R"(^frameTimelineInfo\(frameNumber=(\d+),\s*vsyncId=(\d+))",std::regex::icase);
             for(const auto& thread:sources.acquire(*source).store->function_threads())for(const auto& call:thread.second) {
                 std::smatch frame_match,timeline_match;
-                const bool application=std::regex_match(call.name,frame_match,do_frame);
-                const bool frame_timeline=std::regex_search(call.name,timeline_match,timeline);
+                const bool application=std::regex_match(call.name(),frame_match,do_frame);
+                const bool frame_timeline=std::regex_search(call.name(),timeline_match,timeline);
                 if(!application&&!frame_timeline)continue;
                 const ExternalFrame candidate{thread.first,call.start(),call.end(),application?"do_frame":"frame_timeline"};
                 if(seen.insert({candidate.tid,candidate.start,candidate.end}).second)all.push_back(candidate);
@@ -1621,27 +1621,27 @@ HarmonyPresentationResult harmony_first_application_presentation(const Store& st
         const auto& rows=thread.second;
         for(std::size_t index=0;index<rows.size();++index) {
             const auto& row=rows[index];std::smatch match;
-            if(std::regex_search(row.name,match,owner_re)) {
+            if(std::regex_search(row.name(),match,owner_re)) {
                 I owner=0;if(parse_decimal(match[2].str(),owner)&&owner==process_id)
                     owned_nodes.insert(match[1].str());
             }
             const HarmonyPointRef point{thread.first,index,&row};
-            if(std::regex_search(row.name,match,draw_re)&&
-               (row.name.find("occlusion skip,")==std::string::npos||
-                !std::regex_search(row.name,draw_skip_re)))draws[match[1].str()].push_back(point);
-            if(response_cycle&&std::regex_search(row.name,render_re))draws[""].push_back(point);
-            if(std::regex_search(row.name,match,commit_re))commits[match[1].str()].push_back(point);
-            if(std::regex_search(row.name,match,fence_re))fences[{match[1].str(),match[2].str()}].push_back(point);
-            if(std::regex_search(row.name,match,wait_re))waits[{match[1].str(),match[2].str()}].push_back(point);
+            if(std::regex_search(row.name(),match,draw_re)&&
+               (row.name().find("occlusion skip,")==std::string::npos||
+                !std::regex_search(row.name(),draw_skip_re)))draws[match[1].str()].push_back(point);
+            if(response_cycle&&std::regex_search(row.name(),render_re))draws[""].push_back(point);
+            if(std::regex_search(row.name(),match,commit_re))commits[match[1].str()].push_back(point);
+            if(std::regex_search(row.name(),match,fence_re))fences[{match[1].str(),match[2].str()}].push_back(point);
+            if(std::regex_search(row.name(),match,wait_re))waits[{match[1].str(),match[2].str()}].push_back(point);
         }
     }
     std::map<std::pair<I,std::size_t>,std::vector<std::pair<FenceKey,HarmonyPointRef>>> commit_fences;
     for(const auto& group:fences)for(const auto& fence:group.second) {
         const auto commit=harmony_find_ancestor(store,fence,[&](const Function& row){
-            return std::regex_search(row.name,commit_re);
+            return std::regex_search(row.name(),commit_re);
         });
         if(!commit)continue;
-        std::smatch match;if(!std::regex_search(commit->row->name,match,commit_re))continue;
+        std::smatch match;if(!std::regex_search(commit->row->name(),match,commit_re))continue;
         commit_fences[{commit->tid,commit->index}].push_back({group.first,fence});
     }
     struct Candidate {
@@ -1663,17 +1663,17 @@ HarmonyPresentationResult harmony_first_application_presentation(const Store& st
             if(!draw.row->closed||draw.row->end()<=draw.row->start()||
                draw.row->start()<start||draw.row->start()>=upper)continue;
             const auto render=response_cycle?std::optional<HarmonyPointRef>(draw):harmony_find_ancestor(store,draw,[&](const Function& row){
-                return std::regex_search(row.name,render_re);
+                return std::regex_search(row.name(),render_re);
             });
             if(!render)continue;
-            std::smatch render_match;if(!std::regex_search(render->row->name,render_match,render_re))continue;
+            std::smatch render_match;if(!std::regex_search(render->row->name(),render_match,render_re))continue;
             if(response_cycle) {
                 static const std::regex cycle_id(R"(\bvsyncId:([0-9]+)\b)");
                 std::smatch cycle_match;
                 const auto* cycle_pid=store.process_id(response_cycle->tid);
                 const auto* render_pid=store.process_id(render->tid);
                 if(!cycle_pid||!render_pid||*cycle_pid!=*render_pid||render->row->start()<response_cycle->row->start()||
-                   !std::regex_search(response_cycle->row->name,cycle_match,cycle_id)||
+                   !std::regex_search(response_cycle->row->name(),cycle_match,cycle_id)||
                    cycle_match[1].str()!=render_match[1].str())continue;
             }
             const auto commit_group=commits.find(render_match[1].str());if(commit_group==commits.end())continue;
@@ -1695,7 +1695,7 @@ HarmonyPresentationResult harmony_first_application_presentation(const Store& st
                         if(!wait.row->closed||wait.row->end()<=wait.row->start()||
                            fence.row->start()>wait.row->start()||wait.row->end()>upper)continue;
                         std::smatch fence_match;
-                        if(!std::regex_search(fence.row->name,fence_match,fence_re))continue;
+                        if(!std::regex_search(fence.row->name(),fence_match,fence_re))continue;
                         Candidate candidate{wait.row->end(),draw.row->start(),draw.tid,
                             static_cast<I>(draw.index),node,render_match[1].str(),
                             fence_match[1].str(),fence_match[2].str(),draw,*render,commit,fence,wait};
@@ -1746,8 +1746,8 @@ std::map<std::pair<I,std::size_t>,HarmonyFrameDetails> harmony_frame_details(
         for(std::size_t index=0;index<thread.second.size();++index) {
             if((visited++&1023u)==0)check_cancelled(control);
             const auto& row=thread.second[index];
-            if(!row.closed||row.end()<=row.start()||row.asynchronous||perfsage::non_stack_marker(row.name,row.asynchronous))continue;
-            const auto view=perfsage::hitrace_name(row.name);
+            if(!row.closed||row.end()<=row.start()||row.asynchronous||perfsage::non_stack_marker(row.name(),row.asynchronous))continue;
+            const auto view=perfsage::hitrace_name(row.name());
             if(selected_rs&&rs_processes.count(row.pid)&&view.rfind("Render vsyncId:",0)==0)
                 selected_rs->observe_render(row,thread.second);
             // Inspect only relevant emitters; ordinary function names never
@@ -1798,7 +1798,7 @@ std::map<std::pair<I,std::size_t>,HarmonyFrameDetails> harmony_frame_details(
         const auto& rows=store.function_rows(frame.tid);
         if(std::uint64_t(frame.source_call)>=rows.size())continue;
         std::smatch match;const auto& app=rows[std::size_t(frame.source_call)];
-        const std::string app_name(perfsage::hitrace_name(app.name));
+        const std::string app_name(perfsage::hitrace_name(app.name()));
         if(!app.closed||!std::regex_search(app_name,match,app_frame))continue;
         I now=0;if(!parse_decimal(match[1].str(),now))continue;
         HarmonyFrameDetails details;details.vsync_timestamp_ns=perfsage::microsecond_ns(now);
@@ -2044,10 +2044,10 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
         static const std::regex marker_filter(R"((ReceiveVsync|OnVsyncEvent|MarshRSTransactionData|ProcessCommand|CommitLayers|PresentFence|Waiting for PresentFence|SwapBuffers|swapBuffers|DoComposition|Render vsyncId|doFrame|DrawFrame|drawFrame|present))",std::regex::icase);
         for(const auto& thread:store.function_threads())for(const auto& function:thread.second)
             if(function.closed&&function.end()>=function.start()&&function.start()<end&&function.end()>search_start&&
-               std::regex_search(function.name,marker_filter))marker_rows.push_back(&function);
+               std::regex_search(function.name(),marker_filter))marker_rows.push_back(&function);
         marker_names.reserve(marker_rows.size());thread_names.reserve(marker_rows.size());
         for(const auto* function:marker_rows) {
-            marker_names.push_back(function->name);
+            marker_names.push_back(function->name());
             const auto* name=store.thread_name(function->tid);
             thread_names.push_back(name?*name:std::string());
         }
@@ -2066,7 +2066,7 @@ void add_explicit_row_impl(perfsage::unit::ScopePlan& plan,const SourceSet& sour
                 {"source_call",function_identity(store,static_cast<std::size_t>(
                     &function-store.function_rows(function.tid).data()),function)},
                 {"source_line",function.line},{"start_ns",function.start()},{"end_ns",function.end()},
-                {"name",function.name}});
+                {"name",function.name()}});
         };
         auto frame_at_candidate=[&](I candidate_index) -> Value {
             if(candidate_index<0||std::uint64_t(candidate_index)>=source_frames.size())return Value();
@@ -3223,10 +3223,10 @@ void auto_interval_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
             for(std::size_t i=0;i<thread.second.size();++i) {
             if((i&4095u)==0)check_cancelled(control);
             const auto& fn=thread.second[i];if(!fn.closed||fn.end()<=fn.start())continue;
-            std::smatch match;if(!std::regex_search(fn.name,match,frame_timeline))continue;
+            std::smatch match;if(!std::regex_search(fn.name(),match,frame_timeline))continue;
             I frame_number=0,vsync=0;if(!parse_decimal(match[1].str(),frame_number)||!parse_decimal(match[2].str(),vsync))continue;
             by_tid[{thread.first,false}].push_back({FrameRef{0,thread.first,frame_number,fn.start(),fn.end(),
-                std::int64_t(i),-1,fn.name,"aosp"},frame_number,vsync});
+                std::int64_t(i),-1,fn.name(),"aosp"},frame_number,vsync});
             }
         }
         for(const auto& frame:frame_refs[source])if(frame.platform=="harmony") {
@@ -3304,9 +3304,9 @@ std::optional<I> aosp_frame_vsync(const std::string& name) {
 }
 std::optional<I> aosp_jank_count(const Function& marker) {
     static const std::regex event(R"(^jank_event_sync:\s*(.*)$)",std::regex::icase);
-    if(!jank_prefix(marker.name)||!marker.closed||marker.end()<marker.start()||marker.asynchronous||
-       perfsage::non_stack_marker(marker.name,marker.asynchronous)||!std::regex_match(marker.name,event))return {};
-    const auto raw=field_value(marker.name,"jank_frames");I count=0;
+    if(!jank_prefix(marker.name())||!marker.closed||marker.end()<marker.start()||marker.asynchronous||
+       perfsage::non_stack_marker(marker.name(),marker.asynchronous)||!std::regex_match(marker.name(),event))return {};
+    const auto raw=field_value(marker.name(),"jank_frames");I count=0;
     return raw&&parse_decimal(*raw,count)?std::optional<I>(count):std::nullopt;
 }
 I jank_severity_ns(I count,double period) {
@@ -3330,7 +3330,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
         const auto& current=facts.at(key);
         Value observed_window;
         if(std::string_view(detector)=="aosp_radar") {
-            const auto left=field_value(marker.name,"start_ts"),right=field_value(marker.name,"end_ts");
+            const auto left=field_value(marker.name(),"start_ts"),right=field_value(marker.name(),"end_ts");
             I a=0,b=0;
             if(left&&right&&parse_decimal(*left,a)&&parse_decimal(*right,b)) {
                 a=perfsage::microsecond_ns(a);b=perfsage::microsecond_ns(b);
@@ -3452,8 +3452,8 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 if((index&4095u)==0)check_cancelled(control);
                 if(mode=="trace_marker") {
                     const auto& function=functions[index];
-                    const bool matches=marker_match=="exact"?function.name==marker_name:
-                        function.name.rfind(marker_name,0)==0;
+                    const bool matches=marker_match=="exact"?function.name()==marker_name:
+                        function.name().rfind(marker_name,0)==0;
                     if(!matches)continue;
                     ++std::get<I>(counters["matched_markers"].data);
                     if(!function.closed||function.end()<=function.start()) {
@@ -3461,7 +3461,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     }
                     std::optional<long double> severity;
                     if(marker_rule=="positive_field") {
-                        const auto value=field_value(function.name,text(marker.at("field")));
+                        const auto value=field_value(function.name(),text(marker.at("field")));
                         long double parsed=0;
                         if(!value||!parse_finite_number(*value,parsed)) {
                             ++std::get<I>(counters["invalid_fields"].data);continue;
@@ -3475,9 +3475,9 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     const auto source_id=text(sources.entries.at(source).descriptor.at("source_id"));
                     const I source_call=function_identity(*store,index,function);
                     const Value identity=Array{Value(thread.first),Value(source_call),Value(function.start()),
-                        Value(function.end()),Value(function.name)};
+                        Value(function.end()),Value(function.name())};
                     if(!seen_markers.insert(identity.json()).second)continue;
-                    Object scope{{"detector","trace_marker"},{"marker_name",function.name},
+                    Object scope{{"detector","trace_marker"},{"marker_name",function.name()},
                         {"marker_rule",marker},{"severity",severity?Value(static_cast<double>(*severity)):Value()},
                         {"analysis_window_basis","marker_interval"}};
                     const auto id=perfsage::unit::stable_identity("trace-marker",
@@ -3493,18 +3493,18 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     continue;
                 }
                 const auto& function=functions[index];
-                if(oh_radar&&renderer&&(function.name.find("RSJankStats::SetRSJankStats")!=std::string::npos||
-                                       function.name.find("Render vsyncId:")!=std::string::npos))
+                if(oh_radar&&renderer&&(function.name().find("RSJankStats::SetRSJankStats")!=std::string::npos||
+                                       function.name().find("Render vsyncId:")!=std::string::npos))
                     oh.observe_render(function,functions);
-                const bool is_jank=jank_prefix(function.name);
-                const bool radar_prefix=function.name.rfind("JANK_FRAME_UNFILTERED:",0)==0||
-                    function.name.rfind("H:JANK_FRAME_UNFILTERED:",0)==0;
+                const bool is_jank=jank_prefix(function.name());
+                const bool radar_prefix=function.name().rfind("JANK_FRAME_UNFILTERED:",0)==0||
+                    function.name().rfind("H:JANK_FRAME_UNFILTERED:",0)==0;
                 if(!is_jank&&!radar_prefix)continue;
-                const bool is_harmony_radar=radar_prefix&&std::regex_search(function.name,radar_event);
+                const bool is_harmony_radar=radar_prefix&&std::regex_search(function.name(),radar_event);
                 if(!function.closed||function.end()<function.start()||(!is_jank&&function.end()==function.start())||
                     (!is_harmony_radar&&(function.asynchronous||
-                     perfsage::non_stack_marker(function.name,function.asynchronous))))continue;
-                if(is_jank&&std::regex_match(function.name,jank_event)) {
+                     perfsage::non_stack_marker(function.name(),function.asynchronous))))continue;
+                if(is_jank&&std::regex_match(function.name(),jank_event)) {
                     if(!aosp_candidate||!aosp_platform(selected_platform))continue;
                     ++std::get<I>(counters["matched_markers"].data);
                     const auto parsed_count=aosp_jank_count(function);I count=parsed_count.value_or(0);
@@ -3513,7 +3513,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     }
                     if(collect)if(const auto selected=containing_frame(functions,function)) {
                         const auto& frame=functions[selected->index];
-                        if(aosp_frame_vsync(frame.name))detector_fact("aosp_radar","count",thread.first,
+                        if(aosp_frame_vsync(frame.name()))detector_fact("aosp_radar","count",thread.first,
                             frame,Value(count),event_threshold,count>event_threshold,false,function);
                     }
                     if(count<=event_threshold) {
@@ -3521,7 +3521,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     }
                     const auto selected=containing_frame(functions,function);
                     if(!selected) {++std::get<I>(counters["unassociated_markers"].data);continue;}
-                    const auto& frame=functions[selected->index];const auto parsed_vsync=aosp_frame_vsync(frame.name);
+                    const auto& frame=functions[selected->index];const auto parsed_vsync=aosp_frame_vsync(frame.name());
                     if(!parsed_vsync){++std::get<I>(counters["unassociated_markers"].data);continue;}
                     const I vsync=*parsed_vsync;
                     const I frame_identity=function_identity(*store,selected->index,frame);
@@ -3538,7 +3538,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                         directory.aosp_windows.find(found->row):directory.aosp_windows.end();
                     const bool measured=wide!=directory.aosp_windows.end()&&wide->second.start_ns>=0;
                     FrameRef frame_ref{0,thread.first,vsync,frame.start(),frame.end(),
-                        static_cast<I>(selected->index),frame.pid,frame.name,"aosp"};
+                        static_cast<I>(selected->index),frame.pid,frame.name(),"aosp"};
                     auto metric=metric_record(sources.acquire(source),frame_ref,"jank_event_sync",measured?wide->second.start_ns:frame.start(),measured?wide->second.end_ns:frame.end(),0);
                     const auto source_id=text(sources.entries.at(source).descriptor.at("source_id"));
                     const auto record_id=perfsage::unit::stable_identity("jank-event-sync",
@@ -3547,7 +3547,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     auto& scope=std::get<Object>(std::get<Object>(metric.data).at("scope").data);
                     scope["detector"]="jank_event_sync";scope["platform"]="aosp";
                     scope["do_frame_vsync_id"]=vsync;scope["declared_jank_frames"]=count;
-                    const auto appid=field_value(function.name,"appid");
+                    const auto appid=field_value(function.name(),"appid");
                     scope["appid"]=appid?Value(*appid):Value();
                     scope["jank_frames_gt"]=event_threshold;scope["jank_frame_period_ms"]=marker_period_ms;
                     if(radar_override)scope["radar_frames_gt"]=*radar_override;
@@ -3570,14 +3570,14 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     ++std::get<I>(counters["qualifying_markers"].data);
                     continue;
                 }
-                if(!radar_prefix||!std::regex_match(function.name,radar_event))continue;
+                if(!radar_prefix||!std::regex_match(function.name(),radar_event))continue;
                 if(!harmony_platform(selected_platform))continue;
                 ++std::get<I>(counters["harmony_matched_markers"].data);
-                const auto filter=harmony_field_value(function.name,"filterType");
-                const auto page=harmony_field_value(function.name,"pageName");
-                const auto window=harmony_field_value(function.name,"windowName");
+                const auto filter=harmony_field_value(function.name(),"filterType");
+                const auto page=harmony_field_value(function.name(),"pageName");
+                const auto window=harmony_field_value(function.name(),"windowName");
                 I filter_type=0;long double skipped=0;std::smatch duration_match;
-                if(!filter||!parse_decimal(*filter,filter_type)||!std::regex_search(function.name,duration_match,radar_duration)||
+                if(!filter||!parse_decimal(*filter,filter_type)||!std::regex_search(function.name(),duration_match,radar_duration)||
                     !parse_finite_number(duration_match[1].str(),skipped)) {
                     ++std::get<I>(counters["harmony_invalid_fields"].data);continue;
                 }
@@ -3601,7 +3601,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     // replace missing identity with a nearby frame or a count.
                     if(ancestor.closed&&!ancestor.asynchronous&&
                        ancestor.start()<=function.start()&&function.start()<ancestor.end()&&
-                       std::regex_search(ancestor.name,receive_envelope)) {
+                       std::regex_search(ancestor.name(),receive_envelope)) {
                         receive=candidate;break;
                     }
                     parent=ancestor.parent;
@@ -3611,7 +3611,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     continue;
                 }
                 const auto& frame=functions[*receive];
-                if(by_frame&&std::regex_search(frame.name,rs_receiver)) {
+                if(by_frame&&std::regex_search(frame.name(),rs_receiver)) {
                     const auto* pid=store->process_id(thread.first);
                     if(!pid||!perfsage::unit::render_service_name(store->thread_name(*pid)))continue;
                 }
@@ -3634,17 +3634,17 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     }
                 }
                 if(!qualifies)continue;
-                const I now=capture(receive_now,frame.name).value_or(-1);
-                const I vsync=capture(receive_id,frame.name).value_or(-1);
+                const I now=capture(receive_now,frame.name()).value_or(-1);
+                const I vsync=capture(receive_id,frame.name()).value_or(-1);
                 auto& bucket=radar[{source,thread.first,*receive}];bucket.vsync=vsync;bucket.now=now;
-                Object event{{"name",function.name},{"start_ns",function.start()},{"end_ns",function.end()},
+                Object event{{"name",function.name()},{"start_ns",function.start()},{"end_ns",function.end()},
                     {"skipped_frame_time_ms",static_cast<double>(skipped)},
                     {"skipped_frame_time_ns",reported_ns},
                     {"page_name",page&&!trim_space(*page).empty()?Value(trim_space(*page)):Value()},
                     {"window_name",window?Value(trim_space(*window)):Value()}};
                 static const std::regex ns_value(R"(^\s*([0-9]+)\s*\(ns\)\s*$)",std::regex::icase);
                 for(const auto& key:{std::string("vsyncTime"),std::string("timestamp")}) {
-                    const auto field=harmony_field_value(function.name,key);if(!field)continue;
+                    const auto field=harmony_field_value(function.name(),key);if(!field)continue;
                     std::smatch value_match;I ns=0;
                     if(std::regex_match(*field,value_match,ns_value)&&parse_decimal(value_match[1].str(),ns))
                         event[key+"_ns"]=perfsage::microsecond_ns(ns);
@@ -3685,7 +3685,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 }
                 hit["kind"]=type;hit["reported_ms"]=report.ms;hit["count"]=1;
                 hit["marker_ns"]=report.marker->start();hit["source_line"]=report.marker->line;
-                hit["marker"]=report.marker->name;
+                hit["marker"]=report.marker->name();
                 bucket.hits.emplace_back(std::move(hit));
                 count(type);
                 if(collect) {
@@ -3767,7 +3767,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             const auto found=sources.acquire(source).store->functions.find(tid);
             if(found==sources.acquire(source).store->functions.end()||index>=found->second.size())continue;
             const auto& frame=found->second[index];FrameRef frame_ref{0,tid,bucket.second.vsync,
-                frame.start(),frame.end(),static_cast<I>(index),frame.pid,frame.name,"harmony"};
+                frame.start(),frame.end(),static_cast<I>(index),frame.pid,frame.name(),"harmony"};
             const auto longest=std::max_element(bucket.second.events.begin(),bucket.second.events.end(),[](const Value& a,const Value& b){
                 return a.at("skipped_frame_time_ns").integer()<b.at("skipped_frame_time_ns").integer();});
             const bool ui_stall=longest!=bucket.second.events.end();
@@ -3902,7 +3902,7 @@ void auto_present_fence_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::F
         for(const auto& thread:sources.acquire(source).store->function_threads())for(const auto& function:thread.second) {
             if((++visited&4095u)==0)check_cancelled(control);
             if(!function.closed||function.end()<=function.start())continue;
-            std::smatch match;if(!std::regex_match(function.name,match,wait_pattern))continue;
+            std::smatch match;if(!std::regex_match(function.name(),match,wait_pattern))continue;
             I sequence=0,fence=0;if(!parse_decimal(match[2].str(),sequence)||!parse_decimal(match[1].str(),fence)) {
                 ++invalid_wait_markers;continue;
             }
@@ -4171,7 +4171,7 @@ std::vector<StartupClick> startup_desktop_clicks(const Store& store) {
     std::vector<std::pair<I,const Function*>> icons;
     std::set<I> desktop_pids;
     for(const auto& thread:store.function_threads())for(const auto& function:thread.second) {
-        if(!function.closed||function.end()<function.start()||function.name.find("startSceneFromIcon")==std::string::npos)continue;
+        if(!function.closed||function.end()<function.start()||function.name().find("startSceneFromIcon")==std::string::npos)continue;
         const auto* process=store.process_id(thread.first);
         desktop_pids.insert(process?*process:thread.first);icons.emplace_back(thread.first,&function);
     }
@@ -4188,12 +4188,12 @@ std::vector<StartupClick> startup_desktop_clicks(const Store& store) {
         for(std::size_t index=0;index<thread.second.size();++index) {
             const auto& function=thread.second[index];
             if(!function.closed||function.end()<function.start()||
-               function.name.find("DispatchTouchEvent")==std::string::npos||
-               !std::regex_search(function.name,up_type))continue;
+               function.name().find("DispatchTouchEvent")==std::string::npos||
+               !std::regex_search(function.name(),up_type))continue;
             std::set<std::string> packages;
             for(const auto& icon:icons)if(icon.first==thread.first&&function.start()<=icon.second->start()&&
                 icon.second->end()<=function.end()) {
-                std::smatch match;if(std::regex_search(icon.second->name,match,package_re))packages.insert(match[1].str());
+                std::smatch match;if(std::regex_search(icon.second->name(),match,package_re))packages.insert(match[1].str());
             }
             StartupClick click;click.time=function.start();click.tid=thread.first;click.pid=pid;
             click.line=function.line;click.function_index=static_cast<I>(index);click.harmony=true;
@@ -4224,7 +4224,7 @@ std::set<I> aosp_owned_render_threads(const Store& store,I main_tid,I process_id
         if(!owner||*owner!=process_id)continue;
         bool has_render_frame=false;
         for(const auto& function:thread.second)
-            if(function.closed&&aosp_render_frame_identity(function.name)) {has_render_frame=true;break;}
+            if(function.closed&&aosp_render_frame_identity(function.name())) {has_render_frame=true;break;}
         if(has_render_frame)output.insert(thread.first);
     }
     return output;
@@ -4240,14 +4240,14 @@ Value aosp_first_completed_draw(const Store& store,I main_tid,I process_id,I anc
     const auto& main_functions=store.function_rows(main_tid);
     for(const auto& function:main_functions) {
         if(!function.closed||function.end()<=function.start()||function.asynchronous||
-           perfsage::non_stack_marker(function.name,function.asynchronous)||
+           perfsage::non_stack_marker(function.name(),function.asynchronous)||
            function.start()<anchor||function.start()>=upper)continue;
         std::smatch match;I identity=-1;
-        if(std::regex_search(function.name,match,main_frame_re)&&parse_decimal(match[1].str(),identity))
+        if(std::regex_search(function.name(),match,main_frame_re)&&parse_decimal(match[1].str(),identity))
             main_frames.emplace_back(identity,function.start());
-        if(function.end()<=upper&&std::regex_search(function.name,main_draw_re)) {
+        if(function.end()<=upper&&std::regex_search(function.name(),main_draw_re)) {
             const auto index=std::int64_t(&function-main_functions.data());
-            candidates.push_back({1,function.start(),function.end(),main_tid,-1,index,function.line,function.name,
+            candidates.push_back({1,function.start(),function.end(),main_tid,-1,index,function.line,function.name(),
                 "application_main_thread_draw_fallback"});
         }
     }
@@ -4259,8 +4259,8 @@ Value aosp_first_completed_draw(const Store& store,I main_tid,I process_id,I anc
         for(std::size_t index=0;index<name.size();++index) {
             const auto& function=name[index];if(!function.closed||function.end()<=function.start()||
                function.asynchronous||function.start()<anchor||function.start()>=upper||function.end()>upper||
-               perfsage::non_stack_marker(function.name,function.asynchronous))continue;
-            const auto identity_value=aosp_render_frame_identity(function.name);
+               perfsage::non_stack_marker(function.name(),function.asynchronous))continue;
+            const auto identity_value=aosp_render_frame_identity(function.name());
             if(!identity_value)continue;
             const I identity=*identity_value;
             std::size_t matching_main=0;
@@ -4268,7 +4268,7 @@ Value aosp_first_completed_draw(const Store& store,I main_tid,I process_id,I anc
                 if(frame.first==identity&&frame.second<=function.start())++matching_main;
             if(matching_main!=1)continue;
             candidates.push_back({0,function.start(),function.end(),thread.first,identity,
-                static_cast<I>(index),function.line,function.name,"unique_same_frame_id_doFrame_to_DrawFrames"});
+                static_cast<I>(index),function.line,function.name(),"unique_same_frame_id_doFrame_to_DrawFrames"});
         }
     }
     if(candidates.empty())return Object{{"status","not_observed"},
@@ -4306,9 +4306,9 @@ Value aosp_first_frame_endpoint(const Store& store,const Value& draw,I main_tid,
             for(const auto& function:store.function_rows(main_tid)) {
                 if(!function.closed||function.end()<=function.start()||function.asynchronous||
                    function.start()<lower||function.start()>=upper||
-                   perfsage::non_stack_marker(function.name,function.asynchronous))continue;
+                   perfsage::non_stack_marker(function.name(),function.asynchronous))continue;
                 std::smatch match;I identity=0;
-                if(std::regex_search(function.name,match,main_frame_re)&&parse_decimal(match[1].str(),identity))
+                if(std::regex_search(function.name(),match,main_frame_re)&&parse_decimal(match[1].str(),identity))
                     main_frames[identity].push_back(function.start());
             }
             const Function* selected=nullptr;I selected_tid=-1,selected_index=-1;
@@ -4320,8 +4320,8 @@ Value aosp_first_frame_endpoint(const Store& store,const Value& draw,I main_tid,
                     const auto& render=render_rows[render_index];
                     if(!render.closed||render.end()<=render.start()||render.asynchronous||
                        render.start()<lower||render.start()>=upper||render.end()>upper||
-                       perfsage::non_stack_marker(render.name,render.asynchronous))continue;
-                    const auto identity=aosp_render_frame_identity(render.name);if(!identity)continue;
+                       perfsage::non_stack_marker(render.name(),render.asynchronous))continue;
+                    const auto identity=aosp_render_frame_identity(render.name());if(!identity)continue;
                     const auto main=main_frames.find(*identity);if(main==main_frames.end())continue;
                     const auto matches=std::count_if(main->second.begin(),main->second.end(),[&](I start){
                         return start<=render.start();
@@ -4331,7 +4331,7 @@ Value aosp_first_frame_endpoint(const Store& store,const Value& draw,I main_tid,
                         const auto& row=render_rows[index];
                         if(!row.closed||row.end()<=row.start()||row.start()<render.start()||row.end()>render.end()||
                            row.start()<lower||row.end()>upper||row.asynchronous||
-                           perfsage::non_stack_marker(row.name,row.asynchronous)||!std::regex_search(row.name,swap_re))continue;
+                           perfsage::non_stack_marker(row.name(),row.asynchronous)||!std::regex_search(row.name(),swap_re))continue;
                         const auto candidate_index=static_cast<I>(index);
                         if(!selected||row.end()<selected->end()||
                            (row.end()==selected->end()&&(row.start()<selected->start()||
@@ -4369,7 +4369,7 @@ void append_desktop_response(const Store& store,const StartupClick& click,I uppe
     if(upper<=click.time)return;
     const auto point_value=[](const HarmonyPointRef& p){return Value(Object{{"thread_id",p.tid},
         {"source_call",static_cast<I>(p.index)},{"source_line",p.row->line},
-        {"start_ns",p.row->start()},{"end_ns",p.row->end()},{"name",p.row->name}});};
+        {"start_ns",p.row->start()},{"end_ns",p.row->end()},{"name",p.row->name()}});};
     HarmonyPresentationResult result;
     if(click.harmony) {
         // UP can flush several transactions synchronously before the next vsync.
@@ -4383,14 +4383,14 @@ void append_desktop_response(const Store& store,const StartupClick& click,I uppe
             const auto& fn=rows[i];
             if(!fn.closed||fn.asynchronous||fn.start()<click.time||fn.end()>upper)continue;
             const HarmonyPointRef point{click.tid,i,&fn};
-            if(fn.name.find("ReceiveVsync")!=std::string::npos&&
+            if(fn.name().find("ReceiveVsync")!=std::string::npos&&
                (!receive||fn.start()<receive->row->start()))receive=point;
-            if(fn.end()>dispatch.end()||fn.name.find("MarshRSTransactionData")==std::string::npos)continue;
+            if(fn.end()>dispatch.end()||fn.name().find("MarshRSTransactionData")==std::string::npos)continue;
             const auto parent=harmony_find_ancestor(store,point,[](const Function& f){
-                return f.name.find("DispatchTouchEvent")!=std::string::npos;});
+                return f.name().find("DispatchTouchEvent")!=std::string::npos;});
             if(!parent||parent->row!=&dispatch)continue;
             std::vector<perfsage::TransactionIdentity> ids;
-            if(!perfsage::transaction_identities(fn.name,ids)||ids.size()!=1)return;
+            if(!perfsage::transaction_identities(fn.name(),ids)||ids.size()!=1)return;
             if(ids[0].first==click.pid&&
                (transactions.empty()||fn.start()<transactions.front().second.row->start()))
                 transactions.assign(1,{ids[0],point});
@@ -4400,12 +4400,12 @@ void append_desktop_response(const Store& store,const StartupClick& click,I uppe
         if(!direct)for(std::size_t i=0;i<rows.size();++i) {
             const auto& fn=rows[i];
             if(!fn.closed||fn.asynchronous||fn.start()<receive->row->start()||fn.end()>receive->row->end()||
-               fn.name.find("MarshRSTransactionData")==std::string::npos)continue;
+               fn.name().find("MarshRSTransactionData")==std::string::npos)continue;
             const HarmonyPointRef point{receive->tid,i,&fn};
             const auto parent=harmony_find_ancestor(store,point,[](const Function& f){
-                return f.name.find("ReceiveVsync")!=std::string::npos;});
+                return f.name().find("ReceiveVsync")!=std::string::npos;});
             std::vector<perfsage::TransactionIdentity> ids;
-            if(parent&&parent->index==receive->index&&perfsage::transaction_identities(fn.name,ids)&&ids.size()==1&&
+            if(parent&&parent->index==receive->index&&perfsage::transaction_identities(fn.name(),ids)&&ids.size()==1&&
                ids[0].first==click.pid)transactions.emplace_back(ids[0],point);
         }
         std::optional<HarmonyPointRef> cycle;
@@ -4418,20 +4418,20 @@ void append_desktop_response(const Store& store,const StartupClick& click,I uppe
                 for(std::size_t i=0;i<thread.second.size();++i) {
                     const auto& fn=thread.second[i];
                     if(!fn.closed||fn.asynchronous||fn.start()<(direct?click.time:receive->row->start())||fn.start()>=upper)continue;
-                    if(fn.name.find("MarshRSTransactionData")!=std::string::npos) {
+                    if(fn.name().find("MarshRSTransactionData")!=std::string::npos) {
                         std::vector<perfsage::TransactionIdentity> ids;
-                        if(perfsage::transaction_identities(fn.name,ids)&&
+                        if(perfsage::transaction_identities(fn.name(),ids)&&
                            std::find(ids.begin(),ids.end(),tx.first)!=ids.end())++generations;
                     }
                     perfsage::RsTransactionSelection selection;
-                    if(fn.start()>=tx.second.row->start()&&perfsage::rs_transaction_selection(fn.name,selection)&&
+                    if(fn.start()>=tx.second.row->start()&&perfsage::rs_transaction_selection(fn.name(),selection)&&
                        std::find(selection.selected.begin(),selection.selected.end(),tx.first)!=selection.selected.end())
                         matches.push_back({thread.first,i,&fn});
                 }
             }
             if(generations!=1||matches.size()!=1)continue;
             const auto rs=harmony_find_ancestor(store,matches[0],[](const Function& fn){
-                return fn.name.find("ReceiveVsync")!=std::string::npos;});
+                return fn.name().find("ReceiveVsync")!=std::string::npos;});
             if(!rs)continue;
             if(cycle&&(cycle->tid!=rs->tid||cycle->index!=rs->index))return;
             cycle=rs;submitted=point_value(tx.second);consumed=point_value(matches[0]);
@@ -4459,7 +4459,7 @@ void append_desktop_response(const Store& store,const StartupClick& click,I uppe
             if(!pid)continue;
             if(const auto* name=store.thread_name(thread.first);thread.first==*pid&&name&&*name==click.desktop_package)
                 owners.insert(*pid);
-            for(const auto& fn:thread.second)if(fn.start()>=click.time&&fn.start()<upper&&fn.name.rfind(prefix,0)==0)
+            for(const auto& fn:thread.second)if(fn.start()>=click.time&&fn.start()<upper&&fn.name().rfind(prefix,0)==0)
                 owners.insert(*pid);
         }
         if(owners.size()!=1)return;
@@ -4470,7 +4470,7 @@ void append_desktop_response(const Store& store,const StartupClick& click,I uppe
             for(std::size_t i=0;i<thread.second.size();++i) {
                 const auto& fn=thread.second[i];
                 if(!fn.closed||fn.asynchronous||fn.end()<=fn.start()||fn.start()<click.time||fn.end()>upper||
-                   lowercase(fn.name).find("swapbuffers")==std::string::npos)continue;
+                   lowercase(fn.name()).find("swapbuffers")==std::string::npos)continue;
                 if(!selected||fn.end()<selected->row->end()) {selected=HarmonyPointRef{thread.first,i,&fn};ambiguous=false;}
                 else if(fn.end()==selected->row->end()&&thread.first!=selected->tid)ambiguous=true;
             }
@@ -4534,7 +4534,7 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
     for(const auto& thread:store.function_threads()) {
         const auto* process=store.process_id(thread.first);if(!process)continue;
         if(std::any_of(thread.second.begin(),thread.second.end(),[](const auto& function){
-            return function.closed&&aosp_render_frame_identity(function.name).has_value();
+            return function.closed&&aosp_render_frame_identity(function.name()).has_value();
         }))render_threads_by_process[*process].push_back(thread.first);
     }
     for(auto& row:render_threads_by_process) {
@@ -4551,15 +4551,15 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
         const auto& functions=thread.second;
         std::vector<const Function*> stages,focus,starts;
         for(const auto& function:functions)if(function.closed&&function.end()>=function.start()) {
-            if(function.name=="bindApplication"||function.name=="activityStart"||function.name=="activityResume")
+            if(function.name()=="bindApplication"||function.name()=="activityStart"||function.name()=="activityResume")
                 stages.push_back(&function);
-            if(function.name.find("MSG_WINDOW_FOCUS_CHANGED")!=std::string::npos&&
-               !std::regex_search(function.name,no_focus))focus.push_back(&function);
+            if(function.name().find("MSG_WINDOW_FOCUS_CHANGED")!=std::string::npos&&
+               !std::regex_search(function.name(),no_focus))focus.push_back(&function);
         }
         auto order=[](const auto* a,const auto* b){return std::make_tuple(a->start(),a->end(),a->line)<std::make_tuple(b->start(),b->end(),b->line);};
         std::stable_sort(stages.begin(),stages.end(),order);std::stable_sort(focus.begin(),focus.end(),order);
-        for(const auto* stage:stages)if(stage->name=="activityStart")starts.push_back(stage);
-        if(starts.empty())for(const auto* stage:stages)if(stage->name=="activityResume")starts.push_back(stage);
+        for(const auto* stage:stages)if(stage->name()=="activityStart")starts.push_back(stage);
+        if(starts.empty())for(const auto* stage:stages)if(stage->name()=="activityResume")starts.push_back(stage);
         const bool focus_only=starts.empty();if(focus_only)starts=focus;
         for(std::size_t index=0,next=0;index<starts.size();index=next) {
             check_cancelled(control);const auto* started=starts[index];
@@ -4580,11 +4580,11 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
             }
             if(upper<started->start()||(!completion&&upper==started->start()))continue;
             const auto resume=std::find_if(stages.begin(),stages.end(),[&](const auto* row){
-                return row->name=="activityResume"&&started->start()<=row->start()&&row->start()<upper;});
+                return row->name()=="activityResume"&&started->start()<=row->start()&&row->start()<upper;});
             const bool has_focus=active_focus!=focus.end()&&(*active_focus)->start()<upper;
             if(resume==stages.end()&&!has_focus&&!completion)continue;
             I origin=started->start();
-            if(index==0)for(const auto* row:stages)if(row->name=="bindApplication"&&row->start()<=started->start())
+            if(index==0)for(const auto* row:stages)if(row->name()=="bindApplication"&&row->start()<=started->start())
                 origin=row->start();
             const std::string application=name?*name:std::string();
             if(startup_shell_assistant(application)||startup_binder_worker(application)||
@@ -4596,9 +4596,9 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
                 auto stage=std::lower_bound(stages.begin(),stages.end(),origin,
                     [](const Function* row,I stamp){return row->start()<stamp;});
                 for(;stage!=stages.end()&&(*stage)->start()<upper;++stage)
-                    launch.lifecycle.emplace_back(Object{{"name",(*stage)->name},{"timestamp_ns",(*stage)->start()},
+                    launch.lifecycle.emplace_back(Object{{"name",(*stage)->name()},{"timestamp_ns",(*stage)->start()},
                         {"source_line",(*stage)->line},{"evidence_kind","application_lifecycle"}});
-                if(completion)launch.lifecycle.emplace_back(Object{{"name",completion->name},
+                if(completion)launch.lifecycle.emplace_back(Object{{"name",completion->name()},
                     {"timestamp_ns",completion->start()},{"source_line",completion->line},
                     {"evidence_kind","application_window_focus"}});
             }
@@ -4609,8 +4609,8 @@ void auto_guest_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& 
                 has_focus?(*active_focus)->start():started->start();
             for(const I owned_tid:launch.owned_threads)for(const auto& fn:store.function_rows(owned_tid)) {
                 if(!fn.closed||fn.end()<fn.start()||fn.start()<after||fn.end()>upper)continue;
-                const auto lower=lowercase(fn.name);
-                if(fn.name.rfind("QueuedBuffer - ",0)!=0&&lower.find("swapbuffers")==std::string::npos)continue;
+                const auto lower=lowercase(fn.name());
+                if(fn.name().rfind("QueuedBuffer - ",0)!=0&&lower.find("swapbuffers")==std::string::npos)continue;
                 if(launch.first<0||fn.end()<launch.first)launch.first=fn.end();
             }
             if(process)for(const auto marker:instant_markers) {
@@ -4747,14 +4747,14 @@ struct WindowStartupSourceIndex {
             const auto* pid=input.process_id(thread.first);if(!pid)continue;
             for(const auto& call:thread.second) {
                 if((visited++&4095u)==0)check_cancelled(control);
-                if(!call.closed||call.end()<call.start()||call.asynchronous||perfsage::non_stack_marker(call.name,call.asynchronous))continue;
+                if(!call.closed||call.end()<call.start()||call.asynchronous||perfsage::non_stack_marker(call.name(),call.asynchronous))continue;
                 unsigned flags=0;
-                if(std::regex_search(call.name,life))flags|=1;
-                if(std::regex_search(call.name,frame))flags|=2;
-                if(call.name.find("MSG_WINDOW_FOCUS_CHANGED")!=std::string::npos&&!std::regex_search(call.name,no_focus))flags|=4;
-                if((flags&4)||std::regex_search(call.name,android))flags|=8;
+                if(std::regex_search(call.name(),life))flags|=1;
+                if(std::regex_search(call.name(),frame))flags|=2;
+                if(call.name().find("MSG_WINDOW_FOCUS_CHANGED")!=std::string::npos&&!std::regex_search(call.name(),no_focus))flags|=4;
+                if((flags&4)||std::regex_search(call.name(),android))flags|=8;
                 if(flags&7)work[thread.first].push_back({&call,flags});
-                if(std::regex_search(call.name,submit))submissions[*pid].push_back({call.end(),thread.first,call.end_line,call.name});
+                if(std::regex_search(call.name(),submit))submissions[*pid].push_back({call.end(),thread.first,call.end_line,call.name()});
             }
         }
         for(const auto marker:input.event_rows("instant_markers")) {
@@ -4824,7 +4824,7 @@ void window_startup_candidates(perfsage::unit::ScopePlan& output,const SourceSet
         if(candidate.score!=top)break;
         Array milestones,render_threads;std::set<I> render_ids;
         for(const auto& item:candidate.work)if(item.call->start()>=candidate.start)
-            milestones.emplace_back(Object{{"name",item.call->name},{"timestamp_ns",item.call->start()},
+            milestones.emplace_back(Object{{"name",item.call->name()},{"timestamp_ns",item.call->start()},
                 {"source_thread_id",candidate.tid},{"source_line",item.call->line},{"evidence_kind","window_application_work"}});
         Value endpoint=Object{{"status","not_observed"},{"reason","application_submission_not_observed_in_window"},{"presentation_claim",false}};
         for(const auto& submit:candidate.submissions)if(submit.tid!=candidate.tid)render_ids.insert(submit.tid);
@@ -4989,10 +4989,10 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                 // equate a worker's same-named marker with an app launch.
                 if(!process||*process!=thread.first||!app_thread(store,thread.first))continue;
                 for(const auto& fn:thread.second)if(fn.closed&&fn.end()>=fn.start()) {
-                    if(lifecycle_name(fn.name,"activityStart")=="activityStart"||
-                       lifecycle_name(fn.name,"activityResume")=="activityResume"||
-                       lifecycle_name(fn.name,"bindApplication")=="bindApplication")
-                        by_thread[thread.first].push_back({fn.start(),fn.line,fn.name});
+                    if(lifecycle_name(fn.name(),"activityStart")=="activityStart"||
+                       lifecycle_name(fn.name(),"activityResume")=="activityResume"||
+                       lifecycle_name(fn.name(),"bindApplication")=="bindApplication")
+                        by_thread[thread.first].push_back({fn.start(),fn.line,fn.name()});
                 }
             }
             const auto markers=store.event_rows("instant_markers");
@@ -5045,7 +5045,7 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                         (std::numeric_limits<I>::min)():started-click_delay_ns;
                     I startup_request=-1,request_line=-1;
                     for(const auto& thread:store.function_threads())for(const auto& fn:thread.second)
-                        if(fn.closed&&lifecycle_name(fn.name,"startActivityInner")=="startActivityInner"&&
+                        if(fn.closed&&lifecycle_name(fn.name(),"startActivityInner")=="startActivityInner"&&
                            request_floor<=fn.start()&&fn.start()<=started&&
                            fn.start()>startup_request){startup_request=fn.start();request_line=fn.line;}
                     const I response_anchor=startup_request>=0?startup_request:start;
@@ -5129,7 +5129,7 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                 for(const auto& thread:store.function_threads())for(std::size_t index=0;index<thread.second.size();++index) {
                     const auto& function=thread.second[index];std::smatch match;
                     if(!function.closed||function.end()<function.start()||
-                       !std::regex_search(function.name,match,publish_action)||
+                       !std::regex_search(function.name(),match,publish_action)||
                        lowercase(match[1].str()).find("launcher")==std::string::npos)continue;
                     StartupClick click;click.time=function.start();click.tid=thread.first;
                     const auto* process=store.process_id(thread.first);click.pid=process?*process:thread.first;
@@ -5240,8 +5240,8 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                 const auto* thread_name=store.thread_name(thread.first);
                 if(thread_name&&(startup_shell_assistant(*thread_name)||startup_binder_worker(*thread_name)))continue;
                 for(const auto& fn:thread.second)if(fn.closed&&fn.end()>=fn.start()&&
-                    (fn.name.find("JsUIAbility::OnStart")!=std::string::npos||
-                     fn.name.find("JsUIAbility::OnForeground")!=std::string::npos))
+                    (fn.name().find("JsUIAbility::OnStart")!=std::string::npos||
+                     fn.name().find("JsUIAbility::OnForeground")!=std::string::npos))
                     by_thread[thread.first].push_back(&fn);
             }
             for(auto& item:by_thread) {
@@ -5266,13 +5266,13 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                         if(!ancestor.closed||ancestor.asynchronous||ancestor.tid!=seed.tid||
                            ancestor.start()>seed.start()||ancestor.end()<seed.end())
                             return StartupOwnership{};
-                        if(ancestor.name.find("JsUIAbility::OnStart")!=std::string::npos)
+                        if(ancestor.name().find("JsUIAbility::OnStart")!=std::string::npos)
                             result.under_start=true;
-                        const auto split=ancestor.name.rfind("##");
-                        if(split!=std::string::npos&&split+2<ancestor.name.size()) {
-                            if(result.launch<0&&ancestor.name.find("HandleLaunchAbility")!=std::string::npos)
+                        const auto split=ancestor.name().rfind("##");
+                        if(split!=std::string::npos&&split+2<ancestor.name().size()) {
+                            if(result.launch<0&&ancestor.name().find("HandleLaunchAbility")!=std::string::npos)
                                 result.launch=parent;
-                            if(result.transaction<0&&ancestor.name.find("UIAbilityThread::HandleAbilityTransaction")!=std::string::npos)
+                            if(result.transaction<0&&ancestor.name().find("UIAbilityThread::HandleAbilityTransaction")!=std::string::npos)
                                 result.transaction=parent;
                         }
                         parent=ancestor.parent;
@@ -5280,14 +5280,14 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                     return result;
                 };
                 std::map<I,std::pair<std::size_t,I>> owning_starts;
-                for(const auto* seed:seeds)if(seed->name.find("JsUIAbility::OnStart")!=std::string::npos) {
+                for(const auto* seed:seeds)if(seed->name().find("JsUIAbility::OnStart")!=std::string::npos) {
                     const auto owner=ownership(*seed);
                     if(owner.occurrence()>=0) {
                         auto& entry=owning_starts[owner.occurrence()];++entry.first;entry.second=seed->start();
                     }
                 }
                 seeds.erase(std::remove_if(seeds.begin(),seeds.end(),[&](const auto* seed){
-                    if(seed->name.find("JsUIAbility::OnStart")!=std::string::npos)return false;
+                    if(seed->name().find("JsUIAbility::OnStart")!=std::string::npos)return false;
                     const auto owner=ownership(*seed);
                     if(owner.under_start)return true;
                     const auto started=owning_starts.find(owner.occurrence());
@@ -5304,17 +5304,17 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                         (std::numeric_limits<I>::min)():seed->start()-3000000000LL;
                     for(const auto& lifecycle:store.function_rows(tid))if(lifecycle.closed&&
                         lifecycle.start()>=prior_floor&&lifecycle.start()<=seed->start()&&
-                        (lifecycle.name.find("HandleLaunchApplication")!=std::string::npos||
-                         lifecycle.name.find("JsAbilityStage::OnCreate")!=std::string::npos))
+                        (lifecycle.name().find("HandleLaunchApplication")!=std::string::npos||
+                         lifecycle.name().find("JsAbilityStage::OnCreate")!=std::string::npos))
                         startup_start=std::min(startup_start,lifecycle.start());
                     std::string application_name;I launch_ability_start=(std::numeric_limits<I>::max)();
                     for(const auto& lifecycle:store.function_rows(tid))if(lifecycle.closed&&
                         lifecycle.start()>=startup_start&&lifecycle.start()<=seed->end()&&
-                        lifecycle.name.find("HandleLaunchAbility")!=std::string::npos) {
-                        if(const auto split=lifecycle.name.rfind("##");split!=std::string::npos&&
+                        lifecycle.name().find("HandleLaunchAbility")!=std::string::npos) {
+                        if(const auto split=lifecycle.name().rfind("##");split!=std::string::npos&&
                            (application_name.empty()||lifecycle.start()<launch_ability_start)) {
                             launch_ability_start=lifecycle.start();
-                            application_name=lifecycle.name.substr(split+2);
+                            application_name=lifecycle.name().substr(split+2);
                             const auto end=application_name.find_first_of(" \t\r\n");
                             if(end!=std::string::npos)application_name.resize(end);
                         }
@@ -5326,16 +5326,16 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                         const Function* named_launch=nullptr;
                         const auto owner=ownership(*seed);
                         if(owner.launch>=0)named_launch=&functions[std::size_t(owner.launch)];
-                        else if(seed->name.find("JsUIAbility::OnStart")!=std::string::npos) {
+                        else if(seed->name().find("JsUIAbility::OnStart")!=std::string::npos) {
                             I naming_floor=prior_floor;
                             for(const auto& lifecycle:functions) {
                                 check_cancelled(control);
                                 if(!lifecycle.closed||lifecycle.asynchronous||lifecycle.tid!=tid||
                                    lifecycle.pid!=seed->pid||lifecycle.end()>seed->start())continue;
-                                if(lifecycle.name.find("JsUIAbility::OnStart")!=std::string::npos||
-                                   lifecycle.name.find("JsUIAbility::OnForeground")!=std::string::npos||
-                                   lifecycle.name.find("JsUIAbility::OnStop")!=std::string::npos||
-                                   lifecycle.name.find("JsUIAbility::OnDestroy")!=std::string::npos)
+                                if(lifecycle.name().find("JsUIAbility::OnStart")!=std::string::npos||
+                                   lifecycle.name().find("JsUIAbility::OnForeground")!=std::string::npos||
+                                   lifecycle.name().find("JsUIAbility::OnStop")!=std::string::npos||
+                                   lifecycle.name().find("JsUIAbility::OnDestroy")!=std::string::npos)
                                     naming_floor=std::max(naming_floor,lifecycle.end());
                             }
                             bool ambiguous=false;
@@ -5344,9 +5344,9 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                                 if(!lifecycle.closed||lifecycle.asynchronous||lifecycle.tid!=tid||
                                    lifecycle.pid!=seed->pid||lifecycle.end()<lifecycle.start()||
                                    lifecycle.start()<naming_floor||lifecycle.end()>seed->start()||
-                                   lifecycle.name.find("HandleLaunchAbility")==std::string::npos)continue;
-                                const auto split=lifecycle.name.rfind("##");
-                                if(split==std::string::npos||split+2>=lifecycle.name.size())continue;
+                                   lifecycle.name().find("HandleLaunchAbility")==std::string::npos)continue;
+                                const auto split=lifecycle.name().rfind("##");
+                                if(split==std::string::npos||split+2>=lifecycle.name().size())continue;
                                 if(named_launch){ambiguous=true;break;}
                                 named_launch=&lifecycle;
                             }
@@ -5371,7 +5371,7 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                             }
                         }
                         if(named_launch&&named_launch->tid==tid&&named_launch->pid==seed->pid) {
-                            application_name=named_launch->name.substr(named_launch->name.rfind("##")+2);
+                            application_name=named_launch->name().substr(named_launch->name().rfind("##")+2);
                             const auto end=application_name.find_first_of(" \t\r\n");
                             if(end!=std::string::npos)application_name.resize(end);
                         }
@@ -5389,8 +5389,8 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                         if(thread.first!=tid&&(!process||!owner||*owner!=tid))continue;
                         for(const auto& fn:thread.second)if(fn.closed&&fn.end()>=fn.start()&&
                             fn.start()>=seed->start()&&fn.end()<=upper&&
-                            (fn.name.find("MarshRSTransactionData")!=std::string::npos||
-                             fn.name.find("FlushMessages")!=std::string::npos)&&
+                            (fn.name().find("MarshRSTransactionData")!=std::string::npos||
+                             fn.name().find("FlushMessages")!=std::string::npos)&&
                             (first_submit<0||fn.end()<first_submit))first_submit=fn.end();
                     }
                     // Keep an incomplete startup scope only when its lifecycle
@@ -5421,7 +5421,7 @@ void auto_startup_scopes(perfsage::unit::ScopePlan& plan,const SourceSet& source
                         {"application_name",application_name},
                         {"start_ns",startup_start},{"application_start_ns",startup_start},
                         {"lifecycle_seed_ns",seed->start()},{"end_ns",end},
-                        {"start_evidence",seed->name.find("JsUIAbility::OnStart")!=std::string::npos?
+                        {"start_evidence",seed->name().find("JsUIAbility::OnStart")!=std::string::npos?
                             "JsUIAbility::OnStart":"JsUIAbility::OnForeground"},
                         {"first_frame_evidence",presented?"application_correlated_present_fence_wait_end":
                             first_submit>=0?"application_RS_transaction_not_present_fence":"not_observed"},
@@ -5566,7 +5566,7 @@ Value trace_frame_jank_features(const SourceSet& sources,const Value& detection,
                 check_cancelled(control);const auto count=aosp_jank_count(marker);
                 if(!count)continue;
                 const auto selected=containing_frame(rows,marker);if(!selected)continue;
-                const auto& frame=rows[selected->index];const auto vsync=aosp_frame_vsync(frame.name);
+                const auto& frame=rows[selected->index];const auto vsync=aosp_frame_vsync(frame.name());
                 if(!vsync)continue;
                 if(!seen.emplace(source_index,tid,frame.start(),frame.end(),*vsync).second)continue;
                 const auto severity=jank_severity_ns(*count,period);

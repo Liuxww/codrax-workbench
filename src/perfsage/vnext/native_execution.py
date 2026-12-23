@@ -102,7 +102,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     from .execution_timing import ExecutionTiming
     timing=ExecutionTiming(run.name,workers,jobs=jobs,execution_pass=stage)
     shared_prefetch=None
-    window_reservations={};window_capacity=None
+    window_reservations={};single_source_sizes={};window_capacity=None
     def discard_input(prepared):
         prepared.pop('window_inputs',None)
         lease=prepared.pop('window_lease',None)
@@ -144,18 +144,23 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         reservation=window_reservations.get(id(job),0)
         def reserve_input():
             if compute_admission is None:return reservation
-            granted=input_resources.enter_context(compute_admission.reserve_input(reservation,check))
-            if not granted:
-                LOG.info('stage=window_input_read status=mapped_fallback unit=%s reason=shared_input_budget requested_bytes=%d',
-                    request['unit_identity'],reservation)
-            return granted
+            # Each grant is all-or-nothing. A pair can still keep one side
+            # off disk when the process-wide pool cannot fit both.
+            for size in (reservation,*single_source_sizes.get(id(job),())):
+                granted=input_resources.enter_context(compute_admission.reserve_input(size,check))
+                if granted:return granted
+                input_resources.close()  # Release the declined pool connection before a smaller request.
+            LOG.info('stage=window_input_read status=mapped_fallback unit=%s reason=shared_input_budget requested_bytes=%d',
+                request['unit_identity'],reservation)
+            return 0
         if recovered and {row.get('source_id') for row in recovered}==needed and all(Path(row['path']).is_file() for row in recovered):
             assets,acquired=recovered,[]
         else:
             if shared_prefetch is not None and id(job) in shared_prefetch.buffer_candidates:
-                if reserve_input():
+                granted=reserve_input()
+                if granted:
                     with timing.phase('window_input_read',request['unit_identity'],0,len(needed)):
-                        buffered_sources,window_inputs=shared_prefetch.read_buffers(job,reservation=reservation,
+                        buffered_sources,window_inputs=shared_prefetch.read_buffers(job,reservation=granted,
                             max_trace_bytes=config['budgets']['max_trace_bytes'],cancelled=stopped,stream_lease=input_resources)
                     if buffered_sources is None:input_resources.close()
                 reservation=0  # On refusal or overflow use the isolated mapped copy.
@@ -186,10 +191,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 sum(isinstance(buf,native_unit.Snapshot) for buf in window_inputs))
         if (direct and request.get('frame_fact_window_ms')
                 and _supports_frame_fact_windows(request,assets)):
-            # Freshly written private copies have just passed through the file
-            # cache. Prefetched copies can have waited behind other units.
-            prefetched=shared_prefetch is not None and shared_prefetch.contains_job(job)
-            mapped=[asset for asset in assets if prefetched or not asset.get('local_copy_identity')]
+            # The isolated copy already read the source and wrote every page.
+            # Only borrowed files still need the cold-input preparation pass.
+            mapped=[asset for asset in assets if not asset.get('local_copy_identity')]
             if window_inputs is not None:
                 buffered={s['source_id'] for s,buf in zip(request['manifest']['sources'],window_inputs) if buf is not None}
                 mapped=[asset for asset in mapped if asset['source_id'] not in buffered]
@@ -197,8 +201,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 from .source_preparation import warm_mapped_inputs
                 with timing.phase('window_input_read',request['unit_identity'],0,len(mapped)):
                     warm_mapped_inputs(mapped,max_trace_bytes=config['budgets']['max_trace_bytes'],cancelled=stopped)
+        mixed_copy=buffered_sources is not None and any(buf is None for buf in window_inputs)
         return dict(started=started,request=request,working=working,saved=saved,assets=assets,cached=cached_outcome,
-                    shared_buffer=buffered_sources is not None,window_inputs=window_inputs,
+                    shared_buffer=buffered_sources is not None and not mixed_copy,mixed_copy=mixed_copy,
+                    window_inputs=window_inputs,
                     window_lease=input_resources.pop_all() if window_inputs is not None else None)
     def prepare_input(job):
         try:
@@ -253,7 +259,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         native_options={}
         release_after_analysis=(direct and shared_prefetch is not None and shared_prefetch.contains_job(job)
                 and not saved and not deferred_io and _supports_frame_fact_windows(request,assets)
-                and all(asset.get('local_copy_identity') for asset in assets))
+                and (prepared['mixed_copy'] or all(asset.get('local_copy_identity') for asset in assets)))
         # Even a single unit otherwise walks the entire decoded result to
         # estimate its queue weight. Encoded cards get the existing exclusive
         # allowance and expand once, after admission. Immediate readers still
@@ -524,12 +530,17 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     sources=job['batch']['sources']
                     sizes=[row.get('size_bytes') for row in sources]
                     weight=sum(size for size in sizes if size is not None and 0<size<=maximum)
+                    buffered=(raw_result_job(job) and all(size and 0<size<=maximum for size in sizes)
+                              and (not any(row.get('format')=='openharmony_sys' for row in sources)
+                                   or executable(config.get('trace_streamer')) is None))
+                    if (buffered and direct and job['request'].get('frame_fact_window_ms') and len(sources)==2
+                            and all((row.get('file_identity') or {}).get('kind')=='immutable_shared/1' for row in sources)):
+                        options=sorted({n for n in sizes if n<=window_capacity},reverse=True)
+                        if weight>window_capacity and options:weight=options.pop(0)
+                        single_source_sizes[id(job)]=options
                     if 0<weight<=window_capacity:
                         window_reservations[id(job)]=weight
-                        if (raw_result_job(job) and all(size and 0<size<=maximum for size in sizes)
-                                and (not any(row.get('format')=='openharmony_sys' for row in sources)
-                                     or executable(config.get('trace_streamer')) is None)):
-                            shared_prefetch.prefer_buffer(job)
+                        if buffered:shared_prefetch.prefer_buffer(job)
                 LOG.warning('stage=window_input_admission capacity_bytes=%d buffered_units=%d mapped_units=%d',
                     window_capacity,len(window_reservations),len(window_jobs)-len(window_reservations))
             stack.enter_context(shared_prefetch)

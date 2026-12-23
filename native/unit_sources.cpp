@@ -2846,13 +2846,13 @@ void detect_application_platform(SourceEntry& entry,const std::string& format,co
         for(const auto& fn:thread.second) {
             if((++visited&4095u)==0)check_cancelled(control);
             if(!fn.closed||fn.end()<=fn.start()||fn.asynchronous)continue;
-            auto marker=perfsage::hitrace_name(fn.name);
+            auto marker=perfsage::hitrace_name(fn.name());
             if(marker.substr(0,2)=="H:")marker.remove_prefix(2);
             if(!oh_host&&marker.rfind("RSMainThread::DoComposition",0)==0)oh_host=true;
             if(!application)continue;
-            if(!android&&maybe_raw_aosp_frame(fn.name)&&std::regex_search(fn.name,aosp_frame))android=true;
-            if(!harmony&&((maybe_frame_marker(fn.name,"onvsyncevent")&&std::regex_search(marker.begin(),marker.end(),oh_callback))||
-                (maybe_frame_marker(fn.name,"receivevsync")&&std::regex_search(marker.begin(),marker.end(),receive_pattern))))harmony=true;
+            if(!android&&maybe_raw_aosp_frame(fn.name())&&std::regex_search(fn.name(),aosp_frame))android=true;
+            if(!harmony&&((maybe_frame_marker(fn.name(),"onvsyncevent")&&std::regex_search(marker.begin(),marker.end(),oh_callback))||
+                (maybe_frame_marker(fn.name(),"receivevsync")&&std::regex_search(marker.begin(),marker.end(),receive_pattern))))harmony=true;
             if(!android&&(marker=="bindApplication"||marker=="activityResume"))android=true;
             if(!harmony&&(marker.find("JsUIAbility::OnStart")!=std::string_view::npos||
                 marker.find("JsUIAbility::OnForeground")!=std::string_view::npos))harmony=true;

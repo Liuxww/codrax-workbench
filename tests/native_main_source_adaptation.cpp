@@ -44,7 +44,7 @@ void verify_builder_finalization(){
     builder.store.states[77].push_back({0,10000,1,2,0,0});
     builder.store.functions[77].reserve(8192);
     perfsage::facts::Function function;function.set_start(0);function.set_end(10000);function.tid=77;
-    function.name="retained";function.closed=true;builder.store.functions[77].push_back(function);
+    function.set_name("retained");function.closed=true;builder.store.functions[77].push_back(function);
     builder.store.wakes[77].reserve(8192);
     builder.store.wakes[77].push_back({5,1,77,0,1,2,0,0,false});
     builder.store.timelines["priorities"][77].reserve(8192);
@@ -54,7 +54,7 @@ void verify_builder_finalization(){
     assert(store.states.at(77).capacity()<8192&&store.states.at(77).size()==1);
     assert(store.states.at(77)[0].start()==0&&store.states.at(77)[0].end()==10000);
     assert(store.functions.at(77).capacity()<8192&&store.functions.at(77).size()==1);
-    assert(store.functions.at(77)[0].name=="retained"&&store.functions.at(77)[0].parent==-1);
+    assert(store.functions.at(77)[0].name()=="retained"&&store.functions.at(77)[0].parent==-1);
     assert(store.wakes.at(77).capacity()<8192&&store.wakes.at(77)[0].wakee==77);
     assert(store.timelines.at("priorities").at(77).capacity()<8192);
     assert(store.timelines.at("priorities").at(77)[0].a()==10);
@@ -117,14 +117,14 @@ void verify_marker_order(){
     emit(30,13,"B|30|earlier",1);emit(30,14,"E",1);
     builder.finish({},{});
     const auto& ordered=builder.store.function_rows(10);
-    assert(ordered.size()==3&&ordered[0].name=="parent"&&ordered[1].parent==0);
-    assert(ordered[2].name=="sibling"&&ordered[2].parent==-1);
+    assert(ordered.size()==3&&ordered[0].name()=="parent"&&ordered[1].parent==0);
+    assert(ordered[2].name()=="sibling"&&ordered[2].parent==-1);
     const auto& mixed=builder.store.function_rows(20);
     assert(builder.store.open_markers==1&&mixed.size()==3);
     assert(mixed[0].asynchronous&&mixed[0].finish==21&&mixed[0].start()==6000);
-    assert(mixed[1].name=="kept"&&mixed[1].parent==-1&&mixed[2].start()==11000);
+    assert(mixed[1].name()=="kept"&&mixed[1].parent==-1&&mixed[2].start()==11000);
     const auto& reordered=builder.store.function_rows(30);
-    assert(reordered.size()==2&&reordered[0].name=="earlier"&&reordered[1].name=="later");
+    assert(reordered.size()==2&&reordered[0].name()=="earlier"&&reordered[1].name()=="later");
 }
 
 void verify_packed_states(){
@@ -185,6 +185,24 @@ void verify_resource_index_blocks(){
 
 void verify_sparse_function_and_evidence(){
     using namespace perfsage::facts;
+    Function retained;
+    {
+        Builder catalogue;
+        catalogue.catalogue_only=true;
+        for(I i=0;i<2;++i) {
+            catalogue.consume({1000+i*2000,10,0,1+i*2,"print","task","B|10|shared catalogue marker",{}});
+            catalogue.consume({2000+i*2000,10,0,2+i*2,"print","task","E",{}});
+        }
+        catalogue.finish({},{});
+        auto& calls=catalogue.store.functions.at(10);
+        assert(calls.size()==2 && &calls[0].name()==&calls[1].name());
+        assert(calls[0].line!=calls[1].line&&calls[0].end()!=calls[1].end());
+        retained=calls[0];
+        calls[1].set_name("different");
+        assert(calls[0].name()=="shared catalogue marker");
+    }
+    assert(retained.name()=="shared catalogue marker");
+
     static_assert(sizeof(FunctionCookie)==sizeof(void*));
     Function original;
     assert(original.cookie.empty()&&original.cookie=="");
@@ -276,7 +294,7 @@ void verify_compact_storage(const std::filesystem::path& root){
         assert(rows.size()==2&&rows[0].project().json()==scalars.json()&&rows[1].project().json()==nested.json());
         assert(std::signbit(std::get<double>(rows[0].at("m").data)));
     }
-    assert(restored.function_rows(10).at(0).name=="function after wire metadata");
+    assert(restored.function_rows(10).at(0).name()=="function after wire metadata");
     assert(restored.function_rows(10).at(0).cookie.empty());
     const auto& async=restored.function_rows(10).at(1);
     assert(async.asynchronous&&async.finish==11&&async.cookie=="0|long-raw-cookie-token");
@@ -676,17 +694,17 @@ void verify_marker_field_ownership(){
         builder.finish({{10,"app"},{20,"worker"}},{{10,10},{20,10}});
         const auto& functions=builder.store.function_rows(10);
         const auto find=[&](const std::string& name)->const Function& {
-            const auto row=std::find_if(functions.begin(),functions.end(),[&](const auto& f){return f.name==name;});
+            const auto row=std::find_if(functions.begin(),functions.end(),[&](const auto& f){return f.name()==name;});
             assert(row!=functions.end());return *row;
         };
         assert(functions.size()==3);
         assert(find("outer").start()==1000&&find("outer").end()==6000&&find("outer").closed);
         assert(find(child).start()==3000&&find(child).end()==4000&&find(child).closed);
-        assert(find(child).parent>=0&&functions.at(std::size_t(find(child).parent)).name=="outer");
+        assert(find(child).parent>=0&&functions.at(std::size_t(find(child).parent)).name()=="outer");
         const auto& async=find("async");
         assert(async.start()==7000&&async.end()==8000&&async.finish==20&&async.asynchronous);
         assert(async.cookie=="cookie|with|pipes");
-        assert(std::none_of(functions.begin(),functions.end(),[](const auto& f){return f.name=="unfinished";}));
+        assert(std::none_of(functions.begin(),functions.end(),[](const auto& f){return f.name()=="unfinished";}));
         assert(builder.store.open_markers==1);
         assert(builder.store.metadata.at("ignored_empty_marker_count").integer()==1);
         const auto& raw=builder.store.metadata.at("async_marker_endpoints").items();

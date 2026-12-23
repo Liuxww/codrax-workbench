@@ -15,6 +15,8 @@ import hashlib
 import math
 
 from collections import Counter, defaultdict
+from functools import cache
+from typing import NamedTuple
 
 from time import perf_counter
 
@@ -30,6 +32,10 @@ LOG = logging.getLogger(__name__)
 
 
 SCHEMA = 'perfsage-local-tool/1'
+
+
+def _directory(path):
+    return Path(path).resolve()
 
 
 def _records(payload, name):
@@ -108,16 +114,22 @@ def _ordered_scopes(rows):
     return rows
 
 
-def directory_scopes(rows,sources):
+def directory_scopes(rows,sources,*,resolve=None):
     """Only exact locator identities may authorize official test scopes."""
+    if resolve is None:resolve=cache(_directory)
     by_case={}
     for source in sources:
         identity=from_source(source)
         if identity:
             key=(source['side'],identity['test_case_name'],identity['test_case_execution_id'])
             by_case.setdefault(key,[]).append(source)
-    return [row for row in rows if any(_source_matches(row,source) for source in
+    return [row for row in rows if any(_source_matches(row,source,resolve=resolve) for source in
         by_case.get((row['side'],row.get('test_case_name'),row.get('test_case_execution_id')),[]))]
+
+
+class _DeclaredSteps(NamedTuple):
+    groups: dict
+    original: list | dict
 
 
 def _declared_steps(path, digest):
@@ -129,6 +141,7 @@ def _declared_steps(path, digest):
         payload = json.loads(data.decode('utf-8-sig'))
     except (UnicodeError, json.JSONDecodeError):
         return None
+    original = payload
     if isinstance(payload, dict) and 'execution_id' in payload:
         payload = [payload]
     if isinstance(payload, dict) and payload.get('schema') != SCHEMA:
@@ -143,7 +156,9 @@ def _declared_steps(path, digest):
                                                for k in ('test_case_name','execution_id','operation_name')):
             return None
         groups[row['test_case_name'],row['execution_id']].append(row)
-    return groups or None
+    # Keep the original row order for the copied-timeline check. Grouping
+    # alone loses interleaved executions with whitespace-normalized IDs.
+    return _DeclaredSteps(groups, original) if groups else None
 
 
 def _declared_scopes(group, context, files, locators, catalogs):
@@ -162,7 +177,7 @@ def _declared_scopes(group, context, files, locators, catalogs):
             if locator and path in source.get('operation_files', ()):
                 owners[locator['test_case_name'],locator['execution_id']].append(source)
         for key, sources in owners.items():
-            for row in catalog.get(key, ()):
+            for row in catalog.groups.get(key, ()):
                 if row.get('side', context['side']) != context['side']:
                     continue
                 if 'name' in row or 'source_id' in row:
@@ -217,7 +232,7 @@ def _copied_catalogs(rows, operation_files):
     return copied
 
 
-def _recover_copied_catalogs(copied):
+def _recover_copied_catalogs(copied, catalogs):
     """Recover only original JSON records that carry their own execution ID."""
     by_file = defaultdict(list)
     for key, paths in copied.items():
@@ -226,7 +241,10 @@ def _recover_copied_catalogs(copied):
     recovered = {}
     for path, keys in by_file.items():
         try:
-            records = _records(json.loads(Path(path).read_text(encoding='utf-8-sig')), 'scope_catalog')
+            catalog = catalogs.get(path)
+            original = (catalog.original if isinstance(catalog, _DeclaredSteps) else
+                        json.loads(Path(path).read_text(encoding='utf-8-sig')))
+            records = _records(original, 'scope_catalog')
             for side, directory, case, execution in keys:
                 owned = [row for row in records if str(row.get('test_case_name', '')).strip() == case
                          and str(row.get('execution_id', '')).strip() == execution]
@@ -257,9 +275,12 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
     scope_groups={}
     operation_files = defaultdict(set)
     scope_locators = {}
+    # One catalogue pass can bind thousands of captures to the same share.
+    # Scope this lookup to the pass, never to input validation or a later run.
+    resolve = cache(_directory)
     for source in scope_sources:
-        root=str(Path((source.get('data_directory') if source.get('prepared_source_id') or source.get('business_identity_required') else None) or
-                      source.get('case_directory') or source.get('data_directory') or Path(source['path']).parent).resolve())
+        root=str(resolve((source.get('data_directory') if source.get('prepared_source_id') or source.get('business_identity_required') else None) or
+                         source.get('case_directory') or source.get('data_directory') or Path(source['path']).parent))
         scope_groups.setdefault((source['side'],root),[]).append(source)
         identity = from_source(source)
         if identity:
@@ -270,19 +291,19 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
     reused=[]
     declared=[]
     catalogs={}
-    ready={(row['side'],str(Path(row['data_directory']).resolve())) for row in
+    ready={(row['side'],str(resolve(row['data_directory']))) for row in
            (prepared or {}).get('coverage',[]) if row.get('status','succeeded')=='succeeded'}
     selected={(side,root) for side,root in scope_groups if (side,root) in ready}
     facts['scopes']=[dict(row) for row in (prepared or {}).get('scopes',[])
-                     if (row['side'],str(Path(row['data_directory']).resolve())) in selected]
-    aliases={(source['side'],str(Path(source.get('data_directory') or Path(source['path']).parent).resolve()),
+                     if (row['side'],str(resolve(row['data_directory']))) in selected]
+    aliases={(source['side'],str(resolve(source.get('data_directory') or Path(source['path']).parent)),
               source.get('prepared_source_id')):source['source_id'] for source in scope_sources
              if source.get('prepared_source_id')}
-    current={(source['side'],str(Path(source.get('data_directory') or Path(source['path']).parent).resolve()),
+    current={(source['side'],str(resolve(source.get('data_directory') or Path(source['path']).parent)),
               source['source_id']) for source in scope_sources}
     for row in facts['scopes']:
         if row.get('source_id'):
-            key=(row['side'],str(Path(row['data_directory']).resolve()),row['source_id'])
+            key=(row['side'],str(resolve(row['data_directory'])),row['source_id'])
             if key in aliases:row['source_id']=aliases[key]
             elif key in current:row.pop('_unresolved_source',None)
             else:row['_unresolved_source']=True
@@ -347,7 +368,7 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
     if copied:
         facts['scopes'] = [row for row in facts['scopes'] if (
             row['side'], row['data_directory'], row['test_case_name'], row['test_case_execution_id']) not in copied]
-        recovered = _recover_copied_catalogs(copied)
+        recovered = _recover_copied_catalogs(copied, catalogs)
         # The original catalogue also needs to distinguish the executions.
         invalid = _copied_catalogs([row for group in recovered.values() for row in group], operation_files)
         retained_keys = recovered.keys() - invalid.keys()
@@ -370,7 +391,7 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
                'failed' if states=={'failed'} else 'partial')
     facts['scopes']=_ordered_scopes(facts['scopes'])
     if scope_sources and all(source.get('business_identity_required') for source in scope_sources):
-        facts['scopes']=directory_scopes(facts['scopes'],scope_sources)
+        facts['scopes']=directory_scopes(facts['scopes'],scope_sources,resolve=resolve)
     facts['status']['scope_catalog']=dict(status=aggregate,records=len(facts['scopes']),
         sources=per_source,raw_records=raw_count,filtered_records=raw_count-len(facts['scopes']),
         operation_files=len({path for source in scope_sources for path in source.get('operation_files',[])}),
@@ -420,25 +441,25 @@ def io_converter_config(tool_dir=None):
 _UNSET_IDENTITY = object()
 
 
-def _source_matches(record, source, *, identity=_UNSET_IDENTITY, root=None):
+def _source_matches(record, source, *, identity=_UNSET_IDENTITY, root=None, resolve=_directory):
     if record.get('_unresolved_source'):
         return False
     if identity is _UNSET_IDENTITY:identity=from_source(source)
     if source.get('business_identity_required') and not identity:return False
     if identity:
         if record.get('side')!=source.get('side'):return False
-        if record.get('data_directory') and source.get('data_directory'):
-            if Path(record['data_directory']).resolve()!=Path(source['data_directory']).resolve():return False
+        if record.get('source_id') is not None and record['source_id']!=source.get('source_id'):return False
         if (str(record.get('test_case_name') or '').strip(),
             str(record.get('test_case_execution_id') or record.get('execution_id') or '').strip()) != (
                 identity['test_case_name'],identity['test_case_execution_id']):return False
-        return record.get('source_id') is None or record['source_id']==source.get('source_id')
+        left,right=record.get('data_directory'),source.get('data_directory')
+        return not left or not right or left==right or resolve(left)==resolve(right)
     if record.get('source_id') is not None:
         return record['source_id']==source.get('source_id')
     if record.get('data_directory'):
         if root is None:
-            root=Path(source.get('case_directory') or source.get('data_directory') or Path(source.get('path','')).parent).resolve()
-        return record.get('side')==source.get('side') and Path(record['data_directory']).resolve()==root
+            root=resolve(source.get('case_directory') or source.get('data_directory') or Path(source.get('path','')).parent)
+        return record.get('side')==source.get('side') and resolve(record['data_directory'])==root
     if record.get('side') != source.get('side'):
         return False
     locator = str(record.get('trace_path') or record.get('trace_id') or '')
@@ -451,6 +472,7 @@ def _index_scope_records(by_id, records, *, identities=None):
     if identities is None:
         identities={key:from_source(source) for key,source in by_id.items()}
     by_case={};by_directory={};by_locator={};roots={}
+    resolve=cache(_directory)
     ordinal={key:index for index,key in enumerate(by_id)}
     for key,source in by_id.items():
         identity=identities[key]
@@ -458,7 +480,7 @@ def _index_scope_records(by_id, records, *, identities=None):
             group=(source.get('side'),identity['test_case_name'],identity['test_case_execution_id'])
             by_case.setdefault(group,[]).append(key)
         elif not source.get('business_identity_required'):
-            root=Path(source.get('case_directory') or source.get('data_directory') or Path(source.get('path','')).parent).resolve()
+            root=resolve(source.get('case_directory') or source.get('data_directory') or Path(source.get('path','')).parent)
             roots[key]=root
             by_directory.setdefault((source.get('side'),root),[]).append(key)
             for locator in set((source.get('path'),source.get('source_id'),Path(source.get('path','')).name)):
@@ -476,12 +498,13 @@ def _index_scope_records(by_id, records, *, identities=None):
                    str(record.get('test_case_execution_id') or record.get('execution_id') or '').strip())
             candidates=list(by_case.get(group,()))
             if record.get('data_directory'):
-                candidates.extend(by_directory.get((record.get('side'),Path(record['data_directory']).resolve()),()))
+                if by_directory:
+                    candidates.extend(by_directory.get((record.get('side'),resolve(record['data_directory'])),()))
             else:
                 locator=str(record.get('trace_path') or record.get('trace_id') or '')
                 candidates.extend(by_locator.get((record.get('side'),locator),()))
             candidates.sort(key=ordinal.__getitem__)
         for key in candidates:
-            if _source_matches(record,by_id[key],identity=identities[key],root=roots.get(key)):
+            if _source_matches(record,by_id[key],identity=identities[key],root=roots.get(key),resolve=resolve):
                 output[key].append(record)
     return output,identities

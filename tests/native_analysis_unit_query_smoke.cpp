@@ -532,7 +532,7 @@ int main() {
     // Real query/investigation projection of a sparse texture witness. Its
     // measured 2ms does not upgrade the unchanged unknown whole-frame root.
     auto texture_store=std::make_shared<facts::Store>(*running_store);
-    texture_store->functions[20][0].name="Texture upload(98)";
+    texture_store->functions[20][0].set_name("Texture upload(98)");
     SourceSet texture_sources;auto texture_source=running_source;
     texture_source.owner=texture_store;texture_source.store=texture_store.get();
     texture_source.descriptor["source_id"]="texture-clue";

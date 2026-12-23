@@ -39,7 +39,7 @@ static const facts::Function* operation_frame_marker(const facts::Store& store,c
         [](const auto& row,I time){return row.start()<time;});
     const facts::Function* root=nullptr;
     for(;call!=calls.end()&&call->start()==frame.start_ns;++call) {
-        const auto& name=call->name;
+        const auto& name=call->name();
         const auto prefix=[&](std::string_view value){return name.compare(0,value.size(),value)==0;};
         const bool marker=frame.frame_platform==1?
             prefix("Choreographer#doFrame ")||prefix("Choreographer::doFrame "):
@@ -62,7 +62,7 @@ static Value operation_match_profile(const facts::Store& store,const FrameDirect
     std::set<std::string> seen_work_points;
     bool shared_chain_unambiguous=true;
     for(;call!=calls.end()&&call->start()<root->end();++call) {
-        const std::string& name=call->name;
+        const std::string& name=call->name();
         const auto prefix=[&](std::string_view value){return name.compare(0,value.size(),value)==0;};
         if(call->closed&&call->end()>root->end())continue;
         const auto keep=[&](const std::string& kind) {
@@ -1082,13 +1082,13 @@ static Value measure_callback_locks(const facts::Store& store,I tid,const facts:
         const auto& call=*it;
         if(!call.closed||call.asynchronous||call.end()<=call.start()||call.end()>root.end()||
                 call.line<=root.line||call.end_line>=root.end_line)continue;
-        const char* name=call.name.data();
-        const auto length=call.name.size();
+        const char* name=call.name().data();
+        const auto length=call.name().size();
         I fields[14]{};
         if(perfsage_lock_markers(&name,&length,1,fields))throw std::runtime_error("invalid lock marker");
         if(!fields[0])continue;
         const auto field=[&](int position)->Value {
-            return fields[position+1]?Value(call.name.substr(fields[position],fields[position+1])):Value{};
+            return fields[position+1]?Value(call.name().substr(fields[position],fields[position+1])):Value{};
         };
         I covered=0,blocked=0;
         Array intervals;
@@ -1119,7 +1119,7 @@ static Value measure_callback_locks(const facts::Store& store,I tid,const facts:
                 owner_host=owner.thread_id;holder_source=owner.source;
             }
         }
-        waits.emplace_back(Object{{"marker",call.name},{"start_ns",call.start()},{"end_ns",call.end()},
+        waits.emplace_back(Object{{"marker",call.name()},{"start_ns",call.start()},{"end_ns",call.end()},
             {"waiter_tid",tid},{"begin_line",call.line},{"end_line",call.end_line},
             {"owner_name",owner_name},{"owner_tid_raw",reported},{"owner_host_tid",owner_host},
             {"holder_source",holder_source},
@@ -1127,7 +1127,7 @@ static Value measure_callback_locks(const facts::Store& store,I tid,const facts:
             {"blocked_ns",covered==call.end()-call.start()?Value(blocked):Value{}}});
     }
     return Object{{"schema","native-frame-lock-evidence/1"},{"status","ready"},
-        {"callback",Object{{"name",root.name},{"thread_id",tid},{"start_ns",root.start()},{"end_ns",root.end()},
+        {"callback",Object{{"name",root.name()},{"thread_id",tid},{"start_ns",root.start()},{"end_ns",root.end()},
             {"begin_line",root.line},{"end_line",root.end_line}}},{"waits",std::move(waits)}};
 }
 
@@ -1144,8 +1144,8 @@ static Value workbench_trace_overview(const facts::Store& store,I start,I end,co
         if(control.cancelled&&*control.cancelled)throw std::runtime_error("Workbench Trace overview cancelled");
         if(!call.closed||call.asynchronous||call.start()<start||call.end()>end||call.end()<=call.start())continue;
         const char* layer=nullptr;
-        if(perfsage::analysis::application_frame_identity(call.name)>=0)layer="android";
-        else if(std::regex_search(call.name,harmony_receive_frame(render_service_name(store.thread_name(call.pid)))))
+        if(perfsage::analysis::application_frame_identity(call.name())>=0)layer="android";
+        else if(std::regex_search(call.name(),harmony_receive_frame(render_service_name(store.thread_name(call.pid)))))
             layer="harmony";
         if(!layer)continue;
         ++count;
@@ -1202,11 +1202,11 @@ static Value sample_frame_callback(const facts::Store* store,const Value& source
         for(;call!=calls.end()&&call->start()==first;++call) {
             if(!call->closed||call->asynchronous||call->end()!=last)continue;
             I captured=-1;
-            if(android)captured=perfsage::analysis::application_frame_identity(call->name);
+            if(android)captured=perfsage::analysis::application_frame_identity(call->name());
             else if(harmony) {
                 std::smatch match;
                 const auto& pattern=harmony_receive_frame(render_service_name(store->thread_name(call->pid)));
-                if(std::regex_search(call->name,match,pattern)) {
+                if(std::regex_search(call->name(),match,pattern)) {
                     const auto digits=match[1].str();
                     std::from_chars(digits.data(),digits.data()+digits.size(),captured);
                 }
@@ -1221,7 +1221,7 @@ static Value sample_frame_callback(const facts::Store* store,const Value& source
                 {"reason",row.at("reason")},{"waits",Array{}}};
         } else {
             if(locks)return measure_callback_locks(*store,tid,*marker,control);
-            row["callback"]=marker->name;row["callback_clip_lines"]=Array{marker->line,marker->end_line};
+            row["callback"]=marker->name();row["callback_clip_lines"]=Array{marker->line,marker->end_line};
             measure_callback_runnable(row,*store,tid,first,last,threshold,control);
         }
         frames.push_back(std::move(row));
@@ -1269,7 +1269,7 @@ static Value replay_frame_thread_runnable(const facts::Store& store,const FrameD
         if(frame.source_call<0||frame.frame_identity<0){row["reason"]="unverified_callback_identity";return row;}
         if(frame.end_ns>end){row["reason"]="callback_outside_scan_end";return row;}
         const auto& marker=calls.at(std::size_t(frame.source_call));
-        row["callback"]=marker.name;
+        row["callback"]=marker.name();
         row["callback_source_lines"]=Array{marker.line,marker.end_line};
         if(!intact){row["reason"]="trace_capture_integrity_incomplete";return row;}
         measure_callback_runnable(row,store,tid,frame.start_ns,frame.end_ns,threshold,control);
@@ -1307,9 +1307,9 @@ static Value operation_layout_to_draw(const facts::Store& store,I tid,const fact
     for(auto call=first;call!=calls.end()&&call->start()<root.end();++call) {
         if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation milestone cancelled");
         if(&*call==&root||call->asynchronous)continue;
-        const bool begin_traversal=call->name=="traversal";
-        const bool begin_layout=call->name=="layout";
-        const bool begin_draw=call->name.rfind("draw-VRI[",0)==0;
+        const bool begin_traversal=call->name()=="traversal";
+        const bool begin_layout=call->name()=="layout";
+        const bool begin_draw=call->name().rfind("draw-VRI[",0)==0;
         if(!begin_traversal&&!begin_layout&&!begin_draw)continue;
         if(!call->closed||call->end()<=call->start()||call->end()>root.end())
             return Object{{"status","milestone_boundary_unavailable"}};
@@ -1320,7 +1320,7 @@ static Value operation_layout_to_draw(const facts::Store& store,I tid,const fact
     if(!traversal||!layout||!draw||layout->start()<traversal->start()||
             layout->end()>=draw->start()||draw->end()>traversal->end())
         return Object{{"status","milestone_boundary_unavailable"}};
-    const auto bracket=draw->name.find(']',9);
+    const auto bracket=draw->name().find(']',9);
     if(bracket==std::string::npos||bracket==9)
         return Object{{"status","milestone_identity_ambiguous"}};
     const I start=layout->end(),end=draw->start();
@@ -1335,7 +1335,7 @@ static Value operation_layout_to_draw(const facts::Store& store,I tid,const fact
             call!=calls.end()&&call->start()<end;++call) {
         if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation milestone cancelled");
         if(call->closed&&!call->asynchronous&&call->start()<call->end()&&call->end()<=end)
-            ++closed_calls[call->name];
+            ++closed_calls[call->name()];
     }
     for(const auto& slice:frame_work.at("operation_state_slices").items()) {
         if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation milestone cancelled");
@@ -1349,7 +1349,7 @@ static Value operation_layout_to_draw(const facts::Store& store,I tid,const fact
         if(!elapsed)continue;
         const auto name=slice.at("name").text();
         const auto* art_class=std::get_if<bool>(&slice.at("art_class_descriptor").data);
-        const char* category=name==traversal->name?"traversal":
+        const char* category=name==traversal->name()?"traversal":
             art_class&&*art_class?"class_definition":
             name.rfind("Lock contention on ",0)==0?"art_contention":"other";
         const auto count=closed_calls.find(name);
@@ -1357,8 +1357,8 @@ static Value operation_layout_to_draw(const facts::Store& store,I tid,const fact
             {"closed_count",count==closed_calls.end()?I(0):count->second}});
         attributed+=elapsed;
     }
-    return Object{{"status","observed"},{"window",draw->name.substr(9,bracket-9)},
-        {"start_ns",start},{"end_ns",end},{"start_point",layout->name},{"end_point",draw->name},
+    return Object{{"status","observed"},{"window",draw->name().substr(9,bracket-9)},
+        {"start_ns",start},{"end_ns",end},{"start_point",layout->name()},{"end_point",draw->name()},
         {"start_line",layout->end_line},{"end_line",draw->line},{"line_basis","measurement_input"},
         {"operation_scheduler",std::move(scheduler)},
         {"cpu_work",Object{{"unmarked_running_ns",running-attributed},{"points",std::move(points)}}},
@@ -1385,9 +1385,9 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
         check();
         const auto& call=calls[i];
         if(exact_work&&!call.asynchronous&&(call.start()>=start||(call.closed&&call.end()>start)))
-            work_points.insert(call.name);
+            work_points.insert(call.name());
         if(exact_work&&!call.asynchronous&&call.closed&&start<=call.start()&&call.start()<call.end()&&call.end()<=end)
-            ++closed_calls[call.name];
+            ++closed_calls[call.name()];
         if(call.closed&&!call.asynchronous&&call.end()>start&&call.end()>call.start()) {
             edges.push_back({std::max(start,call.start()),i,true});
             edges.push_back({std::min(end,call.end()),i,false});
@@ -1407,7 +1407,7 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
             for(auto s=state;s!=states.end()&&s->start()<edge.stamp;++s) {
                 const auto lo=std::max(previous,s->start()),hi=std::min(edge.stamp,s->end());
                 if(s->kind<1||s->kind>4||lo>=hi)continue;
-                auto& slice=slices[call.name];
+                auto& slice=slices[call.name()];
                 if(slice.last==0)slice.first=lo;
                 slice.state[std::size_t(s->kind)]+=hi-lo;slice.last=hi;
         if(exact_work) {
@@ -1427,11 +1427,11 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
     for(const auto& call:calls) {
         if(call.start()>=end)break;
         if(call.start()<start)continue;
-        if(call.name.rfind("Choreographer#onVsync ",0)==0||
-                call.name=="Choreographer#scheduleVsyncLocked"||
-                call.name.rfind("Choreographer#doFrame - resynced to ",0)==0)
-            callbacks.emplace_back(Object{{"name",call.name},{"start_ns",call.start()}});
-        if(call.closed&&call.name=="FullSuspendCheck")
+        if(call.name().rfind("Choreographer#onVsync ",0)==0||
+                call.name()=="Choreographer#scheduleVsyncLocked"||
+                call.name().rfind("Choreographer#doFrame - resynced to ",0)==0)
+            callbacks.emplace_back(Object{{"name",call.name()},{"start_ns",call.start()}});
+        if(call.closed&&call.name()=="FullSuspendCheck")
             art_pause+=std::min(end,call.end())-call.start();
     }
     for(const auto& [name,slice]:slices) {
@@ -1585,8 +1585,8 @@ static void attach_operation_render_wait(const facts::Store& store,I tid,Value& 
         if(call.closed&&!call.asynchronous&&call.end()>=b&&
            (!enclosing||call.end()-call.start()<enclosing->end()-enclosing->start()))enclosing=&call;
     }
-    if(!enclosing||(explicit_post_only&&enclosing->name!="postAndWait"))return;
-    wake["waiting_marker"]=Object{{"name",enclosing->name},{"source_line",enclosing->line},
+    if(!enclosing||(explicit_post_only&&enclosing->name()!="postAndWait"))return;
+    wake["waiting_marker"]=Object{{"name",enclosing->name()},{"source_line",enclosing->line},
         {"start_ns",enclosing->start()},{"end_ns",enclosing->end()}};
     auto work=operation_window_evidence(store,worker,a,b,true,control);
     wake["waker_scheduler"]=std::move(work["operation_scheduler"]);
@@ -1612,7 +1612,7 @@ struct BindPrefix {
                 operation_analysis::check_cancelled(control);
                 const auto& call=*--at;
                 if(end&&call.start()<end)break;
-                if(call.name=="bindApplication"&&!call.asynchronous) {
+                if(call.name()=="bindApplication"&&!call.asynchronous) {
                     marker=&call;
                     break;
                 }
@@ -2153,7 +2153,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                       auto at=std::lower_bound(calls.begin(),calls.end(),stamp,
                           [](const auto& row,I time){return row.start()<time;});
                       for(auto call=at;call!=calls.end()&&call->start()==stamp;++call) {
-                        const std::string_view name=call->name;
+                        const std::string_view name=call->name();
                         if(name.rfind("H:ReceiveVsync",0)==0||name.rfind("ReceiveVsync",0)==0||
                            name.rfind("H:OnVsyncEvent",0)==0||name.rfind("OnVsyncEvent",0)==0) {
                             harmony=true;break;
@@ -2313,11 +2313,11 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                 check();
                 if(!call.closed||call.asynchronous)continue;
                 std::smatch match;
-                if((call.name.rfind("H:SendVsyncTo",0)==0||call.name.rfind("SendVsyncTo",0)==0)&&
-                    std::regex_search(call.name,match,send_vsync))
+                if((call.name().rfind("H:SendVsyncTo",0)==0||call.name().rfind("SendVsyncTo",0)==0)&&
+                    std::regex_search(call.name(),match,send_vsync))
                     sends[{match[1].str(),match[2].str()}].emplace_back(call.start(),call.line);
-                if((call.name.rfind("H:ReceiveVsync",0)==0||call.name.rfind("ReceiveVsync",0)==0)&&
-                    std::regex_search(call.name,match,receive_vsync))
+                if((call.name().rfind("H:ReceiveVsync",0)==0||call.name().rfind("ReceiveVsync",0)==0)&&
+                    std::regex_search(call.name(),match,receive_vsync))
                     ++receives[{match[1].str(),match[2].str()}];
             }
         }
@@ -2383,7 +2383,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                                 check();
                                 const auto& call=*first;
                                 if(call.asynchronous)continue;
-                                if(call.closed&&(call.end()<=left||call.start()>=right))recorded.insert(call.name);
+                                if(call.closed&&(call.end()<=left||call.start()>=right))recorded.insert(call.name());
                             }
                             const auto& integrity=sample.at("trace_integrity").at("status");
                             if(exact_work&&integrity.text()!="loss_observed")
@@ -2425,7 +2425,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                                 before["radar_end_ns"]=radar_end;
                                 before["detector_value"]=detector.at("value");
                                 before["detector_unit"]=detector.at("unit");
-                                before["callback"]=marker->name;
+                                before["callback"]=marker->name();
                             }
                         }
                         receipt["radar_before_frame"]=std::move(before);
@@ -2490,10 +2490,10 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                     if(frame.frame_platform==2&&frame.source_call>=0&&std::size_t(frame.source_call)<calls.size()) {
                         const auto& call=calls[std::size_t(frame.source_call)];
                         std::smatch match;
-                        if(std::regex_search(call.name,match,receive_vsync)) {
+                        if(std::regex_search(call.name(),match,receive_vsync)) {
                             delivery["status"]="partial";
                             delivery["application_receive_ns"]=call.start();
-                            delivery["receiver_marker"]=call.name;
+                            delivery["receiver_marker"]=call.name();
                             delivery["source_line"]=call.line;
                             const Connection key{match[1].str(),match[2].str()};
                             const auto sent=sends.find(key);
@@ -2765,7 +2765,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         for(;call!=calls.end()&&call->start()<end;++call) {
             check();
             if(!call->closed||call->asynchronous||call->end()>end)continue;
-            const auto kind=summary_event_kind(call->name);
+            const auto kind=summary_event_kind(call->name());
             if(kind.empty()||kind=="frame")continue;
             auto& range=events[kind];
             if(!range.count++)range.first=&*call;
@@ -2773,8 +2773,8 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         }
         Array summary;
         for(const auto& [kind,range]:events)summary.emplace_back(Object{{"kind",kind},{"count",range.count},
-            {"first_name",range.first->name},{"first_ns",range.first->start()},{"first_source_line",range.first->line},
-            {"last_name",range.last->name},{"last_ns",range.last->start()},{"last_source_line",range.last->line}});
+            {"first_name",range.first->name()},{"first_ns",range.first->start()},{"first_source_line",range.first->line},
+            {"last_name",range.last->name()},{"last_ns",range.last->start()},{"last_source_line",range.last->line}});
         result["operation_events"]=std::move(summary);
     }
     return result;

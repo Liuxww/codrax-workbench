@@ -129,7 +129,7 @@ V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const 
                 nested=true;
                 for(auto token:{"traversal","measure","layout","draw","TextureView","animation",
                                 "FlushLayout","FlushRender","FlushBuild","Animate"})
-                    if(it->name.find(token)!=std::string::npos)present.insert(token);
+                    if(it->name().find(token)!=std::string::npos)present.insert(token);
             }
             if(nested)++covered;
             for(auto label:present)++markers[std::string(label)];
@@ -345,7 +345,7 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
             auto& item=thread.second;
             for(const auto& call:lease.store->function_rows(thread.first)) {
                 check_cancelled(control);
-                if(call.name=="bindApplication"){item.binds.push_back(call.start());item.bind_lines.emplace(call.start(),call.line);}
+                if(call.name()=="bindApplication"){item.binds.push_back(call.start());item.bind_lines.emplace(call.start(),call.line);}
             }
             std::sort(item.binds.begin(),item.binds.end());
         }
@@ -421,7 +421,7 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
             for(auto it=first;covered&&it!=calls.end()&&it->start()<end;++it) {
                 check_cancelled(control);
                 if(!it->closed||it->asynchronous||it->end()>end)continue;
-                const std::string_view name=it->name;
+                const std::string_view name=it->name();
                 if(name.substr(0,14)=="performCreate:"||name.substr(0,14)=="performResume:") {
                     marker=&*it;
                     break;
@@ -433,24 +433,24 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
                 emit(item.application,thread.first,"unknown","startup_capture_coverage_unverified");continue;
             }
             if(!marker)marker=life;
-            const bool create=marker->name.rfind("performCreate:",0)==0&&marker->name.size()>14;
-            if(marker->name.rfind("performResume:",0)==0&&marker->name.size()>14) {
-                const auto component=marker->name.substr(14);
+            const bool create=marker->name().rfind("performCreate:",0)==0&&marker->name().size()>14;
+            if(marker->name().rfind("performResume:",0)==0&&marker->name().size()>14) {
+                const auto component=marker->name().substr(14);
                 const auto stop="performStop:"+component;
                 const auto destroy="performDestroy:"+component;
                 const auto created="performCreate:"+component;
                 for(auto it=std::make_reverse_iterator(first);it!=calls.rend();++it) {
                     check_cancelled(control);
                     if(it->asynchronous)continue;
-                    if(it->name=="bindApplication"||it->name=="performDestroy"||it->name==destroy||
-                       it->name==created||it->name==marker->name)break;
-                    if(it->name==stop) {
+                    if(it->name()=="bindApplication"||it->name()=="performDestroy"||it->name()==destroy||
+                       it->name()==created||it->name()==marker->name())break;
+                    if(it->name()==stop) {
                         if(it->closed&&it->end()<=start)stopped=&*it;
                         break;
                     }
                 }
             }
-            V evidence=O{{"basis","android_main_thread_lifecycle"},{"activation_marker",marker->name},
+            V evidence=O{{"basis","android_main_thread_lifecycle"},{"activation_marker",marker->name()},
                 {"activation_ns",marker->start()},{"activation_source_line",marker->line}};
             if(stopped)evidence["previous_stop_ns"]=stopped->start();
             emit(item.application,thread.first,create?"warm":stopped?"hot":"warm_or_hot",

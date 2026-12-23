@@ -107,7 +107,7 @@ FrameExperienceIndex::FrameExperienceIndex(const facts::Store& store,const Contr
     for(const auto& thread:store.function_threads())for(const auto& call:thread.second) {
         if((visited++&1023u)==0)check(control);
         if(!call.closed||call.asynchronous||call.start()<0||call.end()<call.start())continue;
-        const auto flags=tags(call.name);if(!flags)continue;
+        const auto flags=tags(call.name());if(!flags)continue;
         auto& index=data->threads[thread.first];index.marks.push_back({&call,flags});
         index.prefix_end.push_back(index.prefix_end.empty()?call.end():std::max(index.prefix_end.back(),call.end()));
         if(flags&(up|lifecycle))index.anchors.push_back(&call);
@@ -157,13 +157,13 @@ Value FrameExperienceIndex::classify(const Value& input,I start,I end,const Cont
                     std::size_t scanned=0;
                     for(;cursor!=calls.end()&&cursor->start()<stamp;++cursor) {
                         if((scanned++&1023u)==0)check(control);
-                        if(frame_start(cursor->name)){intervening=true;break;}
+                        if(frame_start(cursor->name())){intervening=true;break;}
                     }
                     if(!intervening) {
-                        const auto name=event_name(anchor->name);
+                        const auto name=event_name(anchor->name());
                         const bool clicked=same_at(name,0,"ACTION_UP")||name=="DispatchTouchEvent UP";
                         return result("contextual","first_frame_after_event",name+(clicked?"点击事件":"生命周期")+"后的第一帧",
-                            "同一主线程在 "+anchor->name+" 后的第一帧；不能据此排除响应延迟");
+                            "同一主线程在 "+anchor->name()+" 后的第一帧；不能据此排除响应延迟");
                     }
                 }
             }
@@ -177,13 +177,13 @@ Value FrameExperienceIndex::classify(const Value& input,I start,I end,const Cont
         for(auto cursor=begin;cursor!=marks.end()&&cursor->call->start()<=start;++cursor)
             if((cursor->flags&down)&&(!latest||cursor->call->start()>latest->start()))latest=cursor->call;
         if(!latest)continue;
-        const auto initial_oh=oh_frame_events::parse(latest->name);
+        const auto initial_oh=oh_frame_events::parse(latest->name());
         const bool oh_touch=initial_oh.touch==oh_frame_events::Touch::down;
         std::size_t moves=0,scanned=0;I first_move=-1;bool released=false;
         for(auto cursor=begin;cursor!=marks.end()&&cursor->call->start()<end;++cursor) {
             if((scanned++&1023u)==0)check(control);
             if(cursor->call->start()<latest->start())continue;
-            const auto marker=oh_frame_events::parse(cursor->call->name);
+            const auto marker=oh_frame_events::parse(cursor->call->name());
             if(oh_touch?(marker.touch==oh_frame_events::Touch::none||marker.pointer!=initial_oh.pointer):
                          marker.touch!=oh_frame_events::Touch::none)continue;
             if(cursor->flags&(up|cancel))released=true;

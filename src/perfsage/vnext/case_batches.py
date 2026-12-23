@@ -1,5 +1,6 @@
 """Business scope scheduling only; no Trace parsing or root decisions."""
-from .local_tools import _source_matches
+from functools import cache
+from .local_tools import _directory, _source_matches
 from pathlib import Path
 from .case_identity import from_source
 from .importer import partition_parse_sources
@@ -37,13 +38,14 @@ def source_batches(sources, scopes, trace_conversion=None):
     protected={(identity['test_case_name'],identity['test_case_execution_id'])
                for identity in exact if identity}
     by_directory={};by_source={};other=[]
+    resolve=cache(_directory)
     for row in scopes:
         if not row.get('test_case_name') or row.get('_unresolved_source'):continue
         identity=(str(row['test_case_name']),str(row.get('test_case_execution_id') or row.get('execution_id') or ''))
         if row.get('source_id'):
             by_source.setdefault(row['source_id'],set()).add(identity)
         elif row.get('data_directory'):
-            key=(row.get('side'),str(Path(row['data_directory']).resolve()))
+            key=(row.get('side'),str(resolve(row['data_directory'])))
             by_directory.setdefault(key,set()).add(identity)
         else:other.append(row)
     memberships=[]
@@ -54,7 +56,7 @@ def source_batches(sources, scopes, trace_conversion=None):
         if source.get('business_identity_required'):
             memberships.append(set())
             continue
-        root=str(Path(source.get('data_directory') or Path(source['path']).parent).resolve())
+        root=str(resolve(source.get('data_directory') or Path(source['path']).parent))
         names=set(by_directory.get((source.get('side'),root),()))
         names.update(by_source.get(source['source_id'],()))
         names.update((str(row['test_case_name']),str(row.get('test_case_execution_id') or row.get('execution_id') or ''))

@@ -265,10 +265,10 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
             if(cached!=world.thread_handles.end())return cached->second.value;
             std::vector<I> calls;calls.reserve(functions.size()*8);std::map<std::string,I> names;
             for(std::size_t i=0;i<functions.size();++i) {
-                const auto& row=functions[i];auto inserted=names.emplace(row.name,I(names.size()));
+                const auto& row=functions[i];auto inserted=names.emplace(row.name(),I(names.size()));
                 const I columns[]={row.start(),row.end(),I(i+1),row.parent<0?0:row.parent+1,I(i),
-                    inserted.first->second,perfsage::non_stack_marker(row.name,row.asynchronous)?I(0):
-                        (perfsage::binder_transport_wrapper(row.name)||perfsage::frame_envelope_wrapper(row.name))?I(2):I(1),I(row.closed)};
+                    inserted.first->second,perfsage::non_stack_marker(row.name(),row.asynchronous)?I(0):
+                        (perfsage::binder_transport_wrapper(row.name())||perfsage::frame_envelope_wrapper(row.name()))?I(2):I(1),I(row.closed)};
                 calls.insert(calls.end(),std::begin(columns),std::end(columns));
             }
             auto handle=Owned(perfsage_trace_thread_free);
@@ -999,7 +999,7 @@ RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,
         const auto* owner=store.process_id(tid);
         if(!owner||*owner!=*process)continue;
         const auto& row=*candidate.function;
-        if(row.closed&&row.start()<end&&row.end()>start&&render_frame_id(row.name)==identity) {
+        if(row.closed&&row.start()<end&&row.end()>start&&render_frame_id(row.name())==identity) {
             candidates.push_back(tid);
             result.start_ns=std::max(start,row.start());result.end_ns=std::min(end,row.end());
             result.task_start_ns=row.start();result.task_end_ns=row.end();
@@ -1019,7 +1019,7 @@ RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,
             if(tid==main_tid)continue;
             const auto* owner=store.process_id(tid);
             if(!owner||*owner!=*store.process_id(main_tid))continue;
-            for(const auto& row:functions)if(row.closed&&row.start()<end&&row.end()>start&&render_frame_id(row.name)==identity)
+            for(const auto& row:functions)if(row.closed&&row.start()<end&&row.end()>start&&render_frame_id(row.name())==identity)
                 rows.push_back({tid,&row});
         }
     return find_render_thread(store,main_tid,identity,start,end,rows);
@@ -1046,7 +1046,7 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
         if(!candidate)throw std::invalid_argument("null main frame function candidate");
         const auto& row=*candidate;if(!(row.start()<end&&row.end()>start))continue;
         main_functions.push_back(&row);
-        const auto id=row.closed?app_frame_id(row.name):-1;
+        const auto id=row.closed?app_frame_id(row.name()):-1;
         if(id>=0)identities.push_back(id);
     }
     std::sort(identities.begin(),identities.end());identities.erase(std::unique(identities.begin(),identities.end()),identities.end());
@@ -1056,12 +1056,12 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
     for(const auto* candidate:render_candidates) {
         if(!candidate)throw std::invalid_argument("null render frame function candidate");
         const auto& row=*candidate;
-        if(row.closed&&row.start()<end&&row.end()>start&&render_frame_id(row.name)==identity)
+        if(row.closed&&row.start()<end&&row.end()>start&&render_frame_id(row.name())==identity)
             render_functions.push_back(&row);
     }
     if(render_functions.size()!=1){result.status="renderer_frame_ambiguous";return result;}
     return partition_handoff(std::move(result),main_functions,render_functions.front()->start(),
-        render_functions.front()->end(),[identity](const auto& row){return app_frame_id(row.name)==identity;},platform);
+        render_functions.front()->end(),[identity](const auto& row){return app_frame_id(row.name())==identity;},platform);
 }
 
 FrameResponsibilityPlan plan_rs_handoff(const facts::Store& store,I main_tid,I start,I end,
@@ -1075,7 +1075,7 @@ FrameResponsibilityPlan plan_rs_handoff(const facts::Store& store,I main_tid,I s
         if(it->closed&&!it->asynchronous&&it->end()<=end)calls.push_back(&*it);
     return partition_handoff(std::move(result),calls,render.task_start_ns,render.task_end_ns,
         [start,end](const auto& row){return row.start()==start&&row.end()==end&&
-            row.name.find("ReceiveVsync")!=std::string::npos;},FramePlatform::harmony);
+            row.name().find("ReceiveVsync")!=std::string::npos;},FramePlatform::harmony);
 }
 
 template<class IsFrame>
@@ -1088,7 +1088,7 @@ static FrameResponsibilityPlan partition_handoff(FrameResponsibilityPlan result,
     for(const auto* row:main_functions) {
         const I frame_id_value=row->closed&&is_frame(*row);
         rows.insert(rows.end(),{std::max(start,row->start()),std::min(end,row->end()),I(row->closed),frame_id_value});
-        names.push_back(row->name);
+        names.push_back(row->name());
         if(platform==FramePlatform::harmony) {
             if(const auto pos=names.back().find("PostAndWait");pos!=std::string::npos)
                 names.back()[pos]='p';

@@ -19,7 +19,7 @@ struct WindowSnapshot {
         scratch.resize(step);
         while(length) {
             const int n=static_cast<int>(std::min(step,length));
-            const int used=LZ4_compress_fast(data,scratch.data(),n,n-1,4);
+            const int used=LZ4_compress_fast(data,scratch.data(),n,n-1,1);
             if(used)chunks.emplace_back(scratch.data(),used);
             else chunks.emplace_back(data,n);
             data+=n;length-=n;size+=n;

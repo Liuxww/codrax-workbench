@@ -20,7 +20,7 @@ class RunnableEvidence {
         auto& locks=found->second;
         if(inserted) {
             for(const auto& point:store_.function_rows(tid))
-                if(point.end()>point.start() && point.name.rfind("Lock contention on ",0)==0)
+                if(point.end()>point.start() && point.name().rfind("Lock contention on ",0)==0)
                     locks.push_back(&point);
         }
         auto after=std::upper_bound(locks.begin(),locks.end(),start,
@@ -76,7 +76,7 @@ public:
                 wake_wait.add(duration);
                 if(wake->waker()<=0)continue;
                 const auto* point=lock_at(tid,first,last);
-                auto& group=wakers[{wake->waker(),point?point->name:std::string()}];
+                auto& group=wakers[{wake->waker(),point?point->name():std::string()}];
                 if(!group.total.count) {
                     group.first_wakeup_line=wake->line();
                     if(point)group.point_line=point->line;

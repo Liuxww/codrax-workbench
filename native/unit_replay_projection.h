@@ -105,7 +105,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,
         const std::string platform=guest?"guest":layer;
         I pid=0;
         for(;!system&&call!=calls.end()&&call->start()==first;++call) {
-            const std::string_view name=call->name;
+            const std::string_view name=call->name();
             if(harmony?name.find("ReceiveVsync")!=name.npos:name.find("doFrame")!=name.npos) {
                 pid=call->pid;break;
             }

@@ -62,7 +62,7 @@ public:
         if(perfsage_facts_thread(source,tid,&index->handle.value,&unused,&size))throw std::runtime_error("parsed native thread rejected");
         std::map<std::string,std::size_t> names;
         for(const auto& f:store.function_rows(tid))
-            if(names.emplace(f.name,names.size()).second)index->names.push_back(f.name);
+            if(names.emplace(f.name(),names.size()).second)index->names.push_back(f.name());
         auto* result=index.get();threads.emplace(tid,std::move(index));return *result;
     }
     std::size_t thread_count() const {return threads.size();}

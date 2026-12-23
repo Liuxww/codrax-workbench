@@ -154,10 +154,10 @@ inline Value resource_trend(const facts::Store& store,analysis::ResourceMeasurem
         for(const auto pos:index.select_functions(entry.first,lo,hi,control.cancelled)) {
             const auto& call=calls[pos];
             markers=true;
-            auto memo=kinds.try_emplace(call.name,-1);
+            auto memo=kinds.try_emplace(call.name(),-1);
             if(memo.second) {
-                const int gc=analysis::gc_marker_kind(call.name);
-                memo.first->second=call.name=="mm_vmscan_direct_reclaim"||call.name=="mm_compaction"?0:
+                const int gc=analysis::gc_marker_kind(call.name());
+                memo.first->second=call.name()=="mm_vmscan_direct_reclaim"||call.name()=="mm_compaction"?0:
                     gc==0?2:gc>0?1:-1;
             }
             if(memo.first->second>=0)intervals[memo.first->second].emplace_back(call.start(),call.end());

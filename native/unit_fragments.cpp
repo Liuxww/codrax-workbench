@@ -145,7 +145,7 @@ std::vector<Fragment> collect_rows(const ScopePlan& plan,const SourceSet& source
                 row.source_id=str(source.descriptor,"source_id");row.side=str(source.descriptor,"side");
                 row.key=std::to_string(row.tid)+":"+std::to_string(row.index);
                 row.duration=std::max<I>(0,function.end()-function.start());
-                if(frame_like(function.name)) {candidates.push_back(std::move(row));fallback.clear();}
+                if(frame_like(function.name())) {candidates.push_back(std::move(row));fallback.clear();}
                 else if(candidates.empty()) {
                     // Only twenty fallback representatives can ever be used.
                     // Never duplicate the complete function population.
@@ -166,7 +166,7 @@ std::vector<Fragment> collect_rows(const ScopePlan& plan,const SourceSet& source
         if(details) {
             std::map<I,std::shared_ptr<const V>> signals;
             for(auto& row:candidates) {
-                check_cancelled(control);row.name=normalize(row.function->name);
+                check_cancelled(control);row.name=normalize(row.function->name());
                 auto found=signals.find(row.tid);
                 if(found==signals.end()) {
                     auto value=aggregate_signal(*source.store,row.tid);
@@ -188,7 +188,7 @@ std::vector<Fragment> collect_rows(const ScopePlan& plan,const SourceSet& source
     return fragments;
 }
 void append_fragment(ScopePlan& plan,const SourceSet& sources,const Fragment& row,const V& selection) {
-    const auto& function=*row.function;const auto roles=phase_role(function.name);ScopeDescriptor scope;
+    const auto& function=*row.function;const auto roles=phase_role(function.name());ScopeDescriptor scope;
     scope.ordinal=plan.scopes.size();scope.source_index=row.source;scope.tid=row.tid;
     scope.start_ns=(function.start()/1000)*1000;
     const auto end_us=std::max(function.start()/1000+1,function.end()/1000);
@@ -202,7 +202,7 @@ void append_fragment(ScopePlan& plan,const SourceSet& sources,const Fragment& ro
         {"scope",O{{"frame_phase",roles.first},{"frame_role",roles.second}}},{"start_ns",function.start()},{"end_ns",function.end()},
         {"evidence_refs",A{path,A{function.line,function.end_line}}},{"analysis_depth","shallow"},
         {"selection_hint",selection},{"selection",selection},
-        {"normalized_function",row.name.empty()?normalize(function.name):row.name}};
+        {"normalized_function",row.name.empty()?normalize(function.name()):row.name}};
     plan.scopes.push_back(std::move(scope));
 }
 } // namespace
@@ -220,7 +220,7 @@ Value collect_fragment_candidates(const SourceSet& sources,const Value& range_in
     for(const auto& row:candidates) {
         check_cancelled(control);
         rows.emplace_back(O{{"source_id",row.source_id},{"side",row.side},{"thread_id",row.tid},{"row_id",row.index},
-            {"key",row.key},{"name",row.function->name},{"duration_ns",row.duration}});
+            {"key",row.key},{"name",row.function->name()},{"duration_ns",row.duration}});
         if(row.signal&&seen_signals.emplace(row.source_id,row.tid).second)
             signals.emplace_back(O{{"source_id",row.source_id},{"thread_id",row.tid},{"signal",*row.signal}});
     }
@@ -289,7 +289,7 @@ Value normal_control_observations(const SourceEntry& source,const Value& metrics
     } else for(std::size_t n=0;n<candidates.size();++n)positions.push_back(n);
     A observations;
     for(const auto position:positions) {
-        const auto& row=candidates[position];const auto& function=*row.function;const auto roles=phase_role(function.name);
+        const auto& row=candidates[position];const auto& function=*row.function;const auto roles=phase_role(function.name());
         const V hint=O{{"selected",false},{"kind","normal_frame_control"},{"reason","bounded_same_trace_control; outcome_requires_proof"}};
         const auto original=str(source.descriptor,"original_path");
         observations.emplace_back(O{{"observation_id",stable_integer_identity("normal-frame-control",A{id,row.tid,row.index,function.start(),function.end()})},

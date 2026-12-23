@@ -12,7 +12,7 @@ namespace {
 void require(bool test,const char* message){if(!test)throw std::runtime_error(message);}
 void call(facts::Store& s,I tid,I a,I b,const char* name,bool async=false) {
     facts::Function f;f.tid=tid;f.set_start(a);f.set_end(b);f.closed=true;f.asynchronous=async;
-    f.pid=s.processes.at(tid);f.name=name;f.line=a;s.functions[tid].push_back(std::move(f));
+    f.pid=s.processes.at(tid);f.set_name(name);f.line=a;s.functions[tid].push_back(std::move(f));
 }
 Value pair(I a,I b,I sender,I receiver,bool reply=false){return Object{{"start_ns",a},{"end_ns",b},
     {"sender_tid",sender},{"receiver_tid",receiver},{"reply",reply?1:0}};}
@@ -52,7 +52,7 @@ void request_vsync_candidates() {
         {"RequestNextVSync_",false},{"RequestNextVSync42",false},
         {"ordinaryFunction",false},{"",false},{std::string("\xFF")+"#RequestNextVSync",true}};
     for(const auto& row:rows) {
-        auto s=fixture();s.functions[300][0].name=row.first;
+        auto s=fixture();s.functions[300][0].set_name(row.first);
         ContentPathIndex index(s,{});
         const auto paths=index.request_vsync_paths(90,180,{});
         require(!paths.items().empty()==row.second,"request candidate guard must preserve regex boundaries and case");
@@ -93,13 +93,13 @@ void missing_and_reused_evidence() {
     auto s=fixture();auto& pairs=s.metadata["binder_pairs"]["pairs"].items();pairs.pop_back();
     ContentPathIndex missing_reply(s,{});
     require(missing_reply.reverse_fence(210,251,150,"com.example.app",{}).size()==1,"missing service end cannot become a deterministic bridge");
-    s=fixture();s.functions[301].back().name="H:AcquireBuffer success acquireTimeStamp = 999, seq = 999.";
+    s=fixture();s.functions[301].back().set_name("H:AcquireBuffer success acquireTimeStamp = 999, seq = 999.");
     ContentPathIndex wrong_sequence(s,{});
     require(wrong_sequence.reverse_fence(210,251,150,"com.example.app",{}).size()==1,"wrong seq cannot use a nearest Flush");
-    s=fixture();s.functions[301].back().name="H:AcquireBuffer success acquireTimeStamp = 1000, seq = 8.";
+    s=fixture();s.functions[301].back().set_name("H:AcquireBuffer success acquireTimeStamp = 1000, seq = 8.");
     ContentPathIndex wrong_cycle(s,{});
     require(wrong_cycle.reverse_fence(210,251,150,"com.example.app",{}).size()==1,"next cycle must not leak into prior batch");
-    s=fixture();s.functions[100][0].name="Choreographer#doFrame 43";
+    s=fixture();s.functions[100][0].set_name("Choreographer#doFrame 43");
     ContentPathIndex wrong_frame(s,{});
     require(wrong_frame.reverse_fence(210,251,150,"com.example.app",{})[0].application_tid==0,"missing main identity must stay unresolved");
 }
@@ -141,13 +141,13 @@ void radar_and_cancellation() {
 }
 void native_window_and_envelopes() {
     auto s=fixture();
-    s.functions[100].clear();s.functions[101][0].name="unrelatedWork";
-    s.functions[101][1].name="H:[a,b,c]#NativeWindowFlushBuffer|I62|custom=value";
+    s.functions[100].clear();s.functions[101][0].set_name("unrelatedWork");
+    s.functions[101][1].set_name("H:[a,b,c]#NativeWindowFlushBuffer|I62|custom=value");
     // Real synchronous IPC provides the identity. No OH UI task or Android
     // DrawFrames/doFrame is invented when only a NativeWindow submit is known.
     for(auto& thread:s.functions)for(auto& row:thread.second)
-        if(row.name.rfind("H:",0)==0&&row.name.find("H:[")!=0)
-            row.name="H:[a,b,c]#"+row.name.substr(2)+"|I62|custom=hello";
+        if(row.name().rfind("H:",0)==0&&row.name().find("H:[")!=0)
+            row.set_name("H:[a,b,c]#"+row.name().substr(2)+"|I62|custom=hello");
     ContentPathIndex index(s,{});
     const auto paths=index.reverse_fence(210,251,150,"com.example.app",{});
     require(paths.size()==2,"HiTrace envelopes must retain queue/cycle/Binder associations");
@@ -157,10 +157,10 @@ void native_window_and_envelopes() {
     require(!std::get<bool>(paths[0].evidence.at("presentation_claim").data),"consumption is not presentation");
     require(index.observe(100,90,200,{}).at("paths").items().size()==1,
         "NativeWindow call alone does not prove successful independent submission");
-    s.functions[101][1].name="H:[a,b,c]#ordinary|I62|custom=NativeWindowFlushBuffer";
+    s.functions[101][1].set_name("H:[a,b,c]#ordinary|I62|custom=NativeWindowFlushBuffer");
     ContentPathIndex custom(s,{});
     require(custom.reverse_fence(210,251,150,"com.example.app",{}).size()==1,"custom metadata cannot fabricate a producer");
-    s.functions[101][1].name="H:[broken]#NativeWindowFlushBuffer|I62";
+    s.functions[101][1].set_name("H:[broken]#NativeWindowFlushBuffer|I62");
     ContentPathIndex corrupt(s,{});
     require(corrupt.reverse_fence(210,251,150,"com.example.app",{}).size()==1,"invalid envelope is unknown");
 }
@@ -173,10 +173,10 @@ void egl_submission_not_nearest_draw() {
     require(paths.size()==1&&paths[0].at("path").text()=="native_egl","EGL subtree selects real non-main producer");
     require(paths[0].at("task").at("start_ns").integer()==151,"preceding onDrawFrame is not an enclosing task");
     require(paths[0].at("description").text().find("GLSurfaceView")==std::string::npos,"generic EGL cannot prove GLSurfaceView");
-    s.functions[102][1].name="ordinaryWork";
+    s.functions[102][1].set_name("ordinaryWork");
     ContentPathIndex unrelated(s,{});
     require(unrelated.observe(100,90,200,{}).at("paths").items().empty(),"nearby draw alone is insufficient");
-    s=fixture();s.functions[101][1].name="eglSwapBuffers";
+    s=fixture();s.functions[101][1].set_name("eglSwapBuffers");
     call(s,101,120,130,"queueBuffer");
     ContentPathIndex hwui(s,{});
     require(hwui.observe(100,90,200,{}).at("paths").items().size()==1,"HWUI enclosing DrawFrames must not become independent EGL");
@@ -200,14 +200,14 @@ void rs_transaction_dispositions() {
 }
 void node_and_display_evidence() {
     auto s=fixture();
-    s.functions[301][2].name="H:RsDebug surfaceHandler(id: 18446744073709551615) AcquireBuffer success, parentNodeId=1, acquireTimeStamp = 999, seq = 7.";
+    s.functions[301][2].set_name("H:RsDebug surfaceHandler(id: 18446744073709551615) AcquireBuffer success, parentNodeId=1, acquireTimeStamp = 999, seq = 7.");
     s.names[304]="RSUniRenderThre";s.processes[304]=300;
     call(s,304,191,199,"H:Render vsyncId:44");
     call(s,304,192,198,"H:RSSurfaceRenderNodeDrawable::OnDraw[ShellAssistantAnco_1Surface](0, 0, 1, 1), id:18446744073709551615, alpha:[1.0]");
     ContentPathIndex index(s,{});const auto paths=index.reverse_fence(210,251,150,"com.example.app",{});
     require(paths[0].evidence.at("consumer_node").at("node_id").text()=="18446744073709551615","node identity must not truncate to signed 64 bits");
     require(paths[0].evidence.at("consumer_node").at("render_work").items().size()==1,"same node and RS cycle select render work");
-    s.functions[304][0].name="H:Render vsyncId:45";
+    s.functions[304][0].set_name("H:Render vsyncId:45");
     ContentPathIndex next(s,{});
     require(next.reverse_fence(210,251,150,"com.example.app",{})[0].evidence.at("consumer_node").at("render_work").null(),"other cycle is not node work for this buffer");
     facts::Store timeline;timeline.first=0;timeline.last=100;

@@ -277,8 +277,16 @@ public:
 };
 struct Function {
     std::int64_t line=0,end_line=0,tid=0,finish=-1,pid=0,parent=-1;
-    std::string name;
     FunctionCookie cookie;
+private:
+    std::shared_ptr<const std::string> label_;
+public:
+    const std::string& name() const noexcept {
+        static const std::string empty;
+        return label_?*label_:empty;
+    }
+    void set_name(std::string label){label_=std::make_shared<const std::string>(std::move(label));}
+    friend class Builder;
     std::uint32_t start_us=0,end_us=0;
     ClockSegment first,last;
     bool asynchronous=false,closed=false;
@@ -287,7 +295,7 @@ struct Function {
              std::int64_t finish_thread,std::int64_t process,std::int64_t parent_index,
              std::string label,std::string token,bool async,bool complete)
         :line(l),end_line(el),tid(thread),finish(finish_thread),pid(process),parent(parent_index),
-         name(std::move(label)),cookie(std::move(token)),asynchronous(async),closed(complete) {
+         cookie(std::move(token)),label_(std::make_shared<const std::string>(std::move(label))),asynchronous(async),closed(complete) {
         set_start(a);
         set_end(b);
     }
@@ -442,6 +450,7 @@ private:
     std::map<std::int64_t,std::vector<std::size_t>> stacks;
     std::map<std::string,std::vector<Function>> asynchronous;
     std::map<std::int64_t,std::vector<Function>> spans;
+    std::unordered_map<std::string_view,std::shared_ptr<const std::string>> catalogue_names;
     std::map<std::int64_t,std::vector<Value>> lives;
     std::unordered_map<std::int64_t,std::size_t> live;
     std::map<std::int64_t,std::vector<std::int64_t>> process_candidates;

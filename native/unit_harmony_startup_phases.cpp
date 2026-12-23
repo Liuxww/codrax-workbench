@@ -67,8 +67,8 @@ struct Index {
         const auto scan_reports=[&](){for(const auto& thread:store.function_threads())for(const auto& f:thread.second) {
             if((visited++&1023u)==0)check(c);
             if(visited>2097152){complete=reports_complete=false;return;}
-            if(kind(f.name)!=report||!f.closed||f.end()<f.start()||f.asynchronous)continue;
-            const I target=report_pid(f.name);if(target<1||!wanted(target))continue;
+            if(kind(f.name())!=report||!f.closed||f.end()<f.start()||f.asynchronous)continue;
+            const I target=report_pid(f.name());if(target<1||!wanted(target))continue;
             add({report,f.tid,target,f.start(),f.end(),f.line,f.end_line});
         }};scan_reports();
         visited=0;
@@ -90,10 +90,10 @@ struct Index {
             for(std::size_t i=0;i<count;++i)if(refs[i].type==report&&refs[i].pid==thread.first)hi=std::max(hi,refs[i].start);
             for(const auto& f:thread.second) {
                 if((visited++&1023u)==0)check(c);if(visited>262144){complete=phases_complete=false;return;}
-                const auto k=kind(f.name);if(k==none||k==report||!f.closed||f.end()<f.start()||f.asynchronous)continue;
+                const auto k=kind(f.name());if(k==none||k==report||!f.closed||f.end()<f.start()||f.asynchronous)continue;
                 if((f.end()<lo&&k!=clear_env&&k!=spawn&&k!=attach)||f.start()>hi)continue;
                 const auto* pid=store.process_id(f.tid);if(!pid||*pid!=f.tid)continue;
-                if(k==receive&&!target_wm(f.name,f.tid))continue;
+                if(k==receive&&!target_wm(f.name(),f.tid))continue;
                 add({k,f.tid,*pid,f.start(),f.end(),f.line,f.end_line});
             }
         }
@@ -148,12 +148,12 @@ Value execution_flow(const Store& store,I tid,I start,I end,const ControlView& c
         if((visited++&1023u)==0)check(c);
         if(visited>262144){complete=false;break;}
         const auto& f=functions[i];if(!f.closed||f.end()<=start||f.start()>=end||f.end()<=f.start()||
-            perfsage::non_stack_marker(f.name,f.asynchronous)||kind(f.name)==report)continue;
+            perfsage::non_stack_marker(f.name(),f.asynchronous)||kind(f.name())==report)continue;
         // The existing lifecycle/phase markers are the human-readable flow;
         // arbitrary leaf calls stay in the shared root/workload investigation.
-        if(kind(f.name)==none&&f.name.find("JsUIAbility::")==std::string::npos&&
-           f.name.find("JsAbilityStage::")==std::string::npos&&f.name.find("PageRouterManager::")==std::string::npos&&
-           f.name.find("JsiDeclarativeEngine::")==std::string::npos&&f.name.find("ExecuteFromAbcFile")==std::string::npos)continue;
+        if(kind(f.name())==none&&f.name().find("JsUIAbility::")==std::string::npos&&
+           f.name().find("JsAbilityStage::")==std::string::npos&&f.name().find("PageRouterManager::")==std::string::npos&&
+           f.name().find("JsiDeclarativeEngine::")==std::string::npos&&f.name().find("ExecuteFromAbcFile")==std::string::npos)continue;
         if(count==calls.size()){complete=false;break;}
         I depth=0,parent=f.parent;
         while(parent>=0&&std::uint64_t(parent)<functions.size()&&depth<64) {
@@ -178,7 +178,7 @@ Value execution_flow(const Store& store,I tid,I start,I end,const ControlView& c
     Array output;
     for(std::size_t i=0;i<used;++i) {
         const auto& s=segments[i];
-        std::string label=s.call?s.call->f->name:"未定位片段";
+        std::string label=s.call?s.call->f->name():"未定位片段";
         if(label.size()>128){std::size_t n=128;while(n&&(static_cast<unsigned char>(label[n])&0xc0)==0x80)--n;label.resize(n);}
         output.emplace_back(Array{s.a,s.b,std::move(label),
             tid,s.call?Value(s.call->index):Value(),s.call?Value(s.call->f->line):Value(),
@@ -299,7 +299,7 @@ Value resolve(const Store& store,const Index& index,const Value& row,const Array
             if(const auto* ids=std::get_if<Array>(&at(entry,"source_call_ids").data))for(const auto& id:*ids) {
                 const I i=num(id);if(i<0||std::uint64_t(i)>=root_calls.size()||ranges.size()==16)continue;
                 const auto& call=root_calls[std::size_t(i)];
-                if(!call.closed||call.asynchronous||call.name!=str(at(primary,"function")))continue;
+                if(!call.closed||call.asynchronous||call.name()!=str(at(primary,"function")))continue;
                 const I a=std::max({start,original_start,call.start()}),b=std::min({end,original_end,call.end()});
                 if(b>a)ranges.emplace_back(Array{a,b});
             }
@@ -336,21 +336,21 @@ Value harmony_operation_startup_state(const facts::Store& store,I tid,I start,I 
     for(;cursor!=rows.end()&&cursor->start()<end;++cursor) {
         check(control);
         if(!cursor->closed||cursor->asynchronous||cursor->end()>end)continue;
-        const bool on_start=cursor->name.find("JsUIAbility::OnStart")!=std::string::npos;
-        const bool on_foreground=cursor->name.find("JsUIAbility::OnForeground")!=std::string::npos;
-        const auto marker=kind(cursor->name);
+        const bool on_start=cursor->name().find("JsUIAbility::OnStart")!=std::string::npos;
+        const bool on_foreground=cursor->name().find("JsUIAbility::OnForeground")!=std::string::npos;
+        const auto marker=kind(cursor->name());
         if(marker==spawn&&!launch)spawned=&*cursor;
         if(marker==attach&&!launch)attached=&*cursor;
         if(marker==application&&!launch)launch=&*cursor;
         if((on_start||on_foreground)&&(!frame_prefix||on_start||cursor->start()>=start||launch)&&!activation)
             activation=&*cursor;
         if(on_start&&!started)started=&*cursor;
-        if(!created&&cursor->name.find("JsUIAbility::OnSceneCreated")!=std::string::npos)created=&*cursor;
+        if(!created&&cursor->name().find("JsUIAbility::OnSceneCreated")!=std::string::npos)created=&*cursor;
     }
     Value result=Object{{"state","unknown"},{"reason","harmony_startup_lifecycle_unobserved"},
         {"basis","harmony_application_lifecycle_and_process_birth"}};
     if(!activation)return result;
-    result["activation_marker"]=activation->name;
+    result["activation_marker"]=activation->name();
     result["activation_ns"]=activation->start();
     result["activation_source_line"]=activation->line;
     const auto birth=frame_prefix?frame_birth:
@@ -398,7 +398,7 @@ Value harmony_operation_startup_state(const facts::Store& store,I tid,I start,I 
             if(call.start()<*birth)break;
             check(control);
             if(!call.closed||call.asynchronous||call.end()>start)continue;
-            const auto& name=call.name;
+            const auto& name=call.name();
             if(name.find("JsUIAbility::OnStop")!=name.npos||name.find("JsUIAbility::OnSceneDestroyed")!=name.npos)break;
             if(!background&&name.find("JsUIAbility::OnBackground")!=name.npos)background=&call;
             if(!scene&&name.find("JsUIAbility::OnSceneCreated")!=name.npos)scene=&call;

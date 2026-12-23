@@ -110,13 +110,13 @@ SourceIndex index_source(const Store& store,I main_tid,const ControlView& c) {
         for(const auto& fn:thread.second) {
         if((index.examined_functions&255u)==0)check(c);
         if(index.examined_functions++>=kFunctions){index.complete=false;return index;}
-        if(thread.first==main_tid&&premain_name(fn.name)&&fn.closed&&!fn.asynchronous) {
+        if(thread.first==main_tid&&premain_name(fn.name())&&fn.closed&&!fn.asynchronous) {
             if(index.stage_count==kMatches){index.complete=false;continue;}
             index.stages[index.stage_count++]=&fn;
         }
         I seq=-1;std::string_view tail;
         if(!fn.asynchronous||!fn.closed||fn.end()<fn.start()||fn.cookie!="0"||
-           !sequence(fn.name,seq,tail)||!tail.empty())continue;
+           !sequence(fn.name(),seq,tail)||!tail.empty())continue;
         const auto* pid=store.process_id(fn.tid);const auto* finish=store.process_id(fn.finish);
         const auto* name=pid?store.thread_name(*pid):nullptr;
         if(!pid||!finish||*pid!=*finish||fn.pid!=*pid||!name||*name!="system_server")continue;
@@ -149,7 +149,7 @@ Value pre_main(const Store& store,const SourceIndex& index,I pid,I tid,I start,I
         if(!owner||*owner!=pid||fn->tid!=tid||
            lifetime(store,fn->tid,fn->start(),fn->end(),fn->line,fn->end_line)!=incarnation)continue;
         if(refs.size()==kStages){omitted=true;continue;}
-        refs.emplace_back(Array{Value(fn->name),Value(fn->tid),Value(fn->line),Value(fn->end_line),
+        refs.emplace_back(Array{Value(fn->name()),Value(fn->tid),Value(fn->line),Value(fn->end_line),
             Value(fn->start()),Value(fn->end()),Value(incarnation),Value(fn->start()<start||fn->end()>end?"outside_scope":"in_scope")});
     }
     const bool complete=index.complete&&!omitted;

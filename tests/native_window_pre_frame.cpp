@@ -4,7 +4,7 @@
 using namespace perfsage;using namespace perfsage::unit;
 using facts::Array;using facts::Object;
 facts::Function call(I a,I b,const char* name) {
-    facts::Function value;value.set_start(a);value.set_end(b);value.name=name;
+    facts::Function value;value.set_start(a);value.set_end(b);value.set_name(name);
     value.tid=10;value.pid=100;value.closed=true;return value;
 }
 int main() {

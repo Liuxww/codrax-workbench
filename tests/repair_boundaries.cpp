@@ -20,7 +20,7 @@ Store facts(I declared_pid=1,I server_end=1000) {
     store.names={{1,"system_server"},{100,"example.app"}};
     store.metadata["thread_lifecycles"]=Object{{"1",life(server_end)},{"100",life()}};
     Function launch;launch.set_start(100);launch.set_end(200);launch.line=10;launch.end_line=20;
-    launch.tid=1;launch.finish=1;launch.pid=declared_pid;launch.name="launchingActivity#7";
+    launch.tid=1;launch.finish=1;launch.pid=declared_pid;launch.set_name("launchingActivity#7");
     launch.cookie="0";launch.asynchronous=true;launch.closed=true;
     store.functions[1].push_back(launch);
     store.metadata["instant_markers"]=Array{Object{{"name","launchingActivity#7:completed-cold:example.app"},
@@ -70,7 +70,7 @@ void run(const std::string& name) {
             // must not be broken by the stricter instantaneous outcome check.
             store.metadata["thread_lifecycles"]["100"]=life(190);
             Function stage;stage.tid=100;stage.pid=100;stage.set_start(150);stage.set_end(190);
-            stage.line=30;stage.end_line=31;stage.closed=true;stage.name="ActivityThreadMain";
+            stage.line=30;stage.end_line=31;stage.closed=true;stage.set_name("ActivityThreadMain");
             store.functions[100].push_back(stage);
         }
         auto value=calculation(name=="activation-at-end"?200:150);const auto before=value;
@@ -83,7 +83,7 @@ void run(const std::string& name) {
         auto store=facts();auto value=calculation();const auto before=value;
         if(name=="premain-clipped")for(I n=0;n<5;++n) {
             Function stage;stage.tid=100;stage.pid=100;stage.set_start(20+2*n);stage.set_end(21+2*n);
-            stage.line=30+2*n;stage.end_line=31+2*n;stage.closed=true;stage.name="ActivityThreadMain";
+            stage.line=30+2*n;stage.end_line=31+2*n;stage.closed=true;stage.set_name("ActivityThreadMain");
             store.functions[100].push_back(stage);
         } else value["startups"].items()[0]["observation"]["presentation_validation"]=
             Object{{"frames",Array{Object{{"layers",Array(33,Value::object())}}}}};

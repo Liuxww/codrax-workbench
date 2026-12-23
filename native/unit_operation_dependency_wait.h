@@ -107,7 +107,7 @@ inline Value server_work(const facts::Store& store,I tid,I start,I end) {
         I cpu=0;
         for(const auto& [lo,hi]:running)
             cpu+=std::max<I>(0,std::min(hi,fn->end())-std::max(lo,fn->start()));
-        points.emplace_back(Object{{"name",fn->name},{"start_ns",fn->start()},{"end_ns",fn->end()},
+        points.emplace_back(Object{{"name",fn->name()},{"start_ns",fn->start()},{"end_ns",fn->end()},
             {"running_ns",cpu},{"start_line",fn->line},{"end_line",fn->end_line}});
     }
     return Object{{"running_ns",totals[0]},{"runnable_ns",totals[1]},
@@ -205,7 +205,7 @@ inline void attach_ipc_lifecycles(Value& window,const facts::Store& store,const 
     for(auto call=first;call!=calls.end()&&call->start()<end;++call) {
         if(control.cancelled&&*control.cancelled)throw std::runtime_error("operation IPC lifecycle cancelled");
         if(call->asynchronous||!call->closed||call->start()>=call->end())continue;
-        if(call->end()>start&&transaction_point(call->name))markers.push_back(&*call);
+        if(call->end()>start&&transaction_point(call->name()))markers.push_back(&*call);
     }
     const auto& wakes=store.wake_rows(tid);
     const auto& scheduler=store.state_rows(tid);
@@ -276,8 +276,8 @@ inline void attach_ipc_lifecycles(Value& window,const facts::Store& store,const 
         const auto* worker_process=store.process_id(worker);
         const auto* service=worker_process?store.thread_name(*worker_process):nullptr;
         const auto parent=anchor->parent;
-        const auto site=parent>=0&&std::size_t(parent)<calls.size()?calls[std::size_t(parent)].name:std::string{};
-        record["operation_lifecycle"]=Object{{"identity",anchor->name},{"call_site",site},{"request_ns",request},
+        const auto site=parent>=0&&std::size_t(parent)<calls.size()?calls[std::size_t(parent)].name():std::string{};
+        record["operation_lifecycle"]=Object{{"identity",anchor->name()},{"call_site",site},{"request_ns",request},
             {"receive_ns",receive},{"reply_send_ns",reply},{"reply_receive_ns",delivered},
             {"wake_ns",wake->stamp},{"resume_ns",resume},{"worker_tid",worker},
             {"worker_name",worker_name?Value(*worker_name):Value()},

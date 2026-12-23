@@ -288,12 +288,12 @@ Value frame_context_evidence(const ScopePlan& plan,const SourceSet& sources,cons
             const bool target=pid>0&&processes.count(pid);
             for(const auto& call:functions) {
                 if((seen++&4095u)==0)poll(control);
-                const auto name=hitrace_name(call.name);
+                const auto name=hitrace_name(call.name());
                 if(!drops&&call.closed&&name.rfind("DropBuffer name:",0)==0)
                     drops=std::make_unique<ContentPathIndex>(store,control,-1,true);
                 if(!target)continue;
                 if(!threads.count(tid)&&!call.asynchronous) {
-                    const I id=analysis::render_frame_identity(call.name);
+                    const I id=analysis::render_frame_identity(call.name());
                     if(id>=0)render_frames[{pid,id}].push_back({tid,&call});
                 }
                 const bool swap=aosp::label(name,"eglSwapBuffers")||aosp::label(name,"swapBuffers")||
@@ -360,7 +360,7 @@ Value frame_context_evidence(const ScopePlan& plan,const SourceSet& sources,cons
             for(const auto& call:store.function_rows(tid)) {
                 if((seen++&4095u)==0)poll(control);
                 if(!call.closed||call.asynchronous)continue;
-                auto name=hitrace_name(call.name);
+                auto name=hitrace_name(call.name());
                 if(const auto window=drawn_window(name);!window.empty())
                     window_work.emplace_back(call.start(),std::string(window));
                 else if(const auto layout=relayout_window(name);!layout.empty())
@@ -553,14 +553,14 @@ FrameMechanismIndex::FrameMechanismIndex(const facts::Store& store,const std::ui
                 throw std::runtime_error("frame mechanism indexing cancelled");
             I frame_identity=-1;
             if(context_tags&&row.closed&&!row.asynchronous&&row.start()>=0&&
-               first_draw_marker(row.name,frame_identity))
+               first_draw_marker(row.name(),frame_identity))
                 first_draw_points_[tid].emplace_back(row.start(),frame_identity);
-            if(context_tags&&row.closed&&contains_folded(row.name,"hidumper")) {
+            if(context_tags&&row.closed&&contains_folded(row.name(),"hidumper")) {
                 if(!row.asynchronous&&row.end()>row.start())test_calls_[tid].emplace_back(row.start(),row.end());
                 else test_points_[tid].push_back(row.start());
             }
             if(row.asynchronous||!row.closed)continue;
-            const auto semantic=hitrace_name(row.name);
+            const auto semantic=hitrace_name(row.name());
             if(harmony_runtime&&row.end()>row.start()) {
                 const Span span{row.start(),row.end()};
                 if(pid>0&&ark_jit_execution(semantic))harmony_.jit_by_process[pid].push_back(span);
@@ -585,7 +585,7 @@ FrameMechanismIndex::FrameMechanismIndex(const facts::Store& store,const std::ui
                 android_.shader[tid].push_back(span);
             // The reviewed execution/wait point names all carry a GC identifier.
             if(contains_folded(semantic,"gc")) {
-                const auto kind=analysis::gc_marker_kind(row.name);
+                const auto kind=analysis::gc_marker_kind(row.name());
                 if(kind==1)android_.gc[tid].push_back(span);
                 if(kind==0)android_.gc_wait[tid].push_back(span);
             }

@@ -893,7 +893,15 @@ void Builder::event(Event& e,unsigned uses,bool present,bool in_window){
                 store.metadata["ignored_empty_marker_count"]=store.metadata.at("ignored_empty_marker_count").integer()+1;
                 return;
             }
-            Function node;node.set_start(t);node.line=l;node.tid=tid;node.pid=pid;node.name=parts[2];
+            Function node;node.set_start(t);node.line=l;node.tid=tid;node.pid=pid;
+            if(catalogue_only||selected_windows) {
+                const auto found=catalogue_names.find(parts[2]);
+                if(found!=catalogue_names.end())node.label_=found->second;
+                else {
+                    node.set_name(std::string(parts[2]));
+                    catalogue_names.emplace(node.name(),node.label_);
+                }
+            } else node.set_name(std::string(parts[2]));
             const auto parent=std::find_if(stack.rbegin(),stack.rend(),[&](auto index){return index!=ignored;});
             node.parent=parent==stack.rend()?-1:std::int64_t(*parent);
             spans[tid].push_back(std::move(node));stack.push_back(spans[tid].size()-1);
@@ -905,14 +913,14 @@ void Builder::event(Event& e,unsigned uses,bool present,bool in_window){
             if(t<node.start())throw std::runtime_error("marker_clock_regression");
             node.set_end(t);node.end_line=l;node.closed=true;
             // Keep rare app lifecycle callbacks even when the owning process has no frame window.
-            const std::string_view name=node.name;
+            const std::string_view name=node.name();
             if(name=="activityResume"||name=="ActivityResume"||name=="bindApplication"||
                name=="activityStart"||name=="ActivityStart"||
                name.substr(0,13)=="performStart:"||name.substr(0,12)=="performStop:") {
                 auto& callbacks=store.metadata["android_activity_callbacks"];
                 if(callbacks.null())callbacks=Value::array();
                 callbacks.push(Object{
-                    {"name",node.name},{"start_ns",node.start()},{"end_ns",t},{"emitter_tid",tid}});
+                    {"name",node.name()},{"start_ns",node.start()},{"end_ns",t},{"emitter_tid",tid}});
             }
             if(!retains(node.start(),node.end()))spans[tid].resize(index);
         }else if(action=='S'||action=='F'){
@@ -921,7 +929,7 @@ void Builder::event(Event& e,unsigned uses,bool present,bool in_window){
             std::string key;key.reserve(parts[1].size()+parts[2].size()+parts[3].size()+2);
             key.append(parts[1]);key+='\0';key.append(parts[2]);key+='\0';key.append(parts[3]);
             if(action=='S'){
-                Function node;node.set_start(t);node.line=l;node.tid=tid;node.pid=pid;node.name=parts[2];node.cookie=parts[3];node.asynchronous=true;
+                Function node;node.set_start(t);node.line=l;node.tid=tid;node.pid=pid;node.set_name(std::string(parts[2]));node.cookie=parts[3];node.asynchronous=true;
                 asynchronous[std::move(key)].push_back(std::move(node));
             }else{
                 // A finish consumes all candidates, including ambiguous ones.
@@ -1202,6 +1210,7 @@ void Builder::finish(const std::map<std::int64_t,std::string>& names,
     for(auto& row:process_candidates){if(ambiguous_process_tids.count(row.first))continue;auto& ids=row.second;std::sort(ids.begin(),ids.end());
         ids.erase(std::unique(ids.begin(),ids.end()),ids.end());if(ids.size()==1)store.processes[row.first]=ids[0];}
     for(auto& row:lives)store.metadata["thread_lifecycles"][std::to_string(row.first)]=std::move(row.second);
+    catalogue_names.clear();
     stacks.clear();asynchronous.clear();lives.clear();live.clear();
     process_candidates.clear();active.clear();running_cpu.clear();last_cpu.clear();
     pending_io.clear();interrupts.clear();idle.clear();
@@ -1617,7 +1626,7 @@ Value Store::project(const std::vector<std::pair<std::int64_t,std::int64_t>>& wi
         if(windows.empty()||!rows.empty())result["states"][std::to_string(thread.first)]=std::move(rows);}
     for(const auto& thread:functions){Array rows;
         for(std::size_t i=0;i<thread.second.size();++i){const auto& row=thread.second[i];if(!overlaps(row.start(),row.end()))continue;
-            rows.emplace_back(Object{{"id",std::int64_t(i)},{"parent_id",row.parent<0?Value():Value(row.parent)},{"name",row.name},
+            rows.emplace_back(Object{{"id",std::int64_t(i)},{"parent_id",row.parent<0?Value():Value(row.parent)},{"name",row.name()},
                 {"start_ns",row.start()},{"end_ns",row.end()},{"source_lines",Array{row.line,row.end_line}},{"process_id",row.pid},
                 {"marker_complete",true},{"async_marker",row.asynchronous},{"cookie",row.asynchronous?Value(row.cookie.text()):Value()},
                 {"finish_tid",row.finish<0?Value():Value(row.finish)}});
@@ -1846,7 +1855,7 @@ static void validate_store(const Store& store){
     for(const auto& thread:store.functions)for(std::size_t i=0;i<thread.second.size();++i){const auto& row=thread.second[i];
         if(row.tid!=thread.first||row.start()<0||row.end()<row.start()||!row.closed||!valid_line(row.line)||!valid_line(row.end_line)||
            row.parent< -1||(row.parent>=0&&(std::uint64_t(row.parent)>=thread.second.size()||row.parent==std::int64_t(i)))||
-           !valid_utf8(row.name)||!valid_utf8(row.cookie.text()))
+           !valid_utf8(row.name())||!valid_utf8(row.cookie.text()))
             throw std::runtime_error("invalid function row in fact store");}
     // SQLite callstack rows are ordered by timestamp, not parent identity, so
     // valid parents may appear after their children. Preserve row identity and
@@ -2197,7 +2206,7 @@ std::uintmax_t Store::estimated_resident_bytes()const{
     for(const auto& row:functions) {
         size+=vector_bytes(row.second);
         for(const auto& call:row.second){
-            size+=string_bytes(call.name);
+            size+=string_bytes(call.name());
             if(!call.cookie.empty())size+=sizeof(std::string)+string_bytes(call.cookie.text());
         }
     }
@@ -2240,7 +2249,7 @@ void Store::save(const std::string& path,const std::uint32_t* cancelled)const{
     put(out,std::uint64_t(states.size()));for(const auto& t:states){poll();put(out,t.first);put(out,std::uint64_t(t.second.size()));for(const auto& r:t.second){poll();put(out,r.start());put(out,r.end());put(out,r.line());put(out,r.end_line());put(out,r.cpu());put(out,std::int32_t(r.kind));}}
     put(out,std::uint64_t(functions.size()));for(const auto& t:functions){poll();put(out,t.first);put(out,std::uint64_t(t.second.size()));for(const auto& r:t.second){poll();
         for(auto v:{r.start(),r.end(),r.line,r.end_line,r.finish,r.pid,r.parent})put(out,v);
-        codec.string(r.name);put(out,std::uint8_t((r.asynchronous?1:0)|(r.cookie.empty()?0:2)));
+        codec.string(r.name());put(out,std::uint8_t((r.asynchronous?1:0)|(r.cookie.empty()?0:2)));
         if(!r.cookie.empty())codec.string(r.cookie.text());}}
     put(out,std::uint64_t(wakes.size()));for(const auto& t:wakes){poll();put(out,t.first);put(out,std::uint64_t(t.second.size()));for(const auto& w:t.second){poll();
         for(auto v:{w.stamp,w.waker(),w.wait_start,w.wait_line(),w.line()})put(out,v);put(out,std::int32_t(w.state));put(out,std::int32_t(w.kind));put(out,std::uint8_t(w.io));}}
@@ -2301,10 +2310,10 @@ Store Store::load(const std::string& path,const std::uint32_t* cancelled){
         const auto start=get<std::int64_t>(in),end=get<std::int64_t>(in);
         if(end<start)throw std::runtime_error("invalid function row in fact store");
         Function r;r.set_start(start);r.set_end(end);r.line=get<std::int64_t>(in);r.end_line=get<std::int64_t>(in);r.tid=compact_wire?tid:get<std::int64_t>(in);r.finish=get<std::int64_t>(in);r.pid=get<std::int64_t>(in);r.parent=get<std::int64_t>(in);
-        if(compact_wire){r.name=codec.string();const auto flags=get<std::uint8_t>(in);
+        if(compact_wire){r.set_name(codec.string());const auto flags=get<std::uint8_t>(in);
             if(flags>3)throw std::runtime_error("invalid compact function flags");
             r.asynchronous=(flags&1)!=0;if(flags&2)r.cookie=FunctionCookie(codec.string());
-        }else{r.name=get_string(in);r.cookie=FunctionCookie(get_string(in));r.asynchronous=get_bool(in);}
+        }else{r.set_name(get_string(in));r.cookie=FunctionCookie(get_string(in));r.asynchronous=get_bool(in);}
         r.closed=true;rows.push_back(std::move(r));}}
     decltype(codec.strings)().swap(codec.strings);
     n=count(in);for(std::uint64_t i=0;i<n;++i){poll();auto tid=get<std::int64_t>(in);if(s.wakes.count(tid))throw std::runtime_error("duplicate thread in fact store wakes");auto m=count(in);auto& rows=s.wakes[tid];rows.reserve(std::size_t(m));for(std::uint64_t j=0;j<m;++j){poll();
@@ -2408,10 +2417,10 @@ PERFSAGE_KERNEL int perfsage_facts_thread(void* value,std::int64_t tid,void** ou
         auto& h=*static_cast<Handle*>(value);const auto found=h.store.functions.find(tid);
         std::vector<std::int64_t> calls,states;std::vector<std::string> names;std::map<std::string,std::int64_t> groups;
         if(found!=h.store.functions.end())for(std::size_t i=0;i<found->second.size();++i){
-            const auto& row=found->second[i];auto [p,inserted]=groups.emplace(row.name,std::int64_t(names.size()));if(inserted)names.push_back(row.name);
+            const auto& row=found->second[i];auto [p,inserted]=groups.emplace(row.name(),std::int64_t(names.size()));if(inserted)names.push_back(row.name());
             // Metadata marker names are excluded exactly as in the shared
             // marker predicate; async spans are never synchronous CPU work.
-            const bool work=!perfsage::non_stack_marker(row.name,row.asynchronous);
+            const bool work=!perfsage::non_stack_marker(row.name(),row.asynchronous);
             const std::int64_t columns[]={row.start(),row.end(),std::int64_t(i+1),row.parent<0?0:row.parent+1,std::int64_t(i),p->second,work?1:0,1};
             calls.insert(calls.end(),std::begin(columns),std::end(columns));
         }
