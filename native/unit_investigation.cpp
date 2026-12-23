@@ -8,6 +8,7 @@
 #include "unit_execution_progress.h"
 #include "trace_source_metadata.h"
 #include "unit_investigation.h"
+#include "unit_jank_features.h"
 #include "priority_semantics.h"
 #include "unit_comparison_frame_work.h"
 #include "unit_grouping.h"
@@ -1043,7 +1044,7 @@ void append_reference_frame_link(ScopeDescriptor& scope,I frame_identity) {
     const auto& metadata=member(scope.observation,"scope");
     auto basis=value_text(member(scope.observation,"analysis_window_basis"));
     if(basis.empty())basis=value_text(member(metadata,"analysis_window_basis"));
-    const bool severity=basis=="jank_marker_lookback_to_render_end"||basis=="severity_fixed_periods_ending_at_do_frame_end"||basis=="jank_counter_or_actual_start_to_frame_end"||basis=="on_vsync_to_do_frame_end"||
+    const bool severity=jank_marker_window(basis)||basis=="severity_fixed_periods_ending_at_do_frame_end"||basis=="jank_counter_or_actual_start_to_frame_end"||basis=="on_vsync_to_do_frame_end"||
         basis=="previous_do_frame_end_to_do_frame_end";
     const bool harmony_delay=basis=="skipped_time_or_actual_start_to_receive_end"||basis=="harmony_radar_frame";
     const auto start=harmony_delay?value_int(member(metadata,"receive_vsync_start_ns"),scope.start_ns):
@@ -1123,6 +1124,15 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
     if(platform.empty())platform=value_text(source.descriptor.at("platform"));
     const auto& metric_scope=member(member(scope.observation,"metric"),"scope");
     const auto& metadata=metric_scope.null()?member(scope.observation,"scope"):metric_scope;
+    const auto basis=value_text(member(metadata,"analysis_window_basis"));
+    if(basis=="jank_marker_lookback_to_do_frame_end") {
+        result.status="main_only";
+        result.responsibility=Object{{"status",result.status},{"main_thread_id",scope.tid},
+            {"start_ns",scope.start_ns},{"end_ns",scope.end_ns},{"main_observed_ns",scope.end_ns-scope.start_ns},
+            {"delegated_sleep_ns",I(0)},{"delegated_sleep_ranges",Array{}}};
+        return result;
+    }
+    const bool marker_draws=basis=="jank_marker_lookback_to_render_end";
     const bool rs=value_text(member(metadata,"frame_association"))=="rs_render_vsync";
     if(!rs&&harmony_frame_platform(platform))return fail("not_applicable");
     if(!rs&&platform!="aosp"&&platform!="android"&&platform!="guest"&&platform!="all"&&platform!="")
@@ -1143,7 +1153,7 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
             link.start_ns<scope.end_ns&&link.end_ns>scope.start_ns) {
         // The radar window may also cover the next RS callback.
         if(rs&&link.start_ns!=value_int(member(metadata,"receive_vsync_start_ns"),-1))continue;
-        const I start=std::max(scope.start_ns,link.start_ns);
+        const I start=marker_draws?link.start_ns:std::max(scope.start_ns,link.start_ns);
         const I analysis_end=value_int(member(metric_scope,"analysis_end_ns"),
             value_int(member(member(scope.observation,"scope"),"analysis_end_ns"),link.end_ns));
         const I end=std::min(scope.end_ns,rs?link.end_ns:std::max(link.end_ns,analysis_end));
@@ -1159,8 +1169,8 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
     for(const auto& [key,frame]:frame_windows) {
         (void)key;check_cancel(control);
         const auto association=rs?rs_render:comparison_index?
-            indexed_comparison_render_frame(*comparison_index,scope.tid,frame.identity,frame.start,frame.end,control):
-            perfsage::analysis::find_render_thread(*source.store,scope.tid,frame.identity,frame.start,frame.end);
+            indexed_comparison_render_frame(*comparison_index,scope.tid,frame.identity,frame.start,frame.end,control,marker_draws):
+            perfsage::analysis::find_render_thread(*source.store,scope.tid,frame.identity,frame.start,frame.end,marker_draws);
         if(association.status!="linked") {
             bool post_wait_seen=false;
             if(comparison_index)post_wait_seen=indexed_comparison_post_wait_seen(
@@ -1172,37 +1182,34 @@ JointFrameEvidence query_joint_frame_evidence(const SourceEntry& source,const Sc
             if(post_wait_seen)return fail(association.status);
             continue;
         }
-        const auto responsibility=rs?perfsage::analysis::plan_rs_handoff(
+        const auto responsibility=marker_draws?perfsage::analysis::plan_marker_handoff(
+            *source.store,scope.tid,frame.start,frame.end,frame.identity,association):
+            rs?perfsage::analysis::plan_rs_handoff(
             *source.store,scope.tid,frame.start,frame.end,association):comparison_index?
             indexed_comparison_post_and_wait(*comparison_index,original,scope.tid,
                 association.thread_id,frame.start,frame.end,frame.identity,control):
             perfsage::analysis::plan_post_and_wait(*source.store,scope.tid,
                 association.thread_id,frame.start,frame.end,frame.identity,
                 perfsage::analysis::FramePlatform::android);
-        if(responsibility.status=="no_complete_post_and_wait") {
-            // Same-frame renderer work is investigated independently even
-            // when no complete handoff licenses main Sleep deduplication.
-            render_ranges_by_tid[association.thread_id].push_back({association.thread_id,
-                association.task_start_ns,association.task_end_ns});
-            identities_by_tid[association.thread_id].push_back(frame.identity);
-            continue;
-        }
+        // Keep every draw, even without a handoff. Never measure the gap between VRIs.
+        auto& ranges=render_ranges_by_tid[association.thread_id];
+        if(marker_draws)for(const auto& draw:association.draws)
+            ranges.push_back({draw.owner_tid,draw.start_ns,draw.end_ns});
+        else ranges.push_back({association.thread_id,association.task_start_ns,association.task_end_ns});
+        identities_by_tid[association.thread_id].push_back(frame.identity);
+        if(responsibility.status=="no_complete_post_and_wait")continue;
         if(responsibility.status!="linked")return fail(responsibility.status);
-        render_ranges_by_tid[association.thread_id].push_back({association.thread_id,
-            association.task_start_ns,association.task_end_ns});
         I cursor=frame.start;
         for(const auto& interval:responsibility.intervals) {
             if(interval.start_ns!=cursor||interval.end_ns<=interval.start_ns||interval.end_ns>frame.end)
                 return fail("invalid_responsibility_partition");
             cursor=interval.end_ns;
             if(interval.owner_tid==association.thread_id) {
-                transfers.push_back({interval.start_ns,interval.end_ns,frame.identity});
+                if(interval.end_ns>scope.start_ns)
+                    transfers.push_back({std::max(interval.start_ns,scope.start_ns),interval.end_ns,frame.identity});
             } else if(interval.owner_tid!=scope.tid)return fail("responsibility_owner_mismatch");
         }
         if(cursor!=frame.end)return fail("invalid_responsibility_partition");
-        // The exact renderer remains associated even when its overlap with
-        // postAndWait is empty and no main-thread Sleep is delegated.
-        identities_by_tid[association.thread_id].push_back(frame.identity);
     }
     if(transfers.empty()&&render_ranges_by_tid.empty())return fail("no_complete_post_and_wait");
     std::sort(transfers.begin(),transfers.end(),[](const auto& a,const auto& b){
@@ -3605,7 +3612,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             value_text(member(scope.observation,"analysis_depth"))=="shallow"?"shallow":"all";
         type_stage="query_joint_frame_evidence";
         auto joint=query_joint_frame_evidence(source,scope,measured,query,control,effective_profile);
-        const bool unified_frame=joint.ready&&!perfsage::unit::startup_impact(scope);
+        const bool unified_frame=(joint.ready||joint.status=="main_only")&&!perfsage::unit::startup_impact(scope);
         const bool joint_measurement=unified_frame||frame_participant;
         const auto display_evidence=measured;
         if(joint.ready)measured=joint.main_evidence;
@@ -4501,7 +4508,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             projected.finding["frame_responsibility_status"]=joint.status;
             if(std::holds_alternative<Object>(joint.responsibility.data))
                 projected.finding["frame_responsibility"]=joint.responsibility;
-            if(joint.status!="linked"&&joint.status!="not_applicable")
+            if(joint.status!="linked"&&joint.status!="main_only"&&joint.status!="not_applicable")
                 diagnostics.emplace_back(Object{{"ordinal",I(scope.ordinal)},
                     {"status","insufficient"},{"reason","post_and_wait_joint_analysis_"+joint.status}});
         }

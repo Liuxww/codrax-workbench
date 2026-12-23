@@ -40,7 +40,9 @@ def test_radar_operation_uses_containing_frame_with_main_comm(tmp_path,platform,
     bound,outside=[row['scope'] for row in findings]
     assert (bound['operation_name'],bound['operation_start_us'],bound['operation_end_us'])==(
         'open',1_100_000,1_400_000)
-    assert bound['frame_window_status']=='unavailable'
+    assert bound['frame_window_status']=='available'
+    assert bound['analysis_window_basis']=='jank_marker_lookback_to_do_frame_end'
+    assert bound['analysis_end_ns']==bound['do_frame_end_ns']
     assert not outside.get('operation_name')
     assert outside['operation_binding_reason']=='frame_outside_operation_intervals'
     from perfsage.vnext.frame_card_records import prepare
@@ -160,6 +162,23 @@ def test_threshold_counters_follow_native_application_selection(tmp_path):
     counts={row['side']:row for row in result['analysis']['operation_threshold_counts']}
     assert [counts[side]['sample_count'] for side in ('target','baseline')]==[1,2]
     assert [counts[side]['near_jank_count'] for side in ('target','baseline')]==[1,1]
+
+
+@pytest.mark.parametrize('windowed', [False, True])
+def test_radar_baseline_without_draw_uses_its_own_main_window(tmp_path,windowed):
+    result=execute(tmp_path,
+        [frame(41,1.5,.08,('BusinessPaint','jank_event_sync: jank_frames=8'))],
+        [frame(901,1.5,.05,('BusinessPaint','jank_event_sync: jank_frames=3'))],
+        mode='jank_event_sync',windowed=windowed,missing_render=(901,))
+    _,row,reference=match_for(result,41)
+    assert row['status']=='baseline_normal'
+    scope=reference['scope']
+    assert scope['analysis_window_basis']=='jank_marker_lookback_to_do_frame_end'
+    assert scope['analysis_end_basis']=='closed_do_frame_end_no_matching_draw'
+    assert reference['start_ns']==scope['marker_start_ns']-3*16_600_000
+    assert reference['end_ns']==scope['do_frame_end_ns']==1_550_000_000
+    target,=[f for f in result['analysis']['findings'] if f['side']=='target']
+    assert target['scope']['analysis_end_basis']=='closed_same_process_render_thread_draw_end'
 
 
 @pytest.mark.parametrize('windowed', [False, True])

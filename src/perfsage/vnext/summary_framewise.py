@@ -24,7 +24,7 @@ from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import detect, digest
 from .jank_detection import DEFAULT_JANK_FRAME_PERIOD_MS
-from .workbench_frame_handoff import JANK_MARKER_WINDOW, RETIRED_JANK_WINDOWS
+from .workbench_frame_handoff import JANK_MAIN_WINDOW, JANK_MARKER_WINDOW, RETIRED_JANK_WINDOWS
 from .summary_llm import _fragments
 
 ARCHITECTURE='langchain-framewise-codrax/1'
@@ -1345,7 +1345,7 @@ class FramewisePlan:
             if version is None:
                 ids = frame.get('investigation_target_ids') or [frame.get('target_observation_id')]
                 if any((self.rows.get(i, {}).get('scope') or {}).get('analysis_window_basis')
-                       in (JANK_MARKER_WINDOW, *RETIRED_JANK_WINDOWS) for i in ids):
+                       in (JANK_MARKER_WINDOW, JANK_MAIN_WINDOW, *RETIRED_JANK_WINDOWS) for i in ids):
                     return False
             if not _workbench_conclusion_available(frame):return False
             saved=frame.get('report') or {};expected=saved.get('html_sha256')

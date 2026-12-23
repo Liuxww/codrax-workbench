@@ -48,17 +48,45 @@ def test_counted_window_can_fit_inside_callback(tmp_path):
     assert windows['original']==dict(start_ns=1_036_800_000,end_ns=1_090_000_000,rule='jank_marker_lookback_to_render_end')
 
 
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+@pytest.mark.parametrize('last_end', [1_055_000_000, 1_103_000_000])
+def test_serial_draws_on_one_render_thread_close_at_last_end(tmp_path, platform, last_end):
+    query=request(tmp_path, [
+        (200,100,'RenderThread','DrawFrames 42',1_040_000_000,1_042_000_000),
+        (200,100,'RenderThread','DrawFrames 42',1_050_000_000,last_end),
+        (200,100,'RenderThread','DrawFrames 43',1_110_000_000,1_120_000_000),
+    ])
+    query['source'].update(platform=platform, frame_platform=platform)
+    query['configuration']['frame_platform']=platform
+    windows=native_unit.execute(query)
+    assert windows['original']==dict(start_ns=967_800_000,end_ns=last_end,rule='jank_marker_lookback_to_render_end')
+    assert windows['common']['end_ns']==query['workbench_frame']['end_ns']
+
+
+@pytest.mark.parametrize('draws', [
+    [],
+    [(200,777,'RenderThread','DrawFrame 42',1_040_000_000,1_111_000_000)],
+    [(200,100,'VideoLayer','DrawFrames 42',1_040_000_000,1_111_000_000)],
+    [(200,100,'RenderThread','syncAndDrawFrame 42',1_040_000_000,1_111_000_000)],
+    [(200,100,'RenderThread','DrawFrame 43',1_040_000_000,1_111_000_000)],
+])
+def test_no_matching_draw_retains_main_analysis(tmp_path,draws):
+    query=request(tmp_path,draws)
+    window=native_unit.execute(query)['original']
+    assert window==dict(start_ns=967_800_000,end_ns=1_096_000_000,rule='jank_marker_lookback_to_do_frame_end')
+    result=native_unit.execute(dict(query,workbench_window=window,workbench_evidence_ref='fixture'))
+    assert result['frame_analysis']['end_ns']==window['end_ns']
+    assert len(result['frame_analysis']['participants'])==1
+
+
 @pytest.mark.parametrize('draws,duplicate', [
-    ([],False),
-    ([(200,777,'RenderThread','DrawFrame 42',1_040_000_000,1_111_000_000)],False),
-    ([(200,100,'VideoLayer','DrawFrames 42',1_040_000_000,1_111_000_000)],False),
-    ([(200,100,'RenderThread','syncAndDrawFrame 42',1_040_000_000,1_111_000_000)],False),
-    ([(200,100,'RenderThread','DrawFrame 43',1_040_000_000,1_111_000_000)],False),
-    ([(200,100,'RenderThread','DrawFrame 42',1_040_000_000,1_042_000_000),
+    ([(200,100,'RenderThread','DrawFrame 42',1_040_000_000,1_060_000_000),
       (200,100,'RenderThread','DrawFrames 42',1_050_000_000,1_055_000_000)],False),
+    ([(200,100,'RenderThread','DrawFrames 42',1_040_000_000,1_042_000_000),
+      (201,100,'RenderThread','DrawFrames 42',1_050_000_000,1_055_000_000)],False),
     ([(200,100,'RenderThread','DrawFrame 42',1_040_000_000,1_042_000_000)],True),
 ])
-def test_missing_or_ambiguous_counter_endpoint_preserves_only_comparison_window(tmp_path,draws,duplicate):
+def test_ambiguous_counter_endpoint_preserves_only_comparison_window(tmp_path,draws,duplicate):
     query=request(tmp_path,draws,duplicate=duplicate)
     windows=native_unit.execute(query)
     assert 'original' not in windows
@@ -67,3 +95,37 @@ def test_missing_or_ambiguous_counter_endpoint_preserves_only_comparison_window(
 def test_zero_duration_positive_marker_is_a_physical_point(tmp_path):
     windows = native_unit.execute(request(tmp_path, [(200,100,'RenderThread','DrawFrames 42',1_092_000_000,1_103_000_000)], marker_duration_ns=0))
     assert windows['original']['start_ns'] == 967_800_000
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+@pytest.mark.parametrize('post_wait', [True, False])
+def test_splash_and_content_draws_are_both_measured_without_gap(tmp_path,platform,post_wait):
+    from test_native_frame_report_parity import execute, joint_trace
+    from test_native_parallel_1_sources_scopes import _source
+
+    path=joint_trace(tmp_path/'two-vri.ftrace',post_wait=post_wait)
+    trace=path.read_text(encoding='utf8').replace('com.example.app','main')
+    trace=trace.replace('1.013000000: print: B|100|shader_compile',
+        '1.013000000: print: B|100|draw-VRI[Splash]\n'
+        'RenderThread-101 (100) [000] .... 1.034000000: print: E\n'
+        'RenderThread-101 (100) [000] .... 1.035000000: print: E\n'
+        'RenderThread-101 (100) [000] .... 1.036000000: print: B|100|unrelatedGap\n'
+        'RenderThread-101 (100) [000] .... 1.054000000: print: E\n'
+        'RenderThread-101 (100) [000] .... 1.055000000: print: B|100|DrawFrames 42\n'
+        'RenderThread-101 (100) [000] .... 1.056000000: print: B|100|draw-VRI[Content]')
+    trace=trace.replace('1.100000000: print: E',
+        '1.097000000: print: B|100|jank_event_sync: jank_frames=7\n'
+        'main-100 (100) [000] .... 1.098000000: print: E\n'
+        'main-100 (100) [000] .... 1.100000000: print: E')
+    path.write_text(trace,encoding='utf8')
+    analysis=execute(tmp_path,[_source('two-vri',path,platform='all')],platform,'jank_event_sync')
+    finding,=analysis['findings']
+    assert finding['count']==1 and finding['end_ns']==1_085_000_000
+    responsibility=finding['result']['frame_responsibility']
+    assert responsibility['render_observed_ns']==53_000_000
+    assert responsibility['delegated_sleep_ns']==(53_000_000 if post_wait else 0)
+    component,=finding['result']['frame_components']
+    functions={row['name']:row['exclusive_running_ns'] for row in component['finding']['functions']}
+    assert functions['draw-VRI[Splash]']==21_000_000
+    assert functions['draw-VRI[Content]']==24_000_000
+    assert 'unrelatedGap' not in functions

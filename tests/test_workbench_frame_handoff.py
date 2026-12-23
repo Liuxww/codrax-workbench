@@ -241,6 +241,8 @@ def test_framewise_dispatches_one_structured_input(tmp_path, monkeypatch, paired
 @pytest.mark.parametrize('analysis,rule,accepted', [
     ((180, 240), 'jank_marker_lookback_to_render_end', True),
     ((80, 360), 'jank_marker_lookback_to_render_end', True),
+    ((180, 300), 'jank_marker_lookback_to_do_frame_end', True),
+    ((80, 360), 'jank_marker_lookback_to_do_frame_end', False),
     ((180, 240), 'on_vsync_to_do_frame_end', False),
     ((80, 300), 'severity_fixed_periods_ending_at_do_frame_end', False),
     ((80, 300), 'jank_counter_or_actual_start_to_frame_end', False),

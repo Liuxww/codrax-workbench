@@ -14,14 +14,15 @@ from test_sys_native_facts import capture
 @pytest.mark.parametrize('format', ['text_ftrace', 'openharmony_sys'])
 @pytest.mark.parametrize('window', [None, 200])
 @pytest.mark.parametrize('count,renders,expected_end', [
-    (2, [], None),
+    (2, [], 100),
     (2, [(101, 100, 80, 120)], 120),
     (2, [(101, 100, 110, 130)], 130),
+    (2, [(101, 100, 80, 90), (101, 100, 110, 130)], 130),
     (2, [(100, 100, 70, 71), (101, 100, 110, 130)], 130),
     (2, [(101, 100, 40, 60)], None),
-    (2, [(101, 200, 80, 120)], None),
+    (2, [(101, 200, 80, 120)], 100),
     (2, [(101, 100, 80, 120), (102, 100, 90, 130)], None),
-    (9, [], None),
+    (9, [], 100),
     (9, [(101, 100, 80, 120)], 120),
 ])
 def test_actual_start_and_same_frame_render_end(tmp_path, format, window, count, renders, expected_end):
@@ -105,7 +106,11 @@ def _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end,
         assert row['frame_card']['trace_evidence'] is None
         assert (row['start_ns'], row['end_ns']) == (scope['do_frame_start_ns'], scope['do_frame_end_ns'])
         return
-    assert scope['analysis_window_basis'] == 'jank_marker_lookback_to_render_end'
+    if expected_end==100:
+        assert scope['analysis_window_basis']=='jank_marker_lookback_to_do_frame_end'
+        assert scope['analysis_end_basis']=='closed_do_frame_end_no_matching_draw'
+    else:
+        assert scope['analysis_window_basis']=='jank_marker_lookback_to_render_end'
     link = next(link for link in row['frame_card']['trace_evidence']['target']['frame_links']
                 if link['frame_identity'] == 42 and link['thread_id'] == 100)
     actual_start = link['start_ns']
@@ -119,9 +124,9 @@ def _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end,
 
 @pytest.mark.parametrize('main_marker,render_marker,expected_end', [
     ('Choreographer#doFrame 42', 'DrawFrames 42', 130),
-    ('doFrame 42', 'syncAndDrawFrame 42', None),
-    ('Choreographer#doFrame 42', 'DrawFrames 43', None),
-    ('Choreographer#doFrame 42', 'DrawFrame', None),
+    ('doFrame 42', 'syncAndDrawFrame 42', 100),
+    ('Choreographer#doFrame 42', 'DrawFrames 43', 100),
+    ('Choreographer#doFrame 42', 'DrawFrame', 100),
 ])
 def test_numbered_identity_not_nearest_time(tmp_path, main_marker, render_marker, expected_end):
     _assert_frame_bounds(tmp_path, 'text_ftrace', None, 2, [(101, 100, 110, 130)],

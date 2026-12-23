@@ -92,8 +92,8 @@ void apply_baseline_jank_window(ScopeRequest& request,const V& frame) {
         return;
     }
     const auto basis=str(frame,"_frame_window_basis");
-    scope["analysis_end_basis"]=basis=="jank_marker_lookback_to_render_end"?"closed_same_process_render_thread_draw_end":"max_same_frame_draw_and_do_frame_end";
-    if(basis=="jank_marker_lookback_to_render_end") {
+    scope["analysis_end_basis"]=aosp_analysis_end_basis(basis);
+    if(jank_marker_window(basis)) {
         if(!object(&frame.at("_matching_jank_marker")))throw std::runtime_error("baseline jank marker missing: basis="+basis+" source="+str(frame,"_vnext_source_id"));
         scope["declared_jank_frames"]=frame.at("_matching_jank_frames");
         scope["jank_frame_period_ms"]=frame.at("_matching_jank_frame_period_ms");
@@ -4251,7 +4251,7 @@ void enrich(std::vector<V*>& frames,const ThreadIndex& index,const ControlView& 
             gap!=previous_gap_starts->end()&&gap->second<ordinary_start) {
             context_start=gap->second;
         }
-        if(str(f,"_frame_window_basis")=="jank_marker_lookback_to_render_end")
+        if(jank_marker_window(str(f,"_frame_window_basis")))
             context_start=std::min(context_start,f.at("_frame_window_start_ns").integer());
         context_start=std::min(left,std::max(context_start,int_at(f,"_matching_operation_start_ns").value_or(context_start)));
         const auto begin=std::size_t(std::upper_bound(prefix_end.begin(),prefix_end.end(),context_start)-prefix_end.begin());
@@ -6310,7 +6310,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                         {"reported_duration_ns",frame.at("_matching_severity_ns")},{"jank_frames",V()},
                         {"detection_state_origin","catalogue"}};
                     return O{{"actual_duration_ns",actual},{"matching_duration_ns",basis=="unavailable"?V():duration?V(*duration):V(actual)},
-                        {"duration_source",basis=="unavailable"?"unavailable":basis=="jank_marker_lookback_to_render_end"?"jank_frames":basis=="on_vsync_to_do_frame_end"?"on_vsync":basis=="previous_do_frame_end_to_do_frame_end"?"previous_do_frame_end":"actual_frame"},
+                        {"duration_source",basis=="unavailable"?"unavailable":jank_marker_window(basis)?"jank_frames":basis=="on_vsync_to_do_frame_end"?"on_vsync":basis=="previous_do_frame_end_to_do_frame_end"?"previous_do_frame_end":"actual_frame"},
                         {"jank_frames",copy(get(frame,"_matching_jank_frames"))},
                         {"detection_state_origin",has(frame,"_matching_state_origin")?frame.at("_matching_state_origin"):V("catalogue")}};
                 };

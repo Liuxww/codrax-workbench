@@ -167,21 +167,27 @@ struct RenderThreadAssociation {
     // Complete task endpoints for supplementary evidence; the responsibility
     // partition above still uses only start_ns/end_ns inside the caller window.
     std::int64_t task_start_ns=0,task_end_ns=0;
+    // Counted Android frames keep the exact serial draws, excluding idle gaps.
+    std::vector<FrameResponsibilityInterval> draws{};
 };
+FrameResponsibilityPlan plan_marker_handoff(const facts::Store&,std::int64_t main_tid,
+    std::int64_t start,std::int64_t end,std::int64_t identity,const RenderThreadAssociation&);
 
 // The Harmony radar has already resolved a unique same-process VSync cycle.
 FrameResponsibilityPlan plan_rs_handoff(const facts::Store&,std::int64_t main_tid,
     std::int64_t callback_start,std::int64_t callback_end,const RenderThreadAssociation&);
 // Reuse the existing application identity grammar; resync diagnostics are not frames.
 std::int64_t application_frame_identity(const std::string&);
-// Resolves a renderer only when the same process contains exactly one render callback
-// with the exact frame identity in the requested half-open interval.
+// Ordinary windows require one callback. Marker windows can own serial draws on one thread.
 RenderThreadAssociation find_render_thread(const facts::Store&,std::int64_t main_tid,
-    std::int64_t frame_identity,std::int64_t start_ns,std::int64_t end_ns);
+    std::int64_t frame_identity,std::int64_t start_ns,std::int64_t end_ns,bool marker_window=false);
 
 // Borrowed overlap candidates. Producers preserve original (tid,row) order and
 // duplicate rows; the shared resolver still owns all process/identity decisions.
 struct FrameFunctionRef {std::int64_t thread_id=0;const facts::Function* function=nullptr;};
+// Candidates are ordered and keyed by physical process and exact frame ID.
+RenderThreadAssociation marker_draws(const facts::Store&,std::int64_t main_tid,
+    std::int64_t callback_start,const std::vector<FrameFunctionRef>&);
 std::int64_t render_frame_identity(const std::string&);
 RenderThreadAssociation find_render_thread(const facts::Store&,std::int64_t main_tid,
     std::int64_t frame_identity,std::int64_t start_ns,std::int64_t end_ns,

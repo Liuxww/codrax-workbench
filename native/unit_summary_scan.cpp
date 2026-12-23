@@ -2349,7 +2349,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                 frames.emplace_back(Array{frame.frame_identity,frame.start_ns,frame.end_ns,
                     frame.detection_state,previous_start,
                     window!=plan.frames->aosp_windows.end()&&
-                    window->second.basis==AospFrameWindowBasis::jank_marker_render_end
+                    jank_marker_window(aosp_frame_window_basis(window->second.basis))
                         ?window->second.start_ns:I(-1),I(frame.frame_platform)});
                 if(work_frames) {
                     const auto work=work_requests.find({thread,frame.start_ns,frame.frame_identity});

@@ -7,7 +7,7 @@ namespace perfsage::unit {
 bool comparison_frame_work_index_bound(const ComparisonFrameWorkIndex&,const facts::Store*);
 bool comparison_frame_work_index_available(const ComparisonFrameWorkIndex&);
 perfsage::analysis::RenderThreadAssociation indexed_comparison_render_frame(
-    const ComparisonFrameWorkIndex&,I main_tid,I identity,I start,I end,const ControlView&);
+    const ComparisonFrameWorkIndex&,I main_tid,I identity,I start,I end,const ControlView&,bool marker_window);
 perfsage::analysis::FrameResponsibilityPlan indexed_comparison_post_and_wait(
     const ComparisonFrameWorkIndex&,const ScopeEvidence&,I main_tid,I render_tid,
     I start,I end,I identity,const ControlView&);

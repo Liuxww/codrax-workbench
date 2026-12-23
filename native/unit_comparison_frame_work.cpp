@@ -153,8 +153,9 @@ Value comparison_frame_work_index_diagnostics(const ComparisonFrameWorkIndex& i)
         {"main_rows_borrowed",I(i.main_rows_borrowed)},{"scope","source_index_not_optional_summary"}};
 }
 perfsage::analysis::RenderThreadAssociation indexed_comparison_render_frame(
-        const ComparisonFrameWorkIndex& i,I main_tid,I identity,I start,I end,const ControlView& c) {
+        const ComparisonFrameWorkIndex& i,I main_tid,I identity,I start,I end,const ControlView& c,bool marker_window) {
     return i.with_render_rows(main_tid,identity,start,end,c,[&](const auto& rows){
+        if(marker_window)return perfsage::analysis::marker_draws(*i.store,main_tid,start,rows);
         return perfsage::analysis::find_render_thread(*i.store,main_tid,identity,start,end,rows);});
 }
 void visit_comparison_frame_main_functions(const ComparisonFrameWorkIndex& i,const ScopeEvidence& original,

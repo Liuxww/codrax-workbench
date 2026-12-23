@@ -1111,22 +1111,16 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                     else if(count->second.start>=0&&pid) {
                         // Android guest marker payload PIDs can differ from the physical ftrace TGID.
                         const auto physical=render_frames.find({*pid,identity});
-                        const Function* draw=nullptr;
-                        if(physical!=render_frames.end())for(const auto& task:physical->second) {
-                            const auto* owner=store.thread_name(task.thread_id);
-                            static const std::regex render_thread("RenderThread",std::regex::icase);
-                            if(task.thread_id==thread.first||!owner||!std::regex_match(*owner,render_thread)||
-                                    task.function->start()<fn.start())continue;
-                            static const std::regex draw_marker(R"((?:^|[#.: ])drawFrames?\s+[0-9]+\b)",std::regex::icase);
-                            if(!std::regex_search(task.function->name(),draw_marker))continue;
-                            if(draw){draw=nullptr;break;}
-                            draw=task.function;
-                        }
+                        const auto draws=physical==render_frames.end()?perfsage::analysis::RenderThreadAssociation{}:
+                            perfsage::analysis::marker_draws(store,thread.first,fn.start(),physical->second);
                         const I start=count->second.start-jank_severity_ns(count->second.count,marker_period_ms);
-                        if(draw&&start>=0&&draw->end()>start) {
-                            linked_render=true;
+                        const bool rendered=draws.status=="linked";
+                        const I end=rendered?draws.task_end_ns:fn.end();
+                        if(draws.status!="render_thread_ambiguous"&&start>=0&&end>start) {
+                            linked_render=rendered;
+                            if(!rendered)window->second.basis=Basis::jank_marker_do_frame_end;
                             window->second.start_ns=start;
-                            window->second.end_ns=draw->end();
+                            window->second.end_ns=end;
                         }
                     }
                 }
@@ -1525,7 +1519,7 @@ void add_external_metric(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDi
         const auto& metadata=metric.at("scope");
         const bool harmony_delay=!metadata.at("harmony_radar_hits").null()||
             text(metadata.at("analysis_window_basis"))=="skipped_time_or_actual_start_to_receive_end";
-        const bool marker_window=text(metadata.at("analysis_window_basis"))=="jank_marker_lookback_to_render_end";
+        const bool marker_window=perfsage::unit::jank_marker_window(text(metadata.at("analysis_window_basis")));
         I frame_start=start,frame_end=end;
         if(radar_frame||marker_window) {
             frame_start=metadata.at("do_frame_start_ns").integer();
@@ -3575,7 +3569,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                     scope["analysis_window_basis"]=measured?perfsage::unit::aosp_frame_window_basis(wide->second.basis):"unavailable";
                     if(measured) {
                         scope["analysis_start_ns"]=wide->second.start_ns;scope["analysis_end_ns"]=wide->second.end_ns;
-                        scope["analysis_end_basis"]="closed_same_process_render_thread_draw_end";
+                        scope["analysis_end_basis"]=perfsage::unit::aosp_analysis_end_basis(text(scope.at("analysis_window_basis")));
                     } else scope["frame_window_reason"]="jank_marker_or_unique_same_frame_render_end_unavailable";
                     scope["severity_window_ns"]=severity;scope["do_frame_start_ns"]=frame.start();
                     scope["do_frame_end_ns"]=frame.end();scope["marker_start_ns"]=function.start();
@@ -6186,7 +6180,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             scope.start_ns=window->second.start_ns;
             scope.end_ns=window->second.end_ns;
             metadata["analysis_start_ns"]=scope.start_ns;metadata["analysis_end_ns"]=scope.end_ns;
-            metadata["analysis_end_basis"]=window->second.basis==AospFrameWindowBasis::jank_marker_render_end?"closed_same_process_render_thread_draw_end":"max_same_frame_draw_and_do_frame_end";
+            metadata["analysis_end_basis"]=aosp_analysis_end_basis(text(metadata.at("analysis_window_basis")));
             if(window->second.jank_frames>=0) {
                 metadata["declared_jank_frames"]=window->second.jank_frames;
                 metadata["jank_frame_period_ms"]=marker_period_ms;

@@ -182,7 +182,7 @@ struct FrameThresholdSample {
     FrameDirectoryRow frame;
     I value=0,threshold=0; // Detector-native measurement in nanoseconds.
 };
-enum class AospFrameWindowBasis : std::uint8_t {jank_marker_render_end,on_vsync,previous_do_frame_end};
+enum class AospFrameWindowBasis : std::uint8_t {jank_marker_render_end,on_vsync,previous_do_frame_end,jank_marker_do_frame_end};
 struct AospFrameWindow {
     I start_ns=-1,jank_frames=-1;
     AospFrameWindowBasis basis=AospFrameWindowBasis::previous_do_frame_end;

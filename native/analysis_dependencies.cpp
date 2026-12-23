@@ -11,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <regex>
 #include <stdexcept>
 #include <tuple>
 
@@ -984,6 +985,29 @@ Value FrameResponsibilityPlan::project() const {
 I application_frame_identity(const std::string& name) {return app_frame_id(name);}
 I render_frame_identity(const std::string& name) {return render_frame_id(name);}
 
+RenderThreadAssociation marker_draws(const facts::Store& store,I main_tid,I callback_start,
+        const std::vector<FrameFunctionRef>& rows) {
+    static const std::regex render_thread("RenderThread",std::regex::icase);
+    static const std::regex draw_marker(R"((?:^|[#.: ])drawFrames?\s+[0-9]+\b)",std::regex::icase);
+    RenderThreadAssociation result;
+    for(const auto& task:rows) {
+        const auto& draw=*task.function;
+        if(task.thread_id==main_tid||draw.asynchronous||draw.end()<=draw.start()||draw.start()<callback_start)continue;
+        const auto* owner=store.thread_name(task.thread_id);
+        if(!owner||!std::regex_match(*owner,render_thread)||!std::regex_search(draw.name(),draw_marker))continue;
+        if(!result.draws.empty()&&(result.thread_id!=task.thread_id||draw.start()<result.draws.back().end_ns)) {
+            result.status="render_thread_ambiguous";return result;
+        }
+        result.thread_id=task.thread_id;
+        result.draws.push_back({task.thread_id,draw.start(),draw.end()});
+    }
+    if(result.draws.empty()){result.status="render_frame_unavailable";return result;}
+    result.status="linked";
+    result.start_ns=result.task_start_ns=result.draws.front().start_ns;
+    result.end_ns=result.task_end_ns=result.draws.back().end_ns;
+    return result;
+}
+
 RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,I identity,
         I start,I end,const std::vector<FrameFunctionRef>& rows) {
     RenderThreadAssociation result;
@@ -1010,7 +1034,7 @@ RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,
     result.status="linked";result.thread_id=candidates.front();return result;
 }
 RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,I identity,
-        I start,I end) {
+        I start,I end,bool marker_window) {
     // This compatibility adapter retains the original iteration order. It does
     // not expose a second resolver or change duplicate-row ambiguity.
     std::vector<FrameFunctionRef> rows;
@@ -1022,12 +1046,13 @@ RenderThreadAssociation find_render_thread(const facts::Store& store,I main_tid,
             for(const auto& row:functions)if(row.closed&&row.start()<end&&row.end()>start&&render_frame_id(row.name())==identity)
                 rows.push_back({tid,&row});
         }
+    if(marker_window)return marker_draws(store,main_tid,start,rows);
     return find_render_thread(store,main_tid,identity,start,end,rows);
 }
 
 template<class IsFrame>
 static FrameResponsibilityPlan partition_handoff(FrameResponsibilityPlan result,
-        const std::vector<const facts::Function*>& main_functions,I render_start,I render_end,IsFrame is_frame,
+        const std::vector<const facts::Function*>& main_functions,const std::vector<FrameResponsibilityInterval>& draws,IsFrame is_frame,
         FramePlatform platform);
 
 FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,I render_tid,
@@ -1060,8 +1085,21 @@ FrameResponsibilityPlan plan_post_and_wait(const facts::Store& store,I main_tid,
             render_functions.push_back(&row);
     }
     if(render_functions.size()!=1){result.status="renderer_frame_ambiguous";return result;}
-    return partition_handoff(std::move(result),main_functions,render_functions.front()->start(),
-        render_functions.front()->end(),[identity](const auto& row){return app_frame_id(row.name())==identity;},platform);
+    return partition_handoff(std::move(result),main_functions,
+        {{render_tid,render_functions.front()->start(),render_functions.front()->end()}},
+        [identity](const auto& row){return app_frame_id(row.name())==identity;},platform);
+}
+
+FrameResponsibilityPlan plan_marker_handoff(const facts::Store& store,I main_tid,I start,I end,
+        I identity,const RenderThreadAssociation& render) {
+    FrameResponsibilityPlan result;result.main_tid=main_tid;result.render_tid=render.thread_id;
+    result.start_ns=start;result.end_ns=end;
+    std::vector<const facts::Function*> calls;
+    const auto& rows=store.function_rows(main_tid);
+    auto it=std::lower_bound(rows.begin(),rows.end(),start,[](const auto& row,I t){return row.start()<t;});
+    for(;it!=rows.end()&&it->start()<end;++it)if(it->end()>start)calls.push_back(&*it);
+    return partition_handoff(std::move(result),calls,render.draws,
+        [identity](const auto& row){return app_frame_id(row.name())==identity;},FramePlatform::android);
 }
 
 FrameResponsibilityPlan plan_rs_handoff(const facts::Store& store,I main_tid,I start,I end,
@@ -1073,14 +1111,14 @@ FrameResponsibilityPlan plan_rs_handoff(const facts::Store& store,I main_tid,I s
     auto it=std::lower_bound(rows.begin(),rows.end(),start,[](const auto& row,I t){return row.start()<t;});
     for(;it!=rows.end()&&it->start()<end;++it)
         if(it->closed&&!it->asynchronous&&it->end()<=end)calls.push_back(&*it);
-    return partition_handoff(std::move(result),calls,render.task_start_ns,render.task_end_ns,
+    return partition_handoff(std::move(result),calls,{{render.thread_id,render.task_start_ns,render.task_end_ns}},
         [start,end](const auto& row){return row.start()==start&&row.end()==end&&
             row.name().find("ReceiveVsync")!=std::string::npos;},FramePlatform::harmony);
 }
 
 template<class IsFrame>
 static FrameResponsibilityPlan partition_handoff(FrameResponsibilityPlan result,
-        const std::vector<const facts::Function*>& main_functions,I render_start,I render_end,IsFrame is_frame,
+        const std::vector<const facts::Function*>& main_functions,const std::vector<FrameResponsibilityInterval>& draws,IsFrame is_frame,
         FramePlatform platform) {
     const I start=result.start_ns,end=result.end_ns,main_tid=result.main_tid,render_tid=result.render_tid;
     std::vector<I> rows;std::vector<std::string> names;std::vector<const char*> name_ptrs;std::vector<std::size_t> name_sizes;
@@ -1109,18 +1147,22 @@ static FrameResponsibilityPlan partition_handoff(FrameResponsibilityPlan result,
         else result.intervals.push_back({tid,a,b});
         add_checked(tid==render_tid?result.render_owned_ns:result.main_owned_ns,b-a);
     };
-    I cursor=start;
+    I cursor=start;std::size_t first_draw=0;
     for(std::size_t i=0;i<count;++i) {
         const I owner=output[i*3],a=output[i*3+1],b=output[i*3+2];
         if((owner!=0&&owner!=1)||a!=cursor||b<=a||b>end){result.status="invalid_responsibility_partition";result.intervals.clear();return result;}
         cursor=b;
-        const I overlap_start=std::max(a,render_start),overlap_end=std::min(b,render_end);
-        if(!owner||overlap_start>=overlap_end)append_interval(main_tid,a,b);
-        else {
-            append_interval(main_tid,a,overlap_start);
-            append_interval(render_tid,overlap_start,overlap_end);
-            append_interval(main_tid,overlap_end,b);
+        I left=a;
+        if(owner) {
+            while(first_draw<draws.size()&&draws[first_draw].end_ns<=a)++first_draw;
+            for(auto j=first_draw;j<draws.size()&&draws[j].start_ns<b;++j) {
+                const I begin=std::max(left,draws[j].start_ns);
+                append_interval(main_tid,left,begin);
+                left=std::min(b,draws[j].end_ns);
+                append_interval(render_tid,begin,left);
+            }
         }
+        append_interval(main_tid,left,b);
     }
     if(cursor!=end||result.main_owned_ns+result.render_owned_ns!=end-start) {
         result.status="invalid_responsibility_partition";result.intervals.clear();

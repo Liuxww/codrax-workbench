@@ -8,6 +8,7 @@ from .jank_detection import DEFAULT_JANK_FRAME_PERIOD_MS
 
 SCHEMA = 'workbench-frame/1'
 JANK_MARKER_WINDOW = 'jank_marker_lookback_to_render_end'
+JANK_MAIN_WINDOW = 'jank_marker_lookback_to_do_frame_end'
 RETIRED_JANK_WINDOWS = ('severity_fixed_periods_ending_at_do_frame_end', 'jank_counter_or_actual_start_to_frame_end')
 STATES = ('running', 'runnable', 'sleep', 'd', 'io')
 
@@ -22,6 +23,8 @@ def _contains(outer, inner):
 
 
 def _frame_window_matches(rule, window, anchor):
+    if rule == JANK_MAIN_WINDOW:
+        return window['end_ns'] == anchor['end_ns']
     # The marker lookback and the same-frame RenderThread end are independent of doFrame's bounds.
     return (rule not in (*RETIRED_JANK_WINDOWS, 'unavailable')
             and (rule == JANK_MARKER_WINDOW or _contains(window, anchor)))
@@ -512,7 +515,7 @@ def bind_final_output(output, handoff, observation_id, *, allow_partial=False):
                 and expected.get('window_missing') in ('legacy_jank_window_requires_remeasurement',
                     'jank_marker_or_unique_same_frame_render_end_unavailable')
                 and all(actual['frame'].get(key) == expected['frame'][key] for key in ('frame_id','tid','start_ns','end_ns'))
-                and window.get('rule') != JANK_MARKER_WINDOW):
+                and window.get('rule') not in (JANK_MARKER_WINDOW, JANK_MAIN_WINDOW)):
             reason = 'Codrax final artifact substituted a reference window for the original counter window'
             if allow_partial and role != 'target':
                 gaps['comparison'] = reason
