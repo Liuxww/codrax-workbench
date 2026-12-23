@@ -143,7 +143,7 @@ def test_frame_chat_workspace_drills_into_selected_card(service,fake_model,monke
     assert 'read_report' in bound and not bound.intersection({'prepare_task','prepare_analysis','inspect_trace','investigate_frame'})
 
 
-@pytest.mark.parametrize('action',['trace_frame_context','query_trace','query_trace_failure','investigate_frame','report_only'])
+@pytest.mark.parametrize('action',['trace_frame_context','query_trace','query_trace_failure','no_dataset','investigate_frame','report_only'])
 def test_frame_followup_binds_original_trace_before_model(service,investigation,fake_model,monkeypatch,action):
     import hashlib
     from perfsage.workbench.report_index import backfill
@@ -158,8 +158,14 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
     backfill(case['store'],case['job'])
     install,AI=fake_model
     question='这帧的根因还有哪些调用证据？'
-    selection_error=action=='query_trace_failure'
-    if selection_error:
+    expected_failure={'query_trace_failure':'选帧数据库查询失败，未打开 Trace',
+                      'no_dataset':'报告未关联原始数据集'}.get(action)
+    if action=='no_dataset':
+        with case['store'].db(write=True) as db:
+            db.execute("UPDATE jobs SET dataset_id=NULL,request=? WHERE id=?",
+                       (json.dumps(dict(dataset_ids=[],frame_platform='aosp')),case['job']))
+        action='query_trace'
+    elif action=='query_trace_failure':
         import sqlite3
         from perfsage.workbench.report_query_session import ReportQuerySession
         read=ReportQuerySession.read
@@ -181,7 +187,7 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
         if action=='query_trace':
             args.update(thread_id=200,sql='SELECT tid FROM threads')
         calls.append(AI(content='',tool_calls=[dict(id='trace',name=action,args=args)]))
-    answer='未打开 Trace，仅能核实报告中的布局负载[1]。' if selection_error else '当前帧的布局负载[1]。'
+    answer='未打开 Trace，仅能核实报告中的布局负载[1]。' if expected_failure else '当前帧的布局负载[1]。'
     model=install([*calls,AI(content=answer)])
     bound=[]
     def bind(self,tools,**kwargs):
@@ -198,13 +204,13 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
         assert [c['tool'] for c in result.json()['tool_calls']].count('read_report')==2
         assert result.json()['tool_calls'][-2]['status']=='failed'
         assert result.json()['tool_calls'][-1]['tool']==action
-        assert result.json()['tool_calls'][-1]['status']==('failed' if selection_error else 'succeeded')
-        if selection_error:
+        assert result.json()['tool_calls'][-1]['status']==('failed' if expected_failure else 'succeeded')
+        if expected_failure:
             assert result.json()['reply']==answer and 'syntax error' not in result.text
             from perfsage.workbench.agent_tool_calls import validate_tool_calls
             from perfsage.workbench.contracts import WorkbenchError
             call=validate_tool_calls(result.json()['tool_calls'])[-1]
-            assert call['failure']=='选帧数据库查询失败，未打开 Trace'
+            assert call['failure']==expected_failure
             for change in (dict(failure='raw SQL'),dict(tool='read_report'),dict(status='succeeded')):
                 with pytest.raises(WorkbenchError):
                     validate_tool_calls([dict(call,**change)])

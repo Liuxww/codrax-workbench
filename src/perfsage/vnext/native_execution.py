@@ -410,6 +410,14 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     with reacquire(maximum=1) if reacquire is not None else nullcontext(1) as projection_slots:
                         with compute(projection_slots), timing.phase('frame_card_projection',request['unit_identity'],projection_slots,len(request['manifest']['sources'])):
                             outcome=prepare(outcome,request['manifest'])
+                            # Path-only version plans have no digest. Publish the original download
+                            # receipt with the source, leaving the frozen plan and checkpoint key intact.
+                            downloads={s['source_id']:s['sha256'] for s in working['sources']
+                                       if s.get('acquired_ref') and s.get('sha256')}
+                            if downloads:
+                                for source in outcome['analysis']['sources']:
+                                    if not source.get('sha256') and source['source_id'] in downloads:
+                                        source['sha256']=downloads[source['source_id']]
                 with disk_writer(run,target,stopped,request['unit_identity']):
                     if direct:
                         from . import completed_frames as frame_store

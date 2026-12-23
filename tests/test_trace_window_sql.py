@@ -162,7 +162,7 @@ def test_query_frame_reads_original_and_rechecks_access(tmp_path,monkeypatch,bin
     source=dict(path=str(path),format='unverified_trace')
     frame=dict(source_id='s',side='target',thread_id=1,vsync_id=42,start_ns=1_002_000_000,end_ns=1_008_000_000)
     selection=dict(observation_id='a',report_sha256='sha',frame=frame)
-    def grant(*args):
+    def grant(*args,query_resources):
         return dict(source=source,frame=frame,frame_platform='harmony')
     async def dispatch(fn,*args):
         return fn()

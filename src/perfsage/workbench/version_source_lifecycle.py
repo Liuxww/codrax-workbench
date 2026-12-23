@@ -25,6 +25,21 @@ def owns_versions(store,request):
                    for key in request['dataset_ids'])
 
 
+def version_source_identity(dataset_id,frozen,group,item,side):
+    key=encode([group['selection_id'],item['id']])
+    snapshot=stable_id('version-object-snapshot',[frozen['version_provider'],
+        frozen.get('version_download_fingerprint'),group['snapshot_id'],group['version_revision'],
+        item['revision'],item.get('file_path'),item['size'],item.get('sha256')])
+    return key,snapshot,stable_id('version-source',[dataset_id,key,side,snapshot])
+
+
+def validate_version_provider(frozen,provider):
+    if frozen['version_provider']!=[provider.settings['id'],provider.settings['revision']]:
+        raise WorkbenchError('snapshot_expired',409)
+    if frozen.get('version_download_fingerprint') and frozen['version_download_fingerprint']!=request_digest(provider.settings.get('download')):
+        raise WorkbenchError('snapshot_expired',409)
+
+
 class VersionSourceLifecycle:
     def __init__(self,store,job,request,cancelled,progress,*,download_admission=None):
         self.store,self.job,self.request=store,job,request
@@ -153,15 +168,12 @@ class VersionSourceLifecycle:
                     if item['kind']!='trace' or input_kind(item.get('file_path') or item['name'])!='trace':continue
                     identity=execution_identity(item)
                     if self.cases and (identity or {}).get('test_case_name') not in self.cases:continue
-                    key=encode([group['selection_id'],item['id']]);ref=encode([data['id'],key])
                     context=encode([group['selection_id'],item.get('path_prefix','').strip('/')])
                     side=apply_role(dict(side=group['side']),self.request,data['id'])['side']
                     from .case_selection import platform_allows_case
                     if not platform_allows_case(self.request,(identity or {}).get('test_case_name'),side):continue
-                    acquisition_identity=stable_id('version-object-snapshot',[frozen['version_provider'],
-                        frozen.get('version_download_fingerprint'),group['snapshot_id'],group['version_revision'],
-                        item['revision'],item.get('file_path'),item['size'],item.get('sha256')])
-                    source_id=stable_id('version-source',[data['id'],key,side,acquisition_identity])
+                    key,acquisition_identity,source_id=version_source_identity(data['id'],frozen,group,item,side)
+                    ref=encode([data['id'],key])
                     folder=Path((identity or {}).get('case_directory','unidentified')).name
                     planned=self.store.project_dir(data['project_id'])/'planned-version'/source_id/folder/'hitrace'/capture_name(item)
                     auxiliary=dict(grouped.get(context) or {})
@@ -232,10 +244,7 @@ class VersionSourceLifecycle:
             entry=self.objects.get(row['acquisition_ref'])
             if not entry or any(row.get(key)!=entry['source'].get(key) for key in ('source_id','side','path','plan_identity','acquisition_identity','sha256','size_bytes','max_size_bytes')):
                 raise WorkbenchError('input_changed',409)
-            frozen=entry['request']
-            if frozen['version_provider']!=[provider.settings['id'],provider.settings['revision']]:raise WorkbenchError('snapshot_expired',409)
-            if frozen.get('version_download_fingerprint') and frozen['version_download_fingerprint']!=request_digest(provider.settings.get('download')):
-                raise WorkbenchError('snapshot_expired',409)
+            validate_version_provider(entry['request'],provider)
         return provider
 
     def _acquire(self,row,provider,check):

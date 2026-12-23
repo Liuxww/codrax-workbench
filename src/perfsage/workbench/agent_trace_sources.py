@@ -1,4 +1,4 @@
-"""Authorized original-file references for a same-host stdio MCP, never jobs."""
+"""Authorized original Trace sources for report queries and same-host stdio MCP."""
 import json
 import re
 from pathlib import Path
@@ -55,6 +55,76 @@ def trace_grants(store,authorize,dataset_ids,job_id=None,cancelled=lambda:False,
 def identifier(value):
     if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', value):
         raise WorkbenchError('invalid_agent_query')
+
+
+def version_frame_input(store,authorize,job,frame):
+    """Resolve a published version source against the job's current frozen selection."""
+    from .dataset_roles import apply_role
+    from .version_registration import _replayable
+    from .version_provider import create_provider
+    from .version_source_lifecycle import version_source_identity,validate_version_provider
+
+    project=job['project_id']
+    authorize(project,'report.read')
+    authorize(project,'raw_trace.read')
+    with store.db() as db:
+        row=db.execute('SELECT request FROM jobs WHERE id=? AND project_id=?',(job['id'],project)).fetchone()
+        if not row:raise WorkbenchError('source_unavailable',409)
+        request=json.loads(row[0])
+        for dataset in request.get('dataset_ids',()):
+            data=db.execute('SELECT status,request FROM datasets WHERE id=? AND project_id=?',(dataset,project)).fetchone()
+            if not data or data['status']!='ready':continue
+            frozen=json.loads(data['request'])
+            if not _replayable(data['status'],frozen) or frozen.get('deletion'):continue
+            for group in frozen.get('version_groups',()):
+                side=apply_role(dict(side=group['side']),request,dataset)['side']
+                if side!=frame['side']:continue
+                for item in group['items']:
+                    if item['kind']!='trace':continue
+                    _,snapshot,sid=version_source_identity(dataset,frozen,group,item,side)
+                    if sid!=frame['source_id']:continue
+                    settings=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
+                    if not settings:raise WorkbenchError('provider_unavailable',503)
+                    provider=create_provider(json.loads(settings[0]),store.root)
+                    validate_version_provider(frozen,provider)
+                    return provider,dict(group=group,item=item,request=frozen,
+                                         source=dict(source_id=sid,acquisition_identity=snapshot))
+    raise WorkbenchError('source_unavailable',409)
+
+
+def download_frame_source(store,authorize,job,frame,identity,cancelled,resources):
+    """Borrow one version object for native measurement; never register an asset."""
+    import tempfile
+    from .inputs import _fingerprint
+    from .version_trace_budget import TraceBudget,UNKNOWN
+    from .version_trace_files import acquire,trace_project_directory
+    from .version_trace_retention import gate
+
+    provider,entry=version_frame_input(store,authorize,job,frame)
+    if provider.settings.get('transport')=='local' and not provider.settings.get('download'):
+        raise WorkbenchError('provider_unavailable',503)
+    root=trace_project_directory(store,job['project_id'])/'tmp'
+    root.mkdir(parents=True,exist_ok=True)
+    def check():
+        if cancelled():raise WorkbenchError('cancelled',409)
+    with gate(store,job['id']).hold(timeout_seconds=0):
+        budget=TraceBudget(store,job['id'])
+        directory=tempfile.TemporaryDirectory(dir=root,prefix='frame-source-')
+        key=Path(directory.name).name
+        resources.callback(budget.settle,key,retired=True)
+        entry['unit_directory']=resources.enter_context(directory)
+        size=entry['item']['size']
+        budget.reserve(key,[Path(directory.name)],size or UNKNOWN,check,direct=True)
+        if not size:entry['extend_budget']=lambda delta:budget.extend(key,delta)
+        try:
+            asset=acquire(store,entry,provider,cancelled)
+        finally:
+            budget.close()
+    if asset['sha256']!=identity['key']:
+        raise WorkbenchError('version_content_changed',409)
+    path=Path(asset['storage_path'])
+    return dict(path=str(path),source_identity=identity,version_source=True,
+                fingerprint=_fingerprint(path.stat()),size=asset['size'])
 
 
 def list_trace_files(store, authorize, dataset_id, after=''):

@@ -31,12 +31,14 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_commit
             archive.writestr(case+'.json',json.dumps([dict(test_case_name=case,execution_id='01',
                 operation_name='scroll',start_us=1000000,end_us=1100000)]))
     state['payload']=catalog.getvalue()
-    script.write_text(script.read_text().replace('capture/a.ftrace','capture/music_01/hitrace/a.ftrace')
-        .replace('capture/b.ftrace','capture/'+second+'_01/hitrace/b.ftrace')
-        .replace("path_prefix='capture/')","path_prefix='capture/',size="+str(len(payload))+",sha256="+repr(hashlib.sha256(payload).hexdigest())+")"))
+    external=cpu==1 and downloads==4
+    catalog_script=script.read_text().replace('capture/a.ftrace','capture/music_01/hitrace/a.ftrace').replace(
+        'capture/b.ftrace','capture/'+second+'_01/hitrace/b.ftrace')
+    if not external:
+        catalog_script=catalog_script.replace("path_prefix='capture/')","path_prefix='capture/',size="+str(len(payload))+",sha256="+repr(hashlib.sha256(payload).hexdigest())+")")
+    script.write_text(catalog_script)
     app,client,headers,base=service(tmp_path.parent/('vp'+str(int(same_case))+str(int(resume))+str(int(paired))+
                                   '-'+str(cpu)+'-'+str(downloads)),local_tool)
-    external=cpu==1 and downloads==4
     storage={}
     if external:
         disks=tmp_path.parent/('io-'+hashlib.sha256(str(tmp_path).encode()).hexdigest()[:8])
@@ -139,3 +141,72 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_commit
     assert {tool:(int(tool.with_suffix('.calls').read_text()) if tool.with_suffix('.calls').exists() else 0) for tool in tools}==calls
     assert len(analysis['findings'])>=2
     assert len([path for path in state['calls'] if path.endswith('.ftrace')])==count
+    if paired or external:
+        verify_released_frame(app.state.store,job,analysis,state,'baseline' if paired else 'target',monkeypatch)
+
+
+def verify_released_frame(store,job,analysis,state,side,monkeypatch):
+    import asyncio
+    import time
+    from perfsage.workbench.codrax_dispatch import CodraxDispatch
+    from perfsage.workbench.frame_trace_queries import TraceScope
+    from perfsage.workbench.report_query_session import ReportQuerySession
+    from perfsage.workbench.version_trace_files import trace_project_directory
+    from perfsage.workbench.contracts import WorkbenchError
+    import test_workbench_version_paths
+
+    frame=next(row for row in analysis['findings'] if row['side']==side)
+    obs=frame['observation_id']
+    temporary=trace_project_directory(store,job['project_id'])/'tmp'
+    permissions=set()
+    revoked=False
+    def authorize(project,capability):
+        assert project==job['project_id']
+        if revoked and capability=='raw_trace.read':
+            raise WorkbenchError('forbidden',403)
+        permissions.add(capability)
+    dispatch=CodraxDispatch(store.root/'codrax-capacity')
+    session=ReportQuerySession(store,authorize,job['id'],bind_trace=True)
+    scope=TraceScope()
+    def measure():
+        return scope.query(store,authorize,lambda:None,dispatch,job,
+            session,'查原始帧',1,time.monotonic()+60,'query_trace',[obs],'核实调度',allow_intervals=False,
+            thread_id=None,start_ns=None,end_ns=None,sql='SELECT name FROM slices')
+    def query():
+        return asyncio.run(measure())
+    try:
+        scope.admit(session.read(job['id'],'查原始帧',filters=dict(observation_id=obs,after=-1)))
+        before=len(state['calls'])
+        result=query()
+        assert 'doFrame 123' in result.get('selection',''),result
+        assert result['window']['side']==side and result['window']['source_id']==frame['source_id']
+        assert {'report.read','raw_trace.read'}<=permissions
+        assert not list(temporary.glob('frame-source-*'))
+        assert query()==result
+        revoked=True
+        with pytest.raises(WorkbenchError,match='forbidden'):query()
+        scope.thread_view.clear()
+        with pytest.raises(WorkbenchError,match='forbidden'):query()
+        assert len(state['calls'])==before+1
+        revoked=False
+        if side=='target':
+            async def cancel_download():
+                state['body_delay']=0.5
+                task=asyncio.create_task(measure())
+                while len(state['calls'])==before+1 and not task.done():
+                    await asyncio.sleep(.01)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):await task
+                state.pop('body_delay')
+            asyncio.run(cancel_download())
+            assert not list(temporary.glob('frame-source-*'))
+        monkeypatch.setattr(test_workbench_version_paths,'TRACE',test_workbench_version_paths.TRACE.replace(b'123',b'456'))
+        assert query()['status']=='version_content_changed'
+        assert not list(temporary.glob('frame-source-*'))
+        state['failure']='.ftrace'
+        assert query()['status']=='object_unavailable'
+        assert not list(temporary.glob('frame-source-*'))
+        with store.db() as db:
+            assert not db.execute("SELECT 1 FROM assets WHERE kind='trace'").fetchone()
+    finally:
+        session.close()

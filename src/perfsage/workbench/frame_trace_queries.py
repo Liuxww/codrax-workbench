@@ -5,6 +5,7 @@ import math
 import sqlite3
 import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Event
 
@@ -290,17 +291,21 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
     identity = selection['observation_id']
     cancelled = Event()
     saved = view == 'diagnosis'
+    resources=None
     try:
         key = (identity,window['thread_id'],window['start_ns'],window['end_ns']) if window else identity
         if saved or key not in cache:
+            if window and (selection['frame'].get('source_id') or '').startswith('version-source-'):
+                resources=ExitStack()
             def prepare():
                 if saved:
                     return _prepare(store,authorize,job,selection['question'],[],None,cancelled.is_set,
                                     selected_frame=selection,diagnosis_only=True)
-                return authorize_frame(store,authorize,job,selection['frame'],cancelled.is_set)
+                return authorize_frame(store,authorize,job,selection['frame'],cancelled.is_set,
+                                       query_resources=resources)
             prepared = await _run_query(dispatch,prepare,deadline,check_session,cancelled)
             if 'clarification' in prepared:
-                return dict(status='insufficient',reason=prepared['clarification'])
+                return dict(status=prepared.get('status','insufficient'),reason=prepared['clarification'])
             if saved:
                 authorize(job['project_id'],'report.read')
                 answer = prepared['published_diagnosis']
@@ -322,6 +327,10 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
                     _frame_measurements(prepared,Path(source['path']),True,cancelled.is_set,
                                         views=prepared['views'],source_format=fmt)
                 await _run_query(dispatch,read_rows,deadline,check_session,cancelled)
+                if source.get('version_source'):
+                    from .inputs import _fingerprint
+                    if _fingerprint(Path(source['path']).stat())!=source['fingerprint']:
+                        raise WorkbenchError('source_changed',409)
             else:
                 root = store.root/'tmp'
                 root.mkdir(exist_ok=True)
@@ -332,9 +341,14 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
         digest,source,views = cache[key]
         if selection['report_sha256']!=digest:
             raise WorkbenchError('artifact_changed',409)
-        check_replay_access(store,authorize,job,source,cancelled.is_set)
+        if source.get('version_source'):
+            from .agent_trace_sources import version_frame_input
+            await _run_query(dispatch,lambda:version_frame_input(store,authorize,job,selection['frame']),
+                             deadline,check_session,cancelled)
+        else:
+            check_replay_access(store,authorize,job,source,cancelled.is_set)
         if not views:
-            return dict(status='insufficient',reason='原生查询未取得窗口证据，原因未知。')
+            return dict(status='native_rejected',reason='原生查询未取得窗口证据。')
         if window:
             from .trace_window_sql import project_query
             if 'query_states' not in views:
@@ -377,8 +391,14 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
         return dict(status='native_rejected',message=f'原生解析器未能读取 {fmt} 的指定窗口，未取得量测。')
     except (asyncio.TimeoutError,WorkbenchError) as error:
         if isinstance(error,WorkbenchError) and error.code!='codrax_timeout':
-            if window and error.code in ('source_unavailable','codrax_trace_export_failed'):
-                return dict(status=error.code,message='原始 Trace 不可用。' if error.code=='source_unavailable'
-                            else 'Trace 容器解码或导出失败。')
+            if window and error.code in ('source_unavailable','codrax_trace_export_failed','version_content_changed',
+                    'object_unavailable','provider_unavailable','snapshot_expired','capacity_exceeded',
+                    'authentication_failed','rate_limited','timeout','empty_upload','upload_too_large'):
+                from .agent_tool_calls import TRACE_FAILURES
+                return dict(status=error.code,message=TRACE_FAILURES[error.code]+'，未取得窗口量测。')
             raise
         return dict(status='timeout',reason='本轮查询超时，仅依据已取得的证据作答。')
+    finally:
+        if resources is not None:
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(resources.close)

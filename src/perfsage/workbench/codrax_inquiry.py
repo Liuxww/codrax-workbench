@@ -120,7 +120,7 @@ def _published_diagnosis(store, job, frame, cancelled):
     return store.artifact_reads.get(('published-frame-diagnosis',*stamp,*(frame.get(key) for key in fields)),find)
 
 
-def authorize_frame(store, authorize, job, frame, cancelled, *, batch_sources=None):
+def authorize_frame(store, authorize, job, frame, cancelled, *, batch_sources=None, query_resources=None):
     """Bind one server-selected saved window to an authorized task source."""
     from .agent_trace_sources import trace_grants
     from .agent_frame_scope import resolve_frame
@@ -139,7 +139,8 @@ def authorize_frame(store, authorize, job, frame, cancelled, *, batch_sources=No
         LOG.warning('codrax_inquiry_stage stage=frame_binding status=insufficient job_suffix=%s vsync_id=%s side=%s missing=%s',
                     job['id'][-8:],frame.get('vsync_id'),frame.get('side'),','.join(missing))
         label=f"VSYNC {frame['vsync_id']}" if frame.get('vsync_id') is not None else '所选记录'
-        return dict(clarification=f"已定位报告 {job['id'][-8:]} 的 {label}，但无法核验{'、'.join(missing)}，未启动 Trace 调查。")
+        return dict(status='missing_source_identity' if not identity else 'missing_frame_window',
+                    clarification=f"已定位报告 {job['id'][-8:]} 的 {label}，但无法核验{'、'.join(missing)}，未启动 Trace 调查。")
     # Many windows can belong to a single file. Reuse the grant only inside this dispatch.
     key=identity['kind'],identity['key']
     if batch_sources is not None and key in batch_sources:
@@ -148,9 +149,15 @@ def authorize_frame(store, authorize, job, frame, cancelled, *, batch_sources=No
         sources=trace_grants(store, authorize, [], job['id'], cancelled, source_identity=identity)
         if batch_sources is not None:batch_sources[key]=sources
     selection = resolve_frame(dict(status='ready', observations=[frame]), dict(authorized_trace_sources=list(sources.values())))
-    if not selection.get('trace_source'):
-        return dict(clarification='该帧对应的原始 Trace 已不可用；未提交或重跑分析任务。')
     request=json.loads(job['request'])
+    if not selection.get('trace_source'):
+        if not job['dataset_id'] and not request.get('dataset_ids'):
+            return dict(status='no_trace_dataset',clarification='该报告未关联原始数据集，只能核实已发布的报告证据。')
+        if query_resources is not None and identity['kind']=='content_sha256':
+            from .agent_trace_sources import download_frame_source
+            selection['trace_source']=download_frame_source(store,authorize,job,frame,identity,cancelled,query_resources)
+        else:
+            return dict(status='source_unavailable',clarification='该帧对应的原始 Trace 已不可用；未提交或重跑分析任务。')
     platform=(request.get('frame_platform_by_side') or {}).get(frame['side'],request.get('frame_platform'))
     if (not platform or platform in ('all','auto')) and frame.get('platform'):
         platform=frame['platform']
