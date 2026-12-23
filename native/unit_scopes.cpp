@@ -874,6 +874,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     const perfsage::unit::ControlView& control,
     const std::string& requested,Value* completeness,const std::string& kind,
     perfsage::unit::FrameDirectory::InputTimes& input_times,
+    perfsage::unit::FrameDirectory::ProcessLaunches& launches,
     perfsage::unit::FrameDirectory::HarmonyAnimations& animations) {
     const bool fence=kind=="fence-gap"||kind=="fence-window";
     std::vector<FrameRef> found;
@@ -922,6 +923,12 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     std::map<I,std::vector<std::uint8_t>> stack_by_thread;
     HarmonyRadarIndex oh;
     const bool guest=source.descriptor.at("frame_platform").text()=="guest";
+    const auto& thread_names=store.thread_names();
+    const bool private_names=std::any_of(thread_names.begin(),thread_names.end(),[&](const auto& item){
+        if(!perfsage::facts::private_comm(item.second))return false;
+        const auto* pid=store.process_id(item.first);
+        return pid&&*pid==item.first;
+    });
     const bool collect_animation=(harmony_platform(platform)||guest)&&(kind.empty()||kind=="trace");
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);if(!pid)continue;
@@ -930,6 +937,18 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
         auto& stack_flags=stack_by_thread[thread.first];stack_flags.reserve(thread.second.size());
         for(const auto& fn:thread.second) {
             if((++timing.functions&4095u)==0)check_cancelled(control);
+            if(private_names&&!fn.name().empty()){
+                const std::string_view marker=fn.name();
+                std::string_view name;
+                std::int64_t subject=0;
+                const bool oh_marker=marker.front()=='H';
+                if(marker.front()=='s'||marker.front()=='l')name=perfsage::facts::launch_package(marker);
+                else if(oh_marker&&!guest)name=perfsage::facts::icon_package(marker);
+                else if(marker.front()=='B'&&fn.asynchronous)name=perfsage::facts::broadcast_process(marker,subject);
+                if(!name.empty()&&(!subject||subject!=fn.pid))
+                    launches.emplace(fn.start(),perfsage::unit::FrameDirectory::ProcessLaunch{
+                        std::uint8_t(oh_marker?2:1),subject,std::string(name)});
+            }
             if(collect_animation&&(!guest||renderer)&&(fn.asynchronous||fn.name().find("JANK")!=std::string::npos||
                fn.name().find("Animation ")!=std::string::npos||fn.name().find("EVENT_REPORT_RESPONSE_RS ")!=std::string::npos||
                (renderer&&fn.name().find("RSJankStats::")!=std::string::npos)))
@@ -5618,6 +5637,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
     std::vector<std::size_t> function_counts(sources.entries.size(),0),frame_counts(sources.entries.size(),0);
     std::vector<bool> has_frame_timeline(sources.entries.size(),false);
     directory->input_times.resize(sources.entries.size());
+    directory->process_launches.resize(sources.entries.size());
     directory->harmony_animations.resize(sources.entries.size());
     directory->harmony_windows.resize(sources.entries.size());
     struct SourceFrames {
@@ -5638,7 +5658,7 @@ ScopePlan plan_scopes(const SourceSet& sources,const Value& range_input,
             result.refs=collect_frames(sources,source,normalize_platform(entry.descriptor,range_policy),
                 result.applications,result.rows,result.windows,result.stats,worker_control,
                 text(range_policy.at("application_name")),&result.completeness,
-                text(range_input.at("kind")),result.input_times,directory->harmony_animations[source]);
+                text(range_input.at("kind")),result.input_times,directory->process_launches[source],directory->harmony_animations[source]);
             result.completeness["scan_complete"]=true;
         }
         return result;

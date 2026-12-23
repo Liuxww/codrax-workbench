@@ -209,6 +209,10 @@ struct FrameDirectory {
     // Sparse application-side input receipts, separated by source, frame family and TID.
     using InputTimes=std::map<std::pair<std::uint8_t,I>,std::vector<I>>;
     std::vector<InputTimes> input_times;
+    // Sparse same-source framework witnesses, only for captures with private comms.
+    struct ProcessLaunch {std::uint8_t platform;I subject;std::string name;};
+    using ProcessLaunches=std::multimap<I,ProcessLaunch>;
+    std::vector<ProcessLaunches> process_launches;
     // One entry per observed UI or RS interval. Report locations are source-local,
     // and a completed animation need not have a jank report.
     struct HarmonyAnimation {

@@ -4898,10 +4898,17 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
     static const std::regex pointer(R"(\b(?:pointerId|pointer_id|windowId|window_id)[:= ]+([0-9]+))");
     static const std::regex host_launch(R"(\[Window\]startSceneFromIcon bundleName:\s*([\w.]+))");
     std::map<std::string,const facts::Function*> packages;
+    std::multimap<I,std::string_view> callers;
+    const bool oh=platform=="harmony"||platform=="openharmony";
     for(const auto& thread:store.function_threads()) {
         check_cancelled(control);
         for(auto it=first_in(thread.second);it!=thread.second.end()&&it->start()<end;++it) {
-            const auto package=facts::launch_package(it->name());
+            if(!oh&&it->asynchronous&&!it->name().empty()&&it->name().front()=='B'){
+                std::int64_t subject=0;
+                const auto caller=facts::broadcast_process(it->name(),subject);
+                if(!caller.empty()&&subject!=it->pid)callers.emplace(subject,caller);
+            }
+            const auto package=oh?facts::icon_package(it->name()):facts::launch_package(it->name());
             if(!package.empty())packages.emplace(std::string(package),&*it);
         }
     }
@@ -4918,7 +4925,15 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
         if(!pid||*pid!=tid||comm.empty())continue;
         auto name=str(process_names,std::to_string(tid));
         if(name.empty())name=comm;
-        name=package_index.resolve(name);
+        if(facts::private_comm(name)){
+            facts::PackageIndex witnesses;
+            for(const auto& item:packages)witnesses.witness(name,item.first);
+            const auto range=callers.equal_range(tid);
+            for(auto it=range.first;it!=range.second;++it)witnesses.witness(name,it->second);
+            const auto resolved=witnesses.resolve(name);
+            if(resolved==name)continue;
+            name=resolved;
+        }else name=package_index.resolve(name);
         if(name.empty())continue;
         const auto found=packages.find(name);
         const auto* witness=found==packages.end()?nullptr:found->second;
@@ -5264,7 +5279,7 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
             if(owner!=op.frame_owners.end())lane.app=str(owner->second,"application");
             else if(f.application_code>=0)lane.app=plan.frames->applications.at(f.application_code);
             const auto declared=first_string(op.scope,{"application","application_name","app_name"});
-            if(lane.main&&(declared.empty()||same_behavior_application(declared,lane.app)))populated.insert(&op);
+            if(lane.main&&(declared.empty()||facts::declared_owner(declared,lane.app)))populated.insert(&op);
         }
         lane.frames.push_back(&f);
     }
@@ -5288,7 +5303,7 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
         if(!t||!b||t->op->match_identity!=b->op->match_identity)continue;
         const auto declared=first_string(t->op->scope,{"application","application_name","app_name"});
         if(!declared.empty()&&t->main&&b->main&&
-           (!same_behavior_application(declared,t->app)||!same_behavior_application(declared,b->app)))continue;
+           (!facts::declared_owner(declared,t->app)||!facts::declared_owner(declared,b->app)))continue;
         aligned[{t,b}].push_back(i);
         used.insert(t);used.insert(b);
     }
@@ -5299,7 +5314,7 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
         std::sort(lane.frames.begin(),lane.frames.end(),[](auto* x,auto* y){return x->start_ns<y->start_ns;});
         if(used.count(&lane)||!lane.main||lane.app.empty())continue;
         const auto declared=first_string(lane.op->scope,{"application","application_name","app_name"});
-        if(!declared.empty()&&!same_behavior_application(declared,lane.app))continue;
+        if(!declared.empty()&&!facts::declared_owner(declared,lane.app))continue;
         pending[{lane.op->match_identity,lane.platform}][lane.op->side=="baseline"].push_back(&lane);
     }
     // No requested jank: build only the timing/event rows, never candidate
@@ -5337,7 +5352,7 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
     }
     for(auto& [clock,lane]:lanes)if(!used.count(&lane)) {
         const auto declared=first_string(lane.op->scope,{"application","application_name","app_name"});
-        if(lane.tid&&(!lane.main||(!declared.empty()&&!same_behavior_application(declared,lane.app))))continue;
+        if(lane.tid&&(!lane.main||(!declared.empty()&&!facts::declared_owner(declared,lane.app))))continue;
         aligned[lane.op->side=="target"?Pair{&lane,nullptr}:Pair{nullptr,&lane}]={};
     }
     A result;
@@ -6073,7 +6088,24 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     using Group=std::tuple<std::string,std::string,std::string,int>;struct Members {std::set<std::size_t> targets,baselines,display_only;std::vector<std::size_t> scopes;bool operation=false;bool reference=false;};std::map<Group,Members> groups;std::vector<Group> group_order;std::set<Group> scheduled_groups;std::map<std::tuple<std::size_t,std::int64_t,std::int64_t,std::int64_t>,std::size_t> locator;for(std::size_t i=0;i<plan.frames->rows.size();++i){const auto& f=plan.frames->rows[i];locator[{f.source_index,f.tid,f.start_ns,f.end_ns}]=i;}
     std::vector<std::string> identities(prepared.size());std::map<std::pair<std::size_t,std::string>,const OperationRecord*> records;for(const auto& record:operations.operations)records[{record.source_index,record.identity}]=&record;
     std::map<std::pair<std::size_t,std::int64_t>,std::set<std::string>> scope_applications;for(const auto& scope:plan.scopes){const auto app=first_string(*observation_scope(scope.observation),{"application","application_name","app_name"});if(!app.empty())scope_applications[{scope.source_index,scope.tid}].insert(app);}
-    const auto application_for=[&](std::size_t i){const auto& frame=plan.frames->rows[i];const auto operation=operations.operation_key(i);if(!operation.empty()){const auto record=records.find({frame.source_index,operation});if(record!=records.end()){const auto app=first_string(record->second->scope,{"application","application_name","app_name"});if(!app.empty())return app;}}
+    const auto application_for=[&](std::size_t i){
+        const auto& frame=plan.frames->rows[i];
+        const auto operation=operations.operation_key(i);
+        if(!operation.empty()){
+            const auto record=records.find({frame.source_index,operation});
+            if(record!=records.end()){
+                const auto app=first_string(record->second->scope,{"application","application_name","app_name"});
+                // A missing or truncated declaration must not split a resolved
+                // producer from the same fully named process on the other side.
+                if(app.empty()||facts::private_comm(app)){
+                    const auto& owners=record->second->frame_owners;
+                    const auto owner=owners.find({frame.frame_platform,frame.tid});
+                    if(owner!=owners.end()&&str(owner->second,"status")=="resolved_process")
+                        return str(owner->second,"application");
+                }
+                if(!app.empty())return app;
+            }
+        }
         const auto observed=scope_applications.find({frame.source_index,frame.tid});if(observed!=scope_applications.end()&&observed->second.size()==1)return *observed->second.begin();
         const auto recorded=frame.application_code>=0?plan.frames->applications.at(frame.application_code):std::string();
         if(facts::package_label(recorded)||perfsage::unit::render_service_name(&recorded))return recorded;

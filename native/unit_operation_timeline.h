@@ -575,7 +575,16 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
     ReplayStreams streams;
     facts::PackageIndex packages;
     const bool truncated=app.size()==facts::package_comm_length;
-    if(truncated)packages.add(query.at("framework_package").text());
+    const bool private_name=facts::private_comm(app);
+    if(truncated){
+        packages.witness(app,query.at("framework_package").text());
+        if(private_name&&thread>0){
+            const auto* pid=store.process_id(thread);
+            const auto& names=store.metadata.at("process_names");
+            if(pid&&*pid==thread&&*pid==owners.at(mixed?"guest":oh?"harmony":"android").integer()&&!names.null())
+                packages.witness(app,names.at(std::to_string(*pid)).text());
+        }
+    }
     // Legacy Android compositor slots and camera service calls are context only.
     // Match an exact package boundary and a camera component before correlating.
     const auto surfacePrefix="SurfaceView - "+app+"/";
@@ -584,7 +593,7 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
     const auto observe=[&](const std::string& name,I stamp,I finish,I tid,I pid,I line,bool inflating=false) {
         const bool host=name.compare(0,2,"H:")==0;
         if(truncated&&!oh&&!host&&stamp>=origin&&stamp<stop&&
-           !name.empty()&&(name.front()=='s'||name.front()=='l'))packages.add(facts::launch_package(name));
+           !name.empty()&&(name.front()=='s'||name.front()=='l'))packages.witness(app,facts::launch_package(name));
         const std::string layer=mixed?(host?"host":"guest"):oh?"harmony":"android";
         const auto selected=owners.at(layer).integer();
         const bool owner=selected>0&&selected==pid;
@@ -658,6 +667,12 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
                         samples.emplace_back(Array{us,it->line});
                 }
             }
+            if(private_name&&!oh&&it->asynchronous&&it->start()>=origin&&it->start()<stop&&
+               !it->name().empty()&&it->name().front()=='B'&&thread==owners.at(mixed?"guest":"android").integer()){
+                std::int64_t subject=0;
+                const auto caller=facts::broadcast_process(it->name(),subject);
+                if(subject==thread&&subject!=it->pid)packages.witness(app,caller);
+            }
             const bool synchronous=views&&it->closed&&!it->asynchronous;
             if(synchronous&&it->name()=="inflate"&&it->pid==owners.at(mixed?"guest":"android").integer())
                 inflateEnd=std::max<I>(inflateEnd,it->end());
@@ -676,7 +691,8 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
     // A host icon may corroborate an exact guest package for animation,
     // but cannot expand a guest comm or supply its frame owner.
     if(truncated&&oh)for(const auto& p:points)
-        if(p.kind=="launch_from_icon"&&p.stamp<stop)packages.add(p.params.at("package").text());
+        if(p.kind=="launch_from_icon"&&p.stamp<stop&&(!private_name||p.stamp>=origin))
+            packages.witness(app,p.params.at("package").text());
     const auto resolved=packages.resolve(app);
     Array events,gestures,frames,callbacks,anchors,intervals;
     std::map<std::tuple<std::string,I,I,std::string,I>,std::size_t> contacts;

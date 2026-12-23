@@ -7,6 +7,30 @@ globalThis.PerfSageReplay=(()=>{
   const label=run=>run.display!=null?'执行 ID '+run.display:
     run.capture?'原始采集 '+run.capture:'执行 ID 未提供';
 
+  function adjacent(prev,op,b){
+    const a=prev?.raw;
+    return a&&b&&a.source_id&&a.source_id===b.source_id&&a.platform===b.platform&&
+          a.execution_id!=null&&a.execution_id!==''&&a.execution_id===b.execution_id&&
+          prev.ordinal!=null&&+op.ordinal===+prev.ordinal+1&&a.end_ns===b.start_ns&&
+          a.start_ns<a.end_ns&&b.start_ns<b.end_ns;
+  }
+  // Same script boundary as operation_story.operation_intent. The prefix
+  // describes the test, not the action. Never replace the business key.
+  function operationText(name){
+    const text=(name||'').trim();
+    const step=/(?:^|-)\d+、\s*(.+)$/s.exec(text);
+    return step?step[1]:text.replace(/^_+|_(?:转场|启动|应用内操作)$/g,'');
+  }
+  function miniHost(raw){
+    // A catalogue-only comm suffix can decorate a screen, never select a producer.
+    if(raw.application_identity?.basis==='short_name')return;
+    const id=raw.application_identity?raw.application_identity.name:raw.app_name;
+    return artwork.lookup(id?.split(':',1)[0])?.miniHost;
+  }
+  function exitsMini(text,host){
+    return /(?:关闭|退出|离开).*小程序|返回桌面/.test(text)||
+      /返回|回到|退回|启动|退出/.test(text)&&text.includes(host)&&!text.includes('小程序');
+  }
   function buildCase(report,scene){
     const {overview={},frame={}}=report;
     const runs=[],owners=new Map(),bySource=new Map();
@@ -107,31 +131,48 @@ globalThis.PerfSageReplay=(()=>{
     for(const run of runs){
       // One business step can have multiple recordings and multiple producers.
       // Keep each clock intact. Never attach a card to another recording's frames.
-      const scores=new Map();
+      run.operations.sort((a,b)=>(a.ordinal??Infinity)-(b.ordinal??Infinity));
+      const scores=new Map(),priorBySource=new Map();
       for(const slot of run.operations)for(const op of slot.candidates){
         op.ordinal=slot.ordinal;
         op.candidates=slot.candidates;
-        let bestRank=-1;
+        const prior=priorBySource.get(op.source);
+        const text=operationText(op.name);
+        const hint=text.includes('小程序');
+        let bestRank=-1,bestHost;
         for(const raw of op.raws){
-          // Rank existing recordings only. A mini program may run on its own
-          // thread while another app produces more frames in the same cut.
+          const host=miniHost(raw);
           let rank=0;
-          if(op.raws.length>1){
-            const profile=artwork.forOperation(raw);
-            if(profile?.panels?.has('小程序')&&raw.application_identity?.basis!=='short_name'&&
-               (/小程序/.test(op.name)||/^(?:启动|打开|返回)?微信/.test(op.name)||
-                /^微信/.test(scene)&&!/^(?:启动|打开|切换到|退出)/.test(op.name))){
-              rank=1;
-              if(raw.events?.some(([,kind,layer,params,scope])=>scope==='owner'&&
-                 (raw.platform!=='guest'||layer==='guest')&&pageEvidence.has(kind)&&
-                 artwork.panelFor(profile,params.component)==='小程序'))rank=2;
+          if(host){
+            const continued=prior?.host===host&&adjacent(prior,op,raw);
+            let interaction=false;
+            // A single producer already in a labelled chain needs no ranking scan.
+            const route=(op.raws.length>1||!hint&&!continued)&&raw.events?.some(e=>{
+              if(e[0]<0||e[4]!=='owner'||raw.platform==='guest'&&e[2]!=='guest')return false;
+              if(e[1]==='text_click'||e[1]==='input_delivery'||e[1]==='system_interaction'&&e[3].scene==='ACE_CLICK')interaction=true;
+              return pageEvidence.has(e[1])&&artwork.miniRoute(host,e[3].component);
+            });
+            // Route evidence outranks text. Prefer the named host over a
+            // background producer only for a mini-program operation chain.
+            if(route||hint||continued){
+              const relevance=text.includes(host)?4:continued?3:scene.startsWith(host)?2:1;
+              rank=(route?10:0)+2*relevance+Number(interaction);
             }
           }
           // Count once, without allocating a frame array.
           let n=0;
           const frames=raw.frames||'';
           for(let i=frames.indexOf(';');i>=0;i=frames.indexOf(';',i+1))n++;
+          if(rank>bestRank){
+            bestHost=host;
+            op.ambiguousHost=false;
+          }else if(rank>0&&rank===bestRank&&host!==bestHost)op.ambiguousHost=true;
           if(rank>bestRank||rank===bestRank&&n>op.frameCount){op.raw=raw;op.frameCount=n;bestRank=rank;}
+        }
+        if(bestRank>0&&!op.ambiguousHost){
+          op.miniHost=bestHost;
+          if(!exitsMini(text,bestHost))
+            priorBySource.set(op.source,{raw:op.raw,ordinal:op.ordinal,host:bestHost});
         }
         if(op.raws.length>1&&op.series){
           op.series=op.cards.find(ref=>ref.series&&ref.clock.thread_id===op.raw.thread_id)?.series;
@@ -159,15 +200,11 @@ globalThis.PerfSageReplay=(()=>{
           b.frameCount-a.frameCount||compare(a.source,b.source))[0];
         return best||{run,name:slot.name,ordinal:slot.ordinal,cards:[]};
       });
-      run.operations.sort((a,b)=>(a.ordinal??Infinity)-(b.ordinal??Infinity));
       // Only adjacent cuts of the same physical track share presentation state.
       // Missing operations, independent captures and comparison peers are barriers.
       for(let i=1;i<run.operations.length;i++){
         const prev=run.operations[i-1],op=run.operations[i],a=prev.raw,b=op.raw;
-        if(a&&b&&a.source_id&&a.source_id===b.source_id&&a.platform===b.platform&&
-          a.execution_id!=null&&a.execution_id!==''&&a.execution_id===b.execution_id&&
-          prev.ordinal!=null&&+op.ordinal===+prev.ordinal+1&&a.end_ns===b.start_ns&&
-          a.start_ns<a.end_ns&&b.start_ns<b.end_ns){
+        if(adjacent(prev,op,b)){
           // Desktop and task state belong to the display. Routes, controls and
           // window modes belong to the application on one measured thread.
           op.devicePrevious=prev;
@@ -200,11 +237,16 @@ globalThis.PerfSageReplay=(()=>{
       while(pending.length){
         const current=pending.pop();
         const prior=current.devicePrevious?.visual.checkpoint;
-        const profile=artwork.forOperation(current.raw,current.app);
+        const profile=current.ambiguousHost?undefined:artwork.forOperation(current.raw,current.app);
         current.visual=presentation(current.raw,current.previous?prior:prior?.device,profile);
         if(!current.visual.taskLaunch){
           current.visual.profile=profile;
-          if(profile?.panels?.has('小程序'))miniProgram(current,prior?.mini);
+          const text=operationText(current.name||current.raw.atom_scene_operation);
+          if(current.miniHost||(!current.raws&&profile?.miniHost&&miniHost(current.raw)))
+            miniProgram(current,text,current.devicePrevious?.visual.profile?.miniHost===profile.miniHost?prior?.mini:undefined);
+          if(profile&&!current.visual.mini)
+            appPages(current,text,current.previous?prior?.script:undefined);
+          if(text&&profile)motionHints(current,text);
         }
       }
     }
@@ -701,6 +743,19 @@ globalThis.PerfSageReplay=(()=>{
   function pageOffset(visual,state,t){
     if(state?.modal)return state.modal.offset;
     const pos=pageMotion(visual.motion,t);
+    const hint=visual.scrollHint;
+    if(hint&&t>=0){
+      const progress=Math.min(hint.cycles,t/hint.span*hint.cycles);
+      const cycle=Math.floor(progress),at=(progress-cycle)*hint.total;
+      const [start,sign,base]=hint.steps[lastAt(hint.steps,at)-1];
+      const x=at-Math.floor(at),u=x*x*(3-2*x);
+      const amount=cycle*hint.rows+base+sign*(Math.floor(at)-start+u);
+      pos.rows+=3*amount;
+      pos.clip+=amount;
+    }
+    // A simulated page starts at its own origin. Do not import the host
+    // feed's scroll position into a playlist, mini program or search page.
+    if(state?.mini||state?.script)return pos;
     const offset=state?.offset||visual.motion.offset;
     return {rows:pos.rows+offset.rows,clip:pos.clip+offset.clip};
   }
@@ -956,9 +1011,9 @@ globalThis.PerfSageReplay=(()=>{
     const camera=kind==='camera',web=kind==='web';
     const offset=map||video||camera||web?0:Math.floor(position);
     const panel=artwork.panelFor(profile,state.component);
-    const feed=video&&profile?.type==='short'&&!state.live;
+    const feed=video&&profile?.type==='short'&&(!state.live||!!state.script);
     const current=feed?Math.floor(clip):0;
-    const key=[kind,search,tabs,offset,pictures,!!state.audio,profile?.name,panel,current,state.live,state.mini?.view,state.mini?.title].join('/');
+    const key=[kind,search,tabs,offset,pictures,!!state.audio,profile?.name,panel,current,state.live,state.mini?.view,state.mini?.category,state.mini?.title,state.mini?.label,state.script?.view,state.script?.index,state.script?.query,state.script?.cover].join('/');
     if(art.dataset.key!==key){
       art.dataset.key=key;
       art.dataset.skin=kind;
@@ -968,20 +1023,52 @@ globalThis.PerfSageReplay=(()=>{
       const heading='<div class="ra-top">9:41 <span>▴ ◒ ▰</span></div>'+
         (!map?'<div class="ra-title">'+title+'<span>＋　···</span></div>':'');
       let body='';
-      if(map){
+      if(state.script&&kind==='list'){
+        let rows='';
+        const {view}=state.script;
+        const result=view==='搜索结果',author=view==='作者主页';
+        for(let i=0;i<9;i++){
+          const k=((offset+i)%12+12)%12;
+          const label=author||view==='推荐'?'作品 '+(k+1):view==='热点'?'热门视频 '+(k+1):
+            result?(profile.type==='short'&&!k?'直播中':'搜索结果 '+(k+1)):'热门搜索 '+(k+1);
+          rows+='<div class="ra-row">'+landscape(k)+'<div>'+label+'<small>—　—　—</small></div>›</div>';
+        }
+        const top=author?'<div class="ra-album">'+landscape(3)+'<div>作者主页<small>作品　·　动态</small></div>＋</div>':
+          view==='热点'?'<div class="ra-band">热点榜　　今日热门</div>':
+          view==='推荐'?'<div class="ra-band">推荐</div>':'<div class="ra-search">⌕　<b class="ra-query"></b></div>';
+        body=top+'<div class="ra-clip"><div class="ra-items">'+rows+'</div></div>';
+      }else if(state.script&&kind==='music'){
+        const {view,index}=state.script;
+        if(index!=null){
+          const k=index%artTitles.length;
+          body='<section class="ra-cover">'+landscape(k)+'</section><section class="ra-band">'+
+            (index+1)+'　'+artTitles[k]+'<br>'+view+' · 示意</section><div class="ra-field">◁　　'+
+            (view==='暂停'?'▷':'Ⅱ')+'　　▷</div>';
+        }else{
+          let rows='';
+          for(let i=0;i<9;i++){
+            const k=((i+offset)%artTitles.length+artTitles.length)%artTitles.length;
+            rows+='<div class="ra-row">'+landscape(k)+'<div>'+artTitles[k]+'<small>曲目示意</small></div>▷</div>';
+          }
+          body='<section class="ra-band">'+view+'　　▷</section><div class="ra-clip"><div class="ra-items">'+rows+'</div></div>';
+        }
+      }else if(map){
         body='<div class="ra-city">'+cityArt+'</div><div class="ra-locate">◎</div>'+
           '<div class="ra-place">'+(profile?.name||'探索附近')+'<span>路线</span><div>美食　　 酒店　　 加油　　 更多</div></div>';
       }else if(video||camera){
         if(video){
           const poster=i=>{
-            const k=(i%6+6)%6;
+            const k=((i+(state.script?.cover||0))%6+6)%6;
             const title=['海上日落','山间清晨','城市暮色','湖畔漫步','山谷来风','夜色与星光'][k];
             const picture=k?landscape(k).replace('<svg ','<svg preserveAspectRatio="xMidYMid slice" '):voyage;
             return '<div class="ra-poster">'+picture+'<div class="ra-video">♡<br>⋯<br>↗</div>'+
-              '<div class="ra-sub">'+(state.live?'直播间示意':title)+'<br><small>'+
+              '<div class="ra-sub">'+(state.live?'直播间示意':state.script?.view==='推荐'?'推荐 · '+title:title)+'<br><small>'+
               (state.live?'关注　　说点什么…':'推荐　 ·　 内容示意')+'</small></div></div>';
           };
           body=poster(current)+(feed?poster(current+1):'');
+          if(state.script?.view==='评论')body+='<section class="ra-comments">评论 · 示意'+
+            '<div class="ra-row">'+landscape(3)+'<div>最新评论<small>—　—　—</small></div></div>'+
+            '<div class="ra-row">'+landscape(1)+'<div>热门回复<small>—　—　—</small></div></div>说点什么…</section>';
         }else body='<div class="ra-poster">'+landscape(0)+'</div><div class="ra-grid"></div><div class="ra-shutter">◉</div>';
       }else if(web){
         body='<div class="ra-address">‹　　　阅读　　　　↻</div><div class="ra-clip"><div class="ra-reader">'+
@@ -1008,12 +1095,16 @@ globalThis.PerfSageReplay=(()=>{
         }
         body=banner+'<div class="ra-clip"><div class="ra-items">'+rows+'</div></div>';
       }
-      const bottom=!video&&!camera&&!web&&(tabs||map||kind==='music')?'<div class="ra-nav">'+
+      const bottom=!state.script&&!video&&!camera&&!web&&(tabs||map||kind==='music')?'<div class="ra-nav">'+
         (map?'首页　　 附近　　 我的':(kind==='music')?'♫　 随心听　　　　 ▷':'首页　　 发现　　 我的')+'</div>':'';
       const searchBar=search&&!video&&!camera&&!web&&!body.includes('class="ra-search"')?
         '<div class="ra-search">⌕　搜索</div>':'';
       art.innerHTML=heading+searchBar+body+bottom+(state.audio?'<div class="ra-audio">♫　音频写入 <i></i><i></i><i></i><i></i></div>':'');
-      if(state.mini)art.querySelector('.ra-mini-title').textContent=state.mini.title||'微信';
+      if(state.script?.view.startsWith('搜索'))art.querySelector('.ra-query').textContent=state.script.query||'搜索';
+      if(state.mini){
+        art.querySelector('.ra-mini-title').textContent=state.mini.title||profile.name;
+        art.querySelector('.ra-mini-view').textContent=state.mini.label||state.mini.view;
+      }
     }
     const frame=state.source?.i??state.heldFrame??0;
     if(video){
@@ -1036,36 +1127,200 @@ globalThis.PerfSageReplay=(()=>{
     if(items)items.style.transform='translate('+panX+'px,'+(panY+(offset-position)*(gallery?55:46))+'px)';
     if(map)art.querySelector('.ra-city').style.transform='translate('+panX+'px,'+panY+'px)';
   }
-  // Illustration only. Never add inferred controls or timestamps to the Trace.
-  function miniProgram(op,previous){
-    const {raw,name=raw.atom_scene_operation||'',visual:v}=op;
-    const local=e=>e[6]==='owner'&&(raw.platform!=='guest'||e[4]==='guest');
-    const route=v.signals.find(e=>local(e)&&pageEvidence.has(e[1])&&
-      artwork.panelFor(v.profile,e[5].component)==='小程序');
-    const open=name.match(/(?:点击|点开|打开|进入|启动)\s*(.{0,24}?)小程序/);
-    let next=previous;
-    if(/退出微信|返回桌面|启动微信|返回微信|退出小程序/.test(name))next=undefined;
-    else if(/最近(?:使用的?)?小程序/.test(name))next={view:'最近小程序'};
-    else if(/返回|后退/.test(name))next=previous?.back;
-    else if(open||route&&(!previous||previous.view==='最近小程序'))next={view:'小程序',title:open?.[1].trim(),back:previous};
-    else if(previous&&previous.view!=='最近小程序'){
-      const target=name.match(/(?:点击|进入|选择|打开)\s*(菜单|人气\s*TOP|到店取|点单|(?:第[一二三四五六七八九十\d]+个)?商品)/i)?.[1];
-      if(target)next={view:target.endsWith('商品')?'商品详情':target,title:previous.title,back:previous};
+  // A route leaf or an operation object can select an illustration inside an
+  // established container. Neither creates a Trace event or identifies a control.
+  const miniViews=[
+    [/热销|人气|畅销|排行|销量榜|^Ranking$/i,'人气TOP','点单'],
+    [/自提|自取|到店取|取餐|^Pickup$/i,'到店取','点单'],
+    [/菜单|点单|点餐|餐单|^Menu$/i,'菜单','点单'],
+    [/门店|店铺列表|^Stores?$/i,'门店','点单'],
+    [/购物车|购物袋|^Cart$/i,'购物车','购物'],
+    [/订单|^Orders?$/i,'订单'],
+    [/分类|类目|^Categories$/i,'分类','购物'],
+    [/乘车码|公交码|地铁码|^RideCode$/i,'乘车码','出行'],
+    [/公交|地铁|出行|路线|车票|^Transit$/i,'出行','出行'],
+    [/预约|挂号|^Appointment$/i,'预约','服务'],
+    [/办事|办理|服务|^Services?$/i,'服务','服务'],
+    [/商品详情|产品详情|商品|单品|菜品|餐品|饮品|^(?:Product|Item|Goods)Detail$/i,'商品详情']
+  ];
+  function miniPage(base,object){
+    const match=miniViews.find(([pattern])=>pattern.test(object));
+    const view=match?.[1]||'功能页',label=match?'':object.slice(0,20);
+    if(base.view===view&&(base.label||'')===label)return base;
+    return {view,label,category:match?.[2]||base.category,title:base.title,back:base};
+  }
+  const stepNumber=s=>s==='两'?2:Number(s)||'零一二三四五六七八九十'.indexOf(s);
+  const repetitions=name=>Math.max(1,stepNumber(name.match(/(?:重复|循环|连续)\s*(\d{1,2}|[一二两三四五六七八九十])\s*(?:次|遍|轮)/)?.[1]));
+  function motionHints({visual:v,raw},text){
+    const span=(raw.end_ns-raw.start_ns)/1000;
+    if(!(span>0)||v.systemOnly||v.tasks.length)return;
+    if(/(?:返回|回到|退回)\s*(?:home页?|桌面)/i.test(text)&&!v.focus.length&&!v.launch&&
+       !v.signals.some(e=>e[1]==='surface_focus'||pageEvidence.has(e[1]))){
+      v.homeHint=v.contacts.at(-1)?.b??span*.7;
+      v.checkpoint.mini=v.checkpoint.script=undefined;
     }
-    if(!previous&&!next)return;
-    const click=v.signals.find(e=>local(e)&&(e[1]==='text_click'||e[1]==='system_interaction'&&e[5].scene==='ACE_CLICK'));
+    // No fake touch points or list events. Only move the illustrated content
+    // when there is no measured gesture, range or scroll trajectory.
+    if(v.homeHint!=null||v.contacts.length||v.ranges.length||v.scrolls.length||v.travel.length||
+       v.motion.turns.length||!/[上下]/.test(text))return;
+    const steps=[];
+    let total=0,rows=0;
+    for(const m of text.matchAll(/(?:向|往)?([上下])(?:划|滑)(?:动)?(?:浏览)?\s*(\d{1,2}|[一二两三四五六七八九十])?\s*(?:次|遍)?/g)){
+      const n=Math.max(1,stepNumber(m[2])),sign=m[1]==='上'?1:-1;
+      steps.push([total,sign,rows]);total+=n;rows+=sign*n;
+    }
+    if(total)v.scrollHint={steps,total,rows,span,cycles:repetitions(text)};
+  }
+  // Use one stream for timing. A dispatch, delivery and framework click
+  // for a single action must not advance the illustration three times.
+  function actionTimes(v){
+    const times=[];
+    for(const e of v.inputs){
+      if(e[0]>=0&&e[1]==='text_click'&&e[6]==='owner'&&(v.platform!=='guest'||e[4]==='guest'))times.push(e[0]);
+    }
+    if(!times.length)for(const c of v.contacts){
+      if(c.state==='complete'&&c.a>=0&&(v.platform!=='guest'||c.layer==='guest')&&
+         Math.hypot(c.coords[0][1]-c.coords.at(-1)[1],c.coords[0][2]-c.coords.at(-1)[2])<12)times.push(c.b);
+    }
+    for(const kind of ['input_delivery','input_dispatch']){
+      if(times.length)break;
+      for(const e of v.inputs){
+        if(e[1]===kind&&e[0]>=0&&(v.platform!=='guest'||e[4]==='guest')&&
+           (kind==='input_delivery'?e[6]==='owner':e[5].app_channel)&&
+           /^(?:1|UP|ACTION_UP)$/.test(e[5].action))times.push(e[0]);
+      }
+    }
+    return times;
+  }
+  function appPages({raw,visual:v},text,previous){
+    const isMusic=v.profile.type==='music';
+    const videoApp=['short','movie','feed'].includes(v.profile.type);
+    const search=/搜索框|搜索栏|搜索页|搜索按钮|搜索结果|搜一搜|点击搜索|执行搜索|发起搜索/.test(text);
+    const input=previous?.view==='搜索'&&text.match(/(?:输入|键入|填入)(?:搜索词|关键词)?[\s:：]*(.+?)(?:[，,。]|$)/);
+    const open=/(?:点击|轻触|点开|选择|进入|切换|打开|点进|观看|查看|播放)/.test(text);
+    let destination;
+    if(videoApp&&open&&!input){
+      if(/评论|留言|回复区/.test(text))destination='评论';
+      else if(/直播间|直播/.test(text))destination='直播间';
+      else if(/视频|作品|短片/.test(text)&&!/头像/.test(text))destination='视频';
+      else if(/头像|(?:作者|博主|主播|创作者|用户|up主)(?:的)?(?:信息|主页|资料|空间)/i.test(text))destination='作者主页';
+      else if(/热点|热门|热榜|热搜/.test(text))destination='热点';
+      else if(/推荐|精选/.test(text))destination='推荐';
+    }
+    if(!previous&&!isMusic&&!search&&!destination)return;
+    const playlist=/歌单|每日推荐|专辑|歌曲列表/.test(text);
+    const back=/返回|退回|回到|后退/.test(text);
+    const pause=/暂停|停止播放/.test(text);
+    const skip=/下一(?:首|曲)|切歌/.test(text)?1:/上一(?:首|曲)/.test(text)?-1:0;
+    const play=/播放|听歌|继续收听/.test(text);
+    const musicAction=isMusic&&(playlist||play||pause||skip);
+    if(!previous&&!musicAction&&!search&&!destination)return;
+    const history=previous?[[-Infinity,previous]]:[];
+    let page=previous;
+    if(back||musicAction||search||input||destination){
+      const span=(raw.end_ns-raw.start_ns)/1000;
+      const times=actionTimes(v);
+      const count=isMusic&&skip?Math.min(repetitions(text),times.length||Infinity):1;
+      const selected=text.match(/第\s*(\d{1,2}|[一二两三四五六七八九十])\s*(?:首|曲)/);
+      for(let i=0;i<count;i++){
+        const at=times[i]??span*(i+.5)/count;
+        if(back)page=/主界面|主页面|首页|应用主页/.test(text)||text.includes(v.profile.name)?undefined:page?.back;
+        else if(input)page={...page,query:input[1].trim().slice(0,24)};
+        else if(destination){
+          const list=destination==='热点'||destination==='作者主页'||destination==='推荐'&&v.profile.type!=='short';
+          const cover=destination==='评论'?page?.cover:destination==='视频'?
+            (page?.view==='作者主页'?3:1):0;
+          page={view:destination,kind:list?'list':'video',cover,back:page};
+        }else if(search){
+          const results=/搜索结果/.test(text)||page?.view==='搜索'&&!/搜索框|搜索栏/.test(text);
+          page={view:results?'搜索结果':'搜索',kind:'list',query:page?.query,back:page};
+        }else if(playlist&&!play&&!skip)page={view:/推荐/.test(text)?'每日推荐':'歌单'};
+        else{
+          const index=selected?stepNumber(selected[1])-1:Math.max(0,(page?.index??0)+skip);
+          page={view:pause?'暂停':'播放',index,back:page?.index!=null?page.back:page};
+        }
+        history.push([at,page]);
+      }
+    }
+    // A real page transition ends any stale label-based illustration.
+    for(const [at,observed] of v.pages){
+      if(at<0||observed?.since!==at||!observed.component)continue;
+      const leaf=observed.component.split(/[./]/).at(-1);
+      if(!/^(?:Home|Launcher|Main)(?:Activity|UI|Page)$/.test(leaf))continue;
+      if(at>=history.at(-1)[0]){
+        history.push([at,undefined]);
+        page=undefined;
+      }
+    }
+    v.script=history;
+    if(!v.checkpoint.device.desktop)v.checkpoint.script=page;
+  }
+  function miniProgram(op,name,previous){
+    const {raw,visual:v}=op;
+    const host=v.profile.miniHost;
+    const local=e=>e[6]==='owner'&&(raw.platform!=='guest'||e[4]==='guest');
+    const recent=/(?:最近(?:使用过?|访问)?|常用|历史|我的)的?小程序|小程序(?:列表|面板|中心)/.test(name);
+    const action=name.match(/(?:点击|点开|点进|轻触|单击|选中|选择|打开|进入|启动|跳转(?:到|至)?|切换(?:到|至)?|访问|查看|点按|展开)[\s：:「“【]*(.+)/);
+    const object=action?.[1].split(/[，,。；;]/,1)[0].replace(/(?:按钮|选项|入口|页面)?[」”】\s]*$/,'');
+    const opening=object?.match(/^(.*?)(?:智能|轻量)?小程序/);
+    const titleHint=opening?.[1].replace(/[」”】\s]+$/,'').trim();
+    const returning=/返回|后退|回到|退回|回退/.test(name);
+    const exit=exitsMini(name,host);
+    const history=previous?[[-Infinity,previous]]:[];
+    let page=previous,entry,click;
+    const change=(at,next,basis)=>{
+      if(next===page)return;
+      history.push([at,next,basis,next&&page?.back===next]);
+      page=next;
+    };
+    // Reuse only ordered, owner-scoped visible routes. Requests, creation,
+    // host overlays and WebView draws alone cannot establish a container.
+    for(const e of v.signals){
+      if(!local(e)||e[0]<0)continue;
+      const [at,kind,,,,params]=e;
+      if(kind==='text_click'||kind==='system_interaction'&&params.scene==='ACE_CLICK')click??=at;
+      if(!pageEvidence.has(kind)||!params.component)continue;
+      const leaf=params.component.split(/[./]/).at(-1);
+      const view=artwork.miniRoute(host,leaf);
+      if(view){
+        if(page?.component===leaf&&(!opening||page.title===titleHint))continue;
+        const title=view==='小程序'?titleHint:undefined;
+        if(page?.back?.component===leaf)change(at,page.back,'路由');
+        else change(at,{view,title,component:leaf,origin:params.from,back:page},'路由');
+        entry??=at;
+      }else if(page){
+        if(page.back?.component===leaf&&params.from===page.component)change(at,page.back,'路由');
+        else if(page.origin===leaf||kind==='router_main'||artwork.panelFor(v.profile,leaf)||
+           /^(?:Home|Main|Launcher)(?:Activity|Page|UI)$/.test(leaf))change(at,undefined,'路由');
+        else if(params.from&&params.from===page.component&&page.view!=='最近小程序'){
+          const dest=leaf.replace(/(?:Page|Screen|Activity)$/,'');
+          const next=miniPage(page,dest);
+          if(next!==page)change(at,{...next,component:leaf},'路由');
+        }else if(kind==='performResume'&&page.component&&page.component!==leaf)
+          change(at,undefined,'路由');
+      }
+    }
+    if(!history.length&&!opening&&!recent)return;
     const contact=v.contacts.find(c=>c.state==='complete'&&c.a>=0&&(raw.platform!=='guest'||c.layer==='guest'));
     const span=(raw.end_ns-raw.start_ns)/1000;
-    const entering=next?.view==='小程序'&&next!==previous;
-    const at=(entering?route?.[0]:undefined)??click?.[0]??contact?.b??span*.35;
-    // An inherited launcher checkpoint expires on owner activity. A fresh
-    // display transition (including guest host focus) remains authoritative.
+    if(!history.length||history.at(-1)[0]===-Infinity){
+      const at=click??actionTimes(v)[0]??(recent?contact?.b:undefined)??span*.35;
+      let next=page;
+      if(exit)next=undefined;
+      else if(returning)next=/小程序(?:主页面|主页|首页)/.test(name)?{view:'小程序',title:page?.title}:page?.back;
+      else if(recent)next={view:'最近小程序'};
+      else if(opening)next={view:'小程序',title:titleHint,back:page};
+      else if(page&&page.view!=='最近小程序'&&object&&!/滑动|滑浏览|上划|下划/.test(object))
+        next=miniPage(page,object);
+      change(at,next,'操作名');
+    }
+    if(!history.length)return;
     const input=v.inputs.find(e=>local(e)||e[5].app_channel&&(raw.platform!=='guest'||e[4]==='guest'));
-    if(v.focus[0]?.[0]===-Infinity&&(click||route||input||v.scrolls.length||contact&&raw.platform!=='guest'))
+    if(v.focus[0]?.[0]===-Infinity&&(click!=null||entry!=null||input||v.scrolls.length||contact&&raw.platform!=='guest'))
       v.focus.shift();
-    v.mini={previous,next,at};
+    v.mini=history;
     v.checkpoint.device.desktop=v.focus.at(-1)?.[1];
-    if(!v.checkpoint.device.desktop)v.checkpoint.mini=next;
+    if(!v.checkpoint.device.desktop)v.checkpoint.mini=page;
   }
 
   function presentation(raw,checkpoint,profile){
@@ -1770,7 +2025,7 @@ globalThis.PerfSageReplay=(()=>{
     const returning=!recent&&v?.tasks.findLast(q=>q.toHome&&q.end<=t&&t<q.end+180000&&
       !(focus?.[0]>q.end&&!focus[1])&&!(v.launch>=q.end&&v.launch<=t));
     const before=v?.launch!=null&&t<v.start;
-    const desktop=!recent&&(before||!!focus?.[1]);
+    const desktop=!recent&&(before||!!focus?.[1]||t>=v?.homeHint);
     const unknownTask=!recent&&!desktop&&v?.taskLaunch?.[0]<=t;
     const waiting=v?.media.length&&!v.signals.length&&!v.contacts.length&&
       t<v.media[0][2][0][0]&&/^(preview_candidate|preview_output|video_output|video_render|web_draw)$/.test(v.media[0][0]);
@@ -1830,9 +2085,11 @@ globalThis.PerfSageReplay=(()=>{
       if(action.rects&&!rect)continue;
       floating.push({panel:{...action,until:Infinity},measured:rect});
     }
-    const mini=page&&!splash&&!recent&&!background&&v?.mini?
-      (content<v.mini.at?v.mini.previous:v.mini.next):undefined;
-    return {content,at,gap,life,pageState,mini,background,leave,desktop,home,page,splash,waiting,unknownTask,
+    const visible=page&&!splash&&!recent&&!background;
+    const miniStep=visible&&v?.mini?v.mini[lastAt(v.mini,content)-1]:undefined;
+    const script=visible&&v?.script?v.script[lastAt(v.script,content)-1]?.[1]:undefined;
+    const mini=miniStep?.[1];
+    return {content,at,gap,life,pageState,mini,miniStep,script,background,leave,desktop,home,page,splash,waiting,unknownTask,
       recent,returning,viewport,windows,primary,panel,measured,cue,floating};
   }
   function paintPhone(screen,track,t,event,phone){
@@ -1889,13 +2146,22 @@ globalThis.PerfSageReplay=(()=>{
       !observedPage?.source&&!observedPage?.audio;
     // The launch window is on the system clock. Do not replace it with a
     // generic grid while the first application frame is still outstanding.
-    const state=phone.mini&&!observedPage?.source&&!observedPage?.modal?
-      {...observedPage,kind:'list',mini:phone.mini,search:false,tabs:false}:placeholder?{kind:'list'}:illustratedPage(visual?.profile,observedPage,phone.layouts);
+    const script=phone.script;
+    let state;
+    if(placeholder)state={kind:'list'};
+    else if(script&&!observedPage?.modal&&(!observedPage?.source||script.kind==='video'&&observedPage.kind==='video')){
+      state={...observedPage,kind:script.kind||'music',script,live:script.view==='直播间',
+        poster:script.kind==='video'&&!observedPage?.source,search:false,tabs:false};
+    }else if(phone.mini&&(!observedPage?.source||observedPage.kind==='web')&&!observedPage?.modal){
+      state={...observedPage,kind:'list',mini:phone.mini,search:false,tabs:false};
+    }else state=illustratedPage(visual?.profile,observedPage,phone.layouts);
     const captionLine=screen.closest('.replay-lane').querySelector('.replay-page-source');
     const pageName=state?.component?.split('.').at(-1);
     const evidence=state?.feature!==state?.component&&state?.feature||state?.evidence;
     const output=state?.source||state?.audio;
-    captionLine.textContent=state?[state.inherited?'延续上段':null,state.sharedLayout?'同路由共用素材':null,state.modal?'模态页':null,state.field!=null?'输入框焦点':null,output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,state.mini?state.mini.view+' · 页面示意':state.live?'直播间示意':state.poster?'短视频封面示意':artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
+    captionLine.textContent=state?[state.inherited?'延续上段':null,state.sharedLayout?'同路由共用素材':null,state.modal?'模态页':null,state.field!=null?'输入框焦点':null,output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,state.script?state.script.view+' · 操作名示意':state.mini?(state.mini.label||state.mini.view)+' · '+(phone.miniStep[2]||'延续')+'示意':state.live?'直播间示意':state.poster?'短视频封面示意':artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
+    if(visual?.scrollHint)captionLine.textContent+=' · 滑动按操作名示意';
+    if(t>=visual?.homeHint)captionLine.textContent='返回桌面 · 操作名示意';
     captionLine.title=state?[state.component,evidence,output?'线程 '+output.tid:null,(output?.line??state.line)!=null?'Trace 行 '+(output?.line??state.line):null,
       output?.request?'同期相机服务请求行 '+output.request+'，未确认会话归属':null].filter(Boolean).join(' · '):'';
     art.hidden=!state;
@@ -1920,6 +2186,12 @@ globalThis.PerfSageReplay=(()=>{
     caption.textContent=unknownTask?'从最近任务打开 · 应用未确认':waiting?'等待首个画面点位':
       visual?.removed<=t?'等待应用内容':'启动窗口';
     if(visual){
+      if(visual.homeHint!=null&&t>=visual.homeHint-220000&&t<visual.homeHint){
+        const u=1-(visual.homeHint-t)/220000;
+        home.hidden=false;
+        zoom=1-.65*u;
+        page.style.opacity=1-u*u;
+      }
       const current=lastAt(visual.transforms,t);
       for(let i=current-1,done=new Set();i>=0&&done.size<2;i--){
         const [at,kind,{from,to}]=visual.transforms[i];
@@ -2050,11 +2322,10 @@ globalThis.PerfSageReplay=(()=>{
       art.style.transform=surface.style.transform='';
       target.style.transformOrigin=pose?.origin||'';
       target.style.transform=pose?.transform||'';
-      const transition=visual.mini;
-      if(!pose&&state?.mini&&transition.next!==transition.previous&&content>=transition.at){
-        const remaining=Math.max(0,1-(content-transition.at)/200000)**3;
+      if(!pose&&state?.mini){
+        const remaining=Math.max(0,1-(content-phone.miniStep[0])/200000)**3;
         if(remaining)art.style.transform=state.mini.view==='最近小程序'?
-          'translateY('+(-24*remaining)+'%)':'translateX('+((transition.previous?.back===state.mini?-1:1)*24*remaining)+'%)';
+          'translateY('+(-24*remaining)+'%)':'translateX('+((phone.miniStep[3]?-1:1)*24*remaining)+'%)';
       }
       if(!pose&&(panX||panY))surface.style.transform='translate('+panX+'px,'+panY+'px)';
       const spring=visual.actions.findLast(a=>a.scene==='ACE_SPRING'&&a.at<=content&&content<a.until);
@@ -2361,14 +2632,14 @@ globalThis.PerfSageReplay=(()=>{
         const tile=document.createElement('div');tile.hidden=true;tile.dataset.role=role;plane.append(tile);
       }
       $('.replay-device small').textContent=ref?.otherThread?'仅当前帧 · 与操作主线程不同':track.local?'仅当前帧 · 缺少完整操作时序':
-        visual?.systemOnly?'系统事件 · 无应用绘制帧 · 界面示意':
+        op?.ambiguousHost?'小程序宿主不确定 · 仅展示所选轨道':visual?.systemOnly?'系统事件 · 无应用绘制帧 · 界面示意':
         visual?.primary?.[0]==='window'?'宿主 RS 候选窗口 · 客体内容模拟':
         visual?.primary?'RS 矩形实测 · 窗口归属推测 · 模拟内容':
         visual?.bounds&&visual.contacts.length?'实测触点 · 尺寸推算 · 模拟页面':
         visual?.contacts.length?'缺少窗口尺寸 · 仅标触摸时刻':'模拟页面 · 无可定位触点';
       const profile=visual?visual.profile:artwork.forOperation(op?.raw,op?.app||scene);
       const icon=artwork.desktop($('.replay-home'),visual,profile);
-      const title=visual?.taskLaunch?'任务':profile?.name||op?.app||scene||'应用';
+      const title=visual?.taskLaunch?'任务':op?.ambiguousHost?'应用':profile?.name||op?.app||scene||'应用';
       for(const el of [$('.replay-home strong'),$('.replay-splash strong')]){
         el.style.background=profile?.color||'';
         if(icon>=0)el.innerHTML=artwork.glyph(icon);

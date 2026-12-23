@@ -135,10 +135,22 @@ store|Google_Play 029569 com.android.vending
 蓝牙:Bluetooth 显示:Display 无线网络:Wifi 移动网络:MobileNetwork 声音:Sound 通知:Notifications
 电池:Battery 对话:Conversation 识屏:ScreenRecognition 翻译:Translate 技能:Skills 标签页:Tabs
 工具箱:Toolbox`.split(/\s+/).map(x=>x.split(':')));
+  // Host capability is independent of the normal home screen artwork.
+  for(const name of ['微信','WeChat','支付宝','抖音','抖音极速版','百度','快手']){
+    const host=lookup(name);
+    host.miniHost=name==='WeChat'?'微信':name;
+  }
+  function miniRoute(host,component){
+    if(!host||!component)return;
+    const leaf=component.split(/[./]/).at(-1);
+    if(/^(?:MiniPrograms|RecentMiniPrograms|最近小程序)$/.test(leaf))return '最近小程序';
+    if(/^(?:小程序|Mini(?:App|Program)(?:Page|Activity|Container))$/.test(leaf)||
+       host==='微信'&&/^AppBrand(?:Plugin)?UI\d*$/.test(leaf))return '小程序';
+  }
   function panelFor(profile,component){
     if(!profile?.panels||!component)return;
     const leaf=component.split(/[./]/).at(-1);
-    if(profile.panels.has('小程序')&&/^(?:AppBrandUI\d*|AppBrandPluginUI\d*|MiniProgramPage)$/.test(leaf))return '小程序';
+    if(profile.panels.has('小程序')&&miniRoute(profile.miniHost,component))return '小程序';
     if(profile.panels.has(leaf))return leaf;
     const key=leaf.replace(/(?:Activity|Fragment|Page|Screen)$/,'').toLowerCase();
     return profile.routes.get(key);
@@ -248,24 +260,26 @@ WPS|最近 文档 表格 演示 PDF 新建 云文档 我的|新建 文字 表格
     const grid=values=>'<section class="ra-tiles">'+values.split(' ').map(s=>'<label>'+s+'</label>').join('')+'</section>';
     const band=text=>'<section class="ra-band">'+text+'</section>';
     if(mini){
-      const view=mini.view;
-      const recent=view==='最近小程序',detail=view==='商品详情';
-      const pickup=view==='到店取',top=/^人气/i.test(view);
-      const labels=view==='小程序'?'菜单 到店取 订单 我的':pickup?'附近门店 常用门店':
-        detail?'选择规格 商品介绍 商品评价 加入购物车':'人气TOP 新品 推荐 全部';
-      const heading=band('<b class="ra-mini-title"></b><br>'+view+' · 示意');
-      if(recent)return heading+'<div class="ra-search">⌕　搜索小程序</div>'+
+      const {view,category}=mini;
+      const heading=band('<b class="ra-mini-title"></b><br><b class="ra-mini-view"></b> · 示意');
+      if(view==='最近小程序')return heading+'<div class="ra-search">⌕　搜索小程序</div>'+
         grid('最近使用 我的小程序 收藏 更多')+'<section class="ra-strip">'+landscape(0)+landscape(3)+landscape(1)+'</section>';
+      const home=view==='小程序',detail=view==='商品详情',pickup=view==='到店取'||view==='门店';
+      const labels=home?'推荐 分类 订单 我的':pickup?'附近门店 常用门店':
+        detail?'选择规格 商品介绍 商品评价 加入购物车':category==='出行'?'路线 乘车码 站点 行程':
+        category==='服务'?'预约 办理 进度 我的':category==='点单'?'人气TOP 新品 推荐 全部':'全部 分类 购物车 订单';
+      const unit=pickup?'门店':category==='出行'?'路线':category==='服务'?'服务':home?'推荐':'商品';
       let rows='';
       for(let i=0;i<9;i++){
         const n=((i+offset)%12+12)%12;
-        const label=pickup?'门店 '+(n+1):detail?['商品介绍','规格','详情','评价'][n%4]:'商品 '+(n+1);
-        const icon=top?'<i class="ra-control">'+(n+1)+'</i>':landscape(n);
+        const label=detail?['商品介绍','规格','详情','评价'][n%4]:unit+' '+(n+1);
+        const icon=view==='人气TOP'?'<i class="ra-control">'+(n+1)+'</i>':landscape(n);
         rows+='<div class="ra-row">'+icon+'<div>'+label+'<small>'+(pickup?'到店自取':'—　—　—')+'</small></div>›</div>';
       }
-      return heading+(pickup?'<div class="ra-search">⌕　搜索门店</div>':
-        detail?'<section class="ra-cover">'+landscape(0)+'</section>':'')+grid(labels)+
-        '<div class="ra-clip"><div class="ra-items">'+rows+'</div></div>';
+      const banner=pickup?'<div class="ra-search">⌕　搜索门店</div>':
+        view==='乘车码'?'<div class="ra-ticket">▥　码区示意　▥</div>':
+        detail?'<section class="ra-cover">'+landscape(0)+'</section>':'';
+      return heading+banner+grid(labels)+'<div class="ra-clip"><div class="ra-items">'+rows+'</div></div>';
     }
     const hero={
       ai:'✦　'+name+'<br>今天想了解什么？',wallet:'账户总览<br>••••　　••••',market:'行情概览<br>▁▃▅▂▃▅▇▆',
@@ -428,5 +442,5 @@ WPS|最近 文档 表格 演示 PDF 新建 云文档 我的|新建 文字 表格
     el.style.transform='perspective(380px) translate('+x+'%,'+y+'%) scale('+z+') rotateY('+turn+'deg)'+
       (view==='rotate'?' rotate('+90*u+'deg)':'');
   }
-  return {lookup,forOperation,catalog,panelFor,illustration,desktop,glyph,system,pose};
+  return {lookup,forOperation,catalog,panelFor,miniRoute,illustration,desktop,glyph,system,pose};
 })();

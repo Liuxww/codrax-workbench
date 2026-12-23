@@ -70,8 +70,14 @@ V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const 
         const auto bound=op.frame_owners.find({first.frame_platform,first.tid});
         if(bound!=op.frame_owners.end()&&str(bound->second,"status")=="ambiguous_suffix")
             row["identity_conflict"]=true;
-        else if(facts::package_label(actual)&&facts::package_label(declared)&&!facts::same_application(actual,declared))
-            row["identity_conflict"]=true;
+        else {
+            const auto process=bound!=op.frame_owners.end()&&str(bound->second,"status")=="resolved_process"?
+                str(bound->second,"application"):actual;
+            if(process!=actual)row["resolved_process"]=process;
+            if(facts::package_label(declared)&&
+               (facts::package_label(process)||facts::private_comm(process))&&!facts::declared_owner(declared,process))
+                row["identity_conflict"]=true;
+        }
         // A framework label and creation of a process are separate facts.
         // Never substitute a host launch or infer a precondition from either.
         if(key.second==1&&lease.store&&!actual.empty()) {
@@ -174,11 +180,14 @@ V screen_operation_profiles(const V& records,const ControlView& control) {
             return x>0&&y>0&&std::max(x,y)>ratio*std::min(x,y);
         };
         if(different(t.at("duration_ns").integer(),b.at("duration_ns").integer(),2))signals.insert("duration");
-        const auto ta=str(t,"observed_application"),ba=str(b,"observed_application");
+        const auto ta=first_string(t,{"resolved_process","observed_application"}),ba=first_string(b,{"resolved_process","observed_application"});
         const auto conflict=[](const std::string& a,const std::string& b) {
             return !a.empty()&&!b.empty()&&!facts::same_application(a,b);
         };
-        const bool identity=conflict(ta,ba)||conflict(ta,str(t,"app_name"))||conflict(ba,str(b,"app_name"));
+        const auto mismatch=[](const std::string& process,const std::string& declared) {
+            return !process.empty()&&!declared.empty()&&!facts::declared_owner(declared,process);
+        };
+        const bool identity=conflict(ta,ba)||mismatch(ta,str(t,"app_name"))||mismatch(ba,str(b,"app_name"));
         for(auto field:{"whole","first_5s"}) {
             const auto& x=t.at(field);const auto& y=b.at(field);
             if(x.null()||y.null()||std::min(x.at("frames").integer(),y.at("frames").integer())<8)continue;
@@ -1231,7 +1240,7 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
             return event!=found->second.end()&&*event<*operation.end_ns;
         };
         facts::PackageIndex packages;
-        packages.add(expected);
+        if(!facts::private_comm(expected))packages.add(expected);
         std::size_t recipients=0;
         bool named_peer=false;
         for(const auto& [tid,producer]:population.producers) {
@@ -1255,6 +1264,26 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
             const bool input=received(tid);
             // Input and drawing volume can resolve a missing name, never
             // reassign an observed package to the operation's declared app.
+            // A colon is a process boundary, not a worker-name wildcard.
+            // Resolve per main TID inside the same source, layer and operation.
+            if(facts::private_comm(name)){
+                const auto peer=packages.resolve(name);
+                facts::PackageIndex candidates;
+                candidates.witness(name,peer);
+                candidates.witness(name,expected);
+                const auto source=sources.acquire(operation.source_index);
+                if(source.store)candidates.witness(name,str(source.store->metadata.at("process_names"),std::to_string(tid)));
+                const auto& launches=plan.frames->process_launches.at(operation.source_index);
+                for(auto it=launches.lower_bound(*operation.start_ns);it!=launches.end()&&it->first<*operation.end_ns;++it)
+                    if(it->second.platform==family.second&&(!it->second.subject||it->second.subject==tid))
+                        candidates.witness(name,it->second.name);
+                const auto process=peer.empty()?std::string():candidates.resolve(name);
+                const bool resolved=!process.empty()&&process!=name;
+                operation.frame_owners[{family.second,tid}]=O{
+                    {"status",resolved?"resolved_process":process.empty()?"ambiguous_suffix":"unknown"},
+                    {"application",resolved?V(process):V()},{"recorded_name",name}};
+                continue;
+            }
             if(facts::package_label(name)) {
                 if(packages.resolve(name).empty())
                     operation.frame_owners[{family.second,tid}]=O{{"status","ambiguous_suffix"},

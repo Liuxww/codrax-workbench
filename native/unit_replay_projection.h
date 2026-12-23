@@ -116,9 +116,11 @@ inline Value project(const SourceSet& sources,const Value& profiles,
         const auto observed=row.at("observed_application").text();
         const auto declared_app=row.at("app_name").text();
         const bool conflict=!row.at("identity_conflict").null();
-        const auto app=conflict?std::string():facts::matches_package_comm_suffix(declared_app,observed)?observed:declared_app;
+        const bool child=observed.find(':')!=observed.npos&&(facts::private_comm(observed)||facts::process_label(observed));
+        const auto app=conflict?std::string():child||facts::matches_package_comm_suffix(declared_app,observed)?observed:declared_app;
         Value query=Object{{"origin_ns",start},{"operation_end_ns",end},{"drawing_tid",tid},
             {"marker_pids",std::move(owners)},{"side",side},{"application",app},{"framework_package",row.at("framework_startup").null()?Value():row.at("framework_startup").at("application")},{"replay_interactions",1}};
+        if(!conflict&&!row.at("resolved_process").null())query["framework_package"]=row.at("resolved_process");
         // Look back for the launch gesture without moving the operation clock.
         // Only a matching package launch or a contact crossing zero admits pre-roll.
         const I observe=!system&&(guest||harmony)?std::max<I>(0,start-4000000000LL):start;
@@ -243,6 +245,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,
             {"frames",std::move(frames)},{"stages",std::move(raw["drawing_stages"])},{"platform",platform}};
         rec["application_identity"]=Object{{"name",resolved},{"observed",observed},
             {"basis",conflict?"conflict":resolved.empty()?(app.empty()?"unknown":"ambiguous"):
+                resolved!=app&&child&&declared_app!=observed&&facts::declared_owner(declared_app,resolved)?"declared":
                 resolved!=app?"framework_suffix":app.size()==facts::package_comm_length?"short_name":
                 app==observed?"observed":"declared"}};
         rec["stage_basis"]=system?"system_events":track?"operation_alignment":"single_drawing";

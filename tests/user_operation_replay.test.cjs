@@ -1147,6 +1147,15 @@ test('a different producer with a drawing series cannot supply mini program jank
     operation_index:1,atom_scene_operation:'点击示例小程序',app_name:'com.tencent.mm',platform:'android',
     start_ns:0,end_ns:1e9,gestures:[],events:[[310000,'text_click','android',{},'owner']]};
   const other={...raw,thread_id:8,app_name:'com.ss.android.ugc.aweme',frames:'0,50000,1;'};
+  // Both apps can host the same program. Identical owner clicks alone cannot
+  // identify the host. An owner-scoped route breaks the tie below.
+  for(const records of [[raw,other],[other,raw]]){
+    const {runs}=buildCase({frame:{user_operation_replays:records}},'case');
+    const track=timeline(runs[0].operations[0]);
+    assert.equal(track.visual.profile,undefined);
+    assert.equal(phoneStateAt(track,400000).mini,undefined);
+  }
+  raw.events=[...raw.events,[370000,'performResume','android',{component:'AppBrandUI2'},'owner']];
   const card={test_scene_name:'case',atom_scene_operation:raw.atom_scene_operation,operation_ordinal:1,
     replay_clock:{source_id:'s',thread_id:8},drawing_timeline:{series_id:'other',positions:[0]}};
   const {runs,owners}=buildCase({frame:{user_operation_replays:[other,raw],items:[card],
@@ -1156,4 +1165,172 @@ test('a different producer with a drawing series cannot supply mini program jank
   assert.equal(owners.get(card).ref.otherThread,true);
   assert.equal(track.marks.length,0);
   assert.equal(phoneStateAt(track,400000).mini.title,'示例');
+});
+
+const miniHosts=['com.tencent.mm','com.eg.android.AlipayGphone','com.ss.android.ugc.aweme','com.baidu.searchbox','com.smile.gifmaker'];
+function miniFlow(app,platform,steps,scene='购物流程'){
+  const rows=steps.flatMap(([name,events=[],extra={}],i)=>{
+    const raw={test_scene_name:scene,side:'target',execution_id:4,source_id:'s',operation_index:i,
+      app_name:app,thread_id:5,platform,start_ns:i*1e9,end_ns:(i+1)*1e9,
+      atom_scene_operation:name,events,gestures:[],...extra};
+    return [raw,{...raw,app_name:'unknown',thread_id:9,events:[],frames:'0,20000,1;'}];
+  });
+  return buildCase({frame:{user_operation_replays:rows}},scene).runs[0].operations;
+}
+test('five hosts use one mini stack across main and private processes on three platforms',()=>{
+  for(const app of miniHosts)for(const platform of ['harmony','android','guest']){
+    const touch=[[240000,'text_click',platform,{},'owner']];
+    const ops=miniFlow(app,platform,[
+      ['打开最近小程序',touch],['点击示例小程序',touch,{app_name:app+':worker',thread_id:8}],
+      ['点击菜单',touch],['点击第一个商品',touch],['返回上一层',touch],['退出小程序',touch]]);
+    const at=(i,t=600000)=>phoneStateAt(timeline(ops[i]),t);
+    assert.equal(at(4).mini?.view,'菜单',app+' '+platform);
+    assert.equal(at(1,200000).mini.view,'最近小程序');
+    assert.equal(at(1).mini.title,'示例');
+    assert.equal(at(3).mini.view,'商品详情');
+    assert.equal(at(5).mini,undefined);
+    assert.equal(timeline(ops[3]).marks.length,0);
+  }
+});
+
+test('resolved private processes select their parent artwork without guessing a mini page',()=>{
+  for(const app of miniHosts)for(const platform of ['harmony','android','guest']){
+    const name=app+':worker7',observed=name.slice(-15);
+    const identity={app_name:observed,application_identity:{name,observed,basis:'framework_suffix'}};
+    const touch=[[240000,'text_click',platform,{},'owner']];
+    const ops=miniFlow(app,platform,[['首页',touch,identity],['打开示例小程序',touch,identity],['点击菜单',touch,identity]]);
+    const at=i=>phoneStateAt(timeline(ops[i]),600000);
+    assert.equal(at(0).mini,undefined);
+    assert.equal(at(1).mini?.title,'示例',app+' '+platform);
+    assert.equal(at(2).mini?.view,'菜单');
+  }
+});
+
+test('owner route boundaries and connected mini pages are seekable within a single operation',()=>{
+  const route=(us,component,from)=>[us,'nav_destination','harmony',{component,from},'owner'];
+  const [op]=miniFlow(miniHosts[1],'harmony',[['浏览',[
+    route(100000,'MiniProgramPage','HomePage'),route(300000,'ProductDetailPage','MiniProgramPage'),
+    route(510000,'MiniProgramPage','ProductDetailPage'),route(780000,'HomePage','MiniProgramPage')]]]);
+  const track=timeline(op);
+  assert.deepEqual([900000,610000,400000,220000,0].map(t=>phoneStateAt(track,t).mini?.view),
+    [undefined,'小程序','商品详情','小程序',undefined]);
+});
+
+test('a mini stack cannot follow a different host, an ambiguous identity or an ordinary web page',()=>{
+  const ops=miniFlow(miniHosts[0],'android',[['打开示例小程序'],['点击菜单',[],{app_name:miniHosts[1],frames:'0,1;400000,1;'}]]);
+  assert.equal(phoneStateAt(timeline(ops[1]),600000).mini,undefined);
+  for(const component of ['WebView','AppBrandUI2','MyMiniProgramPage','MenuActivity']){
+    const raw={app_name:miniHosts[2],platform:'android',gestures:[],events:[[100,'performResume','android',{component},'owner']]};
+    const track=timeline({run:{side:'target'},raw,cards:[]});
+    assert.equal(phoneStateAt(track,900000).mini,undefined);
+  }
+});
+
+test('script prefixes do not select a host or a page and alternative verbs share the same navigation',()=>{
+  const prefix='微信-打开最近小程序-应用内操作-点击商品-';
+  for(const host of miniHosts){
+    const steps=['点开「山海」智能小程序','选择线下自提入口','回退到上一级','进入在线挂号','转到下一页','退回上层'];
+    const ops=miniFlow(host,'android',steps.map((name,i)=>[prefix+(i+10)+'、 '+name]));
+    const pages=ops.map(op=>phoneStateAt(timeline(op),800000).mini);
+    assert.equal(pages[0].title,'山海');
+    assert.deepEqual(pages.map(p=>p.view),['小程序','到店取','小程序','预约','预约','小程序']);
+    assert.equal(ops[0].name,prefix+'10、 '+steps[0]);
+  }
+});
+
+test('short script steps, free-form objects and ordinary host pages remain distinct',()=>{
+  const ops=miniFlow(miniHosts[2],'harmony',[['1、访问云朵小程序'],['2、轻触春季专区'],
+    ['3、单击购物袋'],['4、离开小程序'],['点击示例小程序-未知-页面-5、点击菜单']]);
+  const pages=ops.map(op=>phoneStateAt(timeline(op),800000).mini);
+  assert.equal(pages[1].label,'春季专区');
+  assert.equal(pages[2].view,'购物车');
+  assert.equal(pages[3],undefined);
+  assert.equal(pages[4],undefined);
+});
+
+function scriptTracks(app,names,patch={}){
+  const rows=names.map((name,i)=>({test_scene_name:'脚本',side:'target',source_id:'s',execution_id:4,
+    operation_index:i,atom_scene_operation:name,app_name:app,platform:'harmony',thread_id:2,
+    start_ns:i*1e9,end_ns:(i+1)*1e9,gestures:[],events:[],...patch[i]}));
+  return buildCase({frame:{user_operation_replays:rows}},'脚本').runs[0].operations.map(timeline);
+}
+
+test('playlist changes follow selected song and repeated skips, measured clicks win over script counts',()=>{
+  const names=['1、首页浏览，上滑2次，下滑2次，重复2次','2、点击每日推荐查看歌单','3、点击播放第一首歌曲','4、点击下一首，重复5次','5、点击暂停播放','6、返回音乐主界面','7、滑动返回Home页'];
+  for(const app of ['网易云','QQ音乐','酷狗音乐']){
+    const tracks=scriptTracks(app,names);
+    const at=(i,t=900000)=>phoneStateAt(tracks[i],t);
+    assert.equal(at(4).script.view,'暂停');
+    assert.equal(at(4).script.index,5);
+    assert.equal(at(3,180000).script.index,1);
+    assert.equal(at(5).script,undefined);
+    assert.equal(at(6).desktop,true);
+    const rows=t=>pageOffset(tracks[0].visual,null,t).rows;
+    assert.deepEqual([0,250000,500000,750000,1000000].map(rows),[0,6,0,6,0]);
+    const clicks=[120000,600000].map(t=>[t,'text_click','harmony',{},'owner']);
+    const measured=scriptTracks(app,names,{3:{events:clicks}});
+    assert.equal(phoneStateAt(measured[3],800000).script.index,2);
+    assert.equal(measured[3].visual.points.filter(e=>e[1]==='contact').length,0);
+  }
+});
+
+test('search and live illustration have their own lifetime, no synthetic media, contacts or routes',()=>{
+  for(const app of ['抖音极速版','快手']){
+    const names=['启动'+app,'点击搜索框，进入搜索页面','输入示例关键字','点击搜索，进入搜索结果页',
+      '点击直播，进入直播间','滑动浏览直播页面，上滑5次，下滑5次','返回'+app+'主界面','滑动返回Home页'];
+    const tracks=scriptTracks(app,names);
+    const state=(i,t=800000)=>phoneStateAt(tracks[i],t);
+    assert.equal(state(2).script.query,'示例关键字');
+    assert.equal(state(3).script.view,'搜索结果');
+    assert.equal(state(4).script.view,'直播间');
+    assert.equal(state(5).pageState?.source,undefined);
+    assert.equal(pageOffset(tracks[5].visual,null,500000).clip,5);
+    assert.equal(pageOffset(tracks[5].visual,null,1000000).clip,0);
+    assert.equal(state(6).script,undefined);
+    assert.equal(state(7).desktop,true);
+    assert.equal(tracks[5].visual.points.length,0);
+  }
+});
+
+test('short video labels change feed, topics, author and comments independently of the host',()=>{
+  const actions=['点击推荐，切换到推荐页面','上滑5次，下滑5次浏览推荐页','点击热点，切换到热点页面',
+    '点击的第1个热点视频播放','点击up主头像，查看up主信息','上滑5次，下滑5次浏览up主页',
+    '点击up主迪哥视频播放','点击查看适配右侧的评论','返回应用主页面'];
+  const expected=['推荐','推荐','热点','视频','作者主页','作者主页','视频','评论',undefined];
+  for(const app of ['抖音极速版','快手','哔哩哔哩']){
+    const tracks=scriptTracks(app,actions);
+    assert.deepEqual(tracks.map(t=>phoneStateAt(t,900000).script?.view),expected);
+    assert.equal(phoneStateAt(tracks[7],100000).script.view,'视频');
+    assert.equal(phoneStateAt(tracks[5],800000).script.kind,'list');
+    assert.equal(phoneStateAt(tracks[7],800000).script.back.view,'视频');
+  }
+});
+
+test('dispatch and delivery time one action, ordinary foreground transitions drop the illustration',()=>{
+  const events=[[50000,'input_dispatch','guest',{action:'1',app_channel:1},'context'],
+    [120000,'input_delivery','guest',{action:'1'},'owner'],[220000,'input_delivery','guest',{action:'UP'},'owner']];
+  const tracks=scriptTracks('QQ音乐',['播放第2首','点击下一首，重复5次','浏览'],{
+    0:{platform:'guest'},1:{platform:'guest',events},
+    2:{platform:'guest',events:[[260000,'performResume','guest',{component:'MainActivity'},'owner']]}});
+  assert.equal(phoneStateAt(tracks[1],90000).script.index,1);
+  assert.equal(phoneStateAt(tracks[1],300000).script.index,3);
+  assert.equal(phoneStateAt(tracks[2],400000).script,undefined);
+});
+
+test('real motion and application identity barriers override label suggestions',()=>{
+  const [track]=scriptTracks('抖音',['上滑5次，下滑5次'],{0:{events:[[100000,'scroll','harmony',{},'owner']]}});
+  assert.equal(track.visual.scrollHint,undefined);
+  const ops=scriptTracks('支付宝',['打开商店小程序','进入商品分类','点击购物车'],{
+    1:{application_identity:{name:'',basis:'conflict'}}});
+  assert.equal(phoneStateAt(ops[1],900000).mini,undefined);
+  assert.equal(phoneStateAt(ops[2],900000).mini,undefined);
+});
+
+test('Chinese scroll counts move only the illustration and keep the original operation clock',()=>{
+  const [track]=scriptTracks('快手',['上划两次下滑两次，循环两轮']);
+  assert.equal(track.end,1000000);
+  assert.equal(track.visual.contacts.length,0);
+  assert.equal(pageOffset(track.visual,null,250000).clip,2);
+  assert.equal(pageOffset(track.visual,null,500000).clip,0);
+  assert.equal(pageOffset(track.visual,null,750000).clip,2);
 });
